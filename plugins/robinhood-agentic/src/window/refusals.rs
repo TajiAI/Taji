@@ -6,8 +6,8 @@
 //! refused itself. A dated future's quotes or trades off chart 1's main ride Taji's futures list
 //! ([`Refusals::future_rows`]): refused with its row's cause, or while the window is hidden and no row carries its
 //! root. The ready tick writes the option chain's target apart ([`Refusals::chain`]): an option
-//! trades or statistics contract outside it, or in it but not drawn, a statistics ask on another underlying, and one
-//! needing a steer that is blocked, are refused; a live chain never is, as the MCP serves any. A future's statistics,
+//! trades or statistics contract outside it, or in it but not drawn, a statistics contract its hold found out of view
+//! ([`Refusals::unviewed`]), a statistics ask on another underlying, and one needing a steer that is blocked, are refused; a live chain never is, as the MCP serves any. A future's statistics,
 //! which never steer, and a dated future's book, which no row carries, are chart 1's main's: another future is
 //! refused ([`Refusals::main_why`]).
 
@@ -42,6 +42,9 @@ pub(crate) const NOT_SHOWING: &str = "Robinhood Legend's chain is not showing th
 pub(crate) const NOT_CHARTED: &str = "Robinhood Legend's chart is not showing this future";
 /// A contract in the chain's target whose `Trade` the page did not subscribe within 30 s: filtered or scrolled away.
 pub(crate) const UNDRAWN: &str = "Robinhood Legend's chain is not drawing this contract's row";
+/// An option's statistics hold whose contract's `Quote` rows did not arrive within 10 s of its open.
+pub(crate) const UNVIEWED: &str =
+    "This contract is not in the option chain's view on Robinhood Legend";
 
 /// Legend's option chain as Taji steers it: an equity underlying and the expiry it opens, `None` for its nearest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,6 +191,8 @@ pub(crate) struct Refusals {
     rows: RwLock<HashMap<String, Cause>>,
     blocked: RwLock<Option<Blocked>>,
     chain: RwLock<Chain>,
+    /// The option contracts, as dxLink spells them, whose statistics hold found them out of the chain's view.
+    unviewed: RwLock<BTreeSet<String>>,
     future_rows: RwLock<FutureRows>,
 }
 
@@ -235,6 +240,24 @@ impl Refusals {
             shown,
             undrawn,
         };
+    }
+
+    /// The option contract `spelled`'s statistics are refused until it comes into the chain's view.
+    pub(crate) fn unviewed(&self, spelled: String) {
+        (self
+            .unviewed
+            .write()
+            .unwrap_or_else(PoisonError::into_inner))
+        .insert(spelled);
+    }
+
+    /// The option contracts in the chain's view now, as dxLink spells them: their statistics are no longer refused.
+    pub(crate) fn viewed(&self, in_view: &BTreeSet<String>) {
+        (self
+            .unviewed
+            .write()
+            .unwrap_or_else(PoisonError::into_inner))
+        .retain(|c| !in_view.contains(c));
     }
 
     /// The roots Taji's futures list carries and the dated contracts it refuses, each with its cause; apart from
@@ -329,7 +352,13 @@ impl Refusals {
         let option = matches!(product, DataProduct::Trades | DataProduct::Statistics)
             && symbol.starts_with('.');
         if option || product == DataProduct::Statistics {
-            return self.chain_why(option, symbol);
+            let unviewed = || {
+                (option && product == DataProduct::Statistics)
+                    && (self.unviewed.read().unwrap_or_else(PoisonError::into_inner))
+                        .contains(symbol)
+            };
+            return (self.chain_why(option, symbol))
+                .or_else(|| unviewed().then(|| UNVIEWED.into()));
         }
         if product == DataProduct::Trades
             && !chart_steered(product, symbol)
@@ -362,7 +391,7 @@ impl Refusals {
     /// its statistics (held as its quotes), which steer none, and a dated contract's book, which no list row carries.
     /// The main's root or the front contract its button shows is served; any other future is refused naming the main,
     /// and every future while chart 1 holds no main.
-    fn main_why(&self, product: DataProduct, symbol: &str) -> Option<String> {
+    pub(crate) fn main_why(&self, product: DataProduct, symbol: &str) -> Option<String> {
         let chart = self.chart.read().unwrap_or_else(PoisonError::into_inner);
         let mut held =
             (chart.iter()).filter(|(p, _, cause)| *p != DataProduct::Bars && *cause == Cause::Held);

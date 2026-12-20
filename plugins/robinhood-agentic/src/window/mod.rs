@@ -16,7 +16,8 @@
 //! the page again, or a new Chrome; ten steer-backs within 30 minutes wait for Reopen alone, a sign-out waits in the
 //! shown window, and Reopen while signed out brings it to the front. An md socket silent 120 s while ready reloads the
 //! page once, and 60 s more is not ready. Steers past 20 a minute or 1000 a day are refused,
-//! as hidden is, until the first counted ages out. A futures search ask ([`Shared::futures_search`]) answers from a
+//! as hidden is, until the first counted ages out; the Level 2 reload waits it out, the starting window saying when
+//! it resumes. A futures search ask ([`Shared::futures_search`]) answers from a
 //! `bonfire` search body received within 10 s, else types its query into the search of the chart no live hold rides,
 //! chart 1 if none, once on the same budget and gap, never a pick, and Escapes once the body is read. An asset insights
 //! ask ([`Shared::snapshot_body`]) answers from a body loaded within 5 minutes, else waits for a ready tick with no chart steer and steers that widget once, on the same
@@ -27,7 +28,8 @@
 //! else the first statistics hold's underlying on its nearest expiry, equities alone, kept while a hold needs it; it is
 //! steered on the chart's budget once the chart, its interval and asset insights asks are idle, and again after a
 //! reload, three misses in a row drift; an option trades contract in it the page does not draw for 30 s is refused,
-//! then lapsed.
+//! then lapsed, as is an option statistics hold whose contract is not in view within 10 s ([`Shared::viewed`]). A
+//! future's statistics hold lapses once chart 1's main moves off it.
 
 pub(crate) mod bodies;
 pub(crate) mod cdp;
@@ -448,7 +450,22 @@ impl Shared {
             .as_ref()
             .map_or(Health::Starting, |(health, _)| health.clone());
         drop(task);
-        health.downed()
+        let mut downed = health.downed()?;
+        // A Level 2 reload waiting out a steer cap ([`Shared::waits`]) is said while the window starts.
+        if health == Health::Starting
+            && let Some(blocked) = self.refusals.blocked()
+        {
+            downed.reason = format!("{}; {blocked}", downed.reason);
+        }
+        Some(downed)
+    }
+
+    /// What blocks the Level 2 reload, `None` once nothing does: said as the chart's blocks are, "moved" told.
+    fn waits(&self, blocked: Option<Blocked>) {
+        self.refusals.block(blocked);
+        if let Some(moved) = locked(&self.moved).clone() {
+            moved();
+        }
     }
 
     /// While signed out, the shown window to the front; otherwise an off sidecar may start again, and the task runs
@@ -1103,7 +1120,11 @@ impl Reloads for Reload<'_> {
             let spent = locked(&self.shared.budget).spend(Instant::now());
             match spent {
                 Ok(()) => break,
-                Err(Blocked::Capped { until, .. }) => tokio::time::sleep_until(until).await,
+                Err(capped @ Blocked::Capped { until, .. }) => {
+                    self.shared.waits(Some(capped));
+                    tokio::time::sleep_until(until).await;
+                    self.shared.waits(None);
+                }
                 Err(Blocked::Hidden) => return Err(Health::Hidden),
             }
         }
@@ -2051,6 +2072,7 @@ async fn flow(
                 view.shows(rows.reloaded),
                 view.undrawn.clone(),
             );
+            shared.refusals.viewed(&stream.in_view());
             stream.lapse_trades(&lapse);
         }
         let mut step = None;
@@ -2073,6 +2095,13 @@ async fn flow(
             });
             stream.free(charts.free());
             shared.refusals.chart(charts.refused());
+            // Refused before lapsed, so the re-ask a lapse brings is routed elsewhere.
+            stream.lapse_statistics(|spelled| {
+                shared
+                    .refusals
+                    .main_why(DataProduct::Quotes, spelled)
+                    .is_some()
+            });
             *locked(&shared.shown) = charts.main(0).map(str::to_string).zip(button);
             // After the charts' choice: chart 1's main's root takes no row.
             let session = locked(&shared.mcp).upgrade();
@@ -2371,6 +2400,22 @@ impl Shared {
 }
 
 impl Shared {
+    /// Whether the option contract `item` is in the chain's view on `stream` within [`BODY_WAIT`]; one still out of it
+    /// is refused ([`refusals::UNVIEWED`]) until it comes into view.
+    pub(crate) async fn viewed(&self, stream: &WindowStream, item: &Subject) -> Result<(), String> {
+        let end = Instant::now() + BODY_WAIT;
+        while !stream.serves(item) {
+            if Instant::now() >= end {
+                if let Ok(spelled) = stream::spell(item) {
+                    self.refusals.unviewed(spelled);
+                }
+                return Err(refusals::UNVIEWED.into());
+            }
+            sleep(BODY_POLL).await;
+        }
+        Ok(())
+    }
+
     /// The wants held now, the first held first.
     fn wants(&self) -> Vec<Want> {
         (locked(&self.wants).held.iter())
@@ -3641,6 +3686,8 @@ pub(crate) mod tests {
         pub(crate) set: Mutex<Vec<(String, Interval)>>,
         pub(crate) shown: Mutex<BTreeMap<String, Interval>>,
         pub(crate) stale: AtomicBool,
+        /// `get_legend_indicators` lists no Level 2 on chart 1.
+        pub(crate) bare: AtomicBool,
     }
 
     impl LegendMcp for Legend {
@@ -3675,7 +3722,8 @@ pub(crate) mod tests {
         }
 
         fn level_two<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<bool, McpError>> {
-            Box::pin(async { Ok(true) })
+            let listed = !self.bare.load(Ordering::SeqCst);
+            Box::pin(async move { Ok(listed) })
         }
 
         fn add_level_two<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<(), Lane>> {
@@ -4408,6 +4456,56 @@ pub(crate) mod tests {
         );
     }
 
+    /// A future's statistics hold rides chart 1's main: once the main moves off its symbol, it lapses, refused first.
+    #[tokio::test(start_paused = true)]
+    async fn a_futures_statistics_hold_lapses_when_chart_1s_main_moves_off_it() {
+        use taji_plugin::vendor::brokerage::DataProduct;
+
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "/MESH27".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        let stream = Arc::new(WindowStream::window(shared.end()));
+        shared.seat(&stream);
+        let bars = |text: &str| {
+            let item: Subject = text.parse().unwrap();
+            let stream = stream.clone();
+            async move {
+                (stream
+                    .subscribe_bars(&item, Timeframe::OneMinute, None)
+                    .await)
+                    .unwrap()
+            }
+        };
+        let mes = bars("continuous:@MES").await;
+        poll(&chrome, 5).await;
+        let (mut stats, _) = (stream.hold_statistics(&"future:MESH27".parse().unwrap())).unwrap();
+        poll(&chrome, 6).await;
+        assert_eq!(
+            stats.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty),
+            "held"
+        );
+
+        drop(mes);
+        stream.sweep();
+        poll(&chrome, 7).await;
+        assert_eq!(
+            shared
+                .refusals
+                .main_why(DataProduct::Quotes, "/MESH27")
+                .as_deref(),
+            Some(refusals::NOT_CHARTED)
+        );
+        assert!(shared.ready(), "{:?}", shared.down());
+        assert_eq!(
+            stats.try_recv(),
+            Err(broadcast::error::TryRecvError::Closed),
+            "lapsed"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_comparison_never_added_is_drift_after_three_tries() {
         let chrome = Chrome::at(LAYOUT);
@@ -4439,6 +4537,35 @@ pub(crate) mod tests {
             reason(&shared).as_deref(),
             Some("Robinhood Legend changed: Taji's chart did not compare BTC/USD:CXBITS")
         );
+    }
+
+    /// A Level 2 reload with the day's steers spent waits out the cap, and the starting window says when it resumes.
+    #[tokio::test(start_paused = true)]
+    async fn a_level_two_reload_on_a_spent_day_says_when_it_resumes() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = window(&chrome);
+        let legend = faked(&shared, Some(vec![tajis(TAJI)]));
+        legend.bare.store(true, Ordering::SeqCst);
+        keep_layout(&dir);
+        let t0 = Instant::now();
+        for i in 0..1000 {
+            locked(&shared.budget)
+                .spend(t0 + Duration::from_secs(3 * i))
+                .unwrap();
+        }
+        let moved = Arc::new(AtomicUsize::new(0));
+        start(&shared, &moved);
+        let told = moved.load(Ordering::SeqCst);
+        to_ready(&chrome).await;
+        assert_eq!(chrome.of("Page.reload").len(), 1, "the flow's alone");
+        assert_eq!(
+            reason(&shared).as_deref(),
+            Some(
+                "Robinhood's window is starting; Robinhood Legend switched symbols 1000 times in 24 hours, Taji's cap; its chart can switch again in 24 h 0 min"
+            )
+        );
+        assert!(moved.load(Ordering::SeqCst) > told, "told");
     }
 
     #[tokio::test(start_paused = true)]

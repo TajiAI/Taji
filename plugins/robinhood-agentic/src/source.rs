@@ -2192,7 +2192,8 @@ fn window_stream(rh: &RobinhoodAgentic) -> Option<Arc<WindowStream>> {
 
 /// The Legend window's hold of `ask`: an equity's, an index's, a pair's, an option's or a dated future's prints, each
 /// once and in order, a dated future's quotes, a future's or a pair's book, an equity's live statistics, which hold the
-/// chain widget on it while they live, a future's or an option's; the window's lapse ends the hold, which the plan
+/// chain widget on it while they live, a future's or an option's, an option's lapsed and refused unless its contract
+/// comes into the chain's view within 10 s ([`Shared::viewed`]); the window's lapse ends the hold, which the plan
 /// passes to others while it is not ready.
 fn open_window(
     rh: &RobinhoodAgentic,
@@ -2206,23 +2207,29 @@ fn open_window(
             ask.product.wire()
         ))
     })?;
-    let mut rx = match ask.product {
-        DataProduct::Depth => window.hold_depth(&ask.asked),
-        DataProduct::Statistics => window.hold_statistics(&ask.asked).map(|(rx, first)| {
-            if let Some(first) = first {
-                let _ = tx.send(first);
-            }
-            rx
-        }),
-        product => window.hold_ticks(&ask.asked, product),
+    let (mut rx, first) = match ask.product {
+        DataProduct::Depth => window.hold_depth(&ask.asked).map(|rx| (rx, None)),
+        DataProduct::Statistics => window.hold_statistics(&ask.asked),
+        product => window.hold_ticks(&ask.asked, product).map(|rx| (rx, None)),
     }
     .map_err(|e| VendorError::NoSource(e.to_string()))?;
     let chain = (rh.window.as_deref())
         .filter(|_| ask.product == DataProduct::Statistics)
         .map(|shared| shared.hold_statistics(&ask.asked));
+    let unviewed = (rh.window.clone())
+        .filter(|_| (ask.class, ask.product) == (InstrumentClass::Option, DataProduct::Statistics));
     let item = ask.asked.clone();
     Ok(cx.spawn(async move {
         let _chain = chain;
+        if let Some(shared) = unviewed
+            && let Err(why) = shared.viewed(&window, &item).await
+        {
+            let _ = tx.send(TickEvent::Lapsed(why));
+            return;
+        }
+        if let Some(first) = first {
+            let _ = tx.send(first);
+        }
         loop {
             match rx.recv().await {
                 Ok(event) => {
@@ -2267,7 +2274,7 @@ fn ntv_scoped(event: TickEvent) -> TickEvent {
 /// equity's, an index's or a pair's quotes are the Legend window's rows while
 /// it serves the symbol ([`WindowStream::serve`]), an option's while its
 /// contract is in view, and the poll's otherwise, one hold across each switch,
-/// an option's poll quote stamped in a second before its last pushed one's
+/// an option's poll quote stamped in or before its last pushed one's second
 /// dropped; an equity's book is the window's while it serves it
 /// ([`WindowStream::serve_books`]), each frame stating its venue, and the poll's
 /// otherwise, the same way. Trades, a future's quotes, a future's or a
@@ -2419,7 +2426,7 @@ fn open_ticks(
                             let of = (symbol.as_str(), class, crate::provider());
                             let pair = point_row(of, &row, ticks::now_ns());
                             if let (Some(pushed), Some(quote)) = (pushed_s, &pair.0)
-                                && quote.ts_event.is_some_and(|ns| second(ns) < pushed)
+                                && quote.ts_event.is_some_and(|ns| second(ns) <= pushed)
                             {
                                 continue;
                             }
@@ -3226,7 +3233,7 @@ pub(crate) mod tests {
     }
 
     /// An option quote hold on Robinhood with its window seated: the window's rows while the contract is in view, the
-    /// poll's once its rows stop for 30 s, a poll row stamped before the last push dropped, and no lapse.
+    /// poll's once its rows stop for 30 s, a poll row stamped in or before the last push's second dropped, and no lapse.
     #[tokio::test(start_paused = true)]
     async fn an_option_quote_is_the_windows_in_view_and_the_polls_out_of_it() {
         use std::time::Duration;
@@ -3277,8 +3284,68 @@ pub(crate) mod tests {
         tokio::time::sleep(Duration::from_secs(31)).await;
         window.sweep();
         assert_eq!(bids(2).await, Vec::<String>::new(), "older than the push");
+        answer_options(&fake, vec![polled(T + 10, 1.35)]);
+        assert_eq!(bids(2).await, Vec::<String>::new(), "the push's second");
         answer_options(&fake, vec![polled(T + 20, 1.4)]);
         assert_eq!(bids(2).await, ["1.4"], "the poll's again");
+    }
+
+    /// An option's statistics hold waits up to 10 s for its contract to come into the chain's view: one that does not
+    /// lapses, refused first, so the re-ask passes Robinhood over until it comes into view; one in view is served.
+    #[tokio::test(start_paused = true)]
+    async fn an_option_statistics_hold_out_of_the_chains_view_is_refused_after_10_s() {
+        use std::time::Duration;
+
+        use crate::mcp::poll::tests::OPTION;
+
+        let launch = Arc::new(crate::window::stream::tests::Unanswered::default());
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, refusals) = crate::window::stream::tests::shared_refusing(&launch, dir.path());
+        let target = crate::window::refusals::ChainTarget {
+            underlying: "ZZA".into(),
+            expiry: chrono::NaiveDate::from_ymd_opt(2026, 1, 16),
+        };
+        refusals.chain(Some(target), true, Default::default());
+        let window = Arc::new(WindowStream::window(shared.end()));
+        shared.seat(&window);
+        let rh = RobinhoodAgentic::with_window(shared);
+        let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
+        let ask = tick_ask(
+            InstrumentClass::Option,
+            DataProduct::Statistics,
+            &format!("option:{OPTION}"),
+        );
+        let (tx, mut rx) = plugin::tick_channel(16);
+        let asked = tokio::time::Instant::now();
+        let _held = open_ticks(&rh, &cx, &ask, tx).expect("opened");
+        let end = tokio::time::timeout(Duration::from_secs(11), rx.recv())
+            .await
+            .expect("never an open hold that sends nothing")
+            .unwrap();
+        let unviewed = crate::window::refusals::UNVIEWED;
+        assert!(
+            matches!(&end, TickEvent::Lapsed(why) if why == unviewed),
+            "{end:?}"
+        );
+        assert!(asked.elapsed() >= Duration::from_secs(10));
+        let contract = ".ZZA260116C12.5";
+        let why = || refusals.why(DataProduct::Statistics, contract);
+        assert_eq!(why().as_deref(), Some(unviewed), "the re-ask passes over");
+
+        window.deliver_ticks(vec![
+            json!({"eventType": "Quote", "eventSymbol": contract, "bidPrice": 1.3, "askPrice": 1.5}),
+        ]);
+        refusals.viewed(&window.in_view());
+        assert_eq!(why(), None, "in view");
+        let (tx, mut rx) = plugin::tick_channel(16);
+        let _held = open_ticks(&rh, &cx, &ask, tx).expect("opened");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        window.deliver_ticks(vec![json!({"dayOpenPrice": 1.2, "dayHighPrice": 1.6, "dayLowPrice": 1.1, "openInterest": 340.0, "eventSymbol": contract, "eventType": "Summary"})]);
+        let served = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(served, TickEvent::Batch(_)), "{served:?}");
     }
 
     fn deep_row(symbol: &str, ms: i64, flags: u64, close: f64) -> Value {
