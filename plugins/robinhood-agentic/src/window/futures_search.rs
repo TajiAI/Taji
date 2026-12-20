@@ -11,7 +11,7 @@ use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
 use taji_plugin::vendor::{Rows, Unit, VendorError};
 use tokio::time::{Instant, sleep};
 
-use super::legend::tests::{Look, node, snapshotted};
+use super::legend::tests::{Look, node, search_box, snapshotted};
 use super::stream::locked;
 use super::tests::{
     Chrome, LAYOUT, clicks, keep_layout, md_add, md_open, poll, start, to_ready, window,
@@ -90,7 +90,7 @@ fn page() -> Look {
         }
         let mut ns = snapshotted(Some(UNLINKED));
         if open {
-            ns.push(node("textbox", "Search symbols", 90));
+            ns.push(search_box(90));
             let classes = ["All", "Equities", "Futures", "Crypto", "Indexes"];
             ns.extend((classes.iter().zip(92..)).map(|(c, b)| node("button", c, b)));
             if typed {

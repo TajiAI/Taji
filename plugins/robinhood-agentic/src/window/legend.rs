@@ -98,6 +98,7 @@ const LAYOUT_TAB: &str = "Taji's layout's tab";
 /// The field a layout tab turns into when double-clicked; Escape does not close it.
 const LAYOUT_NAME: &str = "Layout name input field";
 const SEARCH: &str = "Search symbols";
+const SEARCH_FOCUSED: &str = "the symbol search focused";
 /// The chart toolbar's comparisons menu, its `Add symbol` entry, and a comparison's hover button (E8).
 const COMPARISONS_MENU: &str = "Comparisons Menu";
 const REMOVE_COMPARISON: &str = "Remove Comparison";
@@ -134,6 +135,8 @@ pub(crate) struct Node {
     pub backend: i64,
     /// The tree's node ids from the root down to this node's parent.
     pub path: Vec<String>,
+    /// Whether it has the page's focus.
+    pub focused: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -172,8 +175,10 @@ fn named<'n>(role: &'n str, name: &'n str) -> impl Fn(&Node) -> bool + 'n {
     move |n| n.role == role && n.name == name
 }
 
+/// Whether `name` reads as a symbol: a letter at least, so a price or strike (`190`, `-1.25`) never does.
 fn ticker(name: &str) -> bool {
     (1..=16).contains(&name.len())
+        && name.bytes().any(|b| b.is_ascii_uppercase())
         && name
             .chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || "./:^-".contains(c))
@@ -287,6 +292,37 @@ fn future_row<'n>(nodes: &'n [Node], root: &str) -> Option<&'n Node> {
     (nodes.iter()).find(|n| {
         n.role == "button" && n.path.starts_with(scope) && (shows(&n.name, root) || names(n, root))
     })
+}
+
+/// The containers of the symbol search's popup: the smallest subtree holding its one `Search symbols` textbox and one
+/// `All` button, so its class buttons are inside and a layout tab or list chooser of a class's name is not.
+fn search_scope(nodes: &[Node]) -> Option<&[String]> {
+    let mut fields = nodes.iter().filter(|n| named("textbox", SEARCH)(n));
+    let field = fields.next().filter(|_| fields.next().is_none())?;
+    let alls = |scope: &[String]| {
+        (nodes.iter())
+            .filter(|n| named("button", ALL)(n) && n.path.starts_with(scope))
+            .count()
+    };
+    (0..=field.path.len())
+        .rev()
+        .map(|len| &field.path[..len])
+        .find(|scope| alls(scope) > 0)
+        .filter(|scope| alls(scope) == 1)
+}
+
+fn in_search(n: &Node, nodes: &[Node]) -> bool {
+    search_scope(nodes).is_some_and(|scope| n.path.starts_with(scope))
+}
+
+/// The search popup's `Search symbols` textbox.
+fn search_field(nodes: &[Node]) -> Option<&Node> {
+    (nodes.iter()).find(|n| named("textbox", SEARCH)(n) && in_search(n, nodes))
+}
+
+/// The search popup's class button `class`.
+fn class_button<'n>(nodes: &'n [Node], class: &str) -> Option<&'n Node> {
+    (nodes.iter()).find(|n| named("button", class)(n) && in_search(n, nodes))
 }
 
 fn is_link(n: &Node) -> bool {
@@ -493,7 +529,11 @@ pub(crate) fn fallen<'n>(nodes: &'n [Node], list: &str, lists: &[String]) -> Opt
 }
 
 fn never(n: &Node) -> bool {
-    let lower = n.name.to_lowercase();
+    never_name(&n.name)
+}
+
+fn never_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
     NEVER.iter().any(|w| lower.contains(w))
 }
 
@@ -529,8 +569,7 @@ fn clickable_with(n: &Node, nodes: &[Node], lists: &[String]) -> bool {
                         .any(|c| c.backend == n.backend))
                     && in_chain(n, nodes))
                 || (n.name == DONE && strikes_open(nodes))
-                || (CLASSES.contains(&n.name.as_str())
-                    && nodes.iter().any(named("textbox", SEARCH)))
+                || (CLASSES.contains(&n.name.as_str()) && in_search(n, nodes))
                 || ((n.name == ADD_SYMBOL || n.name == REMOVE_ROW)
                     && futures_scope(nodes).is_some_and(|scope| n.path.starts_with(scope)))
         }
@@ -545,6 +584,8 @@ fn clickable_with(n: &Node, nodes: &[Node], lists: &[String]) -> bool {
         "menuitemradio" => NAMES.contains(&n.name.as_str()) || n.name == FUTURES_LIST,
         "menuitemcheckbox" => n.name == SHOW_IV,
         "radio" => n.name == ALL && in_strikes(n, nodes),
+        // Pressed for its focus alone.
+        "textbox" => n.name == SEARCH && in_search(n, nodes),
         _ => false,
     }
 }
@@ -652,14 +693,11 @@ fn class_of(sym: &str) -> &'static str {
 }
 
 impl Page<'_> {
-    /// With the search typed, presses `sym`'s class button, then waits for exactly one row named `searched`: a miss
-    /// when none or several list, as a ticker can name an ETF and a pair.
+    /// With the search typed, presses `sym`'s class button in the search popup ([`search_scope`]), then waits for
+    /// exactly one row named `searched`: a miss when none or several list, as a ticker can name an ETF and a pair.
     async fn lone_row(&self, sym: &str, searched: &str) -> Result<Node, Miss> {
         let class = class_of(sym);
-        let (button, ns) = self
-            .wait_for(class, named("button", class), Duration::from_secs(3))
-            .await?;
-        self.press(&button, &ns).await?;
+        self.press_class(class).await?;
         let one = |ns: &[Node]| ns.iter().filter(|n| row_of(searched)(n)).count() == 1;
         let ns = self.until(ROW, one, Duration::from_secs(3)).await?;
         (ns.into_iter())
@@ -701,27 +739,52 @@ impl Page<'_> {
                     name: n["name"]["value"].as_str().unwrap_or_default().to_string(),
                     backend: n["backendDOMNodeId"].as_i64()?,
                     path: path(n),
+                    focused: (n["properties"].as_array().into_iter().flatten())
+                        .any(|p| p["name"] == "focused" && p["value"]["value"] == true),
                 })
             })
             .collect())
     }
 
-    async fn subtree(&self, backend: i64) -> Result<HashSet<i64>, Miss> {
+    /// The DOM nodes under `backend`, each to its parent (`None` for `backend`).
+    async fn subtree(&self, backend: i64) -> Result<HashMap<i64, Option<i64>>, Miss> {
         let d = self
             .call(
                 Method::DomDescribeNode,
                 json!({"backendNodeId": backend, "depth": -1}),
             )
             .await?;
-        let mut ids = HashSet::new();
-        let mut stack = vec![&d["node"]];
-        while let Some(x) = stack.pop() {
-            if let Some(id) = x["backendNodeId"].as_i64() {
-                ids.insert(id);
+        let mut ids = HashMap::new();
+        let mut stack = vec![(&d["node"], None)];
+        while let Some((x, up)) = stack.pop() {
+            let id = x["backendNodeId"].as_i64();
+            if let Some(id) = id {
+                ids.insert(id, up);
             }
-            stack.extend(x["children"].as_array().into_iter().flatten());
+            let children = x["children"].as_array().into_iter().flatten();
+            stack.extend(children.map(|c| (c, id.or(up))));
         }
         Ok(ids)
+    }
+
+    /// Whether the node `hit`, or one between it and the top of `inside` ([`Page::subtree`]), is named by a never word.
+    async fn never_between(
+        &self,
+        hit: i64,
+        inside: &HashMap<i64, Option<i64>>,
+    ) -> Result<bool, Miss> {
+        let mut chain = HashSet::new();
+        let mut at = Some(hit);
+        while let Some(id) = at {
+            chain.insert(id);
+            at = inside.get(&id).copied().flatten();
+        }
+        let t = self
+            .call(Method::AccessibilityGetFullAxTree, json!({}))
+            .await?;
+        Ok((t["nodes"].as_array().into_iter().flatten())
+            .filter(|n| (n["backendDOMNodeId"].as_i64()).is_some_and(|b| chain.contains(&b)))
+            .any(|n| never_name(n["name"]["value"].as_str().unwrap_or_default())))
     }
 
     /// Whether `hit` is inside a node of the tree whose role is `tooltip`.
@@ -737,7 +800,7 @@ impl Page<'_> {
             .filter_map(|n| n["backendDOMNodeId"].as_i64())
             .collect();
         for tip in tips {
-            if self.subtree(tip).await?.contains(&hit) {
+            if self.subtree(tip).await?.contains_key(&hit) {
                 return Ok(true);
             }
         }
@@ -776,8 +839,9 @@ impl Page<'_> {
         self.clicks(at, &[1, 2]).await
     }
 
-    /// The centre of `n`'s border quad once a hit test there lands inside it; a zoomed or scaled page is refused. A
-    /// hover tooltip over it is moved off once, by the mouse to the viewport's bottom-right corner.
+    /// The centre of `n`'s border quad once a hit test there lands inside it; a zoomed or scaled page is refused, and
+    /// a hit on or under a node a never word names. A hover tooltip over it is moved off once, by the mouse to the
+    /// viewport's bottom-right corner.
     async fn aim(&self, n: &Node) -> Result<(f64, f64), Miss> {
         let mut at = None;
         let mut moved = false;
@@ -817,7 +881,10 @@ impl Page<'_> {
                 )
                 .await?;
             let hit = hit["backendNodeId"].as_i64();
-            if hit.is_some_and(|h| inside.contains(&h)) {
+            if let Some(h) = hit.filter(|h| inside.contains_key(h)) {
+                if self.never_between(h, &inside).await? {
+                    return Err(Miss::Refused);
+                }
                 at = Some((x, y));
                 break;
             }
@@ -938,6 +1005,46 @@ impl Page<'_> {
             .cloned()
             .ok_or(Miss::NotThere(what))?;
         Ok((n, nodes))
+    }
+
+    /// As [`Page::wait_for`], the one button named `name`: refused, with a warn, when another shares its name, as
+    /// Taji cannot tell which is its own.
+    async fn wait_for_one(
+        &self,
+        what: &'static str,
+        name: &str,
+        within: Duration,
+    ) -> Result<(Node, Vec<Node>), Miss> {
+        let (n, ns) = self.wait_for(what, named("button", name), within).await?;
+        if ns.iter().filter(|m| named("button", name)(m)).count() > 1 {
+            log::warn!("robinhood: several buttons read as {what}; none is clicked");
+            return Err(Miss::Refused);
+        }
+        Ok((n, ns))
+    }
+
+    /// Presses the search popup's class button `class` once it shows.
+    async fn press_class(&self, class: &'static str) -> Result<(), Miss> {
+        let shown = |ns: &[Node]| class_button(ns, class).is_some();
+        let ns = self.until(class, shown, Duration::from_secs(3)).await?;
+        let button = class_button(&ns, class).ok_or(Miss::NotThere(class))?;
+        self.press(button, &ns).await
+    }
+
+    /// The search popup's textbox focused, pressed once if it is not: a miss when it still is not, so no key reaches
+    /// another field.
+    async fn focus_search(&self) -> Result<(), Miss> {
+        let shown = |ns: &[Node]| search_field(ns).is_some();
+        let ns = self.until(SEARCH, shown, Duration::from_secs(3)).await?;
+        let field = search_field(&ns).ok_or(Miss::NotThere(SEARCH))?;
+        if field.focused {
+            return Ok(());
+        }
+        self.press(field, &ns).await?;
+        let ns = self.nodes().await?;
+        (search_field(&ns).is_some_and(|f| f.focused))
+            .then_some(())
+            .ok_or(Miss::NotThere(SEARCH_FOCUSED))
     }
 
     /// The tree, reread until `done` holds of it, a dialog opens or `within` passes.
@@ -1112,7 +1219,7 @@ impl Page<'_> {
     /// Shift) and Enter; done once a tab reads `to`. Escape does not close that field, so a miss sends none.
     pub(crate) async fn rename_layout(&self, from: &str, to: &str) -> Result<(), Miss> {
         let (tab, _) = self
-            .wait_for(LAYOUT_TAB, named("button", from), Duration::from_secs(3))
+            .wait_for_one(LAYOUT_TAB, from, Duration::from_secs(3))
             .await?;
         self.double_click_tab(&tab, from).await?;
         self.wait_for(
@@ -1183,8 +1290,7 @@ impl Page<'_> {
         let radio = all(&ns).ok_or(Miss::NotThere(STRIKES))?;
         self.or_escape(self.press(&radio, &ns)).await?;
         let (done, ns) =
-            (self.or_escape(self.wait_for(DONE, named("button", DONE), Duration::from_secs(3))))
-                .await?;
+            (self.or_escape(self.wait_for_one(DONE, DONE, Duration::from_secs(3)))).await?;
         self.or_escape(self.press(&done, &ns)).await?;
         let ns = (self.or_escape(self.until(
             "the strikes filter closed",
@@ -1314,12 +1420,8 @@ impl Page<'_> {
         let (_, button) = symbol_button(&ns, chart)?;
         self.press(button, &ns).await?;
         self.or_escape(async {
-            self.wait_for(SEARCH, named("textbox", SEARCH), Duration::from_secs(3))
-                .await?;
-            let (class, ns) = self
-                .wait_for(FUTURES, named("button", FUTURES), Duration::from_secs(3))
-                .await?;
-            self.press(&class, &ns).await?;
+            self.press_class(FUTURES).await?;
+            self.focus_search().await?;
             self.key(Key::SelectAll).await?;
             self.type_text(&typed).await?;
             visible().then_some(()).ok_or(Miss::NotThere(VISIBLE))
@@ -1404,8 +1506,7 @@ impl Page<'_> {
         visible: impl Fn() -> bool,
     ) -> Result<Node, Miss> {
         self.or_escape(async {
-            self.wait_for(SEARCH, named("textbox", SEARCH), Duration::from_secs(3))
-                .await?;
+            self.focus_search().await?;
             self.key(Key::SelectAll).await?;
             self.type_text(typed).await?;
             let row = self.lone_row(sym, searched(sym)).await?;
@@ -1570,7 +1671,8 @@ fn compared<'n>(nodes: &'n [Node], chart: usize, sym: &str) -> Option<(&'n Node,
 }
 
 /// The button named `name` (`Remove Comparison`) of `entry` in the widget `widget`: the smallest container holding
-/// both lies inside the widget and holds no other such button and no other ticker, so another entry's is never taken.
+/// both lies inside the widget and holds no other such button and no other row ([`row_named`]), so another entry's is
+/// never taken.
 fn remover<'n>(nodes: &'n [Node], entry: &Node, widget: &[String], name: &str) -> Option<&'n Node> {
     let b: Vec<&Node> = nodes.iter().filter(|n| n.role == "button").collect();
     (b.iter().copied()).find(|r| {
@@ -1586,8 +1688,13 @@ fn remover<'n>(nodes: &'n [Node], entry: &Node, widget: &[String], name: &str) -
         r.name == name
             && shared > widget.len()
             && inside(&|n| n.name == name) == 1
-            && inside(&|n| ticker(&n.name)) == 1
+            && inside(&|n| row_named(&n.name)) == 1
     })
+}
+
+/// Whether `name` reads as a row's: a ticker, alone or before a space and its description.
+fn row_named(name: &str) -> bool {
+    ticker(name.split_once(' ').map_or(name, |(t, _)| t))
 }
 
 #[cfg(test)]
@@ -1601,7 +1708,8 @@ pub(crate) mod tests {
     const LINK: i64 = 10;
     const SYMBOL: i64 = 11;
     const INTERVAL: i64 = 12;
-    /// A node inside every control's subtree: the hit test's answer when the control is on top.
+    /// A node inside every control's subtree: the hit test's answer when the control is on top. One more is the node
+    /// between them.
     pub(crate) const INNER: i64 = 1000;
     /// A hover tooltip, and the node inside it a hit test answers when it covers a control.
     const TIP: i64 = 20;
@@ -1614,6 +1722,15 @@ pub(crate) mod tests {
             name: name.into(),
             backend,
             path: Vec::new(),
+            focused: false,
+        }
+    }
+
+    /// The symbol search's textbox, focused as Legend opens it.
+    pub(crate) fn search_box(backend: i64) -> Node {
+        Node {
+            focused: true,
+            ..node("textbox", SEARCH, backend)
         }
     }
 
@@ -1674,6 +1791,7 @@ pub(crate) mod tests {
                 "nodeId": n.id, "ignored": false, "backendDOMNodeId": n.backend,
                 "parentId": n.path.last(),
                 "role": {"type": "role", "value": n.role}, "name": {"type": "computedString", "value": n.name},
+                "properties": [{"name": "focused", "value": {"type": "booleanOrUndefined", "value": n.focused}}],
             }));
         }
         json!({"nodes": out})
@@ -1716,7 +1834,7 @@ pub(crate) mod tests {
                         INNER
                     };
                     json!({"node": {"backendNodeId": p["backendNodeId"],
-                        "children": [{"backendNodeId": child}]}})
+                        "children": [{"backendNodeId": child + 1, "children": [{"backendNodeId": child}]}]}})
                 }
                 "DOM.getNodeForLocation" => json!({"backendNodeId": (self.hit)(sent)}),
                 _ => return None,
@@ -1894,6 +2012,21 @@ pub(crate) mod tests {
         assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
     }
 
+    /// A listed control whose hit lands on, or under, a node a never word names is not clicked.
+    #[tokio::test(start_paused = true)]
+    async fn a_hit_on_or_under_a_never_name_is_refused() {
+        for (backend, name) in [(INNER, "Buy"), (INNER + 1, "Place order")] {
+            let (cdp, log) = rig(Look::of(move |_| vec![node("button", name, backend)])).await;
+            let n = node("button", ADD_CHART, 5);
+            assert_eq!(
+                page(&cdp).press(&n, std::slice::from_ref(&n)).await,
+                Err(Miss::Refused),
+                "{name}"
+            );
+            assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
+        }
+    }
+
     /// A press whose hit test lands in a hover tooltip until the mouse moves to the viewport's corner.
     fn tooltip_until_moved() -> Look {
         let mut look = Look::of(|_| vec![node("tooltip", "Change symbol", TIP)]);
@@ -1988,6 +2121,7 @@ pub(crate) mod tests {
                 "Page.getLayoutMetrics",
                 "DOM.describeNode",
                 "DOM.getNodeForLocation",
+                "Accessibility.getFullAXTree",
                 "Input.dispatchMouseEvent",
                 "Input.dispatchMouseEvent",
                 "Input.dispatchMouseEvent",
@@ -2004,7 +2138,7 @@ pub(crate) mod tests {
                 json!({"type": "mouseReleased", "x": 20.0, "y": 30.0, "button": "left", "buttons": 0, "clickCount": 1}),
             ]
         );
-        let at: Vec<Instant> = log.lock().unwrap()[4..].iter().map(|(t, _)| *t).collect();
+        let at: Vec<Instant> = log.lock().unwrap()[5..].iter().map(|(t, _)| *t).collect();
         assert_eq!(at[1] - at[0], Duration::from_millis(100));
         assert_eq!(at[2] - at[1], Duration::from_millis(80));
     }
@@ -2042,6 +2176,17 @@ pub(crate) mod tests {
         assert!(!clickable(&ns[3], &ns));
         let lower = chart(UNLINKED, "spy");
         assert!(symbol_button(&lower, 0).is_err());
+    }
+
+    #[test]
+    fn a_price_or_strike_is_never_a_ticker() {
+        for name in ["190", "189.23", "-1.25", "4/5"] {
+            assert!(!ticker(name), "{name}");
+            assert!(symbol_button(&chart(UNLINKED, name), 0).is_err(), "{name}");
+        }
+        for name in ["SPY", "BRK.B", "/MESH27", "BTC"] {
+            assert!(ticker(name), "{name}");
+        }
     }
 
     #[test]
@@ -2096,7 +2241,7 @@ pub(crate) mod tests {
             let pressed = sent.iter().any(|m| m["params"]["type"] == "mousePressed");
             let typed = sent.iter().any(|m| m["params"]["type"] == "keyDown");
             if pressed {
-                ns.push(node("textbox", SEARCH, 40));
+                ns.push(search_box(40));
                 ns.extend(classes());
             }
             if let (true, Some(row)) = (typed, row) {
@@ -2156,7 +2301,7 @@ pub(crate) mod tests {
         let look = Look::of(|sent| {
             let mut ns = chart(UNLINKED, "SPY");
             if sent.iter().any(|m| m["params"]["type"] == "mousePressed") {
-                ns.push(node("textbox", SEARCH, 40));
+                ns.push(search_box(40));
                 ns.extend(classes());
             }
             if sent.iter().any(|m| m["params"]["type"] == "keyDown") {
@@ -2297,13 +2442,104 @@ pub(crate) mod tests {
         for c in [EQUITIES, FUTURES, CRYPTO] {
             assert!(!clickable(&node("button", c, 43), &ns), "{c}");
         }
-        ns.push(node("textbox", SEARCH, 40));
+        ns.push(search_box(40));
+        for c in [EQUITIES, FUTURES, CRYPTO] {
+            assert!(
+                !clickable(&node("button", c, 43), &ns),
+                "{c}: no All, no popup"
+            );
+        }
+        ns.extend(classes());
         for c in [EQUITIES, FUTURES, CRYPTO] {
             assert!(clickable(&node("button", c, 43), &ns), "{c}");
         }
         for c in ["All", "Indexes"] {
             assert!(!clickable(&node("button", c, 42), &ns), "{c}");
         }
+    }
+
+    /// Taji's chart, then a layout tab and a list chooser named as class buttons, then the search popup once the
+    /// symbol button is pressed: its textbox (40, focused once `focused` holds of what was sent), its class buttons
+    /// (42 to 46) when `all` (else without `All`), and `/MES`'s row (41) once a character is typed.
+    fn popup(all: bool, focused: fn(&[Value]) -> bool) -> Look {
+        Look::of(move |sent| {
+            let mut ns = within(&["root", "chart"], chart(UNLINKED, "SPY"));
+            ns.extend(within(
+                &["root", "tabs"],
+                vec![node("button", FUTURES, 7), node("button", CRYPTO, 8)],
+            ));
+            if !sent.iter().any(|m| m["params"]["type"] == "mousePressed") {
+                return ns;
+            }
+            let field = Node {
+                focused: focused(sent),
+                ..node("textbox", SEARCH, 40)
+            };
+            ns.extend(within(&["root", "popup", "head"], vec![field]));
+            let classes = classes().into_iter().filter(|c| all || c.name != ALL);
+            ns.extend(within(&["root", "popup", "classes"], classes.collect()));
+            if sent.iter().any(|m| m["params"]["type"] == "keyDown") {
+                ns.extend(within(
+                    &["root", "popup", "rows"],
+                    vec![node("menuitem", "/MES Micro E-mini S&P 500", 41)],
+                ));
+            }
+            ns
+        })
+    }
+
+    /// A class button is the search popup's alone: a layout tab or a list chooser of its name, anywhere else on the
+    /// page, is never pressed, and with no popup to scope it nothing is.
+    #[tokio::test(start_paused = true)]
+    async fn a_class_button_is_taken_inside_the_search_popup_alone() {
+        let (cdp, log) = rig(popup(true, |_| true)).await;
+        page(&cdp).steer(0, "/MES", || true).await.unwrap();
+        assert_eq!(pressed(&log), [SYMBOL, 44, 41], "the popup's Futures");
+
+        let (cdp, log) = rig(popup(true, |_| true)).await;
+        page(&cdp).type_futures(0, "mes", || true).await.unwrap();
+        assert_eq!(pressed(&log), [SYMBOL, 44]);
+        let ns = page(&cdp).nodes().await.unwrap();
+        for b in [7, 8] {
+            let tab = ns.iter().find(|n| n.backend == b).unwrap();
+            assert!(!clickable(tab, &ns), "{}", tab.name);
+        }
+
+        let (cdp, log) = rig(popup(false, |_| true)).await;
+        assert!(page(&cdp).steer(0, "/MES", || true).await.is_err());
+        assert_eq!(pressed(&log), [SYMBOL], "no class pressed");
+    }
+
+    /// Nothing is typed into a search box without its focus: one unfocused is pressed once, typed into once focused,
+    /// and left with nothing typed when it stays unfocused.
+    #[tokio::test(start_paused = true)]
+    async fn a_search_is_typed_into_only_once_focused() {
+        let pressed_box = |sent: &[Value]| {
+            (sent.iter())
+                .any(|m| m["method"] == "DOM.getBoxModel" && m["params"]["backendNodeId"] == 40)
+        };
+        let (cdp, log) = rig(popup(true, pressed_box)).await;
+        page(&cdp).steer(0, "/MES", || true).await.unwrap();
+        assert_eq!(
+            pressed(&log),
+            [SYMBOL, 40, 44, 41],
+            "the box, then Futures and the row"
+        );
+
+        let (cdp, log) = rig(popup(true, |_| false)).await;
+        assert!(page(&cdp).steer(0, "/MES", || true).await.is_err());
+        assert_eq!(pressed(&log), [SYMBOL, 40]);
+        assert!(
+            keys(&log).iter().all(|(t, _)| t != "keyDown"),
+            "nothing typed"
+        );
+
+        let (cdp, log) = rig(popup(true, |_| false)).await;
+        assert!(page(&cdp).type_futures(0, "mes", || true).await.is_err());
+        assert!(
+            keys(&log).iter().all(|(t, _)| t != "keyDown"),
+            "nothing typed"
+        );
     }
 
     /// The pressed count of mouse presses sent.
@@ -2338,7 +2574,7 @@ pub(crate) mod tests {
             ns.push(node("menuitem", ADD_SYMBOL, 31));
         }
         if pressed >= 2 {
-            ns.push(node("textbox", SEARCH, 40));
+            ns.push(search_box(40));
             ns.extend(classes());
         }
         ns
@@ -3032,7 +3268,7 @@ pub(crate) mod tests {
         }
         ns.extend(within(&["root", "chain", "body"], body));
         if search {
-            ns.push(node("textbox", SEARCH, 90));
+            ns.push(search_box(90));
             ns.extend((classes().iter()).map(|c| node("button", &c.name, c.backend + 50)));
             if !typed.is_empty() {
                 let row = format!("{} Example", typed.to_ascii_uppercase());
@@ -3273,6 +3509,33 @@ pub(crate) mod tests {
         assert_eq!(page(&cdp).insert_text("Taji\n").await, Err(Miss::Refused));
     }
 
+    /// A layout tab or `Done` whose name another button shares is never clicked.
+    #[tokio::test(start_paused = true)]
+    async fn a_name_two_buttons_share_is_not_clicked() {
+        let twice = Look::of(|sent| {
+            let mut ns = (renaming().tree)(sent);
+            ns.push(node("button", "Untitled layout 2", 8));
+            ns
+        });
+        let (cdp, log) = rig(twice).await;
+        assert_eq!(
+            page(&cdp).rename_layout("Untitled layout 2", "Taji").await,
+            Err(Miss::Refused)
+        );
+        assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
+
+        let done_twice = Look::of(|sent| {
+            let mut ns = (chain_build().tree)(sent);
+            if ns.iter().any(named("button", DONE)) {
+                ns.push(node("button", DONE, 65));
+            }
+            ns
+        });
+        let (cdp, log) = rig(done_twice).await;
+        assert_eq!(page(&cdp).add_chain().await, Err(Miss::Refused));
+        assert_eq!(pressed(&log), [5, 6, 40, 9, 43, 63], "never Done");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_double_click_takes_only_the_tab_named_as_listed_and_never_one_naming_delete() {
         let (cdp, log) = rig(renaming()).await;
@@ -3445,7 +3708,7 @@ pub(crate) mod tests {
                 ns.push(node("menuitem", UNLINK, 9));
             }
             if presses > unlinking {
-                ns.push(node("textbox", SEARCH, 90));
+                ns.push(search_box(90));
                 ns.extend(
                     classes()
                         .iter()
@@ -3550,7 +3813,7 @@ pub(crate) mod tests {
                 }
             }
             if pressed.contains(&61) && !pressed.contains(&80) {
-                ns.push(node("textbox", SEARCH, 40));
+                ns.push(search_box(40));
                 ns.extend(classes());
                 if pressed.contains(&44) {
                     ns.push(node("menuitem", "/MNQ Micro E-mini Nasdaq-100", 80));
@@ -3563,6 +3826,42 @@ pub(crate) mod tests {
             }
             ns
         })
+    }
+
+    /// A future's row that reads its root and description is hovered and removed through its own remove.
+    #[tokio::test(start_paused = true)]
+    async fn a_futures_row_named_with_its_description_is_removed() {
+        let look = Look::of(|sent| {
+            let mut ns = within(&["root", "chart"], chart(UNLINKED, "/MESH27"));
+            ns.extend(within(
+                &["root", "wf", "head"],
+                vec![
+                    node("button", FUTURES_LIST, 60),
+                    node("button", ADD_SYMBOL, 61),
+                ],
+            ));
+            if presses_in(sent) == 0 {
+                let mut row = vec![node("button", "/MNQ Micro E-mini Nasdaq-100", 70)];
+                if sent.iter().any(|m| m["params"]["type"] == "mouseMoved") {
+                    row.push(node("button", REMOVE_ROW, 71));
+                }
+                ns.extend(within(&["root", "wf", "rows", "mnq"], row));
+                ns.extend(within(
+                    &["root", "wf", "rows", "mes"],
+                    vec![node("button", "/MES Micro E-mini S&P 500", 72)],
+                ));
+            }
+            ns
+        });
+        let (cdp, log) = rig(look).await;
+        page(&cdp).remove_row("/MNQ").await.unwrap();
+        assert_eq!(boxed(&log), [70, 71], "its row hovered, its remove pressed");
+    }
+
+    fn presses_in(sent: &[Value]) -> usize {
+        (sent.iter())
+            .filter(|m| m["params"]["type"] == "mousePressed")
+            .count()
     }
 
     fn boxed(log: &Log) -> Vec<i64> {

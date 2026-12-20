@@ -153,7 +153,7 @@ fn key_ok(params: &Value) -> bool {
     let mut chars = key.chars();
     let single = matches!((chars.next(), chars.next()),
         (Some(c), None) if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '/' | '.' | ' '));
-    modifiers == 0 && (single || matches!(key, "Enter" | "Escape" | "Backspace"))
+    modifiers == 0 && (single || matches!(key, "Enter" | "Escape"))
 }
 
 /// Text put in a field with no key event, so no hotkey: letters, digits and spaces, at most 32.
@@ -1008,10 +1008,12 @@ mod tests {
             cdp.call(Method::InputDispatchKeyEvent, key(json!("A")), None)
                 .await,
         );
-        refused(
-            cdp.call(Method::InputDispatchKeyEvent, key(json!("Tab")), None)
-                .await,
-        );
+        for k in ["Tab", "Backspace"] {
+            refused(
+                cdp.call(Method::InputDispatchKeyEvent, key(json!(k)), None)
+                    .await,
+            );
+        }
         refused(
             cdp.call(Method::InputDispatchKeyEvent, key(json!("ab")), None)
                 .await,
@@ -1076,7 +1078,6 @@ mod tests {
             json!({"key": " "}),
             json!({"key": "Enter"}),
             json!({"key": "Escape"}),
-            json!({"key": "Backspace"}),
             json!({"key": "a", "commands": ["selectAll"], "modifiers": select_all}),
         ] {
             let call = cdp.call(Method::InputDispatchKeyEvent, p, None);

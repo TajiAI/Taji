@@ -3386,9 +3386,11 @@ pub(crate) mod tests {
                 of(15, "textbox", "Search symbols"),
                 of(16, "menuitem", row),
             ]);
+            let field = nodes.len() - 2;
+            nodes[field]["properties"] = json!([{"name": "focused", "value": {"type": "booleanOrUndefined", "value": true}}]);
             nodes.extend(
                 (17..)
-                    .zip(["Equities", "Futures", "Crypto"])
+                    .zip(["All", "Equities", "Futures", "Crypto"])
                     .map(|(i, c)| node(i, c)),
             );
         }
@@ -5852,12 +5854,12 @@ pub(crate) mod tests {
 
     /// Taji's page with its unlinked chart (on `SPY`) and asset insights widget: a press of either's symbol button (11,
     /// 81) opens the search, its classes and, once typed, every [`LISTED`] row; a row's click puts the chart on it when
-    /// the chart's search is open, and closes the search, as Escape does. When `fickle`, someone puts the chart back on `SPY` after one tree read.
+    /// the chart's search is open, and closes the search, as Escape does. When `fickle`, someone puts the chart back on `SPY` after one tree read past the row's press.
     fn insights_page(fickle: bool) -> legend::tests::Look {
-        use legend::tests::{node, snapshotted};
+        use legend::tests::{node, search_box, snapshotted};
         legend::tests::Look::of(move |sent| {
             let (mut chart, mut open, mut typed) = ("SPY".to_string(), None, String::new());
-            let mut reads = 0;
+            let (mut reads, mut row) = (0, false);
             for m in sent {
                 let p = &m["params"];
                 match (m["method"].as_str(), p["type"].as_str(), p["key"].as_str()) {
@@ -5866,12 +5868,13 @@ pub(crate) mod tests {
                         Some(b @ (11 | 81)) => (open, typed) = (Some(b), String::new()),
                         Some(b) if b >= ROW0 => {
                             if open == Some(11) {
-                                (chart, reads) = (LISTED[(b - ROW0) as usize].to_string(), 0);
+                                (chart, row) = (LISTED[(b - ROW0) as usize].to_string(), true);
                             }
                             open = None;
                         }
                         _ => {}
                     },
+                    (_, Some("mousePressed"), _) if row => (reads, row) = (0, false),
                     (_, Some("rawKeyDown"), Some("Escape")) => open = None,
                     (_, Some("keyDown"), Some(key)) => typed.push_str(key),
                     _ => {}
@@ -5885,7 +5888,7 @@ pub(crate) mod tests {
                 n.name.clone_from(&chart);
             }
             if open.is_some() {
-                ns.push(node("textbox", "Search symbols", 90));
+                ns.push(search_box(90));
                 let classes = ["All", "Equities", "Futures", "Crypto", "Indexes"];
                 ns.extend((classes.iter().zip(92..)).map(|(c, b)| node("button", c, b)));
                 if !typed.is_empty() {
