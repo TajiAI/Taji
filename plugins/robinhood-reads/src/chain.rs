@@ -7,6 +7,7 @@ use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use taji_plugin::Cx;
 use taji_plugin::vendor::brokerage::chain::{ChainRow, Expiry};
+use taji_plugin::vendor::brokerage::facts::Settlement;
 use taji_plugin::vendor::brokerage::intent::occ_symbol;
 use taji_plugin::vendor::brokerage::traits::Raw;
 use taji_plugin::vendor::brokerage::{InstrumentClass, OptionRight, ProviderId};
@@ -236,9 +237,18 @@ pub fn contract_row(underlying: &str, c: &Value) -> Option<ChainRow> {
     row.facts.multiplier = px::from_json(&c["multiplier"]);
     row.facts.ticks = market::min_ticks(&c["min_ticks"]);
     row.facts.spread_ticks = market::min_ticks(&c["min_ticks_multileg"]);
+    row.facts.settlement = c["settle_on_open"].as_bool().map(|on_open| {
+        if on_open {
+            Settlement::Am
+        } else {
+            Settlement::Pm
+        }
+    });
     row.tradable = c["tradability"].as_str().map(|t| t == "tradable");
     row.bid = px::from_json(&c["bid"]);
     row.ask = px::from_json(&c["ask"]);
+    row.bid_size = products::count(&c["bid_size"]).ok()?;
+    row.ask_size = products::count(&c["ask_size"]).ok()?;
     if row.bid.is_some() || row.ask.is_some() {
         row.ts = c["ts_utc"]
             .as_i64()
