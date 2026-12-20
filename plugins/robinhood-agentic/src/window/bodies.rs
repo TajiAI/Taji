@@ -1,11 +1,13 @@
 //! What Legend's page loaded with a symbol it shows, read off the tap's kept bodies (RH7 X3): an equity's instrument
 //! row, borrow and short-sale restriction, each received within 5 minutes, and the front contract of the future the
-//! chart shows: its exchange off the page's dxLink spelling (`/MESH27:XCME`), its roll row and its sessions. A symbol the
-//! page has not loaded is refused for that ask alone ([`not_loaded`]); nothing here steers. The futures search
-//! ([`Shared::futures_search`]) is the one ask that types: it queues for the ready loop, which does.
+//! chart shows: its exchange off the page's dxLink spelling (`/MESH27:XCME`), its roll row and its sessions, each received
+//! on the current CME trading day ([`futures_day`]). A symbol the page has not loaded is refused for that ask alone
+//! ([`not_loaded`]); nothing here steers. The futures search ([`Shared::futures_search`]) is the one ask that types: it
+//! queues for the ready loop, which does.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{Value, json};
+use taji_plugin::vendor::ticks;
 
 use tokio::sync::oneshot;
 use tokio::time::timeout;
@@ -34,8 +36,8 @@ pub(crate) struct Front {
 }
 
 impl Shared {
-    /// Each body kept under `prefix`, newest first, received within `within` ms where given; refused while not ready.
-    fn kept(&self, prefix: &str, within: Option<u64>) -> Result<Vec<Value>, String> {
+    /// Each body kept under `prefix`, newest first, whose age in ms is `fresh`; refused while not ready.
+    fn kept(&self, prefix: &str, fresh: impl Fn(u64) -> bool) -> Result<Vec<Value>, String> {
         let life = (locked(&self.snapshots).as_ref())
             .and_then(|(_, life)| life.upgrade())
             .filter(|_| self.ready())
@@ -43,7 +45,7 @@ impl Shared {
         let now = life.now_ms();
         let tap = locked(&life.tap);
         let mut kept: Vec<(u64, Value)> = (tap.kept(prefix))
-            .filter(|(_, at)| within.is_none_or(|within| now.saturating_sub(*at) < within))
+            .filter(|(_, at)| fresh(now.saturating_sub(*at)))
             .filter_map(|(body, at)| Some((at, serde_json::from_str(body).ok()?)))
             .collect();
         kept.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
@@ -52,7 +54,7 @@ impl Shared {
 
     /// The equity `symbol`'s row of the newest instruments body the page loaded within 5 minutes.
     pub(crate) fn equity_instrument(&self, symbol: &str) -> Result<Value, String> {
-        (self.kept(tap::INSTRUMENTS, Some(LOADED_MS))?.iter())
+        (self.kept(tap::INSTRUMENTS, within_loaded)?.iter())
             .find_map(|body| instrument_row(body, symbol).cloned())
             .ok_or_else(|| not_loaded(symbol))
     }
@@ -60,14 +62,14 @@ impl Shared {
     /// The equity `symbol`'s shorting body the page loaded within 5 minutes.
     pub(crate) fn shorting(&self, symbol: &str) -> Result<Value, String> {
         let id = self.equity_instrument(symbol)?["id"].clone();
-        (self.kept(tap::SHORTING, Some(LOADED_MS))?.into_iter())
+        (self.kept(tap::SHORTING, within_loaded)?.into_iter())
             .find(|body| !id.is_null() && body["instrument_id"] == id)
             .ok_or_else(|| not_loaded(symbol))
     }
 
     /// The equity `symbol`'s short-sale restriction row the page loaded within 5 minutes.
     pub(crate) fn ssr(&self, symbol: &str) -> Result<Value, String> {
-        (self.kept(tap::SSR, Some(LOADED_MS))?.iter())
+        (self.kept(tap::SSR, within_loaded)?.iter())
             .find_map(|body| ssr_row(body, symbol).cloned())
             .ok_or_else(|| not_loaded(symbol))
     }
@@ -117,8 +119,8 @@ impl Shared {
         Ok(search_rows(&body, &spelled))
     }
 
-    /// The front contract the chart shows for `root` (`/MES`), with its exchange, roll and sessions where the page
-    /// loaded them; `None` for any other future, or while not ready.
+    /// The front contract the chart shows for `root` (`/MES`), with its exchange, and its roll and sessions where the
+    /// page loaded them on the current trading day; `None` for any other future, or while not ready.
     pub(crate) fn front(&self, root: &str) -> Option<Front> {
         let contract = self.front_contract(root)?;
         let life = locked(&self.snapshots).as_ref()?.1.upgrade()?;
@@ -128,10 +130,12 @@ impl Shared {
             &contract,
             root,
         );
-        let roll = (self.kept(tap::ROLLS, None).ok()?.iter())
+        let now = ticks::now_ns() / 1_000_000;
+        let today = |age: u64| on_the_day(age, now);
+        let roll = (self.kept(tap::ROLLS, today).ok()?.iter())
             .find_map(|body| roll_row(body, &contract).cloned());
         let sessions = roll.as_ref().and_then(|roll| {
-            let kept = self.kept(tap::SESSIONS, None).ok()?;
+            let kept = self.kept(tap::SESSIONS, today).ok()?;
             (kept.iter())
                 .find(|body| body["futuresContractId"] == roll["futuresContractId"])
                 .and_then(session_hours)
@@ -143,6 +147,30 @@ impl Shared {
             contract,
         })
     }
+}
+
+fn within_loaded(age: u64) -> bool {
+    age < LOADED_MS
+}
+
+/// The CME trading day of the instant `ms` (UTC): its New York date, the next from 18:00 New York, when a session opens.
+fn futures_day(ms: i64) -> Option<jiff::civil::Date> {
+    let at = jiff::Timestamp::from_millisecond(ms)
+        .ok()?
+        .in_tz("America/New_York")
+        .ok()?;
+    match at.hour() >= 18 {
+        true => at.date().tomorrow().ok(),
+        false => Some(at.date()),
+    }
+}
+
+/// Whether a body `age` ms old at `now` (UTC ms) was received on `now`'s trading day ([`futures_day`]): a session's
+/// hours and a roll row are a day's.
+fn on_the_day(age: u64, now: i64) -> bool {
+    let today = futures_day(now);
+    today.is_some()
+        && futures_day(now.saturating_sub(i64::try_from(age).unwrap_or(i64::MAX))) == today
 }
 
 /// A futures search body's listings (`{results: [{content: {content_type, data: [{item: {display_symbol,
@@ -410,6 +438,38 @@ mod tests {
             Some("20261220:2300-20261221:2100;20261221:2115-20261221:2200")
         );
         assert_eq!(session_hours(&json!({"sessions": []})), None);
+    }
+
+    /// A future's roll and sessions bodies serve the CME trading day they were loaded on, which opens at 18:00 New York.
+    #[test]
+    fn a_futures_body_serves_the_trading_day_it_was_loaded_on() {
+        let ms = |at: &str| at.parse::<jiff::Timestamp>().unwrap().as_millisecond();
+        let day = |at: &str| futures_day(ms(at)).map(|d| d.to_string());
+        assert_eq!(day("2026-12-21T22:59:00Z").as_deref(), Some("2026-12-21"));
+        assert_eq!(
+            day("2026-12-21T23:00:00Z").as_deref(),
+            Some("2026-12-22"),
+            "18:00 New York"
+        );
+        assert_eq!(
+            day("2026-07-21T22:00:00Z").as_deref(),
+            Some("2026-07-22"),
+            "summer time"
+        );
+        let hour = 3_600_000;
+        let now = ms("2026-12-21T20:00:00Z");
+        assert!(on_the_day(0, now));
+        assert!(on_the_day(5 * hour, now), "loaded 10:00 New York");
+        assert!(
+            on_the_day(18 * hour, now),
+            "loaded 21:00 New York the evening before: this session"
+        );
+        assert!(!on_the_day(24 * hour, now), "loaded the day before");
+        assert!(!on_the_day(48 * hour, now));
+        assert!(
+            !on_the_day(2 * hour, ms("2026-12-21T23:30:00Z")),
+            "the session rolled since"
+        );
     }
 
     /// RH7's body reads through the source, over the fake page on a paused clock: a ready window whose chart holds

@@ -493,17 +493,15 @@ fn body_key(url: &str) -> Option<(&'static str, String)> {
         let query = unescaped(param("query")?);
         return (futures && !query.is_empty()).then_some((SEARCH, query));
     }
+    if host == "api.robinhood.com" && path.starts_with(EARNINGS) {
+        // The query names the instrument by its id or by its url, percent-encoded or not.
+        let instrument = unescaped(param("instrument")?);
+        let id = instrument.trim_end_matches('/').rsplit('/').next()?;
+        return (!id.is_empty()).then(|| (EARNINGS, id.to_string()));
+    }
     let (prefix, id) = match host {
         "dora.robinhood.com" if path.starts_with(FEED) => (FEED, segment(FEED)?),
         "api.robinhood.com" => match path {
-            // The query names the instrument by its id or by its url.
-            p if p.starts_with(EARNINGS) => (
-                EARNINGS,
-                param("instrument")?
-                    .trim_end_matches('/')
-                    .rsplit('/')
-                    .next()?,
-            ),
             p if p.starts_with(FOREX) => (FOREX, segment(FOREX)?),
             INSTRUMENTS => (INSTRUMENTS, param("ids")?),
             SSR => (SSR, param("ids")?),
@@ -1213,6 +1211,18 @@ mod tests {
                 "E2",
                 format!(
                     "https://api.robinhood.com/marketdata/earnings/?range=1y&instrument=https://api.robinhood.com/instruments/{ID}/"
+                ),
+            ),
+            (
+                "E3",
+                format!(
+                    "https://api.robinhood.com/marketdata/earnings/?instrument=https%3A%2F%2Fapi.robinhood.com%2Finstruments%2F{ID}%2F&range=1y"
+                ),
+            ),
+            (
+                "E4",
+                format!(
+                    "https://api.robinhood.com/marketdata/earnings/?instrument=%2Finstruments%2F{ID}%2f"
                 ),
             ),
         ] {

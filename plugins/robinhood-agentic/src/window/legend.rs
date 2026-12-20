@@ -466,21 +466,26 @@ fn choosers(nodes: &[Node]) -> Vec<&Node> {
         .collect()
 }
 
-/// The list chooser of a watchlist widget that fell off `list` (E23: to the person's newest list): a chooser
-/// ([`choosers`]) named for another list on the account (`lists`), never a ticker (a row), a link colour, a control
-/// Taji presses or Taji's futures list; the first of those so named, or, for Taji's other list, one of exactly two
-/// choosers, the other its own widget's. `None` unless exactly one such name.
+/// Whether the chooser `n` ([`choosers`]) is named for a list on the account (`lists`), never a ticker (a row), a link
+/// colour, a control Taji presses or a never word.
+fn names_a_list(n: &Node, lists: &[String]) -> bool {
+    lists.contains(&n.name)
+        && !never(n)
+        && !ticker(&n.name)
+        && !LINKS.contains(&n.name.as_str())
+        && !BUTTONS.contains(&n.name.as_str())
+}
+
+/// The list chooser of a watchlist widget that fell off `list` (E23: to the person's newest list): a chooser named for
+/// another list on the account ([`names_a_list`]), not Taji's futures list; the first of those so named, or, for Taji's
+/// other list, one of exactly two choosers, the other its own widget's. `None` unless exactly one such name.
 pub(crate) fn fallen<'n>(nodes: &'n [Node], list: &str, lists: &[String]) -> Option<&'n Node> {
     let all = choosers(nodes);
     let named = |name: &str| all.iter().filter(|n| n.name == name).count();
     let mut choosers = (all.iter().copied()).filter(|n| {
         n.name != list
-            && !never(n)
-            && !ticker(&n.name)
-            && !LINKS.contains(&n.name.as_str())
-            && !BUTTONS.contains(&n.name.as_str())
             && n.name != FUTURES_LIST
-            && lists.contains(&n.name)
+            && names_a_list(n, lists)
             && (!NAMES.contains(&n.name.as_str()) || named(&n.name) == 2)
     });
     let first = choosers.next()?;
@@ -494,12 +499,20 @@ fn never(n: &Node) -> bool {
 
 /// Whether `n` may be clicked: on the closed list and off the never list.
 pub(crate) fn clickable(n: &Node, nodes: &[Node]) -> bool {
+    clickable_with(n, nodes, &[])
+}
+
+/// As [`clickable`], `lists` the account's list names, which put a watchlist widget's list chooser named for one on
+/// the closed list ([`names_a_list`]).
+fn clickable_with(n: &Node, nodes: &[Node], lists: &[String]) -> bool {
     if never(n) {
         return false;
     }
     match n.role.as_str() {
         "button" => {
             BUTTONS.contains(&n.name.as_str())
+                || (names_a_list(n, lists)
+                    && choosers(nodes).iter().any(|c| c.backend == n.backend))
                 || symbol_buttons(nodes)
                     .iter()
                     .any(|(_, s)| s.backend == n.backend)
@@ -1253,7 +1266,8 @@ impl Page<'_> {
     pub(crate) async fn repick(&self, list: &str, lists: &[String]) -> Result<(), Miss> {
         let ns = self.nodes().await?;
         let chooser = fallen(&ns, list, lists).ok_or(Miss::NotThere(CHOOSER))?;
-        self.click(chooser, true).await?;
+        self.click(chooser, clickable_with(chooser, &ns, lists))
+            .await?;
         let (item, ns) = (self.or_escape(self.wait_for(
             LIST_ITEM,
             named("menuitemradio", list),
@@ -1266,8 +1280,9 @@ impl Page<'_> {
             .map(drop)
     }
 
-    /// Switches the unlinked chart `chart` to `sym`, up to Enter: pressed only once Legend lists the symbol's row and
-    /// `visible()` holds after it; otherwise Escape and a miss. The caller confirms the switch through the tap.
+    /// Switches the unlinked chart `chart` to `sym`: its symbol button, the search, then `sym`'s row clicked once
+    /// listed and `visible()` holds after it, never Enter, which loads the row Legend highlights (`FA` for `F`);
+    /// otherwise Escape and a miss. The caller confirms the switch through the tap.
     pub(crate) async fn steer(
         &self,
         chart: usize,
@@ -1279,8 +1294,9 @@ impl Page<'_> {
         check(&ns, chart)?;
         let (_, button) = symbol_button(&ns, chart)?;
         self.press(button, &ns).await?;
-        self.searched_row(sym, &typed, visible).await?;
-        self.key(Key::Enter).await
+        let row = self.searched_row(sym, &typed, visible).await?;
+        // A search row for `sym` alone, which no closed name can list.
+        self.or_escape(self.click(&row, true)).await
     }
 
     /// Types the futures search `word` into the unlinked chart `chart`'s symbol search: its symbol button, the
@@ -2091,7 +2107,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_steer_presses_enter_only_with_the_row_listed_and_the_page_visible() {
+    async fn a_steer_clicks_the_row_only_when_listed_and_the_page_visible() {
         let typed: Vec<(String, String)> = ["rawKeyDown", "keyUp"]
             .iter()
             .map(|t| (t.to_string(), "a".to_string()))
@@ -2102,36 +2118,62 @@ pub(crate) mod tests {
                 ]
             }))
             .collect();
-        let then = |k: &str| {
+        let escaped = {
             let mut v = typed.clone();
-            v.push((
-                if k == "Enter" {
-                    "keyDown"
-                } else {
-                    "rawKeyDown"
-                }
-                .into(),
-                k.into(),
-            ));
-            v.push(("keyUp".into(), k.into()));
+            v.extend([
+                ("rawKeyDown".into(), "Escape".into()),
+                ("keyUp".into(), "Escape".into()),
+            ]);
             v
         };
 
         let (cdp, log) = rig(search(false)).await;
         let r = page(&cdp).steer(0, "AAPL", || true).await;
         assert_eq!(r, Err(Miss::NotThere("the symbol's row")));
-        assert_eq!(keys(&log), then("Escape"));
+        assert_eq!(keys(&log), escaped);
 
         let (cdp, log) = rig(search(true)).await;
         let r = page(&cdp).steer(0, "AAPL", || false).await;
         assert_eq!(r, Err(Miss::NotThere("a visible page")));
-        assert_eq!(keys(&log), then("Escape"));
+        assert_eq!(keys(&log), escaped);
 
         let (cdp, log) = rig(search(true)).await;
         page(&cdp).steer(0, "AAPL", || true).await.unwrap();
-        assert_eq!(keys(&log), then("Enter"));
-        let enter = of(&log, "Input.dispatchKeyEvent")[typed.len()].clone();
-        assert_eq!(enter["text"], "\r");
+        assert_eq!(keys(&log), typed, "no Enter");
+        let boxed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
+            .map(|p| p["backendNodeId"].clone())
+            .collect();
+        assert_eq!(
+            boxed,
+            [json!(SYMBOL), json!(43), json!(41)],
+            "the button, Equities, the row"
+        );
+    }
+
+    /// Legend highlights its first row, `FA` for a search of `F`: the steer clicks `F`'s own row, never Enter.
+    #[tokio::test(start_paused = true)]
+    async fn a_steer_takes_the_named_row_not_the_highlighted_one() {
+        let look = Look::of(|sent| {
+            let mut ns = chart(UNLINKED, "SPY");
+            if sent.iter().any(|m| m["params"]["type"] == "mousePressed") {
+                ns.push(node("textbox", SEARCH, 40));
+                ns.extend(classes());
+            }
+            if sent.iter().any(|m| m["params"]["type"] == "keyDown") {
+                ns.push(node("menuitem", "FA Fabrinet", 60));
+                ns.push(node("menuitem", "F Ford Motor", 61));
+            }
+            ns
+        });
+        let (cdp, log) = rig(look).await;
+        page(&cdp).steer(0, "F", || true).await.unwrap();
+        assert!(
+            keys(&log).iter().all(|(_, k)| k != "Enter"),
+            "{:?}",
+            keys(&log)
+        );
+        let last = of(&log, "DOM.getBoxModel").last().unwrap()["backendNodeId"].clone();
+        assert_eq!(last, json!(61));
     }
 
     #[tokio::test(start_paused = true)]
@@ -2146,10 +2188,8 @@ pub(crate) mod tests {
                 .into_iter()
                 .filter(|(t, _)| t == "keyDown")
                 .map(|(_, k)| k)
-                .filter(|k| k != "Enter")
                 .collect();
             assert_eq!(downs, typed, "{want}");
-            assert_eq!(keys(&log).last().unwrap().1, "Enter", "{want}");
         }
         let (cdp, _) = rig(listing(Some("BTCUSD Bitcoin USD"))).await;
         assert_eq!(
@@ -2598,6 +2638,30 @@ pub(crate) mod tests {
         assert!(!clickable(&ns[8], &ns) && !clickable(&ns[5], &ns));
         assert!(clickable(&node("menuitemradio", "Taji 2", 50), &ns));
         assert!(!clickable(&node("menuitemradio", "foo", 51), &ns));
+    }
+
+    /// With the account's lists, the closed list takes a watchlist widget's chooser named for one, and nothing else
+    /// so named: not a row, a link colour, a never word, or a button outside every watchlist widget.
+    #[test]
+    fn a_chooser_named_for_a_list_is_on_the_closed_list() {
+        let lists = ["Taji", "Taji 2", "foo"].map(String::from);
+        let ns = two_widgets("Taji", "foo", "MSFT");
+        assert!(clickable_with(&ns[8], &ns, &lists) && clickable_with(&ns[5], &ns, &lists));
+        assert!(!clickable_with(&ns[8], &ns, &lists[..2]), "not a list");
+        let rows = ["MSFT", "Blue", "Buy the dip"].map(String::from);
+        for (n, ns) in [
+            (7, two_widgets("Taji", "foo", "MSFT")),
+            (8, two_widgets("Taji", "Blue", "MSFT")),
+            (8, two_widgets("Taji", "Buy the dip", "MSFT")),
+        ] {
+            assert!(!clickable_with(&ns[n], &ns, &rows), "{}", ns[n].name);
+        }
+        let tabbed = tabbed(true);
+        assert_eq!(tabbed[0].name, "Taji");
+        assert!(
+            !clickable_with(&tabbed[0], &tabbed, &lists),
+            "the layout tab"
+        );
     }
 
     /// Legend's live layout: its layout tab named "Taji" outside the chart and every widget; widget A (unless

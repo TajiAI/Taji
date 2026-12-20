@@ -28,7 +28,7 @@ fn instant(v: &Value) -> Option<i64> {
 /// Each `results[].contents[]` story of a dora feed body as a `news` row, knowable when published (the feed
 /// states no update instant); a story without an id, headline or publish time is dropped. `symbols` are the
 /// instruments and assets it names, `category` its group's.
-pub(crate) fn news_rows(body: &Value, _seen: i64) -> Vec<reference::news::Row> {
+pub(crate) fn news_rows(body: &Value) -> Vec<reference::news::Row> {
     let mut out = Vec::new();
     for group in body["results"].as_array().into_iter().flatten() {
         for content in group["contents"].as_array().into_iter().flatten() {
@@ -74,7 +74,7 @@ pub(crate) fn news_rows(body: &Value, _seen: i64) -> Vec<reference::news::Row> {
 
 /// `feed` cut to its `limit` newest stories ([`news_rows`]'), a tie kept in feed order.
 pub(crate) fn keep_newest(feed: &mut Value, limit: usize) {
-    let mut rows = news_rows(feed, 0);
+    let mut rows = news_rows(feed);
     if rows.len() <= limit {
         return;
     }
@@ -167,7 +167,7 @@ mod tests {
 
     #[test]
     fn news_maps_every_story() {
-        let rows = news_rows(&feed(), 0);
+        let rows = news_rows(&feed());
         let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["s1", "s2", "s3"]);
         let a = &rows[0];
@@ -190,7 +190,7 @@ mod tests {
     fn a_limit_keeps_the_newest_stories() {
         let mut cut = feed();
         keep_newest(&mut cut, 2);
-        let ids: Vec<_> = news_rows(&cut, 0).into_iter().map(|r| r.id).collect();
+        let ids: Vec<_> = news_rows(&cut).into_iter().map(|r| r.id).collect();
         assert_eq!(ids, ["s2", "s3"]);
         let mut whole = feed();
         keep_newest(&mut whole, 3);
@@ -199,7 +199,7 @@ mod tests {
 
     #[test]
     fn news_missing_fields_are_none() {
-        let rows = news_rows(&feed(), 0);
+        let rows = news_rows(&feed());
         let b = &rows[1];
         assert_eq!(b.summary, None);
         assert_eq!(b.author, None);
@@ -218,12 +218,12 @@ mod tests {
             json!({"results": "x"}),
             json!({"results": [{"contents": 3}, 4]}),
         ] {
-            assert!(news_rows(&body, 0).is_empty());
+            assert!(news_rows(&body).is_empty());
             assert!(earnings_call(&body).is_empty());
         }
         assert_eq!(crypto_details(&json!(null)), CryptoDetails::default());
         let wrong = json!({"results": [{"contents": [{"id": 1, "data": {"title": 2, "published_at": 3}}]}]});
-        assert!(news_rows(&wrong, 0).is_empty());
+        assert!(news_rows(&wrong).is_empty());
     }
 
     fn earnings() -> Value {
