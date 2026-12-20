@@ -8,6 +8,15 @@ skill = ["SKILL.md"]
 [card]
 value = "Off-exchange prints and their levels."
 
+[details]
+text = """
+Large orders often trade away from the exchanges, in dark pools and with wholesalers, and are reported afterwards to a FINRA facility. Dark pool picks those off-exchange prints out of a stock's tape and draws each of at least $1 million as a bubble on your chart, sized by its shares, so you can see where size changed hands out of view. Not every off-exchange print is a dark-pool execution.
+
+Beside the price it docks the day's off-exchange notional by price: the longer the bar, the more dollars traded there off-exchange since the stream opened, a level price may come back to. It also keeps the off-exchange share of volume, a row a minute, for your Agent to read.
+
+It needs live stock trades that say whether each was reported off-exchange, from a linked Alpaca or Massive."""
+shots = [{ file = "ui/shot-prints.png", caption = "SPY's off-exchange blocks as bubbles over the candles, their notional by price docked at the axis" }]
+
 [process]
 run = ["taji-darkpool"]
 

@@ -7,6 +7,15 @@ taji = ">=0.4, <0.5"
 [card]
 value = "Today's moves, sector by sector."
 
+[details]
+text = """
+The Sector heatmap shows the whole market's day at a glance: every member of an index, the S&P 500 by default, as a tile, grouped by sector, sized by its weight in the index and coloured by its change today, from red at -3% through grey to green at +3%. Big tiles move the index most, so a red sector of large tiles is a weak day even if most names are up.
+
+Click a tile to set the chart's symbol to that stock. A grey tile whose change reads — has no quote yet.
+
+The members and their weights come from the index's constituents, which SSGA serves for the S&P 500 free and with no key, and each tile's change from that member's quote; the map reads them again each minute while it is shown."""
+shots = [{ file = "ui/shot-map.png", caption = "The S&P 500's members by sector, sized by index weight and coloured by the day's change" }]
+
 [grants]
 reads = ["constituents"]
 

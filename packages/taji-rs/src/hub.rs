@@ -302,6 +302,7 @@ pub struct Quote {
     pub last_ts: Option<i64>,
     pub last_exchange: Option<String>,
     pub last_conditions: Vec<String>,
+    pub volume: Option<Decimal>,
     pub prev_close: Option<Decimal>,
     pub change: Option<Decimal>,
     pub change_pct: Option<Decimal>,

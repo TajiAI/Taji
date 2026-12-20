@@ -101,6 +101,10 @@ class Suites(unittest.TestCase):
         self.assertTrue(result["workspaces"])
         self.assertEqual(result["scope"], "--workspace")
 
+    def test_the_wire_schema_runs_the_workspaces_whose_tests_read_it(self):
+        # taji-rs's hub test holds each row's fields to schema/wire.json's columns.
+        self.assertTrue(run("schema/wire.json")["workspaces"])
+
     def test_the_lockfile_toolchain_and_workflows_run_everything(self):
         for path in ("Cargo.lock", "rust-toolchain.toml", ".github/workflows/ci.yml", ".config/nextest.toml"):
             with self.subTest(path=path):

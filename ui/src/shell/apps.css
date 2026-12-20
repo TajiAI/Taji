@@ -1,5 +1,6 @@
 /* The Plugins sheet (Apps.tsx): Taji glass inset 48px over a dimmed frame, at most 1040px wide and centred, equal cards
-   in Connections' material in a grid in its scrolling body, or one card's detail in the grid's place. */
+   in Connections' material in a grid in its scrolling body, or one card's detail in the grid's place, a screenshot of it
+   pressed to full size over it. */
 .pl-scrim{position:fixed;inset:0;z-index:40;background:var(--scrim)}
 .apps.float{position:fixed;inset:var(--sp-48);z-index:41;display:flex;flex-direction:column;max-width:1040px;margin-inline:auto;box-shadow:var(--menu-shadow)}
 .pl-top{flex:none;display:flex;align-items:flex-start;justify-content:space-between;gap:var(--sp-12);padding:var(--sp-16) var(--sp-24);border-bottom:1px solid var(--hair-glass)}
@@ -42,9 +43,16 @@
 .pl-shots{display:flex;gap:var(--sp-16);margin:0;padding:0 0 var(--sp-8);list-style:none;overflow-x:auto;scroll-snap-type:x mandatory;overscroll-behavior-x:contain}
 .pl-shot{flex:none;width:min(560px,85%);scroll-snap-align:start}
 .pl-shot figure{margin:0}
+.pl-shot-open{display:block;width:100%;margin:0;padding:0;border:0;border-radius:var(--r-page-card);background:none;cursor:zoom-in}
 .pl-shot img{display:block;width:100%;aspect-ratio:16/10;object-fit:cover;border:1px solid var(--line);border-radius:var(--r-page-card);background:var(--surface-2)}
 .pl-shot img[hidden]{display:none}
 .pl-shot figcaption{margin-top:var(--sp-8);font-size:var(--fs-ui);color:var(--ink-2)}
+/* a screenshot full size over the sheet: its natural size inside the window less 48px a side, its caption and Close under it */
+.pl-view-scrim{position:fixed;inset:0;z-index:42;background:var(--scrim)}
+.pl-view.float{position:fixed;inset:var(--sp-48);z-index:43;display:flex;flex-direction:column;gap:var(--sp-12);width:fit-content;height:fit-content;margin:auto;padding:var(--sp-16);box-shadow:var(--menu-shadow)}
+.pl-view-img{display:block;max-width:calc(100vw - 2 * var(--sp-48) - 2 * var(--sp-16));max-height:calc(100dvh - 2 * var(--sp-48) - 2 * var(--sp-16) - 44px);border-radius:var(--r-page-card)}
+.pl-view-foot{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-12)}
+.pl-view-cap{margin:0;font-size:var(--fs-ui);font-weight:400;color:var(--ink-2)}
 .pl-part-name{margin:0 0 var(--sp-8);font-size:var(--fs-ui);font-weight:500;color:var(--ink)}
 .pl-para{max-width:72ch;margin:0 0 var(--sp-8);font-size:var(--fs-ui);color:var(--ink)}
 .pl-items{display:flex;flex-direction:column;gap:var(--sp-8);margin:0;padding:0;list-style:none}

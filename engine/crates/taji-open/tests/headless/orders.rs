@@ -282,8 +282,9 @@ fn reprice() {
         &json!({"price": "51"}),
     );
     assert_eq!(code, 202, "{said}");
-    let row = kernel.order(&id, true, |row| row["price_now"] == "51");
-    assert_eq!(row["answer"], "REPRICED 51.00", "{row}");
+    // The receipt is written after the replace's ack moves `price_now`: wait on it.
+    let row = kernel.order(&id, true, |row| row["answer"] == "REPRICED 51.00");
+    assert_eq!(row["price_now"], "51", "{row}");
 }
 
 /// A market buy, closed and bought again then reversed, read back off the
