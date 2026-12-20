@@ -2135,6 +2135,17 @@
           "fractionable",
           "halted"
         ],
+        "political_trades": [
+          "party",
+          "chamber",
+          "kind",
+          "asset",
+          "amount_min",
+          "amount_max",
+          "date",
+          "filed",
+          "source"
+        ],
         "quotes": [
           "bid",
           "ask",
@@ -2199,6 +2210,7 @@
           "bars",
           "earnings",
           "screener",
+          "political_trades",
           "fundamentals",
           "search",
           "instrument",

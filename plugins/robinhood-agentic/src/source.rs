@@ -65,6 +65,12 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
         DataProduct::Screener,
         Span::History,
     ),
+    // `get_politician_trades` pages 25 rows with no cursor: only the first page is read.
+    (
+        InstrumentClass::Equity,
+        DataProduct::PoliticalTrades,
+        Span::History,
+    ),
     (
         InstrumentClass::Equity,
         DataProduct::Fundamentals,
@@ -188,6 +194,21 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
             "eps_estimate",
             "eps_actual",
             "verified",
+        ],
+    ),
+    (
+        InstrumentClass::Equity,
+        DataProduct::PoliticalTrades,
+        &[
+            "party",
+            "chamber",
+            "kind",
+            "asset",
+            "amount_min",
+            "amount_max",
+            "date",
+            "filed",
+            "source",
         ],
     ),
     // Only `income` rows state a period's end and fiscal year; `analyst` and `float` are one snapshot each.
@@ -537,6 +558,9 @@ fn typed_rows(product: DataProduct, raw: &Value, seen: i64) -> plugin::Rows {
         DataProduct::Fundamentals => plugin::Rows::Fundamentals(fundamentals_rows(raw, seen)),
         DataProduct::Earnings => plugin::Rows::Earnings(earnings_rows(raw, seen)),
         DataProduct::Screener => plugin::Rows::Screener(screener_rows(raw, seen)),
+        DataProduct::PoliticalTrades => {
+            plugin::Rows::PoliticalTrades(mcp::political_trades::rows(raw, seen))
+        }
         DataProduct::Depth => plugin::Rows::Depth(depth_rows(raw, seen)),
         DataProduct::Statistics => plugin::Rows::Statistics(statistics_rows(raw, seen)),
         _ => plugin::Rows::None,
@@ -1041,13 +1065,14 @@ fn front_rows(raw: &Value, seen: i64) -> Vec<reference::instrument::Row> {
 }
 
 /// [`Raw::format`]s [`parse`] reads: every product [`raw_read`] keeps.
-const FORMATS: [&str; 6] = [
+const FORMATS: [&str; 7] = [
     market::CHAINS_FORMAT,
     market::SCREENER_FORMAT,
     market::SEARCH_FORMAT,
     market::FUNDAMENTALS_FORMAT,
     market::EARNINGS_FORMAT,
     market::INSTRUMENT_FORMAT,
+    mcp::political_trades::FORMAT,
 ];
 
 /// The products [`read`] leaves, answered raw where the store keeps them
@@ -1059,12 +1084,14 @@ pub async fn raw_read(
     cx: &Cx,
     ask: &Unit,
 ) -> Option<Result<Raw, VendorError>> {
-    use DataProduct::{Chains, Earnings, Fundamentals, Instrument, Screener, Search};
+    use DataProduct::{
+        Chains, Earnings, Fundamentals, Instrument, PoliticalTrades, Screener, Search,
+    };
     use InstrumentClass::{Crypto, Equity, Index, Option as Opt};
     let kept = matches!(
         (ask.product, ask.class),
         (Chains, Opt)
-            | (Fundamentals | Screener, Equity)
+            | (Fundamentals | PoliticalTrades | Screener, Equity)
             | (Instrument, Equity | Crypto)
             | (Search, Equity | Index | Crypto)
     ) || (ask.product == Earnings
@@ -1075,7 +1102,9 @@ pub async fn raw_read(
 }
 
 async fn raw(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Raw, VendorError> {
-    use DataProduct::{Chains, Earnings, Fundamentals, Instrument, Screener, Search};
+    use DataProduct::{
+        Chains, Earnings, Fundamentals, Instrument, PoliticalTrades, Screener, Search,
+    };
     use InstrumentClass::{Crypto, Equity, Index};
 
     if ask.product == Chains {
@@ -1121,6 +1150,11 @@ async fn raw(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Raw, VendorEr
                 ))),
             },
             (Screener, Equity) => mcp::market::scans_raw(session, word("scan")).await,
+            (PoliticalTrades, Equity) => {
+                let call = mcp::calls::PoliticianTrades::new(None, Some(symbol))
+                    .map(DataCall::PoliticianTrades);
+                single(mcp::political_trades::FORMAT, call).await
+            }
             (Search, class) => {
                 let mut call = SearchCall::new(word("search").unwrap_or_default());
                 call.asset_type = match class {
@@ -1188,6 +1222,13 @@ fn parse(format: &str, pages: &[Bytes], ask: &Unit, at_utc: i64) -> Result<Value
         }
         market::SCREENER_FORMAT => {
             frames.retain(|frame| market::check_run_scan(frame).is_ok());
+            Vec::new()
+        }
+        mcp::political_trades::FORMAT => {
+            frames
+                .iter()
+                .try_for_each(mcp::political_trades::check)
+                .map_err(words)?;
             Vec::new()
         }
         market::SEARCH_FORMAT => market::decode_search(&first(&frames)?, at_utc).map_err(words)?,

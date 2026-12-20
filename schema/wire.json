@@ -58979,7 +58979,9 @@
           "Market data"
         ],
         "x-taji": {
-          "classes": [],
+          "classes": [
+            "equity"
+          ],
           "columns": [
             {
               "name": "politician",

@@ -332,7 +332,9 @@
     ]
   },
   {
-    "classes": [],
+    "classes": [
+      "equity"
+    ],
     "product": "political_trades",
     "requires": [],
     "takes": [

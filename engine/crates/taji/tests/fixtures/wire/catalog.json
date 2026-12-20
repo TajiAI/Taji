@@ -56513,7 +56513,22 @@
         }
       ],
       "origin": "taji",
-      "readiness": [],
+      "readiness": [
+        {
+          "class": "equity",
+          "missing": [
+            {
+              "product": "political_trades",
+              "providers": [
+                "robinhood-agentic"
+              ],
+              "span": "history"
+            }
+          ],
+          "sentence": "Needs politician trades on equities: link Robinhood",
+          "short": "Needs a source · Robinhood"
+        }
+      ],
       "schema": {
         "additionalProperties": false,
         "properties": {

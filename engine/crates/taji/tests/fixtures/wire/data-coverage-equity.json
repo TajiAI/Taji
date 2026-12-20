@@ -551,6 +551,20 @@
           "cost": "free",
           "from": null,
           "history": "today",
+          "link": "robinhood-agentic"
+        }
+      ],
+      "from": null,
+      "granularity": null,
+      "product": "political_trades",
+      "sources": []
+    },
+    {
+      "extend": [
+        {
+          "cost": "free",
+          "from": null,
+          "history": "today",
           "link": "tradestation"
         },
         {

@@ -124,7 +124,7 @@ Adapter: built · paper credential record: no · live: yes
 | holdings | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | ownership_stakes | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | executive_comp | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
-| political_trades | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
+| political_trades | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | search | sent / — / — | sent / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — |
 | statistics | — / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — |
 | imbalance | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
@@ -178,6 +178,7 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - equity earnings: report_date, timing, fiscal_year, fiscal_period, eps_estimate, eps_actual, verified
 - equity fundamentals: period_end_date, fiscal_year, fiscal_quarter, value
 - equity instrument: class, tradable, shortable, fractionable, halted
+- equity political_trades: party, chamber, kind, asset, amount_min, amount_max, date, filed, source
 - equity quotes: bid, ask, last, volume
 - equity search: provider, name, class
 - index quotes: last

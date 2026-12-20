@@ -33,6 +33,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | equity | holdings | history | — | edgar |
 | equity | ownership_stakes | history | — | edgar |
 | equity | executive_comp | history | — | edgar |
+| equity | political_trades | history | — | robinhood-agentic |
 | equity | search | history | — | tradestation, robinhood-agentic, massive, schwab, ibkr, alpaca, yahoo |
 | equity | statistics | history | — | databento, alpaca, ibkr, massive, unusual-whales, tradestation |
 | equity | imbalance | history | — | databento |

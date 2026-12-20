@@ -21,6 +21,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | filing_sections | — / — / — | — / — / — | — / — / — | — / — / — | offered / — / — | — / — / — | — / — / — | — / — / — |
 | insider_trades | — / — / — | — / — / — | — / — / — | — / — / — | offered / — / — | — / — / — | — / — / — | — / — / — |
 | holdings | — / — / — | — / — / — | — / — / — | — / — / — | offered / — / — | — / — / — | — / — / — | — / — / — |
+| political_trades | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | search | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
 | statistics | sent / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | — / — / — |
 | imbalance | — / — / — | — / — / — | sent / — / — | — / — / — | — / sent / — | — / sent / — | — / — / — | — / — / — |
@@ -133,6 +134,20 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | revenue_estimate | — | filled | filled |
 | revenue_actual | — | filled | — |
 | verified | filled | filled | — |
+
+## equity political_trades fields
+
+| Field | robinhood-agentic |
+|---|---|
+| party | filled |
+| chamber | filled |
+| filed | filled |
+| date | filled |
+| kind | filled |
+| asset | filled |
+| amount_min | filled |
+| amount_max | filled |
+| source | filled |
 
 ## equity search fields
 
