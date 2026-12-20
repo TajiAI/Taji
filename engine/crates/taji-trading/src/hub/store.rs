@@ -114,6 +114,8 @@ pub struct Store {
     written: Arc<std::sync::Mutex<std::collections::HashMap<ProviderId, u64>>>,
     /// `flow.db`, once [`Store::flow`] has opened it.
     flow: Arc<std::sync::Mutex<Option<Arc<Flow>>>>,
+    /// Reads on tokio's blocking pool not yet returned ([`Store::blocking`]).
+    blocking: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl PartialEq for Store {
@@ -776,13 +778,23 @@ type Claimed = (Vec<(i64, i64)>, Lock);
 
 /// The vendor fetches in flight on one series: each claim's pieces and the lock its serve holds until it returns.
 #[derive(Default)]
-pub struct Fetching(std::sync::Mutex<Vec<Claimed>>, std::sync::atomic::AtomicU64);
+pub struct Fetching(
+    std::sync::Mutex<Vec<Claimed>>,
+    std::sync::atomic::AtomicU64,
+    std::sync::atomic::AtomicU64,
+);
 
 impl Fetching {
     /// How many claims have ended: one ending between a look at the catalog and
     /// a claim means the look is stale, the piece it asks already held.
     pub fn ended(&self) -> u64 {
         self.1.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// How many claims found a fetch in flight over their pieces, each serve
+    /// then waiting it out.
+    pub fn refused(&self) -> u64 {
+        self.2.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Whether a claim is in flight.
@@ -805,6 +817,7 @@ impl Fetching {
                 .any(|a| pieces.iter().any(|b| a.0 < b.1 && b.0 < a.1))
         };
         if let Some((_, busy)) = claims.iter().find(|(held, _)| shares(held)) {
+            self.2.fetch_add(1, std::sync::atomic::Ordering::Release);
             return Err(busy.clone());
         }
         let lock = Lock::default();
@@ -1070,6 +1083,38 @@ impl Store {
         merge_lock(&self.root, &series_id(series))
     }
 
+    /// `read` of this store on tokio's blocking pool, counted in
+    /// [`Store::blocking_reads`] until it returns.
+    ///
+    /// # Errors
+    /// The read's panic.
+    pub async fn blocking<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(Store) -> T + Send + 'static,
+    ) -> Result<T, tokio::task::JoinError> {
+        struct Counted(Arc<std::sync::atomic::AtomicUsize>);
+        impl Drop for Counted {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, std::sync::atomic::Ordering::Release);
+            }
+        }
+        self.blocking
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        let (counted, store) = (Counted(self.blocking.clone()), self.clone());
+        tokio::task::spawn_blocking(move || {
+            let _counted = counted;
+            read(store)
+        })
+        .await
+    }
+
+    /// How many [`Store::blocking`] reads have not returned: a test on a
+    /// paused clock waits for none before it moves the clock on.
+    #[must_use]
+    pub fn blocking_reads(&self) -> usize {
+        self.blocking.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// `series`' fetches in flight: see [`Fetching`].
     #[must_use]
     pub fn fetching(&self, series: &Series) -> Arc<Fetching> {
@@ -1096,17 +1141,21 @@ impl Store {
             handle,
             written: Arc::default(),
             flow: Arc::default(),
+            blocking: Arc::default(),
         }
     }
 
-    /// A store under a directory of its own in the temp dir, removed once
-    /// nothing holds it.
+    /// A store under a new directory in the temp dir, removed once nothing
+    /// holds it.
+    ///
+    /// # Panics
+    /// When the temp dir refuses a new directory.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn temp() -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("taji-hub-{}-{n}", std::process::id()));
+        let dir = (tempfile::Builder::new().prefix("taji-hub-").tempdir())
+            .expect("a temp dir")
+            .keep();
         let root = dir.join("datasets");
         Self {
             handle: db::root(&root, Some(dir)),
@@ -1115,6 +1164,7 @@ impl Store {
             buyer: None,
             written: Arc::default(),
             flow: Arc::default(),
+            blocking: Arc::default(),
         }
     }
 
@@ -1268,6 +1318,7 @@ impl Store {
             handle: self.handle.clone(),
             written: self.written.clone(),
             flow: self.flow.clone(),
+            blocking: self.blocking.clone(),
         }
     }
 
@@ -3625,6 +3676,25 @@ mod tests {
 
     /// The store's files and their logs count toward its size, a stranger in
     /// its directory does not, and a store in memory takes none.
+    /// A temp store never opens a directory a dead test process left behind
+    /// under a reused process id.
+    #[test]
+    fn a_temp_store_never_opens_a_leftover_directory() {
+        let left: Vec<_> = (0..64)
+            .map(|n| std::env::temp_dir().join(format!("taji-hub-{}-{n}", std::process::id())))
+            .collect();
+        for dir in &left {
+            fs::create_dir_all(dir.join("datasets")).unwrap();
+            fs::write(dir.join("datasets/left.txt"), "").unwrap();
+        }
+        let store = Store::temp();
+        let opened = store.root.join("left.txt").exists();
+        for dir in &left {
+            fs::remove_dir_all(dir).unwrap();
+        }
+        assert!(!opened, "{}", store.root.display());
+    }
+
     #[test]
     fn disk_bytes_are_the_store_files() {
         let (_tmp, store) = store();

@@ -217,11 +217,11 @@ test("a read reaches the wire only as the table admits it, each row as wire.ts's
   expect(gets).toEqual(rows.filter(([, admitted]) => admitted).map(([path]) => `/read/${path}`));
 });
 
-test("a frame's ui/settings read is answered its own plugin's keys, taji.accent and taji.ticket.track alone", async () => {
+test("a frame's ui/settings read is answered its own plugin's keys and taji.ticket.track alone", async () => {
   const track = { anchor: "bid", on: true };
   const served = { "plugin.screener.k": 1, "plugin.other.k": 2, "taji.accent": "sky", "taji.ticket.track": track, "taji.keys": { a: 1 }, "taji.trading": { one_click: true }, "desks.active": "d" };
   globalThis.fetch = (async () => Response.json(served)) as unknown as typeof fetch;
-  expect(await frame.call("read", "ui/settings")).toEqual({ "plugin.screener.k": 1, "taji.accent": "sky", "taji.ticket.track": track });
+  expect(await frame.call("read", "ui/settings")).toEqual({ "plugin.screener.k": 1, "taji.ticket.track": track });
 });
 
 /** The frame's `/ws/market`, opened through the host, and every frame it hears. */

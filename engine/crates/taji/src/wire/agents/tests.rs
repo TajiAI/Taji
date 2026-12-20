@@ -32,7 +32,7 @@ fn agents(dir: &Path, register: Option<PathBuf>, exe: &str) -> Agents {
         state: dir.to_path_buf(),
         register,
         exe: PathBuf::from(exe),
-        packaged: true,
+        rewrites: true,
         env: Vec::new(),
         skill: Ok(dir.join("home/.taji/skills/taji")),
         platforms: Mutex::new(None),
@@ -401,11 +401,38 @@ fn a_checkout_kernels_repair_writes_nothing() {
         ),
     );
     let mut at = agents(dir.path(), Some(script), EXE);
-    at.packaged = false;
+    at.rewrites = super::rewrites(false, |_| None);
     let changes = Stamper::booted();
     assert_eq!(at.detect(&changes).status, 200);
     at.repair(&changes);
     assert!(!marker.exists());
+}
+
+/// A packaged kernel started on throwaway folders repointed the person's
+/// agents at its scratch binary on boot (I-275).
+#[cfg(unix)]
+#[test]
+fn a_packaged_kernel_on_a_throwaway_state_dir_repairs_nothing() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let marker = dir.path().join("wrote");
+    let script = dir.path().join("taji-register");
+    taji_plugin::script::write_script(
+        &script,
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in\n  list) echo '{}' ;;\n  *) : > '{}' ;;\nesac\n",
+            json!([{"id": "cursor", "name": "Cursor", "config": "~/.cursor/mcp.json", "registered": true, "command": "/scratch/taji"}]),
+            marker.display(),
+        ),
+    );
+    let mut at = agents(dir.path(), Some(script), EXE);
+    at.rewrites = super::rewrites(true, |name| {
+        (name == "TAJI_STATE_DIR").then(|| "/tmp/scratch-state".into())
+    });
+    let changes = Stamper::booted();
+    assert_eq!(at.detect(&changes).status, 200);
+    at.repair(&changes);
+    assert!(!marker.exists());
+    assert!(super::rewrites(true, |_| None));
 }
 
 #[cfg(unix)]

@@ -22,7 +22,7 @@ const { useMemo } = await import("react");
 const { renderToStaticMarkup } = await import("react-dom/server");
 const { bodyShare, drawnShare, labeledDiscs, LayerLabels, LayerTags, leasedOf, shareOf, useLayers } = await import("./PluginLayers");
 const { signal } = await import("./frames");
-const { paletteAt } = await import("./palette");
+const { documentPalette } = await import("./palette");
 
 const real = globalThis.fetch;
 beforeAll(() => {
@@ -40,7 +40,7 @@ test("a pane with no layer bound renders once, not again, when its renderer arri
   let renders = 0;
   function Probe({ engine }: { engine: Renderer | null }) {
     renders++;
-    useLayers({ chart: "desk/d/chart/1", engine, canvas, lost: 0, indicators, leased: none, hidden, times, timeframe: "1m", session: null, mode: "linear", flip: false, palette: paletteAt(""), camera, frame: () => null, price: String, onRasterStep: () => {}, onOverPrice: () => {}, foot: NO_FOOT });
+    useLayers({ chart: "desk/d/chart/1", engine, canvas, lost: 0, indicators, leased: none, hidden, times, timeframe: "1m", session: null, mode: "linear", flip: false, palette: documentPalette(), camera, frame: () => null, price: String, onRasterStep: () => {}, onOverPrice: () => {}, foot: NO_FOOT });
     return null;
   }
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -58,7 +58,7 @@ test("unmounted, the layers leave the renderer with no layer and no foot", async
   const calls: string[] = [];
   const spy = { backend: () => "webgpu", setLayers: (draws: unknown[]) => calls.push(`layers ${draws.length}`), setBodyShare() {}, setFoot: (share: number) => calls.push(`foot ${share}`) } as unknown as Renderer;
   function Probe() {
-    useLayers({ chart: "desk/d/chart/1", engine: spy, canvas, lost: 0, indicators, leased: none, hidden, times, timeframe: "1m", session: null, mode: "linear", flip: false, palette: paletteAt(""), camera, frame: () => null, price: String, onRasterStep: () => {}, onOverPrice: () => {}, foot: NO_FOOT });
+    useLayers({ chart: "desk/d/chart/1", engine: spy, canvas, lost: 0, indicators, leased: none, hidden, times, timeframe: "1m", session: null, mode: "linear", flip: false, palette: documentPalette(), camera, frame: () => null, price: String, onRasterStep: () => {}, onOverPrice: () => {}, foot: NO_FOOT });
     return null;
   }
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -139,7 +139,7 @@ test("the shown answer's lease layers draw beside the chart's binding and are go
   let drawn: Drawn[] = [];
   function Probe({ node }: { node: LayoutNode }) {
     const leased = useMemo(() => leasedOf(node, 1, "equity:AAPL"), [node]);
-    drawn = useLayers({ chart: "desk/d/chart/1", engine: null, canvas, lost: 0, indicators: BOUND, leased, hidden, times, timeframe: "1m", session: null, mode: "linear", flip: false, palette: paletteAt(""), camera, frame: () => null, price: String, onRasterStep: () => {}, onOverPrice: () => {}, foot: NO_FOOT });
+    drawn = useLayers({ chart: "desk/d/chart/1", engine: null, canvas, lost: 0, indicators: BOUND, leased, hidden, times, timeframe: "1m", session: null, mode: "linear", flip: false, palette: documentPalette(), camera, frame: () => null, price: String, onRasterStep: () => {}, onOverPrice: () => {}, foot: NO_FOOT });
     return null;
   }
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
@@ -197,7 +197,7 @@ test("a history-only layer whose read answers rows opens no stream, and nothing 
   const view = { view: { x0: OPEN * 1000, x1: (OPEN + 900) * 1000, y0: 90, y1: 110 }, lod: { msPerPx: 1000, pricePerPx: 0.01 } };
   let drawn: Drawn[] = [];
   function Probe() {
-    drawn = useLayers({ chart: "desk/d/chart/1", engine, canvas, lost: 0, indicators: BOUND, leased: none, hidden, times: bars, timeframe: "5m", session: null, mode: "linear", flip: false, palette: paletteAt(""), camera, frame: () => view, price: String, onRasterStep: () => {}, onOverPrice: () => {}, foot: NO_FOOT });
+    drawn = useLayers({ chart: "desk/d/chart/1", engine, canvas, lost: 0, indicators: BOUND, leased: none, hidden, times: bars, timeframe: "5m", session: null, mode: "linear", flip: false, palette: documentPalette(), camera, frame: () => view, price: String, onRasterStep: () => {}, onOverPrice: () => {}, foot: NO_FOOT });
     return null;
   }
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
@@ -226,7 +226,7 @@ test("a bound taji.stats layer's drawn carries its foot band and its rows' names
   const foot = { bands: new Map([["s1", [0, 1] as [number, number]]]), total: 0.08 };
   let drawn: Drawn[] = [];
   function Probe() {
-    drawn = useLayers({ chart: "desk/d/chart/1", engine: null, canvas, lost: 0, indicators: stats, leased: none, hidden, times, timeframe: "1m", session: null, mode: "linear", flip: false, palette: paletteAt(""), camera, frame: () => null, price: String, onRasterStep: () => {}, onOverPrice: () => {}, foot });
+    drawn = useLayers({ chart: "desk/d/chart/1", engine: null, canvas, lost: 0, indicators: stats, leased: none, hidden, times, timeframe: "1m", session: null, mode: "linear", flip: false, palette: documentPalette(), camera, frame: () => null, price: String, onRasterStep: () => {}, onOverPrice: () => {}, foot });
     return null;
   }
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });

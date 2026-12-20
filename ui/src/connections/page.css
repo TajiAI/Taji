@@ -162,6 +162,11 @@
 /* the chips sit above the row's open, as the trailing act does; a press on a plain chip falls through to the open, a tipped one (Delayed) takes it to show its tip */
 :is(.connections,.first-accounts,.brokerage-pick) .cx-chips{position:relative;z-index:1;display:inline-flex;flex-wrap:wrap;gap:var(--sp-4);pointer-events:none}
 :is(.connections,.first-accounts,.brokerage-pick) .cx-chips [data-tip]{pointer-events:auto}
+/* a Connections row is one line over its sub: chips never wrap, and what overflows is clipped, never pushed under */
+.connections .cx-line{flex-wrap:nowrap}
+.connections .cx-name{flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.connections .cx-chips{flex-wrap:nowrap;min-width:0;overflow:clip;overflow-clip-margin:var(--sp-4);white-space:nowrap}
+.connections .cx-chips>.acc-chip{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;line-height:19px}
 :is(.connections,.first-accounts,.brokerage-pick) .cx-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-table-2);color:var(--ink-2)}
 :is(.connections,.first-accounts,.brokerage-pick) .cx-trail{display:inline-flex;align-items:center;justify-content:flex-end}
 /* the trailing act sits above the row's open, so a press on it is its own */
@@ -278,6 +283,9 @@
 /* a provider's groups: wider apart, each label the cards' h2 weight */
 .connections :is(.ppage,.ppage-acts){gap:var(--sp-32)}
 .connections .ppage .psec-label{font-size:var(--fs-page-line);font-weight:600;color:var(--ink)}
+.connections .ppage-more{display:flex;flex-direction:column;gap:var(--sp-32)}
+.connections .ppage-fold{display:inline-flex;align-items:center;gap:var(--sp-6);font:inherit;color:inherit}
+.connections .ppage-fold[aria-expanded="true"] .ppage-fold-chev{transform:rotate(90deg)}
 /* flat rows on the page tier: the sheet's `vr` rows, a label then the value, a said line, the act */
 :is(.connections,.settings) .vrows{border-top:1px solid var(--line)}
 :is(.connections,.settings) .vrows .vault-rows{margin:0;border:0}

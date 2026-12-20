@@ -2399,13 +2399,22 @@ async fn repick(
             continue;
         }
         rows.repick_after[slot] = now + READ_RETRY_MS;
-        let names = match Lists::listed(s).await {
-            Ok(listed) => listed.into_iter().map(|l| l.name).collect::<Vec<_>>(),
+        let listed = match Lists::listed(s).await {
+            Ok(listed) => listed,
             Err(e) => {
                 log::info!("robinhood: the account's list names were not read: {e:?}");
                 continue;
             }
         };
+        // A deleted list leaves its widget on no list, so no read-back is due for it: this read is the one that sees it.
+        if !listed
+            .iter()
+            .any(|l| rows.lists.kept()[slot].id.as_ref() == Some(&l.id))
+        {
+            rows.lost(slot, now);
+            continue;
+        }
+        let names = listed.into_iter().map(|l| l.name).collect::<Vec<_>>();
         match p.repick(lists::NAMES[slot], &names).await {
             Ok(()) => shown[slot] = true,
             Err(Miss::Cdp(e)) => return Err(e.into()),
@@ -2784,6 +2793,13 @@ impl Rows {
         items
     }
 
+    /// The slot's list is gone from the account: forgotten, and made again as the live set allows.
+    fn lost(&mut self, slot: usize, now: u64) {
+        log::info!("robinhood: {} is gone from the account", lists::NAMES[slot]);
+        self.lists.gone(slot);
+        self.live.read_back(slot, None, now);
+    }
+
     /// The slot's list read back; one the account no longer lists is gone.
     async fn read_back(&mut self, s: &McpSession, slot: usize, now: u64) {
         if now < self.read_after[slot] {
@@ -2808,9 +2824,7 @@ impl Rows {
             },
         };
         if gone {
-            log::info!("robinhood: {} is gone from the account", lists::NAMES[slot]);
-            self.lists.gone(slot);
-            self.live.read_back(slot, None, now);
+            self.lost(slot, now);
         } else {
             self.read_after[slot] = now + READ_RETRY_MS;
         }
@@ -4767,6 +4781,7 @@ pub(crate) mod tests {
                         node("button", "Secondary Foreground", id),
                         node("button", "AAPL", id + 1),
                         node("button", list, id + 2),
+                        node("button", "Add symbol", id + 3),
                     ],
                 ));
             }
@@ -4853,6 +4868,7 @@ pub(crate) mod tests {
                         node("button", "Secondary Foreground", 100),
                         node("button", "AAPL", 101),
                         node("button", list, 102),
+                        node("button", "Add symbol", 103),
                     ],
                 ));
             }
@@ -4921,6 +4937,7 @@ pub(crate) mod tests {
                         node("button", "Secondary Foreground", id),
                         node("button", "AAPL", id + 1),
                         node("button", list, id + 2),
+                        node("button", "Add symbol", id + 3),
                     ],
                 ));
             }
@@ -4974,6 +4991,7 @@ pub(crate) mod tests {
                         node("button", "Secondary Foreground", id),
                         node("button", "AAPL", id + 1),
                         node("button", list, id + 2),
+                        node("button", "Add symbol", id + 3),
                     ],
                 ));
             }
@@ -5086,6 +5104,45 @@ pub(crate) mod tests {
         assert_eq!(shown(&p.nodes().await.unwrap()), [true, true]);
         rows.loaded([true, true], Instant::now());
         assert_eq!(rows.note(false, rows.now_ms()), None);
+    }
+
+    /// A list deleted from the account leaves its widget on no list, so no read-back is due for it: the re-pick, which
+    /// reads the account's lists, forgets it and it is made again, with no click on a list that is not there.
+    #[tokio::test]
+    async fn a_re_pick_of_a_list_the_account_no_longer_lists_makes_it_again() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let lists = json!({"data": {"watchlists": [
+            {"id": "list-1", "display_name": "Taji", "owner_type": "custom"},
+            {"id": "mine", "display_name": "foo", "owner_type": "custom"},
+        ]}});
+        Mock::given(method("POST"))
+            .and(path("/mcp/trading"))
+            .and(body_partial_json(
+                json!({"method": "tools/call", "params": {"name": "get_watchlists"}}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": lists}}),
+            ))
+            .mount(&server)
+            .await;
+        let s = crate::mcp::session::tests::session_primed(server.uri(), Duration::from_secs(5));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lists"), "list-1\nlist-9\n").unwrap();
+        let mut rows = Rows::drawing(dir.path(), 2);
+        rows.loaded([true, false], Instant::now());
+        let (cdp, log) = legend::tests::rig(fallen_page("foo")).await;
+        let p = legend::tests::page(&cdp);
+
+        assert_eq!(
+            repick(&p, &s, &mut rows, [true, false]).await.unwrap(),
+            [true, false]
+        );
+        assert!(legend::tests::of(&log, "Input.dispatchMouseEvent").is_empty());
+        assert_eq!(rows.lists.kept()[1].id, None, "forgotten");
+        assert!(rows.live.create_pending(1), "made again");
+        assert_eq!(*rows.live.widget(1), Widget::Missing);
     }
 
     #[tokio::test]

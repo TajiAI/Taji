@@ -1,7 +1,5 @@
 // The marks' colours, read off the same tokens the DOM draws from, so the
 // canvas and the chrome can never disagree.
-import { useSyncExternalStore } from "react";
-import { look, onLook } from "@taji/plugin";
 import { HUE_TOKENS, type Hue } from "./drawings";
 
 export type Palette = {
@@ -53,19 +51,10 @@ function readPalette(host: HTMLElement): Palette {
   };
 }
 
-/** The stamped accent, which changes only on a switch. */
-export const useLook = (): string => useSyncExternalStore(onLook, look, look);
+let held: Palette | null = null;
 
-let held: { shade: string; palette: Palette } | null = null;
-
-/** The document's palette under `shade`, the stamped look: read once per look, the same object until it changes. */
-export function paletteAt(shade: string): Palette {
-  if (held?.shade !== shade) held = { shade, palette: readPalette(document.documentElement) };
-  return held.palette;
-}
-
-/** The document's palette, re-read when the look changes and the same object until then. */
-export const usePalette = (): Palette => paletteAt(useLook());
+/** The document's palette, read once: one theme, so the same object for the page's life. */
+export const documentPalette = (): Palette => (held ??= readPalette(document.documentElement));
 
 function percent(value: string, fallback: number): number {
   const read = Number.parseFloat(value);

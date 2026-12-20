@@ -11,7 +11,8 @@
 //! sha256 by [`digest`]; an install or an update answers the digest it was
 //! sent or refuses with the lines. [`Installed`] places a plugin through the
 //! one run-time seat ([`Registry::seat`]), takes it out again to disable or
-//! uninstall it, and keeps `<state dir>/plugins.json`; its files are
+//! uninstall it, switches a plugin shipped with this build off and on
+//! ([`Record::off`]), and keeps `<state dir>/plugins.json`; its files are
 //! `<state dir>/plugins/<id>/package-<first 12 hex of the sha256>/`, the
 //! artifact as packed. A written plugin ([`crate::written`]) keeps the same
 //! record with its versions in `written`, each in `<id>/<N>/`. A plugin
@@ -99,7 +100,8 @@ pub struct Artifact {
 /// user agreed to, without an update's leading line. A written plugin's
 /// `version` and `sha256` are its head's, its `publisher` and `lines` empty.
 /// A consent to a plugin shipped with this build ([`Installed::consent`]) is
-/// `bundled`, its `sha256` its manifest's and its `publisher` [`BUNDLED`].
+/// `bundled`, its `sha256` its manifest's and its `publisher` [`BUNDLED`];
+/// any other plugin shipped with it, turned off, is [`Record::off`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
@@ -113,6 +115,31 @@ pub(crate) struct Record {
     /// Whether it is your consent to a plugin shipped with this build; absent reads `false`.
     #[serde(default)]
     pub(crate) bundled: bool,
+}
+
+impl Record {
+    /// A plugin shipped with this build turned off (`plugins/disable`):
+    /// `bundled`, `enabled` false, nothing else.
+    fn off() -> Self {
+        Self {
+            version: String::new(),
+            publisher: BUNDLED.into(),
+            sha256: String::new(),
+            lines: Vec::new(),
+            enabled: false,
+            written: None,
+            bundled: true,
+        }
+    }
+}
+
+/// The ids `plugins.json` records turned off ([`Record::off`]), which a
+/// launch leaves out; none where it cannot be read.
+pub(crate) fn off(state: &Path) -> std::collections::BTreeSet<String> {
+    (load(state).unwrap_or_default().into_iter())
+        .filter(|(_, r)| r.bundled && !r.enabled)
+        .map(|(id, _)| id)
+        .collect()
 }
 
 /// What installing takes from the kernel: its state dir, Taji's Python, the
@@ -234,6 +261,9 @@ pub struct Offer {
     /// Its manifest's `about`, the one line a card shows under its name, control
     /// characters dropped and 200 characters at most; `null` without one.
     pub description: Option<String>,
+    /// Its manifest's `[details]` text, plain text, paragraphs split on blank
+    /// lines; `null` without one. Its screenshots are served once installed.
+    pub details_text: Option<String>,
     /// The version its index entry offers.
     pub version: String,
     /// The publisher its index entry names.
@@ -451,6 +481,7 @@ pub fn lines(m: &Manifest, publisher: &str, texts: &BTreeMap<String, String>) ->
         terms: _,
         mark: _,
         card: _,
+        details: _,
         claims: _,
         skill,
         desk_records,
@@ -1604,7 +1635,8 @@ impl Plugin for Packaged {
 pub(crate) type Made = (Arc<dyn Plugin>, Option<taji_host::Process>);
 
 /// `GET /read/plugins`: `registry`'s rows, then `installed`'s records not seated, in
-/// the build's `Ties.board` order, a plugin it does not name after them by id.
+/// the build's `Ties.board` order, a plugin it does not name after them by id;
+/// a compiled-in plugin's `relaunch` where its record and this launch disagree.
 #[must_use]
 pub fn listing(registry: &Registry, installed: &Installed) -> Plugins {
     let mut rows = registry.rows(&World::now(registry));
@@ -1629,6 +1661,10 @@ pub fn listing(registry: &Registry, installed: &Installed) -> Plugins {
             .filter(|r| !r.bundled && r.written.is_none())
             .map(|r| (r.publisher.as_str(), r.sha256.as_str()));
         row.live = crate::strategies::live::live_of(grants.as_ref(), &row.id, record);
+        if registry.switchable(&row.id) == Some(None) {
+            let off = (records.get(&row.id)).is_some_and(|r| r.bundled && !r.enabled);
+            row.relaunch = (off != registry.left(&row.id)).then_some(!off);
+        }
     }
     drop(records);
     let board = taji_trading::hub::ties::build().board;
@@ -2089,6 +2125,7 @@ impl Installed {
                 Ok(Offer {
                     id: e.id.clone(),
                     description: m.about.as_deref().map(said),
+                    details_text: m.details.as_ref().map(|d| d.text.clone()),
                     name: m.name,
                     version: e.version.clone(),
                     publisher: e.publisher.clone(),
@@ -2208,7 +2245,8 @@ impl Installed {
     /// process started once, seated and recorded enabled; a written
     /// plugin's through [`Self::resume`]; a plugin shipped with this build
     /// whose grant is widened, through [`Self::consent`], which takes
-    /// `digest` and `hand`, whether the token is the by-hand one.
+    /// `digest` and `hand`, whether the token is the by-hand one; any other
+    /// shipped with it, through [`Self::switch_on`].
     ///
     /// # Errors
     /// 409 `not_installed`; 409 `consent` when what Taji says of its package
@@ -2223,6 +2261,9 @@ impl Installed {
         let _busy = self.busy(id).await;
         if let Some((m, consent)) = self.registry.consent(id) {
             return self.consent(&m, consent, digest, hand).await;
+        }
+        if let Some(dir) = self.registry.switchable(id) {
+            return self.switch_on(id, dir.map(Path::to_path_buf)).await;
         }
         let mut r = self.record(id)?;
         if !self.seated(id) {
@@ -2305,7 +2346,8 @@ impl Installed {
     /// of the registry and its process stopped; its row is a record's,
     /// `reason: "disabled"`. A plugin shipped with this build seated on your
     /// consent has its consent forgotten instead, its process, sidecars and
-    /// children ended, and waits for your consent again.
+    /// children ended, and waits for your consent again; any other shipped
+    /// with it goes through [`Self::switch_off`].
     ///
     /// # Errors
     /// 409 `not_installed`; 500 `io`, nothing changed.
@@ -2321,6 +2363,9 @@ impl Installed {
             log::info!("plugin {id}: disabled, waits for your consent");
             return Ok(self.row(id));
         }
+        if let Some(dir) = self.registry.switchable(id) {
+            return self.switch_off(id, dir.is_some()).await;
+        }
         let mut r = self.record(id)?;
         r.enabled = false;
         let written = r.written.is_some();
@@ -2333,6 +2378,61 @@ impl Installed {
             self.registry.layouts_framed();
         }
         log::info!("plugin {id}: disabled");
+        Ok(self.row(id))
+    }
+
+    /// Plugin `id`, shipped with this build, turned off: recorded, so each
+    /// launch leaves it out; a bundled package's (`bundled`) taken out now
+    /// and its process stopped, a compiled-in one's run on untouched until
+    /// the next launch, its row's `relaunch` false.
+    ///
+    /// # Errors
+    /// [`Self::readable`]'s; 500 `io`, nothing changed.
+    async fn switch_off(&self, id: &str, bundled: bool) -> Result<Listed, Reply> {
+        self.readable()?;
+        self.keep_with(|records| {
+            records.insert(id.to_string(), Record::off());
+        })?;
+        if bundled {
+            if let Some(process) = self.registry.take_off(id) {
+                process.stop().await;
+            }
+            self.registry.framed(format!("plugins/{id}/health"));
+        } else {
+            self.registry.framed("plugins".into());
+        }
+        log::info!("plugin {id}: turned off");
+        Ok(self.row(id))
+    }
+
+    /// Plugin `id`, shipped with this build, turned on: its record
+    /// forgotten; a bundled package's, whose directory is `dir`, seated
+    /// again as a launch seats it, its process started once, a compiled-in
+    /// one's seated by the next launch, its row's `relaunch` true while this
+    /// one left it out.
+    ///
+    /// # Errors
+    /// [`Self::readable`]'s; 409 `manifest`, 502 `start`, 409 `claim`; 500
+    /// `io`.
+    async fn switch_on(&self, id: &str, dir: Option<PathBuf>) -> Result<Listed, Reply> {
+        self.readable()?;
+        if let Some(dir) = dir.filter(|_| !self.seated(id)) {
+            let path = dir.join(MANIFEST);
+            let m = (std::fs::read_to_string(&path).map_err(|e| e.to_string()))
+                .and_then(|text| Manifest::try_parse(&text))
+                .map_err(|why| {
+                    Reply::refusal(Code::Manifest, format!("{}: {why}", path.display()))
+                })?;
+            let made = self.made(&dir, m, taji_host::Kind::Bundled)?;
+            self.start_and_seat(id, &dir, &Record::off(), made, Vec::new())
+                .await?;
+        } else {
+            self.registry.framed("plugins".into());
+        }
+        self.keep_with(|records| {
+            records.remove(id);
+        })?;
+        log::info!("plugin {id}: turned on");
         Ok(self.row(id))
     }
 
@@ -2462,6 +2562,7 @@ impl Installed {
                     kind: PluginKind::Data,
                     mark: None,
                     card: None,
+                    details: None,
                     source: origin.source,
                     publisher: origin.publisher,
                     sandbox: None,
@@ -2469,6 +2570,7 @@ impl Installed {
                     reason: Some(reason),
                     written: origin.written,
                     consent: None,
+                    relaunch: None,
                     live: None,
                     orders: false,
                     sidecars: Vec::new(),
@@ -3074,6 +3176,199 @@ scopes = ["local"]
             (&json!(true), &row["consent"]),
             "{booted}"
         );
+    }
+
+    /// A bundled package turns off and on while Taji runs: off takes it out
+    /// (its verb no plugin's, its process stopped), recorded so a launch
+    /// leaves it out; on seats it again, and the next launch seats it too.
+    #[test]
+    fn heavy_a_bundled_package_turns_off_and_on_while_taji_runs() {
+        let mut rig = Rig::new();
+        let bundled = rig.root.path().join("bundled");
+        let dir = bundled.join("tiny");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(MANIFEST), tiny("0.1.0", "")).unwrap();
+        taji_plugin::script::write_script(&dir.join("bin"), &program("tiny"));
+        rig.reboot_bundled(&bundled);
+        let state = |row: &Value| {
+            (
+                row["enabled"].clone(),
+                row["reason"].clone(),
+                row["source"].clone(),
+                row["relaunch"].clone(),
+            )
+        };
+        let (on, off) = (
+            (json!(true), Value::Null, json!("build"), Value::Null),
+            (json!(false), json!("disabled"), json!("build"), Value::Null),
+        );
+        assert_eq!(state(&rig.row("tiny").unwrap()), on);
+        assert_eq!(rig.call("tiny/say"), Some((200, json!({"said": "hi"}))));
+        assert!(rig.registry.process("tiny").is_some());
+
+        assert_eq!(state(&rig.life("disable", "tiny").unwrap()), off);
+        assert!(rig.call("tiny/say").is_none(), "its verb is no plugin's");
+        assert!(rig.registry.process("tiny").is_none());
+        assert_eq!(rig.records().unwrap()["tiny"]["enabled"], json!(false));
+        assert_eq!(
+            error(rig.life("uninstall", "tiny")),
+            (409, "not_installed".into())
+        );
+
+        std::fs::remove_file(rig.data("tiny").join("started")).unwrap();
+        rig.reboot_bundled(&bundled);
+        assert_eq!(
+            state(&rig.row("tiny").unwrap()),
+            off,
+            "a launch leaves it out"
+        );
+        assert!(rig.call("tiny/say").is_none());
+        assert!(!rig.started("tiny"));
+
+        assert_eq!(state(&rig.life("enable", "tiny").unwrap()), on);
+        assert!(rig.started("tiny"), "started once at its enable");
+        assert_eq!(rig.call("tiny/say"), Some((200, json!({"said": "hi"}))));
+        assert!(rig.records().unwrap().get("tiny").is_none());
+        rig.reboot_bundled(&bundled);
+        assert_eq!(state(&rig.row("tiny").unwrap()), on);
+        assert_eq!(rig.call("tiny/say"), Some((200, json!({"said": "hi"}))));
+    }
+
+    /// A bundled package turned off reads as itself: its row keeps its mark,
+    /// still served, and lists the layers and panes its manifest declares,
+    /// at once and after a launch leaves it out; nothing of it is seated.
+    #[test]
+    fn heavy_a_bundled_package_turned_off_keeps_its_mark_and_lists_what_it_declares() {
+        let mut rig = Rig::new();
+        let bundled = rig.root.path().join("bundled");
+        let dir = bundled.join("tiny");
+        std::fs::create_dir_all(dir.join("ui")).unwrap();
+        let declared = r#"
+[[products]]
+name = "levels"
+description = "Levels."
+shape = "values"
+columns = [{ name = "ts_utc", type = "int" }, { name = "net", type = "float" }]
+
+[[ui.layers]]
+id = "tiny.walls"
+label = "Walls"
+product = "tiny.levels"
+renderer = "taji.levels"
+
+[[ui.panes]]
+kind = "tiny.board"
+label = "Board"
+"#;
+        let manifest = format!(
+            "mark = {{ file = \"ui/mark.svg\" }}\n{}",
+            tiny("0.1.0", declared)
+        );
+        std::fs::write(dir.join(MANIFEST), manifest).unwrap();
+        std::fs::write(dir.join("ui/mark.svg"), "<svg/>").unwrap();
+        std::fs::write(dir.join("ui/index.js"), "").unwrap();
+        taji_plugin::script::write_script(&dir.join("bin"), &program("tiny"));
+        rig.reboot_bundled(&bundled);
+        let labels = |rows: &Value| -> Vec<Value> {
+            let rows = rows.as_array().into_iter().flatten();
+            rows.map(|row| row["label"].clone()).collect()
+        };
+        let face = |rig: &Rig| {
+            let row = rig.row("tiny").unwrap();
+            (
+                row["enabled"].clone(),
+                row["mark"]["src"].clone(),
+                labels(&row["layers"]),
+                labels(&row["ui"]["panes"]),
+                rig.registry.mark("tiny").map(|(bytes, _)| bytes.to_vec()),
+            )
+        };
+        let read = |on: bool| {
+            (
+                json!(on),
+                json!("/plugin/tiny/mark"),
+                vec![json!("Walls")],
+                vec![json!("Board")],
+                Some(b"<svg/>".to_vec()),
+            )
+        };
+        assert_eq!(face(&rig), read(true));
+
+        rig.life("disable", "tiny").unwrap();
+        assert_eq!(face(&rig), read(false), "taken off");
+        let row = rig.row("tiny").unwrap();
+        assert_eq!(
+            (&row["verbs"], &row["nodes"], &row["products"]),
+            (&json!([]), &json!([]), &json!([])),
+            "it serves nothing"
+        );
+        assert!(!rig.registry.pane_kind("tiny.board"), "no pane of it opens");
+
+        rig.reboot_bundled(&bundled);
+        assert_eq!(face(&rig), read(false), "left out by a launch");
+        assert!(!rig.registry.pane_kind("tiny.board"));
+    }
+
+    /// A compiled-in plugin's switch is recorded and read by the next launch
+    /// alone: off, it runs on, its row's `relaunch` false, until a launch
+    /// leaves it out; on, it stays out, `relaunch` true, until the next.
+    #[test]
+    fn a_compiled_in_plugin_switches_at_the_next_launch() {
+        const SHIPPED: &str = "id = \"shipped\"\nname = \"Shipped\"\nversion = \"0.1.0\"\nmark = { file = \"ui/mark.svg\" }\n\n[card]\nvalue = \"Says.\"\n\n[[kernel.verbs]]\nroute = \"shipped/say\"\ndescription = \"Says.\"\nschema = { type = \"object\" }\nscopes = [\"local\"]\n";
+        let add = |registry: &mut Registry, wake: &crate::data::Wake| {
+            registry.add(crate::plugin::tests::of(SHIPPED), wake, None);
+        };
+        let mut rig = Rig::with(add);
+        let state = |row: &Value| {
+            (
+                row["enabled"].clone(),
+                row["reason"].clone(),
+                row["relaunch"].clone(),
+            )
+        };
+        let said = Some((200, json!({"from": "0.1.0"})));
+        assert_eq!(
+            state(&rig.row("shipped").unwrap()),
+            (json!(true), Value::Null, Value::Null)
+        );
+
+        let row = rig.life("disable", "shipped").unwrap();
+        assert_eq!(state(&row), (json!(true), Value::Null, json!(false)));
+        assert_eq!(
+            rig.call("shipped/say"),
+            said,
+            "it runs on until the next launch"
+        );
+        rig.reboot_with(add);
+        let row = rig.row("shipped").unwrap();
+        assert_eq!(state(&row), (json!(false), json!("disabled"), Value::Null));
+        assert_eq!(row["source"], json!("build"));
+        assert!(rig.call("shipped/say").is_none(), "left out");
+        assert_eq!(
+            (&row["mark"]["src"], &row["card"]["value"]),
+            (&json!("/plugin/shipped/mark"), &json!("Says.")),
+            "off, its card reads as its own"
+        );
+        assert_eq!(
+            rig.registry
+                .mark("shipped")
+                .map(|(bytes, _)| bytes.to_vec()),
+            Some(b"ui/mark.svg".to_vec()),
+            "and its mark is served"
+        );
+
+        let row = rig.life("enable", "shipped").unwrap();
+        assert_eq!(state(&row), (json!(false), json!("disabled"), json!(true)));
+        assert!(
+            rig.call("shipped/say").is_none(),
+            "out until the next launch"
+        );
+        rig.reboot_with(add);
+        assert_eq!(
+            state(&rig.row("shipped").unwrap()),
+            (json!(true), Value::Null, Value::Null)
+        );
+        assert_eq!(rig.call("shipped/say"), said);
     }
 
     /// `[orders]` widens a grant as a start at boot does: a bundled plugin
@@ -4758,16 +5053,38 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         let record = json!({"tiny": {"version": "0.1.0", "publisher": "Acme", "sha256": "00", "lines": [], "enabled": true}});
         std::fs::write(rig.state().join(RECORDS), record.to_string()).unwrap();
         rig.installed = Rig::open(&rig.rt, &rig.registry, rig.host(unsandboxed()));
-        for id in ["tiny", "nobody"] {
-            for verb in ["enable", "disable", "uninstall"] {
-                assert_eq!(
-                    error(rig.life(verb, id)),
-                    (409, "not_installed".into()),
-                    "{verb} {id}"
-                );
-            }
+        // It has no card, so no switch (a carded one's: `a_compiled_in_plugin_switches_at_the_next_launch`).
+        for (verb, id) in ["enable", "disable", "uninstall"]
+            .into_iter()
+            .flat_map(|verb| [(verb, "tiny"), (verb, "nobody")])
+        {
+            assert_eq!(
+                error(rig.life(verb, id)),
+                (409, "not_installed".into()),
+                "{verb} {id}"
+            );
         }
         assert_eq!(rig.row("tiny").unwrap()["source"], json!("build"));
+        assert_eq!(rig.records().unwrap()["tiny"]["enabled"], json!(true));
+    }
+
+    /// An off record under a compiled-in id with no card, which no switch
+    /// wrote, leaves nothing out.
+    #[test]
+    fn an_off_record_of_a_compiled_in_plugin_with_no_card_leaves_it_in() {
+        let add = |registry: &mut Registry, wake: &crate::data::Wake| {
+            let held = "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.0.1\"\n";
+            registry.add(crate::plugin::tests::of(held), wake, None);
+        };
+        let mut rig = Rig::with(add);
+        let record = json!({ "tiny": Record::off() });
+        std::fs::write(rig.state().join(RECORDS), record.to_string()).unwrap();
+        rig.reboot_with(add);
+        let row = rig.row("tiny").unwrap();
+        assert_eq!(
+            (&row["enabled"], &row["reason"]),
+            (&json!(true), &Value::Null)
+        );
     }
 
     #[test]

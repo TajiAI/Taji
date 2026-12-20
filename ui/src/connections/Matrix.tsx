@@ -19,7 +19,7 @@ import { useMarks } from "@taji/kit/book/AccountFace";
 import { dataSheet, type DataCell } from "./data";
 import { aboutOf, CLASSES, drawn, FACETS, LABEL, offerLine, venuesOf, type Cap, type CoverageNode, type PanelsNode, type ProviderRow } from "./model";
 import { handedOf, type FlowsNode } from "../link/flows";
-import RowState, { HandRow } from "./RowState";
+import { HandRow, Unseated } from "./RowState";
 import ProviderTip from "./ProviderTip";
 import { Back } from "./Back";
 
@@ -317,7 +317,7 @@ function Economic({ node, rows }: { node: CoverageNode; rows: ProviderRow[] }) {
           {row.on ? "Linked" : "Off"}
         </span>
       ) : row.unseated ? (
-        <RowState state="not_running" />
+        <Unseated off={row.off} />
       ) : (
         row.form && (
           <Act className="prov-link" eid="data.economic.link" onClick={() => openLink(row.form!)}>

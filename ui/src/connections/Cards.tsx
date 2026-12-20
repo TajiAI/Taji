@@ -23,7 +23,7 @@ import Channels, { useChannels } from "./Channels";
 import Remote, { type RemoteNode } from "./Remote";
 import { Alert, Feeds, PhonePicture, Positions } from "./Pictures";
 import { aboutOf, accountsOf, brokerages, CLASSES, doorOf, stagesOf, type PanelsNode, type PluginKind, type ProviderRow } from "./model";
-import RowState, { HandRow } from "./RowState";
+import RowState, { HandRow, Unseated } from "./RowState";
 import Row, { ProviderLogo, RowList } from "./Row";
 import { refusedLine } from "./Matrix";
 import { switchData } from "./Provider";
@@ -144,9 +144,11 @@ function ProviderLine({ row, data }: { row: ProviderRow; data: CardsData }) {
   const env = link?.venues?.[row.key]?.source === "env";
 
   const about = row.unseated ?? (card?.value ?? (panels ? aboutOf(panels, row.key) : ""));
-  const sub = env ? [about, "Set in the environment"].filter(Boolean).join(" · ") : about;
   const sealed = stages.filter((stage) => stage.sealed).map((stage) => (stage.env === "paper" ? "Paper" : "Live"));
-  const words = row.linked ? sealed : [card?.cost, card?.needs, card?.feed].filter((one): one is string => !!one);
+  // One line a row: an unlinked row's cost is its chip; what linking needs and the feed join the sub line.
+  const words = row.linked ? sealed : [card?.cost].filter((one): one is string => !!one);
+  const moved = row.linked ? [] : [card?.needs, card?.feed].filter((one): one is string => !!one);
+  const sub = [about, env && "Set in the environment", ...moved].filter(Boolean).join(" · ");
   const chips =
     words.length || delay ? (
       <>
@@ -161,7 +163,7 @@ function ProviderLine({ row, data }: { row: ProviderRow; data: CardsData }) {
 
   const form = doorOf(link, row, forms);
   const trailing = row.unseated ? (
-    <RowState state="not_running" />
+    <Unseated off={row.off} />
   ) : hand ? (
     <HandRow flow={hand} />
   ) : inFlight || state === "connecting" ? (
@@ -235,6 +237,7 @@ function ProviderLine({ row, data }: { row: ProviderRow; data: CardsData }) {
       chips={chips}
       trailing={trailing}
       onOpen={() => data.onOpen(row.key)}
+      tip={!row.down && moved.length ? [...words, sub].join(" · ") : undefined}
     />
   );
 }

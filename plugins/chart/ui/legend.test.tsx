@@ -8,6 +8,7 @@ import { EQUITY, type Spec } from "@taji/kit/chart/instrument";
 import { valueColour, type Indicator } from "./marks";
 import Legend, { change, FaultCard, faultParts, flagAct, foldPost, indicatorTableProps, placed, valueCell } from "./Legend";
 import { infoFields } from "./SymbolInfo";
+import { shownSegments } from "./Limits";
 import type { Listing } from "./listing";
 import { signal } from "./frames";
 import { Sun } from "lucide-react";
@@ -668,4 +669,17 @@ test("a bare-name Desk custom (its batch `yours`) gets the Versions chevron afte
   expect(rowOf(markup, "Pulse pinned")).not.toContain("pane.legend.versions");
   expect(rowOf(markup, "RSI")).not.toContain("pane.legend.versions");
   expect(rowOf(markup, "Own layer")).not.toContain("pane.legend.versions");
+});
+
+test("a chart with a gap no source filled shows the problem chip once, on any timeframe; without gaps none", () => {
+  const base = { market: null, day: null, venue: null, now: TICK, liveness: "live", simulated: false, late: null, why: null, feed: null, symbol: "ESZ26", tick: null } as const;
+  const gapped = statusOf({ ...base, gaps: [[TICK - 600, TICK - 300]] });
+  expect(gapped.filter((one) => one.chip === "problem").map((one) => one.title)).toEqual(["Bars missing"]);
+  expect(textOf(renderToStaticMarkup(<StatusCard sections={gapped} />))).toContain("This chart has 1 gap no source has filled yet.");
+  expect(statusOf({ ...base, gaps: [] }).some((one) => one.title === "Bars missing")).toBe(false);
+});
+
+test("with no segments, a gap still draws: one block from the first gap to now; neither, nothing", () => {
+  expect(shownSegments("yahoo", [], [[100, 200]], 500)).toEqual([{ provider: "yahoo", from_utc: 100, to_utc: 500 }]);
+  expect(shownSegments("yahoo", [], [], 500)).toEqual([]);
 });

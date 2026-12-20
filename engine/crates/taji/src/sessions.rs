@@ -225,6 +225,9 @@ pub fn provider() -> taji_brokerage::ProviderId {
     taji_brokerage::ProviderId::register("taji").expect("a provider id")
 }
 
+/// The kernel's own plugin's id, which no switch turns off.
+pub const ID: &str = "taji";
+
 /// The compiled-in plugin `taji`, whose source serves `taji.sessions` and
 /// `taji.paths`.
 #[derive(Default)]

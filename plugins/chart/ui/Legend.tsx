@@ -42,7 +42,7 @@ import { inputKeys, looksOf, titleOf } from "./looks";
 import type { Bound } from "./templates";
 import { type Listing } from "./listing";
 import { intervalWord } from "@taji/kit/chart/interval";
-import { paletteAt, useLook } from "./palette";
+import { documentPalette } from "./palette";
 import { useChartSettings } from "./settings";
 import type { Candle, Strip } from "./draw";
 import SymbolMore from "./SymbolInfo";
@@ -233,7 +233,7 @@ export default function Legend({
   // No quotes row names its overnight venue (Alpaca's quotes are SIP's; BOATS feeds only its overnight bars): claim none.
   // The rate-limit card shows who served the bars whenever there is a source; the status card says it only without one.
   const carded = source !== null;
-  const sections = statusOf({ market, day, venue: null, now, liveness, simulated, late: late && remaining(delay!), why, feed, symbol: symbol ?? "", tick: ticked === null ? null : asOf(ticked), error, code, quoteDelay, spans: carded ? undefined : { segments, gaps, at: asOf }, down: down.map(downRow) });
+  const sections = statusOf({ market, day, venue: null, now, liveness, simulated, late: late && remaining(delay!), why, feed, symbol: symbol ?? "", tick: ticked === null ? null : asOf(ticked), error, code, quoteDelay, spans: carded ? undefined : { segments, gaps, at: asOf }, gaps, down: down.map(downRow) });
   const view = useNode<{ profile?: boolean }>(`${chart}/view`).data;
   const profile = view?.profile ?? false;
   /** The volume band's bindings: their rows read volumes, not prices. */
@@ -241,9 +241,8 @@ export default function Legend({
   /** Each binding's display name (`definition.source`) and id (`definition.id`), where its outputs carry ids (`vwap`, `upper_1`). */
   const sources = useNode<Bound[]>(indicators.length > 0 ? `${chart}/indicators` : null).data;
   const desk = chart.split("/")[1] ?? null;
-  // No indicator reads no palette, so the legend renders without a document (legend.test.tsx): `usePalette` reads one always.
-  const shade = useLook();
-  const looks = useMemo(() => (indicators.length === 0 ? [] : looksOf(indicators, paletteAt(shade))), [indicators, shade]);
+  // No indicator reads no palette, so the legend renders without a document (legend.test.tsx).
+  const looks = useMemo(() => (indicators.length === 0 ? [] : looksOf(indicators, documentPalette())), [indicators]);
 
   // The legend shows `shown` until the flight samples it, then the new symbol.
   const box = useRef<HTMLDivElement>(null);

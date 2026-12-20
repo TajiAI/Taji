@@ -74,13 +74,10 @@
 
 .sd-foot{display:flex;align-items:center;gap:var(--sp-4);padding-top:var(--sp-8)}
 .sd-account{flex:1}
-.sd-logos{padding:var(--sp-4) var(--sp-8) 0;font-size:var(--fs-dense);color:var(--ink-2);text-decoration:none}
-.sd-logos:hover{color:var(--ink)}
 .tb-item :is(.sd-dot,.sd-badge),.sd-sub svg{margin-left:auto}
 .sd-sub svg{color:var(--ink-2)}
 .float .tb-item.sd-sub[data-popup-open]{background:var(--wash)}
 .sd-dot{display:block;flex:none;width:8px;height:8px;border-radius:var(--r-pill)}
-.sd-swatch{display:block;flex:none;width:var(--sp-12);height:var(--sp-12);border-radius:var(--r-pill)}
 .sd-badge{min-width:16px;height:16px;padding:0 5px;box-sizing:border-box;border-radius:var(--r-badge);background:var(--danger);
   color:var(--ink-white);font-size:var(--fs-section);line-height:16px;text-align:center}
 

@@ -1151,7 +1151,9 @@ fn apply_raw(
         now: pull.at_utc,
     };
     let bars = bars::parse(format, &[pulls.body(pull.id)?], &ask.item, pulled)?;
-    let (bars, span) = pull_piece(&ask, provider, bars, timeframe, pull.at_utc, span)?;
+    // Its span already stops at the ceiling it was asked under.
+    let grants = crate::hub::grants::Grants::default();
+    let (bars, span) = pull_piece(&ask, provider, &grants, bars, timeframe, pull.at_utc, span)?;
     if span.0 >= span.1 {
         return Ok(());
     }
@@ -1366,11 +1368,14 @@ fn coverage(c: &Connection, pull: &Logged) -> Result<(), String> {
             let session = span_session(pull)?;
             let read_in = EquitySession::of_wire(session).ok_or(format!("session {session}"))?;
             let provider = stored(&pull.provider).ok_or(format!("provider {}", pull.provider))?;
-            let to = crate::hub::held_to(provider, (symbol, word, read_in), tier, to, pull.at_utc);
+            let on = (symbol, word, read_in);
+            let grants = crate::hub::grants::Grants::default();
+            let to = crate::hub::held_to(provider, on, tier, &grants, to, pull.at_utc);
             let to = crate::hub::returned_through(
-                (symbol, word, read_in),
+                on,
                 tier.timeframe(),
                 provider,
+                &grants,
                 (from, to),
                 &[],
                 pull.at_utc,

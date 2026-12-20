@@ -724,7 +724,9 @@ pub(crate) fn set_test_window(program: Option<&Path>) {
 /// build, else the package's) on an environment of [`INHERITED`] and what the
 /// kernel sets, never the kernel's whole one (`ELECTRON_RUN_AS_NODE` would
 /// make it a Node shell); `TAJI_SPAWNED` among them, so a packaged window
-/// started unkeyed never hands off to `taji ui` again. The key goes to its standard input alone
+/// started unkeyed never hands off to `taji ui` again, and `TAJI_THROWAWAY`
+/// on throwaway folders ([`crate::home::throwaway`]), so it leaves the
+/// person's Start Menu shortcut alone. The key goes to its standard input alone
 /// ([`keyed_stdin`]); its standard error appends to `<state>/window.log`
 /// itself, not through the kernel, so the window's last words survive the
 /// kernel's death; the file rolls to `window.log.1` at each spawn once it
@@ -766,6 +768,9 @@ pub fn spawn_window(
         .env("TAJI_WIRE", port.to_string())
         .env("TAJI_STATE_DIR", state)
         .env("TAJI_SPAWNED", "1");
+    if crate::home::throwaway() {
+        command.env("TAJI_THROWAWAY", "1");
+    }
     if key.is_some() {
         command.arg("--keyed");
     }

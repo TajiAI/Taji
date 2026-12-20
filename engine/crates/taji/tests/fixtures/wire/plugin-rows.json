@@ -6,6 +6,7 @@
       "needs": "Email signup",
       "value": "Free paper trading, stocks to crypto"
     },
+    "details": null,
     "id": "alpaca",
     "layers": [],
     "mark": {
@@ -18,6 +19,7 @@
   },
   "bitstamp": {
     "card": null,
+    "details": null,
     "id": "bitstamp",
     "layers": [],
     "mark": {
@@ -30,6 +32,7 @@
   },
   "cboe-daily": {
     "card": null,
+    "details": null,
     "id": "cboe-daily",
     "layers": [],
     "mark": {
@@ -42,6 +45,7 @@
   },
   "coinbase": {
     "card": null,
+    "details": null,
     "id": "coinbase",
     "layers": [],
     "mark": {
@@ -59,6 +63,7 @@
       "needs": "API key",
       "value": "Exchange-grade futures, options, stocks"
     },
+    "details": null,
     "id": "databento",
     "layers": [],
     "mark": {
@@ -71,6 +76,7 @@
   },
   "discord": {
     "card": null,
+    "details": null,
     "id": "discord",
     "layers": [],
     "mark": {
@@ -83,6 +89,7 @@
   },
   "echo": {
     "card": null,
+    "details": null,
     "id": "echo",
     "layers": [],
     "mark": null,
@@ -92,6 +99,7 @@
   },
   "edgar": {
     "card": null,
+    "details": null,
     "id": "edgar",
     "layers": [],
     "mark": {
@@ -109,6 +117,7 @@
       "needs": "Free API key",
       "value": "The economic calendar"
     },
+    "details": null,
     "id": "fred",
     "layers": [],
     "mark": {
@@ -121,6 +130,7 @@
   },
   "gemini": {
     "card": null,
+    "details": null,
     "id": "gemini",
     "layers": [],
     "mark": {
@@ -133,6 +143,7 @@
   },
   "gexfeed": {
     "card": null,
+    "details": null,
     "id": "gexfeed",
     "layers": [],
     "mark": null,
@@ -142,6 +153,7 @@
   },
   "hello": {
     "card": null,
+    "details": null,
     "id": "hello",
     "layers": [],
     "mark": null,
@@ -156,6 +168,7 @@
       "needs": "IB Gateway",
       "value": "Global stocks, options, futures"
     },
+    "details": null,
     "id": "ibkr",
     "layers": [],
     "mark": {
@@ -168,6 +181,7 @@
   },
   "imessage": {
     "card": null,
+    "details": null,
     "id": "imessage",
     "layers": [],
     "mark": {
@@ -180,6 +194,7 @@
   },
   "indicators": {
     "card": null,
+    "details": null,
     "id": "indicators",
     "layers": [],
     "mark": null,
@@ -189,6 +204,7 @@
   },
   "keyed": {
     "card": null,
+    "details": null,
     "id": "keyed",
     "layers": [],
     "mark": null,
@@ -221,6 +237,7 @@
   },
   "kraken": {
     "card": null,
+    "details": null,
     "id": "kraken",
     "layers": [],
     "mark": {
@@ -238,6 +255,7 @@
       "needs": "API key",
       "value": "Stocks, options, crypto from one key"
     },
+    "details": null,
     "id": "massive",
     "layers": [],
     "mark": {
@@ -250,6 +268,7 @@
   },
   "openai": {
     "card": null,
+    "details": null,
     "id": "openai",
     "layers": [],
     "mark": {
@@ -262,6 +281,7 @@
   },
   "outsider": {
     "card": null,
+    "details": null,
     "id": "outsider",
     "layers": [],
     "mark": null,
@@ -300,6 +320,7 @@
   },
   "probe": {
     "card": null,
+    "details": null,
     "id": "probe",
     "layers": [],
     "mark": null,
@@ -309,6 +330,7 @@
   },
   "pyecho": {
     "card": null,
+    "details": null,
     "id": "pyecho",
     "layers": [],
     "mark": null,
@@ -318,6 +340,7 @@
   },
   "pyfeed": {
     "card": null,
+    "details": null,
     "id": "pyfeed",
     "layers": [],
     "mark": null,
@@ -327,6 +350,7 @@
   },
   "pyvendor": {
     "card": null,
+    "details": null,
     "id": "pyvendor",
     "layers": [],
     "mark": null,
@@ -364,6 +388,7 @@
       "needs": "Robinhood Agentic account",
       "value": "Agentic Trading account"
     },
+    "details": null,
     "id": "robinhood-agentic",
     "layers": [],
     "mark": {
@@ -376,6 +401,7 @@
   },
   "samplefeed": {
     "card": null,
+    "details": null,
     "id": "samplefeed",
     "layers": [],
     "mark": null,
@@ -390,6 +416,7 @@
       "needs": "Schwab API app",
       "value": "Your Schwab account, weekly sign-in"
     },
+    "details": null,
     "id": "schwab",
     "layers": [],
     "mark": {
@@ -402,6 +429,7 @@
   },
   "slack": {
     "card": null,
+    "details": null,
     "id": "slack",
     "layers": [],
     "mark": {
@@ -414,6 +442,7 @@
   },
   "ssga": {
     "card": null,
+    "details": null,
     "id": "ssga",
     "layers": [],
     "mark": {
@@ -426,6 +455,7 @@
   },
   "tailscale": {
     "card": null,
+    "details": null,
     "id": "tailscale",
     "layers": [],
     "mark": {
@@ -443,6 +473,7 @@
       "needs": null,
       "value": "Off-exchange prints and their levels."
     },
+    "details": null,
     "id": "taji-darkpool",
     "layers": [
       {
@@ -631,6 +662,15 @@
       "feed": null,
       "needs": null,
       "value": "Dealer gamma levels by strike."
+    },
+    "details": {
+      "shots": [
+        {
+          "caption": "Call wall, put wall, flip and magnet on SPX, with the strike profile",
+          "src": "/plugin/taji-gex/shot/0"
+        }
+      ],
+      "text": "Options dealers hedge the gamma they hold, and that hedging leans on price: where dealers are long gamma they sell rallies and buy dips, which damps moves, and where they are short they trade with the move, which widens it. GEX estimates that exposure strike by strike from the option chain, in dollars per 1% move.\n\nOn your chart it draws four levels: the call wall and put wall, the strikes holding the most call and put gamma, where price often stalls; the flip, the price where dealer gamma changes sign; and the magnet, the strike with the most gamma, which price tends to drift toward into expiry. The strike profile beside them shows how much gamma sits at each strike.\n\nThe levels come from the option chains your linked data sources serve, so a delayed chain gives delayed levels."
     },
     "id": "taji-gex",
     "layers": [
@@ -1299,6 +1339,7 @@
       "needs": null,
       "value": "Book heatmap, footprint and delta."
     },
+    "details": null,
     "id": "taji-orderflow",
     "layers": [
       {
@@ -3299,6 +3340,7 @@
       "needs": null,
       "value": "Today's moves, sector by sector."
     },
+    "details": null,
     "id": "taji-sectors",
     "layers": [],
     "mark": {
@@ -3316,6 +3358,7 @@
       "needs": "API key",
       "value": "Stocks, options, futures"
     },
+    "details": null,
     "id": "tradestation",
     "layers": [],
     "mark": {
@@ -3333,6 +3376,7 @@
       "needs": "Tradovate login",
       "value": "Futures, demo and live"
     },
+    "details": null,
     "id": "tradovate",
     "layers": [],
     "mark": {
@@ -3350,6 +3394,7 @@
       "needs": "API token",
       "value": "Options flow and dark pool prints"
     },
+    "details": null,
     "id": "unusual-whales",
     "layers": [],
     "mark": {
@@ -3362,6 +3407,7 @@
   },
   "webhook": {
     "card": null,
+    "details": null,
     "id": "webhook",
     "layers": [],
     "mark": {
@@ -3374,6 +3420,7 @@
   },
   "yahoo": {
     "card": null,
+    "details": null,
     "id": "yahoo",
     "layers": [],
     "mark": {

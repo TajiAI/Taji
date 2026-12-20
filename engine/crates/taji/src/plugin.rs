@@ -1,5 +1,6 @@
 //! The plugin registry: every plugin's contributions, built at boot, changed
-//! after it only by [`Registry::seat`] and [`Registry::unseat`], and read per
+//! after it only by [`Registry::seat`], [`Registry::unseat`] and
+//! [`Registry::take_off`], and read per
 //! request, so the wire, the tree, `GET /read/plugins`, the bridge's
 //! derived tools and the skill's laid fragments all read one table. A plugin
 //! is a crate on the one seam, `taji_plugin`; a binary composes it,
@@ -21,7 +22,9 @@
 //! A `[process] start = "boot"` plugin's process starts once the kernel runs,
 //! with no call, and restarts while it stays seated ([`Registry::run`]); a
 //! bundled one waits for your consent, given by hand in Taji's own window,
-//! before it is seated at all ([`Registry::consent`]).
+//! before it is seated at all ([`Registry::consent`]). Any other shipped with
+//! this build, compiled in or bundled, `plugins.json` may record turned off:
+//! the boot leaves it out ([`Registry::leave_out`]).
 
 use crate::wire::Code;
 use std::any::Any;
@@ -56,10 +59,13 @@ pub(crate) mod records;
 mod said;
 pub mod shader;
 pub use listing::{
-    Origin, Plugin as Listed, PluginCard, PluginConsent, PluginField, PluginKind, PluginLayer,
-    PluginMark, PluginPane, PluginPaneKind, PluginProduct, PluginSidecar, PluginSource, PluginUi,
-    PluginUpstreamRow, PluginVerb, PluginWrittenRow, Plugins,
+    Origin, Plugin as Listed, PluginCard, PluginConsent, PluginDetails, PluginField, PluginKind,
+    PluginLayer, PluginMark, PluginPane, PluginPaneKind, PluginProduct, PluginShot, PluginSidecar,
+    PluginSource, PluginUi, PluginUpstreamRow, PluginVerb, PluginWrittenRow, Plugins,
 };
+
+/// The `reason` of a plugin you turned off.
+pub(crate) const DISABLED: &str = "disabled";
 
 /// A plugin's index in the registry, the address its events carry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -160,8 +166,8 @@ struct Added {
     ui: Option<PluginUi>,
     /// Put by [`Registry::seat`], so `seat` may replace it and `unseat` remove it.
     seated: bool,
-    /// Its package directory, kept for a manifest with `[ui]`: what
-    /// `GET /plugin/<id>/…` serves ([`Registry::ui`]).
+    /// Its package directory, kept for a manifest with `[ui]` or `[details]`:
+    /// what `GET /plugin/<id>/…` serves ([`Registry::ui`], [`Registry::shot`]).
     code: Option<PathBuf>,
     /// The bytes of its manifest's `mark` file: `GET /plugin/<id>/mark`.
     mark: Option<Cow<'static, [u8]>>,
@@ -169,6 +175,15 @@ struct Added {
     launcher: Option<Arc<taji_host::sidecar::Sidecars>>,
     /// Its pulled nodes' reads, kept until it says they moved.
     pulled: Arc<Mutex<Pulled>>,
+}
+
+/// A switchable plugin out of the registry ([`Tables::left`]): its manifest,
+/// the bytes of its `mark` file and its row's `ui` key, so its row and
+/// `GET /plugin/<id>/mark` read as its own while nothing of it is seated.
+struct Left {
+    manifest: Manifest,
+    mark: Option<Cow<'static, [u8]>>,
+    ui: Option<PluginUi>,
 }
 
 /// How many pulled reads a plugin's cache holds, the oldest dropped first.
@@ -294,6 +309,10 @@ struct Tables {
     /// Each bundled plugin whose grant is widened, by its id: seated once
     /// you consent to it, a row `reason: "consent"` while not.
     consents: BTreeMap<String, Bundled>,
+    /// Each switchable plugin out of the registry, by its id: left out by
+    /// this launch, or a bundled one taken off since ([`Registry::take_off`]);
+    /// a row `reason: "disabled"`.
+    left: BTreeMap<String, Left>,
     /// Every process plugin's process by its plugin's id, stopped at quit.
     processes: BTreeMap<String, taji_host::Process>,
     /// Each held `[process] start = "boot"` process's seat by its plugin's
@@ -392,7 +411,8 @@ fn packages(dir: &Path) -> Vec<(PathBuf, Result<Manifest, String>)> {
 }
 
 /// Every plugin's contributions, built at boot and changed after it only by
-/// [`Registry::seat`] and [`Registry::unseat`]; read per request.
+/// [`Registry::seat`], [`Registry::unseat`] and [`Registry::take_off`]; read
+/// per request.
 pub struct Registry {
     tables: RwLock<Tables>,
     /// The sources' Python workers, stopped at quit.
@@ -422,6 +442,15 @@ pub struct Registry {
     /// `{desk}` binding outside it reaches no plugin ([`Self::desk`],
     /// [`Self::seed`]); a process's hello lists it ([`Self::listed`]).
     desks: Arc<RwLock<BTreeSet<String>>>,
+    /// The ids `<state dir>/plugins.json` records turned off
+    /// ([`crate::install::off`]), read by [`Self::new`]: each a plugin
+    /// [`Self::add`] or [`Self::bundle`] leaves out ([`Self::leave_out`]).
+    off: BTreeSet<String>,
+    /// Each plugin shipped with this build that `plugins/disable` turns
+    /// off, by id: a compiled-in one's `None` (the kernel's own, `taji`,
+    /// aside), a bundled package's its directory (one waiting for your
+    /// consent aside).
+    switchable: BTreeMap<String, Option<PathBuf>>,
 }
 
 impl Default for Registry {
@@ -437,6 +466,8 @@ impl Default for Registry {
             reserved: BTreeMap::new(),
             state_dir: None,
             booted: std::sync::OnceLock::new(),
+            off: BTreeSet::new(),
+            switchable: BTreeMap::new(),
         }
     }
 }
@@ -1073,6 +1104,22 @@ pub(crate) fn mark_row(m: &Manifest) -> Option<PluginMark> {
     })
 }
 
+/// `GET /read/plugins` row's `details` key: its `[details]` text and, where
+/// `served` (a seated plugin with a package directory), each shot's
+/// `GET /plugin/<id>/shot/<n>` path; `null` without the table.
+pub(crate) fn details_row(m: &Manifest, served: bool) -> Option<PluginDetails> {
+    m.details.as_ref().map(|details| PluginDetails {
+        text: details.text.clone(),
+        shots: (details.shots.iter().enumerate())
+            .filter(|_| served)
+            .map(|(n, shot)| PluginShot {
+                src: format!("/plugin/{}/shot/{n}", m.id),
+                caption: shot.caption.clone(),
+            })
+            .collect(),
+    })
+}
+
 /// A `[ui]` manifest held to its package directory `code` (`None`, a
 /// compiled-in plugin, whose window half the window compiles in and whose
 /// `[ui]` holds pane kinds alone), and the `GET /read/plugins` row's `ui` key
@@ -1201,7 +1248,10 @@ fn register(
     entry: Entry<'_>,
 ) -> Result<Option<taji_host::Process>, String> {
     let ui = framed(&manifest, code)?;
-    let code = manifest.ui.as_ref().and(code).map(Path::to_path_buf);
+    let code = (manifest.ui.is_some() || manifest.details.is_some())
+        .then_some(code)
+        .flatten()
+        .map(Path::to_path_buf);
     let (native, boot_vendors, seat_vendors, process, state_dir) = match entry {
         Entry::Boot(native, vendors, state_dir) => (native, Some(vendors), None, None, state_dir),
         Entry::Seat(process, vendors) => (None, None, Some(vendors), process, None),
@@ -1435,6 +1485,7 @@ fn register(
         (SIGNS_IN.write().unwrap_or_else(PoisonError::into_inner)).remove(&manifest.id);
     }
     set_product_words(&manifest.id, Some(&manifest));
+    t.left.remove(&manifest.id);
     t.plugins[index] = Some(Added {
         cx: Cx::new(&manifest.id, post),
         plugin,
@@ -1559,6 +1610,7 @@ impl Registry {
         Self {
             wake: Some(wake.clone()),
             state_dir: state_dir.map(Path::to_path_buf),
+            off: state_dir.map(crate::install::off).unwrap_or_default(),
             ..Self::default()
         }
     }
@@ -1568,7 +1620,9 @@ impl Registry {
     /// with the manifest, are boot errors (a panic naming it), since a route
     /// two plugins hold would answer for one of them by luck. `native` is
     /// the door its `build` is handed ([`taji_plugin::Build::native`]):
-    /// a compiled-in plugin's, withheld (`None`) from any other.
+    /// a compiled-in plugin's, withheld (`None`) from any other. One with a
+    /// `[card]` that `plugins.json` records turned off is left out, its
+    /// build read for its mark alone.
     pub fn add(
         &mut self,
         plugin: Arc<dyn Plugin>,
@@ -1576,6 +1630,18 @@ impl Registry {
         native: Option<&Arc<crate::native::Native>>,
     ) {
         let manifest = plugin.manifest();
+        // The window offers a switch on a card alone: without one, an off record names nothing to leave out.
+        if manifest.id != crate::sessions::ID && manifest.card.is_some() {
+            self.switchable.insert(manifest.id.clone(), None);
+            if self.off.contains(&manifest.id) {
+                // Its build is where a compiled-in plugin hands its mark; nothing of it is registered.
+                let mut build = Build::new(Post::new(|_| {}));
+                plugin.build(&mut build);
+                let (mark, ui) = (build.mark, None);
+                self.leave_out(Left { manifest, mark, ui });
+                return;
+            }
+        }
         if let Err(e) = self.boot(plugin, manifest, wake, native, Origin::default(), None) {
             panic!("{e}");
         }
@@ -1655,14 +1721,14 @@ impl Registry {
         if manifest.process.is_some() {
             process_admits(&manifest)?;
         }
-        let mut reads = self.reads(&manifest.id);
+        let mut reads = self.reads(&manifest.id, false);
         reads.extend(
             manifest
                 .products
                 .iter()
                 .map(|p| format!("get/{}.{}", manifest.id, p.name)),
         );
-        let charts = serves_charts(&manifest) || self.seated_serves_charts(&manifest.id);
+        let charts = serves_charts(&manifest) || self.seated_serves_charts(&manifest.id, false);
         if let Some(process) = &process {
             let wake = wake.clone();
             // Its strategies run in it: its turn off holds their rows (decision 11).
@@ -1680,18 +1746,24 @@ impl Registry {
         Ok(gone)
     }
 
-    /// Whether the plugin seated under `id` serves a chart's series.
-    fn seated_serves_charts(&self, id: &str) -> bool {
+    /// Whether the plugin seated under `id` (with `any`, put here by any
+    /// path) serves a chart's series.
+    fn seated_serves_charts(&self, id: &str, any: bool) -> bool {
         let t = read(&self.tables);
-        let seated = t.added().find(|(_, p)| p.seated && p.manifest.id == id);
+        let seated = t
+            .added()
+            .find(|(_, p)| (any || p.seated) && p.manifest.id == id);
         seated.is_some_and(|(_, p)| serves_charts(&p.manifest))
     }
 
-    /// `get/<product>` of each product the plugin seated under `id` serves:
-    /// what a seat or unseat framed, so every client reads its products again.
-    fn reads(&self, id: &str) -> BTreeSet<String> {
+    /// `get/<product>` of each product the plugin seated under `id` (with
+    /// `any`, put here by any path) serves: what a seat or unseat framed, so
+    /// every client reads its products again.
+    fn reads(&self, id: &str, any: bool) -> BTreeSet<String> {
         let t = read(&self.tables);
-        let seated = t.added().find(|(_, p)| p.seated && p.manifest.id == id);
+        let seated = t
+            .added()
+            .find(|(_, p)| (any || p.seated) && p.manifest.id == id);
         (seated.into_iter())
             .flat_map(|(_, p)| &p.manifest.products)
             .map(|p| format!("get/{id}.{}", p.name))
@@ -1725,13 +1797,30 @@ impl Registry {
     /// Removes the plugin `seat` put under `id`, whole; its sources and
     /// process, if it had them. `None`, changing nothing, for any other id.
     pub fn unseat(&self, id: &str) -> Option<taji_host::Process> {
-        let reads = self.reads(id);
-        let charts = self.seated_serves_charts(id);
+        self.vacate(id, false)
+    }
+
+    /// Removes the bundled package's plugin `id` names, whole, as
+    /// [`Self::unseat`] does, whether the boot or a seat put it here, and
+    /// lists it `reason: "disabled"` until a seat puts it back; its process
+    /// answered, for the caller to stop. `None`, changing nothing, for an id
+    /// no bundled package of this build holds.
+    pub(crate) fn take_off(&self, id: &str) -> Option<taji_host::Process> {
+        matches!(self.switchable.get(id), Some(Some(_))).then(|| self.vacate(id, true))?
+    }
+
+    /// [`Self::unseat`]; with `off`, of a plugin any path put here, then
+    /// listed left ([`Tables::left`]).
+    fn vacate(&self, id: &str, off: bool) -> Option<taji_host::Process> {
+        let reads = self.reads(id, off);
+        let charts = self.seated_serves_charts(id, off);
         let process = {
             let mut t = write(&self.tables);
-            let (i, p) = t.added().find(|(_, p)| p.seated && p.manifest.id == id)?;
-            let out: Vec<String> = p.manifest.sources.iter().map(|s| s.id.clone()).collect();
-            let had_sign_in = p.manifest.sign_in.is_some();
+            let (i, manifest, mark, ui) = (t.added())
+                .find(|(_, p)| (off || p.seated) && p.manifest.id == id)
+                .map(|(i, p)| (i, p.manifest.clone(), p.mark.clone(), p.ui.clone()))?;
+            let out: Vec<String> = manifest.sources.iter().map(|s| s.id.clone()).collect();
+            let had_sign_in = manifest.sign_in.is_some();
             if !out.is_empty() {
                 let refs: Vec<&str> = out.iter().map(String::as_str).collect();
                 if let Err(e) = self.vendors.swap(&refs, Vec::new()) {
@@ -1747,6 +1836,9 @@ impl Registry {
             set_product_words(id, None);
             // Read again from its file at its next seat: an uninstall removes it.
             t.records.remove(id);
+            if off {
+                (t.left).insert(id.to_string(), Left { manifest, mark, ui });
+            }
             t.vacate(i)
         };
         self.post_moved(charts);
@@ -1888,6 +1980,36 @@ impl Registry {
             .push((manifest, reason, source));
     }
 
+    /// `left`'s plugin, which `plugins.json` records turned off, left out: a
+    /// row `enabled: false`, `reason: "disabled"`, registering nothing, its
+    /// sources unseated on every hub as [`Self::refuse`]'s are.
+    fn leave_out(&mut self, left: Left) {
+        log::info!("plugin {}: turned off, left out", left.manifest.id);
+        for decl in &left.manifest.sources {
+            if let Some(p) = ProviderId::from_wire(&decl.id) {
+                self.vendors.refuse(p, DISABLED.into());
+            }
+        }
+        (self.tables.get_mut())
+            .unwrap_or_else(PoisonError::into_inner)
+            .left
+            .insert(left.manifest.id.clone(), left);
+    }
+
+    /// Whether `id` names a plugin shipped with this build that
+    /// `plugins/disable` turns off: `Some(None)` a compiled-in one, whose
+    /// switch the next launch reads, `Some(Some(dir))` a bundled package's,
+    /// switched while Taji runs.
+    pub(crate) fn switchable(&self, id: &str) -> Option<Option<&Path>> {
+        self.switchable.get(id).map(Option::as_deref)
+    }
+
+    /// Whether the switchable plugin `id` names is out of the registry.
+    #[must_use]
+    pub fn left(&self, id: &str) -> bool {
+        read(&self.tables).left.contains_key(id)
+    }
+
     /// Each hub's sources' Python workers made by `workers`, stopped at quit.
     pub fn workers(&mut self, workers: Arc<crate::python::Workers>) {
         let made = workers.clone();
@@ -1985,7 +2107,9 @@ impl Registry {
     /// to an installed plugin's host and proxy rules, idle until its first
     /// call, or run from its seat where it starts at boot; one without, a manifest-only plugin. One whose grant is widened
     /// ([`crate::install::widened`]) is loaded and admitted not: it waits for
-    /// your consent ([`Self::consent`]). An id [`Self::host`] holds
+    /// your consent ([`Self::consent`]); any other is switchable, and one
+    /// `plugins.json` records turned off is left out, unloaded
+    /// ([`Self::leave_out`]). An id [`Self::host`] holds
     /// is skipped, so a `TAJI_PLUGINS` copy wins, but for a reserved id,
     /// whose copy is a refused row; a reserved id, or a reserved plugin's
     /// claim, here from a directory other than the package's is a refused
@@ -2019,6 +2143,27 @@ impl Registry {
             let shadowed = (!packaged)
                 .then(|| self.shadows(&m, "TAJI_BUNDLED"))
                 .flatten();
+            if shadowed.is_none() && !crate::install::widened(&m) {
+                self.switchable.insert(m.id.clone(), Some(code.clone()));
+                if self.off.contains(&m.id) {
+                    let mark = taji_host::mark(code, &m).map(|bytes| bytes.map(Cow::Owned));
+                    let ui = framed(&m, Some(code));
+                    let (mark, ui) = match (mark, ui) {
+                        (Ok(mark), Ok(ui)) => (mark, ui),
+                        // Its switch turned on reads the package again and refuses it there.
+                        (Err(why), _) | (_, Err(why)) => {
+                            log::warn!("plugin {}: left out, lists no mark or panes: {why}", m.id);
+                            (None, None)
+                        }
+                    };
+                    self.leave_out(Left {
+                        manifest: m,
+                        mark,
+                        ui,
+                    });
+                    continue;
+                }
+            }
             let (manifest, why) = if let Some(why) = shadowed {
                 (m, why)
             } else if m.process.is_some() {
@@ -2204,14 +2349,16 @@ impl Registry {
     }
 
     /// Whether `id` is a plugin's that `add`, `admit`, `host` or `bundle`
-    /// put here, listed, refused or waiting for your consent: one only its
-    /// consent seats, and no other seat replaces.
+    /// put here, listed, refused, waiting for your consent or switchable,
+    /// left out or not: one only its consent or its switch seats, and no
+    /// other seat replaces.
     #[must_use]
     pub fn boots(&self, id: &str) -> bool {
         let t = read(&self.tables);
         t.added().any(|(_, p)| !p.seated && p.manifest.id == id)
             || t.refused.iter().any(|(m, _, _)| m.id == id)
             || t.consents.contains_key(id)
+            || self.switchable.contains_key(id)
     }
 
     /// `true` once anything was added, seated, refused or set waiting.
@@ -2844,7 +2991,8 @@ impl Registry {
     pub fn ui(&self, id: &str) -> Option<(PathBuf, Manifest)> {
         let (plugin, code, manifest) = {
             let t = read(&self.tables);
-            let (_, p) = t.added().find(|(_, p)| p.manifest.id == id)?;
+            let (_, p) =
+                (t.added()).find(|(_, p)| p.manifest.id == id && p.manifest.ui.is_some())?;
             (p.plugin.clone(), p.code.clone()?, p.manifest.clone())
         };
         self.enabled(&*plugin, &manifest).ok()?;
@@ -2852,12 +3000,28 @@ impl Registry {
     }
 
     /// `id`'s declared mark: its file's bytes, and the decl. Any seated
-    /// plugin's, enabled or not.
+    /// plugin's, enabled or not, or a switchable one's left out.
     #[must_use]
     pub fn mark(&self, id: &str) -> Option<(Cow<'static, [u8]>, MarkDecl)> {
         let t = read(&self.tables);
+        let (mark, m) = match t.added().find(|(_, p)| p.manifest.id == id) {
+            Some((_, p)) => (&p.mark, &p.manifest),
+            None => t.left.get(id).map(|l| (&l.mark, &l.manifest))?,
+        };
+        Some((mark.clone()?, m.mark.clone()?))
+    }
+
+    /// The file of `id`'s `n`th declared shot, at most
+    /// [`taji_plugin::SHOT_BYTES`]: read off its package at each ask, never
+    /// held. Any seated plugin's, enabled or not.
+    #[must_use]
+    pub fn shot(&self, id: &str, n: usize) -> Option<PathBuf> {
+        let t = read(&self.tables);
         let (_, p) = t.added().find(|(_, p)| p.manifest.id == id)?;
-        Some((p.mark.clone()?, p.manifest.mark.clone()?))
+        let path = (p.code.as_ref()?).join(&p.manifest.details.as_ref()?.shots.get(n)?.file);
+        let small = std::fs::metadata(&path)
+            .is_ok_and(|file| file.is_file() && file.len() <= taji_plugin::SHOT_BYTES);
+        small.then_some(path)
     }
 
     /// Whether `kind`, `<plugin id>.<word>`, is a `[[ui.panes]]` row of the
@@ -2885,7 +3049,8 @@ impl Registry {
     /// `GET /read/plugins`: one row per plugin, `enabled` read now, its
     /// layers' and panes' readiness judged against `world` (one seated on
     /// your consent carries it), then one per bundled plugin waiting for your
-    /// consent, then one per refused plugin.
+    /// consent, then one per refused plugin, then one per switchable plugin
+    /// out of the registry.
     #[must_use]
     pub fn rows(&self, world: &readiness::World) -> Vec<Listed> {
         let t = read(&self.tables);
@@ -2901,6 +3066,7 @@ impl Registry {
                     kind: p.kind,
                     mark: p.mark_row.clone(),
                     card: m.card.as_ref().map(PluginCard::from),
+                    details: details_row(m, p.code.is_some()),
                     source: p.row.source,
                     publisher: p.row.publisher.clone(),
                     sandbox: p.row.sandbox.clone(),
@@ -2915,6 +3081,7 @@ impl Registry {
                             lines: b.consent.lines.clone(),
                             digest: b.consent.digest.clone(),
                         }),
+                    relaunch: None,
                     live: None,
                     orders: m.orders.is_some(),
                     sidecars: listing::sidecars(m),
@@ -2966,21 +3133,28 @@ impl Registry {
                     PluginSource::Build,
                     Some(&b.consent),
                     listing::sidecars(&b.manifest),
+                    None,
                 )
             });
-        // A refused plugin runs nothing, so it lists no helper.
+        // A refused or left plugin runs nothing, so it lists no helper.
         let refused = (t.refused.iter())
-            .map(|(m, reason, source)| (m, reason.clone(), *source, None, Vec::new()));
-        let refused: Vec<Listed> = (waiting.chain(refused))
-            .map(|(m, reason, source, consent, sidecars)| Listed {
+            .map(|(m, reason, source)| (m, reason.clone(), *source, None, Vec::new(), None));
+        // A left plugin lists what its manifest declares, as declared: none of it is seated.
+        let left = (t.left.values()).map(|l| {
+            let (m, source) = (&l.manifest, PluginSource::Build);
+            (m, DISABLED.to_string(), source, None, Vec::new(), Some(l))
+        });
+        let refused: Vec<Listed> = (waiting.chain(refused).chain(left))
+            .map(|(m, reason, source, consent, sidecars, left)| Listed {
                 id: m.id.clone(),
                 name: m.name.clone(),
                 version: m.version.clone(),
                 free: m.free,
                 terms: m.terms.clone(),
                 kind: PluginKind::Data,
-                mark: None,
+                mark: left.and_then(|_| mark_row(m)),
                 card: m.card.as_ref().map(PluginCard::from),
+                details: details_row(m, false),
                 source,
                 publisher: None,
                 sandbox: None,
@@ -2991,6 +3165,7 @@ impl Registry {
                     lines: c.lines.clone(),
                     digest: c.digest.clone(),
                 }),
+                relaunch: None,
                 live: None,
                 orders: m.orders.is_some(),
                 sidecars,
@@ -3005,9 +3180,12 @@ impl Registry {
                 skill: Vec::new(),
                 indicators: Vec::new(),
                 products: Vec::new(),
-                layers: Vec::new(),
-                panes: Vec::new(),
-                ui: None,
+                layers: left.map_or_else(Vec::new, |_| layers_of(m, world)),
+                panes: left.map_or_else(Vec::new, |l| compiled_panes(m, l.ui.as_ref())),
+                ui: left.and_then(|l| l.ui.clone()).map(|ui| PluginUi {
+                    panes: panes_of(m, ui.panes, world),
+                    ..ui
+                }),
             })
             .collect();
         drop(t);
@@ -3032,7 +3210,11 @@ impl Registry {
             let waiting = (t.consents.keys())
                 .filter(|id| !t.added().any(|(_, p)| p.manifest.id == **id))
                 .count();
-            (plugins, t.refused.len() + waiting, t.verbs.len())
+            (
+                plugins,
+                t.refused.len() + t.left.len() + waiting,
+                t.verbs.len(),
+            )
         };
         let on = (plugins.iter())
             .filter(|(p, m)| self.enabled(&**p, m).is_ok())

@@ -1443,6 +1443,7 @@ impl Hub {
                             e,
                             &[],
                             &unseated,
+                            self.wall(),
                         ),
                         e => ReadError::Vendor {
                             tried: Vec::new(),

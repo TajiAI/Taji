@@ -29,6 +29,8 @@ Set an environment variable before you start `taji`, or a [setting](#settings) i
 | [`TAJI_REGISTRY_KEY`](#taji_registry_key) | Unset | The plugin registry's public key |
 | [`TAJI_OUTCOME_WAIT_MS`](#taji_outcome_wait_ms) | `15000` | How long the bridge waits for a venue's answer |
 
+A packaged Taji started with any of `TAJI_STATE_DIR`, `TAJI_STORE_DIR` or `TAJI_HOME` set leaves your agents' configs and the Windows Start Menu shortcut alone: it repoints no agent at itself at boot, though **Connect** still registers it.
+
 Each variable and setting below is one heading: what it does, its default and one snippet.
 
 ## Environment variables

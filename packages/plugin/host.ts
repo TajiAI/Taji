@@ -2,7 +2,6 @@
 // Agent's frames, the plugin registry and its installed set, the realm's providers, a framed contribution, the panes'
 // shown state and the floating ticket's yields.
 export { loadSettings } from "./state/settings";
-export { followLook } from "./look";
 export { connect, FIGURES_STALE_MS, lastHeard, rereadAll, useLastHeard } from "./state/store";
 export { askPasskey, boot, agentFrames, holdFrames, holdToken, LOOPBACK, onPhone, pluginUrl, wireToken } from "./state/wire";
 export { callHome, Framed, rendered, type Drawn, type Grant, type Offer, type Region } from "./frame/host";

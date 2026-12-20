@@ -234,9 +234,10 @@ fn desk_reads() {
     assert_eq!(root["desks"].as_array().map(Vec::len), Some(1), "{root}");
     assert_eq!(root["desks"][0]["id"], desk.as_str());
     assert!(root["trading"]["taji_sim"].is_object());
-    // The root's rows are `/read/plugins`' less each pane kind's `props`.
+    // The root's rows are `/read/plugins`' less `details` and each pane kind's `props`.
     let mut plugins = get(&kernel, "/read/plugins");
     for row in plugins.as_array_mut().unwrap() {
+        row.as_object_mut().unwrap().remove("details");
         for at in ["/panes", "/ui/panes"] {
             for pane in (row.pointer_mut(at).and_then(Value::as_array_mut))
                 .into_iter()

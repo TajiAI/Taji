@@ -167,6 +167,13 @@ export function blocks(segments: Segment[], gaps: [number, number][]): Block[] {
   return [...bars, ...holes.map(([from, to]) => ({ provider: null, from, to, n: -1 }))].sort((a, b) => a.from - b.from);
 }
 
+/** The strip's segments: the kernel's, else (a D/W/M series, or intraday before its first close) `source` from the
+ *  first gap to `now`, so its gaps still draw; none with neither. */
+export function shownSegments(source: string, segments: Segment[], gaps: [number, number][], now: number): Segment[] {
+  if (segments.length > 0 || gaps.length === 0) return segments;
+  return [{ provider: source, from_utc: Math.min(...gaps.map(([from]) => from)), to_utc: Math.max(now, ...gaps.map(([, to]) => to)) }];
+}
+
 /** Series hues the strip cycles through by provider. */
 const HUES = 5;
 
@@ -176,11 +183,12 @@ const HUES = 5;
 function Provenance({ source, liveness, segments, gaps, zone, now }: { source: string; liveness: string | null; segments: Segment[]; gaps: [number, number][]; zone: string; now: number }) {
   const stamp = stampIn(zone, now);
   const feed = liveness === "live" ? "Live" : liveness === "delayed" ? "Delayed" : null;
-  const runs = segments.length > 0 ? providers(segments) : [source];
-  const last = segments.at(-1)?.provider ?? source;
-  const strip = segments.length > 0 ? blocks(segments, gaps) : [{ provider: source, from: 0, to: 1, n: 0 }];
+  const spans = shownSegments(source, segments, gaps, now);
+  const runs = spans.length > 0 ? providers(spans) : [source];
+  const last = spans.at(-1)?.provider ?? source;
+  const strip = spans.length > 0 ? blocks(spans, gaps) : [{ provider: source, from: 0, to: 1, n: 0 }];
   const end = strip.at(-1)!.to;
-  const tip = (one: Block) => (segments.length === 0 ? undefined : `${one.provider === null ? "No bars · " : ""}${stamp(one.from)} – ${one.to === end && feed && one.provider !== null ? "now" : stamp(one.to)}`);
+  const tip = (one: Block) => (spans.length === 0 ? undefined : `${one.provider === null ? "No bars · " : ""}${stamp(one.from)} – ${one.to === end && feed && one.provider !== null ? "now" : stamp(one.to)}`);
   return (
     <div data-eid="pane.legend.limits.provenance">
       <div className="rl-strip">

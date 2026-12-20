@@ -54,8 +54,8 @@ export type BarFeed = {
 type Listener = (bar: BarFrame) => void;
 type Wire = { id: string; key: string; symbol: string; timeframe: string; adjustment?: string; session?: Session; provider?: string; heard: Set<Listener>; feeds: Set<BarFeed>; status: BarStatus | null };
 
-/** Whom a `get`'s rows came from and the basis they are on, as its page says. */
-export type Got = { provider: string | null; adjustment: string | null };
+/** Whom a `get`'s rows came from and the basis they are on, as its page says; a refusal's tag and the spans the store lacks (`fetch_first`'s `gaps`). */
+export type Got = { provider: string | null; adjustment: string | null; code: string | null; gaps: [number, number][] };
 
 /** By `<symbol>:<timeframe>:<adjustment>:<session>:<provider>`, and by the subscription id the kernel names. */
 const wires = new Map<string, Wire>();
@@ -122,11 +122,16 @@ export function feedBars(symbol: string, timeframe: string, adjustment: string |
 }
 
 /** `symbol`'s `timeframe` as one `get/bars` read of `query`, its rows or the refusal to `done` once; the stop drops the answer. */
-export function getBars(symbol: string, timeframe: string, query: string, done: (rows: BarFrame[] | null, error: string | null, got?: Got) => void): () => void {
+export function getBars(symbol: string, timeframe: string, query: string, done: (rows: BarFrame[] | null, error: string | null, got: Got) => void): () => void {
   return socketGet("bars", query, (table, refusal) => {
-    if (refusal) return done(null, refusalOf({ error: refusal.body, status: refusal.status }));
+    if (refusal) {
+      const body = refusal.body as { error?: string; gaps?: { from: number; to: number }[] } | string | null;
+      const tagged = typeof body === "object" && body !== null ? body : null;
+      const gaps = (tagged?.gaps ?? []).map(({ from, to }): [number, number] => [from, to]);
+      return done(null, refusalOf({ error: refusal.body, status: refusal.status }), { provider: null, adjustment: null, code: tagged?.error ?? null, gaps });
+    }
     const provider = table.numRows > 0 ? ((table.getChild("provider")?.get(0) as string | null | undefined) ?? null) : null;
-    done(framesOf(table, symbol, timeframe), null, { provider, adjustment: table.schema.metadata.get("adjustment") ?? null });
+    done(framesOf(table, symbol, timeframe), null, { provider, adjustment: table.schema.metadata.get("adjustment") ?? null, code: null, gaps: [] });
   });
 }
 

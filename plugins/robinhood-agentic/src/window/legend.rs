@@ -63,6 +63,8 @@ pub(crate) const OPEN_PRESETS: &str = "Open preset layouts popover";
 const START_FROM_SCRATCH: &str = "Start from scratch";
 const ADD_CHART: &str = "Add chart";
 const SELECT_INTERVAL: &str = "Select an Interval";
+/// A watchlist widget's button; the chart's header holds the words only inside longer names.
+const ADD_SYMBOL: &str = "Add symbol";
 const ADD_WIDGETS: &str = "Add Widgets";
 /// The Add Widgets menu's watchlist entry (E9); a new watchlist widget opens on the account's newest list (E13).
 const ADD_WATCHLIST: &str = "Add watchlist table";
@@ -96,7 +98,6 @@ const LAYOUT_NAME: &str = "Layout name input field";
 const SEARCH: &str = "Search symbols";
 /// The chart toolbar's comparisons menu, its `Add symbol` entry, and a comparison's hover button (E8).
 const COMPARISONS_MENU: &str = "Comparisons Menu";
-const ADD_SYMBOL: &str = "Add symbol";
 const REMOVE_COMPARISON: &str = "Remove Comparison";
 /// A comparison's entry on the chart, which a hover shows its Remove Comparison button for.
 pub(crate) const COMPARED: &str = "the comparison's entry";
@@ -374,16 +375,15 @@ pub(crate) fn snapshot_linked(nodes: &[Node]) -> bool {
     snapshot_link(nodes).is_some_and(|l| l.name != UNLINKED)
 }
 
-/// Whether a watchlist widget on the page shows the list named `list`: its chooser button reads the name.
+/// Whether a watchlist widget on the page shows the list named `list`: its chooser ([`choosers`]) reads the name.
 pub(crate) fn shows_list(nodes: &[Node], list: &str) -> bool {
-    nodes.iter().any(|n| n.role == "button" && n.name == list)
+    choosers(nodes).iter().any(|n| n.name == list)
 }
 
-/// The list chooser of a watchlist widget that fell off `list` (E23: to the person's newest list): a button outside
-/// the one chart named for another list on the account (`lists`), never a ticker (a row), a link colour or a control
-/// Taji presses; the first of those so named, or, for Taji's other list, one of exactly two, the other its own
-/// widget's. `None` unless the tree holds exactly one chart and one such name.
-pub(crate) fn fallen<'n>(nodes: &'n [Node], list: &str, lists: &[String]) -> Option<&'n Node> {
+/// The buttons that may be a watchlist widget's list chooser: each shares a container with an `Add symbol` button
+/// that does not hold the chart, so a layout tab or the chart's own buttons never count. None unless the tree holds
+/// exactly one chart.
+fn choosers(nodes: &[Node]) -> Vec<&Node> {
     let b: Vec<&Node> = nodes.iter().filter(|n| n.role == "button").collect();
     let links: Vec<&Node> = (b.iter().copied())
         .filter(|n| LINKS.contains(&n.name.as_str()))
@@ -391,13 +391,35 @@ pub(crate) fn fallen<'n>(nodes: &'n [Node], list: &str, lists: &[String]) -> Opt
     let intervals: Vec<&Node> = (b.iter().copied())
         .filter(|n| n.name == SELECT_INTERVAL)
         .collect();
-    let (link, _) = symbol_button(nodes).ok()?;
-    let chart = chart_scope(link, &links, &intervals)?;
-    let outside: Vec<&Node> = (b.into_iter())
-        .filter(|n| !n.path.starts_with(chart))
+    let Some(chart) =
+        (symbol_button(nodes).ok()).and_then(|(link, _)| chart_scope(link, &links, &intervals))
+    else {
+        return Vec::new();
+    };
+    let adds: Vec<&Node> = (b.iter().copied())
+        .filter(|n| n.name == ADD_SYMBOL)
         .collect();
-    let named = |name: &str| outside.iter().filter(|n| n.name == name).count();
-    let mut choosers = (outside.iter().copied()).filter(|n| {
+    (b.into_iter())
+        .filter(|n| n.name != ADD_SYMBOL)
+        .filter(|n| {
+            adds.iter().any(|a| {
+                let shared = (n.path.iter().zip(&a.path))
+                    .take_while(|(x, y)| x == y)
+                    .count();
+                !chart.starts_with(&n.path[..shared])
+            })
+        })
+        .collect()
+}
+
+/// The list chooser of a watchlist widget that fell off `list` (E23: to the person's newest list): a chooser
+/// ([`choosers`]) named for another list on the account (`lists`), never a ticker (a row), a link colour or a control
+/// Taji presses; the first of those so named, or, for Taji's other list, one of exactly two choosers, the other its own
+/// widget's. `None` unless exactly one such name.
+pub(crate) fn fallen<'n>(nodes: &'n [Node], list: &str, lists: &[String]) -> Option<&'n Node> {
+    let all = choosers(nodes);
+    let named = |name: &str| all.iter().filter(|n| n.name == name).count();
+    let mut choosers = (all.iter().copied()).filter(|n| {
         n.name != list
             && !never(n)
             && !ticker(&n.name)
@@ -2197,6 +2219,7 @@ pub(crate) mod tests {
                 node("button", "AAPL", 31),
                 node("button", "Taji", 32),
                 node("button", "MSFT", 33),
+                node("button", ADD_SYMBOL, 34),
             ],
         );
         ns.extend(within(&["root", "chart"], chart(UNLINKED, "SPY")));
@@ -2252,6 +2275,8 @@ pub(crate) mod tests {
                 node("button", b, 42),
             ],
         ));
+        ns.extend(within(&["root", "a"], vec![node("button", ADD_SYMBOL, 33)]));
+        ns.extend(within(&["root", "b"], vec![node("button", ADD_SYMBOL, 43)]));
         ns
     }
 
@@ -2284,12 +2309,15 @@ pub(crate) mod tests {
         assert_eq!(fell(&two_widgets("foo", "foo", "MSFT"), &all), Some(32));
         // Two names it could be: neither.
         let mut two = two_widgets("Taji", "foo", "MSFT");
-        two.push(node("button", "bar", 60));
+        two.extend(within(&["root", "b"], vec![node("button", "bar", 60)]));
         assert_eq!(fell(&two, &["foo", "bar"]), None);
         // Fallen to Taji's other list: one of the two reading it; one alone is its own widget's.
         assert_eq!(fell(&two_widgets("Taji", "Taji", "MSFT"), &all), Some(32));
         let mut one = within(&["root", "chart"], chart(UNLINKED, "SPY"));
-        one.extend(within(&["root", "a"], vec![node("button", "Taji", 32)]));
+        one.extend(within(
+            &["root", "a"],
+            vec![node("button", "Taji", 32), node("button", ADD_SYMBOL, 33)],
+        ));
         assert_eq!(fell(&one, &all), None);
         // Shown already, or no chart to scope by.
         assert_eq!(fell(&two_widgets("Taji", "Taji 2", "MSFT"), &all), None);
@@ -2306,6 +2334,42 @@ pub(crate) mod tests {
         assert!(!clickable(&ns[8], &ns) && !clickable(&ns[5], &ns));
         assert!(clickable(&node("menuitemradio", "Taji 2", 50), &ns));
         assert!(!clickable(&node("menuitemradio", "foo", 51), &ns));
+    }
+
+    /// Legend's live layout: its layout tab named "Taji" outside the chart and every widget; widget A (unless
+    /// `!with_a`) on "Taji", widget B fallen to "foo", each chooser beside its widget's Add symbol button.
+    fn tabbed(with_a: bool) -> Vec<Node> {
+        let mut ns = within(&["root", "tabs"], vec![node("button", "Taji", 8)]);
+        ns.extend(within(&["root", "chart"], chart(UNLINKED, "SPY")));
+        for (k, list) in [(3, "Taji"), (4, "foo")]
+            .into_iter()
+            .skip(usize::from(!with_a))
+        {
+            let w = format!("widget {k}");
+            ns.extend(within(
+                &["root", &w, "bar"],
+                vec![node("button", ADD_SYMBOL, k * 10)],
+            ));
+            ns.extend(within(
+                &["root", &w, "head"],
+                vec![node("button", list, k * 10 + 1)],
+            ));
+            ns.extend(within(
+                &["root", &w, "rows"],
+                vec![node("button", "AAPL", k * 10 + 2)],
+            ));
+        }
+        ns
+    }
+
+    /// A button outside the chart and every watchlist widget (Legend's layout tab) is no widget's chooser.
+    #[test]
+    fn a_layout_tab_named_like_a_list_is_no_chooser() {
+        let lists = ["Taji", "Taji 2", "foo"].map(String::from);
+        let ns = tabbed(true);
+        assert_eq!(fallen(&ns, "Taji 2", &lists).map(|n| n.backend), Some(41));
+        assert!(shows_list(&ns, "Taji") && !shows_list(&ns, "Taji 2"));
+        assert!(!shows_list(&tabbed(false), "Taji"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -2344,7 +2408,11 @@ pub(crate) mod tests {
                 1 => ns.push(node("button", ADD_WATCHLIST, 6)),
                 _ => ns.extend(within(
                     &["root", "watchlist"],
-                    vec![node("button", UNLINKED, 30), node("button", list, 32)],
+                    vec![
+                        node("button", UNLINKED, 30),
+                        node("button", list, 32),
+                        node("button", ADD_SYMBOL, 33),
+                    ],
                 )),
             }
             ns

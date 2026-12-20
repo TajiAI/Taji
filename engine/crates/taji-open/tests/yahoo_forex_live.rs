@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use rust_decimal::Decimal;
 use taji_brokerage::{EquitySession, HistoricalData, InstrumentClass, Subject};
 use taji_trading::TradingError;
+use taji_trading::hub::grants::Grants;
 use taji_trading::hub::store::{Paid, Store};
 use taji_trading::hub::{HistoryAsk, serve};
 use taji_types::{Adjustment, Timeframe};
@@ -57,6 +58,7 @@ async fn eur_usd_is_served_at_every_size() {
         let history = serve(
             &ask,
             taji_yahoo::provider(),
+            &Grants::default(),
             &store,
             &Paid::default(),
             taji_types::clock::now().as_second(),

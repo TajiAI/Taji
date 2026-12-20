@@ -882,7 +882,11 @@ mod tests {
 
     /// The search rows of `class` for `search` off `hub`.
     async fn searched(hub: &Hub, class: InstrumentClass, search: &str) -> RecordBatch {
-        let now = taji_types::clock::now().as_second();
+        searched_at(hub, class, search, taji_types::clock::now().as_second()).await
+    }
+
+    /// [`searched`], read at `now`.
+    async fn searched_at(hub: &Hub, class: InstrumentClass, search: &str, now: i64) -> RecordBatch {
         let g = Get {
             class: Some(class),
             words: [("search".to_string(), search.to_string())].into(),
@@ -1017,29 +1021,27 @@ mod tests {
         assert_eq!(asked(InstrumentClass::Option, "spx"), ("SPX".into(), 0));
     }
 
-    /// The shared Massive fake, its ticker search answered after 1.1 s.
-    fn slow_search(line: &str) -> (u16, &'static str) {
-        if line.contains("/v3/reference/tickers?") {
-            std::thread::sleep(std::time::Duration::from_millis(1_100));
-        }
-        super::super::tests::massive_products(line)
-    }
-
-    /// A vendor search that lands a second after the read began still
-    /// answers: its rows and the listing's are known at the read's instant,
-    /// never cut past it.
+    /// A vendor search that lands a second after the read's instant still
+    /// answers: its rows and the listing's are known at that instant, never
+    /// cut past it. Read a second behind the wall clock, every answer lands
+    /// a second late.
     #[test]
     fn a_search_whose_vendor_lands_a_second_late_still_answers() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let (hub, seen) = super::super::tests::massive_hub_on(&rt, dir.path(), slow_search);
+        let (hub, seen) = super::super::tests::massive_hub_on(
+            &rt,
+            dir.path(),
+            super::super::tests::massive_products,
+        );
         let fdb = dir.path().join("fdb");
         std::fs::create_dir_all(&fdb).unwrap();
         fixture(&fdb, false);
         let out = dir.path().join("listings.parquet");
         build(&fdb, &out).unwrap();
         load(&hub.store, &out).unwrap();
-        let rows = rt.block_on(searched(&hub, InstrumentClass::Equity, "aapld"));
+        let now = taji_types::clock::now().as_second() - 1;
+        let rows = rt.block_on(searched_at(&hub, InstrumentClass::Equity, "aapld", now));
         assert!(seen.try_iter().count() > 0, "the vendor was asked");
         assert_eq!(
             column(&rows, "symbol").first().map(String::as_str),

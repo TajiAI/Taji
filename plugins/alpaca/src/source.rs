@@ -487,17 +487,9 @@ static CAP: ProviderCap = ProviderCap {
             ],
         ),
     ],
-    // SIP refuses a bars read this close to now outright, so it stops short;
-    // crypto bars answer through the last closed minute (probed); options on
-    // Basic refuse an end under 900 s from now (403, probed 2026-10-10).
-    clip_s: &[
-        (InstrumentClass::Equity, SIP_CLIP_SECS),
-        (InstrumentClass::Index, SIP_CLIP_SECS),
-        (InstrumentClass::Future, SIP_CLIP_SECS),
-        (InstrumentClass::Option, SIP_CLIP_SECS),
-        (InstrumentClass::FutureOption, SIP_CLIP_SECS),
-        (InstrumentClass::Forex, SIP_CLIP_SECS),
-    ],
+    // A Basic key's history stops its plan's lateness short of now (the hub
+    // reads it off the grant); ATP's and crypto's run to now.
+    clip_s: &[],
     basisless: false,
     forms_day: true,
 };

@@ -4504,6 +4504,7 @@ pub fn buy_many(
     // another provider's rows are no answer to an ask that named one.
     let mut answers: Vec<Option<Reply>> = symbols.iter().map(|_| None).collect();
     let mut uncovered: Vec<usize> = Vec::new();
+    let grants = hub.grants();
     for (i, symbol) in symbols.iter().enumerate() {
         let held = store
             .find(
@@ -4519,6 +4520,7 @@ pub fn buy_many(
                         *provider,
                         (symbol, classes[i], buy.session),
                         buy.interval,
+                        &grants,
                         now,
                     )),
                     store::Origin::Custom(_) => buy.end,

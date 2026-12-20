@@ -9,7 +9,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { durOf } from "@taji/kit/shell/motion";
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { useScoped } from "@taji/kit/ui/scoped";
-import { ACCENTS, ACCENT_KEY, invalidate, keep, onSettings, setting, switchDesk, useNode, useOverlay, verb, type Dot, type View } from "@taji/plugin";
+import { invalidate, keep, onSettings, setting, switchDesk, useNode, useOverlay, verb, type Dot, type View } from "@taji/plugin";
 import { onPhone, pages, useRegistry } from "@taji/plugin/host";
 import { openPane, undoChart } from "@taji/plugin/window";
 import type { components } from "@taji/wire";
@@ -65,13 +65,6 @@ const onDrawer = (told: () => void) => {
   query.addEventListener("change", told);
   return () => query.removeEventListener("change", told);
 };
-
-/** The logo provider's credit, which its terms want visible wherever logos show: the bar's foot while the bar shows, else the top bar's end. */
-export const Logos = ({ className }: { className: string }) => (
-  <a className={className} data-eid="prov.logos" href="https://www.allinvestview.com/tools/ticker-logos/" target="_blank">
-    <span className="lg-by">Logos by </span>AllInvestView
-  </a>
-);
 
 export type Bar = { shown: boolean; drawer: boolean; toggle: () => void; close: () => void };
 
@@ -337,7 +330,6 @@ function Body({ bar, desks, view, onView, status, shown, onChat, onPane }: Props
           if (bar.drawer) bar.close();
         }} />
       </div>
-      {bar.shown && <Logos className="sd-logos" />}
     </>
   );
 }
@@ -877,14 +869,12 @@ function NewDesk({ say, onMade }: { say: (text: string | null) => void; onMade: 
   );
 }
 
-/** The account's menu, opening up, its trigger carrying the link's dot: Accounts, Settings, Connections (its dot and lines), then Watchlist, Alerts, the Drawings panel switch, the Accent submenu and Quit. */
+/** The account's menu, opening up, its trigger carrying the link's dot: Accounts, Settings, Connections (its dot and lines), then Watchlist, Alerts, the Drawings panel switch and Quit. */
 function Account({ deskId, go, status }: { deskId: string | null; go: (view: View) => void; status: Props["status"] }) {
   useKeymap();
   const { ask: quit, confirm } = useQuit();
   const fires = unread(useNode<Watch[]>(deskId ? `desk/${deskId}/watches` : null).data ?? []);
   const strip = useSyncExternalStore(onSettings, () => setting<unknown>(STRIP_KEY, true) !== false);
-  const picked = useSyncExternalStore(onSettings, () => setting<unknown>(ACCENT_KEY, "gold"));
-  const accent = ACCENTS.find((one) => one === picked) ?? "gold";
   return (
     <>
       <Menu.Root>
@@ -928,25 +918,6 @@ function Account({ deskId, go, status }: { deskId: string | null; go: (view: Vie
             </Menu.CheckboxItemIndicator>
             Drawings panel
           </Menu.CheckboxItem>
-          <Menu.SubmenuRoot>
-            <Menu.SubmenuTrigger className="tb-item sd-sub" data-eid="side.account.accent">
-              Accent
-              <ChevronRight size={16} strokeWidth={1.75} aria-hidden="true" />
-            </Menu.SubmenuTrigger>
-            <MenuPop side="right" data-eid="side.account.accent.menu">
-              <Menu.RadioGroup value={accent} onValueChange={(next: string) => keep(ACCENT_KEY, next)}>
-                {ACCENTS.map((choice) => (
-                  <Menu.RadioItem key={choice} className="tb-item tb-item--check" value={choice} data-eid={`side.account.accent.${choice}`}>
-                    <Menu.RadioItemIndicator className="tb-check" keepMounted>
-                      <Check size={16} strokeWidth={1.75} aria-hidden="true" />
-                    </Menu.RadioItemIndicator>
-                    <i className="sd-swatch" style={{ background: `var(--accent-${choice})` }} />
-                    {choice[0]!.toUpperCase() + choice.slice(1)}
-                  </Menu.RadioItem>
-                ))}
-              </Menu.RadioGroup>
-            </MenuPop>
-          </Menu.SubmenuRoot>
           {!onPhone() && (
             <>
               <Menu.Separator className="tb-sep" />
