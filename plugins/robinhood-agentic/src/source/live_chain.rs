@@ -1,14 +1,21 @@
-//! A live option chain off the MCP alone: one expiry's contracts listed by
-//! [`AgenticChain`], narrowed to the ask's `right` and strikes, held in the
-//! poll's option rotation behind the held quote contracts
-//! ([`RhPoller::subscribe_chain`]), each polled quote row folded into its
-//! contract's row and relayed ([`ticks::chain_relay`]).
+//! A live option chain: one expiry's contracts listed by [`AgenticChain`],
+//! narrowed to the ask's `right` and strikes, held in the poll's option
+//! rotation behind the held quote contracts ([`RhPoller::subscribe_chain`]) and,
+//! with the Legend window seated, in its stream ([`WindowStream::hold_chain`]).
+//! A contract in the window's view pushes its quote, prints, greeks and open
+//! interest and leaves the rotation; the rest are polled (Decision 8). Each
+//! update is folded into its contract's row ([`fold`]) and relayed
+//! ([`ticks::chain_relay`]); a poll row stamped before the contract's last
+//! pushed quote is dropped, so a contract leaving view never steps back.
 
 use std::sync::Arc;
 
+use futures_util::StreamExt;
+use rust_decimal::prelude::ToPrimitive;
 use serde_json::Value;
 use taji_plugin::Cx;
-use taji_plugin::vendor::brokerage::chain::bare_underlying;
+use taji_plugin::vendor::brokerage::chain::{ChainRow, bare_underlying};
+use taji_plugin::vendor::brokerage::{Instrument, Subject};
 use taji_plugin::vendor::{TickAsk, TickEvent, TickTx, VendorError, ticks};
 use taji_robinhood_reads::chain::{ChainCalls, contract_row};
 use taji_robinhood_reads::market;
@@ -17,6 +24,7 @@ use tokio::sync::broadcast;
 use super::chain::AgenticChain;
 use crate::mcp::McpSession;
 use crate::mcp::poll::RhPoller;
+use crate::window::stream::{Pushed, WindowStream};
 
 /// Why a live chain is not served: it is one expiry.
 pub(super) const NO_EXPIRY: &str = "a live chain takes expiry";
@@ -25,7 +33,7 @@ pub(super) const NO_EXPIRY: &str = "a live chain takes expiry";
 /// for no expiry or none of its contracts inside the ask, else `Lapsed`.
 pub(super) async fn chain_live(
     session: &McpSession,
-    poller: &Arc<RhPoller>,
+    (poller, window): (&Arc<RhPoller>, Option<&WindowStream>),
     cx: &Cx,
     ask: &TickAsk,
     tx: &TickTx,
@@ -63,18 +71,110 @@ pub(super) async fn chain_live(
             ),
         };
     }
-    let rxs = (poller.subscribe_chain(&ids).into_iter().enumerate()).map(|(i, rx)| (i, rows(rx)));
-    ticks::chain_relay(cx, tx, held, rxs, |contract, quote: Value, now| {
-        let joined = market::join_chain(vec![contract.clone()], &[quote], now);
-        Ok(joined.first().and_then(|c| contract_row(&underlying, c)))
+    let pushed = window.map(|w| {
+        let contracts: Vec<Subject> = (ids.iter())
+            .filter_map(|(occ, _)| Some(Subject::Instrument(Instrument::of_symbol(occ)?)))
+            .collect();
+        w.hold_chain(&contracts)
+    });
+    let polled = (poller.subscribe_chain(&ids).into_iter().enumerate())
+        .map(|(i, rx)| (i, rows(rx).map(Update::Polled).boxed()));
+    // A window's receiver ends with its stream, which leaves the poll's rows; only the poll's end ends the chain.
+    let pushed = (pushed.into_iter().flatten().enumerate()).map(|(i, rx)| {
+        let rows = rows(rx).map(Update::Pushed);
+        (i, rows.chain(futures_util::stream::pending()).boxed())
+    });
+    let held = held.into_iter().map(Line::new).collect();
+    ticks::chain_relay(cx, tx, held, polled.chain(pushed), |line, update, now| {
+        Ok(fold(&underlying, line, update, now))
     })
     .await
     .unwrap_or_else(|| TickEvent::Lapsed("the robinhood-agentic poll ended".into()))
 }
 
-/// A contract's quote rows until its poll ends; a lag skips rows a later one
+/// One contract of a live chain: its listing and the row last sent.
+pub(super) struct Line {
+    listing: Value,
+    row: Option<ChainRow>,
+    /// The vendor time of its last pushed quote.
+    pushed: Option<jiff::Timestamp>,
+}
+
+impl Line {
+    pub(super) fn new(listing: Value) -> Self {
+        Self {
+            listing,
+            row: None,
+            pushed: None,
+        }
+    }
+}
+
+/// One update of a contract: the poll's quote row, or a row the window pushed.
+pub(super) enum Update {
+    Polled(Value),
+    Pushed(Pushed),
+}
+
+/// `update` folded into `line`'s row at `now` (UTC seconds): the row to send, or `None` for a poll row stamped in a
+/// second before the last pushed quote's, or a contract its listing does not read. A poll row is the whole quote; a
+/// push moves its own fields on the last row sent.
+pub(super) fn fold(
+    underlying: &str,
+    line: &mut Line,
+    update: Update,
+    now: i64,
+) -> Option<ChainRow> {
+    let row = match update {
+        Update::Polled(quote) => {
+            let joined = market::join_chain(vec![line.listing.clone()], &[quote], now);
+            let row = contract_row(underlying, joined.first()?)?;
+            if let (Some(pushed), Some(ts)) = (line.pushed, row.ts)
+                && ts.as_second() < pushed.as_second()
+            {
+                return None;
+            }
+            row
+        }
+        Update::Pushed(pushed) => {
+            let mut row = (line.row.clone()).or_else(|| contract_row(underlying, &line.listing))?;
+            let at = |ms: Option<i64>| ms.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok());
+            match pushed {
+                Pushed::Quote(book) => {
+                    (row.bid, row.ask) = (book.bid, book.ask);
+                    row.ts = at(book.at_ms).or_else(|| jiff::Timestamp::from_second(now).ok());
+                    line.pushed = row.ts.max(line.pushed);
+                }
+                Pushed::Print(print) => {
+                    row.last = Some(print.price);
+                    row.last_ts = at(print.at_ms);
+                    row.volume = (print.day_volume.and_then(|v| v.to_u64())).or(row.volume);
+                }
+                Pushed::Greeks(g) => {
+                    row.iv = g.iv.or(row.iv);
+                    row.delta = g.delta.or(row.delta);
+                    row.gamma = g.gamma.or(row.gamma);
+                    row.theta = g.theta.or(row.theta);
+                    row.vega = g.vega.or(row.vega);
+                    row.rho = g.rho.or(row.rho);
+                }
+                Pushed::Day(day) => {
+                    row.open_interest =
+                        (day.open_interest.and_then(|n| n.to_u64())).or(row.open_interest);
+                }
+            }
+            row
+        }
+    };
+    line.row = Some(row.clone());
+    Some(row)
+}
+
+/// A receiver's items until its sender ends; a lag skips items a later one
 /// restates.
-fn rows(rx: broadcast::Receiver<Value>) -> impl futures_util::Stream<Item = Value> + Unpin {
+fn rows<T: Clone + Send + 'static>(
+    rx: broadcast::Receiver<T>,
+) -> impl futures_util::Stream<Item = T> + Unpin + Send {
     Box::pin(futures_util::stream::unfold(rx, |mut rx| async move {
         loop {
             match rx.recv().await {
@@ -264,6 +364,151 @@ mod tests {
         assert!(asked.contains(&"call-10".to_string()) && asked.contains(&"call-12".to_string()));
         assert!(!asked.iter().any(|id| id == "call-15" || id == "put-10"));
         assert!(rx.try_recv().is_err(), "the put is not relayed");
+    }
+
+    /// A contract moving into view and out: the poll's row, then the window's quote and greeks folded onto it, a
+    /// poll row stamped before the last pushed quote dropped, and a later poll row taken whole. Each fold is a row
+    /// or none, never an end.
+    #[test]
+    fn a_contract_switching_view_never_steps_back() {
+        use crate::window::dxlink::{Book, Greeks, Print};
+        use crate::window::stream::Pushed;
+
+        const T: i64 = 1_800_000_000;
+        let listing = json!({
+            "instrument_id": "call-10", "chain_symbol": "ZZA", "expiration_date": "2026-12-24",
+            "strike": "10.0000", "type": "call", "tradability": "tradable", "multiplier": "100",
+        });
+        let polled = |at: i64, bid: &str| {
+            let mut row = quote("call-10", bid);
+            row["ts_utc"] = at.into();
+            row["delta"] = "0.50".into();
+            Update::Polled(row)
+        };
+        let d = |s: &str| Some(s.parse::<rust_decimal::Decimal>().unwrap());
+        let mut line = Line::new(listing);
+        let mut fold = |update| fold("ZZA", &mut line, update, T + 100);
+
+        let row = fold(polled(T, "1.20")).expect("the poll's row");
+        assert_eq!((row.bid, row.delta), (d("1.20"), d("0.50")));
+        let row = fold(Update::Pushed(Pushed::Quote(Book {
+            bid: d("1.25"),
+            ask: d("1.35"),
+            at_ms: Some((T + 2) * 1_000 + 500),
+        })))
+        .expect("the window's quote");
+        assert_eq!(
+            (row.bid, row.ask, row.delta),
+            (d("1.25"), d("1.35"), d("0.50"))
+        );
+        let row = fold(Update::Pushed(Pushed::Greeks(Greeks {
+            iv: d("0.31"),
+            delta: d("0.52"),
+            gamma: None,
+            theta: None,
+            vega: None,
+            rho: None,
+            at_ms: None,
+        })))
+        .expect("the window's greeks");
+        assert_eq!(
+            (row.bid, row.iv, row.delta),
+            (d("1.25"), d("0.31"), d("0.52"))
+        );
+        let row = fold(Update::Pushed(Pushed::Print(Print {
+            price: "1.30".parse().unwrap(),
+            at_ms: Some((T + 3) * 1_000),
+            day_volume: d("42"),
+        })))
+        .expect("the window's print");
+        assert_eq!((row.last, row.volume), (d("1.30"), Some(42)));
+
+        assert!(fold(polled(T + 1, "1.10")).is_none(), "older than the push");
+        let row = fold(polled(T + 4, "1.15")).expect("newer than the push");
+        assert_eq!((row.bid, row.delta), (d("1.15"), d("0.50")));
+    }
+
+    /// With the window seated, a contract's `Quote` row goes out as its chain row though the poll answers none.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_contract_in_view_pushes_its_chain_row() {
+        let expiry = taji_plugin::clock::now()
+            .in_tz("America/New_York")
+            .unwrap()
+            .date()
+            .checked_add(jiff::Span::new().days(7))
+            .unwrap();
+        let date = expiry.to_string();
+        let server = MockServer::start().await;
+        mount(
+            &server,
+            "get_option_chains",
+            json!({}),
+            json!({"chains": [{"id": "c1", "symbol": "ZZA", "trade_value_multiplier": "100",
+                "expiration_dates": [&date]}]}),
+        )
+        .await;
+        mount(
+            &server,
+            "get_option_instruments",
+            json!({"type": "call"}),
+            json!({"instruments": [instrument("call-10", "call", "10.0000", &date)]}),
+        )
+        .await;
+        mount(
+            &server,
+            "get_option_instruments",
+            json!({"type": "put"}),
+            json!({"instruments": []}),
+        )
+        .await;
+        let (poll, _fake) = poller(|_| Ok(Vec::new()), true);
+        let launch = Arc::new(crate::window::stream::tests::Unanswered::default());
+        let dir = tempfile::tempdir().unwrap();
+        let shared = crate::window::stream::tests::shared(&launch, dir.path());
+        let window = Arc::new(crate::window::stream::WindowStream::window(shared.end()));
+        shared.seat(&window);
+        let rh = RobinhoodAgentic {
+            held: Some(Arc::new(session_primed(
+                server.uri(),
+                Duration::from_secs(5),
+            ))),
+            polled: Some(poll),
+            window: Some(shared),
+            ..RobinhoodAgentic::default()
+        };
+        let host: Arc<dyn Host> = Arc::new(Rows(Arc::new(Gate::new(8))));
+        let cx = Cx::hub(
+            Arc::downgrade(&host),
+            tokio::runtime::Handle::current(),
+            FACTS.id,
+        );
+        let (tx, mut rx) = tick_channel(64);
+        let _held = rh.open_ticks(&cx, &chain_ask(expiry), tx).expect("opened");
+        let occ = taji_plugin::vendor::brokerage::intent::occ_symbol(
+            "ZZA",
+            expiry,
+            "10".parse().unwrap(),
+            OptionRight::Call,
+        )
+        .unwrap();
+        let spelled =
+            crate::window::stream::spell(&format!("option:{occ}").parse().unwrap()).unwrap();
+        let frame = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                window.deliver_ticks(vec![json!({"eventType": "Quote", "eventSymbol": &spelled,
+                    "bidPrice": 1.25, "askPrice": 1.35, "bidTime": 1_800_000_000_000_i64})]);
+                if let Ok(frame) = rx.try_recv() {
+                    return frame;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("a pushed row");
+        assert!(
+            matches!(&frame, TickEvent::Shut(row) if *row == format!("{occ} Some(1.25)")),
+            "{frame:?}"
+        );
     }
 
     /// Routing passes over a live chain with no expiry, and takes one with.

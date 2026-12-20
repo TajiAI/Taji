@@ -37,7 +37,7 @@ const BODIES: [(&str, &str); 3] = [
 pub(crate) enum Out {
     /// One frame's live rows of the deep series at a hub interval.
     Bars(Vec<Value>),
-    /// One frame's `Quote`, `Trade` and `TradeETH` rows.
+    /// One frame's `Quote`, `Trade`, `TradeETH`, `Greeks` and `Summary` rows.
     Ticks(Vec<Value>),
     /// One frame's `Order` rows.
     Book(Vec<Value>),
@@ -360,7 +360,12 @@ impl Tap {
             }
             if matches!(
                 kind,
-                Kind::Quote | Kind::Trade | Kind::TradeEth | Kind::Order
+                Kind::Quote
+                    | Kind::Trade
+                    | Kind::TradeEth
+                    | Kind::Greeks
+                    | Kind::Summary
+                    | Kind::Order
             ) {
                 if keyed(&key.1) != key.1 {
                     row["eventSymbol"] = keyed(&key.1).into();
@@ -617,27 +622,35 @@ mod tests {
             .collect()
     }
 
-    /// A frame's `Quote`, `Trade` and `TradeETH` rows go out together, apart from its live bars; other kinds stay.
+    /// A frame's `Quote`, `Trade`, `TradeETH`, `Greeks` and `Summary` rows go out together, apart from its live bars;
+    /// other kinds stay.
     #[test]
-    fn quote_and_trade_rows_go_out_as_ticks_beside_the_bars() {
+    fn quote_trade_greeks_and_summary_rows_go_out_as_ticks_beside_the_bars() {
         let mut tap = live(AAPL_M);
         let quote =
             json!({"askPrice": 1.1, "bidPrice": 1.0, "eventSymbol": "AAPL", "eventType": "Quote"});
         let trade = json!({"price": 1.05, "dayVolume": 10.0, "time": 1, "eventSymbol": "AAPL", "eventType": "Trade"});
         let eth = json!({"price": 1.06, "dayVolume": 11.0, "time": 2, "eventSymbol": "AAPL", "eventType": "TradeETH"});
         let summary = json!({"dayOpenPrice": 1.0, "eventSymbol": "AAPL", "eventType": "Summary"});
+        let greeks = json!({"delta": 0.5, "eventSymbol": ".AAPL261224C200", "eventType": "Greeks"});
+        let series = json!({"volatility": 0.3, "eventSymbol": "AAPL", "eventType": "Series"});
         let out = received(
             &mut tap,
             vec![
                 quote.clone(),
                 candle(AAPL_M, 60_000, 0),
                 trade.clone(),
-                summary,
+                summary.clone(),
+                greeks.clone(),
+                series,
                 eth.clone(),
             ],
         );
         assert_eq!(bars(&out), [60_000]);
-        assert_eq!(out.last(), Some(&Out::Ticks(vec![quote, trade, eth])));
+        assert_eq!(
+            out.last(),
+            Some(&Out::Ticks(vec![quote, trade, summary, greeks, eth]))
+        );
     }
 
     /// A frame's `Order` rows go out together as its book; a future's rows, dated, are keyed without the exchange.

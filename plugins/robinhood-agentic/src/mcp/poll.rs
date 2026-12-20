@@ -35,7 +35,7 @@
 //! rest. The contract resolves to its venue id once per subscription. A live
 //! chain's contracts ([`RhPoller::subscribe_chain`]) fill that call's room past
 //! the held quote contracts, rotating ([`option_chunk`]): held first, every
-//! chain contract once a pass.
+//! chain contract once a pass. A contract the window serves is asked of neither.
 //!
 //! One task for the process, not one per symbol: the grant's rate ceiling is
 //! account-wide (`plugins/robinhood-agentic/README.md`). The whole bar decision is the
@@ -602,8 +602,8 @@ impl RhPoller {
         })
     }
 
-    /// Replace the quote symbols (a held equity, a pair as held) the window
-    /// serves: the rotation asks the venue for none of them.
+    /// Replace the quote symbols (a held equity, a pair or an option contract
+    /// as held) the window serves: the rotation asks the venue for none of them.
     pub fn serving(&self, symbols: BTreeSet<String>) {
         *self.serving.lock().unwrap_or_else(|why| why.into_inner()) = symbols;
     }
@@ -824,8 +824,16 @@ impl RhPoller {
                 && (symbols.is_empty() || even);
             let ask_option_bars =
                 !contracts.is_empty() && !even && (regular || option_state.holding());
+            // A contract the window pushes (`serving`) is asked of neither.
+            let unserved = |held: &BTreeMap<String, String>| -> Vec<String> {
+                (held.iter())
+                    .filter(|(_, symbol)| !serving.contains(*symbol))
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            };
+            let (option_held, option_chain) = (unserved(&contract_quotes), unserved(&chain_quotes));
             let ask_option_quotes =
-                !(contract_quotes.is_empty() && chain_quotes.is_empty()) && !even && regular;
+                !(option_held.is_empty() && option_chain.is_empty()) && !even && regular;
             let ask_books = !booked.is_empty() && quoting && even;
             ticks += 1;
             if !ask_bars
@@ -869,9 +877,7 @@ impl RhPoller {
             let crypto = (!pair_chunk.is_empty()).then(|| (poller.crypto_rows)(pair_chunk));
             let index = ask_index.then(|| (poller.index_rows)(indexes.keys().cloned().collect()));
             let option_quote_rows = ask_option_quotes.then(|| {
-                let held: Vec<String> = contract_quotes.keys().cloned().collect();
-                let chain: Vec<String> = chain_quotes.keys().cloned().collect();
-                (poller.option_rows)(option_chunk(&held, &chain, &mut chain_at))
+                (poller.option_rows)(option_chunk(&option_held, &option_chain, &mut chain_at))
             });
             let books = ask_books.then(|| (poller.books)(booked));
             let (bars, quotes, crypto, index, option_bar_rows, option_quote_rows, books) = tokio::join!(
@@ -1682,8 +1688,8 @@ pub(crate) mod tests {
     }
 
     const SPX_ID: &str = "00000000-0000-4000-8000-00000000000a";
-    const OPTION: &str = "ZZA260116C00012500";
-    const OPTION_ID: &str = "00000000-0000-4000-8000-000000000001";
+    pub(crate) const OPTION: &str = "ZZA260116C00012500";
+    pub(crate) const OPTION_ID: &str = "00000000-0000-4000-8000-000000000001";
     const OPTION_PUT: &str = "ZZA260116P00012500";
     const OPTION_PUT_ID: &str = "00000000-0000-4000-8000-000000000002";
 

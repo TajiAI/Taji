@@ -50573,13 +50573,14 @@
               "product": "trades",
               "providers": [
                 "alpaca",
-                "massive"
+                "massive",
+                "robinhood-agentic"
               ],
               "span": "live"
             }
           ],
-          "sentence": "Needs order book on options: link Schwab or TradeStation; Needs trades on options: link Alpaca or Massive",
-          "short": "Needs a source · Schwab, TradeStation +2"
+          "sentence": "Needs order book on options: link Schwab or TradeStation; Needs trades on options: link Alpaca, Massive or Robinhood",
+          "short": "Needs a source · Schwab, TradeStation +3"
         },
         {
           "class": "crypto",

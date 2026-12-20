@@ -524,7 +524,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | Data | alpaca | tradestation | databento | robinhood-agentic | massive | ibkr | schwab | yahoo |
 |---|---|---|---|---|---|---|---|---|
 | bars | sent / — / — | sent / sent / — | sent / offered / — | sent / sent / — | sent / sent / — | sent / sent / — | sent / — / — | sent / — / — |
-| trades | sent / sent / — | — / — / — | sent / offered / — | — / — / — | sent / sent / — | sent / — / — | — / — / — | — / — / — |
+| trades | sent / sent / — | — / — / — | sent / offered / — | — / sent / — | sent / sent / — | sent / — / — | — / — / — | — / — / — |
 | quotes | — / sent / sent | — / sent / sent | sent / offered / — | — / sent / sent | sent / sent / sent | sent / sent / sent | — / sent / sent | — / — / sent |
 | depth | — / — / — | — / sent / — | — / — / — | — / — / — | — / — / — | — / — / — | — / sent / — | — / — / — |
 | chains | sent / — / — | sent / sent / — | sent / — / — | sent / sent / — | sent / — / — | sent / sent / — | sent / — / — | sent / — / — |
@@ -588,7 +588,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | expiry_type | — | filled | — | — | — | filled | — |
 | bid | filled | filled | filled | filled | filled | filled | filled |
 | ask | filled | filled | filled | filled | filled | filled | filled |
-| last | filled | filled | — | filled | filled | filled | filled |
+| last | filled | filled | filled | filled | filled | filled | filled |
 | volume | filled | filled | filled | filled | filled | filled | filled |
 | open_interest | filled | filled | filled | filled | — | filled | filled |
 | iv | filled | filled | filled | filled | filled | filled | filled |
