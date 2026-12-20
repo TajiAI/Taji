@@ -1464,8 +1464,8 @@ mod tests {
     /// A class a provider does not serve stops at the table: the ask never
     /// reaches that venue, and `serving` names who does. Crypto is Alpaca's
     /// (`CryptoBars`, `plugins/alpaca/README.md`), TradeStation's (`BTCUSD`),
-    /// Robinhood's (the Legend window's 1m), Massive's, IBKR's and Yahoo's, and an index TradeStation's (`$SPX.X`,
-    /// `plugins/tradestation/README.md`).
+    /// Robinhood's (the Legend window's chart, first on its rate), Massive's, IBKR's and Yahoo's, and an index
+    /// TradeStation's (`$SPX.X`, `plugins/tradestation/README.md`).
     #[test]
     fn a_class_a_provider_does_not_serve_is_refused() {
         let _table = crate::hub::plugin::TABLE.blocking_read();
@@ -1477,9 +1477,14 @@ mod tests {
             Adjustment::SplitSpinoff,
         )
         .unwrap();
+        // The free three, the higher measured rate leading among equal places; Alpaca's place is after both.
         assert_eq!(
             bars_rank(&crypto, &all(), &BUILD),
-            [taji_tradestation::provider(), taji_alpaca::provider()]
+            [
+                taji_robinhood::provider(),
+                taji_tradestation::provider(),
+                taji_alpaca::provider()
+            ]
         );
         assert!(capable(&crypto, taji_databento::provider()).is_none());
         let listed = [
@@ -1529,10 +1534,14 @@ mod tests {
             Adjustment::SplitSpinoff,
         )
         .unwrap();
-        // Databento's raw futures bars answer too, metered, so last.
+        // The free two, the higher measured rate leading; Databento's raw futures bars answer too, metered, so last.
         assert_eq!(
             bars_rank(&future, &all(), &BUILD),
-            [taji_tradestation::provider(), taji_databento::provider()]
+            [
+                taji_robinhood::provider(),
+                taji_tradestation::provider(),
+                taji_databento::provider()
+            ]
         );
         let listed = [
             taji_alpaca::provider(),

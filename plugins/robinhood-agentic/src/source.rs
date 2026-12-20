@@ -407,28 +407,19 @@ static CAP: ProviderCap = ProviderCap {
     // `rh-agentic-data` budget.
     rate_per_min: 960,
     // 5m and 30m for the classes its adapter serves at 1m, its bars taken as
-    // given where a probe disagreed with the 1m fold; equity 1h on extended
-    // and 24h; a future's and a pair's at each, the window's chart set to it (RH7 X1, T2).
+    // given where a probe disagreed with the 1m fold, a future's and a pair's
+    // the window's chart set to it (RH7 X1, T2); equity 1h on extended and 24h.
+    // The window's 1h and 4h starts are unmeasured, so they fold.
     native: &[
         (
             InstrumentClass::Future,
             &EquitySession::ALL,
-            &[
-                Interval::FiveMinute,
-                Interval::HalfHour,
-                Interval::Hour,
-                Interval::FourHour,
-            ],
+            &[Interval::FiveMinute, Interval::HalfHour],
         ),
         (
             InstrumentClass::Crypto,
             &EquitySession::ALL,
-            &[
-                Interval::FiveMinute,
-                Interval::HalfHour,
-                Interval::Hour,
-                Interval::FourHour,
-            ],
+            &[Interval::FiveMinute, Interval::HalfHour],
         ),
         (
             InstrumentClass::Equity,

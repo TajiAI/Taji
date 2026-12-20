@@ -131,7 +131,7 @@ The traits themselves live in `substrate/taji-brokerage/src/traits/` and `engine
   - basis `SplitSpinoff` alone;
   - option bars `volumeless`;
   - `rate_per_min: 960`;
-  - native 5m and 30m bars, plus equity 1h on extended and 24h, and future and crypto 5m, 30m, 1h and 4h (the window's chart set to each);
+  - native 5m and 30m bars (a future's and a pair's off the window's chart set to each), plus equity 1h on extended and 24h; a future's and a pair's 1h and 4h fold off 30m, their starts unmeasured;
   - future and crypto depth declared at 1m alone, `Rolling(5)` days: the window's 8,000-row deep series.
 - `venue::FACTS` (`VenueFacts`):
   - one record, `(Env::Live, "robinhood-agentic")`;

@@ -4319,31 +4319,41 @@ mod tests {
         }
     }
 
-    /// A live bars ask is held to its class's own intervals: Robinhood's window streams a future's and a pair's 1m
-    /// alone.
+    /// A bars ask is held to its class's own intervals: Robinhood serves a future's and a pair's at every one (the
+    /// window's chart set to it), an equity's from 1m. No live tier above 1m asks its window: the hub folds it off
+    /// the 1m wire (`Hub::open`).
     #[test]
-    fn a_live_5m_future_bars_ask_is_not_robinhoods() {
+    fn a_bars_ask_is_held_to_its_classs_intervals() {
         let _table = crate::hub::plugin::TABLE.blocking_read();
-        let live = |class, interval| {
+        let at = |class, interval, span| {
             why_not(
                 taji_robinhood::provider(),
                 class,
                 DataProduct::Bars,
                 Some(interval),
                 EquitySession::Regular,
-                Span::Live,
+                span,
                 &[],
             )
         };
         for class in [InstrumentClass::Future, InstrumentClass::Crypto] {
-            assert_eq!(live(class, Interval::OneMinute), None, "{class:?}");
+            for interval in Interval::ALL {
+                assert_eq!(
+                    at(class, interval, Span::History),
+                    None,
+                    "{class:?} {interval:?}"
+                );
+            }
             assert_eq!(
-                live(class, Interval::FiveMinute).as_deref(),
-                Some("has no 5m bars"),
+                at(class, Interval::OneMinute, Span::Live),
+                None,
                 "{class:?}"
             );
         }
-        assert_eq!(live(InstrumentClass::Equity, Interval::FiveMinute), None);
+        assert_eq!(
+            at(Equity, Interval::OneSecond, Span::History).as_deref(),
+            Some("has no 1s bars")
+        );
     }
 
     /// A provider serves the fundamentals kinds it declares: Massive its seven,

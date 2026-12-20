@@ -24496,7 +24496,7 @@ fn the_fetched_size_is_native_where_the_probe_passed() {
                     matches!(c, C::Equity | C::Index | C::Future | C::Option)
                 }
                 p if p == taji_robinhood::provider() => {
-                    matches!(c, C::Equity | C::Option | C::Index)
+                    matches!(c, C::Equity | C::Option | C::Index | C::Future | C::Crypto)
                 }
                 p if p == taji_yahoo::provider() => matches!(
                     c,
