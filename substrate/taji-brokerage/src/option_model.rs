@@ -288,10 +288,17 @@ pub fn years_to(
 /// `row`'s missing figures off its [`inputs`] at `spot`, to [`years_to`] its
 /// expiry, σ the row's IV else solved from its mid (then `theo` is the mid);
 /// `bid_iv` and `ask_iv` solved from each side. Without a spot, a model, a σ
-/// or time left, no model figure is written; `breakeven` (off the mid) and a
-/// stated `be_iv`'s short complement need no spot.
+/// or time left, no model figure is written; the [`complete_spotless`] fill
+/// follows either way.
 pub fn complete(row: &mut ChainRow, spot: Option<Decimal>, now: Timestamp) {
     model(row, spot, now);
+    complete_spotless(row);
+}
+
+/// `row`'s figures that need no spot, so a live chain line gets them too: the
+/// kernel's `breakeven` off the mid where the vendor states none, and a
+/// `be_iv`'s short complement.
+pub fn complete_spotless(row: &mut ChainRow) {
     if row.breakeven.is_none()
         && let Some(breakeven) = row.model_breakeven()
     {

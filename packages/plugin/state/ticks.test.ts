@@ -206,9 +206,9 @@ test("a depth frame's scope is held with its book, none where the frame states n
   const id = sent.find((one) => one.type === "stream")!.id;
   live().frame({ type: "rows", id, history: false }, book("3"));
   expect(ticksOf("depth", "equity:SPY").scope).toBeNull();
-  live().frame({ type: "rows", id, history: false, scope: { levels: null, venues: ["XNAS"] } } as never, book("3"));
+  live().frame({ type: "rows", id, history: false, scope: { levels: null, venues: ["XNAS"] } }, book("3"));
   expect(ticksOf("depth", "equity:SPY").scope).toEqual({ levels: null, venues: ["XNAS"] });
-  live().frame({ type: "rows", id, history: false, scope: { levels: 10, venues: null } } as never, book("4"));
+  live().frame({ type: "rows", id, history: false, scope: { levels: 10, venues: null } }, book("4"));
   expect(ticksOf("depth", "equity:SPY").scope).toEqual({ levels: 10, venues: null });
   live().frame({ type: "status", id, symbol: "SPY", provider: "alpaca", liveness: "disconnected", error: "upstream closed" });
   expect(ticksOf("depth", "equity:SPY").scope).toBeNull();

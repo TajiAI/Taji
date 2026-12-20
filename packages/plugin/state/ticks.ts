@@ -15,27 +15,18 @@ import type { Delay } from "@taji/kit/state/quote";
 import { keyedReaders, useKeyed } from "./keyed";
 import { market } from "./market";
 import type { MarketEvent } from "./socket";
+import type { components } from "@taji/wire";
 
 export type TickProduct = "depth" | "trades" | "chains" | OwnProduct;
 
 /** What a book covers, as its frame's `scope` states it: `levels` how deep, `venues` the MICs it sums; null where unsaid. */
-export type Scope = { levels: number | null; venues: string[] | null };
+export type Scope = components["schemas"]["BookScope"];
 /** `lapsed` the kernel's words for an upstream that ended, null while live or when the stream was refused; `delay` who
  *  serves it and how late where the kernel says it is delayed, else null; `scope` a `depth` frame's own, null where it
  *  states none; `at` a `chains` stream's newest frame's `snapshot_dt` (UTC ms), when the kernel's feed took its rows. */
 export type Ticks = { rows: ArrowRow[]; lapsed: string | null; delay: Delay | null; scope: Scope | null; at?: number };
 const NO_TICKS: Ticks = { rows: [], lapsed: null, delay: null, scope: null };
 
-/** A frame's `scope` metadata, read as sent (no wire type carries it yet); anything else is none. */
-function scopeOf(header: MarketEvent): Scope | null {
-  const raw = (header as { scope?: unknown }).scope;
-  if (typeof raw !== "object" || raw === null) return null;
-  const { levels, venues } = raw as { levels?: unknown; venues?: unknown };
-  return {
-    levels: typeof levels === "number" ? levels : null,
-    venues: Array.isArray(venues) ? venues.filter((one): one is string => typeof one === "string") : null,
-  };
-}
 /** A stream's words as its `get` takes them: a `depth` book's `ticks` the ticks a row folds, the kernel summing the book; a
  *  `chains` stream's `expiry` the one expiry it streams, `strike_min` and `strike_max` (decimal text) the strikes it keeps. */
 export type TickWords = { ticks?: number; expiry?: string; strike_min?: string; strike_max?: string };
@@ -113,7 +104,7 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
   if (rows.length === 0) return;
   one.lapseMs = LAPSE_RETRY_MS;
   const held = heldRows(one.product, rows, one.shown.rows);
-  show(one, { rows: held, lapsed: null, delay: delayOf(one, held), scope: one.product === "depth" ? scopeOf(header) : null, ...(chain?.snapshot == null ? {} : { at: chain.snapshot }) });
+  show(one, { rows: held, lapsed: null, delay: delayOf(one, held), scope: one.product === "depth" ? (header.scope ?? null) : null, ...(chain?.snapshot == null ? {} : { at: chain.snapshot }) });
 }
 
 /** The stream's delay: its status's, else its newest row's own `delayed` (who unsaid, its `delay_s` where stated). */
