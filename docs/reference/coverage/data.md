@@ -383,10 +383,10 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 
 | Data | alpaca | tradestation | databento | robinhood-agentic | massive | ibkr | schwab | yahoo | tradovate |
 |---|---|---|---|---|---|---|---|---|---|
-| bars | — / — / — | sent / sent / — | sent / offered / — | — / sent / — | sent / sent / — | sent / sent / — | sent / sent / — | sent / — / — | offered / offered / — |
-| trades | — / — / — | — / sent / — | sent / offered / — | — / — / — | sent / sent / — | sent / sent / — | — / — / — | — / sent / — | offered / offered / — |
-| quotes | — / — / — | — / sent / sent | sent / offered / — | — / — / — | sent / sent / sent | sent / sent / sent | — / sent / sent | — / sent / sent | offered / offered / — |
-| depth | — / — / — | — / sent / — | sent / offered / — | — / — / — | — / — / — | — / sent / — | — / — / — | — / — / — | offered / offered / — |
+| bars | — / — / — | sent / sent / — | sent / offered / — | sent / sent / — | sent / sent / — | sent / sent / — | sent / sent / — | sent / — / — | offered / offered / — |
+| trades | — / — / — | — / sent / — | sent / offered / — | — / sent / — | sent / sent / — | sent / sent / — | — / — / — | — / sent / — | offered / offered / — |
+| quotes | — / — / — | — / sent / sent | sent / offered / — | — / sent / — | sent / sent / sent | sent / sent / sent | — / sent / sent | — / sent / sent | offered / offered / — |
+| depth | — / — / — | — / sent / — | sent / offered / — | — / sent / — | — / — / — | — / sent / — | — / — / — | — / — / — | offered / offered / — |
 | screener | — / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | search | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
 | statistics | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | — / — / — |
@@ -666,10 +666,10 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 
 | Data | alpaca | tradestation | databento | robinhood-agentic | massive | ibkr | schwab | yahoo |
 |---|---|---|---|---|---|---|---|---|
-| bars | sent / sent / — | sent / sent / — | — / — / — | — / sent / — | sent / sent / — | sent / sent / — | — / — / — | sent / — / — |
+| bars | sent / sent / — | sent / sent / — | — / — / — | sent / sent / — | sent / sent / — | sent / sent / — | — / — / — | sent / — / — |
 | trades | sent / sent / — | — / — / — | — / — / — | — / sent / — | sent / sent / — | sent / sent / — | — / — / — | — / sent / — |
 | quotes | sent / sent / sent | — / sent / sent | — / — / — | — / sent / sent | — / sent / sent | sent / sent / sent | — / — / — | — / sent / sent |
-| depth | — / sent / sent | — / — / — | — / — / — | — / — / — | — / offered / — | — / sent / — | — / — / — | — / — / — |
+| depth | — / sent / sent | — / — / — | — / — / — | — / sent / — | — / offered / — | — / sent / — | — / — / — | — / — / — |
 | screener | sent / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | — / — / — |
 | search | — / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — |
 | statistics | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — |

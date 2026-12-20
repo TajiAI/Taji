@@ -153,7 +153,7 @@ mod tests {
                 .class_capacity
                 .iter()
                 .find(|row| row.0 == InstrumentClass::Future),
-            Some(&(InstrumentClass::Future, DataProduct::Bars, 1))
+            Some(&(InstrumentClass::Future, DataProduct::Bars, 5))
         );
     }
 

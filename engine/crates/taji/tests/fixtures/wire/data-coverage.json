@@ -2338,7 +2338,25 @@
       "by_order": false,
       "class": "future",
       "cost": "free",
-      "depth": {},
+      "depth": {
+        "1h": {
+          "rolling_days": 5
+        },
+        "1m": {
+          "rolling_days": 5
+        },
+        "1s": null,
+        "30m": {
+          "rolling_days": 5
+        },
+        "4h": {
+          "rolling_days": 5
+        },
+        "5m": {
+          "rolling_days": 5
+        },
+        "D": null
+      },
       "fills": {
         "bars": [
           "vwap",
@@ -2349,7 +2367,15 @@
         ]
       },
       "grant": null,
-      "intervals": [],
+      "intervals": [
+        "1s",
+        "1m",
+        "5m",
+        "30m",
+        "1h",
+        "4h",
+        "D"
+      ],
       "kinds": [],
       "linked": false,
       "live_1m": null,
@@ -2357,10 +2383,14 @@
       "offered_data": {
         "as_of": "2026-10-31",
         "history": [
-          "instrument"
+          "instrument",
+          "bars"
         ],
         "live": [
-          "bars"
+          "bars",
+          "quotes",
+          "trades",
+          "depth"
         ],
         "more": [],
         "note": null,
@@ -2372,10 +2402,14 @@
       "rate_per_min": 960,
       "reads": {
         "history": [
+          "bars",
           "instrument"
         ],
         "live": [
-          "bars"
+          "bars",
+          "quotes",
+          "trades",
+          "depth"
         ],
         "more": [],
         "realtime": []
@@ -2385,7 +2419,10 @@
       "unseated": null,
       "with_option": {
         "bars": "with Robinhood Legend on",
-        "instrument": "with Robinhood Legend on"
+        "depth": "with Robinhood Legend on",
+        "instrument": "with Robinhood Legend on",
+        "quotes": "with Robinhood Legend on",
+        "trades": "with Robinhood Legend on"
       }
     },
     {
@@ -2487,7 +2524,25 @@
       "by_order": false,
       "class": "crypto",
       "cost": "free",
-      "depth": {},
+      "depth": {
+        "1h": {
+          "rolling_days": 5
+        },
+        "1m": {
+          "rolling_days": 5
+        },
+        "1s": null,
+        "30m": {
+          "rolling_days": 5
+        },
+        "4h": {
+          "rolling_days": 5
+        },
+        "5m": {
+          "rolling_days": 5
+        },
+        "D": null
+      },
       "fills": {
         "bars": [
           "vwap",
@@ -2519,7 +2574,15 @@
         ]
       },
       "grant": null,
-      "intervals": [],
+      "intervals": [
+        "1s",
+        "1m",
+        "5m",
+        "30m",
+        "1h",
+        "4h",
+        "D"
+      ],
       "kinds": [],
       "linked": false,
       "live_1m": null,
@@ -2529,11 +2592,14 @@
         "history": [
           "search",
           "instrument",
-          "statistics"
+          "statistics",
+          "bars"
         ],
         "live": [
           "bars",
-          "quotes"
+          "quotes",
+          "trades",
+          "depth"
         ],
         "more": [],
         "note": null,
@@ -2547,6 +2613,7 @@
       "rate_per_min": 960,
       "reads": {
         "history": [
+          "bars",
           "search",
           "instrument",
           "details",
@@ -2555,7 +2622,8 @@
         "live": [
           "quotes",
           "bars",
-          "trades"
+          "trades",
+          "depth"
         ],
         "more": [],
         "realtime": [
@@ -2567,6 +2635,7 @@
       "unseated": null,
       "with_option": {
         "bars": "with Robinhood Legend on",
+        "depth": "with Robinhood Legend on",
         "trades": "with Robinhood Legend on"
       }
     },

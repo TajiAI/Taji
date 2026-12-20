@@ -419,6 +419,11 @@ impl Shared {
         locked(&self.stream).upgrade()
     }
 
+    /// Why the chart refuses `symbol`'s `product`, as the window's tap spells it.
+    pub(crate) fn why(&self, product: DataProduct, symbol: &str) -> Option<String> {
+        self.refusals.why(product, symbol)
+    }
+
     /// Whether the window streams: running and not down.
     pub(crate) fn ready(&self) -> bool {
         let task = locked(&self.task);
@@ -1320,9 +1325,22 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
         let outs = locked(&life.tap).event(&ev, life.now_ms());
         for out in outs {
             match out {
-                Out::Bars(rows) if shared.ready() => {
+                Out::Bars(rows) => {
                     if let Some(stream) = shared.stream() {
-                        stream.deliver(rows);
+                        stream.extend(&rows);
+                        if shared.ready() {
+                            stream.deliver(rows);
+                        }
+                    }
+                }
+                Out::Deep(rows) => {
+                    if let Some(stream) = shared.stream() {
+                        stream.load(&rows);
+                    }
+                }
+                Out::Gone(symbols) => {
+                    if let Some(stream) = shared.stream() {
+                        stream.forget(&symbols);
                     }
                 }
                 Out::Ticks(rows) if shared.ready() => {
@@ -1340,7 +1358,7 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                         seen.push((symbol, period));
                     }
                 }
-                Out::Bars(_) | Out::Ticks(_) | Out::Book(_) => {}
+                Out::Ticks(_) | Out::Book(_) => {}
             }
         }
     }

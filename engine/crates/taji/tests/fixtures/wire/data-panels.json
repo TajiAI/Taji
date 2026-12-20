@@ -317,7 +317,9 @@
       "classes": [
         "equity",
         "index",
-        "option"
+        "future",
+        "option",
+        "crypto"
       ],
       "panel": "chart",
       "product": "bars",
@@ -329,6 +331,7 @@
       "classes": [
         "equity",
         "index",
+        "future",
         "option",
         "crypto"
       ],
@@ -453,7 +456,9 @@
     {
       "ahead": [],
       "classes": [
-        "equity"
+        "equity",
+        "future",
+        "crypto"
       ],
       "panel": "dom",
       "product": "depth",
@@ -465,6 +470,7 @@
       "classes": [
         "equity",
         "index",
+        "future",
         "crypto"
       ],
       "panel": "dom",
