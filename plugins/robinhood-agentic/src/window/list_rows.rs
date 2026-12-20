@@ -5,26 +5,31 @@
 //! [`CAP`] rows, all drawn with no scroll, as Taji never scrolls a list.
 //!
 //! [`FutureRows`] plans each ready tick (pure, time in ms): an add for each held root without a row, a remove for each
-//! row no hold wants. [`FutureList::tick`] runs the plan's writes, adds first, each spending the lists' 6 a minute
-//! ([`McpSession::window_list_write`]) on a visible page; what the budget turns away waits for a later tick. A contract
+//! row no hold wants. [`FutureList::tick`] runs the plan's writes, adds first, each spending a steer
+//! ([`steer::Budget`]) and the lists' 6 a minute ([`McpSession::window_list_write`]) on a visible page; what either
+//! budget turns away waits for a later tick. A row whose remove missed [`MISSES`] times in a row stays, counted, and is
+//! not removed again until the page next loads ([`FutureList::loaded`]). A contract
 //! whose root has no room, whose add missed [`MISSES`] times in a row, or whose own rows the page has not subscribed
 //! [`UNRENDERED_MS`] after its row's add or the last reload (a back month: the row streams its front) is refused with
 //! that cause and its holds lapsed once; a refusal leaves once the contract is drawn, a no-room one once room returns,
-//! a missed one after [`MISSED_MS`], when its root is tried again.
+//! a missed one after [`MISSED_MS`], when its root is tried again; a root's misses outlast its holds by as long.
 //! `<window dir>/futures-list` keeps the list's id and Taji's rows.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use taji_plugin::BoxFuture;
 use taji_plugin::vendor::brokerage::data_request::{future_root, is_dated_future};
+use tokio::time::Instant;
 
 use super::cdp::CdpError;
 use super::dxlink::Kind;
 use super::legend::Miss;
 use super::lists::Lists;
 use super::refusals::{Cause, Refusals};
-use super::stream::WindowStream;
+use super::steer;
+use super::stream::{WindowStream, locked};
 use super::tap::Subscribed;
 use crate::mcp::session::{Lane, McpSession};
 
@@ -77,12 +82,14 @@ pub(crate) struct FutureRows {
     /// Each contract on a row the page does not stream, since when.
     unseen: BTreeMap<String, u64>,
     refused: BTreeMap<String, Cause>,
-    /// Adds missed in a row, by root.
-    misses: BTreeMap<String, u32>,
+    /// Adds missed in a row, by root, with when the last missed.
+    misses: BTreeMap<String, (u32, u64)>,
     /// Each root whose adds missed [`MISSES`] times in a row, since when.
     barred: BTreeMap<String, u64>,
     /// Removes missed in a row, by root.
     stuck: BTreeMap<String, u32>,
+    /// Rows whose remove missed [`MISSES`] times in a row, not removed again until the page next loads.
+    kept: BTreeSet<String>,
 }
 
 impl FutureRows {
@@ -128,9 +135,10 @@ impl FutureRows {
             .filter(|(c, _)| !self.refused.contains_key(*c))
             .collect();
         let wanted: BTreeSet<&String> = wanting.iter().map(|(_, root)| root).collect();
-        self.misses.retain(|root, _| wanted.contains(root));
+        self.misses
+            .retain(|root, (_, at)| wanted.contains(root) || now < *at + MISSED_MS);
         let removes: Vec<String> = (self.members.keys())
-            .filter(|root| !wanted.contains(root))
+            .filter(|root| !wanted.contains(root) && !self.kept.contains(*root))
             .cloned()
             .collect();
         let mut room = cap.saturating_sub(self.members.len() - removes.len());
@@ -169,24 +177,28 @@ impl FutureRows {
             self.misses.remove(root);
             return;
         }
-        let misses = self.misses.entry(root.to_string()).or_default();
+        let (misses, at) = self.misses.entry(root.to_string()).or_default();
         *misses += 1;
+        *at = now;
         if *misses >= MISSES {
             self.misses.remove(root);
             self.barred.insert(root.to_string(), now);
         }
     }
 
-    /// A remove of `root` landed (`ok`) or missed; a row whose remove missed [`MISSES`] times in a row is let go.
+    /// A remove of `root` landed (`ok`) or missed; a row whose remove missed [`MISSES`] times in a row is kept.
     pub(crate) fn removed(&mut self, root: &str, ok: bool) {
-        let stuck = self.stuck.entry(root.to_string()).or_default();
-        *stuck += 1;
-        if ok || *stuck >= MISSES {
-            if !ok {
-                log::warn!("robinhood: {root}'s row on {NAME} was not removed; it is left there");
-            }
+        if ok {
             self.members.remove(root);
             self.stuck.remove(root);
+            return;
+        }
+        let stuck = self.stuck.entry(root.to_string()).or_default();
+        *stuck += 1;
+        if *stuck >= MISSES {
+            log::warn!("robinhood: {root}'s row on {NAME} was not removed; it is left there");
+            self.stuck.remove(root);
+            self.kept.insert(root.to_string());
         }
     }
 
@@ -218,10 +230,12 @@ pub(crate) trait RowPage: Sync {
     fn remove_row<'a>(&'a self, root: &'a str) -> BoxFuture<'a, Result<(), Miss>>;
 }
 
-/// What a ready tick reads and writes: the seated login's session (none: nothing is written), the stream, the
-/// refusals, the page's subscriptions, chart 1's main, and whether a widget shows the list on a visible page.
+/// What a ready tick reads and writes: the seated login's session (none: nothing is written), the steer budget, the
+/// stream, the refusals, the page's subscriptions, chart 1's main, and whether a widget shows the list on a visible
+/// page.
 pub(crate) struct Ticking<'a> {
     pub(crate) session: Option<&'a McpSession>,
+    pub(crate) budget: &'a Mutex<steer::Budget>,
     pub(crate) stream: &'a WindowStream,
     pub(crate) refusals: &'a Refusals,
     pub(crate) subs: &'a Subscribed,
@@ -257,6 +271,11 @@ impl FutureList {
                 ..FutureRows::default()
             },
         }
+    }
+
+    /// The page loaded: a row whose removes missed is tried again.
+    pub(crate) fn loaded(&mut self) {
+        self.rows.kept.clear();
     }
 
     fn save(&self) {
@@ -324,7 +343,15 @@ impl FutureList {
             if add && self.rows.members.len() >= CAP {
                 continue;
             }
-            if !at.session.is_some_and(McpSession::window_list_write) {
+            // Checked before the lane's charge, so a capped steer budget spends none of the lists'.
+            let spent = {
+                let mut budget = locked(at.budget);
+                let now = Instant::now();
+                budget.capped(now).is_none()
+                    && at.session.is_some_and(McpSession::window_list_write)
+                    && budget.spend(now).is_ok()
+            };
+            if !spent {
                 break;
             }
             let done = match add {
@@ -433,6 +460,7 @@ mod tests {
     }
 
     struct Rig {
+        budget: Mutex<steer::Budget>,
         stream: WindowStream,
         refusals: Refusals,
         session: McpSession,
@@ -442,6 +470,7 @@ mod tests {
 
     fn rig() -> Rig {
         Rig {
+            budget: Mutex::default(),
             stream: WindowStream::window(end()),
             refusals: Refusals::default(),
             // Nothing listens: a window write sends nothing.
@@ -455,6 +484,7 @@ mod tests {
         fn at<'a>(&'a self, subs: &'a Subscribed, main: Option<&'a str>, now: u64) -> Ticking<'a> {
             Ticking {
                 session: Some(&self.session),
+                budget: &self.budget,
                 stream: &self.stream,
                 refusals: &self.refusals,
                 subs,
@@ -604,6 +634,106 @@ mod tests {
         assert!(rest.iter().all(|(_, add)| *add));
         assert_eq!(list.rows.carried().len(), 8);
         drop(holds);
+    }
+
+    /// A row write spends a steer before any click; a capped steer budget writes nothing and spends none of the lists',
+    /// the add waiting, not refused, for a tick after the budget frees.
+    #[tokio::test(start_paused = true)]
+    async fn a_row_write_spends_a_steer_and_waits_while_the_steer_budget_is_capped() {
+        let r = rig();
+        let mut list = made(r.dir.path());
+        let _h = r.hold("MNQH27", DataProduct::Quotes);
+        let none = Subscribed::default();
+        for _ in 0..20 {
+            locked(&r.budget).spend(Instant::now()).unwrap();
+        }
+        list.tick(&r.page, &r.at(&none, None, 0)).await.unwrap();
+        assert!(r.page.taken().is_empty(), "capped: no click");
+        assert_eq!(locked(&r.budget).spent(), 20);
+        assert_eq!(
+            r.why(DataProduct::Quotes, "MNQH27"),
+            None,
+            "waiting, not refused"
+        );
+
+        tokio::time::advance(Duration::from_secs(61)).await;
+        list.tick(&r.page, &r.at(&none, None, 61_000))
+            .await
+            .unwrap();
+        assert_eq!(r.page.taken(), [("/MNQ".to_string(), true)]);
+        assert_eq!(locked(&r.budget).spent(), 21, "the add spent one");
+    }
+
+    /// A root's misses outlast its holds: a hold dropped and taken again does not reset the count toward the bar.
+    #[test]
+    fn a_roots_misses_survive_its_hold_leaving() {
+        let mut rows = FutureRows::default();
+        let held = set(&["/CLF27"]);
+        let none = BTreeSet::new();
+        for t in [0, 5_000] {
+            assert_eq!(rows.plan(&held, None, &none, CAP, 0, t).adds, ["/CL"]);
+            rows.added("/CL", false, t);
+        }
+        assert_eq!(
+            rows.plan(&none, None, &none, CAP, 0, 10_000),
+            Plan::default()
+        );
+        assert_eq!(rows.plan(&held, None, &none, CAP, 0, 15_000).adds, ["/CL"]);
+        rows.added("/CL", false, 15_000);
+        let barred = rows.plan(&held, None, &none, CAP, 0, 20_000);
+        assert!(barred.adds.is_empty(), "the third miss bars it");
+        assert_eq!(
+            rows.refused().collect::<Vec<_>>(),
+            [("/CLF27".to_string(), Cause::Missed)]
+        );
+
+        let mut rows = FutureRows::default();
+        rows.added("/CL", false, 0);
+        rows.added("/CL", false, 5_000);
+        rows.plan(&none, None, &none, CAP, 0, 5_000 + MISSED_MS);
+        rows.added("/CL", false, 5_000 + MISSED_MS);
+        assert_eq!(
+            rows.plan(&held, None, &none, CAP, 0, 5_000 + MISSED_MS)
+                .adds,
+            ["/CL"],
+            "aged out: counted afresh"
+        );
+    }
+
+    /// A row whose remove missed three times in a row is kept, counted for room and not removed again until the page
+    /// next loads.
+    #[test]
+    fn a_row_whose_remove_missed_three_times_is_kept_and_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("futures-list"), "list-f\t/MNQ\n").unwrap();
+        let mut list = FutureList::load(dir.path());
+        let none = BTreeSet::new();
+        for t in 0..3 {
+            assert_eq!(
+                list.rows.plan(&none, None, &none, CAP, 0, t).removes,
+                ["/MNQ"]
+            );
+            list.rows.removed("/MNQ", false);
+        }
+        assert_eq!(
+            list.rows.plan(&none, None, &none, CAP, 0, 3),
+            Plan::default(),
+            "no fourth try"
+        );
+        assert_eq!(list.rows.carried(), set(&["/MNQ"]), "still drawn");
+        let held: BTreeSet<String> = (0..25)
+            .map(|i| format!("/R{}H27", char::from(b'A' + i)))
+            .collect();
+        let plan = list.rows.plan(&held, None, &none, CAP, 0, 4);
+        assert_eq!(plan.adds.len(), CAP - 1, "the kept row takes room");
+        assert_eq!(plan.lapse, set(&["/RYH27"]));
+
+        list.loaded();
+        assert_eq!(
+            list.rows.plan(&none, None, &none, CAP, 0, 5).removes,
+            ["/MNQ"],
+            "tried again"
+        );
     }
 
     /// A contract its root's row does not stream within 30 s (a back month) is refused and lapsed once; a miss three

@@ -2079,6 +2079,7 @@ async fn flow(
             let subs = locked(&life.tap).subscribed();
             let ticking = Ticking {
                 session: session.as_deref(),
+                budget: &shared.budget,
                 stream,
                 refusals: shared.refusals,
                 subs: &subs,
@@ -3071,6 +3072,7 @@ impl Rows {
     fn loaded(&mut self, mounted: [bool; 2], page: Instant) {
         self.page = page;
         self.reloaded();
+        self.futures.loaded();
         let now = self.now_ms();
         for slot in (0..2).filter(|slot| mounted[*slot]) {
             self.live.mounted(slot, now);
