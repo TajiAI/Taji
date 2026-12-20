@@ -5,7 +5,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
@@ -162,28 +162,29 @@ impl Toolchain {
         if !version.status.success() {
             return Err(format!("{} -V: {}", self.rustc.display(), version.status));
         }
-        let mut sha = Sha256::new();
-        let mut field = |bytes: &[u8]| {
-            sha.update((bytes.len() as u64).to_le_bytes());
-            sha.update(bytes);
-        };
-        field(&version.stdout);
-        field(ROOT.as_bytes());
         let mut files = Vec::new();
         under(&self.rlibs, &mut files).map_err(|e| format!("{}: {e}", self.rlibs.display()))?;
-        files.sort();
-        for file in files {
-            let name = file.strip_prefix(&self.rlibs).unwrap_or(&file);
-            field(name.as_os_str().as_encoded_bytes());
-            field(&std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?);
-        }
-        for list in args {
-            field(&(list.len() as u64).to_le_bytes());
-            for arg in list {
-                field(arg.as_encoded_bytes());
-            }
-        }
-        Ok(sha.finalize().into())
+        let files = (files.into_iter())
+            .map(|file| {
+                let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+                Ok((
+                    file.strip_prefix(&self.rlibs).unwrap_or(&file).into(),
+                    bytes,
+                ))
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(id_of(&version.stdout, files, args))
+    }
+
+    /// The bundle `dir`, a `taji-rustc/` whose `bin/rustc` runs on this host.
+    pub(crate) fn of(dir: &Path) -> Toolchain {
+        let rustc = dir.join(format!("bin/rustc{}", std::env::consts::EXE_SUFFIX));
+        Toolchain::at(rustc, dir.to_path_buf())
+    }
+
+    /// This bundle's id as [`bundle_id`] reads the process's.
+    pub(crate) fn bundle_id(&self) -> Result<[u8; 32], String> {
+        self.id(&unlocated())
     }
 
     /// Each rustc's arguments for a build in `dir`, the rlib's then the module's: the only arguments rustc
@@ -253,6 +254,38 @@ impl Toolchain {
     }
 }
 
+/// [`Toolchain::id`] of what it read, each `\` in a file's name or an argument read as `/`: a Windows kernel's
+/// joined paths hold `\`, and it names a module as the host that staged its package does (`stage.sh`).
+fn id_of(version: &[u8], files: Vec<(PathBuf, Vec<u8>)>, args: &[Vec<OsString>]) -> [u8; 32] {
+    let slashed = |s: &OsStr| -> Vec<u8> {
+        (s.as_encoded_bytes().iter())
+            .map(|&b| if b == b'\\' { b'/' } else { b })
+            .collect()
+    };
+    let mut files: Vec<_> = (files.into_iter())
+        .map(|(name, bytes)| (slashed(name.as_os_str()), bytes))
+        .collect();
+    files.sort();
+    let mut sha = Sha256::new();
+    let mut field = |bytes: &[u8]| {
+        sha.update((bytes.len() as u64).to_le_bytes());
+        sha.update(bytes);
+    };
+    field(version);
+    field(ROOT.as_bytes());
+    for (name, bytes) in &files {
+        field(name);
+        field(bytes);
+    }
+    for list in args {
+        field(&(list.len() as u64).to_le_bytes());
+        for arg in list {
+            field(&slashed(arg));
+        }
+    }
+    sha.finalize().into()
+}
+
 /// Every file under `dir`, into `files`.
 fn under(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
@@ -269,7 +302,7 @@ fn under(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
 /// The process's bundle id ([`Toolchain::id`]), read until it is read once.
 pub(crate) fn bundle_id() -> Result<[u8; 32], String> {
     static ID: OnceLock<[u8; 32]> = OnceLock::new();
-    once(&ID, || Toolchain::find()?.id(&unlocated()))
+    once(&ID, || Toolchain::find()?.bundle_id())
 }
 
 /// `cell`'s id, else `read`'s, kept only when it is one: a failure is answered, not kept.
@@ -318,11 +351,19 @@ const LIMITS: Limits = Limits {
 
 /// The module `source` builds to, or the floor's refusals, or rustc's errors. Blocking; one at a time.
 pub(crate) fn compile(source: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
+    compile_by(source, Toolchain::find)
+}
+
+/// [`compile`] by the bundle `toolchain` answers, asked only past the floor.
+pub(crate) fn compile_by(
+    source: &str,
+    toolchain: impl FnOnce() -> Result<Toolchain, String>,
+) -> Result<Vec<u8>, Vec<Diagnostic>> {
     let found = floor::refused(source);
     if !found.is_empty() {
         return Err(found);
     }
-    build(&Toolchain::find().map_err(refused)?, source, LIMITS)
+    build(&toolchain().map_err(refused)?, source, LIMITS)
 }
 
 /// [`compile`] past the floor.
@@ -1081,5 +1122,35 @@ mod tests {
             (p(9), Some(p(8)), 1),
         ];
         assert_eq!(descendants(p(1), procs), HashSet::from([p(1), p(2), p(3)]));
+    }
+
+    /// A Windows kernel joins the bundle's paths with `\`, its arguments' `taji\shim.rs` among them: it computes the
+    /// id this host does over the same bundle, so the modules a cross stage lays are the ones it looks up.
+    #[test]
+    fn a_windows_path_list_names_the_bundle_as_this_host() {
+        let ours = unlocated();
+        // `Path::join` under the empty sysroot; `remap`'s `/=` is a literal on every OS.
+        let windows = ours.clone().map(|list| {
+            (list.iter())
+                .map(|a| match a.to_str().unwrap() {
+                    remap if remap.starts_with("/=") => remap.into(),
+                    joined => joined.replace('/', "\\").into(),
+                })
+                .collect::<Vec<OsString>>()
+        });
+        assert!(windows[1].contains(&r"taji\shim.rs".into()), "{windows:?}");
+        let files = |sep: &str| {
+            vec![
+                (PathBuf::from("shim.rs"), b"shim".to_vec()),
+                (
+                    PathBuf::from(format!("sub{sep}libtaji.rlib")),
+                    b"rlib".to_vec(),
+                ),
+            ]
+        };
+        let version = b"rustc 1.100.0 (0000000 2026-01-01)\n";
+        let id = id_of(version, files("/"), &ours);
+        assert_eq!(id_of(version, files("\\"), &windows), id);
+        assert_ne!(id_of(b"rustc 1.101.0", files("/"), &ours), id);
     }
 }
