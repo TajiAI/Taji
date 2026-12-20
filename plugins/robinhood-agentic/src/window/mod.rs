@@ -2,8 +2,8 @@
 //! `<state dir>/robinhood-window/profile`, from [`Shared::start`] to [`Shared::stop`]: while the hub reads the
 //! provider. It waits for the user's own sign-in, turns the tap
 //! on, brings Taji's Legend layout and its one 1m chart to the front, adds the layout's two watchlist widgets after the
-//! chart, each on one of Taji's lists, puts Level 2 on that chart through the MCP and reloads once (twice at most, then
-//! a health note, depth off the window), steers that chart to the bars symbol the seated
+//! chart, each on one of Taji's lists, then its option chain (unlinked, strikes All, IV shown) unless the layout lists one, else unlinks the one shown, puts
+//! Level 2 on that chart through the MCP and reloads once (twice at most, then a health note, depth off the window), steers that chart to the bars symbol the seated
 //! stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`, which the option's
 //! state reports, and lapses the stream; each change of ready is told to the source, which seats its plan. Hidden while
 //! ready, it streams on and refuses only asks for a symbol it does not hold. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
@@ -636,6 +636,10 @@ impl Layout {
         (self.widgets.iter())
             .filter(|(_, kind)| kind == "WATCHLIST")
             .count()
+    }
+
+    fn chain(&self) -> bool {
+        self.widgets.iter().any(|(_, kind)| kind == "OPTION_CHAIN")
     }
 
     /// Its one chart's id; `None` with none or more than one.
@@ -1492,10 +1496,15 @@ async fn flow(
     let has = level_two(&*mcp, &page, &taji).await?;
     drop(mcp);
     shared.no_level_two.store(!has, Ordering::SeqCst);
-    let held = (layouts.iter())
-        .find(|l| l.id == taji)
-        .map_or(0, Layout::watchlists);
+    let listed = layouts.iter().find(|l| l.id == taji);
+    let held = listed.map_or(0, Layout::watchlists);
     let mounted = watchlists(shared, life, &p, held, rows).await?;
+    let nodes = p.nodes().await?;
+    let add = !listed.is_some_and(Layout::chain) && legend::chain_scope(&nodes).is_none();
+    if add || legend::chain_linked(&nodes) {
+        life.visible().await?;
+        chain(&p, add, nodes).await?;
+    }
     rows.loaded(mounted, life.t0);
     shared.set(Health::Ready);
 
@@ -1723,6 +1732,21 @@ async fn pick_unmade(
         }
     }
     Ok(picked)
+}
+
+/// Taji's option chain after the watchlists (E19's order), `add`ed unlinked with its strikes All and its IV shown, else
+/// the one shown unlinked; a miss leaves it to the next run, the chart streaming meanwhile.
+async fn chain(p: &Page<'_>, add: bool, nodes: Vec<legend::Node>) -> Result<(), CdpError> {
+    let done = match add {
+        true => p.add_chain().await,
+        false => p.chain_unlinked(nodes).await.map(drop),
+    };
+    match done {
+        Ok(()) => log::info!("robinhood: Taji's option chain is set (added: {add})"),
+        Err(Miss::Cdp(e)) => return Err(e),
+        Err(m) => log::warn!("robinhood: Taji's option chain was not set (added: {add}): {m:?}"),
+    }
+    Ok(())
 }
 
 /// Where a slot's list is made before its widget is added.
@@ -2514,12 +2538,15 @@ pub(crate) mod tests {
         }
     }
 
-    /// Taji's layout as the MCP lists it, named `name`, its one chart `chart-1`.
+    /// Taji's layout as the MCP lists it, named `name`, its one chart `chart-1` and its option chain.
     fn tajis(name: &str) -> Layout {
         Layout {
             id: LAYOUT_ID.into(),
             name: name.into(),
-            widgets: vec![("chart-1".into(), "CHART".into())],
+            widgets: vec![
+                ("chart-1".into(), "CHART".into()),
+                ("chain-1".into(), "OPTION_CHAIN".into()),
+            ],
         }
     }
 
@@ -4317,6 +4344,12 @@ pub(crate) mod tests {
         assert_eq!(read[1].id, LAYOUT_ID);
         assert_eq!((read[0].watchlists(), read[1].watchlists()), (2, 1));
         assert_eq!((read[0].chart(), read[1].chart()), (None, Some("chart-1")));
+        assert!(!read[1].chain());
+        let chained = Layout {
+            widgets: vec![("c".into(), "OPTION_CHAIN".into())],
+            ..read[1].clone()
+        };
+        assert!(chained.chain(), "a listed chain is not added again");
         let two = Layout {
             widgets: vec![("a".into(), "CHART".into()), ("b".into(), "CHART".into())],
             ..read[1].clone()

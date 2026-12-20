@@ -1,7 +1,8 @@
 //! Steering Legend through the client: controls found by role and accessible name, each click checked against a
 //! closed list and hit-tested first, keys from a closed set, fixed delays. It reads no URL and no file; the caller
 //! checks the layout and the page's visibility (off the tap) and confirms a steer through the tap. A chart is told
-//! from Taji's other widgets by the tree: its link button shares a widget's subtree with `Select an Interval`.
+//! from Taji's other widgets by the tree: its link button shares a widget's subtree with `Select an Interval`; the option
+//! chain by its `Open filter menu` button sharing one with a `Settings` button.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -13,11 +14,15 @@ use tokio::time::{Instant, sleep};
 use super::cdp::{Cdp, CdpError, Method};
 use super::lists::NAMES;
 
-/// A watchlist widget's list chooser lists each list as a `menuitemradio`.
+/// A watchlist widget's list chooser lists each list as a `menuitemradio`; the chain's strikes are `radio`s in a
+/// `radiogroup`, its IV toggle a `menuitemcheckbox`.
 const ROLES: &[&str] = &[
     "button",
     "menuitem",
     "menuitemradio",
+    "menuitemcheckbox",
+    "radio",
+    "radiogroup",
     "textbox",
     "dialog",
     "alertdialog",
@@ -39,6 +44,7 @@ const BUTTONS: &[&str] = &[
     ADD_CHART,
     ADD_WIDGETS,
     ADD_WATCHLIST,
+    ADD_CHAIN,
 ];
 pub(crate) const OPEN_PRESETS: &str = "Open preset layouts popover";
 const START_FROM_SCRATCH: &str = "Start from scratch";
@@ -47,6 +53,18 @@ const SELECT_INTERVAL: &str = "Select an Interval";
 const ADD_WIDGETS: &str = "Add Widgets";
 /// The Add Widgets menu's watchlist entry (E9); a new watchlist widget opens on the account's newest list (E13).
 const ADD_WATCHLIST: &str = "Add watchlist table";
+/// The Add Widgets menu's option chain entry (RH5 X1); a new chain joins a link group, which Taji leaves.
+const ADD_CHAIN: &str = "Add option chain table";
+/// The chain's strikes and expiries filter; its header's `Settings` holds the IV toggle.
+const FILTER: &str = "Open filter menu";
+const SETTINGS: &str = "Settings";
+const SHOW_IV: &str = "Show IV and expected move";
+/// The filter's strikes group; its days group also has a radio named `All`.
+const STRIKES: &str = "Number of strikes";
+const ALL: &str = "All";
+const DONE: &str = "Done";
+const CHAIN: &str = "an option chain widget";
+const CHAIN_LINK: &str = "the option chain's link button";
 const LAYOUT_TAB: &str = "Taji's layout's tab";
 /// The field a layout tab turns into when double-clicked; Escape does not close it.
 const LAYOUT_NAME: &str = "Layout name input field";
@@ -71,6 +89,8 @@ const DEPTH: usize = 256;
 
 #[derive(Clone)]
 pub(crate) struct Node {
+    /// The tree's node id.
+    pub id: String,
     pub role: String,
     pub name: String,
     pub backend: i64,
@@ -156,6 +176,76 @@ fn chart_scope<'n>(link: &'n Node, links: &[&Node], intervals: &[&Node]) -> Opti
     })
 }
 
+/// The containers of the one option chain widget: the smallest subtree holding an `Open filter menu` button and a
+/// `Settings` button that holds no other of either; `None` unless exactly one such subtree.
+pub(crate) fn chain_scope(nodes: &[Node]) -> Option<&[String]> {
+    let filters: Vec<&Node> = (nodes.iter())
+        .filter(|n| named("button", FILTER)(n))
+        .collect();
+    let settings: Vec<&Node> = (nodes.iter())
+        .filter(|n| named("button", SETTINGS)(n))
+        .collect();
+    let inside =
+        |ns: &[&Node], scope: &[String]| ns.iter().filter(|n| n.path.starts_with(scope)).count();
+    let mut scopes = (filters.iter()).filter_map(|f| {
+        let shared = (settings.iter())
+            .map(|s| {
+                f.path
+                    .iter()
+                    .zip(&s.path)
+                    .take_while(|(a, b)| a == b)
+                    .count()
+            })
+            .max()?;
+        let scope = &f.path[..shared];
+        (inside(&filters, scope) == 1 && inside(&settings, scope) == 1).then_some(scope)
+    });
+    let one = scopes.next()?;
+    scopes.next().is_none().then_some(one)
+}
+
+/// Whether `name` reads as a chain's expiry accordion: `<n>D <Ddd> <Mmm> <d>`, then `, <yyyy>`, IV or earnings text.
+fn expiry(name: &str) -> bool {
+    const DAYS: &[&str] = &["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    const MONTHS: &[&str] = &[
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let Some((n, rest)) = name.split_once("D ") else {
+        return false;
+    };
+    let mut w = rest.splitn(4, ' ');
+    let (Some(day), Some(month), Some(date)) = (w.next(), w.next(), w.next()) else {
+        return false;
+    };
+    let date = date.strip_suffix(',').unwrap_or(date);
+    !n.is_empty()
+        && n.bytes().all(|b| b.is_ascii_digit())
+        && DAYS.contains(&day)
+        && MONTHS.contains(&month)
+        && (1..=2).contains(&date.len())
+        && date.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether `n` is inside the one chain widget.
+fn in_chain(n: &Node, nodes: &[Node]) -> bool {
+    chain_scope(nodes).is_some_and(|scope| n.path.starts_with(scope))
+}
+
+/// The chain's link button: the one button named for a link colour inside the one chain widget.
+fn chain_link(nodes: &[Node]) -> Option<&Node> {
+    let scope = chain_scope(nodes)?;
+    let mut links = (nodes.iter()).filter(|n| {
+        n.role == "button" && LINKS.contains(&n.name.as_str()) && n.path.starts_with(scope)
+    });
+    let one = links.next()?;
+    links.next().is_none().then_some(one)
+}
+
+/// Whether the one chain widget shows a link colour other than unlinked.
+pub(crate) fn chain_linked(nodes: &[Node]) -> bool {
+    chain_link(nodes).is_some_and(|l| l.name != UNLINKED)
+}
+
 /// Whether a watchlist widget on the page shows the list named `list`: its chooser button reads the name.
 pub(crate) fn shows_list(nodes: &[Node], list: &str) -> bool {
     nodes.iter().any(|n| n.role == "button" && n.name == list)
@@ -210,11 +300,29 @@ pub(crate) fn clickable(n: &Node, nodes: &[Node]) -> bool {
                     .any(|(_, s)| s.backend == n.backend)
                 || symbol_button(nodes).is_ok_and(|(link, _)| link.backend == n.backend)
                 || n.name == UNLINK
+                || ((n.name == FILTER
+                    || n.name == SETTINGS
+                    || expiry(&n.name)
+                    || chain_link(nodes).is_some_and(|l| l.backend == n.backend))
+                    && in_chain(n, nodes))
+                || (n.name == DONE && strikes_open(nodes))
         }
-        "menuitem" => n.name == UNLINK || n.name == ADD_WATCHLIST,
+        "menuitem" => n.name == UNLINK || n.name == ADD_WATCHLIST || n.name == ADD_CHAIN,
         "menuitemradio" => NAMES.contains(&n.name.as_str()),
+        "menuitemcheckbox" => n.name == SHOW_IV,
+        "radio" => n.name == ALL && in_strikes(n, nodes),
         _ => false,
     }
+}
+
+/// Whether `n` is inside the `Number of strikes` radio group.
+fn in_strikes(n: &Node, nodes: &[Node]) -> bool {
+    (nodes.iter()).any(|g| g.role == "radiogroup" && g.name == STRIKES && n.path.contains(&g.id))
+}
+
+/// Whether the chain's filter menu shows its `Number of strikes` group.
+fn strikes_open(nodes: &[Node]) -> bool {
+    nodes.iter().any(named("radiogroup", STRIKES))
 }
 
 /// The chart's link and symbol buttons, unless the tree holds no chart or more than one.
@@ -306,6 +414,7 @@ impl Page<'_> {
             .filter_map(|n| {
                 let role = n["role"]["value"].as_str().filter(|r| ROLES.contains(r))?;
                 Some(Node {
+                    id: n["nodeId"].as_str()?.to_string(),
                     role: role.to_string(),
                     name: n["name"]["value"].as_str().unwrap_or_default().to_string(),
                     backend: n["backendDOMNodeId"].as_i64()?,
@@ -728,6 +837,115 @@ impl Page<'_> {
             .map(drop)
     }
 
+    /// Adds Taji's option chain through Add Widgets, done once one chain widget shows ([`chain_scope`]); then unlinked
+    /// ([`Page::chain_unlinked`]), its strikes set to All (the filter, the `All` radio in `Number of strikes`, `Done`)
+    /// and its IV shown (its `Settings`, then `Show IV and expected move` unless an expiry already reads an IV).
+    /// Escape and a miss otherwise.
+    pub(crate) async fn add_chain(&self) -> Result<(), Miss> {
+        let (add, ns) = self
+            .wait_for(
+                ADD_WIDGETS,
+                named("button", ADD_WIDGETS),
+                Duration::from_secs(10),
+            )
+            .await?;
+        let entry =
+            |n: &Node| n.name == ADD_CHAIN && matches!(n.role.as_str(), "button" | "menuitem");
+        let (entry, ns) = self
+            .press_to(&add, &ns, ADD_CHAIN, entry, Duration::from_secs(8))
+            .await?;
+        self.press(&entry, &ns).await?;
+        let ns = (self.or_escape(self.until(
+            CHAIN,
+            |ns| chain_scope(ns).is_some(),
+            Duration::from_secs(10),
+        )))
+        .await?;
+        let ns = self.chain_unlinked(ns).await?;
+
+        let filter = (ns
+            .iter()
+            .find(|n| n.name == FILTER && in_chain(n, &ns))
+            .cloned())
+        .ok_or(Miss::NotThere(CHAIN))?;
+        let all = |ns: &[Node]| {
+            (ns.iter())
+                .find(|n| n.role == "radio" && n.name == ALL && in_strikes(n, ns))
+                .cloned()
+        };
+        self.press(&filter, &ns).await?;
+        let ns =
+            (self.or_escape(self.until(STRIKES, |ns| all(ns).is_some(), Duration::from_secs(3))))
+                .await?;
+        let radio = all(&ns).ok_or(Miss::NotThere(STRIKES))?;
+        self.or_escape(self.press(&radio, &ns)).await?;
+        let (done, ns) =
+            (self.or_escape(self.wait_for(DONE, named("button", DONE), Duration::from_secs(3))))
+                .await?;
+        self.or_escape(self.press(&done, &ns)).await?;
+        let ns = (self.or_escape(self.until(
+            "the strikes filter closed",
+            |ns| !strikes_open(ns),
+            Duration::from_secs(3),
+        )))
+        .await?;
+
+        let shows_iv = |ns: &[Node]| {
+            (ns.iter()).any(|n| expiry(&n.name) && n.name.contains("% (") && in_chain(n, ns))
+        };
+        if shows_iv(&ns) {
+            return Ok(());
+        }
+        let settings = (ns
+            .iter()
+            .find(|n| n.name == SETTINGS && in_chain(n, &ns))
+            .cloned())
+        .ok_or(Miss::NotThere(CHAIN))?;
+        let (toggle, ns) = self
+            .press_to(
+                &settings,
+                &ns,
+                SHOW_IV,
+                named("menuitemcheckbox", SHOW_IV),
+                Duration::from_secs(3),
+            )
+            .await?;
+        self.or_escape(self.press(&toggle, &ns)).await?;
+        let ns = (self.or_escape(self.until(
+            "an expiry showing its IV",
+            shows_iv,
+            Duration::from_secs(5),
+        )))
+        .await?;
+        if ns.iter().any(named("menuitemcheckbox", SHOW_IV)) {
+            self.escape().await?;
+        }
+        Ok(())
+    }
+
+    /// The tree once the one chain widget is unlinked, `ns` the tree now: a new chain joins a link group (RH5 X1), and
+    /// linked it would move with that group's widgets. Its link button, `Secondary Foreground Unlinked`, done once the
+    /// button reads `Secondary Foreground`.
+    pub(crate) async fn chain_unlinked(&self, ns: Vec<Node>) -> Result<Vec<Node>, Miss> {
+        let link = chain_link(&ns).ok_or(Miss::NotThere(CHAIN_LINK))?;
+        if link.name == UNLINKED {
+            return Ok(ns);
+        }
+        let link = link.clone();
+        let unlink =
+            |n: &Node| n.name == UNLINK && matches!(n.role.as_str(), "button" | "menuitem");
+        let (item, ns) = self
+            .press_to(&link, &ns, UNLINK, unlink, Duration::from_secs(3))
+            .await?;
+        self.press(&item, &ns).await?;
+        self.or_escape(self.until(
+            "an unlinked chain",
+            |ns| chain_link(ns).is_some_and(|l| l.name == UNLINKED),
+            Duration::from_secs(3),
+        ))
+        .await
+    }
+
     /// Puts `list` back in the watchlist widget that fell off it: its list chooser ([`fallen`], `lists` the account's
     /// list names), then the menu item named `list`, done once a button names `list`. Escape and a miss otherwise.
     pub(crate) async fn repick(&self, list: &str, lists: &[String]) -> Result<(), Miss> {
@@ -800,6 +1018,7 @@ pub(crate) mod tests {
 
     pub(crate) fn node(role: &str, name: &str, backend: i64) -> Node {
         Node {
+            id: backend.to_string(),
             role: role.into(),
             name: name.into(),
             backend,
@@ -859,8 +1078,9 @@ pub(crate) mod tests {
                         "parentId": i.checked_sub(1).map(|j| &n.path[j])}));
                 }
             }
+            seen.insert(n.id.clone());
             out.push(json!({
-                "nodeId": n.backend.to_string(), "ignored": false, "backendDOMNodeId": n.backend,
+                "nodeId": n.id, "ignored": false, "backendDOMNodeId": n.backend,
                 "parentId": n.path.last(),
                 "role": {"type": "role", "value": n.role}, "name": {"type": "computedString", "value": n.name},
             }));
@@ -1551,6 +1771,194 @@ pub(crate) mod tests {
             Err(Miss::NotThere(BOUND))
         );
         assert_eq!(keys(&log).last().unwrap().1, "Escape");
+    }
+
+    /// A page with Taji's chart, a watchlist holding its own `Settings` and `Green` link, and, once `chain`, the chain:
+    /// its header (link button reading `link`, symbol, `Settings`) and body (filter, an expiry reading `expiry`, a Bid
+    /// cell, `Trade`) as separate subtrees.
+    fn chained(chain: bool, link: &str, expiry: &str) -> Vec<Node> {
+        let mut ns = within(&["root", "chart"], chart(UNLINKED, "SPY"));
+        ns.push(node("button", ADD_WIDGETS, 5));
+        ns.extend(within(
+            &["root", "watchlist"],
+            vec![node("button", "Green", 50), node("button", SETTINGS, 51)],
+        ));
+        if chain {
+            ns.extend(within(
+                &["root", "chain", "head"],
+                vec![
+                    node("button", link, 40),
+                    node("button", "AAPL", 41),
+                    node("button", SETTINGS, 42),
+                ],
+            ));
+            ns.extend(within(
+                &["root", "chain", "body"],
+                vec![
+                    node("button", FILTER, 43),
+                    node("button", expiry, 44),
+                    node("button", "Bid 1.23", 45),
+                    node("button", "Trade", 46),
+                ],
+            ));
+        }
+        ns
+    }
+
+    /// The filter menu: its days group's `All` first, then its strikes group's, and `Done`.
+    fn filter_menu() -> Vec<Node> {
+        let group = |id: &str, name: &str, backend: i64| Node {
+            id: id.into(),
+            ..node("radiogroup", name, backend)
+        };
+        let mut ns = within(
+            &["root", "pop"],
+            vec![group("days", "Days to expiration", 60)],
+        );
+        ns.extend(within(
+            &["root", "pop", "days"],
+            vec![node("radio", ALL, 61)],
+        ));
+        ns.extend(within(
+            &["root", "pop"],
+            vec![group("strikes", STRIKES, 62)],
+        ));
+        ns.extend(within(
+            &["root", "pop", "strikes"],
+            vec![node("radio", ALL, 63)],
+        ));
+        ns.extend(within(&["root", "pop"], vec![node("button", DONE, 64)]));
+        ns
+    }
+
+    /// The page through a chain's build, by presses so far: Add Widgets, its chain entry, the chain's link button,
+    /// `Secondary Foreground Unlinked`, the filter, the strikes' `All`, `Done`, the chain's `Settings`, the IV toggle.
+    fn chain_build() -> Look {
+        Look::of(|sent| {
+            let presses = (sent.iter())
+                .filter(|m| m["params"]["type"] == "mousePressed")
+                .count();
+            let (plain, iv) = ("3D Mon Dec 21", "3D Mon Dec 21 32.1% (±4.50)");
+            let mut ns = chained(
+                presses >= 2,
+                if presses < 4 { "Green" } else { UNLINKED },
+                plain,
+            );
+            match presses {
+                1 => ns.push(node("button", ADD_CHAIN, 6)),
+                3 => ns.push(node("menuitem", UNLINK, 9)),
+                5 | 6 => ns.extend(filter_menu()),
+                8 => ns.extend(within(
+                    &["root", "menu"],
+                    vec![
+                        node("menuitemcheckbox", SHOW_IV, 70),
+                        node("menuitem", "Delete widget", 71),
+                    ],
+                )),
+                9.. => ns = chained(true, UNLINKED, iv),
+                _ => {}
+            }
+            ns
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_chain_is_added_unlinked_on_all_strikes_with_its_iv_each_control_its_own() {
+        let (cdp, log) = rig(chain_build()).await;
+        page(&cdp).add_chain().await.unwrap();
+        let pressed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
+            .map(|p| p["backendNodeId"].clone())
+            .collect();
+        // Add Widgets, entry, link, unlink, filter, strikes' All, Done, chain's Settings, Show IV.
+        let order = [5, 6, 40, 9, 43, 63, 64, 42, 70];
+        assert_eq!(pressed, order.map(|b| json!(b)));
+        assert!(keys(&log).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_chain_already_unlinked_is_left_and_one_not_unlinked_is_escaped() {
+        let (cdp, log) = rig(Look::of(|_| chained(true, UNLINKED, "3D Mon Dec 21"))).await;
+        let ns = page(&cdp).nodes().await.unwrap();
+        assert!(!chain_linked(&ns));
+        page(&cdp).chain_unlinked(ns).await.unwrap();
+        assert!(of(&log, "DOM.getBoxModel").is_empty());
+
+        // The menu's item pressed, the button still reads Green.
+        let stuck = Look::of(|sent| {
+            let presses = (sent.iter())
+                .filter(|m| m["params"]["type"] == "mousePressed")
+                .count();
+            let mut ns = chained(true, "Green", "3D Mon Dec 21");
+            if presses == 1 {
+                ns.push(node("menuitem", UNLINK, 9));
+            }
+            ns
+        });
+        let (cdp, log) = rig(stuck).await;
+        let ns = page(&cdp).nodes().await.unwrap();
+        assert!(chain_linked(&ns));
+        assert_eq!(
+            page(&cdp).chain_unlinked(ns).await.err(),
+            Some(Miss::NotThere("an unlinked chain"))
+        );
+        assert_eq!(keys(&log).last().unwrap().1, "Escape");
+    }
+
+    /// The chain's own controls are clickable only inside its subtree; a cell, `Trade`, `Delete widget` and the days
+    /// group's `All` never are.
+    #[test]
+    fn only_the_chains_own_controls_are_clickable() {
+        let mut ns = chained(
+            true,
+            "Green",
+            "12D Fri Jan 15, 2027 30.2% (±7.10) Earnings Jan 20",
+        );
+        ns.extend(filter_menu());
+        ns.push(node("menuitemcheckbox", SHOW_IV, 70));
+        ns.push(node("menuitem", "Delete widget", 71));
+        let at = |b: i64| ns.iter().find(|n| n.backend == b).unwrap();
+        for b in [40, 42, 43, 44, 63, 64, 70] {
+            assert!(clickable(at(b), &ns), "{}", at(b).name);
+        }
+        // The watchlist's link and Settings, a Bid cell, Trade, the days' All, Delete widget, the chain's symbol.
+        for b in [50, 51, 45, 46, 61, 71, 41] {
+            assert!(!clickable(at(b), &ns), "{}", at(b).name);
+        }
+        // An expiry-shaped name outside the chain; Done with no filter open.
+        let outside = node("button", "3D Mon Dec 21", 80);
+        assert!(!clickable(&outside, &ns));
+        let closed = chained(true, "Green", "3D Mon Dec 21");
+        assert!(!clickable(&node("button", DONE, 64), &closed));
+        // Two chains: neither's controls.
+        let mut two = closed.clone();
+        two.extend(within(
+            &["root", "chain2"],
+            vec![node("button", FILTER, 90), node("button", SETTINGS, 91)],
+        ));
+        assert!(chain_scope(&two).is_none());
+        assert!(!clickable(&two[two.len() - 2], &two));
+    }
+
+    #[test]
+    fn an_expiry_reads_by_its_days_and_date() {
+        for name in [
+            "0D Fri Dec 18",
+            "3D Mon Dec 21 32.1% (±4.50)",
+            "400D Fri Jan 21, 2028",
+            "7D Fri Dec 25 Ex-div Dec 23",
+        ] {
+            assert!(expiry(name), "{name}");
+        }
+        for name in [
+            "D Mon Dec 21",
+            "3D Monday Dec 21",
+            "3D Mon Dec 123",
+            "Bid 1.23",
+            "3D",
+            "AD Mon Dec 1",
+        ] {
+            assert!(!expiry(name), "{name}");
+        }
     }
 
     /// Legend's layout tabs: the one in front named `Untitled layout 2` (and its variant holding its Delete layout
