@@ -184,8 +184,9 @@ fn chart_scope<'n>(link: &'n Node, links: &[&Node], intervals: &[&Node]) -> Opti
     })
 }
 
-/// The containers of the one option chain widget: the smallest subtree holding an `Open filter menu` button and a
-/// `Settings` button that holds no other of either; `None` unless exactly one such subtree.
+/// The containers of the one option chain widget: the widest subtree holding one `Open filter menu` button and one
+/// `Settings` button, so the widget's header, expiries and strikes control all sit inside; `None` unless exactly one
+/// filter button has such a subtree.
 pub(crate) fn chain_scope(nodes: &[Node]) -> Option<&[String]> {
     let filters: Vec<&Node> = (nodes.iter())
         .filter(|n| named("button", FILTER)(n))
@@ -196,17 +197,9 @@ pub(crate) fn chain_scope(nodes: &[Node]) -> Option<&[String]> {
     let inside =
         |ns: &[&Node], scope: &[String]| ns.iter().filter(|n| n.path.starts_with(scope)).count();
     let mut scopes = (filters.iter()).filter_map(|f| {
-        let shared = (settings.iter())
-            .map(|s| {
-                f.path
-                    .iter()
-                    .zip(&s.path)
-                    .take_while(|(a, b)| a == b)
-                    .count()
-            })
-            .max()?;
-        let scope = &f.path[..shared];
-        (inside(&filters, scope) == 1 && inside(&settings, scope) == 1).then_some(scope)
+        (0..=f.path.len())
+            .map(|len| &f.path[..len])
+            .find(|scope| inside(&filters, scope) == 1 && inside(&settings, scope) == 1)
     });
     let one = scopes.next()?;
     scopes.next().is_none().then_some(one)
@@ -2052,9 +2045,9 @@ pub(crate) mod tests {
         assert_eq!(keys(&log).last().unwrap().1, "Escape");
     }
 
-    /// A page with Taji's chart, a watchlist holding its own `Settings` and `Green` link, and, once `chain`, the chain:
-    /// its header (link button reading `link`, symbol, `Settings`) and body (filter, an expiry reading `expiry`, a Bid
-    /// cell, `Trade`) as separate subtrees.
+    /// A page with Taji's chart, a watchlist holding its own `Settings` and `Green` link, and, once `chain`, the chain
+    /// as the real page nests it: the link and symbol buttons in a header, the filter and `Settings` one node
+    /// further in, the body (an expiry reading `expiry`, a Bid cell, `Trade`) a subtree beside the header.
     fn chained(chain: bool, link: &str, expiry: &str) -> Vec<Node> {
         let mut ns = within(&["root", "chart"], chart(UNLINKED, "SPY"));
         ns.push(node("button", ADD_WIDGETS, 5));
@@ -2064,17 +2057,16 @@ pub(crate) mod tests {
         ));
         if chain {
             ns.extend(within(
-                &["root", "chain", "head"],
-                vec![
-                    node("button", link, 40),
-                    node("button", "AAPL", 41),
-                    node("button", SETTINGS, 42),
-                ],
+                &["root", "chain", "top", "head"],
+                vec![node("button", link, 40), node("button", "AAPL", 41)],
+            ));
+            ns.extend(within(
+                &["root", "chain", "top", "head", "bar"],
+                vec![node("button", SETTINGS, 42), node("button", FILTER, 43)],
             ));
             ns.extend(within(
                 &["root", "chain", "body"],
                 vec![
-                    node("button", FILTER, 43),
                     node("button", expiry, 44),
                     node("button", "Bid 1.23", 45),
                     node("button", "Trade", 46),
