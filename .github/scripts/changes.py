@@ -87,6 +87,8 @@ GATES = tuple(SCRIPTS + name for name in ("boot.sh", "python_gate.sh", "desk_gat
 )
 # Their own Cargo workspaces and lockfiles, which no root run reaches: the `workspaces` job's (ci.yml lists the same).
 WORKSPACES = ("packages/taji-rs/*", "plugins/taji-gex/*", "plugins/taji-darkpool/*", "plugins/taji-orderflow/*", SIDECARS_EXAMPLE, STRATEGY_EXAMPLE)
+# Read by a workspace's tests: taji-rs's hub test holds each row to its columns.
+WORKSPACES_READ = ("schema/wire.json",)
 # The heavy crate: a narrowed run holding its tests takes every shard.
 HEAVY = "taji"
 # What docs-site/ reads beside itself (lib/pages.ts, lib/home.ts, lib/recipes.ts).
@@ -170,6 +172,7 @@ def suites(paths, packages, graph):
         code = code or path.endswith((".rs", ".toml", ".lock"))
         sidecar = sidecar or path.startswith("plugins/tailscale/sidecar/")
         gates = gates or runs_gates(path)
+        workspaces = workspaces or matches(path, WORKSPACES_READ)
         # A plugin's code is not the docs site's; its manifest and pages are.
         if matches(path, DOCS_SITE) or not (matches(path, NOT_DOCS_SITE) or (path.startswith("plugins/") and path.endswith(".rs"))):
             docs = True
