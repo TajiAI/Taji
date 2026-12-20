@@ -2120,7 +2120,10 @@
           "fiscal_period",
           "eps_estimate",
           "eps_actual",
-          "verified"
+          "verified",
+          "call_utc",
+          "call_url",
+          "report_time"
         ],
         "fundamentals": [
           "period_end_date",
@@ -2134,6 +2137,17 @@
           "shortable",
           "fractionable",
           "halted"
+        ],
+        "news": [
+          "summary",
+          "url",
+          "author",
+          "source",
+          "image_url",
+          "category",
+          "kind",
+          "popularity",
+          "reactions"
         ],
         "quotes": [
           "bid",
@@ -2172,7 +2186,8 @@
           "fundamentals",
           "earnings",
           "search",
-          "instrument"
+          "instrument",
+          "news"
         ],
         "live": [
           "bars",
@@ -2201,6 +2216,7 @@
           "screener",
           "fundamentals",
           "search",
+          "news",
           "instrument",
           "details"
         ],
@@ -2225,6 +2241,7 @@
       "serves": true,
       "unseated": null,
       "with_option": {
+        "news": "with Robinhood Legend on",
         "trades": "with Robinhood Legend on"
       }
     },
@@ -2494,7 +2511,11 @@
           "trade_count"
         ],
         "details": [
-          "tradable"
+          "tradable",
+          "market_cap",
+          "high_52w",
+          "low_52w",
+          "description"
         ],
         "instrument": [
           "class",

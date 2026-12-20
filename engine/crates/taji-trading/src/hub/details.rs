@@ -367,7 +367,9 @@ impl Hub {
     ) -> Result<Vec<Row>, String> {
         let now = taji_types::clock::now().as_second();
         let past = products::unit_at(ask, now);
-        if super::plugin::facts(provider).is_some_and(|facts| facts.own_details) {
+        if super::plugin::facts(provider)
+            .is_some_and(|facts| facts.own_details.contains(&ask.class))
+        {
             return match past {
                 Some(at) => Err(products::now_only_why(DataProduct::Details, provider, at)),
                 None => match &ask.asked {

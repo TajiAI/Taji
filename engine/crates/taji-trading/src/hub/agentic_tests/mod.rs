@@ -1,6 +1,7 @@
 //! Agentic's source tests that read hub-private items: they stay beside the hub.
 
 mod chain;
+mod details;
 mod income;
 mod raw;
 
@@ -62,10 +63,10 @@ fn an_unread_ask_is_no_source_without_a_session() {
     }
 }
 
-/// `get_equity_news` left `tools/list` on 2026-09-28: news named on
-/// Robinhood is the wire's 501 `not_served`, never a call.
+/// Robinhood's news is one symbol's, off the Legend window (`get_equity_news` left `tools/list` on 2026-09-28):
+/// market news named on Robinhood is the wire's 501 `not_served`, never a call.
 #[test]
-fn news_off_robinhood_is_not_served() {
+fn market_news_off_robinhood_is_not_served() {
     use crate::hub::products::{ProductRefusal, now_ask, ordered};
     let refused = ordered(
         &now_ask(DataProduct::News, InstrumentClass::Equity),

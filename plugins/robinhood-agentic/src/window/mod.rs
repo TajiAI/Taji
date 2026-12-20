@@ -25,7 +25,7 @@ pub(crate) mod legend;
 pub(crate) mod lists;
 pub(crate) mod live_set;
 pub(crate) mod refusals;
-mod snapshot;
+pub(crate) mod snapshot;
 mod steer;
 pub(crate) mod stream;
 pub(crate) mod tap;
@@ -529,7 +529,6 @@ impl Shared {
     /// `prefix`'s body ([`tap::FEED`], [`tap::FOREX`]) for the equity or pair `symbol` as the window spells it (`AAPL`,
     /// `BTC/USD:CXBITS`): one received within 5 minutes, else what the ready loop's one steer of the asset insights
     /// widget to it loads within 10 s; otherwise why not.
-    #[cfg_attr(not(test), expect(dead_code, reason = "RH6 T7's news read calls it"))]
     pub(crate) async fn snapshot_body(
         &self,
         class: InstrumentClass,
@@ -579,10 +578,21 @@ impl Shared {
         }
     }
 
+    /// `prefix`'s body of `id` received within 5 minutes: never a steer.
+    pub(crate) fn loaded(&self, prefix: &str, id: &str) -> Option<String> {
+        let life = locked(&self.snapshots).as_ref()?.1.upgrade()?;
+        life.loaded(prefix, id, 0).map(|(body, _)| body)
+    }
+
+    /// The equity `symbol`'s instrument id, where an asset insights ask already searched it.
+    pub(crate) fn searched_id(&self, symbol: &str) -> Option<String> {
+        locked(&self.instrument_ids).get(symbol).cloned()
+    }
+
     /// The id the asset insights bodies key `symbol` by: an equity's instrument id, searched once, or a pair's id.
     async fn snapshot_id(&self, class: InstrumentClass, symbol: &str) -> Result<String, String> {
         if class == InstrumentClass::Equity
-            && let Some(id) = locked(&self.instrument_ids).get(symbol).cloned()
+            && let Some(id) = self.searched_id(symbol)
         {
             return Ok(id);
         }

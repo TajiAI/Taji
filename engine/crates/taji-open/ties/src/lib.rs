@@ -295,7 +295,7 @@ pub static BUILD: Ties = Ties {
                     "yahoo",
                 ],
             ),
-            (Crypto, "profile", &["yahoo"]),
+            (Crypto, "profile", &["robinhood-agentic", "yahoo"]),
             (
                 Crypto,
                 "contract",
@@ -308,7 +308,7 @@ pub static BUILD: Ties = Ties {
                     "yahoo",
                 ],
             ),
-            (Crypto, "stats", &["yahoo"]),
+            (Crypto, "stats", &["robinhood-agentic", "yahoo"]),
         ]
     },
     groups: &[
