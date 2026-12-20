@@ -23,6 +23,7 @@ pub(crate) mod legend;
 pub(crate) mod lists;
 pub(crate) mod live_set;
 pub(crate) mod refusals;
+mod snapshot;
 mod steer;
 pub(crate) mod stream;
 pub(crate) mod tap;
