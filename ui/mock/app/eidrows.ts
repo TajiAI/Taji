@@ -1,4 +1,4 @@
-// `eiddump.ts`'s pinned host, rows and settle rule, each run in the page (`addInitScript`, `page.evaluate`: each closes
+// `eiddump.ts`'s pinned host and rows, each run in the page (`addInitScript`, `page.evaluate`: each closes
 // over nothing).
 
 /** What the page reads off its host, fixed. The platform is a Mac's, as the scenes are written: off one, the keymap reads
@@ -43,15 +43,21 @@ export function calmAnimations(): void {
  *  the same rows inside every same-origin iframe document after the page's own (a sandboxed frame has no
  *  `contentDocument`: skipped), each frame's paths starting at its own document, the `#k` counter shared. With `props`
  *  each row gains a sixth column: JSON of every computed property by name plus `@tag @classes @children @x @y @w @h`
- *  (the box, 2 decimals). Fonts ready, two frames, then the same rows three times `gap` ms apart. */
-export async function settledRows({ root, tries, gap, props }: { root: string | null; tries: number; gap: number; props?: boolean }): Promise<string[][]> {
+ *  (the box, 2 decimals). The rows are kept on the window (`__rows`, JSON); the answer is whether they are the rows last kept
+ *  (`play.ts` `settledRows` reads until they are, and takes them once). */
+export async function readRows({ root, props }: { root: string | null; props?: boolean }): Promise<boolean> {
   const hex = async (text: string) =>
     [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
   const describe = async (el: Element) => {
     const computed = (el.ownerDocument.defaultView as Window).getComputedStyle(el);
     // Custom properties come in an order that differs from one Chrome process to the next: by name, all of them kept.
     const names = Array.from({ length: computed.length }, (_, i) => computed[i]!).sort();
-    const all = names.map((name) => `${name}:${computed.getPropertyValue(name)};`).join("");
+    // An `auto` margin reads as `auto`: Chrome resolves it to the px of the layout pass that last placed the box, which a
+    // later pass reusing cached results leaves stale (a flex item wrapped to a new line reads 0), and which passes run
+    // depends on how the browser batched the page's frames.
+    const map = el.computedStyleMap();
+    const value = (name: string) => (name.startsWith("margin") && map.get(name)?.toString() === "auto" ? "auto" : computed.getPropertyValue(name));
+    const all = names.map((name) => `${name}:${value(name)};`).join("");
     const tag = el.localName;
     const classes = [...el.classList].sort().join(" ");
     const children = String(el.childElementCount);
@@ -59,7 +65,7 @@ export async function settledRows({ root, tries, gap, props }: { root: string | 
     if (!props) return row;
     const box = el.getBoundingClientRect();
     const held: Record<string, string> = {};
-    for (const name of names) held[name] = computed.getPropertyValue(name);
+    for (const name of names) held[name] = value(name);
     Object.assign(held, {
       "@tag": tag,
       "@classes": classes,
@@ -95,19 +101,8 @@ export async function settledRows({ root, tries, gap, props }: { root: string | 
     walk(document, root === null ? null : document.querySelector(root));
     return Promise.all(rows);
   };
-  await document.fonts.ready;
-  const frames = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-  await frames();
-  let last = JSON.stringify(await read());
-  let agreed = 0;
-  for (let i = 0; i < tries; i++) {
-    await new Promise((done) => setTimeout(done, gap));
-    await frames();
-    const now = JSON.stringify(await read());
-    // Three equal reads: a page whose frames stall under load (a menu's check still gliding) agrees twice only by standing still.
-    agreed = now === last ? agreed + 1 : 0;
-    if (agreed === 2) return JSON.parse(now) as string[][];
-    last = now;
-  }
-  throw new Error(`no three dumps ${gap} ms apart agreed in ${tries} tries`);
+  const w = window as unknown as { __rows?: string };
+  const last = w.__rows;
+  w.__rows = JSON.stringify(await read());
+  return w.__rows === last;
 }

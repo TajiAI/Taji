@@ -93,7 +93,7 @@ export default function Agents({ link, onNext }: { link: LinkNode | undefined; o
             )}
           </ul>
         ) : (
-          <ul className="fa-list" role="group" aria-label="Agent apps to connect" data-eid="first.agents.list">
+          <ul className="fa-list" aria-label="Agent apps to connect" data-eid="first.agents.list">
             {read.error && <li className="fa-note">Taji could not read your agent apps: {read.error.message}</li>}
             {read.data && ranked.length === 0 && <li className="fa-note">Taji found no agent app on {place}.</li>}
             {shown.map((row) => (

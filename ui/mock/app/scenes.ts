@@ -222,15 +222,18 @@ export type VoiceSay =
 
 /** `x` across the page at the height of `price` on the first chart's price axis: a level whatever the scale drew. */
 type AtPrice = { x: number; price: number };
-/** What a step presses: a page point, the centre of the element a selector names (waited for), or a price's height. */
-type Target = [number, number] | string | AtPrice;
+/** What a step presses: a page point, the centre of the element a selector names, or a price's height. */
+export type Target = [number, number] | string | AtPrice;
 
-/** A target's page point. A price's is read off the axis's own ticks, their leading run one step apart (a strip's follow). */
+/** The first chart's price axis, whose ticks a price's height is read off. */
+export const PRICE_AXIS = '.pane[data-kind="chart"] .axis-p';
+
+/** A target's page point, as the page stands (`play.ts` `pointAt` waits for what it names). A price's is read off the axis's
+ *  own ticks, their leading run one step apart (a strip's follow). */
 export async function pointOf(page: Page, at: Target): Promise<[number, number]> {
   if (Array.isArray(at)) return at;
   if (typeof at !== "string") {
-    const axis = page.locator('.pane[data-kind="chart"] .axis-p').first();
-    await axis.locator(".tk").nth(1).waitFor({ state: "attached", timeout: 5000 });
+    const axis = page.locator(PRICE_AXIS).first();
     const y = await axis.evaluate((el, price) => {
       const ticks = [...el.querySelectorAll<HTMLElement>(".tk")].map((tk) => ({ p: Number(tk.textContent!.replace(/,/g, "").replace("\u2212", "-")), y: parseFloat(tk.style.top) }));
       const step = ticks[1]!.p - ticks[0]!.p;
@@ -241,7 +244,7 @@ export async function pointOf(page: Page, at: Target): Promise<[number, number]>
     }, at.price);
     return [at.x, y];
   }
-  const box = (await page.locator(at).first().boundingBox({ timeout: 5000 }))!;
+  const box = (await page.locator(at).first().boundingBox())!;
   return [box.x + box.width / 2, box.y + box.height / 2];
 }
 
@@ -1117,10 +1120,10 @@ function shaderModule(product: { columns: { name: string; type: string; nullable
 }
 const PROFILE_MODULE = shaderModule(GEX_PLUGIN.products.find((one) => one.product === "taji-gex.strikes")!, layerDecl("taji-gex.profile").style ?? [], PROFILE_WGSL);
 
-/** A packed custom builder written out (what `ui/pack.ts` emits around `serveLayer`): `build`, a function's source, answers each input on the port the host posts with its build time, after `spinMs` of its own work.
+/** A packed custom builder written out (what `ui/pack.ts` emits around `serveLayer`): `build`, a function's source, answers each input on the port the host posts with `ms` as its build time: stated, not spent, as a scene's page measures no time on its held clock (`play.ts` `holdClock`).
  *  `SPAN` is four hours in ms: a rect starting before the first bar is dropped, so a rect starts no earlier than that before its row. */
-const builderScript = (build: string, spinMs = 0) =>
-  `(() => { const SPAN = 4 * 3600 * 1000; const build = ${build}; const heard = (e) => { if (e.source !== parent || e.data?.type !== "taji.layer" || !e.ports[0]) return; removeEventListener("message", heard); const port = e.ports[0]; port.onmessage = ({ data: { id, input } }) => { const start = performance.now(); while (performance.now() - start < ${spinMs}); const shapes = build(input); port.postMessage({ id, shapes, ms: performance.now() - start }); }; }; addEventListener("message", heard); })();`;
+const builderScript = (build: string, ms = 0) =>
+  `(() => { const SPAN = 4 * 3600 * 1000; const build = ${build}; const heard = (e) => { if (e.source !== parent || e.data?.type !== "taji.layer" || !e.ports[0]) return; removeEventListener("message", heard); const port = e.ports[0]; port.onmessage = ({ data: { id, input } }) => { port.postMessage({ id, shapes: build(input), ms: ${ms} }); }; }; addEventListener("message", heard); })();`;
 /** A stand-in for `ui/walk/frame/outsider/`: `heavy`, eight faint rects over the view under `heavy.wgsl`, which runs over the GPU budget; `slow`, a band at its row's price built in 80 ms.
  *  The frame's document and script load over HTTP, which the in-page mock kernel does not answer: a shot routes them from `OUTSIDER_TREE`. */
 const OUTSIDER_PLUGIN = {
@@ -5464,16 +5467,17 @@ export const SCENES: Scene[] = [
     width: 1440,
   },
   {
-    id: "vault-locked",
-    title: "The vault locked on the desk: the toolbar's lock opens the unlock",
+    id: "vault-locked-desk",
+    title: "The vault locked on the desk, its sheet closed: the toolbar's lock opens the unlock",
     url: "?view=desk",
     get tree() { return waitingDesk("paper", (row) => (row.brokerage === "sim" ? row : locked(row)), { state: "locked", locks_at: null, ttl_hours: 12, device: SLOT }); },
     book: PAPER,
     width: 1440,
+    press: ["Close"],
   },
   {
     id: "vault-locked-phone",
-    title: "The vault locked, on the phone's More: its unlock row",
+    title: "The vault locked, its sheet closed, on the phone's More: its unlock row",
     url: "?view=desk",
     get tree() { return waitingDesk("paper", (row) => (row.brokerage === "sim" ? row : locked(row)), { state: "locked", locks_at: null, ttl_hours: 12, device: SLOT }); },
     book: PAPER,
@@ -5481,7 +5485,7 @@ export const SCENES: Scene[] = [
     height: 844,
     touch: true,
     phone: { booted: true },
-    press: ["Not now", "More"],
+    press: ["Close", "Not now", "More"],
   },
   {
     id: "vault-clock-1280",
@@ -7059,7 +7063,7 @@ export const SCENES: Scene[] = [
     url: "?view=desk",
     get tree() { return hiloScene(); },
     book: PAPER,
-    click: { at: [700, 722], button: "right" },
+    click: { at: ".axis-t", button: "right" },
     after: ["Session breaks"],
   },
   { id: "chart-hilo-clash", title: "Chart: the last close equal to the window's high, so the High tag stacks above the last tag", url: "?view=desk", get tree() { return hiloClashScene(); }, book: PAPER },
@@ -14180,7 +14184,7 @@ SCENES.push(
     get tree() { return drawingsScene(); },
     book: PAPER,
     annotate: true,
-    click: { at: [600, 446], button: "right" },
+    click: { at: [600, 480], button: "right" },
     after: ["Visual order", "Bring to front"],
   },
 );
@@ -14830,7 +14834,7 @@ SCENES.push({
   url: "?view=desk",
   get tree() { return drawingsScene(); },
   book: PAPER,
-  click: { at: [600, 446], button: "right" },
+  click: { at: [600, 480], button: "right" },
   after: ["Settings…"],
   drag: ['[data-eid="pane.drawing.props"] [role="tab"]:has-text("Coordinates")', [0, 0]],
   drop: true,
@@ -14842,7 +14846,7 @@ SCENES.push({
   url: "?view=desk",
   get tree() { return drawingsScene(); },
   book: PAPER,
-  click: { at: [600, 446], button: "right" },
+  click: { at: [600, 480], button: "right" },
   after: ["Settings…"],
   drag: ['[data-eid="pane.drawing.props"] [role="tab"]:has-text("Coordinates")', [0, 0]],
   drop: true,
@@ -15495,11 +15499,12 @@ SCENES.push(
     const alpaca = alpacaLogin(200, 4, { held_until_utc: NOW + 75 });
     return {
       id: "limits-pinned",
-      title: "The chart pinned to Alpaca while the venue holds it: the pin glyph, 100% · 1:15, nothing falls through; the source list open, Alpaca picked, Massive not linked",
+      title: "The chart pinned to Alpaca while the venue holds it: the pin glyph, 100% and the hold's countdown, nothing falls through; the source list open, Alpaca picked, Massive not linked",
       url: "?view=desk",
       get tree() { return limitsScene({ draws: drawsOf(alpaca) }, [alpaca, databentoLogin(3)], "alpaca"); },
       book: PAPER,
-      press: ["Alpaca 100% · 1:15, rate limit, pinned", "Source"],
+      // The chip by the words that hold: its countdown runs on the page's clock through the settle before the press.
+      press: ["Alpaca 100%", "Source"],
     };
   })(),
   {

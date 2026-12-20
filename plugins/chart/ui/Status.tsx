@@ -151,9 +151,7 @@ function Mark({ chip }: { chip: Chip }) {
         <Sunrise size={18} />
       ) : chip === "post" || chip === "overnight" || chip === "closed" ? (
         <Moon size={18} />
-      ) : (
-        { delay: "D", problem: "!", down: "!", sim: "S" }[chip]
-      )}
+      ) : null}
     </span>
   );
 }

@@ -308,3 +308,8 @@ test("every scene's every approval states its stakes, and no word of them is a h
   }
   expect(seen.length).toBeGreaterThan(10);
 });
+
+test("every scene has its own id: the dumps, reach and the pickers key a scene by it", () => {
+  const ids = SCENES.map((scene) => scene.id);
+  expect(ids.filter((id, k) => ids.indexOf(id) !== k)).toEqual([]);
+});

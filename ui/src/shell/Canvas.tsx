@@ -328,6 +328,9 @@ export default function Canvas({
             <one.Body {...props} />
           </Reloadable>
         );
+        // The bottom-row pane under the canvas's middle (a split there gives the right one) holds the agent's orb in its
+        // foot (prompt.css), clear of the corners a two-up desk puts at the middle.
+        const foot = !isPopup && shown && rect!.y + rect!.h === LINES && rect!.x * 2 <= LINES && (rect!.x + rect!.w) * 2 > LINES;
         const style: CSSProperties = isPopup
           ? { ...boxPx(popupAt), zIndex: 20 }
           : {
@@ -347,6 +350,7 @@ export default function Canvas({
             data-popup={isPopup || undefined}
             data-state={record?.state ?? undefined}
             data-enter={enters(paneId) || undefined}
+            data-foot={foot || undefined}
             inert={!shown}
             key={paneId}
             style={style}
