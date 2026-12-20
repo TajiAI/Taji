@@ -491,7 +491,6 @@
         "equity",
         "index",
         "future",
-        "option",
         "crypto"
       ],
       "panel": "dom",
