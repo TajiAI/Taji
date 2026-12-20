@@ -1656,7 +1656,7 @@ const UNCOVERED: &[(&str, &str, &[&str], &str)] = &[
         "product",
         "political_trades",
         &["example"],
-        "no keyless source to capture: no provider reads it yet",
+        "no keyless source to capture: only a linked provider serves it",
     ),
     (
         "product",
