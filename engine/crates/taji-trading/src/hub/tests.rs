@@ -7502,7 +7502,9 @@ async fn the_closer_ends_with_its_last_wire() {
     tokio::time::sleep(Duration::from_secs(3 * 86_400)).await;
     for _ in 0..20 {
         tokio::task::yield_now().await;
-        std::thread::sleep(Duration::from_millis(5));
+        until("the store's blocking reads land", || {
+            hub.store.blocking_reads() == 0
+        });
     }
 
     assert_eq!(vendor.calls().len(), 1, "{:?}", vendor.calls());
