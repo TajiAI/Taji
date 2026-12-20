@@ -48,6 +48,7 @@ import { escape, LATE_MS, page, startingHtml, stepOf } from "./starting";
 import { heldRefusal, quitSaid } from "../../ui/src/shell/running";
 import { asked, IDLE, rectOf, scaleRect, sheets, snapshotAsk } from "./sheet";
 import { unthrottledWhileAudible } from "./throttle";
+import { inTurn } from "./turn";
 
 const USAGE = "usage: taji ui [--background] [--gl] [--form <form>] [--target <desk_id>/<name>]";
 
@@ -151,6 +152,8 @@ const APP = `http://127.0.0.1:${port}/app/`;
 const ORIGIN = `http://127.0.0.1:${port}`;
 const taji = wire(port, wireToken);
 let win: BrowserWindow | null = null;
+/** The window's starting page, then its own: a running kernel answers before the first has loaded. */
+let load: ((url: string) => Promise<unknown>) | null = null;
 /** The link sheet over the main page's pane (`sheet.ts`), made with the window. */
 let sheet: ReturnType<typeof sheets> | null = null;
 /** The Agent's own window (`?view=agent`), and whether its closing docks the Agent back, else hides it (the chat runs on). */
@@ -249,15 +252,15 @@ const startWith = {
   backgroundColor: "#0f0f0f", // `--surface-1`, the page's own `html` background
 } as const;
 
-/** The starting page on `w()`, kept to the kernel's newest boot step since `since` and, past `LATE_MS`, the log's path, until the returned stop. */
-function starting(w: () => BrowserWindow | null, since = Date.now()): () => void {
+/** The starting page through `show`, kept to the kernel's newest boot step since `since` and, past `LATE_MS`, the log's path, until the returned stop. */
+function starting(show: (url: string) => Promise<unknown> | undefined, since = Date.now()): () => void {
   const log = join(stateDir(), "taji.log");
   let shown = startingHtml(undefined, false, log);
   const ticking = setInterval(() => {
     const html = startingHtml(stepOf(tail(log), since), Date.now() - since >= LATE_MS, log);
     if (html === shown) return;
     shown = html;
-    w()?.loadURL(page(html)).catch(() => {});
+    show(page(html))?.catch(() => {});
   }, 500);
   return () => clearInterval(ticking);
 }
@@ -293,7 +296,7 @@ async function handOffStarting(args: string[]) {
   });
   shown.webContents.on("will-navigate", (e) => e.preventDefault());
   shown.loadURL(STARTING).catch(() => {});
-  const stop = starting(() => (shown.isDestroyed() ? null : shown), since);
+  const stop = starting((url) => (shown.isDestroyed() ? undefined : shown.loadURL(url)), since);
   const failed = (why: string) => {
     stop();
     if (!shown.isDestroyed()) shown.loadURL(said(`Taji did not open: ${why}`)).catch(() => {});
@@ -447,6 +450,7 @@ function open() {
   });
   made.on("closed", () => {
     win = null;
+    load = null;
     sheet = null;
     // A closed window takes its agent with it, the popped-out Agent's too: no dock.
     if (agentWin) {
@@ -461,7 +465,8 @@ function open() {
   win = made;
   // A window made while the Dock tile is hidden opens behind the frontmost app.
   void app.dock?.show().then(() => front(made));
-  made.loadURL(STARTING);
+  load = inTurn((url) => made.loadURL(url));
+  void load(STARTING).catch(() => {});
   return true;
 }
 
@@ -546,13 +551,13 @@ async function background() {
 
 /** The kernel, then this window's page. */
 async function attach(form?: string, target?: string, gl = flags.gl) {
-  const stop = starting(() => win);
+  const stop = starting((url) => load?.(url));
   try {
     await reach().finally(stop);
-    win?.loadURL(page(startingHtml("opening the window", false, ""))).catch(() => {});
+    load?.(page(startingHtml("opening the window", false, ""))).catch(() => {});
     await mint(form, target, gl);
   } catch (err) {
-    win?.loadURL(said((err as Error).message));
+    load?.(said((err as Error).message)).catch(() => {});
   }
 }
 
@@ -580,7 +585,7 @@ async function mint(form?: string, target?: string, gl = flags.gl) {
   pageGl = gl;
   if (pending) ({ form, target } = pending);
   pending = null;
-  await win?.loadURL(
+  await load?.(
     url + (form ? `&form=${form}` : "") + (target ? `&target=${target.replaceAll("/", "%2F")}` : ""),
   );
 }
