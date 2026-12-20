@@ -860,7 +860,7 @@ fn typed_rows(product: DataProduct, raw: &Value, seen: i64) -> plugin::Rows {
         DataProduct::Depth => plugin::Rows::Depth(depth_rows(raw, seen)),
         DataProduct::Statistics => plugin::Rows::Statistics(statistics_rows(raw, seen)),
         DataProduct::Status => plugin::Rows::Status(status_rows(raw, seen)),
-        DataProduct::News => plugin::Rows::News(snapshot::news_rows(raw, seen)),
+        DataProduct::News => plugin::Rows::News(snapshot::news_rows(raw)),
         _ => plugin::Rows::None,
     }
 }

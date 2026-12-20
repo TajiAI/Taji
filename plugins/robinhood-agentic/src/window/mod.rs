@@ -5819,8 +5819,8 @@ pub(crate) mod tests {
     }
 
     /// Taji's page with its unlinked chart (on `SPY`) and asset insights widget: a press of either's symbol button (11,
-    /// 81) opens the search, its classes and, once typed, every [`LISTED`] row; Enter puts the chart on what was typed,
-    /// a row's click or Escape closes it. When `fickle`, someone puts the chart back on `SPY` after one tree read.
+    /// 81) opens the search, its classes and, once typed, every [`LISTED`] row; a row's click puts the chart on it when
+    /// the chart's search is open, and closes the search, as Escape does. When `fickle`, someone puts the chart back on `SPY` after one tree read.
     fn insights_page(fickle: bool) -> legend::tests::Look {
         use legend::tests::{node, snapshotted};
         legend::tests::Look::of(move |sent| {
@@ -5832,15 +5832,14 @@ pub(crate) mod tests {
                     (Some("Accessibility.getFullAXTree"), ..) => reads += 1,
                     (Some("DOM.getBoxModel"), ..) => match p["backendNodeId"].as_i64() {
                         Some(b @ (11 | 81)) => (open, typed) = (Some(b), String::new()),
-                        Some(b) if b >= ROW0 => open = None,
+                        Some(b) if b >= ROW0 => {
+                            if open == Some(11) {
+                                (chart, reads) = (LISTED[(b - ROW0) as usize].to_string(), 0);
+                            }
+                            open = None;
+                        }
                         _ => {}
                     },
-                    (_, Some("keyDown"), Some("Enter")) => {
-                        if open == Some(11) {
-                            (chart, reads) = (typed.to_ascii_uppercase(), 0);
-                        }
-                        open = None;
-                    }
                     (_, Some("rawKeyDown"), Some("Escape")) => open = None,
                     (_, Some("keyDown"), Some(key)) => typed.push_str(key),
                     _ => {}
@@ -6002,8 +6001,8 @@ pub(crate) mod tests {
         let msft = ask(&shared, "MSFT");
         assert_eq!(aapl.await.unwrap(), Ok(feed("AAPL")));
         assert_eq!(msft.await.unwrap(), Ok(feed("MSFT")));
-        // The chart's steer: its symbol button, Equities, Enter.
-        let chart = [11, 93];
+        // The chart's steer: its symbol button, Equities, AAPL's row.
+        let chart = [11, 93, ROW0];
         let order = [steered(ROW0 + 2), steered(ROW0)].concat();
         assert_eq!(
             pressed(&chrome),

@@ -9,7 +9,8 @@
 //! ([`McpSession::window_list_write`]) on a visible page; what the budget turns away waits for a later tick. A contract
 //! whose root has no room, whose add missed [`MISSES`] times in a row, or whose own rows the page has not subscribed
 //! [`UNRENDERED_MS`] after its row's add or the last reload (a back month: the row streams its front) is refused with
-//! that cause and its holds lapsed once; a refusal leaves once the contract is drawn, a no-room one once room returns.
+//! that cause and its holds lapsed once; a refusal leaves once the contract is drawn, a no-room one once room returns,
+//! a missed one after [`MISSED_MS`], when its root is tried again.
 //! `<window dir>/futures-list` keeps the list's id and Taji's rows.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,6 +36,8 @@ pub(crate) const CAP: usize = 25;
 const UNRENDERED_MS: u64 = 30_000;
 /// Adds of a root missed in a row before its contracts are refused.
 const MISSES: u32 = 3;
+/// How long a root whose adds missed is refused before it is tried again: the window's longest retry wait.
+pub(crate) const MISSED_MS: u64 = 300_000;
 
 /// A dated contract's root as its row is named: `/MNQH27` is `/MNQ`.
 fn root_of(contract: &str) -> Option<String> {
@@ -76,6 +79,8 @@ pub(crate) struct FutureRows {
     refused: BTreeMap<String, Cause>,
     /// Adds missed in a row, by root.
     misses: BTreeMap<String, u32>,
+    /// Each root whose adds missed [`MISSES`] times in a row, since when.
+    barred: BTreeMap<String, u64>,
     /// Removes missed in a row, by root.
     stuck: BTreeMap<String, u32>,
 }
@@ -96,7 +101,13 @@ impl FutureRows {
             .filter_map(|c| Some((c, root_of(c)?)))
             .filter(|(_, root)| Some(root.as_str()) != main)
             .collect();
-        self.refused.retain(|c, _| !drawn.contains(c));
+        self.barred.retain(|_, at| now < *at + MISSED_MS);
+        let barred = &self.barred;
+        self.refused.retain(|c, cause| {
+            !drawn.contains(c)
+                && (*cause != Cause::Missed
+                    || root_of(c).is_some_and(|root| barred.contains_key(&root)))
+        });
         self.unseen
             .retain(|c, _| held.contains(c) && !drawn.contains(c));
         let mut lapse = BTreeSet::new();
@@ -128,8 +139,8 @@ impl FutureRows {
             .into_iter()
             .filter(|r| !self.members.contains_key(*r))
         {
-            let cause = if self.misses.get(root).is_some_and(|m| *m >= MISSES) {
-                Cause::Refused
+            let cause = if self.barred.contains_key(root) {
+                Cause::Missed
             } else if room == 0 {
                 Cause::NoRoom
             } else {
@@ -151,13 +162,18 @@ impl FutureRows {
         }
     }
 
-    /// An add of `root` landed (`ok`) or missed.
+    /// An add of `root` landed (`ok`) or missed; the [`MISSES`]th miss in a row bars it for [`MISSED_MS`].
     pub(crate) fn added(&mut self, root: &str, ok: bool, now: u64) {
         if ok {
             self.members.insert(root.to_string(), now);
             self.misses.remove(root);
-        } else {
-            *self.misses.entry(root.to_string()).or_default() += 1;
+            return;
+        }
+        let misses = self.misses.entry(root.to_string()).or_default();
+        *misses += 1;
+        if *misses >= MISSES {
+            self.misses.remove(root);
+            self.barred.insert(root.to_string(), now);
         }
     }
 
@@ -642,15 +658,30 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(page.taken().len(), 3, "three misses, then none");
-        assert_eq!(
-            r.why(DataProduct::Trades, "CLF27").as_deref(),
-            Some("Robinhood refused to add this symbol to Taji's watchlists")
-        );
+        let missed = "Robinhood Legend could not add this future's row to Taji's watchlist";
+        assert_eq!(r.why(DataProduct::Trades, "CLF27").as_deref(), Some(missed));
         assert!(matches!(
             cl.try_recv(),
             Err(broadcast::error::TryRecvError::Closed)
         ));
         drop(front);
+
+        // The page's misses are its own, not Robinhood's refusal: the root is tried again after the backoff.
+        let _cl = r.hold("CLF27", DataProduct::Trades);
+        list.tick(&page, &r.at(&none, None, 10_000 + MISSED_MS - 1))
+            .await
+            .unwrap();
+        assert!(page.taken().is_empty(), "barred until the backoff ends");
+        assert_eq!(r.why(DataProduct::Trades, "CLF27").as_deref(), Some(missed));
+        list.tick(&page, &r.at(&none, None, 10_000 + MISSED_MS))
+            .await
+            .unwrap();
+        assert_eq!(page.taken(), [("/CL".to_string(), true)], "tried again");
+        assert_eq!(
+            r.why(DataProduct::Trades, "CLF27"),
+            None,
+            "waiting, not refused"
+        );
     }
 
     /// A list never made or no widget showing it writes nothing and says why; a hidden window refuses a future no row

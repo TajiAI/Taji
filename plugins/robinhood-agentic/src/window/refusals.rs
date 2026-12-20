@@ -79,6 +79,8 @@ pub(crate) enum Cause {
     Refused,
     /// Taji's watchlists list this symbol but the page draws no row for it.
     Unrendered,
+    /// The window's adds of this future's row to Taji's futures list missed.
+    Missed,
 }
 
 impl Cause {
@@ -90,6 +92,9 @@ impl Cause {
             Cause::Refused => Some("Robinhood refused to add this symbol to Taji's watchlists"),
             Cause::Unrendered => {
                 Some("Robinhood Legend's watchlist is not drawing this symbol's row")
+            }
+            Cause::Missed => {
+                Some("Robinhood Legend could not add this future's row to Taji's watchlist")
             }
         }
     }
