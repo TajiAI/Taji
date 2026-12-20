@@ -65,7 +65,8 @@ Paths below are under `plugins/robinhood-agentic/`.
 | `src/link.rs` | The link `Auth`: the PKCE sign-in declaration, client registration, and the one tradable account a grant names | `Auth::check`, `rows` |
 | `src/venue.rs` | `FACTS` (`VenueFacts`), the fee table, and the `VenueArm` that binds the broker and the reads to one session | `Arm::bind` |
 | `src/offer.rs` | `OFFER` and `VENUE_OFFER`, the `data/coverage` cells | `offered`, `orders` |
-| `src/source.rs` | `RobinhoodAgentic` as a `Source`: its `FACTS`, the bars `CAP`, the seat and poll, the `get/<product>` reads, a carried future's or pair's history at each interval from the window (`carried_bars`) and the window's tick holds (`open_window`, `ntv_scoped`) | `READS`, `FILLS`, `Source::seat`, `raw` |
+| `src/source.rs` | `RobinhoodAgentic` as a `Source`: its `FACTS`, the bars `CAP`, the seat and poll, the `get/<product>` reads and the window's tick holds (`open_window`, `ntv_scoped`) | `READS`, `FILLS`, `Source::seat`, `raw` |
+| `src/source/bars.rs` | `WindowBars`, the hub's bars client (`Source::history`): a future's or a pair's history at each interval from the window's deep store while it runs, a refusal the hub's no source; every other ask `RhAgenticBars` | `carried_bars` |
 | `src/source/chain.rs` | `ChainCalls` for the shared chain read | `AgenticChain` |
 | `src/source/live.rs` | `Live`, the seat's one `LiveStream`: a future's or a crypto pair's bars from the window while it runs, every other bars ask from the poll | `Live::subscribe_bars` |
 | `src/window/mod.rs` | `Shared`, one task per switch-on: the helper's launch, the page flow, the health (`Health`) and its words, the retries, the silent-page reload, the Escape-once dialog stop, the parked place, the new-tab hand-over and the launch's `seen` line; Taji's layout found through `get_legend_layouts`, its chart set to 1 minute through `set_legend_chart_settings`, or to a history read's interval and read back through `get_legend_charts` (`retime`), and given Level 2 through `add_legend_indicator` (`LegendMcp`, `level_two`); the ready tick: the chart's steers, then Taji's lists and the health note | `run`, `taji_layout`, `level_two`, `Rows::tick` |
@@ -157,7 +158,7 @@ The traits themselves live in `substrate/taji-brokerage/src/traits/` and `engine
 | `GET /get/bars` (history) | `get_equity_historicals` (75 symbols a call), `get_index_historicals`, `get_option_historicals` | `src/mcp/history.rs` |
 | live bars and quotes (the hub's ticks) | `get_equity_historicals` `minute`, `get_equity_quotes`, `get_crypto_quotes`, `get_index_quotes` (an index's 1m bar is Taji's fold of these), `get_option_historicals`, `get_option_quotes`, `get_equity_price_book` | `src/mcp/poll.rs`, `src/mcp/venue_reads.rs` |
 | `GET /get/quotes`, `GET /get/depth` | the same quote tools; `get_equity_price_book` | `src/source.rs`, `src/mcp/market.rs` |
-| a future's quotes, trades and book, a pair's book, an equity's book while its `Order` is subscribed, and a future's or pair's 1m bars live and bars at each interval as history (with the Legend window on) | none: the page's `Quote`, `Trade`, `Order` and `Candle` rows | `src/window/stream.rs`, `src/source.rs` |
+| a future's quotes, trades and book, a pair's book, an equity's book while its `Order` is subscribed, and a future's or pair's 1m bars live and bars at each interval as history (with the Legend window on) | none: the page's `Quote`, `Trade`, `Order` and `Candle` rows | `src/window/stream.rs`, `src/source/bars.rs` |
 | `GET /get/chains` | `get_option_chains`, `get_option_instruments`, `get_option_quotes` | `src/source/chain.rs` |
 | `GET /get/fundamentals` (`kind` `analyst`, `float`, `income`) | `get_equity_analyst_ratings`, `get_equity_fundamentals`, `get_financials` | `src/source.rs`, `src/mcp/market.rs` |
 | `GET /get/earnings` | `get_earnings_calendar`, `get_earnings_results` | `src/source.rs`, `src/mcp/earnings.rs` |
@@ -167,7 +168,7 @@ The traits themselves live in `substrate/taji-brokerage/src/traits/` and `engine
 | `GET /get/political_trades` (by symbol; the first 25) | `get_politician_trades` | `src/mcp/political_trades.rs` |
 | `GET /get/search`, `GET /get/instrument`, `GET /get/details` | `search`, `get_equity_tradability`, `get_currency_pairs` | `src/mcp/market.rs` |
 
-**A read, end to end.** Take `GET /get/bars?symbols=equity:AAPL&provider=robinhood-agentic`. The hub serves from its store first. For a gap, it asks `Source::history`, which returns an `RhAgenticBars` on the login's one `McpSession`.
+**A read, end to end.** Take `GET /get/bars?symbols=equity:AAPL&provider=robinhood-agentic`. The hub serves from its store first. For a gap, it asks `Source::history`, which returns a `WindowBars` whose equity asks go to an `RhAgenticBars` on the login's one `McpSession`.
 
 1. `get_bars` splits the window into chunks of at most 5,000 bars a symbol. For each chunk it builds a `HistoricalsRequest` and calls `McpSession::historicals_frame`, which wraps the request as `DataCall::EquityHistoricals`.
 2. The private `dispatch` asserts the tool name is in `ALLOWED_TOOLS`.

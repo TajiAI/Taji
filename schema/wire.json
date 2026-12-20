@@ -52131,6 +52131,7 @@
           "only": {
             "expiry": [
               "ibkr",
+              "robinhood-agentic",
               "tradestation"
             ],
             "from": [
@@ -52138,14 +52139,17 @@
             ],
             "right": [
               "ibkr",
+              "robinhood-agentic",
               "tradestation"
             ],
             "strike_max": [
               "ibkr",
+              "robinhood-agentic",
               "tradestation"
             ],
             "strike_min": [
               "ibkr",
+              "robinhood-agentic",
               "tradestation"
             ],
             "to": [

@@ -12779,13 +12779,8 @@ fn agentic_reads_refuse(rt: &tokio::runtime::Runtime, hub: &Hub) {
         words: BTreeMap::from([("search".to_string(), "AAPL".to_string())]),
         refresh: false,
     };
-    for ask in [
-        unit(DataProduct::Quotes, InstrumentClass::Equity, "equity:AAPL"),
-        unit(DataProduct::Depth, InstrumentClass::Equity, "equity:AAPL"),
-    ] {
-        let read = rt.block_on(source.read(&cx, &ask)).map(drop);
-        unlinked(&format!("{:?} {:?}", ask.class, ask.product), read);
-    }
+    let book = unit(DataProduct::Depth, InstrumentClass::Equity, "equity:AAPL");
+    unlinked("book", rt.block_on(source.read(&cx, &book)).map(drop));
     for ask in [
         unit(DataProduct::Chains, InstrumentClass::Option, "equity:AAPL"),
         unit(

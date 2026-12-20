@@ -1,15 +1,15 @@
-//! RH7 T2: a history ask at another interval than 1m, over the fake page and the fake Legend MCP on a paused clock.
+//! RH7 T2: a history ask at another interval than 1m, over the fake page and the fake Legend MCP on a paused clock,
+//! entered as the hub asks it: the client `Source::history` hands it, `get_bars_session_raw` then `get_bars_session`.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
-use taji_plugin::Cx;
 use taji_plugin::vendor::brokerage::data_request::Interval;
-use taji_plugin::vendor::brokerage::traits::{LiveStream, Raw};
-use taji_plugin::vendor::brokerage::{BarEvent, DataProduct, Get, InstrumentClass, Subject};
-use taji_plugin::vendor::types::Timeframe;
-use taji_plugin::vendor::{Unit, VendorError};
+use taji_plugin::vendor::brokerage::traits::LiveStream;
+use taji_plugin::vendor::brokerage::{BarEvent, DataProduct, EquitySession, Get, Subject};
+use taji_plugin::vendor::types::{Adjustment, OHLCV, Timeframe};
+use taji_plugin::vendor::{Source, VendorError};
 use tokio::sync::broadcast;
 use tokio::time::{Instant, sleep};
 
@@ -20,8 +20,10 @@ use super::tests::{
     tajis, to_ready, window,
 };
 use super::{Shared, TAJI};
-use crate::source::{FACTS, RobinhoodAgentic, raw_read};
+use crate::source::RobinhoodAgentic;
+use crate::source::tests::bars_client;
 
+const MES: &str = "continuous:@MES";
 const MES_H: &str = "/MES:XCME{=h,tho=false,a=m,cfmc=category}";
 const MES_M: &str = "/MES:XCME{=m,tho=false,a=m,cfmc=category}";
 const BTC_M: &str = "BTC/USD:CXBITS{=m,a=m}";
@@ -63,34 +65,25 @@ async fn rig() -> Rig {
     }
 }
 
-type Answer = Option<Result<Raw, VendorError>>;
+type Answer = Result<Vec<OHLCV>, VendorError>;
 
-/// `unit` asked of `rh`.
-async fn asked(rh: &RobinhoodAgentic, unit: Unit) -> Answer {
-    let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
-    raw_read(rh, &cx, &unit).await
+/// `item`'s bars history at the hub interval `tf` asked of `rh` as the hub asks it, the refusal as the hub reads it.
+async fn asked(rh: &RobinhoodAgentic, item: &str, tf: &str) -> Answer {
+    let (bars, _host) = bars_client(rh);
+    let (item, tf) = (subject(item), Interval::from_wire(tf).unwrap().timeframe());
+    let (adjustment, session) = (Adjustment::SplitSpinoff, EquitySession::H24);
+    let raw = bars.get_bars_session_raw(&item, tf, 0, i64::MAX, adjustment, session);
+    assert!(
+        raw.is_none(),
+        "no tool's frame: the hub asks get_bars_session"
+    );
+    (bars.get_bars_session(&item, tf, 0, i64::MAX, adjustment, session))
+        .await
+        .map_err(|e| Source::error(rh, &item, e))
 }
 
 fn subject(text: &str) -> Subject {
     text.parse().unwrap()
-}
-
-/// `item`'s bars history at `tf`.
-fn ask(class: InstrumentClass, item: &str, tf: &str) -> Unit {
-    Unit {
-        product: DataProduct::Bars,
-        class,
-        asked: Some(subject(item)),
-        from: None,
-        to: None,
-        limit: None,
-        words: [("timeframe".to_string(), tf.to_string())].into(),
-        refresh: false,
-    }
-}
-
-fn mes(tf: &str) -> Unit {
-    ask(InstrumentClass::Future, "continuous:@MES", tf)
 }
 
 fn reloads(chrome: &Chrome) -> usize {
@@ -118,17 +111,13 @@ fn serve(chrome: &Chrome, symbol: &str, hours: &[i64]) {
 
 /// The bar times an answer holds.
 fn times(answer: Answer) -> Vec<i64> {
-    let raw = answer.expect("the window's").expect("answered");
-    let page: Value = serde_json::from_slice(&raw.pages[0]).unwrap();
-    (page["rows"].as_array().unwrap().iter())
-        .map(|row| row["time"].as_i64().unwrap())
-        .collect()
+    answer.expect("answered").iter().map(|b| b.time).collect()
 }
 
 fn refusal(answer: Answer) -> String {
-    match answer.expect("the window's") {
+    match answer {
         Err(VendorError::NoSource(why)) => why,
-        other => panic!("{:?}", other.map(|raw| raw.format)),
+        other => panic!("{other:?}"),
     }
 }
 
@@ -152,7 +141,7 @@ async fn live(stream: &WindowStream, item: &str) -> broadcast::Receiver<BarEvent
 #[tokio::test(start_paused = true)]
 async fn a_free_chart_is_set_to_the_hour_reloaded_once_and_answered_from_its_rows() {
     let r = rig().await;
-    let (answer, ()) = tokio::join!(asked(&r.rh, mes("1h")), async {
+    let (answer, ()) = tokio::join!(asked(&r.rh, MES, "1h"), async {
         until_reloads(&r.chrome, 2).await;
         serve(&r.chrome, MES_H, &[1, 2, 3]);
     });
@@ -166,7 +155,7 @@ async fn a_free_chart_is_set_to_the_hour_reloaded_once_and_answered_from_its_row
     assert_eq!(clicks(&r.chrome), 0);
     assert!(r.shared.ready(), "{:?}", r.shared.down());
     assert_eq!(
-        times(asked(&r.rh, mes("1h")).await),
+        times(asked(&r.rh, MES, "1h").await),
         [3_600, 7_200, 10_800],
         "carried: no second write or reload"
     );
@@ -180,7 +169,7 @@ async fn reloads_are_counted_against_the_steer_cap() {
     let r = rig().await;
     let spent = || locked(&r.shared.budget).spent();
     assert_eq!(spent(), 0);
-    let (_, ()) = tokio::join!(asked(&r.rh, mes("1h")), async {
+    let (_, ()) = tokio::join!(asked(&r.rh, MES, "1h"), async {
         until_reloads(&r.chrome, 2).await;
         serve(&r.chrome, MES_H, &[1]);
     });
@@ -191,7 +180,7 @@ async fn reloads_are_counted_against_the_steer_cap() {
         locked(&r.shared.budget).spend(now).unwrap();
     }
     let at = Instant::now();
-    let refused = refusal(asked(&r.rh, mes("30m")).await);
+    let refused = refusal(asked(&r.rh, MES, "30m").await);
     assert_eq!(at.elapsed(), INTERVAL_WAIT);
     assert!(
         refused.starts_with("Robinhood Legend switched symbols 20 times in a minute, Taji's cap"),
@@ -208,7 +197,7 @@ async fn a_main_held_by_live_1m_bars_passes_the_hour_over() {
     let _mes = live(&r.stream, "continuous:@MES").await;
     poll(&r.chrome, 5).await;
     let at = Instant::now();
-    let refused = refusal(asked(&r.rh, mes("1h")).await);
+    let refused = refusal(asked(&r.rh, MES, "1h").await);
     assert_eq!(at.elapsed(), Duration::ZERO);
     assert_eq!(refused, LIVE_HELD);
     assert_eq!(
@@ -234,16 +223,16 @@ async fn a_comparison_held_by_live_1m_bars_passes_the_hour_over() {
     poll(&r.chrome, 6).await;
     assert_eq!(
         clicks(&r.chrome),
-        3,
-        "BTC rides a comparison: Comparisons Menu, Add symbol, the search row"
+        4,
+        "BTC rides a comparison: Comparisons Menu, Add symbol, the class, the search row"
     );
     md_add(&r.chrome, BTC_M);
     poll(&r.chrome, 7).await;
     poll(&r.chrome, 8).await;
     assert!(r.shared.ready(), "{:?}", r.shared.down());
-    assert_eq!(clicks(&r.chrome), 3, "compared once");
+    assert_eq!(clicks(&r.chrome), 4, "compared once");
 
-    let refused = refusal(asked(&r.rh, mes("1h")).await);
+    let refused = refusal(asked(&r.rh, MES, "1h").await);
     assert_eq!(refused, LIVE_HELD);
     assert_eq!(reloads(&r.chrome), 1);
 
@@ -320,7 +309,7 @@ async fn deep_history_same_symbol() {
     let now = 1_797_433_200;
     hub.clock_at(now);
     let pane = SeriesAsk {
-        symbol: subject("continuous:@MES"),
+        symbol: subject(MES),
         timeframe: Timeframe::OneHour,
         adjustment: None,
         session: taji_plugin::vendor::brokerage::EquitySession::Regular,
@@ -365,7 +354,7 @@ async fn a_read_back_miss_is_drift_never_a_retry() {
         .stale
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let at = Instant::now();
-    let (answer, ()) = tokio::join!(asked(&r.rh, mes("1h")), async {
+    let (answer, ()) = tokio::join!(asked(&r.rh, MES, "1h"), async {
         until_reloads(&r.chrome, 2).await;
         md_add(&r.chrome, MES_H);
     });
@@ -381,7 +370,7 @@ async fn a_read_back_miss_is_drift_never_a_retry() {
     assert_eq!(hours, 1, "written once");
 
     let r = rig().await;
-    let refused = refusal(asked(&r.rh, mes("4h")).await);
+    let refused = refusal(asked(&r.rh, MES, "4h").await);
     assert_eq!(
         refused, "Robinhood Legend changed: Taji's chart did not follow 4h",
         "no Candle at 4h subscribed"
@@ -393,7 +382,7 @@ async fn a_read_back_miss_is_drift_never_a_retry() {
 async fn an_hour_never_loaded_is_refused_at_30_s() {
     let r = rig().await;
     let at = Instant::now();
-    let (answer, ()) = tokio::join!(asked(&r.rh, mes("1h")), async {
+    let (answer, ()) = tokio::join!(asked(&r.rh, MES, "1h"), async {
         until_reloads(&r.chrome, 2).await;
         md_add(&r.chrome, MES_H);
     });
@@ -413,15 +402,15 @@ async fn mid_read_holds_are_passed_over_and_the_hour_stays_until_a_1m_hold_needs
     let r = rig().await;
     let reading = refusals::reading(Interval::Hour);
     let (answer, btc, ()) = tokio::join!(
-        asked(&r.rh, mes("1h")),
-        asked(&r.rh, ask(InstrumentClass::Crypto, "crypto:BTC/USD", "1h")),
+        asked(&r.rh, MES, "1h"),
+        asked(&r.rh, "crypto:BTC/USD", "1h"),
         async {
             sleep(Duration::from_millis(10)).await;
             assert_eq!(
                 r.shared.refusals.mid_read(DataProduct::Bars),
                 Some(reading.clone())
             );
-            let held = Get::new(DataProduct::Bars, vec![subject("continuous:@MES")], 0);
+            let held = Get::new(DataProduct::Bars, vec![subject(MES)], 0);
             assert_eq!(
                 r.shared.refusals.refuses(DataProduct::Bars, &held),
                 Some(reading.clone()),
@@ -433,7 +422,7 @@ async fn mid_read_holds_are_passed_over_and_the_hour_stays_until_a_1m_hold_needs
                 None
             );
             assert_eq!(
-                refusal(asked(&r.rh, mes("1m")).await),
+                refusal(asked(&r.rh, MES, "1m").await),
                 reading,
                 "a read at 1m"
             );

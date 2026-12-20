@@ -3476,8 +3476,9 @@ mod tests {
 
     /// The owner's chart of 2026-12-18: a future's `timeframe` series from an
     /// hour before `T0`, its history off Yahoo, whose CME bars are out 600 s
-    /// after they close, its stream the Robinhood window's off `live`, which
-    /// serves no history of a future. The hub's clock runs with tokio's from
+    /// after they close, its stream the Robinhood window's off `live`. The
+    /// window ranks first for the history but serves none here, so every read
+    /// is composed and passes to Yahoo. The hub's clock runs with tokio's from
     /// `T0`. With the history's last bar, and the events of the window's
     /// first close, `T0`'s, a minute later.
     async fn late_history_live_stream(
@@ -3548,8 +3549,8 @@ mod tests {
         let (hub, _tmp, mut series, last, seam) =
             late_history_live_stream(&live, Timeframe::OneMinute).await;
         assert_eq!(last, T0 - LATE - 60);
-        // The minute at Yahoo's ceiling is answered, and held a minute on.
-        assert_eq!(closes(&seam), [T0 - LATE, T0 - LATE + 60, T0], "{seam:?}");
+        // A composed read answers whole bars Yahoo holds: not the minute at its ceiling.
+        assert_eq!(closes(&seam), [T0 - LATE, T0], "{seam:?}");
 
         hub.data_off(vec![taji_robinhood::provider()]);
         let early = events_to(&hub, &mut series, T0 + LATE - 1).await;
@@ -3582,10 +3583,10 @@ mod tests {
         tokio::time::advance(Duration::from_secs(121)).await;
         live.publish(mes_closed(T0 + 240));
         let reopened = until(&mut series, closed_at(T0 + 240)).await;
-        // At T0 + 301 Yahoo holds through T0 - 360, and answers that minute.
+        // At T0 + 301 Yahoo holds through T0 - 360.
         assert_eq!(
             closes(&reopened),
-            [minutes(T0 - LATE + 60, T0 - 300), vec![T0 + 240]].concat(),
+            [minutes(T0 - LATE + 60, T0 - 360), vec![T0 + 240]].concat(),
             "{reopened:?}"
         );
         let lapse = (T0 + 60, T0 + 180);

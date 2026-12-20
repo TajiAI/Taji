@@ -2505,7 +2505,8 @@
         ],
         "live": [
           "quotes",
-          "bars"
+          "bars",
+          "chains"
         ],
         "more": [],
         "realtime": [

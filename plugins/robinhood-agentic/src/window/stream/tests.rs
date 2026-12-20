@@ -619,6 +619,23 @@ fn series_key_is_each_hub_intervals_candle_series() {
     assert_eq!(keys, ["=s", "=m", "=5m", "=30m", "=h", "=4h", "=d"]);
 }
 
+#[tokio::test]
+async fn an_option_is_spelled_as_dxlink_does_and_has_no_bars_or_book() {
+    let call = subject("option:SPY261224C00500000");
+    assert_eq!(spell(&call).unwrap(), ".SPY261224C500");
+    assert_eq!(spell_row(&call).unwrap(), ".SPY261224C500");
+    let put = subject("option:SPXW261104P07690500");
+    assert_eq!(spell(&put).unwrap(), ".SPXW261104P7690.5");
+    assert!(spell_book(&call).is_err());
+    let (stream, _orders, _) = window();
+    assert!(matches!(
+        stream
+            .subscribe_bars(&call, Timeframe::OneMinute, None)
+            .await,
+        Err(BrokerageError::Unsupported(_))
+    ));
+}
+
 fn deep_row(symbol: &str, time_ms: i64, flags: u64, close: f64) -> Value {
     let mut row = candle(time_ms, flags, close);
     row["eventSymbol"] = format!("{symbol}{{=m,a=m}}").into();
