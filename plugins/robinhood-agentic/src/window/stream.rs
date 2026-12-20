@@ -8,7 +8,7 @@
 //!
 //! Its tick holds ([`WindowStream::hold_ticks`]) are an equity's, an index's or a pair's `Quote`, `Trade` and
 //! `TradeETH` rows, which the page receives for the rows Taji's watchlists draw, and a dated future's, which it
-//! receives for the chart's front contract. A print goes out once and in order: one no newer than the last sent, or
+//! receives for chart 1's front contract and the rows of Taji's futures list. A print goes out once and in order: one no newer than the last sent, or
 //! the same, as a reconnect's snapshot resends, is dropped. A quote carries the newest `Trade` row's day volume. A
 //! row's quotes go out only for the symbols the window serves ([`WindowStream::serve`]), which the poll's rotation
 //! leaves out; a future's always, as no poll quotes it. A lapse serves none, so every row's quote hold is the poll's
@@ -759,6 +759,16 @@ impl WindowStream {
     pub(crate) fn lapse_trades(&self, spelled: &BTreeSet<String>) {
         for ticked in (locked(&self.0.ticks).values_mut()).filter(|t| spelled.contains(&t.spelled))
         {
+            ticked.trades = broadcast::channel(DEPTH).0;
+        }
+    }
+
+    /// The quote and trades holds of the futures `spelled` (`/MNQH27`) end, as a future's quote has no poll behind it.
+    pub(crate) fn lapse_futures(&self, spelled: &BTreeSet<String>) {
+        for ticked in (locked(&self.0.ticks).values_mut())
+            .filter(|t| t.class == InstrumentClass::Future && spelled.contains(&t.spelled))
+        {
+            ticked.quotes = broadcast::channel(DEPTH).0;
             ticked.trades = broadcast::channel(DEPTH).0;
         }
     }

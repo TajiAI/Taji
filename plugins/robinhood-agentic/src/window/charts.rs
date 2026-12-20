@@ -130,8 +130,10 @@ impl Charts {
     /// every tick and book hold.
     fn holds_of(&self, i: usize, holds: &ChartHolds) -> ChartHolds {
         if self.read == Some(i) {
+            // Chart 1's button shows its front contract whatever rides it, so a dated ask of it is still its main's.
             return ChartHolds {
                 bars: holds.reads.clone(),
+                front_contract: holds.front_contract.clone().filter(|_| i == 0),
                 ..ChartHolds::default()
             };
         }
