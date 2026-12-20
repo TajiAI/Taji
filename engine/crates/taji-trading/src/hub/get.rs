@@ -654,7 +654,7 @@ async fn bars<P: HistoryPlane + ?Sized>(
             let (mut parts, mut lost) = (Vec::new(), Vec::new());
             let filled = compose::fill(plane, store, g, policy, symbol, (to, now), members).await?;
             let asking = compose::asking(members, &filled.refused);
-            let plan = compose::plan(store, g, policy, symbol, (to, now), &asking, grants);
+            let mut plan = compose::plan(store, g, policy, symbol, (to, now), &asking, grants);
             let missing = |error| Missing {
                 product: DataProduct::Bars,
                 symbol: symbol.clone(),
@@ -668,7 +668,11 @@ async fn bars<P: HistoryPlane + ?Sized>(
                 // The read's own clock: a later one makes `to` past, which drops the forming bar.
                 None => now,
             };
-            if !plan.runs.is_empty() {
+            // The forming bars the fetch answered are served, never lacking.
+            if filled.forming.is_some() && plan.lacking.last().is_some_and(|&(_, end)| end == to) {
+                plan.lacking.pop();
+            }
+            if !plan.runs.is_empty() || filled.forming.is_some() {
                 let one = one(ask, symbol, Some(basis));
                 match compose::answer(plane, store, &one, policy, symbol, members, &filled, at)
                     .await

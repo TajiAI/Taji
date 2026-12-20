@@ -3,7 +3,7 @@
 // above it where `data-tip-side="top"` (the bottom bar), under it where `"bottom"` (the options filters), right of
 // it where `"right"` (the drawing strip), on the other side where that one would leave the window, and `data-tip-keys`'
 // words after them as key chips; the pointer may cross onto the box (a bridge covers the 4px gap) and rest there, a press on it keeps it (WCAG 1.4.13); while shown it is the trigger's `aria-describedby` unless its words are the trigger's name; one marked `data-tip-cut`
-// only while its own words are cut (a long dialog title's ellipsis). From nothing shown it waits 500ms then fades in; from one shown to the
+// only while its own words, or those of the element it names by id, are cut (a long dialog title's ellipsis). From nothing shown it waits 500ms then fades in; from one shown to the
 // next it shows at once. One listener per document; leaving or a press starts its fade out at once, and none shows while a button is held. A `[data-tip]`
 // taking keyboard focus (`:focus-visible`, so not a click's) shows it the same way, and Escape hides a shown one alone. A
 // click on one marked `data-tip-tap` (a mark that is no control: a finger has no hover) shows it at once, until the next press.
@@ -52,10 +52,14 @@ export function tipper(show: (el: Element | null, cold: boolean) => void, delay 
   };
 }
 
-/** The tip trigger holding `at`, if it shows: a `data-tip-cut` one only while its words overflow it. */
+/** The tip trigger holding `at`, if it shows: a `data-tip-cut` one only while its words, or those of the element its value
+ *  names by id (a row's open names its words), are cut, there or in an element inside. */
 export function tipOf(at: Element | null): Element | null {
   const el = at?.closest?.("[data-tip]") ?? null;
-  return el && el.hasAttribute("data-tip-cut") && el.scrollWidth <= el.clientWidth ? null : el;
+  if (!el?.hasAttribute("data-tip-cut")) return el;
+  const named = el.getAttribute("data-tip-cut");
+  const root = named ? el.ownerDocument.getElementById(named) : el;
+  return root && [root, ...root.querySelectorAll("*")].some((one) => one.scrollWidth > one.clientWidth) ? el : null;
 }
 
 /** Whether a focus shows its tip: not after a pointer press (`html[data-input="pointer"]`, set by `watchInput`; a clicked

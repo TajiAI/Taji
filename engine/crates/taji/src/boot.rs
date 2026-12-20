@@ -63,6 +63,36 @@ pub fn headless_viewport() -> taji_chart::Rect {
     taji_chart::Rect::new(0.0, 0.0, HEADLESS_CHART_W as f32, HEADLESS_CHART_H as f32)
 }
 
+/// The log target of [`step`]'s lines, which the window's starting page reads
+/// off `taji.log` (`window/src/starting.ts`).
+pub const STEP: &str = "taji::boot";
+
+/// A step of the boot a person waits on, in the words the starting page shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// The bundle's resources laid into the Taji home ([`crate::resources::lay_bundled`]).
+    Laying,
+    /// The `at`th of the `of` bundled plugins admitted, counted from 1.
+    Plugins { at: usize, of: usize },
+    /// The trading root booted.
+    Trading,
+}
+
+impl std::fmt::Display for Step {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Laying => f.write_str("laying Taji's files"),
+            Self::Plugins { at, of } => write!(f, "starting plugins {at} of {of}"),
+            Self::Trading => f.write_str("starting the trading core"),
+        }
+    }
+}
+
+/// `step`'s line in the log, under [`STEP`].
+pub fn step(step: Step) {
+    log::info!(target: STEP, "{step}");
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -108,5 +138,15 @@ mod tests {
     fn a_snapshot_boot_opens_no_store() {
         assert!(!opens_store_at_boot(Some(OsStr::new("/tmp/snap-rklb"))));
         assert!(opens_store_at_boot(None));
+    }
+
+    #[test]
+    fn a_boot_step_reads_as_the_starting_page_says_it() {
+        assert_eq!(Step::Laying.to_string(), "laying Taji's files");
+        assert_eq!(
+            Step::Plugins { at: 3, of: 12 }.to_string(),
+            "starting plugins 3 of 12"
+        );
+        assert_eq!(Step::Trading.to_string(), "starting the trading core");
     }
 }
