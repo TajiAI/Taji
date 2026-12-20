@@ -569,7 +569,8 @@ pub mod reference_rows {
 
     /// Each [`earnings_json`] row, known at its report instant (`am` 09:30 New
     /// York on its date, else the date's end) or when fetched if sooner: a
-    /// quarter not yet reported is known as scheduled.
+    /// quarter not yet reported is known as scheduled. `call_utc`, `call_url`
+    /// and `report_time` are what robinhood-agentic merges off Legend's body.
     pub fn earnings_rows(raw: &Value, first_seen: i64) -> Vec<reference::earnings::Row> {
         list(raw, "rows")
             .iter()
@@ -596,6 +597,9 @@ pub mod reference_rows {
                     eps_estimate: dec(&row["eps_estimate"]),
                     eps_actual: dec(&row["eps_actual"]),
                     verified: row["verified"].as_bool(),
+                    call_utc: whole(&row["call_utc"]),
+                    call_url: word(&row["call_url"]),
+                    report_time: word(&row["report_time"]),
                     ..Default::default()
                 })
             })

@@ -1,6 +1,6 @@
 use taji_plugin::vendor::brokerage::DataProduct::{
-    Bars, Chains, Depth, Earnings, Fundamentals, Instrument, Quotes, Screener, Search, Statistics,
-    Trades,
+    Bars, Chains, Depth, Earnings, Fundamentals, Instrument, News, Quotes, Screener, Search,
+    Statistics, Trades,
 };
 use taji_plugin::vendor::brokerage::{
     InstrumentClass, OrderCoverage, OrderWord, SessionSet, TifWord, Tri,
@@ -37,9 +37,17 @@ const AUDITED: &str = "2026-12-17";
 fn offered(class: InstrumentClass) -> Option<DataOffered> {
     let (history, realtime, measured) = match class {
         // Daily bars, measured 2026-08-21; `instrument` (tradability) 2026-09-28;
-        // the rest reads its assumed frame.
+        // the rest reads its assumed frame; news is the Legend window's asset insights feed.
         InstrumentClass::Equity => (
-            vec![Bars, Screener, Fundamentals, Earnings, Search, Instrument],
+            vec![
+                Bars,
+                Screener,
+                Fundamentals,
+                Earnings,
+                Search,
+                Instrument,
+                News,
+            ],
             vec![Quotes, Depth],
             Some(DOC),
         ),

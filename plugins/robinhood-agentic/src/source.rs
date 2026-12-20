@@ -2,7 +2,8 @@
 //! history, the earnings calendar (`get/earnings`), and
 //! the `get/<product>` asks below, each one or a few MCP tool calls decoded
 //! into `rows` by `taji_robinhood_reads::market`. Every row shape is the tool's
-//! `outputSchema`.
+//! `outputSchema`, but what the Legend window's bodies state (`window::snapshot`):
+//! an equity's news, an earnings quarter's call and a pair's forex fundamentals.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
@@ -11,8 +12,8 @@ use crate::mcp::calls::{
 };
 use crate::mcp::poll::{RhPoller, Windows};
 use crate::mcp::{self, DataCall, McpError, McpSession};
-use crate::window::Shared;
 use crate::window::stream::WindowStream;
+use crate::window::{Shared, snapshot, tap};
 use bytes::Bytes;
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::EquitySession;
@@ -79,10 +80,11 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (InstrumentClass::Index, DataProduct::Bars, Span::History),
     (InstrumentClass::Index, DataProduct::Bars, Span::Live),
     // The Legend window's, with its option on: a future's instrument is the front contract its chart shows; prints are
-    // the rows of Taji's watchlists.
+    // the rows of Taji's watchlists; news is its asset insights widget's feed.
     (InstrumentClass::Future, DataProduct::Bars, Span::Live),
     (InstrumentClass::Crypto, DataProduct::Bars, Span::Live),
     (InstrumentClass::Equity, DataProduct::Trades, Span::Live),
+    (InstrumentClass::Equity, DataProduct::News, Span::History),
     (InstrumentClass::Index, DataProduct::Trades, Span::Live),
     (InstrumentClass::Crypto, DataProduct::Trades, Span::Live),
     (InstrumentClass::Future, DataProduct::Quotes, Span::Live),
@@ -129,7 +131,8 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
 
 /// The optional columns its decoders fill, per class and product; the tests
 /// hold each to its decoder ([`taji_plugin::vendor::assert_fills`]). Each field
-/// is one a tool's `outputSchema` states (`mcp::market`'s module doc). Its bars fill
+/// is one a tool's `outputSchema` states (`mcp::market`'s module doc) or a Legend window body does
+/// (`window::snapshot`). Its bars fill
 /// none (no vwap or count), the window's candles do; nor does a scan: its columns are the user's own, so
 /// every `screener` figure stays null.
 const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
@@ -189,6 +192,7 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
         DataProduct::Depth,
         &["side", "price", "size"],
     ),
+    // `call_utc`, `call_url` and `report_time` are a quarter's in the earnings body Legend loaded for the symbol.
     (
         InstrumentClass::Equity,
         DataProduct::Earnings,
@@ -200,6 +204,25 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
             "eps_estimate",
             "eps_actual",
             "verified",
+            "call_utc",
+            "call_url",
+            "report_time",
+        ],
+    ),
+    // The asset insights widget's feed.
+    (
+        InstrumentClass::Equity,
+        DataProduct::News,
+        &[
+            "summary",
+            "url",
+            "author",
+            "source",
+            "image_url",
+            "category",
+            "kind",
+            "popularity",
+            "reactions",
         ],
     ),
     // Only `income` rows state a period's end and fiscal year; `analyst` and `float` are one snapshot each.
@@ -275,7 +298,18 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
             "next_earnings",
         ],
     ),
-    (InstrumentClass::Crypto, DataProduct::Details, &["tradable"]),
+    // All but `tradable` are the pair's forex fundamentals body Legend loaded.
+    (
+        InstrumentClass::Crypto,
+        DataProduct::Details,
+        &[
+            "tradable",
+            "market_cap",
+            "high_52w",
+            "low_52w",
+            "description",
+        ],
+    ),
 ];
 
 /// The products it reads without `symbols`.
@@ -407,6 +441,7 @@ const WINDOW: plugin::SourceOption = plugin::SourceOption {
         (InstrumentClass::Future, DataProduct::Instrument),
         (InstrumentClass::Crypto, DataProduct::Bars),
         (InstrumentClass::Equity, DataProduct::Trades),
+        (InstrumentClass::Equity, DataProduct::News),
         (InstrumentClass::Index, DataProduct::Trades),
         (InstrumentClass::Crypto, DataProduct::Trades),
         (InstrumentClass::Future, DataProduct::Quotes),
@@ -450,6 +485,7 @@ pub static FACTS: plugin::Facts = plugin::Facts {
     market_wide: MARKET_WIDE,
     kinds: KINDS,
     details_from: DETAILS_FROM,
+    own_details: &[InstrumentClass::Crypto],
     // The window's prints outside the regular session are its `TradeETH` rows, overnight too.
     sessions: &[
         (
@@ -510,6 +546,8 @@ pub static FACTS: plugin::Facts = plugin::Facts {
         DataProduct::Ipos,
         DataProduct::Depth,
         DataProduct::Statistics,
+        // The window's feed is its latest stories.
+        DataProduct::News,
     ],
     // Its book, off a poll.
     polled: &[DataProduct::Depth],
@@ -593,6 +631,7 @@ fn typed_rows(product: DataProduct, raw: &Value, seen: i64) -> plugin::Rows {
         DataProduct::Screener => plugin::Rows::Screener(screener_rows(raw, seen)),
         DataProduct::Depth => plugin::Rows::Depth(depth_rows(raw, seen)),
         DataProduct::Statistics => plugin::Rows::Statistics(statistics_rows(raw, seen)),
+        DataProduct::News => plugin::Rows::News(snapshot::news_rows(raw, seen)),
         _ => plugin::Rows::None,
     }
 }
@@ -708,6 +747,16 @@ impl Source for RobinhoodAgentic {
         seen: i64,
     ) -> Option<Vec<reference::details::Row>> {
         Some(reference_rows::details_of(answered, seen))
+    }
+
+    /// A pair's ([`pair_details`]); every other class's details are mapped off its reads.
+    async fn details(
+        &self,
+        cx: &Cx,
+        item: &Subject,
+        now: i64,
+    ) -> Result<Vec<reference::details::Row>, String> {
+        pair_details(self, cx, item, now).await
     }
 
     /// The agentic and token hosts; under test, the closed loopback alone,
@@ -987,8 +1036,8 @@ fn poller(session: Arc<McpSession>) -> Arc<RhPoller> {
 /// One product off the linked grant, as `{rows}`, that [`raw_read`] keeps no
 /// answer of: the book (read through), a symbol's earnings over a span, whose
 /// `reach_utc` a replay does not carry, and a pair's statistics as they stand
-/// ([`crypto_statistics`]). What it has no tool for — any `quotes`, a point
-/// quote being [`quote`]'s — passes to the next provider.
+/// ([`crypto_statistics`]), and an equity's news off the Legend window ([`news`]). What it has no tool for — any
+/// `quotes`, a point quote being [`quote`]'s — passes to the next provider.
 pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, VendorError> {
     use DataProduct::{Depth, Earnings, Statistics};
     use InstrumentClass::{Crypto, Equity};
@@ -997,6 +1046,7 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
     let symbol = &ask.asked.as_ref().and_then(spell).unwrap_or_default();
     match (ask.product, ask.class) {
         (DataProduct::Instrument, InstrumentClass::Future) => return front_contract(rh, ask, now),
+        (DataProduct::News, Equity) => return news(rh, ask).await,
         (Depth | Earnings, Equity) | (Statistics, Crypto) => {}
         _ => return Err(VendorError::NoSource(ask.product.wire().to_string())),
     }
@@ -1037,6 +1087,11 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
         rows.map_err(|e| VendorError::Vendor(e.to_string()))
     });
     let (mut rows, frames) = rows.await?;
+    if ask.product == Earnings
+        && let Some((_, body)) = loaded_earnings(rh, ask)
+    {
+        merge_calls(&mut rows, &json_of(&body));
+    }
     let reach = if ask.product == Earnings {
         earnings_reach(&rows, ask.from)?
     } else {
@@ -1051,6 +1106,130 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
     }
     body["vendor"] = frames.into();
     Ok(body)
+}
+
+/// The equity's stories off the Legend window's asset insights widget, its feed body under `vendor` for
+/// [`typed_rows`]: one loaded within 5 minutes, else one steer of that widget ([`Shared::snapshot_body`]). Refused,
+/// naming why, where the window cannot answer.
+async fn news(rh: &RobinhoodAgentic, ask: &Unit) -> Result<Value, VendorError> {
+    let refused = |why: String| VendorError::NoSource(why);
+    let window = (rh.window.as_ref()).ok_or_else(|| refused("Robinhood Legend is off".into()))?;
+    let item = (ask.asked.as_ref())
+        .ok_or_else(|| refused("Robinhood Legend reads one symbol's news".into()))?;
+    let symbol = crate::window::stream::spell(item).map_err(|e| refused(e.to_string()))?;
+    let body = (window
+        .snapshot_body(InstrumentClass::Equity, &symbol, tap::FEED)
+        .await)
+        .map_err(refused)?;
+    let mut feed: Value = serde_json::from_str(&body).map_err(|e| {
+        VendorError::Vendor(format!(
+            "Robinhood Legend's news of {symbol} is not JSON: {e}"
+        ))
+    })?;
+    if let Some(limit) = ask.limit {
+        snapshot::keep_newest(&mut feed, limit);
+    }
+    Ok(json!({ "rows": [], "vendor": [feed] }))
+}
+
+/// The instrument id and earnings body Legend loaded within 5 minutes for the equity `ask` names, where an asset
+/// insights ask already keyed it: no steer for earnings alone.
+fn loaded_earnings(rh: &RobinhoodAgentic, ask: &Unit) -> Option<(String, String)> {
+    let window = rh.window.as_ref()?;
+    let symbol = crate::window::stream::spell(ask.asked.as_ref()?).ok()?;
+    let id = window.searched_id(&symbol)?;
+    let body = window.loaded(tap::EARNINGS, &id)?;
+    Some((id, body))
+}
+
+/// A tap body as JSON; one that is not decodes as null, filling nothing.
+fn json_of(body: &str) -> Value {
+    serde_json::from_str(body).unwrap_or_else(|e| {
+        log::warn!("robinhood: a Legend body is not JSON: {e}");
+        Value::Null
+    })
+}
+
+/// Each `rows` quarter ([`earnings_json`]'s) gains its call and report time off Legend's earnings `body` where it
+/// states none: no tool value is replaced.
+fn merge_calls(rows: &mut [Value], body: &Value) {
+    let calls = snapshot::earnings_call(body);
+    for row in rows {
+        let Some(call) = (calls.iter()).find(|c| {
+            Some(c.year) == row["year"].as_i64() && Some(c.quarter) == row["quarter"].as_i64()
+        }) else {
+            continue;
+        };
+        let stated = [
+            ("call_utc", call.call_utc.map(Value::from)),
+            ("call_url", call.call_url.clone().map(Value::from)),
+            ("report_time", call.report_time.clone().map(Value::from)),
+        ];
+        for (key, value) in stated {
+            if let Some(value) = value.filter(|_| row[key].is_null()) {
+                row[key] = value;
+            }
+        }
+    }
+}
+
+/// A pair's details row, known at `now`: `tradable` off its `get_currency_pairs` row, and while the Legend window runs,
+/// what its forex fundamentals body states, answered by [`Shared::snapshot_body`].
+async fn pair_details(
+    rh: &RobinhoodAgentic,
+    cx: &Cx,
+    item: &Subject,
+    now: i64,
+) -> Result<Vec<reference::details::Row>, String> {
+    let symbol = spell(item).ok_or_else(|| format!("{item} is no pair"))?;
+    let session = rh.session(cx).map_err(|e| e.to_string())?;
+    let pair = cx
+        .call(async {
+            (mcp::market::currency_pair(&session, &symbol).await)
+                .map_err(|e| VendorError::Vendor(e.to_string()))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Robinhood lists no {symbol}"))?;
+    let forex = match rh.window.as_ref().filter(|window| window.running()) {
+        Some(window) => Some(match crate::window::stream::spell(item) {
+            Ok(spelled) => {
+                (window.snapshot_body(InstrumentClass::Crypto, &spelled, tap::FOREX)).await
+            }
+            Err(e) => Err(e.to_string()),
+        }),
+        None => None,
+    };
+    Ok(pair_rows(&pair["raw"], now, forex))
+}
+
+/// A pair's details rows off its `get_currency_pairs` row, beside what `forex`, the window's answer for its forex
+/// fundamentals body, states that the tools do not; none or a refusal (logged) leaves those columns null.
+fn pair_rows(
+    pair: &Value,
+    now: i64,
+    forex: Option<Result<String, String>>,
+) -> Vec<reference::details::Row> {
+    let mut rows = reference_rows::details_rows(&json!({"tradability": {"results": [pair]}}), now);
+    let body = match forex {
+        Some(Ok(body)) => json_of(&body),
+        Some(Err(why)) => {
+            log::info!("robinhood: a pair's details lack Legend's fundamentals: {why}");
+            return rows;
+        }
+        None => return rows,
+    };
+    let stated = snapshot::crypto_details(&body);
+    for row in &mut rows {
+        row.market_cap = row.market_cap.or(stated.market_cap);
+        row.high_52w = row.high_52w.or(stated.high_52w);
+        row.low_52w = row.low_52w.or(stated.low_52w);
+        row.description = row
+            .description
+            .take()
+            .or_else(|| stated.description.clone());
+    }
+    rows
 }
 
 /// A pair's `statistics` rows off its decoded `get_crypto_quotes` rows, named `key`: its `open`, where stated. The
@@ -1205,9 +1384,17 @@ async fn raw(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Raw, VendorEr
                 let (from, to) = calendar_span(ask, now);
                 calendar_raw(session, from, to).await
             }
+            // Legend's earnings body, where loaded, rides as the last page for `parse` to merge.
             (Earnings, Equity) => {
                 let call = DataCall::EarningsResults(One::earnings_results(symbol));
-                single(market::EARNINGS_FORMAT, Ok(call)).await
+                let mut raw = single(market::EARNINGS_FORMAT, Ok(call)).await;
+                if let (Ok(raw), Some((id, body))) = (&mut raw, loaded_earnings(rh, ask)) {
+                    raw.pages.push(Bytes::from(body));
+                    raw.request.push(json!({"method": "GET",
+                        "url": format!("https://api.robinhood.com{}", tap::EARNINGS),
+                        "params": {"instrument": id}}));
+                }
+                raw
             }
             _ => Err(McpError::Vendor(format!(
                 "{} is no robinhood-agentic read",
@@ -1266,9 +1453,17 @@ fn parse(format: &str, pages: &[Bytes], ask: &Unit, at_utc: i64) -> Result<Value
             frames.clear();
             rows
         }
-        market::EARNINGS_FORMAT => earnings::decode_earnings(&first(&frames)?)
-            .map(|answer| earnings_json(&answer))
-            .map_err(words)?,
+        market::EARNINGS_FORMAT => {
+            let mut rows = earnings::decode_earnings(&first(&frames)?)
+                .map(|answer| earnings_json(&answer))
+                .map_err(words)?;
+            if frames.len() > 1
+                && let Some(body) = frames.pop()
+            {
+                merge_calls(&mut rows, &body);
+            }
+            rows
+        }
         market::INSTRUMENT_FORMAT => {
             let rows = if ask.class == InstrumentClass::Crypto {
                 let mut found = Vec::new();
@@ -1755,6 +1950,25 @@ pub(crate) mod tests {
     pub(crate) fn holds<R: Filled>(class: InstrumentClass, product: DataProduct, rows: &[R]) {
         plugin::assert_fills(&FACTS, class, product, rows.iter().flat_map(R::filled));
     }
+
+    /// `rows`, read with no Legend body, fill what [`FACTS`] declares but the `window` columns.
+    fn holds_but<R: Filled>(
+        class: InstrumentClass,
+        product: DataProduct,
+        rows: &[R],
+        window: &[&str],
+    ) {
+        let declared: std::collections::BTreeSet<&str> = (FILLS.iter())
+            .filter(|(c, p, _)| (*c, *p) == (class, product))
+            .flat_map(|(.., columns)| columns.iter().copied())
+            .filter(|column| !window.contains(column))
+            .collect();
+        let filled = rows.iter().flat_map(R::filled).collect();
+        assert_eq!(declared, filled);
+    }
+
+    const CALLS: &[&str] = &["call_utc", "call_url", "report_time"];
+    const PAIR: &[&str] = &["market_cap", "high_52w", "low_52w", "description"];
 
     #[test]
     fn the_depth_of_every_class_states_no_scope() {
@@ -2807,7 +3021,7 @@ pub(crate) mod tests {
             "report": {"date": "2026-10-30", "timing": "pm", "verified": true}}]});
         let answer = decode_earnings(&frame).unwrap();
         let rows = earnings_rows(&json!({"rows": earnings_json(&answer)}), SEEN);
-        holds(equity, DataProduct::Earnings, &rows);
+        holds_but(equity, DataProduct::Earnings, &rows, CALLS);
 
         let [annual, quarterly] = financials();
         let analyst = json!({"results": [{"symbol": "AAPL", "ratings": {
@@ -2873,6 +3087,154 @@ pub(crate) mod tests {
         );
         holds(equity, DataProduct::Details, &rows);
         let rows = details_rows(&json!({"tradability": pairs}), SEEN);
-        holds(crypto, DataProduct::Details, &rows);
+        holds_but(crypto, DataProduct::Details, &rows, PAIR);
+    }
+
+    fn equity(symbol: &str) -> Subject {
+        Subject::of_row(InstrumentClass::Equity, symbol).unwrap()
+    }
+
+    fn feed() -> Value {
+        json!({"next": null, "results": [{"category": "news", "contents": [{
+            "id": "s1", "content_type": "article", "data": {
+                "source": "Wire", "title": "Headline", "published_at": "2026-12-01T14:30:00Z",
+                "url": "https://example.test/a", "preview_text": "Preview", "authors": "A. Writer",
+                "media": {"url": "https://example.test/a.png"}, "popularity": 4,
+                "feedback": {"positive_count": 2}, "related_instruments": [{"symbol": "AAA"}]}}]}]})
+    }
+
+    /// An equity's news is the window's alone, refused while it is not ready; its feed body, carried under
+    /// `vendor`, maps to rows filling what [`FACTS`] declares.
+    #[test]
+    fn an_equitys_news_is_the_windows_feed() {
+        let news = |ready| {
+            plan(ready)[&InstrumentClass::Equity]
+                .as_ref()
+                .and_then(|grant| grant.products.get(&DataProduct::News).copied())
+        };
+        assert_eq!(news(true), Some(Access::Realtime));
+        assert_eq!(news(false), Some(Access::Refused));
+        let body = json!({ "rows": [], "vendor": [feed()] });
+        let rows: Vec<reference::news::Row> = inputs(DataProduct::News, &body)
+            .iter()
+            .flat_map(|raw| plugin::Row::of(typed_rows(DataProduct::News, raw, SEEN)))
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].symbols, ["AAA"]);
+        holds(InstrumentClass::Equity, DataProduct::News, &rows);
+    }
+
+    #[tokio::test]
+    async fn news_with_no_window_is_refused_naming_it() {
+        let ask = Unit {
+            product: DataProduct::News,
+            class: InstrumentClass::Equity,
+            asked: Some(equity("AAA")),
+            from: None,
+            to: None,
+            limit: None,
+            words: Default::default(),
+            refresh: false,
+        };
+        match news(&RobinhoodAgentic::default(), &ask).await {
+            Err(VendorError::NoSource(why)) => assert!(why.contains("Robinhood Legend"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn earnings_frame() -> Value {
+        json!({"results": [
+            {"symbol": "AAA", "year": 2026, "quarter": 3, "eps": {"estimate": "1.10", "actual": "1.20"},
+             "report": {"date": "2026-10-29", "timing": "pm", "verified": true}},
+            {"symbol": "AAA", "year": 2026, "quarter": 2, "eps": {"estimate": "1.00", "actual": "1.05"},
+             "report": {"date": "2026-07-30", "timing": "am", "verified": true}},
+        ]})
+    }
+
+    /// Legend's earnings body: its eps, date and timing disagree with the tool's.
+    fn legend_earnings() -> Value {
+        json!({"results": [
+            {"symbol": "AAA", "year": 2026, "quarter": 3, "eps": {"estimate": "9.99", "actual": "9.99"},
+             "report": {"date": "2026-10-30", "time": "16:30:00", "timing": "am", "verified": false},
+             "call": {"datetime": "2026-10-29T21:00:00Z", "broadcast_url": "https://example.test/live"}},
+            {"symbol": "AAA", "year": 2026, "quarter": 2,
+             "report": {"date": "2026-07-30", "time": "08:00:00", "timing": "am", "verified": true},
+             "call": {"datetime": "2026-07-30T13:00:00Z", "broadcast_url": "https://example.test/q2"}},
+        ]})
+    }
+
+    /// Legend's body adds each quarter's call and report time; no tool value is replaced, nor a call already stated.
+    #[test]
+    fn legends_earnings_body_adds_the_call_and_never_replaces_a_tool_value() {
+        use taji_robinhood_reads::earnings::decode_earnings;
+        let tool = earnings_json(&decode_earnings(&earnings_frame()).unwrap());
+        let mut merged = tool.clone();
+        merged[0]["call_url"] = "https://example.test/stated".into();
+        merge_calls(&mut merged, &legend_earnings());
+        for (was, now) in tool.iter().zip(&merged) {
+            for (key, value) in was.as_object().unwrap() {
+                assert_eq!(&now[key], value, "{key}");
+            }
+        }
+        let q3 = merged.iter().find(|r| r["quarter"] == 3).unwrap();
+        assert_eq!(q3["call_utc"], 1_793_307_600);
+        assert_eq!(q3["call_url"], "https://example.test/live");
+        assert_eq!(q3["report_time"], "16:30:00");
+        let q2 = &merged[0];
+        assert_eq!(q2["call_url"], "https://example.test/stated");
+        assert_eq!(q2["report_time"], "08:00:00");
+        let rows = earnings_rows(&json!({ "rows": merged }), SEEN);
+        holds(InstrumentClass::Equity, DataProduct::Earnings, &rows);
+    }
+
+    /// A kept earnings answer merges Legend's body off its last page, and replays so; without it the calls are null.
+    #[test]
+    fn a_kept_earnings_answer_merges_legends_body_off_its_last_page() {
+        let page = |v: &Value| Bytes::from(serde_json::to_vec(v).unwrap());
+        let ask = Unit {
+            product: DataProduct::Earnings,
+            class: InstrumentClass::Equity,
+            asked: Some(equity("AAA")),
+            from: None,
+            to: None,
+            limit: None,
+            words: Default::default(),
+            refresh: false,
+        };
+        let pages = [page(&earnings_frame()), page(&legend_earnings())];
+        let body = parse(market::EARNINGS_FORMAT, &pages, &ask, SEEN).unwrap();
+        assert_eq!(body["vendor"], json!([earnings_frame()]));
+        holds(
+            InstrumentClass::Equity,
+            DataProduct::Earnings,
+            &earnings_rows(&body, SEEN),
+        );
+        let body = parse(market::EARNINGS_FORMAT, &pages[..1], &ask, SEEN).unwrap();
+        let rows = earnings_rows(&body, SEEN);
+        assert_eq!(rows.len(), 2);
+        holds_but(InstrumentClass::Equity, DataProduct::Earnings, &rows, CALLS);
+    }
+
+    /// A pair's details row is `tradable` off its pair row; Legend's forex fundamentals body, where the window
+    /// answered one, fills the rest, and a window off or refusing leaves them null.
+    #[test]
+    fn a_pairs_details_gain_legends_forex_fundamentals() {
+        let pair = json!({"id": "p-1", "symbol": "XDC-USD", "tradability": "tradable",
+            "halted": false, "halted_regions": []});
+        let forex = json!({"currency_pair_id": "p-1", "symbol": "XDC-USD", "market_cap": 1_000_000,
+            "high_52_weeks": "0.25", "low_52_weeks": "0.05", "description": "A synthetic coin."})
+        .to_string();
+        for forex in [
+            None,
+            Some(Err("Robinhood's window is not ready".to_string())),
+        ] {
+            let rows = pair_rows(&pair, SEEN, forex);
+            holds_but(InstrumentClass::Crypto, DataProduct::Details, &rows, PAIR);
+        }
+        let rows = pair_rows(&pair, SEEN, Some(Ok(forex)));
+        assert_eq!(rows[0].high_52w, Some(d("0.25")));
+        assert_eq!(rows[0].description.as_deref(), Some("A synthetic coin."));
+        assert_eq!(rows[0].knowable_utc, SEEN);
+        holds(InstrumentClass::Crypto, DataProduct::Details, &rows);
     }
 }

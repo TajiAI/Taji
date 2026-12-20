@@ -743,7 +743,12 @@ pub static FACTS: Facts = Facts {
     hotlists: HOTLISTS,
     details_from: DETAILS_FROM,
     // Its details are its quote summary's, at now ([`Source::details`]).
-    own_details: true,
+    own_details: &[
+        InstrumentClass::Equity,
+        InstrumentClass::Index,
+        InstrumentClass::Future,
+        InstrumentClass::Crypto,
+    ],
     sessions: &[(
         InstrumentClass::Equity,
         EquitySession::Extended,

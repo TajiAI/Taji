@@ -130,7 +130,7 @@ There is no `VenueReads`, `ExecutionOps`, `ReconcileOps`, `Auth`, `VenueFacts` o
 | `reads`, `fills`, `words` | `READS`, the (class, product, span) triples; `FILLS`, the optional columns its decoders fill per class and product, each held by the decode test of its fixture; and `WORDS`: `kind`, and the screener's `scan`, `list` and `market`. A pair no test decodes a row of is not declared, and `ipos` and `economic` (no class) cannot be. |
 | `market_wide`, `unclassed` | Earnings and corporate actions with no `symbols`, off the calendars; `ipos` and `economic` with no class. |
 | `kinds`, `hotlists` | `income`, `balance`, `cash_flow`, `float`, `short_interest` and `analyst`; `day_gainers`, `day_losers` and `most_actives` as the gainers, losers and volume hotlists, ranked 4. |
-| `own_details`, `details_from` | Its own `details`, from `info`, read at the moment of asking. |
+| `own_details`, `details_from` | Its own `details` of every class it serves them for (equity, index, future, crypto), from `info`, read at the moment of asking. |
 | `sessions` | Equity bars take `session=extended` (yfinance `prepost`). |
 | `unranged` | `news`: a capped answer. |
 | `now_only` | `search`, `details`, `instrument`, `fundamentals`, `screener`, `ipos` and `statistics`: Yahoo dates none of them. |

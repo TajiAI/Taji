@@ -739,7 +739,7 @@ static FACTS: Facts = Facts {
         (DataProduct::Fundamentals, Span::History, "kind"),
         (DataProduct::Screener, Span::History, "scan"),
     ],
-    own_details: true,
+    own_details: &[InstrumentClass::Equity],
     kinds: &[FundamentalKind::Income],
     releases: Some(Role::Calendar(&[("cpi.mom", &["Fake Index MoM"])])),
     permits: 4,

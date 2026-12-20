@@ -1,8 +1,6 @@
 //! Decoders for the bodies Legend's Snapshot widget loads (the dora feed, the earnings list, forex
 //! fundamentals), captured off the tap. Pure: a field that is missing or the wrong type decodes as `None`.
 
-#![cfg_attr(not(test), allow(dead_code))] // until T7/T8 call them
-
 use rust_decimal::Decimal;
 use serde_json::Value;
 use taji_plugin::vendor::brokerage::reference;
@@ -72,6 +70,25 @@ pub(crate) fn news_rows(body: &Value, _seen: i64) -> Vec<reference::news::Row> {
         }
     }
     out
+}
+
+/// `feed` cut to its `limit` newest stories ([`news_rows`]'), a tie kept in feed order.
+pub(crate) fn keep_newest(feed: &mut Value, limit: usize) {
+    let mut rows = news_rows(feed, 0);
+    if rows.len() <= limit {
+        return;
+    }
+    rows.sort_by_key(|row| std::cmp::Reverse(row.published_utc));
+    let kept: Vec<String> = rows.into_iter().take(limit).map(|row| row.id).collect();
+    for group in feed["results"].as_array_mut().into_iter().flatten() {
+        if let Some(contents) = group["contents"].as_array_mut() {
+            contents.retain(|c| {
+                c["id"]
+                    .as_str()
+                    .is_some_and(|id| kept.iter().any(|k| k == id))
+            });
+        }
+    }
 }
 
 /// One quarter's earnings call and report time off a `/marketdata/earnings/` row.
@@ -167,6 +184,17 @@ mod tests {
         assert_eq!(a.symbols, ["AAA", "BBB", "CCC"]);
         assert_eq!(a.published_utc, 1_796_135_401);
         assert_eq!(a.knowable_utc, a.published_utc);
+    }
+
+    #[test]
+    fn a_limit_keeps_the_newest_stories() {
+        let mut cut = feed();
+        keep_newest(&mut cut, 2);
+        let ids: Vec<_> = news_rows(&cut, 0).into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, ["s2", "s3"]);
+        let mut whole = feed();
+        keep_newest(&mut whole, 3);
+        assert_eq!(whole, feed());
     }
 
     #[test]

@@ -403,7 +403,7 @@ pub static FACTS: Facts = Facts {
     words: WORDS,
     hotlists: HOTLISTS,
     details_from: DETAILS_FROM,
-    own_details: true,
+    own_details: &[InstrumentClass::Equity],
     sessions: &[(
         InstrumentClass::Equity,
         taji_plugin::vendor::brokerage::EquitySession::Extended,
