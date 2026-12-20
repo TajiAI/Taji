@@ -322,11 +322,14 @@ fn open_expiry(nodes: &[Node]) -> Option<&Node> {
         .map(|w| w[0])
 }
 
-/// The chain's accordion for `date`.
-fn expiry_button(nodes: &[Node], date: NaiveDate) -> Option<&Node> {
+/// The chain's accordion for `date`, `None` for its first, the nearest.
+fn expiry_button(nodes: &[Node], date: Option<NaiveDate>) -> Option<&Node> {
     let scope = chain_scope(nodes)?;
-    (nodes.iter())
-        .find(|n| n.role == "button" && n.path.starts_with(scope) && expiry_on(&n.name, date))
+    (nodes.iter()).find(|n| {
+        n.role == "button"
+            && n.path.starts_with(scope)
+            && date.map_or_else(|| expiry(&n.name), |date| expiry_on(&n.name, date))
+    })
 }
 
 /// The one link button inside `scope`.
@@ -1179,14 +1182,15 @@ impl Page<'_> {
         self.or_escape(self.click(&row, true)).await
     }
 
-    /// Switches the one option chain to `underlying`'s `expiry`: unlinked first; unless its own symbol button shows
-    /// `underlying`, that button, its search and `underlying`'s row, done once the button reads it; then the open
-    /// expiry closed unless it is `expiry`'s, as an open one hides the others (RH5 X1), and `expiry`'s opened once
-    /// `visible()` holds. Otherwise Escape after a search and a miss. The caller confirms the switch through the tap.
+    /// Switches the one option chain to `underlying`'s `expiry`, `None` for any open one else the nearest: unlinked
+    /// first; unless its own symbol button shows `underlying`, that button, its search and `underlying`'s row, done
+    /// once the button reads it; then the open expiry closed unless it is `expiry`'s, as an open one hides the others
+    /// (RH5 X1), and `expiry`'s opened once `visible()` holds. Otherwise Escape after a search and a miss. The caller
+    /// confirms the switch through the tap.
     pub(crate) async fn steer_chain(
         &self,
         underlying: &str,
-        expiry: NaiveDate,
+        expiry: Option<NaiveDate>,
         visible: impl Fn() -> bool,
     ) -> Result<(), Miss> {
         let typed = typed(underlying)?;
@@ -1205,7 +1209,7 @@ impl Page<'_> {
             ns = self.until(CHAIN_ON, on, Duration::from_secs(5)).await?;
         }
         if let Some(open) = open_expiry(&ns) {
-            if expiry_on(&open.name, expiry) {
+            if expiry.is_none_or(|e| expiry_on(&open.name, e)) {
                 return Ok(());
             }
             self.press(open, &ns).await?;
@@ -2684,7 +2688,7 @@ pub(crate) mod tests {
     {
         let (cdp, log) = rig(chain_steer("AAPL", None)).await;
         page(&cdp)
-            .steer_chain("SPY", dec24(), || true)
+            .steer_chain("SPY", Some(dec24()), || true)
             .await
             .unwrap();
         // Its symbol (never the chart's 11), Equities, the row, Dec 24.
@@ -2700,29 +2704,43 @@ pub(crate) mod tests {
     async fn the_open_expiry_is_closed_before_another_opens_and_left_when_asked() {
         let (cdp, log) = rig(chain_steer("SPY", Some(44))).await;
         page(&cdp)
-            .steer_chain("SPY", dec24(), || true)
+            .steer_chain("SPY", Some(dec24()), || true)
             .await
             .unwrap();
         assert_eq!(pressed(&log), [44, 48], "Dec 21 closed, Dec 24 opened");
 
         let (cdp, log) = rig(chain_steer("SPY", Some(48))).await;
         page(&cdp)
-            .steer_chain("SPY", dec24(), || true)
+            .steer_chain("SPY", Some(dec24()), || true)
             .await
             .unwrap();
         assert!(pressed(&log).is_empty(), "already showing");
 
         let (cdp, log) = rig(chain_steer("SPY", None)).await;
         let jan15 = NaiveDate::from_ymd_opt(2027, 1, 15).unwrap();
-        page(&cdp).steer_chain("SPY", jan15, || true).await.unwrap();
+        page(&cdp)
+            .steer_chain("SPY", Some(jan15), || true)
+            .await
+            .unwrap();
         assert_eq!(pressed(&log), [49]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_chain_steer_with_no_expiry_keeps_an_open_one_else_opens_the_nearest() {
+        let (cdp, log) = rig(chain_steer("AAPL", None)).await;
+        page(&cdp).steer_chain("SPY", None, || true).await.unwrap();
+        assert_eq!(pressed(&log), [41, 93, 98, 44], "Dec 21");
+
+        let (cdp, log) = rig(chain_steer("SPY", Some(48))).await;
+        page(&cdp).steer_chain("SPY", None, || true).await.unwrap();
+        assert!(pressed(&log).is_empty(), "Dec 24 kept");
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_chain_steer_misses_on_a_hidden_page_or_an_expiry_not_listed() {
         let (cdp, log) = rig(chain_steer("AAPL", None)).await;
         assert_eq!(
-            page(&cdp).steer_chain("SPY", dec24(), || false).await,
+            page(&cdp).steer_chain("SPY", Some(dec24()), || false).await,
             Err(Miss::NotThere(VISIBLE))
         );
         assert_eq!(pressed(&log), [41, 93]);
@@ -2730,7 +2748,7 @@ pub(crate) mod tests {
 
         let (cdp, log) = rig(chain_steer("SPY", Some(44))).await;
         assert_eq!(
-            page(&cdp).steer_chain("SPY", dec24(), || false).await,
+            page(&cdp).steer_chain("SPY", Some(dec24()), || false).await,
             Err(Miss::NotThere(VISIBLE))
         );
         assert_eq!(pressed(&log), [44], "closed, the asked one not opened");
@@ -2738,7 +2756,7 @@ pub(crate) mod tests {
         let (cdp, log) = rig(chain_steer("SPY", None)).await;
         let dec25 = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
         assert_eq!(
-            page(&cdp).steer_chain("SPY", dec25, || true).await,
+            page(&cdp).steer_chain("SPY", Some(dec25), || true).await,
             Err(Miss::NotThere(EXPIRY))
         );
         assert!(pressed(&log).is_empty());
