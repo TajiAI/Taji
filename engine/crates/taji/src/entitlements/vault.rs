@@ -615,17 +615,21 @@ fn seal_dev_at(
     (rng.try_fill_bytes(&mut salt))
         .and_then(|()| rng.try_fill_bytes(&mut *secret))
         .map_err(|_| Code::Vault)?;
-    let kept = secret.clone();
+    // Kept first: a vault whose only way in is a secret nobody kept would
+    // need the device a dev mint promised never to ask.
+    let kept = dir.join(DEV_UNLOCK);
+    taji_persist::write_owner_only(&kept, &*secret).map_err(|e| {
+        log::warn!("vault: TAJI_DEV_UNLOCK kept nothing ({e})");
+        Code::Vault
+    })?;
     let slot = DeviceSlot {
         credential_id: DEV_CREDENTIAL.to_vec(),
         salt,
         secret,
     };
-    let sealed = seal_vault_at(dir, existing, password, Some(slot))?;
-    if let Err(e) = taji_persist::write_owner_only(&dir.join(DEV_UNLOCK), &*kept) {
-        log::warn!("vault: TAJI_DEV_UNLOCK kept nothing ({e})");
-    }
-    Ok(sealed)
+    seal_vault_at(dir, existing, password, Some(slot)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&kept);
+    })
 }
 
 /// A sealed `vault` seated: the marker, then the session.
@@ -778,13 +782,15 @@ pub(crate) fn dev_unlock_kept(dir: &Path) -> bool {
     dir.join(DEV_UNLOCK).exists()
 }
 
-/// [`Derive::ProveDevice`]: the device's prompt for its slot, nothing opened.
+/// [`Derive::ProveDevice`]: the device's prompt for its slot, nothing opened;
+/// refused while [`DEV_UNLOCK`] keeps a secret.
 fn prove_device_at(dir: &Path) -> Result<(), Code> {
     let handle = VaultHandle::open(dir).map_err(|_| Code::Vault)?;
     let (credential_id, salt) = handle.device().ok_or(Code::Vault)?;
-    // No device holds this slot, and Windows' proof asks for consent, not
-    // for the slot's key: asked, it could pass.
-    if credential_id == DEV_CREDENTIAL {
+    // No device holds a software slot, and Windows' proof asks for consent,
+    // not for the slot's key: asked, it could pass. A kept secret opens this
+    // vault to anything that reads the state dir, so no one is proven by it.
+    if credential_id == DEV_CREDENTIAL || dev_unlock_kept(dir) {
         return Err(Code::NoDevice);
     }
     device::prove(&credential_id, &salt).map_err(device::DeviceError::wire)
@@ -1351,6 +1357,67 @@ mod tests {
         assert_eq!(fake.proves.load(std::sync::atomic::Ordering::SeqCst), 0);
         device::set_fake(None);
         lock_session();
+    }
+
+    /// A kept secret ends the live-link proof, whatever the slot: the device
+    /// would be asked for a vault anything that reads the state dir opens.
+    #[test]
+    fn a_kept_secret_refuses_the_live_link_proof_of_a_real_slot() {
+        let sealed = DevSealed::new();
+        sealed.unlock(true).expect("the device opens it");
+        assert!(sealed.kept().exists());
+        let fake = Arc::new(device::Fake {
+            proved: Ok(()),
+            derived: Ok(DEV_SECRET),
+            proves: 0.into(),
+        });
+        device::set_fake(Some(Arc::clone(&fake)));
+
+        let Derived::DeviceProven(proven) = Derive::ProveDevice.run(sealed.dir.path()) else {
+            panic!("a proof answers DeviceProven");
+        };
+        assert_eq!(proven, Err(Code::NoDevice));
+        assert_eq!(fake.proves.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        std::fs::remove_file(sealed.kept()).unwrap();
+        let Derived::DeviceProven(proven) = Derive::ProveDevice.run(sealed.dir.path()) else {
+            panic!("a proof answers DeviceProven");
+        };
+        assert_eq!(proven, Ok(()));
+    }
+
+    /// A dev mint that cannot keep the secret seals nothing: a vault only the
+    /// device opens would be sold as one that never asks it.
+    #[test]
+    fn a_dev_mint_that_cannot_keep_its_secret_fails_and_seals_nothing() {
+        let _session = SESSION_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        lock_session();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        std::fs::create_dir_all(dir.join(DEV_UNLOCK)).unwrap();
+        let derive = Derive::Mint {
+            existing: None,
+            password: None,
+            device: false,
+            dev: true,
+        };
+        let Derived::Minted(minted) = derive.run(dir) else {
+            panic!("a mint answers Minted");
+        };
+        assert_eq!(minted.err(), Some(Code::Vault));
+        assert!(!dir.join(VAULT_FILE).exists());
+    }
+
+    /// A dev mint whose seal fails leaves no kept secret behind.
+    #[test]
+    fn a_dev_mint_whose_seal_fails_keeps_nothing() {
+        let sealed = DevSealed::new();
+        // A vault is on disk and none is open to re-wrap: the seal refuses.
+        assert_eq!(
+            seal_dev_at(sealed.dir.path(), None, None).err(),
+            Some(Code::Vault)
+        );
+        assert!(!sealed.kept().exists());
     }
 
     /// A fixed slot, which [`touches`] answers for.
