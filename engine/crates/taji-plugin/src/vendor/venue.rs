@@ -453,7 +453,9 @@ impl BindError {
 impl From<VendorError> for BindError {
     fn from(e: VendorError) -> Self {
         match e {
-            VendorError::PaperPin(_) | VendorError::LivePin(_) => Self::Never(e),
+            VendorError::PaperPin(_) | VendorError::LivePin(_) | VendorError::SignIn(_) => {
+                Self::Never(e)
+            }
             e => Self::Later(e),
         }
     }

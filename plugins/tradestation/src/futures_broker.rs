@@ -1582,7 +1582,7 @@ pub fn map_err(e: TsError) -> BrokerageError {
     // generic bucket. The arms reachable only when `is_recoverable()` is false
     // are annotated as such.
     match e {
-        TsError::Auth(m) => BrokerageError::Auth(m),
+        TsError::Auth(m) | TsError::SignIn(m) => BrokerageError::Auth(m),
         // 5xx and bare 429 are recoverable and returned above; this arm sees the
         // rest (4xx, 3xx -- a 307 arrives here because the order client
         // refuses to follow redirects).

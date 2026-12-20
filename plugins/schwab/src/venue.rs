@@ -115,7 +115,7 @@ pub async fn arm(
     let stream = SchwabStream::of(client.clone());
     let account = SchwabAccount::bind(client.clone(), owns)
         .await
-        .map_err(|e| VendorError::Config(e.to_string()))?
+        .map_err(bind_error)?
         .ok_or_else(|| VendorError::Config(format!("account {tail} not listed")))?;
     let account = Arc::new(account);
     let ops = Arc::new(SchwabBroker::new(account.clone()));
@@ -132,9 +132,44 @@ pub async fn arm(
     })
 }
 
+/// A listing that failed at bind, in its words: a sign-in refusal as the
+/// crate classes one ([`taji_plugin::vendor::brokerage::BrokerageError::Auth`]) is
+/// [`VendorError::SignIn`].
+fn bind_error(e: crate::SchwabError) -> VendorError {
+    let why = e.to_string();
+    match taji_plugin::vendor::brokerage::BrokerageError::from(e) {
+        taji_plugin::vendor::brokerage::BrokerageError::Auth(_) => VendorError::SignIn(why),
+        _ => VendorError::Config(why),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sign-in Schwab refuses at bind (a dead refresh token, a 401) binds
+    /// never: only a new sign-in repairs it, no timed retry.
+    #[test]
+    fn a_refused_sign_in_binds_never() {
+        for refused in [
+            crate::SchwabError::Relink,
+            crate::SchwabError::Auth("token endpoint returned 401".into()),
+            crate::SchwabError::Status {
+                status: 401,
+                detail: "unauthorized".into(),
+            },
+        ] {
+            let words = refused.to_string();
+            assert!(
+                matches!(BindError::from(bind_error(refused)), BindError::Never(_)),
+                "{words} is retried"
+            );
+        }
+        assert!(matches!(
+            BindError::from(bind_error(crate::SchwabError::Transport("reset".into()))),
+            BindError::Later(_)
+        ));
+    }
 
     /// Each streamer connect and each `ACCT_ACTIVITY` event wakes the arm's
     /// reconcile, a lagged burst once; a lapsed subscription ends the wakes.
