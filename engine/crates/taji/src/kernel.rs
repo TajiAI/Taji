@@ -1497,6 +1497,8 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
     let studies = crate::study::runs::Runs::framing(changes.clone());
     let recorder =
         crate::recorder::Recorder::new(taji_types::clock::now(), recorded, changes.clone());
+    let loop_watch = telemetry::LoopWatch::default();
+    loop_watch.watch();
     let mut app = App {
         native,
         events: events_log,
@@ -1580,6 +1582,7 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
         link_wakes: (Instant::now(), 0),
         held: crate::wire::Held::default(),
         studies,
+        loop_watch,
     };
 
     app.indicators.set_subscriber(app.pipeline.subscriber());
@@ -2167,6 +2170,8 @@ struct App {
     held: crate::wire::Held<std::sync::mpsc::SyncSender<crate::wire::Reply>>,
     /// Every study run since boot, with its progress.
     studies: crate::study::runs::Runs,
+    /// The step this loop is in, for the watchdog `app` starts.
+    loop_watch: telemetry::LoopWatch,
 }
 
 impl App {
@@ -5782,9 +5787,16 @@ impl App {
     /// a wire request's path, a trading wake's held requests answered, else
     /// its variant.
     fn user_event(&mut self, event: UserEvent) {
-        // At the default log nothing is taken per event, not even the clock.
+        let path = match &event {
+            UserEvent::Wire { request, .. } => Some(request.path.as_str()),
+            _ => None,
+        };
+        self.loop_watch
+            .enter(event_kind(&event), path, Instant::now());
+        // At the default log the timing lines take nothing more per event.
         if !telemetry::timing_on() {
             self.handle_event(event);
+            self.loop_watch.leave();
             return;
         }
         let kind = event_kind(&event);
@@ -5795,6 +5807,7 @@ impl App {
         let held = self.held.waiting();
         let started = Instant::now();
         self.handle_event(event);
+        self.loop_watch.leave();
         let spent = started.elapsed();
         if spent <= telemetry::frame() {
             return;
@@ -6446,7 +6459,9 @@ impl App {
             self.user_event(event);
         }
         let turned = Instant::now();
+        self.loop_watch.enter("turn", None, turned);
         self.turn();
+        self.loop_watch.leave();
         if telemetry::timing_on() {
             log::debug!(
                 target: telemetry::TIMING,
@@ -13227,6 +13242,7 @@ pub(crate) mod app_fixture {
             link_wakes: (Instant::now(), 0),
             held: crate::wire::Held::default(),
             studies,
+            loop_watch: crate::telemetry::LoopWatch::default(),
         };
         // As `run` seats it before any verb, so a plugin's `Native::hub` answers.
         app.native.seat_plane(app.trading.plane());
