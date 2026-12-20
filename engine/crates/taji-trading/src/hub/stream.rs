@@ -1127,7 +1127,8 @@ impl Hub {
         session: EquitySession,
         policy: &Policy,
     ) -> Result<Opened, ReadError> {
-        let (provider, client, delay) = self.bars_stream(item, class, session, policy)?;
+        let (provider, client, delay) =
+            self.bars_stream(item, class, timeframe, session, policy)?;
         let hold = if policy.dry_run {
             None
         } else {

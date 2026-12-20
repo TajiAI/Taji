@@ -1260,7 +1260,8 @@ impl Series {
         let at = |gap: &(i64, i64), tf: Timeframe, level: &Level| {
             let asked = self.tried.get(gap) == Some(&true);
             let waits = tf.is_intraday() && !asked && !self.complete(gap.1, tf);
-            let at = super::held_from(level.provider.filter(|_| waits)?, class, gap.1);
+            let interval = Interval::of_item(tf, &self.ask.symbol);
+            let at = super::held_from(level.provider.filter(|_| waits)?, class, interval, gap.1);
             // Past already and incomplete, the gap ends off its tier's grid: left to the next close.
             (at > now).then_some(at)
         };
@@ -3462,8 +3463,14 @@ mod tests {
 
     const MES: &str = "MESZ26";
 
-    /// Yahoo's clip of a future's bars: how long after a minute the hub holds it.
+    /// Yahoo's clip of a future's bars: how long after a minute's start the
+    /// hub holds it, from the second after.
     const LATE: i64 = 660;
+
+    /// The second the hub first holds the minute from `minute`.
+    fn held_at(minute: i64) -> i64 {
+        minute + LATE + 1
+    }
 
     fn mes_closed(time: i64) -> BarEvent {
         BarEvent::Live(BarSnapshot {
@@ -3549,15 +3556,15 @@ mod tests {
         let (hub, _tmp, mut series, last, seam) =
             late_history_live_stream(&live, Timeframe::OneMinute).await;
         assert_eq!(last, T0 - LATE - 60);
-        // A composed read answers whole bars Yahoo holds: not the minute at its ceiling.
-        assert_eq!(closes(&seam), [T0 - LATE, T0], "{seam:?}");
+        // At T0 + 61 Yahoo's ceiling is T0 - 599: the minute from T0 - 600 is whole.
+        assert_eq!(closes(&seam), [T0 - LATE, T0 - 600, T0], "{seam:?}");
 
         hub.data_off(vec![taji_robinhood::provider()]);
-        let early = events_to(&hub, &mut series, T0 + LATE - 1).await;
+        let early = events_to(&hub, &mut series, held_at(T0 - 60) - 1).await;
         assert!(series.feed().is_none(), "{early:?}");
         assert_eq!(closes(&early), Vec::<i64>::new(), "asked early");
-        let healed = events_to(&hub, &mut series, T0 + LATE).await;
-        assert_eq!(closes(&healed), minutes(T0 - LATE + 60, T0), "{healed:?}");
+        let healed = events_to(&hub, &mut series, held_at(T0 - 60)).await;
+        assert_eq!(closes(&healed), minutes(T0 - 540, T0), "{healed:?}");
         assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
     }
 
@@ -3583,24 +3590,60 @@ mod tests {
         tokio::time::advance(Duration::from_secs(121)).await;
         live.publish(mes_closed(T0 + 240));
         let reopened = until(&mut series, closed_at(T0 + 240)).await;
-        // At T0 + 301 Yahoo holds through T0 - 360.
+        // At T0 + 301 Yahoo holds through T0 - 300.
         assert_eq!(
             closes(&reopened),
-            [minutes(T0 - LATE + 60, T0 - 360), vec![T0 + 240]].concat(),
+            [minutes(T0 - 540, T0 - 300), vec![T0 + 240]].concat(),
             "{reopened:?}"
         );
         let lapse = (T0 + 60, T0 + 180);
         assert_eq!(
             gaps_of(&reopened).last(),
-            Some(&vec![(T0 - 360, T0), lapse]),
+            Some(&vec![(T0 - 300, T0), lapse]),
             "{reopened:?}"
         );
-        let seam = events_to(&hub, &mut series, T0 + LATE).await;
-        assert_eq!(closes(&seam), minutes(T0 - 360, T0), "{seam:?}");
+        let seam = events_to(&hub, &mut series, held_at(T0 - 60)).await;
+        assert_eq!(closes(&seam), minutes(T0 - 300, T0), "{seam:?}");
         assert_eq!(gaps_of(&seam), [vec![lapse]], "{seam:?}");
-        let healed = events_to(&hub, &mut series, lapse.1 + LATE).await;
+        let healed = events_to(&hub, &mut series, held_at(lapse.1 - 60)).await;
         assert_eq!(closes(&healed), minutes(lapse.0, lapse.1), "{healed:?}");
         assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
+    }
+
+    /// A late history read alone, no member beside it: the minute starting
+    /// before its ceiling is whole, so it is held and sent, and no gap.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_history_alone_holds_the_minute_before_its_ceiling() {
+        let yahoo = taji_yahoo::provider();
+        let (_tmp, store) = store();
+        let hub = Hub::stored(Vec::new(), tokio::runtime::Handle::current(), store);
+        let tape = Tape::of((T0 - 3_660..T0 + 1_800).step_by(60));
+        let _ = tape.late.set((Arc::downgrade(&hub), 600));
+        hub.seat(yahoo, tape);
+        super::super::lock(&hub.wanted).push(yahoo);
+        hub.clock_at(T0 + 61);
+        hub.fetch_on_clock();
+        let ask = SeriesAsk {
+            symbol: format!("future:{MES}").parse().expect("an item"),
+            timeframe: Timeframe::OneMinute,
+            adjustment: None,
+            session: EquitySession::Regular,
+            from: T0 - 3_660,
+        };
+        let mut series = hub.series(&ask, &Policy::default());
+        let seen = events_to(&hub, &mut series, T0 + 62).await;
+        let Some(SeriesEvent::History { bars, gaps, .. }) = seen.first() else {
+            panic!("no history first: {seen:?}");
+        };
+        assert_eq!(series.provider(), Some(yahoo));
+        // Its ceiling is T0 - 599: the minute from T0 - 600 closed 601 s ago.
+        assert_eq!(bars.last().map(|bar| bar.time), Some(T0 - 600));
+        assert_eq!(gaps, &[], "{seen:?}");
+        assert_eq!(gaps_of(&seen), Vec::<Vec<_>>::new(), "{seen:?}");
+        let id = series.minutes.dataset.clone().expect("its series");
+        hub.store.settled().expect("landed");
+        let held = hub.store.find_id(&id).expect("held").held().to_vec();
+        assert_eq!(held.last().map(|span| span.1), Some(T0 - 540), "{held:?}");
     }
 
     /// The owner's 5m chart: the minutes a late history does not hold yet at
@@ -3615,14 +3658,14 @@ mod tests {
         assert_eq!(last, T0 - 960);
         assert_eq!(
             closes(&seam),
-            [minutes(last, T0 - LATE + 120), vec![T0]].concat(),
+            [minutes(last, T0 - 540), vec![T0]].concat(),
             "{seam:?}"
         );
-        let unfilled = [(T0 - LATE + 60, T0)];
+        let unfilled = [(T0 - 540, T0)];
         assert_eq!(gaps_of(&seam), [unfilled], "{seam:?}");
         assert_eq!(series.gaps(), unfilled);
-        let healed = events_to(&hub, &mut series, T0 + LATE).await;
-        assert_eq!(closes(&healed), minutes(T0 - LATE + 60, T0), "{healed:?}");
+        let healed = events_to(&hub, &mut series, held_at(T0 - 60)).await;
+        assert_eq!(closes(&healed), minutes(T0 - 540, T0), "{healed:?}");
         assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
     }
 

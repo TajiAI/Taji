@@ -807,12 +807,7 @@ fn pull_piece(
         storable(ask, shaped(ask, provider, class, bars, timeframe)).map_err(|e| e.to_string())?;
     let symbol = ask.item.key().to_uppercase();
     let on = (symbol.as_str(), class, ask.session);
-    let complete = complete_before(
-        on,
-        interval.timeframe(),
-        reach(on, interval, ceiling(provider, class, at_utc)),
-    );
-    let span = (span.0, span.1.min(complete));
+    let span = (span.0, held_to(provider, on, interval, span.1, at_utc));
     let span = (
         span.0,
         returned_through(on, interval.timeframe(), provider, span, &bars, at_utc),
@@ -1400,21 +1395,49 @@ fn ceiling(provider: ProviderId, class: InstrumentClass, now: i64) -> i64 {
     now - bars_cap(provider).map_or(0, |cap| cap.clip_s(class))
 }
 
+/// How far past `provider`'s ceiling of `class` a bar of `interval` it answers
+/// whole may end: a clip stops a read a minute past what is out (Yahoo's CME
+/// delay, Alpaca's SIP delay), so the minute starting before it is whole;
+/// unclipped, the ceiling is now, inside the minute still forming.
+fn whole_past(provider: ProviderId, class: InstrumentClass, interval: Interval) -> i64 {
+    let clipped = bars_cap(provider).is_some_and(|cap| cap.clip_s(class) > 0);
+    match interval {
+        Interval::OneMinute if clipped => interval.timeframe().seconds() - 1,
+        _ => 0,
+    }
+}
+
 /// The end of what `provider`'s series of the `class` item `symbol` in `session` at
 /// `interval` can hold at `now`, as [`serve`] stores it: a span held to here holds
 /// all there is.
 #[must_use]
 pub fn held_through(provider: ProviderId, on: On<'_>, interval: Interval, now: i64) -> i64 {
     let on = tape(on, interval);
-    let ceiling = ceiling(provider, on.1, now);
-    complete_before(on, interval.timeframe(), ceiling)
+    let whole = ceiling(provider, on.1, now) + whole_past(provider, on.1, interval);
+    complete_before(on, interval.timeframe(), whole)
 }
 
 /// The first instant [`held_through`] of `provider`'s intraday series of `class`
-/// reaches `end`, a bar's start: its clip after it.
+/// at `interval` reaches `end`, a bar's start.
 #[must_use]
-pub fn held_from(provider: ProviderId, class: InstrumentClass, end: i64) -> i64 {
-    end + (end - ceiling(provider, class, end))
+pub fn held_from(
+    provider: ProviderId,
+    class: InstrumentClass,
+    interval: Interval,
+    end: i64,
+) -> i64 {
+    end - whole_past(provider, class, interval) + (end - ceiling(provider, class, end))
+}
+
+/// Where an answer at `now` to a piece of `provider`'s series ending at `to`
+/// holds: a minute piece may end at the unrounded ceiling ([`reach`]), and the
+/// minute starting before it is answered, so held where whole.
+fn held_to(provider: ProviderId, on: On<'_>, interval: Interval, to: i64, now: i64) -> i64 {
+    let to = match interval {
+        Interval::OneMinute => tier_ceil(on, interval, to),
+        _ => to,
+    };
+    to.min(held_through(provider, on, interval, now))
 }
 
 /// `ask`'s vendor pieces off what `provider`'s series `p` ([`found`]) holds:
@@ -1664,7 +1687,7 @@ impl Merge<'_> {
         let key = self.key;
         let on = (key.symbol.as_str(), key.class, key.session);
         let tier = key.interval.timeframe();
-        let end = piece.1.min(complete_before(on, tier, self.ceiling));
+        let end = held_to(key.provider, on, key.interval, piece.1, self.now);
         let held = returned_through(on, tier, key.provider, (piece.0, end), bars, self.now);
         (piece.0, held)
     }
@@ -2318,10 +2341,12 @@ pub fn minutes(item: &Subject, session: EquitySession) -> StreamAsk {
     }
 }
 
-/// A live read of `item`'s bars in `session`, routed at [`products::Span::Live`].
-fn live_bars(item: &Subject, session: EquitySession) -> Get {
+/// A live read of `item`'s `timeframe` bars in `session`, routed at [`products::Span::Live`]:
+/// its timeframe the base wire [`Hub::open`] subscribes ([`feed::base`]).
+fn live_bars(item: &Subject, timeframe: Timeframe, session: EquitySession) -> Get {
     Get {
         session: Some(session),
+        timeframe: Some(feed::base(timeframe)),
         ..Get::new(
             DataProduct::Bars,
             vec![item.clone()],
@@ -4034,8 +4059,8 @@ impl Hub {
         })
     }
 
-    /// [`Hub::source`]'s first for `item`'s live bars that holds a stream
-    /// client, the client and its [`delay_s`].
+    /// [`Hub::source`]'s first for `item`'s live `timeframe` bars that holds a
+    /// stream client, the client and its [`delay_s`].
     ///
     /// # Errors
     /// [`ReadError::NotLinked`] for a pin not linked here, else
@@ -4044,10 +4069,11 @@ impl Hub {
         &self,
         item: &Subject,
         class: InstrumentClass,
+        timeframe: Timeframe,
         session: EquitySession,
         policy: &Policy,
     ) -> Result<BarsStream, ReadError> {
-        let live = live_bars(item, session.vendor(class));
+        let live = live_bars(item, timeframe, session.vendor(class));
         let skipped = match self.judged(&live, products::Span::Live, class, policy) {
             Ok((order, skipped)) => {
                 if let Some((provider, client)) = self.client_of(&order) {
