@@ -311,6 +311,10 @@ impl Series {
                     log::info!("series {}: lapsed ({why}), re-opening", self.ask.symbol);
                     self.lapsed().await;
                 }
+                Ok(FeedEvent::PlanRefused(why)) => {
+                    log::info!("series {}: refused ({why}), re-routing", self.ask.symbol);
+                    self.refused().await;
+                }
                 // A minute wire's is for good (a continuous its provider
                 // states no contract of): no re-open, as a refused open.
                 Ok(FeedEvent::Refused(why)) => {
@@ -1128,6 +1132,18 @@ impl Series {
         self.spans.close();
         (self.feed, self.events) = (None, None);
         self.wait();
+    }
+
+    /// The stream's provider refused it at its open: learned, as a live hold
+    /// learns it ([`Hub::reroute`]), and the hold re-opened at once on the
+    /// next provider routing allows.
+    async fn refused(&mut self) {
+        if let (Some(provider), Some(class)) = (self.stream, self.ask.symbol.class()) {
+            let live = super::products::Span::Live;
+            self.hub
+                .learn_refusal(provider, class, DataProduct::Bars, live);
+        }
+        self.reopen().await;
     }
 
     /// The hold re-opened at once, and after a refusal at the next
