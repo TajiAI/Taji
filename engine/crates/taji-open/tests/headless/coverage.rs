@@ -72,6 +72,13 @@ pub const EXCLUDED: &[(&str, Why)] = &[
             "taji --lib kernel::lazy_root_tests::reopen_reopens_the_named_providers_source",
         ),
     ),
+    // No source this kernel reads keeps a sign-in.
+    (
+        "link/data/sign_out",
+        Why::Elsewhere(
+            "taji --lib kernel::lazy_root_tests::sign_out_turns_the_option_off_then_signs_out",
+        ),
+    ),
     (
         "link/plugin/oauth",
         Why::Elsewhere("taji-open --test heavy_signs_in"),

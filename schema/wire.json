@@ -10518,6 +10518,7 @@
           "not_running",
           "not_sealed",
           "not_sighted",
+          "not_signed_in",
           "not_working",
           "parked",
           "partly_filled",
@@ -12462,6 +12463,24 @@
         },
         "required": [
           "reopened"
+        ],
+        "type": "object"
+      },
+      "DataSignedOut": {
+        "description": "What `link/data/sign_out` answers: the option whose kept sign-in was forgotten.",
+        "properties": {
+          "option": {
+            "description": "The option's key, now off.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The provider's word.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "option"
         ],
         "type": "object"
       },
@@ -25043,6 +25062,10 @@
             "description": "Whether `data.<provider>.<key>` is `true`.",
             "type": "boolean"
           },
+          "signed_in": {
+            "description": "Whether its source keeps a sign-in for it, on or off, which `link/data/sign_out` forgets.",
+            "type": "boolean"
+          },
           "state": {
             "anyOf": [
               {
@@ -25060,7 +25083,8 @@
           "label",
           "caption",
           "on",
-          "state"
+          "state",
+          "signed_in"
         ],
         "type": "object"
       },
@@ -40207,6 +40231,25 @@
           "failed"
         ],
         "type": "string"
+      },
+      "SigningOut": {
+        "additionalProperties": false,
+        "description": "The option whose kept sign-in is forgotten.",
+        "properties": {
+          "option": {
+            "description": "The option's key, as `link.data.<provider>.options[].key` names it.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The provider's wire word.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "option"
+        ],
+        "type": "object"
       },
       "SinceKept": {
         "description": "A kept card's count since Keep (Evidence7).",
@@ -58806,7 +58849,7 @@
     },
     "/get/quotes": {
       "get": {
-        "description": "each item's quote now, over a span, or live with `hold`. `quotes_schema` `symbol, ts, ts_init, provider?, delayed?, delay_s?, halted?, session?, bid?, ask?, last?, bid_size?, ask_size?, book_ts?, last_ts?, facts?, prev_close?, change?, change_pct?, session_close?, session_change?, session_change_pct?, market_session?, next_session?, next_at?` (`ts_init` `Int64` ns, when the kernel received its ticks, the later of quote and trade; `delayed` `Boolean`, null where the answer does not say, never read as live; `delay_s` `Int32`, how many seconds late a `delayed` row runs as its provider's grant or declared access states (a stream's `status` `delay_s`), null where none states it; `halted` `Boolean`, the source's halt flag, and `session` the session the source says the quote is of (`pre`, `regular`, `post`, `24h`), each null where the source does not say, never off the clock (no source states a `session` yet); `facts` the ticks' vendor fields as JSON, `{\"quote\": {…}, \"trade\": {exchange?, conditions?, …}}`, an option's its `Facts`; the day figures an equity's, index's, option's, future's or coin's, a live read's and the `/ws/market` `quotes` stream's over the row's `last`, `market_session` the calendar's word for the instant asked (`pre`, `regular`, `post`, `overnight`, `closed`), `next_at` an instant). A row a symbol (`ts` its book's `ts_event`, else when it was taken, the trade's where it has no bid or ask; `book_ts` the book's `ts_event`, an option's its chain row's where the vendor dates it, null where the vendor dates none (the refresh-token venue, a gateway snapshot): a book of unknown age, which no seat's order is priced fresh off (a spread is dated at its legs' oldest book, an order with no real-time quote is refused `no real-time quote for <symbol>`); `last` its trade's, `last_ts` that trade's `ts_event`, null where the vendor dates none) off at most one `QuoteTick` `{symbol, class, provider, bid_price, ask_price, bid_size, ask_size, ts_event, ts_init, delayed, halted, session}` and one `TradeTick` `{symbol, class, provider, price, size, exchange, conditions, ts_event, ts_init, delayed, last_eligible}`, as every provider answers: each figure the vendor's exactly as decimal text, a field the vendor omits `null`, `ts_event` the vendor's instant in ns at its precision (`null` with none), `ts_init` Taji's when it took the tick, `exchange` `null` (no source states a MIC), `conditions` the vendor's codes as text, the key-and-secret venue's `delayed` off its `feed`: `sip`, else `delayed_sip` on a Basic key (equity, `delayed` true), `opra`, else `indicative` (option, `delayed` true), `us` (crypto). With a `from` it is a tick span as `get/trades` reads one, a `quotes_schema` row per quote (`ts` its `ts_event`, else its `ts_init`), `at` keeping a quote received by it (`ts_init`): the key-and-secret venue's at the vendor's `t`, an hour at most; the metered source's (`equity`, its `mbp-1` top level; `future` `GLBX.MDP3`'s `mbp-1`; `option` `OPRA.PILLAR`'s consolidated `cmbp-1`) off its records, `ts_event` the record's, `ts_init` its `ts_recv`, a side the record lacks `null`. With a `limit` and no `from` it is a tail, the newest `limit` quotes at or before `to`, oldest first, the limit carried to the vendor; where the recorder's tape holds a row at the second `to` (the pin's, else each holder's newest first) it is answered off the store, unbilled, `source` `cache`: the quotes standing at each of the `limit` seconds up to `to`, a repeat once (real quotes, not necessarily the `limit` before the newest). With `tape=1s` and a `from` and `to` it reads the tape as `get/trades` does, a `quotes_schema` row per recorded second, the quote standing at it (its `ts_init` repeating while it stands). `quotes` of one `spread:` item (`symbols=spread:<buy|sell>:<ratio>:<contract>,…`, no other item or word) answers the leg set's net on `legs_schema`, a row per leg in leg order: on every row `provider` who quoted them, `feed` which of the provider's feeds quoted them, the key-and-secret venue's `opra` or `indicative` (a delayed, sampled feed, not the market), `null` for a provider with one feed, and the net `net_bid`, `net_ask`, `net_mid` (negative a credit) and `net_ts` (the oldest leg's); then the leg as asked, `instrument` (its JSON, as `kind.Spread.legs` takes it), `side` (`Buy`\\|`Sell`) and `ratio`, beside its row, `underlying` and a `ChainRow`'s fields (`facts` stated and `computed` filled as a chain row's, none leaving it unmodelled), `spot` the underlying's live last trade the rows were modelled at (`null` with none): each leg's own quote, no chain read, off `link.prefer.data.option` where it is linked, else the first linked provider that quotes option contracts, a gateway venue last; 400 a malformed `legs`, 501 `not_served` naming a leg nothing quotes both sides of; with `hold=<ms>` its quotes row instead, as `/ws/market` streams it. The key-and-secret venue quotes `equity`, `option` and `crypto`. The agentic venue: the two ticks (as the key-and-secret venue's): option (an OCC symbol or instrument UUID) a quote alone, index `value` a trade alone, crypto (`BTC-USD`) a quote. The refresh-token venue (`<id>`; `equity`, `index`, `future`, `option`, `crypto` `BTC/USD` asked as `BTCUSD`, `future_option` spelled as the venue does, `NQZ26 C30750`; the latest only, a `from` is another provider's) the two ticks (as the key-and-secret venue's, no `feed`), the vendor's decimal text exactly, one that does not parse `null`, a bid or ask of `0` (a crypto pair's empty book) `null`, `delayed` its `MarketFlags.IsDelayed`, `halted` its `MarketFlags.IsHalted`. The OAuth venue (`<id>`, `plugins/<id>/README.md`; an option is its OCC symbol, a future `ESZ26`, a future option `NQZ26 C30750`, an index `$SPX`; `equity`, `option`, `future`, `future_option`, `index`; the latest only) the two ticks (as the key-and-secret venue's), a side of `0` or `-999` `null`, `delayed` off the vendor's `realtime`, `halted` off its `securityStatus` (`Halted` true, `Normal` false, any other word `null`)\nColumns: symbol Utf8, ts Timestamp(µs, \"UTC\"), ts_init Int64, provider Utf8?, delayed Boolean?, delay_s Int32?, halted Boolean?, session Utf8?, bid Decimal128(38, 10)?, ask Decimal128(38, 10)?, last Decimal128(38, 10)?, bid_size Decimal128(38, 10)?, ask_size Decimal128(38, 10)?, book_ts Timestamp(µs, \"UTC\")?, last_ts Timestamp(µs, \"UTC\")?, last_exchange Utf8?, last_conditions List(Utf8), prev_close Decimal128(38, 10)?, change Decimal128(38, 10)?, change_pct Decimal128(38, 10)?, session_close Decimal128(38, 10)?, session_change Decimal128(38, 10)?, session_change_pct Decimal128(38, 10)?, market_session Utf8?, next_session Utf8?, next_at Timestamp(µs, \"UTC\")?",
+        "description": "each item's quote now, over a span, or live with `hold`. `quotes_schema` `symbol, ts, ts_init, provider?, delayed?, delay_s?, halted?, session?, bid?, ask?, last?, bid_size?, ask_size?, book_ts?, last_ts?, facts?, volume?, prev_close?, change?, change_pct?, session_close?, session_change?, session_change_pct?, market_session?, next_session?, next_at?` (`ts_init` `Int64` ns, when the kernel received its ticks, the later of quote and trade; `delayed` `Boolean`, null where the answer does not say, never read as live; `delay_s` `Int32`, how many seconds late a `delayed` row runs as its provider's grant or declared access states (a stream's `status` `delay_s`), null where none states it; `halted` `Boolean`, the source's halt flag, and `session` the session the source says the quote is of (`pre`, `regular`, `post`, `24h`), each null where the source does not say, never off the clock (no source states a `session` yet); `facts` the ticks' vendor fields as JSON, `{\"quote\": {…}, \"trade\": {exchange?, conditions?, …}}`, an option's its `Facts`; the day figures an equity's, index's, option's, future's or coin's, a live read's and the `/ws/market` `quotes` stream's over the row's `last`, `market_session` the calendar's word for the instant asked (`pre`, `regular`, `post`, `overnight`, `closed`), `next_at` an instant). A row a symbol (`ts` its book's `ts_event`, else when it was taken, the trade's where it has no bid or ask; `book_ts` the book's `ts_event`, an option's its chain row's where the vendor dates it, null where the vendor dates none (the refresh-token venue, a gateway snapshot): a book of unknown age, which no seat's order is priced fresh off (a spread is dated at its legs' oldest book, an order with no real-time quote is refused `no real-time quote for <symbol>`); `last` its trade's, `last_ts` that trade's `ts_event`, null where the vendor dates none; `volume` the day's volume so far as the vendor tallies it, null where it states none, not the minute-bar sum a watchlist's volume reads) off at most one `QuoteTick` `{symbol, class, provider, bid_price, ask_price, bid_size, ask_size, ts_event, ts_init, delayed, halted, session, volume}` and one `TradeTick` `{symbol, class, provider, price, size, exchange, conditions, ts_event, ts_init, delayed, last_eligible}`, as every provider answers: each figure the vendor's exactly as decimal text, a field the vendor omits `null`, `ts_event` the vendor's instant in ns at its precision (`null` with none), `ts_init` Taji's when it took the tick, `exchange` `null` (no source states a MIC), `conditions` the vendor's codes as text, the key-and-secret venue's `delayed` off its `feed`: `sip`, else `delayed_sip` on a Basic key (equity, `delayed` true), `opra`, else `indicative` (option, `delayed` true), `us` (crypto). With a `from` it is a tick span as `get/trades` reads one, a `quotes_schema` row per quote (`ts` its `ts_event`, else its `ts_init`), `at` keeping a quote received by it (`ts_init`): the key-and-secret venue's at the vendor's `t`, an hour at most; the metered source's (`equity`, its `mbp-1` top level; `future` `GLBX.MDP3`'s `mbp-1`; `option` `OPRA.PILLAR`'s consolidated `cmbp-1`) off its records, `ts_event` the record's, `ts_init` its `ts_recv`, a side the record lacks `null`. With a `limit` and no `from` it is a tail, the newest `limit` quotes at or before `to`, oldest first, the limit carried to the vendor; where the recorder's tape holds a row at the second `to` (the pin's, else each holder's newest first) it is answered off the store, unbilled, `source` `cache`: the quotes standing at each of the `limit` seconds up to `to`, a repeat once (real quotes, not necessarily the `limit` before the newest). With `tape=1s` and a `from` and `to` it reads the tape as `get/trades` does, a `quotes_schema` row per recorded second, the quote standing at it (its `ts_init` repeating while it stands). `quotes` of one `spread:` item (`symbols=spread:<buy|sell>:<ratio>:<contract>,…`, no other item or word) answers the leg set's net on `legs_schema`, a row per leg in leg order: on every row `provider` who quoted them, `feed` which of the provider's feeds quoted them, the key-and-secret venue's `opra` or `indicative` (a delayed, sampled feed, not the market), `null` for a provider with one feed, and the net `net_bid`, `net_ask`, `net_mid` (negative a credit) and `net_ts` (the oldest leg's); then the leg as asked, `instrument` (its JSON, as `kind.Spread.legs` takes it), `side` (`Buy`\\|`Sell`) and `ratio`, beside its row, `underlying` and a `ChainRow`'s fields (`facts` stated and `computed` filled as a chain row's, none leaving it unmodelled), `spot` the underlying's live last trade the rows were modelled at (`null` with none): each leg's own quote, no chain read, off `link.prefer.data.option` where it is linked, else the first linked provider that quotes option contracts, a gateway venue last; 400 a malformed `legs`, 501 `not_served` naming a leg nothing quotes both sides of; with `hold=<ms>` its quotes row instead, as `/ws/market` streams it. The key-and-secret venue quotes `equity`, `option` and `crypto`. The agentic venue: the two ticks (as the key-and-secret venue's): option (an OCC symbol or instrument UUID) a quote alone, index `value` a trade alone, crypto (`BTC-USD`) a quote. The refresh-token venue (`<id>`; `equity`, `index`, `future`, `option`, `crypto` `BTC/USD` asked as `BTCUSD`, `future_option` spelled as the venue does, `NQZ26 C30750`; the latest only, a `from` is another provider's) the two ticks (as the key-and-secret venue's, no `feed`), the vendor's decimal text exactly, one that does not parse `null`, a bid or ask of `0` (a crypto pair's empty book) `null`, `delayed` its `MarketFlags.IsDelayed`, `halted` its `MarketFlags.IsHalted`. The OAuth venue (`<id>`, `plugins/<id>/README.md`; an option is its OCC symbol, a future `ESZ26`, a future option `NQZ26 C30750`, an index `$SPX`; `equity`, `option`, `future`, `future_option`, `index`; the latest only) the two ticks (as the key-and-secret venue's), a side of `0` or `-999` `null`, `delayed` off the vendor's `realtime`, `halted` off its `securityStatus` (`Halted` true, `Normal` false, any other word `null`)\nColumns: symbol Utf8, ts Timestamp(µs, \"UTC\"), ts_init Int64, provider Utf8?, delayed Boolean?, delay_s Int32?, halted Boolean?, session Utf8?, bid Decimal128(38, 10)?, ask Decimal128(38, 10)?, last Decimal128(38, 10)?, bid_size Decimal128(38, 10)?, ask_size Decimal128(38, 10)?, book_ts Timestamp(µs, \"UTC\")?, last_ts Timestamp(µs, \"UTC\")?, last_exchange Utf8?, last_conditions List(Utf8), volume Decimal128(38, 10)?, prev_close Decimal128(38, 10)?, change Decimal128(38, 10)?, change_pct Decimal128(38, 10)?, session_close Decimal128(38, 10)?, session_change Decimal128(38, 10)?, session_change_pct Decimal128(38, 10)?, market_session Utf8?, next_session Utf8?, next_at Timestamp(µs, \"UTC\")?",
         "operationId": "get.quotes",
         "parameters": [
           {
@@ -59203,6 +59246,11 @@
               "name": "last_conditions",
               "nullable": false,
               "type": "List(Utf8)"
+            },
+            {
+              "name": "volume",
+              "nullable": true,
+              "type": "Decimal128(38, 10)"
             },
             {
               "name": "prev_close",
@@ -60511,6 +60559,7 @@
             "index",
             "future",
             "option",
+            "crypto",
             "future_option"
           ],
           "columns": [
@@ -81832,6 +81881,81 @@
           }
         },
         "summary": "Reopen a data source",
+        "tags": [
+          "Connections"
+        ],
+        "x-taji": {
+          "effect": "asks",
+          "gate": "always",
+          "scopes": [
+            "agent",
+            "local",
+            "page",
+            "sheet"
+          ]
+        }
+      }
+    },
+    "/verb/link/data/sign_out": {
+      "post": {
+        "description": "`SigningOut`; switches the provider's option off (`data.<provider>.<option>` set `false` as `ui/settings/set` sets it, so the source stops it), then the source forgets the sign-in the option keeps (Robinhood's window: its Chrome profile). 200 `DataSignedOut` `{provider, option}`; 400 `bad_ask` for no provider's word or an option it does not declare; 409 `not_signed_in` where the option keeps no sign-in (`link.data`'s `options[].signed_in` false), nothing changed. The `agent` token's call parks for the user's approval (any verb, below)",
+        "operationId": "verb.link.data.sign_out",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SigningOut"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataSignedOut"
+                }
+              }
+            },
+            "description": "What `link/data/sign_out` answers: the option whose kept sign-in was forgotten."
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Awaiting"
+                }
+              }
+            },
+            "description": "What a parked verb answers, 202."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`bad_ask`"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`not_signed_in`"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal"
+          }
+        },
+        "summary": "Sign out of a data source's option",
         "tags": [
           "Connections"
         ],

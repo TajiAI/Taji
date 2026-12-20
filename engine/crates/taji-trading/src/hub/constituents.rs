@@ -502,6 +502,7 @@ mod tests {
         super::super::fake::reseat(&hub, quoter);
         hub.answer_quotes(
             Some(QuoteTick {
+                volume: None,
                 symbol: "AAPL".into(),
                 class: InstrumentClass::Equity,
                 provider: quoter,

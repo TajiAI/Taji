@@ -1856,6 +1856,7 @@ mod tests {
         let (hub, _, sender, _) = faked(&[taji_tradestation::provider()]);
         let mut first = open(&hub, &ask(), None).expect("served");
         let quote = QuoteTick {
+            volume: None,
             symbol: "AAPL".into(),
             class: InstrumentClass::Equity,
             provider: taji_tradestation::provider(),
@@ -2505,6 +2506,7 @@ mod tests {
         let mut feed = hub.stream(&ask(), &live_only()).expect("served");
         let quote = |delayed| {
             TickEvent::Quote(QuoteTick {
+                volume: None,
                 symbol: "AAPL".into(),
                 class: InstrumentClass::Equity,
                 provider: taji_tradestation::provider(),

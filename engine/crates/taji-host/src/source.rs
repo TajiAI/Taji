@@ -2087,6 +2087,7 @@ impl QuoteRow {
         now_ns: i64,
     ) -> QuoteTick {
         QuoteTick {
+            volume: None,
             symbol: symbol.to_string(),
             class,
             provider,
