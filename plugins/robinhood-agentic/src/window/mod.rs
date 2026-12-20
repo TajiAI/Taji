@@ -42,6 +42,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use chrono::{Datelike, NaiveDate};
 use serde_json::{Value, json};
 use taji_plugin::BoxFuture;
 use taji_plugin::launch::{Refused, Run, Sidecar, Stdin};
@@ -1775,7 +1776,9 @@ async fn flow(
         if let Some(blocked) = blocked
             && let Some(ask) = asked.take()
         {
-            let _ = ask.reply.send(Err(blocked.sentence(Instant::now())));
+            let _ = ask
+                .reply
+                .send(Err(blocked.sentence(refusals::SNAPSHOT, Instant::now())));
         }
         let nodes = p.nodes().await?;
         if nodes.iter().any(legend::is_dialog) {
@@ -1925,7 +1928,7 @@ async fn snapshot(
 ) -> Result<(), Health> {
     let refused = |blocked: Blocked| {
         shared.refusals.block(Some(blocked));
-        Err(blocked.sentence(Instant::now()))
+        Err(blocked.sentence(refusals::SNAPSHOT, Instant::now()))
     };
     let answer = 'answer: {
         if let Some((_, at)) = life.loaded(ask.prefix, &ask.id, 0) {
@@ -1964,6 +1967,89 @@ async fn snapshot(
     };
     let _ = ask.reply.send(answer);
     Ok(())
+}
+
+/// One option chain steer to `underlying`'s `expiry`, the page's other steers idle (`last` its last steer's time): after
+/// the steer gap, on a visible page, spent from the chart's budget; whether the tap confirmed it within [`CONFIRM`]
+/// ([`chain_confirmed`]), or the refusal naming the chain of what blocked it. Never a steer-back: the chain is Taji's
+/// alone.
+#[cfg_attr(not(test), allow(dead_code))]
+async fn chain(
+    shared: &Shared,
+    life: &Life,
+    p: &Page<'_>,
+    underlying: &str,
+    expiry: NaiveDate,
+    last: &mut Option<Instant>,
+) -> Result<Result<bool, String>, Health> {
+    let blocked = |blocked: Blocked| {
+        shared.refusals.block(Some(blocked));
+        Ok(Err(blocked.sentence(refusals::CHAIN, Instant::now())))
+    };
+    if let Some(at) = *last {
+        sleep(STEER_GAP.saturating_sub(at.elapsed())).await;
+    }
+    if life.visible().await.is_err() {
+        return blocked(Blocked::Hidden);
+    }
+    // Missed steers spend too.
+    if let Err(capped) = locked(&shared.budget).spend(Instant::now()) {
+        return blocked(capped);
+    }
+    *last = Some(Instant::now());
+    let since = life.now_ms();
+    match p
+        .steer_chain(underlying, expiry, || life.visible_now())
+        .await
+    {
+        Ok(()) => {}
+        Err(Miss::NotThere(legend::VISIBLE)) => return blocked(Blocked::Hidden),
+        Err(Miss::Cdp(e)) => return Err(e.into()),
+        Err(m) => {
+            log::warn!(
+                "robinhood: the option chain did not switch to {underlying} {expiry}: {m:?}"
+            );
+            return Ok(Ok(false));
+        }
+    }
+    let end = Instant::now() + CONFIRM;
+    loop {
+        if chain_confirmed(&locked(&life.tap).subscribed(), underlying, expiry, since) {
+            return Ok(Ok(true));
+        }
+        if Instant::now() >= end {
+            return Ok(Ok(false));
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// Whether the page shows `underlying`'s `expiry` in its chain as of `since` (the life's ms): a row of its `Underlying`
+/// received, and a `Quote` of one of the expiry's contracts (`.SPY261224C500`) subscribed or received since, as the
+/// page may keep an earlier view's subscriptions (E8).
+fn chain_confirmed(
+    subs: &tap::Subscribed,
+    underlying: &str,
+    expiry: NaiveDate,
+    since: u64,
+) -> bool {
+    let contracts = format!(
+        ".{underlying}{:02}{:02}{:02}",
+        expiry.year() % 100,
+        expiry.month(),
+        expiry.day()
+    );
+    let fresh = |key: &(Kind, String)| {
+        subs.since.get(key).is_some_and(|t| *t >= since)
+            || subs.last_row.get(key).is_some_and(|t| *t >= since)
+    };
+    subs.last_row
+        .contains_key(&(Kind::Underlying, underlying.to_string()))
+        && (subs.since.keys()).any(|key| {
+            key.0 == Kind::Quote
+                && (key.1.strip_prefix(&contracts)).is_some_and(|r| r.starts_with(['C', 'P']))
+                && fresh(key)
+        })
 }
 
 /// Whether a chart button's `name` is a dated future (`/MESH27`), the front contract it shows for its root.
@@ -3671,7 +3757,7 @@ pub(crate) mod tests {
         assert_eq!(
             shared.refusals.why(DataProduct::Bars, "/MES"),
             Some(format!(
-                "Robinhood Legend switched symbols 20 times in a minute, Taji's cap; it can switch again in {secs} s"
+                "Robinhood Legend switched symbols 20 times in a minute, Taji's cap; its chart can switch again in {secs} s"
             ))
         );
         for n in 10..18 {
@@ -5199,7 +5285,7 @@ pub(crate) mod tests {
         let refused = ask(&shared, "AAPL").await.unwrap().unwrap_err();
         assert!(
             refused.starts_with(
-                "Robinhood Legend switched symbols 20 times in a minute, Taji's cap; it can switch again in "
+                "Robinhood Legend switched symbols 20 times in a minute, Taji's cap; its asset insights widget can switch again in "
             ),
             "{refused}"
         );
@@ -5324,6 +5410,247 @@ pub(crate) mod tests {
                 "Robinhood Legend's asset insights widget shows an equity or a pair, not /MES"
                     .into()
             )
+        );
+    }
+
+    /// A life over `cdp`, its page `S1`, polled every 5.1 s as a visible page when `polled`.
+    fn chain_life(cdp: Cdp, polled: bool) -> Arc<Life> {
+        let life = Arc::new(Life {
+            cdp,
+            t0: Instant::now(),
+            tap: Mutex::default(),
+            page: Mutex::default(),
+            detached: watch::Sender::new(false),
+            gone: watch::Sender::new(false),
+            net: AtomicBool::new(false),
+            steering: Mutex::default(),
+            parked_at: Mutex::default(),
+        });
+        let tapped = life.clone();
+        tokio::spawn(async move {
+            tap_event(
+                &tapped,
+                "Network.webSocketCreated",
+                json!({"requestId": "WS",
+                "url": "wss://api.robinhood.com/marketdata/streaming/legend/"}),
+            );
+            for n in (0..).take_while(|_| polled) {
+                let poll = json!({"requestId": format!("G{n}"), "request": {"method": "GET",
+                    "url": "https://api.robinhood.com/hippo/bw/groups/?x=1"}});
+                tap_event(&tapped, "Network.requestWillBeSent", poll);
+                sleep(Duration::from_millis(5_100)).await;
+            }
+        });
+        life
+    }
+
+    fn tap_event(life: &Life, method: &str, params: Value) {
+        let ev = Event {
+            method: method.into(),
+            params,
+            session: None,
+        };
+        locked(&life.tap).event(&ev, life.now_ms());
+    }
+
+    /// One md text frame on the page's socket, `sent` by the page or received.
+    fn tap_frame(life: &Life, sent: bool, frame: &Value) {
+        let method = if sent {
+            "Network.webSocketFrameSent"
+        } else {
+            "Network.webSocketFrameReceived"
+        };
+        let params =
+            json!({"requestId": "WS", "response": {"opcode": 1, "payloadData": frame.to_string()}});
+        tap_event(life, method, params);
+    }
+
+    /// `underlying`'s Dec 24 view as the page subscribes it: a call's and a put's `Quote` and its `Underlying`, whose
+    /// row arrives.
+    fn chain_subscribed(life: &Life, underlying: &str) {
+        let (call, put) = (
+            format!(".{underlying}261224C500"),
+            format!(".{underlying}261224P500"),
+        );
+        let add = json!({"type": "FEED_SUBSCRIPTION", "channel": 3, "add": [
+            {"type": "Quote", "symbol": call}, {"type": "Quote", "symbol": put},
+            {"type": "Underlying", "symbol": underlying}]});
+        tap_frame(life, true, &add);
+        let row = json!({"eventType": "Underlying", "eventSymbol": underlying, "volatility": 0.2});
+        tap_frame(
+            life,
+            false,
+            &json!({"type": "FEED_DATA", "channel": 3, "data": [row]}),
+        );
+    }
+
+    /// The page answering each press of Dec 24's accordion (48) with the next of `underlyings`' view.
+    fn chain_feed(
+        life: &Arc<Life>,
+        log: &legend::tests::Log,
+        underlyings: &'static [&'static str],
+    ) {
+        let (life, log) = (life.clone(), log.clone());
+        tokio::spawn(async move {
+            let mut fed = 0;
+            loop {
+                sleep(Duration::from_millis(100)).await;
+                let opened = (legend::tests::of(&log, "DOM.getBoxModel").iter())
+                    .filter(|p| p["backendNodeId"] == 48)
+                    .count();
+                for underlying in &underlyings[fed..opened] {
+                    chain_subscribed(&life, underlying);
+                }
+                fed = opened;
+            }
+        });
+    }
+
+    /// Each press's backend and when it was sent.
+    fn chain_presses(log: &legend::tests::Log) -> Vec<(Instant, i64)> {
+        (log.lock().unwrap().iter())
+            .filter(|(_, m)| m["method"] == "DOM.getBoxModel")
+            .map(|(at, m)| (*at, m["params"]["backendNodeId"].as_i64().unwrap()))
+            .collect()
+    }
+
+    fn dec24() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, 24).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_chain_steer_is_confirmed_and_a_second_underlying_waits_for_it_and_the_gap() {
+        let (cdp, log) = legend::tests::rig(legend::tests::chain_steer("AAPL", None)).await;
+        let life = chain_life(cdp, true);
+        chain_feed(&life, &log, &["SPY", "QQQ"]);
+        let (shared, _dir) = window(&Arc::default());
+        sleep(Duration::from_secs(16)).await;
+        let p = Page {
+            cdp: &life.cdp,
+            session: "S1",
+        };
+        let mut last = None;
+        let spy = chain(&shared, &life, &p, "SPY", dec24(), &mut last).await;
+        assert_eq!(spy, Ok(Ok(true)));
+        let (spent, first) = (last.unwrap(), chain_presses(&log).len());
+        let qqq = chain(&shared, &life, &p, "QQQ", dec24(), &mut last).await;
+        assert_eq!(qqq, Ok(Ok(true)));
+        let presses = chain_presses(&log);
+        let ids: Vec<i64> = presses.iter().map(|(_, b)| *b).collect();
+        // Each: the chain's symbol button, Equities, the row, Dec 24.
+        assert_eq!(ids, [41, 93, 98, 48, 41, 93, 98, 48]);
+        assert!(
+            presses[first].0 >= spent + STEER_GAP,
+            "QQQ began after the gap"
+        );
+        let now = Instant::now();
+        let free = (0..20)
+            .take_while(|_| locked(&shared.budget).spend(now).is_ok())
+            .count();
+        assert_eq!(free, 18, "both spent from the chart's budget");
+        assert!(!locked(&shared.backs).back(now), "no steer-back");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_chain_steer_the_tap_never_confirms_is_a_miss_after_6_s() {
+        let (cdp, log) = legend::tests::rig(legend::tests::chain_steer("SPY", None)).await;
+        let life = chain_life(cdp, true);
+        let (shared, _dir) = window(&Arc::default());
+        sleep(Duration::from_secs(16)).await;
+        // An earlier view's subscriptions the page kept, and its Underlying row.
+        chain_subscribed(&life, "SPY");
+        sleep(Duration::from_secs(1)).await;
+        let p = Page {
+            cdp: &life.cdp,
+            session: "S1",
+        };
+        let started = Instant::now();
+        let r = chain(&shared, &life, &p, "SPY", dec24(), &mut None).await;
+        assert_eq!(r, Ok(Ok(false)));
+        assert!(started.elapsed() >= CONFIRM);
+        let ids: Vec<i64> = chain_presses(&log).iter().map(|(_, b)| *b).collect();
+        assert_eq!(ids, [48]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_capped_or_hidden_chain_steer_clicks_nothing_and_its_refusal_names_the_chain() {
+        let (cdp, log) = legend::tests::rig(legend::tests::chain_steer("AAPL", None)).await;
+        let life = chain_life(cdp, true);
+        let (shared, _dir) = window(&Arc::default());
+        sleep(Duration::from_secs(16)).await;
+        for _ in 0..20 {
+            locked(&shared.budget).spend(Instant::now()).unwrap();
+        }
+        let p = Page {
+            cdp: &life.cdp,
+            session: "S1",
+        };
+        let refused = chain(&shared, &life, &p, "SPY", dec24(), &mut None).await;
+        let refused = refused.unwrap().unwrap_err();
+        assert!(
+            refused.starts_with(
+                "Robinhood Legend switched symbols 20 times in a minute, Taji's cap; its chain can switch again in "
+            ),
+            "{refused}"
+        );
+        assert!(chain_presses(&log).is_empty());
+
+        let (cdp, log) = legend::tests::rig(legend::tests::chain_steer("AAPL", None)).await;
+        let life = chain_life(cdp, false);
+        let (shared, _dir) = window(&Arc::default());
+        let p = Page {
+            cdp: &life.cdp,
+            session: "S1",
+        };
+        let hidden = chain(&shared, &life, &p, "SPY", dec24(), &mut None).await;
+        assert_eq!(
+            hidden,
+            Ok(Err(
+                "Robinhood Legend is hidden and cannot switch symbols".into()
+            ))
+        );
+        assert!(chain_presses(&log).is_empty());
+    }
+
+    #[test]
+    fn a_chain_is_confirmed_by_its_underlyings_row_and_a_fresh_contract_of_its_expiry() {
+        let key = |kind, symbol: &str| (kind, symbol.to_string());
+        let subs = |rows: &[((Kind, String), u64)]| tap::Subscribed {
+            since: rows.iter().cloned().collect(),
+            last_row: rows.iter().cloned().collect(),
+        };
+        let underlying = key(Kind::Underlying, "SPY");
+        let call = key(Kind::Quote, ".SPY261224C500");
+        assert!(chain_confirmed(
+            &subs(&[(underlying.clone(), 5), (call.clone(), 10)]),
+            "SPY",
+            dec24(),
+            10
+        ));
+        assert!(
+            !chain_confirmed(&subs(&[(call.clone(), 10)]), "SPY", dec24(), 10),
+            "no Underlying row"
+        );
+        assert!(
+            !chain_confirmed(
+                &subs(&[(underlying.clone(), 5), (call.clone(), 9)]),
+                "SPY",
+                dec24(),
+                10
+            ),
+            "an earlier view's"
+        );
+        for other in [".SPY261221C500", ".SPYG261224C50", ".QQQ261224C500"] {
+            let rows = [(underlying.clone(), 5), (key(Kind::Quote, other), 10)];
+            assert!(
+                !chain_confirmed(&subs(&rows), "SPY", dec24(), 10),
+                "{other}"
+            );
+        }
+        let greeks = key(Kind::Greeks, ".SPY261224C500");
+        assert!(
+            !chain_confirmed(&subs(&[(underlying, 5), (greeks, 10)]), "SPY", dec24(), 10),
+            "a quote's"
         );
     }
 }
