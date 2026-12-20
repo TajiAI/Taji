@@ -135,11 +135,9 @@ impl Charts {
     /// else the live bars placed on it, and on chart 1 every tick and book hold.
     fn holds_of(&self, i: usize, holds: &ChartHolds) -> ChartHolds {
         if self.read == Some(i) {
-            // Chart 1's button shows its front contract whatever rides it, so a dated ask of it is still its main's.
             return ChartHolds {
                 bars: holds.reads.clone(),
                 implied: holds.implied.clone(),
-                front_contract: holds.front_contract.clone().filter(|_| i == 0),
                 ..ChartHolds::default()
             };
         }
@@ -158,13 +156,13 @@ impl Charts {
         }
     }
 
-    /// Every chart's refusals: chart 1's alone but for bars, and a full chart names its main only while no other
-    /// chart takes another.
+    /// Every chart's refusals: chart 1's alone but for bars, none of them while a read rides it, as a tick or book
+    /// hold moves the read off it; and a full chart names its main only while no other chart takes another.
     fn combined(&self) -> Vec<(DataProduct, String, Cause)> {
         let mut out = Vec::new();
         for (i, chart) in self.charts.iter().enumerate() {
             for (product, symbol, cause) in chart.refused() {
-                if i > 0 && product != DataProduct::Bars {
+                if (i > 0 || self.read == Some(0)) && product != DataProduct::Bars {
                     continue;
                 }
                 let cause = match cause {
@@ -459,6 +457,41 @@ mod tests {
         );
         assert_eq!(page.charts.wanted(1, day), day);
         assert!(page.charts.free());
+    }
+
+    /// A read on chart 1 refuses no tick or book hold: each moves the read off chart 1, so refusing one for the read's
+    /// main would keep the read there.
+    #[test]
+    fn a_read_on_chart_1_refuses_no_tick_or_book_hold() {
+        use crate::window::refusals::Refusals;
+
+        for (read, implied) in [("BTC/USD:CXBITS", false), ("SPY", true)] {
+            let mut page = Page::default();
+            let mut holds = ChartHolds::default();
+            match implied {
+                true => holds.implied = set(&[read]),
+                false => holds.reads = set(&[read]),
+            }
+            assert_eq!(page.settle(&holds, 0), [(0, Steer::Main(read.into()))]);
+            let r = Refusals::default();
+            r.chart(page.charts.refused());
+            for (product, symbol) in [
+                (DataProduct::Quotes, "/MES"),
+                (DataProduct::Depth, "/MES"),
+                (DataProduct::Depth, "ETH/USD:CXBITS"),
+            ] {
+                assert_eq!(r.why(product, symbol), None, "{read}: {product:?} {symbol}");
+            }
+            holds.future_depth = set(&["/MES"]);
+            assert_eq!(
+                page.settle(&holds, 1_000),
+                [
+                    (0, Steer::Main("/MES".into())),
+                    (1, Steer::Main(read.into()))
+                ],
+                "{read}"
+            );
+        }
     }
 
     /// A page whose build added no further chart has one: a live hold on it leaves no chart free for a read.

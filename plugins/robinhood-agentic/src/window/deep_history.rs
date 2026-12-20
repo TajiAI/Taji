@@ -47,10 +47,22 @@ async fn rig() -> Rig {
 
 /// [`rig`] with the chart's symbol button showing `shown`.
 pub(super) async fn rig_on(shown: &str) -> Rig {
+    rig_showing(shown, &[]).await
+}
+
+/// [`rig_on`] with each chart named in `intervals` shown on its interval as the window starts.
+async fn rig_showing(shown: &str, intervals: &[(&str, Interval)]) -> Rig {
     let chrome = Chrome::at(LAYOUT);
     *chrome.symbol.lock().unwrap() = shown.into();
     let (shared, dir) = window(&chrome);
     let legend = faked(&shared, Some(vec![tajis(TAJI)]));
+    for (chart, interval) in intervals {
+        legend
+            .shown
+            .lock()
+            .unwrap()
+            .insert((*chart).to_string(), *interval);
+    }
     keep_layout(&dir);
     start(&shared, &Arc::default());
     to_ready(&chrome).await;
@@ -139,6 +151,26 @@ pub(super) async fn live(stream: &WindowStream, item: &str) -> broadcast::Receiv
         .unwrap()
 }
 
+/// Each life reads its charts' intervals back rather than assume 1m: a chart an earlier life left on the hour is set
+/// to 1m, reloaded once and confirmed when a live 1m hold rides it, and nothing is written at ready.
+#[tokio::test(start_paused = true)]
+async fn a_chart_left_on_the_hour_is_read_back_and_set_to_1m_for_a_live_hold() {
+    let r = rig_showing("/MESH27", &[("chart-1", Interval::Hour)]).await;
+    assert_eq!(
+        *r.legend.set.lock().unwrap(),
+        [],
+        "nothing written at ready"
+    );
+    let _mes = live(&r.stream, MES).await;
+    until_reloads(&r.chrome, 2).await;
+    md_add(&r.chrome, MES_M);
+    sleep(Duration::from_secs(15)).await;
+    assert_eq!(intervals(r.legend), [Interval::OneMinute]);
+    assert_eq!(reloads(&r.chrome), 2, "the flow's, then 1m's");
+    assert_eq!(clicks(&r.chrome), 0);
+    assert!(r.shared.ready(), "{:?}", r.shared.down());
+}
+
 /// A free chart: the hour set through the MCP, one reload, read back, then answered from the hour's rows; no click,
 /// since the chart already showed `/MES`.
 #[tokio::test(start_paused = true)]
@@ -151,8 +183,8 @@ async fn a_free_chart_is_set_to_the_hour_reloaded_once_and_answered_from_its_row
     assert_eq!(times(answer), [3_600, 7_200, 10_800]);
     assert_eq!(
         intervals(r.legend),
-        [Interval::OneMinute, Interval::Hour],
-        "1m at ready, then the hour"
+        [Interval::Hour],
+        "none at ready, then the hour"
     );
     assert_eq!(reloads(&r.chrome), 2, "the flow's, then the hour's");
     assert_eq!(clicks(&r.chrome), 0);
@@ -377,17 +409,14 @@ async fn mid_read_reads_are_passed_over_and_the_hour_stays_until_a_1m_hold_needs
     assert_eq!(r.stream.reading(), None);
 
     sleep(Duration::from_secs(120)).await;
-    assert_eq!(intervals(r.legend), [Interval::OneMinute, Interval::Hour]);
+    assert_eq!(intervals(r.legend), [Interval::Hour]);
     assert_eq!(reloads(&r.chrome), 2, "no restore to 1m");
 
     let mut live = live(&r.stream, "continuous:@MES").await;
     until_reloads(&r.chrome, 3).await;
     md_add(&r.chrome, MES_M);
     poll(&r.chrome, 5).await;
-    assert_eq!(
-        intervals(r.legend),
-        [Interval::OneMinute, Interval::Hour, Interval::OneMinute]
-    );
+    assert_eq!(intervals(r.legend), [Interval::Hour, Interval::OneMinute]);
     assert!(r.shared.ready(), "{:?}", r.shared.down());
     md_row(&r.chrome, MES_M, 3 * HOUR_MS, BEGIN | END);
     md_row(&r.chrome, MES_M, 4 * HOUR_MS, 0);

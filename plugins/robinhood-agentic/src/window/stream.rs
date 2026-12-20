@@ -32,8 +32,8 @@
 //! Its deep store ([`WindowStream::load`], [`WindowStream::extend`]) keeps each series the page carries at a hub
 //! interval, held or not: the snapshot a reload sends and the live rows after it, [`DEEP_ROWS`] at most, which
 //! [`WindowStream::history`] answers a range of once the snapshot is whole. A history ask the store cannot answer yet
-//! is a bars need ([`WindowStream::need`]) a chart carries like a bars hold, kept [`HISTORY_KEPT`] past its answer
-//! so the live stream that follows finds it carried, and a read at its interval ([`WindowStream::read`]): a chart
+//! is a bars need ([`WindowStream::need`]) a chart carries like a bars hold, a future's or a pair's kept
+//! [`HISTORY_KEPT`] past its answer so the live stream that follows finds it carried, and a read at its interval ([`WindowStream::read`]): a chart
 //! has one interval, so a read at another than 1m takes a chart no live hold rides, refused while none is
 //! ([`WindowStream::free`]) and while a read at another such interval runs.
 
@@ -1096,7 +1096,8 @@ impl WindowStream {
     }
 
     /// `item`'s carried bars at `interval` as [`WindowStream::history`] answers them, awaited until `by`, its need
-    /// then kept [`HISTORY_KEPT`]; `None` once `by` passes first or the window goes down.
+    /// then kept [`HISTORY_KEPT`] where a live 1m hold may follow, a future's or a pair's, else ended: an equity's is
+    /// its implied volatility read alone; `None` once `by` passes first or the window goes down.
     pub(crate) async fn history_by(
         &self,
         item: &Subject,
@@ -1111,7 +1112,11 @@ impl WindowStream {
             loaded.as_mut().enable();
             if let Some(bars) = self.history(item, interval, from, to) {
                 if let Ok(symbol) = spell(item) {
-                    self.need(&symbol, interval, Instant::now() + HISTORY_KEPT, usize::MAX);
+                    if windowed(item) {
+                        self.need(&symbol, interval, Instant::now() + HISTORY_KEPT, usize::MAX);
+                    } else {
+                        locked(&self.0.needs).remove(&(symbol, interval));
+                    }
                 }
                 return Some(bars);
             }
