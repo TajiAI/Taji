@@ -1077,7 +1077,7 @@ impl Series {
             .filter(|open| *open < now);
         let provider = (self.stream)
             .or(self.upper.as_ref().and_then(|upper| upper.provider))
-            .filter(|provider| self.serves_base(*provider, now));
+            .filter(|provider| self.serves_base(*provider, open, now));
         let Some(open) = open else {
             self.minutes = Level::new(provider, self.base(), i64::MAX);
             return Vec::new();
@@ -1122,14 +1122,16 @@ impl Series {
         minutes
     }
 
-    /// Whether `provider` serves the history of the series' base tier.
-    fn serves_base(&self, provider: ProviderId, now: i64) -> bool {
+    /// Whether `provider` serves the history of the series' base tier from
+    /// `from`, its plan's depth reaching it.
+    fn serves_base(&self, provider: ProviderId, from: Option<i64>, now: i64) -> bool {
         let Some(class) = self.ask.symbol.class() else {
             return false;
         };
         let g = Get {
             timeframe: Some(self.base()),
             session: Some(self.read_session(self.base(), now)),
+            from,
             ..Get::new(DataProduct::Bars, vec![self.ask.symbol.clone()], now)
         };
         let pinned = Policy {
@@ -4300,6 +4302,27 @@ mod tests {
         assert_eq!(series.feed().map(Feed::provider), Some(window(false)));
         assert_eq!(times(&seed), minutes(T0 - 3_660, T0 - LATE));
         assert_eq!(series.minutes.provider, Some(taji_yahoo::provider()));
+    }
+
+    /// A stream whose plan's 1m depth stops short of the seed's session open
+    /// is not pinned as the seed: the minutes are read off Yahoo.
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_too_shallow_for_the_seed_is_not_pinned_as_it() {
+        let live = FakeStream::new();
+        let (hub, _tmp, _tape) = late_history(&live, 0, T0 - 3_660, true);
+        let bars = crate::hub::grants::ClassGrant {
+            products: [(DataProduct::Bars, Access::Realtime)].into(),
+            depth: Some(taji_brokerage::data_request::Depth::Since(T0 - 600)),
+            ..Default::default()
+        };
+        hub.seat_grants(window(true), [(InstrumentClass::Future, Some(bars))].into());
+        let mut series = hub.series(&mes(Timeframe::Daily, T0 - 10 * DAY), &Policy::default());
+        let SeriesEvent::History { minutes: seed, .. } = next(&mut series).await else {
+            panic!("no history first");
+        };
+        assert_eq!(series.feed().map(Feed::provider), Some(window(true)));
+        assert_eq!(series.minutes.provider, Some(taji_yahoo::provider()));
+        assert_eq!(times(&seed), minutes(T0 - 3_660, T0 - LATE));
     }
 
     /// AAPL's 1m series off TradeStation, which clips none of its bars,
