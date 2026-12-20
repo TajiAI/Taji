@@ -785,7 +785,8 @@ pub struct ProviderCap {
     )],
     /// Seconds short of now a bars read of a class ends, where the vendor
     /// refuses one closer or its bars are out that late; a class not here
-    /// runs to now.
+    /// runs to now. The hub holds the minute starting before it whole, so a
+    /// delay's clip is the delay plus a minute.
     pub clip_s: &'static [(InstrumentClass, i64)],
     /// Its bars state no corporate-action basis, so a series of it holds none
     /// rather than the one asked.
