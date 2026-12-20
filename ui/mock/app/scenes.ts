@@ -1117,10 +1117,10 @@ function shaderModule(product: { columns: { name: string; type: string; nullable
 }
 const PROFILE_MODULE = shaderModule(GEX_PLUGIN.products.find((one) => one.product === "taji-gex.strikes")!, layerDecl("taji-gex.profile").style ?? [], PROFILE_WGSL);
 
-/** A packed custom builder written out (what `ui/pack.ts` emits around `serveLayer`): `build`, a function's source, answers each input on the port the host posts with its build time, after `spinMs` of its own work.
+/** A packed custom builder written out (what `ui/pack.ts` emits around `serveLayer`): `build`, a function's source, answers each input on the port the host posts with `ms` as its build time: stated, not spent, as a scene's page measures no time on its held clock (`play.ts` `holdClock`).
  *  `SPAN` is four hours in ms: a rect starting before the first bar is dropped, so a rect starts no earlier than that before its row. */
-const builderScript = (build: string, spinMs = 0) =>
-  `(() => { const SPAN = 4 * 3600 * 1000; const build = ${build}; const heard = (e) => { if (e.source !== parent || e.data?.type !== "taji.layer" || !e.ports[0]) return; removeEventListener("message", heard); const port = e.ports[0]; port.onmessage = ({ data: { id, input } }) => { const start = performance.now(); while (performance.now() - start < ${spinMs}); const shapes = build(input); port.postMessage({ id, shapes, ms: performance.now() - start }); }; }; addEventListener("message", heard); })();`;
+const builderScript = (build: string, ms = 0) =>
+  `(() => { const SPAN = 4 * 3600 * 1000; const build = ${build}; const heard = (e) => { if (e.source !== parent || e.data?.type !== "taji.layer" || !e.ports[0]) return; removeEventListener("message", heard); const port = e.ports[0]; port.onmessage = ({ data: { id, input } }) => { port.postMessage({ id, shapes: build(input), ms: ${ms} }); }; }; addEventListener("message", heard); })();`;
 /** A stand-in for `ui/walk/frame/outsider/`: `heavy`, eight faint rects over the view under `heavy.wgsl`, which runs over the GPU budget; `slow`, a band at its row's price built in 80 ms.
  *  The frame's document and script load over HTTP, which the in-page mock kernel does not answer: a shot routes them from `OUTSIDER_TREE`. */
 const OUTSIDER_PLUGIN = {

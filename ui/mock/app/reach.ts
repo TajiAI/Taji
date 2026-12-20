@@ -458,8 +458,14 @@ async function sceneRows(browser: Browser, base: string, scene: Scene, gl = fals
     if (!WEBKIT) try {
       await bounded("axe", page.addScriptTag({ path: AXE }), SETTLE_MS);
       const found = await bounded("axe", page.evaluate(async ({ tags, held }) => {
-        const axe = (window as unknown as { axe: { run: (ctx: Document, o: unknown) => Promise<{ violations: { id: string; impact: string; nodes: { target: unknown[] }[] }[] }> } }).axe;
-        const result = await axe.run(document, { runOnly: { type: "tag", values: tags } });
+        const w = window as unknown as {
+          axe: { run: (ctx: Document, o: unknown) => Promise<{ violations: { id: string; impact: string; nodes: { target: unknown[] }[] }[] }> };
+          __pwClock: { builtins: Pick<Window, "setTimeout" | "clearTimeout"> };
+        };
+        // axe waits on timers of its own, which the page's held clock (`play.ts` `holdClock`) would never run: while it reads, they are the browser's.
+        const paged = { setTimeout: window.setTimeout, clearTimeout: window.clearTimeout };
+        Object.assign(window, { setTimeout: w.__pwClock.builtins.setTimeout, clearTimeout: w.__pwClock.builtins.clearTimeout });
+        const result = await w.axe.run(document, { runOnly: { type: "tag", values: tags } }).finally(() => Object.assign(window, paged));
         return result.violations
           .filter((v) => v.impact === "serious" || v.impact === "critical")
           .map((v): Violation => ({

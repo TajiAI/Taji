@@ -6,9 +6,9 @@
 //   bun run mock/frame/proof.ts
 import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type Frame, type Page } from "playwright-core";
-import { calmAnimations, pinHost, settledRows } from "../app/eidrows";
+import { calmAnimations, pinHost } from "../app/eidrows";
 import { serveProd } from "../app/prod";
-import { HANG_MS, loaded } from "../app/play";
+import { HANG_MS, loaded, settledRows } from "../app/play";
 import { NOW, SCENES } from "../app/scenes";
 import { ENTRIES } from "./vite.config";
 
@@ -78,7 +78,7 @@ async function inside(page: Page, selector: string): Promise<Frame> {
 async function dump(at: Frame): Promise<{ rows: string[]; aria: string }> {
   await at.waitForSelector('[data-eid="screener.row.TSLA"]');
   await at.evaluate(calmAnimations);
-  const rows = await at.evaluate(settledRows, { root: ROOT, tries: 20, gap: 500 });
+  const rows = await settledRows(at.page(), at, { root: ROOT, tries: 20, gap: 500 });
   return { rows: rows.map((row) => row.join("\t")), aria: await at.locator(ROOT).ariaSnapshot() };
 }
 

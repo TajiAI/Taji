@@ -5,9 +5,9 @@
 //   bun run mock/app/play.ts <scene>
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import type { Browser, BrowserContextOptions, FrameLocator, Locator, Page } from "playwright-core";
+import type { Browser, BrowserContextOptions, Frame, FrameLocator, Locator, Page, Request } from "playwright-core";
 import { bounded } from "./bounded";
-import { calmAnimations, pinHost } from "./eidrows";
+import { calmAnimations, pinHost, readRows } from "./eidrows";
 import { stallOf } from "./kernel";
 import { NOW, pointOf, SCENES, type Scene } from "./scenes";
 
@@ -16,13 +16,98 @@ export const HANG_MS = 60_000;
 // Every wait inside `play` has its own bound and its first refusal ends it: a play past this waits on a page that stopped answering.
 const PLAY_MS = 4 * HANG_MS;
 
+/** One step of a page's time, the unit each wait here counts in: the span a document stands unchanged to be quiet. */
+const STEP_MS = 600;
+/** The steps a wait takes before it is refused. */
+const STEPS = HANG_MS / STEP_MS;
+const FRAME_MS = 16;
+
+/** Each page whose clock is held, with its requests in flight. */
+const held = new WeakMap<Page, Set<Request>>();
+
+/**
+ * `page`'s clock installed at `now` (UTC s) and paused, before its first document: `Date`, `performance.now`, every timer and
+ * `requestAnimationFrame` stand still until `step` moves them, in every frame, so what a page's timer does (a notice closing
+ * after 6 s) comes after the same acts on any machine. Each later document starts at the time the steps have reached.
+ */
+export async function holdClock(page: Page, now: number): Promise<void> {
+  // Installed in the past: the pause jumps forward to `now`, and refuses a time the running clock has passed.
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(new Date(now * 1000));
+  const flying = new Set<Request>();
+  page.on("request", (one) => flying.add(one));
+  page.on("requestfinished", (one) => flying.delete(one));
+  page.on("requestfailed", (one) => flying.delete(one));
+  held.set(page, flying);
+}
+
+/**
+ * `ms` of `page`'s time: moved on a held clock, waited out on a free one (the film's own, a page with none). A held clock moves
+ * a frame at a time, and after each the browser's own work is waited for on real time, as no step moves it: every request the
+ * frame's timers sent has answered and the browser has drawn a frame since (its own `requestAnimationFrame`, kept by
+ * Playwright's clock as `__pwClock.builtins`). So what the network or a layout brings (a chunk, an image, a resize observed)
+ * lands in the frame that asked for it, whatever the machine's load, and the page's timers after it find the same page.
+ */
+export async function step(page: Page, ms = STEP_MS): Promise<void> {
+  const flying = held.get(page);
+  if (!flying) return void (await new Promise((done) => setTimeout(done, ms)));
+  for (let left = ms; left > 0; left -= FRAME_MS) {
+    await page.clock.runFor(Math.min(left, FRAME_MS));
+    await bounded("the step's requests", (async () => {
+      do {
+        while (flying.size) await new Promise((done) => setTimeout(done, 5));
+        await page.evaluate(() => new Promise<void>((done) => void (window as unknown as { __pwClock: { builtins: { requestAnimationFrame: typeof requestAnimationFrame } } }).__pwClock.builtins.requestAnimationFrame(() => done())));
+      } while (flying.size);
+    })(), HANG_MS).catch((e) => {
+      throw new Error(`${why(e)}: ${[...flying].map((one) => one.url()).join(" ")}`);
+    });
+  }
+}
+
+/** `met`, asked as the page stands and after each step of its time; refused as `what` after `STEPS`. */
+export async function until(page: Page, what: string, met: () => Promise<boolean>): Promise<void> {
+  for (let n = 0; !(await met()); n++) {
+    if (n === STEPS) throw new Error(`${what} after ${HANG_MS} ms of the page's time`);
+    await step(page);
+  }
+}
+
+/** `locator` matches, waited for on the page's time. */
+const there = async (page: Page, locator: Locator): Promise<Locator> => {
+  await until(page, `no ${locator}`, async () => (await locator.count()) > 0);
+  return locator;
+};
+
+/** The fonts in and two of the page's frames run. */
+export async function drawn(page: Page, at: Page | Frame = page): Promise<void> {
+  await at.evaluate(() => document.fonts.ready.then(() => {}));
+  await step(page, 2 * FRAME_MS);
+}
+
+/**
+ * One row per `[data-eid]` element of `at` (`eidrows.ts` `readRows`), settled: the fonts in, then the same rows three times,
+ * two of the page's frames before each and `gap` ms of real time between, which is the browser's to settle in (a late layout, a
+ * style still gliding on the compositor).
+ */
+export async function settledRows(page: Page, at: Page | Frame, o: { root: string | null; tries: number; gap: number; props?: boolean }): Promise<string[][]> {
+  await at.evaluate(() => void delete (window as unknown as { __rows?: string }).__rows);
+  for (let i = 0, agreed = 0; i <= o.tries; i++) {
+    if (i) await new Promise((done) => setTimeout(done, o.gap));
+    await drawn(page, at);
+    // Three equal reads: a page whose frames stall under load (a menu's check still gliding) agrees twice only by standing still.
+    agreed = (await at.evaluate(readRows, { root: o.root, props: o.props })) ? agreed + 1 : 0;
+    if (agreed === 2) return at.evaluate(() => JSON.parse((window as unknown as { __rows: string }).__rows) as string[][]);
+  }
+  throw new Error(`no three dumps ${o.gap} ms apart agreed in ${o.tries} tries`);
+}
+
 export const why = (e: unknown) => String(e instanceof Error ? e.message : e).replace(/\x1b\[[0-9;]*m/g, "").trim();
 
 /**
- * `scene` played on a fresh page of `browser` at `base`, its randoms seeded and its clock fixed at its `now`, as `reach.ts`
+ * `scene` played on a fresh page of `browser` at `base`, its randoms seeded and its clock held from its `now`, as `reach.ts`
  * and `still.ts` load it. `media` sets the page's preferences (default: motion reduced, as the eid dump's: `play` waits for
  * the page to stop changing, which a running animation never lets it). `settle` finishes the animations and lets the fonts
- * and two frames land; without it the page is returned the moment `play` does. `errors` are what the page raised on the way,
+ * and two frames land (`drawn`); without it the page is returned the moment `play` does. `errors` are what the page raised on the way,
  * and what `play` could not do, the page then read as it stands; the page keeps collecting them.
  */
 export async function openScene(
@@ -39,7 +124,7 @@ export async function openScene(
   try {
     await bounded("setup", (async () => {
       await (o.media ?? ((one: Page) => one.emulateMedia({ reducedMotion: "reduce" })))(page);
-      await page.clock.setFixedTime(new Date((scene.now ?? NOW) * 1000));
+      await holdClock(page, scene.now ?? NOW);
       await page.addInitScript(pinHost);
       // A recorded chat (`scene.recorded`) is a file the dev server serves from `mock/app/frames/`; the build has none of them.
       // Routed only where a scene has one: with any route on, a page holding the link sheet's frame never reports the network idle
@@ -54,7 +139,7 @@ export async function openScene(
     if (o.settle)
       await bounded("settle", (async () => {
         await page.evaluate(calmAnimations);
-        await page.evaluate(() => document.fonts.ready.then(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))));
+        await drawn(page);
       })(), HANG_MS);
     return { page, errors };
   } catch (e) {
@@ -82,23 +167,23 @@ export async function play(page: Page, scene: Scene, o: { states?: boolean } = {
   await quiet(page);
   // The page's last frame ages past the scene's silence; the link's once-a-second read says so (`Frame.tsx` `data-stale`) before the steps.
   if (scene.silent) {
-    // The link's first frame is heard before the jump: an empty page not yet booted is plotted and quiet, and a frame heard after the jump never ages on the fixed clock.
-    await page.locator(".frame:not([data-stale])").waitFor({ state: "attached" });
-    await page.clock.setFixedTime(new Date(((scene.now ?? NOW) + scene.silent) * 1000));
-    await page.locator(".frame[data-stale]").waitFor({ state: "attached" });
+    // The link's first frame is heard before the silence: an empty page not yet booted is plotted and quiet, and a frame heard after it has not aged.
+    await there(page, page.locator(".frame:not([data-stale])"));
+    await step(page, scene.silent * 1000);
+    await there(page, page.locator(".frame[data-stale]"));
   }
   if (scene.tab) {
     // Exactly named, else the first holding the name.
     const pick = (exact: boolean) => page.getByRole("tab", { name: scene.tab, exact });
     const tab = (await pick(true).count()) > 0 ? pick(true).first() : pick(false).first();
-    if ((await tab.getAttribute("aria-selected")) !== "true") await tab.click();
+    if ((await (await there(page, tab)).getAttribute("aria-selected")) !== "true") await tab.click();
   }
   // A double-click opens what the presses then act in (an indicator's settings, then its tab).
-  if (scene.dblclick) await page.locator(scene.dblclick).first().dblclick();
+  if (scene.dblclick) await (await there(page, page.locator(scene.dblclick).first())).dblclick();
   // The pointer rests first: the axis + is there only while it does, and a press on what shows only under it.
   const hoverAfterKey = scene.key && !scene.press?.length;
-  if (scene.hover && !hoverAfterKey) await page.locator(scene.hover).first().hover({ force: true });
-  if (scene.type) await page.locator(scene.type.selector).first().fill(scene.type.text);
+  if (scene.hover && !hoverAfterKey) await (await there(page, page.locator(scene.hover).first())).hover({ force: true });
+  if (scene.type) await (await there(page, page.locator(scene.type.selector).first())).fill(scene.type.text);
   for (const name of scene.press ?? []) {
     // What is open wins: a menu's or a list's item (a pane's own "Ladder" button is not the menu's item), then
     // the page, then the link sheet's frame (`kernel.ts` `sheetFrame`). Named exactly, else a word holding it (a menu item's name holds its description; the axis +'s price is
@@ -124,7 +209,7 @@ export async function play(page: Page, scene: Scene, o: { states?: boolean } = {
     const box = await target.boundingBox();
     await target.click();
     // A trigger's menu is open before the next press looks for its item: until then a button of that name elsewhere answers.
-    if (opens) await open.first().waitFor();
+    if (opens) await until(page, `no menu on ${name}`, () => open.first().isVisible());
     // The menu opened under the pointer: its item there takes the hover (and the highlight) on a move, which the browser
     // makes on its own at a time it chooses, so the pointer says it itself.
     if (opens && box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -133,7 +218,7 @@ export async function play(page: Page, scene: Scene, o: { states?: boolean } = {
     await quiet(page);
   }
   // What a press opened scrolls: a run's figure is there only once its row is pressed.
-  if (scene.scroll) await page.locator(scene.scroll.selector).first().evaluate((el, { left, top }) => el.scrollTo({ left, top }), scene.scroll);
+  if (scene.scroll) await (await there(page, page.locator(scene.scroll.selector).first())).evaluate((el, { left, top }) => el.scrollTo({ left, top }), scene.scroll);
   if (scene.move) await page.mouse.move(...scene.move);
   // A tab's or press's reads answer before a click lands on what they draw.
   if ((scene.tab || scene.press) && scene.click) {
@@ -173,11 +258,11 @@ export async function play(page: Page, scene: Scene, o: { states?: boolean } = {
     await loaded(page);
     await quiet(page);
   }
-  if (scene.hover && hoverAfterKey) await page.locator(scene.hover).first().hover({ force: true });
+  if (scene.hover && hoverAfterKey) await (await there(page, page.locator(scene.hover).first())).hover({ force: true });
   // Nothing hovered: the pointer rests on the viewport's empty foot; a held press (a drag never dropped) stays on its
   // button, so a row reads the pressed state under the pointer.
   if (!(scene.drag && !scene.drop)) await page.mouse.move(0, page.viewportSize()!.height - 1);
-  if (o.states && scene.hover && !scene.press) await page.locator(scene.hover).first().hover();
+  if (o.states && scene.hover && !scene.press) await (await there(page, page.locator(scene.hover).first())).hover();
   if (o.states && scene.move) await page.mouse.move(...scene.move, { steps: 4 });
   // What the steps asked of the kernel has answered and drawn: every image in, every chart answered, the page still.
   await loaded(page);
@@ -214,10 +299,10 @@ export const loaded = (page: Page) =>
     )
     .then(() => {});
 
-/** `find` matches in the page or in the link sheet's frame (a frame's locators cannot join the page's in one `or`); the failure is the page's, with its call log. */
+/** `find` matches in the page or in the link sheet's frame (a frame's locators cannot join the page's in one `or`); the failure names the page's. */
 async function somewhere(page: Page, find: (scope: Page | FrameLocator) => Locator): Promise<void> {
-  const waits = [page, page.frameLocator("iframe.mock-sheet")].map((scope) => find(scope).first().waitFor({ state: "attached" }));
-  await Promise.any(waits).catch((e: AggregateError) => Promise.reject(e.errors[0]));
+  const scopes = [page, page.frameLocator("iframe.mock-sheet")].map((scope) => find(scope));
+  await until(page, `no ${scopes[0]}`, async () => (await Promise.all(scopes.map((one) => one.count()))).some((n) => n > 0));
 }
 
 /** What `find` matches first in the page, else in the link sheet's frame (`kernel.ts` `sheetFrame`), waited for as a press is. */
@@ -236,8 +321,8 @@ const layoutHeld = (scene: Scene) =>
  * price ticks. A chart that answers with no bars (stalled, refused) is as settled as one that draws; refused by name after the hang guard.
  */
 const plotted = (page: Page, scene: Scene) =>
-  page
-    .waitForFunction(
+  until(page, "a chart had not answered", () =>
+    page.evaluate(
       (desk) => {
         // On the desk, the layout answers a beat after the load (a bare `.pane` stands in until it does), unless the scene holds it for good.
         if (desk && document.querySelector(".pane:not([data-kind])")) return false;
@@ -249,31 +334,27 @@ const plotted = (page: Page, scene: Scene) =>
         });
       },
       scene.url.includes("view=desk") && !layoutHeld(scene),
-      { timeout: HANG_MS },
-    )
-    .then(() => {});
+    ),
+  );
 
-/** The document has stopped changing for 600 ms (a mutation of any node or attribute restarts the count); refused by name after the hang guard. */
-export const quiet = (page: Page) =>
-  page
-    .evaluate(
-      ({ gap, limit }) =>
-        new Promise<void>((done, fail) => {
-          let timer = setTimeout(finish, gap);
-          const watch = new MutationObserver(() => {
-            clearTimeout(timer);
-            timer = setTimeout(finish, gap);
-          });
-          watch.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
-          const giveUp = setTimeout(() => (watch.disconnect(), clearTimeout(timer), fail(new Error(`the page kept changing for ${limit} ms`))), limit);
-          function finish() {
-            watch.disconnect();
-            clearTimeout(giveUp);
-            done();
-          }
-        }),
-      { gap: 600, limit: HANG_MS },
-    );
+/** The document stood unchanged through one step of the page's time (a mutation of any node or attribute is a change); refused by name after `STEPS`. */
+export async function quiet(page: Page): Promise<void> {
+  // Whether the document changed since this was last asked; the observer is the document's, so a new document starts its own.
+  const changed = () =>
+    page.evaluate(() => {
+      const w = window as unknown as { __changed?: boolean };
+      if (w.__changed === undefined) new MutationObserver(() => (w.__changed = true)).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+      const was = w.__changed === true;
+      w.__changed = false;
+      return was;
+    });
+  await changed();
+  for (let n = 0; n < STEPS; n++) {
+    await step(page);
+    if (!(await changed())) return;
+  }
+  throw new Error(`the page kept changing for ${HANG_MS} ms`);
+}
 
 if (import.meta.main) {
   const { chromium } = await import("playwright-core");
@@ -284,7 +365,7 @@ if (import.meta.main) {
   const browser = await chromium.launch({ channel: "chrome", headless: false });
   const page = await browser.newPage(screenOf(scene));
   page.setDefaultTimeout(HANG_MS);
-  await page.clock.setFixedTime(new Date((scene.now ?? NOW) * 1000));
+  await holdClock(page, scene.now ?? NOW);
   await page.goto(`${app.base}?scene=${scene.id}`, { waitUntil: "load", timeout: HANG_MS });
   await loaded(page);
   await play(page, scene, { states: true });

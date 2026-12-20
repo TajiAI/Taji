@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { pinHost } from "./eidrows";
-import { HANG_MS, loaded, play, quiet, screenOf } from "./play";
+import { HANG_MS, holdClock, loaded, play, quiet, screenOf, until } from "./play";
 import { serveProd } from "./prod";
 import { NOW, SCENES, type Scene } from "./scenes";
 
@@ -33,7 +33,7 @@ async function openScene(browser: Browser, base: string, id: string): Promise<Pa
     timezoneId: "America/Los_Angeles",
   });
   page.setDefaultTimeout(HANG_MS);
-  await page.clock.setFixedTime(new Date((scene.now ?? NOW) * 1000));
+  await holdClock(page, scene.now ?? NOW);
   await page.addInitScript(pinHost);
   await page.goto(`${base}?scene=${scene.id}`, { waitUntil: "load" });
   await loaded(page);
@@ -41,7 +41,7 @@ async function openScene(browser: Browser, base: string, id: string): Promise<Pa
   return page;
 }
 
-/** The page after its pending work has landed: the document's images in and its DOM still for 600 ms. */
+/** The page after its pending work has landed: the document's images in and its DOM still through a step of its time (`play.ts` `quiet`). */
 async function settle(page: Page): Promise<void> {
   await loaded(page);
   await quiet(page);
@@ -613,7 +613,7 @@ async function checkActivate(browser: Browser, base: string): Promise<Row[]> {
         document.querySelector<HTMLElement>('[data-eid="w.1.interval"]')?.focus();
       });
       await page.keyboard.press("Enter");
-      await page.locator('[data-eid="w.1.interval.menu"]').waitFor({ state: "visible" });
+      await until(page, "no interval menu", () => page.locator('[data-eid="w.1.interval.menu"]').isVisible());
       const hits: string[] = [];
       for (const k of ["ArrowDown", "ArrowDown", "ArrowUp"]) {
         await page.keyboard.press(k);

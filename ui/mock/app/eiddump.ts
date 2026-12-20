@@ -1,7 +1,7 @@
 // The DOM of every scene, one row per `[data-eid]` element (the fidelity check, diffed by
 // `eiddiff.sh`): on a production build in Chrome, one fresh page per scene at its own width and height, DPR 1, motion
-// reduced, Los Angeles time, the scene's clock and every random the page draws fixed (seeded); the scene played (`play.ts`), every animation finished (an
-// endless one paused at 0), then settled as `rootdump.ts` does: fonts ready, two frames, the same dump three times 500 ms apart.
+// reduced, Los Angeles time, the scene's clock held (`play.ts` `holdClock`) and every random the page draws fixed (seeded); the scene played (`play.ts`), every animation finished (an
+// endless one paused at 0), then settled (`play.ts` `settledRows`): fonts ready, two frames, the same dump three times 500 ms apart.
 //
 // Rows `scene path tag classes children sha256` (`eidrows.ts`), after a header: `path` is the eids from the root down joined
 // by `/`, a repeat of one `#k`; `classes` sorted; `children` the element children; `sha256` of every computed property, by
@@ -21,8 +21,8 @@ import { createHash } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { chromium, type Browser } from "playwright-core";
-import { calmAnimations, pinHost, settledRows } from "./eidrows";
-import { HANG_MS, loaded, play, screenOf } from "./play";
+import { calmAnimations, pinHost } from "./eidrows";
+import { HANG_MS, holdClock, loaded, play, screenOf, settledRows } from "./play";
 import { serveProd } from "./prod";
 import { NOW, SCENES, type Scene } from "./scenes";
 
@@ -49,14 +49,14 @@ async function dump(browser: Browser, base: string, scene: Scene): Promise<Dump>
   });
   page.setDefaultTimeout(HANG_MS);
   try {
-    await page.clock.setFixedTime(new Date((scene.now ?? NOW) * 1000));
-    // The clock is fixed; so is what the page reads off its host: a Mac platform, every random (a backup password, a row id).
+    await holdClock(page, scene.now ?? NOW);
+    // The clock is held; so is what the page reads off its host: a Mac platform, every random (a backup password, a row id).
     await page.addInitScript(pinHost);
     await page.goto(`${base}?scene=${scene.id}`, { waitUntil: "load" });
     await loaded(page);
     await play(page, scene, { states: true });
     await page.evaluate(calmAnimations);
-    const rows = await page.evaluate(settledRows, { root: null, tries: TRIES, gap: GAP_MS, props: PROPS });
+    const rows = await settledRows(page, page, { root: null, tries: TRIES, gap: GAP_MS, props: PROPS });
     // Written as each scene settles: a run's props are gigabytes before gzip.
     if (PROPS) writeFileSync(`${out}.props/${scene.id}.json.gz`, gzipSync(JSON.stringify(Object.fromEntries(rows.map((row) => [row[0], JSON.parse(row[5]!)])))));
     if (SHOTS) await page.screenshot({ path: `${out}.shots/${scene.id}.png` });
