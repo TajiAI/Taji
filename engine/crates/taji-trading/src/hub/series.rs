@@ -579,7 +579,7 @@ impl Series {
         let (start, mut segments) = (level.from, level.segments.clone());
         let share = self.hub.reach_share(level.provider, &self.ask.symbol);
         let mut last = Ok((Vec::new(), level.provider));
-        let mut landed = Vec::new();
+        let (mut landed, mut shown) = (Vec::new(), Vec::new());
         let chunks: Vec<_> = (starts.iter().enumerate())
             .map(|(k, &from)| {
                 let before = k.checked_sub(1).map_or(start, |n| starts[n].min(start));
@@ -594,6 +594,9 @@ impl Series {
                 (bars, provider)
             });
             landed.push((chunk.from, chunk.seams, got.is_ok()));
+            if let Ok((bars, _)) = &got {
+                shown.extend(bars.iter().map(|bar| bar.time));
+            }
             match got {
                 Ok((bars, provider)) if !ends => newer(bars, provider, &segments),
                 got => {
@@ -603,6 +606,7 @@ impl Series {
             }
         }
         drop(reads);
+        self.shown.extend(shown);
         let mut from = start;
         for (at, seams, applied) in landed {
             for (asked, why) in seams {
@@ -4399,6 +4403,31 @@ mod tests {
         assert_eq!(closes(&healed), minutes(hole.0, hole.1), "{healed:?}");
         assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
         assert_eq!(asked(&tape, hole), 1);
+    }
+
+    /// A hole stored as held that a scroll-back brings in is judged: the
+    /// scrolled bars count as shown.
+    #[tokio::test(start_paused = true)]
+    async fn a_hole_a_scroll_back_brings_in_is_found() {
+        let ts = taji_tradestation::provider();
+        let hole = (T0 - 3_000, T0 - 2_820);
+        let holed = Tape::of(hour().filter(|t| !(hole.0..hole.1).contains(t)));
+        let (hub, _tmp) = rig(ts, FakeStream::new(), &holed);
+        hub.clock_at(T0);
+        let read = (hub.series(&aapl_minutes(), &Policy::default()))
+            .read(Timeframe::OneMinute, T0 - 3_600, T0, &Policy::default())
+            .await;
+        assert!(read.is_ok(), "the store's read");
+        let ask = SeriesAsk {
+            from: T0 - 1_800,
+            ..aapl_minutes()
+        };
+        let mut series = hub.series(&ask, &Policy::default());
+        let first = next(&mut series).await;
+        assert!(matches!(first, SeriesEvent::History { .. }), "{first:?}");
+        let scrolled = series.scroll(T0 - 3_600, |_, _, _| {}).await;
+        assert!(scrolled.is_ok(), "{scrolled:?}");
+        assert_eq!(series.gaps(), [hole]);
     }
 
     /// Two re-dials within the delay: the spans meet, no minute vouched twice.

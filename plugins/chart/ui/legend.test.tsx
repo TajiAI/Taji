@@ -197,7 +197,7 @@ test("the card says the session's next event and the feed's lag and last tick; n
   const card = textOf(renderToStaticMarkup(<StatusCard sections={sections} />)).replace(/&#x27;/g, "'");
   expect(card).toBe(
     "Market openRegular trading hours. Post-market in 30 minutes." +
-      "DData is delayedAAPL data is delayed by 15 minutes because of Alpaca's Basic plan; a paid plan is as it happens. To get real-time data for AAPL, link a real-time source in Connections. Last update at Tue, Sep 29 · 3:30 PM ",
+      "Data is delayedAAPL data is delayed by 15 minutes because of Alpaca's Basic plan; a paid plan is as it happens. To get real-time data for AAPL, link a real-time source in Connections. Last update at Tue, Sep 29 · 3:30 PM ",
   );
   expect(legend("alpaca", "delayed", { delay: 900 }).markup).not.toContain("as of");
 });

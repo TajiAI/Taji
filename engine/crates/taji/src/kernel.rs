@@ -766,13 +766,19 @@ fn floor_gap() -> Option<crate::wire::FloorGap> {
 /// (`network`), with this binary as its canary (`taji __canary`), which reads
 /// itself to start. Run on its own thread and runtime: a source's first worker
 /// asks from inside the kernel's, and a quit shutting that one down would
-/// stop the gate's timers and reads while the worker waits here.
-fn canary_gate(state_dir: &std::path::Path, network: bool) -> taji_host::Gate {
+/// stop the gate's timers and reads while the worker waits here. `entered`
+/// is called on that thread as it begins.
+fn canary_gate(
+    state_dir: &std::path::Path,
+    network: bool,
+    entered: impl FnOnce() + Send,
+) -> taji_host::Gate {
     let exe = std::env::current_exe().map_err(|e| format!("no sandbox: this binary: {e}"))?;
     let canary = [exe.to_string_lossy().into_owned(), "__canary".into()];
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
+                entered();
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -1008,7 +1014,9 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
     let gate = {
         let state_dir = state_dir.clone();
         let kept: std::sync::Arc<[taji_host::sandbox::Kept; 2]> = std::sync::Arc::default();
-        move |network: bool| kept[usize::from(network)].get(|| canary_gate(&state_dir, network))
+        move |network: bool| {
+            kept[usize::from(network)].get(|| canary_gate(&state_dir, network, || {}))
+        }
     };
     registry.workers(std::sync::Arc::new(crate::python::Workers::new(
         python.clone(),
@@ -1502,6 +1510,8 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
     let studies = crate::study::runs::Runs::framing(changes.clone());
     let recorder =
         crate::recorder::Recorder::new(taji_types::clock::now(), recorded, changes.clone());
+    let loop_watch = telemetry::LoopWatch::default();
+    loop_watch.watch();
     let mut app = App {
         native,
         events: events_log,
@@ -1589,6 +1599,7 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
         link_wakes: (Instant::now(), 0),
         held: crate::wire::Held::default(),
         studies,
+        loop_watch,
     };
 
     app.indicators.set_subscriber(app.pipeline.subscriber());
@@ -2180,6 +2191,8 @@ struct App {
     held: crate::wire::Held<std::sync::mpsc::SyncSender<crate::wire::Reply>>,
     /// Every study run since boot, with its progress.
     studies: crate::study::runs::Runs,
+    /// The step this loop is in, for the watchdog `app` starts.
+    loop_watch: telemetry::LoopWatch,
 }
 
 impl App {
@@ -5793,9 +5806,16 @@ impl App {
     /// a wire request's path, a trading wake's held requests answered, else
     /// its variant.
     fn user_event(&mut self, event: UserEvent) {
-        // At the default log nothing is taken per event, not even the clock.
+        let path = match &event {
+            UserEvent::Wire { request, .. } => Some(request.path.as_str()),
+            _ => None,
+        };
+        self.loop_watch
+            .enter(event_kind(&event), path, Instant::now());
+        // At the default log the timing lines take nothing more per event.
         if !telemetry::timing_on() {
             self.handle_event(event);
+            self.loop_watch.leave();
             return;
         }
         let kind = event_kind(&event);
@@ -5806,6 +5826,7 @@ impl App {
         let held = self.held.waiting();
         let started = Instant::now();
         self.handle_event(event);
+        self.loop_watch.leave();
         let spent = started.elapsed();
         if spent <= telemetry::frame() {
             return;
@@ -6453,7 +6474,9 @@ impl App {
             self.user_event(event);
         }
         let turned = Instant::now();
+        self.loop_watch.enter("turn", None, turned);
         self.turn();
+        self.loop_watch.leave();
         if telemetry::timing_on() {
             log::debug!(
                 target: telemetry::TIMING,
@@ -9702,6 +9725,7 @@ impl App {
                 let trading = self.trading_node();
                 crate::report::write(
                     &taji_persist::state_dir(),
+                    taji_types::clock::system_now(),
                     &ask,
                     desk,
                     &self.linked(),
@@ -13259,6 +13283,7 @@ pub(crate) mod app_fixture {
             link_wakes: (Instant::now(), 0),
             held: crate::wire::Held::default(),
             studies,
+            loop_watch: crate::telemetry::LoopWatch::default(),
         };
         // As `run` seats it before any verb, so a plugin's `Native::hub` answers.
         app.native.seat_plane(app.trading.plane());
@@ -13717,10 +13742,10 @@ mod lane_tests {
             let _ = stream.read_to_string(&mut raw);
             let _ = status.send(raw.get(9..12).map(str::to_string));
         });
-        // The request is on its way once counted; misrouted it never is, and
-        // the one pass below leaves it behind the burst.
-        taji_types::testing::until("the request counted", || rig.app.users_pending());
-        std::thread::sleep(Duration::from_millis(20));
+        // Sent on the user lane beside the events' boot read of the link (it
+        // blocks on its answer, so no third); misrouted it never is, and the
+        // one pass below leaves it behind the burst.
+        taji_types::testing::until("both requests sent", || rig.app.wake.users_sent() == 2);
         assert!(rig.app.pass(&rig.events).is_none());
         let status = heard.recv_timeout(app_fixture::HANG);
         assert_eq!(status.ok().flatten().as_deref(), Some("200"));
@@ -21811,13 +21836,11 @@ mod heavy_canary_gate_tests {
             .build()
             .unwrap();
         let dir = state.path().to_path_buf();
-        let (asking, asked) = std::sync::mpsc::channel();
+        let (entering, entered) = std::sync::mpsc::channel();
         runtime.spawn(async move {
-            asking.send(()).unwrap();
-            let _ = super::canary_gate(&dir, true);
+            let _ = super::canary_gate(&dir, true, move || entering.send(()).unwrap());
         });
-        asked.recv().unwrap();
-        std::thread::sleep(Duration::from_millis(20));
+        entered.recv().unwrap();
         let quit = Instant::now();
         runtime.shutdown_timeout(Duration::from_secs(10));
         assert!(

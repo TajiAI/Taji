@@ -1,5 +1,5 @@
-// One still per scene, loaded as `reach.ts` loads it (`play.ts` `openScene`): settled, or `@<ms>` after `play` returns with
-// motion on, so an animation is caught mid-flight. Each scene's page error or `console.error` prints; any makes the exit non-zero.
+// One still per scene, loaded as `reach.ts` loads it (`play.ts` `openScene`): settled, or `@<ms>` of the page's time (`play.ts`
+// `step`, a frame of real time to each of the page's) after `play` returns with motion on, so an animation is caught mid-flight. Each scene's page error or `console.error` prints; any makes the exit non-zero.
 //
 //   bun run mock/app/still.ts <out dir> <scene>[@<ms>] … [--bare] [--eid <eid>] [--scale 1|2] [--size 1440x900]
 //
@@ -7,7 +7,7 @@
 //   --eid    only the first `[data-eid="<eid>"]`, not the viewport
 import { mkdirSync } from "node:fs";
 import { chromium } from "playwright-core";
-import { openScene, why } from "./play";
+import { openScene, step, why } from "./play";
 import { PACKED } from "./packed";
 import { serveProd } from "./prod";
 import { SCENES } from "./scenes";
@@ -38,7 +38,7 @@ try {
     const path = `${out}/${name}.png`;
     try {
       const { page, errors } = await openScene(browser, base, scene, { scale, settle: ms === null, ...(ms !== null && { media: async () => {} }) });
-      if (ms) await page.waitForTimeout(ms);
+      if (ms) await step(page, ms);
       if (bare) await page.addStyleTag({ content: ".film-layer { display: none !important; }" });
       await (eid ? page.locator(`[data-eid="${eid}"]`).first().screenshot({ path }) : page.screenshot({ path }));
       await page.close();

@@ -29,6 +29,7 @@ pub(super) fn route(agent: &Agent, request: &Request) -> Option<Reply> {
         ("POST", "/verb/agent/delete") => asked(request, |body| agent.delete(body)),
         ("POST", "/verb/agent/pin") => asked(request, |body| agent.pin(body)),
         ("POST", "/verb/agent/move") => asked(request, |body| agent.move_chat(body)),
+        ("POST", "/verb/agent/sign_in") => asked(request, |body| agent.sign_in(body)),
         _ => return None,
     })
 }

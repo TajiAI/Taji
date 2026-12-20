@@ -19,7 +19,10 @@
 # ty, tsc, Biome) is 422 `check` with the finding at its file and line, storing nothing; after every write, the state dir
 # holds neither checkers' environment, so a write declaring no package used no registry. It prints the first write's
 # seconds in each language, which lay the backend's packages, and the state dir's size after. Where it does
-# not: each write is 500 `checker` with the probe's sentence, the sandbox gate's (P2). The kernel is stopped by its PID.
+# not: each write is 500 `checker` with the probe's sentence, the sandbox gate's (P2). Under Windows' process container,
+# which runs no Bun plugin (#56), the TypeScript rows hold the refusal: `taji plugin check` does not start the plugin and
+# says why, each TypeScript write is 409 `manifest` with the sentence and stores nothing, and tsc and Biome refuse a
+# pane's `ui/plugin.tsx`, the one TypeScript a write there checks. The kernel is stopped by its PID.
 # A CI job names the leg its runner must take, so a sandbox that stops admitting cannot pass on the refusal:
 # `WRITTEN_GATE_SANDBOX=required` fails the refusal leg, `refused` the writing one; unset, either passes.
 #   bash engine/crates/taji/scripts/written_gate.sh <staged dir or Taji.app>
@@ -283,6 +286,17 @@ if refused:
               f"{language} write refused with the sandbox gate's sentence: {code} {body}")
     sys.exit(said["failed"])
 check(probe.get("enabled") and probe.get("sandbox"), f"gateprobe runs in the sandbox: {probe}")
+# Windows' process container runs no Bun plugin (#56): there each TypeScript backend's refusal is the row.
+no_bun = probe.get("sandbox") == "processcontainer"
+NO_TS = ("[process.bun]: Windows' process isolation runs no TypeScript backend (oven-sh/bun#48581), "
+         "so write it on Python: `run = [\"main.py\"]` and `[process.python]`")
+
+def unhosted(id, files):
+    code, body = write(id, files)
+    check((code, body.get("error"), body.get("reason")) == (409, "manifest", NO_TS),
+          f"TypeScript write of {id} refused with the container's sentence: {code} {body}")
+    code, _, _ = ask("GET", f"/read/plugins/{id}/versions")
+    check(code == 404, f"{id} stored nothing: versions {code}")
 
 # A TypeScript plugin with no packages, on the package's Bun and taji-process.js: its log is kept, where a write's is not.
 dev = os.path.join(scratch, "gatetsdev")
@@ -303,7 +317,11 @@ steps = [l for l in ran.stdout.splitlines() if l.split(" ", 1)[0] in ("PASS", "F
 hello = any(l.startswith("PASS hello") for l in steps)
 logs = "" if hello else "".join(f"\n--- {at}\n" + open(at, errors="replace").read()[-4000:]
                                 for at in glob.glob(os.path.join(dev, "target", "check", "**", "log"), recursive=True))
-check(hello, f"taji plugin check starts a TypeScript plugin under the sandbox: {steps or ran.stderr[-2000:]}{logs}")
+if no_bun:
+    check(any(l.startswith("FAIL hello: not started: ") and "runs no Bun" in l for l in steps),
+          f"taji plugin check starts no TypeScript plugin under the container, and says why: {steps or ran.stderr[-2000:]}")
+else:
+    check(hello, f"taji plugin check starts a TypeScript plugin under the sandbox: {steps or ran.stderr[-2000:]}{logs}")
 
 START = 1_700_000_000
 
@@ -320,6 +338,9 @@ def served(id):
     return code, [(r["ts_utc"], r["average"], r["version"]) for r in rows], raw
 
 for language, id, files, lock in good:
+    if no_bun and language == "TypeScript":
+        unhosted(id, files)
+        continue
     t0 = time.monotonic()
     code, body = write(id, files)
     seconds = time.monotonic() - t0
@@ -337,6 +358,9 @@ for language, id, files, lock in good:
 
 for language, id, files in [("Python", "gatepychild", python("gatepychild", GATEPYCHILD)),
                             ("TypeScript", "gatetschild", typescript("gatetschild", GATETSCHILD))]:
+    if no_bun and language == "TypeScript":
+        unhosted(id, files)
+        continue
     code, body = write(id, files)
     answer = {k: body.get(k) for k in ("name", "version", "seated")}
     check(code == 200 and answer == {"name": f"{id}@1", "version": 1, "seated": 1},
@@ -345,23 +369,26 @@ for language, id, files in [("Python", "gatepychild", python("gatepychild", GATE
     check(got == [(START, 42.0, "1")], f"get/{id}.average serves its child's 42: {code} {got or raw[:200]}")
 
 # A pane-only plugin: no process, so no packages; its frame document names the entry module the kernel transformed.
-PANE = [{"path": "taji-plugin.toml", "text": """id = "gatepane"
+def pane(id, after=""):
+    """A pane-only plugin's files, `after` ending its entry."""
+    return [{"path": "taji-plugin.toml", "text": f"""id = "{id}"
 name = "Gate pane"
 version = "0.1.0"
 taji = ">=0.4, <0.5"
 
 [[ui.panes]]
-kind = "gatepane.board"
+kind = "{id}.board"
 label = "Board"
-"""}, {"path": "ui/plugin.tsx", "text": """import { definePlugin, type PaneProps } from "@taji/plugin";
+"""}, {"path": "ui/plugin.tsx", "text": f"""import {{ definePlugin, type PaneProps }} from "@taji/plugin";
 
-function Board(p: PaneProps) {
-  return <p>{p.place}</p>;
-}
+function Board(p: PaneProps) {{
+  return <p>{{p.place}}</p>;
+}}
 
-export default definePlugin({ id: "gatepane", panes: [{ kind: "gatepane.board", label: "Board", Body: Board }] });
-"""}]
-code, body = write("gatepane", PANE)
+export default definePlugin({{ id: "{id}", panes: [{{ kind: "{id}.board", label: "Board", Body: Board }}] }});
+{after}"""}]
+
+code, body = write("gatepane", pane("gatepane"))
 answer = {k: body.get(k) for k in ("name", "version", "seated")}
 check(code == 200 and answer == {"name": "gatepane@1", "version": 1, "seated": 1},
       f"pane write of gatepane: {code} {answer if code == 200 else body}")
@@ -379,6 +406,13 @@ failing = [
     ("Biome", "gatebiome", typescript("gatebiome", "let a = 1;\na = a;\nconsole.log(a);\n"),
      ("main.ts", 2, "lint/correctness/noSelfAssign")),
 ]
+if no_bun:
+    # No TypeScript backend is written there, so tsc and Biome are shown on a pane's entry, after its seven lines.
+    failing[2:] = [
+        ("tsc", "gatetsc", pane("gatetsc", "const n: number = \"a\";\nconsole.log(n);\n"), ("ui/plugin.tsx", 8, "TS2322")),
+        ("Biome", "gatebiome", pane("gatebiome", "let a = 1;\na = a;\nconsole.log(a);\n"),
+         ("ui/plugin.tsx", 9, "lint/correctness/noSelfAssign")),
+    ]
 for checker, id, files, (file, line, rule) in failing:
     code, body = write(id, files)
     found = (body.get("report") or {}).get("diagnostics", [])

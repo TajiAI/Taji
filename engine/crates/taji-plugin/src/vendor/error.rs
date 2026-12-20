@@ -8,6 +8,10 @@ pub enum VendorError {
     /// A live pin refused; the sentence says which.
     #[error("refusing: {0}")]
     LivePin(String),
+    /// The venue refused the stored sign-in (a 401, a refresh refused as
+    /// spent), in its words: only a new sign-in repairs it.
+    #[error("auth failed: {0}")]
+    SignIn(String),
     /// The vault holds no credential for the arm.
     #[error("no credential for this arm is stored in the secure vault")]
     NoStoredCredentials,
@@ -102,3 +106,6 @@ pub fn vendor_error(e: taji_brokerage::error::BrokerageError) -> VendorError {
         e => VendorError::Vendor(e.to_string()),
     }
 }
+
+/// The kernel's sentence for a stored sign-in the vendor refused, `{title}` the vendor's name.
+pub const SIGN_IN_EXPIRED: &str = "Your {title} sign-in expired. Sign in again.";

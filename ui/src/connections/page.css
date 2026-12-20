@@ -151,6 +151,7 @@
 :is(.connections,.first-accounts,.brokerage-pick) .cx-logo img{max-width:20px;max-height:20px;object-fit:contain}
 /* AppMark.tsx: an agent app Taji has no mark for, its initial; the first run draws it too */
 .app-mono{display:grid;place-items:center;width:100%;height:100%;border-radius:var(--r-chip);background:var(--tag);color:var(--ink-2);font:600 var(--fs-micro)/1 var(--sans)}
+.app-mono::before{content:attr(data-initial);content:attr(data-initial) / ""}
 @media (forced-colors:active){.app-mono{outline:1px solid CanvasText;outline-offset:-1px}}
 /* AgentApps.tsx' More apps menu: an item's mark */
 .app-item-mark{display:grid;place-items:center;width:16px;height:16px;flex:none}
@@ -180,9 +181,9 @@
 :is(.connections,.first-accounts,.brokerage-pick) .cx-off{font-size:var(--fs-table-2);color:var(--ink-2)}
 .acc-chip{display:inline-flex;align-items:center;min-height:19px;padding:0 6px;border-radius:var(--r-chip);background:var(--tag);color:var(--ink-2);font-size:var(--fs-micro);font-weight:500}
 .acc-chip.live{background:var(--tag-live);color:var(--money)}
-/* Market data's free line under its rows, and its quiet Show */
+/* Market data's free line under its rows, and its quiet Show, a 24px target (WCAG 2.5.8) */
 .connections .cx-free{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-12);margin:0;padding-top:var(--sp-12);border-top:1px solid var(--line);font-size:var(--fs-table-2);color:var(--ink-2)}
-.connections .cx-show{flex:none;font:inherit;color:var(--ink-2)}
+.connections .cx-show{flex:none;min-height:24px;font:inherit;color:var(--ink-2)}
 /* AgentApps.tsx' More apps line stays one line: the names give way to an ellipsis, "and K more" and the act never */
 .connections .cx-names{display:flex;min-width:0;white-space:nowrap}
 .connections .cx-names>:first-child{overflow:hidden;text-overflow:ellipsis}

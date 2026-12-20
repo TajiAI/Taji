@@ -842,7 +842,7 @@ impl TradingRoot {
         )
         .await
         .map_err(|_| late("bind"))?
-        .map_err(|e| format!("bind: {}", bind_reason(e.error())))?;
+        .map_err(|e| format!("bind: {}", bind_reason(venue, e.error())))?;
         let refused = |e| format!("reconcile: {}", stadium::StadiumError::from_venue(e));
         let reads_answered = async {
             ops.orders_since(SESSION_TOKEN, account, jiff::Timestamp::UNIX_EPOCH)
@@ -2373,11 +2373,11 @@ async fn build_brokers(config: &TradingConfig, hub: &Arc<Hub>) -> Result<BrokerS
                     &account.tail,
                 )
                 .await;
-                (account, built, started.elapsed())
+                (account, venue, built, started.elapsed())
             }),
         }
     }
-    for (account, built, took) in futures_util::future::join_all(venues).await {
+    for (account, venue, built, took) in futures_util::future::join_all(venues).await {
         match built {
             Ok((ops, reads, wake)) => {
                 log::info!(
@@ -2395,7 +2395,7 @@ async fn build_brokers(config: &TradingConfig, hub: &Arc<Hub>) -> Result<BrokerS
                 if matches!(e, BindError::Later(_)) {
                     retryable.insert(account.account.clone());
                 }
-                let why = bind_reason(e.error());
+                let why = bind_reason(venue, e.error());
                 log::warn!(
                     "account {} binds nothing after {} ms: {why}",
                     account.account,
@@ -2411,10 +2411,15 @@ async fn build_brokers(config: &TradingConfig, hub: &Arc<Hub>) -> Result<BrokerS
 /// How long a probe waits on its arm and its two reads before it fails.
 const PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Why an arm would not bind, as `unbound` says it after `bind: `.
-fn bind_reason(e: VendorError) -> String {
+/// Why `venue`'s arm would not bind, as `unbound` says it after `bind: `.
+fn bind_reason(venue: taji_types::Venue, e: VendorError) -> String {
     match e {
         VendorError::Config(why) => why,
+        VendorError::SignIn(why) => {
+            log::warn!("{} refused the stored sign-in: {why}", venue.wire());
+            taji_plugin::vendor::SIGN_IN_EXPIRED
+                .replace("{title}", crate::venues::facts(venue).name)
+        }
         e => e.to_string(),
     }
 }

@@ -70,6 +70,35 @@ pub fn set_cache(dir: PathBuf, packaged: Option<PathBuf>, seal: Seal) {
     });
 }
 
+/// `source` compiled by the bundle `bundle` (a `taji-rustc/` whose `bin/rustc` runs on this host) and written in
+/// `out` as the cache holds it, under the name a kernel beside that bundle's `taji/` looks it up by on any OS: how
+/// `stage.sh` lays a package's `indicators/` where it cannot run the package's kernel.
+///
+/// # Errors
+/// The bundle's id unread, rustc's first error, or the module not written.
+pub fn lay(bundle: &Path, source: &str, out: &Path) -> Result<(), String> {
+    // rustc runs in its build directory, where a relative bundle names nothing.
+    let bundle = std::path::absolute(bundle).map_err(|e| format!("{}: {e}", bundle.display()))?;
+    let toolchain = || rustc::Toolchain::of(&bundle);
+    let disk = Disk {
+        dir: out.to_path_buf(),
+        seal: Box::new(|_| None),
+        packaged: None,
+    };
+    let cache = Cache {
+        disk: &disk,
+        id: Some(toolchain().bundle_id()?),
+    };
+    let wasm = rustc::compile_by(source, || Ok(toolchain()))
+        .map_err(|d| d.first().map_or_else(String::new, |d| d.message.clone()))?;
+    let path = cache.wasm(source).expect("an id");
+    cache.put(&path, &wasm);
+    match cache.read(&path) {
+        Some(_) => Ok(()),
+        None => Err(format!("{}: not written", path.display())),
+    }
+}
+
 /// Where a compile makes its directory: beside the process's cache, `None` with none set.
 pub(crate) fn builds() -> Option<PathBuf> {
     Some(CACHE.get()?.dir.parent()?.to_path_buf())
@@ -943,6 +972,22 @@ mod heavy_tests {
         let lane = beside(&looked, &laid);
         let name = lane.cache().unwrap().name(&source).unwrap();
         assert_eq!(wasm.file_name().unwrap().to_str(), Some(name.as_str()));
+    }
+
+    /// What `lay` writes from a bundle, a cross stage's way, is what a kernel beside that bundle reads in its package
+    /// without running rustc.
+    #[test]
+    fn a_laid_module_is_read_from_the_package_without_rustc() {
+        let laid = Dir::new("lay");
+        let source = own("lay");
+        let rustc = format!("taji-rustc/bin/rustc{}", std::env::consts::EXE_SUFFIX);
+        let bundle = taji_bun::beside(&rustc).unwrap();
+        crate::lay(bundle.ancestors().nth(2).unwrap(), &source, &laid.0).unwrap();
+        laid.one(".wasm");
+        let own = Dir::new("lay-own");
+        let before = compiles();
+        beside(&own, &laid).compile(&source).unwrap();
+        assert_eq!(compiles().0, before.0, "rustc ran");
     }
 
     /// An empty cache beside a package holding the module runs no rustc and writes nothing in the package.

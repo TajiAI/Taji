@@ -365,6 +365,9 @@ pub struct Wake {
     events: mpsc::Sender<UserEvent>,
     users: mpsc::Sender<UserEvent>,
     asked: Arc<AtomicUsize>,
+    /// User events on the user lane, counted once sent ([`Wake::users_sent`]).
+    #[cfg(test)]
+    sent: Arc<AtomicUsize>,
 }
 
 impl Wake {
@@ -378,10 +381,19 @@ impl Wake {
                 // Counted before it is sent, so a count of 0 never hides one.
                 self.asked.fetch_add(1, Ordering::SeqCst);
                 self.users.send(event).map_err(Box::new)?;
+                #[cfg(test)]
+                self.sent.fetch_add(1, Ordering::SeqCst);
                 // Always sent: the loop may sleep past a user event served early.
                 self.events.send(UserEvent::Asked).map_err(Box::new)
             }
         }
+    }
+
+    /// How many user events were ever sent on the user lane: `asked` is counted before
+    /// the send, so it alone does not say the loop can take one yet.
+    #[cfg(test)]
+    pub fn users_sent(&self) -> usize {
+        self.sent.load(Ordering::SeqCst)
     }
 }
 
@@ -402,6 +414,8 @@ pub fn wake_lanes() -> (Wake, Lanes) {
             events: events_tx,
             users: users_tx,
             asked: asked.clone(),
+            #[cfg(test)]
+            sent: Arc::default(),
         },
         Lanes {
             events,
@@ -2124,8 +2138,8 @@ fn bucket(tf: Timeframe, time: i64, item: &Subject, session: EquitySession) -> O
 /// session that cuts it short, or once a later bucket began; a daily one
 /// only past its [`hub::session_end`], where a late or filled minute re-folds
 /// a day the minutes built, never a vendor's day ([`Fold::rebase`]); a weekly
-/// or monthly bar never is, the next period's first bar closing it in the
-/// engine. A
+/// or monthly bar only once a later period began, the next period's first bar
+/// closing it in the engine. A
 /// closed minute of an older bucket, late or a fill's, re-folds that bucket;
 /// a forming one there is no news, nor intraday any before the history's last
 /// bar.
@@ -2172,13 +2186,19 @@ fn step(
         if past && (!closed || !fold.buckets.contains_key(&at) || fold.given.contains(&at)) {
             continue;
         }
-        let older = fold
-            .buckets
-            .last_key_value()
-            .is_some_and(|(&newest, _)| at < newest);
-        if older && !closed {
+        let newest = fold.buckets.last_key_value().map(|(&newest, _)| newest);
+        if newest.is_some_and(|newest| at < newest) && !closed {
             continue;
         }
+        // Above daily a bucket is a day: a fill into the forming period's is not final.
+        let period = |at: i64| {
+            if tf.is_intraday() || tf == Timeframe::Daily {
+                at
+            } else {
+                bar_start(at, tf)
+            }
+        };
+        let older = newest.is_some_and(|newest| period(at) < period(newest));
         let ends = tf.is_intraday() && {
             let close = item
                 .class()
@@ -4015,6 +4035,36 @@ pub(crate) mod static_pipeline_tests {
             assert_eq!(
                 out,
                 [(folded(period, &[live[0], live[1], fill]), true)],
+                "{tf:?}"
+            );
+        }
+    }
+
+    /// A fill minute into an earlier day of the week or month still forming
+    /// re-folds it, not final.
+    #[test]
+    fn a_fill_into_the_forming_week_or_month_is_not_final() {
+        let aapl = crate::it("equity:AAPL");
+        let day = |days: i64, close: f64| minute(RTH_OPEN + days * 86_400, close, close);
+        for tf in [Timeframe::Weekly, Timeframe::Monthly] {
+            let mut fold = on(EquitySession::Regular);
+            // Monday 09-21 and Wednesday 09-23, then the Tuesday between.
+            let live = [day(-3, 7.0), day(-1, 4.0)];
+            for row in live {
+                let _ = step(tf, &mut fold, vec![FeedEvent::closed(row)], &aapl, row.time);
+            }
+            let fill = day(-2, 9.0);
+            let out = step(
+                tf,
+                &mut fold,
+                vec![FeedEvent::closed(fill)],
+                &aapl,
+                live[1].time + 60,
+            );
+            let period = bar_start(RTH_OPEN, tf);
+            assert_eq!(
+                out,
+                [(folded(period, &[live[0], live[1], fill]), false)],
                 "{tf:?}"
             );
         }

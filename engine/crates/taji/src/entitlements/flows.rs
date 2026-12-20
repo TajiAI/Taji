@@ -463,11 +463,7 @@ const WORDS: &[(&str, &str, &str)] = &[
     ),
     ("denied", "sign_in", "The sign-in was declined."),
     ("denied", "type", "{title} refused the login."),
-    (
-        "expired",
-        "sign_in",
-        "Your {title} sign-in expired. Sign in again.",
-    ),
+    ("expired", "sign_in", taji_plugin::vendor::SIGN_IN_EXPIRED),
     (
         "unreachable",
         "last",

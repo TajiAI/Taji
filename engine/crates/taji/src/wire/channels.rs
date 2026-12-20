@@ -457,6 +457,8 @@ pub struct Channels {
     /// Each arm's turn: an unlink holds it until its arm's session ended, so
     /// no link starts a second one meanwhile.
     turns: HashMap<&'static str, Mutex<()>>,
+    /// The callers waiting on a turn.
+    waiting: AtomicU64,
     /// Inbounds the owner rule dropped.
     dropped: AtomicU64,
 }
@@ -508,6 +510,7 @@ impl Channels {
             changes,
             held: Mutex::new(held),
             turns,
+            waiting: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
         })
     }
@@ -532,7 +535,10 @@ impl Channels {
     }
 
     fn turn(&self, id: &str) -> std::sync::MutexGuard<'_, ()> {
-        self.turns[id].lock().expect("never poisoned")
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let turn = self.turns[id].lock().expect("never poisoned");
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        turn
     }
 
     fn arm(&self, id: &str) -> Option<&Arc<dyn Arm>> {
@@ -3716,8 +3722,9 @@ mod tests {
             outcome: Ok(()),
         });
         let (linker, linked) = spawn_link(&rig, "chat");
-        // Blocked on the arm's turn, which nothing marks: a link that did not wait would have linked by now.
-        std::thread::sleep(Duration::from_millis(100));
+        until("the link waits its turn", || {
+            rig.channels.waiting.load(Ordering::SeqCst) == 1
+        });
         assert!(rig.fakes[0].linked_with.lock().unwrap().is_empty());
         release.send(()).unwrap();
         assert_eq!(unlinked.recv_timeout(HANG).unwrap().0, 200);

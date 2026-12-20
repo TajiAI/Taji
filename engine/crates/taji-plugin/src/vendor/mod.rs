@@ -54,7 +54,7 @@ pub use data::{
     CHECK_TIMEOUT, ClassGrant, Day, Env, Hotlist, KeyVerdict, Native, Pair, ProductKey, Pulled,
     Span, TickAsk, TickEvent, Unit, assert_fills, strike_inside,
 };
-pub use error::{VendorError, vendor_error};
+pub use error::{SIGN_IN_EXPIRED, VendorError, vendor_error};
 pub use gate::{Gate, READ, Read, SOCKETS, deadline, first_page, within};
 pub use order_event::{OrderAction, OrderEvent};
 pub use tape::{TickRx, TickTx, WeakTickTx, tick_channel};
