@@ -4245,6 +4245,7 @@ impl Hub {
             upstream,
             delivered,
             cut,
+            routed: None,
         })
     }
 
@@ -5809,7 +5810,25 @@ fn spawn_relay(
                         Some(held) => held.dial(&delivered, dialing),
                         None => delivered.dial(dialing),
                     };
-                    let relay = |item| {
+                    let relay = |item: Subject| {
+                        // Read as the source reads its history's refusals: its plan's is
+                        // learned and passed over; any other lapses, a source not ready
+                        // (`NoSource`) included.
+                        let refused = {
+                            let (hub, item) = (hub.clone(), item.clone());
+                            move |e: taji_brokerage::BrokerageError| {
+                                let words = format!("subscribe_bars({timeframe}) for {item}: {e}");
+                                let said = match hub.upgrade().map(|h| h.plugin(wire.provider)) {
+                                    Some(Ok(source)) => source.error(&item, e),
+                                    _ => vendor_error(e),
+                                };
+                                match TradingError::from(said) {
+                                    e @ (TradingError::PlanRefused(_)
+                                    | TradingError::NoContinuous(_)) => e,
+                                    _ => TradingError::Vendor(words),
+                                }
+                            }
+                        };
                         feed::bar_relay(
                             client.clone(),
                             item,
@@ -5819,6 +5838,7 @@ fn spawn_relay(
                             &delivered,
                             now,
                             dial,
+                            refused,
                         )
                     };
                     // A continuous the provider streams none of streams the
@@ -5853,7 +5873,11 @@ fn spawn_relay(
                 return; // every consumer detached: the ordered stop
             };
             let why = e.to_string();
-            log::warn!("hub: {item} {timeframe} LAPSED; its series re-opens through routing unless refused: {why}");
+            let refused = matches!(e, TradingError::PlanRefused(_));
+            match refused {
+                true => log::warn!("hub: {item} {timeframe} REFUSED; each consumer moves to the next provider: {why}"),
+                false => log::warn!("hub: {item} {timeframe} LAPSED; its series re-opens through routing unless refused: {why}"),
+            }
             // Under the lock `Hub::open` subscribes under: a consumer it is
             // attaching hears the lapse, or finds the wire lapsed and opens anew.
             let held = hub.upgrade();
@@ -5868,7 +5892,10 @@ fn spawn_relay(
                 let refused = read::refusal(DataProduct::Bars, wire.provider, class, e, &[], &[]);
                 let _ = tx.send(FeedEvent::Refused(refused));
             }
-            let _ = tx.send(FeedEvent::Lapsed(why));
+            let _ = tx.send(match refused {
+                true => FeedEvent::PlanRefused(why),
+                false => FeedEvent::Lapsed(why),
+            });
         })
         .abort_handle()
 }
@@ -6129,6 +6156,8 @@ struct Bars {
     /// The class and session this hold keeps ([`store::cuts`]); `None` every
     /// bar sent.
     cut: Option<(InstrumentClass, EquitySession)>,
+    /// How [`Hub::stream`] opened it; `None` on a fold's base hold, read raw.
+    routed: Option<stream::Routed>,
 }
 
 impl Bars {
@@ -6154,7 +6183,11 @@ impl Bars {
         loop {
             match self.rx.recv().await {
                 Ok(event) if !self.kept(&event) => {}
-                Ok(event) => return Some(self.update(event)),
+                Ok(event) => {
+                    if let Some(update) = self.update(event) {
+                        return Some(update);
+                    }
+                }
                 Err(broadcast::error::RecvError::Lagged(lost)) => self.lagged(lost),
                 Err(broadcast::error::RecvError::Closed) => return None,
             }
@@ -6166,7 +6199,7 @@ impl Bars {
         loop {
             match self.rx.try_recv() {
                 Ok(event) if !self.kept(&event) => {}
-                Ok(event) => out.push(self.update(event)),
+                Ok(event) => out.extend(self.update(event)),
                 Err(broadcast::error::TryRecvError::Lagged(lost)) => self.lagged(lost),
                 Err(broadcast::error::TryRecvError::Empty)
                 | Err(broadcast::error::TryRecvError::Closed) => return,
@@ -6199,13 +6232,14 @@ impl Bars {
         log::warn!("hub: {} lagged by {lost} events", self.wire.item);
     }
 
-    fn update(&self, event: FeedEvent) -> Update {
+    /// `event` as its update; `None` where a refusal moved this hold.
+    fn update(&mut self, event: FeedEvent) -> Option<Update> {
         let (symbol, provider, timeframe) = (
             self.wire.item.clone(),
             self.wire.provider,
             self.wire.timeframe,
         );
-        match event {
+        Some(match event {
             FeedEvent::Closed { bar, .. } => Update::Closed {
                 symbol,
                 provider,
@@ -6230,7 +6264,8 @@ impl Bars {
                 timeframe: Some(timeframe),
                 error,
             }),
-        }
+            FeedEvent::PlanRefused(why) => return self.reroute(why),
+        })
     }
 }
 
