@@ -3,7 +3,8 @@
 // it came: agent-written, development, installed or offered), its name over a by-line, its state where it has a switch,
 // its one-line description (`card.value`, else its manifest's `about` off `data/panels`; an offer's `description`), why it is off when not by your
 // switch, one line of what it adds, its helpers, trades grant and data budget, and its acts at its foot.
-// A card's name opens its detail in place of the grid, until Back: its acts in its head, its screenshots (`details.shots`),
+// A card's name opens its detail in place of the grid, until Back: its acts in its head, its screenshots (`details.shots`, each
+// pressed to full size),
 // its `details.text` else the card's line, all it adds with each readiness, what it may do (an offer's consent lines) and
 // its facts. The Taji card does not open.
 // The build's own row (one whose window half is compiled in: `panes` on the wire) is no card: its chart layers join the
@@ -421,6 +422,31 @@ function Part({ eid, name, items }: { eid: string; name: string; items: { key: s
 
 const lineItems = (lines: (string | null | false | undefined)[]) => lines.filter((line): line is string => !!line).map((line) => ({ key: line, head: line }));
 
+/** A screenshot in the detail's strip, a press opening it over the sheet at its natural size, fitted to the window, never
+ * upscaled; its close gives focus back to it. */
+function Shot({ shot, eid }: { shot: { src: string; caption: string }; eid: string }) {
+  return (
+    <Dialog.Root>
+      <figure>
+        <Dialog.Trigger className="pl-shot-open" aria-label={`View full size: ${shot.caption}`} data-eid={eid}>
+          <img src={shot.src} alt={shot.caption} onError={(event) => void (event.currentTarget.hidden = true)} />
+        </Dialog.Trigger>
+        <figcaption>{shot.caption}</figcaption>
+      </figure>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="pl-view-scrim" data-eid="apps.shot.scrim" />
+        <Dialog.Popup className="pl-view" data-eid="apps.shot" render={(props) => <Float {...props} corner="--r-glass-dialog" />}>
+          <img className="pl-view-img" src={shot.src} alt={shot.caption} />
+          <div className="pl-view-foot">
+            <Dialog.Title className="pl-view-cap">{shot.caption}</Dialog.Title>
+            <Close eid="apps.shot.close" />
+          </div>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
 /** A card opened: its head with Back and its acts, its screenshots, its words, all it adds, what it may do and its facts. */
 function Detail({ face, row, offer }: { face: Face; row?: Row; offer?: Offer }) {
   const eid = "apps.detail";
@@ -477,10 +503,7 @@ function Detail({ face, row, offer }: { face: Face; row?: Row; offer?: Offer }) 
         <ul className="pl-shots" data-eid={`${eid}.shots`} aria-label="Screenshots">
           {shots.map((shot) => (
             <li key={shot.src} className="pl-shot">
-              <figure>
-                <img src={shot.src} alt={shot.caption} onError={(event) => void (event.currentTarget.hidden = true)} />
-                <figcaption>{shot.caption}</figcaption>
-              </figure>
+              <Shot shot={shot} eid={`${eid}.shot`} />
             </li>
           ))}
         </ul>
