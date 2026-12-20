@@ -124,7 +124,7 @@ test("each row is the app's mark, its name over its state, then its tick; one Ta
   expect(row.querySelector(".fa-words")!.textContent).toBe("Claude CodeFound on this Mac");
   expect(row.lastElementChild!.getAttribute("type")).toBe("checkbox");
   expect(find("first.agent.goose")!.querySelector(".fa-mark img")).toBeNull();
-  expect(find("first.agent.goose")!.querySelector(".fa-mark .app-mono")!.textContent).toBe("G");
+  expect(find("first.agent.goose")!.querySelector(".fa-mark .app-mono")!.getAttribute("data-initial")).toBe("G");
 });
 
 const caption = () => find("first.agents.preview")!.querySelector("figcaption span")!.textContent;

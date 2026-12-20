@@ -12,8 +12,7 @@ test("an app's mark is its id's own, else its first word's, else none", () => {
 
 test("an app with no mark draws its initial, no image", () => {
   const html = renderToStaticMarkup(<AppMark app={{ id: "gemini-cli", name: "Gemini CLI" }} />);
-  expect(html).toContain('class="app-mono"');
-  expect(html).toContain(">G</span>");
+  expect(html).toContain('class="app-mono" data-initial="G"');
   expect(html).not.toContain("<img");
   expect(renderToStaticMarkup(<AppMark app={{ id: "grok-build", name: "Grok Build" }} />)).toContain("<img");
 });

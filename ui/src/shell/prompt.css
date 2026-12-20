@@ -13,15 +13,23 @@
 .prompt[data-hide]{position:absolute;z-index:19;inset:auto 0 0;padding-top:var(--sp-24);overflow:clip;pointer-events:none}
 .prompt-slide{width:min(720px,60%);min-width:0}
 .prompt[data-hide] .prompt-slide{padding-bottom:var(--frame-gap)}
-.prompt:not([data-hide]) .prompt-slide{margin-top:var(--frame-gap)}
+.prompt:not([data-hide]) .prompt-slide{margin-top:var(--frame-gap);anchor-name:--composer}
 /* Hiding off, the row stays while the conversation is shown, so the canvas never resizes on its show and hide. */
 .prompt:not([data-hide]){min-height:calc(var(--prompt-h) + var(--frame-gap))}
 /* Hidden, the agent's orb (Orb.tsx `LiveOrb`, 40px) stands in, in its row's middle in a soft cyan glow, or at its right
-   quarter beside a hidden dock's handle: at 55% until the pointer or focus is on it; it fades as the composer comes. */
+   quarter beside a hidden dock's handle: at 55% until the pointer or focus is on it; it fades as the composer comes.
+   Its middle is that of the free space in the bottom bar of the bottom pane under the canvas's middle (Canvas.tsx
+   `data-foot`), so no bar button or a two-up desk's corner is under it; else that pane's middle; with no such pane, the canvas's. */
 .prompt-orb{position:absolute;bottom:var(--frame-gap);left:50%;translate:-50% 0;display:grid;padding:0;border:0;border-radius:50%;background:none;
   pointer-events:auto;cursor:pointer;opacity:.55;transition:opacity var(--dur-drawer) ease-out;
   box-shadow:var(--orb-glow);--orb-ground:var(--composer)}
 .prompt-orb[data-aside]{left:75%}
+.pane[data-foot]{anchor-name:--foot-pane}
+.pane[data-foot] .fr-bottom>.tb-sp{anchor-name:--foot-gap}
+@supports (anchor-name:--x){
+  .prompt-orb:not([data-aside]){position:fixed;position-anchor:--foot-pane;
+    left:anchor(--foot-gap center,anchor(center,anchor(--chart-card center)));bottom:calc(anchor(bottom,anchor(--chart-card bottom)) + var(--frame-gap))}
+}
 .prompt-orb:is(:hover,:focus-visible){opacity:1}
 .prompt-orb[data-shown]{opacity:0;pointer-events:none}
 @media (prefers-reduced-transparency:reduce){.prompt-orb:not([data-shown]){opacity:1}}
