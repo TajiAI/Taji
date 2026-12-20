@@ -678,7 +678,8 @@ static CAP: ProviderCap = ProviderCap {
             ],
         ),
     ],
-    clip_s: &[],
+    // A minute's bar is whole a minute after CME's delay (measured 601 s).
+    clip_s: &[(InstrumentClass::Future, FUTURE_LATE_S + 60)],
     basisless: false,
     forms_day: true,
 };
@@ -723,7 +724,10 @@ static HEADLINE: &[(&str, &[&str])] = &[
 ];
 
 /// What Yahoo declares.
-const FUTURE_LATE: Access = Access::Delayed { late_s: 600 };
+const FUTURE_LATE_S: i64 = 600;
+const FUTURE_LATE: Access = Access::Delayed {
+    late_s: FUTURE_LATE_S,
+};
 /// OPRA's quotes reach Yahoo's chain 15 min late ([`DELAYED_FEED`]).
 const OPTION_LATE: Access = Access::Delayed { late_s: 900 };
 

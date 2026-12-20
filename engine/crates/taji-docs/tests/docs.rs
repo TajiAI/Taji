@@ -1315,6 +1315,13 @@ const COVERS: &[(&str, &str, &str, &str, &str)] = &[
     ),
     (
         "product",
+        "political_trades",
+        "docs/api/README.md#the-catalog",
+        "",
+        "references/data.md#every-product",
+    ),
+    (
+        "product",
         "fundamentals",
         "docs/api/README.md#the-catalog",
         "",
@@ -1643,6 +1650,12 @@ const UNCOVERED: &[(&str, &str, &[&str], &str)] = &[
         "ownership_stakes",
         &["example"],
         "no keyless source to capture: EDGAR serves it keyless off the network, which a capture turns off",
+    ),
+    (
+        "product",
+        "political_trades",
+        &["example"],
+        "no keyless source to capture: no provider reads it yet",
     ),
     (
         "product",

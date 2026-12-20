@@ -718,6 +718,7 @@ pub mod words {
             DataProduct::Holdings => "13F holdings",
             DataProduct::OwnershipStakes => "ownership stakes",
             DataProduct::ExecutiveComp => "executive pay",
+            DataProduct::PoliticalTrades => "politician trades",
             DataProduct::Search => "symbol search",
             DataProduct::Statistics => "option statistics",
             DataProduct::Imbalance => "auction imbalance",

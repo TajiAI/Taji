@@ -1410,6 +1410,13 @@ pub fn held_through(provider: ProviderId, on: On<'_>, interval: Interval, now: i
     complete_before(on, interval.timeframe(), ceiling)
 }
 
+/// The first instant [`held_through`] of `provider`'s intraday series of `class`
+/// reaches `end`, a bar's start: its clip after it.
+#[must_use]
+pub fn held_from(provider: ProviderId, class: InstrumentClass, end: i64) -> i64 {
+    end + (end - ceiling(provider, class, end))
+}
+
 /// `ask`'s vendor pieces off what `provider`'s series `p` ([`found`]) holds:
 /// what [`serve`] fetches, and what [`Hub::many_on`] buys ahead of it. The
 /// rows the pieces' merges will read are read here, so a series that does not
@@ -2513,6 +2520,9 @@ pub struct Hub {
     /// read at, so a paused runtime moves it. `None` is the wall clock.
     #[cfg(any(test, feature = "test-support"))]
     clock: Mutex<Option<(i64, tokio::time::Instant)>>,
+    /// Whether a fetch stores at the held clock too ([`Hub::fetch_on_clock`]).
+    #[cfg(test)]
+    fetch_on_clock: AtomicBool,
     /// The REST client per provider, built on its first ask. A build that
     /// FAILED is not kept, so a credential linked mid-session answers the next
     /// ask — the latched-empty-read bug is what that guards.
@@ -2907,6 +2917,8 @@ impl Hub {
             warms: Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]
             clock: Mutex::default(),
+            #[cfg(test)]
+            fetch_on_clock: AtomicBool::new(false),
             rest: Mutex::new(HashMap::new()),
             sources: RwLock::new(sources),
             seating: Mutex::default(),
@@ -3023,6 +3035,8 @@ impl Hub {
             warms: Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]
             clock: Mutex::default(),
+            #[cfg(test)]
+            fetch_on_clock: AtomicBool::new(false),
             rest: Mutex::new(HashMap::new()),
             sources: RwLock::new(seats),
             seating: Mutex::default(),
@@ -4317,6 +4331,36 @@ impl Hub {
         taji_types::clock::now().as_second()
     }
 
+    /// The instant a fetch stores at: the wall clock.
+    fn fetch_now(&self) -> i64 {
+        #[cfg(test)]
+        if self.fetch_on_clock.load(Ordering::Relaxed) {
+            return self.wall();
+        }
+        taji_types::clock::now().as_second()
+    }
+
+    /// A fetch stores at the held clock from now on, as a kernel's does at
+    /// its own: without it a test's vendor is asked, and its answer held, as
+    /// of the real now, past any clip.
+    #[cfg(test)]
+    pub(crate) fn fetch_on_clock(&self) {
+        self.fetch_on_clock.store(true, Ordering::Relaxed);
+    }
+
+    /// How long until [`Self::wall`] reads `at`; nothing once it has.
+    pub(crate) fn until(&self, at: i64) -> Duration {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some((held, read)) = *lock(&self.clock) {
+            let wait = Duration::from_secs(u64::try_from(at - held).unwrap_or(0));
+            return wait.saturating_sub(read.elapsed());
+        }
+        let left = jiff::Timestamp::from_second(at)
+            .map(|at| at.duration_since(taji_types::clock::now()))
+            .unwrap_or_default();
+        Duration::try_from(left).unwrap_or_default()
+    }
+
     /// A buy of `cost_usd` from `provider` held to the device ceiling
     /// ([`budget::gate`]), and its reservation, which the buy's [`Paid`]
     /// carries; nothing to pay is never held.
@@ -5232,7 +5276,7 @@ impl Hub {
             .collect();
         let asks = asks.as_slice();
         let store = &self.store.landing_of(paid);
-        let now = taji_types::clock::now().as_second();
+        let now = self.fetch_now();
         let batch = client.batch();
         // A refusal keeps its words and, for a rate limit, its wait.
         type Bought = Result<Vec<OHLCV>, (String, Option<u64>)>;

@@ -2163,7 +2163,7 @@
       "summary": "news stories, by symbol or the market's."
     },
     {
-      "doc": "the movers and scans of a class: one row per symbol a list ranks (`limit` a top-N, never `clamped`). `screener` also takes the kernel's own `where` (tests `<figure>.gt.<n>` or `<figure>.lt.<n>`, comma-joined, a figure one of `last`, `change`, `change_pct`, `volume`, `trade_count`; a row without the figure fails) and `sort_by` (`symbol` or a figure, then `.asc`, the default, or `.desc`; empty values last, ties in the served order), run over the rows served after `limit` and asked of no provider. `scan` is a few providers' alone and `filter` a gateway venue's. The key-and-secret venue's (`equity`, `crypto`; `limit` the top n, 50 at most, 100 for `most_actives`): a row per mover, `rank` from 1 within its list, `list` the list (`gainers`, `losers`, and on `equity` `most_actives`, by volume or, with `sort=TRADES`, by trades); its `scan` (`gainers`, `losers`, `most_actives`; absent, all three) picks one list and its `sort` (`VOLUME`, `TRADES`, beside `most_actives` alone) ranks the most actives, which `list=share_volume_leaders` and `list=trade_count_leaders` ask by name. The agentic venue's the `scan` named, else every saved scan, a row per match, `rank` from 1 within its scan, the scan's columns. The OAuth venue's (`equity`; `scan` an index, `$SPX`, `$DJI`, `$COMPX`, `NYSE`, `NASDAQ`, `OTCBB`, `INDEX_ALL`, `EQUITY_ALL` (default), `OPTION_ALL`, `OPTION_PUT`, `OPTION_CALL`; `sort` `VOLUME`, `TRADES`, `PERCENT_CHANGE_UP`, `PERCENT_CHANGE_DOWN` and `frequency` 0, 1, 5, 10, 30, 60 minutes, its alone) a row per mover, `rank` from 0 as sent, the vendor's percent `change` in `change_pct`\nColumns: rank Int64, symbol Utf8, item Utf8, knowable_utc Int64, name Utf8?, last Decimal128(38, 10)?, change Decimal128(38, 10)?, change_pct Decimal128(38, 10)?, volume Decimal128(38, 10)?, list Utf8?, trade_count Decimal128(38, 10)?",
+      "doc": "the movers and scans of a class: one row per symbol a list ranks (`limit` a top-N, never `clamped`). `screener` also takes the kernel's own `where` (tests `<figure>.gt.<n>` or `<figure>.lt.<n>`, comma-joined, a figure one of `last`, `change`, `change_pct`, `volume`, `trade_count`; a row without the figure fails) and `sort_by` (`symbol` or a figure, then `.asc`, the default, or `.desc`; empty values last, ties in the served order), run over the rows served after `limit` and asked of no provider. `scan` is a few providers' alone and `filter` a gateway venue's. The key-and-secret venue's (`equity`, `crypto`; `limit` the top n, 50 at most, 100 for `most_actives`): a row per mover, `rank` from 1 within its list, `list` the list (`gainers`, `losers`, and on `equity` `most_actives`, by volume or, with `sort=TRADES`, by trades); its `scan` (`gainers`, `losers`, `most_actives`; absent, all three) picks one list and its `sort` (`VOLUME`, `TRADES`, beside `most_actives` alone) ranks the most actives, which `list=share_volume_leaders` and `list=trade_count_leaders` ask by name. `list=<provider>:<slug>` asks a list that provider names among its own, passed over by every other provider and refused naming its slugs where it names no such slug; it takes no `market`. The agentic venue's the `scan` named, else every saved scan, a row per match, `rank` from 1 within its scan, the scan's columns. The OAuth venue's (`equity`; `scan` an index, `$SPX`, `$DJI`, `$COMPX`, `NYSE`, `NASDAQ`, `OTCBB`, `INDEX_ALL`, `EQUITY_ALL` (default), `OPTION_ALL`, `OPTION_PUT`, `OPTION_CALL`; `sort` `VOLUME`, `TRADES`, `PERCENT_CHANGE_UP`, `PERCENT_CHANGE_DOWN` and `frequency` 0, 1, 5, 10, 30, 60 minutes, its alone) a row per mover, `rank` from 0 as sent, the vendor's percent `change` in `change_pct`\nColumns: rank Int64, symbol Utf8, item Utf8, knowable_utc Int64, name Utf8?, last Decimal128(38, 10)?, change Decimal128(38, 10)?, change_pct Decimal128(38, 10)?, volume Decimal128(38, 10)?, list Utf8?, trade_count Decimal128(38, 10)?",
       "effect": "read",
       "method": "GET",
       "refusals": [
@@ -3474,6 +3474,156 @@
         "sheet"
       ],
       "summary": "the proxy statement's summary compensation table: one row per executive and fiscal year."
+    },
+    {
+      "doc": "trades members of Congress disclosed: one row per trade, its amount the disclosed range. On its `taji_brokerage::reference` schema with `politician` and `knowable_utc` (the disclosure's), `class` absent `equity`, `symbols` optional (the feed's without it), each row naming its `source`\nColumns: politician Utf8, party Utf8?, chamber Utf8?, symbol Utf8?, item Utf8?, knowable_utc Int64, filed Date32?, date Date32?, kind Utf8?, asset Utf8?, amount_min Decimal128(38, 10)?, amount_max Decimal128(38, 10)?, source Utf8?",
+      "effect": "read",
+      "method": "GET",
+      "refusals": [
+        {
+          "code": "bad_ask",
+          "status": 400
+        },
+        {
+          "code": "fetch_first",
+          "status": 409
+        },
+        {
+          "code": "not_served",
+          "status": 501
+        },
+        {
+          "code": "lookahead",
+          "status": 400
+        },
+        {
+          "code": "budget",
+          "status": 402
+        },
+        {
+          "code": "not_listed",
+          "status": 404
+        },
+        {
+          "code": "cursor_expired",
+          "status": 410
+        },
+        {
+          "code": "not_linked",
+          "status": 422
+        },
+        {
+          "code": "no_replay",
+          "status": 422
+        },
+        {
+          "code": "rate_limited",
+          "status": 429
+        },
+        {
+          "code": "vendor",
+          "status": 502
+        },
+        {
+          "code": "timeout",
+          "status": 504
+        },
+        {
+          "code": "unknowable",
+          "status": 500
+        }
+      ],
+      "route": "/get/political_trades",
+      "schema": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "description": "Answer as of this instant: only what was knowable then.",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "class": {
+            "description": "The class read where no item names one; beside `symbols` 400.",
+            "enum": [
+              "crypto",
+              "equity",
+              "forex",
+              "future",
+              "future_option",
+              "index",
+              "option"
+            ],
+            "type": "string"
+          },
+          "cursor": {
+            "description": "A page's `cursor` metadata, alone: the next page of the read that minted it.",
+            "type": "string"
+          },
+          "from": {
+            "description": "The start, inclusive: epoch seconds, a `YYYY-MM-DD` New York date, or RFC 3339.",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "kinds": {
+            "description": "Transaction kinds kept, a comma list.",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Rows per page (per symbol on a span, default 5,000); on a point product a top-N.",
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "politician": {
+            "description": "One member of Congress, by name.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "One source alone: a provider word (`x-taji.words.provider`) or an account handle off `link.accounts`.",
+            "type": "string"
+          },
+          "refresh": {
+            "description": "`1` asks the vendor for the window whatever the store holds.",
+            "enum": [
+              "0",
+              "1"
+            ],
+            "type": "string"
+          },
+          "symbols": {
+            "description": "A comma list of items, each `kind:text`: `equity:AAPL`, `index:$SPX`, `future:ESZ26`, `continuous:ES.c.0`, `parent:ES.FUT`, `option:<OCC>`, `spread:` and its legs, `series:<table>`.",
+            "type": "string"
+          },
+          "to": {
+            "description": "The end, exclusive, as `from`; a date runs through its end.",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "wait": {
+            "description": "`1`: a joined read answers once every candidate is read, never `pending`.",
+            "enum": [
+              "0",
+              "1"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "scopes": [
+        "local",
+        "agent",
+        "page",
+        "sheet"
+      ],
+      "summary": "trades members of Congress disclosed: one row per trade, its amount the disclosed range."
     },
     {
       "doc": "symbols and roots by text, else the members of a symbol list or of whole exchanges, or a future root's dated contracts. `class` is not required (a listing's is `equity`, or `future` with `contracts`). A `search` is stored like any other, as a range under `from`/`to`, else a now answer reused for 300 s, and a `search` with no text answers a JSON 200 carrying `product`, `class`, `provider`, `source` (`\"cache\"` when no vendor was asked, else the provider) and `fetched_at_utc`. `search` with no `provider` lists first, each a row with `provider` `store`, what this device charts: the store's series of the class holding the search case-blind, exact then prefix then the rest, the first 25, then each provider's rows not already listed (case-blind, an index's `$` aside), a row naming another class dropped; with nothing linked serving the search they are the answer, and with none held the refusal stands. `search` with text reads `listings` then `contracts` before any vendor; with no `class` it asks every class at once, one read: one batch of every class's rows, ranked exact symbol first (an `index` above the rest on that tie), then a prefix, then the rest, an `index` row's `symbol` spelled with its `$` (`$SPX`), every row's `mic` the ISO 10383 MIC its `exchange` names (`NASDAQ` and `XNAS` are `XNAS`, `NYSE Arca` `ARCX`, `CBOT` `XCBT`; `taji_trading::hub::reference::VENUES`), `null` where the kernel names none, a class nothing linked searches left out, and a class that has not answered in 1.3 s left out of that answer; none answering with a class still out is 504 `timeout`, else the first refusal that is not `not_served`, else equity's. `exact=1` (with text, without `provider`) keeps only the rows whose symbol is the text, case-blind and an index's `$` aside, off `listings`, `contracts` and the store, no vendor asked and every class waited for (an import resolving `NASDAQ:NDX`); none is 200 with no rows. Without `first` a search adds the other linked providers' rows, waiting up to 1 s on them, a late or refusing one adding nothing; `first=1` (with text) asks them all at once and answers off the first to answer, adding none of the others' rows, a class out at 300 ms left out: the window draws it, then adds the full read's rows. `search` with no `search` text lists (`symbols` or `exchanges`, comma lists, `contracts`, a future root, or `members` or `lists` alone, one required, else 400; `limit`; `from`/`to` with `contracts` alone, else 400; those words beside text, or `criteria` and `projection` without it, 400): the members of the listing in its order, `{rows: [{symbol, exchange, name, tradable, expiry, facts}]}`, `facts` what the vendor states (`Facts`, as `instrument` rows carry it), `expiry` `null` and `facts` `{}` for an equity; an equity list the store's `listings` hold whole (every symbol asked, or a row on the exchanges) is answered from them, `source` `\"listings\"`, `provider` `null`, else the key-and-secret venue's tradable `/v2/assets`. `members=<list id>` (the refresh-token venue's, equity) is a v2 symbol list's members in its order (`SP500`, `NDQ/100`, `CHSEM`; ids case-blind), the list's own index left out, `tradable` `null`, an unknown id 400; `lists=<text>` the lists whose id or name holds the text, case-blind, `all` every one, each `{symbol, name, kind: \"list\", category, subcategory, path, tradable: false, expiry: null, facts: {}}`, `symbol` the id `members` takes. `contracts=<root>` (class `future` where none is named) is the root's dated contracts, `expiry` `YYYY-MM-DD`, at now each `dte` the whole days to it from New York's date, led by the provider's own continuous row (its spelling: `@MNQ`, `MNQ.c.0`; `expiry` `null`, `tradable` `false`, never orderable): a point off the refresh-token venue's v2 search `C=FU&R=<root>` and its symbol details, each row its `instrument` row; with `from`/`to` the metered source's (`fetch_first`) union of the contracts `GLBX.MDP3` `definition` lists for the parent (`MNQ.FUT`) in the range, each its first definition `{ts_utc, knowable, symbol, exchange, name, tradable, expiry, facts, instrument_id}`, `knowable` (= `ts_utc`) its listing day's `ts_recv`, `symbol` the vendor's raw symbol (`MNQZ5`), `facts` `{ticks, multiplier}` off `min_price_increment` and `unit_of_measure_qty`. The agentic venue's a row per hit of its three lists. The refresh-token venue's on `crypto` (`search` a case-blind substring, empty for every pair) a row per vendor crypto pair name; on `equity` (`search`, `criteria`) a row per hit of the vendor's v2 suggest (the first 25 stocks), or with `criteria` (`N=…&C=…`, escaped in the query) its v2 search, its `Category` the class. The OAuth venue's (`equity`) a row per listing, symbol matches first, or one `projection` (its alone: `symbol_search`, `symbol_regex`, `desc_search`, `desc_regex`, `search`, `fundamental`)\nColumns: symbol Utf8, item Utf8?, knowable_utc Int64, provider Utf8?, served_by List(Utf8), name Utf8?, class Utf8?, kind Utf8?, exchange Utf8?, mic Utf8?, active Boolean?, delisted Boolean?, underlying Utf8?, expiry_date Date32?",

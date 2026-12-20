@@ -40,6 +40,7 @@ Each example is its route and query as one URL. `read {route: "read/catalog", qu
 | holdings | a 13F filer's positions by quarter | `get/holdings?symbols=equity:AAPL&quarters=2` |
 | ownership_stakes | 13D and 13G stakes | `get/ownership_stakes?symbols=equity:AAPL` |
 | executive_comp | the proxy's executive pay table | `get/executive_comp?symbols=equity:AAPL` |
+| political_trades | trades members of Congress disclosed | `get/political_trades?symbols=equity:AAPL&from=2026-01-01` |
 | search | symbols by text, a list's members, a root's contracts | `get/search?search=apple` |
 | statistics | a venue's settlement, open interest, session high and low | `get/statistics?symbols=future:ESZ26&from=2026-12-01` |
 | imbalance | the auction imbalance before an open or close | `get/imbalance?symbols=equity:AAPL&from=2026-12-04` |

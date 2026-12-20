@@ -314,8 +314,8 @@ fn tail(words: &Words) -> bool {
 }
 
 /// The reference and tick products keyed by `symbols`, a list: one answer,
-/// each row naming its symbol (`news`, `earnings` and the SEC feeds without `symbols` are the market's).
-pub(crate) const KEYED: [DataProduct; 17] = [
+/// each row naming its symbol (`news`, `earnings` and the [`DISCLOSED`] feeds without `symbols` are the market's).
+pub(crate) const KEYED: [DataProduct; 18] = [
     DataProduct::CorporateActions,
     DataProduct::News,
     DataProduct::Fundamentals,
@@ -325,6 +325,7 @@ pub(crate) const KEYED: [DataProduct; 17] = [
     DataProduct::Holdings,
     DataProduct::OwnershipStakes,
     DataProduct::ExecutiveComp,
+    DataProduct::PoliticalTrades,
     DataProduct::Instrument,
     DataProduct::Details,
     DataProduct::Depth,
@@ -335,13 +336,15 @@ pub(crate) const KEYED: [DataProduct; 17] = [
     DataProduct::Constituents,
 ];
 
-/// The SEC forms' products: US equities, so `class` defaults to equity.
-const SEC: [DataProduct; 5] = [
+/// The SEC forms' and Congress's disclosures: US equities, so `class`
+/// defaults to equity.
+const DISCLOSED: [DataProduct; 6] = [
     DataProduct::FilingSections,
     DataProduct::InsiderTrades,
     DataProduct::Holdings,
     DataProduct::OwnershipStakes,
     DataProduct::ExecutiveComp,
+    DataProduct::PoliticalTrades,
 ];
 
 /// One `get/bars`, `get/quotes` or `get/trades` query over `symbols`,
@@ -460,10 +463,10 @@ pub fn parse_product(
         products::query_word(product, key).map_err(bad_ask)?;
     }
     judge(product, &words)?;
-    // A product some source reads market-wide, the SEC feeds and a filings
-    // text search without symbols are the market's.
+    // A product some source reads market-wide, the disclosure feeds and a
+    // filings text search without symbols are the market's.
     let market_wide = (products::any_market_wide(product)
-        || SEC.contains(&product)
+        || DISCLOSED.contains(&product)
         || (product == DataProduct::Filings && words.field("text").is_some()))
         && words.field("symbols").is_none();
     let symbols = if (KEYED.contains(&product) && !market_wide) || product == DataProduct::Chains {
@@ -480,7 +483,7 @@ pub fn parse_product(
         _ if !symbols.is_empty() => None,
         (DataProduct::Search, None, false) if !text => Some(InstrumentClass::Equity),
         (DataProduct::Search, None, true) if !text => Some(InstrumentClass::Future),
-        (p, None, _) if SEC.contains(&p) => Some(InstrumentClass::Equity),
+        (p, None, _) if DISCLOSED.contains(&p) => Some(InstrumentClass::Equity),
         // Every offering is an equity listing: no class to choose.
         (DataProduct::Ipos, None, _) => Some(InstrumentClass::Equity),
         (DataProduct::Ipos, Some(_), _) => return Err(bad_ask("get/ipos takes no class")),
@@ -708,9 +711,10 @@ pub(crate) fn word_value(word: &taji_plugin::Word, raw: &str) -> Result<Value, S
 }
 
 /// A `screener` ask's hotlist words: `list` one of the standard
-/// hotlists ([`products::HOTLISTS`]), on equities, alone of the scan words a provider
-/// names its own scan by; `market` only beside it. Which provider ranks it on
-/// that market is the hub's (`products::why_not`).
+/// hotlists ([`products::HOTLISTS`]) or a provider-named list
+/// ([`products::named_list`]), on equities, alone of the scan words a provider
+/// names its own scan by; `market` only beside a standard one. Which provider
+/// ranks it on that market, or names it, is the hub's (`products::why_not`).
 fn hotlist_words(class: InstrumentClass, rest: &BTreeMap<String, String>) -> Result<(), Reply> {
     let Some(list) = rest.get("list") else {
         return match rest.contains_key("market") {
@@ -718,10 +722,16 @@ fn hotlist_words(class: InstrumentClass, rest: &BTreeMap<String, String>) -> Res
             false => Ok(()),
         };
     };
-    if !products::HOTLISTS.contains(&list.as_str()) {
+    let named = products::named_list(list).is_some();
+    if !named && !products::HOTLISTS.contains(&list.as_str()) {
         return Err(bad_ask(format!(
-            "list {list}: one of {}",
+            "list {list}: one of {}, or <provider>:<slug>",
             products::HOTLISTS.join(" ")
+        )));
+    }
+    if named && rest.contains_key("market") {
+        return Err(bad_ask(format!(
+            "list {list} is its provider's; not market"
         )));
     }
     if class != InstrumentClass::Equity {
@@ -2135,6 +2145,7 @@ fn unscreened(
         | DataProduct::Holdings
         | DataProduct::OwnershipStakes
         | DataProduct::ExecutiveComp
+        | DataProduct::PoliticalTrades
         | DataProduct::Screener
         | DataProduct::Ipos
         | DataProduct::Statistics
@@ -6329,9 +6340,10 @@ pub(super) mod tests {
         assert_eq!(texts(&g.symbols), ["index:$SPX"]);
     }
 
-    /// A hotlist is asked by a standard list id, on equities, its scan the
-    /// provider's: an unknown list, another class, a vendor's scan word beside
-    /// it, or a market without it is a 400 naming why.
+    /// A hotlist is asked by a standard list id or a provider-named one, on
+    /// equities, its scan the provider's: an unknown list, another class, a
+    /// vendor's scan word beside it, a market without it or beside a named
+    /// list is a 400 naming why.
     #[test]
     fn a_hotlist_is_asked_by_its_list() {
         let (ask, policy) = parse_product(
@@ -6344,7 +6356,20 @@ pub(super) mod tests {
         assert_eq!(policy.provider, None);
         assert_eq!(ask.words["list"], "volume_gainers");
         assert_eq!(ask.words["market"], "NASDAQ");
+        let (ask, _) = parse_product(
+            DataProduct::Screener,
+            "class=equity&list=acme:top-100",
+            NOW,
+            no_state(),
+        )
+        .expect("a provider-named list");
+        assert_eq!(ask.words["list"], "acme:top-100");
         for (query, said) in [
+            (
+                "class=equity&list=acme:top-100&market=NASDAQ",
+                "is its provider's; not market",
+            ),
+            ("class=equity&list=acme:", "or <provider>:<slug>"),
             (
                 "class=equity&list=top_movers",
                 "list top_movers: one of volume_gainers",
@@ -10085,11 +10110,11 @@ pub(super) mod tests {
         assert_eq!(summary_meta(&answer(Vec::new())), None);
     }
 
-    /// The SEC forms' products parse (`class` absent is equity, `symbols`
+    /// The disclosure products parse (`class` absent is equity, `symbols`
     /// optional on the feeds) and, with no provider serving one, answer 501
     /// `not_served` naming it.
     #[test]
-    fn an_sec_product_no_provider_serves_is_not_served() {
+    fn a_disclosure_product_no_provider_serves_is_not_served() {
         let cache = tempfile::tempdir().expect("a cache");
         let store = Store::new(cache.path().to_path_buf());
         for (product, query) in [
@@ -10116,6 +10141,14 @@ pub(super) mod tests {
             (
                 DataProduct::ExecutiveComp,
                 "symbols=equity:AAPL&from=2020-01-01",
+            ),
+            (
+                DataProduct::PoliticalTrades,
+                "politician=Jane%20Q.%20Member&kinds=buy&limit=5",
+            ),
+            (
+                DataProduct::PoliticalTrades,
+                "symbols=equity:SYNA&from=2026-01-01",
             ),
         ] {
             let path = format!("/get/{}?{query}", product.wire());

@@ -513,6 +513,9 @@ pub enum DataProduct {
     /// The proxy statement's summary compensation table: one row per
     /// executive and fiscal year.
     ExecutiveComp,
+    /// Trades a member of Congress disclosed: one row per trade, its amount
+    /// the disclosed range.
+    PoliticalTrades,
     /// Symbols and roots by text, else (no `search` word) the tradable
     /// members of a symbol list or of whole exchanges in listing order, or a
     /// future root's dated contracts: one row per member.
@@ -898,7 +901,7 @@ impl DataProduct {
         RecordBatch::try_new(own.schema.clone(), columns).map_err(|e| e.to_string())
     }
 
-    pub const ALL: [DataProduct; 25] = [
+    pub const ALL: [DataProduct; 26] = [
         DataProduct::Bars,
         DataProduct::Trades,
         DataProduct::Quotes,
@@ -915,6 +918,7 @@ impl DataProduct {
         DataProduct::Holdings,
         DataProduct::OwnershipStakes,
         DataProduct::ExecutiveComp,
+        DataProduct::PoliticalTrades,
         DataProduct::Search,
         DataProduct::Statistics,
         DataProduct::Imbalance,
@@ -945,6 +949,7 @@ impl DataProduct {
             DataProduct::Holdings => "holdings",
             DataProduct::OwnershipStakes => "ownership_stakes",
             DataProduct::ExecutiveComp => "executive_comp",
+            DataProduct::PoliticalTrades => "political_trades",
             DataProduct::Search => "search",
             DataProduct::Statistics => "statistics",
             DataProduct::Imbalance => "imbalance",
@@ -1068,6 +1073,15 @@ impl DataProduct {
             DataProduct::Holdings => &["symbols", "filer", "quarter", "quarters", "limit", "at"],
             DataProduct::OwnershipStakes => &["symbols", "forms", "from", "to", "limit", "at"],
             DataProduct::ExecutiveComp => &["symbols", "from", "to", "at"],
+            DataProduct::PoliticalTrades => &[
+                "symbols",
+                "politician",
+                "kinds",
+                "from",
+                "to",
+                "limit",
+                "at",
+            ],
             DataProduct::Earnings => &["symbols", "from", "to", "limit", "at"],
             DataProduct::Instrument => &["symbols", "from", "to", "cusip", "at"],
             DataProduct::Search => &[
@@ -1134,9 +1148,10 @@ impl DataProduct {
             DataProduct::Details => &[Word("symbols")],
             DataProduct::FilingSections => &[Word("accession")],
             DataProduct::ExecutiveComp => &[Word("symbols")],
-            DataProduct::InsiderTrades | DataProduct::Holdings | DataProduct::OwnershipStakes => {
-                &[]
-            }
+            DataProduct::InsiderTrades
+            | DataProduct::Holdings
+            | DataProduct::OwnershipStakes
+            | DataProduct::PoliticalTrades => &[],
             DataProduct::Series => &[Word("symbols")],
             DataProduct::Economic | DataProduct::Ipos => &[Word("from"), Word("to")],
             DataProduct::IndexDaily => &[Word("symbols"), Word("from")],
@@ -1247,6 +1262,7 @@ mod tests {
             (P::Holdings, "Holdings", "holdings"),
             (P::OwnershipStakes, "OwnershipStakes", "ownership_stakes"),
             (P::ExecutiveComp, "ExecutiveComp", "executive_comp"),
+            (P::PoliticalTrades, "PoliticalTrades", "political_trades"),
             (P::Search, "Search", "search"),
             (P::Statistics, "Statistics", "statistics"),
             (P::Imbalance, "Imbalance", "imbalance"),
