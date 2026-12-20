@@ -28,6 +28,7 @@ pub(crate) mod cdp;
 pub(crate) mod chart;
 pub(crate) mod dxlink;
 pub(crate) mod legend;
+pub(crate) mod list_rows;
 pub(crate) mod lists;
 pub(crate) mod live_set;
 pub(crate) mod refusals;
@@ -71,6 +72,7 @@ use cdp::{Cdp, CdpError, Event, Method};
 use chart::{Chart, ChartHolds, Steer};
 use dxlink::Kind;
 use legend::{Miss, Page};
+use list_rows::{FutureList, RowPage, Ticking};
 use lists::{Applied, Lists};
 use live_set::{Item, LiveSet, Widget, Write};
 use refusals::{Blocked, ChainTarget, Refusals};
@@ -1814,7 +1816,10 @@ async fn flow(
     drop(mcp);
     shared.no_level_two.store(!has, Ordering::SeqCst);
     let listed = layouts.iter().find(|l| l.id == taji);
-    let held = listed.map_or(0, |l| l.count(WATCHLIST));
+    // The futures list's widget is no slot's.
+    let futures_shown = legend::shows_list(&p.nodes().await?, list_rows::NAME);
+    let held =
+        (listed.map_or(0, |l| l.count(WATCHLIST))).saturating_sub(usize::from(futures_shown));
     let mounted = watchlists(shared, life, &p, held, rows).await?;
     let nodes = p.nodes().await?;
     let add = !listed.is_some_and(|l| l.count(CHAIN) > 0) && legend::chain_scope(&nodes).is_none();
@@ -1837,6 +1842,7 @@ async fn flow(
         };
         built("asset insights widget", add, done)?;
     }
+    futures_widget(shared, life, &p, rows).await?;
     rows.loaded(mounted, life.t0);
     // Dropped with this flow, so an ask it never answered is refused.
     let (ask, mut asks) = mpsc::unbounded_channel();
@@ -1930,6 +1936,7 @@ async fn flow(
             continue;
         }
         escaped = false;
+        let mut noted = Vec::new();
         if let Some(stream) = &stream {
             let mut shown = lists::NAMES.map(|list| legend::shows_list(&nodes, list));
             let subs = locked(&life.tap).subscribed();
@@ -1951,11 +1958,7 @@ async fn flow(
                 stream,
                 refusals: shared.refusals,
             };
-            let note = rows.tick(&at, &subs, life.visible_now(), shown).await;
-            shared.noted(with_level_two(
-                shared.no_level_two.load(Ordering::SeqCst),
-                note,
-            ));
+            noted.extend(rows.tick(&at, &subs, life.visible_now(), shown).await);
             let contracts = (stream.held(DataProduct::Trades).into_iter())
                 .filter(|(class, _)| *class == InstrumentClass::Option)
                 .map(|(_, spelled)| spelled)
@@ -1986,6 +1989,25 @@ async fn flow(
             };
             shared.refusals.chart(chart.refused());
             *locked(&shared.shown) = chart.main().map(str::to_string).zip(button);
+            // After the chart's choice: its main's root takes no row.
+            let session = locked(&shared.mcp).upgrade();
+            let subs = locked(&life.tap).subscribed();
+            let ticking = Ticking {
+                session: session.as_deref(),
+                stream,
+                refusals: shared.refusals,
+                subs: &subs,
+                main: chart.main(),
+                shown: legend::shows_list(&nodes, list_rows::NAME),
+                visible: life.visible_now(),
+                reloaded: rows.reloaded.unwrap_or(0),
+                now: rows.now_ms(),
+            };
+            noted.extend(rows.futures.tick(&Rowing { p: &p, life }, &ticking).await?);
+            shared.noted(with_level_two(
+                shared.no_level_two.load(Ordering::SeqCst),
+                (!noted.is_empty()).then(|| noted.join("; ")),
+            ));
         }
         // A retime reloads the page: true when it did.
         let mut retimed = async |interval: &mut Interval| -> Result<bool, Health> {
@@ -2505,6 +2527,59 @@ fn built(what: &str, add: bool, done: Result<(), Miss>) -> Result<(), CdpError> 
     Ok(())
 }
 
+/// Taji's futures list in a watchlist widget of its own unless one shows it, built as the chain is: the list made
+/// through the MCP first, so the new widget opens on it (E13), else, adopted, picked into it by name. A miss or no
+/// session yet leaves it to the next run, the chart streaming meanwhile.
+async fn futures_widget(
+    shared: &Shared,
+    life: &Life,
+    p: &Page<'_>,
+    rows: &mut Rows,
+) -> Result<(), Health> {
+    if legend::shows_list(&p.nodes().await?, list_rows::NAME) {
+        return Ok(());
+    }
+    let Some(session) = locked(&shared.mcp).upgrade() else {
+        return Ok(());
+    };
+    if let Err(e) = rows.futures.make(&session).await {
+        log::warn!("robinhood: {} was not made: {e:?}", list_rows::NAME);
+        return Ok(());
+    }
+    life.visible().await?;
+    let mut made = Made {
+        rows,
+        session: &session,
+    };
+    let done = add_futures(p, &mut made).await;
+    Ok(built("futures watchlist", true, done)?)
+}
+
+/// The futures list's widget added: it opens on the account's newest list, the one just made (E13); an adopted list,
+/// not the newest, is picked into it by name.
+async fn add_futures(p: &Page<'_>, lists: &mut dyn MakeList) -> Result<(), Miss> {
+    match p.add_watchlist(list_rows::NAME).await {
+        Err(Miss::NotThere(legend::BOUND)) => p.repick(list_rows::NAME, &lists.names().await).await,
+        done => done,
+    }
+}
+
+/// The futures list's row writes on Taji's page, each pressed only while the page is visible.
+struct Rowing<'a> {
+    p: &'a Page<'a>,
+    life: &'a Life,
+}
+
+impl RowPage for Rowing<'_> {
+    fn add_row<'a>(&'a self, root: &'a str) -> BoxFuture<'a, Result<(), Miss>> {
+        Box::pin(self.p.add_row(root, || self.life.visible_now()))
+    }
+
+    fn remove_row<'a>(&'a self, root: &'a str) -> BoxFuture<'a, Result<(), Miss>> {
+        Box::pin(self.p.remove_row(root))
+    }
+}
+
 /// Where a slot's list is made before its widget is added.
 trait MakeList: Send {
     /// Whether the slot's list exists now.
@@ -2791,6 +2866,7 @@ struct Rows {
     make_after: [u64; 2],
     /// The rows each widget draws.
     drawn: usize,
+    futures: FutureList,
 }
 
 impl Rows {
@@ -2814,6 +2890,7 @@ impl Rows {
             repick_after: [0; 2],
             make_after: [0; 2],
             drawn: rows,
+            futures: FutureList::load(dir),
         }
     }
 
@@ -5020,6 +5097,33 @@ pub(crate) mod tests {
         assert_eq!(made, ["Taji", "Taji 2"]);
         assert_eq!(at, [0, 2], "each list made before its widget's first press");
         assert_eq!(pressed, [json!(5), json!(6), json!(5), json!(6)]);
+    }
+
+    /// The futures list's widget is added beside Taji's two, opening on the list just made.
+    #[tokio::test(start_paused = true)]
+    async fn the_futures_widget_opens_on_its_list_just_made() {
+        let made = Arc::new(Mutex::new(vec![list_rows::NAME.to_string()]));
+        let (cdp, log) = legend::tests::rig(legend_page(made.clone(), &["Taji", "Taji 2"])).await;
+        let p = legend::tests::page(&cdp);
+        let mut making = Making {
+            made,
+            log: log.clone(),
+            at: Vec::new(),
+            ok: true,
+        };
+        add_futures(&p, &mut making).await.unwrap();
+        assert!(legend::shows_list(
+            &p.nodes().await.unwrap(),
+            list_rows::NAME
+        ));
+        let pressed: Vec<Value> = (legend::tests::of(&log, "DOM.getBoxModel").iter())
+            .map(|p| p["backendNodeId"].clone())
+            .collect();
+        assert_eq!(
+            pressed,
+            [json!(5), json!(6)],
+            "Add Widgets, its watchlist entry"
+        );
     }
 
     #[tokio::test(start_paused = true)]

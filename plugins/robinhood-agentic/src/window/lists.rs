@@ -123,36 +123,39 @@ impl Lists {
     /// The slot's list: the account's own list of its name, adopted with its rows, else one made and read back by
     /// its name.
     async fn create(&mut self, s: &McpSession, slot: usize) -> Result<Applied, Lane> {
-        let name = NAMES[slot];
-        let kept = match Self::own(s, name).await? {
-            Some(id) => {
+        let (id, adopted) = Self::own_or_made(s, NAMES[slot]).await?;
+        let members = match adopted {
+            true => {
                 let read = s.read(DataCall::WatchlistItems(One::list(&id))).await;
                 let items = read
                     .and_then(|frame| decode_items(&frame))
                     .map_err(Lane::Mcp)?;
-                Kept {
-                    id: Some(id),
-                    members: items.into_iter().collect(),
-                }
+                items.into_iter().collect()
             }
-            None => {
-                let call = AgentCall::WatchlistCreate(WatchlistCreate::new(name).map_err(vendor)?);
-                data_of("create_watchlist", &s.background(call).await?).map_err(Lane::Mcp)?;
-                let id = Self::own(s, name).await?.ok_or_else(|| {
-                    Lane::Mcp(McpError::Shape(format!(
-                        "{name} was made but is not listed"
-                    )))
-                })?;
-                Kept {
-                    id: Some(id),
-                    members: BTreeSet::new(),
-                }
-            }
+            false => BTreeSet::new(),
         };
-        let id = kept.id.clone().unwrap_or_default();
-        self.slots[slot] = kept;
+        self.slots[slot] = Kept {
+            id: Some(id.clone()),
+            members,
+        };
         self.save();
         Ok(Applied::Created(id))
+    }
+
+    /// The id of the account's own list named `name`, adopted (`true`), else of one made through the lane and read
+    /// back by its name.
+    pub(crate) async fn own_or_made(s: &McpSession, name: &str) -> Result<(String, bool), Lane> {
+        if let Some(id) = Self::own(s, name).await? {
+            return Ok((id, true));
+        }
+        let call = AgentCall::WatchlistCreate(WatchlistCreate::new(name).map_err(vendor)?);
+        data_of("create_watchlist", &s.background(call).await?).map_err(Lane::Mcp)?;
+        let id = Self::own(s, name).await?.ok_or_else(|| {
+            Lane::Mcp(McpError::Shape(format!(
+                "{name} was made but is not listed"
+            )))
+        })?;
+        Ok((id, false))
     }
 
     /// The id of the account's own list named `name`.
