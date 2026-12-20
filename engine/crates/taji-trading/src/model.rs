@@ -4030,6 +4030,8 @@ pub struct TradingModel {
     /// never say one change twice or against a staler read.
     outcomes: Arc<std::sync::Mutex<Outcomes>>,
     sent: Arc<SentLog>,
+    /// The places [`TradingModel::launch`] left running past their filing.
+    launched: Arc<std::sync::atomic::AtomicUsize>,
     /// Records each exit Taji mints for this account as sent by whoever sent
     /// what it closes, held so [`crate::exits::Exits::on_minted`] keeps it.
     _minted: Arc<Minted>,
@@ -4124,6 +4126,7 @@ impl TradingModel {
             plans_file: Arc::default(),
             outcomes,
             sent,
+            launched: Arc::default(),
             _minted: minted,
             quotes: root.hub().clone(),
         };
@@ -4875,9 +4878,21 @@ impl TradingModel {
             biased;
             () = &mut place => {}
             Ok(()) = handle.await_filed(id) => {
-                tokio::spawn(place);
+                let launched = self.launched.clone();
+                launched.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    place.await;
+                    launched.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                });
             }
         }
+    }
+
+    /// The places [`TradingModel::launch`] filed that still run: none once
+    /// every send it answered has landed.
+    #[must_use]
+    pub fn launched(&self) -> usize {
+        self.launched.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     #[must_use]

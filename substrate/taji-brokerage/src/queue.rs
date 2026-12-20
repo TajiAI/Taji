@@ -576,6 +576,11 @@ impl Admitted {
 /// held or short of its cost, naming the budget that frees last; a write only
 /// when one is held, else charged, into debt when short.
 pub fn admit(kind: Kind, charges: Vec<Charge>) -> Result<Admitted, Held> {
+    admit_at(kind, charges, Instant::now())
+}
+
+/// [`admit`] at `now`, which a caller's own clock reads.
+pub fn admit_at(kind: Kind, charges: Vec<Charge>, now: Instant) -> Result<Admitted, Held> {
     let mut merged: Vec<Charge> = Vec::new();
     for c in charges {
         match merged
@@ -588,7 +593,6 @@ pub fn admit(kind: Kind, charges: Vec<Charge>) -> Result<Admitted, Held> {
     }
     // One lock order for every caller: two admits over the same pair never deadlock.
     merged.sort_by_key(|c| Arc::as_ptr(&c.budget) as usize);
-    let now = Instant::now();
     let mut states: Vec<_> = merged.iter().map(|c| c.budget.lock()).collect();
     let mut refused: Option<Held> = None;
     for (c, s) in merged.iter().zip(states.iter_mut()) {

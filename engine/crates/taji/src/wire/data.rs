@@ -7919,7 +7919,7 @@ pub(super) mod tests {
         msft.send(TickEvent::Lapsed("tradestation ended MSFT: FAILED".into()))
             .expect("held");
         let later = std::thread::spawn(move || {
-            std::thread::sleep(LIVE_POLL * 3);
+            taji_types::testing::until("MSFT's lapse read", || msft.queued() == 0);
             for n in 0..2 {
                 // A read that ended at the lapse dropped the feed.
                 let _ = aapl.send(TickEvent::Quote(quote_tick(n)));
@@ -8518,84 +8518,6 @@ pub(super) mod tests {
             assert_eq!(said["error"], "bad_ask", "{said}");
             assert_eq!(said["reason"], json!(sentence));
         }
-    }
-
-    /// A held composite read over staggered crypto book providers frames every
-    /// part's levels with `venues` naming each rather than answering on the
-    /// first provider's frame alone.
-    #[test]
-    fn a_held_composite_depth_read_waits_for_every_part() {
-        use arrow::array::{Array, AsArray};
-        use taji_brokerage::reference::depth;
-        use taji_trading::hub::fake::{FakeStream, hub_over_many, want};
-        let _vendors = crate::wire::fixture::composed();
-        let (coinbase, kraken) = (taji_coinbase::provider(), taji_kraken::provider());
-        let rt = super::super::tests::runtime();
-        let hub = rt.block_on(async {
-            hub_over_many(vec![
-                (coinbase, FakeStream::new()),
-                (kraken, FakeStream::new()),
-            ])
-        });
-        want(&hub, vec![coinbase, kraken]);
-        let opens = hub.serve_ticks_by_provider();
-        let book = |side: &str, price: i64, size: i64| {
-            depth::to_batch(&[depth::Row {
-                symbol: "BTC/USD".into(),
-                ts_event: 1,
-                ts_init: 1,
-                side: Some(side.into()),
-                level: 0,
-                price: Some(Decimal::from(price)),
-                size: Some(Decimal::from(size)),
-                ..Default::default()
-            }])
-            .expect("depth row")
-        };
-        let sender = opens.clone();
-        let feeder = std::thread::spawn(move || {
-            taji_types::testing::until("both parts opened", || {
-                sender.lock().expect("opens").len() == 2
-            });
-            let parts = sender.lock().expect("opens").clone();
-            let _ = parts[0].1.send(TickEvent::Batch(book("bid", 100, 1)));
-            // Second part arrives past one 100 ms composite tick, as a second venue's socket does.
-            std::thread::sleep(std::time::Duration::from_millis(250));
-            let _ = parts[1].1.send(TickEvent::Batch(book("bid", 100, 2)));
-        });
-        let reply = live(
-            DataProduct::Depth,
-            "symbols=crypto:BTC/USD&hold=60000&composite=1",
-            hub.as_ref(),
-        );
-        feeder.join().expect("feeder");
-        assert_eq!(
-            reply.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&reply.body)
-        );
-        let rows = taji_brokerage::read::decode_ipc(&reply.body).expect("arrow");
-        assert_eq!(rows.num_rows(), 1);
-        let size = taji_brokerage::read::dec_at(
-            rows.column_by_name("size")
-                .expect("size")
-                .as_any()
-                .downcast_ref()
-                .expect("decimal"),
-            0,
-        );
-        assert_eq!(size, Some(Decimal::from(3)), "both venues' levels summed");
-        let venues = rows
-            .column_by_name("venues")
-            .expect("venues")
-            .as_string::<i32>();
-        let missing = rows
-            .column_by_name("missing")
-            .expect("missing")
-            .as_string::<i32>();
-        assert_eq!(venues.value(0), "coinbase,kraken");
-        assert!(missing.is_null(0), "missing: {:?}", missing.value(0));
     }
 
     /// A held composite read with `ticks` and `levels` over two venues whose

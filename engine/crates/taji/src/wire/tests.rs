@@ -248,7 +248,7 @@ pub(crate) fn wire_with(
     )
 }
 
-/// [`wire_with`] judging an act's `expires_at` against `clock`.
+/// [`wire_with`] judging an act's `expires_at`, and stamping the agent's mark, against `clock`.
 #[allow(clippy::too_many_arguments)]
 fn wire_clocked(
     state: std::path::PathBuf,
@@ -535,10 +535,46 @@ fn forward(model: &TradingModel, changes: &Stamper) {
 /// The current test's runtime, as the wire's spawner. Multi-threaded flavour
 /// only: the test thread blocks on `/ws/live` while the verb it posted runs.
 fn spawner() -> impl Fn(Pin<Box<dyn Future<Output = ()> + Send>>) + Send + Sync + 'static {
+    counted_spawner().0
+}
+
+/// A verb's work, as [`super::Spawn`] takes it.
+type Work = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// [`spawner`], and the count of what it spawned not yet done.
+fn counted_spawner() -> (
+    impl Fn(Work) + Send + Sync + 'static,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use std::sync::atomic::Ordering;
     let handle = tokio::runtime::Handle::current();
-    move |fut| {
-        handle.spawn(fut);
-    }
+    let running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = running.clone();
+    let spawn = move |fut: Work| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let done = counted.clone();
+        handle.spawn(async move {
+            fut.await;
+            done.fetch_sub(1, Ordering::SeqCst);
+        });
+    };
+    (spawn, running)
+}
+
+/// Each wire's [`counted_spawner`] count and its model, by the address it
+/// listens on: what [`book_window`] waits out.
+static SPAWNING: Mutex<BTreeMap<SocketAddr, (Arc<std::sync::atomic::AtomicUsize>, TradingModel)>> =
+    Mutex::new(BTreeMap::new());
+
+/// Whether every verb `running` counts has ended and every place `model`
+/// launched has landed: what was not sent by then never is.
+fn sends_landed(running: &std::sync::atomic::AtomicUsize, model: &TradingModel) -> bool {
+    running.load(std::sync::atomic::Ordering::SeqCst) == 0 && model.launched() == 0
+}
+
+/// Once [`sends_landed`].
+async fn sends_settled(running: &std::sync::atomic::AtomicUsize, model: &TradingModel) {
+    until_async("the sends landed", || sends_landed(running, model)).await;
 }
 
 /// The runtime the test wires serve on, one per test thread and dropped as the
@@ -736,7 +772,19 @@ fn a_silent_local_connection_is_closed_at_the_read_timeout() {
 /// unanswered, and once they end the door answers again.
 #[test]
 fn a_door_reads_a_bounded_count_of_connections_at_once() {
-    let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
+    let state = std::path::PathBuf::from("/nonexistent/taji-wire-tests");
+    let agents = Arc::new(super::agents::Agents::boot(&state));
+    let answer = |_| Reply::json(200, &json!({}));
+    let (changes, small) = (Stamper::booted(), Default::default());
+    let (addr, wire) = wire_with(
+        state,
+        agents,
+        || false,
+        answer,
+        changes,
+        small,
+        Arc::default(),
+    );
     let held: Vec<TcpStream> = (0..super::CONNECTIONS)
         .map(|_| TcpStream::connect(addr).unwrap())
         .collect();
@@ -747,38 +795,13 @@ fn a_door_reads_a_bounded_count_of_connections_at_once() {
         .expect("closed at once, not held");
     assert_eq!(raw, "");
     drop(held);
-    // The door frees a slot as it reads each closed connection: ask until one answers.
-    let ask =
-        format!("GET /read/desks HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\r\n");
-    let deadline = std::time::Instant::now() + HANG;
-    let answered = loop {
-        let mut stream = TcpStream::connect(addr).unwrap();
-        stream.set_read_timeout(Some(HANG)).unwrap();
-        stream.write_all(ask.as_bytes()).unwrap();
-        let mut raw = String::new();
-        match stream.read_to_string(&mut raw) {
-            Ok(_) => {}
-            // Windows resets a connection closed holding an unread request: its form of closed.
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
-                ) =>
-            {
-                raw.clear()
-            }
-            Err(e) => panic!("closed or answered, not {e}"),
-        }
-        if !raw.is_empty() {
-            break raw;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the door never answered again"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    assert!(answered.starts_with("HTTP/1.1 200 "), "{answered}");
+    // The door frees each slot as it reads its closed connection.
+    taji_types::testing::until("every slot freed", || Arc::strong_count(&wire.reading) == 1);
+    let (status, body) = http(
+        addr,
+        &format!("GET /read/desks HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\r\n"),
+    );
+    assert_eq!(status, 200, "{body}");
 }
 
 /// Heads dribbled a byte at a time and never ended hold no local connection
@@ -786,12 +809,32 @@ fn a_door_reads_a_bounded_count_of_connections_at_once() {
 /// authed read unanswered.
 #[test]
 fn dribbled_heads_over_the_cap_hold_the_local_door_no_longer_than_its_deadline() {
-    let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
+    let state = std::path::PathBuf::from("/nonexistent/taji-wire-tests");
+    let agents = Arc::new(super::agents::Agents::boot(&state));
+    let answer = |_| Reply::json(200, &json!({}));
+    let (changes, small) = (Stamper::booted(), Default::default());
+    let (addr, wire) = wire_with(
+        state,
+        agents,
+        || false,
+        answer,
+        changes,
+        small,
+        Arc::default(),
+    );
     let mut dribbled: Vec<TcpStream> = (0..super::CONNECTIONS + 8)
         .map(|_| TcpStream::connect(addr).unwrap())
         .collect();
-    let began = std::time::Instant::now();
-    while began.elapsed() < super::LOCAL_READ * 2 {
+    let (began, mut full) = (std::time::Instant::now(), false);
+    // Dribbles until the door has held every slot and then freed each, the
+    // pace under `LOCAL_READ` so a per-read timeout alone would never free one.
+    loop {
+        let reading = Arc::strong_count(&wire.reading) - 1;
+        full |= reading == super::CONNECTIONS;
+        if full && reading == 0 {
+            break;
+        }
+        assert!(began.elapsed() < HANG, "{reading} slots still held");
         for stream in &mut dribbled {
             let _ = stream.write_all(b"x");
         }
@@ -831,6 +874,7 @@ fn a_door_accepts_on_past_a_connection_it_had_no_thread_for() {
             &wire,
             &super::Door::Local,
             &shut,
+            &Arc::default(),
             |run| match first.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 true => Err(std::io::ErrorKind::WouldBlock.into()),
                 false => super::thread(run),
@@ -2561,12 +2605,15 @@ fn a_link_verdict_frames_its_record() {
 /// neither a second one nor one on another token, and cleared by `forget`.
 #[test]
 fn the_first_mcp_request_sets_agent_until_forget() {
+    use std::sync::atomic::{AtomicI64, Ordering};
     let dir = tempfile::tempdir().expect("a temp state dir");
     let state = dir.path().to_path_buf();
     let changes = Stamper::booted();
     let agents = Arc::new(super::agents::Agents::boot(&state));
     let read = agents.clone();
-    let addr = wire_with(
+    let secs = Arc::new(AtomicI64::new(1_800_000_000));
+    let held = secs.clone();
+    let addr = wire_clocked(
         state,
         agents,
         || false,
@@ -2605,6 +2652,7 @@ fn the_first_mcp_request_sets_agent_until_forget() {
         changes.clone(),
         Default::default(),
         Arc::default(),
+        Arc::new(move || jiff::Timestamp::from_second(held.load(Ordering::SeqCst)).unwrap()),
     )
     .0;
     let agent = || json(&get(addr, "/read/agent").1)["first_at"].clone();
@@ -2630,15 +2678,14 @@ fn the_first_mcp_request_sets_agent_until_forget() {
         ("changed".into(), json!({ "path": "flows" }))
     );
     let first = agent();
-    let at = first.as_str().expect("first_at is a string");
-    assert!(chrono::DateTime::parse_from_rfc3339(at).is_ok(), "{at}");
+    assert_eq!(first, "2027-01-15T08:00:00Z", "the wire's clock stamps it");
     assert_eq!(
         json(&body)["agent"]["first_at"],
         first,
         "the marking request reads it"
     );
 
-    std::thread::sleep(Duration::from_millis(1100));
+    secs.fetch_add(1, Ordering::SeqCst);
     assert_eq!(mcp().0, 200);
     assert_eq!(agent(), first, "a second MCP request rewrote it");
     assert_eq!(get(addr, "/").0, 200);
@@ -2827,11 +2874,18 @@ fn no_other_token_is_budgeted() {
 /// A spent budget admits the next request once its oldest charge leaves the window.
 #[test]
 fn a_spent_budget_admits_again_once_its_window_slides() {
-    let window = Duration::from_millis(300);
-    let addr = budgeted_wire(1, 1, window);
+    let window = Duration::from_secs(60);
+    let start = tokio::time::Instant::now();
+    let past = Arc::new(Mutex::new(Duration::ZERO));
+    let held = past.clone();
+    let state = std::path::Path::new("/nonexistent/taji-wire-tests");
+    let agents = super::agents::Agents::budgeted(state, 1, 1, window)
+        .clocked(move || start + *held.lock().unwrap());
+    let addr = agents_wire(agents);
     assert_eq!(get_as(addr, AGENT, "/").0, 200);
+    *past.lock().unwrap() = window - Duration::from_millis(1);
     assert_eq!(get_as(addr, AGENT, "/").0, 429);
-    std::thread::sleep(window + Duration::from_millis(50));
+    *past.lock().unwrap() = window;
     assert_eq!(get_as(addr, AGENT, "/").0, 200);
 }
 
@@ -4793,7 +4847,11 @@ async fn a_second_arm_in_flight_is_refused_and_one_entry_goes() {
         second.1
     );
     run_held(&held).await;
-    let orders = book_window(addr, 2);
+    SPAWNING
+        .lock()
+        .unwrap()
+        .insert(addr, (Arc::default(), model.clone()));
+    let orders = book_window(addr);
     assert_eq!(orders.len(), 1, "one entry: {orders:?}");
     let plan = json(&get(addr, &format!("/read/trading/{ACCOUNT}/plans/equity:RKLB")).1);
     assert_eq!(plan["armed"], true, "{plan}");
@@ -4884,7 +4942,11 @@ async fn an_arm_sent_before_its_plan_is_not_a_second_entry() {
     assert_eq!(status, 202, "{body}");
     let work: Vec<_> = held.lock().unwrap().drain(..).collect();
     futures_util::future::join_all(work).await;
-    let orders = book_window(addr, 2);
+    SPAWNING
+        .lock()
+        .unwrap()
+        .insert(addr, (Arc::default(), model.clone()));
+    let orders = book_window(addr);
     assert_eq!(orders.len(), 1, "one entry: {orders:?}");
 }
 
@@ -7570,8 +7632,14 @@ async fn reverse_turns_long_ten_into_short_ten() {
     );
 }
 
-/// The sim wire over [`ACCOUNT`] long 10 AMD, AMD marked.
-async fn long_ten_amd() -> (tempfile::TempDir, TradingModel, SocketAddr) {
+/// The sim wire over [`ACCOUNT`] long 10 AMD, AMD marked, and the count of
+/// what it spawned not yet done ([`counted_spawner`]).
+async fn long_ten_amd() -> (
+    tempfile::TempDir,
+    TradingModel,
+    SocketAddr,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
     let (dir, model) = sim_model().await;
     model.mark("AMD", Decimal::new(21310, 2), taji_types::clock::now());
     model
@@ -7584,14 +7652,15 @@ async fn long_ten_amd() -> (tempfile::TempDir, TradingModel, SocketAddr) {
         .await
         .expect("the sim fills at market");
     let id = desk_id();
+    let (spawn, running) = counted_spawner();
     let addr = linked_wire(
         Some(sim_link()),
         Some((id, Tree::new(id))),
         live(&model),
         &Stamper::booted(),
-        spawner(),
+        spawn,
     );
-    (dir, model, addr)
+    (dir, model, addr, running)
 }
 
 /// AMD's net on [`ACCOUNT`] once it reads `want`.
@@ -7610,7 +7679,7 @@ fn amd_net(addr: SocketAddr, want: &str) -> Option<String> {
 /// 10 has flipped to Short 10 is 409 `moved`, and nothing flips it back.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_repeated_reverse_is_refused_moved() {
-    let (_dir, model, addr) = long_ten_amd().await;
+    let (_dir, model, addr, running) = long_ten_amd().await;
     let path = format!("/verb/trading/{ACCOUNT}/positions/AMD/reverse");
     let (status, body) = post(addr, &path, r#"{"expect":10}"#);
     assert_eq!(status, 202, "{body}");
@@ -7627,7 +7696,7 @@ async fn a_repeated_reverse_is_refused_moved() {
             json!({"error": "moved", "reason": format!("AMD on {ACCOUNT} is now -10, not 10 as shown; nothing was sent")})
         ),
     );
-    std::thread::sleep(Duration::from_millis(300));
+    sends_settled(&running, &model).await;
     assert_eq!(amd_net(addr, "-10").as_deref(), Some("-10"));
 }
 
@@ -7635,7 +7704,7 @@ async fn a_repeated_reverse_is_refused_moved() {
 /// withdrawn: the resting sell stays working and the position held.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_close_of_a_net_not_shown_is_refused_moved() {
-    let (_dir, model, addr) = long_ten_amd().await;
+    let (_dir, model, addr, running) = long_ten_amd().await;
     let limit = r#"{"kind":{"Order":{"instrument":{"Equity":{"symbol":"AMD"}},"side":"Sell","qty":"10","entry":{"Limit":"420.00"},"tif":"Day"}}}"#;
     let (status, body) = post_as(addr, HAND, "/verb/trading/orders/equity/place", limit);
     assert_eq!(status, 202, "{body}");
@@ -7651,7 +7720,7 @@ async fn a_close_of_a_net_not_shown_is_refused_moved() {
             json!({"error": "moved", "reason": format!("AMD on {ACCOUNT} is now 10, not -10 as shown; nothing was sent")})
         ),
     );
-    std::thread::sleep(Duration::from_millis(300));
+    sends_settled(&running, &model).await;
     assert_eq!(model.working(), resting);
     assert_eq!(amd_net(addr, "10").as_deref(), Some("10"));
 }
@@ -7681,7 +7750,7 @@ fn late(status: u16, body: &str) -> (u16, Value) {
 /// staged; one before it acts as one without.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_late_act_is_refused_expired() {
-    let (_dir, model, addr) = long_ten_amd().await;
+    let (_dir, model, addr, running) = long_ten_amd().await;
     let verb = format!("/verb/trading/{ACCOUNT}");
     let stage = r#"{"symbol":"equity:AMD","price":"200.00","spot":"213.10","side":"buy"}"#;
     let (status, staged) = post(addr, &format!("{verb}/draft/stage"), stage);
@@ -7699,7 +7768,7 @@ async fn a_late_act_is_refused_expired() {
         let (status, said) = post(addr, &format!("{verb}/{path}"), &body.to_string());
         assert_eq!(late(status, &said), (409, json!("expired")), "{path}");
     }
-    std::thread::sleep(Duration::from_millis(300));
+    sends_settled(&running, &model).await;
     assert_eq!(
         model.draft().map(|draft| json!(draft.rev)),
         Some(rev.clone())
@@ -7752,7 +7821,7 @@ async fn a_parked_place_is_sent_on_approval_after_its_expiry() {
 /// the draft stays staged.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_far_future_act_is_refused_expired_cap() {
-    let (_dir, model, addr) = long_ten_amd().await;
+    let (_dir, model, addr, running) = long_ten_amd().await;
     let verb = format!("/verb/trading/{ACCOUNT}");
     let stage = r#"{"symbol":"equity:AMD","price":"200.00","spot":"213.10","side":"buy"}"#;
     let (status, staged) = post(addr, &format!("{verb}/draft/stage"), stage);
@@ -7782,7 +7851,7 @@ async fn a_far_future_act_is_refused_expired_cap() {
             "{path}: {said}"
         );
     }
-    std::thread::sleep(Duration::from_millis(300));
+    sends_settled(&running, &model).await;
     assert_eq!(
         model.draft().map(|draft| json!(draft.rev)),
         Some(rev.clone())
@@ -11942,8 +12011,11 @@ impl TestApp {
             }
             // The writer is `report::write`, tested beside it, run on the double's dir.
             AppVerb::Report(ask) => {
-                crate::report::write(self.dir.path(), &ask, None, &json!({}), |_| Ok(Vec::new()))
-                    .map(super::to_wire)
+                let now = taji_types::clock::system_now();
+                crate::report::write(self.dir.path(), now, &ask, None, &json!({}), |_| {
+                    Ok(Vec::new())
+                })
+                .map(super::to_wire)
             }
             // Canned: the vault and the venue are the App's, and what the wire
             // owes is the routing, the parse and the silence about the secret.
@@ -22891,11 +22963,7 @@ fn a_tail_with_no_to_keeps_its_forming_bar_on_a_later_clock() {
     use taji_trading::hub::store::{Fetch, Series, Store};
     let tmp = tempfile::tempdir().expect("a temp dir");
     let store = Store::new(tmp.path().join("store"));
-    let second = taji_types::clock::now().as_second() % 60;
-    if !(5..50).contains(&second) {
-        std::thread::sleep(Duration::from_secs(((65 - second) % 60).unsigned_abs()));
-    }
-    let wire_now = taji_types::clock::now().as_second() - 1;
+    let wire_now = 1_700_000_010;
     let forming = wire_now - wire_now % 60;
     let bars: Vec<taji_types::OHLCV> = (0..10)
         .map(|i| taji_types::OHLCV {
@@ -22940,7 +23008,7 @@ fn a_tail_with_no_to_keeps_its_forming_bar_on_a_later_clock() {
         no_state(),
     )
     .expect("the ask");
-    let answer = taji_trading::hub::held_bars(
+    let answer = taji_trading::hub::held_bars_at(
         &store,
         &ask,
         &taji_brokerage::Policy {
@@ -22948,6 +23016,8 @@ fn a_tail_with_no_to_keeps_its_forming_bar_on_a_later_clock() {
             ..taji_brokerage::Policy::default()
         },
         false,
+        &taji_trading::hub::grants::Grants::default(),
+        wire_now + 1,
     )
     .expect("an answer");
     let rows = answer.parts[0]
@@ -26242,7 +26312,8 @@ async fn a_human_order_on_a_continuous_future_is_400_continuous() {
     .await;
     let id = desk_id();
     let changes = Stamper::booted();
-    let addr = trading_wire(Some((id, Tree::new(id))), live(&model), &changes, spawner());
+    let (spawn, running) = counted_spawner();
+    let addr = trading_wire(Some((id, Tree::new(id))), live(&model), &changes, spawn);
     for symbol in ["@ES", "ES1!"] {
         let body = json!({"kind": {"Order": {"instrument": {"Equity": {"symbol": symbol}}, "side": "Buy", "qty": "1", "entry": {"Limit": "5000"}, "tif": "Day"}}, "ref_price": "5000", "account": ACCOUNT}).to_string();
         for verb in ["route", "preview", "place"] {
@@ -26274,7 +26345,7 @@ async fn a_human_order_on_a_continuous_future_is_400_continuous() {
         assert_eq!(status, 400, "{symbol}: {body}");
         assert_eq!(json(&body)["error"], "continuous", "{body}");
     }
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    sends_settled(&running, &model).await;
     let orders = model.read(&format!("trading/{ACCOUNT}/orders"));
     assert!(
         orders
@@ -27487,8 +27558,7 @@ fn wakes_agent_an_alert_that_starts_the_agent_parks_on_its_token() {
 
 /// A fire of a watch with `notify.agent`, heard on the change feed, starts one turn of the
 /// real agent on its fake adapter: one `session/prompt`, on a chat that is not the desk's
-/// current one. Fires go on until the first is heard, as the client seeds its cursors
-/// off the feed's thread; each after it folds.
+/// current one. The next fire folds.
 #[cfg(unix)]
 #[test]
 fn a_watch_starting_the_agent_asks_one_prompt_on_a_chat_of_its_own() {
@@ -27536,11 +27606,8 @@ fn a_watch_starting_the_agent_asks_one_prompt_on_a_chat_of_its_own() {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
     };
-    let deadline = std::time::Instant::now() + HANG;
-    let mut at = taji_types::clock::now().as_second();
-    while prompts().is_empty() {
-        assert!(std::time::Instant::now() < deadline, "no prompt heard");
-        at += 1;
+    taji_types::testing::until("the cursors seeded", || wakes.seeded());
+    let fire = |at: i64| {
         {
             let mut reads = reads.lock().unwrap();
             reads["/read/desk/d1/notes"].as_array_mut().unwrap().push(
@@ -27552,9 +27619,13 @@ fn a_watch_starting_the_agent_asks_one_prompt_on_a_chat_of_its_own() {
         changes.send(ModelEvent::Changed {
             path: "desk/d1/notes".into(),
         });
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    std::thread::sleep(Duration::from_millis(300));
+    };
+    // Past the seed's second, which reads every earlier note as seen.
+    let at = taji_types::clock::now().as_second() + 1;
+    fire(at);
+    taji_types::testing::until("a prompt", || !prompts().is_empty());
+    fire(at + 1);
+    taji_types::testing::until("the second fire folded", || wakes.folded() == 1);
     let prompts = prompts();
     assert_eq!(prompts.len(), 1, "{prompts:?}");
     let session = prompts[0]["params"]["sessionId"].as_str().unwrap();
@@ -28227,13 +28298,26 @@ fn approvals_app(
     on: bool,
     model: &TradingModel,
 ) -> impl Fn(Request) -> Reply + Send + Sync + 'static {
+    counted_approvals_app(on, model).0
+}
+
+/// [`approvals_app`] and the count of what it spawned not yet done ([`counted_spawner`]).
+fn counted_approvals_app(
+    on: bool,
+    model: &TradingModel,
+) -> (
+    impl Fn(Request) -> Reply + Send + Sync + 'static,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
     let id = desk_id();
-    linked_answer(
+    let (spawn, running) = counted_spawner();
+    let app = linked_answer(
         Some(approvals_link(on)),
         Some((id, Tree::new(id))),
         live(model),
-        spawner(),
-    )
+        spawn,
+    );
+    (app, running)
 }
 
 /// The wire over the sim book [`ACCOUNT`], its `link.accounts` row's
@@ -28252,17 +28336,22 @@ async fn approvals_wire_at(
     let changes = Stamper::booted();
     let state = std::path::PathBuf::from("/nonexistent/taji-wire-tests");
     let agents = Arc::new(super::agents::Agents::boot(&state));
+    let (app, running) = counted_approvals_app(on, &model);
     let addr = wire_clocked(
         state,
         agents,
         || false,
-        approvals_app(on, &model),
+        app,
         changes.clone(),
         Default::default(),
         Arc::default(),
         clock,
     )
     .0;
+    SPAWNING
+        .lock()
+        .unwrap()
+        .insert(addr, (running, model.clone()));
     forward(&model, &changes);
     let events = stream(addr);
     (dir, model, addr, events)
@@ -28346,15 +28435,11 @@ fn book_orders(addr: SocketAddr, n: usize) -> Vec<Value> {
     rows
 }
 
-/// [`book_orders`] over a 1 s window, for a test that holds no more than `n`
-/// rows land: the window is a wait on nothing, so a slow machine passes it vacuously.
-fn book_window(addr: SocketAddr, n: usize) -> Vec<Value> {
-    for _ in 0..50 {
-        if book_rows(addr).len() >= n {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+/// [`ACCOUNT`]'s order rows once every send the wire on `addr` spawned has
+/// landed ([`SPAWNING`]), for a test that holds what did not.
+fn book_window(addr: SocketAddr) -> Vec<Value> {
+    let (running, model) = SPAWNING.lock().unwrap()[&addr].clone();
+    taji_types::testing::until("the sends landed", || sends_landed(&running, &model));
     book_rows(addr)
 }
 
@@ -28521,7 +28606,7 @@ async fn a_local_send_is_held_where_approvals_are_on() {
     parked(status, &said);
     let listed = json(&get(addr, "/read/approvals").1);
     assert_eq!(listed.as_array().map(Vec::len), Some(5), "{listed}");
-    assert!(book_window(addr, 1).is_empty());
+    assert!(book_window(addr).is_empty());
 }
 
 /// With approvals on, a page bought without the window key is refused its
@@ -28551,7 +28636,7 @@ async fn a_plain_pages_send_is_refused_saying_reopen_taji() {
     }
     assert!(model.draft().is_some(), "the refused place claimed nothing");
     assert_eq!(json(&get(addr, "/read/approvals").1), json!([]));
-    assert!(book_window(addr, 1).is_empty());
+    assert!(book_window(addr).is_empty());
 }
 
 /// With approvals on, the by-hand token's place is sent at once, no approval
@@ -28617,7 +28702,7 @@ async fn only_a_by_hand_token_approves() {
         assert_eq!(refused(addr, token, &approve(&id), ""), refusal, "{token}");
     }
     assert_eq!(approval(addr, &id)["state"], "pending");
-    assert!(book_window(addr, 1).is_empty());
+    assert!(book_window(addr).is_empty());
     let (status, sent) = post_as(addr, HAND, &approve(&id), "");
     assert_eq!(status, 202, "{sent}");
     let rows = book_orders(addr, 1);
@@ -28868,7 +28953,7 @@ async fn an_approved_place_sends_the_stored_body_once() {
     assert_eq!(held["preview"]["account"], ACCOUNT, "{held}");
     let listed = json(&get(addr, "/read/approvals").1);
     assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
-    assert!(book_window(addr, 1).is_empty());
+    assert!(book_window(addr).is_empty());
     let (status, sent) = post_as(addr, HAND, &approve(&id), "");
     assert_eq!(status, 202, "{sent}");
     let rows = book_orders(addr, 1);
@@ -28902,7 +28987,7 @@ async fn an_approved_place_sends_the_stored_body_once() {
     });
     statuses.sort_unstable();
     assert_eq!(statuses, [202, 409]);
-    assert_eq!(book_window(addr, 3).len(), 2);
+    assert_eq!(book_window(addr).len(), 2);
 }
 
 /// The never-shown capture page's `hidden` socket is no window to approve in:
@@ -28973,7 +29058,7 @@ async fn a_declined_approval_sends_nothing() {
         (403, json!("scope"))
     );
     assert_eq!(approval(addr, &id)["state"], "pending");
-    assert!(book_window(addr, 1).is_empty());
+    assert!(book_window(addr).is_empty());
 }
 
 /// Five pending on an account is the most: the sixth is 429 `pending`, and
@@ -29929,7 +30014,7 @@ async fn an_approved_place_of_an_edited_draft_is_409_stale_draft() {
         (409, json!("stale_draft"))
     );
     assert!(model.draft().is_some(), "the refused place claimed nothing");
-    assert!(book_window(addr, 1).is_empty());
+    assert!(book_window(addr).is_empty());
     let done = approval(addr, &id);
     assert_eq!(
         (&done["state"], &done["result"]["status"]),
@@ -29951,17 +30036,18 @@ async fn a_restarted_kernel_holds_no_approval() {
         Stamper::booted(),
     );
     let id = parks_as(first, TOKEN, DOOR, &door_place(Some(ACCOUNT)).to_string());
-    let again = wire_in(
-        dir.path().to_path_buf(),
-        approvals_app(true, &model),
-        Stamper::booted(),
-    );
+    let (app, running) = counted_approvals_app(true, &model);
+    let again = wire_in(dir.path().to_path_buf(), app, Stamper::booted());
+    SPAWNING
+        .lock()
+        .unwrap()
+        .insert(again, (running, model.clone()));
     assert_eq!(json(&get(again, "/read/approvals").1), json!([]));
     assert_eq!(
         refused(again, HAND, &approve(&id), ""),
         (404, json!("no_approval"))
     );
-    assert!(book_window(again, 1).is_empty());
+    assert!(book_window(again).is_empty());
 }
 
 /// Every change to a plan moves its `rev`, and `plans/arm` naming one it has
@@ -30337,7 +30423,8 @@ async fn two_places_on_one_draft(stage: &str) {
     let (_dir, model) = sim_model().await;
     let id = desk_id();
     let changes = Stamper::booted();
-    let addr = trading_wire(Some((id, Tree::new(id))), live(&model), &changes, spawner());
+    let (spawn, running) = counted_spawner();
+    let addr = trading_wire(Some((id, Tree::new(id))), live(&model), &changes, spawn);
     forward(&model, &changes);
     let orders = || {
         json(&get(addr, &format!("/read/trading/{ACCOUNT}/orders/history")).1)
@@ -30367,9 +30454,7 @@ async fn two_places_on_one_draft(stage: &str) {
             .contains(&json(refused)["error"].as_str().unwrap_or_default()),
         "{refused}"
     );
-    until_async("an order", || orders() > before).await;
-    // A second send would land about as soon as the first.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    sends_settled(&running, &model).await;
     assert_eq!(orders() - before, 1, "one draft, one order");
 }
 
@@ -30655,7 +30740,8 @@ async fn an_edit_naming_a_rev_a_foreign_stage_replaced_is_refused_stale() {
     let (_dir, model) = sim_model().await;
     let id = desk_id();
     let changes = Stamper::booted();
-    let addr = trading_wire(Some((id, Tree::new(id))), live(&model), &changes, spawner());
+    let (spawn, running) = counted_spawner();
+    let addr = trading_wire(Some((id, Tree::new(id))), live(&model), &changes, spawn);
     forward(&model, &changes);
     let verb =
         |verb: &str, body: &str| post(addr, &format!("/verb/trading/{ACCOUNT}/draft/{verb}"), body);
@@ -30689,7 +30775,7 @@ async fn an_edit_naming_a_rev_a_foreign_stage_replaced_is_refused_stale() {
 
     let (status, answer) = verb("place", &json!({"rev": read}).to_string());
     assert_eq!(status, 409, "{answer}");
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    sends_settled(&running, &model).await;
     assert_eq!(
         orders().as_array().map_or(0, Vec::len),
         before,
@@ -33544,15 +33630,20 @@ pub(crate) mod remote {
         let changes = Stamper::booted();
         let state = std::path::PathBuf::from("/nonexistent/taji-wire-tests");
         let agents = Arc::new(super::super::agents::Agents::boot(&state));
+        let (app, running) = counted_approvals_app(true, &model);
         let (addr, wire) = wire_with(
             state,
             agents,
             || false,
-            approvals_app(true, &model),
+            app,
             changes.clone(),
             Default::default(),
             Arc::default(),
         );
+        SPAWNING
+            .lock()
+            .unwrap()
+            .insert(addr, (running, model.clone()));
         forward(&model, &changes);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let door = listener.local_addr().unwrap();
@@ -33571,7 +33662,7 @@ pub(crate) mod remote {
             (401, json!("passkey"))
         );
         assert_eq!(approval(addr, &id)["state"], "pending");
-        assert!(book_window(addr, 1).is_empty());
+        assert!(book_window(addr).is_empty());
 
         let (status, signed) = sign_in_at(door, &mut soft, &paired);
         assert_eq!(status, 200, "{signed}");
@@ -34841,12 +34932,13 @@ async fn pane_wire(
     let mut link = approvals_link(on);
     link["accounts"][0]["live"] = json!(live_row);
     let id = desk_id();
+    let (spawn, running) = counted_spawner();
     let answer = seated_answer(
         pane_seated(&packages.path().join("app"), true, row.clone()),
         Some(link),
         Some((id, Tree::new(id))),
         live(&model),
-        spawner(),
+        spawn,
     );
     let plugins = Arc::new(pane_seated(&packages.path().join("wire"), true, row));
     let changes = Stamper::booted();
@@ -34863,6 +34955,10 @@ async fn pane_wire(
         plugins,
     )
     .0;
+    SPAWNING
+        .lock()
+        .unwrap()
+        .insert(addr, (running, model.clone()));
     forward(&model, &changes);
     let events = stream(addr);
     (dir, packages, model, addr, events)
@@ -34897,7 +34993,7 @@ async fn a_panes_place_parks(on: bool) {
             "live {live_row}: {held}"
         );
         assert!(model.draft().is_some(), "the parked place claimed nothing");
-        assert!(book_window(addr, 1).is_empty(), "live {live_row}");
+        assert!(book_window(addr).is_empty(), "live {live_row}");
     }
 }
 
@@ -35019,7 +35115,7 @@ async fn an_approved_panes_place_is_sent_as_human() {
         refused(addr, HAND, &approve(&id), ""),
         (409, json!("stale_draft"))
     );
-    assert_eq!(book_window(addr, 2).len(), 1);
+    assert_eq!(book_window(addr).len(), 1);
 }
 
 /// A pane neither modifies nor cancels an order: its `stage` or `edit`

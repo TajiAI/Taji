@@ -258,6 +258,92 @@ pub fn timing_line(line: &str) {
     log::debug!(target: TIMING, "{line}");
 }
 
+/// How long one loop step runs before [`LoopWatch`] names it: hundreds of
+/// frames past any step's budget, so a slow one is never taken for stuck, and
+/// well inside the minute a window waits for its page.
+pub const STUCK: Duration = Duration::from_secs(10);
+
+/// How often the watchdog looks at the step.
+const STUCK_POLL: Duration = Duration::from_secs(1);
+
+/// The kernel loop's step now (each event, each `turn()`) and since when,
+/// shared with one watchdog thread ([`LoopWatch::watch`]) that logs
+/// `loop: stuck <N> s in <kind> <path>` once per step held past [`STUCK`]:
+/// a loop that never returns writes no "held the loop" line of its own.
+#[derive(Clone, Default)]
+pub struct LoopWatch(std::sync::Arc<std::sync::Mutex<LoopStep>>);
+
+#[derive(Default)]
+struct LoopStep {
+    kind: &'static str,
+    /// The wire path, query dropped, `""` for none; its buffer is reused.
+    path: String,
+    since: Option<Instant>,
+    named: bool,
+}
+
+impl LoopWatch {
+    fn step(&self) -> std::sync::MutexGuard<'_, LoopStep> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The loop begins `kind` (on `path`, a wire request's) at `at`.
+    pub fn enter(&self, kind: &'static str, path: Option<&str>, at: Instant) {
+        let mut step = self.step();
+        step.kind = kind;
+        step.path.clear();
+        if let Some(path) = path {
+            step.path
+                .push_str(path.split('?').next().unwrap_or_default());
+        }
+        step.since = Some(at);
+        step.named = false;
+    }
+
+    /// The loop's step is done.
+    pub fn leave(&self) {
+        self.step().since = None;
+    }
+
+    /// The line for a step held `after` or longer at `now`, once per step;
+    /// `None` while the loop turns.
+    pub fn stuck(&self, now: Instant, after: Duration) -> Option<String> {
+        let mut step = self.step();
+        let held = now.saturating_duration_since(step.since?);
+        if step.named || held < after {
+            return None;
+        }
+        step.named = true;
+        let gap = if step.path.is_empty() { "" } else { " " };
+        Some(format!(
+            "loop: stuck {} s in {}{gap}{}",
+            held.as_secs(),
+            step.kind,
+            step.path
+        ))
+    }
+
+    /// The watchdog: a thread that looks every [`STUCK_POLL`] and logs each [`LoopWatch::stuck`] line.
+    pub fn watch(&self) {
+        let watch = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("loop-watch".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(STUCK_POLL);
+                    if let Some(line) = watch.stuck(Instant::now(), STUCK) {
+                        log::warn!("{line}");
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            log::warn!("loop: no watchdog: {e}");
+        }
+    }
+}
+
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
@@ -347,6 +433,7 @@ impl std::fmt::Display for TreeStages {
 /// Times a tree build: each [`Lap::lap`] charges its stage the time since the
 /// clock started or the last lap.
 pub struct StageClock {
+    now: Box<dyn Fn() -> Instant>,
     last: std::cell::Cell<Instant>,
     stages: std::cell::Cell<TreeStages>,
 }
@@ -354,8 +441,14 @@ pub struct StageClock {
 impl StageClock {
     #[must_use]
     pub fn new() -> Self {
+        Self::reading(Instant::now)
+    }
+
+    /// A clock whose laps are measured on `now`'s readings.
+    fn reading(now: impl Fn() -> Instant + 'static) -> Self {
         Self {
-            last: std::cell::Cell::new(Instant::now()),
+            last: std::cell::Cell::new(now()),
+            now: Box::new(now),
             stages: std::cell::Cell::new(TreeStages::default()),
         }
     }
@@ -366,7 +459,7 @@ impl StageClock {
     }
 
     fn charge(&self, stage: Stage) {
-        let now = Instant::now();
+        let now = (self.now)();
         let mut stages = self.stages.get();
         stages.0[stage as usize] += ms(now - self.last.replace(now));
         self.stages.set(stages);
@@ -563,6 +656,31 @@ mod tests {
         assert!(h.record(Duration::from_millis(100)));
     }
 
+    /// A step held past the threshold is named once, path without its query;
+    /// a step that cleared, or one still inside it, is never named.
+    #[test]
+    fn a_stuck_loop_step_is_named_once_and_a_cleared_one_never() {
+        let (watch, at) = (LoopWatch::default(), Instant::now());
+        let after = |secs| at + Duration::from_secs(secs);
+        watch.enter("Wire", Some("/read/routes?q=x"), at);
+        assert_eq!(watch.stuck(after(9), STUCK), None);
+        assert_eq!(
+            watch.stuck(after(12), STUCK).as_deref(),
+            Some("loop: stuck 12 s in Wire /read/routes")
+        );
+        assert_eq!(watch.stuck(after(60), STUCK), None);
+
+        watch.enter("turn", None, after(61));
+        watch.leave();
+        assert_eq!(watch.stuck(after(600), STUCK), None);
+
+        watch.enter("turn", None, after(601));
+        assert_eq!(
+            watch.stuck(after(611), STUCK).as_deref(),
+            Some("loop: stuck 10 s in turn")
+        );
+    }
+
     #[test]
     fn records_over_budget_returns_false() {
         let h = LatencyHistogram::new("test", 50);
@@ -690,13 +808,17 @@ mod tests {
         timing.stages = None;
         assert!(!timing.line("GET", "/", &reply).contains("stages="));
 
-        let clock = StageClock::new();
-        std::thread::sleep(Duration::from_millis(2));
+        let at = std::rc::Rc::new(std::cell::Cell::new(Instant::now()));
+        let clock = StageClock::reading({
+            let at = at.clone();
+            move || at.get()
+        });
+        at.set(at.get() + Duration::from_millis(2));
         let built = 7.lap(&clock, Stage::FromDesk).lap(&clock, Stage::Undo);
         assert_eq!(built, 7);
         let laps = clock.stages();
-        assert!(laps.ms(Stage::FromDesk) >= 2.0, "{laps:?}");
-        assert!(laps.ms(Stage::Undo) < laps.ms(Stage::FromDesk), "{laps:?}");
+        assert_eq!(laps.ms(Stage::FromDesk), 2.0, "{laps:?}");
+        assert_eq!(laps.ms(Stage::Undo), 0.0, "{laps:?}");
     }
 
     #[test]

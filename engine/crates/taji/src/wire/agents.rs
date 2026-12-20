@@ -150,6 +150,8 @@ pub struct Agents {
     /// The `agent` token's requests, charged on arrival ([`Agents::admit`]).
     reads: Arc<Budget>,
     writes: Arc<Budget>,
+    /// What the budgets read as now.
+    now: Arc<dyn Fn() -> tokio::time::Instant + Send + Sync>,
     /// Each Desk custom and written plugin version the agent's token read
     /// since its last order, oldest first, distinct.
     marks: Mutex<VecDeque<Served>>,
@@ -180,6 +182,7 @@ impl Agents {
             busy: Mutex::new(()),
             reads: Budget::new("agent_reads", READS, WINDOW),
             writes: Budget::new("agent_writes", WRITES, WINDOW),
+            now: Arc::new(tokio::time::Instant::now),
             marks: Mutex::new(VecDeque::new()),
             proposed: Mutex::new(saved.proposed),
             compares: Mutex::new((saved.counted, saved.compares)),
@@ -197,6 +200,16 @@ impl Agents {
         }
     }
 
+    /// These budgets reading `now` as their clock.
+    #[cfg(test)]
+    #[must_use]
+    pub fn clocked(self, now: impl Fn() -> tokio::time::Instant + Send + Sync + 'static) -> Self {
+        Self {
+            now: Arc::new(now),
+            ..self
+        }
+    }
+
     /// One `agent` request of `method` against its budget, a `GET` the reads'
     /// and any other the writes': 429 `rate_limited` naming `budget` and
     /// `rest_after` (UTC seconds) once it is spent. Nothing waits.
@@ -207,11 +220,13 @@ impl Agents {
             (&self.writes, "writes")
         };
         // `Read` refuses when short; `Write` would charge into debt.
-        let held = match queue::admit(Kind::Read, vec![Charge::one(budget)]) {
+        let now = (self.now)();
+        let held = match queue::admit_at(Kind::Read, vec![Charge::one(budget)], now) {
             Ok(_) => return Ok(()),
             Err(held) => held,
         };
-        let wait_ms = held.retry_after_ms();
+        let wait_ms = u64::try_from(held.until.saturating_duration_since(now).as_millis())
+            .unwrap_or(u64::MAX);
         let secs = wait_ms.div_ceil(1000);
         let quota = budget.spend().quota.unwrap_or_default();
         Err(Reply::refusal_with(
@@ -345,8 +360,8 @@ impl Agents {
     /// The first request on the `agent` token, the MCP bridge's, this state
     /// dir ever heard: `agent.json`, created
     /// once (`create_new`, so racing kernels write it once) and framed as
-    /// `agent`, whose `first_at` it is. Once marked, a request touches no file.
-    pub fn seen(&self, changes: &Stamper) {
+    /// `agent`, its `first_at` being `at`. Once marked, a request touches no file.
+    pub fn seen(&self, changes: &Stamper, at: jiff::Timestamp) {
         let mut first = self.first_at.lock().unwrap_or_else(PoisonError::into_inner);
         if first.is_some() {
             return;
@@ -358,8 +373,7 @@ impl Agents {
         else {
             return;
         };
-        let at = chrono::DateTime::<chrono::Utc>::from(taji_types::clock::system_now())
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let at = at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
         if std::io::Write::write_all(&mut file, json!({ "first_at": at }).to_string().as_bytes())
             .is_ok()
         {

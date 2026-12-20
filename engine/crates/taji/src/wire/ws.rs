@@ -568,9 +568,15 @@ impl Ring {
     /// run reached (under one change a microsecond), so its `since` is a resync.
     fn booted() -> Self {
         // A clock set back between runs can land a previous run's `since` inside.
-        let boot = taji_types::clock::system_now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_micros() as u64);
+        Self::at(
+            taji_types::clock::system_now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_micros() as u64),
+        )
+    }
+
+    /// Counted from `boot`.
+    fn at(boot: u64) -> Self {
         Self {
             seq: boot,
             kept: VecDeque::new(),
@@ -625,6 +631,15 @@ impl Stamper {
         Self {
             ring: Arc::new(Mutex::new(Ring::booted())),
             stamped: broadcast::channel(depth).0,
+        }
+    }
+
+    /// [`Stamper::booted`] at the Unix microsecond `boot`.
+    #[cfg(test)]
+    fn booted_at(boot: u64) -> Self {
+        Self {
+            ring: Arc::new(Mutex::new(Ring::at(boot))),
+            ..Self::booted()
         }
     }
 
@@ -2290,12 +2305,13 @@ pub(super) fn candidate(one: &taji_trading::hub::source::Candidate) -> ProviderC
 /// the pipeline drops its sink, which it does while the socket holds the
 /// subscription only when it died ([`unsubscribe`] aborts this first): that
 /// is a failed status, never the last one standing. A bars subscription's
-/// status names its sources ([`Sourced`]).
+/// status names its sources ([`Sourced`]); each message is heard at `now`.
 async fn heed(
     request_id: u64,
     mut messages: mpsc::UnboundedReceiver<DataMessage>,
     (pending, ready): (Conflated, Arc<Notify>),
     sourced: Option<Sourced>,
+    now: impl Fn() -> i64,
 ) {
     let said = |record: &Provenance| match &sourced {
         Some(sourced) => sourced.status(record),
@@ -2303,7 +2319,7 @@ async fn heed(
     };
     let mut record = Provenance::default();
     while let Some(message) = messages.recv().await {
-        let noted = record.note(&message, crate::data::now_secs());
+        let noted = record.note(&message, now());
         if conflate(&pending, request_id, message, noted.then(|| said(&record))) {
             ready.notify_one();
         }
@@ -4197,7 +4213,8 @@ fn unsubscribe(subs: &mut Subs, pending: &Conflated, id: &str) {
 /// carried, already checked), `hello`, then each subscription's frames ([`drain`], at most
 /// once a [`FRAME`], and not while a ping has gone unanswered for a
 /// [`MARKET_PING`]: the pending frames fold instead) and each `get`'s answer,
-/// [`GETS`] read at once, numbered by `seq`, through one writer. A ping
+/// [`GETS`] read at once, numbered by `seq`, through one writer, each
+/// counted in `turned` as it asks its turn. A ping
 /// unanswered for [`SEND_TIMEOUT`] closes 4409. Closing drops every handle, so the pipeline
 /// ends their listening on its next tick, and every `get` not yet read.
 pub(super) async fn market(
@@ -4207,6 +4224,7 @@ pub(super) async fn market(
     views: Arc<views::Host>,
     plugins: Arc<crate::plugin::Registry>,
     answer: Arc<dyn Fn(Request) -> Reply + Send + Sync>,
+    turned: Arc<AtomicUsize>,
 ) {
     let scope = match by_header {
         Some(scope) => scope,
@@ -4316,7 +4334,9 @@ pub(super) async fn market(
                             break 'heard vec![answer];
                         }
                         let (turns, token, answer) = (turns.clone(), token.clone(), answer.clone());
+                        let turned = turned.clone();
                         gets.spawn(async move {
+                            turned.fetch_add(1, Ordering::SeqCst);
                             let Ok(_turn) = turns.acquire().await else {
                                 // The socket is ending; its set's drop aborts this task.
                                 return std::future::pending().await;
@@ -4379,7 +4399,7 @@ pub(super) async fn market(
                                 for (watch, messages) in watched {
                                     let request_id = watch.request_id();
                                     pending.lock().expect("never poisoned").insert(request_id, Pending::View { id: stream.id.clone(), view, rows: BTreeMap::new() });
-                                    let heeding = tokio::spawn(heed(request_id, messages, (pending.clone(), ready.clone()), None));
+                                    let heeding = tokio::spawn(heed(request_id, messages, (pending.clone(), ready.clone()), None, crate::data::now_secs));
                                     held.push((Held::View(watch), heeding.abort_handle()));
                                 }
                                 subs.insert(stream.id.clone(), held);
@@ -4457,7 +4477,7 @@ pub(super) async fn market(
                                 let request_id = handle.request_id();
                                 pending.lock().expect("never poisoned").insert(request_id, Pending::new(stream.id.clone(), key.clone(), chart));
                                 let sourced = Sourced { key, hub: views.plane().hub() };
-                                let heeding = tokio::spawn(heed(request_id, messages, (pending.clone(), ready.clone()), Some(sourced)));
+                                let heeding = tokio::spawn(heed(request_id, messages, (pending.clone(), ready.clone()), Some(sourced), crate::data::now_secs));
                                 held.push((Held::Bars(handle), heeding.abort_handle()));
                             }
                             subs.insert(stream.id.clone(), held);
@@ -4682,6 +4702,18 @@ mod tests {
         plugins: Arc<crate::plugin::Registry>,
         answer: impl Fn(Request) -> Reply + Send + Sync + 'static,
     ) -> (SocketAddr, Arc<AtomicBool>) {
+        market_wire_asked(listener, pipeline, views, plugins, answer, Arc::default())
+    }
+
+    /// [`market_wire_at`] counting each `get` in `asked` as it asks its turn.
+    fn market_wire_asked(
+        listener: TcpListener,
+        pipeline: Subscriber,
+        views: Arc<views::Host>,
+        plugins: Arc<crate::plugin::Registry>,
+        answer: impl Fn(Request) -> Reply + Send + Sync + 'static,
+        asked: Arc<AtomicUsize>,
+    ) -> (SocketAddr, Arc<AtomicBool>) {
         let addr = listener.local_addr().unwrap();
         let answer: Arc<dyn Fn(Request) -> Reply + Send + Sync> = Arc::new(answer);
         let ended = Arc::new(AtomicBool::new(false));
@@ -4703,6 +4735,7 @@ mod tests {
                         views,
                         plugins,
                         answer,
+                        asked,
                     )
                     .await;
                     ending.store(true, Ordering::SeqCst);
@@ -6439,12 +6472,11 @@ mod tests {
     /// `since` is under the counter of a run that has framed more.
     #[test]
     fn a_since_from_a_previous_run_is_a_resync() {
-        let before = Stamper::booted();
+        let before = Stamper::booted_at(1_800_000_000_000_000);
         let (mut socket, boot) = begun(wire(|_| Reply::json(200, &json!({})), before.clone()));
         let _ = before.send(changed("desk/a"));
         through(&mut socket, boot + 1);
-        std::thread::sleep(Duration::from_millis(1));
-        let now = Stamper::booted();
+        let now = Stamper::booted_at(1_800_000_000_001_000);
         let addr = wire(|_| Reply::json(200, &json!({})), now.clone());
         let (mut socket, booted) = begun(addr);
         for at in 0..10 {
@@ -7591,6 +7623,7 @@ mod tests {
             messages,
             (pending.clone(), Arc::new(Notify::new())),
             None,
+            crate::data::now_secs,
         ));
         let out = drained(&pending, 0);
         let status = &out.last().unwrap().0;
@@ -7631,6 +7664,7 @@ mod tests {
             messages,
             (pending.clone(), Arc::new(Notify::new())),
             None,
+            crate::data::now_secs,
         ));
         let status = &drained(&pending, 0).last().unwrap().0.clone();
         assert_eq!(
@@ -7710,17 +7744,17 @@ mod tests {
             key: key.clone(),
             hub: Some(hub.clone()),
         };
+        let second = Arc::new(std::sync::atomic::AtomicI64::new(1_800_000_000));
+        let heard = second.clone();
         let heeding = runtime().spawn(heed(
             1,
             messages,
             (pending.clone(), ready.clone()),
             Some(sourced),
+            move || heard.load(Ordering::SeqCst),
         ));
         let tick = || {
-            let second = crate::data::now_secs();
-            while crate::data::now_secs() == second {
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            second.fetch_add(1, Ordering::SeqCst);
             let notified = ready.notified();
             sink.send(DataMessage::BarUpdate {
                 snapshots: Vec::new(),
@@ -11247,6 +11281,7 @@ mod tests {
                                 views,
                                 Arc::default(),
                                 answer,
+                                Arc::default(),
                             )
                             .await;
                         }
@@ -11456,23 +11491,32 @@ mod tests {
 
     type HeldReads = Arc<(Mutex<Reads>, std::sync::Condvar)>;
 
-    /// A market socket asked `3 * GETS` `get`s, once [`GETS`] of them are read
-    /// and held.
-    fn held_gets() -> (HeldReads, Client) {
+    /// A market socket asked `3 * GETS` `get`s, once every one asked its turn
+    /// and [`GETS`] of them are read and held; and whether its socket has ended.
+    fn held_gets() -> (HeldReads, Client, Arc<AtomicBool>) {
         let reads: HeldReads = Arc::default();
         let held = reads.clone();
-        let mut socket = market_authed(market_wire(Subscriber::none(), move |_| {
-            let (reads, opened) = &*held;
-            let mut reads = reads.lock().unwrap();
-            reads.running += 1;
-            reads.began += 1;
-            reads.peak = reads.peak.max(reads.running);
-            while !reads.open {
-                reads = opened.wait(reads).unwrap();
-            }
-            reads.running -= 1;
-            Reply::json(200, &json!({}))
-        }));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (addr, ended) = market_wire_asked(
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            Subscriber::none(),
+            unviewed(),
+            Arc::default(),
+            move |_| {
+                let (reads, opened) = &*held;
+                let mut reads = reads.lock().unwrap();
+                reads.running += 1;
+                reads.began += 1;
+                reads.peak = reads.peak.max(reads.running);
+                while !reads.open {
+                    reads = opened.wait(reads).unwrap();
+                }
+                reads.running -= 1;
+                Reply::json(200, &json!({}))
+            },
+            asked.clone(),
+        );
+        let mut socket = market_authed(addr);
         for n in 0..3 * GETS {
             market_ask(
                 &mut socket,
@@ -11482,7 +11526,10 @@ mod tests {
         until(&format!("read {GETS}"), || {
             reads.0.lock().unwrap().began >= GETS
         });
-        (reads, socket)
+        until("every get at its turn", || {
+            asked.load(Ordering::SeqCst) == 3 * GETS
+        });
+        (reads, socket, ended)
     }
 
     fn open(reads: &HeldReads) {
@@ -11529,13 +11576,14 @@ mod tests {
     /// turn, and those still waiting when it closes are never read.
     #[test]
     fn a_sockets_gets_are_bounded_and_end_with_it() {
-        let (reads, socket) = held_gets();
-        std::thread::sleep(Duration::from_millis(500));
+        let (reads, socket, ended) = held_gets();
         assert_eq!(reads.0.lock().unwrap().peak, GETS, "read at once");
         drop(socket);
-        std::thread::sleep(Duration::from_millis(500));
+        until("the socket ended", || ended.load(Ordering::SeqCst));
         open(&reads);
-        std::thread::sleep(Duration::from_millis(500));
+        until("the held reads done", || {
+            reads.0.lock().unwrap().running == 0
+        });
         assert_eq!(reads.0.lock().unwrap().began, GETS, "read past the close");
     }
 
@@ -11543,7 +11591,7 @@ mod tests {
     /// close handshake is out: the turns the held reads free start nothing.
     #[test]
     fn a_kernel_closed_socket_reads_no_waiting_get() {
-        let (reads, mut socket) = held_gets();
+        let (reads, mut socket, _) = held_gets();
         let mut raw = socket.get_ref().try_clone().unwrap();
         ask(&mut socket, &json!({ "type": "nope", "id": "x" }));
         assert_eq!(close_code(&mut raw), 4400);
