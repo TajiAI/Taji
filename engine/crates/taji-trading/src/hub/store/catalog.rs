@@ -1366,12 +1366,7 @@ fn coverage(c: &Connection, pull: &Logged) -> Result<(), String> {
             let session = span_session(pull)?;
             let read_in = EquitySession::of_wire(session).ok_or(format!("session {session}"))?;
             let provider = stored(&pull.provider).ok_or(format!("provider {}", pull.provider))?;
-            // The vendor was asked past what had closed: that period is not held.
-            let to = to.min(crate::hub::complete_before(
-                (symbol, word, read_in),
-                tier.timeframe(),
-                to.min(pull.at_utc),
-            ));
+            let to = crate::hub::held_to(provider, (symbol, word, read_in), tier, to, pull.at_utc);
             let to = crate::hub::returned_through(
                 (symbol, word, read_in),
                 tier.timeframe(),
