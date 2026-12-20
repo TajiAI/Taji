@@ -11,6 +11,7 @@ import { EQUITY, type Spec } from "@taji/kit/chart/instrument";
 import type { LayoutNode, Node } from "@taji/kit/shell/layout";
 import WIRE_CATALOG from "../../../engine/crates/taji/tests/fixtures/wire/catalog.json";
 import root from "../../../engine/crates/taji/tests/fixtures/wire/root.json";
+import pluginRows from "../../../engine/crates/taji/tests/fixtures/wire/plugins.json";
 import type { LevelsProps } from "../../../plugins/stock/ui/Levels";
 import type { ProfileProps } from "../../../plugins/stock/ui/Profile";
 import { linesOf } from "../../../plugins/stock/ui/Source";
@@ -352,7 +353,7 @@ export function nqDay(kit: LevelsKit, rows = day(), { marks = [], now }: { marks
     [`get/taji-orderflow.delta?symbols=${NQ}&every=60&from=${session.ts_utc}&running=1`]: { rows: cvd(rows) },
     [`get/economic?${TODAY_SPAN}&countries=US`]: ECONOMIC,
     [`get/earnings?class=equity&${TODAY_SPAN}`]: EARNINGS,
-    plugins: [...root.plugins, ...kit.plugins],
+    plugins: [...pluginRows, ...kit.plugins],
     catalog: withVwap.catalog,
     [`desk/${DESK}/catalog`]: [...((deskTree[`desk/${DESK}/catalog`] ?? withVwap.catalog) as object[]), ZONES_ROW],
     [`desk/${DESK}/layout`]: layout,

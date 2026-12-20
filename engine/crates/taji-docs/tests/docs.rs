@@ -618,6 +618,7 @@ const NOT_CONFIGURATION: &[&str] = &[
     "TAJI_STORE_CRASH_READ",
     "TAJI_STORE_CRASH_ROOT",
     "TAJI_STORE_DUMP_STEP",
+    "TAJI_THROWAWAY",
     "TAJI_TICKS",
     "TAJI_TICKS_ALL",
     "TAJI_UPDATE_URL",
@@ -1967,7 +1968,7 @@ fn manifest_tables() -> BTreeSet<String> {
                     .keys()
                     .map(|m| format!("{key}.{m}")),
             ),
-            "mark" | "card" => {}
+            "mark" | "card" | "details" => {}
             _ if def["type"] == "object" || value["items"].get("$ref").is_some() => {
                 out.insert(key.clone());
             }

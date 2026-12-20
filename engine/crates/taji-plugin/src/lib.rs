@@ -255,6 +255,8 @@ pub struct Manifest {
     pub mark: Option<MarkDecl>,
     /// `[card]`: the few words a picker shows for it.
     pub card: Option<Card>,
+    /// `[details]`: its longer description and screenshots.
+    pub details: Option<Details>,
     /// The paths it claims: a route's or a node's leading segments, or those
     /// of the tail under `desk/{desk}/`; a noun the kernel serves is entered
     /// only by a longer path under it (`link/<id>`). Absent, `[id]`.
@@ -312,6 +314,7 @@ struct Raw {
     terms: Option<String>,
     mark: Option<MarkDecl>,
     card: Option<Card>,
+    details: Option<Details>,
     claims: Option<Vec<String>>,
     #[serde(default)]
     skill: Vec<String>,
@@ -678,6 +681,9 @@ impl TryFrom<Raw> for Manifest {
         if let Some(card) = &raw.card {
             card.checked()?;
         }
+        if let Some(details) = &raw.details {
+            details.checked()?;
+        }
         for (i, s) in raw.sources.iter().enumerate() {
             let id = &s.id;
             if !source_id(id) {
@@ -773,6 +779,7 @@ impl TryFrom<Raw> for Manifest {
             terms: raw.terms,
             mark: raw.mark,
             card: raw.card,
+            details: raw.details,
             skill: raw.skill,
             desk_records: raw.desk_records,
             notices: raw.notices,
@@ -844,6 +851,67 @@ impl Card {
             if v.trim().is_empty() || v.chars().count() > most {
                 return Err(format!(
                     "`card.{key}` is not 1 to {most} characters, not blank"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `[details]`: what a plugin's detail view says and shows of it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Details {
+    /// Its description in plain text, paragraphs split on blank lines, 1 to
+    /// [`DETAILS_TEXT`] characters.
+    pub text: String,
+    /// Its screenshots, at most [`MAX_SHOTS`], each served at `GET /plugin/<id>/shot/<n>`.
+    #[serde(default)]
+    pub shots: Vec<Shot>,
+}
+
+/// One screenshot of `[details]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shot {
+    /// A file of its package, `ui/<name>.png`, at most [`SHOT_BYTES`].
+    pub file: String,
+    /// What it shows, 1 to 120 characters.
+    pub caption: String,
+}
+
+/// A `[details]` `text`'s characters, at most.
+pub const DETAILS_TEXT: usize = 2000;
+/// A `[details]`'s `shots`, at most.
+pub const MAX_SHOTS: usize = 6;
+/// A shot file's bytes, at most: a larger one is not served.
+pub const SHOT_BYTES: u64 = 1 << 20;
+const SHOT: &str = r"^ui/[a-z0-9_-]+\.png$";
+
+impl Details {
+    fn checked(&self) -> Result<(), String> {
+        if self.text.trim().is_empty() || self.text.chars().count() > DETAILS_TEXT {
+            return Err(format!(
+                "`details.text` is not 1 to {DETAILS_TEXT} characters, not blank"
+            ));
+        }
+        if self.shots.len() > MAX_SHOTS {
+            return Err(format!(
+                "`details.shots` holds {}: at most {MAX_SHOTS}",
+                self.shots.len()
+            ));
+        }
+        for shot in &self.shots {
+            let named = (shot.file.strip_prefix("ui/"))
+                .and_then(|file| file.strip_suffix(".png"))
+                .is_some_and(|name| of(name, b"_-"));
+            if !named {
+                return Err(format!("`details.shots` `{}` is not {SHOT}", shot.file));
+            }
+            if shot.caption.trim().is_empty() || shot.caption.chars().count() > 120 {
+                return Err(format!(
+                    "`details.shots` `{}`: `caption` is not 1 to 120 characters, not blank",
+                    shot.file
                 ));
             }
         }
@@ -4941,6 +5009,74 @@ fields = [{ name = "key", label = "API key", kind = "secret" }, { name = "callba
             &declared("{ file = \"ui/mark.png\", optical = 0.0 }"),
             "`mark` `optical` is not a number above 0",
         );
+    }
+
+    #[test]
+    fn details_parse_and_are_held_to_their_text_and_shots() {
+        let detailed = |details: &str| format!("{MANIFEST}\n[details]\n{details}\n");
+        let shot = "{ file = \"ui/shot-levels.png\", caption = \"Levels\" }";
+        let m = Manifest::parse(&detailed(&format!(
+            "text = \"One.\\n\\nTwo.\"\nshots = [{shot}]"
+        )));
+        assert_eq!(
+            m.details,
+            Some(Details {
+                text: "One.\n\nTwo.".into(),
+                shots: vec![Shot {
+                    file: "ui/shot-levels.png".into(),
+                    caption: "Levels".into(),
+                }],
+            })
+        );
+        assert_eq!(Manifest::parse(MANIFEST).details, None);
+        let bare = Manifest::parse(&detailed(&format!("text = \"{}\"", "é".repeat(2000))));
+        assert_eq!(bare.details.unwrap().shots, []);
+        let shots = |n: usize| format!("text = \"T\"\nshots = [{}]", vec![shot; n].join(", "));
+        assert_eq!(
+            Manifest::parse(&detailed(&shots(6)))
+                .details
+                .unwrap()
+                .shots
+                .len(),
+            6
+        );
+        let filed = |file: &str| {
+            format!("text = \"T\"\nshots = [{{ file = \"{file}\", caption = \"C\" }}]")
+        };
+        for (details, why) in [
+            (
+                format!("text = \"{}\"", "t".repeat(2001)),
+                "`details.text` is not 1 to 2000 characters".to_string(),
+            ),
+            (
+                "text = \" \"".into(),
+                "`details.text` is not 1 to 2000".into(),
+            ),
+            (shots(7), "`details.shots` holds 7: at most 6".into()),
+            (
+                filed("ui/../x.png"),
+                "`details.shots` `ui/../x.png` is not ^ui/[a-z0-9_-]+\\.png$".into(),
+            ),
+            (
+                filed("ui/x.jpg"),
+                "`details.shots` `ui/x.jpg` is not ^ui/[a-z0-9_-]+\\.png$".into(),
+            ),
+            (
+                format!(
+                    "text = \"T\"\nshots = [{{ file = \"ui/x.png\", caption = \"{}\" }}]",
+                    "c".repeat(121)
+                ),
+                "`details.shots` `ui/x.png`: `caption` is not 1 to 120".into(),
+            ),
+            (
+                "text = \"T\"\nshots = [{ file = \"ui/x.png\" }]".into(),
+                "caption".into(),
+            ),
+            ("text = \"T\"\nhtml = \"<b>\"".into(), "html".into()),
+            ("shots = []".into(), "text".into()),
+        ] {
+            refused(&detailed(&details), &why);
+        }
     }
 
     #[test]

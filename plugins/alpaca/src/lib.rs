@@ -1845,14 +1845,12 @@ mod tests {
     }
 
     /// A refused connect is retried, and each attempt draws the budget again.
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn a_transport_fault_re_admits_each_attempt() {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", closed.local_addr().unwrap());
-        drop(closed);
+        let base = taji_brokerage::egress::harness::REFUSED;
         let limits = Arc::new(ratelimit::RateLimits::new());
         let c = AlpacaClient::new(crate::test_login(), PAPER_TRADING_URL, limits.clone())
-            .with_data_url(&base);
+            .with_data_url(base);
         let err = c
             .get_bars(
                 &it("equity:AAPL"),

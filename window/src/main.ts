@@ -38,7 +38,7 @@ import { latest, remint } from "./remint";
 import { cues } from "./cues";
 import { haptic } from "./haptic";
 import { crashedIfStillHung, stopFrames } from "./hung";
-import { type Flags, handOffEnv, handsOff, keyOf, parse, uiArgs } from "./key";
+import { type Flags, handOffEnv, handsOff, keyOf, parse, stampsShortcut, uiArgs } from "./key";
 import { KEY as AT_LOGIN, launched, openAtLogin } from "./login";
 import { clean } from "./profile";
 import { quitAsk, quitVerdict, seats, stopNow, suspensions, tail, type ExitsRow } from "./quit";
@@ -80,14 +80,9 @@ app.setPath("userData", join(stateDir(), "electron"));
 const CLOSED_ONCE = join(app.getPath("userData"), "closed-once");
 
 // Windows shows a notification only when the process's id is the Start menu shortcut's, set before any UI. The installer
-// writes the shortcut without it; the app stamps it at each start ("update" changes only the given properties).
+// writes the shortcut without it; the window its kernel starts stamps it ("update" changes only the given properties).
 const AUMID = "is.taji.app";
-if (process.platform === "win32") {
-  app.setAppUserModelId(AUMID);
-  const lnk = join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs", "Taji.lnk");
-  if (app.isPackaged && !shell.writeShortcutLink(lnk, "update", { target: process.execPath, appUserModelId: AUMID }))
-    console.error(`taji ui: no AppUserModelID on ${lnk}: Windows will show no Taji notifications`);
-}
+if (process.platform === "win32") app.setAppUserModelId(AUMID);
 
 // The lock lives in `userData`, so it is one window per state dir, one per kernel.
 if (!app.requestSingleInstanceLock({ flags })) {
@@ -105,6 +100,11 @@ function handOff(args: string[]): never {
   process.exit(0);
 }
 if (handsOff(app.isPackaged, flags.keyed, process.env)) handOff(uiArgs(flags));
+if (process.platform === "win32" && stampsShortcut(app.isPackaged, process.env)) {
+  const lnk = join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs", "Taji.lnk");
+  if (!shell.writeShortcutLink(lnk, "update", { target: process.execPath, appUserModelId: AUMID }))
+    console.error(`taji ui: no AppUserModelID on ${lnk}: Windows will show no Taji notifications`);
+}
 // Read once, by the window that holds the lock: the kernel wrote it and closed the pipe.
 const key = flags.keyed ? (keyOf(readFileSync(0, "utf8")) ?? quit("--keyed: no window key on stdin")) : undefined;
 

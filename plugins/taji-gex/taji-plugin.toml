@@ -10,6 +10,15 @@ notices = true
 [card]
 value = "Dealer gamma levels by strike."
 
+[details]
+text = """
+Options dealers hedge the gamma they hold, and that hedging leans on price: where dealers are long gamma they sell rallies and buy dips, which damps moves, and where they are short they trade with the move, which widens it. GEX estimates that exposure strike by strike from the option chain, in dollars per 1% move.
+
+On your chart it draws four levels: the call wall and put wall, the strikes holding the most call and put gamma, where price often stalls; the flip, the price where dealer gamma changes sign; and the magnet, the strike with the most gamma, which price tends to drift toward into expiry. The strike profile beside them shows how much gamma sits at each strike.
+
+The levels come from the option chains your linked data sources serve, so a delayed chain gives delayed levels."""
+shots = [{ file = "ui/shot-levels.png", caption = "Call wall, put wall, flip and magnet on SPX, with the strike profile" }]
+
 [process]
 run = ["taji-gex"]
 

@@ -7,6 +7,7 @@ import type { components } from "@taji/wire";
 import type { LayoutNode, Node } from "@taji/kit/shell/layout";
 import linkForms from "../../../engine/crates/taji/tests/fixtures/wire/link-forms.json";
 import root from "../../../engine/crates/taji/tests/fixtures/wire/root.json";
+import pluginRows from "../../../engine/crates/taji/tests/fixtures/wire/plugins.json";
 import shots from "./site/shots.json";
 import type { FlowsNode, Hand } from "../../src/link/flows";
 import { ratioOf } from "../../../plugins/chart/ui/scale";
@@ -331,7 +332,7 @@ function footprint(kit: SiteKit, chart1: Tree, rows: Row[]): Tree {
     [`${chart}/view`]: { ...(chart1[`${CHART}/view`] as object), visible_range: { start_utc: seen[0]!.t - 150, end_utc: seen.at(-1)!.t + 150 }, ratio: null },
     "get/taji-orderflow.footprint": { rows: footprintRows(rows) },
     // Added to the window's plugins, whose rows name each provider (Databento, not its slug `databento`).
-    plugins: [...root.plugins, ...(kit.footprint.plugins as unknown[])],
+    plugins: [...pluginRows, ...(kit.footprint.plugins as unknown[])],
   };
 }
 

@@ -3191,14 +3191,12 @@ mod tests {
     /// "sent, unconfirmed" reconcile would end as a lost order.
     #[tokio::test]
     async fn a_connect_refused_place_is_not_sent_without_readback() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let closed = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
+        let closed = taji_brokerage::egress::harness::REFUSED;
         let tokens =
-            crate::TokenStore::unlisted(crate::auth::tests::login(Some("test-access")), &closed)
+            crate::TokenStore::unlisted(crate::auth::tests::login(Some("test-access")), closed)
                 .seeded(crate::now_unix() + 1800);
         let account = Arc::new(SchwabAccount {
-            client: SchwabClient::new(&closed, tokens),
+            client: SchwabClient::new(closed, tokens),
             number: "00001234".into(),
             hash: Mutex::new("HASH-A".into()),
         });

@@ -68,6 +68,8 @@ export type ProviderRow = {
   form: Form | null;
   linked: boolean;
   unseated: string | null;
+  /** Its plugin is turned off (its row's `reason` `disabled`), which is why it is unseated: off by your switch, no failure. */
+  off: boolean;
   /** The tier the kernel measured; null is unknown and reads as the lower tier. */
   tier: string | null;
   feeRank: number;
@@ -83,7 +85,7 @@ export type ProviderRow = {
 };
 
 /** The root `plugins` rows as the board needs them, in the kernel's order: a provider's kind, a feature plugin's layers and panes. */
-export type PluginKind = { id: string; kind: "venue" | "data"; terms?: string; enabled?: boolean; layers?: Feature[]; ui?: { panes: Feature[] } | null };
+export type PluginKind = { id: string; kind: "venue" | "data"; terms?: string; enabled?: boolean; reason?: string | null; layers?: Feature[]; ui?: { panes: Feature[] } | null };
 
 export const CLASSES: { id: string; name: string }[] = [
   { id: "equity", name: "Equities" },
@@ -176,7 +178,7 @@ export function downOf(down: DownProvider[], link: LinkNode | undefined, key: st
  */
 export function providers(node: CoverageNode, link: LinkNode | undefined, forms: LinkForm[], plugins: PluginKind[], down: DownProvider[] = []): ProviderRow[] {
   const offered = new Set(keysOf(node));
-  return plugins.filter((one) => offered.has(one.id)).map(({ id: key, kind }) => {
+  return plugins.filter((one) => offered.has(one.id)).map(({ id: key, kind, reason }) => {
     const orders = node.execution.filter((row) => row.venue === key);
     const data = node.data.filter((row) => row.provider === key);
     const linked = orders.some((row) => row.linked) || data.some((row) => row.linked) || (node.economic?.provider === key && node.economic.linked);
@@ -196,7 +198,7 @@ export function providers(node: CoverageNode, link: LinkNode | undefined, forms:
       feeRank = fee === "free" ? 0 : fee === "metered" ? 1 : Infinity;
     }
     const measured = [...orders, ...data].find((row) => row.measured !== NOT_MEASURED)?.measured ?? null;
-    return { key, label: named(key), form: formOf(key, forms), linked, unseated, tier, feeRank, fee, measured, on: dataOn(link, key), kind, down: downOf(down, link, key) };
+    return { key, label: named(key), form: formOf(key, forms), linked, unseated, off: reason === "disabled", tier, feeRank, fee, measured, on: dataOn(link, key), kind, down: downOf(down, link, key) };
   });
 }
 
