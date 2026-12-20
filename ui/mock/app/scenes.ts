@@ -222,15 +222,18 @@ export type VoiceSay =
 
 /** `x` across the page at the height of `price` on the first chart's price axis: a level whatever the scale drew. */
 type AtPrice = { x: number; price: number };
-/** What a step presses: a page point, the centre of the element a selector names (waited for), or a price's height. */
-type Target = [number, number] | string | AtPrice;
+/** What a step presses: a page point, the centre of the element a selector names, or a price's height. */
+export type Target = [number, number] | string | AtPrice;
 
-/** A target's page point. A price's is read off the axis's own ticks, their leading run one step apart (a strip's follow). */
+/** The first chart's price axis, whose ticks a price's height is read off. */
+export const PRICE_AXIS = '.pane[data-kind="chart"] .axis-p';
+
+/** A target's page point, as the page stands (`play.ts` `pointAt` waits for what it names). A price's is read off the axis's
+ *  own ticks, their leading run one step apart (a strip's follow). */
 export async function pointOf(page: Page, at: Target): Promise<[number, number]> {
   if (Array.isArray(at)) return at;
   if (typeof at !== "string") {
-    const axis = page.locator('.pane[data-kind="chart"] .axis-p').first();
-    await axis.locator(".tk").nth(1).waitFor({ state: "attached", timeout: 5000 });
+    const axis = page.locator(PRICE_AXIS).first();
     const y = await axis.evaluate((el, price) => {
       const ticks = [...el.querySelectorAll<HTMLElement>(".tk")].map((tk) => ({ p: Number(tk.textContent!.replace(/,/g, "").replace("\u2212", "-")), y: parseFloat(tk.style.top) }));
       const step = ticks[1]!.p - ticks[0]!.p;
@@ -241,7 +244,7 @@ export async function pointOf(page: Page, at: Target): Promise<[number, number]>
     }, at.price);
     return [at.x, y];
   }
-  const box = (await page.locator(at).first().boundingBox({ timeout: 5000 }))!;
+  const box = (await page.locator(at).first().boundingBox())!;
   return [box.x + box.width / 2, box.y + box.height / 2];
 }
 
@@ -15495,11 +15498,12 @@ SCENES.push(
     const alpaca = alpacaLogin(200, 4, { held_until_utc: NOW + 75 });
     return {
       id: "limits-pinned",
-      title: "The chart pinned to Alpaca while the venue holds it: the pin glyph, 100% · 1:15, nothing falls through; the source list open, Alpaca picked, Massive not linked",
+      title: "The chart pinned to Alpaca while the venue holds it: the pin glyph, 100% and the hold's countdown, nothing falls through; the source list open, Alpaca picked, Massive not linked",
       url: "?view=desk",
       get tree() { return limitsScene({ draws: drawsOf(alpaca) }, [alpaca, databentoLogin(3)], "alpaca"); },
       book: PAPER,
-      press: ["Alpaca 100% · 1:15, rate limit, pinned", "Source"],
+      // The chip by the words that hold: its countdown runs on the page's clock through the settle before the press.
+      press: ["Alpaca 100%", "Source"],
     };
   })(),
   {

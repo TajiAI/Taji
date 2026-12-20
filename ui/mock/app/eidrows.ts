@@ -52,7 +52,12 @@ export async function readRows({ root, props }: { root: string | null; props?: b
     const computed = (el.ownerDocument.defaultView as Window).getComputedStyle(el);
     // Custom properties come in an order that differs from one Chrome process to the next: by name, all of them kept.
     const names = Array.from({ length: computed.length }, (_, i) => computed[i]!).sort();
-    const all = names.map((name) => `${name}:${computed.getPropertyValue(name)};`).join("");
+    // An `auto` margin reads as `auto`: Chrome resolves it to the px of the layout pass that last placed the box, which a
+    // later pass reusing cached results leaves stale (a flex item wrapped to a new line reads 0), and which passes run
+    // depends on how the browser batched the page's frames.
+    const map = el.computedStyleMap();
+    const value = (name: string) => (name.startsWith("margin") && map.get(name)?.toString() === "auto" ? "auto" : computed.getPropertyValue(name));
+    const all = names.map((name) => `${name}:${value(name)};`).join("");
     const tag = el.localName;
     const classes = [...el.classList].sort().join(" ");
     const children = String(el.childElementCount);
@@ -60,7 +65,7 @@ export async function readRows({ root, props }: { root: string | null; props?: b
     if (!props) return row;
     const box = el.getBoundingClientRect();
     const held: Record<string, string> = {};
-    for (const name of names) held[name] = computed.getPropertyValue(name);
+    for (const name of names) held[name] = value(name);
     Object.assign(held, {
       "@tag": tag,
       "@classes": classes,

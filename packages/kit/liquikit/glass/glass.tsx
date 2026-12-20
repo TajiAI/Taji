@@ -257,6 +257,7 @@ export function Glass({
 	const leased = useRef<GlassLens | null>(null);
 	const offset = useRef<Place | null>(null);
 	const shownLight = useRef<string | undefined>(undefined);
+	const cancelled = useRef(false);
 	const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
 		undefined,
 	);
@@ -889,8 +890,14 @@ export function Glass({
 			bias,
 			trail,
 		].map((value) => subscribe(value, schedule));
+		// A sync the last run's cleanup cancelled (an overlay that landed between a commit and its effects) is asked again, of this run's sync.
+		if (cancelled.current) {
+			cancelled.current = false;
+			schedule();
+		}
 		return () => {
 			if (pending.current) cancelFrame(pending.current);
+			cancelled.current = frame.current === 1;
 			pending.current = null;
 			frame.current = 0;
 			for (const unsubscribe of unsubscribes) unsubscribe?.();
