@@ -391,14 +391,20 @@ fn env_binding() -> Result<(Subject, Timeframe), String> {
     ))
 }
 
-/// `TAJI_DEV_UNLOCK=1` (`App::dev_unlock`): on only off the person's own
-/// state, `TAJI_STATE_DIR` set.
-fn dev_unlock(asked: Option<&std::ffi::OsStr>, state_dir_set: bool) -> bool {
+/// `TAJI_DEV_UNLOCK=1` (`App::dev_unlock`): on only when the state in use is
+/// not the person's own, judged on the resolved dir (an empty `TAJI_STATE_DIR`
+/// resolves to theirs, as does one naming it).
+fn dev_unlock(
+    asked: Option<&std::ffi::OsStr>,
+    state: &std::path::Path,
+    own: &std::path::Path,
+) -> bool {
     let Some(asked) = asked else {
         return false;
     };
-    if !state_dir_set {
-        log::warn!("TAJI_DEV_UNLOCK ignored: TAJI_STATE_DIR is unset");
+    let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if real(state) == real(own) {
+        log::warn!("TAJI_DEV_UNLOCK ignored: the state dir is the person's own");
         return false;
     }
     asked == "1"
@@ -1591,7 +1597,8 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
         proving: None,
         dev_unlock: dev_unlock(
             std::env::var_os("TAJI_DEV_UNLOCK").as_deref(),
-            std::env::var_os("TAJI_STATE_DIR").is_some(),
+            &taji_persist::state_dir(),
+            &taji_persist::own_state_dir(),
         ),
         link_memo: std::cell::RefCell::default(),
         ticket_memo: std::cell::RefCell::default(),
@@ -21231,6 +21238,25 @@ mod vault_derive_tests {
     /// `TAJI_DEV_UNLOCK` at boot: a locked vault whose device secret is kept
     /// opens as a device unlock does, the boot it starts included, the device
     /// never asked.
+    /// Never against the person's own state, however `TAJI_STATE_DIR` names it.
+    #[test]
+    fn dev_unlock_is_never_on_against_the_persons_own_state() {
+        let own = std::path::Path::new("/nowhere/Taji");
+        let one = Some(std::ffi::OsStr::new("1"));
+        assert!(!dev_unlock(one, own, own));
+        assert!(!dev_unlock(
+            one,
+            std::path::Path::new("/nowhere/Taji/"),
+            own
+        ));
+        assert!(dev_unlock(one, std::path::Path::new("/nowhere/test"), own));
+        assert!(!dev_unlock(
+            None,
+            std::path::Path::new("/nowhere/test"),
+            own
+        ));
+    }
+
     #[test]
     fn a_dev_unlock_at_boot_opens_a_kept_vault() {
         use crate::entitlements::device;
