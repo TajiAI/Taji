@@ -132,7 +132,7 @@ function heldDocument(): void {
     return new Promise((answer) => timer(answer, 0)).then(() => settled);
   };
   const fetched = window.fetch.bind(window);
-  window.fetch = (...args) => held(() => fetched(...args));
+  window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => held(() => fetched(input, init))) as typeof fetch;
   for (const kind of [Response, Request, Blob] as unknown as { prototype: Record<string, unknown> }[])
     for (const name of ["arrayBuffer", "blob", "bytes", "formData", "json", "text"]) {
       const read = kind.prototype[name];
