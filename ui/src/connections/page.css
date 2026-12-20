@@ -168,6 +168,8 @@
 .connections .cx-chips{flex-wrap:nowrap;min-width:0;overflow:clip;overflow-clip-margin:var(--sp-4);white-space:nowrap}
 .connections .cx-chips>.acc-chip{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;line-height:19px}
 :is(.connections,.first-accounts,.brokerage-pick) .cx-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-table-2);color:var(--ink-2)}
+/* a refused Connect's sentence wraps whole under its mark, never cut */
+.connections .cx-sub .mark.failed{align-items:flex-start;white-space:normal}
 :is(.connections,.first-accounts,.brokerage-pick) .cx-trail{display:inline-flex;align-items:center;justify-content:flex-end}
 /* the trailing act sits above the row's open, so a press on it is its own */
 :is(.connections,.first-accounts,.brokerage-pick) .cx-trail>*{position:relative;z-index:1}
@@ -181,6 +183,10 @@
 /* Market data's free line under its rows, and its quiet Show */
 .connections .cx-free{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-12);margin:0;padding-top:var(--sp-12);border-top:1px solid var(--line);font-size:var(--fs-table-2);color:var(--ink-2)}
 .connections .cx-show{flex:none;font:inherit;color:var(--ink-2)}
+/* AgentApps.tsx' More apps line stays one line: the names give way to an ellipsis, "and K more" and the act never */
+.connections .cx-names{display:flex;min-width:0;white-space:nowrap}
+.connections .cx-names>:first-child{overflow:hidden;text-overflow:ellipsis}
+.connections .cx-names>*+*{flex:none;white-space:pre}
 .connections .cx-show:hover{color:var(--ink);text-decoration:underline}
 .connections .cx-foot{margin:var(--sp-32) 0 0;text-align:center;font-size:var(--fs-page-caption);color:var(--ink-2)}
 .connections .cx-foot .terms-link{color:var(--ink-2)}

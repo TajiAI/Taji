@@ -101,7 +101,7 @@ test("keyboard focus shows a tip only outside pointer mode and when :focus-visib
 
 test("a tip marked data-tip-cut shows only while its words are cut: a short dialog title has none, a long one its words", () => {
   const el = (cut: boolean | null, scroll: number, client: number) =>
-    ({ hasAttribute: (name: string) => name === "data-tip-cut" && cut === true, scrollWidth: scroll, clientWidth: client }) as unknown as Element;
+    ({ hasAttribute: (name: string) => name === "data-tip-cut" && cut === true, getAttribute: () => "", querySelectorAll: () => [], scrollWidth: scroll, clientWidth: client }) as unknown as Element;
   const at = (trigger: Element | null) => ({ closest: () => trigger }) as unknown as Element;
   const short = el(true, 80, 80);
   const long = el(true, 420, 300);
@@ -110,6 +110,17 @@ test("a tip marked data-tip-cut shows only while its words are cut: a short dial
   expect(tipOf(at(long))).toBe(long);
   expect(tipOf(at(plain))).toBe(plain);
   expect(tipOf(null)).toBeNull();
+});
+
+test("a data-tip-cut naming an id shows only while that element or one inside it is cut: a row's open over its sub line", () => {
+  const box = (scroll: number, client: number, inner: { scrollWidth: number; clientWidth: number }[] = []) => ({ scrollWidth: scroll, clientWidth: client, querySelectorAll: () => inner });
+  const doc = { what: box(300, 300, [{ scrollWidth: 300, clientWidth: 300 }]), cut: box(300, 300, [{ scrollWidth: 340, clientWidth: 300 }]) };
+  const open = (id: string) =>
+    ({ hasAttribute: () => true, getAttribute: () => id, scrollWidth: 0, clientWidth: 0, ownerDocument: { getElementById: (one: keyof typeof doc) => doc[one] } }) as unknown as Element;
+  const at = (trigger: Element) => ({ closest: () => trigger }) as unknown as Element;
+  expect(tipOf(at(open("what")))).toBeNull();
+  const cut = open("cut");
+  expect(tipOf(at(cut))).toBe(cut);
 });
 
 const VIEW = { width: 1280, height: 800 };
