@@ -1040,8 +1040,12 @@ fn front_rows(raw: &Value, seen: i64) -> Vec<reference::instrument::Row> {
         .collect()
 }
 
+/// The [`Raw::format`] of the window's carried 1m bars: one page, `{rows}` of bars.
+const BARS_FORMAT: &str = "robinhood-agentic-window-bars-v1";
+
 /// [`Raw::format`]s [`parse`] reads: every product [`raw_read`] keeps.
-const FORMATS: [&str; 6] = [
+const FORMATS: [&str; 7] = [
+    BARS_FORMAT,
     market::CHAINS_FORMAT,
     market::SCREENER_FORMAT,
     market::SEARCH_FORMAT,
@@ -1061,6 +1065,9 @@ pub async fn raw_read(
 ) -> Option<Result<Raw, VendorError>> {
     use DataProduct::{Chains, Earnings, Fundamentals, Instrument, Screener, Search};
     use InstrumentClass::{Crypto, Equity, Index, Option as Opt};
+    if let Some(bars) = carried_bars(rh, ask) {
+        return Some(Ok(bars_raw(ask, &bars)));
+    }
     let kept = matches!(
         (ask.product, ask.class),
         (Chains, Opt)
@@ -1072,6 +1079,27 @@ pub async fn raw_read(
         && (ask.asked.is_none() || ask.from.is_none()));
     kept.then_some(())?;
     Some(raw(rh, cx, ask).await)
+}
+
+/// The 1m bars of a future or a pair the window's chart carries, clipped to `ask`'s range, as its deep series
+/// holds them; none where it carries no whole series of the asked symbol.
+fn carried_bars(rh: &RobinhoodAgentic, ask: &Unit) -> Option<Vec<OHLCV>> {
+    (ask.product == DataProduct::Bars
+        && matches!(ask.class, InstrumentClass::Future | InstrumentClass::Crypto)
+        && ask.words.get("timeframe").map(String::as_str) == Some("1m"))
+    .then_some(())?;
+    window_stream(rh)?.history(ask.asked.as_ref()?, ask.from, ask.to)
+}
+
+fn bars_raw(ask: &Unit, bars: &[OHLCV]) -> Raw {
+    let page = json!({ "rows": bars });
+    Raw {
+        format: BARS_FORMAT,
+        request: vec![
+            json!({"method": "window", "url": "deep-series", "params": {"symbol": ask.symbol()}}),
+        ],
+        pages: vec![Bytes::from(page.to_string())],
+    }
 }
 
 async fn raw(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Raw, VendorError> {
@@ -1158,6 +1186,14 @@ async fn raw(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Raw, VendorEr
 /// A format this does not read, or a frame that is not the tool's answer.
 fn parse(format: &str, pages: &[Bytes], ask: &Unit, at_utc: i64) -> Result<Value, String> {
     let words = |e: McpError| e.to_string();
+    if format == BARS_FORMAT {
+        let page = pages.first().ok_or("no answer")?;
+        let mut body: Value = serde_json::from_slice(page).map_err(|e| e.to_string())?;
+        if let (Some(limit), Some(rows)) = (ask.limit, body["rows"].as_array_mut()) {
+            rows.truncate(limit);
+        }
+        return Ok(body);
+    }
     if format == market::CHAINS_FORMAT {
         let provider = crate::provider();
         return chain_answer::<chain::AgenticChain<'static>>(pages, ask, at_utc, provider);
@@ -2068,6 +2104,81 @@ pub(crate) mod tests {
         window.serve_books(["AAPL".to_string()].into());
         window.deliver_book(&ntv("AAPL", 102.0));
         assert_eq!(scopes(3).await, [xnas], "the window's again");
+    }
+
+    /// A pair's or a future's 1m bars ask is the window's deep series, clipped to its range; a bars ask the window
+    /// carries no whole series of, another interval or an equity's passes on.
+    #[tokio::test]
+    async fn carried_one_minute_bars_are_answered_from_the_window() {
+        let (shared, window, _dir) = seated_window();
+        let rh = RobinhoodAgentic::with_window(shared);
+        let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
+        let row = |symbol: &str, ms: i64, flags: u64, close: f64| json!({"close": close, "eventFlags": flags, "eventSymbol": format!("{symbol}{{=m,a=m}}"), "eventType": "Candle", "eventTime": 0, "high": close, "low": close, "open": close, "time": ms, "volume": 100.0, "sequence": 0});
+        let ask = |class, item: &str, tf: &str, from, to| Unit {
+            product: DataProduct::Bars,
+            class,
+            asked: Some(item.parse().unwrap()),
+            from,
+            to,
+            limit: None,
+            words: [("timeframe".to_string(), tf.to_string())].into(),
+            refresh: false,
+        };
+        let pair = |tf, from, to| ask(InstrumentClass::Crypto, "crypto:BTC/USD", tf, from, to);
+
+        assert!(
+            raw_read(&rh, &cx, &pair("1m", None, None)).await.is_none(),
+            "none carried"
+        );
+        window.load(&[row("BTC/USD:CXBITS", 60_000, 0x04, 1.0)]);
+        assert!(
+            raw_read(&rh, &cx, &pair("1m", None, None)).await.is_none(),
+            "half a snapshot"
+        );
+        window.load(&[
+            row("BTC/USD:CXBITS", 120_000, 0, 2.0),
+            row("BTC/USD:CXBITS", 180_000, 0x08, 3.0),
+        ]);
+        window.load(&[
+            row("/MES", 60_000, 0x04, 5.0),
+            row("/MES", 120_000, 0x08, 6.0),
+        ]);
+
+        let raw = raw_read(&rh, &cx, &pair("1m", Some(100), Some(180)))
+            .await
+            .expect("carried")
+            .expect("answered");
+        assert_eq!(raw.format, BARS_FORMAT);
+        let body = parse(raw.format, &raw.pages, &pair("1m", Some(100), Some(180)), 0).unwrap();
+        let times: Vec<i64> = body["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["time"].as_i64().unwrap())
+            .collect();
+        assert_eq!(times, [120]);
+
+        let future = ask(InstrumentClass::Future, "continuous:@MES", "1m", None, None);
+        let raw = raw_read(&rh, &cx, &future).await.expect("carried").unwrap();
+        let body = parse(raw.format, &raw.pages, &future, 0).unwrap();
+        assert_eq!(body["rows"].as_array().unwrap().len(), 2);
+        let one = Unit {
+            limit: Some(1),
+            ..future.clone()
+        };
+        let raw = raw_read(&rh, &cx, &one).await.expect("carried").unwrap();
+        let body = parse(raw.format, &raw.pages, &one, 0).unwrap();
+        assert_eq!(body["rows"].as_array().unwrap().len(), 1, "the ask's limit");
+
+        assert!(
+            raw_read(&rh, &cx, &pair("5m", None, None)).await.is_none(),
+            "another interval"
+        );
+        let equity = ask(InstrumentClass::Equity, "equity:AAPL", "1m", None, None);
+        assert!(
+            raw_read(&rh, &cx, &equity).await.is_none(),
+            "an equity's path stays"
+        );
     }
 
     /// A future's quotes, trades and book and a pair's book are the window's holds; with no window, no source.

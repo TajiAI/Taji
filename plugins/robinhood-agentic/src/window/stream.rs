@@ -18,8 +18,12 @@
 //! book off the chart's `Order` rows, each folded a frame at a time ([`book::Book`]) and sent whole to the holds of
 //! its symbol alone; a continuous holds its front contract's book. A lapse ends them. An equity's book is served
 //! while the page subscribes its `Order` rows ([`WindowStream::serve_books`]), the poll's otherwise.
+//!
+//! Its deep store ([`WindowStream::load`], [`WindowStream::extend`]) keeps each 1m series the page carries, held or
+//! not: the snapshot a reload sends and the live rows after it, [`DEEP_ROWS`] at most, which
+//! [`WindowStream::history`] answers a range of once the snapshot is whole.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, Weak};
 
 use rust_decimal::Decimal;
@@ -41,6 +45,9 @@ use crate::mcp::poll::RhPoller;
 /// Events one fan-out buffers per consumer.
 const DEPTH: usize = 1024;
 
+/// The 1m rows kept of one carried series: a reload's deep snapshot is about 8,000.
+pub(crate) const DEEP_ROWS: usize = 8_000;
+
 type BoxFut<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, BrokerageError>> + Send + 'a>>;
 
@@ -57,6 +64,23 @@ struct Held {
     /// The newest minute's last row since the last lapse: a `Candle` row is the whole bar, so this is the close the
     /// next minute's first row sends.
     last: Option<OHLCV>,
+}
+
+/// One carried symbol's 1m bars by start.
+#[derive(Default)]
+struct Series {
+    bars: BTreeMap<i64, OHLCV>,
+    /// The deep snapshot's last row has come.
+    whole: bool,
+}
+
+impl Series {
+    fn put(&mut self, bar: OHLCV) {
+        self.bars.insert(bar.time, bar);
+        while self.bars.len() > DEEP_ROWS {
+            self.bars.pop_first();
+        }
+    }
 }
 
 /// One symbol's quotes and prints.
@@ -180,6 +204,8 @@ struct Inner {
     books: Mutex<HashMap<(String, String), book::Book>>,
     /// The symbols, as the page spells them, whose `Order` rows the page subscribes.
     ordered: Mutex<BTreeSet<String>>,
+    /// Each carried symbol's deep 1m series, as the window's tap spells it.
+    deep: Mutex<HashMap<String, Series>>,
 }
 
 /// The window's live bars.
@@ -277,6 +303,7 @@ impl WindowStream {
             depth: Mutex::default(),
             books: Mutex::default(),
             ordered: Mutex::default(),
+            deep: Mutex::default(),
         })
     }
 
@@ -518,6 +545,60 @@ impl WindowStream {
         }
     }
 
+    /// A frame's deep snapshot rows into their series: a row that begins one voids what the series held, the row
+    /// that ends it makes the series whole.
+    pub(crate) fn load(&self, rows: &[Value]) {
+        let mut deep = locked(&self.0.deep);
+        for row in rows {
+            let Some((symbol, bar)) = dxlink::candle(row) else {
+                continue;
+            };
+            let series = deep.entry(symbol.to_string()).or_default();
+            let flags = dxlink::Flags::of(row);
+            if flags.begins() {
+                *series = Series::default();
+            }
+            if let Some(bar) = bar {
+                series.put(bar);
+            }
+            if flags.ends() {
+                series.whole = true;
+            }
+        }
+    }
+
+    /// A frame's live 1m rows into the series whose snapshot came: a row revises its minute or opens the next.
+    pub(crate) fn extend(&self, rows: &[Value]) {
+        let mut deep = locked(&self.0.deep);
+        for row in rows {
+            if let Some((symbol, Some(bar))) = dxlink::candle(row)
+                && let Some(series) = deep.get_mut(symbol)
+            {
+                series.put(bar);
+            }
+        }
+    }
+
+    /// The series the page no longer holds, by symbol, forgotten.
+    pub(crate) fn forget(&self, symbols: &[String]) {
+        locked(&self.0.deep).retain(|symbol, _| !symbols.contains(symbol));
+    }
+
+    /// `item`'s carried 1m bars with `from <= time < to` in UTC seconds, oldest first; `None` where the window
+    /// carries no whole series of it.
+    pub(crate) fn history(
+        &self,
+        item: &Subject,
+        from: Option<i64>,
+        to: Option<i64>,
+    ) -> Option<Vec<OHLCV>> {
+        let symbol = spell(item).ok()?;
+        let deep = locked(&self.0.deep);
+        let series = deep.get(&symbol).filter(|series| series.whole)?;
+        let range = (from.unwrap_or(i64::MIN))..(to.unwrap_or(i64::MAX));
+        Some(series.bars.range(range).map(|(_, bar)| *bar).collect())
+    }
+
     /// The window's live 1m `Candle` rows to their bars consumers: a row as its forming bar unless older than the
     /// newest sent, a newer minute's first after the last row held closed.
     pub(crate) fn deliver(&self, rows: Vec<Value>) {
@@ -578,6 +659,7 @@ impl WindowStream {
         }
         locked(&self.0.depth).clear();
         locked(&self.0.books).clear();
+        locked(&self.0.deep).clear();
         let _ = self.0.status.send(StreamStatus::Disconnected);
     }
 

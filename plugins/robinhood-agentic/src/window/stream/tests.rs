@@ -581,3 +581,91 @@ async fn a_depth_hold_after_the_snapshot_takes_the_next_change() {
     stream.deliver_book(&[order("AAPL", "NTV", 3, 0, "BUY", 99.5)]);
     assert_eq!(frames(&mut aapl).len(), 1);
 }
+
+fn deep_row(symbol: &str, time_ms: i64, flags: u64, close: f64) -> Value {
+    let mut row = candle(time_ms, flags, close);
+    row["eventSymbol"] = format!("{symbol}{{=m,a=m}}").into();
+    row
+}
+
+fn closes(bars: Option<Vec<OHLCV>>) -> Vec<(i64, Decimal)> {
+    bars.unwrap().iter().map(|b| (b.time, b.close)).collect()
+}
+
+/// A series answers once its snapshot is whole, clipped to `[from, to)`, its live rows revising the forming minute
+/// and opening the next, a new snapshot voiding it, and nothing keeping a series the page dropped or a lapse.
+#[test]
+fn a_deep_series_answers_a_range_once_its_snapshot_is_whole() {
+    let (stream, _, _) = window();
+    let pair = subject("crypto:BTC/USD");
+    let sym = "BTC/USD:CXBITS";
+    stream.load(&[
+        deep_row(sym, 60_000, 0x04, 1.0),
+        deep_row(sym, 120_000, 0, 2.0),
+    ]);
+    assert_eq!(stream.history(&pair, None, None), None, "half a snapshot");
+
+    stream.load(&[deep_row(sym, 180_000, 0x08, 3.0)]);
+    let at = |n: i64, v: i64| (n, Decimal::from(v));
+    assert_eq!(
+        closes(stream.history(&pair, None, None)),
+        [at(60, 1), at(120, 2), at(180, 3)]
+    );
+    assert_eq!(
+        closes(stream.history(&pair, Some(120), Some(180))),
+        [at(120, 2)],
+        "from is in, to is out"
+    );
+
+    stream.extend(&[
+        deep_row(sym, 180_000, 0, 4.0),
+        deep_row(sym, 240_000, 0, 5.0),
+    ]);
+    stream.extend(&[deep_row("ETH/USD:CXBITS", 60_000, 0, 9.0)]);
+    assert_eq!(
+        closes(stream.history(&pair, Some(180), None)),
+        [at(180, 4), at(240, 5)]
+    );
+    assert_eq!(stream.history(&subject("crypto:ETH/USD"), None, None), None);
+
+    stream.load(&[deep_row(sym, 300_000, 0x04, 6.0)]);
+    assert_eq!(
+        stream.history(&pair, None, None),
+        None,
+        "a reload voids the series"
+    );
+    stream.load(&[deep_row(sym, 360_000, 0x08, 7.0)]);
+    assert_eq!(
+        closes(stream.history(&pair, None, None)),
+        [at(300, 6), at(360, 7)]
+    );
+
+    stream.forget(&[sym.to_string()]);
+    assert_eq!(
+        stream.history(&pair, None, None),
+        None,
+        "the page dropped it"
+    );
+    stream.load(&[deep_row(sym, 60_000, 0x04 | 0x08, 1.0)]);
+    stream.lapse();
+    assert_eq!(stream.history(&pair, None, None), None, "a lapse");
+}
+
+/// The series keeps the newest [`DEEP_ROWS`] minutes.
+#[test]
+fn a_deep_series_keeps_the_newest_rows_only() {
+    let (stream, _, _) = window();
+    let pair = subject("crypto:BTC/USD");
+    let sym = "BTC/USD:CXBITS";
+    let rows: Vec<Value> = (0..DEEP_ROWS as i64 + 3)
+        .map(|n| {
+            let flags = if n == 0 { 0x04 } else { 0 };
+            deep_row(sym, n * 60_000, flags, 1.0)
+        })
+        .collect();
+    stream.load(&rows);
+    stream.load(&[deep_row(sym, (DEEP_ROWS as i64 + 3) * 60_000, 0x08, 1.0)]);
+    let kept = stream.history(&pair, None, None).unwrap();
+    assert_eq!(kept.len(), DEEP_ROWS);
+    assert_eq!(kept[0].time, 4 * 60);
+}
