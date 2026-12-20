@@ -365,6 +365,9 @@ pub struct Wake {
     events: mpsc::Sender<UserEvent>,
     users: mpsc::Sender<UserEvent>,
     asked: Arc<AtomicUsize>,
+    /// User events on the user lane, counted once sent ([`Wake::users_sent`]).
+    #[cfg(test)]
+    sent: Arc<AtomicUsize>,
 }
 
 impl Wake {
@@ -378,10 +381,19 @@ impl Wake {
                 // Counted before it is sent, so a count of 0 never hides one.
                 self.asked.fetch_add(1, Ordering::SeqCst);
                 self.users.send(event).map_err(Box::new)?;
+                #[cfg(test)]
+                self.sent.fetch_add(1, Ordering::SeqCst);
                 // Always sent: the loop may sleep past a user event served early.
                 self.events.send(UserEvent::Asked).map_err(Box::new)
             }
         }
+    }
+
+    /// How many user events were ever sent on the user lane: `asked` is counted before
+    /// the send, so it alone does not say the loop can take one yet.
+    #[cfg(test)]
+    pub fn users_sent(&self) -> usize {
+        self.sent.load(Ordering::SeqCst)
     }
 }
 
@@ -402,6 +414,8 @@ pub fn wake_lanes() -> (Wake, Lanes) {
             events: events_tx,
             users: users_tx,
             asked: asked.clone(),
+            #[cfg(test)]
+            sent: Arc::default(),
         },
         Lanes {
             events,

@@ -182,11 +182,11 @@ pub struct ReportWritten {
     pub files: Vec<String>,
 }
 
-/// Write the report: `report.json`, the logs' tails, and `snapshot`'s files
-/// under `tree/` (it is handed that directory and answers what it wrote,
-/// nothing for no Desk). `desk` is the Desk the tree is of; `link` the root's
-/// `link` node, of which only each account's handle, `bound` and `reason`
-/// are kept.
+/// Write the report stamped `at`: `report.json`, the logs' tails, and
+/// `snapshot`'s files under `tree/` (it is handed that directory and answers
+/// what it wrote, nothing for no Desk). `desk` is the Desk the tree is of;
+/// `link` the root's `link` node, of which only each account's handle,
+/// `bound` and `reason` are kept.
 ///
 /// # Errors
 /// 413 `too_large` when the directory would pass 8 MB; 500 `io` the
@@ -194,12 +194,13 @@ pub struct ReportWritten {
 /// Either way the directory is removed again.
 pub fn write(
     state: &Path,
+    at: std::time::SystemTime,
     ask: &Report,
     desk: Option<DeskId>,
     link: &Value,
     snapshot: impl FnOnce(&Path) -> io::Result<Vec<String>>,
 ) -> Result<ReportWritten, Reply> {
-    let at = chrono::DateTime::<chrono::Utc>::from(taji_types::clock::system_now());
+    let at = chrono::DateTime::<chrono::Utc>::from(at);
     // No colon: a directory name on every OS. Milliseconds, so two reports
     // in one second still list in the order they were written.
     let id = format!("{}-{}", at.format("%Y%m%dT%H%M%S%.3fZ"), random_hex::<3>());
@@ -783,7 +784,7 @@ mod tests {
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-    /// [`super::write`], its answer as the wire prints it and held to the contract.
+    /// [`write_at`] now.
     fn write(
         state: &Path,
         ask: &Report,
@@ -791,7 +792,20 @@ mod tests {
         link: &Value,
         snapshot: impl FnOnce(&Path) -> io::Result<Vec<String>>,
     ) -> Result<Value, Reply> {
-        let answer = crate::wire::to_wire(super::write(state, ask, desk, link, snapshot)?);
+        let now = taji_types::clock::system_now();
+        write_at(state, now, ask, desk, link, snapshot)
+    }
+
+    /// [`super::write`], its answer as the wire prints it and held to the contract.
+    fn write_at(
+        state: &Path,
+        at: std::time::SystemTime,
+        ask: &Report,
+        desk: Option<DeskId>,
+        link: &Value,
+        snapshot: impl FnOnce(&Path) -> io::Result<Vec<String>>,
+    ) -> Result<Value, Reply> {
+        let answer = crate::wire::to_wire(super::write(state, at, ask, desk, link, snapshot)?);
         let sent = json!({ "kind": ask.kind, "words": ask.words });
         crate::wire::answers::conforms(
             "POST",
@@ -1004,18 +1018,19 @@ mod tests {
     #[test]
     fn a_second_read_answers_the_same_report_json_and_the_list_names_it() {
         let state = booted();
-        let first = write(
+        let at = |ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms);
+        let first = write_at(
             state.path(),
+            at(1_000),
             &ask("issue", "orders stuck"),
             None,
             &link(),
             tree,
         )
         .unwrap();
-        // Two stamps a millisecond apart at least, so the order is the clock's.
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        let second = write(
+        let second = write_at(
             state.path(),
+            at(1_001),
             &ask("suggestion", "more hotkeys"),
             None,
             &link(),
@@ -1060,9 +1075,10 @@ mod tests {
         let state = booted();
         let mut written = Vec::new();
         for n in 0..4 {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            let answer = write(
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_000 + n);
+            let answer = write_at(
                 state.path(),
+                at,
                 &ask("issue", &format!("{n}")),
                 None,
                 &link(),

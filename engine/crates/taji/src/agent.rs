@@ -1191,6 +1191,9 @@ pub struct Agent {
     kernel: Arc<Kernel>,
     /// Told each renew's chat left and chat started ([`Agent::renewed`]).
     renewed: Box<Renewed>,
+    /// Told as [`Agent::forget_desk`] begins, before it takes the book's lock.
+    #[cfg(test)]
+    forgetting: Box<dyn Fn() + Send + Sync>,
 }
 
 /// A session's pending parked act's summary ([`Agent::parked`]).
@@ -1848,6 +1851,8 @@ impl Agent {
             desks: Box::new(|_| true),
             kernel: Arc::new(no_kernel),
             renewed: Box::new(|_, _| {}),
+            #[cfg(test)]
+            forgetting: Box::new(|| {}),
         }
     }
 
@@ -3592,6 +3597,8 @@ impl Agent {
     /// when it offers it), and the desk's cwd removed unless a chat moved out
     /// of it still lives there. A chat moved out of it stays where it is filed.
     pub fn forget_desk(&self, desk: &str) {
+        #[cfg(test)]
+        (self.forgetting)();
         // Asked before the book is locked: the kernel answers `desks` on another thread.
         let homes: HashSet<String> = (self.book.lock().expect("book lock").chats.get(desk))
             .into_iter()
@@ -11756,8 +11763,12 @@ esac; done"#,
     #[cfg(unix)]
     #[test]
     fn a_move_into_a_desk_being_deleted_leaves_the_chat_on_its_home_desk() {
-        let agent =
+        let mut agent =
             booked(r#"{"chats":{"d1":[{"session":"a","agent":"claude","title":null,"at":null}]}}"#);
+        let (forgetting, begun) = mpsc::channel();
+        agent.forgetting = Box::new(move || {
+            let _ = forgetting.send(());
+        });
         let chat = Chat::new(
             "a",
             "d1",
@@ -11774,8 +11785,8 @@ esac; done"#,
                 .spawn(|| agent.move_chat(asked!({ "desk": "d1", "session": "a", "to": "d2" })));
             until("filed under d2", || saved(&agent)["chats"]["d2"].is_array());
             let forgetting = scope.spawn(|| agent.forget_desk("d2"));
-            // The delete parks on the book's lock at its first step: nothing marks that, and a slow start only passes this vacuously.
-            std::thread::sleep(Duration::from_millis(400));
+            // Begun, the delete's next step is the book's lock, which the move holds.
+            begun.recv().unwrap();
             assert!(
                 saved(&agent)["chats"]["d2"].is_array(),
                 "the delete waits for the move to end"

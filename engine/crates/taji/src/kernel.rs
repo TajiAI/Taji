@@ -751,13 +751,19 @@ fn floor_gap() -> Option<crate::wire::FloorGap> {
 /// (`network`), with this binary as its canary (`taji __canary`), which reads
 /// itself to start. Run on its own thread and runtime: a source's first worker
 /// asks from inside the kernel's, and a quit shutting that one down would
-/// stop the gate's timers and reads while the worker waits here.
-fn canary_gate(state_dir: &std::path::Path, network: bool) -> taji_host::Gate {
+/// stop the gate's timers and reads while the worker waits here. `entered`
+/// is called on that thread as it begins.
+fn canary_gate(
+    state_dir: &std::path::Path,
+    network: bool,
+    entered: impl FnOnce() + Send,
+) -> taji_host::Gate {
     let exe = std::env::current_exe().map_err(|e| format!("no sandbox: this binary: {e}"))?;
     let canary = [exe.to_string_lossy().into_owned(), "__canary".into()];
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
+                entered();
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -994,7 +1000,9 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
     let gate = {
         let state_dir = state_dir.clone();
         let kept: std::sync::Arc<[taji_host::sandbox::Kept; 2]> = std::sync::Arc::default();
-        move |network: bool| kept[usize::from(network)].get(|| canary_gate(&state_dir, network))
+        move |network: bool| {
+            kept[usize::from(network)].get(|| canary_gate(&state_dir, network, || {}))
+        }
     };
     registry.workers(std::sync::Arc::new(crate::python::Workers::new(
         python.clone(),
@@ -9687,6 +9695,7 @@ impl App {
                 let trading = self.trading_node();
                 crate::report::write(
                     &taji_persist::state_dir(),
+                    taji_types::clock::system_now(),
                     &ask,
                     desk,
                     &self.linked(),
@@ -13676,10 +13685,10 @@ mod lane_tests {
             let _ = stream.read_to_string(&mut raw);
             let _ = status.send(raw.get(9..12).map(str::to_string));
         });
-        // The request is on its way once counted; misrouted it never is, and
-        // the one pass below leaves it behind the burst.
-        taji_types::testing::until("the request counted", || rig.app.users_pending());
-        std::thread::sleep(Duration::from_millis(20));
+        // Sent on the user lane beside the events' boot read of the link (it
+        // blocks on its answer, so no third); misrouted it never is, and the
+        // one pass below leaves it behind the burst.
+        taji_types::testing::until("both requests sent", || rig.app.wake.users_sent() == 2);
         assert!(rig.app.pass(&rig.events).is_none());
         let status = heard.recv_timeout(app_fixture::HANG);
         assert_eq!(status.ok().flatten().as_deref(), Some("200"));
@@ -21556,13 +21565,11 @@ mod heavy_canary_gate_tests {
             .build()
             .unwrap();
         let dir = state.path().to_path_buf();
-        let (asking, asked) = std::sync::mpsc::channel();
+        let (entering, entered) = std::sync::mpsc::channel();
         runtime.spawn(async move {
-            asking.send(()).unwrap();
-            let _ = super::canary_gate(&dir, true);
+            let _ = super::canary_gate(&dir, true, move || entering.send(()).unwrap());
         });
-        asked.recv().unwrap();
-        std::thread::sleep(Duration::from_millis(20));
+        entered.recv().unwrap();
         let quit = Instant::now();
         runtime.shutdown_timeout(Duration::from_secs(10));
         assert!(

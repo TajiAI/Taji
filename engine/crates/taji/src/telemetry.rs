@@ -347,6 +347,7 @@ impl std::fmt::Display for TreeStages {
 /// Times a tree build: each [`Lap::lap`] charges its stage the time since the
 /// clock started or the last lap.
 pub struct StageClock {
+    now: Box<dyn Fn() -> Instant>,
     last: std::cell::Cell<Instant>,
     stages: std::cell::Cell<TreeStages>,
 }
@@ -354,8 +355,14 @@ pub struct StageClock {
 impl StageClock {
     #[must_use]
     pub fn new() -> Self {
+        Self::reading(Instant::now)
+    }
+
+    /// A clock whose laps are measured on `now`'s readings.
+    fn reading(now: impl Fn() -> Instant + 'static) -> Self {
         Self {
-            last: std::cell::Cell::new(Instant::now()),
+            last: std::cell::Cell::new(now()),
+            now: Box::new(now),
             stages: std::cell::Cell::new(TreeStages::default()),
         }
     }
@@ -366,7 +373,7 @@ impl StageClock {
     }
 
     fn charge(&self, stage: Stage) {
-        let now = Instant::now();
+        let now = (self.now)();
         let mut stages = self.stages.get();
         stages.0[stage as usize] += ms(now - self.last.replace(now));
         self.stages.set(stages);
@@ -690,13 +697,17 @@ mod tests {
         timing.stages = None;
         assert!(!timing.line("GET", "/", &reply).contains("stages="));
 
-        let clock = StageClock::new();
-        std::thread::sleep(Duration::from_millis(2));
+        let at = std::rc::Rc::new(std::cell::Cell::new(Instant::now()));
+        let clock = StageClock::reading({
+            let at = at.clone();
+            move || at.get()
+        });
+        at.set(at.get() + Duration::from_millis(2));
         let built = 7.lap(&clock, Stage::FromDesk).lap(&clock, Stage::Undo);
         assert_eq!(built, 7);
         let laps = clock.stages();
-        assert!(laps.ms(Stage::FromDesk) >= 2.0, "{laps:?}");
-        assert!(laps.ms(Stage::Undo) < laps.ms(Stage::FromDesk), "{laps:?}");
+        assert_eq!(laps.ms(Stage::FromDesk), 2.0, "{laps:?}");
+        assert_eq!(laps.ms(Stage::Undo), 0.0, "{laps:?}");
     }
 
     #[test]

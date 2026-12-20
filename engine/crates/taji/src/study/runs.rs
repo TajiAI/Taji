@@ -171,6 +171,8 @@ pub struct Runs {
     changes: Option<Stamper>,
     /// How long [`Self::start`] waits for a run's card before answering progress.
     answer: Duration,
+    /// What a run's `elapsed_ms` is measured on.
+    clock: Arc<dyn Fn() -> Instant + Send + Sync>,
 }
 
 impl Default for Runs {
@@ -184,6 +186,7 @@ impl Default for Runs {
             reach: crate::reach::Reach::default(),
             changes: None,
             answer: ANSWER,
+            clock: Arc::new(Instant::now),
         }
     }
 }
@@ -562,7 +565,7 @@ impl Runs {
         started: &dyn Fn(&str),
     ) -> Result<StudyRun, String> {
         let id = RefCell::new(None);
-        let began = Instant::now();
+        let began = (self.clock)();
         let posted = spec.clone();
         let hold = |begin: &dyn Fn(&[Lineage]) -> Result<Lineage, String>| {
             let mut held = self.lock();
@@ -908,7 +911,8 @@ impl Runs {
                 held.run.reason = Some(why);
             }
         }
-        held.run.elapsed_ms = Some(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
+        let elapsed = (self.clock)().saturating_duration_since(began);
+        held.run.elapsed_ms = Some(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
         if let Some(at) = held.run.kept_utc
             && let Err(why) = stamp(
                 &dir.join(STUDIES).join(format!("{id}.json")),
@@ -1612,14 +1616,22 @@ mod tests {
 
     #[test]
     fn a_done_run_carries_its_elapsed_milliseconds_and_a_running_one_none() {
+        use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
         let (desk, dir) = (DeskId::new(), tempfile::tempdir().unwrap());
         let bars = daily();
         let now = bars[459].time + 86_400;
-        let read = move |_: &SubscriptionKey, _, _| {
-            std::thread::sleep(Duration::from_millis(20));
-            Ok(bars.clone().into())
+        let (base, read_ms) = (Instant::now(), Arc::new(AtomicU64::new(0)));
+        let read = {
+            let read_ms = read_ms.clone();
+            move |_: &SubscriptionKey, _, _| {
+                read_ms.fetch_add(20, SeqCst);
+                Ok(bars.clone().into())
+            }
         };
-        let runs = Runs::default();
+        let runs = Runs {
+            clock: Arc::new(move || base + Duration::from_millis(read_ms.load(SeqCst))),
+            ..Runs::default()
+        };
         let at = daily()[100].time;
         let reply = runs.start(
             setup(desk, dir.path(), now, Box::new(read)),
@@ -1628,7 +1640,7 @@ mod tests {
         let run: StudyRun = serde_json::from_slice(&reply.settled().body).expect("a run");
         let ended = ended(&runs, desk, &run.id);
         assert_eq!(ended.state, RunState::Done, "{:?}", ended.reason);
-        assert!(ended.elapsed_ms.expect("elapsed") >= 20);
+        assert_eq!(ended.elapsed_ms, Some(20));
     }
 
     #[test]

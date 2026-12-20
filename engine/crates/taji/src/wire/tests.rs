@@ -11941,8 +11941,11 @@ impl TestApp {
             }
             // The writer is `report::write`, tested beside it, run on the double's dir.
             AppVerb::Report(ask) => {
-                crate::report::write(self.dir.path(), &ask, None, &json!({}), |_| Ok(Vec::new()))
-                    .map(super::to_wire)
+                let now = taji_types::clock::system_now();
+                crate::report::write(self.dir.path(), now, &ask, None, &json!({}), |_| {
+                    Ok(Vec::new())
+                })
+                .map(super::to_wire)
             }
             // Canned: the vault and the venue are the App's, and what the wire
             // owes is the routing, the parse and the silence about the secret.
