@@ -2122,6 +2122,14 @@
           "eps_actual",
           "verified"
         ],
+        "filing_sections": [
+          "level",
+          "text"
+        ],
+        "filings": [
+          "filed",
+          "title"
+        ],
         "fundamentals": [
           "period_end_date",
           "fiscal_year",
@@ -2210,6 +2218,8 @@
           "bars",
           "earnings",
           "screener",
+          "filings",
+          "filing_sections",
           "political_trades",
           "fundamentals",
           "search",

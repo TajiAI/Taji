@@ -118,8 +118,8 @@ Adapter: built · paper credential record: no · live: yes
 | screener | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | fundamentals | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | earnings | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
-| filings | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
-| filing_sections | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
+| filings | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
+| filing_sections | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | insider_trades | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | holdings | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | ownership_stakes | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
@@ -176,6 +176,8 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - equity depth: side, price, size
 - equity details: tradable, shortable, fractionable, sector, industry, description, ceo, headquarters, employees, founded_year, market_cap, pe, pb, shares_outstanding, float, high_52w, low_52w, high_52w_date, low_52w_date, avg_volume_2w, avg_volume_30d, dividend_yield, dividend_per_share, ex_dividend_date, next_earnings
 - equity earnings: report_date, timing, fiscal_year, fiscal_period, eps_estimate, eps_actual, verified
+- equity filing_sections: level, text
+- equity filings: filed, title
 - equity fundamentals: period_end_date, fiscal_year, fiscal_quarter, value
 - equity instrument: class, tradable, shortable, fractionable, halted
 - equity political_trades: party, chamber, kind, asset, amount_min, amount_max, date, filed, source

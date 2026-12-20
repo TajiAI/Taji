@@ -467,6 +467,12 @@
           "cost": "free",
           "from": null,
           "history": "today",
+          "link": "robinhood-agentic"
+        },
+        {
+          "cost": "free",
+          "from": null,
+          "history": "today",
           "link": "edgar"
         }
       ],
@@ -477,6 +483,12 @@
     },
     {
       "extend": [
+        {
+          "cost": "free",
+          "from": null,
+          "history": "today",
+          "link": "robinhood-agentic"
+        },
         {
           "cost": "free",
           "from": null,

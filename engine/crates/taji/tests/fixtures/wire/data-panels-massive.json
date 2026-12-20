@@ -377,6 +377,18 @@
     },
     {
       "ahead": [
+        "edgar"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "filings",
+      "provider": "robinhood-agentic",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [
         "massive"
       ],
       "classes": [
@@ -402,6 +414,30 @@
       "product": "details",
       "provider": "robinhood-agentic",
       "title": "Symbol info"
+    },
+    {
+      "ahead": [
+        "edgar"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "filings",
+      "product": "filings",
+      "provider": "robinhood-agentic",
+      "title": "Filings"
+    },
+    {
+      "ahead": [
+        "edgar"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "filings",
+      "product": "filing_sections",
+      "provider": "robinhood-agentic",
+      "title": "Filings"
     },
     {
       "ahead": [

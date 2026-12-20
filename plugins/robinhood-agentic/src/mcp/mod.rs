@@ -122,6 +122,7 @@ pub mod calls;
 pub mod earnings;
 #[cfg(test)]
 mod egress_tests;
+pub mod filings;
 pub mod history;
 pub mod market;
 pub mod political_trades;

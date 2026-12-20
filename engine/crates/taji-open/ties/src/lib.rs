@@ -171,6 +171,13 @@ pub static BUILD: Ties = Ties {
             None,
             &["edgar", "massive", "robinhood-agentic", "yahoo"],
         ),
+        // EDGAR states each filing's period, URL and items, which Robinhood's index lacks.
+        (DataProduct::Filings, None, &["edgar", "robinhood-agentic"]),
+        (
+            DataProduct::FilingSections,
+            None,
+            &["edgar", "robinhood-agentic"],
+        ),
         (
             DataProduct::Status,
             None,

@@ -17,8 +17,8 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | screener | sent / — / — | — / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
 | fundamentals | — / — / — | — / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | — / — / — | sent / — / — |
 | earnings | — / — / — | — / — / — | — / — / — | sent / — / — | sent / — / — | offered / — / — | — / — / — | sent / — / — |
-| filings | — / — / — | — / — / — | — / — / — | — / — / — | offered / — / — | — / — / — | — / — / — | — / — / — |
-| filing_sections | — / — / — | — / — / — | — / — / — | — / — / — | offered / — / — | — / — / — | — / — / — | — / — / — |
+| filings | — / — / — | — / — / — | — / — / — | sent / — / — | offered / — / — | — / — / — | — / — / — | — / — / — |
+| filing_sections | — / — / — | — / — / — | — / — / — | sent / — / — | offered / — / — | — / — / — | — / — / — | — / — / — |
 | insider_trades | — / — / — | — / — / — | — / — / — | — / — / — | offered / — / — | — / — / — | — / — / — | — / — / — |
 | holdings | — / — / — | — / — / — | — / — / — | — / — / — | offered / — / — | — / — / — | — / — / — | — / — / — |
 | political_trades | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
@@ -134,6 +134,20 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | revenue_estimate | — | filled | filled |
 | revenue_actual | — | filled | — |
 | verified | filled | filled | — |
+
+## equity filings fields
+
+| Field | robinhood-agentic |
+|---|---|
+| filed | filled |
+| title | filled |
+
+## equity filing_sections fields
+
+| Field | robinhood-agentic |
+|---|---|
+| level | filled |
+| text | filled |
 
 ## equity political_trades fields
 

@@ -33,7 +33,7 @@ Off the hub's routing (`hub/source.rs` `order`), `details`' composition (`hub/de
 | corporate_actions | equity | answers off yahoo | massive (history), alpaca (history), ibkr (history), yahoo (history) · rows: union · name, primary: listings | massive · alpaca · ibkr |
 | news | equity | answers off yahoo | alpaca (history), massive (history), ibkr (history), yahoo (history) · rows: union | alpaca · massive · ibkr |
 | insider_trades | equity | answers off edgar | edgar (history) | — |
-| filings | equity | answers off edgar | edgar (history) | — |
+| filings | equity | answers off edgar | edgar (history), robinhood-agentic (history) | — |
 
 ## Symbol search (`symbol-search`)
 
@@ -76,8 +76,8 @@ Off the hub's routing (`hub/source.rs` `order`), `details`' composition (`hub/de
 
 | Product | Class | Default | Linked | Plan-gated |
 |---|---|---|---|---|
-| filings | equity | answers off edgar | edgar (history) | — |
-| filing_sections | equity | answers off edgar | edgar (history) | — |
+| filings | equity | answers off edgar | edgar (history), robinhood-agentic (history) | — |
+| filing_sections | equity | answers off edgar | edgar (history), robinhood-agentic (history) | — |
 | details | equity | listings (identity, profile) where it lists the symbol; yahoo (identity, profile, contract, stats), else `tradestation: not linked (states equity details); alpaca: not linked (states equity details); schwab: not linked (states equity details); ibkr: not linked (states equity details); massive: not linked (states equity details); robinhood-agentic: not linked (states equity details); yahoo: not linked (states equity details)` | identity: tradestation, alpaca, schwab, ibkr, massive, robinhood-agentic, yahoo, listings · profile: robinhood-agentic, massive, ibkr, yahoo, listings · contract: tradestation, ibkr, alpaca, schwab, massive, robinhood-agentic, yahoo · stats: robinhood-agentic, schwab, massive, tradestation, yahoo | not rendered |
 
 ## Fund holdings (`holdings`)
@@ -115,7 +115,7 @@ Off the hub's routing (`hub/source.rs` `order`), `details`' composition (`hub/de
 |---|---|---|---|---|
 | fundamentals | equity | answers off edgar, yahoo | edgar (history), massive (history), robinhood-agentic (history), yahoo (history) · lines: edgar, massive, yahoo, robinhood-agentic | massive |
 | details | equity | listings (identity, profile) where it lists the symbol; yahoo (identity, profile, contract, stats), else `tradestation: not linked (states equity details); alpaca: not linked (states equity details); schwab: not linked (states equity details); ibkr: not linked (states equity details); massive: not linked (states equity details); robinhood-agentic: not linked (states equity details); yahoo: not linked (states equity details)` | identity: tradestation, alpaca, schwab, ibkr, massive, robinhood-agentic, yahoo, listings · profile: robinhood-agentic, massive, ibkr, yahoo, listings · contract: tradestation, ibkr, alpaca, schwab, massive, robinhood-agentic, yahoo · stats: robinhood-agentic, schwab, massive, tradestation, yahoo | not rendered |
-| filings | equity | answers off edgar | edgar (history) | — |
+| filings | equity | answers off edgar | edgar (history), robinhood-agentic (history) | — |
 | executive_comp | equity | answers off edgar | edgar (history) | — |
 
 ## Financials volume (`financials-volume`)

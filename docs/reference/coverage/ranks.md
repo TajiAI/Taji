@@ -27,8 +27,8 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | equity | screener | history | — | robinhood-agentic, massive, schwab, ibkr, alpaca, yahoo |
 | equity | fundamentals | history | — | edgar, massive, robinhood-agentic, yahoo |
 | equity | earnings | history | — | robinhood-agentic, massive, yahoo |
-| equity | filings | history | — | edgar |
-| equity | filing_sections | history | — | edgar |
+| equity | filings | history | — | edgar, robinhood-agentic |
+| equity | filing_sections | history | — | edgar, robinhood-agentic |
 | equity | insider_trades | history | — | edgar |
 | equity | holdings | history | — | edgar |
 | equity | ownership_stakes | history | — | edgar |

@@ -65,6 +65,14 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
         DataProduct::Screener,
         Span::History,
     ),
+    // `get_sec_filing_index` is read for its first page alone, its `next` cursor never followed.
+    (InstrumentClass::Equity, DataProduct::Filings, Span::History),
+    // `get_sec_filing` for an accession a filings read listed: its table of contents, and a `section`'s text.
+    (
+        InstrumentClass::Equity,
+        DataProduct::FilingSections,
+        Span::History,
+    ),
     // `get_politician_trades` pages 25 rows with no cursor: only the first page is read.
     (
         InstrumentClass::Equity,
@@ -195,6 +203,16 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
             "eps_actual",
             "verified",
         ],
+    ),
+    (
+        InstrumentClass::Equity,
+        DataProduct::Filings,
+        &["filed", "title"],
+    ),
+    (
+        InstrumentClass::Equity,
+        DataProduct::FilingSections,
+        &["level", "text"],
     ),
     (
         InstrumentClass::Equity,
@@ -563,6 +581,10 @@ fn typed_rows(product: DataProduct, raw: &Value, seen: i64) -> plugin::Rows {
             rows.extend(mcp::popular_lists::rows(raw, seen));
             plugin::Rows::Screener(rows)
         }
+        DataProduct::Filings => plugin::Rows::Filings(mcp::filings::index_rows(raw, seen)),
+        DataProduct::FilingSections => {
+            plugin::Rows::FilingSections(mcp::filings::sections_rows(raw, seen))
+        }
         DataProduct::PoliticalTrades => {
             plugin::Rows::PoliticalTrades(mcp::political_trades::rows(raw, seen))
         }
@@ -601,6 +623,8 @@ pub struct RobinhoodAgentic {
     polled: Option<Arc<RhPoller>>,
     /// The Legend window, which its option `window` runs; none under tests that seat no plugin.
     window: Option<Arc<Shared>>,
+    /// The accessions a filings read listed, which a sections read looks up.
+    filings: mcp::filings::Known,
 }
 
 impl RobinhoodAgentic {
@@ -1070,13 +1094,15 @@ fn front_rows(raw: &Value, seen: i64) -> Vec<reference::instrument::Row> {
 }
 
 /// [`Raw::format`]s [`parse`] reads: every product [`raw_read`] keeps.
-const FORMATS: [&str; 8] = [
+const FORMATS: [&str; 10] = [
     market::CHAINS_FORMAT,
     market::SCREENER_FORMAT,
     market::SEARCH_FORMAT,
     market::FUNDAMENTALS_FORMAT,
     market::EARNINGS_FORMAT,
     market::INSTRUMENT_FORMAT,
+    mcp::filings::INDEX_FORMAT,
+    mcp::filings::SECTIONS_FORMAT,
     mcp::political_trades::FORMAT,
     mcp::popular_lists::FORMAT,
 ];
@@ -1091,13 +1117,17 @@ pub async fn raw_read(
     ask: &Unit,
 ) -> Option<Result<Raw, VendorError>> {
     use DataProduct::{
-        Chains, Earnings, Fundamentals, Instrument, PoliticalTrades, Screener, Search,
+        Chains, Earnings, FilingSections, Filings, Fundamentals, Instrument, PoliticalTrades,
+        Screener, Search,
     };
     use InstrumentClass::{Crypto, Equity, Index, Option as Opt};
     let kept = matches!(
         (ask.product, ask.class),
         (Chains, Opt)
-            | (Fundamentals | PoliticalTrades | Screener, Equity)
+            | (
+                Filings | FilingSections | Fundamentals | PoliticalTrades | Screener,
+                Equity
+            )
             | (Instrument, Equity | Crypto)
             | (Search, Equity | Index | Crypto)
     ) || (ask.product == Earnings
@@ -1109,7 +1139,8 @@ pub async fn raw_read(
 
 async fn raw(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Raw, VendorError> {
     use DataProduct::{
-        Chains, Earnings, Fundamentals, Instrument, PoliticalTrades, Screener, Search,
+        Chains, Earnings, FilingSections, Filings, Fundamentals, Instrument, PoliticalTrades,
+        Screener, Search,
     };
     use InstrumentClass::{Crypto, Equity, Index};
 
@@ -1138,6 +1169,12 @@ async fn raw(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Raw, VendorEr
     let single = async |format, call: Result<DataCall, String>| {
         mcp::market::call_raw(session, format, call.map_err(McpError::Vendor)?).await
     };
+    if (ask.product, ask.class) == (FilingSections, Equity) {
+        let accession = word("accession").unwrap_or_default();
+        return cx
+            .call(sections(session, &rh.filings, accession, word("section")))
+            .await;
+    }
     cx.call(async {
         let raw = match (ask.product, ask.class) {
             (Fundamentals, Equity) => match kind {
@@ -1159,6 +1196,7 @@ async fn raw(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Raw, VendorEr
                 Some(slug) => mcp::popular_lists::raw(session, slug).await,
                 None => mcp::market::scans_raw(session, word("scan")).await,
             },
+            (Filings, Equity) => mcp::filings::index_raw(session, &rh.filings, symbol).await,
             (PoliticalTrades, Equity) => {
                 let call = mcp::calls::PoliticianTrades::new(None, Some(symbol))
                     .map(DataCall::PoliticianTrades);
@@ -1191,6 +1229,21 @@ async fn raw(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Raw, VendorEr
         raw.map_err(|e| VendorError::Vendor(e.to_string()))
     })
     .await
+}
+
+/// `accession`'s sections, passed over (`NoSource`) where this provider does not serve the filing.
+async fn sections(
+    session: &McpSession,
+    known: &mcp::filings::Known,
+    accession: &str,
+    section: Option<&str>,
+) -> Result<Raw, VendorError> {
+    mcp::filings::sections_raw(session, known, accession, section)
+        .await
+        .map_err(|e| match e {
+            mcp::filings::SectionsError::Unserved(said) => VendorError::NoSource(said),
+            mcp::filings::SectionsError::Venue(e) => VendorError::Vendor(e.to_string()),
+        })
 }
 
 /// The body [`raw_read`]'s `pages` answer `ask`, pulled at `at_utc`: a live
@@ -1231,6 +1284,19 @@ fn parse(format: &str, pages: &[Bytes], ask: &Unit, at_utc: i64) -> Result<Value
         }
         market::SCREENER_FORMAT => {
             frames.retain(|frame| market::check_run_scan(frame).is_ok());
+            Vec::new()
+        }
+        mcp::filings::INDEX_FORMAT => {
+            frames
+                .iter()
+                .try_for_each(mcp::filings::check_index)
+                .map_err(words)?;
+            Vec::new()
+        }
+        mcp::filings::SECTIONS_FORMAT => {
+            let accession = ask.words.get("accession").map_or("", String::as_str);
+            let frame = mcp::filings::sections_frame(&frames, accession).map_err(words)?;
+            frames = vec![frame];
             Vec::new()
         }
         mcp::political_trades::FORMAT => {
@@ -2405,6 +2471,19 @@ pub(crate) mod tests {
             (json!("quarterly"), json!(4))
         );
         assert_eq!(body["vendor"].as_array().map(Vec::len), Some(2));
+    }
+
+    /// A sections ask for an accession no filings read listed is passed over to the next provider, not refused.
+    #[tokio::test]
+    async fn a_sections_ask_for_an_unlisted_accession_is_not_this_providers() {
+        let server = wiremock::MockServer::start().await;
+        let session = crate::mcp::session::tests::session_at(&server);
+        let known = mcp::filings::Known::default();
+        let got = sections(&session, &known, "0009000001-26-000001", None).await;
+        let Err(VendorError::NoSource(said)) = got else {
+            panic!("expected NoSource, got {:?}", got.map(|_| ()));
+        };
+        assert!(said.contains("0009000001-26-000001"), "{said}");
     }
 
     /// A popular list's two frames parse to a body that keeps both, which the
