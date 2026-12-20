@@ -1,5 +1,6 @@
 use taji_plugin::vendor::brokerage::DataProduct::{
     Bars, Chains, Depth, Earnings, Fundamentals, Instrument, Quotes, Screener, Search, Statistics,
+    Trades,
 };
 use taji_plugin::vendor::brokerage::{
     InstrumentClass, OrderCoverage, OrderWord, SessionSet, TifWord, Tri,
@@ -29,7 +30,7 @@ const DOC: &str = "plugins/robinhood-agentic/README.md";
 const DATA_AUDITED: &str = "2026-10-31";
 const AUDITED: &str = "2026-12-17";
 
-/// The MCP is request and answer: nothing streams (but the Legend window's future and crypto 1m bars), so equity and option 1m
+/// The MCP is request and answer: nothing streams (but the Legend window's future and crypto rows), so equity and option 1m
 /// bars and equity, crypto, option and index quotes are polled live
 /// (the plugin's `mcp::poll`), and a quote or the book is answered realtime
 /// on request. No tool answers a past quote or book.
@@ -48,13 +49,13 @@ fn offered(class: InstrumentClass) -> Option<DataOffered> {
         InstrumentClass::Index => (vec![Bars, Search], vec![Quotes], Some(DOC)),
         // The BTC-USD pair's `instrument`, read 2026-09-28; its `statistics` open off `get_crypto_quotes`.
         InstrumentClass::Crypto => (
-            vec![Search, Instrument, Statistics],
+            vec![Search, Instrument, Statistics, Bars],
             vec![Quotes],
             Some(DOC),
         ),
-        // No tool in `tools/list` names a future; its live bars, and the front contract a continuous trades as, are
-        // the Legend window's.
-        InstrumentClass::Future => (vec![Instrument], Vec::new(), None),
+        // No tool in `tools/list` names a future; its bars, quotes, trades and book, and the front contract a
+        // continuous trades as, are the Legend window's.
+        InstrumentClass::Future => (vec![Instrument, Bars], Vec::new(), None),
         InstrumentClass::FutureOption => (Vec::new(), Vec::new(), None),
         // No tool in `tools/list` names a currency pair's quote or bars
         // (2026-10-31); `search` takes `currency_pair` alone.
@@ -64,9 +65,9 @@ fn offered(class: InstrumentClass) -> Option<DataOffered> {
     // option and index quotes are polled like the equity quote.
     let live = match class {
         InstrumentClass::Equity | InstrumentClass::Option => vec![Bars, Quotes],
-        InstrumentClass::Crypto => vec![Bars, Quotes],
+        InstrumentClass::Crypto => vec![Bars, Quotes, Trades, Depth],
         InstrumentClass::Index => vec![Quotes],
-        InstrumentClass::Future => vec![Bars],
+        InstrumentClass::Future => vec![Bars, Quotes, Trades, Depth],
         _ => Vec::new(),
     };
     Some(DataOffered {

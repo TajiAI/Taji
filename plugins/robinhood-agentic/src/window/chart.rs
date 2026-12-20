@@ -1,9 +1,6 @@
 //! Pure chooser for Robinhood Legend's one chart widget: which symbol holds the main chart, which bars symbols ride
 //! its comparisons (<= 9, LRU), and what [`super::refusals::Refusals`] refuses per product. No I/O and no clock.
 
-// Wired into the ready tick in T10.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::BTreeSet;
 
 use taji_plugin::vendor::brokerage::DataProduct;
@@ -48,6 +45,8 @@ pub(crate) struct Chart {
     main: Option<String>,
     comparisons: Vec<Comparison>,
     refused: Vec<(DataProduct, String, Cause)>,
+    /// The comparison the last `Uncompare` took, put back if that step missed.
+    uncompared: Option<Comparison>,
 }
 
 impl Chart {
@@ -69,7 +68,7 @@ impl Chart {
             && let Some(target) = self.pick_main(holds)
         {
             if let Some(pos) = self.comparisons.iter().position(|c| c.symbol == target) {
-                self.comparisons.remove(pos);
+                self.uncompared = Some(self.comparisons.remove(pos));
                 self.refused = self.compute_refused(holds, now_ms);
                 return Some(Steer::Uncompare(target));
             }
@@ -97,7 +96,9 @@ impl Chart {
                 return Some(Steer::Compare(new_bar));
             }
             if let Some(pos) = self.evictable(holds, now_ms) {
-                let victim = self.comparisons.remove(pos).symbol;
+                let victim = self.comparisons.remove(pos);
+                self.uncompared = Some(victim.clone());
+                let victim = victim.symbol;
                 self.refused = self.compute_refused(holds, now_ms);
                 return Some(Steer::Uncompare(victim));
             }
@@ -105,6 +106,25 @@ impl Chart {
 
         self.refused = self.compute_refused(holds, now_ms);
         None
+    }
+
+    /// The symbol the chart's main shows, once chosen.
+    pub(crate) fn main(&self) -> Option<&str> {
+        self.main.as_deref()
+    }
+
+    /// `step`, which [`Chart::want`] returned, did not land: a comparison it added or took is undone, so the next
+    /// want asks it again. A main stays chosen: the ready tick steers to it until the chart shows it.
+    pub(crate) fn missed(&mut self, step: &Steer) {
+        match step {
+            Steer::Main(_) => {}
+            Steer::Compare(symbol) => self.comparisons.retain(|c| c.symbol != *symbol),
+            Steer::Uncompare(symbol) => {
+                if let Some(c) = self.uncompared.take().filter(|c| c.symbol == *symbol) {
+                    self.comparisons.push(c);
+                }
+            }
+        }
     }
 
     /// What [`super::refusals::Refusals::chart`] needs for the current chart state.
@@ -167,11 +187,14 @@ impl Chart {
             }
         }
 
-        if bars_full {
-            out.push((DataProduct::Bars, main.clone(), Cause::Held));
-            for comp in &self.comparisons {
-                out.push((DataProduct::Bars, comp.symbol.clone(), Cause::Held));
-            }
+        // Every resident bars symbol streams on; only a full chart names its main to another.
+        let bars = if bars_full {
+            Cause::Held
+        } else {
+            Cause::Carried
+        };
+        for symbol in std::iter::once(main).chain(self.comparisons.iter().map(|c| &c.symbol)) {
+            out.push((DataProduct::Bars, symbol.clone(), bars));
         }
         out
     }
@@ -412,6 +435,58 @@ mod tests {
             "LRU /C2 (last_used 15s) beats /C3 (last_used 61s)"
         );
         assert_eq!(c.want(&holds, 140_000), Some(Steer::Compare("/C11".into())));
+    }
+
+    #[test]
+    fn a_hidden_window_serves_every_resident_comparison_and_names_the_main_only_when_full() {
+        use crate::window::refusals::Blocked;
+
+        let mut c = Chart::default();
+        let mut holds = ChartHolds {
+            bars: set(&["/M0"]),
+            ..Default::default()
+        };
+        assert_eq!(c.want(&holds, 0), Some(Steer::Main("/M0".into())));
+        holds.bars.insert("/C1".into());
+        assert_eq!(c.want(&holds, 1_000), Some(Steer::Compare("/C1".into())));
+        let r = Refusals::default();
+        r.chart(c.refused());
+        assert_eq!(r.why(DataProduct::Bars, "/C2"), None, "room for another");
+        r.block(Some(Blocked::Hidden));
+        let hidden = Some("Robinhood Legend is hidden and cannot switch symbols");
+        assert_eq!(r.why(DataProduct::Bars, "/M0"), None, "the main streams on");
+        assert_eq!(
+            r.why(DataProduct::Bars, "/C1"),
+            None,
+            "a comparison streams on"
+        );
+        assert_eq!(r.why(DataProduct::Bars, "/C2").as_deref(), hidden);
+    }
+
+    #[test]
+    fn a_missed_comparison_step_is_asked_again() {
+        let mut c = Chart::default();
+        let mut holds = ChartHolds {
+            equity_depth: set(&["AAPL"]),
+            ..Default::default()
+        };
+        assert_eq!(c.want(&holds, 0), Some(Steer::Main("AAPL".into())));
+        holds.bars = set(&["/MES"]);
+        let compare = c.want(&holds, 1_000).unwrap();
+        assert_eq!(compare, Steer::Compare("/MES".into()));
+        c.missed(&compare);
+        assert_eq!(c.want(&holds, 2_000), Some(compare.clone()), "added again");
+
+        holds.equity_depth.clear();
+        let uncompare = c.want(&holds, 3_000).unwrap();
+        assert_eq!(uncompare, Steer::Uncompare("/MES".into()));
+        c.missed(&uncompare);
+        assert_eq!(c.comparisons.len(), 1, "put back");
+        assert_eq!(c.want(&holds, 4_000), Some(uncompare), "removed again");
+        let main = c.want(&holds, 4_000).unwrap();
+        assert_eq!(main, Steer::Main("/MES".into()));
+        c.missed(&main);
+        assert_eq!(c.main(), Some("/MES"), "a main stays chosen");
     }
 
     #[test]

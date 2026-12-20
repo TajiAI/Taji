@@ -28,6 +28,10 @@ pub(crate) enum Out {
     Book(Vec<Value>),
     /// A deep `Candle` add: the bare symbol and its period.
     Added { symbol: String, period: String },
+    /// One frame's deep `=m` snapshot rows, each begin, bar and end marker, as the page sent them.
+    Deep(Vec<Value>),
+    /// Deep `=m` series the page no longer holds, by bare symbol.
+    Gone(Vec<String>),
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -69,9 +73,10 @@ impl Tap {
             }
             "Network.webSocketClosed" => {
                 self.sockets.remove(rid);
-                self.deep.retain(|(r, _, _), _| r != rid);
+                let gone = self.drop_deep(|(r, _, _)| r == rid);
                 self.subs.retain(|(r, _), _| r != rid);
                 self.prune();
+                return gone.map(Out::Gone).into_iter().collect();
             }
             "Network.webSocketFrameSent" => {
                 if let Some(frame) = self.text(rid, p) {
@@ -123,6 +128,25 @@ impl Tap {
             since,
             last_row: self.last_row.clone(),
         }
+    }
+
+    /// Forgets each deep series `gone` names; the bare symbols of the `=m` ones no channel holds now.
+    fn drop_deep(&mut self, gone: impl Fn(&(String, u64, String)) -> bool) -> Option<Vec<String>> {
+        let mut dropped: Vec<String> = Vec::new();
+        self.deep.retain(|key, _| {
+            let go = gone(key);
+            if go && attributes(&key.2).any(|a| a == "=m") {
+                dropped.push(key.2.clone());
+            }
+            !go
+        });
+        let held = &self.deep;
+        let mut bare: Vec<String> = (dropped.iter())
+            .filter(|symbol| !held.keys().any(|(_, _, s)| s == *symbol))
+            .map(|symbol| keyed(symbol.split_once('{').map_or(symbol, |(b, _)| b)).to_string())
+            .collect();
+        bare.dedup();
+        (!bare.is_empty()).then_some(bare)
     }
 
     fn held(&self, key: &(Kind, String)) -> bool {
@@ -192,15 +216,16 @@ impl Tap {
         };
         let on_channel = |(r, c, _): &(String, u64, String)| r == rid && *c == channel;
         let at = (rid.to_string(), channel);
+        let mut out = Vec::new();
         match frame["type"].as_str() {
             Some("CHANNEL_CANCEL") => {
-                self.deep.retain(|key, _| !on_channel(key));
+                out.extend(self.drop_deep(on_channel).map(Out::Gone));
                 self.subs.remove(&at);
                 self.prune();
             }
             Some("FEED_SUBSCRIPTION") => {
                 if frame["reset"] == true {
-                    self.deep.retain(|key, _| !on_channel(key));
+                    out.extend(self.drop_deep(on_channel).map(Out::Gone));
                     self.subs.remove(&at);
                 }
                 let subs = self.subs.entry(at).or_default();
@@ -215,11 +240,14 @@ impl Tap {
                     if (entry["fromTime"].is_null() || entry["fromTime"].as_i64() == Some(DEEP))
                         && let Some(symbol) = entry["symbol"].as_str()
                     {
-                        self.deep
-                            .remove(&(rid.to_string(), channel, symbol.to_string()));
+                        out.extend(
+                            self.drop_deep(|key| {
+                                (key.0.as_str(), key.1, key.2.as_str()) == (rid, channel, symbol)
+                            })
+                            .map(Out::Gone),
+                        );
                     }
                 }
-                let mut out = Vec::new();
                 for entry in candles(&frame["add"]) {
                     let (Some(DEEP), Some(symbol)) =
                         (entry["fromTime"].as_i64(), entry["symbol"].as_str())
@@ -239,11 +267,10 @@ impl Tap {
                             .into(),
                     });
                 }
-                return out;
             }
             _ => {}
         }
-        Vec::new()
+        out
     }
 
     fn received(&mut self, rid: &str, text: &str, now_ms: u64) -> Vec<Out> {
@@ -257,7 +284,8 @@ impl Tap {
             Frame::Other => return Vec::new(),
         };
         self.heard = Some(now_ms);
-        let (mut live, mut ticks, mut orders) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut live, mut ticks, mut orders, mut deep) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for mut row in rows {
             let Some((kind, symbol)) = dxlink::keyed(&row) else {
                 continue;
@@ -293,14 +321,12 @@ impl Tap {
             if flags.begins() {
                 *phase = Phase::Snapshot;
             }
-            if *phase == Phase::Snapshot {
-                if flags.ends() {
-                    *phase = Phase::Live;
-                }
-                // M3 hands history rows to the pending read of their `eventSymbol`.
-                continue;
+            let minute = attributes(symbol).any(|a| a == "=m");
+            let snapshot = *phase == Phase::Snapshot;
+            if snapshot && flags.ends() {
+                *phase = Phase::Live;
             }
-            if attributes(symbol).any(|a| a == "=m") {
+            if minute {
                 let rekeyed = match symbol.split_once('{') {
                     Some((bare, rest)) if keyed(bare) != bare => {
                         Some(format!("{}{{{rest}", keyed(bare)))
@@ -310,10 +336,13 @@ impl Tap {
                 if let Some(rekeyed) = rekeyed {
                     row["eventSymbol"] = rekeyed.into();
                 }
-                live.push(row);
+                if snapshot { &mut deep } else { &mut live }.push(row);
             }
         }
         let mut out = Vec::new();
+        if !deep.is_empty() {
+            out.push(Out::Deep(deep));
+        }
         if !live.is_empty() {
             out.push(Out::Bars(live));
         }
@@ -483,8 +512,17 @@ mod tests {
     fn live(symbol: &str) -> Tap {
         let mut tap = opened();
         sent(&mut tap, add(symbol, DEEP));
-        assert!(received(&mut tap, vec![candle(symbol, 0, BEGIN | END)]).is_empty());
+        assert!(bars(&received(&mut tap, vec![candle(symbol, 0, BEGIN | END)])).is_empty());
         tap
+    }
+
+    fn deep(out: &[Out]) -> Vec<i64> {
+        out.iter()
+            .flat_map(|o| match o {
+                Out::Deep(rows) => rows.iter().map(|r| r["time"].as_i64().unwrap()).collect(),
+                _ => Vec::new(),
+            })
+            .collect()
     }
 
     fn bars(out: &[Out]) -> Vec<i64> {
@@ -561,17 +599,17 @@ mod tests {
                 period: "m".into()
             }]
         );
-        assert!(
-            received(
-                &mut tap,
-                vec![
-                    candle(AAPL_M, 0, BEGIN),
-                    candle(AAPL_M, 60_000, 0),
-                    candle(AAPL_M, 120_000, END)
-                ]
-            )
-            .is_empty()
+        let snapshot = received(
+            &mut tap,
+            vec![
+                candle(AAPL_M, 0, BEGIN),
+                candle(AAPL_M, 60_000, 0),
+                candle(AAPL_M, 120_000, END),
+            ],
         );
+        assert_eq!(snapshot.len(), 1, "one frame's rows are one Deep");
+        assert_eq!(deep(&snapshot), vec![0, 60_000, 120_000]);
+        assert!(bars(&snapshot).is_empty());
         let out = received(
             &mut tap,
             vec![candle(AAPL_M, 180_000, 0), candle(AAPL_M, 240_000, 0)],
@@ -587,14 +625,13 @@ mod tests {
             bars(&received(&mut tap, vec![candle(AAPL_M, 60_000, 0)])),
             [60_000]
         );
-        assert!(
-            received(
-                &mut tap,
-                vec![candle(AAPL_M, 0, BEGIN), candle(AAPL_M, 60_000, 0)]
-            )
-            .is_empty()
+        let again = received(
+            &mut tap,
+            vec![candle(AAPL_M, 0, BEGIN), candle(AAPL_M, 60_000, 0)],
         );
-        assert!(received(&mut tap, vec![candle(AAPL_M, 120_000, END)]).is_empty());
+        assert_eq!(deep(&again), [0, 60_000]);
+        let end = received(&mut tap, vec![candle(AAPL_M, 120_000, END)]);
+        assert_eq!(deep(&end), [120_000]);
         assert_eq!(
             bars(&received(&mut tap, vec![candle(AAPL_M, 180_000, 0)])),
             [180_000]
@@ -635,7 +672,6 @@ mod tests {
             crate::window::stream::WindowStream::window(crate::window::stream::WindowEnd {
                 orders,
                 down: std::sync::Arc::default(),
-                refusals: Box::leak(Box::default()),
             });
         let mes: Subject = "continuous:@MES".parse().unwrap();
         let mut rx = stream
@@ -705,13 +741,19 @@ mod tests {
         assert!(gone(&mut tap), "a reset");
 
         let mut tap = live(AAPL_M);
-        sent(&mut tap, json!({"type": "CHANNEL_CANCEL", "channel": CH}));
+        assert_eq!(
+            sent(&mut tap, json!({"type": "CHANNEL_CANCEL", "channel": CH})),
+            vec![Out::Gone(vec!["AAPL".into()])]
+        );
         assert!(gone(&mut tap), "a cancel");
 
         let mut tap = live(AAPL_M);
-        sent(
-            &mut tap,
-            json!({"type": "CHANNEL_CANCEL", "channel": CH + 2}),
+        assert!(
+            sent(
+                &mut tap,
+                json!({"type": "CHANNEL_CANCEL", "channel": CH + 2})
+            )
+            .is_empty()
         );
         assert!(!gone(&mut tap), "another channel's cancel");
     }
@@ -797,10 +839,11 @@ mod tests {
     #[test]
     fn a_closed_socket_forgets_its_series() {
         let mut tap = live(AAPL_M);
-        tap.event(
+        let out = tap.event(
             &ev("Network.webSocketClosed", json!({"requestId": SOCKET})),
             0,
         );
+        assert_eq!(out, vec![Out::Gone(vec!["AAPL".into()])]);
         assert!(received(&mut tap, vec![candle(AAPL_M, 60_000, 0)]).is_empty());
         tap.event(
             &ev(

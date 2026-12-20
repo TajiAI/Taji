@@ -45,6 +45,8 @@ const BUTTONS: &[&str] = &[
     ADD_WIDGETS,
     ADD_WATCHLIST,
     ADD_CHAIN,
+    COMPARISONS_MENU,
+    REMOVE_COMPARISON,
 ];
 pub(crate) const OPEN_PRESETS: &str = "Open preset layouts popover";
 const START_FROM_SCRATCH: &str = "Start from scratch";
@@ -69,6 +71,12 @@ const LAYOUT_TAB: &str = "Taji's layout's tab";
 /// The field a layout tab turns into when double-clicked; Escape does not close it.
 const LAYOUT_NAME: &str = "Layout name input field";
 const SEARCH: &str = "Search symbols";
+/// The chart toolbar's comparisons menu, its `Add symbol` entry, and a comparison's hover button (E8).
+const COMPARISONS_MENU: &str = "Comparisons Menu";
+const ADD_SYMBOL: &str = "Add symbol";
+const REMOVE_COMPARISON: &str = "Remove Comparison";
+/// A comparison's entry on the chart, which a hover shows its Remove Comparison button for.
+pub(crate) const COMPARED: &str = "the comparison's entry";
 pub(crate) const ROW: &str = "the symbol's row";
 pub(crate) const VISIBLE: &str = "a visible page";
 pub(crate) const BOUND: &str = "a watchlist widget on its list";
@@ -307,7 +315,13 @@ pub(crate) fn clickable(n: &Node, nodes: &[Node]) -> bool {
                     && in_chain(n, nodes))
                 || (n.name == DONE && strikes_open(nodes))
         }
-        "menuitem" => n.name == UNLINK || n.name == ADD_WATCHLIST || n.name == ADD_CHAIN,
+        // `Add symbol` as a menu entry alone: a watchlist widget's button of that name adds to its list.
+        "menuitem" => {
+            n.name == UNLINK
+                || n.name == ADD_WATCHLIST
+                || n.name == ADD_CHAIN
+                || n.name == ADD_SYMBOL
+        }
         "menuitemradio" => NAMES.contains(&n.name.as_str()),
         "menuitemcheckbox" => n.name == SHOW_IV,
         "radio" => n.name == ALL && in_strikes(n, nodes),
@@ -972,7 +986,6 @@ impl Page<'_> {
         if typed.is_empty() || !typed.chars().all(|c| key_for(c).is_some()) {
             return Err(Miss::Refused);
         }
-        let upper = searched.to_ascii_uppercase();
         let ns = self.unlinked().await?;
         check(&ns)?;
         let (_, button) = symbol_button(&ns)?;
@@ -982,13 +995,8 @@ impl Page<'_> {
                 .await?;
             self.key(Key::SelectAll).await?;
             self.type_text(&typed).await?;
-            let prefix = format!("{upper} ");
-            self.wait_for(
-                ROW,
-                |n| n.role == "menuitem" && (n.name == upper || n.name.starts_with(&prefix)),
-                Duration::from_secs(3),
-            )
-            .await?;
+            self.wait_for(ROW, row_of(searched), Duration::from_secs(3))
+                .await?;
             if !visible() {
                 return Err(Miss::NotThere(VISIBLE));
             }
@@ -997,6 +1005,131 @@ impl Page<'_> {
         .await?;
         self.key(Key::Enter).await
     }
+
+    /// Adds `sym` to the one unlinked chart's comparisons: `Comparisons Menu`, `Add symbol`, `sym` typed into the
+    /// search, then its row clicked once listed and `visible()` holds; otherwise Escape and a miss. The caller
+    /// confirms the add through the tap.
+    pub(crate) async fn compare(&self, sym: &str, visible: impl Fn() -> bool) -> Result<(), Miss> {
+        let searched = searched(sym);
+        let typed = searched.to_ascii_lowercase();
+        if typed.is_empty() || !typed.chars().all(|c| key_for(c).is_some()) {
+            return Err(Miss::Refused);
+        }
+        let ns = self.unlinked().await?;
+        check(&ns)?;
+        let menu = (ns.iter())
+            .find(|n| named("button", COMPARISONS_MENU)(n))
+            .ok_or(Miss::NotThere(COMPARISONS_MENU))?;
+        let (add, ns) = self
+            .press_to(
+                menu,
+                &ns,
+                ADD_SYMBOL,
+                named("menuitem", ADD_SYMBOL),
+                Duration::from_secs(3),
+            )
+            .await?;
+        self.press(&add, &ns).await?;
+        let row = self
+            .or_escape(async {
+                self.wait_for(SEARCH, named("textbox", SEARCH), Duration::from_secs(3))
+                    .await?;
+                self.key(Key::SelectAll).await?;
+                self.type_text(&typed).await?;
+                let (row, _) = self
+                    .wait_for(ROW, row_of(searched), Duration::from_secs(3))
+                    .await?;
+                if !visible() {
+                    return Err(Miss::NotThere(VISIBLE));
+                }
+                Ok(row)
+            })
+            .await?;
+        // A search row for `sym` alone, which no closed name can list.
+        self.or_escape(self.click(&row, true)).await
+    }
+
+    /// Removes `sym` from the chart's comparisons: its entry hovered, then its `Remove Comparison` pressed; done once
+    /// the entry is gone. The page sends no unsubscribe, so its rows stream on until a reload (E8).
+    pub(crate) async fn uncompare(&self, sym: &str) -> Result<(), Miss> {
+        let ns = self.nodes().await?;
+        check(&ns)?;
+        let (entry, widget) = compared(&ns, sym).ok_or(Miss::NotThere(COMPARED))?;
+        let (entry, widget) = (entry.clone(), widget.to_vec());
+        let (x, y) = self.aim(&entry).await?;
+        self.call(
+            Method::InputDispatchMouseEvent,
+            json!({"type": "mouseMoved", "x": x, "y": y}),
+        )
+        .await?;
+        let ns = self
+            .until(
+                REMOVE_COMPARISON,
+                |ns| remover(ns, &entry, &widget).is_some(),
+                Duration::from_secs(3),
+            )
+            .await?;
+        let remove = remover(&ns, &entry, &widget).ok_or(Miss::NotThere(REMOVE_COMPARISON))?;
+        self.press(remove, &ns).await?;
+        self.until(
+            "the comparison removed",
+            |ns| compared(ns, sym).is_none(),
+            Duration::from_secs(3),
+        )
+        .await
+        .map(drop)
+    }
+}
+
+/// Whether `n` is named `searched` (`AAPL`, `/MES`, a pair's base), alone or before a space and its description.
+fn names(n: &Node, searched: &str) -> bool {
+    let upper = searched.to_ascii_uppercase();
+    n.name == upper || (n.name.strip_prefix(&upper)).is_some_and(|rest| rest.starts_with(' '))
+}
+
+/// A search row of `searched`.
+fn row_of(searched: &str) -> impl Fn(&Node) -> bool + '_ {
+    move |n| n.role == "menuitem" && names(n, searched)
+}
+
+/// `sym`'s comparison entry on the one chart: a button in the chart's widget (the widest container holding its link
+/// button and no other), not its symbol button, named as Legend searches `sym` ([`names`]); with that widget.
+fn compared<'n>(nodes: &'n [Node], sym: &str) -> Option<(&'n Node, &'n [String])> {
+    let b: Vec<&Node> = nodes.iter().filter(|n| n.role == "button").collect();
+    let (link, symbol) = symbol_button(nodes).ok()?;
+    let widget = (0..=link.path.len())
+        .map(|len| &link.path[..len])
+        .find(|scope| {
+            (b.iter())
+                .filter(|n| LINKS.contains(&n.name.as_str()) && n.path.starts_with(scope))
+                .count()
+                == 1
+        })?;
+    let entry = (b.iter().copied()).find(|n| {
+        n.backend != symbol.backend && n.path.starts_with(widget) && names(n, searched(sym))
+    })?;
+    Some((entry, widget))
+}
+
+/// The `Remove Comparison` button of `entry` in the chart widget `widget`: the smallest container holding both lies
+/// inside the widget and holds no other such button and no other ticker, so another entry's is never taken.
+fn remover<'n>(nodes: &'n [Node], entry: &Node, widget: &[String]) -> Option<&'n Node> {
+    let b: Vec<&Node> = nodes.iter().filter(|n| n.role == "button").collect();
+    (b.iter().copied()).find(|r| {
+        let shared = (entry.path.iter().zip(&r.path))
+            .take_while(|(a, b)| a == b)
+            .count();
+        let scope = &entry.path[..shared];
+        let inside = |pick: &dyn Fn(&Node) -> bool| {
+            (b.iter())
+                .filter(|n| n.path.starts_with(scope) && pick(n))
+                .count()
+        };
+        r.name == REMOVE_COMPARISON
+            && shared > widget.len()
+            && inside(&|n| n.name == REMOVE_COMPARISON) == 1
+            && inside(&|n| ticker(&n.name)) == 1
+    })
 }
 
 #[cfg(test)]
@@ -1526,6 +1659,152 @@ pub(crate) mod tests {
             Err(Miss::NotThere(ROW)),
             "only the base's own row"
         );
+    }
+
+    #[test]
+    fn the_comparison_controls_are_clickable_and_a_watchlists_add_symbol_is_not() {
+        let ns = chart(UNLINKED, "SPY");
+        assert!(clickable(&node("button", COMPARISONS_MENU, 30), &ns));
+        assert!(clickable(&node("menuitem", ADD_SYMBOL, 31), &ns));
+        assert!(clickable(&node("button", REMOVE_COMPARISON, 32), &ns));
+        assert!(!clickable(&node("button", ADD_SYMBOL, 33), &ns));
+        assert!(!clickable(&node("menuitem", "QQQ Invesco QQQ", 34), &ns));
+    }
+
+    /// The pressed count of mouse presses sent.
+    fn presses(log: &Log) -> usize {
+        (of(log, "Input.dispatchMouseEvent").iter())
+            .filter(|p| p["type"] == "mousePressed")
+            .count()
+    }
+
+    /// The chart with its comparisons menu, a watchlist's own `Add symbol` beside it; `Add symbol` once the menu is
+    /// pressed, the search once that is, and `row` once a character is typed.
+    fn comparing(row: Option<&'static str>) -> Look {
+        Look::of(move |sent| {
+            let mut ns = within(&["w"], chart(UNLINKED, "/MESH27"));
+            ns.push(within(&["w"], vec![node("button", COMPARISONS_MENU, 30)]).remove(0));
+            ns.push(within(&["wl"], vec![node("button", ADD_SYMBOL, 50)]).remove(0));
+            let pressed = sent
+                .iter()
+                .filter(|m| m["params"]["type"] == "mousePressed")
+                .count();
+            if pressed >= 1 {
+                ns.push(node("menuitem", ADD_SYMBOL, 31));
+            }
+            if pressed >= 2 {
+                ns.push(node("textbox", SEARCH, 40));
+            }
+            let typed = sent.iter().any(|m| m["params"]["type"] == "keyDown");
+            if let (true, Some(row)) = (typed, row) {
+                ns.push(node("menuitem", row, 41));
+            }
+            ns
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_comparison_is_added_through_the_menu_and_its_row_clicked_only_when_listed_and_visible()
+     {
+        let (cdp, log) = rig(comparing(Some("QQQ Invesco QQQ"))).await;
+        page(&cdp).compare("QQQ", || true).await.unwrap();
+        assert_eq!(presses(&log), 3, "the menu, Add symbol, the row");
+        let downs: String = (keys(&log).into_iter())
+            .filter(|(t, _)| t == "keyDown")
+            .map(|(_, k)| k)
+            .collect();
+        assert_eq!(downs, "qqq", "no Enter");
+        let boxed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
+            .map(|p| p["backendNodeId"].clone())
+            .collect();
+        assert_eq!(
+            boxed,
+            [json!(30), json!(31), json!(41)],
+            "never the watchlist's"
+        );
+
+        let (cdp, log) = rig(comparing(None)).await;
+        let r = page(&cdp).compare("QQQ", || true).await;
+        assert_eq!(r, Err(Miss::NotThere(ROW)));
+        assert_eq!(presses(&log), 2);
+        assert_eq!(keys(&log).last().unwrap().1, "Escape");
+
+        let (cdp, log) = rig(comparing(Some("QQQ Invesco QQQ"))).await;
+        let r = page(&cdp).compare("QQQ", || false).await;
+        assert_eq!(r, Err(Miss::NotThere(VISIBLE)));
+        assert_eq!(presses(&log), 2, "the row not clicked");
+        assert_eq!(keys(&log).last().unwrap().1, "Escape");
+    }
+
+    /// The chart comparing QQQ and BTC, each entry with its Remove Comparison; QQQ's shows once the mouse has
+    /// moved, and goes with its entry once pressed. A watchlist row named QQQ sits outside the chart.
+    fn compared_page() -> Look {
+        Look::of(|sent| {
+            let mut ns = within(&["w", "hdr"], chart(UNLINKED, "/MESH27"));
+            ns.extend(within(
+                &["w", "cmp", "b"],
+                vec![
+                    node("button", "BTC", 40),
+                    node("button", REMOVE_COMPARISON, 41),
+                ],
+            ));
+            ns.extend(within(
+                &["wl"],
+                vec![node("button", "Blue", 51), node("button", "QQQ", 50)],
+            ));
+            let moved = sent.iter().any(|m| m["params"]["type"] == "mouseMoved");
+            let pressed = sent.iter().any(|m| m["params"]["type"] == "mousePressed");
+            if !pressed {
+                ns.extend(within(&["w", "cmp", "q"], vec![node("button", "QQQ", 30)]));
+                if moved {
+                    ns.extend(within(
+                        &["w", "cmp", "q"],
+                        vec![node("button", REMOVE_COMPARISON, 31)],
+                    ));
+                }
+            }
+            ns
+        })
+    }
+
+    #[test]
+    fn another_entrys_remove_is_never_taken_while_this_ones_is_not_drawn() {
+        let mut ns = within(&["w", "hdr"], chart(UNLINKED, "/MESH27"));
+        ns.extend(within(
+            &["w", "cmp", "b"],
+            vec![
+                node("button", "BTC", 40),
+                node("button", REMOVE_COMPARISON, 41),
+            ],
+        ));
+        ns.extend(within(&["w", "cmp", "q"], vec![node("button", "QQQ", 30)]));
+        let (entry, widget) = compared(&ns, "QQQ").unwrap();
+        assert_eq!(entry.backend, 30);
+        assert!(remover(&ns, entry, widget).is_none());
+        let (btc, _) = compared(&ns, "BTC/USD:CXBITS").unwrap();
+        assert_eq!(remover(&ns, btc, widget).map(|r| r.backend), Some(41));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_comparison_is_removed_by_hovering_its_entry_then_pressing_its_own_remove() {
+        let (cdp, log) = rig(compared_page()).await;
+        page(&cdp).uncompare("QQQ").await.unwrap();
+        assert_eq!(presses(&log), 1);
+        let boxed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
+            .map(|p| p["backendNodeId"].clone())
+            .collect();
+        assert_eq!(
+            boxed,
+            [json!(30), json!(31)],
+            "its entry hovered, its own remove pressed"
+        );
+
+        let (cdp, log) = rig(compared_page()).await;
+        assert_eq!(
+            page(&cdp).uncompare("ETH/USD:CXBITS").await,
+            Err(Miss::NotThere(COMPARED))
+        );
+        assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
     }
 
     #[tokio::test(start_paused = true)]

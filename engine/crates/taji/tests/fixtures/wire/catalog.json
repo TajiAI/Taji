@@ -50549,13 +50549,14 @@
               "product": "depth",
               "providers": [
                 "ibkr",
+                "robinhood-agentic",
                 "tradestation"
               ],
               "span": "live"
             }
           ],
-          "sentence": "Needs order book on futures: link Interactive Brokers or TradeStation",
-          "short": "Needs a source · Interactive Brokers, TradeStation"
+          "sentence": "Needs order book on futures: link Interactive Brokers, Robinhood or TradeStation",
+          "short": "Needs a source · Interactive Brokers, Robinhood +1"
         },
         {
           "class": "option",

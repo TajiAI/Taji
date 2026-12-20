@@ -108,10 +108,10 @@ Adapter: built · paper credential record: no · live: yes
 
 | Data | equity | index | future | option | crypto | future_option | forex |
 |---|---|---|---|---|---|---|---|
-| bars | sent / sent / — | sent / sent / — | — / sent / — | sent / sent / — | — / sent / — | — / — / — | — / — / — |
-| trades | — / sent / — | — / sent / — | — / — / — | — / — / — | — / sent / — | — / — / — | — / — / — |
-| quotes | — / sent / sent | — / sent / sent | — / — / — | — / sent / sent | — / sent / sent | — / — / — | — / — / — |
-| depth | — / sent / sent | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
+| bars | sent / sent / — | sent / sent / — | sent / sent / — | sent / sent / — | sent / sent / — | — / — / — | — / — / — |
+| trades | — / sent / — | — / sent / — | — / sent / — | — / — / — | — / sent / — | — / — / — | — / — / — |
+| quotes | — / sent / sent | — / sent / sent | — / sent / — | — / sent / sent | — / sent / sent | — / — / — | — / — / — |
+| depth | — / sent / sent | — / — / — | — / sent / — | — / — / — | — / sent / — | — / — / — | — / — / — |
 | chains | — / — / — | — / — / — | — / — / — | sent / sent / — | — / — / — | — / — / — | — / — / — |
 | corporate_actions | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | news | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
@@ -162,9 +162,9 @@ Adapter: built · paper credential record: no · live: yes
 
 - equity: measured plugins/robinhood-agentic/README.md · offered off `the vendor's tools/list` as of 2026-10-31 · trades with Robinhood Legend on · cost free · rate_per_min 960 · depth 1h rolling 41 days, 1m rolling 41 days, 30m rolling 41 days, 4h rolling 41 days, 5m rolling 41 days, D since 2000-01-03 · intervals 1m, 5m, 30m, 1h, 4h, D · live_1m true
 - index: measured plugins/robinhood-agentic/README.md · offered off `the vendor's tools/list` as of 2026-10-31 · trades with Robinhood Legend on · cost free · rate_per_min 960 · depth 1h not measured, 1m not measured, 30m not measured, 4h not measured, 5m not measured, D since 2000-01-03 · intervals 1m, 5m, 30m, 1h, 4h, D
-- future: not measured · offered off `the vendor's tools/list` as of 2026-10-31 · bars with Robinhood Legend on, instrument with Robinhood Legend on · cost free · rate_per_min 960
+- future: not measured · offered off `the vendor's tools/list` as of 2026-10-31 · bars with Robinhood Legend on, depth with Robinhood Legend on, instrument with Robinhood Legend on, quotes with Robinhood Legend on, trades with Robinhood Legend on · cost free · rate_per_min 960 · depth 1m rolling 5 days · intervals 1m
 - option: not measured · offered off `the vendor's tools/list` as of 2026-10-31 · cost free · rate_per_min 960 · intervals 1m, 5m, 30m, 1h, 4h, D
-- crypto: measured plugins/robinhood-agentic/README.md · offered off `the vendor's tools/list` as of 2026-10-31 · bars with Robinhood Legend on, trades with Robinhood Legend on · cost free · rate_per_min 960
+- crypto: measured plugins/robinhood-agentic/README.md · offered off `the vendor's tools/list` as of 2026-10-31 · bars with Robinhood Legend on, depth with Robinhood Legend on, trades with Robinhood Legend on · cost free · rate_per_min 960 · depth 1m rolling 5 days · intervals 1m
 - future_option: not measured · offered off `the vendor's tools/list` as of 2026-10-31 · cost free · rate_per_min 960
 - forex: not measured · offered off `the vendor's tools/list` as of 2026-10-31 · cost free · rate_per_min 960
 
