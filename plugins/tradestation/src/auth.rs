@@ -400,21 +400,21 @@ impl TokenStore {
             // The body may echo request parameters, so only its RFC 6749
             // `error` and `error_description` are carried, never the whole
             // text -- an error string tends to end up in a log.
-            let err = TsError::Auth(format!(
+            let words = format!(
                 "token endpoint returned {} ({})",
                 status.as_u16(),
                 oauth_error(&body).unwrap_or_else(|| format!("{} bytes", body.len()))
-            ));
+            );
             return if status.as_u16() == 429 || status.is_server_error() {
                 MintAttempt::Retryable {
-                    err,
+                    err: TsError::Auth(words),
                     cause: format!("returned {}", status.as_u16()),
                     retry_after,
                 }
             } else {
                 // 400/401/403: a credential problem. Identical to the
                 // pre-retry behaviour, on the first attempt.
-                MintAttempt::Fatal(err)
+                MintAttempt::Fatal(TsError::SignIn(words))
             };
         }
         let sealed = match self.login.seal(resp, SEALED).await {
@@ -830,7 +830,7 @@ mod tests {
         s = s.with_signin_base(server.uri());
 
         let err = s.refresh().await.unwrap_err();
-        assert!(matches!(err, TsError::Auth(_)), "got {err:?}");
+        assert!(matches!(err, TsError::SignIn(_)), "got {err:?}");
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
@@ -845,8 +845,8 @@ mod tests {
             .mount(&server)
             .await;
         let mut s = store().with_signin_base(server.uri());
-        let TsError::Auth(words) = s.refresh().await.unwrap_err() else {
-            panic!("a refused refresh is an auth error");
+        let TsError::SignIn(words) = s.refresh().await.unwrap_err() else {
+            panic!("a refused refresh is a sign-in refusal");
         };
         assert_eq!(
             words,

@@ -38,6 +38,11 @@ pub enum TsError {
     #[error("auth: {0}")]
     Auth(String),
 
+    /// The token endpoint refused the sign-in itself (a 400, 401 or 403: a
+    /// dead or revoked refresh token): only a new sign-in repairs it.
+    #[error("auth: {0}")]
+    SignIn(String),
+
     /// A stream carried a control frame where a data frame was expected.
     ///
     /// This exists because an expired token on stream CONNECT returns **HTTP 200**
@@ -135,6 +140,7 @@ impl TsError {
                 matches!(status, Some(401) | Some(429)) || status.is_none_or(|s| s >= 500)
             }
             TsError::Auth(_)
+            | TsError::SignIn(_)
             | TsError::Json(_)
             | TsError::InvalidRequest(_)
             | TsError::Stamp(_)
