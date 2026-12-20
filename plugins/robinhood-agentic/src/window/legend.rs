@@ -2,7 +2,8 @@
 //! closed list and hit-tested first, keys from a closed set, fixed delays. It reads no URL and no file; the caller
 //! checks the layout and the page's visibility (off the tap) and confirms a steer through the tap. A chart is told
 //! from Taji's other widgets by the tree: its link button shares a widget's subtree with `Select an Interval`; the option
-//! chain by its `Open filter menu` button sharing one with a `Settings` button; the asset insights widget by its
+//! chain by its `Open filter menu` button sharing one with a `Settings` button and a link button; the asset insights
+//! widget by its
 //! `Summary` and `Fundamentals` tabs sharing one with a link button; the futures list's watchlist widget by its list
 //! chooser sharing one with an `Add symbol` button.
 
@@ -34,6 +35,8 @@ const ROLES: &[&str] = &[
     "dialog",
     "alertdialog",
 ];
+/// The roles of a list's or grid's rows and cells, whose buttons are never a widget's list chooser.
+const ROW_ROLES: &[&str] = &["row", "gridcell", "cell", "listitem"];
 const NEVER: &[&str] = &[
     "buy",
     "sell",
@@ -137,6 +140,8 @@ pub(crate) struct Node {
     pub path: Vec<String>,
     /// Whether it has the page's focus.
     pub focused: bool,
+    /// Whether a container above it is a row, cell or list item ([`ROW_ROLES`]).
+    pub in_row: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -240,12 +245,16 @@ fn widget_scope<'n>(nodes: &'n [Node], marks: &[&dyn Fn(&Node) -> bool]) -> Opti
     scopes.next().is_none().then_some(one)
 }
 
-/// The containers of the one option chain widget: one `Open filter menu` button and one `Settings` button, so the
-/// widget's header, expiries and strikes control all sit inside.
+/// The containers of the one option chain widget: one `Open filter menu` button, one `Settings` button and one link
+/// button, so the widget's header, expiries and strikes control all sit inside and a neighbouring widget does not.
 pub(crate) fn chain_scope(nodes: &[Node]) -> Option<&[String]> {
     widget_scope(
         nodes,
-        &[&named("button", FILTER), &named("button", SETTINGS)],
+        &[
+            &named("button", FILTER),
+            &named("button", SETTINGS),
+            &is_link,
+        ],
     )
 }
 
@@ -471,7 +480,8 @@ pub(crate) fn shows_list(nodes: &[Node], list: &str) -> bool {
 }
 
 /// The buttons that may be a watchlist widget's list chooser: each shares a container with an `Add symbol` button
-/// that holds no chart, so a layout tab or a chart's own buttons never count. None unless the tree holds a chart.
+/// that holds no chart and is in no row or cell, so a layout tab, a chart's own buttons or a row's never count. None
+/// unless the tree holds a chart.
 fn choosers(nodes: &[Node]) -> Vec<&Node> {
     let b: Vec<&Node> = nodes.iter().filter(|n| n.role == "button").collect();
     let links: Vec<&Node> = (b.iter().copied())
@@ -490,7 +500,7 @@ fn choosers(nodes: &[Node]) -> Vec<&Node> {
         .filter(|n| n.name == ADD_SYMBOL)
         .collect();
     (b.into_iter())
-        .filter(|n| n.name != ADD_SYMBOL)
+        .filter(|n| n.name != ADD_SYMBOL && !n.in_row)
         .filter(|n| {
             adds.iter().any(|a| {
                 let shared = (n.path.iter().zip(&a.path))
@@ -718,6 +728,10 @@ impl Page<'_> {
         let parent: HashMap<&str, &str> = (all.iter())
             .filter_map(|n| Some((n["nodeId"].as_str()?, n["parentId"].as_str()?)))
             .collect();
+        let rows: HashSet<&str> = (all.iter())
+            .filter(|n| (n["role"]["value"].as_str()).is_some_and(|r| ROW_ROLES.contains(&r)))
+            .filter_map(|n| n["nodeId"].as_str())
+            .collect();
         let path = |n: &Value| {
             let mut up = Vec::new();
             let mut at = n["nodeId"].as_str().and_then(|id| parent.get(id));
@@ -733,12 +747,14 @@ impl Page<'_> {
             .filter(|n| n["ignored"] != true)
             .filter_map(|n| {
                 let role = n["role"]["value"].as_str().filter(|r| ROLES.contains(r))?;
+                let path = path(n);
                 Some(Node {
+                    in_row: path.iter().any(|p| rows.contains(p.as_str())),
                     id: n["nodeId"].as_str()?.to_string(),
                     role: role.to_string(),
                     name: n["name"]["value"].as_str().unwrap_or_default().to_string(),
                     backend: n["backendDOMNodeId"].as_i64()?,
-                    path: path(n),
+                    path,
                     focused: (n["properties"].as_array().into_iter().flatten())
                         .any(|p| p["name"] == "focused" && p["value"]["value"] == true),
                 })
@@ -1723,6 +1739,7 @@ pub(crate) mod tests {
             backend,
             path: Vec::new(),
             focused: false,
+            in_row: false,
         }
     }
 
@@ -2900,6 +2917,24 @@ pub(crate) mod tests {
         );
     }
 
+    /// A button in a widget's row named for the list the other widget fell to is no chooser, though it comes first.
+    #[tokio::test(start_paused = true)]
+    async fn a_row_button_named_like_a_list_is_no_chooser() {
+        let lists = ["Taji", "Taji 2", "foo"].map(String::from);
+        let (cdp, _) = rig(Look::of(|_| {
+            let mut ns = two_widgets("Taji", "foo", "MSFT");
+            let row = within(&["root", "a"], vec![node("row", "", 34)]);
+            let cell = within(&["root", "a", "34"], vec![node("button", "foo", 35)]);
+            ns.splice(3..3, row.into_iter().chain(cell));
+            ns
+        }))
+        .await;
+        let ns = page(&cdp).nodes().await.unwrap();
+        assert_eq!(fallen(&ns, "Taji 2", &lists).map(|n| n.backend), Some(42));
+        let cell = ns.iter().find(|n| n.backend == 35).unwrap();
+        assert!(!clickable_with(cell, &ns, &lists));
+    }
+
     /// Legend's live layout: its layout tab named "Taji" outside the chart and every widget; widget A (unless
     /// `!with_a`) on "Taji", widget B fallen to "foo", each chooser beside its widget's Add symbol button.
     fn tabbed(with_a: bool) -> Vec<Node> {
@@ -3161,10 +3196,44 @@ pub(crate) mod tests {
         let mut two = closed.clone();
         two.extend(within(
             &["root", "chain2"],
-            vec![node("button", FILTER, 90), node("button", SETTINGS, 91)],
+            vec![
+                node("button", UNLINKED, 92),
+                node("button", FILTER, 90),
+                node("button", SETTINGS, 91),
+            ],
         ));
         assert!(chain_scope(&two).is_none());
         assert!(!clickable(&two[two.len() - 2], &two));
+    }
+
+    /// A widget beside the chain with a link button and no `Settings` is outside the chain's scope.
+    #[test]
+    fn the_chain_scope_holds_one_link_button() {
+        let mut ns = within(&["root", "chart"], chart(UNLINKED, "SPY"));
+        ns.extend(within(
+            &["root", "watchlist"],
+            vec![node("button", "Green", 50), node("button", SETTINGS, 51)],
+        ));
+        ns.extend(within(
+            &["root", "pane", "chain"],
+            vec![
+                node("button", "Blue", 40),
+                node("button", "AAPL", 41),
+                node("button", SETTINGS, 42),
+                node("button", FILTER, 43),
+            ],
+        ));
+        ns.extend(within(
+            &["root", "pane", "news"],
+            vec![node("button", "Orange", 80), node("button", "MSFT", 81)],
+        ));
+        assert_eq!(
+            chain_scope(&ns),
+            Some(&["root", "pane", "chain"].map(String::from)[..])
+        );
+        assert_eq!(chain_link(&ns).map(|n| n.backend), Some(40));
+        assert_eq!(chain_symbol(&ns).map(|n| n.backend), Some(41));
+        assert!(!clickable(&ns[ns.len() - 2], &ns) && !clickable(&ns[ns.len() - 1], &ns));
     }
 
     #[test]
