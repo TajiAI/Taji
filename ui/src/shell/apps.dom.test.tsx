@@ -531,6 +531,22 @@ test("a row with details draws its screenshots and its text; one without draws n
   expect(find("apps.detail.about")!.querySelector("p")!.textContent).toBe("Your morning in one pane.");
 });
 
+test("pressing a screenshot opens it full size with its caption; Escape closes it and gives focus back to the shot", async () => {
+  reads = { plugins: [{ ...GEX, details: SHOTS }], "plugins/index": [] };
+  await show();
+  await press(find("apps.taji-gex.open")!);
+  const shot = find("apps.detail.shot")!;
+  expect(shot.getAttribute("aria-label")).toBe("View full size: Call wall, put wall, flip and magnet on SPX");
+  await press(shot);
+  const view = find("apps.shot")!;
+  expect(view.querySelector("img")!.getAttribute("src")).toBe("/plugin/taji-gex/shot/0");
+  expect(view.textContent).toContain("Call wall, put wall, flip and magnet on SPX");
+  await press(view, "Escape");
+  expect(find("apps.shot")).toBeNull();
+  expect(find("apps.detail")).not.toBeNull();
+  expect(document.activeElement).toBe(shot);
+});
+
 test("a written plugin's detail lists the hosts it reaches and has no Remove; an offer's has Install and its consent lines, no screenshots", async () => {
   const lines = ["Tide (tide) 0.3.0, published by Gate.", "Connects to api.tide.example."];
   reads = {

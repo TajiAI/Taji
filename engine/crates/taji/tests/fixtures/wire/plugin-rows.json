@@ -473,7 +473,15 @@
       "needs": null,
       "value": "Off-exchange prints and their levels."
     },
-    "details": null,
+    "details": {
+      "shots": [
+        {
+          "caption": "SPY's off-exchange blocks as bubbles over the candles, their notional by price docked at the axis",
+          "src": "/plugin/taji-darkpool/shot/0"
+        }
+      ],
+      "text": "Large orders often trade away from the exchanges, in dark pools and with wholesalers, and are reported afterwards to a FINRA facility. Dark pool picks those off-exchange prints out of a stock's tape and draws each of at least $1 million as a bubble on your chart, sized by its shares, so you can see where size changed hands out of view. Not every off-exchange print is a dark-pool execution.\n\nBeside the price it docks the day's off-exchange notional by price: the longer the bar, the more dollars traded there off-exchange since the stream opened, a level price may come back to. It also keeps the off-exchange share of volume, a row a minute, for your Agent to read.\n\nIt needs live stock trades that say whether each was reported off-exchange, from a linked Alpaca or Massive."
+    },
     "id": "taji-darkpool",
     "layers": [
       {
@@ -1339,7 +1347,15 @@
       "needs": null,
       "value": "Book heatmap, footprint and delta."
     },
-    "details": null,
+    "details": {
+      "shots": [
+        {
+          "caption": "ESZ26's book as a liquidity heatmap, trades as buyer and seller bubbles, and the best bid and ask",
+          "src": "/plugin/taji-orderflow/shot/0"
+        }
+      ],
+      "text": "Order flow shows what a chart's candles hide: the orders resting in the book and the trades hitting it. The liquidity heatmap paints the book behind the price, one column a second, brighter where more size rests at a price, so walls of bids and offers show as bright bands and a band that vanishes was pulled or filled. Trades draw over it as bubbles sized by their size, green for buyers and red for sellers.\n\nIts other layers and scripts read the same book and tape: a footprint of each bar's buying and selling at every price, a volume profile, cumulative delta, icebergs, sweeps, absorption, large trades, and the book's imbalance and walls. Add them from the chart's Indicators list.\n\nIt needs a live order book and trades from a linked source: crypto's are free with no key; stocks and futures need a linked broker such as Interactive Brokers or TradeStation. Databento serves both as history."
+    },
     "id": "taji-orderflow",
     "layers": [
       {
@@ -3340,7 +3356,15 @@
       "needs": null,
       "value": "Today's moves, sector by sector."
     },
-    "details": null,
+    "details": {
+      "shots": [
+        {
+          "caption": "The S&P 500's members by sector, sized by index weight and coloured by the day's change",
+          "src": "/plugin/taji-sectors/shot/0"
+        }
+      ],
+      "text": "The Sector heatmap shows the whole market's day at a glance: every member of an index, the S&P 500 by default, as a tile, grouped by sector, sized by its weight in the index and coloured by its change today, from red at -3% through grey to green at +3%. Big tiles move the index most, so a red sector of large tiles is a weak day even if most names are up.\n\nClick a tile to set the chart's symbol to that stock. A grey tile whose change reads — has no quote yet.\n\nThe members and their weights come from the index's constituents, which SSGA serves for the S&P 500 free and with no key, and each tile's change from that member's quote; the map reads them again each minute while it is shown."
+    },
     "id": "taji-sectors",
     "layers": [],
     "mark": {

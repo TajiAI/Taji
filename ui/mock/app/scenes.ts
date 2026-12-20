@@ -9193,6 +9193,12 @@ const gexBuys = <T extends { id: string }>(row: T) => ({
   data_budget: "25",
   spent_usd: "3.2",
 });
+/** The Plugins dialog's reads with GEX's backfill an agent tool, as its detail opens on them. */
+const gexDetail = () => ({
+  ...barScene(),
+  plugins: APPS_ROWS.map((row) => (row.id === "taji-gex" ? { ...gexBuys(row), verbs: gexBuys(row).verbs.map((verb) => ({ ...verb, name: "gex_backfill" })) } : row)),
+  "plugins/index": APPS_OFFERS,
+});
 const BUDGET_ROWS = APPS_ROWS.map((row) => (row.id === "taji-gex" ? gexBuys(row) : row));
 
 // The frame
@@ -9736,20 +9742,20 @@ SCENES.push(
     title:
       "The Plugins dialog opened on GEX: Back, its mark, name and On, Turn off and Set budget in its head; its screenshot strip, its About in three paragraphs, its chart layers, its agent tool, what it may do and its facts",
     url: "?view=desk",
-    get tree() {
-      const plugins = APPS_ROWS.map((row) =>
-        row.id === "taji-gex"
-          ? {
-              ...gexBuys(row),
-              verbs: gexBuys(row).verbs.map((verb) => ({ ...verb, name: "gex_backfill" })),
-            }
-          : row,
-      );
-      return { ...barScene(), plugins, "plugins/index": APPS_OFFERS };
-    },
+    get tree() { return gexDetail(); },
     book: PAPER,
     press: ["Plugins"],
     click: { at: '[data-eid="apps.taji-gex.open"]' },
+  },
+  {
+    id: "plugins-gex-shot",
+    title: "The Plugins dialog opened on GEX, its screenshot pressed: the shot at its natural size over the dialog, fitted to the window, its caption and Close under it",
+    url: "?view=desk",
+    get tree() { return gexDetail(); },
+    book: PAPER,
+    press: ["Plugins"],
+    click: { at: '[data-eid="apps.taji-gex.open"]' },
+    after: ["View full size: Call wall, put wall, flip and magnet on SPX, with the strike profile"],
   },
   {
     id: "apps-states",
