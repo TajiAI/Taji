@@ -393,6 +393,19 @@ fn env_binding() -> Result<(Subject, Timeframe), String> {
     ))
 }
 
+/// `TAJI_DEV_UNLOCK=1` (`App::dev_unlock`): on only off the person's own
+/// state, `TAJI_STATE_DIR` set.
+fn dev_unlock(asked: Option<&std::ffi::OsStr>, state_dir_set: bool) -> bool {
+    let Some(asked) = asked else {
+        return false;
+    };
+    if !state_dir_set {
+        log::warn!("TAJI_DEV_UNLOCK ignored: TAJI_STATE_DIR is unset");
+        return false;
+    }
+    asked == "1"
+}
+
 /// [`env_binding`], checked at boot.
 fn default_symbol_timeframe_from_env() -> (Subject, Timeframe) {
     env_binding().expect("TAJI_SYMBOL was checked at boot")
@@ -1566,6 +1579,10 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
         linking: crate::entitlements::linking::Linking::default(),
         vaulting: crate::entitlements::linking::Vaulting::default(),
         proving: None,
+        dev_unlock: dev_unlock(
+            std::env::var_os("TAJI_DEV_UNLOCK").as_deref(),
+            std::env::var_os("TAJI_STATE_DIR").is_some(),
+        ),
         link_memo: std::cell::RefCell::default(),
         ticket_memo: std::cell::RefCell::default(),
         bar_handles: std::cell::RefCell::default(),
@@ -1593,6 +1610,7 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
             crate::indicators::watch_product(item, product, words, watches.as_ref())
         }));
     app.start();
+    app.dev_unlock_at_boot();
     let reason = loop {
         if let Some(reason) = app.pass(&events) {
             break reason;
@@ -2118,6 +2136,9 @@ struct App {
     vaulting: crate::entitlements::linking::Vaulting,
     /// The live link whose device proof holds `vaulting`.
     proving: Option<Proving>,
+    /// `TAJI_DEV_UNLOCK`: a device unlock keeps the device's secret, and
+    /// opens from it ([`vault::Derive::UnlockDevice`]).
+    dev_unlock: bool,
     /// `link`'s disk half ([`crate::entitlements::link::Skeleton`]), `None`
     /// until a read fills it; [`Self::linked`] overlays the live half on it.
     /// The memo is only as correct as its dirty set: every writer of a
@@ -2845,6 +2866,18 @@ impl App {
         self.vault_derive_by(verb, crate::entitlements::vault::Derive::run)
     }
 
+    /// `TAJI_DEV_UNLOCK`'s boot: a locked vault whose device secret is kept
+    /// is unlocked as `vault/unlock_device` unlocks it, the boot it starts
+    /// the unlock's own; no one waits on the answer.
+    fn dev_unlock_at_boot(&mut self) {
+        if self.dev_unlock
+            && vault::state() == VaultState::Locked
+            && vault::dev_unlock_kept(&vault::dir())
+        {
+            drop(self.vault_derive(LinkVerb::UnlockDevice));
+        }
+    }
+
     /// [`Self::vault_derive`] over `run`, the derive a blocking thread calls.
     fn vault_derive_by(
         &mut self,
@@ -2871,7 +2904,12 @@ impl App {
                     password: Zeroizing::new(password),
                 },
             ),
-            LinkVerb::UnlockDevice => ("vault/unlock_device", Derive::UnlockDevice),
+            LinkVerb::UnlockDevice => (
+                "vault/unlock_device",
+                Derive::UnlockDevice {
+                    dev: self.dev_unlock,
+                },
+            ),
             LinkVerb::EnrollDevice { password } => (
                 "vault/enroll_device",
                 Derive::EnrollDevice {
@@ -13214,6 +13252,7 @@ pub(crate) mod app_fixture {
             linking: crate::entitlements::linking::Linking::default(),
             vaulting: crate::entitlements::linking::Vaulting::default(),
             proving: None,
+            dev_unlock: false,
             link_memo: std::cell::RefCell::default(),
             ticket_memo: std::cell::RefCell::default(),
             bar_handles: std::cell::RefCell::default(),
@@ -21072,7 +21111,7 @@ mod vault_derive_tests {
     ) -> vault::Derived {
         assert!(matches!(
             derive,
-            crate::entitlements::vault::Derive::UnlockDevice
+            crate::entitlements::vault::Derive::UnlockDevice { .. }
         ));
         let opened = taji_secrets::VaultHandle::open(dir)
             .and_then(|handle| {
@@ -21113,6 +21152,44 @@ mod vault_derive_tests {
             "the opened vault boots the rows"
         );
         assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
+    }
+
+    /// `TAJI_DEV_UNLOCK` at boot: a locked vault whose device secret is kept
+    /// opens as a device unlock does, the boot it starts included, the device
+    /// never asked.
+    #[test]
+    fn a_dev_unlock_at_boot_opens_a_kept_vault() {
+        use crate::entitlements::device;
+        let sealed = Sealed::fresh();
+        let dir = sealed.dir.path();
+        let slot = vault::DeviceSlot {
+            credential_id: b"dev".to_vec(),
+            salt: [7; 32],
+            secret: zeroize::Zeroizing::new([5; 32]),
+        };
+        vault::seal_at(dir, None, Some(PASSWORD), Some(slot)).expect("sealed");
+        vault::lock_session();
+        std::fs::write(dir.join("secrets/dev-unlock"), [5; 32]).expect("kept");
+        device::set_fake(Some(std::sync::Arc::new(device::Fake {
+            proved: Ok(()),
+            derived: Err(device::DeviceError::Unavailable),
+            proves: 0.into(),
+        })));
+        let mut rig = rig();
+        rig.app.trading = crate::trading::TradingState::flying(Vec::new());
+        rig.app.dev_unlock = true;
+        rig.app.dev_unlock_at_boot();
+        taji_types::testing::until("the unlock landed", || {
+            let _ = rig.app.pass(&rig.events);
+            rig.app.vaulting.in_flight().is_none()
+        });
+        device::set_fake(None);
+        assert_eq!(vault::state_at(dir), VaultState::Unlocked);
+        assert_eq!(
+            rig.app.trading.states().get("taji_sim").copied(),
+            Some(crate::entitlements::link::AccountState::Connecting),
+            "the opened vault boots the rows"
+        );
     }
 
     /// A lock posted while the device asks wins: answered at once, and the

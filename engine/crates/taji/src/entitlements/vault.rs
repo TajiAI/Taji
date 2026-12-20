@@ -41,6 +41,9 @@ use super::device;
 const SEALED_MARKER: &str = "secrets/vault.sealed";
 const VAULT_FILE: &str = "secrets/vault.taji";
 const MARKER_SUBDIR: &str = "sources";
+/// `TAJI_DEV_UNLOCK`'s copy of the device slot's secret: whoever reads the
+/// state dir opens the vault, so only a test state's.
+const DEV_UNLOCK: &str = "secrets/dev-unlock";
 /// `{"ttl_hours": 12 | null}`; absent is [`TTL_HOURS`].
 const SETTINGS: &str = "vault.json";
 
@@ -264,8 +267,11 @@ pub enum Derive {
     Unlock {
         password: Zeroizing<String>,
     },
-    /// Open the vault through its device slot: one prompt.
-    UnlockDevice,
+    /// Open the vault through its device slot: one prompt, none with `dev`
+    /// once [`DEV_UNLOCK`] remembers the secret.
+    UnlockDevice {
+        dev: bool,
+    },
     /// The person at the device before a live link: one prompt, nothing
     /// opened or written.
     ProveDevice,
@@ -337,7 +343,7 @@ impl Derive {
                     }),
             ),
             Self::Unlock { password } => Derived::Unlocked(unlock_vault_at(dir, &password)),
-            Self::UnlockDevice => Derived::Unlocked(unlock_device_at(dir)),
+            Self::UnlockDevice { dev } => Derived::Unlocked(unlock_device_at(dir, dev)),
             Self::ProveDevice => Derived::DeviceProven(prove_device_at(dir)),
             Self::EnrollDevice { open, password } => Derived::Enrolled(enroll_device_at(
                 dir,
@@ -366,7 +372,9 @@ impl Derive {
     pub fn failed(&self) -> Derived {
         match self {
             Self::Mint { .. } => Derived::Minted(Err(Code::Vault)),
-            Self::Unlock { .. } | Self::UnlockDevice => Derived::Unlocked(Err(UnlockError::Vault)),
+            Self::Unlock { .. } | Self::UnlockDevice { .. } => {
+                Derived::Unlocked(Err(UnlockError::Vault))
+            }
             Self::ProveDevice => Derived::DeviceProven(Err(Code::Vault)),
             Self::EnrollDevice { .. } => Derived::Enrolled(Err(Code::Vault)),
             Self::Rekey { .. } => Derived::Rekeyed(Err(UnlockError::Vault)),
@@ -681,22 +689,57 @@ fn device_word(err: VaultError) -> Code {
 }
 
 /// [`Derive::UnlockDevice`]: the vault the device's secret opens, not yet the
-/// session's.
-fn unlock_device_at(dir: &Path) -> Result<Arc<UnlockedVault>, UnlockError> {
+/// session's. With `dev`, the secret [`DEV_UNLOCK`] keeps stands in for the
+/// device's, and one the device answers is kept.
+fn unlock_device_at(dir: &Path, dev: bool) -> Result<Arc<UnlockedVault>, UnlockError> {
     if !marker_path(dir).exists() {
         return Err(UnlockError::NotSealed);
     }
     let handle = VaultHandle::open(dir).map_err(|_| UnlockError::Vault)?;
     let (credential_id, salt) = handle.device().ok_or(UnlockError::NoDevice)?;
-    let secret =
-        device::derive(&credential_id, &salt).map_err(|err| UnlockError::Device(err.wire()))?;
+    let kept = dev.then(|| kept_secret(dir)).flatten();
+    let from_file = kept.is_some();
+    let secret = match kept {
+        Some(secret) => secret,
+        None => {
+            device::derive(&credential_id, &salt).map_err(|err| UnlockError::Device(err.wire()))?
+        }
+    };
     match handle.unlock_device(&secret) {
-        Ok(vault) => Ok(Arc::new(vault)),
+        Ok(vault) => {
+            if from_file {
+                log::info!("vault: opened by TAJI_DEV_UNLOCK");
+            } else if dev
+                && let Err(e) = taji_persist::write_owner_only(&dir.join(DEV_UNLOCK), &*secret)
+            {
+                log::warn!("vault: TAJI_DEV_UNLOCK kept nothing ({e})");
+            }
+            Ok(Arc::new(vault))
+        }
         Err(VaultError::DeviceInvalid) => {
+            if from_file {
+                let _ = std::fs::remove_file(dir.join(DEV_UNLOCK));
+            }
             Err(UnlockError::Device(device::DeviceError::Invalid.wire()))
         }
         Err(_) => Err(UnlockError::Vault),
     }
+}
+
+/// The device secret [`DEV_UNLOCK`] keeps, when it holds one.
+fn kept_secret(dir: &Path) -> Option<Zeroizing<[u8; 32]>> {
+    let bytes = Zeroizing::new(std::fs::read(dir.join(DEV_UNLOCK)).ok()?);
+    if bytes.len() != 32 {
+        return None;
+    }
+    let mut secret = Zeroizing::new([0; 32]);
+    secret.copy_from_slice(&bytes);
+    Some(secret)
+}
+
+/// Whether [`DEV_UNLOCK`] keeps a device secret in `dir`.
+pub(crate) fn dev_unlock_kept(dir: &Path) -> bool {
+    dir.join(DEV_UNLOCK).exists()
 }
 
 /// [`Derive::ProveDevice`]: the device's prompt for its slot, nothing opened.
@@ -746,13 +789,16 @@ fn enroll_device_at(
     }
     let slot = device::enroll().map_err(device::DeviceError::wire)?;
     open.enroll_device(&slot.credential_id, &slot.salt, &slot.secret)
-        .map_err(device_word)
+        .map_err(device_word)?;
+    let _ = std::fs::remove_file(dir.join(DEV_UNLOCK));
+    Ok(())
 }
 
 pub(crate) fn forget_at(dir: &Path) -> io::Result<()> {
     lock_session();
     let _ = std::fs::remove_file(dir.join(VAULT_FILE));
     let _ = std::fs::remove_file(marker_path(dir));
+    let _ = std::fs::remove_file(dir.join(DEV_UNLOCK));
     if let Ok(entries) = std::fs::read_dir(dir.join(MARKER_SUBDIR)) {
         for entry in entries.flatten() {
             if entry.path().extension().is_some_and(|e| e == "json") {
@@ -1060,10 +1106,12 @@ mod tests {
         seal_at(dir.path(), None, None, None).expect("seal");
         std::fs::create_dir_all(dir.path().join(MARKER_SUBDIR)).unwrap();
         std::fs::write(dir.path().join(MARKER_SUBDIR).join("anthropic.json"), "{}").unwrap();
+        std::fs::write(dir.path().join(DEV_UNLOCK), [5; 32]).unwrap();
 
         forget_at(dir.path()).unwrap();
 
         assert!(!dir.path().join(VAULT_FILE).exists());
+        assert!(!dir.path().join(DEV_UNLOCK).exists());
         assert!(!marker_path(dir.path()).exists());
         assert!(
             !dir.path()
@@ -1113,6 +1161,123 @@ mod tests {
             read(taji_trading::Env::Paper).is_none(),
             "a paper env never reads the live record"
         );
+    }
+
+    const DEV_SECRET: [u8; 32] = [5; 32];
+
+    /// A vault sealed with a device slot whose secret is [`DEV_SECRET`],
+    /// locked, under the session lock and a fake device; the OS's device
+    /// again when dropped.
+    struct DevSealed {
+        dir: tempfile::TempDir,
+        _session: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl DevSealed {
+        fn new() -> Self {
+            let session = SESSION_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+            lock_session();
+            let dir = tempfile::tempdir().unwrap();
+            let slot = DeviceSlot {
+                credential_id: b"dev".to_vec(),
+                salt: [7; 32],
+                secret: Zeroizing::new(DEV_SECRET),
+            };
+            seal_at(dir.path(), None, Some("dev-9f3a"), Some(slot)).expect("sealed");
+            lock_session();
+            let sealed = Self {
+                dir,
+                _session: session,
+            };
+            sealed.derives(Ok(DEV_SECRET));
+            sealed
+        }
+
+        /// The device answers `derived` from now on.
+        fn derives(&self, derived: Result<[u8; 32], device::DeviceError>) {
+            device::set_fake(Some(Arc::new(device::Fake {
+                proved: Ok(()),
+                derived,
+                proves: 0.into(),
+            })));
+        }
+
+        fn unlock(&self, dev: bool) -> Result<(), UnlockError> {
+            let Derived::Unlocked(unlocked) = (Derive::UnlockDevice { dev }).run(self.dir.path())
+            else {
+                panic!("a device unlock answers Unlocked");
+            };
+            seat_unlocked(self.dir.path(), unlocked?);
+            Ok(())
+        }
+
+        fn kept(&self) -> PathBuf {
+            self.dir.path().join(DEV_UNLOCK)
+        }
+    }
+
+    impl Drop for DevSealed {
+        fn drop(&mut self) {
+            device::set_fake(None);
+            lock_session();
+        }
+    }
+
+    /// The first dev unlock asks the device and keeps its secret, owner-only;
+    /// the next opens from it with the device unavailable.
+    #[test]
+    fn a_dev_unlock_keeps_the_secret_and_then_opens_without_the_device() {
+        let sealed = DevSealed::new();
+        sealed.unlock(true).expect("the device opens it");
+        assert_eq!(*std::fs::read(sealed.kept()).expect("kept"), DEV_SECRET);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(sealed.kept())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        lock_session();
+
+        sealed.derives(Err(device::DeviceError::Unavailable));
+        sealed.unlock(true).expect("the kept secret opens it");
+        assert_eq!(state_at(sealed.dir.path()), VaultState::Unlocked);
+    }
+
+    /// Without dev, a device unlock keeps nothing and a kept secret is never
+    /// read: the device is asked.
+    #[test]
+    fn without_dev_the_device_is_asked_and_nothing_kept() {
+        let sealed = DevSealed::new();
+        sealed.unlock(false).expect("the device opens it");
+        assert!(!sealed.kept().exists());
+        lock_session();
+
+        std::fs::write(sealed.kept(), DEV_SECRET).unwrap();
+        sealed.derives(Err(device::DeviceError::Unavailable));
+        assert_eq!(
+            sealed.unlock(false),
+            Err(UnlockError::Device(Code::DeviceUnavailable))
+        );
+        assert_eq!(state_at(sealed.dir.path()), VaultState::Locked);
+    }
+
+    /// A kept secret the slot refuses is removed and answers
+    /// `device_invalid`; the next unlock asks the device.
+    #[test]
+    fn a_refused_kept_secret_is_removed() {
+        let sealed = DevSealed::new();
+        std::fs::create_dir_all(sealed.kept().parent().unwrap()).unwrap();
+        std::fs::write(sealed.kept(), [1; 32]).unwrap();
+        assert_eq!(
+            sealed.unlock(true),
+            Err(UnlockError::Device(Code::DeviceInvalid))
+        );
+        assert!(!sealed.kept().exists());
+        sealed.unlock(true).expect("the device opens it");
+        assert_eq!(*std::fs::read(sealed.kept()).expect("kept"), DEV_SECRET);
     }
 
     /// A fixed slot, which [`touches`] answers for.
@@ -1205,7 +1370,7 @@ esac"#
 
     #[cfg(target_os = "macos")]
     fn unlock_device(dir: &Path) -> Result<(), UnlockError> {
-        let Derived::Unlocked(unlocked) = Derive::UnlockDevice.run(dir) else {
+        let Derived::Unlocked(unlocked) = (Derive::UnlockDevice { dev: false }).run(dir) else {
             panic!("a device unlock answers Unlocked");
         };
         seat_unlocked(dir, unlocked?);
@@ -1318,6 +1483,27 @@ esac"#
         assert_eq!(unlock_device(dir), invalid);
         assert_eq!(state_at(dir), VaultState::Locked);
         unlock_at(dir, &password).expect("the password opens it");
+    }
+
+    /// An enrol removes the kept secret: the slot it opened is gone.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_enrol_removes_the_kept_secret() {
+        const ANOTHER: &str = "616e6f74686572";
+        let helper = Helper::new(&touches(CREDENTIAL, SECRET));
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let password = mint(dir, true).expect("sealed by a touch");
+        lock_session();
+        let Derived::Unlocked(unlocked) = (Derive::UnlockDevice { dev: true }).run(dir) else {
+            panic!("a device unlock answers Unlocked");
+        };
+        seat_unlocked(dir, unlocked.expect("the device opens it"));
+        assert!(dir.join(DEV_UNLOCK).exists());
+
+        helper.answers(&touches(ANOTHER, OTHER));
+        enroll(dir, Some(&password)).expect("enrolled again");
+        assert!(!dir.join(DEV_UNLOCK).exists());
     }
 
     #[cfg(target_os = "macos")]
