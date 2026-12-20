@@ -840,14 +840,11 @@ fn statistics_rows(symbol: &str) -> Vec<Value> {
 
 /// An underlying's live statistics: `iv`, `call_volume` and `put_volume` off `Underlying` at its time, `expiry_iv` off
 /// `Series` on its expiration's UTC midnight, the day's `open`, `high` and `low` off `Summary`; the `optstat` words
-/// (unmeasured) and a `close` (`Summary` names no final close) stay empty, as does an option's `Summary`.
+/// (unmeasured) and a `close` (`Summary` names no final close) stay empty.
 #[test]
 fn an_underlyings_live_statistics_are_its_measured_words_alone() {
     const NOW: i64 = 1_800_000_001_000_000_000;
     let rows: Vec<_> = (statistics_rows("SPY").iter())
-        .chain([
-            &json!({"dayOpenPrice": 1.0, "eventSymbol": ".SPY261224C500", "eventType": "Summary"}),
-        ])
         .flat_map(|row| live_statistics(row, "SPY", NOW))
         .collect();
     let stated: Vec<_> = (rows.iter())
@@ -890,7 +887,8 @@ fn an_underlyings_live_statistics_are_its_measured_words_alone() {
 async fn a_statistics_hold_takes_its_underlyings_rows_alone_until_a_lapse() {
     let (stream, _, _) = window();
     assert!(stream.hold_statistics(&subject("index:$SPX")).is_err());
-    let mut spy = stream.hold_statistics(&subject("equity:SPY")).unwrap();
+    let (mut spy, first) = stream.hold_statistics(&subject("equity:SPY")).unwrap();
+    assert!(first.is_none(), "nothing stated yet");
     stream.deliver_ticks(statistics_rows("QQQ"));
     assert!(drained(&mut spy).is_empty(), "another underlying's");
     stream.deliver_ticks(statistics_rows("SPY"));
@@ -903,4 +901,183 @@ async fn a_statistics_hold_takes_its_underlyings_rows_alone_until_a_lapse() {
     assert_eq!(rows, 7);
     stream.lapse();
     assert_eq!(spy.try_recv(), Err(broadcast::error::TryRecvError::Closed));
+}
+
+/// A contract's `Summary` row, synthetic: an open future's or an option's (RH7 X6, every figure stated), or a closed
+/// future's (day figures NaN).
+fn contract_summary(symbol: &str, open: bool) -> Value {
+    let day = |price: f64| if open { json!(price) } else { json!("NaN") };
+    json!({"dayOpenPrice": day(5.0), "dayHighPrice": day(5.5), "dayLowPrice": day(4.5), "dayClosePrice": day(5.2), "prevDayClosePrice": 4.9, "prevDayVolume": 1200.0, "openInterest": 3400.0, "eventSymbol": symbol, "eventType": "Summary"})
+}
+
+/// A future's or an option's `Summary` is its day's `open`, `high` and `low` and its `open_interest`, a quantity; no
+/// `close` (no final-close flag) and no `settlement`. A closed future states its open interest alone; an equity's
+/// `openInterest` is none of its words.
+#[test]
+fn a_contracts_summary_is_its_day_range_and_open_interest() {
+    const NOW: i64 = 1_800_000_001_000_000_000;
+    let stated = |row: &Value, key: &str| {
+        (live_statistics(row, key, NOW).into_iter())
+            .map(|r| (r.stat.unwrap().word(), r.price, r.quantity))
+            .collect::<Vec<_>>()
+    };
+    let d = |s: &str| Some(s.parse::<Decimal>().unwrap());
+    let open = [
+        ("open", d("5"), None),
+        ("high", d("5.5"), None),
+        ("low", d("4.5"), None),
+        ("open_interest", None, d("3400")),
+    ];
+    let option = live_statistics(
+        &contract_summary(".SPY261224C500", true),
+        "SPY261224C00500000",
+        NOW,
+    );
+    let future = live_statistics(&contract_summary("/MESH27", true), "MESH27", NOW);
+    assert_eq!(
+        stated(
+            &contract_summary(".SPY261224C500", true),
+            "SPY261224C00500000"
+        ),
+        open
+    );
+    assert_eq!(stated(&contract_summary("/MESH27", true), "MESH27"), open);
+    assert_eq!(
+        stated(&contract_summary("/MESH27", false), "MESH27"),
+        [("open_interest", None, d("3400"))]
+    );
+    let equity = stated(&contract_summary("SPY", true), "SPY");
+    assert_eq!(equity, open[..3]);
+    crate::source::tests::holds(InstrumentClass::Option, DataProduct::Statistics, &option);
+    crate::source::tests::holds(InstrumentClass::Future, DataProduct::Statistics, &future);
+}
+
+/// A summary hold takes a dated future's rows, a continuous its front contract's, an option its contract's, each
+/// frame a batch; a lapse ends them.
+#[tokio::test]
+async fn a_summary_hold_takes_its_contracts_rows_alone() {
+    let (stream, _, _) = window();
+    let (mut dated, _) = stream.hold_statistics(&subject("future:MESH27")).unwrap();
+    let (mut front, _) = stream.hold_statistics(&subject("continuous:@MES")).unwrap();
+    let (mut call, _) = (stream.hold_statistics(&subject("option:SPY261224C00500000"))).unwrap();
+    let empty = |rx: &mut broadcast::Receiver<TickEvent>| frames(rx).is_empty();
+    stream.deliver_ticks(vec![
+        contract_summary("/MNQH27", true),
+        contract_summary(".SPY261224P500", true),
+    ]);
+    assert!(empty(&mut dated) && empty(&mut front) && empty(&mut call));
+    stream.deliver_ticks(vec![
+        contract_summary("/MESH27", true),
+        contract_summary(".SPY261224C500", true),
+    ]);
+    for (rx, key) in [
+        (&mut dated, "\"MESH27\""),
+        (&mut front, "\"@MES\""),
+        (&mut call, "\"SPY261224C00500000\""),
+    ] {
+        let frames = frames(rx);
+        assert_eq!(frames.len(), 1, "{key}: one batch a frame");
+        assert_eq!(frames[0].0, 4, "{key}");
+        assert_eq!(
+            frames[0].1.matches(key).count(),
+            4,
+            "{key}: {}",
+            frames[0].1
+        );
+    }
+    stream.lapse();
+    for rx in [&mut dated, &mut front, &mut call] {
+        assert_eq!(rx.try_recv(), Err(broadcast::error::TryRecvError::Closed));
+    }
+}
+
+/// A batch's row count and its `symbol` column as debugged.
+fn batch_of(event: Option<TickEvent>) -> (usize, String) {
+    match event {
+        Some(TickEvent::Batch(batch)) => (
+            batch.num_rows(),
+            format!("{:?}", batch.column_by_name("symbol").unwrap()),
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A hold opened after its symbol's `Summary` came is sent that row's figures first, its own alone, a continuous its
+/// front contract's; a later row reaches it once, live.
+#[test]
+fn a_summary_before_the_hold_is_its_first_batch() {
+    let (stream, _, _) = window();
+    stream.deliver_ticks(vec![
+        contract_summary(".SPY261224C500", true),
+        contract_summary("/MESH27", false),
+        contract_summary("/MNQH27", true),
+    ]);
+    let (mut call, first) =
+        (stream.hold_statistics(&subject("option:SPY261224C00500000"))).unwrap();
+    let (rows, symbols) = batch_of(first);
+    assert_eq!(rows, 4);
+    assert_eq!(symbols.matches("\"SPY261224C00500000\"").count(), 4);
+    assert!(
+        call.try_recv().is_err(),
+        "the replay is the caller's, not the fan-out's"
+    );
+    let (_, first) = stream.hold_statistics(&subject("continuous:@MES")).unwrap();
+    assert_eq!(
+        batch_of(first).0,
+        1,
+        "a closed future's open interest alone"
+    );
+    stream.deliver_ticks(vec![contract_summary(".SPY261224C500", true)]);
+    assert_eq!(frames(&mut call).len(), 1);
+}
+
+/// What a lapse, the page dropping a subscription, or an earlier trading day leaves is never replayed.
+#[test]
+fn a_new_hold_replays_nothing_stale() {
+    let (stream, _, _) = window();
+    stream.deliver_ticks(statistics_rows("SPY"));
+    stream.lapse();
+    assert!(
+        stream
+            .hold_statistics(&subject("equity:SPY"))
+            .unwrap()
+            .1
+            .is_none(),
+        "lapsed"
+    );
+
+    stream.deliver_ticks(vec![
+        contract_summary("/MESH27", true),
+        contract_summary("/MNQH27", true),
+    ]);
+    stream.keep_stated(&["/MNQH27".to_string()].into());
+    assert!(
+        stream
+            .hold_statistics(&subject("future:MESH27"))
+            .unwrap()
+            .1
+            .is_none(),
+        "unsubscribed"
+    );
+    assert!(
+        stream
+            .hold_statistics(&subject("future:MNQH27"))
+            .unwrap()
+            .1
+            .is_some(),
+        "subscribed"
+    );
+
+    // 2020-01-02 15:00Z, a past trading day's `Underlying`.
+    stream.deliver_ticks(vec![
+        json!({"volatility": 0.3, "time": 1_577_977_200_000_i64, "eventSymbol": "QQQ", "eventType": "Underlying"}),
+    ]);
+    assert!(
+        stream
+            .hold_statistics(&subject("equity:QQQ"))
+            .unwrap()
+            .1
+            .is_none(),
+        "an old day's"
+    );
 }

@@ -27,7 +27,7 @@ pub enum Kind {
     Order,
     /// An option's IV and greeks, dxFeed's Black-Scholes.
     Greeks,
-    /// A day's open, high, low and close, an option's open interest.
+    /// A day's open, high, low and close, a future's or an option's open interest.
     Summary,
     /// An underlying's option statistics, the figures in its `attachment`.
     Configuration,
@@ -303,7 +303,8 @@ fn num(value: &Value) -> Option<Decimal> {
 }
 
 /// A row's `time`, UTC ms; `None` where 0 or absent.
-fn at_ms(row: &Value) -> Option<i64> {
+#[must_use]
+pub fn at_ms(row: &Value) -> Option<i64> {
     row["time"].as_i64().filter(|ms| *ms > 0)
 }
 
@@ -347,7 +348,8 @@ pub fn greeks(row: &Value) -> Option<(&str, Greeks)> {
     any.then_some((symbol, greeks))
 }
 
-/// A `Summary` row: a day's open, high, low and close, the previous day's close and volume, an option's open interest.
+/// A `Summary` row: a day's open, high, low and close, the previous day's close and volume, a future's or an option's
+/// open interest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Day {
     pub open: Option<Decimal>,

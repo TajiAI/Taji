@@ -86,6 +86,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | future | screener | history | — | massive |
 | future | search | history | — | robinhood-agentic, massive, tradovate, ibkr, yahoo |
 | future | statistics | history | — | databento, ibkr, massive, tradestation, yahoo |
+| future | statistics | live | — |  |
 | future | status | now | — | massive |
 | future | instrument | history | — | tradestation, robinhood-agentic, massive, schwab, tradovate, ibkr, yahoo |
 | future | details.identity | history | — | tradestation, tradovate, ibkr, massive, yahoo, listings |
@@ -110,6 +111,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | option | chains | live | — | tradestation, robinhood-agentic, ibkr |
 | option | search | history | — | massive, ibkr |
 | option | statistics | history | — | databento, massive, yahoo |
+| option | statistics | live | — |  |
 | option | instrument | history | — | tradestation, massive, ibkr, alpaca |
 | option | details.identity | history | — | tradestation, ibkr, massive, listings |
 | option | details.profile | history | — | listings |

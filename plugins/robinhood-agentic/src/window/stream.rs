@@ -19,7 +19,10 @@
 //! ([`WindowStream::hold_chain`]). Its prints are its trades holds' at any time.
 //!
 //! Its statistics holds ([`WindowStream::hold_statistics`]) are an equity's, the chain widget's underlying's
-//! `Underlying`, `Series` and `Summary` rows ([`live_statistics`]), each frame's sent as one batch. A lapse ends them.
+//! `Underlying`, `Series` and `Summary` rows, and a future's or an option contract's `Summary` rows, a continuous its
+//! front contract's ([`live_statistics`]), each frame's sent as one batch. A new hold is first sent the newest such rows
+//! already come ([`WindowStream::keep_stated`]), so a quiet symbol's pane is not empty until its next row. A lapse ends
+//! them and forgets those rows.
 //!
 //! Its depth holds ([`WindowStream::hold_depth`]) are an equity's `NTV`, a future's `GLBX` and a pair's `AGGREGATE`
 //! book off the chart's `Order` rows, each folded a frame at a time ([`book::Book`]) and sent whole to the holds of
@@ -40,6 +43,7 @@ use std::time::Duration;
 
 use rust_decimal::Decimal;
 use serde_json::Value;
+use taji_plugin::vendor::brokerage::calendar;
 use taji_plugin::vendor::brokerage::data_request::{
     Interval, continuous_rank, future_root, is_dated_future,
 };
@@ -55,7 +59,7 @@ use tokio::sync::{Notify, broadcast, mpsc};
 use tokio::time::Instant;
 
 use super::chart::ChartHolds;
-use super::dxlink::{self, Book, OrderRow, Print, book};
+use super::dxlink::{self, Book, Kind, OrderRow, Print, book};
 use super::refusals;
 use crate::mcp::poll::RhPoller;
 
@@ -203,18 +207,20 @@ struct Chained {
 /// page may keep a contract's subscription after it scrolls out, so its rows, not the subscription, decide).
 const IN_VIEW: Duration = Duration::from_secs(30);
 
-/// One equity's statistics hold.
+/// One symbol's statistics hold.
 struct Stated {
     /// The item's [`Subject::key`], each row's symbol.
     key: String,
+    /// A continuous, which takes its front contract's rows ([`of_root`]).
+    front: bool,
     tx: broadcast::Sender<TickEvent>,
 }
 
-/// An underlying's row as its statistics, named `key`, first seen at `now` (ns): `Underlying`'s 30-day `iv`,
-/// `call_volume` and `put_volume` at its time; `Series`' `expiry_iv`, its `ts_ref` the expiration's UTC midnight
-/// (dxFeed's day id); `Summary`'s day `open`, `high` and `low`. None off `Configuration`: the `optstat` words wait on
-/// their meaning measurement (RH5 X2). Its `dayClosePrice` is no `close`, as Legend's `Summary` states no final-close
-/// flag.
+/// A row as its statistics, named `key`, first seen at `now` (ns): an underlying's `Underlying` 30-day `iv`,
+/// `call_volume` and `put_volume` at its time; its `Series`' `expiry_iv`, its `ts_ref` the expiration's UTC midnight
+/// (dxFeed's day id); any symbol's `Summary` day `open`, `high` and `low`, and a future's or an option's
+/// `open_interest`, a quantity. None off `Configuration`: the `optstat` words wait on their meaning measurement (RH5
+/// X2). Its `dayClosePrice` is no `close` nor `settlement`, as Legend's `Summary` states no final-close flag (RH7 X6).
 pub(crate) fn live_statistics(row: &Value, key: &str, now: i64) -> Vec<statistics::Row> {
     let ns = |ms: Option<i64>| ms.map_or(now, |ms| ms.saturating_mul(1_000_000));
     let mut figures: Vec<(Stat, Option<Decimal>, i64, Option<i64>)> = Vec::new();
@@ -228,28 +234,56 @@ pub(crate) fn live_statistics(row: &Value, key: &str, now: i64) -> Vec<statistic
     } else if let Some((_, e)) = dxlink::series(row) {
         let midnight = e.expiration.checked_mul(86_400 * 1_000_000_000);
         figures.push((Stat::ExpiryIv, Some(e.iv), now, midnight));
-    } else if let Some((symbol, day)) = dxlink::summary(row)
-        && !symbol.starts_with('.')
-    {
+    } else if let Some((symbol, day)) = dxlink::summary(row) {
         figures.extend([
             (Stat::Open, day.open, now, None),
             (Stat::High, day.high, now, None),
             (Stat::Low, day.low, now, None),
         ]);
+        // A contract's alone: an equity has no open interest.
+        if symbol.starts_with(['.', '/']) {
+            figures.push((Stat::OpenInterest, day.open_interest, now, None));
+        }
     }
     (figures.into_iter())
-        .filter_map(|(stat, price, ts_event, ts_ref)| {
+        .filter_map(|(stat, figure, ts_event, ts_ref)| {
+            let figure = Some(figure?);
+            let (price, quantity) = match stat {
+                Stat::OpenInterest => (None, figure),
+                _ => (figure, None),
+            };
             Some(statistics::Row {
                 symbol: key.to_string(),
                 ts_event,
                 ts_init: now,
                 ts_ref,
                 stat: Some(stat),
-                price: Some(price?),
+                price,
+                quantity,
                 ..Default::default()
             })
         })
         .collect()
+}
+
+/// US equities' trading day at `now_ns`: its New York date, else the last session day before it.
+fn trading_day(now_ns: i64) -> Option<jiff::civil::Date> {
+    let mut date = (jiff::Timestamp::from_nanosecond(now_ns.into()).ok()?)
+        .in_tz("America/New_York")
+        .ok()?
+        .date();
+    while !calendar::is_session_day(date) {
+        date = date.yesterday().ok()?;
+    }
+    Some(date)
+}
+
+/// Whether `ms` (UTC) falls on `day`'s New York date or later; any instant while the day is unknown.
+fn on_or_after(ms: i64, day: Option<jiff::civil::Date>) -> bool {
+    let date = (jiff::Timestamp::from_millisecond(ms).ok())
+        .and_then(|ts| ts.in_tz("America/New_York").ok())
+        .map(|at| at.date());
+    day.is_none_or(|day| date.is_some_and(|date| date >= day))
 }
 
 /// One symbol's depth.
@@ -268,14 +302,19 @@ struct Deep {
 impl Deep {
     /// Whether the book of `symbol`, as the page spells it, from `source` is this hold's.
     fn takes(&self, symbol: &str, source: &str) -> bool {
-        self.source == source
-            && (self.spelled == symbol
-                || self.front
-                    && (symbol.strip_prefix('/'))
-                        .filter(|dated| is_dated_future(dated))
-                        .and_then(future_root)
-                        .is_some_and(|root| self.spelled.strip_prefix('/') == Some(root)))
+        self.source == source && of_root(&self.spelled, self.front, symbol)
     }
+}
+
+/// Whether `symbol`, as the page spells it, is the hold spelled `spelled`'s: that symbol, or, for a continuous
+/// (`front`), any dated contract of its root the page streams.
+fn of_root(spelled: &str, front: bool, symbol: &str) -> bool {
+    spelled == symbol
+        || front
+            && (symbol.strip_prefix('/'))
+                .filter(|dated| is_dated_future(dated))
+                .and_then(future_root)
+                .is_some_and(|root| spelled.strip_prefix('/') == Some(root))
 }
 
 /// The Level 2 source the window folds for each class: Nasdaq TotalView, CME Globex, the pairs' aggregate.
@@ -317,8 +356,11 @@ struct Inner {
     chained: Mutex<HashMap<String, Chained>>,
     /// The poll whose rotation leaves out what the window serves.
     poll: Mutex<Weak<RhPoller>>,
-    /// Each statistics hold, by its underlying as the page spells it.
+    /// Each statistics hold, by its symbol as the page spells it.
     stats: Mutex<HashMap<String, Stated>>,
+    /// The newest `Summary`, `Underlying` and `Series` row of each symbol the page subscribes, by that symbol as the
+    /// page spells it, kind and a `Series` row's expiration, with when it came (ns): a new statistics hold's first batch.
+    stated: Mutex<HashMap<StatedKey, (Value, i64)>>,
     /// Each depth hold, by its item's key.
     depth: Mutex<HashMap<String, Deep>>,
     /// Each book the page receives, by its symbol as the page spells it and its source.
@@ -336,6 +378,9 @@ struct Inner {
     /// Told when a deep snapshot ends.
     loaded: Notify,
 }
+
+/// A stated row's symbol as the page spells it, its kind, and a `Series` row's expiration.
+type StatedKey = (String, Kind, Option<i64>);
 
 /// The window's live bars.
 pub(crate) struct WindowStream(Inner);
@@ -498,6 +543,7 @@ impl WindowStream {
             chained: Mutex::default(),
             poll: Mutex::default(),
             stats: Mutex::default(),
+            stated: Mutex::default(),
             depth: Mutex::default(),
             books: Mutex::default(),
             ordered: Mutex::default(),
@@ -573,6 +619,12 @@ impl WindowStream {
                 Err(_) => broadcast::channel(1).0.subscribe(),
             })
             .collect()
+    }
+
+    /// The symbols, as the page spells them, whose statistics rows the page subscribes now: the newest rows of every
+    /// other are forgotten, so a dropped subscription or a reload's lost one replays nothing.
+    pub(crate) fn keep_stated(&self, spelled: &BTreeSet<String>) {
+        locked(&self.0.stated).retain(|(symbol, _, _), _| spelled.contains(symbol));
     }
 
     /// The symbols, as the page spells them, whose `Order` rows the page subscribes now: an equity's book is the
@@ -653,8 +705,8 @@ impl WindowStream {
     /// The page's `Quote`, `Trade` and `TradeETH` rows to their holds: a print to its trades and quotes consumers
     /// once ([`Ticked::print`]), the book re-sent when the print moved the day volume; a book to its quotes
     /// consumers. A row's quotes only while the window serves the symbol or, an option's, it is in view, which its
-    /// `Quote` row puts it. An option's `Quote`, `Trade`, `Greeks` and `Summary` rows also go to its live chains, an
-    /// underlying's statistics rows to its statistics holds.
+    /// `Quote` row puts it. An option's `Quote`, `Trade`, `Greeks` and `Summary` rows also go to its live chains, and
+    /// statistics rows to their statistics holds.
     pub(crate) fn deliver_ticks(&self, rows: Vec<Value>) {
         let now = Instant::now();
         let mut pushed = locked(&self.0.pushed);
@@ -712,13 +764,30 @@ impl WindowStream {
         self.rotate();
     }
 
-    /// A frame's statistics rows to each held underlying's hold, one batch a frame.
+    /// A frame's statistics rows to each statistics hold, one batch a frame.
     fn deliver_statistics(&self, rows: &[Value]) {
+        // Under the holds' lock, so a new hold either replays a row or receives it, never both or neither.
         let held = locked(&self.0.stats);
         let now = ticks::now_ns();
+        let mut stated = locked(&self.0.stated);
+        for row in rows {
+            if let Some((kind @ (Kind::Summary | Kind::Underlying | Kind::Series), symbol)) =
+                dxlink::keyed(row)
+            {
+                let expiration = (kind == Kind::Series).then(|| row["expiration"].as_i64());
+                stated.insert(
+                    (symbol.to_string(), kind, expiration.flatten()),
+                    (row.clone(), now),
+                );
+            }
+        }
+        drop(stated);
         for (spelled, stated) in held.iter() {
             let stats: Vec<_> = (rows.iter())
-                .filter(|row| dxlink::keyed(row).is_some_and(|(_, symbol)| symbol == spelled))
+                .filter(|row| {
+                    dxlink::keyed(row)
+                        .is_some_and(|(_, symbol)| of_root(spelled, stated.front, symbol))
+                })
                 .flat_map(|row| live_statistics(row, &stated.key, now))
                 .collect();
             if let Some(event) = ticks::batched(
@@ -730,27 +799,48 @@ impl WindowStream {
         }
     }
 
-    /// A receiver of an equity's live statistics, each frame's a [`TickEvent::Batch`], its hold new unless held.
+    /// A receiver of an equity's, a future's or an option contract's live statistics, each frame's a
+    /// [`TickEvent::Batch`], its hold new unless held, and the batch of its newest rows already come, which the caller
+    /// sends first.
     ///
     /// # Errors
     /// [`BrokerageError::Unsupported`] for any other item: Legend's chain takes equity underlyings alone.
     pub(crate) fn hold_statistics(
         &self,
         item: &Subject,
-    ) -> Result<broadcast::Receiver<TickEvent>, BrokerageError> {
-        let Subject::Instrument(Instrument::Equity { .. }) = item else {
-            return Err(BrokerageError::Unsupported(refusals::EQUITY_ONLY.into()));
+    ) -> Result<(broadcast::Receiver<TickEvent>, Option<TickEvent>), BrokerageError> {
+        let (spelled, front) = match item {
+            Subject::Instrument(Instrument::Future { .. }) => (format!("/{}", item.key()), false),
+            Subject::Continuous { .. } => (spell(item)?, true),
+            Subject::Instrument(Instrument::Equity { .. } | Instrument::Option { .. }) => {
+                (spell(item)?, false)
+            }
+            _ => return Err(BrokerageError::Unsupported(refusals::EQUITY_ONLY.into())),
         };
-        let spelled = spell(item)?;
+        let key = item.key();
         let mut held = locked(&self.0.stats);
         held.retain(|k, s| *k == spelled || s.tx.receiver_count() > 0);
-        Ok((held.entry(spelled))
+        let rx = (held.entry(spelled.clone()))
             .or_insert_with(|| Stated {
-                key: item.key(),
+                key: key.clone(),
+                front,
                 tx: broadcast::channel(DEPTH).0,
             })
             .tx
-            .subscribe())
+            .subscribe();
+        let day = trading_day(ticks::now_ns());
+        let stats: Vec<_> = (locked(&self.0.stated).iter())
+            .filter(|((symbol, _, _), (row, _))| {
+                of_root(&spelled, front, symbol)
+                    && dxlink::at_ms(row).is_none_or(|ms| on_or_after(ms, day))
+            })
+            .flat_map(|(_, (row, seen))| live_statistics(row, &key, *seen))
+            .collect();
+        let first = ticks::batched(
+            "robinhood-agentic window statistics",
+            statistics::to_batch(&stats),
+        );
+        Ok((rx, first))
     }
 
     /// A receiver of `item`'s book, each frame a [`TickEvent::Batch`] of `depth` rows, its hold new unless held, and
@@ -1126,6 +1216,7 @@ impl WindowStream {
         }
         locked(&self.0.depth).clear();
         locked(&self.0.stats).clear();
+        locked(&self.0.stated).clear();
         locked(&self.0.books).clear();
         locked(&self.0.deep).clear();
         // A read awaiting the store ends now, naming why.

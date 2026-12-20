@@ -399,7 +399,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | depth | — / — / — | — / sent / — | sent / offered / — | — / sent / — | — / — / — | — / sent / — | — / — / — | — / — / — | offered / offered / — |
 | screener | — / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | search | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
-| statistics | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | — / — / — |
+| statistics | — / — / — | sent / — / — | sent / — / — | — / sent / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | — / — / — |
 | status | — / — / — | — / — / — | offered / offered / — | — / — / — | — / — / sent | — / — / — | — / — / — | — / — / — | — / — / — |
 | instrument | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
 | details | — / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — |
@@ -467,12 +467,15 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 
 ## future statistics fields
 
-| Field | tradestation | databento | massive | ibkr | yahoo |
-|---|---|---|---|---|---|
-| settlement | — | filled | filled | — | — |
-| open_interest | filled | filled | — | filled | filled |
-| high_52w | filled | — | — | — | — |
-| low_52w | filled | — | — | — | — |
+| Field | tradestation | databento | robinhood-agentic | massive | ibkr | yahoo |
+|---|---|---|---|---|---|---|
+| open | — | — | filled | — | — | — |
+| high | — | — | filled | — | — | — |
+| low | — | — | filled | — | — | — |
+| settlement | — | filled | — | filled | — | — |
+| open_interest | filled | filled | filled | — | filled | filled |
+| high_52w | filled | — | — | — | — | — |
+| low_52w | filled | — | — | — | — | — |
 
 ## future status fields
 
@@ -532,7 +535,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | depth | — / — / — | — / sent / — | — / — / — | — / — / — | — / — / — | — / — / — | — / sent / — | — / — / — |
 | chains | sent / — / — | sent / sent / — | sent / — / — | sent / sent / — | sent / — / — | sent / sent / — | sent / — / — | sent / — / — |
 | search | — / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | — / — / — |
-| statistics | — / — / — | — / — / — | sent / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | sent / — / — |
+| statistics | — / — / — | — / — / — | sent / — / — | — / sent / — | sent / — / — | — / — / — | — / — / — | sent / — / — |
 | status | — / — / — | — / — / — | offered / offered / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | instrument | sent / — / — | sent / — / — | — / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | — / — / — |
 | details | — / — / — | sent / — / — | — / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | — / — / — |
@@ -623,9 +626,12 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 
 ## option statistics fields
 
-| Field | databento | massive |
-|---|---|---|
-| open_interest | filled | filled |
+| Field | databento | robinhood-agentic | massive |
+|---|---|---|---|
+| open | — | filled | — |
+| high | — | filled | — |
+| low | — | filled | — |
+| open_interest | filled | filled | filled |
 
 ## option instrument fields
 

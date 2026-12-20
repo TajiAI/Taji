@@ -2422,6 +2422,12 @@
           "kind",
           "exchange",
           "expiry_date"
+        ],
+        "statistics": [
+          "open",
+          "high",
+          "low",
+          "open_interest"
         ]
       },
       "grant": null,
@@ -2469,7 +2475,8 @@
           "bars",
           "quotes",
           "trades",
-          "depth"
+          "depth",
+          "statistics"
         ],
         "more": [],
         "realtime": []
@@ -2484,6 +2491,7 @@
         "instrument": "with Robinhood Legend on",
         "quotes": "with Robinhood Legend on",
         "search": "with Robinhood Legend on",
+        "statistics": "with Robinhood Legend on",
         "trades": "with Robinhood Legend on"
       }
     },
@@ -2524,6 +2532,12 @@
           "ask",
           "bid_size",
           "ask_size"
+        ],
+        "statistics": [
+          "open",
+          "high",
+          "low",
+          "open_interest"
         ]
       },
       "grant": null,
@@ -2570,7 +2584,8 @@
           "quotes",
           "trades",
           "bars",
-          "chains"
+          "chains",
+          "statistics"
         ],
         "more": [],
         "realtime": [
@@ -2581,6 +2596,7 @@
       "serves": true,
       "unseated": null,
       "with_option": {
+        "statistics": "with Robinhood Legend on",
         "trades": "with Robinhood Legend on"
       }
     },

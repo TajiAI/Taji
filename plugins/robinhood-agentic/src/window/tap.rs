@@ -442,7 +442,7 @@ impl Tap {
 
 /// A bare symbol as the window keys it: a future's `/ROOT:EXCH` or `/ROOTMYY:EXCH` without its exchange, as its
 /// spelling has none to read; any other as it is.
-fn keyed(bare: &str) -> &str {
+pub(crate) fn keyed(bare: &str) -> &str {
     match bare.split_once(':') {
         Some((root, _)) if root.starts_with('/') => root,
         _ => bare,

@@ -2020,6 +2020,14 @@ async fn flow(
                     .map(|(_, symbol)| symbol.clone())
                     .collect(),
             );
+            stream.keep_stated(
+                &(subs.since.keys())
+                    .filter(|(kind, _)| {
+                        matches!(kind, Kind::Summary | Kind::Underlying | Kind::Series)
+                    })
+                    .map(|(_, symbol)| tap::keyed(symbol).to_string())
+                    .collect(),
+            );
             let session = locked(&shared.mcp).upgrade();
             if let Some(s) = &session
                 && blocked.is_none()

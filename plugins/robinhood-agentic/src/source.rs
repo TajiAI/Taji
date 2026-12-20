@@ -158,6 +158,9 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     ),
     // The chain widget's underlying, an equity alone: Legend's chain search takes no index.
     (InstrumentClass::Equity, DataProduct::Statistics, Span::Live),
+    // The `Summary` rows of chart 1's main future and of the chain's contracts.
+    (InstrumentClass::Future, DataProduct::Statistics, Span::Live),
+    (InstrumentClass::Option, DataProduct::Statistics, Span::Live),
 ];
 
 /// The optional columns its decoders fill, per class and product; the tests
@@ -207,6 +210,17 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
             "high",
             "low",
         ],
+    ),
+    // A contract's live `Summary` (`window::stream::live_statistics`).
+    (
+        InstrumentClass::Future,
+        DataProduct::Statistics,
+        &["open", "high", "low", "open_interest"],
+    ),
+    (
+        InstrumentClass::Option,
+        DataProduct::Statistics,
+        &["open", "high", "low", "open_interest"],
     ),
     (
         InstrumentClass::Option,
@@ -583,6 +597,8 @@ const WINDOW: plugin::SourceOption = plugin::SourceOption {
         (InstrumentClass::Future, DataProduct::Trades),
         (InstrumentClass::Future, DataProduct::Depth),
         (InstrumentClass::Crypto, DataProduct::Depth),
+        (InstrumentClass::Future, DataProduct::Statistics),
+        (InstrumentClass::Option, DataProduct::Statistics),
     ],
 };
 
@@ -591,6 +607,9 @@ const WINDOW_TRADES: usize = 20;
 
 /// A future's quote or trades holds: the rows Taji's futures list draws with no scroll (X7 b).
 const FUTURE_ROWS: usize = crate::window::list_rows::CAP;
+
+/// The contracts the chain widget shows with all strikes (X1).
+const CHAIN_CONTRACTS: usize = 70;
 
 /// The window's products, `Realtime` while it is ready, else `Refused`, which routing passes over unasked. Each class
 /// names all it governs, since a seat replaces a class's grant whole; the class's other products keep its default.
@@ -668,11 +687,21 @@ pub static FACTS: plugin::Facts = plugin::Facts {
         (InstrumentClass::Future, DataProduct::Trades, FUTURE_ROWS),
         (InstrumentClass::Future, DataProduct::Depth, 1),
         (InstrumentClass::Crypto, DataProduct::Depth, 1),
-        // The contracts the chain widget shows with all strikes (X1).
-        (InstrumentClass::Option, DataProduct::Trades, 70),
+        (
+            InstrumentClass::Option,
+            DataProduct::Trades,
+            CHAIN_CONTRACTS,
+        ),
+        (
+            InstrumentClass::Option,
+            DataProduct::Statistics,
+            CHAIN_CONTRACTS,
+        ),
         // The chart's one main at D for an `iv` history, and the chain widget's one underlying live: one row, as a
         // class cap holds no span.
         (InstrumentClass::Equity, DataProduct::Statistics, 1),
+        // Chart 1's main.
+        (InstrumentClass::Future, DataProduct::Statistics, 1),
         (InstrumentClass::Option, DataProduct::Quotes, 20),
         (InstrumentClass::Index, DataProduct::Quotes, 10),
         (InstrumentClass::Index, DataProduct::Bars, 10),
@@ -2154,8 +2183,8 @@ fn window_stream(rh: &RobinhoodAgentic) -> Option<Arc<WindowStream>> {
 
 /// The Legend window's hold of `ask`: an equity's, an index's, a pair's, an option's or a dated future's prints, each
 /// once and in order, a dated future's quotes, a future's or a pair's book, an equity's live statistics, which hold the
-/// chain widget on it while they live; the window's lapse ends the hold, which the plan passes to others while it is
-/// not ready.
+/// chain widget on it while they live, a future's or an option's; the window's lapse ends the hold, which the plan
+/// passes to others while it is not ready.
 fn open_window(
     rh: &RobinhoodAgentic,
     cx: &Cx,
@@ -2170,7 +2199,12 @@ fn open_window(
     })?;
     let mut rx = match ask.product {
         DataProduct::Depth => window.hold_depth(&ask.asked),
-        DataProduct::Statistics => window.hold_statistics(&ask.asked),
+        DataProduct::Statistics => window.hold_statistics(&ask.asked).map(|(rx, first)| {
+            if let Some(first) = first {
+                let _ = tx.send(first);
+            }
+            rx
+        }),
         product => window.hold_ticks(&ask.asked, product),
     }
     .map_err(|e| VendorError::NoSource(e.to_string()))?;
@@ -2228,7 +2262,7 @@ fn ntv_scoped(event: TickEvent) -> TickEvent {
 /// dropped; an equity's book is the window's while it serves it
 /// ([`WindowStream::serve_books`]), each frame stating its venue, and the poll's
 /// otherwise, the same way. Trades, a future's quotes, a future's or a
-/// pair's book and an equity's statistics are the window's ([`open_window`]); a live chain is
+/// pair's book and live statistics are the window's ([`open_window`]); a live chain is
 /// [`live_chain::chain_live`]'s.
 fn open_ticks(
     rh: &RobinhoodAgentic,
@@ -2246,7 +2280,10 @@ fn open_ticks(
             DataProduct::Trades,
         )
         | (InstrumentClass::Future, DataProduct::Quotes)
-        | (InstrumentClass::Equity, DataProduct::Statistics)
+        | (
+            InstrumentClass::Equity | InstrumentClass::Future | InstrumentClass::Option,
+            DataProduct::Statistics,
+        )
         | (InstrumentClass::Future | InstrumentClass::Crypto, DataProduct::Depth) => {
             return open_window(rh, cx, ask, tx);
         }
@@ -3065,6 +3102,54 @@ pub(crate) mod tests {
             shared.statistics_wanted().is_empty(),
             "the hold's end lets the chain go"
         );
+    }
+
+    /// A future's and an option's live statistics are the window's `Summary` rows: granted while it is ready, chart 1's
+    /// one main and the chain's contracts, live alone (so no `now_only` row), and a hub ask opens the window's hold
+    /// with no chain want.
+    #[tokio::test]
+    async fn a_futures_and_an_options_summary_reach_the_windows_hold() {
+        let statistics = DataProduct::Statistics;
+        for (class, capacity) in [(InstrumentClass::Future, 1), (InstrumentClass::Option, 70)] {
+            assert!(
+                READS.contains(&(class, statistics, Span::Live)),
+                "{class:?}"
+            );
+            assert!(
+                !READS.contains(&(class, statistics, Span::History)),
+                "{class:?}"
+            );
+            assert!(!FACTS.now_only.contains(&(class, statistics)), "{class:?}");
+            let granted = |ready| plan(ready)[&class].as_ref().unwrap().products[&statistics];
+            assert_eq!(
+                (granted(true), granted(false)),
+                (Access::Realtime, Access::Refused)
+            );
+            assert!(
+                FACTS
+                    .class_capacity
+                    .contains(&(class, statistics, capacity))
+            );
+        }
+
+        let (shared, window, _dir) = seated_window();
+        let rh = RobinhoodAgentic::with_window(shared.clone());
+        let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
+        let ask = tick_ask(InstrumentClass::Future, statistics, "future:MESH27");
+        let (tx, mut rx) = plugin::tick_channel(16);
+        let _held = open_ticks(&rh, &cx, &ask, tx).expect("opened");
+        assert!(shared.statistics_wanted().is_empty(), "no chain want");
+        window.deliver_ticks(vec![
+            json!({"dayOpenPrice": 5.0, "openInterest": 3400.0, "eventSymbol": "/MESH27", "eventType": "Summary"}),
+        ]);
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let TickEvent::Batch(batch) = event else {
+            panic!("{event:?}");
+        };
+        assert_eq!(batch.num_rows(), 2);
     }
 
     /// An equity statistics ask names `kind` `iv` or `fee_rate`, or none for both; another kind is refused.

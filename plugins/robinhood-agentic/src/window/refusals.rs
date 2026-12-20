@@ -6,8 +6,9 @@
 //! refused itself. A dated future's quotes or trades off chart 1's main ride Taji's futures list
 //! ([`Refusals::future_rows`]): refused with its row's cause, or while the window is hidden and no row carries its
 //! root. The ready tick writes the option chain's target apart ([`Refusals::chain`]): an option
-//! trades contract outside it, or in it but not drawn, a statistics ask on another underlying, and one
-//! needing a steer that is blocked, are refused; a live chain never is, as the MCP serves any.
+//! trades or statistics contract outside it, or in it but not drawn, a statistics ask on another underlying, and one
+//! needing a steer that is blocked, are refused; a live chain never is, as the MCP serves any. A future's statistics
+//! are chart 1's main's, which they never steer: another future is refused ([`Refusals::summary_why`]).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{LazyLock, PoisonError, RwLock};
@@ -31,10 +32,13 @@ pub(crate) fn reading(interval: Interval) -> String {
     )
 }
 
-/// A live statistics hold on anything but an equity: Legend's chain search takes no index (RH5 T4, live).
+/// A live statistics hold on anything but an equity, a future or an option: Legend's chain search takes no index (RH5
+/// T4, live).
 pub(crate) const EQUITY_ONLY: &str = "Robinhood Legend's chain takes equity underlyings";
 /// An option trades ask for a contract outside the chain's target.
 pub(crate) const NOT_SHOWING: &str = "Robinhood Legend's chain is not showing this contract";
+/// A future's statistics ask while chart 1's main is no symbol: its summary rides that main, which it never steers.
+pub(crate) const NOT_CHARTED: &str = "Robinhood Legend's chart is not showing this future";
 /// A contract in the chain's target whose `Trade` the page did not subscribe within 30 s: filtered or scrolled away.
 pub(crate) const UNDRAWN: &str = "Robinhood Legend's chain is not drawing this contract's row";
 
@@ -272,7 +276,8 @@ impl Refusals {
 
     /// Why `ask` of `product` is refused: the first of its window symbols holding a cause, a trades symbol as its
     /// watchlist row is spelled, an option's as dxLink spells it, a dated future's quotes or trades as
-    /// [`Refusals::future_why`] says, and an equity's statistics symbol the chain's underlying.
+    /// [`Refusals::future_why`] says, a future's statistics as [`Refusals::summary_why`] says, and an equity's
+    /// statistics symbol the chain's underlying.
     pub(crate) fn refuses(&self, product: DataProduct, ask: &Get) -> Option<String> {
         ask.symbols.iter().find_map(|item| {
             let symbol = match (product, item) {
@@ -280,10 +285,17 @@ impl Refusals {
                     DataProduct::Quotes | DataProduct::Trades,
                     Subject::Instrument(Instrument::Future { .. }),
                 ) => return self.future_why(product, &format!("/{}", item.key())),
-                (DataProduct::Trades, _) => spell_row(item).ok()?,
-                (DataProduct::Statistics, Subject::Instrument(Instrument::Equity { .. })) => {
-                    spell(item).ok()?
+                (DataProduct::Statistics, Subject::Instrument(Instrument::Future { .. })) => {
+                    return self.summary_why(&format!("/{}", item.key()));
                 }
+                (DataProduct::Statistics, Subject::Continuous { .. }) => {
+                    return self.summary_why(&spell(item).ok()?);
+                }
+                (DataProduct::Trades, _) => spell_row(item).ok()?,
+                (
+                    DataProduct::Statistics,
+                    Subject::Instrument(Instrument::Equity { .. } | Instrument::Option { .. }),
+                ) => spell(item).ok()?,
                 (DataProduct::Statistics, _) => return None,
                 _ => windowed(item).then(|| spell(item).ok()).flatten()?,
             };
@@ -305,7 +317,8 @@ impl Refusals {
     /// Why `symbol`'s `product` is refused: its own cause, else a blocked steer to any steered symbol not held, else
     /// another symbol held for that product.
     pub(crate) fn why(&self, product: DataProduct, symbol: &str) -> Option<String> {
-        let option = product == DataProduct::Trades && symbol.starts_with('.');
+        let option = matches!(product, DataProduct::Trades | DataProduct::Statistics)
+            && symbol.starts_with('.');
         if option || product == DataProduct::Statistics {
             return self.chain_why(option, symbol);
         }
@@ -331,17 +344,31 @@ impl Refusals {
             return Some(blocked.sentence(CHART, Instant::now()));
         }
         chart.iter().find_map(|(p, held, cause)| {
-            (*cause == Cause::Held && *p == product && !yields(*p, held, symbol)).then(|| {
-                // A pair as the person spells it, not the tap's `BTC/USD:CXBITS`.
-                let shown = held.split(':').next().unwrap_or(held);
-                showing(CHART, shown)
-            })
+            (*cause == Cause::Held && *p == product && !yields(*p, held, symbol))
+                .then(|| showing(CHART, held))
         })
     }
 
-    /// Why an option contract's trades (`option`) or an underlying's statistics are refused: a contract outside the
-    /// chain's target, or in it but not drawn; an underlying other than the target's; else a blocked steer while the
-    /// page does not show the target yet, or there is none.
+    /// Why a future's (`/MESH27`, or a continuous `/MES`) statistics are refused: they ride chart 1's main, its root
+    /// or the front contract its button shows, and steer none, so any other future is refused naming the main, and
+    /// every future while chart 1 holds no main.
+    fn summary_why(&self, symbol: &str) -> Option<String> {
+        let chart = self.chart.read().unwrap_or_else(PoisonError::into_inner);
+        let mut held =
+            (chart.iter()).filter(|(p, _, cause)| *p != DataProduct::Bars && *cause == Cause::Held);
+        if (held.clone()).any(|(p, s, _)| *p == DataProduct::Quotes && s == symbol) {
+            return None;
+        }
+        // Chart 1's main is its first held entry.
+        Some(
+            held.next()
+                .map_or_else(|| NOT_CHARTED.into(), |(_, main, _)| showing(CHART, main)),
+        )
+    }
+
+    /// Why an option contract's trades or statistics (`option`) or an underlying's statistics are refused: a contract
+    /// outside the chain's target, or in it but not drawn; an underlying other than the target's; else a blocked steer
+    /// while the page does not show the target yet, or there is none.
     fn chain_why(&self, option: bool, symbol: &str) -> Option<String> {
         let chain = self.chain.read().unwrap_or_else(PoisonError::into_inner);
         match &chain.target {
@@ -359,8 +386,9 @@ impl Refusals {
     }
 }
 
-/// Legend's `widget` held on `shown` for another pane.
-fn showing(widget: &str, shown: &str) -> String {
+/// Legend's `widget` held on `held` for another pane, a pair as the person spells it, not the tap's `BTC/USD:CXBITS`.
+fn showing(widget: &str, held: &str) -> String {
+    let shown = held.split(':').next().unwrap_or(held);
     format!("Robinhood Legend's {widget} is showing {shown} for another pane")
 }
 
@@ -587,6 +615,60 @@ mod tests {
         );
         r.chain(None, false, BTreeSet::new());
         assert_eq!(r.refuses(DataProduct::Statistics, &qqq), None, "none held");
+    }
+
+    /// A future's summary is chart 1's main's, its root or the front contract the button shows, and never steers: any
+    /// other future is refused naming the main, and every future while chart 1 holds none, hidden or not.
+    #[test]
+    fn a_futures_summary_rides_chart_1s_main_alone() {
+        let r = Refusals::default();
+        let stats =
+            |item: &str| r.refuses(DataProduct::Statistics, &ask(DataProduct::Statistics, item));
+        assert_eq!(stats("future:MESH27").as_deref(), Some(NOT_CHARTED));
+        assert_eq!(stats("continuous:@MES").as_deref(), Some(NOT_CHARTED));
+        r.chart(vec![
+            (DataProduct::Bars, "/MNQ".into(), Cause::Carried),
+            (DataProduct::Quotes, "/MES".into(), Cause::Held),
+            (DataProduct::Quotes, "/MESH27".into(), Cause::Held),
+            (DataProduct::Trades, "/MES".into(), Cause::Held),
+            (DataProduct::Depth, "/MES".into(), Cause::Held),
+        ]);
+        r.block(Some(Blocked::Hidden));
+        assert_eq!(stats("future:MESH27"), None);
+        assert_eq!(stats("continuous:@MES"), None);
+        let other = Some("Robinhood Legend's chart is showing /MES for another pane");
+        assert_eq!(stats("future:MESM27").as_deref(), other, "a back month");
+        assert_eq!(
+            stats("future:MNQH27").as_deref(),
+            other,
+            "a comparison's root"
+        );
+        r.chart(vec![(DataProduct::Depth, "AAPL".into(), Cause::Held)]);
+        assert_eq!(
+            stats("future:MESH27").as_deref(),
+            Some("Robinhood Legend's chart is showing AAPL for another pane")
+        );
+    }
+
+    /// An option's summary is the chain's, as its trades are: outside the target, or in it but not drawn, refused.
+    #[test]
+    fn an_options_summary_follows_the_chains_target() {
+        let r = Refusals::default();
+        let stats =
+            |item: &str| r.refuses(DataProduct::Statistics, &ask(DataProduct::Statistics, item));
+        let call = "option:SPY261224C00500000";
+        assert_eq!(stats(call).as_deref(), Some(NOT_SHOWING), "no target");
+        r.chain(
+            spy(dec24()),
+            true,
+            BTreeSet::from([".SPY261224P500".to_string()]),
+        );
+        assert_eq!(stats(call), None);
+        assert_eq!(stats("option:SPY261224P00500000").as_deref(), Some(UNDRAWN));
+        assert_eq!(
+            stats("option:QQQ261224C00500000").as_deref(),
+            Some(NOT_SHOWING)
+        );
     }
 
     #[test]
