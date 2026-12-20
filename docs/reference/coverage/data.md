@@ -23,7 +23,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | holdings | — / — / — | — / — / — | — / — / — | — / — / — | offered / — / — | — / — / — | — / — / — | — / — / — |
 | political_trades | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | search | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
-| statistics | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | — / — / — | — / — / — |
+| statistics | sent / — / — | sent / — / — | sent / — / — | sent / sent / — | sent / — / — | sent / — / — | — / — / — | — / — / — |
 | imbalance | — / — / — | — / — / — | sent / — / — | — / — / — | — / sent / — | — / sent / — | — / — / — | — / — / — |
 | status | — / sent / — | — / — / — | offered / offered / — | sent / — / — | — / sent / — | offered / sent / sent | — / — / — | — / — / — |
 | instrument | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
@@ -185,7 +185,9 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 
 | Field | alpaca | tradestation | databento | robinhood-agentic | massive | ibkr |
 |---|---|---|---|---|---|---|
-| open | — | — | filled | — | — | — |
+| open | — | — | filled | filled | — | — |
+| high | — | — | — | filled | — | — |
+| low | — | — | — | filled | — | — |
 | close | — | — | filled | — | — | — |
 | auction_open | filled | — | — | — | — | — |
 | auction_close | filled | — | — | — | — | — |
@@ -194,10 +196,11 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | fee_rate | — | — | — | filled | — | filled |
 | high_52w | — | filled | — | — | — | filled |
 | low_52w | — | filled | — | — | — | filled |
-| call_volume | filled | — | — | — | — | filled |
-| put_volume | filled | — | — | — | — | filled |
+| call_volume | filled | — | — | filled | — | filled |
+| put_volume | filled | — | — | filled | — | filled |
 | call_oi | — | — | — | — | filled | filled |
 | put_oi | — | — | — | — | filled | filled |
+| expiry_iv | — | — | — | filled | — | — |
 
 ## equity imbalance fields
 

@@ -2190,7 +2190,13 @@
         ],
         "statistics": [
           "iv",
-          "fee_rate"
+          "fee_rate",
+          "call_volume",
+          "put_volume",
+          "expiry_iv",
+          "open",
+          "high",
+          "low"
         ],
         "status": [
           "is_short_restricted"
@@ -2258,14 +2264,14 @@
           "instrument",
           "details",
           "status",
-          "statistics",
           "statistics"
         ],
         "live": [
           "bars",
           "quotes",
           "trades",
-          "depth"
+          "depth",
+          "statistics"
         ],
         "more": [
           "bars session=extended",

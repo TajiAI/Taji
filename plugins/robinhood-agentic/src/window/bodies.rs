@@ -537,11 +537,20 @@ mod tests {
                 )]
             );
             assert_eq!(rows[0].ts_event, 1_797_604_200 * 1_000_000_000);
+            // `iv` is the daily chart's, the rest the live statistics'.
             crate::source::tests::holds_but(
                 InstrumentClass::Equity,
                 DataProduct::Statistics,
                 &rows,
-                &["iv"],
+                &[
+                    "iv",
+                    "call_volume",
+                    "put_volume",
+                    "expiry_iv",
+                    "open",
+                    "high",
+                    "low",
+                ],
             );
             // MSFT's instrument row is loaded, its shorting body is not.
             passed_over(

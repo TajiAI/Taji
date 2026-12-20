@@ -43,7 +43,7 @@ pub(crate) const SESSIONS: &str = "/arsenal/v1/futures/trading_sessions/";
 pub(crate) enum Out {
     /// One frame's live rows of the deep series at a hub interval.
     Bars(Vec<Value>),
-    /// One frame's `Quote`, `Trade`, `TradeETH`, `Greeks` and `Summary` rows.
+    /// One frame's `Quote`, `Trade`, `TradeETH`, `Greeks`, `Summary`, `Underlying` and `Series` rows.
     Ticks(Vec<Value>),
     /// One frame's `Order` rows.
     Book(Vec<Value>),
@@ -376,6 +376,8 @@ impl Tap {
                     | Kind::TradeEth
                     | Kind::Greeks
                     | Kind::Summary
+                    | Kind::Underlying
+                    | Kind::Series
                     | Kind::Order
             ) {
                 if keyed(&key.1) != key.1 {
@@ -649,10 +651,10 @@ mod tests {
             .collect()
     }
 
-    /// A frame's `Quote`, `Trade`, `TradeETH`, `Greeks` and `Summary` rows go out together, apart from its live bars;
-    /// other kinds stay.
+    /// A frame's `Quote`, `Trade`, `TradeETH`, `Greeks`, `Summary`, `Underlying` and `Series` rows go out together,
+    /// apart from its live bars; other kinds stay.
     #[test]
-    fn quote_trade_greeks_and_summary_rows_go_out_as_ticks_beside_the_bars() {
+    fn quote_trade_greeks_summary_and_underlying_rows_go_out_as_ticks_beside_the_bars() {
         let mut tap = live(AAPL_M);
         let quote =
             json!({"askPrice": 1.1, "bidPrice": 1.0, "eventSymbol": "AAPL", "eventType": "Quote"});
@@ -660,7 +662,10 @@ mod tests {
         let eth = json!({"price": 1.06, "dayVolume": 11.0, "time": 2, "eventSymbol": "AAPL", "eventType": "TradeETH"});
         let summary = json!({"dayOpenPrice": 1.0, "eventSymbol": "AAPL", "eventType": "Summary"});
         let greeks = json!({"delta": 0.5, "eventSymbol": ".AAPL261224C200", "eventType": "Greeks"});
-        let series = json!({"volatility": 0.3, "eventSymbol": "AAPL", "eventType": "Series"});
+        let series = json!({"expiration": 20_450, "volatility": 0.3, "eventSymbol": "AAPL", "eventType": "Series"});
+        let underlying =
+            json!({"volatility": 0.2, "eventSymbol": "AAPL", "eventType": "Underlying"});
+        let optstat = json!({"attachment": {"hv": 0.2}, "eventSymbol": "AAPL{type=optstat}", "eventType": "Configuration"});
         let out = received(
             &mut tap,
             vec![
@@ -669,14 +674,18 @@ mod tests {
                 trade.clone(),
                 summary.clone(),
                 greeks.clone(),
-                series,
+                series.clone(),
+                underlying.clone(),
+                optstat,
                 eth.clone(),
             ],
         );
         assert_eq!(bars(&out), [60_000]);
         assert_eq!(
             out.last(),
-            Some(&Out::Ticks(vec![quote, trade, summary, greeks, eth]))
+            Some(&Out::Ticks(vec![
+                quote, trade, summary, greeks, series, underlying, eth
+            ]))
         );
     }
 

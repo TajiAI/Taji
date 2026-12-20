@@ -2224,10 +2224,6 @@ impl Shared {
     }
 
     /// `underlying`'s live statistics want the chain widget on it while the hold lives; none for an index.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "RH5 T7's statistics arm holds through it")
-    )]
     pub(crate) fn hold_statistics(&self, underlying: &Subject) -> ChainHold {
         self.want(underlying, Want::Statistics)
     }
@@ -2264,6 +2260,17 @@ impl Shared {
             .filter_map(|w| match w {
                 Want::Chain(u, e) => Some((u, e)),
                 Want::Statistics(_) => None,
+            })
+            .collect()
+    }
+
+    /// The live statistics held now, each its underlying.
+    #[cfg(test)]
+    pub(crate) fn statistics_wanted(&self) -> Vec<String> {
+        (self.wants().into_iter())
+            .filter_map(|w| match w {
+                Want::Statistics(u) => Some(u),
+                Want::Chain(..) => None,
             })
             .collect()
     }

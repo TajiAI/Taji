@@ -6,7 +6,7 @@
 //! refused itself. A dated future's quotes or trades off chart 1's main ride Taji's futures list
 //! ([`Refusals::future_rows`]): refused with its row's cause, or while the window is hidden and no row carries its
 //! root. The ready tick writes the option chain's target apart ([`Refusals::chain`]): an option
-//! trades contract outside it, or in it but not drawn, a statistics ask on another underlying or an index, and one
+//! trades contract outside it, or in it but not drawn, a statistics ask on another underlying, and one
 //! needing a steer that is blocked, are refused; a live chain never is, as the MCP serves any.
 
 use std::collections::{BTreeSet, HashMap};
@@ -31,7 +31,7 @@ pub(crate) fn reading(interval: Interval) -> String {
     )
 }
 
-/// A statistics ask on an index: Legend's chain search takes no index (RH5 T4, live).
+/// A live statistics hold on anything but an equity: Legend's chain search takes no index (RH5 T4, live).
 pub(crate) const EQUITY_ONLY: &str = "Robinhood Legend's chain takes equity underlyings";
 /// An option trades ask for a contract outside the chain's target.
 pub(crate) const NOT_SHOWING: &str = "Robinhood Legend's chain is not showing this contract";
@@ -271,7 +271,7 @@ impl Refusals {
 
     /// Why `ask` of `product` is refused: the first of its window symbols holding a cause, a trades symbol as its
     /// watchlist row is spelled, an option's as dxLink spells it, a dated future's quotes or trades as
-    /// [`Refusals::future_why`] says, and a statistics symbol the chain's underlying, an index's refused.
+    /// [`Refusals::future_why`] says, and an equity's statistics symbol the chain's underlying.
     pub(crate) fn refuses(&self, product: DataProduct, ask: &Get) -> Option<String> {
         ask.symbols.iter().find_map(|item| {
             let symbol = match (product, item) {
@@ -280,9 +280,6 @@ impl Refusals {
                     Subject::Instrument(Instrument::Future { .. }),
                 ) => return self.future_why(product, &format!("/{}", item.key())),
                 (DataProduct::Trades, _) => spell_row(item).ok()?,
-                (DataProduct::Statistics, Subject::Instrument(Instrument::Index { .. })) => {
-                    return Some(EQUITY_ONLY.into());
-                }
                 (DataProduct::Statistics, Subject::Instrument(Instrument::Equity { .. })) => {
                     spell(item).ok()?
                 }
@@ -561,36 +558,13 @@ mod tests {
     }
 
     #[test]
-    fn an_index_statistics_ask_is_refused_for_the_chain_takes_equities() {
+    fn a_statistics_ask_off_an_equity_is_not_the_chains_to_refuse() {
         let r = Refusals::default();
         r.chain(spy(dec24()), true, BTreeSet::new());
-        for index in ["index:$SPX", "index:$VIX"] {
-            assert_eq!(
-                r.refuses(
-                    DataProduct::Statistics,
-                    &ask(DataProduct::Statistics, index)
-                )
-                .as_deref(),
-                Some(EQUITY_ONLY),
-                "{index}"
-            );
+        for item in ["index:$SPX", "crypto:BTC/USD"] {
+            let other = ask(DataProduct::Statistics, item);
+            assert_eq!(r.refuses(DataProduct::Statistics, &other), None, "{item}");
         }
-        r.chain(None, false, BTreeSet::new());
-        assert_eq!(
-            r.refuses(
-                DataProduct::Statistics,
-                &ask(DataProduct::Statistics, "index:$SPX")
-            )
-            .as_deref(),
-            Some(EQUITY_ONLY),
-            "with no target"
-        );
-        let pair = ask(DataProduct::Statistics, "crypto:BTC/USD");
-        assert_eq!(
-            r.refuses(DataProduct::Statistics, &pair),
-            None,
-            "not the chain's"
-        );
     }
 
     #[test]
