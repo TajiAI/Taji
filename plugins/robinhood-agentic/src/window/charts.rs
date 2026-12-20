@@ -29,6 +29,8 @@ pub(crate) struct Charts {
     room: bool,
     /// A chart no live hold rides, or the read's, is there for a read.
     free: bool,
+    /// The first chart no live hold rides, else chart 1.
+    idle: usize,
     refused: Vec<(DataProduct, String, Cause)>,
 }
 
@@ -61,6 +63,7 @@ impl Charts {
             placed: vec![BTreeSet::new(); n],
             room: true,
             free: true,
+            idle: 0,
             refused: Vec::new(),
         }
     }
@@ -107,6 +110,7 @@ impl Charts {
                 .or_else(|| ridden.iter().position(|ridden| !ridden)),
         };
         self.free = self.read.is_some() || ridden.contains(&false);
+        self.idle = ridden.iter().position(|ridden| !ridden).unwrap_or(0);
         let open: Vec<usize> = (0..self.charts.len())
             .filter(|i| self.read != Some(*i))
             .collect();
@@ -185,6 +189,11 @@ impl Charts {
     /// Whether a read at another interval than 1m has a chart: the read's, or one no live hold rides.
     pub(crate) fn free(&self) -> bool {
         self.free
+    }
+
+    /// The chart a typing into a search goes to: the first no live hold rides, else chart 1.
+    pub(crate) fn idle(&self) -> usize {
+        self.idle
     }
 
     /// Chart `i`'s main, once chosen.
@@ -305,6 +314,27 @@ mod tests {
             bars: symbols.iter().cloned().collect(),
             ..ChartHolds::default()
         }
+    }
+
+    /// A typing into a search goes to the first chart no live hold rides, chart 1 when every chart is ridden; chart 1
+    /// is ridden by a future's ticks as by its bars.
+    #[test]
+    fn a_search_typing_goes_to_the_first_chart_no_live_hold_rides() {
+        let mut page = Page::default();
+        page.settle(&ChartHolds::default(), 0);
+        assert_eq!(page.charts.idle(), 0, "none held");
+        page.settle(&bars(&roots(0, 1)), 0);
+        assert_eq!(page.charts.idle(), 1, "chart 1's bars");
+        let ticks = ChartHolds {
+            future_quotes: set(&["/F0"]),
+            ..ChartHolds::default()
+        };
+        page.settle(&ticks, 0);
+        assert_eq!(page.charts.idle(), 1, "chart 1's ticks");
+        page.settle(&bars(&roots(0, 11)), 0);
+        assert_eq!(page.charts.idle(), 2, "charts 1 and 2");
+        page.settle(&bars(&roots(0, 21)), 0);
+        assert_eq!(page.charts.idle(), 0, "every chart ridden: chart 1");
     }
 
     /// A chart with a free slot takes a new bars symbol before a full one evicts; once every chart is full, the first

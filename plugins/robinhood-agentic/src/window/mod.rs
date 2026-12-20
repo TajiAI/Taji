@@ -15,8 +15,10 @@
 //! the page again, or a new Chrome; ten steer-backs within 30 minutes wait for Reopen alone, a sign-out waits in the
 //! shown window, and Reopen while signed out brings it to the front. An md socket silent 120 s while ready reloads the
 //! page once, and 60 s more is not ready. Steers past 20 a minute or 1000 a day are refused,
-//! as hidden is, until the first counted ages out. An asset insights ask ([`Shared::snapshot_body`]) answers from a body
-//! loaded within 5 minutes, else waits for a ready tick with no chart steer and steers that widget once, on the same
+//! as hidden is, until the first counted ages out. A futures search ask ([`Shared::futures_search`]) answers from a
+//! `bonfire` search body received within 10 s, else types its query into the search of the chart no live hold rides,
+//! chart 1 if none, once on the same budget and gap, never a pick, and Escapes once the body is read. An asset insights
+//! ask ([`Shared::snapshot_body`]) answers from a body loaded within 5 minutes, else waits for a ready tick with no chart steer and steers that widget once, on the same
 //! budget and gap, never a steer-back. A dialog still open a tick after one Escape shows the window once and
 //! waits for Reopen; a window moved off its parked place is parked again. Each ready tick also places the held trades
 //! and quote symbols on Taji's lists ([`Rows`]), then, after the charts' choice, the futures past chart 1's main on
@@ -45,6 +47,8 @@ pub(crate) mod tap;
 mod daily_iv;
 #[cfg(test)]
 mod deep_history;
+#[cfg(test)]
+mod futures_search;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]
@@ -129,6 +133,8 @@ const FRESH_MS: u64 = 30_000;
 const QUEUE_WAIT: Duration = Duration::from_secs(30);
 /// A body received this recently answers an asset insights ask with no steer.
 const LOADED_MS: u64 = 300_000;
+/// A futures search body received this recently answers an ask for its query with no typing.
+const SEARCH_FRESH_MS: u64 = 10_000;
 /// An asset insights steer's body arrives within this (RH6 Exp 4: 211-386 ms), or the ask is refused.
 const BODY_WAIT: Duration = Duration::from_secs(10);
 const BODY_POLL: Duration = Duration::from_millis(100);
@@ -279,7 +285,7 @@ pub(crate) struct Shared {
     /// This life's build found no Level 2 on Taji's chart after its retry: depth stays off the window.
     no_level_two: AtomicBool,
     /// The ready loop's asset insights asks and the life whose tap answers them, set at each ready.
-    snapshots: Mutex<Option<(mpsc::UnboundedSender<SnapshotAsk>, Weak<Life>)>>,
+    snapshots: Mutex<Option<(mpsc::UnboundedSender<Ask>, Weak<Life>)>>,
     /// Each equity's instrument id, once searched.
     instrument_ids: Mutex<BTreeMap<String, String>>,
     /// The pair catalog, shared with Taji's lists.
@@ -288,12 +294,43 @@ pub(crate) struct Shared {
     wants: Arc<Mutex<Wants>>,
 }
 
+/// An ask the ready loop serves with the chart idle, one at a time.
+enum Ask {
+    Snapshot(SnapshotAsk),
+    Search(SearchAsk),
+}
+
+impl Ask {
+    fn closed(&self) -> bool {
+        match self {
+            Ask::Snapshot(ask) => ask.reply.is_closed(),
+            Ask::Search(ask) => ask.reply.is_closed(),
+        }
+    }
+
+    /// Told it is `blocked` now.
+    fn refuse(self, blocked: Blocked) {
+        let (widget, reply) = match self {
+            Ask::Snapshot(ask) => (refusals::SNAPSHOT, ask.reply),
+            Ask::Search(ask) => (refusals::SEARCH, ask.reply),
+        };
+        let _ = reply.send(Err(blocked.sentence(widget, Instant::now())));
+    }
+}
+
 /// An asset insights ask the ready loop steers for: the widget to `symbol` unless `prefix`'s body of `id` is fresh by
 /// then; told the life's ms its body must be received at or after, or why not.
 struct SnapshotAsk {
     symbol: String,
     prefix: &'static str,
     id: String,
+    reply: oneshot::Sender<Result<u64, String>>,
+}
+
+/// A futures search ask: `query` typed into a chart's search unless its body is fresh; told when its body was
+/// received, or why not.
+struct SearchAsk {
+    query: String,
     reply: oneshot::Sender<Result<u64, String>>,
 }
 
@@ -585,7 +622,8 @@ impl Shared {
             id: id.clone(),
             reply,
         };
-        asks.send(ask).map_err(|_| NOT_READY.to_string())?;
+        asks.send(Ask::Snapshot(ask))
+            .map_err(|_| NOT_READY.to_string())?;
         // A dropped ask is a page flow that ended before it.
         let since = timeout(QUEUE_WAIT, told).await.map_err(|_| {
             format!(
@@ -1317,10 +1355,21 @@ impl Life {
 
     /// The newest `prefix` body of `id`, received at or after `since` and within [`LOADED_MS`], with when.
     fn loaded(&self, prefix: &str, id: &str, since: u64) -> Option<(String, u64)> {
+        self.loaded_within(prefix, id, since, LOADED_MS)
+    }
+
+    /// As [`Life::loaded`], received within `within` ms.
+    fn loaded_within(
+        &self,
+        prefix: &str,
+        id: &str,
+        since: u64,
+        within: u64,
+    ) -> Option<(String, u64)> {
         let now = self.now_ms();
         let tap = locked(&self.tap);
         let (body, at) = tap.loaded(prefix, id)?;
-        (at >= since && now.saturating_sub(at) < LOADED_MS).then(|| (body.to_string(), at))
+        (at >= since && now.saturating_sub(at) < within).then(|| (body.to_string(), at))
     }
 
     fn visible_now(&self) -> bool {
@@ -1874,7 +1923,7 @@ async fn flow(
     // Dropped with this flow, so an ask it never answered is refused.
     let (ask, mut asks) = mpsc::unbounded_channel();
     *locked(&shared.snapshots) = Some((ask, Arc::downgrade(life)));
-    let mut asked: Option<SnapshotAsk> = None;
+    let mut asked: Option<Ask> = None;
     shared.set(Health::Ready);
 
     let mut last: Option<Instant> = None;
@@ -1901,7 +1950,7 @@ async fn flow(
             () = sleep(READY_TICK) => {}
         }
         // An ask given up behind the chart's steers frees its place for the next.
-        asked = asked.take().filter(|ask| !ask.reply.is_closed());
+        asked = asked.take().filter(|ask| !ask.closed());
         while orders.try_recv().is_ok() {}
         let stream = shared.stream();
         if let Some(stream) = &stream {
@@ -1946,9 +1995,7 @@ async fn flow(
         if let Some(blocked) = blocked
             && let Some(ask) = asked.take()
         {
-            let _ = ask
-                .reply
-                .send(Err(blocked.sentence(refusals::SNAPSHOT, Instant::now())));
+            ask.refuse(blocked);
         }
         let nodes = p.nodes().await?;
         if nodes.iter().any(legend::is_dialog) {
@@ -2062,7 +2109,12 @@ async fn flow(
                 continue;
             }
             if let Some(ask) = asked.take() {
-                snapshot(shared, life, &p, ask, &mut last).await?;
+                match ask {
+                    Ask::Snapshot(ask) => snapshot(shared, life, &p, ask, &mut last).await?,
+                    Ask::Search(ask) => {
+                        search(shared, life, &p, charts.idle(), ask, &mut last).await?;
+                    }
+                }
             } else if blocked.is_none()
                 && let Some(target) = view.steer(rows.reloaded).cloned()
                 && let Ok(confirmed) = chain(shared, life, &p, &target, &mut last).await?
@@ -2182,6 +2234,71 @@ async fn snapshot(
                     "Robinhood Legend's asset insights widget did not switch to {}",
                     ask.symbol
                 ))
+            }
+        }
+    };
+    let _ = ask.reply.send(answer);
+    Ok(())
+}
+
+/// One futures search ask with the chart idle, answered: a body received within 10 s if any, else the query typed
+/// into chart `chart`'s search once, spent from the budget, after the steer gap, on a visible page, and Escape once
+/// the body is read; when its body was received, or why not. Never a pick: the search is closed, not answered.
+async fn search(
+    shared: &Shared,
+    life: &Life,
+    p: &Page<'_>,
+    chart: usize,
+    ask: SearchAsk,
+    last: &mut Option<Instant>,
+) -> Result<(), Health> {
+    let refused = |blocked: Blocked| {
+        shared.refusals.block(Some(blocked));
+        Err(blocked.sentence(refusals::SEARCH, Instant::now()))
+    };
+    let query = &ask.query;
+    let answer = 'answer: {
+        if let Some((_, at)) = life.loaded_within(tap::SEARCH, query, 0, SEARCH_FRESH_MS) {
+            break 'answer Ok(at);
+        }
+        if let Some(at) = *last {
+            sleep(STEER_GAP.saturating_sub(at.elapsed())).await;
+        }
+        if life.visible().await.is_err() {
+            break 'answer refused(Blocked::Hidden);
+        }
+        if ask.reply.is_closed() {
+            return Ok(());
+        }
+        // Missed typings spend too.
+        if let Err(capped) = locked(&shared.budget).spend(Instant::now()) {
+            break 'answer refused(capped);
+        }
+        *last = Some(Instant::now());
+        let since = life.now_ms();
+        match p.type_futures(chart, query, || life.visible_now()).await {
+            Ok(()) => {
+                let end = Instant::now() + BODY_WAIT;
+                let at = loop {
+                    if let Some((_, at)) = life.loaded_within(tap::SEARCH, query, since, LOADED_MS)
+                    {
+                        break Some(at);
+                    }
+                    if Instant::now() >= end {
+                        break None;
+                    }
+                    sleep(BODY_POLL).await;
+                };
+                p.escape().await?;
+                at.ok_or_else(|| {
+                    format!("Robinhood Legend's search loaded nothing for {query} within 10 s")
+                })
+            }
+            Err(Miss::NotThere(legend::VISIBLE)) => refused(Blocked::Hidden),
+            Err(Miss::Cdp(e)) => return Err(e.into()),
+            Err(m) => {
+                log::warn!("robinhood: the futures search did not take {query}: {m:?}");
+                Err(format!("Robinhood Legend's search did not take {query}"))
             }
         }
     };

@@ -407,6 +407,7 @@
       "classes": [
         "equity",
         "index",
+        "future",
         "crypto"
       ],
       "panel": "symbol-search",

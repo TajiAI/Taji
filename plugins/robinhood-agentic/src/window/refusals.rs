@@ -95,6 +95,7 @@ impl Cause {
 pub(crate) const CHART: &str = "chart";
 pub(crate) const CHAIN: &str = "chain";
 pub(crate) const SNAPSHOT: &str = "asset insights widget";
+pub(crate) const SEARCH: &str = "futures search";
 
 /// Why the ready window cannot steer a widget to a new symbol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

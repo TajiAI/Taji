@@ -395,7 +395,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | quotes | — / — / — | — / sent / sent | sent / offered / — | — / sent / — | sent / sent / sent | sent / sent / sent | — / sent / sent | — / sent / sent | offered / offered / — |
 | depth | — / — / — | — / sent / — | sent / offered / — | — / sent / — | — / — / — | — / sent / — | — / — / — | — / — / — | offered / offered / — |
 | screener | — / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
-| search | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
+| search | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
 | statistics | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | — / — / — |
 | status | — / — / — | — / — / — | offered / offered / — | — / — / — | — / — / sent | — / — / — | — / — / — | — / — / — | — / — / — |
 | instrument | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
@@ -451,16 +451,16 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 
 ## future search fields
 
-| Field | tradestation | massive | ibkr | tradovate |
-|---|---|---|---|---|
-| provider | filled | filled | filled | filled |
-| name | — | filled | filled | filled |
-| class | filled | filled | filled | filled |
-| kind | filled | filled | filled | filled |
-| exchange | — | filled | filled | filled |
-| active | — | filled | — | — |
-| underlying | — | filled | — | filled |
-| expiry_date | — | filled | filled | — |
+| Field | tradestation | robinhood-agentic | massive | ibkr | tradovate |
+|---|---|---|---|---|---|
+| provider | filled | filled | filled | filled | filled |
+| name | — | filled | filled | filled | filled |
+| class | filled | filled | filled | filled | filled |
+| kind | filled | filled | filled | filled | filled |
+| exchange | — | filled | filled | filled | filled |
+| active | — | — | filled | — | — |
+| underlying | — | — | filled | — | filled |
+| expiry_date | — | filled | filled | filled | — |
 
 ## future statistics fields
 

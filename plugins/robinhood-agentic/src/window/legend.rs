@@ -618,6 +618,17 @@ fn typed(sym: &str) -> Result<String, Miss> {
     Ok(typed)
 }
 
+/// The longest futures search typed: a root and a contract's month.
+const QUERY_MAX: usize = 16;
+
+/// What is typed into a chart's search for the futures search `word`: trimmed, lower case, 1 to [`QUERY_MAX`]
+/// characters Taji sends as keys; `None` otherwise.
+pub(crate) fn search_query(word: &str) -> Option<String> {
+    let typed = word.trim().to_ascii_lowercase();
+    ((1..=QUERY_MAX).contains(&typed.len()) && typed.chars().all(|c| key_for(c).is_some()))
+        .then_some(typed)
+}
+
 /// The search class button that lists `sym`: a future's `/ROOT`, a pair's `BASE/QUOTE:VENUE`, else an equity.
 fn class_of(sym: &str) -> &'static str {
     match sym.find('/') {
@@ -1270,6 +1281,34 @@ impl Page<'_> {
         self.press(button, &ns).await?;
         self.searched_row(sym, &typed, visible).await?;
         self.key(Key::Enter).await
+    }
+
+    /// Types the futures search `word` into the unlinked chart `chart`'s symbol search: its symbol button, the
+    /// `Futures` class, then the keys; never Enter or a row. The search stays open for the caller to read what it
+    /// loaded and Escape; Escape and a miss otherwise.
+    pub(crate) async fn type_futures(
+        &self,
+        chart: usize,
+        word: &str,
+        visible: impl Fn() -> bool,
+    ) -> Result<(), Miss> {
+        let typed = search_query(word).ok_or(Miss::Refused)?;
+        let ns = self.nodes().await?;
+        check(&ns, chart)?;
+        let (_, button) = symbol_button(&ns, chart)?;
+        self.press(button, &ns).await?;
+        self.or_escape(async {
+            self.wait_for(SEARCH, named("textbox", SEARCH), Duration::from_secs(3))
+                .await?;
+            let (class, ns) = self
+                .wait_for(FUTURES, named("button", FUTURES), Duration::from_secs(3))
+                .await?;
+            self.press(&class, &ns).await?;
+            self.key(Key::SelectAll).await?;
+            self.type_text(&typed).await?;
+            visible().then_some(()).ok_or(Miss::NotThere(VISIBLE))
+        })
+        .await
     }
 
     /// Switches the one asset insights widget to `sym` through its own symbol button and search, never the chart's:
@@ -2118,6 +2157,43 @@ pub(crate) mod tests {
             Err(Miss::NotThere(ROW)),
             "only the base's own row"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_futures_search_presses_the_class_types_and_leaves_the_search_open_unpicked() {
+        let (cdp, log) = rig(listing(Some("/MES Micro E-mini S&P 500"))).await;
+        page(&cdp).type_futures(0, " MES ", || true).await.unwrap();
+        let boxed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
+            .map(|p| p["backendNodeId"].clone())
+            .collect();
+        assert_eq!(
+            boxed,
+            [json!(SYMBOL), json!(44)],
+            "the button, Futures: no row"
+        );
+        let all = keys(&log);
+        let downs: String = (all.iter())
+            .filter(|(t, _)| t == "keyDown")
+            .map(|(_, k)| k.as_str())
+            .collect();
+        assert_eq!(downs, "mes");
+        assert!(
+            all.iter().all(|(_, k)| k != "Enter" && k != "Escape"),
+            "left open: {all:?}"
+        );
+
+        let (cdp, log) = rig(listing(None)).await;
+        let r = page(&cdp).type_futures(0, "mes", || false).await;
+        assert_eq!(r, Err(Miss::NotThere(VISIBLE)));
+        assert_eq!(keys(&log).last().unwrap().1, "Escape");
+
+        let (cdp, log) = rig(listing(None)).await;
+        for word in ["", "  ", "mes$", "A_B", "abcdefghijklmnopq"] {
+            let r = page(&cdp).type_futures(0, word, || true).await;
+            assert_eq!(r, Err(Miss::Refused), "{word:?}");
+        }
+        assert!(of(&log, "Input.dispatchKeyEvent").is_empty());
+        assert!(of(&log, "DOM.getBoxModel").is_empty());
     }
 
     /// The comparing chart whose search lists an ETF (backend 60) and a pair (61) under `BTC` until a class button

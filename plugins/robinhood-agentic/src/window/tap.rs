@@ -38,6 +38,8 @@ pub(crate) const SSR: &str = "/marketdata/equities/ssr/v1/";
 pub(crate) const ROLLS: &str = "/arsenal/v1/futures/atc_schedule";
 /// A futures contract's sessions on one date (`<prefix><contract id>/<date>`), by contract id.
 pub(crate) const SESSIONS: &str = "/arsenal/v1/futures/trading_sessions/";
+/// What `bonfire`'s search answers a futures class query with, by the query as typed (lower case).
+pub(crate) const SEARCH: &str = "/search/";
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Out {
@@ -482,6 +484,13 @@ fn body_key(url: &str) -> Option<(&'static str, String)> {
     let param =
         |name: &str| (query.split('&')).find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='));
     let segment = |prefix: &str| path[prefix.len()..].split('/').next();
+    if host == "bonfire.robinhood.com" && path == SEARCH {
+        let futures = param("content_types")?
+            .split(',')
+            .any(|c| c == "futures_products");
+        let query = unescaped(param("query")?);
+        return (futures && !query.is_empty()).then_some((SEARCH, query));
+    }
     let (prefix, id) = match host {
         "dora.robinhood.com" if path.starts_with(FEED) => (FEED, segment(FEED)?),
         "api.robinhood.com" => match path {
@@ -506,6 +515,32 @@ fn body_key(url: &str) -> Option<(&'static str, String)> {
         _ => return None,
     };
     (!id.is_empty()).then(|| (prefix, id.to_string()))
+}
+
+/// A query value as typed: `%XX` and `+` undone, lower case.
+fn unescaped(raw: &str) -> String {
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut at = raw.bytes();
+    while let Some(b) = at.next() {
+        match b {
+            b'+' => bytes.push(b' '),
+            b'%' => {
+                let hex: Vec<u8> = at.by_ref().take(2).collect();
+                match std::str::from_utf8(&hex)
+                    .ok()
+                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+                {
+                    Some(decoded) => bytes.push(decoded),
+                    None => {
+                        bytes.push(b);
+                        bytes.extend(hex);
+                    }
+                }
+            }
+            b => bytes.push(b),
+        }
+    }
+    String::from_utf8_lossy(&bytes).to_lowercase()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1225,6 +1260,38 @@ mod tests {
             (
                 "N3",
                 format!("https://bonfire.robinhood.com/instruments/{ID}/shorting/"),
+            ),
+        ] {
+            answered(&mut tap, rid, "Fetch", 200, &url);
+            assert!(finished(&mut tap, rid).is_empty(), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_futures_search_body_is_keyed_by_its_query_as_typed() {
+        let mut tap = Tap::default();
+        let kinds = "instruments,market_indexes,currency_pairs,active_futures,non_active_futures,futures_products";
+        let api = "https://bonfire.robinhood.com/search/";
+        for (rid, query, key) in [
+            ("Q1", "mes", "mes"),
+            ("Q2", "%2FMES", "/mes"),
+            ("Q3", "es+h27", "es h27"),
+            ("Q4", "me%", "me%"),
+        ] {
+            let url = format!("{api}?content_types={kinds}&query={query}");
+            answered(&mut tap, rid, "Fetch", 200, &url);
+            assert_eq!(finished(&mut tap, rid), wants(rid, SEARCH, key), "{url}");
+        }
+        for (rid, url) in [
+            (
+                "N1",
+                format!("{api}?content_types=instruments,market_indexes&query=aapl"),
+            ),
+            ("N2", format!("{api}?content_types={kinds}&query=")),
+            ("N3", format!("{api}?content_types={kinds}")),
+            (
+                "N4",
+                format!("https://api.robinhood.com/search/?content_types={kinds}&query=mes"),
             ),
         ] {
             answered(&mut tap, rid, "Fetch", 200, &url);

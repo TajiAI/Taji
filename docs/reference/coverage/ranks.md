@@ -83,7 +83,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | future | depth | history | — | databento |
 | future | depth | live | — | tradestation, ibkr, robinhood-agentic |
 | future | screener | history | — | massive |
-| future | search | history | — | massive, tradovate, ibkr, yahoo |
+| future | search | history | — | robinhood-agentic, massive, tradovate, ibkr, yahoo |
 | future | statistics | history | — | databento, ibkr, massive, tradestation, yahoo |
 | future | status | now | — | massive |
 | future | instrument | history | — | tradestation, robinhood-agentic, massive, schwab, tradovate, ibkr, yahoo |

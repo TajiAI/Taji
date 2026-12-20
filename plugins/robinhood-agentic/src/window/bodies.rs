@@ -1,13 +1,19 @@
 //! What Legend's page loaded with a symbol it shows, read off the tap's kept bodies (RH7 X3): an equity's instrument
 //! row, borrow and short-sale restriction, each received within 5 minutes, and the front contract of the future the
 //! chart shows: its exchange off the page's dxLink spelling (`/MESH27:XCME`), its roll row and its sessions. A symbol the
-//! page has not loaded is refused for that ask alone ([`not_loaded`]); nothing here steers.
+//! page has not loaded is refused for that ask alone ([`not_loaded`]); nothing here steers. The futures search
+//! ([`Shared::futures_search`]) is the one ask that types: it queues for the ready loop, which does.
 
 use chrono::{DateTime, NaiveDate, Utc};
-use serde_json::Value;
+use serde_json::{Value, json};
+
+use tokio::sync::oneshot;
+use tokio::time::timeout;
 
 use super::stream::locked;
-use super::{LOADED_MS, NOT_READY, Shared, tap};
+use super::{
+    Ask, LOADED_MS, NOT_READY, QUEUE_WAIT, SEARCH_FRESH_MS, SearchAsk, Shared, legend, tap,
+};
 
 /// Why an ask for a symbol whose body the page has not loaded is passed over.
 pub(crate) fn not_loaded(symbol: &str) -> String {
@@ -66,6 +72,51 @@ impl Shared {
             .ok_or_else(|| not_loaded(symbol))
     }
 
+    /// The futures `bonfire` lists for `word` under the `Futures` class, as rows (`{symbol, name, exchange,
+    /// expiry_date}`): a body received within 10 s, else what the ready loop's one typing of `word` into a chart's
+    /// search loads; otherwise why not. A listed root is `@MES`, a contract `MESH27`; the exchange is the MIC of the
+    /// page's dxLink spelling where it subscribes the root or contract, else none.
+    pub(crate) async fn futures_search(&self, word: &str) -> Result<Vec<Value>, String> {
+        let query = legend::search_query(word).ok_or_else(|| {
+            format!("Robinhood Legend's futures search takes 1 to 16 letters, digits, / or . , not \"{word}\"")
+        })?;
+        if !self.ready() {
+            return Err(NOT_READY.into());
+        }
+        let Some((asks, life)) = locked(&self.snapshots).clone() else {
+            return Err(NOT_READY.into());
+        };
+        let life = life.upgrade().ok_or(NOT_READY)?;
+        let mut at = life
+            .loaded_within(tap::SEARCH, &query, 0, SEARCH_FRESH_MS)
+            .map(|(_, at)| at);
+        if at.is_none() {
+            let (reply, told) = oneshot::channel();
+            let ask = SearchAsk {
+                query: query.clone(),
+                reply,
+            };
+            asks.send(Ask::Search(ask))
+                .map_err(|_| NOT_READY.to_string())?;
+            let told = timeout(QUEUE_WAIT, told).await.map_err(|_| {
+                format!(
+                    "Robinhood Legend's chart kept steering, so its search could not take {query} within 30 s"
+                )
+            })?;
+            at = Some(told.map_err(|_| NOT_READY.to_string())??);
+        }
+        let (body, _) = life
+            .loaded_within(tap::SEARCH, &query, at.unwrap_or(0), LOADED_MS)
+            .ok_or_else(|| format!("Robinhood Legend's search for {query} was not kept"))?;
+        let body: Value = serde_json::from_str(&body)
+            .map_err(|e| format!("Robinhood Legend's search for {query} is not JSON: {e}"))?;
+        let subscribed = locked(&life.tap).subscribed();
+        let spelled: Vec<&str> = (subscribed.since.keys())
+            .map(|(_, symbol)| symbol.as_str())
+            .collect();
+        Ok(search_rows(&body, &spelled))
+    }
+
     /// The front contract the chart shows for `root` (`/MES`), with its exchange, roll and sessions where the page
     /// loaded them; `None` for any other future, or while not ready.
     pub(crate) fn front(&self, root: &str) -> Option<Front> {
@@ -91,6 +142,59 @@ impl Shared {
             sessions,
             contract,
         })
+    }
+}
+
+/// A futures search body's listings (`{results: [{content: {content_type, data: [{item: {display_symbol,
+/// simple_name, product_description, expiration_mmy}}]}}]}`) as rows, each symbol once: a `futures_products` item a
+/// root (`@MES`), an `active_futures` or `non_active_futures` item a contract (`MESH27`). `spelled` are the dxLink
+/// symbols the page subscribes, which name each one's exchange; the expiry is a day the listing states (`YYYYMMDD`).
+fn search_rows(body: &Value, spelled: &[&str]) -> Vec<Value> {
+    let mut rows: Vec<Value> = Vec::new();
+    for result in body["results"].as_array().into_iter().flatten() {
+        let content = &result["content"];
+        let root = match content["content_type"].as_str() {
+            Some("futures_products") => true,
+            Some("active_futures" | "non_active_futures") => false,
+            _ => continue,
+        };
+        for entry in content["data"].as_array().into_iter().flatten() {
+            let item = &entry["item"];
+            let Some(display) = item["display_symbol"].as_str().filter(|d| d.len() > 1) else {
+                continue;
+            };
+            let bare = display.trim_start_matches('/');
+            let (symbol, family) = match root {
+                true => (format!("@{bare}"), display),
+                false => (bare.to_string(), root_of(display)),
+            };
+            if rows.iter().any(|row| row["symbol"] == symbol.as_str()) {
+                continue;
+            }
+            let named = |key: &str| item[key].as_str().filter(|name| !name.is_empty());
+            rows.push(json!({
+                "symbol": symbol,
+                "name": named("simple_name").or_else(|| named("product_description")),
+                "exchange": mic(spelled.iter().copied(), display, family),
+                "expiry_date": date(&item["expiration_mmy"]),
+            }));
+        }
+    }
+    rows
+}
+
+/// The root of a contract `display` (`/MESH27`: `/MES`); `display` itself where it names no month and year.
+fn root_of(display: &str) -> &str {
+    let b = display.as_bytes();
+    match b.len().checked_sub(3) {
+        Some(at)
+            if at > 1
+                && b"FGHJKMNQUVXZ".contains(&b[at])
+                && b[at + 1..].iter().all(u8::is_ascii_digit) =>
+        {
+            &display[..at]
+        }
+        _ => display,
     }
 }
 
@@ -135,9 +239,16 @@ fn roll_row<'a>(body: &'a Value, contract: &str) -> Option<&'a Value> {
     })
 }
 
-/// A `YYYY-MM-DD` date, or the date of a timestamp that starts with one.
+/// A `YYYY-MM-DD` date, or the date of a timestamp that starts with one, or a `YYYYMMDD` day; a month alone states
+/// none.
 fn date(value: &Value) -> Option<String> {
-    let day = value.as_str()?.get(..10)?;
+    let text = value.as_str()?;
+    if text.len() == 8 && text.bytes().all(|b| b.is_ascii_digit()) {
+        return NaiveDate::parse_from_str(text, "%Y%m%d")
+            .ok()
+            .map(|day| day.to_string());
+    }
+    let day = text.get(..10)?;
     day.parse::<NaiveDate>().ok().map(|_| day.to_string())
 }
 
@@ -165,6 +276,7 @@ fn session_hours(body: &Value) -> Option<String> {
 mod tests {
     use serde_json::json;
 
+    use super::super::futures_search::listing;
     use super::*;
 
     const AAPL_ID: &str = "11111111-2222-4333-8444-555555555555";
@@ -211,6 +323,54 @@ mod tests {
             None,
             "no MIC"
         );
+    }
+
+    #[test]
+    fn futures_search_bodies_list_roots_and_contracts_with_the_exchange_the_page_spells() {
+        let spelled = ["AAPL", "/MES:XCME{=m,tho=false,a=m}", "/METZ26:XCBT"];
+        let rows = search_rows(&listing(), &spelled);
+        let stated: Vec<_> = (rows.iter())
+            .map(|r| {
+                (
+                    r["symbol"].as_str().unwrap(),
+                    r["name"].as_str(),
+                    r["exchange"].as_str(),
+                    r["expiry_date"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            stated,
+            [
+                ("@MES", Some("Micro E-mini S&P 500"), Some("XCME"), None),
+                ("@MET", Some("Micro Ether"), None, None),
+                (
+                    "MESH27",
+                    Some("Micro E-mini S&P 500 Mar 2027"),
+                    Some("XCME"),
+                    None
+                ),
+                (
+                    "METZ26",
+                    Some("Micro Ether"),
+                    Some("XCBT"),
+                    Some("2026-12-25")
+                ),
+            ],
+            "a month states no day; a contract of a spelled root takes its exchange; a symbol lists once"
+        );
+        assert!(search_rows(&json!({"results": []}), &spelled).is_empty());
+        assert!(search_rows(&json!({}), &spelled).is_empty());
+    }
+
+    #[test]
+    fn a_contracts_root_drops_its_month_and_year() {
+        assert_eq!(root_of("/MESH27"), "/MES");
+        assert_eq!(root_of("/ZNZ26"), "/ZN");
+        assert_eq!(root_of("/6EH27"), "/6E");
+        assert_eq!(root_of("/MES"), "/MES");
+        assert_eq!(root_of("/M2K"), "/M2K");
+        assert_eq!(root_of("/H27"), "/H27", "no root left");
     }
 
     #[test]

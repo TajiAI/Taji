@@ -119,6 +119,7 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     ),
     (InstrumentClass::Index, DataProduct::Search, Span::History),
     (InstrumentClass::Crypto, DataProduct::Search, Span::History),
+    (InstrumentClass::Future, DataProduct::Search, Span::History),
     (InstrumentClass::Option, DataProduct::Bars, Span::History),
     (InstrumentClass::Option, DataProduct::Bars, Span::Live),
     (InstrumentClass::Option, DataProduct::Chains, Span::History),
@@ -316,6 +317,20 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
         InstrumentClass::Crypto,
         DataProduct::Search,
         &["provider", "name", "class"],
+    ),
+    // The listing Legend's search loads under its `Futures` class: `exchange` is the MIC of the window's dxLink
+    // spelling where the page subscribes it, `expiry_date` a day the listing states.
+    (
+        InstrumentClass::Future,
+        DataProduct::Search,
+        &[
+            "provider",
+            "name",
+            "class",
+            "kind",
+            "exchange",
+            "expiry_date",
+        ],
     ),
     // `marginable` and `listed_date` are the instruments body Legend loaded with the symbol.
     (
@@ -548,6 +563,7 @@ const WINDOW: plugin::SourceOption = plugin::SourceOption {
         (InstrumentClass::Future, DataProduct::Bars),
         (InstrumentClass::Future, DataProduct::Instrument),
         (InstrumentClass::Future, DataProduct::Details),
+        (InstrumentClass::Future, DataProduct::Search),
         (InstrumentClass::Equity, DataProduct::Status),
         (InstrumentClass::Equity, DataProduct::Statistics),
         (InstrumentClass::Crypto, DataProduct::Bars),
@@ -560,7 +576,6 @@ const WINDOW: plugin::SourceOption = plugin::SourceOption {
         (InstrumentClass::Future, DataProduct::Trades),
         (InstrumentClass::Future, DataProduct::Depth),
         (InstrumentClass::Crypto, DataProduct::Depth),
-        (InstrumentClass::Equity, DataProduct::Statistics),
     ],
 };
 
@@ -663,6 +678,7 @@ pub static FACTS: plugin::Facts = plugin::Facts {
         (InstrumentClass::Equity, DataProduct::Search),
         (InstrumentClass::Index, DataProduct::Search),
         (InstrumentClass::Crypto, DataProduct::Search),
+        (InstrumentClass::Future, DataProduct::Search),
         (InstrumentClass::Equity, DataProduct::Details),
         (InstrumentClass::Crypto, DataProduct::Details),
         (InstrumentClass::Future, DataProduct::Instrument),
@@ -782,7 +798,11 @@ fn typed_rows(product: DataProduct, raw: &Value, seen: i64) -> plugin::Rows {
             rows.extend(front_rows(raw, seen));
             plugin::Rows::Instrument(rows)
         }
-        DataProduct::Search => plugin::Rows::Search(search_rows(raw, seen, crate::provider())),
+        DataProduct::Search => {
+            let mut rows = search_rows(raw, seen, crate::provider());
+            rows.extend(future_search_rows(raw, seen));
+            plugin::Rows::Search(rows)
+        }
         DataProduct::Fundamentals => plugin::Rows::Fundamentals(fundamentals_rows(raw, seen)),
         DataProduct::Earnings => plugin::Rows::Earnings(earnings_rows(raw, seen)),
         DataProduct::Screener => {
@@ -1221,6 +1241,7 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
     let symbol = &ask.asked.as_ref().and_then(spell).unwrap_or_default();
     match (ask.product, ask.class) {
         (DataProduct::Instrument, InstrumentClass::Future) => return front_contract(rh, ask, now),
+        (DataProduct::Search, InstrumentClass::Future) => return futures_search(rh, ask).await,
         (DataProduct::News, Equity) => return news(rh, ask).await,
         (DataProduct::Status, Equity) => return equity_status(rh, ask, now),
         (Statistics, Equity) => return equity_statistics(rh, ask, now).await,
@@ -1610,6 +1631,41 @@ fn front_contract(rh: &RobinhoodAgentic, ask: &Unit, now: i64) -> Result<Value, 
         "until": front.until,
         "raw": { "continuous": item.to_string(), "button": shown, "exchange": front.exchange },
     }] }))
+}
+
+/// The futures the Legend window's search lists for the ask's `search` word ([`Shared::futures_search`]), as the
+/// `futures` of one `vendor` frame for [`typed_rows`]. Refused, naming why, where the window cannot answer.
+async fn futures_search(rh: &RobinhoodAgentic, ask: &Unit) -> Result<Value, VendorError> {
+    let window = (rh.window.as_ref())
+        .ok_or_else(|| VendorError::NoSource("Robinhood Legend is off".into()))?;
+    let word = ask.words.get("search").map_or("", String::as_str);
+    let mut rows = window
+        .futures_search(word)
+        .await
+        .map_err(VendorError::NoSource)?;
+    if let Some(limit) = ask.limit {
+        rows.truncate(limit);
+    }
+    Ok(json!({ "rows": [], "vendor": [{ "futures": rows }] }))
+}
+
+/// The `search` rows of a [`futures_search`] frame, each a `future` of the window's listing.
+fn future_search_rows(raw: &Value, seen: i64) -> Vec<reference::search::Row> {
+    (raw["futures"].as_array().into_iter().flatten())
+        .filter_map(|r| {
+            Some(reference::search::Row {
+                symbol: r["symbol"].as_str()?.to_string(),
+                knowable_utc: reference::knowable(None, None, seen),
+                provider: Some(crate::provider().wire().into()),
+                name: r["name"].as_str().map(str::to_string),
+                class: Some(InstrumentClass::Future.wire().into()),
+                kind: Some("future".into()),
+                exchange: r["exchange"].as_str().map(str::to_string),
+                expiry_date: r["expiry_date"].as_str().and_then(|day| day.parse().ok()),
+                ..Default::default()
+            })
+        })
+        .collect()
 }
 
 /// The window's `instrument` rows in `raw` ([`front_contract`]'s), each the continuous it names, a `future` on the
