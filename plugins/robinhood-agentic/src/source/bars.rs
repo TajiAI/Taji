@@ -198,9 +198,12 @@ async fn carried_bars(
     if !carried && !window.need(&symbol, interval, by, capacity) {
         return Some(Err(refused(format!(
             "Robinhood Legend's charts carry {capacity} {} at most",
-            match class {
-                InstrumentClass::Future => "futures",
-                InstrumentClass::Equity => "equities",
+            match (class, capacity) {
+                (InstrumentClass::Future, 1) => "future",
+                (InstrumentClass::Future, _) => "futures",
+                (InstrumentClass::Equity, 1) => "equity",
+                (InstrumentClass::Equity, _) => "equities",
+                (_, 1) => "pair",
                 _ => "pairs",
             }
         ))));

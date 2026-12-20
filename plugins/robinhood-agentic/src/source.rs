@@ -608,7 +608,7 @@ const WINDOW: plugin::SourceOption = plugin::SourceOption {
 /// Trades holds a class: the rows Taji's two watchlists draw, a third each class's (E19).
 const WINDOW_TRADES: usize = 20;
 
-/// A future's quote or trades holds: the rows Taji's futures list draws with no scroll (X7 b).
+/// A future's quote or trades holds, 25 including the first chart's main: the rows Taji's futures list draws with no scroll (X7 b).
 const FUTURE_ROWS: usize = crate::window::list_rows::CAP;
 
 /// The contracts the chain widget shows with all strikes (X1).
