@@ -252,15 +252,15 @@ const startWith = {
   backgroundColor: "#0f0f0f", // `--surface-1`, the page's own `html` background
 } as const;
 
-/** The starting page on `w()`, kept to the kernel's newest boot step since `since` and, past `LATE_MS`, the log's path, until the returned stop. */
-function starting(w: () => BrowserWindow | null, since = Date.now()): () => void {
+/** The starting page through `show`, kept to the kernel's newest boot step since `since` and, past `LATE_MS`, the log's path, until the returned stop. */
+function starting(show: (url: string) => Promise<unknown> | undefined, since = Date.now()): () => void {
   const log = join(stateDir(), "taji.log");
   let shown = startingHtml(undefined, false, log);
   const ticking = setInterval(() => {
     const html = startingHtml(stepOf(tail(log), since), Date.now() - since >= LATE_MS, log);
     if (html === shown) return;
     shown = html;
-    w()?.loadURL(page(html)).catch(() => {});
+    show(page(html))?.catch(() => {});
   }, 500);
   return () => clearInterval(ticking);
 }
@@ -296,7 +296,7 @@ async function handOffStarting(args: string[]) {
   });
   shown.webContents.on("will-navigate", (e) => e.preventDefault());
   shown.loadURL(STARTING).catch(() => {});
-  const stop = starting(() => (shown.isDestroyed() ? null : shown), since);
+  const stop = starting((url) => (shown.isDestroyed() ? undefined : shown.loadURL(url)), since);
   const failed = (why: string) => {
     stop();
     if (!shown.isDestroyed()) shown.loadURL(said(`Taji did not open: ${why}`)).catch(() => {});
@@ -551,13 +551,13 @@ async function background() {
 
 /** The kernel, then this window's page. */
 async function attach(form?: string, target?: string, gl = flags.gl) {
-  const stop = starting(() => win);
+  const stop = starting((url) => load?.(url));
   try {
     await reach().finally(stop);
-    win?.loadURL(page(startingHtml("opening the window", false, ""))).catch(() => {});
+    load?.(page(startingHtml("opening the window", false, ""))).catch(() => {});
     await mint(form, target, gl);
   } catch (err) {
-    win?.loadURL(said((err as Error).message));
+    load?.(said((err as Error).message)).catch(() => {});
   }
 }
 
