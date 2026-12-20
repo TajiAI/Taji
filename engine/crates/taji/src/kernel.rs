@@ -933,6 +933,7 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
     // Taji home before the wire serves; a lay means the agents Taji is
     // connected to hold an older skill, re-copied once the platforms are listed.
     // Then what an install set aside, removed.
+    crate::boot::step(crate::boot::Step::Laying);
     let laid = crate::resources::lay_bundled();
     crate::resources::sweep_set_aside();
 
@@ -1163,6 +1164,7 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
     // The trading root, on the sim arm, at boot. Both
     // the sim arm needs nothing external. A snapshot boot
     // (`TAJI_SNAPSHOT`) skips it: a recording is read, never traded from.
+    crate::boot::step(crate::boot::Step::Trading);
     let trading = if snapshot_dir.is_some() {
         log::info!("snapshot boot: no arm");
         crate::trading::TradingState::inert()

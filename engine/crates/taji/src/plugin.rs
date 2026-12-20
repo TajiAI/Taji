@@ -2123,7 +2123,10 @@ impl Registry {
         gate: impl Fn(bool) -> taji_host::Gate + Clone + Send + Sync + 'static,
         asks: taji_host::Asks,
     ) {
-        for (code, m) in packages(dir) {
+        let found = packages(dir);
+        let of = found.len();
+        for (at, (code, m)) in found.into_iter().enumerate() {
+            crate::boot::step(crate::boot::Step::Plugins { at: at + 1, of });
             let code = &code;
             let m = match m {
                 Ok(m) => m,
