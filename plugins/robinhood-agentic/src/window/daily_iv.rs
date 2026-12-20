@@ -111,10 +111,7 @@ async fn daily_iv_of_a_second_equity_waits_for_the_first_read() {
         serve(&r.chrome);
         refused
     });
-    assert_eq!(
-        refused,
-        "Robinhood Legend's charts carry 1 equities at most"
-    );
+    assert_eq!(refused, "Robinhood Legend's charts carry 1 equity at most");
     assert_eq!(reloads(&r.chrome), 2);
     let (_, ()) = tokio::join!(implied_volatility(&r.rh, &next, 0), async {
         sleep(Duration::from_secs(1)).await;

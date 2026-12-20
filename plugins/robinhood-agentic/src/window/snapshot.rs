@@ -72,20 +72,28 @@ pub(crate) fn news_rows(body: &Value) -> Vec<reference::news::Row> {
     out
 }
 
-/// `feed` cut to its `limit` newest stories ([`news_rows`]'), a tie kept in feed order.
+/// `feed` cut to its `limit` newest stories ([`news_rows`]'), a tie kept in feed order, a story listed under two
+/// groups kept once.
 pub(crate) fn keep_newest(feed: &mut Value, limit: usize) {
     let mut rows = news_rows(feed);
     if rows.len() <= limit {
         return;
     }
     rows.sort_by_key(|row| std::cmp::Reverse(row.published_utc));
-    let kept: Vec<String> = rows.into_iter().take(limit).map(|row| row.id).collect();
+    let mut kept: Vec<String> = Vec::new();
+    for row in rows {
+        if kept.len() < limit && !kept.contains(&row.id) {
+            kept.push(row.id);
+        }
+    }
     for group in feed["results"].as_array_mut().into_iter().flatten() {
         if let Some(contents) = group["contents"].as_array_mut() {
             contents.retain(|c| {
                 c["id"]
                     .as_str()
-                    .is_some_and(|id| kept.iter().any(|k| k == id))
+                    .and_then(|id| kept.iter().position(|k| k == id))
+                    .map(|at| kept.remove(at))
+                    .is_some()
             });
         }
     }
@@ -184,6 +192,20 @@ mod tests {
         assert_eq!(a.symbols, ["AAA", "BBB", "CCC"]);
         assert_eq!(a.published_utc, 1_796_135_401);
         assert_eq!(a.knowable_utc, a.published_utc);
+    }
+
+    /// A story the feed lists under two groups is one story: the limit counts it once.
+    #[test]
+    fn a_limit_counts_a_story_listed_twice_once() {
+        let story =
+            |id: &str, at: &str| json!({"id": id, "data": {"title": id, "published_at": at}});
+        let mut feed = json!({"results": [
+            {"category": "news", "contents": [story("a", "2026-12-03T00:00:00Z"), story("b", "2026-12-02T00:00:00Z")]},
+            {"category": "earnings", "contents": [story("a", "2026-12-03T00:00:00Z")]},
+        ]});
+        keep_newest(&mut feed, 1);
+        let ids: Vec<_> = news_rows(&feed).into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, ["a"]);
     }
 
     #[test]
