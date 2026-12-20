@@ -14,6 +14,10 @@
 //! leaves out; a future's always, as no poll quotes it. A lapse serves none, so every row's quote hold is the poll's
 //! again, and ends each trades hold and future quote hold, which have no other upstream here.
 //!
+//! An option contract is in view while its `Quote` rows keep arriving ([`IN_VIEW`]): its quote holds take the window's
+//! rows, the poll's rotation leaves it out, and its rows go to each live chain holding it
+//! ([`WindowStream::hold_chain`]). Its prints are its trades holds' at any time.
+//!
 //! Its depth holds ([`WindowStream::hold_depth`]) are an equity's `NTV`, a future's `GLBX` and a pair's `AGGREGATE`
 //! book off the chart's `Order` rows, each folded a frame at a time ([`book::Book`]) and sent whole to the holds of
 //! its symbol alone; a continuous holds its front contract's book. A lapse ends them. An equity's book is served
@@ -157,6 +161,37 @@ impl Ticked {
     }
 }
 
+/// One option contract's row the page pushed, as its live chain folds it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Pushed {
+    Quote(Book),
+    Print(Print),
+    Greeks(dxlink::Greeks),
+    Day(dxlink::Day),
+}
+
+impl Pushed {
+    /// `row`'s option contract, as the page spells it, and what it pushed; `None` for any other row.
+    fn of(row: &Value) -> Option<(&str, Self)> {
+        let (symbol, pushed) = (dxlink::quote(row).map(|(s, b)| (s, Self::Quote(b))))
+            .or_else(|| dxlink::print(row).map(|(s, p)| (s, Self::Print(p))))
+            .or_else(|| dxlink::greeks(row).map(|(s, g)| (s, Self::Greeks(g))))
+            .or_else(|| dxlink::summary(row).map(|(s, d)| (s, Self::Day(d))))?;
+        symbol.starts_with('.').then_some((symbol, pushed))
+    }
+}
+
+/// One option contract a live chain holds.
+struct Chained {
+    /// As the poll holds it: its OCC symbol, upper case.
+    occ: String,
+    tx: broadcast::Sender<Pushed>,
+}
+
+/// An option contract is in view while its `Quote` rows arrive at least this often, as a served quote's (E8: the
+/// page may keep a contract's subscription after it scrolls out, so its rows, not the subscription, decide).
+const IN_VIEW: Duration = Duration::from_secs(30);
+
 /// One symbol's depth.
 struct Deep {
     /// The item's [`Subject::key`], each row's symbol.
@@ -218,6 +253,10 @@ struct Inner {
     ticks: Mutex<HashMap<String, Ticked>>,
     /// The symbols, as the page spells them, whose quotes the window serves.
     serving: Mutex<BTreeSet<String>>,
+    /// Each option contract, as the page spells it, by when its last `Quote` row came: in view within [`IN_VIEW`].
+    pushed: Mutex<HashMap<String, Instant>>,
+    /// Each contract a live chain holds, as the page spells it.
+    chained: Mutex<HashMap<String, Chained>>,
     /// The poll whose rotation leaves out what the window serves.
     poll: Mutex<Weak<RhPoller>>,
     /// Each depth hold, by its item's key.
@@ -391,6 +430,8 @@ impl WindowStream {
             status: broadcast::channel(16).0,
             ticks: Mutex::default(),
             serving: Mutex::default(),
+            pushed: Mutex::default(),
+            chained: Mutex::default(),
             poll: Mutex::default(),
             depth: Mutex::default(),
             books: Mutex::default(),
@@ -410,15 +451,62 @@ impl WindowStream {
     /// The symbols, as the page spells them, whose `Quote` rows the page receives now: their quote holds take the
     /// window's rows and the poll's rotation asks none of them; every other is the poll's again.
     pub(crate) fn serve(&self, spelled: BTreeSet<String>) {
-        if let Some(poll) = locked(&self.0.poll).upgrade() {
-            poll.serving(spelled.iter().map(|s| polled(s)).collect());
-        }
         *locked(&self.0.serving) = spelled;
+        self.rotate();
     }
 
-    /// Whether the window serves `item`'s quotes.
+    /// Whether the window serves `item`'s quotes: a symbol [`WindowStream::serve`] names, or an option in view.
     pub(crate) fn serves(&self, item: &Subject) -> bool {
-        spell_row(item).is_ok_and(|spelled| locked(&self.0.serving).contains(&spelled))
+        spell_row(item).is_ok_and(|spelled| {
+            locked(&self.0.serving).contains(&spelled) || self.in_view().contains(&spelled)
+        })
+    }
+
+    /// The option contracts in view, as the page spells them; those out of it forgotten.
+    fn in_view(&self) -> BTreeSet<String> {
+        let now = Instant::now();
+        let mut pushed = locked(&self.0.pushed);
+        pushed.retain(|_, at| now < *at + IN_VIEW);
+        pushed.keys().cloned().collect()
+    }
+
+    /// The poll's rotation leaves out each served symbol and each held contract in view.
+    fn rotate(&self) {
+        let Some(poll) = locked(&self.0.poll).upgrade() else {
+            return;
+        };
+        let in_view = self.in_view();
+        let mut out: BTreeSet<String> = locked(&self.0.serving).iter().map(|s| polled(s)).collect();
+        out.extend(
+            (locked(&self.0.ticks).values())
+                .filter(|t| t.class == InstrumentClass::Option && in_view.contains(&t.spelled))
+                .map(|t| t.key.to_uppercase()),
+        );
+        out.extend(
+            (locked(&self.0.chained).iter())
+                .filter(|(spelled, _)| in_view.contains(*spelled))
+                .map(|(_, c)| c.occ.clone()),
+        );
+        poll.serving(out);
+    }
+
+    /// A receiver per option contract of `contracts`, in order, of the rows the page pushes for it ([`Pushed`]): a
+    /// live chain's. A contract the window cannot spell gets a receiver nothing reaches.
+    pub(crate) fn hold_chain(&self, contracts: &[Subject]) -> Vec<broadcast::Receiver<Pushed>> {
+        let mut chained = locked(&self.0.chained);
+        chained.retain(|_, c| c.tx.receiver_count() > 0);
+        (contracts.iter())
+            .map(|item| match spell(item) {
+                Ok(spelled) => (chained.entry(spelled))
+                    .or_insert_with(|| Chained {
+                        occ: item.key().to_uppercase(),
+                        tx: broadcast::channel(DEPTH).0,
+                    })
+                    .tx
+                    .subscribe(),
+                Err(_) => broadcast::channel(1).0.subscribe(),
+            })
+            .collect()
     }
 
     /// The symbols, as the page spells them, whose `Order` rows the page subscribes now: an equity's book is the
@@ -498,9 +586,28 @@ impl WindowStream {
 
     /// The page's `Quote`, `Trade` and `TradeETH` rows to their holds: a print to its trades and quotes consumers
     /// once ([`Ticked::print`]), the book re-sent when the print moved the day volume; a book to its quotes
-    /// consumers. A row's quotes only while the window serves the symbol.
+    /// consumers. A row's quotes only while the window serves the symbol or, an option's, it is in view, which its
+    /// `Quote` row puts it. An option's `Quote`, `Trade`, `Greeks` and `Summary` rows also go to its live chains.
     pub(crate) fn deliver_ticks(&self, rows: Vec<Value>) {
-        let serving = locked(&self.0.serving).clone();
+        let now = Instant::now();
+        let mut pushed = locked(&self.0.pushed);
+        for row in &rows {
+            if let Some((dxlink::Kind::Quote, symbol)) = dxlink::keyed(row)
+                && symbol.starts_with('.')
+            {
+                pushed.insert(symbol.to_string(), now);
+            }
+        }
+        drop(pushed);
+        let chained = locked(&self.0.chained);
+        for (symbol, pushed) in rows.iter().filter_map(Pushed::of) {
+            if let Some(chained) = chained.get(symbol) {
+                let _ = chained.tx.send(pushed);
+            }
+        }
+        drop(chained);
+        let mut serving = locked(&self.0.serving).clone();
+        serving.extend(self.in_view());
         let mut held = locked(&self.0.ticks);
         for row in rows {
             let (book, print) = (dxlink::quote(&row), dxlink::print(&row));
@@ -533,6 +640,8 @@ impl WindowStream {
                 }
             }
         }
+        drop(held);
+        self.rotate();
     }
 
     /// A receiver of `item`'s book, each frame a [`TickEvent::Batch`] of `depth` rows, its hold new unless held, and
@@ -832,19 +941,22 @@ impl WindowStream {
     }
 
     /// The symbols no consumer holds let go: a consumer leaves by dropping its receiver, which tells the stream
-    /// nothing.
+    /// nothing. A contract out of view goes back to the poll's rotation.
     pub(crate) fn sweep(&self) {
         let mut subs = locked(&self.0.subs);
         subs.retain(|_, held| held.tx.receiver_count() > 0);
         drop(subs);
         locked(&self.0.ticks).retain(|_, t| t.held());
         locked(&self.0.depth).retain(|_, d| d.tx.receiver_count() > 0);
+        locked(&self.0.chained).retain(|_, c| c.tx.receiver_count() > 0);
+        self.rotate();
     }
 
     /// Every bars subscription, trades hold, future quote hold and depth hold drops and no row's quote or book is
     /// served, but the stream is not ended: a closed window comes back, and a later subscription opens.
     pub(crate) fn lapse(&self) {
         locked(&self.0.subs).clear();
+        locked(&self.0.pushed).clear();
         self.serve(BTreeSet::new());
         self.serve_books(BTreeSet::new());
         for ticked in locked(&self.0.ticks).values_mut() {

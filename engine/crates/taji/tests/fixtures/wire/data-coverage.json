@@ -2471,6 +2471,7 @@
           "ticks",
           "bid",
           "ask",
+          "last",
           "volume",
           "open_interest",
           "iv",
@@ -2529,6 +2530,7 @@
         ],
         "live": [
           "quotes",
+          "trades",
           "bars",
           "chains"
         ],
@@ -2540,7 +2542,9 @@
       "sampled": [],
       "serves": true,
       "unseated": null,
-      "with_option": {}
+      "with_option": {
+        "trades": "with Robinhood Legend on"
+      }
     },
     {
       "adjustments": [

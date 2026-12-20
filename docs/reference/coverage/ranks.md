@@ -99,7 +99,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | option | bars | history | D | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, yahoo, databento |
 | option | bars | live | — | massive, tradestation, robinhood-agentic, ibkr |
 | option | trades | history | — | massive, ibkr, alpaca, databento |
-| option | trades | live | — | massive, alpaca |
+| option | trades | live | — | massive, robinhood-agentic, alpaca |
 | option | quotes | history | — | massive, ibkr, databento |
 | option | quotes | now | — | tradestation, robinhood-agentic, massive, schwab, ibkr, alpaca, yahoo |
 | option | quotes | live | — | massive, tradestation, robinhood-agentic, ibkr, schwab, alpaca |

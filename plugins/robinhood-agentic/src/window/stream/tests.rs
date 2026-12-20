@@ -636,6 +636,68 @@ async fn an_option_is_spelled_as_dxlink_does_and_has_no_bars_or_book() {
     ));
 }
 
+/// The poll's option quote ids asked since the `from`th call.
+fn asked_since(fake: &crate::mcp::poll::tests::Fake, from: usize) -> BTreeSet<String> {
+    (crate::mcp::poll::tests::option_quote_calls(fake).into_iter())
+        .skip(from)
+        .flatten()
+        .collect()
+}
+
+/// A tape of a live chain's 100 contracts, 70 of them in view: each in view pushes its rows and leaves the poll's
+/// rotation, as does an option quote hold of one, which takes its rows; the 30 rotate. One whose `Quote` rows stop for
+/// 30 s rotates again, and its hold stays open.
+#[tokio::test(start_paused = true)]
+async fn a_chain_in_view_pushes_and_the_rest_rotate() {
+    let (poll, fake) = crate::mcp::poll::tests::poller(|_| Ok(Vec::new()), true);
+    let (stream, _orders, _) = window();
+    stream.rotates(&poll);
+    let contracts: Vec<Subject> = (0..100)
+        .map(|i| subject(&format!("option:ZZA260116C{:05}000", 100 + i)))
+        .collect();
+    let ids: Vec<(String, String)> = (contracts.iter().enumerate())
+        .map(|(i, c)| (c.key(), format!("id-{i:03}")))
+        .collect();
+    let id_set = |range: std::ops::Range<usize>| -> BTreeSet<String> {
+        ids[range].iter().map(|(_, id)| id.clone()).collect()
+    };
+    let _polled = poll.subscribe_chain(&ids);
+    let mut pushed = stream.hold_chain(&contracts);
+    let mut quotes = (stream.hold_ticks(&contracts[0], DataProduct::Quotes)).unwrap();
+    let ms = 1_800_000_000_000_i64;
+    let view = |n: usize, at: i64| -> Vec<Value> {
+        (contracts[..n].iter())
+            .map(|c| book(&spell(c).unwrap(), 1.0, 1.05, at))
+            .collect()
+    };
+
+    stream.deliver_ticks(view(70, ms));
+    assert!(stream.serves(&contracts[0]) && !stream.serves(&contracts[70]));
+    tokio::time::sleep(Duration::from_millis(3_750)).await;
+    assert_eq!(asked_since(&fake, 0), id_set(70..100), "the 30 out alone");
+    for (i, rx) in pushed.iter_mut().enumerate() {
+        let got = rx.try_recv();
+        assert_eq!(matches!(got, Ok(Pushed::Quote(_))), i < 70, "{i}: {got:?}");
+    }
+    assert!(
+        matches!(drained(&mut quotes)[..], [TickEvent::Quote(_)]),
+        "an option quote hold takes its row in view"
+    );
+
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    let from = crate::mcp::poll::tests::option_quote_calls(&fake).len();
+    stream.deliver_ticks(view(69, ms + 31_000));
+    tokio::time::sleep(Duration::from_millis(3_750)).await;
+    assert_eq!(asked_since(&fake, from), id_set(69..100), "the 70th again");
+    assert!(
+        matches!(
+            pushed[69].try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ),
+        "its hold open, its rows the poll's"
+    );
+}
+
 fn deep_row(symbol: &str, time_ms: i64, flags: u64, close: f64) -> Value {
     let mut row = candle(time_ms, flags, close);
     row["eventSymbol"] = format!("{symbol}{{=m,a=m}}").into();

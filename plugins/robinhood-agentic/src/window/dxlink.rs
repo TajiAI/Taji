@@ -315,7 +315,6 @@ pub struct Greeks {
 
 /// A `Greeks` row's symbol and figures; `None` for another kind or a row with none.
 #[must_use]
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn greeks(row: &Value) -> Option<(&str, Greeks)> {
     let (Kind::Greeks, symbol) = keyed(row)? else {
         return None;
@@ -356,7 +355,6 @@ pub struct Day {
 
 /// A `Summary` row's symbol and day; `None` for another kind or a row with none of its figures.
 #[must_use]
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn summary(row: &Value) -> Option<(&str, Day)> {
     let (Kind::Summary, symbol) = keyed(row)? else {
         return None;
