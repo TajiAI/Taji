@@ -379,6 +379,16 @@
       "title": "Chart events"
     },
     {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "news",
+      "provider": "robinhood-agentic",
+      "title": "Chart events"
+    },
+    {
       "ahead": [
         "edgar"
       ],
@@ -417,6 +427,16 @@
       "product": "details",
       "provider": "robinhood-agentic",
       "title": "Symbol info"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "news",
+      "product": "news",
+      "provider": "robinhood-agentic",
+      "title": "News"
     },
     {
       "ahead": [

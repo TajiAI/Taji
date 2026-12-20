@@ -5934,6 +5934,28 @@ mod tests {
         }
     }
 
+    /// Robinhood's news is the Legend window's latest stories: a past `to` or span is the store's alone, refused
+    /// with nothing stored by then, never today's stories.
+    #[test]
+    fn robinhoods_news_at_a_past_time_is_refused() {
+        let (_tmp, store) = store();
+        let rh = taji_robinhood::provider();
+        let end = SATURDAY - DAY;
+        let never = || unreachable!("a now-only past asks no vendor");
+        for past in [
+            ask(DataProduct::News, None, Some(end)),
+            ask(DataProduct::News, Some(end - DAY), Some(end)),
+        ] {
+            let refused = serve_now(&past, rh, &store, SATURDAY, &never).expect_err("none stored");
+            assert!(
+                refused
+                    .to_string()
+                    .contains(&now_only_why(DataProduct::News, rh, end)),
+                "{refused}"
+            );
+        }
+    }
+
     /// A past span on a now-only provider (IBKR's next dividend) is the
     /// store's alone: refused with nothing stored by its end, answered off
     /// what was; the vendor is never asked.

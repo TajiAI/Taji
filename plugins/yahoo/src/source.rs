@@ -743,7 +743,12 @@ pub static FACTS: Facts = Facts {
     hotlists: HOTLISTS,
     details_from: DETAILS_FROM,
     // Its details are its quote summary's, at now ([`Source::details`]).
-    own_details: true,
+    own_details: &[
+        InstrumentClass::Equity,
+        InstrumentClass::Index,
+        InstrumentClass::Future,
+        InstrumentClass::Crypto,
+    ],
     sessions: &[(
         InstrumentClass::Equity,
         EquitySession::Extended,
@@ -1779,6 +1784,10 @@ pub(crate) fn news_rows(raw: &Value, _first_seen: i64) -> Vec<reference::news::R
                 source: text("publisher"),
                 image_url: text("image_url"),
                 provider: None,
+                category: None,
+                kind: None,
+                popularity: None,
+                reactions: None,
             })
         })
         .collect()

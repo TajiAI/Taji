@@ -1,6 +1,6 @@
 //! What the page's own traffic says, read off the client's events: the md socket's deep `Candle` series and
 //! their live rows, its `Quote`, `Trade` and `TradeETH` rows, its `Order` rows, every row the page subscribes ([`Subscribed`]), when a frame was last heard on it, the groups poll's spacing (whether the page is visible),
-//! and the robinhood.com scripts the page loaded (Legend's build).
+//! the robinhood.com scripts the page loaded (Legend's build), and the newest body of each asset-insights read.
 //! No I/O and no clock: the caller passes the time.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -21,6 +21,18 @@ const POLL_SPAN_MS: u64 = 30_000;
 /// 5.03-5.17 s visible, 6.00 s hidden (R12).
 const VISIBLE_UNDER_MS: u64 = 5_600;
 
+/// The asset-insights widget's news feed, by instrument or pair id.
+pub(crate) const FEED: &str = "/feed/instrument/";
+/// An equity's earnings, by the id its `instrument` query names.
+pub(crate) const EARNINGS: &str = "/marketdata/earnings/";
+/// A pair's market cap, 52-week range and description, by pair id.
+pub(crate) const FOREX: &str = "/marketdata/forex/fundamentals/";
+const BODIES: [(&str, &str); 3] = [
+    ("dora.robinhood.com", FEED),
+    ("api.robinhood.com", EARNINGS),
+    ("api.robinhood.com", FOREX),
+];
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Out {
     /// One frame's live rows of the deep series at a hub interval.
@@ -35,6 +47,13 @@ pub(crate) enum Out {
     Deep(Vec<Value>),
     /// Deep series at a hub interval the page no longer holds, by bare symbol.
     Gone(Vec<(String, Interval)>),
+    /// A finished read of a kept body: the caller fetches it and hands it to [`Tap::body`] under `prefix` and `key`.
+    WantBody {
+        request_id: String,
+        session: Option<String>,
+        prefix: &'static str,
+        key: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -64,6 +83,10 @@ pub(crate) struct Tap {
     heard: Option<u64>,
     /// `host/path` of each robinhood.com script requested.
     scripts: BTreeSet<String>,
+    /// `requestId` -> `(prefix, id)` of each kept read answered and not yet finished.
+    finishing: HashMap<String, (&'static str, String)>,
+    /// Each prefix's newest body by id, with when it was received.
+    bodies: HashMap<&'static str, HashMap<String, (String, u64)>>,
 }
 
 impl Tap {
@@ -108,9 +131,41 @@ impl Tap {
                     _ => {}
                 }
             }
+            // A CORS preflight answers the same url with no body before the read itself.
+            "Network.responseReceived"
+                if p["type"] != "Preflight" && p["response"]["status"] == 200 =>
+            {
+                if let Some(key) = body_key(p["response"]["url"].as_str().unwrap_or_default()) {
+                    self.finishing.insert(rid.to_string(), key);
+                }
+            }
+            "Network.loadingFinished" => {
+                if let Some((prefix, key)) = self.finishing.remove(rid) {
+                    return vec![Out::WantBody {
+                        request_id: rid.to_string(),
+                        session: ev.session.clone(),
+                        prefix,
+                        key,
+                    }];
+                }
+            }
+            "Network.loadingFailed" => {
+                self.finishing.remove(rid);
+            }
             _ => {}
         }
         Vec::new()
+    }
+
+    /// Keeps `body` as the newest under `prefix` and `key`.
+    pub(crate) fn body(&mut self, prefix: &'static str, key: String, body: String, now_ms: u64) {
+        (self.bodies.entry(prefix).or_default()).insert(key, (body, now_ms));
+    }
+
+    /// The newest body kept under `prefix` and `id`, with when it was received.
+    pub(crate) fn loaded(&self, prefix: &str, id: &str) -> Option<(&str, u64)> {
+        let (body, at) = self.bodies.get(prefix)?.get(id)?;
+        Some((body, *at))
     }
 
     /// When the last md frame was received.
@@ -400,6 +455,25 @@ pub(crate) fn attributes(symbol: &str) -> impl Iterator<Item = &str> {
         .map(|(list, _)| list)
         .into_iter()
         .flat_map(|list| list.split(','))
+}
+
+/// The `(prefix, id)` a body read from `url` is kept under; `None` for a url no prefix lists.
+fn body_key(url: &str) -> Option<(&'static str, String)> {
+    let (host, path) = host_path(url)?;
+    let &(_, prefix) = BODIES
+        .iter()
+        .find(|(h, p)| *h == host && path.starts_with(p))?;
+    let id = if prefix == EARNINGS {
+        let query = url.split_once('?')?.1.split('#').next()?;
+        let instrument = query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("instrument="))?;
+        // The query names the instrument by its id or by its url.
+        instrument.trim_end_matches('/').rsplit('/').next()?
+    } else {
+        path[prefix.len()..].split('/').next()?
+    };
+    (!id.is_empty()).then(|| (prefix, id.to_string()))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -992,5 +1066,125 @@ mod tests {
             At::Other
         );
         assert_eq!(at("about:blank"), At::Other);
+    }
+
+    const ID: &str = "11111111-2222-4333-8444-555555555555";
+
+    fn answered(tap: &mut Tap, rid: &str, kind: &str, status: u16, url: &str) -> Vec<Out> {
+        tap.event(
+            &ev(
+                "Network.responseReceived",
+                json!({"requestId": rid, "type": kind, "response": {"status": status, "url": url}}),
+            ),
+            0,
+        )
+    }
+
+    fn finished(tap: &mut Tap, rid: &str) -> Vec<Out> {
+        tap.event(&ev("Network.loadingFinished", json!({"requestId": rid})), 0)
+    }
+
+    fn wants(rid: &str, prefix: &'static str, key: &str) -> Vec<Out> {
+        vec![Out::WantBody {
+            request_id: rid.into(),
+            session: Some("S1".into()),
+            prefix,
+            key: key.into(),
+        }]
+    }
+
+    #[test]
+    fn a_feed_body_is_asked_at_its_loading_finished_never_its_preflight() {
+        let mut tap = Tap::default();
+        let url = format!("https://dora.robinhood.com/feed/instrument/{ID}/?size=10");
+        assert!(answered(&mut tap, "P1", "Preflight", 200, &url).is_empty());
+        assert!(
+            finished(&mut tap, "P1").is_empty(),
+            "a preflight's body is never asked"
+        );
+        assert!(
+            answered(&mut tap, "F1", "Fetch", 200, &url).is_empty(),
+            "not before it finishes"
+        );
+        assert_eq!(finished(&mut tap, "F1"), wants("F1", FEED, ID));
+        assert!(finished(&mut tap, "F1").is_empty(), "asked once");
+
+        answered(&mut tap, "F2", "Fetch", 200, &url);
+        tap.event(&ev("Network.loadingFailed", json!({"requestId": "F2"})), 0);
+        assert!(
+            finished(&mut tap, "F2").is_empty(),
+            "a failed read is forgotten"
+        );
+    }
+
+    #[test]
+    fn earnings_are_keyed_by_the_instrument_query_and_forex_by_its_path() {
+        let mut tap = Tap::default();
+        for (rid, url) in [
+            (
+                "E1",
+                format!("https://api.robinhood.com/marketdata/earnings/?instrument={ID}"),
+            ),
+            (
+                "E2",
+                format!(
+                    "https://api.robinhood.com/marketdata/earnings/?range=1y&instrument=https://api.robinhood.com/instruments/{ID}/"
+                ),
+            ),
+        ] {
+            answered(&mut tap, rid, "Fetch", 200, &url);
+            assert_eq!(finished(&mut tap, rid), wants(rid, EARNINGS, ID));
+        }
+        let url = format!("https://api.robinhood.com/marketdata/forex/fundamentals/{ID}/");
+        answered(&mut tap, "X1", "Fetch", 200, &url);
+        assert_eq!(finished(&mut tap, "X1"), wants("X1", FOREX, ID));
+    }
+
+    #[test]
+    fn an_unlisted_or_failed_read_is_not_kept() {
+        let mut tap = Tap::default();
+        for (rid, status, url) in [
+            (
+                "U1",
+                200,
+                format!("https://api.robinhood.com/marketdata/fundamentals/{ID}/"),
+            ),
+            (
+                "U2",
+                200,
+                format!("https://api.robinhood.com/feed/instrument/{ID}/"),
+            ),
+            (
+                "U3",
+                200,
+                "https://api.robinhood.com/marketdata/earnings/?symbol=X".into(),
+            ),
+            (
+                "U4",
+                200,
+                "https://dora.robinhood.com/feed/instrument/".into(),
+            ),
+            (
+                "U5",
+                404,
+                format!("https://dora.robinhood.com/feed/instrument/{ID}/"),
+            ),
+        ] {
+            answered(&mut tap, rid, "Fetch", status, &url);
+            assert!(finished(&mut tap, rid).is_empty(), "{url} {status}");
+        }
+    }
+
+    #[test]
+    fn the_newest_body_per_key_is_loaded() {
+        let mut tap = Tap::default();
+        assert_eq!(tap.loaded(FEED, ID), None);
+        tap.body(FEED, ID.into(), "{\"n\":1}".into(), 10);
+        tap.body(EARNINGS, ID.into(), "{\"e\":1}".into(), 11);
+        tap.body(FEED, ID.into(), "{\"n\":2}".into(), 20);
+        assert_eq!(tap.loaded(FEED, ID), Some(("{\"n\":2}", 20)));
+        assert_eq!(tap.loaded(EARNINGS, ID), Some(("{\"e\":1}", 11)));
+        assert_eq!(tap.loaded(FOREX, ID), None);
+        assert_eq!(tap.loaded(FEED, "other"), None);
     }
 }

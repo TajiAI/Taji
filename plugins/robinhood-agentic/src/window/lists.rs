@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -29,6 +30,9 @@ use crate::mcp::session::{Lane, McpSession};
 pub(crate) const NAMES: [&str; 2] = ["Taji", "Taji 2"];
 /// `get_currency_pairs` pages read before the catalog is taken as whole.
 const PAIR_PAGES: usize = 10;
+
+/// The pair catalog, a pair's bare symbol (`BTCUSD`) to its id, read once and shared with the asset insights asks.
+pub(crate) type Pairs = Arc<tokio::sync::OnceCell<HashMap<String, String>>>;
 
 /// What a write did.
 #[derive(Debug, PartialEq, Eq)]
@@ -57,8 +61,7 @@ pub(crate) struct Kept {
 pub(crate) struct Lists {
     path: PathBuf,
     slots: [Kept; 2],
-    /// A pair's bare symbol (`BTCUSD`) to its id, once read.
-    pairs: Option<HashMap<String, String>>,
+    pairs: Pairs,
     index_ids: HashMap<String, String>,
 }
 
@@ -72,13 +75,18 @@ impl Lists {
         Lists {
             path,
             slots,
-            pairs: None,
+            pairs: Pairs::default(),
             index_ids: HashMap::new(),
         }
     }
 
     pub(crate) fn kept(&self) -> &[Kept; 2] {
         &self.slots
+    }
+
+    /// The pair catalog read through `pairs`, shared with its other readers.
+    pub(crate) fn share(&mut self, pairs: Pairs) {
+        self.pairs = pairs;
     }
 
     /// Applies `w` through the background lane and keeps what it changed.
@@ -203,20 +211,13 @@ impl Lists {
         self.save();
     }
 
-    /// A crypto pair's id by its symbol in any spelling (`BTC-USD`, `BTC/USD:CXBITS`), the catalog read once.
-    ///
-    /// # Errors
-    ///
-    /// The venue's refusal, or [`McpError::Shape`].
+    /// [`pair_id`] in this catalog.
     pub(crate) async fn pair_id(
-        &mut self,
+        &self,
         s: &McpSession,
         symbol: &str,
     ) -> Result<Option<String>, McpError> {
-        if self.pairs.is_none() {
-            self.pairs = Some(pairs(s).await?);
-        }
-        Ok(self.pair(symbol).cloned())
+        pair_id(&self.pairs, s, symbol).await
     }
 
     /// The items whose row the page subscribes: a `Quote` names an equity or, once the pairs are read, a pair; a
@@ -238,7 +239,7 @@ impl Lists {
     }
 
     fn pair(&self, symbol: &str) -> Option<&String> {
-        self.pairs.as_ref()?.get(&bare(symbol))
+        self.pairs.get()?.get(&bare(symbol))
     }
 
     fn by_id(&mut self, id: &str) -> Option<&mut Kept> {
@@ -337,6 +338,20 @@ fn parse(line: &str) -> Kept {
 fn bare(symbol: &str) -> String {
     let symbol = symbol.split_once(':').map_or(symbol, |(pair, _)| pair);
     symbol.replace(['-', '/'], "").to_uppercase()
+}
+
+/// A crypto pair's id by its symbol in any spelling (`BTC-USD`, `BTC/USD:CXBITS`), `catalog` read once.
+///
+/// # Errors
+///
+/// The venue's refusal, or [`McpError::Shape`].
+pub(crate) async fn pair_id(
+    catalog: &Pairs,
+    s: &McpSession,
+    symbol: &str,
+) -> Result<Option<String>, McpError> {
+    let pairs = catalog.get_or_try_init(|| pairs(s)).await?;
+    Ok(pairs.get(&bare(symbol)).cloned())
 }
 
 /// The pair catalog, `get_currency_pairs` at 700 a page.
@@ -705,7 +720,7 @@ mod tests {
             1,
         )
         .await;
-        let mut lists = Lists::load(tempfile::tempdir().unwrap().path());
+        let lists = Lists::load(tempfile::tempdir().unwrap().path());
         let s = session(&server);
         assert_eq!(
             lists.pair_id(&s, "BTC/USD").await.unwrap().as_deref(),

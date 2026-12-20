@@ -113,9 +113,9 @@ pub struct Facts {
     pub named_lists: &'static [&'static str],
     /// The reads its details rows map.
     pub details_from: &'static [DataProduct],
-    /// Whether its details rows are its own call's ([`Source::details`]),
+    /// The classes whose details rows are its own call's ([`Source::details`]),
     /// answered only at now, not mapped off its reads.
-    pub own_details: bool,
+    pub own_details: &'static [InstrumentClass],
     /// The sessions past the regular one it serves a class in (an equity's,
     /// an option's `Extended` bars), each with the products it serves there.
     pub sessions: &'static [(InstrumentClass, EquitySession, &'static [DataProduct])],
@@ -284,7 +284,7 @@ impl Facts {
         hotlists: &[],
         named_lists: &[],
         details_from: &[],
-        own_details: false,
+        own_details: &[],
         sessions: &[],
         symbology: |symbology, futures| match symbology {
             "raw_symbol" => Ok(()),

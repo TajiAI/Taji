@@ -13,7 +13,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | quotes | sent / sent / sent | — / sent / sent | sent / offered / — | — / sent / sent | sent / sent / sent | sent / sent / sent | — / sent / sent | — / sent / sent |
 | depth | — / — / — | — / sent / — | sent / offered / — | — / sent / sent | — / — / — | — / sent / — | — / sent / — | — / — / — |
 | corporate_actions | sent / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — |
-| news | sent / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — |
+| news | sent / — / — | — / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — |
 | screener | sent / — / — | — / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
 | fundamentals | — / — / — | — / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | — / — / — | sent / — / — |
 | earnings | — / — / — | — / — / — | — / — / — | sent / — / — | sent / — / — | offered / — / — | — / — / — | sent / — / — |
@@ -90,15 +90,19 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 
 ## equity news fields
 
-| Field | alpaca | massive | ibkr | yahoo |
-|---|---|---|---|---|
-| updated_utc | filled | — | — | — |
-| summary | filled | filled | — | — |
-| body | filled | — | filled | — |
-| url | filled | filled | — | filled |
-| author | filled | filled | — | — |
-| source | filled | filled | filled | filled |
-| image_url | filled | filled | — | — |
+| Field | alpaca | robinhood-agentic | massive | ibkr | yahoo |
+|---|---|---|---|---|---|
+| updated_utc | filled | — | — | — | — |
+| summary | filled | filled | filled | — | — |
+| body | filled | — | — | filled | — |
+| url | filled | filled | filled | — | filled |
+| author | filled | filled | filled | — | — |
+| source | filled | filled | filled | filled | filled |
+| image_url | filled | filled | filled | — | — |
+| category | — | filled | — | — | — |
+| kind | — | filled | — | — | — |
+| popularity | — | filled | — | — | — |
+| reactions | — | filled | — | — | — |
 
 ## equity screener fields
 
@@ -134,6 +138,9 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | revenue_estimate | — | filled | filled |
 | revenue_actual | — | filled | — |
 | verified | filled | filled | — |
+| call_utc | filled | — | — |
+| call_url | filled | — | — |
+| report_time | filled | — | — |
 
 ## equity filings fields
 
@@ -767,6 +774,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | kind | filled | filled | — | filled | filled | filled |
 | exchange | filled | filled | — | — | filled | — |
 | currency | — | filled | — | — | filled | — |
+| description | — | — | filled | — | — | — |
 | homepage | — | — | — | — | — | filled |
 | price_decimals | — | filled | — | — | — | filled |
 | session_hours | — | — | — | — | filled | — |
@@ -775,9 +783,9 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | tradable | filled | — | filled | filled | — | — |
 | shortable | filled | — | — | — | — | — |
 | fractionable | filled | — | — | — | — | — |
-| market_cap | — | — | — | — | — | filled |
-| high_52w | — | — | — | — | — | filled |
-| low_52w | — | — | — | — | — | filled |
+| market_cap | — | — | filled | — | — | filled |
+| high_52w | — | — | filled | — | — | filled |
+| low_52w | — | — | filled | — | — | filled |
 | avg_volume_10d | — | — | — | — | — | filled |
 
 ## future_option

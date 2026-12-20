@@ -2,7 +2,8 @@
 //! closed list and hit-tested first, keys from a closed set, fixed delays. It reads no URL and no file; the caller
 //! checks the layout and the page's visibility (off the tap) and confirms a steer through the tap. A chart is told
 //! from Taji's other widgets by the tree: its link button shares a widget's subtree with `Select an Interval`; the option
-//! chain by its `Open filter menu` button sharing one with a `Settings` button.
+//! chain by its `Open filter menu` button sharing one with a `Settings` button; the asset insights widget by its
+//! `Summary` and `Fundamentals` tabs sharing one with a link button.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -15,9 +16,10 @@ use super::cdp::{Cdp, CdpError, Method};
 use super::lists::NAMES;
 
 /// A watchlist widget's list chooser lists each list as a `menuitemradio`; the chain's strikes are `radio`s in a
-/// `radiogroup`, its IV toggle a `menuitemcheckbox`.
+/// `radiogroup`, its IV toggle a `menuitemcheckbox`; the asset insights widget is told by its `tab`s.
 const ROLES: &[&str] = &[
     "button",
+    "tab",
     "menuitem",
     "menuitemradio",
     "menuitemcheckbox",
@@ -45,6 +47,7 @@ const BUTTONS: &[&str] = &[
     ADD_WIDGETS,
     ADD_WATCHLIST,
     ADD_CHAIN,
+    ADD_SNAPSHOT,
     COMPARISONS_MENU,
     REMOVE_COMPARISON,
 ];
@@ -62,6 +65,14 @@ const ADD_WIDGETS: &str = "Add Widgets";
 const ADD_WATCHLIST: &str = "Add watchlist table";
 /// The Add Widgets menu's option chain entry (RH5 X1); a new chain joins a link group, which Taji leaves.
 const ADD_CHAIN: &str = "Add option chain table";
+/// The Add Widgets menu's asset insights (Snapshot) entry (RH6 Exp 2); the widget opens in the `Green` link group.
+const ADD_SNAPSHOT: &str = "Add asset insights";
+/// The asset insights widget's tabs, which no other widget of Taji's shows.
+const SUMMARY: &str = "Summary";
+const FUNDAMENTALS: &str = "Fundamentals";
+const SNAPSHOT: &str = "an asset insights widget";
+const SNAPSHOT_LINK: &str = "the asset insights widget's link button";
+const SNAPSHOT_UNLINKED: &str = "an unlinked asset insights widget";
 /// The chain's strikes and expiries filter; its header's `Settings` holds the IV toggle.
 const FILTER: &str = "Open filter menu";
 const SETTINGS: &str = "Settings";
@@ -72,6 +83,7 @@ const ALL: &str = "All";
 const DONE: &str = "Done";
 const CHAIN: &str = "an option chain widget";
 const CHAIN_LINK: &str = "the option chain's link button";
+const ONE_CHART: &str = "exactly one chart symbol button";
 const LAYOUT_TAB: &str = "Taji's layout's tab";
 /// The field a layout tab turns into when double-clicked; Escape does not close it.
 const LAYOUT_NAME: &str = "Layout name input field";
@@ -189,25 +201,51 @@ fn chart_scope<'n>(link: &'n Node, links: &[&Node], intervals: &[&Node]) -> Opti
     })
 }
 
-/// The containers of the one option chain widget: the widest subtree holding one `Open filter menu` button and one
-/// `Settings` button, so the widget's header, expiries and strikes control all sit inside; `None` unless exactly one
-/// filter button has such a subtree.
-pub(crate) fn chain_scope(nodes: &[Node]) -> Option<&[String]> {
-    let filters: Vec<&Node> = (nodes.iter())
-        .filter(|n| named("button", FILTER)(n))
-        .collect();
-    let settings: Vec<&Node> = (nodes.iter())
-        .filter(|n| named("button", SETTINGS)(n))
-        .collect();
-    let inside =
-        |ns: &[&Node], scope: &[String]| ns.iter().filter(|n| n.path.starts_with(scope)).count();
-    let mut scopes = (filters.iter()).filter_map(|f| {
-        (0..=f.path.len())
-            .map(|len| &f.path[..len])
-            .find(|scope| inside(&filters, scope) == 1 && inside(&settings, scope) == 1)
+/// The containers of the one widget `marks` tell: the widest subtree holding exactly one node each mark picks, so a
+/// widget whose header and body sit in sibling subtrees is whole; `None` unless exactly one node the first mark picks
+/// has such a subtree.
+fn widget_scope<'n>(nodes: &'n [Node], marks: &[&dyn Fn(&Node) -> bool]) -> Option<&'n [String]> {
+    let once = |scope: &[String]| {
+        (marks.iter()).all(|m| {
+            (nodes.iter())
+                .filter(|n| m(n) && n.path.starts_with(scope))
+                .count()
+                == 1
+        })
+    };
+    let mut scopes = (nodes.iter()).filter(|n| marks[0](n)).filter_map(|a| {
+        (0..=a.path.len())
+            .map(|len| &a.path[..len])
+            .find(|scope| once(scope))
     });
     let one = scopes.next()?;
     scopes.next().is_none().then_some(one)
+}
+
+/// The containers of the one option chain widget: one `Open filter menu` button and one `Settings` button, so the
+/// widget's header, expiries and strikes control all sit inside.
+pub(crate) fn chain_scope(nodes: &[Node]) -> Option<&[String]> {
+    widget_scope(
+        nodes,
+        &[&named("button", FILTER), &named("button", SETTINGS)],
+    )
+}
+
+/// The containers of the one asset insights widget: its `Summary` and `Fundamentals` tabs and one link button, as a
+/// lone widget's tabs alone would scope the whole page.
+pub(crate) fn snapshot_scope(nodes: &[Node]) -> Option<&[String]> {
+    widget_scope(
+        nodes,
+        &[
+            &named("tab", SUMMARY),
+            &named("tab", FUNDAMENTALS),
+            &is_link,
+        ],
+    )
+}
+
+fn is_link(n: &Node) -> bool {
+    n.role == "button" && LINKS.contains(&n.name.as_str())
 }
 
 /// Whether `name` reads as a chain's expiry accordion: `<n>D <Ddd> <Mmm> <d>`, then `, <yyyy>`, IV or earnings text.
@@ -237,19 +275,46 @@ fn in_chain(n: &Node, nodes: &[Node]) -> bool {
     chain_scope(nodes).is_some_and(|scope| n.path.starts_with(scope))
 }
 
-/// The chain's link button: the one button named for a link colour inside the one chain widget.
-fn chain_link(nodes: &[Node]) -> Option<&Node> {
-    let scope = chain_scope(nodes)?;
-    let mut links = (nodes.iter()).filter(|n| {
-        n.role == "button" && LINKS.contains(&n.name.as_str()) && n.path.starts_with(scope)
-    });
+/// The one link button inside `scope`.
+fn link_in<'n>(nodes: &'n [Node], scope: &[String]) -> Option<&'n Node> {
+    let mut links = (nodes.iter()).filter(|n| is_link(n) && n.path.starts_with(scope));
     let one = links.next()?;
     links.next().is_none().then_some(one)
+}
+
+fn chain_link(nodes: &[Node]) -> Option<&Node> {
+    link_in(nodes, chain_scope(nodes)?)
+}
+
+fn snapshot_link(nodes: &[Node]) -> Option<&Node> {
+    link_in(nodes, snapshot_scope(nodes)?)
+}
+
+/// The asset insights widget's own symbol button: the ticker-named button right after its link button. Its name is
+/// no mark, as a watchlist's row or the chain's symbol can read the same.
+fn snapshot_symbol(nodes: &[Node]) -> Option<&Node> {
+    let scope = snapshot_scope(nodes)?;
+    let b: Vec<&Node> = (nodes.iter())
+        .filter(|n| n.role == "button" && n.path.starts_with(scope))
+        .collect();
+    (b.windows(2))
+        .find(|w| is_link(w[0]) && ticker(&w[1].name))
+        .map(|w| w[1])
+}
+
+/// The chart's link button.
+fn chart_link(nodes: &[Node]) -> Option<&Node> {
+    symbol_button(nodes).ok().map(|(link, _)| link)
 }
 
 /// Whether the one chain widget shows a link colour other than unlinked.
 pub(crate) fn chain_linked(nodes: &[Node]) -> bool {
     chain_link(nodes).is_some_and(|l| l.name != UNLINKED)
+}
+
+/// Whether the one asset insights widget shows a link colour other than unlinked.
+pub(crate) fn snapshot_linked(nodes: &[Node]) -> bool {
+    snapshot_link(nodes).is_some_and(|l| l.name != UNLINKED)
 }
 
 /// Whether a watchlist widget on the page shows the list named `list`: its chooser button reads the name.
@@ -306,6 +371,10 @@ pub(crate) fn clickable(n: &Node, nodes: &[Node]) -> bool {
                     .any(|(_, s)| s.backend == n.backend)
                 || symbol_button(nodes).is_ok_and(|(link, _)| link.backend == n.backend)
                 || n.name == UNLINK
+                || (snapshot_link(nodes)
+                    .into_iter()
+                    .chain(snapshot_symbol(nodes)))
+                .any(|s| s.backend == n.backend)
                 || ((n.name == FILTER
                     || n.name == SETTINGS
                     || expiry(&n.name)
@@ -343,7 +412,7 @@ fn strikes_open(nodes: &[Node]) -> bool {
 pub(crate) fn symbol_button(nodes: &[Node]) -> Result<(&Node, &Node), Miss> {
     match symbol_buttons(nodes)[..] {
         [one] => Ok(one),
-        _ => Err(Miss::NotThere("exactly one chart symbol button")),
+        _ => Err(Miss::NotThere(ONE_CHART)),
     }
 }
 
@@ -396,6 +465,16 @@ fn searched(sym: &str) -> &str {
         Some((base, _)) if !base.is_empty() => base,
         _ => sym,
     }
+}
+
+/// What is typed into Legend's search for `sym`: [`searched`] in lower case, refused if any character needs a key
+/// Taji does not send.
+fn typed(sym: &str) -> Result<String, Miss> {
+    let typed = searched(sym).to_ascii_lowercase();
+    if typed.is_empty() || !typed.chars().all(|c| key_for(c).is_some()) {
+        return Err(Miss::Refused);
+    }
+    Ok(typed)
 }
 
 /// The search class button that lists `sym`: a future's `/ROOT`, a pair's `BASE/QUOTE:VENUE`, else an equity.
@@ -753,27 +832,57 @@ impl Page<'_> {
         .await
     }
 
-    /// The tree once Taji's one chart is unlinked: a new chart can come up in a link colour (R14 n15), and linked
-    /// it would move, and be moved by, the user's widgets of that colour.
+    /// The tree once Taji's one chart is unlinked: a new chart can come up in a link colour (R14 n15).
     pub(crate) async fn unlinked(&self) -> Result<Vec<Node>, Miss> {
         let ns = self.nodes().await?;
-        let (link, _) = symbol_button(&ns)?;
-        if link.name == UNLINKED {
+        self.unlink(ns, chart_link, ONE_CHART, "an unlinked chart")
+            .await
+    }
+
+    /// The tree once the widget whose link button `link` finds is unlinked, `ns` the tree now (`what` the miss when
+    /// none is found, `done` when it stays linked): linked, it would move, and be moved by, the user's widgets of its
+    /// colour. Its link button, then `Secondary Foreground Unlinked`, done once the button reads `Secondary Foreground`.
+    async fn unlink(
+        &self,
+        ns: Vec<Node>,
+        link: fn(&[Node]) -> Option<&Node>,
+        what: &'static str,
+        done: &'static str,
+    ) -> Result<Vec<Node>, Miss> {
+        let l = link(&ns).ok_or(Miss::NotThere(what))?;
+        if l.name == UNLINKED {
             return Ok(ns);
         }
-        let link = link.clone();
+        let l = l.clone();
         let unlink =
             |n: &Node| n.name == UNLINK && matches!(n.role.as_str(), "button" | "menuitem");
         let (item, ns) = self
-            .press_to(&link, &ns, UNLINK, unlink, Duration::from_secs(3))
+            .press_to(&l, &ns, UNLINK, unlink, Duration::from_secs(3))
             .await?;
         self.press(&item, &ns).await?;
         self.or_escape(self.until(
-            "an unlinked chart",
-            |ns| symbol_button(ns).is_ok_and(|(l, _)| l.name == UNLINKED),
+            done,
+            |ns| link(ns).is_some_and(|l| l.name == UNLINKED),
             Duration::from_secs(3),
         ))
         .await
+    }
+
+    /// Opens Add Widgets and presses its `entry`; the tree Add Widgets was found in.
+    async fn add_widget(&self, entry: &'static str) -> Result<Vec<Node>, Miss> {
+        let (add, before) = self
+            .wait_for(
+                ADD_WIDGETS,
+                named("button", ADD_WIDGETS),
+                Duration::from_secs(10),
+            )
+            .await?;
+        let pick = |n: &Node| n.name == entry && matches!(n.role.as_str(), "button" | "menuitem");
+        let (item, ns) = self
+            .press_to(&add, &before, entry, pick, Duration::from_secs(8))
+            .await?;
+        self.press(&item, &ns).await?;
+        Ok(before)
     }
 
     /// Opens the preset layouts and presses `Start from scratch`; the caller reads the new layout's id.
@@ -856,20 +965,7 @@ impl Page<'_> {
                 .filter(|n| n.role == "button" && n.name == list)
                 .count()
         };
-        let (add, ns) = self
-            .wait_for(
-                ADD_WIDGETS,
-                named("button", ADD_WIDGETS),
-                Duration::from_secs(10),
-            )
-            .await?;
-        let before = shown(&ns);
-        let entry =
-            |n: &Node| n.name == ADD_WATCHLIST && matches!(n.role.as_str(), "button" | "menuitem");
-        let (entry, ns) = self
-            .press_to(&add, &ns, ADD_WATCHLIST, entry, Duration::from_secs(8))
-            .await?;
-        self.press(&entry, &ns).await?;
+        let before = shown(&self.add_widget(ADD_WATCHLIST).await?);
         self.or_escape(self.until(BOUND, |ns| shown(ns) > before, Duration::from_secs(10)))
             .await
             .map(drop)
@@ -880,19 +976,7 @@ impl Page<'_> {
     /// and its IV shown (its `Settings`, then `Show IV and expected move` unless an expiry already reads an IV).
     /// Escape and a miss otherwise.
     pub(crate) async fn add_chain(&self) -> Result<(), Miss> {
-        let (add, ns) = self
-            .wait_for(
-                ADD_WIDGETS,
-                named("button", ADD_WIDGETS),
-                Duration::from_secs(10),
-            )
-            .await?;
-        let entry =
-            |n: &Node| n.name == ADD_CHAIN && matches!(n.role.as_str(), "button" | "menuitem");
-        let (entry, ns) = self
-            .press_to(&add, &ns, ADD_CHAIN, entry, Duration::from_secs(8))
-            .await?;
-        self.press(&entry, &ns).await?;
+        self.add_widget(ADD_CHAIN).await?;
         let ns = (self.or_escape(self.until(
             CHAIN,
             |ns| chain_scope(ns).is_some(),
@@ -961,27 +1045,29 @@ impl Page<'_> {
         Ok(())
     }
 
-    /// The tree once the one chain widget is unlinked, `ns` the tree now: a new chain joins a link group (RH5 X1), and
-    /// linked it would move with that group's widgets. Its link button, `Secondary Foreground Unlinked`, done once the
-    /// button reads `Secondary Foreground`.
+    /// The tree once the one chain widget is unlinked, `ns` the tree now: a new chain joins a link group (RH5 X1).
     pub(crate) async fn chain_unlinked(&self, ns: Vec<Node>) -> Result<Vec<Node>, Miss> {
-        let link = chain_link(&ns).ok_or(Miss::NotThere(CHAIN_LINK))?;
-        if link.name == UNLINKED {
-            return Ok(ns);
-        }
-        let link = link.clone();
-        let unlink =
-            |n: &Node| n.name == UNLINK && matches!(n.role.as_str(), "button" | "menuitem");
-        let (item, ns) = self
-            .press_to(&link, &ns, UNLINK, unlink, Duration::from_secs(3))
-            .await?;
-        self.press(&item, &ns).await?;
-        self.or_escape(self.until(
-            "an unlinked chain",
-            |ns| chain_link(ns).is_some_and(|l| l.name == UNLINKED),
-            Duration::from_secs(3),
-        ))
-        .await
+        self.unlink(ns, chain_link, CHAIN_LINK, "an unlinked chain")
+            .await
+    }
+
+    /// The tree once the one asset insights widget is unlinked, `ns` the tree now.
+    pub(crate) async fn snapshot_unlinked(&self, ns: Vec<Node>) -> Result<Vec<Node>, Miss> {
+        self.unlink(ns, snapshot_link, SNAPSHOT_LINK, SNAPSHOT_UNLINKED)
+            .await
+    }
+
+    /// Adds Taji's asset insights widget through Add Widgets, done once one shows ([`snapshot_scope`]); then unlinked,
+    /// as it opens in a link group (RH6 Exp 2). Escape and a miss otherwise.
+    pub(crate) async fn add_snapshot(&self) -> Result<(), Miss> {
+        self.add_widget(ADD_SNAPSHOT).await?;
+        let ns = (self.or_escape(self.until(
+            SNAPSHOT,
+            |ns| snapshot_scope(ns).is_some(),
+            Duration::from_secs(10),
+        )))
+        .await?;
+        self.snapshot_unlinked(ns).await.map(drop)
     }
 
     /// Puts `list` back in the watchlist widget that fell off it: its list chooser ([`fallen`], `lists` the account's
@@ -1005,39 +1091,63 @@ impl Page<'_> {
     /// Switches the one unlinked chart to `sym`, up to Enter: pressed only once Legend lists the symbol's row and
     /// `visible()` holds after it; otherwise Escape and a miss. The caller confirms the switch through the tap.
     pub(crate) async fn steer(&self, sym: &str, visible: impl Fn() -> bool) -> Result<(), Miss> {
-        let searched = searched(sym);
-        let typed = searched.to_ascii_lowercase();
-        if typed.is_empty() || !typed.chars().all(|c| key_for(c).is_some()) {
-            return Err(Miss::Refused);
-        }
+        let typed = typed(sym)?;
         let ns = self.unlinked().await?;
         check(&ns)?;
         let (_, button) = symbol_button(&ns)?;
         self.press(button, &ns).await?;
+        self.searched_row(sym, &typed, visible).await?;
+        self.key(Key::Enter).await
+    }
+
+    /// Switches the one asset insights widget to `sym` through its own symbol button and search, never the chart's:
+    /// unlinked first, as linked its steer also moves its group's widgets (RH6 Exp 2); `sym`'s row clicked once listed
+    /// and `visible()` holds after it; otherwise Escape and a miss. The caller confirms the switch through the tap.
+    pub(crate) async fn steer_snapshot(
+        &self,
+        sym: &str,
+        visible: impl Fn() -> bool,
+    ) -> Result<(), Miss> {
+        let typed = typed(sym)?;
+        let ns = self.nodes().await?;
+        let ns = (self.unlink(ns, snapshot_link, SNAPSHOT_LINK, SNAPSHOT_UNLINKED)).await?;
+        if ns.iter().any(is_dialog) {
+            return Err(Miss::Dialog);
+        }
+        let button = snapshot_symbol(&ns).ok_or(Miss::NotThere(SNAPSHOT))?;
+        self.press(button, &ns).await?;
+        let row = self.searched_row(sym, &typed, visible).await?;
+        // A search row for `sym` alone, which no closed name can list.
+        self.or_escape(self.click(&row, true)).await
+    }
+
+    /// With a search just opened: `typed` put in over its last query, then `sym`'s one row ([`Page::lone_row`]) once
+    /// `visible()` holds; otherwise Escape and a miss.
+    async fn searched_row(
+        &self,
+        sym: &str,
+        typed: &str,
+        visible: impl Fn() -> bool,
+    ) -> Result<Node, Miss> {
         self.or_escape(async {
             self.wait_for(SEARCH, named("textbox", SEARCH), Duration::from_secs(3))
                 .await?;
             self.key(Key::SelectAll).await?;
-            self.type_text(&typed).await?;
-            self.lone_row(sym, searched).await?;
+            self.type_text(typed).await?;
+            let row = self.lone_row(sym, searched(sym)).await?;
             if !visible() {
                 return Err(Miss::NotThere(VISIBLE));
             }
-            Ok(())
+            Ok(row)
         })
-        .await?;
-        self.key(Key::Enter).await
+        .await
     }
 
     /// Adds `sym` to the one unlinked chart's comparisons: `Comparisons Menu`, `Add symbol`, `sym` typed into the
     /// search, then its row clicked once listed and `visible()` holds; otherwise Escape and a miss. The caller
     /// confirms the add through the tap.
     pub(crate) async fn compare(&self, sym: &str, visible: impl Fn() -> bool) -> Result<(), Miss> {
-        let searched = searched(sym);
-        let typed = searched.to_ascii_lowercase();
-        if typed.is_empty() || !typed.chars().all(|c| key_for(c).is_some()) {
-            return Err(Miss::Refused);
-        }
+        let typed = typed(sym)?;
         let ns = self.unlinked().await?;
         check(&ns)?;
         let menu = (ns.iter())
@@ -1053,19 +1163,7 @@ impl Page<'_> {
             )
             .await?;
         self.press(&add, &ns).await?;
-        let row = self
-            .or_escape(async {
-                self.wait_for(SEARCH, named("textbox", SEARCH), Duration::from_secs(3))
-                    .await?;
-                self.key(Key::SelectAll).await?;
-                self.type_text(&typed).await?;
-                let row = self.lone_row(sym, searched).await?;
-                if !visible() {
-                    return Err(Miss::NotThere(VISIBLE));
-                }
-                Ok(row)
-            })
-            .await?;
+        let row = self.searched_row(sym, &typed, visible).await?;
         // A search row for `sym` alone, which no closed name can list.
         self.or_escape(self.click(&row, true)).await
     }
@@ -1265,6 +1363,49 @@ pub(crate) mod tests {
         }
     }
 
+    impl Look {
+        /// The page's answer to `method`, given every message sent so far; `None` for a method it does not read.
+        pub(crate) fn answer(&self, method: &str, p: &Value, sent: &[Value]) -> Option<Value> {
+            Some(match method {
+                "Accessibility.getFullAXTree" => tree(&(self.tree)(sent)),
+                "DOM.getBoxModel" => json!({"model": {"border": [10, 20, 30, 20, 30, 40, 10, 40]}}),
+                "Page.getLayoutMetrics" => json!({"cssVisualViewport": self.viewport}),
+                "DOM.describeNode" => {
+                    let child = if p["backendNodeId"] == TIP {
+                        TIP_INNER
+                    } else {
+                        INNER
+                    };
+                    json!({"node": {"backendNodeId": p["backendNodeId"],
+                        "children": [{"backendNodeId": child}]}})
+                }
+                "DOM.getNodeForLocation" => json!({"backendNodeId": (self.hit)(sent)}),
+                _ => return None,
+            })
+        }
+
+        /// This page for the first `presses` mouse presses, then `next`, which sees only what is sent after them.
+        pub(crate) fn then(self, presses: usize, next: Look) -> Look {
+            let pressed = |m: &Value| m["params"]["type"] == "mousePressed";
+            let after = move |sent: &[Value]| {
+                let mut n = 0;
+                (sent.iter().position(|m| {
+                    n += usize::from(pressed(m));
+                    n == presses
+                }))
+                .map(|i| i + 1)
+            };
+            let (first, second) = (self.tree, next.tree);
+            Look {
+                tree: Box::new(move |sent| match after(sent) {
+                    Some(i) => second(&sent[i..]),
+                    None => first(sent),
+                }),
+                ..self
+            }
+        }
+    }
+
     pub(crate) type Log = Arc<Mutex<Vec<(Instant, Value)>>>;
 
     /// A client with session `S1`, on a peer answering by method; the log holds what was sent after the session.
@@ -1286,28 +1427,7 @@ pub(crate) mod tests {
                         let mut l = seen.lock().unwrap();
                         l.push((Instant::now(), m.clone()));
                         let sent: Vec<Value> = l.iter().map(|(_, v)| v.clone()).collect();
-                        match method {
-                            "Accessibility.getFullAXTree" => tree(&(look.tree)(&sent)),
-                            "DOM.getBoxModel" => {
-                                json!({"model": {"border": [10, 20, 30, 20, 30, 40, 10, 40]}})
-                            }
-                            "Page.getLayoutMetrics" => {
-                                json!({"cssVisualViewport": look.viewport})
-                            }
-                            "DOM.describeNode" => {
-                                let child = if p["backendNodeId"] == TIP {
-                                    TIP_INNER
-                                } else {
-                                    INNER
-                                };
-                                json!({"node": {"backendNodeId": p["backendNodeId"],
-                                "children": [{"backendNodeId": child}]}})
-                            }
-                            "DOM.getNodeForLocation" => {
-                                json!({"backendNodeId": (look.hit)(&sent)})
-                            }
-                            _ => json!({}),
-                        }
+                        look.answer(method, p, &sent).unwrap_or_else(|| json!({}))
                     }
                 };
                 tx.send(json!({"id": m["id"], "result": result}).to_string())
@@ -1391,6 +1511,12 @@ pub(crate) mod tests {
         // A ticker that reads as a never word, in a symbol button's place.
         let ns = chart(UNLINKED, "TRADE");
         assert_eq!(p.press(&ns[1], &ns).await, Err(Miss::Refused));
+        // A headline, as a link and as a button, inside the asset insights widget.
+        let ns = snapshotted(Some("Green"));
+        for b in [86, 87] {
+            let headline = ns.iter().find(|n| n.backend == b).unwrap();
+            assert_eq!(p.press(headline, &ns).await, Err(Miss::Refused));
+        }
         assert!(methods(&log).is_empty());
     }
 
@@ -2149,7 +2275,7 @@ pub(crate) mod tests {
     /// A page with Taji's chart, a watchlist holding its own `Settings` and `Green` link, and, once `chain`, the chain
     /// as the real page nests it: the link and symbol buttons in a header, the filter and `Settings` one node
     /// further in, the body (an expiry reading `expiry`, a Bid cell, `Trade`) a subtree beside the header.
-    fn chained(chain: bool, link: &str, expiry: &str) -> Vec<Node> {
+    pub(crate) fn chained(chain: bool, link: &str, expiry: &str) -> Vec<Node> {
         let mut ns = within(&["root", "chart"], chart(UNLINKED, "SPY"));
         ns.push(node("button", ADD_WIDGETS, 5));
         ns.extend(within(
@@ -2205,7 +2331,7 @@ pub(crate) mod tests {
 
     /// The page through a chain's build, by presses so far: Add Widgets, its chain entry, the chain's link button,
     /// `Secondary Foreground Unlinked`, the filter, the strikes' `All`, `Done`, the chain's `Settings`, the IV toggle.
-    fn chain_build() -> Look {
+    pub(crate) fn chain_build() -> Look {
         Look::of(|sent| {
             let presses = (sent.iter())
                 .filter(|m| m["params"]["type"] == "mousePressed")
@@ -2452,5 +2578,213 @@ pub(crate) mod tests {
             );
         }
         assert!(methods(&log).is_empty());
+    }
+
+    /// Taji's page beside, when `link` names its link colour, the asset insights widget as the real page nests it: a
+    /// header button named for its link, symbol and `Settings`, those three buttons inside it, and a body beside the
+    /// header holding its tabs, a headline as a link and as a button, and a related symbol's chip. A watchlist row,
+    /// the chain's symbol and the chip read `AAPL` as its symbol button does.
+    pub(crate) fn snapshotted(link: Option<&str>) -> Vec<Node> {
+        let mut ns = chained(true, UNLINKED, "3D Mon Dec 21");
+        ns.extend(within(
+            &["root", "watchlist"],
+            vec![node("button", "AAPL", 52)],
+        ));
+        let Some(link) = link else {
+            return ns;
+        };
+        ns.extend(within(
+            &["root", "snap", "snap-head"],
+            vec![node("button", &format!("{link} AAPL {SETTINGS}"), 79)],
+        ));
+        ns.extend(within(
+            &["root", "snap", "snap-head", "79"],
+            vec![
+                node("button", link, 80),
+                node("button", "AAPL", 81),
+                node("button", SETTINGS, 82),
+            ],
+        ));
+        ns.extend(within(
+            &["root", "snap", "snap-body"],
+            vec![
+                node("tab", SUMMARY, 83),
+                node("tab", "Volatility", 84),
+                node("tab", FUNDAMENTALS, 85),
+                node("link", "Apple tops estimates Example Wire", 86),
+                node("button", "Apple tops estimates Example Wire", 87),
+                node("button", "AAPL", 88),
+            ],
+        ));
+        ns
+    }
+
+    #[test]
+    fn the_snapshots_symbol_button_is_its_own_and_a_second_snapshot_has_none() {
+        let ns = snapshotted(Some("Green"));
+        assert_eq!(
+            snapshot_scope(&ns),
+            Some(&["root".to_string(), "snap".to_string()][..])
+        );
+        assert_eq!(snapshot_symbol(&ns).map(|n| n.backend), Some(81));
+        assert_eq!(snapshot_link(&ns).map(|n| n.backend), Some(80));
+        assert_eq!(symbol_button(&ns).map(|(_, s)| s.backend), Ok(SYMBOL));
+        assert_eq!(
+            chain_scope(&ns),
+            Some(&["root".to_string(), "chain".to_string()][..])
+        );
+        assert!(snapshot_scope(&snapshotted(None)).is_none());
+
+        let mut two = ns.clone();
+        two.extend(within(
+            &["root", "snap2"],
+            vec![
+                node("button", UNLINKED, 100),
+                node("button", "MSFT", 101),
+                node("tab", SUMMARY, 102),
+                node("tab", FUNDAMENTALS, 103),
+            ],
+        ));
+        assert!(snapshot_scope(&two).is_none());
+        assert!(snapshot_symbol(&two).is_none());
+    }
+
+    /// Only the asset insights widget's link and symbol buttons are clickable inside it: never its header, `Settings`,
+    /// tabs, headlines or chips, nor a same-named button in another widget.
+    #[test]
+    fn only_the_snapshots_link_and_symbol_buttons_are_clickable() {
+        let ns = snapshotted(Some("Green"));
+        let at = |b: i64| ns.iter().find(|n| n.backend == b).unwrap();
+        assert!(clickable(&node("button", ADD_SNAPSHOT, 7), &ns));
+        for b in [80, 81] {
+            assert!(clickable(at(b), &ns), "{}", at(b).name);
+        }
+        for b in [79, 82, 83, 84, 85, 86, 87, 88, 52, 50] {
+            assert!(!clickable(at(b), &ns), "{}", at(b).name);
+        }
+        let mut two = ns.clone();
+        two.extend(within(
+            &["root", "snap2"],
+            vec![
+                node("button", UNLINKED, 100),
+                node("tab", SUMMARY, 102),
+                node("tab", FUNDAMENTALS, 103),
+            ],
+        ));
+        assert!(!clickable(at(80), &two) && !clickable(at(81), &two));
+    }
+
+    fn pressed(log: &Log) -> Vec<i64> {
+        (of(log, "DOM.getBoxModel").iter())
+            .map(|p| p["backendNodeId"].as_i64().unwrap())
+            .collect()
+    }
+
+    /// The page through a snapshot's add, by presses: Add Widgets, its asset insights entry, the widget's `Green` link
+    /// button, `Secondary Foreground Unlinked`.
+    pub(crate) fn snapshot_build() -> Look {
+        Look::of(|sent| {
+            let presses = (sent.iter())
+                .filter(|m| m["params"]["type"] == "mousePressed")
+                .count();
+            let mut ns = snapshotted(match presses {
+                0 | 1 => None,
+                2 | 3 => Some("Green"),
+                _ => Some(UNLINKED),
+            });
+            match presses {
+                1 => ns.push(node("button", ADD_SNAPSHOT, 7)),
+                3 => ns.push(node("menuitem", UNLINK, 9)),
+                _ => {}
+            }
+            ns
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_snapshot_is_added_through_add_widgets_then_unlinked() {
+        let (cdp, log) = rig(snapshot_build()).await;
+        page(&cdp).add_snapshot().await.unwrap();
+        assert_eq!(pressed(&log), [5, 7, 80, 9]);
+        assert!(keys(&log).is_empty());
+    }
+
+    /// The page with the asset insights widget, by presses: `Green` until its link button and the unlink item are
+    /// pressed (when `linked`), then its search once its symbol button is; typed, the search lists an ETF (97) and a
+    /// pair (98) under `BTC` until a class (92 to 96) is pressed, then that class's alone.
+    fn snapshot_steer(linked: bool) -> Look {
+        Look::of(move |sent| {
+            let presses = (sent.iter())
+                .filter(|m| m["params"]["type"] == "mousePressed")
+                .count();
+            let unlinking = if linked { 2 } else { 0 };
+            let mut ns = snapshotted(Some(if presses < unlinking {
+                "Green"
+            } else {
+                UNLINKED
+            }));
+            if linked && presses == 1 {
+                ns.push(node("menuitem", UNLINK, 9));
+            }
+            if presses > unlinking {
+                ns.push(node("textbox", SEARCH, 90));
+                ns.extend(
+                    classes()
+                        .iter()
+                        .map(|c| node("button", &c.name, c.backend + 50)),
+                );
+            }
+            if !sent.iter().any(|m| m["params"]["type"] == "keyDown") {
+                return ns;
+            }
+            let class = (sent.iter().rev())
+                .filter(|m| m["method"] == "DOM.getBoxModel")
+                .find_map(|m| m["params"]["backendNodeId"].as_i64())
+                .filter(|b| (92..97).contains(b));
+            let etf = node("menuitem", "BTC Example Bitcoin ETF", 97);
+            let pair = node("menuitem", "BTC Bitcoin", 98);
+            match class {
+                Some(95) => ns.push(pair),
+                Some(93) => ns.push(etf),
+                _ => ns.extend([etf, pair]),
+            }
+            ns
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_snapshot_steer_unlinks_it_then_takes_its_own_symbol_button_the_class_and_the_one_row()
+     {
+        let (cdp, log) = rig(snapshot_steer(true)).await;
+        page(&cdp)
+            .steer_snapshot("BTC/USD:CXBITS", || true)
+            .await
+            .unwrap();
+        // Link, unlink, its symbol (never the chart's 11), Crypto, the pair.
+        assert_eq!(pressed(&log), [80, 9, 81, 95, 98]);
+        let downs: String = (keys(&log).into_iter())
+            .filter(|(t, _)| t == "keyDown")
+            .map(|(_, k)| k)
+            .collect();
+        assert_eq!(downs, "btc", "no Enter, no Escape");
+
+        let (cdp, log) = rig(snapshot_steer(false)).await;
+        page(&cdp).steer_snapshot("BTC", || true).await.unwrap();
+        assert_eq!(pressed(&log), [81, 93, 97], "Equities, then the ETF");
+
+        let (cdp, log) = rig(snapshot_steer(false)).await;
+        assert_eq!(
+            page(&cdp).steer_snapshot("BTC", || false).await,
+            Err(Miss::NotThere(VISIBLE))
+        );
+        assert_eq!(pressed(&log), [81, 93]);
+        assert_eq!(keys(&log).last().unwrap().1, "Escape");
+
+        let (cdp, log) = rig(Look::of(|_| snapshotted(None))).await;
+        assert_eq!(
+            page(&cdp).steer_snapshot("AAPL", || true).await,
+            Err(Miss::NotThere(SNAPSHOT_LINK))
+        );
+        assert!(pressed(&log).is_empty());
     }
 }

@@ -23,7 +23,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | equity | depth | now | — | robinhood-agentic |
 | equity | depth | live | — | tradestation, ibkr, schwab, robinhood-agentic |
 | equity | corporate_actions | history | — | massive, alpaca, ibkr, yahoo |
-| equity | news | history | — | alpaca, massive, ibkr, yahoo |
+| equity | news | history | — | robinhood-agentic, alpaca, massive, ibkr, yahoo |
 | equity | screener | history | — | robinhood-agentic, massive, schwab, ibkr, alpaca, yahoo |
 | equity | fundamentals | history | — | edgar, massive, robinhood-agentic, yahoo |
 | equity | earnings | history | — | robinhood-agentic, massive, yahoo |
@@ -134,9 +134,9 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | crypto | statistics | history | — | robinhood-agentic |
 | crypto | instrument | history | — | robinhood-agentic, massive, ibkr, alpaca, tradestation, yahoo |
 | crypto | details.identity | history | — | alpaca, robinhood-agentic, ibkr, massive, tradestation, yahoo, listings |
-| crypto | details.profile | history | — | yahoo, listings |
+| crypto | details.profile | history | — | robinhood-agentic, yahoo, listings |
 | crypto | details.contract | history | — | alpaca, ibkr, massive, robinhood-agentic, tradestation, yahoo |
-| crypto | details.stats | history | — | yahoo |
+| crypto | details.stats | history | — | robinhood-agentic, yahoo |
 | future_option | bars | history | 1s | ibkr, databento |
 | future_option | bars | history | 1m | tradestation, ibkr, databento |
 | future_option | bars | history | 5m | tradestation, ibkr, databento |
