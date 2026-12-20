@@ -25,7 +25,10 @@
       "revenue_estimate_provider": "samplefeed",
       "revenue_actual_provider": "samplefeed",
       "name": null,
-      "primary": null
+      "primary": null,
+      "call_utc": null,
+      "call_url": null,
+      "report_time": null
     },
     {
       "symbol": "ACME",
@@ -48,7 +51,10 @@
       "revenue_estimate_provider": "samplefeed",
       "revenue_actual_provider": "samplefeed",
       "name": null,
-      "primary": null
+      "primary": null,
+      "call_utc": null,
+      "call_url": null,
+      "report_time": null
     },
     {
       "symbol": "ACME",
@@ -71,7 +77,10 @@
       "revenue_estimate_provider": "samplefeed",
       "revenue_actual_provider": "samplefeed",
       "name": null,
-      "primary": null
+      "primary": null,
+      "call_utc": null,
+      "call_url": null,
+      "report_time": null
     },
     {
       "symbol": "ACME",
@@ -94,7 +103,10 @@
       "revenue_estimate_provider": "samplefeed",
       "revenue_actual_provider": "samplefeed",
       "name": null,
-      "primary": null
+      "primary": null,
+      "call_utc": null,
+      "call_url": null,
+      "report_time": null
     },
     {
       "symbol": "ACME",
@@ -117,7 +129,10 @@
       "revenue_estimate_provider": "samplefeed",
       "revenue_actual_provider": null,
       "name": null,
-      "primary": null
+      "primary": null,
+      "call_utc": null,
+      "call_url": null,
+      "report_time": null
     }
   ]
 }
