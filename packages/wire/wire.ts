@@ -49,6 +49,7 @@ export interface paths {
     "/plugin/{id}/layer/{name}": {};
     "/plugin/{id}/mark": {};
     "/plugin/{id}/shader/{word}": {};
+    "/plugin/{id}/shot/{n}": {};
     "/plugin/{id}/ui/{file}": {};
     "/read/agent": { get: { responses: { 200: { content: { "application/json": components["schemas"]["AgentSetup"] } } } } };
     "/read/agent/adapters": { get: { responses: { 200: { content: { "application/json": components["schemas"]["AgentOffers"] } } } } };
@@ -188,6 +189,7 @@ export interface paths {
     "/verb/agent/pin": {};
     "/verb/agent/prompt": {};
     "/verb/agent/rename": {};
+    "/verb/agent/sign_in": {};
     "/verb/agent/start": {};
     "/verb/agent/stop": {};
     "/verb/agent/unqueue": {};
@@ -302,6 +304,7 @@ export interface paths {
     "/verb/link/data/budget": {};
     "/verb/link/data/link": {};
     "/verb/link/data/reopen": {};
+    "/verb/link/data/sign_out": {};
     "/verb/link/data/unlink": {};
     "/verb/link/plugin/oauth": {};
     "/verb/link/prefer": {};
@@ -573,6 +576,11 @@ export interface components {
             last: boolean;
             /** The agent's name as the panel shows it. */
             name: string;
+            /**
+             * Its sign-in in the browser since a start was refused for want of one; `null` before, and on an agent whose
+             * sign-in runs in a terminal.
+             */
+            sign_in: (components["schemas"]["SignIn"] | null);
             /** The sentence when not `installed`, else `null`. */
             why: (string | null);
         };
@@ -3357,7 +3365,7 @@ export interface components {
         /** The side a `touches` close is judged on. */
         Closes: ("below" | "above");
         /** A refusal's code: one condition, answered with one status. */
-        Code: ("action" | "alias" | "approved" | "at_utc" | "bad_agent" | "bad_args" | "bad_ask" | "bad_column" | "bad_config" | "bad_desk" | "bad_device" | "bad_props" | "bad_recipe" | "bad_session" | "class" | "content" | "continuous" | "current" | "data_budget" | "edit" | "env" | "fields" | "hours" | "id" | "ids" | "images" | "kind" | "lookahead" | "mentions" | "name" | "no_props" | "on" | "option" | "password" | "q" | "reads" | "source" | "target_from" | "text" | "title" | "too_many" | "upgrade" | "url" | "value" | "venue" | "wrong_class" | "code" | "login" | "passkey" | "token" | "unauthorized" | "budget" | "hand" | "not_forkable" | "origin" | "plugin_disabled" | "reports_off" | "scope" | "secret" | "state_dir" | "account" | "chat" | "desk" | "device" | "field" | "flow" | "layout" | "list" | "no_approval" | "no_binding" | "no_capture" | "no_channel" | "no_code" | "no_dataset" | "no_expiry" | "no_group" | "no_node" | "no_pane" | "no_plan" | "no_product" | "no_verb" | "not_found" | "not_listed" | "note" | "pane" | "proposal" | "provider" | "queued" | "report" | "request" | "series" | "session" | "sound" | "step" | "symbol" | "task" | "unknown" | "unknown_pane" | "unknown_route" | "unknown_split" | "version" | "wake" | "watch" | "not_a_proxy" | "account_required" | "already_sealed" | "ambiguous" | "arming" | "base" | "bounds" | "budget_unset" | "busy" | "callback" | "cancelled" | "captcha" | "claim" | "class_required" | "class_unsupported" | "client_id" | "closing" | "consent" | "declined" | "denied" | "device_invalid" | "device_unavailable" | "duplicate" | "editing" | "env_mismatch" | "exchange" | "expired" | "extended_bracket" | "fetch_first" | "fetching" | "flat" | "full" | "gateway" | "halted" | "held" | "held_exits" | "history_loading" | "holds_exits" | "holds_secret" | "idle" | "in_flight" | "incapable" | "installed" | "invalid_key" | "journal" | "key" | "last_layout" | "linking" | "list_full" | "list_shown" | "live_closed" | "live_grant" | "live_intent" | "locked" | "manifest" | "many_agentic" | "method" | "move_first" | "moved" | "no_accounts" | "no_agent" | "no_agentic" | "no_basis" | "no_desk" | "no_device" | "no_feed" | "no_images" | "no_multiplier" | "no_room" | "no_route" | "no_sessions" | "no_source" | "no_spot" | "no_window" | "node" | "not_active" | "not_adoptable" | "not_bound" | "not_by_hand" | "not_confirmed" | "not_installed" | "not_live" | "not_open" | "not_reopenable" | "not_running" | "not_sealed" | "not_sighted" | "not_working" | "parked" | "partly_filled" | "nothing_staged" | "one_click_off" | "penalized" | "popup_open" | "port" | "queue" | "reach" | "reason_required" | "record" | "redirect" | "refused" | "register_refused" | "rejected" | "report_url" | "rev" | "seam" | "sent" | "settling" | "stale_draft" | "starting" | "state" | "stateless" | "stopped" | "storage_failed" | "stored_older" | "superseded" | "through_market" | "unlinked" | "unsealed" | "unsupported" | "vault" | "vault_busy" | "vault_locked" | "venue_closed" | "write" | "wrong_agent" | "wrong_password" | "agent_quit" | "cursor_expired" | "lapsed" | "image" | "mention" | "too_large" | "not_text" | "host" | "check" | "compile" | "intent_id_reused" | "no_replay" | "not_linked" | "not_macos" | "too_many_rows" | "approvals_full" | "rate_limited" | "head_too_large" | "checker" | "internal" | "io" | "no_window_build" | "panicked" | "registration" | "restore" | "rows" | "spawn" | "store" | "unknowable" | "unsaved" | "no_bundle" | "no_register" | "not_served" | "agent" | "artifact" | "channel" | "config" | "mode" | "no_chain" | "register" | "registry" | "remote" | "send_failed" | "signature" | "start" | "unreachable" | "vendor" | "voice" | "app_gone" | "network" | "no_answer" | "no_registry" | "not_ready" | "capture" | "start_timeout" | "timeout");
+        Code: ("action" | "alias" | "approved" | "at_utc" | "bad_agent" | "bad_args" | "bad_ask" | "bad_column" | "bad_config" | "bad_desk" | "bad_device" | "bad_props" | "bad_recipe" | "bad_session" | "class" | "content" | "continuous" | "current" | "data_budget" | "edit" | "env" | "fields" | "hours" | "id" | "ids" | "images" | "kind" | "lookahead" | "mentions" | "name" | "no_props" | "on" | "option" | "password" | "q" | "reads" | "source" | "target_from" | "text" | "title" | "too_many" | "upgrade" | "url" | "value" | "venue" | "wrong_class" | "code" | "login" | "passkey" | "token" | "unauthorized" | "budget" | "hand" | "not_forkable" | "origin" | "plugin_disabled" | "reports_off" | "scope" | "secret" | "state_dir" | "account" | "chat" | "desk" | "device" | "field" | "flow" | "layout" | "list" | "no_approval" | "no_binding" | "no_capture" | "no_channel" | "no_code" | "no_dataset" | "no_expiry" | "no_group" | "no_node" | "no_pane" | "no_plan" | "no_product" | "no_verb" | "not_found" | "not_listed" | "note" | "pane" | "proposal" | "provider" | "queued" | "report" | "request" | "series" | "session" | "sound" | "step" | "symbol" | "task" | "unknown" | "unknown_pane" | "unknown_route" | "unknown_split" | "version" | "wake" | "watch" | "not_a_proxy" | "account_required" | "already_sealed" | "ambiguous" | "arming" | "base" | "bounds" | "budget_unset" | "busy" | "callback" | "cancelled" | "captcha" | "claim" | "class_required" | "class_unsupported" | "client_id" | "closing" | "consent" | "declined" | "denied" | "device_invalid" | "device_unavailable" | "duplicate" | "editing" | "env_mismatch" | "exchange" | "expired" | "extended_bracket" | "fetch_first" | "fetching" | "flat" | "full" | "gateway" | "halted" | "held" | "held_exits" | "history_loading" | "holds_exits" | "holds_secret" | "idle" | "in_flight" | "incapable" | "installed" | "invalid_key" | "journal" | "key" | "last_layout" | "linking" | "list_full" | "list_shown" | "live_closed" | "live_grant" | "live_intent" | "locked" | "manifest" | "many_agentic" | "method" | "move_first" | "moved" | "no_accounts" | "no_agent" | "no_agentic" | "no_basis" | "no_desk" | "no_device" | "no_feed" | "no_images" | "no_multiplier" | "no_room" | "no_route" | "no_sessions" | "no_source" | "no_spot" | "no_window" | "node" | "not_active" | "not_adoptable" | "not_bound" | "not_by_hand" | "not_confirmed" | "not_installed" | "not_live" | "not_open" | "not_reopenable" | "not_running" | "not_sealed" | "not_sighted" | "not_signed_in" | "not_working" | "parked" | "partly_filled" | "nothing_staged" | "one_click_off" | "penalized" | "popup_open" | "port" | "queue" | "reach" | "reason_required" | "record" | "redirect" | "refused" | "register_refused" | "rejected" | "report_url" | "rev" | "seam" | "sent" | "settling" | "stale_draft" | "starting" | "state" | "stateless" | "stopped" | "storage_failed" | "stored_older" | "superseded" | "through_market" | "unlinked" | "unsealed" | "unsupported" | "vault" | "vault_busy" | "vault_locked" | "venue_closed" | "write" | "wrong_agent" | "wrong_password" | "agent_quit" | "cursor_expired" | "lapsed" | "image" | "mention" | "too_large" | "not_text" | "host" | "check" | "compile" | "intent_id_reused" | "no_replay" | "not_linked" | "not_macos" | "too_many_rows" | "approvals_full" | "rate_limited" | "head_too_large" | "checker" | "internal" | "io" | "no_window_build" | "panicked" | "registration" | "restore" | "rows" | "spawn" | "store" | "unknowable" | "unsaved" | "no_bundle" | "no_register" | "not_served" | "agent" | "artifact" | "channel" | "config" | "mode" | "no_chain" | "register" | "registry" | "remote" | "send_failed" | "signature" | "start" | "unreachable" | "vendor" | "voice" | "app_gone" | "network" | "no_answer" | "no_registry" | "not_ready" | "capture" | "start_timeout" | "timeout");
         /** One key of a product's row objects. */
         ColumnDecl: {
             /** One sentence on what the column holds. */
@@ -3952,6 +3960,13 @@ export interface components {
         DataReopened: {
             /** The provider's word. */
             reopened: string;
+        };
+        /** What `link/data/sign_out` answers: the option whose kept sign-in was forgotten. */
+        DataSignedOut: {
+            /** The option's key, now off. */
+            option: string;
+            /** The provider's word. */
+            provider: string;
         };
         /** The data provider whose key, or plugin sign-in, leaves the vault. */
         DataSource: {
@@ -7568,6 +7583,8 @@ export interface components {
             label: string;
             /** Whether `data.<provider>.<key>` is `true`. */
             on: boolean;
+            /** Whether its source keeps a sign-in for it, on or off, which `link/data/sign_out` forgets. */
+            signed_in: boolean;
             /** How it fares while on: down as `data/liveness` names a provider, or its health sentence; `null` where it says nothing. */
             state: (components["schemas"]["LinkedOptionState"] | null);
         };
@@ -8331,6 +8348,11 @@ export interface components {
              * characters dropped and 200 characters at most; `null` without one.
              */
             description: (string | null);
+            /**
+             * Its manifest's `[details]` text, plain text, paragraphs split on blank
+             * lines; `null` without one. Its screenshots are served once installed.
+             */
+            details_text: (string | null);
             /** `hex(sha256(<lines as a JSON array> + "\n" + <the artifact's sha256>))`, the consent `plugins/install` takes. */
             digest: string;
             /** The plugin's id, which `plugins/install` takes. */
@@ -9677,6 +9699,8 @@ export interface components {
             data_budget: string;
             /** Whether its manifest keeps records for each Desk (`desk_records`); `false` where no manifest is read. */
             desk_records: boolean;
+            /** Its manifest's `[details]`; `null` without one. */
+            details: (components["schemas"]["PluginDetails"] | null);
             /** Read per request. */
             enabled: boolean;
             /** Each key it adds to a core node, so a key read there names its plugin; none on a refused plugin. */
@@ -9716,6 +9740,8 @@ export interface components {
             publisher?: string;
             /** Why it is not enabled; `null` while it is. */
             reason: (string | null);
+            /** What the next launch makes of a plugin compiled into this build whose switch moved since this launch (`plugins/disable`, `plugins/enable`): `false` leaves it out, `true` seats it; `null` on any other. */
+            relaunch: (boolean | null);
             /** The sandbox its process runs in, on a process plugin. */
             sandbox?: string;
             /** Its `[[sidecars]]` rows, the helpers it runs beside its own process; none on a refused plugin, which runs nothing. */
@@ -9786,6 +9812,16 @@ export interface components {
             digest: string;
             /** One sentence per grant, as an install's consent shows them. */
             lines: string[];
+        };
+        /**
+         * What a plugin's detail view says and shows of it, as its manifest's
+         * `[details]` says.
+         */
+        PluginDetails: {
+            /** Its screenshots; none on a plugin that is not seated or has no package directory. */
+            shots: components["schemas"]["PluginShot"][];
+            /** Its description in plain text, never markup, paragraphs split on blank lines. */
+            text: string;
         };
         /** One finding of a checker. */
         PluginDiagnostic: {
@@ -10160,6 +10196,13 @@ export interface components {
             /** The version, as `GET /read/plugins/<id>/versions` lists it. */
             version: number;
         };
+        /** One screenshot of a plugin. */
+        PluginShot: {
+            /** What it shows. */
+            caption: string;
+            /** Its `GET /plugin/<id>/shot/<n>` path, a PNG: no token. */
+            src: string;
+        };
         /** A helper a plugin declares as a `[[sidecars]]` row. */
         PluginSidecar: {
             /** Whether it runs in the sandbox: a process plugin's always does; a plugin compiled into this build runs its own outside it, as you. */
@@ -10186,9 +10229,9 @@ export interface components {
         /** How a plugin came to be seated. */
         PluginSource: ("build" | "dev" | "installed" | "written");
         /**
-         * A row of `GET /`'s `plugins`: its plugin row less each pane kind's
-         * `props`, the JSON Schemas `GET /read/plugins` serves, so the root stays an
-         * index the agent can read whole.
+         * A row of `GET /`'s `plugins`: its plugin row less its `details` and each
+         * pane kind's `props`, the JSON Schemas `GET /read/plugins` serves, so the
+         * root stays an index the agent can read whole.
          */
         PluginSummary: {
             /** Its manifest's `[card]`; `null` without one. */
@@ -10233,6 +10276,8 @@ export interface components {
             publisher?: string;
             /** Why it is not enabled; `null` while it is. */
             reason: (string | null);
+            /** Its plugin row's `relaunch`. */
+            relaunch: (boolean | null);
             /** The sandbox its process runs in, on a process plugin. */
             sandbox?: string;
             /** Its `[[sidecars]]` rows. */
@@ -11843,7 +11888,7 @@ export interface components {
             desks: components["schemas"]["Desks"];
             /** What is linked. */
             link: components["schemas"]["Link"];
-            /** As `GET /read/plugins` reads it, less each pane kind's `props`. */
+            /** As `GET /read/plugins` reads it, less its `details` and each pane kind's `props`. */
             plugins: components["schemas"]["PluginSummary"][];
             /**
              * One node per bound account keyed by handle (`taji_sim` among them), each
@@ -12418,6 +12463,20 @@ export interface components {
         Side: ("Buy" | "Sell");
         /** `buy` or `sell`, in any case. */
         SideWord: string;
+        /** An agent's sign-in in the browser: its CLI run with no window, which opens its page itself. */
+        SignIn: {
+            /** Where it stands. */
+            state: components["schemas"]["SignInState"];
+            /** The sign-in page the CLI printed, once read. */
+            url: (string | null);
+            /** The CLI's last line when `failed`, else `null`. */
+            why: (string | null);
+        };
+        /** An agent whose sign-in opens in the browser. */
+        SignInAsk: {
+            /** The agent's id, one `GET /read/agent/adapters` lists with a `sign_in`. */
+            agent: string;
+        };
         /** The address an OAuth sign-in's browser stopped on. */
         SignInRedirect: {
             /**
@@ -12430,6 +12489,19 @@ export interface components {
         SignInStart: {
             /** A venue that signs in as a public client. */
             venue: string;
+        };
+        /**
+         * Where an agent's sign-in in the browser stands: `asked` a start was refused for want of one and none runs; `opening`
+         * `agent/sign_in` started the CLI, which opens its page, its URL not yet read; `open` its URL read, which `agent/sign_in`
+         * opens again; `landed` the CLI ended signed in, so a start finds the agent connected; `failed` it ended otherwise.
+         */
+        SignInState: ("asked" | "opening" | "open" | "landed" | "failed");
+        /** The option whose kept sign-in is forgotten. */
+        SigningOut: {
+            /** The option's key, as `link.data.<provider>.options[].key` names it. */
+            option: string;
+            /** The provider's wire word. */
+            provider: string;
         };
         /** A kept card's count since Keep (Evidence7). */
         SinceKept: {

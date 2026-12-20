@@ -3,7 +3,7 @@
 // (the agent chip, then what `toolbar.trade@1` fills). A chart's own tools are in its pane's head. The tabs' scroll takes
 // what the rest leaves, down to `FOLD_FLOOR`.
 import { Toolbar as Bar } from "@base-ui/react/toolbar";
-import { PanelLeft, X } from "lucide-react";
+import { Lock, PanelLeft, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useNode, useStage, type LinkNode, type View } from "@taji/plugin";
 import { Slot, unlockAgain } from "@taji/plugin/window";
@@ -14,7 +14,7 @@ import AgentChip from "./AgentChip";
 import type { ChatAsk } from "../agent/chats";
 import LayoutTabs from "./LayoutTabs";
 import type { LayoutRow } from "@taji/kit/shell/layout";
-import { type Bar as LeftBar, Logos } from "./LeftBar";
+import { type Bar as LeftBar } from "./LeftBar";
 import * as G from "@taji/kit/shell/tbglyphs";
 import { Div, Item } from "@taji/kit/ui/bar";
 
@@ -70,6 +70,7 @@ export default function Toolbar({
         {desk && <Slot name="toolbar.center@1" {...props} />}
         {desk && <Div />}
         {desk && <Slot name="toolbar.right@1" {...props} />}
+        <VaultLock link={link} />
         <Item className="tb-btn" data-eid="toolbar.fullscreen" aria-label="Fullscreen mode" data-tip="Fullscreen mode" data-tip-side="bottom" {...tipKeys("fullscreen")} onClick={fullscreen}>
           <G.Fullscreen />
         </Item>
@@ -86,8 +87,17 @@ export default function Toolbar({
           document.body,
         )}
       </Bar.Root>
-      {!side.shown && <Logos className="tb-logos" />}
     </div>
+  );
+}
+
+/** While the vault is locked: the lock that opens its unlock; unlocked, nothing. */
+export function VaultLock({ link }: { link: LinkNode | undefined }) {
+  if (link?.vault?.state !== "locked") return null;
+  return (
+    <Item className="tb-btn" data-eid="toolbar.vault.locked" aria-label="Vault locked — unlock" data-tip="Vault locked — unlock" data-tip-side="bottom" onClick={() => unlockAgain()}>
+      <Lock size={16} strokeWidth={1.75} aria-hidden="true" />
+    </Item>
   );
 }
 

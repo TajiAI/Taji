@@ -4030,6 +4030,8 @@ pub struct TradingModel {
     /// never say one change twice or against a staler read.
     outcomes: Arc<std::sync::Mutex<Outcomes>>,
     sent: Arc<SentLog>,
+    /// The places [`TradingModel::launch`] left running past their filing.
+    launched: Arc<std::sync::atomic::AtomicUsize>,
     /// Records each exit Taji mints for this account as sent by whoever sent
     /// what it closes, held so [`crate::exits::Exits::on_minted`] keeps it.
     _minted: Arc<Minted>,
@@ -4124,6 +4126,7 @@ impl TradingModel {
             plans_file: Arc::default(),
             outcomes,
             sent,
+            launched: Arc::default(),
             _minted: minted,
             quotes: root.hub().clone(),
         };
@@ -4875,9 +4878,21 @@ impl TradingModel {
             biased;
             () = &mut place => {}
             Ok(()) = handle.await_filed(id) => {
-                tokio::spawn(place);
+                let launched = self.launched.clone();
+                launched.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    place.await;
+                    launched.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                });
             }
         }
+    }
+
+    /// The places [`TradingModel::launch`] filed that still run: none once
+    /// every send it answered has landed.
+    #[must_use]
+    pub fn launched(&self) -> usize {
+        self.launched.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     #[must_use]
@@ -18999,6 +19014,7 @@ mod tests {
 
     fn option_quote(bid: Option<i64>, ask: Option<i64>) -> taji_brokerage::QuoteTick {
         taji_brokerage::QuoteTick {
+            volume: None,
             symbol: HELD_OPTION.into(),
             class: InstrumentClass::Option,
             provider: taji_alpaca::provider(),
@@ -33288,6 +33304,7 @@ mod tests {
     ) -> Row {
         let ns = |s: Option<i64>| s.map(|s| s * 1_000_000_000);
         let quote = book.map(|(bid, ask, at)| taji_brokerage::QuoteTick {
+            volume: None,
             symbol: String::new(),
             class: InstrumentClass::Equity,
             provider,
@@ -34662,10 +34679,15 @@ mod tests {
         };
         let root = TradingRoot::boot(&config).await.expect("the sim arm");
         let model = TradingModel::boot(&root, ACCOUNT);
+        // The sim arm refuses an expired option on the wall clock (`arms.rs`), so the expiry is a month ahead of it.
+        let expiry = taji_types::clock::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .date()
+            .saturating_add(jiff::Span::new().days(30));
         let leg = |strike: i64, side: Side| intent::Leg {
             instrument: Instrument::Option {
                 root: "SPY".into(),
-                expiry: jiff::civil::date(2026, 12, 18),
+                expiry,
                 strike: d(strike, 0),
                 right: OptionRight::Call,
             },
@@ -35113,6 +35135,7 @@ mod tests {
         let key = crate::exits::spread_key(&crossing_legs());
         let now = i64::try_from(taji_types::clock::now().as_nanosecond()).expect("ns in i64");
         let row = taji_brokerage::QuoteTick {
+            volume: None,
             symbol: key.0.key(),
             class: InstrumentClass::Option,
             provider: taji_alpaca::provider(),

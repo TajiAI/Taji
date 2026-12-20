@@ -3400,6 +3400,8 @@ p.run();
         .unwrap();
     }
 
+    // Windows' container starts no Bun plugin (`sandbox::NO_BUN`), and with no container the sandbox gate is shut.
+    #[cfg(not(windows))]
     #[test]
     fn heavy_plugin_check_runs_a_bun_plugin_from_hello_through_read() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3414,6 +3416,7 @@ p.run();
         );
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn heavy_plugin_check_fails_a_bun_plugin_reading_the_clock_at_determinism() {
         let tmp = tempfile::tempdir().unwrap();

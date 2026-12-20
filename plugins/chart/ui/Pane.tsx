@@ -62,7 +62,7 @@ import { COMPUTED, figureReads, fitOfValue, numberedDrawings, numberedProfile, p
 import { applyBar, bandIds, boxMethod, BRICKED, brickKey, byBinding, priceLike, styleWords, toMarks, toSeries, unblended, unitFormat, valueColour, volume, withValues, type BoxMethod, type HLine, type Indicator, type ValuesRead } from "./marks";
 import { axisTick, fmtPrice, groupText, grouped, legWords, orderTick, orderedItem, precision, spell, spreadOf, units, type KernelInstrument, specOf } from "@taji/kit/chart/instrument";
 import { asking, atOrAfter, carryOf, covers, echoOf, heldAt, indexOf, keyedIndex, keyedOf, rangePost, timeAt, type Keyed, type RangeAsk } from "./frame";
-import { AUTO_REST_MS, autoStep, burst, commitBurst, DETENT_HOLD, detent, holdAtEdge, holdsOld, holdsTimeframe, landOn, lives, pushed, rungRatio, seriesOf, sessionSwitch, warmRungs, type Switch } from "./autozoom";
+import { AUTO_REST_MS, autoStep, burst, detent, holdsOld, landOn, lives, rungRatio, seriesOf, sessionSwitch, warmRungs, type Switch } from "./autozoom";
 import AutoGate, { type Gate, GATE_HOLD_MS, haptic } from "./AutoGate";
 import { DEFAULT_SPACING, rangeFrame, TimeScale } from "./timescale";
 import { minMax, shownSpan, widened } from "./minmax";
@@ -113,7 +113,7 @@ import { looksOf, panelTitle, titleOf } from "./looks";
 import { served, useListing } from "./listing";
 import { intervalWord, DIGIT } from "@taji/kit/chart/interval";
 import { barWords, setFocused, stacked, useWanted, wantSelected, type Focused, type TreeRow } from "./focus";
-import { usePalette, type Palette } from "./palette";
+import { documentPalette, type Palette } from "./palette";
 import { bandOf, bandTop, lastTags, volumeBand, type Candle, type Marks, type Renderer, type View } from "./draw";
 import type { Output } from "@taji/kit/chart/buffer";
 import { aheadPath, calendarPath, closePath, extendedAt, extendedTagged, sessionBands, sessionBreaks, type CalendarNode } from "./sessions";
@@ -402,7 +402,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   /** A render for a live frame gone in among the tail's rows, which then is a new array: the marks rebuild off it. */
   const [, setRegrown] = useState(0);
   /** The tokens' colours for the stamped look; a switch hands the renderer the new one (`setPalette`). */
-  const palette = usePalette();
+  const palette = documentPalette();
   // Filled on every render, not only in the renderer's effect: a remount
   // (a page, then Chart) draws the legend's cached indicators before it, and an
   // empty list made their colour undefined and blanked the page.
@@ -1507,7 +1507,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     mark();
     const post = setTimeframe(chart, to);
     // A switch the wheel's gate did not see cross (a key, the navigation bar, the axis's drag) snaps it there.
-    if (gated.current?.phase !== "crossed") gateAt({ to, depth: 1, crossed: true, over: true, coarser: factor > 1 });
+    if (gated.current?.phase !== "crossed") gateAt({ to, depth: 1, crossed: true, coarser: factor > 1 });
     void verb(post.path, post.body).then((answer) => {
       if (answer.status === 200 || switched.current !== next) return;
       switched.current = null;
@@ -1521,25 +1521,16 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   /** A wheel or pinch burst's switch, once it has rested `AUTO_REST_MS`: a flick posts one, for the rung it ends on. */
   const burstRest = useRef<(spacing: number, at: number) => void>(() => {});
   burstRest.current = (spacing, at) => {
-    // A push that rests short of the switch springs back to the edge and switches nothing; with no rung past it, nothing holds.
-    const { rest, switches } = nearSwitch(spacing) ? commitBurst(burstBegan.current, spacing, look.auto_min_px, look.auto_max_px) : { rest: spacing, switches: true };
-    if (rest !== spacing) {
-      time.zoom(rest / time.spacing, at);
-      cameraMove(true, true);
-    }
-    if (switches) autoZoom.current(at, rest);
+    autoZoom.current(at, spacing);
     gateRest();
   };
   const [wheelBurst] = useState(() => burst(AUTO_REST_MS, (spacing, at) => burstRest.current(spacing, at)));
   useEffect(() => () => wheelBurst.cancel(), [wheelBurst]);
-  /** Whether the wheel burst in hand began in a detent or past it, where it may cross the edge, and the bar's width it began at. */
-  const burstFree = useRef(true);
-  const burstBegan = useRef(0);
 
   /**
    * Where a bar `spacing` px wide stands toward a switch: the rung past the nearer band edge (`to`), how deep in its
-   * detent (1 once past the edge), whether past the edge (`over`) and whether pushed through it (`crossed`, `PUSH`), and
-   * which way; null outside the detents or with no rung past the edge.
+   * detent (1 once past the edge), whether past the edge (`crossed`), and which way; null outside the detents or with
+   * no rung past the edge.
    */
   const nearSwitch = (spacing: number) => {
     const tf = view.data?.timeframe;
@@ -1547,14 +1538,13 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     if (!look.auto_timeframe || bricked || view.data?.window != null || !tf || loaded.length < 2) return null;
     const [min, max] = [look.auto_min_px, look.auto_max_px];
     const coarser = spacing < Math.sqrt(min * max);
-    const over = coarser ? spacing < min : spacing > max;
-    const crossed = pushed(spacing, min, max);
-    const depth = over ? 1 : detent(spacing, min, max);
+    const crossed = coarser ? spacing < min : spacing > max;
+    const depth = crossed ? 1 : detent(spacing, min, max);
     if (depth === 0) return null;
     const [i0, i1] = time.window();
     const past = crossed ? spacing : coarser ? min * (1 - 1e-9) : max * (1 + 1e-9);
     const to = autoStep(past, tf, look.auto_ladder, min, max, (next) => rungRatio(loaded, i0, i1, tf, next), autoRefused.current);
-    return to ? { to, depth, crossed, over, coarser } : null;
+    return to ? { to, depth, crossed, coarser } : null;
   };
   /** The gate (`AutoGate`) shown, mirrored for the handlers, and the detent's depth its lens leans with. */
   const [gate, setGate] = useState<Gate | null>(null);
@@ -1656,28 +1646,14 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
       : wheelAct(e, px, plot.w);
     if (!act) return;
     const before = time.spacing;
-    let zoom = "pan" in act ? 1 : act.zoom;
-    // ⌥ zooms on this timeframe up to the scale's own clamps: no detent, no burst, no switch.
-    if (e.altKey && !("pan" in act)) {
+    const zoom = "pan" in act ? 1 : act.zoom;
+    // A bare zoom stays on this timeframe up to the scale's own clamps: no detent, no burst, no switch. ⌥ zooms across timeframes.
+    if (!e.altKey && !("pan" in act)) {
       wheelBurst.cancel();
       time.zoom(zoom, act.at);
       cameraMove(true, true);
       if (switched.current) return autoZoom.current(act.at);
       return gateRest();
-    }
-    // The detent: a step toward the edge, inside its zone, held back by the depth; past the edge the push runs free.
-    const near = "pan" in act || switched.current ? null : nearSwitch(wheelBurst.spacing ?? before);
-    if (near && !near.over && (near.coarser ? zoom < 1 : zoom > 1)) zoom **= 1 - DETENT_HOLD * near.depth;
-    if (!("pan" in act) && !switched.current) {
-      const base = wheelBurst.spacing ?? before;
-      if (wheelBurst.spacing === null) {
-        burstFree.current = nearSwitch(before) !== null;
-        burstBegan.current = before;
-      }
-      // An edge with no rung past it, or auto off, holds nothing.
-      const [min, max] = [look.auto_min_px, look.auto_max_px];
-      const [lo, hi] = [nearSwitch(min * (1 - 1e-9)) ? min : 0, nearSwitch(max * (1 + 1e-9)) ? max : Infinity];
-      zoom = holdAtEdge(base, zoom, lo, hi, burstFree.current);
     }
     if ("pan" in act) time.scroll(act.pan);
     else time.zoom(zoom, act.at);
@@ -1686,7 +1662,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     // A switch in flight takes each step's anchor at once; else the switch waits for the burst's rest.
     if (switched.current) return autoZoom.current(act.at);
     wheelBurst.step(before, zoom, time.spacing, act.at);
-    gateAt(holdsTimeframe(burstBegan.current, look.auto_min_px, look.auto_max_px) ? null : nearSwitch(wheelBurst.spacing ?? time.spacing));
+    gateAt(nearSwitch(wheelBurst.spacing ?? time.spacing));
   };
   useEffect(() => {
     const box = overlay.current;

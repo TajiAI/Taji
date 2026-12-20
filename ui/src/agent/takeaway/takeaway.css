@@ -1,10 +1,10 @@
-/* The takeaway card: anchored to the chart card's foot, 8 px over where the orb's row ends, or over the composer while it
-   shows; over the prompt (19–20) and the rings and connectors (21), under the voice dock and popups. Docked center, left or right by `dockOf`. */
+/* The takeaway card: anchored to the chart card's foot, 8 px over where the orb's row ends, or 8 px over the composer's
+   top (`--composer`, with whatever rows it holds over its box) while it shows; over the prompt (19–20) and the rings and connectors (21), under the voice dock and popups. Docked center, left or right by `dockOf`. */
 .ta{position:fixed;position-anchor:--chart-card;z-index:22;box-sizing:border-box;width:420px;max-height:360px;overflow-y:auto;
-  --ta-over:calc(var(--prompt-orb-row) - var(--frame-gap));bottom:calc(anchor(bottom) + var(--ta-over) + 8px);
+  --ta-foot:calc(anchor(bottom) + var(--prompt-orb-row) - var(--frame-gap));bottom:calc(var(--ta-foot) + 8px);
   padding:var(--sp-12) var(--sp-16) var(--sp-16);border-radius:var(--r-glass);background:var(--composer);box-shadow:var(--glass-shadow);
   color:var(--ink);font-size:var(--fs-page-line);line-height:1.5;font-variant-numeric:tabular-nums}
-:root:has(.fr-center>.prompt:not([data-hide])) .ta{--ta-over:var(--prompt-h)}
+:root:has(.fr-center>.prompt:not([data-hide])) .ta{--ta-foot:anchor(--composer top)}
 .ta[data-dock="center"]{left:anchor(center);translate:-50% 0}
 .ta[data-dock="left"]{left:calc(anchor(left) + 6px)}
 .ta[data-dock="right"]{right:calc(anchor(right) + 6px)}

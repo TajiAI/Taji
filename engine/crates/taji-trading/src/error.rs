@@ -264,6 +264,7 @@ impl From<VendorError> for TradingError {
             VendorError::PlanRefused(why) => Self::PlanRefused(why),
             VendorError::NoContinuous(why) => Self::NoContinuous(why),
             VendorError::Vendor(why) => Self::Vendor(why),
+            e @ VendorError::SignIn(_) => Self::Vendor(e.to_string()),
             VendorError::NotListed { provider, symbol } => Self::NotListed { provider, symbol },
             VendorError::RateLimited { retry_after_ms } => Self::RateLimited { retry_after_ms },
             VendorError::RateLimitedPart {

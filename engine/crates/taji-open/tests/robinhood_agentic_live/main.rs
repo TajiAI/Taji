@@ -4,7 +4,8 @@
 //! person at the browser for the one sign-in (`signed_in`, the kernel's own
 //! OAuth code, which is why this suite sits beside the kernel and not in the
 //! plugin); its tokens are held in memory only, never in a file. Without the
-//! flag a test prints SKIP. Reads only.
+//! flag a test prints SKIP. Reads only, but `x1_list_write`, which creates one
+//! watchlist no MCP tool can delete.
 
 mod signed_in;
 
@@ -13,9 +14,13 @@ use std::collections::BTreeSet;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
+use serde_json::Value;
+use std::time::Instant;
 use taji_brokerage::{EquitySession, HistoricalData, Subject};
+use taji_robinhood::mcp::calls::{WatchlistChange, WatchlistCreate, WatchlistItems};
 use taji_robinhood::mcp::history::RhAgenticBars;
-use taji_robinhood::mcp::{HistoricalsRequest, Interval};
+use taji_robinhood::mcp::session::Lane;
+use taji_robinhood::mcp::{AgentCall, DataCall, HistoricalsRequest, Interval, McpError, One};
 use taji_types::{Adjustment, Timeframe};
 
 fn bars() -> Option<RhAgenticBars> {
@@ -258,4 +263,140 @@ async fn a_live_batch_accounts_for_every_symbol_it_asked_about() {
         "{synthesized} of {total} live daily RTH bars were synthesized gap-fill"
     );
     taji_live::cell("robinhood", "equity", "batch_accounts", "PASS");
+}
+
+/// [`report`] of a write on the lane, which may also turn it away unsent.
+fn report_lane(step: &str, took: std::time::Duration, answer: &Result<Value, Lane>) {
+    match answer {
+        Ok(v) => report(step, took, Ok(v)),
+        Err(Lane::Mcp(e)) => report(step, took, Err(e)),
+        Err(e) => taji_live::note(&format!("X1 {step} LANE {}ms {e:?}", took.as_millis())),
+    }
+}
+
+/// Field names of `v`, objects joined by `.` and arrays entered at their first element: no values.
+fn shape(v: &Value, at: &str, out: &mut Vec<String>) {
+    match v {
+        Value::Object(map) => {
+            for (k, v) in map {
+                shape(v, &format!("{at}.{k}"), out);
+            }
+        }
+        Value::Array(rows) => {
+            out.push(format!("{at}[{}]", rows.len()));
+            if let Some(first) = rows.first() {
+                shape(first, &format!("{at}[]"), out);
+            }
+        }
+        _ => out.push(at.to_string()),
+    }
+}
+
+/// The first string under a key named `id` or `list_id`, at any depth.
+fn list_id(v: &Value) -> Option<String> {
+    match v {
+        Value::Object(map) => ["id", "list_id"]
+            .iter()
+            .find_map(|k| map.get(*k).and_then(Value::as_str).map(str::to_string))
+            .or_else(|| map.values().find_map(list_id)),
+        Value::Array(rows) => rows.iter().find_map(list_id),
+        _ => None,
+    }
+}
+
+/// The length of the first array found, the item count of a list read.
+fn first_len(v: &Value) -> Option<usize> {
+    match v {
+        Value::Array(rows) => Some(rows.len()),
+        Value::Object(map) => map.values().find_map(first_len),
+        _ => None,
+    }
+}
+
+/// One timed call, written as a line a person pastes into `research/`: shape and
+/// latency only, and on a refusal its class and the vendor's throttle text.
+fn report(step: &str, took: std::time::Duration, answer: Result<&Value, &McpError>) {
+    let ms = took.as_millis();
+    match answer {
+        Ok(v) => {
+            let mut fields = Vec::new();
+            shape(v, "", &mut fields);
+            taji_live::note(&format!("X1 {step} ok {ms}ms fields {}", fields.join(" ")));
+        }
+        Err(McpError::RateLimited(text)) => {
+            taji_live::note(&format!("X1 {step} THROTTLED {ms}ms {text}"));
+        }
+        Err(McpError::Budget(held)) => {
+            taji_live::note(&format!("X1 {step} BUDGET {ms}ms {held:?}"))
+        }
+        Err(e) => {
+            let class = format!("{e:?}");
+            let class = class.split(['(', ' ', '{']).next().unwrap_or("error");
+            taji_live::note(&format!("X1 {step} FAILED {ms}ms {class}"));
+        }
+    }
+}
+
+fn spend_line(label: &str, session: &taji_robinhood::mcp::McpSession) {
+    for s in session.spend() {
+        taji_live::note(&format!(
+            "X1 spend {label} {} used {} quota {:?} debt {} window {}s",
+            s.name,
+            s.used,
+            s.quota,
+            s.debt,
+            s.window.as_secs()
+        ));
+    }
+}
+
+/// Experiment 1: what one list write costs, on the lane Taji's list writes take,
+/// with every budget, `rh-agentic-lists` among them, after each step. Creates one watchlist named "Taji X1" and
+/// adds three equities to it; no MCP tool deletes it, so it is removed by hand;
+/// hence no `vendor_live.sh` leg.
+/// Run once: `TAJI_LIVE_SIGNIN=1 cargo test -p taji-open --test
+/// robinhood_agentic_live x1_list_write -- --ignored --test-threads=1`.
+#[tokio::test]
+#[ignore = "writes: creates one Robinhood watchlist that no MCP tool deletes"]
+async fn x1_list_write() {
+    let Some(session) = signed_in::session() else {
+        taji_live::cell(
+            "robinhood",
+            "equity",
+            "x1_list_write",
+            "SKIP no_credentials",
+        );
+        return;
+    };
+    spend_line("before", &session);
+
+    let t = Instant::now();
+    let created = session
+        .background(AgentCall::WatchlistCreate(
+            WatchlistCreate::new("Taji X1").expect("a name"),
+        ))
+        .await;
+    report_lane("create_watchlist", t.elapsed(), &created);
+    let id = created.as_ref().ok().and_then(list_id);
+    taji_live::note(&format!("X1 list id {id:?}"));
+    spend_line("after_create", &session);
+
+    if let Some(id) = id {
+        let symbols = ["AAPL", "MSFT", "SPY"].map(str::to_string).to_vec();
+        let change = WatchlistChange::new(&id, WatchlistItems::Symbols(symbols)).expect("items");
+        let t = Instant::now();
+        let added = session.background(AgentCall::WatchlistAdd(change)).await;
+        report_lane("add_to_watchlist", t.elapsed(), &added);
+        spend_line("after_add", &session);
+
+        let t = Instant::now();
+        let items = session.read(DataCall::WatchlistItems(One::list(&id))).await;
+        report("get_watchlist_items", t.elapsed(), items.as_ref());
+        if let Ok(v) = &items {
+            taji_live::note(&format!("X1 items count {:?}", first_len(v)));
+        }
+        spend_line("after_read", &session);
+    }
+    assert!(created.is_ok(), "create_watchlist was refused");
+    taji_live::cell("robinhood", "equity", "x1_list_write", "PASS");
 }

@@ -36,13 +36,11 @@ use data::{DataMessage, UserEvent};
 type Ceremony = (String, CeremonyWork);
 type CeremonyWork = std::pin::Pin<Box<dyn std::future::Future<Output = CeremonyOutcome> + Send>>;
 
-/// A live link held while the device proves the person is there: what
-/// `link_ceremony` begins once the proof lands.
+/// A live link held while the device proves the person is there: the verb
+/// `link_ceremony` begins once the proof lands, and the record it links.
 struct Proving {
     record: String,
-    work: CeremonyWork,
-    url: Option<String>,
-    bound: Duration,
+    verb: LinkVerb,
 }
 
 /// Wall clock in Unix seconds.
@@ -753,13 +751,19 @@ fn floor_gap() -> Option<crate::wire::FloorGap> {
 /// (`network`), with this binary as its canary (`taji __canary`), which reads
 /// itself to start. Run on its own thread and runtime: a source's first worker
 /// asks from inside the kernel's, and a quit shutting that one down would
-/// stop the gate's timers and reads while the worker waits here.
-fn canary_gate(state_dir: &std::path::Path, network: bool) -> taji_host::Gate {
+/// stop the gate's timers and reads while the worker waits here. `entered`
+/// is called on that thread as it begins.
+fn canary_gate(
+    state_dir: &std::path::Path,
+    network: bool,
+    entered: impl FnOnce() + Send,
+) -> taji_host::Gate {
     let exe = std::env::current_exe().map_err(|e| format!("no sandbox: this binary: {e}"))?;
     let canary = [exe.to_string_lossy().into_owned(), "__canary".into()];
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
+                entered();
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -933,6 +937,7 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
     // Taji home before the wire serves; a lay means the agents Taji is
     // connected to hold an older skill, re-copied once the platforms are listed.
     // Then what an install set aside, removed.
+    crate::boot::step(crate::boot::Step::Laying);
     let laid = crate::resources::lay_bundled();
     crate::resources::sweep_set_aside();
 
@@ -995,7 +1000,9 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
     let gate = {
         let state_dir = state_dir.clone();
         let kept: std::sync::Arc<[taji_host::sandbox::Kept; 2]> = std::sync::Arc::default();
-        move |network: bool| kept[usize::from(network)].get(|| canary_gate(&state_dir, network))
+        move |network: bool| {
+            kept[usize::from(network)].get(|| canary_gate(&state_dir, network, || {}))
+        }
     };
     registry.workers(std::sync::Arc::new(crate::python::Workers::new(
         python.clone(),
@@ -1163,6 +1170,7 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
     // The trading root, on the sim arm, at boot. Both
     // the sim arm needs nothing external. A snapshot boot
     // (`TAJI_SNAPSHOT`) skips it: a recording is read, never traded from.
+    crate::boot::step(crate::boot::Step::Trading);
     let trading = if snapshot_dir.is_some() {
         log::info!("snapshot boot: no arm");
         crate::trading::TradingState::inert()
@@ -1489,6 +1497,8 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
     let studies = crate::study::runs::Runs::framing(changes.clone());
     let recorder =
         crate::recorder::Recorder::new(taji_types::clock::now(), recorded, changes.clone());
+    let loop_watch = telemetry::LoopWatch::default();
+    loop_watch.watch();
     let mut app = App {
         native,
         events: events_log,
@@ -1572,6 +1582,7 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
         link_wakes: (Instant::now(), 0),
         held: crate::wire::Held::default(),
         studies,
+        loop_watch,
     };
 
     app.indicators.set_subscriber(app.pipeline.subscriber());
@@ -2159,6 +2170,8 @@ struct App {
     held: crate::wire::Held<std::sync::mpsc::SyncSender<crate::wire::Reply>>,
     /// Every study run since boot, with its progress.
     studies: crate::study::runs::Runs,
+    /// The step this loop is in, for the watchdog `app` starts.
+    loop_watch: telemetry::LoopWatch,
 }
 
 impl App {
@@ -2364,23 +2377,69 @@ impl App {
     /// A ceremony verb: take the lock, run the ceremony bounded, and answer the
     /// pending reply the connection thread blocks on until the commit sends
     /// the verdict. A refusal before the ceremony is the answer at once. A
-    /// live `venue/{link,oauth,start}` on a vault with a device slot asks the device
-    /// first ([`Self::link_proven`]), so every caller, the window, an approved
-    /// agent and `taji link`, meets the same proof.
+    /// live `venue/{link,oauth,start}` on a vault with a device slot asks the
+    /// device before the ceremony begins ([`Self::link_proven`]), so no port is
+    /// bound and no certificate trusted ahead of the prompt (I-274), and every
+    /// caller, the window, an approved agent and `taji link`, meets the same proof.
     fn link_ceremony(&mut self, verb: LinkVerb) -> crate::wire::Reply {
-        use crate::entitlements::linking::{PROBE, SIGN_IN};
-        let live = match &verb {
-            LinkVerb::Venue { env, .. } => *env == taji_trading::Env::Live,
-            // One sign-in can list live accounts beside paper ones under one
-            // record, so any live record makes it live.
-            LinkVerb::VenueOauth { venue, .. } | LinkVerb::VenueStart { venue } => {
-                (taji_trading::venues::facts(*venue).records)
-                    .iter()
-                    .any(|(env, _)| *env == taji_trading::Env::Live)
-            }
-            _ => false,
+        // One sign-in can list live accounts beside paper ones under one
+        // record, so any live record makes it live.
+        let holds_live = |venue: Venue| {
+            (taji_trading::venues::facts(venue).records)
+                .iter()
+                .any(|(env, _)| *env == taji_trading::Env::Live)
         };
-        let started = match verb {
+        let live = match &verb {
+            LinkVerb::Venue { venue, env, .. } if *env == taji_trading::Env::Live => Some((
+                taji_trading::config::key_record(*env, *venue).unwrap_or(venue.wire()),
+                "venue/link",
+            )),
+            LinkVerb::VenueOauth { venue, .. } if holds_live(*venue) => {
+                Some((venue.wire(), "venue/oauth"))
+            }
+            LinkVerb::VenueStart { venue } if holds_live(*venue) => {
+                Some((venue.wire(), "venue/start"))
+            }
+            _ => None,
+        };
+        // A closed vault is refused by the ceremony's start, before any prompt.
+        if let Some((record, name)) = live
+            && vault::state() == VaultState::Unlocked
+            && vault::device_at(&vault::dir())
+        {
+            let derive = crate::entitlements::vault::Derive::ProveDevice;
+            return match self.derive_off_loop(name, derive, crate::entitlements::vault::Derive::run)
+            {
+                Ok(pending) => {
+                    self.proving = Some(Proving {
+                        record: record.to_string(),
+                        verb,
+                    });
+                    crate::wire::Reply::later(pending)
+                }
+                Err(refused) => refused,
+            };
+        }
+        let (name, (record, work), url, bound) = match self.start_ceremony(verb) {
+            Ok(started) => started,
+            Err(code) => return crate::wire::Reply::refusal(code, code),
+        };
+        let pending = match self.linking.begin(name, &record, url.clone()) {
+            Ok(pending) => pending,
+            Err(_) => return self.linking.refusal().expect("the lock is held"),
+        };
+        self.run_ceremony(work, url, bound);
+        crate::wire::Reply::later(pending)
+    }
+
+    /// `verb`'s ceremony begun: its verb name, record and work, the URL it
+    /// opens and its bound. A sign-in's port is bound here.
+    fn start_ceremony(
+        &self,
+        verb: LinkVerb,
+    ) -> Result<(&'static str, Ceremony, Option<String>, Duration), Code> {
+        use crate::entitlements::linking::{PROBE, SIGN_IN};
+        match verb {
             LinkVerb::Venue { venue, env, typed } => {
                 let auth = self.plugins.vendors().auth(venue.wire());
                 Self::link_venue(venue, env, typed, auth)
@@ -2416,49 +2475,18 @@ impl App {
                     .map(|work| ("venue/redetect", work, None, PROBE))
             }
             other => unreachable!("not a ceremony: {other:?}"),
-        };
-        let (name, (record, work), url, bound) = match started {
-            Ok(started) => started,
-            Err(code) => return crate::wire::Reply::refusal(code, code),
-        };
-        if live && vault::device_at(&vault::dir()) {
-            let derive = crate::entitlements::vault::Derive::ProveDevice;
-            return match self.derive_off_loop(name, derive, crate::entitlements::vault::Derive::run)
-            {
-                Ok(pending) => {
-                    self.proving = Some(Proving {
-                        record,
-                        work,
-                        url,
-                        bound,
-                    });
-                    crate::wire::Reply::later(pending)
-                }
-                Err(refused) => refused,
-            };
         }
-        let pending = match self.linking.begin(name, &record, url.clone()) {
-            Ok(pending) => pending,
-            Err(_) => return self.linking.refusal().expect("the lock is held"),
-        };
-        self.run_ceremony(work, url, bound);
-        crate::wire::Reply::later(pending)
     }
 
-    /// A live link's device proof landed: its link begins on the caller the
-    /// proof held, its bound counted from now. Refused, or the vault closed
-    /// while the device asked, nothing is dialed or sealed.
+    /// A live link's device proof landed: its ceremony begins on the caller
+    /// the proof held, its bound counted from now. Refused, or the vault
+    /// closed while the device asked, nothing is begun, dialed or sealed.
     fn link_proven(
         &mut self,
         held: crate::entitlements::linking::Deriving,
         proven: Result<(), Code>,
     ) {
-        let Proving {
-            record,
-            work,
-            url,
-            bound,
-        } = self.proving.take().expect("a proof holds its link");
+        let Proving { record, verb } = self.proving.take().expect("a proof holds its link");
         let refused = match proven {
             Err(code) => Some(code),
             Ok(()) if vault::state() != VaultState::Unlocked => Some(Code::Vault),
@@ -2470,10 +2498,13 @@ impl App {
             return;
         }
         log::info!("link {record}: the device proved");
-        let verb = held.verb;
+        let (name, (record, work), url, bound) = match self.start_ceremony(verb) {
+            Ok(started) => started,
+            Err(code) => return held.answer(crate::wire::Reply::refusal(code, code)),
+        };
         // No link begins while the proof holds the vault slot.
         self.linking
-            .begin_answering(verb, &record, url.clone(), held.into_answer())
+            .begin_answering(name, &record, url.clone(), held.into_answer())
             .expect("no link in flight");
         self.run_ceremony(work, url, bound);
     }
@@ -2499,14 +2530,14 @@ impl App {
     /// device still proves takes the lock to end in it, and the proof that
     /// lands after holds no slot, so lands nothing.
     fn cancel_link(&mut self) -> Result<serde_json::Value, crate::wire::Reply> {
-        if let Some(Proving { record, url, .. }) = self.proving.take() {
+        if let Some(Proving { record, .. }) = self.proving.take() {
             crate::entitlements::device::dismiss();
             let held = self
                 .vaulting
                 .abandon()
                 .expect("a proof holds the vault slot");
             self.linking
-                .begin_answering(held.verb, &record, url, held.into_answer())
+                .begin_answering(held.verb, &record, None, held.into_answer())
                 .expect("no link in flight");
         }
         let record = self.linking.cancel()?;
@@ -2636,7 +2667,8 @@ impl App {
             | LinkVerb::VenueStart { .. }
             | LinkVerb::VenueRedetect
             | LinkVerb::VenueCancel
-            | LinkVerb::DataLink { .. }) => unreachable!("AppVerb::Link answers {other:?}"),
+            | LinkVerb::DataLink { .. }
+            | LinkVerb::DataSignOut { .. }) => unreachable!("AppVerb::Link answers {other:?}"),
             LinkVerb::DataUnlink { provider } => {
                 data_key::delete(provider).map_err(|_| Code::Vault)?;
                 if let Some(hub) = self.trading.plane().held() {
@@ -2787,9 +2819,7 @@ impl App {
             },
             |p| {
                 let hub = self.trading.plane().held();
-                crate::entitlements::link::options_at(&taji_persist::state_dir(), p, |option| {
-                    hub.as_ref().and_then(|hub| hub.option_fares(p, option))
-                })
+                crate::entitlements::link::options_at(&taji_persist::state_dir(), p, hub.as_deref())
             },
         )
     }
@@ -5756,9 +5786,16 @@ impl App {
     /// a wire request's path, a trading wake's held requests answered, else
     /// its variant.
     fn user_event(&mut self, event: UserEvent) {
-        // At the default log nothing is taken per event, not even the clock.
+        let path = match &event {
+            UserEvent::Wire { request, .. } => Some(request.path.as_str()),
+            _ => None,
+        };
+        self.loop_watch
+            .enter(event_kind(&event), path, Instant::now());
+        // At the default log the timing lines take nothing more per event.
         if !telemetry::timing_on() {
             self.handle_event(event);
+            self.loop_watch.leave();
             return;
         }
         let kind = event_kind(&event);
@@ -5769,6 +5806,7 @@ impl App {
         let held = self.held.waiting();
         let started = Instant::now();
         self.handle_event(event);
+        self.loop_watch.leave();
         let spent = started.elapsed();
         if spent <= telemetry::frame() {
             return;
@@ -6020,11 +6058,7 @@ impl App {
                 );
                 let _ = answer.send(reply);
             }
-            UserEvent::DataSwitched => {
-                self.dirty_link();
-                self.resubscribe_chart_panes();
-                self.frame_readiness();
-            }
+            UserEvent::DataSwitched => self.data_switched(),
             UserEvent::StrategyAnswered { answered, answer } => {
                 let tokio = self.tokio_handle.clone();
                 let (reply, applied) = self.trading.strategies_answered(*answered, &tokio);
@@ -6420,7 +6454,9 @@ impl App {
             self.user_event(event);
         }
         let turned = Instant::now();
+        self.loop_watch.enter("turn", None, turned);
         self.turn();
+        self.loop_watch.leave();
         if telemetry::timing_on() {
             log::debug!(
                 target: telemetry::TIMING,
@@ -9669,6 +9705,7 @@ impl App {
                 let trading = self.trading_node();
                 crate::report::write(
                     &taji_persist::state_dir(),
+                    taji_types::clock::system_now(),
                     &ask,
                     desk,
                     &self.linked(),
@@ -9812,6 +9849,52 @@ impl App {
                     changed: crate::wire::Changed::at("link"),
                     tier: None,
                 }))
+            }
+            // The option goes off first, so its source stops what the sign-in serves; the sign-out
+            // can wait on that stop, so it answers off the loop.
+            AppVerb::Link(LinkVerb::DataSignOut { provider, option }) => {
+                let hub = (self.trading.plane().held())
+                    .filter(|hub| hub.option_signed_in(provider, option))
+                    .ok_or_else(|| link_refusal(Code::NotSignedIn))?;
+                let settings = self.settings.ok_or_else(|| {
+                    Reply::refusal(Code::Io, "no settings to switch the option off in")
+                })?;
+                let key = format!("data.{}.{option}", provider.wire());
+                if !settings.keep(&key, serde_json::Value::Bool(false), &self.changes) {
+                    return Err(Reply::refusal(Code::Io, format!("{key} was not kept")));
+                }
+                self.trading.plane().switch_data();
+                self.data_switched();
+                self.changed("link");
+                let (answer, pending) = mpsc::sync_channel(1);
+                let changes = self.changes.clone();
+                let small = self.small.clone();
+                self.tokio_handle.spawn(async move {
+                    let reply = match hub.option_sign_out(provider, option).await {
+                        Ok(()) => {
+                            if let Some(small) = small {
+                                let mut held = small
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                held.link = None;
+                                held.generation += 1;
+                            }
+                            changes.send(taji_trading::ModelEvent::Changed {
+                                path: "link".into(),
+                            });
+                            Reply::of(
+                                200,
+                                &link::DataSignedOut {
+                                    provider: provider.wire().to_string(),
+                                    option,
+                                },
+                            )
+                        }
+                        Err(e) => Reply::refusal(Code::Vendor, e),
+                    };
+                    let _ = answer.send(reply);
+                });
+                Err(Reply::later(pending))
             }
             // The refusal in one word, as a status (`link_refusal`).
             AppVerb::Link(verb) => self.link_verb(verb).map_err(link_refusal),
@@ -10321,6 +10404,14 @@ impl App {
         self.changes.send(taji_trading::ModelEvent::Changed {
             path: "busy".to_string(),
         });
+    }
+
+    /// What a `data.<provider>` switch moves once the hub routes as it says:
+    /// `link`'s memo, the charts' feeds, the readiness frames.
+    fn data_switched(&mut self) {
+        self.dirty_link();
+        self.resubscribe_chart_panes();
+        self.frame_readiness();
     }
 
     /// Frames on `plugins`, `catalog` and the active Desk's layout and
@@ -12560,6 +12651,36 @@ mod link_venue_tests {
         an_oauth_sign_in_the_device_cancels("toy-both", &TOY_BOTH);
     }
 
+    /// The device proves before the sign-in begins (I-274): on a callback port
+    /// already held, a refused proof answers `cancelled`, not `port`, so no
+    /// listener was bound and no certificate trusted ahead of the prompt.
+    #[test]
+    fn a_live_sign_in_asks_the_device_before_it_binds_its_port() {
+        let _vault = Open::with_device();
+        let device = Device::cancelled();
+        let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
+        let mut rig = app_fixture::app(desks);
+        let mut registry = crate::plugin::Registry::default();
+        registry.add(
+            Arc::new(Given("toy-lapses", &TOY_LAPSES)),
+            &rig.app.wake,
+            None,
+        );
+        rig.app.plugins = Arc::new(registry);
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a port");
+        let port = held.local_addr().expect("bound").port();
+        let body = json!({"venue": "toy-lapses", "key": "toy", "secret": "first",
+            "callback": format!("http://localhost:{port}/cb")});
+        let (status, answered) = linked(&mut rig, "oauth", &body);
+        assert_eq!(
+            (status, &answered["error"]),
+            (409, &json!("cancelled")),
+            "{answered}"
+        );
+        assert_eq!(device.asks(), 1);
+        assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
+    }
+
     /// A key venue re-detects on the pair sealed under its first record,
     /// sealing nothing; a Gateway re-detects nothing and is `method` at once.
     #[test]
@@ -12896,6 +13017,7 @@ mod watch_feed_tests {
             windows: HashMap::new(),
         };
         tx.send(TickEvent::Quote(QuoteTick {
+            volume: None,
             symbol: "AAPL".into(),
             class: taji_brokerage::InstrumentClass::Equity,
             provider: taji_alpaca::provider(),
@@ -13170,6 +13292,7 @@ pub(crate) mod app_fixture {
             link_wakes: (Instant::now(), 0),
             held: crate::wire::Held::default(),
             studies,
+            loop_watch: crate::telemetry::LoopWatch::default(),
         };
         // As `run` seats it before any verb, so a plugin's `Native::hub` answers.
         app.native.seat_plane(app.trading.plane());
@@ -13628,10 +13751,10 @@ mod lane_tests {
             let _ = stream.read_to_string(&mut raw);
             let _ = status.send(raw.get(9..12).map(str::to_string));
         });
-        // The request is on its way once counted; misrouted it never is, and
-        // the one pass below leaves it behind the burst.
-        taji_types::testing::until("the request counted", || rig.app.users_pending());
-        std::thread::sleep(Duration::from_millis(20));
+        // Sent on the user lane beside the events' boot read of the link (it
+        // blocks on its answer, so no third); misrouted it never is, and the
+        // one pass below leaves it behind the burst.
+        taji_types::testing::until("both requests sent", || rig.app.wake.users_sent() == 2);
         assert!(rig.app.pass(&rig.events).is_none());
         let status = heard.recv_timeout(app_fixture::HANG);
         assert_eq!(status.ok().flatten().as_deref(), Some("200"));
@@ -18443,6 +18566,182 @@ schema = { type = "object" }
         assert_eq!(reopened.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
+    static SIGN_WINDOW: [taji_plugin::vendor::SourceOption; 1] =
+        [taji_plugin::vendor::SourceOption {
+            key: "window",
+            label: "The window",
+            caption: "Bars from the window.",
+            products: &[],
+        }];
+    static SIGNS_OUT: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+        id: "signs-out-src",
+        options: &SIGN_WINDOW,
+        ..taji_plugin::vendor::Facts::NONE
+    };
+    static KEEPS_NONE: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+        id: "keeps-none-src",
+        options: &SIGN_WINDOW,
+        ..taji_plugin::vendor::Facts::NONE
+    };
+    static ASKED_WRONG: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+        id: "asked-wrong-src",
+        options: &SIGN_WINDOW,
+        ..taji_plugin::vendor::Facts::NONE
+    };
+
+    /// A seated source whose option `window` keeps a sign-in while `kept`; `heard` records each
+    /// switch of the option and each sign-out, in order.
+    struct SignsOut {
+        facts: &'static taji_plugin::vendor::Facts,
+        kept: std::sync::atomic::AtomicBool,
+        heard: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    #[taji_plugin::async_trait]
+    impl taji_plugin::vendor::Source for SignsOut {
+        fn facts(&self) -> &'static taji_plugin::vendor::Facts {
+            self.facts
+        }
+
+        fn seat(&self, _: &taji_plugin::Cx) -> Option<taji_plugin::vendor::Seated> {
+            Some(taji_plugin::vendor::Seated {
+                history: None,
+                live: None,
+                kept: true,
+            })
+        }
+
+        async fn probe(&self, _: &taji_plugin::Cx) -> Option<taji_plugin::vendor::Plan> {
+            None
+        }
+
+        async fn read(
+            &self,
+            _: &taji_plugin::Cx,
+            _: &taji_plugin::vendor::Unit,
+        ) -> Result<Value, taji_plugin::vendor::VendorError> {
+            Err(taji_plugin::vendor::VendorError::Vendor("unused".into()))
+        }
+
+        fn option(&self, _: &taji_plugin::Cx, key: &str, on: bool) {
+            let word = if on { "on" } else { "off" };
+            self.heard.lock().unwrap().push(format!("{key} {word}"));
+        }
+
+        fn option_signed_in(&self, key: &str) -> bool {
+            key == "window" && self.kept.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        async fn option_sign_out(&self, key: &str) -> Result<(), taji_plugin::vendor::VendorError> {
+            self.heard.lock().unwrap().push(format!("{key} signed out"));
+            self.kept.store(false, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    /// A rig holding a hub over a `SignsOut` of `facts`, seated, its option `window` switched on
+    /// in the settings and the hub; what the source hears from then.
+    fn signing_out(
+        facts: &'static taji_plugin::vendor::Facts,
+        kept: bool,
+    ) -> (
+        app_fixture::Rig,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
+        let rig = app_fixture::app(desks);
+        let heard = std::sync::Arc::default();
+        let source = SignsOut {
+            facts,
+            kept: kept.into(),
+            heard: std::sync::Arc::clone(&heard),
+        };
+        let hub = taji_trading::hub::Hub::sourced(
+            Vec::new(),
+            vec![std::sync::Arc::new(source)],
+            rig.app.tokio_handle.clone(),
+            taji_trading::hub::store::Store::temp(),
+        );
+        let p = taji_brokerage::ProviderId::from_wire(facts.id).expect("registered");
+        taji_trading::hub::fake::reseat(&hub, p);
+        rig.app.trading.hold(hub.clone());
+        let settings = rig.app.settings.expect("the rig's settings");
+        assert!(settings.put(&format!("data.{}.window", facts.id), json!(true)));
+        hub.options_on(settings.options_on());
+        heard.lock().unwrap().clear();
+        (rig, heard)
+    }
+
+    fn sign_out(rig: &mut app_fixture::Rig, body: &Value) -> (u16, Value) {
+        let reply = rig
+            .app
+            .answer_wire(&ask("POST", "/verb/link/data/sign_out", body))
+            .settled();
+        let answer: Value = serde_json::from_slice(&reply.body).expect("a JSON body");
+        (reply.status, answer)
+    }
+
+    fn window_on(rig: &app_fixture::Rig, facts: &'static taji_plugin::vendor::Facts) -> bool {
+        let p = taji_brokerage::ProviderId::from_wire(facts.id).expect("registered");
+        (rig.app.settings.expect("the rig's settings").options_on()).contains(&(p, "window"))
+    }
+
+    /// `link/data/sign_out` switches the option off, so its source stops it, and only then has the
+    /// source forget the sign-in: 200 `DataSignedOut`.
+    #[test]
+    fn sign_out_turns_the_option_off_then_signs_out() {
+        let (mut rig, heard) = signing_out(&SIGNS_OUT, true);
+        assert_eq!(
+            sign_out(
+                &mut rig,
+                &json!({"provider": "signs-out-src", "option": "window"})
+            ),
+            (
+                200,
+                json!({"provider": "signs-out-src", "option": "window"})
+            )
+        );
+        assert_eq!(*heard.lock().unwrap(), ["window off", "window signed out"]);
+        assert!(!window_on(&rig, &SIGNS_OUT), "the switch is off");
+    }
+
+    /// An option whose source keeps no sign-in is 409 `not_signed_in`, its switch left on.
+    #[test]
+    fn sign_out_with_nothing_kept_is_409_not_signed_in() {
+        let (mut rig, heard) = signing_out(&KEEPS_NONE, false);
+        let (status, answer) = sign_out(
+            &mut rig,
+            &json!({"provider": "keeps-none-src", "option": "window"}),
+        );
+        assert_eq!(
+            (status, &answer["error"]),
+            (409, &json!("not_signed_in")),
+            "{answer}"
+        );
+        assert!(heard.lock().unwrap().is_empty());
+        assert!(window_on(&rig, &KEEPS_NONE), "the switch stays on");
+    }
+
+    /// An option the provider does not declare, or a word no provider holds, is 400 `bad_ask`,
+    /// nothing changed.
+    #[test]
+    fn sign_out_names_no_option_is_bad_ask() {
+        let (mut rig, heard) = signing_out(&ASKED_WRONG, true);
+        for body in [
+            json!({"provider": "asked-wrong-src", "option": "nope"}),
+            json!({"provider": "no-such-src", "option": "window"}),
+        ] {
+            let (status, answer) = sign_out(&mut rig, &body);
+            assert_eq!(
+                (status, &answer["error"]),
+                (400, &json!("bad_ask")),
+                "{body}: {answer}"
+            );
+        }
+        assert!(heard.lock().unwrap().is_empty());
+        assert!(window_on(&rig, &ASKED_WRONG), "the switch stays on");
+    }
+
     /// A settings switch off the loop and the loop's own changes share the
     /// one counter: no two carry one `seq`, and a receiver hears every one in
     /// stamp order.
@@ -21508,13 +21807,11 @@ mod heavy_canary_gate_tests {
             .build()
             .unwrap();
         let dir = state.path().to_path_buf();
-        let (asking, asked) = std::sync::mpsc::channel();
+        let (entering, entered) = std::sync::mpsc::channel();
         runtime.spawn(async move {
-            asking.send(()).unwrap();
-            let _ = super::canary_gate(&dir, true);
+            let _ = super::canary_gate(&dir, true, move || entering.send(()).unwrap());
         });
-        asked.recv().unwrap();
-        std::thread::sleep(Duration::from_millis(20));
+        entered.recv().unwrap();
         let quit = Instant::now();
         runtime.shutdown_timeout(Duration::from_secs(10));
         assert!(

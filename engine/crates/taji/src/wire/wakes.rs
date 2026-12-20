@@ -451,6 +451,18 @@ impl Wakes {
         });
     }
 
+    /// Whether [`Wakes::start`] seeded the cursors.
+    #[cfg(test)]
+    pub(super) fn seeded(&self) -> bool {
+        self.cursors().boot != 0
+    }
+
+    /// The events folded into a started wake, over every row.
+    #[cfg(test)]
+    pub(super) fn folded(&self) -> u32 {
+        self.ledger().rows.iter().map(|row| row.folded).sum()
+    }
+
     fn handle(self: &Arc<Self>, work: &Work, now: i64) {
         match work {
             Work::Tick => self.tick(now),

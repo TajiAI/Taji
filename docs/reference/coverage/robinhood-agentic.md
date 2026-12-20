@@ -109,7 +109,7 @@ Adapter: built · paper credential record: no · live: yes
 | Data | equity | index | future | option | crypto | future_option | forex |
 |---|---|---|---|---|---|---|---|
 | bars | sent / sent / — | sent / sent / — | — / sent / — | sent / sent / — | — / sent / — | — / — / — | — / — / — |
-| trades | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
+| trades | — / sent / — | — / sent / — | — / — / — | — / — / — | — / sent / — | — / — / — | — / — / — |
 | quotes | — / sent / sent | — / sent / sent | — / — / — | — / sent / sent | — / sent / sent | — / — / — | — / — / — |
 | depth | — / sent / sent | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | chains | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | — / — / — |
@@ -125,7 +125,7 @@ Adapter: built · paper credential record: no · live: yes
 | ownership_stakes | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | executive_comp | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | search | sent / — / — | sent / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — |
-| statistics | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
+| statistics | — / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — |
 | imbalance | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | status | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | instrument | sent / — / — | — / — / — | sent / — / — | — / — / — | sent / — / — | — / — / — | — / — / — |
@@ -160,11 +160,11 @@ Adapter: built · paper credential record: no · live: yes
 | chains live strike_max | — | — | — | — | — | — | — |
 | filings text | — | — | — | — | — | — | — |
 
-- equity: measured plugins/robinhood-agentic/README.md · offered off `the vendor's tools/list` as of 2026-10-31 · cost free · rate_per_min 960 · depth 1h rolling 41 days, 1m rolling 41 days, 30m rolling 41 days, 4h rolling 41 days, 5m rolling 41 days, D since 2000-01-03 · intervals 1m, 5m, 30m, 1h, 4h, D · live_1m true
-- index: measured plugins/robinhood-agentic/README.md · offered off `the vendor's tools/list` as of 2026-10-31 · cost free · rate_per_min 960 · depth 1h not measured, 1m not measured, 30m not measured, 4h not measured, 5m not measured, D since 2000-01-03 · intervals 1m, 5m, 30m, 1h, 4h, D
+- equity: measured plugins/robinhood-agentic/README.md · offered off `the vendor's tools/list` as of 2026-10-31 · trades with Robinhood Legend on · cost free · rate_per_min 960 · depth 1h rolling 41 days, 1m rolling 41 days, 30m rolling 41 days, 4h rolling 41 days, 5m rolling 41 days, D since 2000-01-03 · intervals 1m, 5m, 30m, 1h, 4h, D · live_1m true
+- index: measured plugins/robinhood-agentic/README.md · offered off `the vendor's tools/list` as of 2026-10-31 · trades with Robinhood Legend on · cost free · rate_per_min 960 · depth 1h not measured, 1m not measured, 30m not measured, 4h not measured, 5m not measured, D since 2000-01-03 · intervals 1m, 5m, 30m, 1h, 4h, D
 - future: not measured · offered off `the vendor's tools/list` as of 2026-10-31 · bars with Robinhood Legend on, instrument with Robinhood Legend on · cost free · rate_per_min 960
 - option: not measured · offered off `the vendor's tools/list` as of 2026-10-31 · cost free · rate_per_min 960 · intervals 1m, 5m, 30m, 1h, 4h, D
-- crypto: measured plugins/robinhood-agentic/README.md · offered off `the vendor's tools/list` as of 2026-10-31 · bars with Robinhood Legend on · cost free · rate_per_min 960
+- crypto: measured plugins/robinhood-agentic/README.md · offered off `the vendor's tools/list` as of 2026-10-31 · bars with Robinhood Legend on, trades with Robinhood Legend on · cost free · rate_per_min 960
 - future_option: not measured · offered off `the vendor's tools/list` as of 2026-10-31 · cost free · rate_per_min 960
 - forex: not measured · offered off `the vendor's tools/list` as of 2026-10-31 · cost free · rate_per_min 960
 
@@ -177,7 +177,7 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - equity earnings: report_date, timing, fiscal_year, fiscal_period, eps_estimate, eps_actual, verified
 - equity fundamentals: period_end_date, fiscal_year, fiscal_quarter, value
 - equity instrument: class, tradable, shortable, fractionable, halted
-- equity quotes: bid, ask, last
+- equity quotes: bid, ask, last, volume
 - equity search: provider, name, class
 - index quotes: last
 - index search: provider, name, class
@@ -190,3 +190,4 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - crypto instrument: class, currency, tick_size, quantity_step, min_quantity, tradable, halted
 - crypto quotes: bid, ask
 - crypto search: provider, name, class
+- crypto statistics: open

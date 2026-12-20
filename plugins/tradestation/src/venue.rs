@@ -248,9 +248,13 @@ async fn tradestation_number(
 }
 
 /// A sealed sign-in whose token would not mint: the row reads why, the
-/// vendor's status included, never "no credential".
+/// vendor's status included, never "no credential"; one the token endpoint
+/// refused is [`VendorError::SignIn`].
 fn token_refresh_failed(e: crate::TsError) -> VendorError {
-    VendorError::Config(format!("token refresh failed: {e}"))
+    match e {
+        crate::TsError::SignIn(why) => VendorError::SignIn(why),
+        e => VendorError::Config(format!("token refresh failed: {e}")),
+    }
 }
 
 /// TradeStation's arm, SIM and live, on the one sign-in this device stored:
@@ -958,6 +962,27 @@ mod tests {
             .expect("answered");
         assert_eq!(answer.status(), 307);
         assert!(second.sent().await.is_empty());
+    }
+
+    /// A refresh the token endpoint refuses (a dead refresh token) binds never:
+    /// only a new sign-in repairs it, no timed retry.
+    #[tokio::test]
+    async fn a_refused_sign_in_binds_never() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/oauth/token"))
+            .respond_with(wiremock::ResponseTemplate::new(403).set_body_json(
+                serde_json::json!({"error": "invalid_grant", "error_description": "Unknown or invalid refresh token."}),
+            ))
+            .mount(&server)
+            .await;
+        let mut store = crate::auth::TokenStore::new(crate::test_login("tok-A"), http().unwrap())
+            .with_signin_base(server.uri());
+        let refused = token_refresh_failed(store.refresh().await.unwrap_err());
+        assert!(
+            matches!(BindError::from(refused), BindError::Never(_)),
+            "a refused sign-in is retried"
+        );
     }
 
     /// A sealed sign-in whose token will not mint is not a missing one: the

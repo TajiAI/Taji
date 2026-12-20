@@ -32,7 +32,7 @@ import { TaskCard, type TaskCardState } from "@/components/assistant-ui/elements
 import { PermissionReach } from "@/components/assistant-ui/elements/permission-grant";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
-import { keep, say, setting, useNode, useOverlay, type LinkNode } from "@taji/plugin";
+import { keep, say, setting, useNode, useOverlay, verb, type LinkNode } from "@taji/plugin";
 import { downLine, useLink } from "@taji/kit/state/link";
 import { BidiNote, showBidi } from "@taji/kit/ui/bidi";
 import { AccountFace } from "@taji/kit/book/AccountFace";
@@ -43,7 +43,7 @@ import type { LayoutNode } from "@taji/kit/shell/layout";
 import "./agent.css";
 import "./kit.css";
 import Corner, { fit, type Size } from "@taji/kit/ui/Corner";
-import { type Acts, type Artifact, type CardOrder, type FileDiff, type Mention, type Option, orderWords, type Output, type PlanApproval, type PlanEntry, type Steer, type Subagent, type SubagentState } from "./transcript";
+import { said, type Acts, type Artifact, type CardOrder, type FileDiff, type Mention, type Option, orderWords, type Output, type PlanApproval, type PlanEntry, type Steer, type Subagent, type SubagentState } from "./transcript";
 import { AttachActs, ComposerChips, ComposerEnd, ComposerOver, ComposerTriggers, drawnComposer, MentionChip, panelKeys } from "./composer";
 import Float, { grow } from "@taji/kit/ui/Float";
 import { PopoverPop } from "@taji/kit/ui/Pop";
@@ -513,6 +513,49 @@ function Pick({ agents, error, start }: { agents: Offer[] | null; error: Error |
   );
 }
 
+type SigningIn = Offer & { sign_in: NonNullable<Offer["sign_in"]> };
+const signingIn = (agent: Offer | undefined): SigningIn | null => (agent?.sign_in ? (agent as SigningIn) : null);
+
+/** A start refused for want of a sign-in its CLI opens in the browser (`agent/adapters`' `sign_in`): one act runs it with no
+ *  window (`agent/sign_in`), which opens its page, then opens that page again; the run's landing reads as connected. */
+function SignIn({ agent, start, pick }: { agent: SigningIn; start: () => void; pick: () => void }) {
+  const [refused, setRefused] = useState<string | null>(null);
+  const { name, sign_in: run } = agent;
+  const open = async () => {
+    const { status, body } = await verb("agent/sign_in", { agent: agent.id });
+    setRefused(status === 200 ? null : said(body, status));
+  };
+  const going = run.state === "opening" || run.state === "open";
+  const line =
+    run.state === "landed"
+      ? `${name} is connected.`
+      : run.state === "failed"
+        ? (run.why ?? "The sign-in ended.")
+        : going
+          ? "Finish signing in on the page in your browser. This updates once you have."
+          : `${name} signs in on its own page in your browser.`;
+  return (
+    <>
+      <p className="cp-welcome-t">{run.state === "landed" ? `Signed in to ${name}` : run.state === "failed" ? `${name} did not sign in` : `Sign in to ${name}`}</p>
+      <p className="cp-why" data-eid="agent.signin" data-state={run.state}>
+        {refused ?? line}
+      </p>
+      <div className="acts">
+        {run.state === "landed" ? (
+          <Act variant="safe" eid="agent.signin.start" onClick={start}>
+            Start {name}
+          </Act>
+        ) : (
+          <Act variant="safe" eid="agent.signin.open" disabled={run.state === "opening"} onClick={() => void open()}>
+            {going ? "Open again" : "Open sign-in page"}
+          </Act>
+        )}
+        <Act onClick={pick}>Pick another agent</Act>
+      </div>
+    </>
+  );
+}
+
 /** The desk's chats under the current one's title, the history list on Taji glass: a pick reopens one, New chat starts one. */
 export function Switcher() {
   const { deskId, session, phase, history, showHistory, rowActions } = useChat();
@@ -589,6 +632,7 @@ export default function Agent({
     taskStop,
   } = chatState;
   const keys = panelKeys(chatState);
+  const signIn = phase.at === "failed" && phase.code === "login" ? signingIn(agents?.find((one) => one.id === phase.agent)) : null;
   // On the phone with the link down the composer keeps the words, sending nothing (`Chat.tsx`); its card says why.
   const waits = downLine(useLink(), "A message waits here until your device answers.");
 
@@ -735,7 +779,8 @@ export default function Agent({
                   <p className="cp-why">The first start downloads its adapter, which can take a couple of minutes.</p>
                 </>
               )}
-              {phase.at === "failed" && (
+              {phase.at === "failed" && signIn && <SignIn agent={signIn} start={() => void start(phase.agent)} pick={() => setPhase({ at: "pick" })} />}
+              {phase.at === "failed" && !signIn && (
                 <>
                   <p className="cp-welcome-t">{name(phase.agent)} did not start</p>
                   <p className="cp-why">{phase.why}</p>

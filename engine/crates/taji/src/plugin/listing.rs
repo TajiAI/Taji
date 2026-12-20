@@ -101,6 +101,8 @@ pub struct Plugin {
     pub mark: Option<PluginMark>,
     /// Its manifest's `[card]`; `null` without one.
     pub card: Option<PluginCard>,
+    /// Its manifest's `[details]`; `null` without one.
+    pub details: Option<PluginDetails>,
     pub source: PluginSource,
     /// Who published it, on an installed one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -118,6 +120,8 @@ pub struct Plugin {
     pub written: Option<PluginWrittenRow>,
     /// What you consent to, on a plugin shipped with this build that runs from boot and waits for your consent (`reason` `consent`); once seated on your consent, the consent you gave; `null` on any other.
     pub consent: Option<PluginConsent>,
+    /// What the next launch makes of a plugin compiled into this build whose switch moved since this launch (`plugins/disable`, `plugins/enable`): `false` leaves it out, `true` seats it; `null` on any other.
+    pub relaunch: Option<bool>,
     /// Whether it is opted in to trade live (`plugins/live`): `false` on any plugin not installed from Taji's registry, `null` while Taji's vault is locked.
     pub live: Option<bool>,
     /// Whether it declares `[orders]`, so it may propose strategies and opt in to trade live.
@@ -161,9 +165,9 @@ pub struct Plugin {
     pub ui: Option<PluginUi>,
 }
 
-/// A row of `GET /`'s `plugins`: its plugin row less each pane kind's
-/// `props`, the JSON Schemas `GET /read/plugins` serves, so the root stays an
-/// index the agent can read whole.
+/// A row of `GET /`'s `plugins`: its plugin row less its `details` and each
+/// pane kind's `props`, the JSON Schemas `GET /read/plugins` serves, so the
+/// root stays an index the agent can read whole.
 #[derive(Serialize, JsonSchema)]
 pub struct PluginSummary<'a> {
     /// Its manifest's id.
@@ -199,6 +203,8 @@ pub struct PluginSummary<'a> {
     pub written: Option<&'a PluginWrittenRow>,
     /// What you consent to, on a plugin shipped with this build that waits for your consent; once seated on it, the consent you gave; `null` on any other.
     pub consent: Option<&'a PluginConsent>,
+    /// Its plugin row's `relaunch`.
+    pub relaunch: Option<bool>,
     /// Its plugin row's `live`, read off that row alone.
     pub live: Option<bool>,
     /// Its plugin row's `orders`.
@@ -300,6 +306,7 @@ impl<'a> From<&'a Plugin> for PluginSummary<'a> {
             reason: p.reason.as_deref(),
             written: p.written.as_ref(),
             consent: p.consent.as_ref(),
+            relaunch: p.relaunch,
             live: p.live,
             orders: p.orders,
             sidecars: &p.sidecars,
@@ -401,6 +408,25 @@ pub struct PluginMark {
     pub src: String,
     /// A scale that sits it level with the others; `null` for none.
     pub optical: Option<serde_json::Number>,
+}
+
+/// What a plugin's detail view says and shows of it, as its manifest's
+/// `[details]` says.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct PluginDetails {
+    /// Its description in plain text, never markup, paragraphs split on blank lines.
+    pub text: String,
+    /// Its screenshots; none on a plugin that is not seated or has no package directory.
+    pub shots: Vec<PluginShot>,
+}
+
+/// One screenshot of a plugin.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct PluginShot {
+    /// Its `GET /plugin/<id>/shot/<n>` path, a PNG: no token.
+    pub src: String,
+    /// What it shows.
+    pub caption: String,
 }
 
 /// What a plugin gives and needs, in a few words each, as its manifest's

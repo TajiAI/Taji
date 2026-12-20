@@ -51,10 +51,9 @@
   --ink-off:   #575757;  /* a disabled act's ink (Go to's days and times) */
   --help-disc: #707070;  /* a settings row's ? disc: 3:1 on the menu and its glyph on the disc */
 
-  /* the accent: focus, selection, the picked label, links, Buy. Never status, bar --st-post, which takes it on purpose. One of four the user picks (look.ts stamps
-     data-accent; the rules after :root repoint --accent), none in a hue --up, --down, --money or
-     --delayed holds; gold is the default */
-  --accent-gold: #d8b46a;  --accent-sky: #8ec5e8;  --accent-iris: #8f8cff;  --accent-graphite: #b9bccb;
+  /* the accent, gold: focus, selection, the picked label, links, Buy. Never status, bar --st-post, which takes it on purpose.
+     Sky is the warm pages' accent (warm.css), iris the attention rim's; none in a hue --up, --down, --money or --delayed holds */
+  --accent-gold: #d8b46a;  --accent-sky: #8ec5e8;  --accent-iris: #8f8cff;
   --accent:      var(--accent-gold);
   --on-accent: #141414;  /* a label on an accent fill (liquikit's prominent button): ~7.8:1 on the gold, white is ~2.4:1 */
   /* liquikit's prominent button (base.css) and the conversation's send: the flat accent, lit along its top and ringed inside */
@@ -301,10 +300,6 @@
   --dur-drawer: 420ms;  /* a hidden surface (the dock, the composer) sliding in and out on `drawer` (shell/motion.ts) */
   --dur-dom: 500ms;  --ease-dom: cubic-bezier(0.33, 1, 0.68, 1);  /* the DOM's bars easing to a new length */
 }
-/* The picked accent (gold is :root's) */
-:root:where([data-accent="sky"]){ --accent: var(--accent-sky); }
-:root:where([data-accent="iris"]){ --accent: var(--accent-iris); }
-:root:where([data-accent="graphite"]){ --accent: var(--accent-graphite); }
 /* The dots and chips stop on their own rules (base.css, chart.css); the spinner
    slows rather than stops, so "working" still reads. */
 @media (prefers-reduced-motion: reduce){ :root{ --dur-1:0.01ms; --dur-2:0.01ms; --dur-drawer:0.01ms; --dur-dom:0.01ms; --dur-spin:3s; } }

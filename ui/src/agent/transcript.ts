@@ -182,7 +182,7 @@ export const EMPTY: Transcript = { items: [], busy: false };
 export type Phase =
   | { at: "pick" }
   | { at: "starting"; agent: string }
-  | { at: "failed"; agent: string; why: string }
+  | { at: "failed"; agent: string; why: string; code: string | null }
   | { at: "live"; agent: string; session: string; edit: string | null; images: boolean; config: Config };
 
 /** `agent/start`'s 200 body, which a `moved` frame carries too. */

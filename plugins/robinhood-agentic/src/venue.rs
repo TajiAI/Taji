@@ -136,17 +136,18 @@ async fn arm(
 ///
 /// # Errors
 /// `Config` when the venue lists none the row names; a failed listing is a
-/// rate limit with its wait, else its own class in its words.
+/// refused sign-in, a rate limit with its wait, else its own class in its words.
 pub async fn account(
     session: &crate::mcp::McpSession,
     owns: Owns<'_>,
     tail: &str,
 ) -> Result<crate::mcp::AgenticAccount, VendorError> {
-    let listed = session.accounts().await.map_err(|e| {
-        e.rate_limited().map_or_else(
+    let listed = session.accounts().await.map_err(|e| match e {
+        crate::mcp::McpError::Auth(why) => VendorError::SignIn(why),
+        e => e.rate_limited().map_or_else(
             || VendorError::Vendor(format!("the account listing failed: {e}")),
             vendor_error,
-        )
+        ),
     })?;
     if listed.is_empty() {
         return Err(VendorError::Config("the venue listed no accounts".into()));
@@ -173,7 +174,28 @@ mod tests {
             .await
             .expect_err("the sign-in is refused")
             .to_string();
-        assert!(why.contains("auth: "), "{why}");
+        assert!(why.contains("auth failed: "), "{why}");
         assert!(!why.contains("listed no accounts"), "{why}");
+    }
+
+    /// A sign-in the venue refuses at bind binds never: only a new sign-in repairs it, no timed retry.
+    #[tokio::test]
+    async fn a_refused_sign_in_binds_never() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        let session = crate::mcp::session::tests::session_at(&server);
+        let refused = super::account(&session, &|_| true, "0001")
+            .await
+            .expect_err("the sign-in is refused");
+        assert!(
+            matches!(
+                taji_plugin::vendor::BindError::from(refused),
+                taji_plugin::vendor::BindError::Never(_)
+            ),
+            "a refused sign-in is retried"
+        );
     }
 }

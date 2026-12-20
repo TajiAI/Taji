@@ -1,22 +1,35 @@
 //! The Robinhood plugin's Legend window: one task ([`run`]) owns Taji's Chrome, the `window` sidecar on
 //! `<state dir>/robinhood-window/profile`, from [`Shared::start`] to [`Shared::stop`]: while the hub reads the
 //! provider. It waits for the user's own sign-in, turns the tap
-//! on, brings Taji's Legend layout and its one 1m chart to the front, steers that chart to the bars symbol the seated
+//! on, brings Taji's Legend layout and its one 1m chart to the front, adds the layout's two watchlist widgets after the
+//! chart, each on one of Taji's lists, steers that chart to the bars symbol the seated
 //! stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`, which the option's
-//! state reports, and lapses the stream; each change of ready is told to the source, which seats its plan. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
-//! the page again, or a new Chrome; a layout cap waits for Reopen alone, and Reopen while signed out brings the
-//! shown window to the front.
+//! state reports, and lapses the stream; each change of ready is told to the source, which seats its plan. Hidden while
+//! ready, it streams on and refuses only asks for a symbol it does not hold. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
+//! the page again, or a new Chrome; ten steer-backs within 30 minutes wait for Reopen alone, a sign-out waits in the
+//! shown window, and Reopen while signed out brings it to the front. An md socket silent 120 s while ready reloads the
+//! page once, and 60 s more is not ready. Steers past 20 a minute or 1000 a day are refused,
+//! as hidden is, until the first counted ages out. A dialog still open a tick after one Escape shows the window once and
+//! waits for Reopen; a window moved off its parked place is parked again. Each ready tick also places the held trades
+//! and quote symbols on Taji's lists ([`Rows`]): what the page draws is served, what it cannot is refused, and the
+//! health note says why.
 
 pub(crate) mod cdp;
 pub(crate) mod dxlink;
 pub(crate) mod legend;
+pub(crate) mod lists;
+pub(crate) mod live_set;
 pub(crate) mod refusals;
+mod steer;
 pub(crate) mod stream;
 pub(crate) mod tap;
 
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod ready_tests;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,23 +38,32 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use taji_plugin::BoxFuture;
-use taji_plugin::launch::{Refused, Run, Sidecar};
+use taji_plugin::launch::{Refused, Run, Sidecar, Stdin};
+use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
 use taji_plugin::vendor::{DownState, Downed};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
 
+use crate::mcp::McpSession;
+use crate::mcp::calls::{
+    AgentCall, DataCall, LegendChartSettings, LegendInterval, McpError, data_of, rows_of,
+};
+use crate::mcp::session::Lane;
 use cdp::{Cdp, CdpError, Event, Method};
+use dxlink::Kind;
 use legend::{Miss, Page};
+use lists::{Applied, Lists};
+use live_set::{Item, LiveSet, Widget, Write};
+use refusals::{Blocked, Refusals};
 use stream::{Control, WindowEnd, WindowStream, locked};
-use tap::{At, Out, Tap, at};
+use tap::{At, Out, Subscribed, Tap, at};
 
 const LEGEND: &str = "https://robinhood.com/legend";
 /// Off every screen, never minimized (handbook §2).
 const PARKED: (i64, i64, i64, i64) = (100_000, 100_000, 2400, 1400);
 const SHOWN: (i64, i64, i64, i64) = (80, 80, 1280, 900);
 const SIGN_IN: Duration = Duration::from_secs(20);
-const LAYOUTS: Duration = Duration::from_secs(20);
 const FRONT: Duration = Duration::from_secs(15);
 const NEW_LAYOUT: Duration = Duration::from_secs(10);
 const SEEN: Duration = Duration::from_secs(30);
@@ -49,6 +71,9 @@ const READY_TICK: Duration = Duration::from_secs(5);
 const STEER_GAP: Duration = Duration::from_secs(3);
 const CONFIRM: Duration = Duration::from_secs(6);
 const MISSES: u32 = 3;
+/// No md frame this long while ready reloads the page once; this much more is not ready.
+const SILENCE: Duration = Duration::from_secs(120);
+const SILENCE_AFTER_RELOAD: Duration = Duration::from_secs(60);
 /// Each retry's wait, the last repeated.
 const WAITS: [Duration; 4] = [
     Duration::from_secs(5),
@@ -58,6 +83,12 @@ const WAITS: [Duration; 4] = [
 ];
 /// A life ready this long resets the waits.
 const STEADY: Duration = Duration::from_secs(600);
+/// The rows a full-height watchlist widget draws (E19).
+const ROWS: usize = 33;
+/// A failed read-back waits this long before the next.
+const READ_RETRY_MS: u64 = 60_000;
+/// A served quote's row arrives at least this often, or its symbol goes back to the poll.
+const FRESH_MS: u64 = 30_000;
 /// The DevTools port is picked once per install from here: below macOS's (49152) and Linux's (32768) ephemeral ports.
 const PORTS: std::ops::Range<u16> = 10_000..32_768;
 
@@ -69,6 +100,9 @@ enum Health {
     Hidden,
     LayoutMissing,
     LayoutCap,
+    Silent,
+    SteeredBack,
+    NeedsYou,
     Drift(String),
     /// With the supervisor's words when it refused the start.
     Closed(Option<String>),
@@ -83,6 +117,9 @@ impl Health {
             Health::Hidden => "hidden",
             Health::LayoutMissing => "layout missing",
             Health::LayoutCap => "layout cap",
+            Health::Silent => "silent",
+            Health::SteeredBack => "steered back",
+            Health::NeedsYou => "needs you",
             Health::Drift(_) => "drift",
             Health::Closed(_) => "closed",
             Health::Ready => "ready",
@@ -95,7 +132,16 @@ impl Health {
             Health::SignedOut => "Sign in to Robinhood in Taji's Chrome window".into(),
             Health::Hidden => "Robinhood's window is hidden, so Taji cannot switch symbols".into(),
             Health::LayoutMissing => "Taji's Robinhood Legend layout is not in front".into(),
-            Health::LayoutCap => "Robinhood Legend holds 8 layouts: delete one, then reopen".into(),
+            Health::LayoutCap => "Robinhood Legend holds 8 layouts: delete one; Taji will retry".into(),
+            Health::Silent => "Robinhood Legend's market data went silent".into(),
+            Health::SteeredBack => {
+                "Taji steered Robinhood Legend's chart back 10 times in 30 minutes and stopped: reopen to steer again"
+                    .into()
+            }
+            Health::NeedsYou => {
+                "A dialog in Robinhood Legend did not close on Escape: close it in Taji's Chrome window, then reopen"
+                    .into()
+            }
             Health::Drift(why) => format!("Robinhood Legend changed: {why}"),
             Health::Closed(None) => "Robinhood's window closed".into(),
             Health::Closed(Some(words)) => format!("Robinhood's window closed: {words}"),
@@ -108,7 +154,7 @@ impl Health {
         let state = match self {
             Health::Starting => DownState::Starting,
             Health::SignedOut => DownState::SignIn,
-            Health::LayoutCap => DownState::Stopped,
+            Health::SteeredBack | Health::NeedsYou => DownState::Stopped,
             _ => DownState::Retrying,
         };
         Some(Downed {
@@ -163,6 +209,8 @@ pub(crate) struct Shared {
     reopen: Notify,
     /// Reopen while signed out: the shown window to the front.
     front: Notify,
+    /// The helpers started and not yet exited: each closes its Chrome before it exits, so none alive is no Chrome.
+    helpers: watch::Sender<usize>,
     /// The running task; `None` while stopped. Held across each write of `down`, so a write by a task being aborted
     /// cannot land after [`Shared::stop`] cleared it.
     task: Mutex<Option<AbortHandle>>,
@@ -172,6 +220,18 @@ pub(crate) struct Shared {
     ready: Mutex<Option<Ready>>,
     /// The state last set and since when, so each change is logged once.
     health: Mutex<Option<(Health, Instant)>>,
+    /// Where the stream's holds and what blocks a steer are written: [`refusals::REFUSALS`], a test's own.
+    refusals: &'static refusals::Refusals,
+    /// The steers spent, over every life.
+    budget: Mutex<steer::Budget>,
+    /// The steer-backs since the last Reopen.
+    backs: Mutex<steer::Backs>,
+    /// The seated login's session, which writes Taji's lists.
+    mcp: Mutex<Weak<McpSession>>,
+    /// The same session as Legend's layouts are read and its chart set through; a test's own.
+    legend: Mutex<Weak<dyn LegendMcp>>,
+    /// The ready window's health sentence: what keeps Taji's lists from carrying every held symbol.
+    note: Mutex<Option<String>>,
 }
 
 impl Shared {
@@ -187,11 +247,25 @@ impl Shared {
             shown: Mutex::default(),
             reopen: Notify::new(),
             front: Notify::new(),
+            helpers: watch::Sender::new(0),
             task: Mutex::default(),
             moved: Mutex::default(),
             ready: Mutex::default(),
             health: Mutex::default(),
+            refusals: &refusals::REFUSALS,
+            budget: Mutex::default(),
+            backs: Mutex::default(),
+            mcp: Mutex::default(),
+            legend: Mutex::new(Weak::<McpSession>::new()),
+            note: Mutex::default(),
         }
+    }
+
+    /// The session Taji's lists are written through, the seat's own.
+    pub(crate) fn mcp(&self, session: &Arc<McpSession>) {
+        *locked(&self.mcp) = Arc::downgrade(session);
+        let legend: Arc<dyn LegendMcp> = session.clone();
+        *locked(&self.legend) = Arc::downgrade(&legend);
     }
 
     /// A window stream's end of the task.
@@ -199,7 +273,7 @@ impl Shared {
         WindowEnd {
             orders: self.orders.clone(),
             down: self.down.clone(),
-            refusals: &refusals::REFUSALS,
+            refusals: self.refusals,
         }
     }
 
@@ -210,6 +284,49 @@ impl Shared {
             && !Arc::ptr_eq(&old, stream)
         {
             old.lapse();
+        }
+    }
+
+    /// Whether Chrome's profile for the window exists, which holds Robinhood's sign-in.
+    pub(crate) fn signed_in(&self) -> bool {
+        self.dir.join("profile").exists()
+    }
+
+    /// Removes the profile once the window's task has ended and every helper it started has exited, its Chrome closed
+    /// with it; an error, removing nothing, if either still runs after 10 s. The layout's id stays, so the next sign-in
+    /// finds the same layout.
+    pub(crate) async fn sign_out(&self) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.running() || *self.helpers.borrow() > 0 {
+            if Instant::now() >= deadline {
+                return Err(
+                    "Chrome still holds the Legend profile; quit it and sign out again".into(),
+                );
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+        let gone = |path: PathBuf| match std::fs::remove_dir_all(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => std::fs::remove_file(&path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            done => done,
+        };
+        gone(self.dir.join("profile"))
+            .map_err(|e| format!("could not remove the Legend profile: {e}"))
+    }
+
+    /// The ready window's health sentence; `None` while down or with nothing to say.
+    pub(crate) fn note(&self) -> Option<String> {
+        if !self.ready() {
+            return None;
+        }
+        locked(&self.note).clone()
+    }
+
+    /// `note` as the health sentence, "moved" told when it changed.
+    fn noted(&self, note: Option<String>) {
+        let changed = std::mem::replace(&mut *locked(&self.note), note.clone()) != note;
+        if changed && let Some(moved) = locked(&self.moved).clone() {
+            moved();
         }
     }
 
@@ -232,6 +349,7 @@ impl Shared {
     /// While signed out, the shown window to the front; otherwise an off sidecar may start again, and the task runs
     /// the page again, or a new Chrome if it is gone. Only a task waiting now is woken: none is left a stored permit.
     pub(crate) fn reopen(&self) {
+        locked(&self.backs).clear();
         let signed_out = locked(&self.health)
             .as_ref()
             .is_some_and(|(health, _)| *health == Health::SignedOut);
@@ -261,7 +379,7 @@ impl Shared {
         *task = Some(spawn(Box::pin(run(self.clone()))));
     }
 
-    /// The task aborted, so its `Run` drops and the supervisor closes Chrome; not down, the stream lapsed. The
+    /// The task aborted, so its helper is ended and closes Chrome, its exit awaited apart; not down, the stream lapsed. The
     /// profile stays, so the next start needs no sign-in.
     pub(crate) fn stop(&self) {
         let mut task = locked(&self.task);
@@ -272,6 +390,8 @@ impl Shared {
         let was = locked(&self.down).take().is_none();
         *locked(&self.health) = None;
         *locked(&self.shown) = None;
+        *locked(&self.note) = None;
+        self.refusals.block(None);
         drop(task);
         if was {
             self.told_ready(false);
@@ -282,7 +402,7 @@ impl Shared {
         log::info!("robinhood: window off");
     }
 
-    fn stream(&self) -> Option<Arc<WindowStream>> {
+    pub(crate) fn stream(&self) -> Option<Arc<WindowStream>> {
         locked(&self.stream).upgrade()
     }
 
@@ -318,6 +438,14 @@ impl Shared {
             .is_some_and(|(health, since)| *health == Health::Ready && since.elapsed() >= STEADY)
     }
 
+    /// One steer-back now; the tenth within 30 minutes stops steering.
+    fn steer_back(&self) -> Result<(), Health> {
+        if locked(&self.backs).back(Instant::now()) {
+            return Err(Health::SteeredBack);
+        }
+        Ok(())
+    }
+
     /// `health` as the window's, "moved" told when it changed; nothing once stopped.
     fn set(&self, health: Health) {
         let task = locked(&self.task);
@@ -334,6 +462,9 @@ impl Shared {
         }
         drop((last, task));
         let ready = health == Health::Ready;
+        if !ready {
+            self.refusals.block(None);
+        }
         if was != ready {
             self.told_ready(ready);
         }
@@ -348,13 +479,52 @@ impl Shared {
         }
     }
 
-    /// The helper started on the profile and the install's port, or the supervisor's words.
-    async fn launch(&self) -> Result<Run, String> {
+    /// The helper started on the profile and the install's port, counted until it exits, or the supervisor's words.
+    async fn launch(&self) -> Result<(Run, Helper), String> {
         let port = port(&self.dir).map_err(|e| e.to_string())?;
         let profile = self.dir.join("profile").to_string_lossy().into_owned();
-        (self.sidecar.start([profile, port.to_string()]).await).map_err(|refused| match refused {
-            Refused::Off(words) | Refused::Missing(words) => words,
-        })
+        let run =
+            (self.sidecar.start([profile, port.to_string()]).await).map_err(
+                |refused| match refused {
+                    Refused::Off(words) | Refused::Missing(words) => words,
+                },
+            )?;
+        self.helpers.send_modify(|n| *n += 1);
+        Ok((run, Helper(self.helpers.clone())))
+    }
+}
+
+/// One helper counted in [`Shared::helpers`] until dropped, once its exit is read.
+struct Helper(watch::Sender<usize>);
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n = n.saturating_sub(1));
+    }
+}
+
+/// A helper's run as [`io`] holds it: dropped before its exit (the task aborted), it is ended on a task of its own,
+/// as the supervisor ends a dropped run, and counted until that end is read.
+struct Held {
+    run: Option<Run>,
+    stdin: Option<Stdin>,
+    helper: Option<Helper>,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let (Some(run), stdin, helper) = (self.run.take(), self.stdin.take(), self.helper.take())
+        else {
+            return;
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let ended = run.ending().await;
+                log::info!("robinhood: the window's helper ended ({:?})", ended.status);
+                // After the run, so the end is asked before the helper sees its stdin close.
+                drop((stdin, helper));
+            });
+        }
     }
 }
 
@@ -385,6 +555,23 @@ fn port(dir: &Path) -> std::io::Result<u16> {
     Ok(port)
 }
 
+/// The launch's line for its Chrome and Legend `build`, with the pair kept in `<dir>/seen` where either changed;
+/// keeps them.
+fn seen_line(dir: &Path, chrome: &str, build: &str) -> String {
+    let path = dir.join("seen");
+    let now = format!("{chrome}\n{build}\n");
+    let mut line = format!("the window's Chrome is {chrome}, Legend build {build}");
+    match std::fs::read_to_string(&path) {
+        Ok(was) if was == now => return line,
+        Ok(was) => line += &format!(" (was {})", was.trim().replace('\n', ", ")),
+        Err(_) => {}
+    }
+    if let Err(e) = std::fs::write(&path, now) {
+        log::warn!("robinhood: the window's Chrome and Legend build were not kept: {e}");
+    }
+    line
+}
+
 /// Taji's layout id, as built: one line of 36 of `0-9a-f-`.
 fn stored_layout(dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(dir.join("layout")).ok()?;
@@ -396,18 +583,138 @@ fn stored_layout(dir: &Path) -> Option<String> {
     .then(|| id.to_string())
 }
 
-/// Taji's layout in the account's `body` of layouts: the id stored at build, whatever the layout is named now; `None`
-/// where it was never built or is deleted, so it is built anew. A layout named alike, another install's or the
-/// person's, is never found by its name.
-fn taji_layout(dir: &Path, body: &str) -> Option<String> {
-    stored_layout(dir).filter(|id| body.contains(id.as_str()))
+/// `id` kept as Taji's layout.
+fn keep_layout(dir: &Path, id: &str) -> Result<(), Health> {
+    std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(dir.join("layout"), format!("{id}\n")))
+        .map_err(|e| Health::Drift(format!("Taji could not keep its layout: {e}")))
 }
 
-/// Until Reopen, or the next of [`WAITS`] unless `health` waits for the user: a layout cap, or a sign-in `page`
-/// already waits for.
+/// Taji's layout among the account's: the kept id, whatever the layout is named now, else the account's layout named
+/// [`TAJI`], adopted and its id kept; `None` where neither is listed, so it is built.
+fn taji_layout(dir: &Path, layouts: &[Layout]) -> Result<Option<Layout>, Health> {
+    let kept = stored_layout(dir);
+    if let Some(layout) = layouts.iter().find(|l| kept.as_ref() == Some(&l.id)) {
+        return Ok(Some(layout.clone()));
+    }
+    let Some(named) = layouts.iter().find(|l| l.name == TAJI) else {
+        return Ok(None);
+    };
+    keep_layout(dir, &named.id)?;
+    log::info!("robinhood: the account's layout named {TAJI} is Taji's");
+    Ok(Some(named.clone()))
+}
+
+/// Taji's layout's name, which one found by its id under another is renamed to.
+const TAJI: &str = "Taji";
+
+/// One of the account's Legend layouts as `get_legend_layouts` lists it: `data.layouts[]` (`layout_id`, `name`,
+/// `widgets[]` of `widget_id` and `widget_type`). It does not say which is in front.
+#[derive(Debug, Clone, PartialEq)]
+struct Layout {
+    id: String,
+    name: String,
+    /// Each widget's id and type (`CHART`, `WATCHLIST`, …); a chart's id is its `chart_id`.
+    widgets: Vec<(String, String)>,
+}
+
+impl Layout {
+    fn watchlists(&self) -> usize {
+        (self.widgets.iter())
+            .filter(|(_, kind)| kind == "WATCHLIST")
+            .count()
+    }
+
+    /// Its one chart's id; `None` with none or more than one.
+    fn chart(&self) -> Option<&str> {
+        let charts: Vec<&str> = (self.widgets.iter())
+            .filter(|(_, kind)| kind == "CHART")
+            .map(|(id, _)| id.as_str())
+            .collect();
+        match charts[..] {
+            [one] => Some(one),
+            _ => None,
+        }
+    }
+}
+
+fn decode_layouts(frame: &Value) -> Result<Vec<Layout>, McpError> {
+    const TOOL: &str = "get_legend_layouts";
+    let data = data_of(TOOL, frame)?;
+    (rows_of(TOOL, &data, "layouts")?.iter())
+        .map(|row| {
+            Ok(Layout {
+                id: crate::mcp::calls::text(TOOL, row, "layout_id")?,
+                name: crate::mcp::calls::text(TOOL, row, "name")?,
+                widgets: (row["widgets"].as_array().into_iter().flatten())
+                    .filter_map(|w| {
+                        let id = w["widget_id"].as_str()?;
+                        Some((id.to_string(), w["widget_type"].as_str()?.to_string()))
+                    })
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
+/// What the window reads and writes of Legend through the MCP: the seated session's, or a test's own.
+trait LegendMcp: Send + Sync {
+    /// The account's layouts, on the data budget.
+    fn layouts(&self) -> BoxFuture<'_, Result<Vec<Layout>, McpError>>;
+    /// The chart `chart` set to 1 minute through the lane, which never waits.
+    fn one_minute<'a>(&'a self, chart: &'a str) -> BoxFuture<'a, Result<(), Lane>>;
+}
+
+impl LegendMcp for McpSession {
+    fn layouts(&self) -> BoxFuture<'_, Result<Vec<Layout>, McpError>> {
+        Box::pin(async move { decode_layouts(&self.read(DataCall::LegendLayouts).await?) })
+    }
+
+    fn one_minute<'a>(&'a self, chart: &'a str) -> BoxFuture<'a, Result<(), Lane>> {
+        Box::pin(async move {
+            let mut minute =
+                LegendChartSettings::new(chart).map_err(|e| Lane::Mcp(McpError::Shape(e)))?;
+            minute.interval = Some(LegendInterval {
+                amount: 1,
+                unit: "minute".into(),
+            });
+            let call = AgentCall::LegendChartSettings(minute);
+            self.background(call).await.map(drop)
+        })
+    }
+}
+
+/// Taji's chart set to 1 minute: its id read off the layouts, which list a chart just added a little later. Whether
+/// it was set.
+async fn one_minute(mcp: &dyn LegendMcp, taji: &str) -> bool {
+    let chart = match mcp.layouts().await {
+        Ok(layouts) => (layouts.into_iter())
+            .find(|l| l.id == taji)
+            .and_then(|l| l.chart().map(str::to_string)),
+        Err(e) => {
+            log::info!("robinhood: Legend's layouts were not read: {e:?}");
+            None
+        }
+    };
+    let Some(chart) = chart else {
+        return false;
+    };
+    match mcp.one_minute(&chart).await {
+        Ok(()) => true,
+        Err(e) => {
+            log::info!("robinhood: Taji's chart was not set to 1 minute yet: {e:?}");
+            false
+        }
+    }
+}
+
+/// Until Reopen, or the next of [`WAITS`]; steering stopped or a dialog left open waits for Reopen alone, and a
+/// sign-out not at all, as the page's sign-in branch waits for it.
 async fn rest(shared: &Shared, health: &Health, tries: &mut usize) {
-    if matches!(health, Health::LayoutCap | Health::SignedOut) {
-        return shared.reopen.notified().await;
+    match health {
+        Health::SignedOut => return,
+        Health::SteeredBack | Health::NeedsYou => return shared.reopen.notified().await,
+        _ => {}
     }
     let wait = WAITS[(*tries).min(WAITS.len() - 1)];
     *tries += 1;
@@ -422,15 +729,16 @@ async fn rest(shared: &Shared, health: &Health, tries: &mut usize) {
     }
 }
 
-/// The window task: one Chrome life after another, each run again after a wait or by Reopen. A dropped task drops
-/// its `Run`, and the supervisor closes Chrome.
+/// The window task: one Chrome life after another, each run again after a wait or by Reopen. A dropped task ends
+/// its helper, which closes Chrome.
 pub(crate) async fn run(shared: Arc<Shared>) {
     let mut orders = shared.inbox.lock().await;
+    let mut rows = Rows::load(&shared.dir);
     let mut tries = 0;
     loop {
         shared.set(Health::Starting);
-        let run = match shared.launch().await {
-            Ok(run) => run,
+        let (run, helper) = match shared.launch().await {
+            Ok(launched) => launched,
             Err(words) => {
                 let health = Health::Closed(Some(words));
                 shared.set(health.clone());
@@ -438,10 +746,10 @@ pub(crate) async fn run(shared: Arc<Shared>) {
                 continue;
             }
         };
-        let (life, _tasks) = Life::begin(&shared, run);
+        let (life, _tasks) = Life::begin(&shared, run, helper);
         loop {
             let health = tokio::select! {
-                health = page(&shared, &life, &mut orders) => health,
+                health = page(&shared, &life, &mut orders, &mut rows) => health,
                 () = shared.reopen.notified() => {
                     if life.gone() {
                         break;
@@ -489,12 +797,14 @@ struct Life {
     net: AtomicBool,
     /// The deep adds seen while a steer awaits its confirmation.
     steering: Mutex<Option<Vec<(String, String)>>>,
+    /// The left and top Chrome reported right after the last park; `None` while not parked.
+    parked_at: Mutex<Option<(i64, i64)>>,
 }
 
 impl Life {
     /// The client over `run`: one task writes its lines to stdin, then feeds stdout's to the client and, at their
     /// end, reads the exit; another pumps the client's events. Both end with the returned set.
-    fn begin(shared: &Arc<Shared>, run: Run) -> (Arc<Life>, JoinSet<()>) {
+    fn begin(shared: &Arc<Shared>, run: Run, helper: Helper) -> (Arc<Life>, JoinSet<()>) {
         let (out, lines) = mpsc::channel(64);
         let (feed, inp) = mpsc::channel(1024);
         let (cdp, events) = Cdp::new(out, inp);
@@ -507,9 +817,10 @@ impl Life {
             gone: watch::Sender::new(false),
             net: AtomicBool::new(false),
             steering: Mutex::default(),
+            parked_at: Mutex::default(),
         });
         let mut tasks = JoinSet::new();
-        tasks.spawn(io(run, lines, feed, life.clone()));
+        tasks.spawn(io(run, helper, lines, feed, life.clone()));
         tasks.spawn(pump(shared.clone(), life.clone(), events));
         (life, tasks)
     }
@@ -535,6 +846,12 @@ impl Life {
             _ = gone.wait_for(|g| *g) => {}
             _ = detached.wait_for(|d| *d) => {}
         }
+    }
+
+    /// What blocks a steer this tick: a page the tap reads as hidden; too few polls to tell is visible.
+    fn blocked(&self) -> Option<Blocked> {
+        let hidden = locked(&self.tap).visible(self.now_ms()) == Some(false);
+        hidden.then_some(Blocked::Hidden)
     }
 
     fn visible_now(&self) -> bool {
@@ -609,13 +926,8 @@ impl Life {
         }))
     }
 
-    /// The window moved to the rectangle, restored first when minimized, maximized or fullscreen: Chrome refuses
-    /// a rectangle on those.
-    async fn bounds(
-        &self,
-        ids: &Ids,
-        (left, top, width, height): (i64, i64, i64, i64),
-    ) -> Result<(), Health> {
+    /// The window's bounds as Chrome reports them.
+    async fn read_bounds(&self, ids: &Ids) -> Result<Value, Health> {
         let now = self
             .call(
                 Method::BrowserGetWindowBounds,
@@ -623,7 +935,23 @@ impl Life {
                 None,
             )
             .await?;
-        if now["bounds"]["windowState"]
+        Ok(now["bounds"].clone())
+    }
+
+    /// Whether the window is where the last park left it, in its normal state: macOS clamps a park, so the place is
+    /// the one Chrome reported, not [`PARKED`].
+    async fn parked(&self, ids: &Ids) -> Result<bool, Health> {
+        let now = self.read_bounds(ids).await?;
+        let at = now["left"].as_i64().zip(now["top"].as_i64());
+        Ok(now["windowState"] == "normal" && at.is_some() && at == *locked(&self.parked_at))
+    }
+
+    /// The window moved to the rectangle, restored first when minimized, maximized or fullscreen: Chrome refuses
+    /// a rectangle on those. A park keeps where Chrome put it.
+    async fn bounds(&self, ids: &Ids, rect: (i64, i64, i64, i64)) -> Result<(), Health> {
+        let (left, top, width, height) = rect;
+        *locked(&self.parked_at) = None;
+        if self.read_bounds(ids).await?["windowState"]
             .as_str()
             .is_some_and(|state| state != "normal")
         {
@@ -641,6 +969,10 @@ impl Life {
             None,
         )
         .await?;
+        if rect == PARKED {
+            let now = self.read_bounds(ids).await?;
+            *locked(&self.parked_at) = now["left"].as_i64().zip(now["top"].as_i64());
+        }
         Ok(())
     }
 
@@ -657,6 +989,13 @@ impl Life {
             )
             .await?;
         let target = text(&made, "targetId")?;
+        // After our page is known, so only another's is handed over (`pump`).
+        self.call(
+            Method::TargetSetDiscoverTargets,
+            json!({"discover": true}),
+            None,
+        )
+        .await?;
         let attached = self
             .call(
                 Method::TargetAttachToTarget,
@@ -707,14 +1046,21 @@ fn text(reply: &Value, key: &str) -> Result<String, Health> {
 /// The helper's lines both ways; at stdout's end the client closes and its exit is read.
 async fn io(
     run: Run,
+    helper: Helper,
     mut lines: mpsc::Receiver<String>,
     feed: mpsc::Sender<String>,
     life: Arc<Life>,
 ) {
     let (stdin, run) = run.split();
-    // Declared before `run`, so dropped after it: a stdin closed first ends the helper on its own, counted.
-    let mut stdin = stdin;
-    let mut run = run;
+    // The stdin is dropped after the run: a stdin closed first ends the helper on its own, counted.
+    let mut held = Held {
+        run: Some(run),
+        stdin: Some(stdin),
+        helper: Some(helper),
+    };
+    let (Some(run), Some(stdin)) = (held.run.as_mut(), held.stdin.as_mut()) else {
+        unreachable!("both held above");
+    };
     let write = async {
         while let Some(line) = lines.recv().await {
             if stdin.send(&line).await.is_err() {
@@ -736,6 +1082,8 @@ async fn io(
         ended = read => ended,
         () = write => unreachable!("the write loop never ends"),
     };
+    held.run = None;
+    held.helper = None;
     log::info!(
         "robinhood: the window's helper exited ({:?}{})",
         ended.status,
@@ -744,8 +1092,31 @@ async fn io(
     life.gone.send_replace(true);
 }
 
-/// Each event through the tap: live rows and keepalives to the seated stream while ready, a layouts body fetched,
-/// a child session enabled once the tap is on, the page's detach or crash noted.
+/// A page Taji did not open, 1 s on (`createTarget`'s reply may trail its `targetCreated`), given to the person's
+/// Chrome by the helper where it is a web page, and closed; the client refuses Taji's own.
+async fn hand_over(life: Arc<Life>, target: String) {
+    sleep(Duration::from_secs(1)).await;
+    match (life.cdp)
+        .call(Method::TajiHandOver, json!({"targetId": target}), None)
+        .await
+    {
+        Ok(answer) => log::info!("robinhood: {}", handed_over(&answer)),
+        Err(CdpError::Refused(_)) => {}
+        Err(e) => log::warn!("robinhood: a page Taji did not open was not handed over: {e:?}"),
+    }
+}
+
+/// What became of a page the helper answered a hand-over for: opened in the person's Chrome, or only closed.
+fn handed_over(answer: &Value) -> &'static str {
+    if answer["opened"] == true {
+        "a page Taji did not open went to your Chrome"
+    } else {
+        "a page Taji did not open was closed"
+    }
+}
+
+/// Each event through the tap: live rows and keepalives to the seated stream while ready, a child session enabled
+/// once the tap is on, the page's detach or crash noted.
 async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<Event>) {
     while let Some(ev) = events.recv().await {
         let session = ev.params["sessionId"].as_str();
@@ -756,6 +1127,11 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
             // A crashed renderer keeps its session attached; its page is as gone as a detached one.
             "Inspector.targetCrashed" if ev.session.as_deref().is_some_and(|s| life.is_page(s)) => {
                 life.detached.send_replace(true);
+            }
+            "Target.targetCreated" if ev.params["targetInfo"]["type"] == "page" => {
+                if let Some(target) = ev.params["targetInfo"]["targetId"].as_str() {
+                    tokio::spawn(hand_over(life.clone(), target.to_string()));
+                }
             }
             "Target.attachedToTarget" if life.net.load(Ordering::SeqCst) => {
                 if let Some(child) = session.map(str::to_string) {
@@ -778,32 +1154,17 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                         stream.deliver(rows);
                     }
                 }
+                Out::Ticks(rows) if shared.ready() => {
+                    if let Some(stream) = shared.stream() {
+                        stream.deliver_ticks(rows);
+                    }
+                }
                 Out::Added { symbol, period } => {
                     if let Some(seen) = locked(&life.steering).as_mut() {
                         seen.push((symbol, period));
                     }
                 }
-                Out::WantBody {
-                    request_id,
-                    session,
-                } => {
-                    let life = life.clone();
-                    tokio::spawn(async move {
-                        let read = json!({"requestId": request_id});
-                        let Ok(body) = (life.cdp)
-                            .call(Method::NetworkGetResponseBody, read, session.as_deref())
-                            .await
-                        else {
-                            return;
-                        };
-                        if body["base64Encoded"] != true
-                            && let Some(text) = body["body"].as_str()
-                        {
-                            locked(&life.tap).body(text.to_string());
-                        }
-                    });
-                }
-                Out::Bars(_) => {}
+                Out::Bars(_) | Out::Ticks(_) => {}
             }
         }
     }
@@ -814,13 +1175,14 @@ async fn page(
     shared: &Shared,
     life: &Life,
     orders: &mut mpsc::UnboundedReceiver<Control>,
+    rows: &mut Rows,
 ) -> Health {
     if *life.detached.borrow() {
         *locked(&life.page) = None;
         life.detached.send_replace(false);
     }
     let flow = async {
-        match flow(shared, life, orders).await {
+        match flow(shared, life, orders, rows).await {
             Ok(never) => match never {},
             Err(health) => health,
         }
@@ -835,6 +1197,7 @@ async fn flow(
     shared: &Shared,
     life: &Life,
     orders: &mut mpsc::UnboundedReceiver<Control>,
+    rows: &mut Rows,
 ) -> Result<Infallible, Health> {
     *locked(&life.tap) = Tap::default();
     *locked(&life.steering) = None;
@@ -880,42 +1243,32 @@ async fn flow(
     }
     life.bounds(&ids, PARKED).await?;
 
-    let body = {
-        let end = Instant::now() + LAYOUTS;
-        loop {
-            if let Some(body) = locked(&life.tap).layouts().map(str::to_string) {
-                break body;
-            }
-            if Instant::now() >= end {
-                return Err(Health::Drift("no layouts were read".into()));
-            }
-            sleep(Duration::from_millis(250)).await;
-        }
+    let Some(mcp) = locked(&shared.legend).upgrade() else {
+        log::info!("robinhood: no session yet; the window reads Legend's layouts on the next run");
+        return Err(Health::Starting);
     };
+    let layouts = mcp.layouts().await;
+    drop(mcp);
+    let layouts = layouts.map_err(|e| {
+        log::warn!("robinhood: Legend's layouts were not read: {e:?}");
+        Health::Drift("no layouts were read".into())
+    })?;
     let p = Page {
         cdp: &life.cdp,
         session: &ids.session,
     };
-    let taji = match taji_layout(&shared.dir, &body) {
-        Some(id) => {
-            if !matches!(at(&life.url(&ids).await?), At::Layout(front) if front == id) {
-                let url = format!("{LEGEND}/layout/{id}");
-                life.call(Method::PageNavigate, json!({"url": url}), session)
-                    .await?;
-                if life
-                    .layout(&ids, FRONT, |front| front == id)
-                    .await?
-                    .is_none()
-                {
-                    return Err(Health::LayoutMissing);
-                }
+    // Taji's layout and its name as listed; a layout just built is not listed yet.
+    let (taji, name) = match taji_layout(&shared.dir, &layouts)? {
+        Some(layout) => {
+            if !matches!(at(&life.url(&ids).await?), At::Layout(front) if front == layout.id) {
+                to_front(life, &ids, &layout.id).await?;
             }
-            id
+            (layout.id, Some(layout.name))
         }
-        None => build(shared, life, &ids, &p).await?,
+        None => (build(shared, life, &ids, &p).await?, None),
     };
 
-    // The chart, unless Taji's layout already shows one.
+    // The chart, unless Taji's layout already shows one; its interval is set through the MCP once ready.
     let mut nodes = p.settled().await?;
     if legend::symbol_buttons(&nodes).is_empty() {
         life.visible().await?;
@@ -926,10 +1279,47 @@ async fn flow(
         life.visible().await?;
         p.unlinked().await?;
     }
+    // Read once a chart has drawn, so the reloaded page's scripts are in.
+    let version = life
+        .call(Method::BrowserGetVersion, json!({}), None)
+        .await?;
+    let legend = locked(&life.tap).legend_build();
+    let seen = seen_line(
+        &shared.dir,
+        version["product"].as_str().unwrap_or("unknown"),
+        legend.as_deref().unwrap_or("unknown"),
+    );
+    log::info!("robinhood: {seen}");
+    let name = match name {
+        Some(name) => Some(name),
+        None => listed_name(shared, &taji).await,
+    };
+    if let Some(from) = name.filter(|name| name != TAJI) {
+        life.visible().await?;
+        match p.rename_layout(&from, TAJI).await {
+            Ok(()) => log::info!("robinhood: Taji's layout is named {TAJI}"),
+            Err(Miss::Cdp(e)) => return Err(e.into()),
+            Err(m) => log::warn!("robinhood: Taji's layout was not renamed {TAJI}: {m:?}"),
+        }
+    }
+    let held = (layouts.iter())
+        .find(|l| l.id == taji)
+        .map_or(0, Layout::watchlists);
+    let mounted = watchlists(shared, life, &p, held, rows).await?;
+    rows.loaded(mounted, life.t0);
     shared.set(Health::Ready);
 
     let mut last: Option<Instant> = None;
     let mut misses: (String, u32) = (String::new(), 0);
+    // The symbol the chart's button last showed as wanted, so steering to it again is a steer-back.
+    let mut confirmed: Option<String> = None;
+    let ready_ms = life.now_ms();
+    // When the page was reloaded for silence.
+    let mut reloaded: Option<u64> = None;
+    // Escape was sent for a dialog last tick.
+    let mut escaped = false;
+    // Taji's chart was set to 1 minute this run.
+    let mut minute = false;
     loop {
         let _ = timeout(READY_TICK, orders.recv()).await;
         while orders.try_recv().is_ok() {}
@@ -937,28 +1327,117 @@ async fn flow(
         if let Some(stream) = &stream {
             stream.sweep();
         }
+        let (now, heard) = (life.now_ms(), locked(&life.tap).heard());
+        let since = |t: u64| Duration::from_millis(now.saturating_sub(t));
+        match reloaded {
+            _ if since(heard.map_or(ready_ms, |t| t.max(ready_ms))) < SILENCE => reloaded = None,
+            None => {
+                log::info!("robinhood: the window's md socket is silent; reloading");
+                life.call(Method::PageReload, json!({}), session).await?;
+                reloaded = Some(now);
+                rows.reloaded();
+            }
+            Some(at) if since(at) >= SILENCE_AFTER_RELOAD => return Err(Health::Silent),
+            Some(_) => {}
+        }
         // Check 1.
-        if !matches!(at(&life.url(&ids).await?), At::Layout(front) if front == taji) {
-            return Err(Health::LayoutMissing);
+        match at(&life.url(&ids).await?) {
+            At::Layout(front) if front == taji => {}
+            At::Login => return Err(Health::SignedOut),
+            _ => {
+                shared.steer_back()?;
+                log::info!("robinhood: another layout is in front; steering back to Taji's");
+                to_front(life, &ids, &taji).await?;
+                p.settled().await?;
+                rows.reloaded();
+                continue;
+            }
+        }
+        let mcp = locked(&shared.legend).upgrade();
+        if !minute && let Some(mcp) = mcp {
+            minute = one_minute(&*mcp, &taji).await;
+        }
+        if !life.parked(&ids).await? {
+            log::info!("robinhood: the window moved; parking it again");
+            life.bounds(&ids, PARKED).await?;
+        }
+        let blocked = (life.blocked()).or_else(|| locked(&shared.budget).capped(Instant::now()));
+        shared.refusals.block(blocked);
+        let nodes = p.nodes().await?;
+        if nodes.iter().any(legend::is_dialog) {
+            if escaped {
+                life.bounds(&ids, SHOWN).await?;
+                life.call(Method::PageBringToFront, json!({}), session)
+                    .await?;
+                return Err(Health::NeedsYou);
+            }
+            p.escape().await?;
+            escaped = true;
+            continue;
+        }
+        escaped = false;
+        if let Some(stream) = &stream {
+            let mut shown = lists::NAMES.map(|list| legend::shows_list(&nodes, list));
+            let subs = locked(&life.tap).subscribed();
+            let session = locked(&shared.mcp).upgrade();
+            if let Some(s) = &session
+                && blocked.is_none()
+                && life.visible_now()
+            {
+                shown = repick(&p, s, rows, shown).await?;
+            }
+            let at = Facing {
+                session: session.as_deref(),
+                stream,
+                refusals: shared.refusals,
+            };
+            let note = rows.tick(&at, &subs, life.visible_now(), shown).await;
+            shared.noted(note);
         }
         let Some(want) = stream.and_then(|s| s.wanted_bars()) else {
             continue;
         };
         // Read off the page: a chart someone else switched is steered back like any other miss.
-        let nodes = p.nodes().await?;
         let button = &legend::symbol_button(&nodes)?.1.name;
         if legend::shows(button, &want) {
+            confirmed = Some(want.clone());
             *locked(&shared.shown) = Some((want, button.clone()));
+            continue;
+        }
+        if blocked.is_some() {
             continue;
         }
         if let Some(last) = last {
             sleep(STEER_GAP.saturating_sub(last.elapsed())).await;
         }
-        life.visible().await?;
-        last = Some(Instant::now());
-        if steer(life, &p, &want).await? {
-            misses = (String::new(), 0);
-            continue;
+        // Hidden while ready blocks the steer, not the stream.
+        let steered = match life.visible().await {
+            Ok(()) => {
+                // Missed steers spend too.
+                if let Err(capped) = locked(&shared.budget).spend(Instant::now()) {
+                    shared.refusals.block(Some(capped));
+                    continue;
+                }
+                if confirmed.as_ref() == Some(&want) {
+                    shared.steer_back()?;
+                }
+                last = Some(Instant::now());
+                steer(life, &p, &want).await
+            }
+            Err(hidden) => Err(hidden),
+        };
+        match steered {
+            Ok(true) => {
+                confirmed = Some(want);
+                misses = (String::new(), 0);
+                continue;
+            }
+            Ok(false) => {}
+            Err(Health::Hidden) => {
+                shared.refusals.block(Some(Blocked::Hidden));
+                continue;
+            }
+            Err(health) => return Err(health),
         }
         if misses.0 == want {
             misses.1 += 1;
@@ -970,6 +1449,237 @@ async fn flow(
                 "Taji's chart did not switch to {want}"
             )));
         }
+    }
+}
+
+/// The slots whose list a widget shows by name: a slot a widget of another list stands in for (both opened on the
+/// account's newest) is not, and `repick` puts its list back.
+fn mounted(rows: &Rows, bound: [bool; 2]) -> [bool; 2] {
+    [0, 1].map(|slot| rows.lists.kept()[slot].id.is_some() && bound[slot])
+}
+
+/// Taji's two watchlist widgets after the chart, in E19's order, while its layout holds fewer than 2 (`held` by the
+/// MCP's count); once it holds 2, a slot whose list was never made and no widget shows is made and picked into a
+/// widget on another list. A miss, a list not made or no session yet leaves them to the next run, the chart streaming
+/// meanwhile. Which slots' lists a widget shows: those a widget is named for (`mounted`); a widget fallen to another
+/// list is picked back by `repick`.
+async fn watchlists(
+    shared: &Shared,
+    life: &Life,
+    p: &Page<'_>,
+    held: usize,
+    rows: &mut Rows,
+) -> Result<[bool; 2], Health> {
+    let nodes = p.nodes().await?;
+    let named = lists::NAMES.map(|list| legend::shows_list(&nodes, list));
+    let two = held.max(named.iter().filter(|b| **b).count()) >= 2;
+    let unmade = [0, 1].map(|slot| rows.lists.kept()[slot].id.is_none() && !named[slot]);
+    if two && !unmade.contains(&true) {
+        return Ok(mounted(rows, named));
+    }
+    let Some(session) = locked(&shared.mcp).upgrade() else {
+        log::info!("robinhood: no session yet; Taji's watchlists wait for the next run");
+        return Ok(mounted(rows, named));
+    };
+    life.visible().await?;
+    let before = mounted(rows, named);
+    let mut made = Made {
+        rows: &mut *rows,
+        session: &session,
+    };
+    if two {
+        let picked = match pick_unmade(p, unmade, &mut made).await {
+            Ok(picked) => picked,
+            Err(e) => return Err(e.into()),
+        };
+        return Ok([0, 1].map(|slot| before[slot] || picked[slot]));
+    }
+    let bound = match add_watchlists(p, held, &mut made).await {
+        Ok(bound) => bound,
+        Err(Miss::Cdp(e)) => return Err(e.into()),
+        Err(m) => {
+            log::warn!("robinhood: Taji's watchlists were not added: {m:?}");
+            named
+        }
+    };
+    Ok(mounted(rows, bound))
+}
+
+/// Each `unmade` slot's list made, then picked into a watchlist widget on another list ([`Page::repick`]): the
+/// layout holds 2 widgets, so none is added. Which slots were picked; only a client error is an error.
+async fn pick_unmade(
+    p: &Page<'_>,
+    unmade: [bool; 2],
+    make: &mut dyn MakeList,
+) -> Result<[bool; 2], CdpError> {
+    let mut picked = [false; 2];
+    for (slot, list) in lists::NAMES.iter().enumerate() {
+        if !unmade[slot] || !make.make(slot).await {
+            continue;
+        }
+        match p.repick(list, &make.names().await).await {
+            Ok(()) => picked[slot] = true,
+            Err(Miss::Cdp(e)) => return Err(e),
+            Err(m) => log::warn!("robinhood: {list} was not picked into a watchlist widget: {m:?}"),
+        }
+    }
+    Ok(picked)
+}
+
+/// Where a slot's list is made before its widget is added.
+trait MakeList: Send {
+    /// Whether the slot's list exists now.
+    fn make(&mut self, slot: usize) -> BoxFuture<'_, bool>;
+    /// Every list's name on the account; none when they cannot be read.
+    fn names(&mut self) -> BoxFuture<'_, Vec<String>>;
+}
+
+/// Taji's lists on the account: a slot's kept list, else one `Write::Create` makes.
+struct Made<'a> {
+    rows: &'a mut Rows,
+    session: &'a McpSession,
+}
+
+impl MakeList for Made<'_> {
+    fn names(&mut self) -> BoxFuture<'_, Vec<String>> {
+        Box::pin(async move {
+            match Lists::listed(self.session).await {
+                Ok(listed) => listed.into_iter().map(|l| l.name).collect(),
+                Err(e) => {
+                    log::info!("robinhood: the account's list names were not read: {e:?}");
+                    Vec::new()
+                }
+            }
+        })
+    }
+
+    fn make(&mut self, slot: usize) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            if self.rows.lists.kept()[slot].id.is_some() {
+                return true;
+            }
+            match (self.rows.lists)
+                .write(self.session, &Write::Create { slot })
+                .await
+            {
+                Ok(Applied::Created(id)) => {
+                    let now = self.rows.now_ms();
+                    let members = &self.rows.lists.kept()[slot].members;
+                    self.rows.live.created(slot, id, members, now);
+                    true
+                }
+                Ok(Applied::Changed) => true,
+                Err(e) => {
+                    log::warn!("robinhood: {} was not made: {e:?}", lists::NAMES[slot]);
+                    false
+                }
+            }
+        })
+    }
+}
+
+/// Adds the watchlist widget of each slot whose list no widget shows, in slot order, until the layout holds 2 (the
+/// MCP counted `in_body`): `make` first makes the slot's list, so the new widget opens on it (E13), and the widget is
+/// counted once it shows it. Which slots' lists a widget shows.
+async fn add_watchlists(
+    p: &Page<'_>,
+    in_body: usize,
+    make: &mut dyn MakeList,
+) -> Result<[bool; 2], Miss> {
+    let nodes = p.nodes().await?;
+    let mut bound = lists::NAMES.map(|list| legend::shows_list(&nodes, list));
+    let mut held = in_body.max(bound.iter().filter(|b| **b).count());
+    for (slot, list) in lists::NAMES.iter().enumerate() {
+        if held >= 2 {
+            break;
+        }
+        if bound[slot] {
+            continue;
+        }
+        if !make.make(slot).await {
+            break;
+        }
+        match p.add_watchlist(list).await {
+            Ok(()) => {}
+            Err(Miss::NotThere(legend::BOUND)) => p.repick(list, &make.names().await).await?,
+            Err(m) => return Err(m),
+        }
+        bound[slot] = true;
+        held += 1;
+    }
+    Ok(bound)
+}
+
+/// The `Missing` re-mount: each slot whose list Taji made again but no widget shows is picked again in a watchlist
+/// widget's list chooser by name, at most once a minute. Which slots a widget shows after.
+async fn repick(
+    p: &Page<'_>,
+    s: &McpSession,
+    rows: &mut Rows,
+    mut shown: [bool; 2],
+) -> Result<[bool; 2], Health> {
+    let now = rows.now_ms();
+    for slot in 0..2 {
+        if shown[slot]
+            || *rows.live.widget(slot) != Widget::Missing
+            || rows.lists.kept()[slot].id.is_none()
+            || now < rows.repick_after[slot]
+        {
+            continue;
+        }
+        rows.repick_after[slot] = now + READ_RETRY_MS;
+        let listed = match Lists::listed(s).await {
+            Ok(listed) => listed,
+            Err(e) => {
+                log::info!("robinhood: the account's list names were not read: {e:?}");
+                continue;
+            }
+        };
+        // A deleted list leaves its widget on no list, so no read-back is due for it: this read is the one that sees it.
+        if !listed
+            .iter()
+            .any(|l| rows.lists.kept()[slot].id.as_ref() == Some(&l.id))
+        {
+            rows.lost(slot, now);
+            continue;
+        }
+        let names = listed.into_iter().map(|l| l.name).collect::<Vec<_>>();
+        match p.repick(lists::NAMES[slot], &names).await {
+            Ok(()) => shown[slot] = true,
+            Err(Miss::Cdp(e)) => return Err(e.into()),
+            Err(m) => log::warn!(
+                "robinhood: {} was not picked again in its widget: {m:?}",
+                lists::NAMES[slot]
+            ),
+        }
+    }
+    Ok(shown)
+}
+
+/// The name `get_legend_layouts` lists for the layout `id`; `None` while it lists none, or cannot be read.
+async fn listed_name(shared: &Shared, id: &str) -> Option<String> {
+    let mcp = locked(&shared.legend).upgrade()?;
+    match mcp.layouts().await {
+        Ok(layouts) => layouts.into_iter().find(|l| l.id == id).map(|l| l.name),
+        Err(e) => {
+            log::info!("robinhood: Legend's layouts were not read: {e:?}");
+            None
+        }
+    }
+}
+
+/// The page navigated to Taji's layout `id`; [`Health::LayoutMissing`] unless it lands within [`FRONT`].
+async fn to_front(life: &Life, ids: &Ids, id: &str) -> Result<(), Health> {
+    let url = format!("{LEGEND}/layout/{id}");
+    life.call(
+        Method::PageNavigate,
+        json!({"url": url}),
+        Some(&ids.session),
+    )
+    .await?;
+    match life.layout(ids, FRONT, |front| front == id).await? {
+        Some(_) => Ok(()),
+        None => Err(Health::LayoutMissing),
     }
 }
 
@@ -989,9 +1699,7 @@ async fn build(shared: &Shared, life: &Life, ids: &Ids, p: &Page<'_>) -> Result<
         .await?)
         .ok_or_else(|| Health::Drift("no new layout opened".into()))?;
     // At once: a build that fails later must not leave a layout no one knows of, built again toward the cap.
-    std::fs::create_dir_all(&shared.dir)
-        .and_then(|()| std::fs::write(shared.dir.join("layout"), format!("{id}\n")))
-        .map_err(|e| Health::Drift(format!("Taji could not keep its layout: {e}")))?;
+    keep_layout(&shared.dir, &id)?;
     Ok(id)
 }
 
@@ -1033,6 +1741,310 @@ async fn steer(life: &Life, p: &Page<'_>, want: &str) -> Result<bool, Health> {
     r
 }
 
+/// What a ready tick writes to and reads from: the seated login's session (none yet: nothing is written or read), the
+/// seated stream and the refusals.
+struct Facing<'a> {
+    session: Option<&'a McpSession>,
+    stream: &'a WindowStream,
+    refusals: &'a Refusals,
+}
+
+/// Taji's two lists over the task's lives (`ROBINHOOD-UNIFIED.md` § The live-set algorithm): each ready tick places
+/// the held trades symbols and equity quote symbols on them through the lane, serves the equity quotes whose rows the
+/// page keeps sending, refuses and lapses the trades symbols they cannot carry, and reads each list back when due.
+struct Rows {
+    lists: Lists,
+    live: LiveSet,
+    t0: Instant,
+    /// The page's clock, which its subscriptions' times are read on.
+    page: Instant,
+    /// Each item as the page spells it, as last held: a lapsed hold's refusal is still named.
+    spelled: BTreeMap<Item, String>,
+    /// When the page last loaded or reloaded.
+    reloaded: Option<u64>,
+    /// No read-back of a slot before this, after one failed.
+    read_after: [u64; 2],
+    /// No re-pick of a slot's list in a widget before this, after one.
+    repick_after: [u64; 2],
+    /// No making of a slot's list before this, after one try.
+    make_after: [u64; 2],
+    /// The rows each widget draws.
+    drawn: usize,
+}
+
+impl Rows {
+    /// Both lists as kept in `dir`, Taji's members its own, not the person's.
+    fn load(dir: &Path) -> Self {
+        Self::drawing(dir, ROWS)
+    }
+
+    /// As [`Rows::load`], each widget drawing `rows`.
+    fn drawing(dir: &Path, rows: usize) -> Self {
+        let lists = Lists::load(dir);
+        let kept = lists.kept().clone().map(|k| (k.id, k.members));
+        Rows {
+            live: LiveSet::kept(kept, rows, 0),
+            lists,
+            t0: Instant::now(),
+            page: Instant::now(),
+            spelled: BTreeMap::new(),
+            reloaded: None,
+            read_after: [0; 2],
+            repick_after: [0; 2],
+            make_after: [0; 2],
+            drawn: rows,
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.t0.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// The page loaded now on a clock started at `page`, a widget showing each `mounted` slot's list.
+    fn loaded(&mut self, mounted: [bool; 2], page: Instant) {
+        self.page = page;
+        self.reloaded();
+        let now = self.now_ms();
+        for slot in (0..2).filter(|slot| mounted[*slot]) {
+            self.live.mounted(slot, now);
+        }
+    }
+
+    /// The page reloaded now: its subscriptions start over.
+    fn reloaded(&mut self) {
+        self.reloaded = Some(self.now_ms());
+    }
+
+    /// One ready tick over the page's subscriptions `subs`, a widget named for each `shown` slot's list: the health
+    /// sentence, if any.
+    async fn tick(
+        &mut self,
+        at: &Facing<'_>,
+        subs: &Subscribed,
+        visible: bool,
+        shown: [bool; 2],
+    ) -> Option<String> {
+        let now = self.now_ms();
+        // A recreated list shown again by its name.
+        for slot in (0..2).filter(|slot| shown[*slot]) {
+            if *self.live.widget(slot) == Widget::Missing && self.lists.kept()[slot].id.is_some() {
+                self.live.mounted(slot, now);
+            }
+        }
+        let trades = self
+            .items(at.session, at.stream.held(DataProduct::Trades))
+            .await;
+        // A pair's and an index's quotes are not served from their rows (below), so no row is spent on them alone.
+        let mut quotes = at.stream.held(DataProduct::Quotes);
+        quotes.retain(|(class, _)| *class == InstrumentClass::Equity);
+        let quotes = self.items(at.session, quotes).await;
+
+        let served = (self.live).observe(&self.lists.serving(subs), self.reloaded, visible, now);
+        // Served while its `Quote` row keeps arriving: a quiet one goes back to the poll. A pair's and an index's
+        // bid and ask are the poll's.
+        let page = self.page.elapsed().as_millis();
+        let fresh = |symbol: &String| {
+            (subs.last_row.get(&(Kind::Quote, symbol.clone())))
+                .is_some_and(|t| page < u128::from(*t) + u128::from(FRESH_MS))
+        };
+        at.stream.serve(
+            (served.iter())
+                .filter_map(|item| match item {
+                    Item::Equity(symbol) if fresh(symbol) => Some(symbol.clone()),
+                    _ => None,
+                })
+                .collect(),
+        );
+
+        let tick = self.live.want(&trades, &quotes, now);
+        let mut read = tick.read.clone();
+        let mut paused = false;
+        if let Some(w) = &tick.write {
+            let done = match at.session {
+                Some(s) => self.lists.write(s, w).await,
+                None => Err(Lane::Busy),
+            };
+            match (&done, w) {
+                (Ok(Applied::Created(id)), Write::Create { slot }) => {
+                    let members = &self.lists.kept()[*slot].members;
+                    self.live.created(*slot, id.clone(), members, now);
+                }
+                (Err(Lane::Paused(_)), _) => paused = true,
+                (Err(Lane::Mcp(e)), w) => {
+                    log::warn!("robinhood: a write to Taji's watchlists failed: {e:?}");
+                    // Its list may be gone: read it back now.
+                    if let Write::Add { list, .. } | Write::Remove { list, .. } = w
+                        && let Some(slot) = (0..2)
+                            .find(|s| self.lists.kept()[*s].id.as_deref() == Some(list.as_str()))
+                    {
+                        read.push(slot);
+                    }
+                }
+                _ => {}
+            }
+            // The venue's refusal, unlike a failure to reach it, is not retried.
+            if let Err(Lane::Mcp(McpError::Vendor(_) | McpError::NotFoundAlone { .. })) = &done {
+                self.live.rejected(w);
+            } else {
+                self.live.acked(w, done.is_ok(), now);
+            }
+        }
+
+        if tick.write.is_none()
+            && let Some(s) = at.session
+        {
+            self.make_missing(s, now).await;
+        }
+
+        // Refused before lapsed, so the re-ask a lapse brings is routed elsewhere.
+        at.refusals
+            .rows(tick.refused.iter().filter_map(|(item, cause)| {
+                let cause = match cause {
+                    live_set::Cause::NoRoom => refusals::Cause::NoRoom,
+                    live_set::Cause::Refused => refusals::Cause::Refused,
+                    live_set::Cause::Unrendered => refusals::Cause::Unrendered,
+                };
+                Some((self.spelled.get(item)?.clone(), cause))
+            }));
+        let lapse = (tick.lapse.iter())
+            .filter_map(|item| self.spelled.get(item).cloned())
+            .collect();
+        at.stream.lapse_trades(&lapse);
+
+        if let Some(s) = at.session {
+            read.dedup();
+            for slot in read {
+                self.read_back(s, slot, now).await;
+            }
+        }
+        self.note(paused, now)
+    }
+
+    /// The first slot whose list was not made (a refused login, a busy lane), made again at most once a minute.
+    async fn make_missing(&mut self, s: &McpSession, now: u64) {
+        let Some(slot) = (0..2).find(|&slot| {
+            self.lists.kept()[slot].id.is_none()
+                && *self.live.widget(slot) == Widget::Missing
+                && !self.live.create_pending(slot)
+                && now >= self.make_after[slot]
+        }) else {
+            return;
+        };
+        self.make_after[slot] = now + READ_RETRY_MS;
+        match self.lists.write(s, &Write::Create { slot }).await {
+            Ok(Applied::Created(id)) => {
+                let members = &self.lists.kept()[slot].members;
+                self.live.created(slot, id, members, now);
+            }
+            Ok(Applied::Changed) => {}
+            Err(e) => log::info!("robinhood: {} was not made: {e:?}", lists::NAMES[slot]),
+        }
+    }
+
+    /// Each held `(class, spelling)` as a list item; a pair by its id, none until the session reads it.
+    async fn items(
+        &mut self,
+        session: Option<&McpSession>,
+        held: BTreeSet<(InstrumentClass, String)>,
+    ) -> BTreeSet<Item> {
+        let mut items = BTreeSet::new();
+        for (class, spelled) in held {
+            let item = match class {
+                InstrumentClass::Equity => Item::Equity(spelled.clone()),
+                InstrumentClass::Index => Item::Index(spelled.clone()),
+                InstrumentClass::Crypto => {
+                    let Some(s) = session else { continue };
+                    match self.lists.pair_id(s, &spelled).await {
+                        Ok(Some(pair_id)) => Item::Crypto { pair_id },
+                        Ok(None) => continue,
+                        Err(e) => {
+                            log::info!("robinhood: the pair ids were not read: {e:?}");
+                            continue;
+                        }
+                    }
+                }
+                _ => continue,
+            };
+            self.spelled.insert(item.clone(), spelled);
+            items.insert(item);
+        }
+        items
+    }
+
+    /// The slot's list is gone from the account: forgotten, and made again as the live set allows.
+    fn lost(&mut self, slot: usize, now: u64) {
+        log::info!("robinhood: {} is gone from the account", lists::NAMES[slot]);
+        self.lists.gone(slot);
+        self.live.read_back(slot, None, now);
+    }
+
+    /// The slot's list read back; one the account no longer lists is gone.
+    async fn read_back(&mut self, s: &McpSession, slot: usize, now: u64) {
+        if now < self.read_after[slot] {
+            return;
+        }
+        let Some(id) = self.lists.kept()[slot].id.clone() else {
+            return;
+        };
+        let read = self.lists.read(s, slot).await;
+        let gone = match read {
+            Ok(items) => {
+                self.live.read_back(slot, Some(items), now);
+                return;
+            }
+            // A failed read alone could be a blip: the account's lists say whether the list is gone.
+            Err(e) => match Lists::listed(s).await {
+                Ok(listed) => !listed.iter().any(|l| l.id == id),
+                Err(_) => {
+                    log::info!("robinhood: {} was not read back: {e:?}", lists::NAMES[slot]);
+                    false
+                }
+            },
+        };
+        if gone {
+            self.lost(slot, now);
+        } else {
+            self.read_after[slot] = now + READ_RETRY_MS;
+        }
+    }
+
+    /// What keeps the lists from carrying every held symbol: a list no widget shows, a widget drifted or drawing fewer
+    /// rows, the lane paused, the day's writes spent.
+    fn note(&self, paused: bool, now: u64) -> Option<String> {
+        let mut said: Vec<String> = (0..2)
+            .filter_map(|slot| match self.live.widget(slot) {
+                Widget::Drift(why) => Some(format!(
+                    "Robinhood Legend's watchlist {why}, so its symbols poll"
+                )),
+                Widget::Missing if self.lists.kept()[slot].id.is_some() => Some(format!(
+                    "Robinhood Legend shows no watchlist on {}, so its symbols poll",
+                    lists::NAMES[slot]
+                )),
+                Widget::Missing => Some(format!(
+                    "Robinhood has not made Taji's watchlist {} yet, so its symbols poll until it is",
+                    lists::NAMES[slot]
+                )),
+                Widget::Showing if self.live.cap(slot) < self.drawn => Some(format!(
+                    "Robinhood Legend's watchlist {} draws only {} of its {} rows, so symbols past them poll",
+                    lists::NAMES[slot],
+                    self.live.cap(slot),
+                    self.drawn
+                )),
+                _ => None,
+            })
+            .collect();
+        if paused {
+            said.push(
+                "Robinhood paused Taji's watchlist writes, so new symbols poll for now".into(),
+            );
+        }
+        if self.live.capped(now) {
+            said.push("Taji wrote its Robinhood watchlists 200 times in 24 hours, its cap, so new symbols poll for now".into());
+        }
+        (!said.is_empty()).then(|| said.join("; "))
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::atomic::AtomicUsize;
@@ -1044,6 +2056,7 @@ pub(crate) mod tests {
     use taji_plugin::vendor::types::Timeframe;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
     use tokio::sync::{broadcast, oneshot};
+    use tokio::time::sleep_until;
 
     use super::*;
 
@@ -1055,8 +2068,8 @@ pub(crate) mod tests {
 
     const LAYOUT_ID: &str = "0f6e1c2a-7b3d-4e5f-8a9b-0c1d2e3f4a5b";
 
-    /// Legend's tree with one unlinked chart on `symbol`; no tree for an empty one.
-    fn ax(symbol: &str) -> Value {
+    /// Legend's tree with one unlinked chart on `symbol`, and a dialog when `dialog`; no tree for an empty one.
+    fn ax(symbol: &str, dialog: bool) -> Value {
         let node = |id: i64, name: &str| {
             json!({"nodeId": id.to_string(), "ignored": false, "backendDOMNodeId": id,
                 "role": {"type": "role", "value": "button"}, "name": {"type": "computedString", "value": name}})
@@ -1064,7 +2077,16 @@ pub(crate) mod tests {
         if symbol.is_empty() {
             return json!({"nodes": []});
         }
-        json!({"nodes": [node(10, "Secondary Foreground"), node(11, symbol)]})
+        let mut nodes = vec![
+            node(10, "Secondary Foreground"),
+            node(11, symbol),
+            node(12, "Select an Interval"),
+        ];
+        if dialog {
+            nodes.push(json!({"nodeId": "12", "ignored": false, "backendDOMNodeId": 12,
+                "role": {"type": "role", "value": "dialog"}, "name": {"type": "computedString", "value": ""}}));
+        }
+        json!({"nodes": nodes})
     }
 
     /// A message to the fake Chrome: an event line to write, or its end (exit 3, as the helper's on Chrome's).
@@ -1073,10 +2095,11 @@ pub(crate) mod tests {
         Quit,
     }
 
-    /// The supervisor and Chrome behind it, faked: each start runs a page that answers by method, its URL `url`.
+    /// The supervisor and Chrome behind it, faked: each start runs a page that answers by method, its URL `url`, which
+    /// a navigation to a layout moves.
     #[derive(Default)]
     pub(crate) struct Chrome {
-        url: Mutex<String>,
+        url: Arc<Mutex<String>>,
         /// The window's `windowState`; a rectangle on one not `normal` is refused, as Chrome does.
         state: Arc<Mutex<String>>,
         refuse: Option<String>,
@@ -1090,7 +2113,20 @@ pub(crate) mod tests {
         pub(crate) symbol: Arc<Mutex<String>>,
         /// Programs whose stdin or stdout closed.
         ended: Arc<AtomicUsize>,
+        /// A dialog on the page: whether it survives Escape.
+        dialog: Arc<Mutex<Option<bool>>>,
+        /// The window's left and top as Chrome reports them: a park's clamped, as macOS does.
+        at: Arc<Mutex<(i64, i64)>>,
+        /// `Browser.getVersion`'s `product`.
+        product: Arc<Mutex<String>>,
+        /// How long Chrome takes to exit once its stdin closes, as it flushes its profile.
+        linger: Arc<Mutex<Duration>>,
+        /// A navigation to a layout does not land.
+        pinned: Arc<AtomicBool>,
     }
+
+    /// Where macOS leaves a window parked off every screen.
+    const CLAMPED: (i64, i64) = (3000, 2000);
 
     impl Launch for Chrome {
         fn start(
@@ -1108,22 +2144,36 @@ pub(crate) mod tests {
             let (stdin, program_in) = duplex(1 << 16);
             let (mut program_out, stdout) = duplex(1 << 16);
             let (exited, exit) = oneshot::channel();
-            let (kill, _) = oneshot::channel();
+            let (kill, mut killed) = oneshot::channel::<Duration>();
             let (say, mut said) = mpsc::unbounded_channel();
             *self.say.lock().unwrap() = Some(say);
-            let url = self.url.lock().unwrap().clone();
+            let url = self.url.clone();
             let sent = self.sent.clone();
             let state = self.state.clone();
             let symbol = self.symbol.clone();
             let ended = self.ended.clone();
+            let dialog = self.dialog.clone();
+            let at = self.at.clone();
+            let product = self.product.clone();
+            let linger = self.linger.clone();
+            let pinned = self.pinned.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(program_in).lines();
+                let mut asked = false;
                 loop {
                     let reply = tokio::select! {
                         line = lines.next_line() => match line {
                             Ok(Some(line)) => serde_json::from_str::<Value>(&line).unwrap(),
                             _ => break,
                         },
+                        // The supervisor closes the program's stdin itself for a run's end asked by its drop.
+                        wait = &mut killed, if !asked => {
+                            asked = true;
+                            if wait.is_err() {
+                                break;
+                            }
+                            continue;
+                        }
                         say = said.recv() => match say {
                             Some(Say::Event(ev)) => ev,
                             Some(Say::Quit) | None => break,
@@ -1145,10 +2195,27 @@ pub(crate) mod tests {
                             if let Some(to) = m["params"]["bounds"]["windowState"].as_str() {
                                 *state = to.to_string();
                             }
+                            if let (Some(left), Some(top)) = (
+                                m["params"]["bounds"]["left"].as_i64(),
+                                m["params"]["bounds"]["top"].as_i64(),
+                            ) {
+                                *at.lock().unwrap() = (left.min(CLAMPED.0), top.min(CLAMPED.1));
+                            }
+                            let mut dialog = dialog.lock().unwrap();
+                            if m["method"] == "Input.dispatchKeyEvent"
+                                && m["params"]["key"] == "Escape"
+                                && *dialog == Some(false)
+                            {
+                                *dialog = None;
+                            }
                             let window_state = if normal { "normal" } else { state.as_str() };
                             let result = match m["method"].as_str().unwrap() {
                                 "Browser.getWindowBounds" => {
-                                    json!({"bounds": {"windowState": window_state}})
+                                    let (left, top) = *at.lock().unwrap();
+                                    json!({"bounds": {"windowState": window_state, "left": left, "top": top}})
+                                }
+                                "Browser.getVersion" => {
+                                    json!({"product": *product.lock().unwrap()})
                                 }
                                 "Target.createTarget" => json!({"targetId": "T1"}),
                                 "Target.attachToTarget" => json!({"sessionId": "S1"}),
@@ -1156,12 +2223,19 @@ pub(crate) mod tests {
                                     json!({"windowId": 7, "bounds": {}})
                                 }
                                 "Target.getTargetInfo" => {
+                                    let url = url.lock().unwrap().clone();
                                     json!({"targetInfo": {"targetId": "T1", "type": "page", "url": url}})
                                 }
-                                "Network.getResponseBody" => {
-                                    json!({"body": format!("[{{\"id\":\"{LAYOUT_ID}\"}}]"), "base64Encoded": false})
+                                "Page.navigate" => {
+                                    let to = m["params"]["url"].as_str().unwrap();
+                                    if to.contains("/layout/") && !pinned.load(Ordering::SeqCst) {
+                                        *url.lock().unwrap() = to.to_string();
+                                    }
+                                    json!({})
                                 }
-                                "Accessibility.getFullAXTree" => ax(&symbol.lock().unwrap()),
+                                "Accessibility.getFullAXTree" => {
+                                    ax(&symbol.lock().unwrap(), dialog.is_some())
+                                }
                                 "DOM.getBoxModel" => {
                                     json!({"model": {"border": [0, 0, 10, 0, 10, 10, 0, 10]}})
                                 }
@@ -1181,6 +2255,8 @@ pub(crate) mod tests {
                 }
                 drop(program_out);
                 ended.fetch_add(1, Ordering::SeqCst);
+                let linger = *linger.lock().unwrap();
+                sleep(linger).await;
                 let _ = exited.send(Ended {
                     status: Some(3),
                     why: None,
@@ -1198,7 +2274,7 @@ pub(crate) mod tests {
     impl Chrome {
         pub(crate) fn at(url: &str) -> Arc<Self> {
             Arc::new(Chrome {
-                url: Mutex::new(url.into()),
+                url: Arc::new(Mutex::new(url.into())),
                 ..Chrome::default()
             })
         }
@@ -1226,11 +2302,55 @@ pub(crate) mod tests {
         json!({"windowId": 7, "bounds": {"left": left, "top": top, "width": width, "height": height}})
     }
 
-    /// The window over `chrome`, not started; the directory lives as long as the test.
+    /// Legend's MCP, faked: the layouts it lists (`None`: the read refused) and each chart it set to 1 minute.
+    #[derive(Default)]
+    struct Legend {
+        layouts: Mutex<Option<Vec<Layout>>>,
+        minutes: Mutex<Vec<String>>,
+    }
+
+    impl LegendMcp for Legend {
+        fn layouts(&self) -> BoxFuture<'_, Result<Vec<Layout>, McpError>> {
+            let listed = self.layouts.lock().unwrap().clone();
+            Box::pin(async move { listed.ok_or_else(|| McpError::Shape("refused".into())) })
+        }
+
+        fn one_minute<'a>(&'a self, chart: &'a str) -> BoxFuture<'a, Result<(), Lane>> {
+            self.minutes.lock().unwrap().push(chart.to_string());
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// Taji's layout as the MCP lists it, named `name`, its one chart `chart-1`.
+    fn tajis(name: &str) -> Layout {
+        Layout {
+            id: LAYOUT_ID.into(),
+            name: name.into(),
+            widgets: vec![("chart-1".into(), "CHART".into())],
+        }
+    }
+
+    /// `shared`'s Legend MCP a fake listing `layouts`, for the test's life.
+    fn faked(shared: &Shared, layouts: Option<Vec<Layout>>) -> &'static Legend {
+        let legend: &'static Arc<Legend> = Box::leak(Box::new(Arc::new(Legend {
+            layouts: Mutex::new(layouts),
+            ..Legend::default()
+        })));
+        let as_mcp: Arc<dyn LegendMcp> = legend.clone();
+        *locked(&shared.legend) = Arc::downgrade(&as_mcp);
+        legend
+    }
+
+    /// The window over `chrome`, not started, its Legend MCP listing Taji's layout; the directory lives as long as the
+    /// test.
     pub(crate) fn window(chrome: &Arc<Chrome>) -> (Arc<Shared>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let sidecar = Sidecar::new("window", chrome.clone());
-        let shared = Arc::new(Shared::new(sidecar, dir.path().join("robinhood-window")));
+        let shared = Arc::new(Shared {
+            refusals: Box::leak(Box::default()),
+            ..Shared::new(sidecar, dir.path().join("robinhood-window"))
+        });
+        faked(&shared, Some(vec![tajis(TAJI)]));
         (shared, dir)
     }
 
@@ -1244,6 +2364,99 @@ pub(crate) mod tests {
             },
             |_| {},
         );
+    }
+
+    #[test]
+    fn signed_in_is_whether_the_window_profile_exists() {
+        let (shared, dir) = window(&Arc::default());
+        assert!(!shared.signed_in());
+        std::fs::create_dir_all(dir.path().join("robinhood-window/profile")).unwrap();
+        assert!(shared.signed_in());
+    }
+
+    /// A profile holding Chrome's `SingletonLock`, and a layout.
+    fn locked_profile(dir: &tempfile::TempDir) -> PathBuf {
+        keep_layout(dir);
+        let root = dir.path().join("robinhood-window");
+        std::fs::create_dir_all(root.join("profile")).unwrap();
+        std::fs::write(root.join("profile/SingletonLock"), "").unwrap();
+        root
+    }
+
+    /// The window on and signed in over a Chrome that takes `linger` to exit, then switched off as the kernel does
+    /// before a sign-out: its task stopped at once, its helper still ending.
+    async fn switched_off(
+        linger: Duration,
+    ) -> (Arc<Chrome>, Arc<Shared>, tempfile::TempDir, PathBuf) {
+        let chrome = Chrome::at(LOGIN);
+        *chrome.linger.lock().unwrap() = linger;
+        let (shared, dir) = window(&chrome);
+        let root = locked_profile(&dir);
+        start(&shared, &Arc::default());
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(chrome.starts.load(Ordering::SeqCst), 1);
+        shared.stop();
+        assert!(!shared.running());
+        (chrome, shared, dir, root)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sign_out_removes_the_profile_once_chrome_has_exited_and_keeps_the_layout() {
+        let (chrome, shared, _dir, root) = switched_off(Duration::from_secs(3)).await;
+        let signing_out = tokio::spawn({
+            let shared = shared.clone();
+            async move { shared.sign_out().await }
+        });
+        sleep(Duration::from_secs(2)).await;
+        assert_eq!(chrome.ended.load(Ordering::SeqCst), 1, "its stdin closed");
+        assert!(
+            root.join("profile").exists() && root.join("layout").exists(),
+            "removed while Chrome was still exiting"
+        );
+        signing_out.await.unwrap().unwrap();
+        assert!(!root.join("profile").exists());
+        assert_eq!(
+            stored_layout(&root).as_deref(),
+            Some(LAYOUT_ID),
+            "the next sign-in finds the same layout"
+        );
+        assert!(!shared.signed_in());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sign_out_while_chrome_still_runs_at_10_s_removes_nothing() {
+        let (_chrome, shared, _dir, root) = switched_off(Duration::from_secs(30)).await;
+        let err = shared.sign_out().await.unwrap_err();
+        assert_eq!(
+            err,
+            "Chrome still holds the Legend profile; quit it and sign out again"
+        );
+        assert!(root.join("profile").exists() && root.join("layout").exists());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sign_out_while_the_window_still_runs_removes_nothing() {
+        let (shared, dir) = window(&Arc::default());
+        let root = locked_profile(&dir);
+        *locked(&shared.task) = Some(tokio::spawn(std::future::pending::<()>()).abort_handle());
+        let err = shared.sign_out().await.unwrap_err();
+        assert_eq!(
+            err,
+            "Chrome still holds the Legend profile; quit it and sign out again"
+        );
+        assert!(root.join("profile").exists() && root.join("layout").exists());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stale_lock_with_no_chrome_alive_is_removed() {
+        let (shared, dir) = window(&Arc::default());
+        let root = locked_profile(&dir);
+        shared.sign_out().await.unwrap();
+        assert!(!root.join("profile").exists() && root.join("layout").exists());
+
+        let (_chrome, shared, _dir, root) = switched_off(Duration::ZERO).await;
+        shared.sign_out().await.unwrap();
+        assert!(!root.join("profile").exists() && root.join("layout").exists());
     }
 
     /// The window on, over `chrome`, its task running.
@@ -1275,17 +2488,9 @@ pub(crate) mod tests {
         sleep(Duration::from_millis(5_100)).await;
     }
 
-    /// A page on Taji's layout read to ready: its layouts listed, then polled.
+    /// A page on Taji's layout read to ready: polled.
     pub(crate) async fn to_ready(chrome: &Chrome) {
         sleep(Duration::from_secs(1)).await;
-        let layouts = json!({"requestId": "L1", "request": {"method": "GET",
-            "url": "https://api.robinhood.com/hippo/bw/layouts/"}});
-        event(chrome, "Network.requestWillBeSent", layouts);
-        event(
-            chrome,
-            "Network.loadingFinished",
-            json!({"requestId": "L1"}),
-        );
         for n in 0..5 {
             poll(chrome, n).await;
         }
@@ -1339,9 +2544,12 @@ pub(crate) mod tests {
         let state = |health: Health| health.downed().map(|down| down.state);
         assert_eq!(state(Health::Starting), Some(DownState::Starting));
         assert_eq!(state(Health::SignedOut), Some(DownState::SignIn));
-        assert_eq!(state(Health::LayoutCap), Some(DownState::Stopped));
+        assert_eq!(state(Health::SteeredBack), Some(DownState::Stopped));
+        assert_eq!(state(Health::NeedsYou), Some(DownState::Stopped));
         for health in [
             Health::Hidden,
+            Health::LayoutCap,
+            Health::Silent,
             Health::LayoutMissing,
             Health::Drift("x".into()),
             Health::Closed(None),
@@ -1460,7 +2668,8 @@ pub(crate) mod tests {
     async fn drift_reruns_the_page_after_its_wait() {
         let chrome = Chrome::at(LAYOUT);
         let (shared, _dir) = rig(&chrome);
-        sleep(Duration::from_millis(24_500)).await;
+        faked(&shared, None);
+        sleep(Duration::from_millis(4_500)).await;
         assert_eq!(
             reason(&shared).as_deref(),
             Some("Robinhood Legend changed: no layouts were read")
@@ -1513,21 +2722,29 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn layout_cap_waits_for_reopen() {
+    async fn layout_cap_retries_on_the_waits_without_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let sidecar = Sidecar::new("window", Chrome::at(LOGIN));
         let shared = Shared::new(sidecar, dir.path().to_path_buf());
         let mut tries = 0;
-        let rested = rest(&shared, &Health::LayoutCap, &mut tries);
-        tokio::pin!(rested);
-        assert!(
-            timeout(Duration::from_secs(3600), &mut rested)
-                .await
-                .is_err(),
-            "no retry in an hour"
+        for wait in &WAITS[..3] {
+            let rested = rest(&shared, &Health::LayoutCap, &mut tries);
+            tokio::pin!(rested);
+            assert!(
+                timeout(*wait - Duration::from_millis(100), &mut rested)
+                    .await
+                    .is_err(),
+                "not before {wait:?}"
+            );
+            assert!(timeout(Duration::from_millis(200), rested).await.is_ok());
+        }
+        assert_eq!(
+            Health::LayoutCap.downed(),
+            Some(Downed {
+                state: DownState::Retrying,
+                reason: "Robinhood Legend holds 8 layouts: delete one; Taji will retry".into()
+            })
         );
-        shared.reopen();
-        assert!(timeout(Duration::from_millis(1), rested).await.is_ok());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1546,6 +2763,43 @@ pub(crate) mod tests {
             2,
             "a new page in it, not the closed one's sign-in wait"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_page_target_is_handed_over_and_ours_is_not() {
+        let chrome = Chrome::at(LOGIN);
+        let (_shared, _dir) = rig(&chrome);
+        sleep(Duration::from_secs(2)).await;
+        assert_eq!(
+            chrome.of("Target.setDiscoverTargets"),
+            [(json!({"discover": true}), Value::Null)]
+        );
+        for (id, kind) in [("T1", "page"), ("T2", "page"), ("W1", "service_worker")] {
+            let info = json!({"targetInfo": {"targetId": id, "type": kind, "url": ""}});
+            event(&chrome, "Target.targetCreated", info);
+        }
+        sleep(Duration::from_millis(900)).await;
+        assert!(chrome.of("Taji.handOver").is_empty(), "not before 1 s");
+        sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            chrome.of("Taji.handOver"),
+            [(json!({"targetId": "T2"}), Value::Null)]
+        );
+    }
+
+    #[test]
+    fn a_page_the_helper_did_not_open_is_told_as_closed() {
+        assert_eq!(
+            handed_over(&json!({"opened": true})),
+            "a page Taji did not open went to your Chrome"
+        );
+        for answer in [json!({"opened": false}), json!({})] {
+            assert_eq!(
+                handed_over(&answer),
+                "a page Taji did not open was closed",
+                "{answer}"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1656,25 +2910,40 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn taji_layout_is_found_by_its_stored_id_never_by_name() {
+    fn tajis_layout_is_the_kept_id_else_the_accounts_layout_named_taji() {
         let dir = tempfile::tempdir().unwrap();
         let other = "1a2b3c4d-0000-4000-8000-000000000001";
-        let body = |id: &str, name: &str| format!("[{{\"id\":\"{id}\",\"name\":\"{name}\"}}]");
+        let layout = |id: &str, name: &str| Layout {
+            id: id.into(),
+            name: name.into(),
+            widgets: Vec::new(),
+        };
+        let found = |layouts: &[Layout]| taji_layout(dir.path(), layouts).unwrap().map(|l| l.id);
         assert_eq!(
-            taji_layout(dir.path(), &body(LAYOUT_ID, "taji")),
+            found(&[layout(LAYOUT_ID, "taji")]),
             None,
-            "none built"
+            "none kept or named Taji"
+        );
+        assert_eq!(
+            found(&[layout(LAYOUT_ID, "Untitled layout"), layout(other, TAJI)]).as_deref(),
+            Some(other),
+            "the account's layout named Taji, adopted"
+        );
+        assert_eq!(
+            stored_layout(dir.path()).as_deref(),
+            Some(other),
+            "and kept"
         );
         std::fs::write(dir.path().join("layout"), format!("{LAYOUT_ID}\n")).unwrap();
         assert_eq!(
-            taji_layout(dir.path(), &body(LAYOUT_ID, "my own name")).as_deref(),
+            found(&[layout(other, TAJI), layout(LAYOUT_ID, "my own name")]).as_deref(),
             Some(LAYOUT_ID),
-            "a renamed layout is still Taji's"
+            "the kept id first, whatever it is named"
         );
         assert_eq!(
-            taji_layout(dir.path(), &body(other, "taji")),
+            found(&[layout(other, "spx")]),
             None,
-            "a deleted layout is built anew, not one named alike"
+            "a deleted layout is built anew"
         );
     }
 
@@ -1697,6 +2966,299 @@ pub(crate) mod tests {
         poll(&chrome, 6).await;
         sleep(Duration::from_secs(1)).await;
         assert!(clicks(&chrome) > 0, "the switched chart was steered back");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_capped_window_sends_no_click_and_refuses_with_the_reset_time() {
+        use taji_plugin::vendor::brokerage::DataProduct;
+
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "MSFT".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        let spent = Instant::now();
+        for _ in 0..20 {
+            locked(&shared.budget).spend(spent).unwrap();
+        }
+        let (_stream, _rx) = seated(&shared).await;
+        for n in 5..10 {
+            poll(&chrome, n).await;
+        }
+        assert_eq!(clicks(&chrome), 0, "capped");
+        assert!(shared.ready(), "streams on");
+        let left = (spent + Duration::from_secs(60)).saturating_duration_since(Instant::now());
+        let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+        assert_eq!(
+            shared.refusals.why(DataProduct::Bars, "/MES"),
+            Some(format!(
+                "Robinhood Legend switched symbols 20 times in a minute, Taji's cap; it can switch again in {secs} s"
+            ))
+        );
+        for n in 10..18 {
+            poll(&chrome, n).await;
+        }
+        assert!(clicks(&chrome) > 0, "steered once the first aged out");
+    }
+
+    const OTHER: &str = "https://robinhood.com/legend/layout/1a2b3c4d-0000-4000-8000-000000000001";
+
+    #[tokio::test(start_paused = true)]
+    async fn another_layout_in_front_is_steered_back_and_ten_in_30_minutes_stop_until_reopen() {
+        const STOPPED: &str = "Taji steered Robinhood Legend's chart back 10 times in 30 minutes and stopped: reopen to steer again";
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        let leave = || *chrome.url.lock().unwrap() = OTHER.into();
+        let url = || chrome.url.lock().unwrap().clone();
+
+        locked(&shared.backs).back(Instant::now());
+        md_open(&chrome);
+        for _ in 0..31 {
+            keepalive(&chrome);
+            sleep(Duration::from_secs(60)).await;
+        }
+        for _ in 0..8 {
+            locked(&shared.backs).back(Instant::now());
+        }
+        let navigated = chrome.of("Page.navigate").len();
+        let started = chrome.starts.load(Ordering::SeqCst);
+        leave();
+        sleep(READY_TICK).await;
+        assert_eq!(
+            url(),
+            LAYOUT,
+            "steered back, the tenth 31 min after the first"
+        );
+        assert_eq!(chrome.of("Page.navigate").len(), navigated + 1);
+        assert!(shared.ready(), "{:?}", shared.down());
+        assert_eq!(chrome.starts.load(Ordering::SeqCst), started, "no restart");
+
+        leave();
+        sleep(READY_TICK).await;
+        let down = shared.down().unwrap();
+        assert_eq!(
+            (down.state, down.reason.as_str()),
+            (DownState::Stopped, STOPPED)
+        );
+        let navigated = chrome.of("Page.navigate").len();
+        sleep(Duration::from_secs(3600)).await;
+        assert_eq!(
+            chrome.of("Page.navigate").len(),
+            navigated,
+            "no retry in an hour"
+        );
+        assert_eq!(reason(&shared).as_deref(), Some(STOPPED));
+
+        shared.reopen();
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "reopened: {:?}", shared.down());
+        leave();
+        sleep(READY_TICK).await;
+        assert_eq!(url(), LAYOUT, "Reopen cleared the ring");
+        assert!(shared.ready(), "{:?}", shared.down());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_accounts_layout_named_taji_is_adopted_and_its_chart_set_to_1_minute_once() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = rig(&chrome);
+        let legend = faked(&shared, Some(vec![tajis(TAJI)]));
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        let root = dir.path().join("robinhood-window");
+        assert_eq!(stored_layout(&root).as_deref(), Some(LAYOUT_ID), "kept");
+        assert_eq!(*legend.minutes.lock().unwrap(), ["chart-1"]);
+        poll(&chrome, 5).await;
+        assert_eq!(*legend.minutes.lock().unwrap(), ["chart-1"], "once a run");
+        assert!(
+            chrome.of("Input.dispatchMouseEvent").is_empty(),
+            "no interval menu, no rename"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rename_that_misses_still_streams() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        faked(&shared, Some(vec![tajis("Untitled layout 2")]));
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        assert!(
+            chrome.of("Input.insertText").is_empty(),
+            "no control, no name put in"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_steer_back_that_does_not_land_is_layout_missing() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        chrome.pinned.store(true, Ordering::SeqCst);
+        *chrome.url.lock().unwrap() = OTHER.into();
+        sleep(FRONT - Duration::from_secs(1)).await;
+        assert!(shared.ready(), "still landing: {:?}", shared.down());
+        sleep(READY_TICK + Duration::from_secs(2)).await;
+        assert_eq!(
+            reason(&shared).as_deref(),
+            Some("Taji's Robinhood Legend layout is not in front")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_launch_logs_and_keeps_the_chrome_version_and_legend_build() {
+        let script = |chrome: &Chrome, rid: &str, url: &str| {
+            let sent = json!({"requestId": rid, "request": {"method": "GET", "url": url}, "type": "Script"});
+            event(chrome, "Network.requestWillBeSent", sent);
+        };
+        // The chart draws once the page's scripts are in, as Legend's does.
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.product.lock().unwrap() = "Chrome/131.0.6778.86".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        let seen = dir.path().join("robinhood-window/seen");
+        sleep(Duration::from_secs(1)).await;
+        script(&chrome, "J1", "https://cdn.robinhood.com/legend/main.js");
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        assert_eq!(chrome.of("Browser.getVersion"), [(json!({}), Value::Null)]);
+        let mut tap = Tap::default();
+        let main = json!({"requestId": "J1", "request": {"method": "GET",
+            "url": "https://cdn.robinhood.com/legend/main.js"}, "type": "Script"});
+        tap.event(
+            &Event {
+                method: "Network.requestWillBeSent".into(),
+                params: main,
+                session: None,
+            },
+            0,
+        );
+        let first = tap.legend_build().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&seen).unwrap(),
+            format!("Chrome/131.0.6778.86\n{first}\n")
+        );
+
+        *chrome.product.lock().unwrap() = "Chrome/132.0.6834.57".into();
+        chrome.symbol.lock().unwrap().clear();
+        shared.reopen();
+        sleep(Duration::from_secs(1)).await;
+        script(&chrome, "J2", "https://cdn.robinhood.com/legend/main.2.js");
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        let kept = std::fs::read_to_string(&seen).unwrap();
+        assert!(kept.starts_with("Chrome/132.0.6834.57\n"), "{kept}");
+        assert_ne!(
+            kept,
+            format!("Chrome/132.0.6834.57\n{first}\n"),
+            "the build changed"
+        );
+
+        let dir = dir.path().join("robinhood-window");
+        let (chrome, build) = ("Chrome/132.0.6834.57", "00000000000000aa");
+        assert_eq!(
+            seen_line(&dir, chrome, build),
+            format!(
+                "the window's Chrome is {chrome}, Legend build {build} (was {})",
+                kept.trim().replace('\n', ", ")
+            )
+        );
+        assert_eq!(
+            seen_line(&dir, chrome, build),
+            format!("the window's Chrome is {chrome}, Legend build {build}")
+        );
+    }
+
+    /// Legend's md socket with `symbol`'s deep 1m series live: opened, added, its snapshot ended.
+    fn md_live(chrome: &Chrome, symbol: &str) {
+        event(
+            chrome,
+            "Network.webSocketCreated",
+            json!({"requestId": "WS",
+            "url": "wss://api.robinhood.com/marketdata/streaming/legend/"}),
+        );
+        let add = json!({"type": "FEED_SUBSCRIPTION", "channel": 2,
+            "add": [{"type": "Candle", "symbol": symbol, "fromTime": 10_000_000_000_i64}]});
+        let sent =
+            json!({"requestId": "WS", "response": {"opcode": 1, "payloadData": add.to_string()}});
+        event(chrome, "Network.webSocketFrameSent", sent);
+        md_row(chrome, symbol, 0, 0x04 | 0x08);
+    }
+
+    /// One md frame of `symbol`'s candle at `time_ms`.
+    fn md_row(chrome: &Chrome, symbol: &str, time_ms: i64, flags: u64) {
+        let row = json!({"eventType": "Candle", "eventSymbol": symbol, "eventFlags": flags, "time": time_ms,
+            "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 100.0});
+        let frame = json!({"type": "FEED_DATA", "channel": 2, "data": [row]});
+        let got =
+            json!({"requestId": "WS", "response": {"opcode": 1, "payloadData": frame.to_string()}});
+        event(chrome, "Network.webSocketFrameReceived", got);
+    }
+
+    /// One groups poll 6 s apart, as a hidden page polls.
+    async fn hidden_poll(chrome: &Chrome, n: usize) {
+        let poll = json!({"requestId": format!("H{n}"), "request": {"method": "GET",
+            "url": "https://api.robinhood.com/hippo/bw/groups/?x=1"}});
+        event(chrome, "Network.requestWillBeSent", poll);
+        sleep(Duration::from_secs(6)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hidden_window_streams_on_and_refuses_a_new_symbol_with_its_sentence() {
+        use taji_plugin::vendor::brokerage::DataProduct;
+
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "BTC".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        let stream = Arc::new(WindowStream::window(shared.end()));
+        shared.seat(&stream);
+        let btc: Subject = "crypto:BTC/USD".parse().unwrap();
+        let mut rx = (stream
+            .subscribe_bars(&btc, Timeframe::OneMinute, None)
+            .await)
+            .unwrap();
+        md_live(&chrome, "BTC/USD:CXBITS{=m,a=m}");
+        for n in 0..6 {
+            hidden_poll(&chrome, n).await;
+        }
+        let why = |symbol: &str| shared.refusals.why(DataProduct::Bars, symbol);
+        assert_eq!(
+            why("/MES").as_deref(),
+            Some("Robinhood Legend is hidden and cannot switch symbols")
+        );
+        assert_eq!(why("BTC/USD:CXBITS"), None, "the held symbol");
+        assert!(shared.ready(), "{:?}", shared.down());
+        md_row(&chrome, "BTC/USD:CXBITS{=m,a=m}", 60_000, 0);
+        let Ok(BarEvent::Live(bar)) = timeout(Duration::from_secs(1), rx.recv()).await.unwrap()
+        else {
+            panic!("no live bar");
+        };
+        assert_eq!(bar.bar.time, 60, "the minute after the snapshot");
+        assert_eq!(chrome.of("Page.reload").len(), 1, "flow's reload alone");
+        assert_eq!(clicks(&chrome), 0);
+        for n in 6..12 {
+            poll(&chrome, n).await;
+        }
+        assert_eq!(
+            why("/MES").as_deref(),
+            Some("Robinhood Legend's chart is showing BTC/USD for another pane"),
+            "visible again"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -1907,6 +3469,754 @@ pub(crate) mod tests {
             moved.load(Ordering::SeqCst),
             5,
             "starting, then signed out again"
+        );
+    }
+
+    /// Legend's md socket opened.
+    fn md_open(chrome: &Chrome) {
+        event(
+            chrome,
+            "Network.webSocketCreated",
+            json!({"requestId": "WS",
+            "url": "wss://api.robinhood.com/marketdata/streaming/legend/"}),
+        );
+    }
+
+    /// One md keepalive frame.
+    fn keepalive(chrome: &Chrome) {
+        let frame = json!({"type": "KEEPALIVE", "channel": 0});
+        let got =
+            json!({"requestId": "WS", "response": {"opcode": 1, "payloadData": frame.to_string()}});
+        event(chrome, "Network.webSocketFrameReceived", got);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_tap_reloads_once_then_is_not_ready() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        md_open(&chrome);
+        for _ in 0..10 {
+            keepalive(&chrome);
+            sleep(Duration::from_secs(60)).await;
+        }
+        assert!(shared.ready(), "keepalives alone: {:?}", shared.down());
+        assert_eq!(chrome.of("Page.reload").len(), 1, "flow's reload alone");
+        keepalive(&chrome);
+        let quiet = Instant::now();
+        sleep_until(quiet + SILENCE - Duration::from_secs(1)).await;
+        assert_eq!(chrome.of("Page.reload").len(), 1, "not before 120 s");
+        sleep_until(quiet + SILENCE + READY_TICK + Duration::from_secs(1)).await;
+        assert_eq!(chrome.of("Page.reload").len(), 2);
+        assert_eq!(chrome.of("Page.reload")[1], (json!({}), json!("S1")));
+        assert!(shared.ready(), "{:?}", shared.down());
+        let at = quiet + SILENCE + SILENCE_AFTER_RELOAD;
+        sleep_until(at - Duration::from_secs(1)).await;
+        assert!(shared.ready(), "not before 60 s more: {:?}", shared.down());
+        let navigated = chrome.of("Page.navigate").len();
+        while shared.ready() && Instant::now() < at + 2 * READY_TICK {
+            sleep(Duration::from_secs(1)).await;
+        }
+        let down = shared.down().unwrap();
+        assert_eq!(
+            (down.state, down.reason.as_str()),
+            (
+                DownState::Retrying,
+                "Robinhood Legend's market data went silent"
+            )
+        );
+        assert_eq!(chrome.of("Page.reload").len(), 2, "reloaded once");
+        sleep(WAITS[0]).await;
+        assert!(
+            chrome.of("Page.navigate").len() > navigated,
+            "the page again"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_login_url_in_the_ready_loop_is_signed_out_and_shows_the_window_once() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = window(&chrome);
+        keep_layout(&dir);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (weak, told) = (Arc::downgrade(&shared), seen.clone());
+        shared.start(
+            |task| tokio::spawn(task).abort_handle(),
+            move || {
+                if let Some(shared) = weak.upgrade() {
+                    told.lock().unwrap().push(reason(&shared));
+                }
+            },
+            |_| {},
+        );
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        *chrome.url.lock().unwrap() = LOGIN.into();
+        sleep(READY_TICK + Duration::from_secs(2)).await;
+        assert_eq!(
+            shared.down().map(|down| down.state),
+            Some(DownState::SignIn)
+        );
+        let shown = || {
+            (chrome.of("Browser.setWindowBounds").iter())
+                .filter(|s| s.0 == bounds(SHOWN))
+                .count()
+        };
+        assert_eq!(shown(), 1);
+        sleep(Duration::from_secs(600)).await;
+        assert_eq!(shown(), 1, "shown once, then waits");
+        assert_eq!(reason(&shared).as_deref(), Some(SIGNED_OUT));
+        let missing = Some("Taji's Robinhood Legend layout is not in front".to_string());
+        assert!(!seen.lock().unwrap().contains(&missing), "{seen:?}");
+        let mut backs = locked(&shared.backs);
+        assert!((0..9).all(|_| !backs.back(Instant::now())), "no steer-back");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn leaving_ready_clears_the_block() {
+        use taji_plugin::vendor::brokerage::DataProduct;
+
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        let why = || shared.refusals.why(DataProduct::Bars, "/MES");
+        shared.refusals.block(Some(Blocked::Hidden));
+        assert!(why().is_some());
+        chrome.say(Say::Quit);
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(reason(&shared).as_deref(), Some(CLOSED));
+        assert_eq!(why(), None, "closed");
+
+        sleep(WAITS[0]).await;
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        shared.refusals.block(Some(Blocked::Hidden));
+        shared.stop();
+        assert_eq!(why(), None, "stopped");
+    }
+
+    fn escapes(chrome: &Chrome) -> usize {
+        (chrome.of("Input.dispatchKeyEvent").iter())
+            .filter(|(p, _)| p["key"] == "Escape" && p["type"] == "rawKeyDown")
+            .count()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dialog_that_survives_escape_needs_you_and_shows_the_window() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        let fronted = || chrome.of("Page.bringToFront").len();
+
+        *chrome.dialog.lock().unwrap() = Some(false);
+        sleep(READY_TICK * 3).await;
+        assert_eq!(escapes(&chrome), 1);
+        assert!(shared.ready(), "gone after Escape: {:?}", shared.down());
+        assert_eq!(fronted(), 0);
+
+        *chrome.dialog.lock().unwrap() = Some(true);
+        sleep(READY_TICK * 3).await;
+        assert_eq!(escapes(&chrome), 2, "one Escape");
+        let down = shared.down().unwrap();
+        assert_eq!(down.state, DownState::Stopped, "{down:?}");
+        assert_eq!(fronted(), 1);
+        let set = chrome.of("Browser.setWindowBounds");
+        assert_eq!(set.last().map(|s| &s.0), Some(&bounds(SHOWN)));
+        let navigated = chrome.of("Page.navigate").len();
+        sleep(Duration::from_secs(600)).await;
+        assert_eq!(fronted(), 1, "brought to the front once");
+        assert_eq!(
+            chrome.of("Page.navigate").len(),
+            navigated,
+            "no retry in 10 min"
+        );
+        assert_eq!(shared.down().map(|d| d.state), Some(DownState::Stopped));
+
+        *chrome.dialog.lock().unwrap() = None;
+        shared.reopen();
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "reopened: {:?}", shared.down());
+        let set = chrome.of("Browser.setWindowBounds");
+        assert_eq!(set.last().map(|s| &s.0), Some(&bounds(PARKED)), "parked");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_window_moved_between_ticks_is_parked_again_and_an_unmoved_one_is_left_alone() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        let set = || chrome.of("Browser.setWindowBounds");
+        let parks = set().len();
+        sleep(READY_TICK * 3).await;
+        assert_eq!(set().len(), parks, "an unmoved window is left alone");
+
+        *chrome.at.lock().unwrap() = (80, 80);
+        sleep(READY_TICK + Duration::from_secs(1)).await;
+        assert_eq!(set().len(), parks + 1);
+        assert_eq!(set().last().map(|s| &s.0), Some(&bounds(PARKED)));
+        assert!(chrome.of("Page.bringToFront").is_empty(), "never activated");
+        assert!(shared.ready(), "{:?}", shared.down());
+        sleep(READY_TICK * 3).await;
+        assert_eq!(set().len(), parks + 1, "parked once");
+    }
+
+    /// Lists made by a test: each slot's name as it is made, with the presses sent by then.
+    struct Making {
+        made: Arc<Mutex<Vec<String>>>,
+        log: legend::tests::Log,
+        at: Vec<usize>,
+        ok: bool,
+    }
+
+    impl MakeList for Making {
+        fn names(&mut self) -> BoxFuture<'_, Vec<String>> {
+            Box::pin(async { ["foo", "My First List", "Taji"].map(String::from).to_vec() })
+        }
+
+        fn make(&mut self, slot: usize) -> BoxFuture<'_, bool> {
+            Box::pin(async move {
+                if self.ok {
+                    let presses = (legend::tests::of(&self.log, "Input.dispatchMouseEvent").iter())
+                        .filter(|p| p["type"] == "mousePressed")
+                        .count();
+                    self.at.push(presses);
+                    self.made
+                        .lock()
+                        .unwrap()
+                        .push(lists::NAMES[slot].to_string());
+                }
+                self.ok
+            })
+        }
+    }
+
+    /// Taji's layout: the chart, Add Widgets, its watchlist entry while the menu is open, and a watchlist widget on
+    /// each list in `shown`, then one more each time the entry is pressed, on the newest list made (E13).
+    fn legend_page(made: Arc<Mutex<Vec<String>>>, shown: &[&str]) -> legend::tests::Look {
+        use legend::tests::{chart, node, within};
+        let first = shown.len();
+        let mounted = Mutex::new(shown.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        legend::tests::Look::of(move |sent| {
+            let presses = (sent.iter())
+                .filter(|m| m["params"]["type"] == "mousePressed")
+                .count();
+            let mut mounted = mounted.lock().unwrap();
+            while mounted.len() - first < presses / 2 {
+                let newest = made.lock().unwrap().last().cloned();
+                mounted.push(newest.unwrap_or_else(|| "My First List".into()));
+            }
+            let mut ns = within(&["root", "chart"], chart("Secondary Foreground", "SPY"));
+            ns.push(node("button", "Add Widgets", 5));
+            if presses % 2 == 1 {
+                ns.push(node("button", "Add watchlist table", 6));
+            }
+            for (k, list) in (0..).zip(mounted.iter()) {
+                let id = 100 + 10 * k;
+                ns.extend(within(
+                    &["root", &format!("watchlist {k}")],
+                    vec![
+                        node("button", "Secondary Foreground", id),
+                        node("button", "AAPL", id + 1),
+                        node("button", list, id + 2),
+                        node("button", "Add symbol", id + 3),
+                    ],
+                ));
+            }
+            ns
+        })
+    }
+
+    /// `add_watchlists` on a page showing `shown`, its body counting `in_body`: what it bound, the lists made with
+    /// the presses sent before each, and the controls pressed.
+    async fn add_on(
+        shown: &[&str],
+        in_body: usize,
+        ok: bool,
+    ) -> ([bool; 2], Vec<String>, Vec<usize>, Vec<Value>) {
+        let made = Arc::new(Mutex::new(Vec::new()));
+        let (cdp, log) = legend::tests::rig(legend_page(made.clone(), shown)).await;
+        let p = legend::tests::page(&cdp);
+        let mut making = Making {
+            made: made.clone(),
+            log: log.clone(),
+            at: Vec::new(),
+            ok,
+        };
+        let bound = add_watchlists(&p, in_body, &mut making).await.unwrap();
+        let nodes = p.nodes().await.unwrap();
+        assert_eq!(legend::symbol_button(&nodes).unwrap().1.name, "SPY");
+        assert_eq!(
+            legend::check(&nodes),
+            Ok(()),
+            "the watchlists' rows are not charts"
+        );
+        let pressed = (legend::tests::of(&log, "DOM.getBoxModel").iter())
+            .map(|p| p["backendNodeId"].clone())
+            .collect();
+        let made = made.lock().unwrap().clone();
+        (bound, made, making.at, pressed)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_build_adds_two_watchlist_widgets_in_order_each_on_its_list() {
+        let (bound, made, at, pressed) = add_on(&[], 0, true).await;
+        assert_eq!(bound, [true, true]);
+        assert_eq!(made, ["Taji", "Taji 2"]);
+        assert_eq!(at, [0, 2], "each list made before its widget's first press");
+        assert_eq!(pressed, [json!(5), json!(6), json!(5), json!(6)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_layout_that_already_has_them_adds_nothing() {
+        // Both lists shown, whatever the body reads.
+        let (bound, made, _, pressed) = add_on(&["Taji", "Taji 2"], 0, true).await;
+        assert_eq!(bound, [true, true]);
+        assert!(made.is_empty() && pressed.is_empty());
+        // Two watchlist widgets in the body.
+        let (bound, made, _, pressed) = add_on(&[], 2, true).await;
+        assert_eq!(bound, [false, false]);
+        assert!(made.is_empty() && pressed.is_empty());
+        // One on Taji's first list: only the second is added.
+        let (bound, made, _, pressed) = add_on(&["Taji"], 1, true).await;
+        assert_eq!(bound, [true, true]);
+        assert_eq!(made, ["Taji 2"]);
+        assert_eq!(pressed, [json!(5), json!(6)]);
+    }
+
+    /// Taji's layout with one widget in its body: Add Widgets, its entry, then a widget on the person's newest list,
+    /// "foo"; that widget's chooser lists each list as Legend does (`menuitemradio`), and the item pressed is what it
+    /// shows.
+    fn newest_page() -> legend::tests::Look {
+        use legend::tests::{chart, node, within};
+        legend::tests::Look::of(move |sent| {
+            let presses = (sent.iter())
+                .filter(|m| m["params"]["type"] == "mousePressed")
+                .count();
+            let mut ns = within(&["root", "chart"], chart("Secondary Foreground", "SPY"));
+            ns.push(node("button", "Add Widgets", 5));
+            if presses == 1 {
+                ns.push(node("button", "Add watchlist table", 6));
+            }
+            if presses >= 2 {
+                let list = if presses >= 4 { "Taji" } else { "foo" };
+                ns.extend(within(
+                    &["root", "watchlist"],
+                    vec![
+                        node("button", "Secondary Foreground", 100),
+                        node("button", "AAPL", 101),
+                        node("button", list, 102),
+                        node("button", "Add symbol", 103),
+                    ],
+                ));
+            }
+            if presses == 3 {
+                ns.extend(within(
+                    &["root", "menu"],
+                    vec![
+                        node("menuitem", "New watchlist", 200),
+                        node("menuitemradio", "foo", 201),
+                        node("menuitemradio", "Taji", 203),
+                    ],
+                ));
+            }
+            ns
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_widget_on_another_list_is_put_on_its_list_through_the_chooser() {
+        let made = Arc::new(Mutex::new(Vec::new()));
+        let (cdp, log) = legend::tests::rig(newest_page()).await;
+        let p = legend::tests::page(&cdp);
+        let mut making = Making {
+            made,
+            log: log.clone(),
+            at: Vec::new(),
+            ok: true,
+        };
+        let bound = add_watchlists(&p, 1, &mut making).await.unwrap();
+        assert_eq!(bound, [true, false]);
+        let pressed: Vec<Value> = (legend::tests::of(&log, "DOM.getBoxModel").iter())
+            .map(|p| p["backendNodeId"].clone())
+            .collect();
+        assert_eq!(
+            pressed,
+            [json!(5), json!(6), json!(102), json!(203)],
+            "Add Widgets, its entry, the new widget's chooser, then Taji"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_widget_is_added_unless_its_list_is_made() {
+        let (bound, made, _, pressed) = add_on(&[], 0, false).await;
+        assert_eq!(bound, [false, false]);
+        assert!(made.is_empty() && pressed.is_empty());
+    }
+
+    /// Taji's layout after "Taji 2" was deleted and made again: widget A on "Taji", widget B fallen to the person's
+    /// `fell_to` (E23); B's chooser, once pressed, lists every list, and the item pressed is what B shows.
+    fn fallen_page(fell_to: &'static str) -> legend::tests::Look {
+        use legend::tests::{chart, node, within};
+        legend::tests::Look::of(move |sent| {
+            let presses = (sent.iter())
+                .filter(|m| m["params"]["type"] == "mousePressed")
+                .count();
+            let mut ns = within(&["root", "chart"], chart("Secondary Foreground", "SPY"));
+            let b = match presses {
+                0 | 1 => fell_to,
+                _ => "Taji 2",
+            };
+            for (k, list) in [(0, "Taji"), (1, b)] {
+                let id = 100 + 10 * k;
+                ns.extend(within(
+                    &["root", &format!("watchlist {k}")],
+                    vec![
+                        node("button", "Secondary Foreground", id),
+                        node("button", "AAPL", id + 1),
+                        node("button", list, id + 2),
+                        node("button", "Add symbol", id + 3),
+                    ],
+                ));
+            }
+            if presses == 1 {
+                ns.extend(within(
+                    &["root", "menu"],
+                    vec![
+                        node("menuitem", "New watchlist", 200),
+                        node("menuitemradio", "foo", 201),
+                        node("menuitemradio", "Taji 2", 202),
+                        node("menuitemradio", "Taji", 203),
+                    ],
+                ));
+            }
+            ns
+        })
+    }
+
+    /// Taji's layout holding two watchlist widgets, both on the person's "My First List"; a widget's chooser, once
+    /// pressed, lists Taji's lists, and the item pressed is what that widget shows.
+    fn unmade_page() -> legend::tests::Look {
+        use legend::tests::{chart, node, within};
+        legend::tests::Look::of(move |sent| {
+            let mut lists = ["My First List", "My First List"];
+            let mut menu = None;
+            let mut boxed = None;
+            for m in sent {
+                if m["method"] == "DOM.getBoxModel" {
+                    boxed = m["params"]["backendNodeId"].as_i64();
+                }
+                if m["params"]["type"] != "mousePressed" {
+                    continue;
+                }
+                match boxed {
+                    Some(102) => menu = Some(0),
+                    Some(112) => menu = Some(1),
+                    Some(item @ (201 | 202)) => {
+                        if let Some(w) = menu.take() {
+                            lists[w] = lists::NAMES[usize::try_from(item - 201).unwrap()];
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut ns = within(&["root", "chart"], chart("Secondary Foreground", "SPY"));
+            for (k, list) in lists.iter().enumerate() {
+                let id = 100 + 10 * i64::try_from(k).unwrap();
+                ns.extend(within(
+                    &["root", &format!("watchlist {k}")],
+                    vec![
+                        node("button", "Secondary Foreground", id),
+                        node("button", "AAPL", id + 1),
+                        node("button", list, id + 2),
+                        node("button", "Add symbol", id + 3),
+                    ],
+                ));
+            }
+            if menu.is_some() {
+                ns.extend(within(
+                    &["root", "menu"],
+                    vec![
+                        node("menuitemradio", "My First List", 200),
+                        node("menuitemradio", "Taji", 201),
+                        node("menuitemradio", "Taji 2", 202),
+                    ],
+                ));
+            }
+            ns
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_list_never_made_is_made_and_picked_into_a_widget_once_the_layout_holds_two() {
+        let made = Arc::new(Mutex::new(Vec::new()));
+        let (cdp, log) = legend::tests::rig(unmade_page()).await;
+        let p = legend::tests::page(&cdp);
+        let mut making = Making {
+            made: made.clone(),
+            log: log.clone(),
+            at: Vec::new(),
+            ok: true,
+        };
+        let picked = pick_unmade(&p, [true, true], &mut making).await.unwrap();
+        assert_eq!(picked, [true, true]);
+        assert_eq!(*made.lock().unwrap(), ["Taji", "Taji 2"]);
+        let pressed: Vec<Value> = (legend::tests::of(&log, "DOM.getBoxModel").iter())
+            .map(|p| p["backendNodeId"].clone())
+            .collect();
+        assert_eq!(
+            pressed,
+            [json!(102), json!(201), json!(112), json!(202)],
+            "the first widget on the person's list takes Taji, the other Taji 2"
+        );
+        let nodes = p.nodes().await.unwrap();
+        assert_eq!(
+            lists::NAMES.map(|l| legend::shows_list(&nodes, l)),
+            [true, true]
+        );
+
+        // A slot already made, or one whose list is not made: nothing is pressed.
+        let (cdp, log) = legend::tests::rig(unmade_page()).await;
+        let p = legend::tests::page(&cdp);
+        let mut refused = Making {
+            made: Arc::default(),
+            log: log.clone(),
+            at: Vec::new(),
+            ok: false,
+        };
+        assert_eq!(
+            pick_unmade(&p, [false, true], &mut refused).await.unwrap(),
+            [false, false]
+        );
+        assert!(legend::tests::of(&log, "Input.dispatchMouseEvent").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_recreated_list_is_picked_again_in_the_widget_that_fell_off_it_and_noted_until() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let lists = json!({"data": {"watchlists": [
+            {"id": "list-1", "display_name": "Taji", "owner_type": "custom"},
+            {"id": "mine", "display_name": "foo", "owner_type": "custom"},
+            {"id": "list-9", "display_name": "Taji 2", "owner_type": "custom"},
+        ]}});
+        Mock::given(method("POST"))
+            .and(path("/mcp/trading"))
+            .and(body_partial_json(
+                json!({"method": "tools/call", "params": {"name": "get_watchlists"}}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": lists}}),
+            ))
+            .mount(&server)
+            .await;
+        let s = crate::mcp::session::tests::session_primed(server.uri(), Duration::from_secs(5));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lists"), "list-1\nlist-9\n").unwrap();
+        let mut rows = Rows::drawing(dir.path(), 2);
+        rows.loaded([true, false], Instant::now());
+        assert_eq!(
+            rows.note(false, rows.now_ms()).as_deref(),
+            Some("Robinhood Legend shows no watchlist on Taji 2, so its symbols poll")
+        );
+
+        let (cdp, log) = legend::tests::rig(fallen_page("foo")).await;
+        let p = legend::tests::page(&cdp);
+        let shown = |ns: &[legend::Node]| lists::NAMES.map(|l| legend::shows_list(ns, l));
+        let before = shown(&p.nodes().await.unwrap());
+        assert_eq!(before, [true, false]);
+        assert_eq!(
+            repick(&p, &s, &mut rows, before).await.unwrap(),
+            [true, true]
+        );
+        let pressed: Vec<Value> = (legend::tests::of(&log, "DOM.getBoxModel").iter())
+            .map(|p| p["backendNodeId"].clone())
+            .collect();
+        assert_eq!(
+            pressed,
+            [json!(112), json!(202)],
+            "B's chooser, then Taji 2"
+        );
+        assert!(legend::tests::keys(&log).is_empty());
+        assert_eq!(shown(&p.nodes().await.unwrap()), [true, true]);
+        rows.loaded([true, true], Instant::now());
+        assert_eq!(rows.note(false, rows.now_ms()), None);
+    }
+
+    /// A list deleted from the account leaves its widget on no list, so no read-back is due for it: the re-pick, which
+    /// reads the account's lists, forgets it and it is made again, with no click on a list that is not there.
+    #[tokio::test]
+    async fn a_re_pick_of_a_list_the_account_no_longer_lists_makes_it_again() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let lists = json!({"data": {"watchlists": [
+            {"id": "list-1", "display_name": "Taji", "owner_type": "custom"},
+            {"id": "mine", "display_name": "foo", "owner_type": "custom"},
+        ]}});
+        Mock::given(method("POST"))
+            .and(path("/mcp/trading"))
+            .and(body_partial_json(
+                json!({"method": "tools/call", "params": {"name": "get_watchlists"}}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": lists}}),
+            ))
+            .mount(&server)
+            .await;
+        let s = crate::mcp::session::tests::session_primed(server.uri(), Duration::from_secs(5));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lists"), "list-1\nlist-9\n").unwrap();
+        let mut rows = Rows::drawing(dir.path(), 2);
+        rows.loaded([true, false], Instant::now());
+        let (cdp, log) = legend::tests::rig(fallen_page("foo")).await;
+        let p = legend::tests::page(&cdp);
+
+        assert_eq!(
+            repick(&p, &s, &mut rows, [true, false]).await.unwrap(),
+            [true, false]
+        );
+        assert!(legend::tests::of(&log, "Input.dispatchMouseEvent").is_empty());
+        assert_eq!(rows.lists.kept()[1].id, None, "forgotten");
+        assert!(rows.live.create_pending(1), "made again");
+        assert_eq!(*rows.live.widget(1), Widget::Missing);
+    }
+
+    #[tokio::test]
+    async fn a_missed_re_pick_waits_a_minute_and_a_shown_or_unmade_list_is_never_re_picked() {
+        use wiremock::MockServer;
+        let server = MockServer::start().await;
+        let s = crate::mcp::session::tests::session_primed(server.uri(), Duration::from_secs(5));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lists"), "list-1\nlist-9\n").unwrap();
+        let mut rows = Rows::drawing(dir.path(), 2);
+        rows.loaded([true, false], Instant::now());
+        let (cdp, log) = legend::tests::rig(fallen_page("foo")).await;
+        let p = legend::tests::page(&cdp);
+
+        // No list names read: no click, and none again within the minute.
+        assert_eq!(
+            repick(&p, &s, &mut rows, [true, false]).await.unwrap(),
+            [true, false]
+        );
+        let asked = server.received_requests().await.unwrap().len();
+        assert_eq!(
+            repick(&p, &s, &mut rows, [true, false]).await.unwrap(),
+            [true, false]
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), asked);
+        assert!(legend::tests::of(&log, "Input.dispatchMouseEvent").is_empty());
+
+        // Both shown, or the slot's list not made: nothing is read or clicked.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lists"), "list-1\n-\n").unwrap();
+        let mut unmade = Rows::drawing(dir.path(), 2);
+        unmade.loaded([true, false], Instant::now());
+        assert_eq!(
+            repick(&p, &s, &mut unmade, [true, false]).await.unwrap(),
+            [true, false]
+        );
+        let mut both = Rows::drawing(dir.path(), 2);
+        both.loaded([true, true], Instant::now());
+        assert_eq!(
+            repick(&p, &s, &mut both, [true, true]).await.unwrap(),
+            [true, true]
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), asked);
+    }
+
+    #[test]
+    fn a_slot_is_mounted_by_its_lists_name_not_by_the_layouts_widget_count() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lists"), "list-1\nlist-9\n").unwrap();
+        let rows = Rows::drawing(dir.path(), 2);
+        assert_eq!(mounted(&rows, [false, true]), [false, true]);
+        assert_eq!(mounted(&rows, [true, true]), [true, true]);
+        std::fs::write(dir.path().join("lists"), "-\nlist-9\n").unwrap();
+        let rows = Rows::drawing(dir.path(), 2);
+        assert_eq!(mounted(&rows, [true, true]), [false, true], "no list");
+    }
+
+    #[test]
+    fn the_layouts_read_counts_watchlists_and_names_the_one_chart() {
+        let frame = |layouts: Value| json!({"result": {"structuredContent": {"data": {"layouts": layouts}}}});
+        let widget = |id: &str, kind: &str| {
+            json!({"widget_id": id, "widget_type": kind, "position": {"x": 0, "y": 0},
+                "size": {"width": 8, "height": 24}})
+        };
+        let read = decode_layouts(&frame(json!([
+            {"layout_id": "other", "name": "spx", "icon": "",
+                "widgets": [widget("w1", "WATCHLIST"), widget("w2", "WATCHLIST")]},
+            {"layout_id": LAYOUT_ID, "name": TAJI, "icon": "",
+                "widgets": [widget("chart-1", "CHART"), widget("w3", "WATCHLIST")]},
+        ])))
+        .unwrap();
+        assert_eq!(read[1].id, LAYOUT_ID);
+        assert_eq!((read[0].watchlists(), read[1].watchlists()), (2, 1));
+        assert_eq!((read[0].chart(), read[1].chart()), (None, Some("chart-1")));
+        let two = Layout {
+            widgets: vec![("a".into(), "CHART".into()), ("b".into(), "CHART".into())],
+            ..read[1].clone()
+        };
+        assert_eq!(two.chart(), None, "two charts: neither is Taji's one");
+        assert!(decode_layouts(&frame(json!([{"name": TAJI}]))).is_err());
+    }
+
+    #[tokio::test]
+    async fn the_session_reads_the_layouts_and_sets_a_chart_to_1_minute() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        for (tool, data) in [
+            (
+                "get_legend_layouts",
+                json!({"layouts": [{"layout_id": LAYOUT_ID, "name": TAJI,
+                "widgets": [{"widget_id": "chart-1", "widget_type": "CHART"}]}]}),
+            ),
+            ("set_legend_chart_settings", json!({})),
+        ] {
+            Mock::given(method("POST"))
+                .and(path("/mcp/trading"))
+                .and(body_partial_json(
+                    json!({"method": "tools/call", "params": {"name": tool}}),
+                ))
+                .respond_with(ResponseTemplate::new(200).set_body_json(
+                    json!({"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": {"data": data}}}),
+                ))
+                .mount(&server)
+                .await;
+        }
+        let s = crate::mcp::session::tests::session_primed(server.uri(), Duration::from_secs(5));
+        assert!(one_minute(&s, LAYOUT_ID).await);
+        let sent: Vec<Value> = (server.received_requests().await.unwrap().iter())
+            .filter_map(|r| serde_json::from_slice::<Value>(&r.body).ok())
+            .filter(|b| b["method"] == "tools/call")
+            .map(|b| b["params"].clone())
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                json!({"name": "get_legend_layouts", "arguments": {}}),
+                json!({"name": "set_legend_chart_settings", "arguments":
+                    {"chart_id": "chart-1", "interval": {"amount": 1, "unit": "minute"}}}),
+            ]
+        );
+        assert!(
+            !one_minute(&s, "1a2b3c4d-0000-4000-8000-000000000001").await,
+            "not listed"
         );
     }
 }

@@ -1,5 +1,7 @@
 // Connections' agent apps: Connect posts `agent/connect` with the picked platform and the row says the kernel's answer.
 import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { press, registerDom } from "@taji/kit/test/dom";
 import root from "../../../engine/crates/taji/tests/fixtures/wire/root.json";
 
@@ -83,6 +85,22 @@ test("twelve apps, none set up: the likeliest three are rows, the rest named on 
   expect(rows()).toEqual(["agentapp.claude-code", "agentapp.codex", "agentapp.cursor"]);
   expect(find("agentapps.rest")!.firstElementChild!.textContent).toBe("Claude Desktop, Antigravity, Gemini CLI and 6 more");
   expect(find("agentapps.more")!.textContent).toBe("More apps");
+});
+
+const css = readFileSync(join(import.meta.dir, "page.css"), "utf8");
+
+test("the More apps line stays one line: its names give way to an ellipsis, never \"and K more\" or the act", async () => {
+  await shown(many);
+  const names = find("agentapps.rest")!.firstElementChild!;
+  expect(names.className).toBe("cx-names");
+  expect([...names.children].map((one) => one.textContent)).toEqual(["Claude Desktop, Antigravity, Gemini CLI", " and 6 more"]);
+  expect(css).toContain(".connections .cx-names{display:flex;min-width:0;white-space:nowrap}");
+  expect(css).toContain(".connections .cx-names>:first-child{overflow:hidden;text-overflow:ellipsis}");
+  expect(css).toContain(".connections .cx-names>*+*{flex:none;white-space:pre}");
+});
+
+test("a refused Connect's sentence wraps whole under its mark, never cut by the one-line sub", () => {
+  expect(css).toContain(".connections .cx-sub .mark.failed{align-items:flex-start;white-space:normal}");
 });
 
 test("a More apps pick connects that app once, and its row joins the rows with Connected", async () => {

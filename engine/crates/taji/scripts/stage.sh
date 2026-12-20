@@ -25,7 +25,8 @@ set -euo pipefail
 #   <dir>/plugins/    the bundled feature plugins, laid by bundle.sh, read in place by the kernel: outside the digest
 #   <dir>/indicators/ the bundled plugins' indicator modules, as a headless boot of the staged kernel on a fresh state
 #                     wrote them to its cache, read by the kernel after its own (`taji_script::set_cache`), so a new
-#                     install or update runs no rustc for them; empty where the stage cross-builds and cannot run it
+#                     install or update runs no rustc for them; where the stage cross-builds and cannot run that kernel,
+#                     the host's compiler lays them under the same names (`taji_script::lay`)
 #   <dir>/NOTICE, LICENSE-APACHE  the root's; THIRD_PARTY_NOTICES, which names every file in bin/ (every TypeScript
 #                     plugin reads all of bin/, so it holds only what the release ships publicly: `check` refuses any other)
 #                     and plugins/ and the window's bundle, written by notices.py
@@ -412,7 +413,10 @@ if [[ $OS == mac || ($OS == linux && $(uname -s) == Linux) ]]; then
         { echo "stage.sh: the staged kernel compiled no bundled indicator" >&2; exit 1; }
     rm -rf "$BOOT"
 else
-    echo "stage.sh: $OS's kernel does not run on $(uname -s): indicators/ left empty, its first boot compiles them"
+    # The cross build's taji-rustc/ runs the host's compiler over the `taji/` the package carries: the target's kernel,
+    # its rustc the same release, computes the names it lays.
+    cargo run --locked --release -q -p taji-script --bin taji-lay-indicators -- \
+        "$OUTDIR/taji-rustc" "$DIR/indicators" "$DIR"/plugins/*/indicators/*.rs
 fi
 
 # A release build sets TAJI_COMMIT to the tagged commit.

@@ -2892,6 +2892,13 @@ mod tests {
             taji_trading::hub::store::Store::temp(),
         );
         taji_trading::hub::fake::reseat(&hub, p);
+        // An option that is off has no state.
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        std::fs::write(
+            dir.path().join("settings.json"),
+            serde_json::json!({"data.option-moves.window": true}).to_string(),
+        )
+        .unwrap();
         let changes = crate::wire::ws::Stamper::booted();
         let small = crate::wire::ws::Carried::default();
         small.lock().unwrap().link = Some((0, serde_json::json!({"stale": true})));
@@ -2900,9 +2907,7 @@ mod tests {
         plane.frame(changes.clone(), small.clone());
         let mut heard = changes.subscribe();
         let state = || {
-            crate::entitlements::link::options_at(hub.state_dir(), p, |option| {
-                hub.option_fares(p, option)
-            })[0]
+            crate::entitlements::link::options_at(dir.path(), p, Some(&hub))[0]
                 .state
                 .clone()
         };
@@ -3304,40 +3309,75 @@ mod tests {
         }
     }
 
-    /// [`Hung`] registered as a plugin's arm is, once a process.
-    fn hung_vendors() -> &'static taji_trading::hub::Vendors {
+    /// A venue that refuses the stored sign-in at bind, as an expired token is refused.
+    struct Spent;
+
+    static SPENT: taji_plugin::vendor::VenueFacts = taji_plugin::vendor::VenueFacts {
+        name: "Spent",
+        handle: "spent",
+        records: &[(taji_trading::Env::Paper, "spent")],
+        env_pair: Some(("SPENT_KEY", "SPENT_SECRET")),
+        ..taji_plugin::vendor::VenueFacts::NONE
+    };
+
+    #[async_trait::async_trait]
+    impl taji_plugin::vendor::VenueArm for Spent {
+        fn id(&self) -> &'static str {
+            "spent"
+        }
+
+        async fn bind(
+            &self,
+            _: &taji_plugin::Cx,
+            _: taji_plugin::vendor::Bind<'_>,
+        ) -> Result<taji_plugin::vendor::Bound, taji_plugin::vendor::BindError> {
+            Err(taji_plugin::vendor::VendorError::SignIn("401 token expired".into()).into())
+        }
+
+        fn facts(&self) -> &'static taji_plugin::vendor::VenueFacts {
+            &SPENT
+        }
+    }
+
+    /// [`Hung`] and [`Spent`] registered as a plugin's arms are, once a process.
+    fn fake_vendors() -> &'static taji_trading::hub::Vendors {
         static VENDORS: std::sync::OnceLock<taji_trading::hub::Vendors> =
             std::sync::OnceLock::new();
         VENDORS.get_or_init(|| {
             let mut vendors = taji_trading::hub::Vendors::default();
             vendors
-                .add(Vec::new(), vec![Arc::new(Hung)], Vec::new())
-                .expect("the hung venue");
+                .add(
+                    Vec::new(),
+                    vec![Arc::new(Hung), Arc::new(Spent)],
+                    Vec::new(),
+                )
+                .expect("the fake venues");
             vendors
         })
     }
 
-    /// The sim row and a paper row on [`Hung`], its pair in the state dir's
-    /// `.env`, no vault.
-    fn beside_hung(dir: &std::path::Path) -> (impl Fn() -> Ground + use<>, String) {
-        hung_vendors();
+    /// The sim row and a paper row on the fake venue `id` ([`Hung`] or
+    /// [`Spent`]), its pair in the state dir's `.env`, no vault.
+    fn beside(dir: &std::path::Path, id: &str) -> (impl Fn() -> Ground + use<>, String) {
+        fake_vendors();
         let sim = taji_trading::accounts::ensure_sim(dir).expect("the sim row");
-        let venue = taji_types::Venue::from_wire("hung").expect("registered");
-        let hung = taji_trading::accounts::mint(
+        let venue = taji_types::Venue::from_wire(id).expect("registered");
+        let row = taji_trading::accounts::mint(
             dir,
             None,
             taji_trading::Brokerage::of(venue),
             false,
             "H1",
             "",
-            "hung",
+            id,
         )
-        .expect("the hung row");
-        std::fs::write(dir.join(".env"), "HUNG_KEY=k\nHUNG_SECRET=s\n").expect("the pair");
-        let id = hung.id.clone();
+        .expect("the fake venue's row");
+        let up = id.to_uppercase();
+        std::fs::write(dir.join(".env"), format!("{up}_KEY=k\n{up}_SECRET=s\n")).expect("the pair");
+        let id = row.id.clone();
         let dir = dir.to_path_buf();
         let ground = move || Ground {
-            rows: vec![sim.clone(), hung.clone()],
+            rows: vec![sim.clone(), row.clone()],
             state_dir: dir.clone(),
             vault: None,
             read: Duration::ZERO,
@@ -3377,10 +3417,10 @@ mod tests {
     #[test]
     fn a_quit_mid_probe_lands_no_panicked_flight() {
         let dir = tempfile::tempdir().expect("a temp state dir");
-        let (ground, hung) = beside_hung(dir.path());
+        let (ground, hung) = beside(dir.path(), "hung");
         let rt = runtime();
         let (mut app, rx) = waking();
-        app.vendors = hung_vendors().clone();
+        app.vendors = fake_vendors().clone();
         app.reboot(
             sim_only(dir.path())(),
             rt.handle(),
@@ -3404,13 +3444,37 @@ mod tests {
     #[test]
     fn a_quit_mid_boot_lands_no_panicked_flight() {
         let dir = tempfile::tempdir().expect("a temp state dir");
-        let (ground, _) = beside_hung(dir.path());
+        let (ground, _) = beside(dir.path(), "hung");
         let rt = runtime();
         let (mut app, rx) = waking();
-        app.vendors = hung_vendors().clone();
+        app.vendors = fake_vendors().clone();
         app.reboot(ground(), rt.handle(), |_| {}, None, Trigger::Boot);
         assert!(app.settling(), "a boot is up");
         after_quit(rt, app, &rx);
+    }
+
+    /// A sign-in the venue refuses at bind leaves the row unbound in the
+    /// kernel's words for an expired sign-in, retried never: only a new
+    /// sign-in repairs it.
+    #[test]
+    fn a_sign_in_refused_at_bind_says_sign_in_again_and_is_not_retried() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let (ground, spent) = beside(dir.path(), "spent");
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        app.vendors = fake_vendors().clone();
+        app.reboot(ground(), rt.handle(), |_| {}, None, Trigger::Boot);
+        settle(&mut app, &rx, &rt, &ground);
+        assert!(app.bound().contains_key("taji_sim"));
+        assert_eq!(
+            app.unbound().get(&spent).map(String::as_str),
+            Some("bind: Your Spent sign-in expired. Sign in again.")
+        );
+        assert!(
+            !app.failed.contains_key(&spent),
+            "a refused sign-in is retried"
+        );
+        assert_eq!(app.states().get(&spent), None);
     }
 
     /// A row that fails its boot check never stays unbound until a relaunch.

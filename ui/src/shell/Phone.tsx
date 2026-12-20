@@ -5,13 +5,13 @@
 // is the front pane alone, its symbol and Exit over it.
 import { Menu } from "@base-ui/react/menu";
 import { Toolbar } from "@base-ui/react/toolbar";
-import { ChartCandlestick, ChevronRight, List, Menu as MenuGlyph, MessageSquare, Plus, Shrink } from "lucide-react";
+import { ChartCandlestick, ChevronRight, List, Lock, Menu as MenuGlyph, MessageSquare, Plus, Shrink } from "lucide-react";
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { invalidate, switchDesk, useDayQuote, useDisplayTz, useNode, type LinkNode, type ToolbarProps, type View } from "@taji/plugin";
 import { panes } from "@taji/plugin/host";
 import { Reloadable } from "../failed";
-import { refuse, Slot } from "@taji/plugin/window";
+import { refuse, Slot, unlockAgain } from "@taji/plugin/window";
 import { percent } from "@taji/kit/book/rows";
 import { ago } from "@taji/kit/news/rows";
 import { textOf } from "@taji/kit/state/item";
@@ -346,6 +346,14 @@ export function More({ onView }: { onView: (view: View) => void }) {
           <ChevronRight size={16} strokeWidth={1.75} aria-hidden="true" />
         </button>
       ))}
+      {link?.vault?.state === "locked" && (
+        <button type="button" className="cf-row" data-eid="ph.more.vault" onClick={() => unlockAgain()}>
+          <span className="cf-row-main">
+            <span>Vault locked — unlock</span>
+          </span>
+          <Lock size={16} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      )}
       <VaultClock link={link} />
       <UpdateLine />
     </div>

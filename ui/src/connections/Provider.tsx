@@ -1,11 +1,12 @@
 // A provider's page, top-down: what it is and how it stands (the summary line), then, linked, its Accounts, its Settings
-// (the data and option switches, routing, data) and its Connection (stages, sign-in, plan, Unlink); then what it covers and
-// its Coverage. Unlinked: a Link per served stage, what linking adds, what it covers and its Coverage. Every value is `link` or
+// (the data and option switches, routing, data) and its Connection (stages, sign-in, plan, Unlink); then, behind one closed
+// disclosure, what it covers, its Coverage and a data provider's plan per class. Unlinked: a Link per served stage, what linking adds, what it covers and its Coverage. Every value is `link` or
 // `data/coverage`; every act a verb the wire lists, or the link sheet for anything that takes a secret.
 import { createColumnHelper } from "@tanstack/react-table";
 import { Fragment, useRef, useState, type ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
 import { isFree, refusal, type FormsNode } from "../link/forms";
-import type { FlowsNode } from "../link/flows";
+import { CAN_LINES, type FlowsNode } from "../link/flows";
 import { named } from "@taji/kit/link/forms";
 import Mark from "@taji/kit/shell/Mark";
 import { openLink, unlockAgain } from "../link/Sheet";
@@ -36,6 +37,7 @@ import {
   addsLine,
   strategyActs,
   strategyPath,
+  CLASSES,
   classesOf,
   dataOn,
   formFor,
@@ -57,7 +59,6 @@ import { enter } from "@taji/kit/shell/keys";
 import Act, { actClass } from "@taji/kit/ui/Act";
 
 const TIER: Record<string, string> = { basic: "Basic", atp: "Algo Trader Plus", plan: "Monthly plan", usage: "Pay as you go" };
-const PLANS = ["realtime", "delayed", "history", "refused"];
 /** The kernel's fixed tail on a failed or unbound row's reason: `<why>; retries after <UTC second>`, or `rebinds after` once rate limited. */
 const AFTER = /; (retries|rebinds) after (\S+)$/;
 /** Routing shows this many accounts as faces; the rest are a count. */
@@ -104,6 +105,7 @@ function switchOption(key: string, option: string, on: boolean) {
 /** One option's switch with its caption and, while on, how it fares: a down reason with Reopen, else the note. */
 function OptionRow({ provider, option, off }: { provider: string; option: LinkedOption; off: boolean }) {
   const [said, say] = useSaid();
+  const [signing, setSigning] = useState(false);
   const { state } = option;
   const down = state !== null && typeof state === "object" ? state : null;
   return (
@@ -133,6 +135,28 @@ function OptionRow({ provider, option, off }: { provider: string; option: Linked
           Reopen
         </Button>
       )}
+      {option.signed_in && (
+        <Button
+          variant="glass"
+          size="small"
+          data-eid={`prov.page.opt.${option.key}.sign_out`}
+          aria-label={`Sign out of ${option.label}`}
+          disabled={signing}
+          aria-busy={signing}
+          onClick={async () => {
+            say(null);
+            setSigning(true);
+            try {
+              const answer = await verb("link/data/sign_out", { provider, option: option.key });
+              if (answer.status !== 200) say(refusal(answer.status, answer.body));
+            } finally {
+              setSigning(false);
+            }
+          }}
+        >
+          {signing ? "Signing out…" : `Sign out of ${option.label}`}
+        </Button>
+      )}
       <Switch
         on={option.on}
         label={option.label}
@@ -149,10 +173,11 @@ function Said({ words, eid }: { words: SaidValue | null; eid: string }) {
   return <SaidLine className="vr-said" data-eid={eid} said={words} />;
 }
 
-function Section({ label, eid, children }: { label: string; eid: string; children: ReactNode }) {
+/** With no `label`, its heading is the disclosure's it sits in. */
+function Section({ label, eid, children }: { label?: string; eid: string; children: ReactNode }) {
   return (
     <section className="psec" data-eid={eid}>
-      <h3 className="psec-label">{label}</h3>
+      {label && <h3 className="psec-label">{label}</h3>}
       {children}
     </section>
   );
@@ -265,6 +290,7 @@ export default function ProviderPage({
   const [said, say] = useSaid();
   const [busy, setBusy] = useState<string | null>(null);
   const [unlinking, setUnlinking] = useState(false);
+  const [more, setMore] = useState(false);
   const saidOf = (row: string) => (saidRow === row ? said : null);
 
   const post = async (row: string, path: string, body: unknown): Promise<boolean> => {
@@ -291,6 +317,46 @@ export default function ProviderPage({
     if (ok) onBack();
     else setUnlinking(false);
   };
+
+  // A data provider's plan per class, the classes known; none known draws nothing.
+  const plans = rawTier !== null && typeof rawTier === "object" ? planRows(rawTier) : [];
+  // Linked, what it gives, its Coverage and its plans sit behind one closed disclosure, so the page ends at the Connection group.
+  const facts = (
+    <>
+      {covers.length > 0 && (
+      <Section label={linked ? undefined : `What ${name} gives you`} eid="prov.page.coverage">
+        <div className="vrows">
+          {covers.map((one) => (
+            <div className="vr" key={one.panel} data-eid={`prov.page.covers.${one.panel}`}>
+              <span className="ls-label">{one.title}</span>
+              <span className="vr-val">
+                {one.products.map((product, k) => (
+                  <Fragment key={product.word}>
+                    {k > 0 && " · "}
+                    {product.word}
+                    {product.after && <span className="vr-after">{product.after}</span>}
+                  </Fragment>
+                ))}
+                {one.scope && ` · ${one.scope}`}
+                {one.after && <span className="vr-after">{one.after}</span>}
+              </span>
+            </div>
+          ))}
+        </div>
+      </Section>
+      )}
+      {classes.length > 0 && (
+        <Section label="Coverage" eid="prov.page.classes">
+          <ProviderCoverage row={row} node={node} classes={classes} first={cls} all={all} rows={rows} fresh={fresh} panels={panels} />
+        </Section>
+      )}
+      {plans.length > 0 && (
+        <Section label="Plan" eid="prov.page.plan">
+          <PlanTable rows={plans} />
+        </Section>
+      )}
+    </>
+  );
 
   const routed = classes.filter((one) => one.trades && link?.prefer?.orders[one.cls] !== undefined);
   const served = classes.filter((one) => one.serves && link?.prefer?.data[one.cls] !== undefined);
@@ -482,37 +548,18 @@ export default function ProviderPage({
             </div>
           </Section>
         )}
-        {rawTier !== null && typeof rawTier === "object" && (
-          <Section label="Plan" eid="prov.page.plan">
-            <PlanTable tiers={rawTier} />
-          </Section>
-        )}
-        {covers.length > 0 && (
-        <Section label={`What ${name} gives you`} eid="prov.page.coverage">
-          <div className="vrows">
-            {covers.map((one) => (
-              <div className="vr" key={one.panel} data-eid={`prov.page.covers.${one.panel}`}>
-                <span className="ls-label">{one.title}</span>
-                <span className="vr-val">
-                  {one.products.map((product, k) => (
-                    <Fragment key={product.word}>
-                      {k > 0 && " · "}
-                      {product.word}
-                      {product.after && <span className="vr-after">{product.after}</span>}
-                    </Fragment>
-                  ))}
-                  {one.scope && ` · ${one.scope}`}
-                  {one.after && <span className="vr-after">{one.after}</span>}
-                </span>
-              </div>
-            ))}
+        {linked && (covers.length > 0 || classes.length > 0 || plans.length > 0) ? (
+          <div className="ppage-more" data-eid="prov.page.more">
+            <h3 className="psec-label">
+              <button type="button" className="ppage-fold" data-eid="prov.page.more.show" aria-expanded={more} onClick={() => setMore((was) => !was)}>
+                <ChevronRight className="ppage-fold-chev" size={16} strokeWidth={1.75} aria-hidden />
+                {`What ${name} gives you`}
+              </button>
+            </h3>
+            {more && facts}
           </div>
-        </Section>
-        )}
-        {classes.length > 0 && (
-          <Section label="Coverage" eid="prov.page.classes">
-            <ProviderCoverage row={row} node={node} classes={classes} first={cls} all={all} rows={rows} fresh={fresh} panels={panels} />
-          </Section>
+        ) : (
+          facts
         )}
       </fieldset>
       <p className="ppage-cap" data-eid="prov.page.licence">
@@ -586,14 +633,40 @@ function ProviderCoverage(props: {
   );
 }
 
-function PlanTable({ tiers }: { tiers: Record<string, string | null> }) {
-  const rows = Object.entries(tiers).map(([cls, plan]) => ({ cls, plan: plan && PLANS.includes(plan) ? plan : "unknown" }));
-  const col = createColumnHelper<typeof features, (typeof rows)[number]>();
-  const columns = col.columns([
-    col.accessor("cls", { header: "Class" }),
-    col.accessor("plan", { header: "Plan" }),
-  ]);
-  return <Table columns={columns} rows={rows} rowKey={(row) => row.cls} empty="No plan measured yet." />;
+/** A per-class plan in Connections' words, a class whose plan is not known left out. */
+function planRows(tiers: Record<string, string | null>) {
+  return CLASSES.flatMap((one) => {
+    const word = CAN_LINES.find(([grant]) => grant === tiers[one.id])?.[1];
+    return word ? [{ name: one.name, word, held: tiers[one.id] !== "refused" }] : [];
+  });
+}
+
+/** A data provider's plan per class, drawn as its Coverage sheet is. */
+function PlanTable({ rows }: { rows: { name: string; word: string; held: boolean }[] }) {
+  return (
+    <div className="tbl fit sheet one">
+      <table aria-label="Plan">
+        <thead>
+          <tr>
+            <th scope="col">Class</th>
+            <th scope="col" className="c">
+              Plan
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ name, word, held }) => (
+            <tr key={name} className="row">
+              <td className="type">{name}</td>
+              <td className="c" data-state={held ? "covered" : undefined}>
+                <span className="v">{word}</span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 type Editing = { id: string; text: string } | null;

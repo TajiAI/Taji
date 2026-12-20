@@ -41,7 +41,7 @@ Everything else that leans on time is a defect, with one fix each:
 - **The wall clock or calendar.** Pass the instant in, or pin it: a debug kernel honours [`TAJI_CLOCK`](../reference/configuration.md#taji_clock), and under it ids count up from the pin.
 - **Shared state between tests.** Each test takes its own temp dirs, port 0, its own environment.
 
-A browser step waits on the page's state, never on a clock: each step's one deadline is the hang guard (`HANG_MS` in `ui/mock/app/play.ts`), so a selector that matches nothing fails there with Playwright's call log naming it. `networkidle` and `waitForTimeout` are out; Playwright's own docs call both flaky. Two scripts time on purpose, as what they measure: `stall.ts`, a speed budget, and `check.ts`, the draw and budget steps of `taji plugin check`.
+A scene's page runs on a held clock (`holdClock` in `ui/mock/app/play.ts`): its `Date`, timers and frames move only when the harness steps them, a frame at a time, each frame's requests answered and drawn before the next, so a page's timer (a notice closing after 6 s) fires after the same acts on any machine. A browser step waits on the page's state through steps of that time, never on a wall clock: a wait that is never met is refused by name after `HANG_MS` of the page's time, and a wait on the browser alone (a load, an image, a click) at the same hang guard of real time. `networkidle` and `waitForTimeout` are out; Playwright's own docs call both flaky. Two scripts time on purpose, as what they measure: `stall.ts`, a speed budget, and `check.ts`, the draw and budget steps of `taji plugin check`.
 
 ## How do you know a test still tests something?
 

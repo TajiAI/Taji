@@ -578,6 +578,7 @@ async fn answer_with(
                 e,
                 &[],
                 unseated,
+                now,
             ));
         }
         (Some(Err(e)), p) => {
@@ -831,6 +832,7 @@ async fn valued(
             e.into(),
             &[],
             &[],
+            now,
         )
     };
     let mut found: Vec<Occurrence> = Vec::new();

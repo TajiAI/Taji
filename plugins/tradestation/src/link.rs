@@ -37,7 +37,9 @@ impl taji_plugin::vendor::Auth for Auth {
         if candidate.expires_at_unix == 0 {
             match ts_refreshed(login).await {
                 Ok(()) => {}
-                Err(TsError::Auth(words)) => return LinkVerdict::Denied(words),
+                Err(TsError::Auth(words) | TsError::SignIn(words)) => {
+                    return LinkVerdict::Denied(words);
+                }
                 Err(_) => return LinkVerdict::Refused(LinkRefusal::Exchange),
             }
         }

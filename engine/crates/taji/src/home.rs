@@ -38,9 +38,26 @@ fn taji_home_from(
     }
 }
 
+/// The folders a run sets to stay off the person's Taji.
+const OVERRIDES: [&str; 3] = ["TAJI_STATE_DIR", "TAJI_STORE_DIR", "TAJI_HOME"];
+
+/// Whether this process runs on throwaway folders, any of [`OVERRIDES`] set:
+/// it then leaves alone what lives outside them in the person's home, their
+/// agents' configs and the Start Menu shortcut.
+pub fn throwaway() -> bool {
+    throwaway_from(|name| std::env::var_os(name))
+}
+
+/// [`throwaway`] with the environment passed in.
+pub(crate) fn throwaway_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    OVERRIDES
+        .iter()
+        .any(|name| var(name).is_some_and(|value| !value.is_empty()))
+}
+
 /// No console window for a child on Windows, the flag `subcommands::up`
 /// gives the kernel itself; nothing elsewhere. `wire::agents` gives it
-/// `taji-register`, [`crate::agent`] every child it starts but the sign-in.
+/// `taji-register`, [`crate::agent`] every child it starts but a terminal sign-in.
 pub fn no_window(command: &mut Command) -> &mut Command {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(

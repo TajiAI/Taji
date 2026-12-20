@@ -1,8 +1,9 @@
 //! What the page's own traffic says, read off the client's events: the md socket's deep `Candle` series and
-//! their live rows, the groups poll's spacing (whether the page is visible), and the latest layouts read.
-//! No I/O and no clock: the caller passes the time and fetches the body asked for.
+//! their live rows, its `Quote`, `Trade` and `TradeETH` rows, every row the page subscribes ([`Subscribed`]), when a frame was last heard on it, the groups poll's spacing (whether the page is visible),
+//! and the robinhood.com scripts the page loaded (Legend's build).
+//! No I/O and no clock: the caller passes the time.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use serde_json::Value;
 
@@ -21,13 +22,10 @@ const VISIBLE_UNDER_MS: u64 = 5_600;
 pub(crate) enum Out {
     /// One frame's live `=m` rows.
     Bars(Vec<Value>),
+    /// One frame's `Quote`, `Trade` and `TradeETH` rows.
+    Ticks(Vec<Value>),
     /// A deep `Candle` add: the bare symbol and its period.
     Added { symbol: String, period: String },
-    /// A finished `/hippo/bw/layouts` read whose body the caller should fetch.
-    WantBody {
-        request_id: String,
-        session: Option<String>,
-    },
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -36,14 +34,27 @@ enum Phase {
     Live,
 }
 
+/// The page's row subscriptions over all its channels, each `(kind, eventSymbol)` with when it was first subscribed
+/// and when its last row was received.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Subscribed {
+    pub(crate) since: HashMap<(Kind, String), u64>,
+    pub(crate) last_row: HashMap<(Kind, String), u64>,
+}
+
 #[derive(Default)]
 pub(crate) struct Tap {
     sockets: HashSet<String>,
     /// `(requestId, channel, eventSymbol)` of each deep series held.
     deep: HashMap<(String, u64, String), Phase>,
+    /// Each `(requestId, channel)`'s subscriptions, `(kind, eventSymbol)` to when subscribed.
+    subs: HashMap<(String, u64), HashMap<(Kind, String), u64>>,
+    last_row: HashMap<(Kind, String), u64>,
     polls: VecDeque<u64>,
-    layout_reads: HashSet<String>,
-    layouts: Option<String>,
+    /// When the last md rows or keepalive were received.
+    heard: Option<u64>,
+    /// `host/path` of each robinhood.com script requested.
+    scripts: BTreeSet<String>,
 }
 
 impl Tap {
@@ -57,52 +68,83 @@ impl Tap {
             "Network.webSocketClosed" => {
                 self.sockets.remove(rid);
                 self.deep.retain(|(r, _, _), _| r != rid);
+                self.subs.retain(|(r, _), _| r != rid);
+                self.prune();
             }
             "Network.webSocketFrameSent" => {
                 if let Some(frame) = self.text(rid, p) {
-                    return self.sent(rid, &frame);
+                    return self.sent(rid, &frame, now_ms);
                 }
             }
             "Network.webSocketFrameReceived" => {
                 if let Some(text) = self.text(rid, p) {
-                    return self.received(rid, &text);
+                    return self.received(rid, &text, now_ms);
                 }
             }
             "Network.requestWillBeSent" if p["request"]["method"] == "GET" => {
                 match host_path(p["request"]["url"].as_str().unwrap_or_default()) {
+                    Some((host, path))
+                        if p["type"] == "Script"
+                            && (host == "robinhood.com" || host.ends_with(".robinhood.com")) =>
+                    {
+                        self.scripts.insert(format!("{host}{path}"));
+                    }
                     Some(("api.robinhood.com", path)) if path.starts_with("/hippo/bw/groups") => {
                         if self.polls.len() == POLLS {
                             self.polls.pop_front();
                         }
                         self.polls.push_back(now_ms);
                     }
-                    Some(("api.robinhood.com", path)) if path.starts_with("/hippo/bw/layouts") => {
-                        self.layout_reads.insert(rid.to_string());
-                    }
                     _ => {}
                 }
-            }
-            "Network.loadingFinished" if self.layout_reads.remove(rid) => {
-                return vec![Out::WantBody {
-                    request_id: rid.to_string(),
-                    session: ev.session.clone(),
-                }];
-            }
-            "Network.loadingFailed" => {
-                self.layout_reads.remove(rid);
             }
             _ => {}
         }
         Vec::new()
     }
 
-    pub(crate) fn body(&mut self, body: String) {
-        self.layouts = Some(body);
+    /// When the last md frame was received.
+    pub(crate) fn heard(&self) -> Option<u64> {
+        self.heard
     }
 
-    /// The latest `/hippo/bw/layouts` body.
-    pub(crate) fn layouts(&self) -> Option<&str> {
-        self.layouts.as_deref()
+    /// Every row subscription held now, the earliest channel's time for one held on two.
+    pub(crate) fn subscribed(&self) -> Subscribed {
+        let mut since: HashMap<(Kind, String), u64> = HashMap::new();
+        for (key, at) in self.subs.values().flatten() {
+            since
+                .entry(key.clone())
+                .and_modify(|t| *t = (*t).min(*at))
+                .or_insert(*at);
+        }
+        Subscribed {
+            since,
+            last_row: self.last_row.clone(),
+        }
+    }
+
+    fn held(&self, key: &(Kind, String)) -> bool {
+        self.subs.values().any(|subs| subs.contains_key(key))
+    }
+
+    /// Forgets the last row of what no channel holds.
+    fn prune(&mut self) {
+        self.subs.retain(|_, subs| !subs.is_empty());
+        let subs = &self.subs;
+        (self.last_row).retain(|key, _| subs.values().any(|s| s.contains_key(key)));
+    }
+
+    /// Legend's build: a hex FNV-1a of the sorted scripts; `None` before one.
+    pub(crate) fn legend_build(&self) -> Option<String> {
+        if self.scripts.is_empty() {
+            return None;
+        }
+        let hash = (self.scripts.iter())
+            .flat_map(|s| s.bytes().chain(*b"\n"))
+            .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            });
+        Some(format!("{hash:016x}"))
     }
 
     /// Whether the page is visible by the groups poll's median gap over the last 30 s; `None` with fewer than
@@ -139,7 +181,7 @@ impl Tap {
             .flatten()
     }
 
-    fn sent(&mut self, rid: &str, text: &str) -> Vec<Out> {
+    fn sent(&mut self, rid: &str, text: &str, now_ms: u64) -> Vec<Out> {
         let Ok(frame) = serde_json::from_str::<Value>(text) else {
             return Vec::new();
         };
@@ -147,12 +189,26 @@ impl Tap {
             return Vec::new();
         };
         let on_channel = |(r, c, _): &(String, u64, String)| r == rid && *c == channel;
+        let at = (rid.to_string(), channel);
         match frame["type"].as_str() {
-            Some("CHANNEL_CANCEL") => self.deep.retain(|key, _| !on_channel(key)),
+            Some("CHANNEL_CANCEL") => {
+                self.deep.retain(|key, _| !on_channel(key));
+                self.subs.remove(&at);
+                self.prune();
+            }
             Some("FEED_SUBSCRIPTION") => {
                 if frame["reset"] == true {
                     self.deep.retain(|key, _| !on_channel(key));
+                    self.subs.remove(&at);
                 }
+                let subs = self.subs.entry(at).or_default();
+                for (kind, symbol) in entries(&frame["remove"]) {
+                    subs.remove(&(kind, symbol.to_string()));
+                }
+                for (kind, symbol) in entries(&frame["add"]) {
+                    subs.entry((kind, symbol.to_string())).or_insert(now_ms);
+                }
+                self.prune();
                 for entry in candles(&frame["remove"]) {
                     if (entry["fromTime"].is_null() || entry["fromTime"].as_i64() == Some(DEEP))
                         && let Some(symbol) = entry["symbol"].as_str()
@@ -188,16 +244,33 @@ impl Tap {
         Vec::new()
     }
 
-    fn received(&mut self, rid: &str, text: &str) -> Vec<Out> {
+    fn received(&mut self, rid: &str, text: &str, now_ms: u64) -> Vec<Out> {
+        // Only the md protocol's rows and keepalives count as heard: the page opens other sockets too.
         let (channel, rows) = match dxlink::frame(text) {
             Frame::Rows { channel, rows } => (channel, rows),
-            _ => return Vec::new(),
+            Frame::Keepalive => {
+                self.heard = Some(now_ms);
+                return Vec::new();
+            }
+            Frame::Other => return Vec::new(),
         };
-        let mut live = Vec::new();
+        self.heard = Some(now_ms);
+        let (mut live, mut ticks) = (Vec::new(), Vec::new());
         for mut row in rows {
-            let Some((Kind::Candle, symbol)) = dxlink::keyed(&row) else {
+            let Some((kind, symbol)) = dxlink::keyed(&row) else {
                 continue;
             };
+            let key = (kind, symbol.to_string());
+            if self.held(&key) {
+                self.last_row.insert(key, now_ms);
+            }
+            if matches!(kind, Kind::Quote | Kind::Trade | Kind::TradeEth) {
+                ticks.push(row);
+                continue;
+            }
+            if kind != Kind::Candle {
+                continue;
+            }
             let Some(phase) = self
                 .deep
                 .get_mut(&(rid.to_string(), channel, symbol.to_string()))
@@ -228,11 +301,14 @@ impl Tap {
                 live.push(row);
             }
         }
-        if live.is_empty() {
-            Vec::new()
-        } else {
-            vec![Out::Bars(live)]
+        let mut out = Vec::new();
+        if !live.is_empty() {
+            out.push(Out::Bars(live));
         }
+        if !ticks.is_empty() {
+            out.push(Out::Ticks(ticks));
+        }
+        out
     }
 }
 
@@ -243,6 +319,16 @@ fn keyed(bare: &str) -> &str {
         Some((root, _)) if root.starts_with('/') => root,
         _ => bare,
     }
+}
+
+/// Each entry of a subscription list of a kind the page receives, with its symbol.
+fn entries(list: &Value) -> impl Iterator<Item = (Kind, &str)> {
+    (list.as_array().into_iter().flatten()).filter_map(|entry| {
+        Some((
+            Kind::of_name(entry["type"].as_str()?)?,
+            entry["symbol"].as_str()?,
+        ))
+    })
 }
 
 /// The `Candle` entries of a subscription list.
@@ -344,6 +430,32 @@ mod tests {
         )
     }
 
+    #[test]
+    fn only_md_rows_and_keepalives_are_heard() {
+        let mut tap = opened();
+        let frame = |tap: &mut Tap, text: &str, at: u64| {
+            tap.event(
+                &ev(
+                    "Network.webSocketFrameReceived",
+                    json!({"requestId": SOCKET, "response": {"opcode": 1, "payloadData": text}}),
+                ),
+                at,
+            )
+        };
+        frame(
+            &mut tap,
+            r#"{"type":"AUTH_STATE","channel":0,"state":"AUTHORIZED"}"#,
+            5,
+        );
+        frame(&mut tap, "not json", 6);
+        assert_eq!(tap.heard(), None);
+        frame(&mut tap, r#"{"type":"KEEPALIVE","channel":0}"#, 7);
+        assert_eq!(tap.heard(), Some(7));
+        let rows = json!({"type": "FEED_DATA", "channel": CH, "data": []}).to_string();
+        frame(&mut tap, &rows, 9);
+        assert_eq!(tap.heard(), Some(9));
+    }
+
     fn candle(symbol: &str, time_ms: i64, flags: u64) -> Value {
         json!({"close": 1.0, "eventFlags": flags, "eventSymbol": symbol, "eventType": "Candle", "eventTime": 0, "high": 1.0, "impVolatility": "NaN", "low": 1.0, "open": 1.0, "openInterest": "NaN", "time": time_ms, "volume": 100.0, "vwap": 1.0, "sequence": 0, "count": 3})
     }
@@ -367,6 +479,29 @@ mod tests {
                 _ => Vec::new(),
             })
             .collect()
+    }
+
+    /// A frame's `Quote`, `Trade` and `TradeETH` rows go out together, apart from its live bars; other kinds stay.
+    #[test]
+    fn quote_and_trade_rows_go_out_as_ticks_beside_the_bars() {
+        let mut tap = live(AAPL_M);
+        let quote =
+            json!({"askPrice": 1.1, "bidPrice": 1.0, "eventSymbol": "AAPL", "eventType": "Quote"});
+        let trade = json!({"price": 1.05, "dayVolume": 10.0, "time": 1, "eventSymbol": "AAPL", "eventType": "Trade"});
+        let eth = json!({"price": 1.06, "dayVolume": 11.0, "time": 2, "eventSymbol": "AAPL", "eventType": "TradeETH"});
+        let summary = json!({"dayOpenPrice": 1.0, "eventSymbol": "AAPL", "eventType": "Summary"});
+        let out = received(
+            &mut tap,
+            vec![
+                quote.clone(),
+                candle(AAPL_M, 60_000, 0),
+                trade.clone(),
+                summary,
+                eth.clone(),
+            ],
+        );
+        assert_eq!(bars(&out), [60_000]);
+        assert_eq!(out.last(), Some(&Out::Ticks(vec![quote, trade, eth])));
     }
 
     #[test]
@@ -543,6 +678,84 @@ mod tests {
     }
 
     #[test]
+    fn every_row_kind_a_channel_subscribes_is_recorded_per_symbol() {
+        let mut tap = opened();
+        let at = |tap: &mut Tap, method: &str, frame: Value, now_ms: u64| {
+            tap.event(
+                &ev(
+                    method,
+                    json!({"requestId": SOCKET, "response": {"opcode": 1, "payloadData": frame.to_string()}}),
+                ),
+                now_ms,
+            )
+        };
+        let sub = |channel: u64, key: &str, kinds: &[&str], symbol: &str| {
+            let list: Vec<Value> = (kinds.iter())
+                .map(|kind| json!({"type": kind, "symbol": symbol}))
+                .collect();
+            json!({"type": "FEED_SUBSCRIPTION", "channel": channel, key: list})
+        };
+        let sent = "Network.webSocketFrameSent";
+        at(
+            &mut tap,
+            sent,
+            sub(CH, "add", &["Trade", "TradeETH", "Quote"], "AAPL"),
+            100,
+        );
+        at(&mut tap, sent, sub(CH + 2, "add", &["Trade"], "SPX"), 200);
+        at(&mut tap, sent, sub(CH + 2, "add", &["Quote"], "AAPL"), 250);
+        let rows = json!({"type": "FEED_DATA", "channel": CH, "data": [
+            {"eventType": "Quote", "eventSymbol": "AAPL", "bidPrice": 1.0},
+            {"eventType": "Quote", "eventSymbol": "MSFT", "bidPrice": 1.0},
+        ]});
+        at(&mut tap, "Network.webSocketFrameReceived", rows, 300);
+        let key = |kind, symbol: &str| (kind, symbol.to_string());
+        let subs = tap.subscribed();
+        assert_eq!(
+            subs.since,
+            HashMap::from([
+                (key(Kind::Trade, "AAPL"), 100),
+                (key(Kind::TradeEth, "AAPL"), 100),
+                (key(Kind::Quote, "AAPL"), 100),
+                (key(Kind::Trade, "SPX"), 200),
+            ])
+        );
+        assert_eq!(
+            subs.last_row,
+            HashMap::from([(key(Kind::Quote, "AAPL"), 300)]),
+            "a row no channel subscribes is not recorded"
+        );
+
+        at(
+            &mut tap,
+            sent,
+            sub(CH, "remove", &["TradeETH", "Quote"], "AAPL"),
+            400,
+        );
+        let subs = tap.subscribed();
+        assert!(!subs.since.contains_key(&key(Kind::TradeEth, "AAPL")));
+        assert_eq!(
+            subs.since.get(&key(Kind::Quote, "AAPL")),
+            Some(&250),
+            "still held on the other channel"
+        );
+        at(
+            &mut tap,
+            sent,
+            json!({"type": "CHANNEL_CANCEL", "channel": CH + 2}),
+            500,
+        );
+        let subs = tap.subscribed();
+        assert_eq!(subs.since, HashMap::from([(key(Kind::Trade, "AAPL"), 100)]));
+        assert!(subs.last_row.is_empty());
+        tap.event(
+            &ev("Network.webSocketClosed", json!({"requestId": SOCKET})),
+            600,
+        );
+        assert_eq!(tap.subscribed(), Subscribed::default());
+    }
+
+    #[test]
     fn a_closed_socket_forgets_its_series() {
         let mut tap = live(AAPL_M);
         tap.event(
@@ -597,25 +810,60 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_layouts_read_asks_for_its_body() {
-        let mut tap = Tap::default();
-        poll(&mut tap, "GET", "/hippo/bw/layouts/", "L1", 0);
-        poll(&mut tap, "GET", "/hippo/bw/groups/", "G1", 0);
-        let finished = |tap: &mut Tap, rid: &str| {
-            tap.event(&ev("Network.loadingFinished", json!({"requestId": rid})), 0)
+    fn the_legend_build_ignores_queries_and_other_hosts() {
+        let script = |tap: &mut Tap, rid: &str, url: &str, kind: &str| {
+            tap.event(
+                &ev(
+                    "Network.requestWillBeSent",
+                    json!({"requestId": rid, "request": {"method": "GET", "url": url}, "type": kind}),
+                ),
+                0,
+            )
         };
-        assert!(finished(&mut tap, "G1").is_empty());
-        assert_eq!(
-            finished(&mut tap, "L1"),
-            vec![Out::WantBody {
-                request_id: "L1".into(),
-                session: Some("S1".into())
-            }]
+        let mut a = Tap::default();
+        assert_eq!(a.legend_build(), None);
+        script(
+            &mut a,
+            "1",
+            "https://cdn.robinhood.com/app/main.js",
+            "Script",
         );
-        assert!(finished(&mut tap, "L1").is_empty(), "asked once");
-        assert_eq!(tap.layouts(), None);
-        tap.body("{\"id\":\"abc\"}".into());
-        assert_eq!(tap.layouts(), Some("{\"id\":\"abc\"}"));
+        script(
+            &mut a,
+            "2",
+            "https://robinhood.com/legend/chunk.js",
+            "Script",
+        );
+        let mut b = Tap::default();
+        script(
+            &mut b,
+            "1",
+            "https://robinhood.com/legend/chunk.js",
+            "Script",
+        );
+        script(
+            &mut b,
+            "2",
+            "https://cdn.robinhood.com/app/main.js?v=2",
+            "Script",
+        );
+        script(&mut b, "3", "https://cdn.evil.com/app/x.js", "Script");
+        script(&mut b, "4", "https://notrobinhood.com/app/x.js", "Script");
+        script(
+            &mut b,
+            "5",
+            "https://cdn.robinhood.com/app/style.css",
+            "Stylesheet",
+        );
+        assert!(a.legend_build().is_some());
+        assert_eq!(a.legend_build(), b.legend_build());
+        script(
+            &mut b,
+            "6",
+            "https://cdn.robinhood.com/app/new.js",
+            "Script",
+        );
+        assert_ne!(a.legend_build(), b.legend_build());
     }
 
     #[test]

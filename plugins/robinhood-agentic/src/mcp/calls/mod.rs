@@ -3,7 +3,8 @@
 //! The THREE enums are the containment: no function at any visibility in this
 //! module tree takes a tool name as DATA, so a read path cannot name an order tool
 //! — it cannot be spelled. [`DataCall`] is every read, [`OrderCall`] every
-//! order-shaped request, [`AgentCall`] every watchlist, alert and scan write. See
+//! order-shaped request, [`AgentCall`] every watchlist, alert, scan and Legend chart
+//! write. See
 //! the [`crate::mcp`] module doc for the full argument and the admission rule.
 //!
 //! Every argument name here is the server's own, off its `tools/list`.
@@ -30,9 +31,9 @@ pub mod orders;
 
 pub use account::{EquityTaxLots, PnlTradeHistory, RealizedPnl, Transactions};
 pub use agent::{
-    AlertCreate, AlertDelete, AlertLog, AlertUpdate, Alerts, AlertsRead, OptionWatchlistChange,
-    ScanConfig, ScanCreate, ScanFilters, ScanPreview, WatchlistChange, WatchlistCreate,
-    WatchlistItems, WatchlistUpdate,
+    AlertCreate, AlertDelete, AlertLog, AlertUpdate, Alerts, AlertsRead, LegendChartSettings,
+    LegendInterval, OptionWatchlistChange, ScanConfig, ScanCreate, ScanFilters, ScanPreview,
+    WatchlistChange, WatchlistCreate, WatchlistItems, WatchlistUpdate,
 };
 pub use crypto::{
     CancelCryptoOrder, CryptoKind, CryptoOrder, CryptoOrders, CryptoPositions, CryptoQuotes,
@@ -155,6 +156,7 @@ pub enum DataCall {
     },
     CreditCardAccount,
     CreditTransactions(account::Transactions),
+    LegendLayouts,
 }
 
 impl DataCall {
@@ -224,6 +226,7 @@ impl DataCall {
             DataCall::BankingTransactions { .. } => "get_banking_transactions",
             DataCall::CreditCardAccount => "get_credit_card_account",
             DataCall::CreditTransactions(_) => "get_credit_transactions",
+            DataCall::LegendLayouts => "get_legend_layouts",
         }
     }
 
@@ -380,7 +383,8 @@ impl DataCall {
             | DataCall::Scans
             | DataCall::ScannerFilterSpecs
             | DataCall::BankAccounts
-            | DataCall::CreditCardAccount => json!({}),
+            | DataCall::CreditCardAccount
+            | DataCall::LegendLayouts => json!({}),
         }
     }
 }
@@ -881,8 +885,8 @@ impl OrderCall {
     }
 }
 
-/// Every WRITE on the agent's own half of the endpoint — watchlists, alerts and
-/// scans — and the whole of [`super::McpSession::agent`]'s vocabulary, checked
+/// Every WRITE on the agent's own half of the endpoint — watchlists, alerts,
+/// scans and a Legend chart's settings — and the whole of [`super::McpSession::agent`]'s vocabulary, checked
 /// against [`super::AGENT_TOOLS`] by its own release-mode assert.
 ///
 /// A third enum rather than a wing of [`OrderCall`] because these move no book and
@@ -905,6 +909,7 @@ pub enum AgentCall {
     ScanUpdateConfig(agent::ScanConfig),
     ScanUpdateFilters(agent::ScanFilters),
     ScanPreview(agent::ScanPreview),
+    LegendChartSettings(agent::LegendChartSettings),
 }
 
 impl AgentCall {
@@ -927,6 +932,7 @@ impl AgentCall {
             AgentCall::ScanUpdateConfig(_) => "update_scan_config",
             AgentCall::ScanUpdateFilters(_) => "update_scan_filters",
             AgentCall::ScanPreview(_) => "preview_scan",
+            AgentCall::LegendChartSettings(_) => "set_legend_chart_settings",
         }
     }
 
@@ -952,6 +958,7 @@ impl AgentCall {
             AgentCall::ScanUpdateConfig(config) => config.arguments(),
             AgentCall::ScanUpdateFilters(filters) => filters.arguments(),
             AgentCall::ScanPreview(preview) => preview.arguments(),
+            AgentCall::LegendChartSettings(settings) => settings.arguments(),
         }
     }
 }
@@ -1545,6 +1552,7 @@ mod tests {
                 "get_banking_transactions",
                 "get_credit_card_account",
                 "get_credit_transactions",
+                "get_legend_layouts",
             ],
             "widening this list widens what the READ dispatch can name"
         );
@@ -1576,7 +1584,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_tools_is_exactly_the_watchlist_alert_and_scan_writes() {
+    fn agent_tools_is_exactly_the_watchlist_alert_scan_and_legend_chart_writes() {
         assert_eq!(
             AGENT_TOOLS,
             [
@@ -1596,6 +1604,7 @@ mod tests {
                 "update_scan_config",
                 "update_scan_filters",
                 "preview_scan",
+                "set_legend_chart_settings",
             ],
             "the agent's own half: no book moves through any of these"
         );

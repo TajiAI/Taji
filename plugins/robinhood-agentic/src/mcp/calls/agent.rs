@@ -1,4 +1,4 @@
-//! The agent's own half of the endpoint: watchlists, alerts and scans.
+//! The agent's own half of the endpoint: watchlists, alerts, scans and a Legend chart's settings.
 //!
 //! Nothing in Taji reads any of these answers, so there is no decoder here and
 //! [`super::AgentCall`] comes back as raw `Value`. What this module is for is the
@@ -634,6 +634,53 @@ impl ScanConfig {
             "columns",
             self.columns.as_ref().map(|c| json!(c)),
         );
+        args
+    }
+}
+
+/// A Legend chart's interval: `amount` of `unit`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegendInterval {
+    pub amount: u32,
+    pub unit: String,
+}
+
+/// `set_legend_chart_settings`: a Legend chart's interval, timeframe or type, by its id (a chart widget's
+/// `widget_id` in `get_legend_layouts`). The chart's symbol is its linking group's, which no tool sets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegendChartSettings {
+    pub chart_id: String,
+    pub interval: Option<LegendInterval>,
+    pub timeframe: Option<String>,
+    pub chart_type: Option<String>,
+}
+
+impl LegendChartSettings {
+    /// # Errors
+    ///
+    /// A blank chart id: the tool requires one.
+    pub fn new(chart_id: &str) -> Result<Self, String> {
+        let chart_id = chart_id.trim().to_string();
+        if chart_id.is_empty() {
+            return Err("set_legend_chart_settings names the chart".to_string());
+        }
+        Ok(Self {
+            chart_id,
+            interval: None,
+            timeframe: None,
+            chart_type: None,
+        })
+    }
+
+    pub(super) fn arguments(&self) -> Value {
+        let mut args = json!({"chart_id": self.chart_id});
+        put_json(
+            &mut args,
+            "interval",
+            (self.interval.as_ref()).map(|i| json!({"amount": i.amount, "unit": i.unit})),
+        );
+        put(&mut args, "timeframe", self.timeframe.as_deref());
+        put(&mut args, "chart_type", self.chart_type.as_deref());
         args
     }
 }

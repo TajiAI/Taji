@@ -21,7 +21,7 @@ Read it from the left. Your agent platform starts the bridge as its own child an
 | Process | Built with | What it does | Code |
 |---|---|---|---|
 | Kernel | Rust | Holds the vault, each account's order path, the hub and every compiled-in plugin, and serves the wire. One per state dir and per store root: a second boot on either stops with "another Taji owns". It runs with the window or without it (headless). | `engine/crates/taji/src/kernel.rs` |
-| Window | Electron | Boots or attaches to the kernel, then shows the page. One window per state dir; on macOS, closing it leaves the kernel running and a menu-bar item. | `window/src/main.ts` |
+| Window | Electron | Boots or attaches to the kernel, then shows the page; meanwhile a starting page says the kernel's newest boot step, read off `taji.log`. One window per state dir; on macOS, closing it leaves the kernel running and a menu-bar item. | `window/src/main.ts` |
 | Page | React, Vite; three.js draws the chart | The terminal you see. Its build is embedded in the kernel binary; `TAJI_UI_DIR` overrides it for development. | `ui/`, `engine/crates/taji/src/wire/app.rs` |
 | Sheet | A second web contents in the window | Where you type a secret and consent to a plugin. It runs no plugin code, and the page cannot reach it. | `window/src/sheet.ts` |
 | Bridge | TypeScript on Bun | The MCP server, `taji mcp`: the kernel binary replaces itself with `bin/bun` running `taji-mcp.js`. Stateless: every tool is a wire call. With nothing on the port it boots a detached headless kernel. No tool takes a secret. | `agent/src/mcp/catalog.ts`, `stdio.ts`, `boot.ts`; `bun_verb` in `engine/crates/taji/src/subcommands.rs` |

@@ -1,5 +1,6 @@
 // The Plugins dialog in a DOM: the sections from mixed rows, each card's mark, by-line, state, description and adds
-// line, each act handing over to the link sheet, the ways to close it, the index's refusals, and the trades grant's line.
+// line, each act handing over to the link sheet, the ways to close it, the index's refusals, the trades grant's line, and
+// a card opened to its detail in place.
 import { answered, press, registerDom } from "@taji/kit/test/dom";
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 
@@ -32,11 +33,15 @@ mock.module("../link/Sheet", () => ({
   useLinkOpen: () => useSyncExternalStore((wake) => (wakes.add(wake), () => void wakes.delete(wake)), () => linking),
 }));
 
+const picked: unknown[] = [];
+mock.module("../connections/Page", () => ({ pick: (next: unknown) => void picked.push(next) }));
+
 const { createRoot } = await import("react-dom/client");
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { queryClient } = await import("@taji/plugin/window");
 const { default: Apps, openApps, closeApps } = await import("./Apps");
 const { KINDS } = await import("./layout");
+const { bindShell } = await import("@taji/plugin/host");
 const { setProviders } = await import("@taji/kit/link/forms");
 
 const row = (id: string, source: string, enabled = true, more: object = {}) => ({
@@ -140,7 +145,7 @@ test("a card's state: On with a switch, none without, Off when turned off, Off a
   expect([state("echo"), why("echo")]).toEqual(["Off", null]);
   expect([state("mill"), why("mill")]).toEqual(["Off", "its process exited 5 times in 10 minutes: off until Taji restarts"]);
   expect([state("hello"), why("hello")]).toEqual([null, null]);
-  expect([state("tape"), why("tape")]).toEqual([null, null]);
+  expect([state("tape"), why("tape")]).toEqual(["On", null]);
   expect([state("scan"), why("scan")]).toEqual(["Off", "Waits for your consent"]);
   expect(state("taji")).toBeNull();
 });
@@ -261,7 +266,7 @@ test("Development says where its plugins are loaded from; a development card has
   reads = MIXED;
   await show();
   expect(find("apps.sec.development")!.querySelector(".pl-sec-say")!.textContent).toBe("Loaded from your development folder.");
-  expect(find("apps.hello")!.querySelector("button")).toBeNull();
+  expect([...find("apps.hello")!.querySelectorAll("button")].map((button) => button.getAttribute("data-eid"))).toEqual(["apps.hello.open"]);
   expect(find("apps.hello.turn")).toBeNull();
   expect(find("apps.hello.remove")).toBeNull();
 });
@@ -298,7 +303,7 @@ test("a written plugin's card sits under Yours: its <id>@N, its state, the hosts
   await answered(queryClient);
 });
 
-test("a built-in card names its helpers, one outside the sandbox said so; one shipped to run from boot has its switch, which hands over to the link sheet", async () => {
+test("a built-in card names its helpers, one outside the sandbox said so; each has its switch, which hands over to the link sheet, and says what the next launch makes of a compiled-in one's", async () => {
   const asked = { lines: ["Runs from the moment Taji starts, whether or not anything reads it."], digest: "d" };
   reads = {
     plugins: [
@@ -309,14 +314,23 @@ test("a built-in card names its helpers, one outside the sandbox said so; one sh
       row("pair", "build", true, { sidecars: [{ name: "fetch", confined: true }, { name: "window", confined: false }, { name: "parse", confined: true }] }),
       // Seated on your consent but off: its switch withdraws the consent.
       row("mill", "build", false, { reason: "its process exited 5 times in 10 minutes: off until Taji restarts", consent: asked }),
+      // Compiled in and turned off: it runs until the next launch leaves it out.
+      row("robinhood", "build", true, { sidecars: [{ name: "window", confined: false }], relaunch: false }),
+      // Turned off: out of the registry, it lists nothing it adds.
+      row("taji-gex", "build", false),
     ],
     "plugins/index": [],
   };
   await show();
-  expect(cards("builtin")).toEqual(["apps.taji", "apps.tailscale", "apps.scan", "apps.tape", "apps.pair", "apps.mill"]);
+  expect(cards("builtin")).toEqual(["apps.taji", "apps.tailscale", "apps.scan", "apps.tape", "apps.pair", "apps.mill", "apps.robinhood", "apps.taji-gex"]);
   expect(find("apps.mill.turn")!.textContent).toBe("Turn off");
   expect(find("apps.tailscale.helpers")!.textContent).toBe("Helper outside Taji's sandbox, with your access: tailscale");
-  expect(find("apps.tailscale.turn")).toBeNull();
+  expect(find("apps.tailscale.turn")!.textContent).toBe("Turn off");
+  expect(find("apps.tailscale.relaunch")).toBeNull();
+  expect([find("apps.robinhood.state")!.textContent, find("apps.robinhood.relaunch")!.textContent]).toEqual(["On", "Off after relaunch"]);
+  expect(find("apps.robinhood.turn")!.textContent).toBe("Turn on");
+  expect([find("apps.taji-gex.state")!.textContent, find("apps.taji-gex.why")]).toEqual(["Off", null]);
+  expect(find("apps.taji-gex.turn")!.textContent).toBe("Turn on");
   expect(find("apps.scan.state")!.textContent).toBe("Off");
   expect(find("apps.scan.why")!.textContent).toBe("Waits for your consent");
   expect(find("apps.scan.helpers")!.textContent).toBe("Sandboxed helper: fetch");
@@ -423,4 +437,130 @@ test("a live-opted installed card wears the LIVE mark; a not-opted one none", as
   await show();
   expect(find("apps.trend.live")!.textContent).toBe("LIVE");
   expect(find("apps.brief.live")).toBeNull();
+});
+
+test("a provider's built-in card opens its Connections card and closes the dialog", async () => {
+  reads = { plugins: [row("robin", "build", true, { kind: "data", sidecars: [{ name: "window", confined: false }] }), row("pair", "build", true, { sidecars: [{ name: "fetch", confined: true }] })], "plugins/index": [] };
+  const views: string[] = [];
+  const unbind = bindShell({ openView: (next: string) => void views.push(next) } as never);
+  await show();
+  expect(find("apps.pair.connections")).toBeNull();
+  await press(find("apps.robin.connections")!);
+  await act(async () => {});
+  expect(views).toEqual(["connections"]);
+  expect(picked).toEqual([{ kind: "provider", key: "robin" }]);
+  expect(find("apps")).toBeNull();
+  unbind();
+});
+
+const GEX = row("taji-gex", "build", true, {
+  card: { value: "Dealer gamma levels by strike." },
+  layers: [
+    { label: "GEX levels", readiness: [{ class: "equity", missing: [], sentence: "Ready: chains from Alpaca" }] },
+    { label: "GEX curve", readiness: [{ class: "equity", missing: [{ product: "chain", providers: ["schwab"], span: "now" }], sentence: "Needs option chains on equities: link Schwab" }] },
+  ],
+  verbs: [
+    { route: "desk/{desk}/taji-gex/backfill", name: "gex_backfill", description: "Buy and store a symbol's chain days from a date." },
+    { route: "desk/{desk}/taji-gex/hidden", description: "Not a tool." },
+  ],
+  sidecars: [{ name: "fetch", confined: true }],
+  sandbox: "bubblewrap",
+  data_budget: "25",
+  spent_usd: "3.2",
+});
+const SHOTS = { text: "Where dealers hedge.\n\nRead it beside price.", shots: [{ src: "/plugin/taji-gex/shot/0", caption: "Call wall, put wall, flip and magnet on SPX" }] };
+
+test("a card's name opens its detail in place: its layers with readiness, its agent tools and helpers; Back draws the grid and focuses that card's name", async () => {
+  reads = { plugins: [GEX, row("brief", "installed")], "plugins/index": [] };
+  await show();
+  expect(find("apps.taji.open")).toBeNull();
+  await press(find("apps.taji-gex.open")!);
+  const detail = find("apps.detail")!;
+  expect(find("apps.sec.builtin")).toBeNull();
+  expect(detail.querySelector(".pl-name")!.textContent).toBe("Taji-gex");
+  expect(find("apps.detail.state")!.textContent).toBe("On");
+  const adds = find("apps.detail.adds")!.textContent!;
+  expect(adds).toContain("Chart layer: GEX levelsReady: chains from Alpaca");
+  expect(adds).toContain("Chart layer: GEX curveNeeds option chains on equities: link Schwab");
+  expect(adds).toContain("Agent tool: gex_backfillBuy and store a symbol's chain days from a date.");
+  expect(adds).not.toContain("Not a tool.");
+  expect(find("apps.detail.may")!.textContent).toContain("Sandboxed helper: fetch");
+  expect(find("apps.detail.may")!.textContent).toContain("Data budget $25.00 · $3.20 spent");
+  expect(document.activeElement).toBe(find("apps.detail.back"));
+  await press(find("apps.detail.back")!);
+  expect(find("apps.detail")).toBeNull();
+  expect(cards("builtin")).toEqual(["apps.taji", "apps.taji-gex"]);
+  expect(document.activeElement).toBe(find("apps.taji-gex.open"));
+});
+
+test("the detail's acts hand over as the card's do, and the sheet shows the same detail again once the link sheet closes", async () => {
+  reads = { plugins: [GEX, row("brief", "installed")], "plugins/index": [] };
+  for (const [id, eid, call] of [
+    ["taji-gex", "apps.detail.turn", ["plugins", undefined]],
+    ["taji-gex", "apps.detail.set-budget", ["plugins", "taji-gex"]],
+    ["brief", "apps.detail.remove", ["plugins", undefined]],
+  ] as const) {
+    opened.length = 0;
+    await show();
+    await press(find(`apps.${id}.open`)!);
+    await press(find(eid)!);
+    expect(opened).toEqual([call as unknown as [string, string | undefined]]);
+    expect(find("apps")).toBeNull();
+    await act(async () => setLinking(false));
+    await answered(queryClient);
+    expect(find("apps.detail")!.querySelector(".pl-name")!.textContent).toBe(id === "brief" ? "Brief" : "Taji-gex");
+  }
+  await act(async () => closeApps());
+  await act(async () => openApps());
+  expect(find("apps.detail")).toBeNull();
+});
+
+test("a row with details draws its screenshots and its text; one without draws no screenshots and says its card's line", async () => {
+  reads = { plugins: [{ ...GEX, details: SHOTS }, row("brief", "installed", true, { card: { value: "Your morning in one pane." } })], "plugins/index": [] };
+  await show();
+  await press(find("apps.taji-gex.open")!);
+  const img = find("apps.detail.shots")!.querySelector<HTMLImageElement>('img[src="/plugin/taji-gex/shot/0"]')!;
+  expect(img.getAttribute("alt")).toBe("Call wall, put wall, flip and magnet on SPX");
+  expect(find("apps.detail.shots")!.querySelector("figcaption")!.textContent).toBe("Call wall, put wall, flip and magnet on SPX");
+  expect([...find("apps.detail.about")!.querySelectorAll("p")].map((p) => p.textContent)).toEqual(["Where dealers hedge.", "Read it beside price."]);
+  await act(async () => void img.dispatchEvent(new Event("error")));
+  expect(img.hidden).toBe(true);
+  await press(find("apps.detail.back")!);
+  await press(find("apps.brief.open")!);
+  expect(find("apps.detail.shots")).toBeNull();
+  expect(find("apps.detail.about")!.querySelector("p")!.textContent).toBe("Your morning in one pane.");
+});
+
+test("a written plugin's detail lists the hosts it reaches and has no Remove; an offer's has Install and its consent lines, no screenshots", async () => {
+  const lines = ["Tide (tide) 0.3.0, published by Gate.", "Connects to api.tide.example."];
+  reads = {
+    plugins: [row("levels", "written", true, { written: { head: 2, seated: 2, hosts: ["a.example.com"] }, details: SHOTS })],
+    "plugins/index": [offer("tide", { lines, description: "Tide tables beside your chart.", refused: { error: "unsupported", reason: "not on this system" } })],
+  };
+  await show();
+  await press(find("apps.levels.open")!);
+  expect(find("apps.detail")!.querySelector(".pl-by")!.textContent).toBe("levels@2");
+  expect(find("apps.detail.may")!.textContent).toContain("Reaches a.example.com");
+  expect(find("apps.detail.turn")!.textContent).toBe("Turn off");
+  expect(find("apps.detail.remove")).toBeNull();
+  expect(find("apps.detail.facts")!.textContent).toContain("Written by your agent");
+  await press(find("apps.detail.back")!);
+  await press(find("apps.offer.tide.open")!);
+  expect(find("apps.detail.install")!.textContent).toBe("Install");
+  expect(find<HTMLButtonElement>("apps.detail.install")!.disabled).toBe(true);
+  expect([...find("apps.detail.may")!.querySelectorAll(".pl-item")].map((item) => item.textContent)).toEqual(lines);
+  expect(find("apps.detail.about")!.textContent).toContain("Tide tables beside your chart.");
+  expect(find("apps.detail.shots")).toBeNull();
+});
+
+test("a picked plugin gone from the rows draws the grid", async () => {
+  reads = { plugins: [GEX, row("brief", "installed")], "plugins/index": [] };
+  await show();
+  await press(find("apps.brief.open")!);
+  expect(find("apps.detail")).not.toBeNull();
+  reads = { plugins: [GEX], "plugins/index": [] };
+  await act(async () => void queryClient.invalidateQueries());
+  await answered(queryClient);
+  expect(find("apps.detail")).toBeNull();
+  expect(cards("builtin")).toEqual(["apps.taji", "apps.taji-gex"]);
 });

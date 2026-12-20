@@ -241,6 +241,7 @@ codes! {
         NotRunning = "not_running",
         NotSealed = "not_sealed",
         NotSighted = "not_sighted",
+        NotSignedIn = "not_signed_in",
         NotWorking = "not_working",
         Parked = "parked",
         PartlyFilled = "partly_filled",

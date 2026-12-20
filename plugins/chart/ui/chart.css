@@ -463,6 +463,10 @@ input.text-note{color:var(--ink);background:var(--ground);box-shadow:0 0 0 1px v
 .st-chips{display:inline-flex;border-radius:9px;overflow:hidden}
 .st-chip{box-sizing:content-box;display:grid;place-items:center;width:18px;height:18px;color:var(--c);background:var(--t);
   font-size:var(--fs-micro);font-weight:600;line-height:1;text-shadow:none}
+/* A letter chip's letter is drawn, not text, so the pill's name holds every word it shows (WCAG 2.5.3) */
+.st-chip[data-chip="delay"]::before{content:"D";content:"D" / ""}
+.st-chip:is([data-chip="problem"],[data-chip="down"])::before{content:"!";content:"!" / ""}
+.st-chip[data-chip="sim"]::before{content:"S";content:"S" / ""}
 .st-chips>.st-chip:first-child:not(:last-child){padding-left:2px}
 .st-chips>.st-chip:last-child:not(:first-child){padding-right:2px}
 .lg-status .words:not([data-shown]){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
@@ -841,9 +845,12 @@ input.text-note{color:var(--ink);background:var(--ground);box-shadow:0 0 0 1px v
 .sr-uncompare{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--r-chip);background:none;color:var(--ink-2);cursor:pointer}
 .sr-uncompare:hover{background:var(--surface-2);color:var(--ink)}
 
-/* the Watchlist's Add symbol: each row's + (✓ when listed), and the 40px foot naming Shift's close */
+/* the Watchlist's Add symbol: each row's + (✓ when listed), and the foot: the logos' credit, 40px naming Shift's close under Add symbol */
 .sr-add{display:grid;place-items:center;width:24px;height:24px;color:var(--ink)}
-.sr-foot{flex:none;height:40px;padding:9px 20px;box-sizing:border-box;background:var(--surface-2);font-size:var(--fs-body);color:var(--ink-2)}
+.sr-foot{flex:none;display:flex;align-items:center;gap:var(--sp-8);height:28px;padding:0 20px;box-sizing:border-box;font-size:var(--fs-body);color:var(--ink-2)}
+.sr-foot[data-add]{height:40px;background:var(--surface-2)}
+.sr-credit{margin-left:auto;font-size:var(--fs-micro);color:var(--ink-3);text-decoration:none;white-space:nowrap}
+.sr-credit:hover{color:var(--ink-2)}
 .sr-foot kbd{font:inherit;color:var(--ink)}
 /* Add symbol's listed row: Remove from Watchlist and Go to symbol, 28px each */
 button.sr-add{width:28px;height:28px;padding:0;border:0;border-radius:var(--r-chip);background:none;color:var(--ink-act);cursor:pointer}

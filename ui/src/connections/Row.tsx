@@ -1,6 +1,7 @@
 // The one row of Connections' cards and the first run's Accounts step: a logo, the name over its sub line, chips, and one
 // trailing act or state. With `onOpen` the whole row opens a page: a button spans it under the chips and the trailing
-// act, which sit above it, so no button holds another; the button is described by the chips, the sub line and the trailing.
+// act, which sit above it, so no button holds another; the button is described by the chips, the sub line and the trailing,
+// and wears `tip` (the row's words whole), shown only while Connections' one-line row cuts them.
 // `RowList` holds a card's rows as one tab stop that ↑/↓, Home and End rove.
 import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
@@ -17,9 +18,10 @@ export type RowProps = {
   chips?: string[] | ReactNode;
   trailing: ReactNode;
   onOpen?: () => void;
+  tip?: string;
 };
 
-export default function Row({ eid, logo, name, sub, chips, trailing, onOpen }: RowProps) {
+export default function Row({ eid, logo, name, sub, chips, trailing, onOpen, tip }: RowProps) {
   const id = useId();
   const drawn = Array.isArray(chips)
     ? chips.map((chip, i) => (
@@ -36,12 +38,14 @@ export default function Row({ eid, logo, name, sub, chips, trailing, onOpen }: R
           className="cx-open"
           data-eid={`${eid}.open`}
           aria-label={`Open ${name}`}
+          data-tip={tip}
+          data-tip-cut={tip && `${id}w`}
           aria-describedby={[drawn && `${id}c`, sub && `${id}s`, `${id}t`].filter(Boolean).join(" ")}
           onClick={onOpen}
         />
       )}
       <span className="cx-logo">{logo}</span>
-      <span className="cx-what">
+      <span className="cx-what" id={`${id}w`}>
         <span className="cx-line">
           <span className="cx-name">{name}</span>
           {drawn && (

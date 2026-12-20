@@ -3,26 +3,33 @@
    ends short of it. With Hiding on it lies over the canvas and slides below its foot, clipped there, --frame-gap above
    the foot: its box and row share a Taji glass plate (solid under reduced transparency, as every float's), its corner
    --r-plate around the box's --r-composer, under the floating ticket and the conversation's floats (z-index 20); while
-   it is hidden the agent's orb is in its place, in a row of its own under the canvas, so the orb never lies over a pane.
+   it is hidden the agent's orb is in its place, over the canvas's foot, so the canvas reaches the frame's foot.
    The kit's rules for the conversation's composer (preflight, the row) reach `.prompt` too (agent/kit.css, agent/agent.css). */
 /* The composer's resting height, a one-line box (52px), the gap and the row (--h-select), read by the conversation's
-   first float (Agent.tsx `Card`), which lies where the composer is not drawn to be measured; the orb's row its 40px and
-   a gap each side. */
+   first float (Agent.tsx `Card`), which lies where the composer is not drawn to be measured; the orb's reach, its 40px and
+   a gap each side, which the takeaway card clears. */
 :root{--prompt-h:90px;--prompt-orb-row:calc(40px + 2 * var(--frame-gap))}
 .prompt{flex:none;display:flex;justify-content:center;min-width:0}
-.fr-center:has(>.prompt[data-hide]){padding-bottom:var(--prompt-orb-row)}
 .prompt[data-hide]{position:absolute;z-index:19;inset:auto 0 0;padding-top:var(--sp-24);overflow:clip;pointer-events:none}
 .prompt-slide{width:min(720px,60%);min-width:0}
 .prompt[data-hide] .prompt-slide{padding-bottom:var(--frame-gap)}
-.prompt:not([data-hide]) .prompt-slide{margin-top:var(--frame-gap)}
+.prompt:not([data-hide]) .prompt-slide{margin-top:var(--frame-gap);anchor-name:--composer}
 /* Hiding off, the row stays while the conversation is shown, so the canvas never resizes on its show and hide. */
 .prompt:not([data-hide]){min-height:calc(var(--prompt-h) + var(--frame-gap))}
 /* Hidden, the agent's orb (Orb.tsx `LiveOrb`, 40px) stands in, in its row's middle in a soft cyan glow, or at its right
-   quarter beside a hidden dock's handle: at 55% until the pointer or focus is on it; it fades as the composer comes. */
+   quarter beside a hidden dock's handle: at 55% until the pointer or focus is on it; it fades as the composer comes.
+   Its middle is that of the free space in the bottom bar of the bottom pane under the canvas's middle (Canvas.tsx
+   `data-foot`), so no bar button or a two-up desk's corner is under it; else that pane's middle; with no such pane, the canvas's. */
 .prompt-orb{position:absolute;bottom:var(--frame-gap);left:50%;translate:-50% 0;display:grid;padding:0;border:0;border-radius:50%;background:none;
   pointer-events:auto;cursor:pointer;opacity:.55;transition:opacity var(--dur-drawer) ease-out;
   box-shadow:var(--orb-glow);--orb-ground:var(--composer)}
 .prompt-orb[data-aside]{left:75%}
+.pane[data-foot]{anchor-name:--foot-pane}
+.pane[data-foot] .fr-bottom>.tb-sp{anchor-name:--foot-gap}
+@supports (anchor-name:--x){
+  .prompt-orb:not([data-aside]){position:fixed;position-anchor:--foot-pane;
+    left:anchor(--foot-gap center,anchor(center,anchor(--chart-card center)));bottom:calc(anchor(bottom,anchor(--chart-card bottom)) + var(--frame-gap))}
+}
 .prompt-orb:is(:hover,:focus-visible){opacity:1}
 .prompt-orb[data-shown]{opacity:0;pointer-events:none}
 @media (prefers-reduced-transparency:reduce){.prompt-orb:not([data-shown]){opacity:1}}

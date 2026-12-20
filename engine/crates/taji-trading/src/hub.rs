@@ -108,7 +108,7 @@ pub use plugin::{
     sampled, seat, seats,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use read::{bars_answer, native_answer, netted, priced_answer, read_over};
+pub use read::{bars_answer, held_bars_at, native_answer, netted, priced_answer, read_over};
 pub use read::{class_of, held_bars, net_book_ts, read_net, reason, sole_body, sole_part, unit};
 pub(crate) use read::{facts, instrument};
 pub use stream::{
@@ -796,6 +796,7 @@ fn tier_ceil(on: On<'_>, interval: Interval, t: i64) -> i64 {
 fn pull_piece(
     ask: &HistoryAsk,
     provider: ProviderId,
+    grants: &grants::Grants,
     bars: Vec<OHLCV>,
     timeframe: Timeframe,
     at_utc: i64,
@@ -810,12 +811,20 @@ fn pull_piece(
     let complete = complete_before(
         on,
         interval.timeframe(),
-        reach(on, interval, ceiling(provider, class, at_utc)),
+        reach(on, interval, ceiling(provider, class, grants, at_utc)),
     );
     let span = (span.0, span.1.min(complete));
     let span = (
         span.0,
-        returned_through(on, interval.timeframe(), provider, span, &bars, at_utc),
+        returned_through(
+            on,
+            interval.timeframe(),
+            provider,
+            grants,
+            span,
+            &bars,
+            at_utc,
+        ),
     );
     Ok((
         bars.into_iter()
@@ -854,6 +863,7 @@ fn pull_piece(
 pub async fn serve<F: Future<Output = Result<Vec<OHLCV>, TradingError>>>(
     ask: &HistoryAsk,
     provider: ProviderId,
+    grants: &grants::Grants,
     store: &Store,
     paid: &Paid,
     now: i64,
@@ -902,7 +912,7 @@ pub async fn serve<F: Future<Output = Result<Vec<OHLCV>, TradingError>>>(
             {
                 return Ok(cached);
             }
-            let pieces = asked_pieces(ask, provider, series.as_ref(), store, now, refresh)?;
+            let pieces = asked_pieces(ask, provider, grants, series.as_ref(), store, now, refresh)?;
             if pieces.is_empty() {
                 break (pieces, None, series);
             }
@@ -921,7 +931,7 @@ pub async fn serve<F: Future<Output = Result<Vec<OHLCV>, TradingError>>>(
         .or_else(|| store.find_id(&store::series_id(&key)));
     let shape = |bars, timeframe| shaped(ask, provider, class, bars, timeframe);
     let on = (key.symbol.as_str(), class, ask.session);
-    let ceiling = reach(on, interval, ceiling(provider, class, now));
+    let ceiling = reach(on, interval, ceiling(provider, class, grants, now));
     let fetch = |timeframe, from, to| {
         let asked = fetch(
             timeframe,
@@ -961,6 +971,7 @@ pub async fn serve<F: Future<Output = Result<Vec<OHLCV>, TradingError>>>(
         ask,
         key: &key,
         store,
+        grants,
         now,
         ceiling,
         vendor: &vendor,
@@ -991,8 +1002,8 @@ pub async fn serve<F: Future<Output = Result<Vec<OHLCV>, TradingError>>>(
             provider.wire(),
             key.symbol
         );
-        let (from, bars) = match fetch(base, from, to).await {
-            Ok(bars) => (from, bars),
+        let (from, bars, cut) = match fetch(base, from, to).await {
+            Ok(bars) => (from, bars, false),
             // The pages that landed are a piece of their own; the rest
             // waits for `rest_after`.
             Err(TradingError::RateLimitedPart {
@@ -1001,7 +1012,7 @@ pub async fn serve<F: Future<Output = Result<Vec<OHLCV>, TradingError>>>(
                 from: landed,
             }) => {
                 rest_after = Some(rest(retry_after_ms));
-                (landed.max(from), bars)
+                (landed.max(from), bars, true)
             }
             Err(TradingError::RateLimited { retry_after_ms }) if last.is_some() => {
                 rest_after = Some(rest(retry_after_ms));
@@ -1025,7 +1036,7 @@ pub async fn serve<F: Future<Output = Result<Vec<OHLCV>, TradingError>>>(
             paid.cost_usd
         };
         if let Some(merged) = merge
-            .merged(&lock, (from, to), &bars, whole.as_ref())
+            .merged(&lock, (from, to), &bars, whole.as_ref(), cut)
             .await?
         {
             // Answered now, written behind.
@@ -1390,31 +1401,58 @@ fn ceil_to(t: i64, secs: i64) -> i64 {
     t + (secs - t.rem_euclid(secs)) % secs
 }
 
-/// How close to `now` `provider` answers bars of `class`: no piece reaches
-/// past it. A head piece's overlap runs past the stored start, and a vendor
-/// may refuse a future date; its row's clip stops short of now
-/// ([`ProviderCap::clip_s`]).
+/// How long after a bar closes `provider`'s history of `class` holds it under
+/// `grants`: its row's clip ([`ProviderCap::clip_s`]), or a delayed plan's
+/// lateness and a minute bar more, the later. A plan streaming no bars runs
+/// as its class does.
 ///
 /// [`ProviderCap::clip_s`]: taji_brokerage::data_request::ProviderCap::clip_s
-fn ceiling(provider: ProviderId, class: InstrumentClass, now: i64) -> i64 {
-    now - bars_cap(provider).map_or(0, |cap| cap.clip_s(class))
+fn lateness(provider: ProviderId, class: InstrumentClass, grants: &grants::Grants) -> i64 {
+    let clip = bars_cap(provider).map_or(0, |cap| cap.clip_s(class));
+    let plan = match grants.access(provider, class, Some(DataProduct::Bars)) {
+        Some(Access::History | Access::Refused) => grants.access(provider, class, None),
+        access => access,
+    };
+    match plan {
+        Some(Access::Delayed { late_s }) => clip.max(late_s + 60),
+        _ => clip,
+    }
+}
+
+/// How close to `now` `provider` answers bars of `class`: no piece reaches
+/// past it. A head piece's overlap runs past the stored start, and a vendor
+/// may refuse a future date or publish a bar late; its [`lateness`] stops
+/// short of now.
+fn ceiling(provider: ProviderId, class: InstrumentClass, grants: &grants::Grants, now: i64) -> i64 {
+    now - lateness(provider, class, grants)
 }
 
 /// The end of what `provider`'s series of the `class` item `symbol` in `session` at
-/// `interval` can hold at `now`, as [`serve`] stores it: a span held to here holds
-/// all there is.
+/// `interval` can hold at `now` under `grants`, as [`serve`] stores it: a span
+/// held to here holds all there is.
 #[must_use]
-pub fn held_through(provider: ProviderId, on: On<'_>, interval: Interval, now: i64) -> i64 {
+pub fn held_through(
+    provider: ProviderId,
+    on: On<'_>,
+    interval: Interval,
+    grants: &grants::Grants,
+    now: i64,
+) -> i64 {
     let on = tape(on, interval);
-    let ceiling = ceiling(provider, on.1, now);
+    let ceiling = ceiling(provider, on.1, grants, now);
     complete_before(on, interval.timeframe(), ceiling)
 }
 
 /// The first instant [`held_through`] of `provider`'s intraday series of `class`
-/// reaches `end`, a bar's start: its clip after it.
+/// reaches `end`, a bar's start: its [`lateness`] after it.
 #[must_use]
-pub fn held_from(provider: ProviderId, class: InstrumentClass, end: i64) -> i64 {
-    end + (end - ceiling(provider, class, end))
+pub fn held_from(
+    provider: ProviderId,
+    class: InstrumentClass,
+    grants: &grants::Grants,
+    end: i64,
+) -> i64 {
+    end + lateness(provider, class, grants)
 }
 
 /// `ask`'s vendor pieces off what `provider`'s series `p` ([`found`]) holds:
@@ -1424,6 +1462,7 @@ pub fn held_from(provider: ProviderId, class: InstrumentClass, end: i64) -> i64 
 fn asked_pieces(
     ask: &HistoryAsk,
     provider: ProviderId,
+    grants: &grants::Grants,
     p: Option<&Provenance>,
     store: &Store,
     now: i64,
@@ -1451,7 +1490,7 @@ fn asked_pieces(
         reach(
             (&symbol, class, ask.session),
             interval,
-            ceiling(provider, class, now),
+            ceiling(provider, class, grants, now),
         ),
     ))
 }
@@ -1483,6 +1522,7 @@ pub fn uncovered_span(
     p: Option<&Provenance>,
     interval: Interval,
     provider: ProviderId,
+    grants: &grants::Grants,
     on: On<'_>,
     (from, to): (i64, i64),
     now: i64,
@@ -1494,7 +1534,7 @@ pub fn uncovered_span(
         from,
         to,
         (overlap(interval), settle(interval)),
-        reach(on, interval, ceiling(provider, on.1, now)),
+        reach(on, interval, ceiling(provider, on.1, grants, now)),
     );
     Some((pieces.first()?.0, pieces.last()?.1))
 }
@@ -1579,6 +1619,7 @@ struct Merge<'a> {
     ask: &'a HistoryAsk,
     key: &'a Series,
     store: &'a Store,
+    grants: &'a grants::Grants,
     now: i64,
     ceiling: i64,
     vendor: &'a (Option<String>, Option<String>),
@@ -1603,6 +1644,7 @@ impl Merge<'_> {
         piece: (i64, i64),
         bars: &[OHLCV],
         whole: Option<&Provenance>,
+        cut: bool,
     ) -> Result<Option<Merged>, TradingError> {
         let key = self.key;
         // A vendor whose `end` is inclusive answers the bar at the piece's end.
@@ -1627,7 +1669,7 @@ impl Merge<'_> {
             (whole.cloned(), Vec::new(), bars.clone())
         };
         let written = union_over(prior.clone(), &bars);
-        let span = self.held_span(piece, &bars);
+        let span = self.held_span(piece, &bars, whole, cut);
         let inside = |bar: &OHLCV| (span.0..span.1).contains(&bar.time);
         // Held rows outside `span` stay as they are.
         let keep: Vec<OHLCV> = written.into_iter().filter(inside).collect();
@@ -1659,14 +1701,42 @@ impl Merge<'_> {
 
     /// What a fetch of `piece` answered by `bars` holds: the vendor was asked
     /// only through the ceiling, so a period closing past it is not held yet,
-    /// nor a session it returned no row for ([`returned_through`]).
-    fn held_span(&self, piece: (i64, i64), bars: &[OHLCV]) -> (i64, i64) {
+    /// nor a session it returned no row for ([`returned_through`], judged
+    /// with the day `whole` holds before the piece); a walk `cut` short, nor
+    /// a head it returned no row for ([`returned_from`]).
+    fn held_span(
+        &self,
+        piece: (i64, i64),
+        bars: &[OHLCV],
+        whole: Option<&Provenance>,
+        cut: bool,
+    ) -> (i64, i64) {
         let key = self.key;
         let on = (key.symbol.as_str(), key.class, key.session);
         let tier = key.interval.timeframe();
         let end = piece.1.min(complete_before(on, tier, self.ceiling));
-        let held = returned_through(on, tier, key.provider, (piece.0, end), bars, self.now);
-        (piece.0, held)
+        let (provider, grants) = (key.provider, self.grants);
+        let mut judged = (whole.filter(|_| tier.is_intraday()))
+            .and_then(|p| self.store.read(p, tier, piece.0 - DAY, piece.0).ok())
+            .unwrap_or_default();
+        judged.extend_from_slice(bars);
+        let held = returned_through(
+            on,
+            tier,
+            provider,
+            grants,
+            (piece.0, end),
+            &judged,
+            self.now,
+        );
+        if cut {
+            (
+                returned_from(on, tier, provider, (piece.0, held), bars),
+                held,
+            )
+        } else {
+            (piece.0, held)
+        }
     }
 
     /// `bars`, the vendor's answer for the ask's `window` after it restated
@@ -1684,7 +1754,7 @@ impl Merge<'_> {
             .copied()
             .filter(|bar| (window.0..window.1).contains(&bar.time))
             .collect();
-        let span = self.held_span(window, &bars);
+        let span = self.held_span(window, &bars, None, false);
         let keep: Vec<OHLCV> = bars
             .iter()
             .copied()
@@ -1866,24 +1936,45 @@ fn complete_before(on: On<'_>, timeframe: Timeframe, now: i64) -> i64 {
     midnight
 }
 
-/// Where a fetch of `span` answered by `bars` at `at` stops holding: a daily
+/// Where a fetch of `span` answered by `bars` at `at` stops holding. A daily
 /// series at the first session after the newest row inside it (from `span`'s
 /// first midnight where none came) whose next session had not opened by `at`,
 /// since a vendor answers a session it has not settled yet with no row and a
 /// later read must ask for it again; past that open, a session with no row
-/// printed nothing and is held. Any other tier, a metered provider's answer
-/// (never bought twice) and a market with no calendar hold to `span`'s end.
+/// printed nothing and is held. An intraday one, dense ([`dense`]), at its
+/// newest row's end and its quiet while the session its tail is in has not
+/// closed `provider`'s [`lateness`] ago under `grants`: a dense vendor's
+/// silence longer than its quiet is a bar not out yet. A thin series, a
+/// metered provider's answer (never bought twice) and a market with no
+/// calendar hold to `span`'s end. `bars` may hold rows before `span`, held
+/// ones judged with the answer.
 fn returned_through(
     on: On<'_>,
     tier: Timeframe,
     provider: ProviderId,
+    grants: &grants::Grants,
     span: (i64, i64),
     bars: &[OHLCV],
     at: i64,
 ) -> i64 {
-    let (symbol, class, _) = on;
-    let cal = SessionCalendar::of_class(class, symbol);
-    let Some(cal) = cal.filter(|_| tier == Timeframe::Daily && !products::metered(provider)) else {
+    let (symbol, class, session) = on;
+    if products::metered(provider) {
+        return span.1;
+    }
+    if tier.is_intraday() {
+        let Some((_, newest, quiet)) = dense(on, tier, span.1, bars) else {
+            return span.1;
+        };
+        let late = lateness(provider, class, grants);
+        let open = chart_session(symbol, class, session, span.1 - 1)
+            .is_some_and(|(_, close)| close + late > at);
+        return if open {
+            span.1.min(newest + quiet)
+        } else {
+            span.1
+        };
+    }
+    let Some(cal) = SessionCalendar::of_class(class, symbol) else {
         return span.1;
     };
     let newest = bars
@@ -1907,6 +1998,54 @@ fn returned_through(
             cal.session(date).is_some() && next_open.is_none_or(|open| at < open)
         })
         .unwrap_or(span.1)
+}
+
+/// [`returned_through`] at the head, for a latest-first walk cut short: a
+/// dense intraday answer holds from its oldest row's start less its quiet.
+fn returned_from(
+    on: On<'_>,
+    tier: Timeframe,
+    provider: ProviderId,
+    span: (i64, i64),
+    bars: &[OHLCV],
+) -> i64 {
+    match dense(on, tier, span.1, bars) {
+        Some((oldest, _, quiet)) if tier.is_intraday() && !products::metered(provider) => {
+            span.0.max(oldest - quiet).min(span.1)
+        }
+        _ => span.0,
+    }
+}
+
+/// An intraday answer's rows before `below` where they are dense
+/// ([`coverage::dense`]) over the bars `on`'s calendar expects from the oldest
+/// to the newest ([`coverage::expected`]). Its oldest row's start, its
+/// newest's end, and its quiet: the longest in-session run between them with
+/// no row, a run under two bars none. `None` for a thin one, whose silence is
+/// quiet trading.
+fn dense(on: On<'_>, tier: Timeframe, below: i64, bars: &[OHLCV]) -> Option<(i64, i64, i64)> {
+    let rows: BTreeSet<i64> = (bars.iter().map(|bar| bar.time))
+        .filter(|&t| t < below)
+        .collect();
+    let (&lo, &hi) = (rows.first()?, rows.last()?);
+    let expected = coverage::expected(on, tier, lo, hi);
+    let (mut present, mut quiet) = (0, 0);
+    // The run of expected bars with no row: its bars and in-session seconds.
+    let (mut missed, mut run) = (0, 0);
+    for &(start, end) in &expected {
+        if rows.contains(&start) {
+            present += 1;
+            (missed, run) = (0, 0);
+        } else {
+            (missed, run) = (missed + 1, run + end - start);
+            if missed >= 2 {
+                quiet = quiet.max(run);
+            }
+        }
+    }
+    let (symbol, class, session) = on;
+    let newest = store::knowable::intraday(tier, hi, chart_session(symbol, class, session, hi));
+    coverage::dense(expected.len(), present).then_some((lo, newest, quiet))
 }
 
 pub use store::knowable::tail_start;
@@ -2211,7 +2350,8 @@ impl HistoryPlane for Local {
         if g.product != DataProduct::Bars {
             return Err(read::unlinked(g, policy));
         }
-        read::held_bars_at(&Store::open(), g, policy, g.at.is_some(), now)
+        let grants = grants::Grants::default();
+        read::held_bars_at(&Store::open(), g, policy, g.at.is_some(), &grants, now)
     }
 
     /// The store at [`store::root`] alone.
@@ -2520,9 +2660,6 @@ pub struct Hub {
     /// read at, so a paused runtime moves it. `None` is the wall clock.
     #[cfg(any(test, feature = "test-support"))]
     clock: Mutex<Option<(i64, tokio::time::Instant)>>,
-    /// Whether a fetch stores at the held clock too ([`Hub::fetch_on_clock`]).
-    #[cfg(test)]
-    fetch_on_clock: AtomicBool,
     /// The REST client per provider, built on its first ask. A build that
     /// FAILED is not kept, so a credential linked mid-session answers the next
     /// ask — the latched-empty-read bug is what that guards.
@@ -2728,8 +2865,7 @@ impl Hub {
                 // fundamentals' income).
                 if landed {
                     // Sent once its write landed: the woken join reads the store.
-                    let store = hub.store.clone();
-                    let settled = tokio::task::spawn_blocking(move || store.settled()).await;
+                    let settled = hub.store.blocking(|store| store.settled()).await;
                     if let Err(why) = settled.map_err(|e| e.to_string()).flatten() {
                         log::warn!("behind: {why}");
                     }
@@ -2917,8 +3053,6 @@ impl Hub {
             warms: Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]
             clock: Mutex::default(),
-            #[cfg(test)]
-            fetch_on_clock: AtomicBool::new(false),
             rest: Mutex::new(HashMap::new()),
             sources: RwLock::new(sources),
             seating: Mutex::default(),
@@ -3035,8 +3169,6 @@ impl Hub {
             warms: Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]
             clock: Mutex::default(),
-            #[cfg(test)]
-            fetch_on_clock: AtomicBool::new(false),
             rest: Mutex::new(HashMap::new()),
             sources: RwLock::new(seats),
             seating: Mutex::default(),
@@ -3647,12 +3779,18 @@ impl Hub {
     /// Every open wire and tick upstream on `provider` lapsed with `why`, its
     /// relay aborted: a later open of the same wire is a new upstream.
     fn lapse(&self, provider: ProviderId, why: &str) {
+        self.lapse_wires(provider, why, |_| true);
+        self.ticks.end(provider, why);
+    }
+
+    /// `provider`'s open wires `which` picks, lapsed saying `why`, their relays ended.
+    fn lapse_wires(&self, provider: ProviderId, why: &str, which: impl Fn(&Wire) -> bool) {
         let open = lock(&self.open);
         let mut moved = false;
         for upstream in open
             .iter()
             .filter(|(wire, upstream)| {
-                wire.provider == provider && !upstream.lapsed.load(Ordering::Relaxed)
+                wire.provider == provider && !upstream.lapsed.load(Ordering::Relaxed) && which(wire)
             })
             .map(|(_, upstream)| upstream)
         {
@@ -3663,11 +3801,10 @@ impl Hub {
             let _ = upstream.tx.send(FeedEvent::Lapsed(why.to_string()));
             moved = true;
         }
+        drop(open);
         if moved {
             self.moved();
         }
-        drop(open);
-        self.ticks.end(provider, why);
     }
 
     /// The providers whose credential is sealed in a vault this hub holds no
@@ -3875,6 +4012,7 @@ impl Hub {
             held.clone_from(&on);
             moved
         };
+        let off_now: Vec<_> = moved.iter().filter(|o| !on.contains(o)).copied().collect();
         let (seats, off) = (lock(&self.seats).clone(), self.off());
         for (p, key) in moved {
             if let Ok(source) = self.plugin(p) {
@@ -3883,6 +4021,26 @@ impl Hub {
             }
         }
         drop(seating);
+        for (p, key) in off_now {
+            self.lapse_option(p, key);
+        }
+    }
+
+    /// `provider`'s open bar wires of what `key` alone serves lapsed, saying it is switched off; the
+    /// rest, and the tick holds the plan refusal moves, go on.
+    fn lapse_option(&self, provider: ProviderId, key: &str) {
+        let Ok(source) = self.plugin(provider) else {
+            return;
+        };
+        let Some(option) = source.facts().options.iter().find(|o| o.key == key) else {
+            return;
+        };
+        let why = source::option_off_words(provider, key);
+        self.lapse_wires(provider, &why, |wire| {
+            wire.item
+                .class()
+                .is_some_and(|class| option.products.contains(&(class, DataProduct::Bars)))
+        });
     }
 
     /// [`Hub::data_off`]'s providers.
@@ -4305,23 +4463,6 @@ impl Hub {
         taji_types::clock::now().as_second()
     }
 
-    /// The instant a fetch stores at: the wall clock.
-    fn fetch_now(&self) -> i64 {
-        #[cfg(test)]
-        if self.fetch_on_clock.load(Ordering::Relaxed) {
-            return self.wall();
-        }
-        taji_types::clock::now().as_second()
-    }
-
-    /// A fetch stores at the held clock from now on, as a kernel's does at
-    /// its own: without it a test's vendor is asked, and its answer held, as
-    /// of the real now, past any clip.
-    #[cfg(test)]
-    pub(crate) fn fetch_on_clock(&self) {
-        self.fetch_on_clock.store(true, Ordering::Relaxed);
-    }
-
     /// How long until [`Self::wall`] reads `at`; nothing once it has.
     pub(crate) fn until(&self, at: i64) -> Duration {
         #[cfg(any(test, feature = "test-support"))]
@@ -4681,6 +4822,7 @@ impl HubMarks {
             &g,
             &store_only,
             false,
+            &self.hub.grants(),
             now,
         ))
         .ok()
@@ -5250,7 +5392,8 @@ impl Hub {
             .collect();
         let asks = asks.as_slice();
         let store = &self.store.landing_of(paid);
-        let now = self.fetch_now();
+        let now = self.wall();
+        let grants = &self.grants();
         let batch = client.batch();
         // A refusal keeps its words and, for a rate limit, its wait.
         type Bought = Result<Vec<OHLCV>, (String, Option<u64>)>;
@@ -5281,12 +5424,13 @@ impl Hub {
                 let interval = Interval::of_item(ask.timeframe, &ask.item);
                 let symbol = ask.item.key().to_uppercase();
                 let on = (symbol.as_str(), class, ask.session);
-                let ceiling = reach(on, interval, ceiling(provider, class, now));
+                let ceiling = reach(on, interval, ceiling(provider, class, grants, now));
                 let timeframe = fetched(provider, class, ask.session, interval);
                 // A series that does not read stays out; its own `serve` errs.
                 let series = found(ask, Some(provider), store);
-                for (from, to) in asked_pieces(ask, provider, series.as_ref(), store, now, refresh)
-                    .unwrap_or_default()
+                for (from, to) in
+                    asked_pieces(ask, provider, grants, series.as_ref(), store, now, refresh)
+                        .unwrap_or_default()
                 {
                     let to = vendor_end(on, interval, timeframe, to, ceiling);
                     let key = (timeframe, ask.adjustment, from, to);
@@ -5436,6 +5580,7 @@ impl Hub {
             let history = serve(
                 ask,
                 provider,
+                grants,
                 store,
                 paid,
                 now,
@@ -5813,7 +5958,7 @@ fn spawn_relay(
             // Refused for good: a series stops at it rather than re-opening.
             if let TradingError::NoContinuous(_) = e {
                 let class = item.class();
-                let refused = read::refusal(DataProduct::Bars, wire.provider, class, e, &[], &[]);
+                let refused = read::refusal(DataProduct::Bars, wire.provider, class, e, &[], &[], now());
                 let _ = tx.send(FeedEvent::Refused(refused));
             }
             let _ = tx.send(FeedEvent::Lapsed(why));
@@ -5843,7 +5988,8 @@ fn spawn_closer(
             let mut after: HashMap<Subject, i64> = HashMap::new();
             loop {
                 let Some(held) = hub.upgrade() else { return };
-                let (now, symbols) = (held.wall(), held.daily_wires(provider));
+                let (now, symbols, grants) =
+                    (held.wall(), held.daily_wires(provider), held.grants());
                 drop(held);
                 after = symbols
                     .iter()
@@ -5856,7 +6002,7 @@ fn spawn_closer(
                         let (bar, at) = next_close(&item.key(), class, after[&item])?;
                         // A read before the vendor answers through `at` stores
                         // a bar cut short of its close.
-                        let lag = at - ceiling(provider, class, at);
+                        let lag = at - ceiling(provider, class, &grants, at);
                         Some((at + 60 + lag, at, bar, item))
                     })
                     .collect();

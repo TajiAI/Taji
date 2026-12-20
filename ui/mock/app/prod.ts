@@ -9,7 +9,7 @@ import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build, preview, type Connect, type Plugin } from "vite";
+import { build, parseAst, preview, type Connect, type Plugin } from "vite";
 import { frameDocument } from "./installed";
 import { layerCsp, layerDocument, layerFrameOrigin } from "./layerDoc";
 
@@ -92,14 +92,45 @@ export function layerRoutes(plugins: Record<string, string>, originOf: () => str
   };
 }
 
+/**
+ * Each `import()` of the build told to a held page (`play.ts` `heldDocument`) with the URL it asks, and each chunk's run
+ * from its first statement: a chunk's response finishing is not its module run, which comes on the browser's time; once
+ * it runs, what it awaits (a module's top-level `await`) is the page's own. Rewritten last, after Vite has read each
+ * `import()` for the chunks and stylesheets it preloads.
+ */
+const importsTold: Plugin = {
+  name: "taji-imports-told",
+  generateBundle: {
+    order: "post",
+    handler(_, bundle) {
+      for (const chunk of Object.values(bundle)) {
+        if (chunk.type !== "chunk") continue;
+        const spans: [number, number, number, number][] = [];
+        const walk = (node: unknown): void => {
+          if (!node || typeof node !== "object") return;
+          if (Array.isArray(node)) return node.forEach(walk);
+          const one = node as { type?: string; start: number; end: number; source?: { start: number; end: number } };
+          if (one.type === "ImportExpression") return void spans.push([one.start, one.end, one.source!.start, one.source!.end]);
+          Object.values(node).forEach(walk);
+        };
+        walk(parseAst(chunk.code));
+        let code = chunk.code;
+        for (const [start, end, from, to] of spans.reverse())
+          code = `${code.slice(0, start)}((at) => (globalThis.__imported ?? ((url, load) => load()))(new URL(at, import.meta.url).href, () => import(at)))(${code.slice(from, to)})${code.slice(end)}`;
+        chunk.code = `globalThis.__started?.(import.meta.url);\n${code}`;
+      }
+    },
+  },
+};
+
 export async function serveProd(
   configFile = fileURLToPath(new URL("../../vite.app.config.ts", import.meta.url)),
   modes: string[] = [],
   options?: ServeOptions,
 ): Promise<{ base: string; close: () => Promise<void> }> {
   const dist = mkdtempSync(join(tmpdir(), "taji-prod-"));
-  await build({ configFile, build: { outDir: dist, emptyOutDir: true }, logLevel: "silent" });
-  for (const mode of modes) await build({ configFile, mode, build: { outDir: dist }, logLevel: "silent" });
+  await build({ configFile, plugins: [importsTold], build: { outDir: dist, emptyOutDir: true }, logLevel: "silent" });
+  for (const mode of modes) await build({ configFile, mode, plugins: [importsTold], build: { outDir: dist }, logLevel: "silent" });
   let origin = "";
   const extra: Plugin[] = options?.plugins
     ? [{ name: "taji-layer-routes", enforce: "pre" as const, configurePreviewServer: (s) => void s.middlewares.use(layerRoutes(options.plugins!, () => origin)) }]

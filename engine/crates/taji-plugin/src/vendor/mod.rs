@@ -54,7 +54,7 @@ pub use data::{
     CHECK_TIMEOUT, ClassGrant, Day, Env, Hotlist, KeyVerdict, Native, Pair, ProductKey, Pulled,
     Span, TickAsk, TickEvent, Unit, assert_fills, strike_inside,
 };
-pub use error::{VendorError, vendor_error};
+pub use error::{SIGN_IN_EXPIRED, VendorError, vendor_error};
 pub use gate::{Gate, READ, Read, SOCKETS, deadline, first_page, within};
 pub use order_event::{OrderAction, OrderEvent};
 pub use tape::{TickRx, TickTx, WeakTickTx, tick_channel};
@@ -803,6 +803,20 @@ pub trait Source: Any + Send + Sync {
     /// How its option `key` fares while on; `None` where it says nothing.
     fn option_state(&self, _key: &str) -> Option<OptionState> {
         None
+    }
+
+    /// Whether it keeps a sign-in for its option `key`, which [`Source::option_sign_out`] forgets.
+    fn option_signed_in(&self, _key: &str) -> bool {
+        false
+    }
+
+    /// It forgets the sign-in its option `key` keeps, as `POST /verb/link/data/sign_out` asks once
+    /// the option is off.
+    async fn option_sign_out(&self, _key: &str) -> Result<(), VendorError> {
+        Err(VendorError::NoSource(format!(
+            "{} does not sign out",
+            self.facts().id
+        )))
     }
 }
 

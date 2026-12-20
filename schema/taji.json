@@ -41,6 +41,9 @@
         "card": {
           "$ref": "#/$defs/Card"
         },
+        "details": {
+          "$ref": "#/$defs/Details"
+        },
         "claims": {
           "description": "The paths it claims: a route's or a node's leading segments, or those of the tail under desk/{desk}/; a noun the kernel serves is entered only by a longer path under it (link/<id>). Absent, [id].",
           "type": "array",
@@ -2084,6 +2087,54 @@
       },
       "required": [
         "file"
+      ],
+      "additionalProperties": false
+    },
+    "Details": {
+      "description": "What a plugin's detail view says and shows of it; served as its GET /read/plugins row's details. A blank or over-long text or caption is refused.",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S",
+          "description": "Its description in plain text, never markup; a blank line splits two paragraphs."
+        },
+        "shots": {
+          "description": "Its screenshots, each served at GET /plugin/<id>/shot/<n>, <n> its place from 0.",
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "$ref": "#/$defs/Shot"
+          }
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "Shot": {
+      "description": "One screenshot of a plugin.",
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string",
+          "pattern": "^ui/[a-z0-9_-]+\\.png$",
+          "description": "A PNG of its package, at most 1 MiB, drawn by <img> alone."
+        },
+        "caption": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "\\S",
+          "description": "What it shows."
+        }
+      },
+      "required": [
+        "file",
+        "caption"
       ],
       "additionalProperties": false
     },

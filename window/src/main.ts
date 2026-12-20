@@ -22,7 +22,9 @@
 // plugin's framed half reaches no host from it: every contents carries WebRTC with no UDP, the page's session proxies
 // through the kernel, which refuses, and Chromium resolves no host name (`docs/architecture/security.md`). Started by the kernel
 // (`ui/window`) it is `--keyed` and reads the window key from its stdin, which each `ui/open` and `ui/sheet` carries. A packaged
-// one opened any other way hands off to `taji ui` and exits, and so does a keyed one's Restart: its key died with its kernel.
+// one opened any other way hands off to `taji ui` and exits, once `taji ui` has where it starts the kernel, showing the starting
+// page meanwhile; a keyed one's Restart hands off at once: its key died with its kernel. Until the page loads, the window shows
+// the kernel's newest boot step (`starting.ts`).
 // Any other is unkeyed.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
@@ -38,13 +40,15 @@ import { latest, remint } from "./remint";
 import { cues } from "./cues";
 import { haptic } from "./haptic";
 import { crashedIfStillHung, stopFrames } from "./hung";
-import { type Flags, handOffEnv, handsOff, keyOf, parse, uiArgs } from "./key";
+import { type Flags, handOffEnv, handsOff, keyOf, parse, stampsShortcut, uiArgs } from "./key";
 import { KEY as AT_LOGIN, launched, openAtLogin } from "./login";
 import { clean } from "./profile";
 import { quitAsk, quitVerdict, seats, stopNow, suspensions, tail, type ExitsRow } from "./quit";
+import { escape, LATE_MS, page, startingHtml, stepOf } from "./starting";
 import { heldRefusal, quitSaid } from "../../ui/src/shell/running";
 import { asked, IDLE, rectOf, scaleRect, sheets, snapshotAsk } from "./sheet";
 import { unthrottledWhileAudible } from "./throttle";
+import { inTurn } from "./turn";
 
 const USAGE = "usage: taji ui [--background] [--gl] [--form <form>] [--target <desk_id>/<name>]";
 
@@ -80,14 +84,9 @@ app.setPath("userData", join(stateDir(), "electron"));
 const CLOSED_ONCE = join(app.getPath("userData"), "closed-once");
 
 // Windows shows a notification only when the process's id is the Start menu shortcut's, set before any UI. The installer
-// writes the shortcut without it; the app stamps it at each start ("update" changes only the given properties).
+// writes the shortcut without it; the window its kernel starts stamps it ("update" changes only the given properties).
 const AUMID = "is.taji.app";
-if (process.platform === "win32") {
-  app.setAppUserModelId(AUMID);
-  const lnk = join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs", "Taji.lnk");
-  if (app.isPackaged && !shell.writeShortcutLink(lnk, "update", { target: process.execPath, appUserModelId: AUMID }))
-    console.error(`taji ui: no AppUserModelID on ${lnk}: Windows will show no Taji notifications`);
-}
+if (process.platform === "win32") app.setAppUserModelId(AUMID);
 
 // The lock lives in `userData`, so it is one window per state dir, one per kernel.
 if (!app.requestSingleInstanceLock({ flags })) {
@@ -95,16 +94,30 @@ if (!app.requestSingleInstanceLock({ flags })) {
   process.exit(0);
 }
 
-/** `taji ui` with `args`, detached, its output in `window.log`, then this process gone: the lock released first, so the kernel's keyed window takes it. */
-function handOff(args: string[]): never {
+/** `taji ui` with `args`, detached, its output in `window.log`: the lock released first, so the kernel's keyed window takes it. */
+function uiProcess(args: string[]) {
   app.releaseSingleInstanceLock();
   mkdirSync(stateDir(), { recursive: true });
   const log = openSync(join(stateDir(), "window.log"), "a");
-  spawn(process.env.TAJI_BIN as string, ["ui", ...args], { detached: true, stdio: ["ignore", log, log], env: handOffEnv(process.env), windowsHide: true }).unref();
+  return spawn(process.env.TAJI_BIN as string, ["ui", ...args], { detached: true, stdio: ["ignore", log, log], env: handOffEnv(process.env), windowsHide: true });
+}
+/** `uiProcess`, then this process gone. */
+function handOff(args: string[]): never {
+  uiProcess(args).unref();
   app.exit(0);
   process.exit(0);
 }
-if (handsOff(app.isPackaged, flags.keyed, process.env)) handOff(uiArgs(flags));
+const handing = handsOff(app.isPackaged, flags.keyed, process.env);
+// A hand-off may show the starting page (`handOffStarting`): on a profile of its own, as the keyed window takes this one.
+if (handing) {
+  app.releaseSingleInstanceLock();
+  app.setPath("userData", join(stateDir(), "electron", "starting"));
+}
+if (!handing && process.platform === "win32" && stampsShortcut(app.isPackaged, process.env)) {
+  const lnk = join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs", "Taji.lnk");
+  if (!shell.writeShortcutLink(lnk, "update", { target: process.execPath, appUserModelId: AUMID }))
+    console.error(`taji ui: no AppUserModelID on ${lnk}: Windows will show no Taji notifications`);
+}
 // Read once, by the window that holds the lock: the kernel wrote it and closed the pipe.
 const key = flags.keyed ? (keyOf(readFileSync(0, "utf8")) ?? quit("--keyed: no window key on stdin")) : undefined;
 
@@ -139,6 +152,8 @@ const APP = `http://127.0.0.1:${port}/app/`;
 const ORIGIN = `http://127.0.0.1:${port}`;
 const taji = wire(port, wireToken);
 let win: BrowserWindow | null = null;
+/** The window's starting page, then its own: a running kernel answers before the first has loaded. */
+let load: ((url: string) => Promise<unknown>) | null = null;
 /** The link sheet over the main page's pane (`sheet.ts`), made with the window. */
 let sheet: ReturnType<typeof sheets> | null = null;
 /** The Agent's own window (`?view=agent`), and whether its closing docks the Agent back, else hides it (the chat runs on). */
@@ -225,13 +240,74 @@ const leave = async (to: string, from: BrowserWindow | null) => {
     boxed.delete(from);
   }
 };
-const escape = (words: string) => words.replace(/[<&"]/g, (c) => (c === "<" ? "&lt;" : c === "&" ? "&amp;" : "&quot;"));
-const page = (html: string) =>
-  `data:text/html;charset=utf-8,${encodeURIComponent(
-    `<title>Taji</title><body style="margin:0;height:100vh;display:grid;place-items:center;background:#0f0f0f;color:#8a8f98;font:14px system-ui">${html}</body>`,
-  )}`;
 const said = (words: string) => page(escape(words));
-const STARTING = said("starting Taji…");
+const STARTING = page(startingHtml(undefined, false, ""));
+/** The main window's frame, which the hand-off's starting page takes too, so the one window replaces the other in place. */
+const startWith = {
+  // Wide enough for the full rail (its collapse is at 1300 px).
+  width: 1440,
+  height: 900,
+  minWidth: 580, // `CHART_LEAST` (ui/src/shell/Frame.tsx): narrower, the book chip's stage tag covers More or clips
+  autoHideMenuBar: true,
+  backgroundColor: "#0f0f0f", // `--surface-1`, the page's own `html` background
+} as const;
+
+/** The starting page through `show`, kept to the kernel's newest boot step since `since` and, past `LATE_MS`, the log's path, until the returned stop. */
+function starting(show: (url: string) => Promise<unknown> | undefined, since = Date.now()): () => void {
+  const log = join(stateDir(), "taji.log");
+  let shown = startingHtml(undefined, false, log);
+  const ticking = setInterval(() => {
+    const html = startingHtml(stepOf(tail(log), since), Date.now() - since >= LATE_MS, log);
+    if (html === shown) return;
+    shown = html;
+    show(page(html))?.catch(() => {});
+  }, 500);
+  return () => clearInterval(ticking);
+}
+
+/** Whether something listens on the wire's port. */
+const listens = () =>
+  new Promise<boolean>((done) => {
+    const probe = connect(port, "127.0.0.1", () => {
+      probe.destroy();
+      done(true);
+    });
+    probe.on("error", () => done(false));
+  });
+
+/**
+ * The first hand-off of a packaged window opened the normal way: where no kernel listens yet, this process shows the
+ * starting page while the kernel `taji ui` starts boots, and leaves once `taji ui` has (the kernel's keyed window then
+ * shows the page), saying why where it failed. `--background`, or a kernel already listening, hands off at once.
+ */
+async function handOffStarting(args: string[]) {
+  if (flags.background || (await listens())) handOff(args);
+  const since = Date.now();
+  const ui = uiProcess(args);
+  await app.whenReady();
+  nativeTheme.themeSource = "dark";
+  const fit = screen.getPrimaryDisplay().workAreaSize;
+  const shown = new BrowserWindow({
+    ...startWith,
+    width: Math.min(startWith.width, fit.width),
+    height: Math.min(startWith.height, fit.height),
+    title: "Taji",
+    webPreferences: { sandbox: true, contextIsolation: true, javascript: false },
+  });
+  shown.webContents.on("will-navigate", (e) => e.preventDefault());
+  shown.loadURL(STARTING).catch(() => {});
+  const stop = starting((url) => (shown.isDestroyed() ? undefined : shown.loadURL(url)), since);
+  const failed = (why: string) => {
+    stop();
+    if (!shown.isDestroyed()) shown.loadURL(said(`Taji did not open: ${why}`)).catch(() => {});
+  };
+  ui.once("error", (err) => failed(err.message));
+  ui.once("exit", (code) => {
+    if (code === 0) return app.exit(0);
+    const lines = tail(join(stateDir(), "window.log")).split(/\r?\n/);
+    failed(lines.findLast((line) => line.startsWith("taji ui: "))?.slice("taji ui: ".length) ?? `taji ui exited ${code ?? "on a signal"}`);
+  });
+}
 const sleep = (ms: number) => new Promise((wake) => setTimeout(wake, ms));
 const cue = cues(
   (path) => taji.read(path),
@@ -349,13 +425,10 @@ function open() {
   capturer?.destroy();
   const fit = screen.getPrimaryDisplay().workAreaSize;
   const made = new BrowserWindow({
-    // Wide enough for the full rail (its collapse is at 1300 px).
-    width: Math.min(1440, fit.width),
-    height: Math.min(900, fit.height),
-    minWidth: 580, // `CHART_LEAST` (ui/src/shell/Frame.tsx): narrower, the book chip's stage tag covers More or clips
+    ...startWith,
+    width: Math.min(startWith.width, fit.width),
+    height: Math.min(startWith.height, fit.height),
     title: IDLE,
-    autoHideMenuBar: true,
-    backgroundColor: "#0f0f0f", // `--surface-1`, the page's own `html` background
     webPreferences: PAGE,
   });
   unthrottledWhileAudible(made.webContents);
@@ -377,6 +450,7 @@ function open() {
   });
   made.on("closed", () => {
     win = null;
+    load = null;
     sheet = null;
     // A closed window takes its agent with it, the popped-out Agent's too: no dock.
     if (agentWin) {
@@ -391,7 +465,8 @@ function open() {
   win = made;
   // A window made while the Dock tile is hidden opens behind the frontmost app.
   void app.dock?.show().then(() => front(made));
-  made.loadURL(STARTING);
+  load = inTurn((url) => made.loadURL(url));
+  void load(STARTING).catch(() => {});
   return true;
 }
 
@@ -476,11 +551,13 @@ async function background() {
 
 /** The kernel, then this window's page. */
 async function attach(form?: string, target?: string, gl = flags.gl) {
+  const stop = starting((url) => load?.(url));
   try {
-    await reach();
+    await reach().finally(stop);
+    load?.(page(startingHtml("opening the window", false, ""))).catch(() => {});
     await mint(form, target, gl);
   } catch (err) {
-    win?.loadURL(said((err as Error).message));
+    load?.(said((err as Error).message)).catch(() => {});
   }
 }
 
@@ -508,7 +585,7 @@ async function mint(form?: string, target?: string, gl = flags.gl) {
   pageGl = gl;
   if (pending) ({ form, target } = pending);
   pending = null;
-  await win?.loadURL(
+  await load?.(
     url + (form ? `&form=${form}` : "") + (target ? `&target=${target.replaceAll("/", "%2F")}` : ""),
   );
 }
@@ -716,7 +793,8 @@ async function stopped() {
 
 // Electron emits `ready` only once this module's top-level awaits settle, so
 // nothing here awaits it.
-proxied.then(() => {
+if (handing) void handOffStarting(uiArgs(flags));
+else proxied.then(() => {
   powerMonitor.on("shutdown", () => void (poweringOff = true));
   // Windows emits neither `shutdown` nor `before-quit` at logoff, and ends this process when the last `session-end` handler
   // returns (`native_window_views_win.cc`, WM_ENDSESSION): the kernel's stop, with no confirm, must finish inside it.
@@ -932,7 +1010,7 @@ app.on("window-all-closed", () => {
 
 // A connect, not `/ws/live`: it needs no token, and only the listener's close
 // answers it refused, where a socket can end on a kernel still up.
-setInterval(() => {
+if (!handing) setInterval(() => {
   const probe = connect(port, "127.0.0.1", () => {
     seen = true;
     probe.destroy();

@@ -205,7 +205,7 @@ test("a live row replaces its bar or goes in order", async () => {
   expect(pair.node()?.count).toBe(3);
 });
 
-test("live frames keep the history array a pane rebuilds on: a tick updates its last row, a new bar appends to it", async () => {
+test("a tick updates the last row in the same array; a new bar gives the node new rows", async () => {
   const { pair, id, woke } = await joined("ORCL", "1m");
   live().frame({ type: "rows", id, history: true }, batch([[60, 1n, 1n, true], [120, 2n, 1n, false]]));
   const history = pair.node()!.rows;
@@ -216,20 +216,18 @@ test("live frames keep the history array a pane rebuilds on: a tick updates its 
   expect(woke()).toBe(1);
   live().frame({ type: "rows", id, history: false }, batch([[120, 6n, 1n, true], [180, 7n, 1n, false]]));
   expect(woke()).toBe(2);
-  expect(pair.node()!.rows).toBe(history);
+  expect(pair.node()!.rows).not.toBe(history);
   expect(closes(pair.node()?.rows)).toEqual([[60, 1e-10], [120, 6e-10], [180, 7e-10]]);
   expect([pair.node()?.count, pair.node()?.extent?.last_utc]).toEqual([3, 180]);
 });
 
-test("a late close after the next bar formed replaces its row in place; a stale forming frame never reopens one", async () => {
+test("a late close after the next bar formed replaces its row; a stale forming frame never reopens one", async () => {
   const { pair, id } = await joined("META", "1m");
   live().frame({ type: "rows", id, history: true }, batch([[60, 1n, 1n, true]]));
-  const history = pair.node()!.rows;
   // forming N, forming N+1, N's close late, forming N+1, N+1's close.
   for (const row of [[120, 2n, 1n, false], [180, 3n, 1n, false], [120, 4n, 1n, true], [180, 5n, 1n, false], [180, 6n, 1n, true]] as const) {
     live().frame({ type: "rows", id, history: false }, batch([[...row]]));
   }
-  expect(pair.node()!.rows).toBe(history);
   expect(pair.node()!.rows!.map(({ t, c, closed }) => [t, c, closed])).toEqual([
     [60, 1e-10, undefined],
     [120, 4e-10, undefined],

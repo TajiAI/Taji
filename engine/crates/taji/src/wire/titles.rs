@@ -53,6 +53,7 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
     ("GET /plugin/{id}/frame", "Get a plugin's window frame"),
     ("GET /plugin/{id}/layer/{name}", "Get a plugin chart layer"),
     ("GET /plugin/{id}/mark", "Get a plugin's mark image"),
+    ("GET /plugin/{id}/shot/{n}", "Get a plugin's screenshot"),
     (
         "GET /plugin/{id}/shader/{word}",
         "Get a plugin shader module",
@@ -283,6 +284,10 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
     ("POST /verb/agent/pin", "Pin an agent chat"),
     ("POST /verb/agent/prompt", "Send an agent prompt"),
     ("POST /verb/agent/rename", "Rename an agent chat"),
+    (
+        "POST /verb/agent/sign_in",
+        "Sign in to an agent in the browser",
+    ),
     ("POST /verb/agent/start", "Start an agent chat"),
     ("POST /verb/agent/stop", "Stop an agent chat"),
     ("POST /verb/agent/unqueue", "Remove a queued agent message"),
@@ -572,6 +577,10 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
     ("POST /verb/link/data/budget", "Set the data budget"),
     ("POST /verb/link/data/link", "Link a data source"),
     ("POST /verb/link/data/reopen", "Reopen a data source"),
+    (
+        "POST /verb/link/data/sign_out",
+        "Sign out of a data source's option",
+    ),
     ("POST /verb/link/data/unlink", "Unlink a data source"),
     ("POST /verb/link/plugin/oauth", "Sign in to a plugin"),
     ("POST /verb/link/prefer", "Set data source preference"),
