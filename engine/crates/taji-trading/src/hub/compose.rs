@@ -87,6 +87,9 @@ pub(super) struct Filled {
     pub cost_usd: Option<Decimal>,
     /// Each member that refused, in rank order, with its refusal.
     pub refused: Vec<(ProviderId, ReadError)>,
+    /// The bars of the read's end still forming, as the best-ranked member
+    /// that fetched them answered: never stored, so answered from here.
+    pub forming: Option<(ProviderId, Part)>,
 }
 
 impl Filled {
@@ -824,6 +827,18 @@ pub(super) async fn fill<P: HistoryPlane + ?Sized>(
             for (member, got) in asked {
                 tried.insert((gap, member.provider));
                 filled.count(&got);
+                if gap.1 == to
+                    && let Ok(Some(part)) = &got
+                    && part.error.is_none()
+                    && let Some(forming) = forming_of(g, symbol, part, to)
+                {
+                    let better = filled.forming.as_ref().is_none_or(|(p, _)| {
+                        rank(member.provider).unwrap_or(usize::MAX) < rank(*p).unwrap_or(usize::MAX)
+                    });
+                    if better {
+                        filled.forming = Some((member.provider, forming));
+                    }
+                }
                 match refused_by(got) {
                     Some(e) if !spills(&e) => return Err(e),
                     Some(e) if !filled.refused.iter().any(|(p, _)| *p == member.provider) => {
@@ -834,6 +849,23 @@ pub(super) async fn fill<P: HistoryPlane + ?Sized>(
             }
         }
     }
+}
+
+/// `part` cut to its bars still forming at `to`, the bars [`Hub::fetch`]
+/// answers and never stores; `None` where none is.
+fn forming_of(g: &Get, symbol: &Subject, part: &Part, to: i64) -> Option<Part> {
+    let class = super::read::classed(g, symbol).ok()?;
+    let (key, timeframe) = (symbol.key(), g.timeframe?);
+    let batch = part.rows.batch()?;
+    let first = taji_brokerage::read::ohlcv(batch).iter().position(|bar| {
+        super::shown_forming(&key, class, timeframe, g.session_for(class), bar.time, to)
+    })?;
+    let batch = batch.slice(first, batch.num_rows() - first);
+    Some(Part {
+        count: batch.num_rows(),
+        rows: Rows::Batch(batch),
+        ..part.clone()
+    })
 }
 
 /// `round`, newest first, each gap joined to the older one beside it where
@@ -1105,7 +1137,17 @@ pub(super) async fn answer<P: HistoryPlane + ?Sized>(
     'read: loop {
         let asking = asking(members, &filled.refused);
         let plan = plan(store, g, policy, symbol, (g.to, now), &asking, grants);
-        let (runs, clamped) = read_runs(&held, &plan, now)?;
+        let (mut runs, clamped) = read_runs(&held, &plan, now)?;
+        if let (Some((provider, part)), Some(&(from_utc, end)), false) =
+            (&filled.forming, plan.lacking.last(), clamped)
+            && end == g.to
+        {
+            runs.push(Run {
+                provider: *provider,
+                span: (from_utc, g.to),
+                part: part.clone(),
+            });
+        }
         let end = (runs.last()).and_then(|run| run.part.through_utc.filter(|_| clamped));
         let hi = end.map_or(hi, |end| hi.min(end - 1));
         for join in (plan.joins.iter()).filter(|join| (lo..=hi).contains(&join.at)) {
@@ -3458,49 +3500,93 @@ mod tests {
         assert_eq!((last.time, last.volume), (day(1), Decimal::from(60_000)));
     }
 
-    /// A daily read at 11:30 ET on day 4: pinned to Alpaca it keeps the
-    /// forming day, answered and never stored; unpinned it reads the members'
-    /// stores, so it answers the closed days and the forming one is its
-    /// `fetch_first`. TradeStation answers a second late, and each read is at
-    /// the hub's clock, past what the one before it stored.
+    /// An unpinned daily read at 19:30Z (15:30 ET) of a weekday, on a held hub
+    /// clock, answers the forming day as a pinned read does, the first read
+    /// and the one after it, and never stores it; past the close (20:00Z) the
+    /// day is read as final, off the store.
     #[tokio::test(start_paused = true)]
-    async fn a_live_daily_read_composed_lacks_the_forming_day_a_pin_keeps() {
+    async fn an_unpinned_daily_read_at_a_live_clock_has_the_forming_day() {
         let midnight = |n: i64| day(n) - day(n).rem_euclid(DAY);
         let days: Vec<i64> = (0..5).map(midnight).collect();
         let (ts, alpaca) = (Tape::of(&days, 100), Tape::of(&days, 100));
-        *lock(&ts.delay) = Some(Duration::from_secs(1));
         let (hub, _tmp) = rig(&ts, &alpaca);
-        hub.clock_at(day(4) + 2 * 3_600);
-        for (provider, closed) in [(None, 4), (Some(taji_alpaca::provider()), 5)] {
-            let now = hub.wall();
-            let g = Get {
-                timeframe: Some(Timeframe::Daily),
-                ..ask(midnight(0), now, None)
-            };
-            let policy = Policy {
-                provider,
-                ..Policy::default()
-            };
-            let answer = (hub.get(&g, &policy, now).await)
-                .expect("answered")
-                .expect("no miss");
+        let held = Policy {
+            store_only: true,
+            ..Policy::default()
+        };
+        let read = |policy: Policy| {
+            let hub = hub.clone();
+            async move {
+                let now = hub.wall();
+                let g = Get {
+                    timeframe: Some(Timeframe::Daily),
+                    ..ask(midnight(0), now, None)
+                };
+                let answer = (hub.get(&g, &policy, now).await)
+                    .expect("answered")
+                    .expect("no miss");
+                hub.store.settled().expect("landed");
+                answer
+            }
+        };
+        hub.clock_at(day(4) + 6 * 3_600);
+        for n in 0..2 {
+            let answer = read(Policy::default()).await;
             let [part] = answer.parts.as_slice() else {
                 panic!("{answer:?}");
             };
-            assert_eq!(times(part), days[..closed], "pinned {provider:?}");
-            let lacked: Vec<(i64, i64)> = (answer.missing.iter())
-                .map(|missing| match &missing.error {
-                    ReadError::FetchFirst { from, to, .. } => (*from, *to),
-                    e => panic!("{e:?}"),
-                })
-                .collect();
-            let forming: &[(i64, i64)] = if provider.is_none() {
-                &[(midnight(4), now)]
-            } else {
-                &[]
-            };
-            assert_eq!(lacked, forming, "pinned {provider:?}");
+            assert_eq!(times(part), days, "read {n}: {:?}", answer.missing);
+            assert!(answer.missing.is_empty(), "read {n}: {:?}", answer.missing);
         }
+        let stored = read(held).await;
+        assert_eq!(
+            stored.parts.first().map(times),
+            Some(days[..4].to_vec()),
+            "the forming day is never stored"
+        );
+        hub.clock_at(day(4) + 7 * 3_600);
+        let closed = read(Policy::default()).await;
+        let [part] = closed.parts.as_slice() else {
+            panic!("{closed:?}");
+        };
+        assert_eq!(times(part), days, "{:?}", closed.missing);
+        let stored = read(held).await;
+        assert!(stored.missing.is_empty(), "{:?}", stored.missing);
+        assert_eq!(stored.parts.first().map(times), Some(days), "final, stored");
+    }
+
+    /// A composed daily read whose whole span is the forming day answers it,
+    /// with nothing missing, and the store still lacks it.
+    #[tokio::test(start_paused = true)]
+    async fn a_composed_read_of_only_the_forming_day_answers_it() {
+        let midnight = |n: i64| day(n) - day(n).rem_euclid(DAY);
+        let days: Vec<i64> = (0..5).map(midnight).collect();
+        let (ts, alpaca) = (Tape::of(&days, 100), Tape::of(&days, 100));
+        let (hub, _tmp) = rig(&ts, &alpaca);
+        hub.clock_at(day(4) + 6 * 3_600);
+        let now = hub.wall();
+        let g = Get {
+            timeframe: Some(Timeframe::Daily),
+            ..ask(midnight(4), now, None)
+        };
+        let answer = (hub.get(&g, &Policy::default(), now).await)
+            .expect("answered")
+            .expect("no miss");
+        hub.store.settled().expect("landed");
+        let [part] = answer.parts.as_slice() else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(times(part), [midnight(4)]);
+        assert!(answer.missing.is_empty(), "{:?}", answer.missing);
+        let held = Policy {
+            store_only: true,
+            ..Policy::default()
+        };
+        let lacks = match (hub.get(&g, &held, now).await).expect("answered") {
+            Err(_) => true,
+            Ok(stored) => !stored.missing.is_empty() || stored.parts.iter().all(|p| p.count == 0),
+        };
+        assert!(lacks, "the forming day is never stored");
     }
 
     /// Schwab, linked, is a member beside TradeStation's and Alpaca's stored
