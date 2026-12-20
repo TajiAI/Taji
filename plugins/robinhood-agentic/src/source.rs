@@ -142,6 +142,11 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
         DataProduct::Statistics,
         Span::History,
     ),
+    (
+        InstrumentClass::Equity,
+        DataProduct::Statistics,
+        Span::History,
+    ),
 ];
 
 /// The optional columns its decoders fill, per class and product; the tests
@@ -176,6 +181,8 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
     ),
     // `get_crypto_quotes` states no high, low or volume.
     (InstrumentClass::Crypto, DataProduct::Statistics, &["open"]),
+    // A day's implied volatility, off the Legend window's daily chart.
+    (InstrumentClass::Equity, DataProduct::Statistics, &["iv"]),
     (
         InstrumentClass::Option,
         DataProduct::Quotes,
@@ -507,6 +514,7 @@ const WINDOW: plugin::SourceOption = plugin::SourceOption {
         (InstrumentClass::Future, DataProduct::Trades),
         (InstrumentClass::Future, DataProduct::Depth),
         (InstrumentClass::Crypto, DataProduct::Depth),
+        (InstrumentClass::Equity, DataProduct::Statistics),
     ],
 };
 
@@ -591,6 +599,8 @@ pub static FACTS: plugin::Facts = plugin::Facts {
         (InstrumentClass::Crypto, DataProduct::Depth, 1),
         // The contracts the chain widget shows with all strikes (X1).
         (InstrumentClass::Option, DataProduct::Trades, 70),
+        // The chart's one main at D.
+        (InstrumentClass::Equity, DataProduct::Statistics, 1),
         (InstrumentClass::Option, DataProduct::Quotes, 20),
         (InstrumentClass::Index, DataProduct::Quotes, 10),
         (InstrumentClass::Index, DataProduct::Bars, 10),
@@ -599,17 +609,36 @@ pub static FACTS: plugin::Facts = plugin::Facts {
     options: &[WINDOW],
     overnight_live: true,
     now_only: &[
-        DataProduct::Search,
-        DataProduct::Details,
-        DataProduct::Instrument,
-        DataProduct::Fundamentals,
-        DataProduct::CorporateActions,
-        DataProduct::Screener,
-        DataProduct::Ipos,
-        DataProduct::Depth,
-        DataProduct::Statistics,
+        (InstrumentClass::Crypto, DataProduct::Statistics),
+        (InstrumentClass::Equity, DataProduct::Search),
+        (InstrumentClass::Index, DataProduct::Search),
+        (InstrumentClass::Crypto, DataProduct::Search),
+        (InstrumentClass::Equity, DataProduct::Details),
+        (InstrumentClass::Crypto, DataProduct::Details),
+        (InstrumentClass::Future, DataProduct::Instrument),
+        (InstrumentClass::Equity, DataProduct::Instrument),
+        (InstrumentClass::Crypto, DataProduct::Instrument),
+        (InstrumentClass::Equity, DataProduct::Fundamentals),
+        (InstrumentClass::Equity, DataProduct::Screener),
+        (InstrumentClass::Future, DataProduct::Depth),
+        (InstrumentClass::Crypto, DataProduct::Depth),
+        (InstrumentClass::Equity, DataProduct::Depth),
         // The window's feed is its latest stories.
-        DataProduct::News,
+        (InstrumentClass::Equity, DataProduct::News),
+        (InstrumentClass::Equity, DataProduct::CorporateActions),
+        (InstrumentClass::Index, DataProduct::CorporateActions),
+        (InstrumentClass::Future, DataProduct::CorporateActions),
+        (InstrumentClass::Option, DataProduct::CorporateActions),
+        (InstrumentClass::Crypto, DataProduct::CorporateActions),
+        (InstrumentClass::FutureOption, DataProduct::CorporateActions),
+        (InstrumentClass::Forex, DataProduct::CorporateActions),
+        (InstrumentClass::Equity, DataProduct::Ipos),
+        (InstrumentClass::Index, DataProduct::Ipos),
+        (InstrumentClass::Future, DataProduct::Ipos),
+        (InstrumentClass::Option, DataProduct::Ipos),
+        (InstrumentClass::Crypto, DataProduct::Ipos),
+        (InstrumentClass::FutureOption, DataProduct::Ipos),
+        (InstrumentClass::Forex, DataProduct::Ipos),
     ],
     // Its book, off a poll.
     polled: &[DataProduct::Depth],
@@ -1122,6 +1151,7 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
     match (ask.product, ask.class) {
         (DataProduct::Instrument, InstrumentClass::Future) => return front_contract(rh, ask, now),
         (DataProduct::News, Equity) => return news(rh, ask).await,
+        (Statistics, Equity) => return implied_volatility(rh, ask, now).await,
         (Depth | Earnings, Equity) | (Statistics, Crypto) => {}
         _ => return Err(VendorError::NoSource(ask.product.wire().to_string())),
     }
@@ -1181,6 +1211,36 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
     }
     body["vendor"] = frames.into();
     Ok(body)
+}
+
+/// An equity's `iv` statistics by day off the Legend window's daily chart ([`bars::daily_iv`]), each row
+/// `{symbol, stat, price, ts_utc}`: the days in the ask's range, or the newest alone for an ask that states no start.
+/// Refused, naming why, where the window cannot answer.
+pub(crate) async fn implied_volatility(
+    rh: &RobinhoodAgentic,
+    ask: &Unit,
+    now: i64,
+) -> Result<Value, VendorError> {
+    let refused = |why: String| VendorError::NoSource(why);
+    let window = (rh.window.as_ref()).ok_or_else(|| refused("Robinhood Legend is off".into()))?;
+    let item = (ask.asked.as_ref())
+        .ok_or_else(|| refused("Robinhood Legend reads one symbol's implied volatility".into()))?;
+    let range = (ask.from.unwrap_or(i64::MIN), ask.to.unwrap_or(now));
+    let mut days = (bars::daily_iv(window, item, range).await).map_err(|e| match e {
+        BrokerageError::Unsupported(why) => refused(why),
+        e => VendorError::Vendor(e.to_string()),
+    })?;
+    if ask.from.is_none() {
+        days.drain(..days.len().saturating_sub(1));
+    }
+    let key = item.key();
+    let rows: Vec<Value> = (days.iter())
+        .map(|(day, iv)| {
+            json!({"symbol": key, "stat": reference::Stat::Iv.word(), "price": iv.to_string(),
+                "ts_utc": day})
+        })
+        .collect();
+    Ok(json!({ "rows": rows, "vendor": [] }))
 }
 
 /// The equity's stories off the Legend window's asset insights widget, its feed body under `vendor` for
@@ -2925,6 +2985,15 @@ pub(crate) mod tests {
         );
         let aapl: Subject = "equity:AAPL".parse().unwrap();
         assert!(raw(&aapl, OneMinute).is_some(), "an equity's is MCP's");
+    }
+
+    /// A pair's statistics are its quote's open as it stands; an equity's `iv` is the window's history (a day each).
+    #[test]
+    fn a_pairs_statistics_are_now_only_and_an_equitys_are_not() {
+        use InstrumentClass::{Crypto, Equity};
+        let now_only = |class| FACTS.now_only.contains(&(class, DataProduct::Statistics));
+        assert!(now_only(Crypto));
+        assert!(!now_only(Equity));
     }
 
     /// The hub's batch read (`Hub::many_on`'s `get_bars_many_raw`) of a pair beside an equity leaves the pair out, so

@@ -33,18 +33,23 @@ const HOUR_MS: i64 = 3_600_000;
 
 /// A ready window whose chart shows `/MES` (its button the front contract), its seated stream, a Robinhood on it, the
 /// md socket open, and its Legend MCP faked.
-struct Rig {
-    chrome: Arc<Chrome>,
-    shared: Arc<Shared>,
-    legend: &'static Legend,
-    stream: Arc<WindowStream>,
-    rh: RobinhoodAgentic,
+pub(super) struct Rig {
+    pub(super) chrome: Arc<Chrome>,
+    pub(super) shared: Arc<Shared>,
+    pub(super) legend: &'static Legend,
+    pub(super) stream: Arc<WindowStream>,
+    pub(super) rh: RobinhoodAgentic,
     _dir: tempfile::TempDir,
 }
 
 async fn rig() -> Rig {
+    rig_on("/MESH27").await
+}
+
+/// [`rig`] with the chart's symbol button showing `shown`.
+pub(super) async fn rig_on(shown: &str) -> Rig {
     let chrome = Chrome::at(LAYOUT);
-    *chrome.symbol.lock().unwrap() = "/MESH27".into();
+    *chrome.symbol.lock().unwrap() = shown.into();
     let (shared, dir) = window(&chrome);
     let legend = faked(&shared, Some(vec![tajis(TAJI)]));
     keep_layout(&dir);
@@ -86,12 +91,12 @@ fn subject(text: &str) -> Subject {
     text.parse().unwrap()
 }
 
-fn reloads(chrome: &Chrome) -> usize {
+pub(super) fn reloads(chrome: &Chrome) -> usize {
     chrome.of("Page.reload").len()
 }
 
 /// Until the page has reloaded `n` times.
-async fn until_reloads(chrome: &Chrome, n: usize) {
+pub(super) async fn until_reloads(chrome: &Chrome, n: usize) {
     let by = Instant::now() + Duration::from_secs(60);
     while reloads(chrome) < n {
         assert!(Instant::now() < by, "no reload {n}");
@@ -121,7 +126,7 @@ fn refusal(answer: Answer) -> String {
     }
 }
 
-fn intervals(legend: &Legend) -> Vec<Interval> {
+pub(super) fn intervals(legend: &Legend) -> Vec<Interval> {
     (legend.set.lock().unwrap().iter())
         .map(|(chart, interval)| {
             assert_eq!(chart, "chart-1");

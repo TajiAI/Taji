@@ -2185,6 +2185,9 @@
           "provider",
           "name",
           "class"
+        ],
+        "statistics": [
+          "iv"
         ]
       },
       "grant": null,
@@ -2247,7 +2250,8 @@
           "search",
           "news",
           "instrument",
-          "details"
+          "details",
+          "statistics"
         ],
         "live": [
           "bars",
@@ -2271,6 +2275,7 @@
       "unseated": null,
       "with_option": {
         "news": "with Robinhood Legend on",
+        "statistics": "with Robinhood Legend on",
         "trades": "with Robinhood Legend on"
       }
     },

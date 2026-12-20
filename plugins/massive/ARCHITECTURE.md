@@ -146,7 +146,7 @@ There is no `VenueReads`, `ExecutionOps` or OAuth `Auth`: the seat is `Seat::Key
   - `fills` lists the optional columns each class × product fills; the decode tests hold each entry to its decoder (`each_spans_ticks_fill_what_facts_declares` and the mapper tests in `source.rs`). The `ipos` read has no class, so it declares none.
   - `sessions` declares extended-hours equity bars and trades, and extended-hours option bars.
   - `gated` names every class, so a key's plan decides each one. `grants_first` makes a read check its grants before asking, so a refused class is skipped without a GET.
-  - `now_only` lists the products answered only as they stand now: search, details, screener, ipos and status.
+  - `now_only` lists the `(class, product)` reads answered only as they stand now: search, details, screener, ipos and status, each for the classes it reads them for.
   - `permits` is `2 * SOCKETS`, 32.
   - `stamps_book` says a chain row's `ts` is when the vendor's quote stood, not when Taji received it.
   - `bars` names `massive.bars.v1` with `parse_bars`.

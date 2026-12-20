@@ -180,6 +180,12 @@ pub fn candle(row: &Value) -> Option<(&str, Option<OHLCV>)> {
     ))
 }
 
+/// A `Candle` row's `impVolatility`, `None` where `NaN` or absent: an equity's implied volatility at the bar's close.
+#[must_use]
+pub fn implied(row: &Value) -> Option<Decimal> {
+    num(&row["impVolatility"])
+}
+
 /// A `Quote` row's book: each side `None` where `NaN`, absent or zero, and the later of its sides' times.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Book {

@@ -6,6 +6,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use rust_decimal::Decimal;
 use taji_plugin::vendor::brokerage::data_request::Interval;
 use taji_plugin::vendor::brokerage::traits::{LiveStream, ManyBars, ManyRaw, RawBars};
 use taji_plugin::vendor::brokerage::{
@@ -51,7 +52,8 @@ impl WindowBars {
         let window = self.windowed(&item, timeframe);
         Box::pin(async move {
             if let Some((window, interval)) = window
-                && let Some(bars) = carried_bars(window, &item, interval, start, end).await
+                && let Some(bars) =
+                    carried_bars(window, &item, (DataProduct::Bars, interval), start, end).await
             {
                 return bars;
             }
@@ -139,7 +141,8 @@ impl HistoricalData for WindowBars {
     }
 }
 
-/// The bars of a future or a pair the window's chart carries at `interval` in `[from, to)`, as its deep series holds
+/// The bars of a future or a pair, or (`product` statistics) an equity's daily bars, the window's chart carries at
+/// `interval` in `[from, to)`, as its deep series holds
 /// them: at once where carried, else a bars need of the chart's under `class_capacity` and a read at that interval
 /// ([`WindowStream::read`](crate::window::stream::WindowStream::read), which passes it over while the chart cannot
 /// take it), awaited for at most [`HISTORY_WAIT`] at 1m and [`INTERVAL_WAIT`] at another, and refused then with the
@@ -149,7 +152,7 @@ impl HistoricalData for WindowBars {
 async fn carried_bars(
     shared: &Shared,
     item: &Subject,
-    interval: Interval,
+    (product, interval): (DataProduct, Interval),
     from: i64,
     to: i64,
 ) -> Option<Result<Vec<OHLCV>, BrokerageError>> {
@@ -174,7 +177,7 @@ async fn carried_bars(
     // A carried symbol's own refusal is none, but a capped or hidden window makes no interval reload either.
     let refused = |otherwise: String| {
         BrokerageError::Unsupported(
-            (shared.why(DataProduct::Bars, &symbol))
+            (shared.why(product, &symbol))
                 .or_else(|| {
                     (interval != Interval::OneMinute)
                         .then(|| shared.blocked())
@@ -190,15 +193,15 @@ async fn carried_bars(
     };
     let by = tokio::time::Instant::now() + wait;
     let capacity = (FACTS.class_capacity.iter())
-        .find(|&&(c, product, _)| c == class && product == DataProduct::Bars)
+        .find(|&&(c, p, _)| c == class && p == product)
         .map_or(usize::MAX, |&(_, _, n)| n);
     if !carried && !window.need(&symbol, by, capacity) {
         return Some(Err(refused(format!(
             "Robinhood Legend's chart carries {capacity} {} at most",
-            if class == InstrumentClass::Future {
-                "futures"
-            } else {
-                "pairs"
+            match class {
+                InstrumentClass::Future => "futures",
+                InstrumentClass::Equity => "equities",
+                _ => "pairs",
             }
         ))));
     }
@@ -216,4 +219,21 @@ async fn carried_bars(
                 }))
             }),
     )
+}
+
+/// An equity's implied volatility by day in `[from, to)` UTC seconds, off the window's `{=d}` chart, whose `Candle`
+/// rows state it ([`carried_bars`], its need counted under `(Equity, Statistics)`): the day's start and figure, oldest
+/// first. Refused as [`BrokerageError::Unsupported`] where the window cannot answer.
+pub(super) async fn daily_iv(
+    shared: &Shared,
+    item: &Subject,
+    (from, to): (i64, i64),
+) -> Result<Vec<(i64, Decimal)>, BrokerageError> {
+    let off = || BrokerageError::Unsupported("Robinhood Legend is off".into());
+    let interval = Interval::Daily;
+    carried_bars(shared, item, (DataProduct::Statistics, interval), from, to)
+        .await
+        .ok_or_else(off)??;
+    let window = shared.stream().ok_or_else(off)?;
+    Ok(window.implied(item, interval, Some(from), Some(to)))
 }
