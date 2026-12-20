@@ -189,6 +189,7 @@ export interface paths {
     "/verb/agent/pin": {};
     "/verb/agent/prompt": {};
     "/verb/agent/rename": {};
+    "/verb/agent/sign_in": {};
     "/verb/agent/start": {};
     "/verb/agent/stop": {};
     "/verb/agent/unqueue": {};
@@ -575,6 +576,11 @@ export interface components {
             last: boolean;
             /** The agent's name as the panel shows it. */
             name: string;
+            /**
+             * Its sign-in in the browser since a start was refused for want of one; `null` before, and on an agent whose
+             * sign-in runs in a terminal.
+             */
+            sign_in: (components["schemas"]["SignIn"] | null);
             /** The sentence when not `installed`, else `null`. */
             why: (string | null);
         };
@@ -12457,6 +12463,20 @@ export interface components {
         Side: ("Buy" | "Sell");
         /** `buy` or `sell`, in any case. */
         SideWord: string;
+        /** An agent's sign-in in the browser: its CLI run with no window, which opens its page itself. */
+        SignIn: {
+            /** Where it stands. */
+            state: components["schemas"]["SignInState"];
+            /** The sign-in page the CLI printed, once read. */
+            url: (string | null);
+            /** The CLI's last line when `failed`, else `null`. */
+            why: (string | null);
+        };
+        /** An agent whose sign-in opens in the browser. */
+        SignInAsk: {
+            /** The agent's id, one `GET /read/agent/adapters` lists with a `sign_in`. */
+            agent: string;
+        };
         /** The address an OAuth sign-in's browser stopped on. */
         SignInRedirect: {
             /**
@@ -12470,6 +12490,12 @@ export interface components {
             /** A venue that signs in as a public client. */
             venue: string;
         };
+        /**
+         * Where an agent's sign-in in the browser stands: `asked` a start was refused for want of one and none runs; `opening`
+         * `agent/sign_in` started the CLI, which opens its page, its URL not yet read; `open` its URL read, which `agent/sign_in`
+         * opens again; `landed` the CLI ended signed in, so a start finds the agent connected; `failed` it ended otherwise.
+         */
+        SignInState: ("asked" | "opening" | "open" | "landed" | "failed");
         /** The option whose kept sign-in is forgotten. */
         SigningOut: {
             /** The option's key, as `link.data.<provider>.options[].key` names it. */

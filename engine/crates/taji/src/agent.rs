@@ -5,7 +5,8 @@
 //! Antigravity's own `agy acp`, Grok's own `grok agent stdio`, Cursor's own
 //! `cursor-agent acp` or Muse's own `muse acp`, over
 //! stdio in its own process group on an allowlisted environment, on the
-//! user's own login; Taji sees no credential. Every session gets Taji's MCP
+//! user's own login; Taji sees no credential (Codex's sign-in runs with no
+//! window and opens its page in the browser, [`Agent::sign_in`]). Every session gets Taji's MCP
 //! server and an empty cwd per desk outside the state dir, and, but Cursor's
 //! (cursor-agent 2026.11.19 loads the user's `~/.cursor/mcp.json` servers
 //! beside Taji's, and has no switch to load the session's alone) and Muse's
@@ -105,8 +106,12 @@ pub struct Adapter {
     /// install it unasked.
     cli: &'static str,
     /// The vendor's own sign-in, run in Terminal when the adapter asks for one
-    /// and offers no terminal method of its own.
+    /// and offers no terminal method of its own, but a [`Self::browser_login`].
     login: Login,
+    /// Its login reads nothing, prints its sign-in page's URL and opens that
+    /// page in the browser itself: run with no window on the person's press,
+    /// its URL served to the panel ([`Agent::sign_in`]), never in a terminal.
+    browser_login: bool,
     /// `None` for an agent whose sessions offer no `mode` option: its
     /// permission requests are the only gate.
     modes: Option<Modes>,
@@ -260,6 +265,7 @@ pub const ADAPTERS: [Adapter; 6] = [
         cli: "claude",
         // `--cli` runs its SDK's own `claude`.
         login: Login::Script(&["--cli", "auth", "login"]),
+        browser_login: false,
         modes: Some(CLAUDE_MODES),
         never_commands: &[],
         steer_by_prompt: false,
@@ -278,6 +284,9 @@ pub const ADAPTERS: [Adapter; 6] = [
         package: Some(CODEX),
         cli: "codex",
         login: Login::Native(codex_native, &["login"]),
+        // codex 0.165.0's `login` prints its page on stderr, opens it itself, reads no stdin and exits 0 signed in
+        // (codex-rs `cli/src/login.rs` `print_login_server_start`, `login/src/server.rs` `run_login_server`, 2026-12-19).
+        browser_login: true,
         modes: Some(CODEX_MODES),
         never_commands: &[],
         steer_by_prompt: false,
@@ -292,6 +301,7 @@ pub const ADAPTERS: [Adapter; 6] = [
         package: None,
         cli: "agy",
         login: Login::Cli(&["agy", "acp", "--login"]),
+        browser_login: false,
         // agy 1.5.12 serves a `mode` (default, accept-edits, auto, plan) that Taji names none of: a chat opens in its
         // `default`, which asks. It offers no `session/fork` (no edit), cards of allow and deny alone (no always), no
         // `plan` update (its todo a task.md artifact), no plan card (its plan an implementation_plan.md artifact) and no
@@ -309,6 +319,7 @@ pub const ADAPTERS: [Adapter; 6] = [
         package: None,
         cli: "grok",
         login: Login::Cli(&["grok", "login"]),
+        browser_login: false,
         // Its session offers a model and a reasoning effort alone (grok 1.0.77, 2026-11-08).
         modes: None,
         never_commands: &["always-approve"],
@@ -323,6 +334,7 @@ pub const ADAPTERS: [Adapter; 6] = [
         package: None,
         cli: "cursor-agent",
         login: Login::Cli(&["cursor-agent", "login"]),
+        browser_login: false,
         modes: Some(CURSOR_MODES),
         never_commands: &["run-everything", "auto-run"],
         launch: |_| Ok(Launch::default()),
@@ -335,6 +347,7 @@ pub const ADAPTERS: [Adapter; 6] = [
         package: None,
         cli: "muse",
         login: Login::Cli(&["muse", "login"]),
+        browser_login: false,
         // Its session's modes allowAll, promptUnmatched, onRequest and denyUnmatched (muse 1.4.24, 2026-11-19).
         modes: Some(MUSE_MODES),
         never_commands: &[],
@@ -590,6 +603,11 @@ impl Group {
         if !self.killed.swap(true, Ordering::SeqCst) {
             kill(self.pid);
         }
+    }
+
+    /// Its leader exited by itself: forgotten, what is left of it not killed.
+    fn exited(self) {
+        self.killed.store(true, Ordering::SeqCst);
     }
 }
 
@@ -1191,6 +1209,7 @@ pub struct Agent {
     kernel: Arc<Kernel>,
     /// Told each renew's chat left and chat started ([`Agent::renewed`]).
     renewed: Box<Renewed>,
+    sign_ins: Arc<SignIns>,
 }
 
 /// A session's pending parked act's summary ([`Agent::parked`]).
@@ -1848,6 +1867,7 @@ impl Agent {
             desks: Box::new(|_| true),
             kernel: Arc::new(no_kernel),
             renewed: Box::new(|_, _| {}),
+            sign_ins: Arc::default(),
         }
     }
 
@@ -1919,6 +1939,7 @@ impl Agent {
     #[must_use]
     pub fn adapters(&self) -> Reply {
         let last = self.last_agent();
+        let signs = self.sign_ins.lock().expect("sign-ins lock").clone();
         let rows = ADAPTERS
             .iter()
             .map(|agent| {
@@ -1929,10 +1950,60 @@ impl Agent {
                     installed: why.is_none(),
                     why,
                     last: last.as_deref() == Some(agent.id),
+                    sign_in: signs.get(agent.id).cloned(),
                 }
             })
             .collect();
         Reply::of(200, &AgentOffers(rows))
+    }
+
+    /// `POST /verb/agent/sign_in {agent}`: the agent's sign-in run with no
+    /// window ([`run_sign_in`]), its CLI opening its page; while it runs with
+    /// its page read, that page opened again; while its page is unread,
+    /// nothing more. 200 `SignIn`, framed `changed agent/adapters`.
+    pub fn sign_in(&self, body: SignInAsk) -> Reply {
+        let Some(agent) =
+            (ADAPTERS.iter()).find(|agent| agent.id == body.agent && agent.browser_login)
+        else {
+            return Reply::refusal(
+                Code::BadAsk,
+                "agent is one whose sign-in opens in the browser",
+            );
+        };
+        let run = self
+            .sign_ins
+            .lock()
+            .expect("sign-ins lock")
+            .get(agent.id)
+            .cloned();
+        match run {
+            Some(SignIn {
+                state: SignInState::Opening,
+                ..
+            }) => {}
+            Some(SignIn {
+                state: SignInState::Open,
+                url: Some(url),
+                ..
+            }) => {
+                crate::opener::open(&url);
+            }
+            _ => {
+                let started = login_line(agent, &self.state, &json!([]), self.path.as_deref())
+                    .and_then(|line| {
+                        run_sign_in(agent.id, &line, self.sign_ins.clone(), self.changes.clone())
+                    });
+                if let Err(err) = started {
+                    return Reply::refusal(
+                        Code::Spawn,
+                        format!("{}'s sign-in did not start: {err}", agent.name),
+                    );
+                }
+                log::info!("agent: {} sign-in started", agent.id);
+            }
+        }
+        let run = self.sign_ins.lock().expect("sign-ins lock")[agent.id].clone();
+        Reply::of(200, &run)
     }
 
     /// The window's first page of the run, or a phone's sign-in: connect Claude
@@ -2497,6 +2568,7 @@ impl Agent {
         let conn = Arc::new(Conn {
             unlinked,
             path: self.path.clone(),
+            sign_ins: self.sign_ins.clone(),
             ..opened.map_err(|error| failed(agent, &error))?
         });
         *self.conn.lock().expect("conn lock") = Some(conn.clone());
@@ -5235,25 +5307,8 @@ fn login_line(
 }
 
 /// The adapter asked for a sign-in: the vendor's opened in a terminal, and
-/// `start`'s answer says so, or, none opened, what to run in one; when its launch made no `auth.json` link
-/// ([`Launch::unlinked`]), none would reach that sign-in, and the answer says
-/// what would.
-fn login(
-    agent: &Adapter,
-    state: &Path,
-    methods: &Value,
-    path: Option<&OsStr>,
-    unlinked: bool,
-) -> Reply {
-    if unlinked {
-        return Reply::refusal(
-            Code::Login,
-            format!(
-                "Turn on Developer Mode (an administrator does it, in Settings › System › Advanced › For developers, or before Windows 11 25H2 Settings › System › For developers) so Taji can use your {} sign-in, then start again.",
-                agent.name
-            ),
-        );
-    }
+/// `start`'s answer says so, or, none opened, what to run in one.
+fn login(agent: &Adapter, state: &Path, methods: &Value, path: Option<&OsStr>) -> Reply {
     if let Err(err) =
         login_line(agent, state, methods, path).and_then(|line| open_login(state, &line))
     {
@@ -5272,6 +5327,152 @@ fn login(
             agent.name
         ),
     )
+}
+
+/// The adapter asked for a sign-in its launch made no `auth.json` link for
+/// ([`Launch::unlinked`]), which none would reach: what would.
+fn unlinked(agent: &Adapter) -> Reply {
+    Reply::refusal(
+        Code::Login,
+        format!(
+            "Turn on Developer Mode (an administrator does it, in Settings › System › Advanced › For developers, or before Windows 11 25H2 Settings › System › For developers) so Taji can use your {} sign-in, then start again.",
+            agent.name
+        ),
+    )
+}
+
+/// Each agent's [`SignIn`] since launch, by id.
+type SignIns = Mutex<HashMap<&'static str, SignIn>>;
+
+/// `agent`'s sign-in set to `run`, framed `changed agent/adapters`.
+fn set_sign_in(runs: &SignIns, changes: &Stamper, agent: &'static str, run: SignIn) {
+    runs.lock().expect("sign-ins lock").insert(agent, run);
+    changes.send(taji_trading::ModelEvent::Changed {
+        path: "agent/adapters".into(),
+    });
+}
+
+/// The adapter asked for a sign-in in the browser ([`Adapter::browser_login`]):
+/// marked asked, unless one already runs, for the panel to start on the
+/// person's press ([`Agent::sign_in`]).
+fn sign_in_asked(runs: &SignIns, changes: &Stamper, agent: &'static Adapter) -> Reply {
+    let running = runs
+        .lock()
+        .expect("sign-ins lock")
+        .get(agent.id)
+        .is_some_and(|run| matches!(run.state, SignInState::Opening | SignInState::Open));
+    if !running {
+        set_sign_in(
+            runs,
+            changes,
+            agent.id,
+            SignIn {
+                state: SignInState::Asked,
+                url: None,
+                why: None,
+            },
+        );
+    }
+    Reply::refusal(
+        Code::Login,
+        format!(
+            "Sign in to {} in your browser from the Agent panel, then start again.",
+            agent.name
+        ),
+    )
+}
+
+/// The first `https://` word of `line`: a sign-in page as a CLI prints it.
+fn sign_in_url(line: &str) -> Option<&str> {
+    line.split_whitespace()
+        .find(|word| word.starts_with("https://"))
+}
+
+/// `line` run with no window, on the kernel's environment (the sign-in writes
+/// the user's own files) and no input, leading its own process group so the
+/// kernel's exit ends one still waiting: `agent`'s sign-in `opening`, `open`
+/// once its output names a page, `landed` when it exits 0, else `failed` with
+/// its last line, each framed. The thread that marks its end.
+fn run_sign_in(
+    agent: &'static str,
+    line: &[String],
+    runs: Arc<SignIns>,
+    changes: Stamper,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let mut command = std::process::Command::new(&line[0]);
+    crate::home::no_window(&mut command)
+        .args(&line[1..])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let (mut child, group) = lead(&mut command)?;
+    let streams: [Option<Box<dyn Read + Send>>; 2] = [
+        child
+            .stdout
+            .take()
+            .map(|out| Box::new(out) as Box<dyn Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|err| Box::new(err) as Box<dyn Read + Send>),
+    ];
+    let opening = SignIn {
+        state: SignInState::Opening,
+        url: None,
+        why: None,
+    };
+    set_sign_in(&runs, &changes, agent, opening);
+    let last: Arc<Mutex<Option<String>>> = Arc::default();
+    let readers: Vec<_> = (streams.into_iter().flatten())
+        .map(|stream| {
+            let (runs, changes, last) = (runs.clone(), changes.clone(), last.clone());
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(stream)
+                    .lines()
+                    .map_while(Result::ok)
+                {
+                    let opened = sign_in_url(&line).filter(|_| {
+                        runs.lock().expect("sign-ins lock")[agent].state == SignInState::Opening
+                    });
+                    if let Some(url) = opened {
+                        let open = SignIn {
+                            state: SignInState::Open,
+                            url: Some(url.to_string()),
+                            why: None,
+                        };
+                        set_sign_in(&runs, &changes, agent, open);
+                    }
+                    if !line.trim().is_empty() {
+                        *last.lock().expect("last lock") = Some(line.trim().to_string());
+                    }
+                }
+            })
+        })
+        .collect();
+    Ok(std::thread::spawn(move || {
+        let landed = child.wait().is_ok_and(|status| status.success());
+        // A browser it opened may share its group: left alone.
+        group.exited();
+        for reader in readers {
+            let _ = reader.join();
+        }
+        let url = runs.lock().expect("sign-ins lock")[agent].url.clone();
+        let why = last.lock().expect("last lock").take();
+        let run = if landed {
+            SignIn {
+                state: SignInState::Landed,
+                url,
+                why: None,
+            }
+        } else {
+            SignIn {
+                state: SignInState::Failed,
+                url,
+                why: why.or_else(|| Some("The sign-in ended.".into())),
+            }
+        };
+        set_sign_in(&runs, &changes, agent, run);
+    }))
 }
 
 /// What [`open_login`] opens, as its refusal names it.
@@ -6269,6 +6470,41 @@ pub struct AgentOffer {
     pub why: Option<String>,
     /// Whether it is the last Desk's agent (`false` on all before the Agent panel has opened).
     pub last: bool,
+    /// Its sign-in in the browser since a start was refused for want of one; `null` before, and on an agent whose
+    /// sign-in runs in a terminal.
+    pub sign_in: Option<SignIn>,
+}
+
+/// An agent's sign-in in the browser: its CLI run with no window, which opens its page itself.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+pub struct SignIn {
+    /// Where it stands.
+    pub state: SignInState,
+    /// The sign-in page the CLI printed, once read.
+    pub url: Option<String>,
+    /// The CLI's last line when `failed`, else `null`.
+    pub why: Option<String>,
+}
+
+/// Where an agent's sign-in in the browser stands: `asked` a start was refused for want of one and none runs; `opening`
+/// `agent/sign_in` started the CLI, which opens its page, its URL not yet read; `open` its URL read, which `agent/sign_in`
+/// opens again; `landed` the CLI ended signed in, so a start finds the agent connected; `failed` it ended otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInState {
+    Asked,
+    Opening,
+    Open,
+    Landed,
+    Failed,
+}
+
+/// An agent whose sign-in opens in the browser.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SignInAsk {
+    /// The agent's id, one `GET /read/agent/adapters` lists with a `sign_in`.
+    pub agent: String,
 }
 
 /// Every agent the Agent panel offers.
@@ -6937,6 +7173,8 @@ struct Conn {
     unlinked: bool,
     /// The [`Agent`]'s `PATH`, which its sign-in's program is found on.
     path: Option<OsString>,
+    /// The [`Agent`]'s, which a refusal for want of a sign-in in the browser marks asked.
+    sign_ins: Arc<SignIns>,
 }
 
 impl Conn {
@@ -7000,6 +7238,7 @@ impl Conn {
             ids,
             unlinked: false,
             path: None,
+            sign_ins: Arc::default(),
         })
     }
 
@@ -7160,12 +7399,15 @@ impl Conn {
                         );
                     }
                     // ACP's `auth_required`.
+                    Some(-32000) if self.unlinked => unlinked(agent),
+                    Some(-32000) if agent.browser_login => {
+                        sign_in_asked(&self.sign_ins, &self.changes, agent)
+                    }
                     Some(-32000) => login(
                         agent,
                         state,
                         &self.init["authMethods"],
                         self.path.as_deref(),
-                        self.unlinked,
                     ),
                     _ if forked.is_some() => Reply::refusal(
                         Code::Agent,
@@ -10017,6 +10259,144 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
         assert_eq!(merged(&Value::Null, &asked), asked);
     }
 
+    /// Codex's sign-in opened a console on Windows showing a link to copy; it
+    /// is a browser sign-in now, and no other agent's is.
+    #[test]
+    fn codexs_sign_in_alone_opens_in_the_browser() {
+        let browser: Vec<&str> = (ADAPTERS.iter())
+            .filter(|agent| agent.browser_login)
+            .map(|agent| agent.id)
+            .collect();
+        assert_eq!(browser, ["codex"]);
+        let (runs, changes) = (SignIns::default(), Stamper::booted());
+        let mut said = changes.subscribe();
+        let reply = sign_in_asked(&runs, &changes, &ADAPTERS[1]);
+        assert_eq!(reply.status, 401);
+        let body: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(body["error"], "login");
+        assert_eq!(
+            body["reason"],
+            "Sign in to Codex in your browser from the Agent panel, then start again."
+        );
+        assert_eq!(runs.lock().unwrap()["codex"].state, SignInState::Asked);
+        assert_eq!(changed_paths(&mut said), ["agent/adapters"]);
+        // A run in flight keeps its page.
+        let open = SignIn {
+            state: SignInState::Open,
+            url: Some("https://auth.example/a".into()),
+            why: None,
+        };
+        runs.lock().unwrap().insert("codex", open.clone());
+        sign_in_asked(&runs, &changes, &ADAPTERS[1]);
+        assert_eq!(runs.lock().unwrap()["codex"], open);
+    }
+
+    /// The paths of the changes `said` holds.
+    fn changed_paths(said: &mut broadcast::Receiver<crate::wire::ws::Stamped>) -> Vec<String> {
+        std::iter::from_fn(|| said.try_recv().ok())
+            .map(|stamped| match stamped.1 {
+                taji_trading::ModelEvent::Changed { path } => path,
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_sign_in_page_is_the_first_https_word() {
+        assert_eq!(
+            sign_in_url("Starting local login server on http://localhost:1455."),
+            None
+        );
+        assert_eq!(
+            sign_in_url("  https://auth.openai.com/oauth/authorize?a=1&b=2"),
+            Some("https://auth.openai.com/oauth/authorize?a=1&b=2")
+        );
+    }
+
+    /// codex 0.165.0's `login` output on stderr, as `print_login_server_start` writes it, then its success line.
+    #[cfg(unix)]
+    const CODEX_LOGIN: &str = "printf 'Starting local login server on http://localhost:1455.\\nIf your browser did not open, navigate to this URL to authenticate:\\n\\nhttps://auth.openai.com/oauth/authorize?response_type=code&state=s\\n\\nOn a remote or headless machine? Use `codex login --device-auth` instead.\\n' >&2; echo 'Successfully logged in' >&2";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_browser_sign_in_serves_its_page_and_lands_when_it_exits_zero() {
+        let (runs, changes) = (Arc::new(SignIns::default()), Stamper::booted());
+        let mut said = changes.subscribe();
+        let line = ["sh", "-c", CODEX_LOGIN].map(String::from);
+        run_sign_in("codex", &line, runs.clone(), changes.clone())
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(
+            runs.lock().unwrap()["codex"],
+            SignIn {
+                state: SignInState::Landed,
+                url: Some(
+                    "https://auth.openai.com/oauth/authorize?response_type=code&state=s".into()
+                ),
+                why: None,
+            }
+        );
+        // Opening, open, landed.
+        assert_eq!(changed_paths(&mut said), ["agent/adapters"; 3]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_browser_sign_in_that_fails_says_its_last_line() {
+        let (runs, changes) = (Arc::new(SignIns::default()), Stamper::booted());
+        let line = ["sh", "-c", "echo 'Error logging in: denied' >&2; exit 1"].map(String::from);
+        run_sign_in("codex", &line, runs.clone(), changes)
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(
+            runs.lock().unwrap()["codex"],
+            SignIn {
+                state: SignInState::Failed,
+                url: None,
+                why: Some("Error logging in: denied".into()),
+            }
+        );
+    }
+
+    /// `agent/sign_in` runs the CLI Codex's install holds, its run on `agent/adapters`; another agent is refused.
+    #[cfg(unix)]
+    #[test]
+    fn agent_sign_in_runs_codexs_own_cli_and_serves_it_on_the_adapters() {
+        let state = tempfile::tempdir().unwrap();
+        let codex = codex_native(&CODEX.home(state.path())).unwrap();
+        std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
+        std::fs::write(
+            &codex,
+            format!("#!/bin/sh\n[ \"$1\" = login ] || exit 2\n{CODEX_LOGIN}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&codex, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        let changes = Stamper::booted();
+        let mut heard = changes.subscribe();
+        let agent = Agent::new(state.path().to_path_buf(), 0).changes(changes);
+        let offers =
+            |agent: &Agent| -> Value { serde_json::from_slice(&agent.adapters().body).unwrap() };
+        assert_eq!(offers(&agent)[1]["sign_in"], Value::Null);
+        let refused = agent.sign_in(SignInAsk {
+            agent: "claude".into(),
+        });
+        assert_eq!(refused.status, 400);
+        let reply = agent.sign_in(SignInAsk {
+            agent: "codex".into(),
+        });
+        assert_eq!(reply.status, 200);
+        while offers(&agent)[1]["sign_in"]["state"] != "landed" {
+            heard.blocking_recv().unwrap();
+        }
+        assert_eq!(
+            offers(&agent)[1]["sign_in"]["url"],
+            "https://auth.openai.com/oauth/authorize?response_type=code&state=s"
+        );
+    }
+
     /// A sign-in ran the vendor's CLI on `PATH`, which a Finder-launched Taji does not see: Claude Code's and
     /// Codex's now run the one their install holds.
     #[test]
@@ -10097,7 +10477,7 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
             })
             .map(|row| row.route)
             .collect();
-        assert_eq!(rows.len(), 12, "{rows:?}");
+        assert_eq!(rows.len(), 13, "{rows:?}");
         for route in rows {
             let refused = (registry.admits(route, taji_plugin::Scope::Agent)).expect_err(route);
             assert_eq!(refused.status, 403, "{route}");
@@ -13052,11 +13432,10 @@ esac; done"#,
 
     /// With no `auth.json` link (Windows without Developer Mode) a sign-in
     /// writes the user's own file, which nothing reaches: the refusal says
-    /// what does, and opens no sign-in.
+    /// what does.
     #[test]
     fn an_unlinked_sign_in_asks_for_developer_mode() {
-        let state = tempfile::tempdir().unwrap();
-        let reply = login(&ADAPTERS[1], state.path(), &json!([]), None, true);
+        let reply = unlinked(&ADAPTERS[1]);
         assert_eq!(reply.status, 401);
         let body: Value = serde_json::from_slice(&reply.body).unwrap();
         assert_eq!(body["error"], "login");
@@ -13064,7 +13443,6 @@ esac; done"#,
             body["reason"],
             "Turn on Developer Mode (an administrator does it, in Settings › System › Advanced › For developers, or before Windows 11 25H2 Settings › System › For developers) so Taji can use your Codex sign-in, then start again."
         );
-        assert!(!state.path().join("agent-login.command").exists());
     }
 
     /// A blank `PATHEXT` gave no extension, so the bare `npx` script was tried.

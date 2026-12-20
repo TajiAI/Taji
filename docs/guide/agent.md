@@ -506,6 +506,7 @@ The nine tools are `describe`, `read`, `call`, `commit`, `stage`, `order`, `wait
 ## If it fails
 
 - **A conversation's start is refused in the vendor's words** (say, a sign-in). Do as told, then press Try again, or pick another agent.
+- **Codex is not signed in.** The panel shows **Sign in to Codex**: **Open sign-in page** opens OpenAI's sign-in in your browser (**Open again** reopens it), the panel says **Signed in to Codex** once it lands, and **Start Codex** starts it.
 - **An agent is disabled.** Its reason, the missing command (or, for Claude Code and Codex, the Bun Taji ships), is `why` in `GET /read/agent/adapters`.
 - **429 `rate_limited`.** The agent spent its 600 reads or 120 writes a minute; it waits out `rest_after`.
 
