@@ -581,3 +581,9 @@ async fn a_depth_hold_after_the_snapshot_takes_the_next_change() {
     stream.deliver_book(&[order("AAPL", "NTV", 3, 0, "BUY", 99.5)]);
     assert_eq!(frames(&mut aapl).len(), 1);
 }
+
+#[test]
+fn series_key_is_each_hub_intervals_candle_series() {
+    let keys: Vec<_> = Interval::ALL.into_iter().map(series_key).collect();
+    assert_eq!(keys, ["=s", "=m", "=5m", "=30m", "=h", "=4h", "=d"]);
+}

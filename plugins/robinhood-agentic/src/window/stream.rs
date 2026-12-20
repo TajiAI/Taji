@@ -24,7 +24,9 @@ use std::sync::{Arc, Mutex, Weak};
 
 use rust_decimal::Decimal;
 use serde_json::Value;
-use taji_plugin::vendor::brokerage::data_request::{continuous_rank, future_root, is_dated_future};
+use taji_plugin::vendor::brokerage::data_request::{
+    Interval, continuous_rank, future_root, is_dated_future,
+};
 use taji_plugin::vendor::brokerage::reference::depth;
 use taji_plugin::vendor::brokerage::traits::LiveStream;
 use taji_plugin::vendor::brokerage::{
@@ -188,6 +190,23 @@ pub(crate) struct WindowStream(Inner);
 pub(crate) fn locked<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     lock.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The tier the window's live hold rides: the page's live `Candle` rows are 1m.
+const LIVE: Interval = Interval::OneMinute;
+
+/// `interval`'s `Candle` series key on the page, as written by Legend's `{amount, unit}` (RH7 X1): the amount unless
+/// 1, then `s`, `m`, `h` or `d`.
+pub(crate) fn series_key(interval: Interval) -> &'static str {
+    match interval {
+        Interval::OneSecond => "=s",
+        Interval::OneMinute => "=m",
+        Interval::FiveMinute => "=5m",
+        Interval::HalfHour => "=30m",
+        Interval::Hour => "=h",
+        Interval::FourHour => "=4h",
+        Interval::Daily => "=d",
+    }
 }
 
 /// Whether the window's stream, not the poll, serves `item`'s bars.
@@ -613,11 +632,12 @@ impl LiveStream for WindowStream {
         timeframe: Timeframe,
         _from_time: Option<i64>,
     ) -> BoxFut<'_, broadcast::Receiver<BarEvent>> {
-        let attached = if timeframe == Timeframe::OneMinute {
+        let attached = if timeframe == LIVE.timeframe() {
             spell(item).and_then(|symbol| self.attach(symbol, item))
         } else {
             Err(BrokerageError::Provider(format!(
-                "Robinhood's window streams 1m bars only, not {timeframe}"
+                "Robinhood's window streams its {} series alone, not {timeframe}",
+                series_key(LIVE)
             )))
         };
         Box::pin(async move { attached })
