@@ -3,7 +3,9 @@
 //! the `get/<product>` asks below, each one or a few MCP tool calls decoded
 //! into `rows` by `taji_robinhood_reads::market`. Every row shape is the tool's
 //! `outputSchema`, but what the Legend window's bodies state (`window::snapshot`):
-//! an equity's news, an earnings quarter's call and a pair's forex fundamentals.
+//! an equity's news, an earnings quarter's call and a pair's forex fundamentals; and
+//! (`window::bodies`) an equity's instrument row, borrow fee and short-sale restriction,
+//! and the chart's front future's exchange, roll and sessions.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
@@ -12,6 +14,7 @@ use crate::mcp::calls::{
 };
 use crate::mcp::poll::{RhPoller, Windows};
 use crate::mcp::{self, DataCall, McpError, McpSession};
+use crate::window::bodies::Front;
 use crate::window::stream::WindowStream;
 use crate::window::{Shared, snapshot, tap};
 use bytes::Bytes;
@@ -136,6 +139,15 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     ),
     (InstrumentClass::Equity, DataProduct::Details, Span::History),
     (InstrumentClass::Crypto, DataProduct::Details, Span::History),
+    // The Legend window's symbol-load bodies (`window::bodies`), for a symbol the page loaded: an equity's short-sale
+    // restriction and borrow fee, the chart's front future's sessions.
+    (InstrumentClass::Equity, DataProduct::Status, Span::History),
+    (
+        InstrumentClass::Equity,
+        DataProduct::Statistics,
+        Span::History,
+    ),
+    (InstrumentClass::Future, DataProduct::Details, Span::History),
     (
         InstrumentClass::Crypto,
         DataProduct::Statistics,
@@ -146,7 +158,7 @@ const READS: &[(InstrumentClass, DataProduct, Span)] = &[
 /// The optional columns its decoders fill, per class and product; the tests
 /// hold each to its decoder ([`taji_plugin::vendor::assert_fills`]). Each field
 /// is one a tool's `outputSchema` states (`mcp::market`'s module doc) or a Legend window body does
-/// (`window::snapshot`). Its bars fill
+/// (`window::snapshot`, `window::bodies`). Its bars fill
 /// none (no vwap or count), the window's candles do; a scan fills the figures `screener` names that its columns, which are the
 /// user's own, include under the default display names.
 const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
@@ -290,12 +302,42 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
         DataProduct::Search,
         &["provider", "name", "class"],
     ),
+    // `marginable` and `listed_date` are the instruments body Legend loaded with the symbol.
     (
         InstrumentClass::Equity,
         DataProduct::Instrument,
-        &["class", "tradable", "shortable", "fractionable", "halted"],
+        &[
+            "class",
+            "tradable",
+            "shortable",
+            "fractionable",
+            "halted",
+            "marginable",
+            "listed_date",
+        ],
     ),
-    (InstrumentClass::Future, DataProduct::Instrument, &["class"]),
+    // `exchange` is the MIC of the window's dxLink spelling of the contract.
+    (
+        InstrumentClass::Future,
+        DataProduct::Instrument,
+        &["class", "kind", "exchange"],
+    ),
+    (
+        InstrumentClass::Equity,
+        DataProduct::Status,
+        &["is_short_restricted"],
+    ),
+    (
+        InstrumentClass::Equity,
+        DataProduct::Statistics,
+        &["fee_rate"],
+    ),
+    // Legend's sessions body of the front contract, in UTC.
+    (
+        InstrumentClass::Future,
+        DataProduct::Details,
+        &["session_hours", "session_time_zone"],
+    ),
     (
         InstrumentClass::Crypto,
         DataProduct::Instrument,
@@ -494,6 +536,9 @@ const WINDOW: plugin::SourceOption = plugin::SourceOption {
     products: &[
         (InstrumentClass::Future, DataProduct::Bars),
         (InstrumentClass::Future, DataProduct::Instrument),
+        (InstrumentClass::Future, DataProduct::Details),
+        (InstrumentClass::Equity, DataProduct::Status),
+        (InstrumentClass::Equity, DataProduct::Statistics),
         (InstrumentClass::Crypto, DataProduct::Bars),
         (InstrumentClass::Equity, DataProduct::Trades),
         (InstrumentClass::Equity, DataProduct::News),
@@ -541,7 +586,7 @@ pub static FACTS: plugin::Facts = plugin::Facts {
     kinds: KINDS,
     named_lists: mcp::popular_lists::NAMED_LISTS,
     details_from: DETAILS_FROM,
-    own_details: &[InstrumentClass::Crypto],
+    own_details: &[InstrumentClass::Crypto, InstrumentClass::Future],
     // The window's prints outside the regular session are its `TradeETH` rows, overnight too.
     sessions: &[
         (
@@ -602,6 +647,7 @@ pub static FACTS: plugin::Facts = plugin::Facts {
         DataProduct::Ipos,
         DataProduct::Depth,
         DataProduct::Statistics,
+        DataProduct::Status,
         // The window's feed is its latest stories.
         DataProduct::News,
     ],
@@ -645,11 +691,11 @@ pub static FACTS: plugin::Facts = plugin::Facts {
     ..plugin::Facts::NONE
 };
 
-/// What [`typed_rows`] reads of a `product` body: a `statistics` body's own rows, named as Taji names the pair
-/// (the venue answers `BTCUSD`), else the tool frames it carries.
+/// What [`typed_rows`] reads of a `product` body: a `statistics` or `status` body's own rows, named as Taji names
+/// the symbol (the venue answers a pair `BTCUSD`), else the tool frames it carries.
 fn inputs(product: DataProduct, body: &Value) -> Vec<Value> {
     match product {
-        DataProduct::Statistics => vec![body.clone()],
+        DataProduct::Statistics | DataProduct::Status => vec![body.clone()],
         _ => reference_rows::frames(product, body),
     }
 }
@@ -670,6 +716,21 @@ fn statistics_rows(raw: &Value, seen: i64) -> Vec<reference::statistics::Row> {
         .collect()
 }
 
+/// A `status` body's rows ([`equity_status`]'s), each `{symbol, ts_utc, is_short_restricted}`.
+fn status_rows(raw: &Value, seen: i64) -> Vec<reference::status::Row> {
+    (raw["rows"].as_array().into_iter().flatten())
+        .filter_map(|row| {
+            Some(reference::status::Row {
+                symbol: row["symbol"].as_str()?.to_string(),
+                ts_event: row["ts_utc"].as_i64()?.saturating_mul(1_000_000_000),
+                ts_init: seen.saturating_mul(1_000_000_000),
+                is_short_restricted: row["is_short_restricted"].as_bool(),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
 /// `raw`'s typed rows of `product`.
 fn typed_rows(product: DataProduct, raw: &Value, seen: i64) -> plugin::Rows {
     use reference_rows::{
@@ -678,6 +739,7 @@ fn typed_rows(product: DataProduct, raw: &Value, seen: i64) -> plugin::Rows {
     match product {
         DataProduct::Instrument => {
             let mut rows = instrument_rows(raw, seen);
+            legend_instrument(&mut rows, raw);
             rows.extend(front_rows(raw, seen));
             plugin::Rows::Instrument(rows)
         }
@@ -698,6 +760,7 @@ fn typed_rows(product: DataProduct, raw: &Value, seen: i64) -> plugin::Rows {
         }
         DataProduct::Depth => plugin::Rows::Depth(depth_rows(raw, seen)),
         DataProduct::Statistics => plugin::Rows::Statistics(statistics_rows(raw, seen)),
+        DataProduct::Status => plugin::Rows::Status(status_rows(raw, seen)),
         DataProduct::News => plugin::Rows::News(snapshot::news_rows(raw, seen)),
         _ => plugin::Rows::None,
     }
@@ -818,14 +881,18 @@ impl Source for RobinhoodAgentic {
         Some(reference_rows::details_of(answered, seen))
     }
 
-    /// A pair's ([`pair_details`]); every other class's details are mapped off its reads.
+    /// A pair's ([`pair_details`]) and the chart's front future's ([`future_details`]); every other class's details
+    /// are mapped off its reads.
     async fn details(
         &self,
         cx: &Cx,
         item: &Subject,
         now: i64,
     ) -> Result<Vec<reference::details::Row>, String> {
-        pair_details(self, cx, item, now).await
+        match item.class() {
+            Some(InstrumentClass::Future) => future_details(self, item, now),
+            _ => pair_details(self, cx, item, now).await,
+        }
     }
 
     /// The agentic and token hosts; under test, the closed loopback alone,
@@ -1116,6 +1183,8 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
     match (ask.product, ask.class) {
         (DataProduct::Instrument, InstrumentClass::Future) => return front_contract(rh, ask, now),
         (DataProduct::News, Equity) => return news(rh, ask).await,
+        (DataProduct::Status, Equity) => return equity_status(rh, ask, now),
+        (Statistics, Equity) => return fee_rate(rh, ask, now),
         (Depth | Earnings, Equity) | (Statistics, Crypto) => {}
         _ => return Err(VendorError::NoSource(ask.product.wire().to_string())),
     }
@@ -1313,45 +1382,142 @@ fn crypto_statistics(quotes: &[Value], key: &str) -> Vec<Value> {
         .collect()
 }
 
-/// The `instrument` row of the continuous future the window's chart holds: it trades as the dated contract the chart's
-/// symbol button shows, through no stated date. Any other future, or the window not ready, is refused.
-fn front_contract(rh: &RobinhoodAgentic, ask: &Unit, now: i64) -> Result<Value, VendorError> {
-    let item = ask
-        .asked
-        .as_ref()
-        .filter(|item| matches!(item, Subject::Continuous { .. }));
+/// The window and the one equity `ask` names, as the window spells it; passed over with the window off.
+fn window_equity<'a>(
+    rh: &'a RobinhoodAgentic,
+    ask: &'a Unit,
+) -> Result<(&'a Shared, &'a Subject, String), VendorError> {
+    let refused = |why: String| VendorError::NoSource(why);
+    let window = (rh.window.as_ref()).ok_or_else(|| refused("Robinhood Legend is off".into()))?;
+    let item = (ask.asked.as_ref())
+        .ok_or_else(|| refused("Robinhood Legend reads one symbol's bodies".into()))?;
+    let symbol = crate::window::stream::spell(item).map_err(|e| refused(e.to_string()))?;
+    Ok((window, item, symbol))
+}
+
+/// The seconds of an RFC 3339 instant.
+fn seconds(value: &Value) -> Option<i64> {
+    let at: jiff::Timestamp = value.as_str()?.parse().ok()?;
+    Some(at.as_second())
+}
+
+/// An equity's `status` row off the short-sale restriction body Legend loaded with it ([`Shared::ssr`]): `ssr_on`,
+/// where Robinhood marks its code valid. Passed over for a symbol the page has not loaded.
+fn equity_status(rh: &RobinhoodAgentic, ask: &Unit, now: i64) -> Result<Value, VendorError> {
+    let (window, item, symbol) = window_equity(rh, ask)?;
+    let row = window.ssr(&symbol).map_err(VendorError::NoSource)?;
+    let restricted = row["ssr_on"]
+        .as_bool()
+        .filter(|_| row["code_status_valid"] != false);
+    Ok(json!({ "rows": [{
+        "symbol": item.key(),
+        "ts_utc": seconds(&row["updated_at"]).unwrap_or(now),
+        "is_short_restricted": restricted,
+    }] }))
+}
+
+/// An equity's `fee_rate` off the shorting body Legend loaded with it ([`Shared::shorting`]): its `fee` as stated.
+/// Passed over for a symbol the page has not loaded.
+fn fee_rate(rh: &RobinhoodAgentic, ask: &Unit, now: i64) -> Result<Value, VendorError> {
+    let (window, item, symbol) = window_equity(rh, ask)?;
+    let body = window.shorting(&symbol).map_err(VendorError::NoSource)?;
+    Ok(json!({ "rows": [{
+        "symbol": item.key(),
+        "stat": reference::Stat::FeeRate.word(),
+        "price": body["fee"],
+        "ts_utc": seconds(&body["fee_timestamp"]).unwrap_or(now),
+    }] }))
+}
+
+/// The continuous future `item` and the front contract the window's chart shows for it ([`Shared::front`]), or why
+/// not.
+fn front_of<'a>(
+    rh: &RobinhoodAgentic,
+    item: Option<&'a Subject>,
+) -> Result<(&'a Subject, Front), String> {
     let refused = || {
-        VendorError::NoSource(format!(
+        format!(
             "Robinhood's window states the front contract of the continuous future its chart holds alone, not {}",
             item.map_or_else(|| "this ask".to_string(), Subject::to_string)
-        ))
+        )
     };
-    let item = item.ok_or_else(refused)?;
-    let shown = (crate::window::stream::spell(item).ok())
-        .zip(rh.window.as_ref())
-        .and_then(|(root, window)| window.front_contract(&root))
+    let item = item
+        .filter(|item| matches!(item, Subject::Continuous { .. }))
         .ok_or_else(refused)?;
+    let front = (crate::window::stream::spell(item).ok())
+        .zip(rh.window.as_ref())
+        .and_then(|(root, window)| window.front(&root))
+        .ok_or_else(refused)?;
+    Ok((item, front))
+}
+
+/// The details row of the continuous future the window's chart holds: its front contract's trading sessions off the
+/// sessions body Legend loaded for it, in UTC. Any other future, or no such body, is refused.
+fn future_details(
+    rh: &RobinhoodAgentic,
+    item: &Subject,
+    now: i64,
+) -> Result<Vec<reference::details::Row>, String> {
+    let (item, front) = front_of(rh, Some(item))?;
+    let sessions = front
+        .sessions
+        .ok_or_else(|| crate::window::bodies::not_loaded(&front.contract))?;
+    Ok(vec![reference::details::Row {
+        symbol: item.key(),
+        item: item.to_string(),
+        knowable_utc: reference::knowable(None, None, now),
+        session_hours: Some(sessions),
+        session_time_zone: Some("UTC".into()),
+        ..Default::default()
+    }])
+}
+
+/// Each equity row of `raw` ([`parse`]'s) gains what the Legend instruments row riding under its `legend` states:
+/// `marginable` where its initial margin ratio is below 1, and `listed_date`.
+fn legend_instrument(rows: &mut [reference::instrument::Row], raw: &Value) {
+    for row in rows {
+        let Some(legend) = (raw["results"].as_array().into_iter().flatten())
+            .find(|r| r["symbol"] == row.symbol.as_str())
+            .map(|r| &r["legend"])
+            .filter(|legend| legend.is_object())
+        else {
+            continue;
+        };
+        row.marginable = px::from_json(&legend["margin_initial_ratio"])
+            .map(|ratio| ratio < rust_decimal::Decimal::ONE);
+        row.listed_date = legend["list_date"].as_str().and_then(|d| d.parse().ok());
+    }
+}
+
+/// The `instrument` row of the continuous future the window's chart holds: it trades as the dated contract the chart's
+/// symbol button shows, through its roll row's last date where Legend loaded one; its exchange the MIC of the page's
+/// dxLink spelling. Any other future, or the window not ready, is refused.
+fn front_contract(rh: &RobinhoodAgentic, ask: &Unit, now: i64) -> Result<Value, VendorError> {
+    let (item, front) = front_of(rh, ask.asked.as_ref()).map_err(VendorError::NoSource)?;
+    let shown = &front.contract;
     let contract = Subject::of_row(InstrumentClass::Future, shown.trim_start_matches('/'))
         .map_err(|why| VendorError::Vendor(format!("Robinhood Legend's {shown}: {why}")))?;
     Ok(json!({ "rows": [{
         "symbol": item.key(),
         "knowable_utc": now,
         "trades_as": contract.to_string(),
-        "until": null,
-        "raw": { "continuous": item.to_string(), "button": shown },
+        "until": front.until,
+        "raw": { "continuous": item.to_string(), "button": shown, "exchange": front.exchange },
     }] }))
 }
 
-/// The window's `instrument` rows in `raw` ([`front_contract`]'s), each the continuous it names; the hub states what
-/// each trades as off its native row.
+/// The window's `instrument` rows in `raw` ([`front_contract`]'s), each the continuous it names, a `future` on the
+/// exchange it states; the hub states what each trades as off its native row.
 fn front_rows(raw: &Value, seen: i64) -> Vec<reference::instrument::Row> {
     (raw["results"].as_array().into_iter().flatten())
-        .filter_map(|r| r["continuous"].as_str()?.parse::<Subject>().ok())
-        .map(|item| reference::instrument::Row {
+        .filter_map(|r| Some((r["continuous"].as_str()?.parse::<Subject>().ok()?, r)))
+        .map(|(item, r)| reference::instrument::Row {
             symbol: item.key(),
             item: item.to_string(),
             knowable_utc: reference::knowable(None, None, seen),
             class: Some(InstrumentClass::Future.wire().into()),
+            kind: Some("future".into()),
+            exchange: r["exchange"].as_str().map(str::to_string),
             ..Default::default()
         })
         .collect()
@@ -1475,7 +1641,19 @@ async fn raw(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Raw, VendorEr
                 };
                 single(market::SEARCH_FORMAT, Ok(DataCall::Search(call))).await
             }
-            (Instrument, Equity) => mcp::market::equity_tradability_raw(session, symbol).await,
+            // Legend's instruments row, where loaded, rides as the last page for `parse` to merge.
+            (Instrument, Equity) => {
+                let mut raw = mcp::market::equity_tradability_raw(session, symbol).await;
+                let legend = (rh.window.as_ref()).and_then(|w| w.equity_instrument(symbol).ok());
+                if let (Ok(raw), Some(row)) = (&mut raw, legend) {
+                    raw.request.push(json!({"method": "GET",
+                        "url": format!("https://api.robinhood.com{}", tap::INSTRUMENTS),
+                        "params": {"ids": row["id"]}}));
+                    raw.pages
+                        .push(Bytes::from(json!({ "results": [row] }).to_string()));
+                }
+                raw
+            }
             (Instrument, Crypto) => mcp::market::currency_pair_raw(session, symbol).await,
             (Earnings, Equity) if ask.asked.is_none() => {
                 let (from, to) = calendar_span(ask, now);
@@ -1613,7 +1791,18 @@ fn parse(format: &str, pages: &[Bytes], ask: &Unit, at_utc: i64) -> Result<Value
                 }
                 found
             } else {
-                market::decode_equity_tradability(&first(&frames)?, at_utc).map_err(words)?
+                let mut rows =
+                    market::decode_equity_tradability(&first(&frames)?, at_utc).map_err(words)?;
+                if let Some(legend) = frames.get(1) {
+                    for row in &mut rows {
+                        let symbol = row["symbol"].as_str().unwrap_or_default();
+                        if let Some(stated) = crate::window::bodies::instrument_row(legend, symbol)
+                        {
+                            row["raw"]["legend"] = stated.clone();
+                        }
+                    }
+                }
+                rows
             };
             frames.clear();
             rows
@@ -2114,6 +2303,66 @@ pub(crate) mod tests {
     /// A scan's columns, which a popular list's rows leave.
     pub(crate) const SCAN: &[&str] = &["name", "last", "change", "change_pct", "volume"];
     const PAIR: &[&str] = &["market_cap", "high_52w", "low_52w", "description"];
+    /// An equity's `instrument` columns off Legend's instruments body.
+    const LEGEND_INSTRUMENT: &[&str] = &["marginable", "listed_date"];
+
+    /// An equity's `get_equity_tradability` frame, then the instruments body Legend loaded with it riding as the last
+    /// page, read as one `instrument` answer: the Legend row fills `marginable` (initial margin below 1) and
+    /// `listed_date`; without it they stay null.
+    #[test]
+    fn instrument_bodies_fill_marginable_and_listed_date() {
+        let frame = json!({"result": {"structuredContent": {"data": {"results": [
+            {"symbol": "AAPL", "tradeable": true, "state": "active", "short_selling_tradability": "tradable",
+                "fractional_tradability": "tradable"},
+            {"symbol": "GME", "tradeable": true, "state": "active", "short_selling_tradability": "tradable",
+                "fractional_tradability": "tradable"},
+        ]}}}});
+        let legend = json!({"next": null, "previous": null, "results": [
+            {"id": "a", "symbol": "AAPL", "margin_initial_ratio": "0.5000", "list_date": "1990-01-02"},
+            {"id": "g", "symbol": "GME", "margin_initial_ratio": "1.0000", "list_date": "2002-02-13"},
+        ]});
+        let ask = Unit {
+            product: DataProduct::Instrument,
+            class: InstrumentClass::Equity,
+            asked: Some("equity:AAPL".parse().unwrap()),
+            from: None,
+            to: None,
+            limit: None,
+            words: std::collections::BTreeMap::new(),
+            refresh: false,
+        };
+        let typed = |pages: &[Bytes]| {
+            let body = parse(market::INSTRUMENT_FORMAT, pages, &ask, SEEN).unwrap();
+            let raw = &(FACTS.inputs)(DataProduct::Instrument, &body)[0];
+            match typed_rows(DataProduct::Instrument, raw, SEEN) {
+                plugin::Rows::Instrument(rows) => rows,
+                _ => Vec::new(),
+            }
+        };
+        let page = |v: &Value| Bytes::from(v.to_string());
+        let rows = typed(&[page(&frame), page(&legend)]);
+        assert_eq!(
+            rows.iter()
+                .map(|r| (
+                    r.symbol.as_str(),
+                    r.marginable,
+                    r.listed_date.map(|d| d.to_string())
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("AAPL", Some(true), Some("1990-01-02".to_string())),
+                ("GME", Some(false), Some("2002-02-13".to_string()))
+            ]
+        );
+        holds(InstrumentClass::Equity, DataProduct::Instrument, &rows);
+        let rows = typed(&[page(&frame)]);
+        holds_but(
+            InstrumentClass::Equity,
+            DataProduct::Instrument,
+            &rows,
+            LEGEND_INSTRUMENT,
+        );
+    }
 
     #[test]
     fn bars_intervals() {
@@ -3313,7 +3562,7 @@ pub(crate) mod tests {
         let rows = decode_equity_tradability(&tradability, SEEN).unwrap();
         let body = json!({"rows": rows});
         let rows = instrument_rows(&frames(DataProduct::Instrument, &body)[0], SEEN);
-        holds(equity, DataProduct::Instrument, &rows);
+        holds_but(equity, DataProduct::Instrument, &rows, LEGEND_INSTRUMENT);
         let pairs = json!({"results": [{"symbol": "XDC-USD", "asset_currency": {"code": "XDC"},
             "quote_currency": {"code": "USD"}, "tradability": "tradable", "halted": false,
             "halted_regions": [], "min_order_size": "1", "min_order_quantity_increment": "0.1",

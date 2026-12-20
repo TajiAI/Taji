@@ -645,6 +645,12 @@
           "cost": "free",
           "from": null,
           "history": "range",
+          "link": "robinhood-agentic"
+        },
+        {
+          "cost": "free",
+          "from": null,
+          "history": "range",
           "link": "massive"
         },
         {
@@ -706,6 +712,20 @@
           "total_return": false
         }
       ]
+    },
+    {
+      "extend": [
+        {
+          "cost": "free",
+          "from": null,
+          "history": "range",
+          "link": "robinhood-agentic"
+        }
+      ],
+      "from": null,
+      "granularity": null,
+      "product": "status",
+      "sources": []
     },
     {
       "extend": [

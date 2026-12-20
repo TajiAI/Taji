@@ -20,6 +20,7 @@
 //! and quote symbols on Taji's lists ([`Rows`]): what the page draws is served, what it cannot is refused, and the
 //! health note says why.
 
+pub(crate) mod bodies;
 pub(crate) mod cdp;
 pub(crate) mod chart;
 pub(crate) mod dxlink;
@@ -4465,7 +4466,13 @@ pub(crate) mod tests {
                 &"continuous:@MES".to_string()
             )]
         );
-        crate::source::tests::holds(InstrumentClass::Future, DataProduct::Instrument, &rows);
+        // The page subscribes no dxLink spelling of `/MES` here (`bodies`' tests do).
+        crate::source::tests::holds_but(
+            InstrumentClass::Future,
+            DataProduct::Instrument,
+            &rows,
+            &["exchange"],
+        );
         assert!(read(&es).await.is_err(), "another future");
         shared.stop();
         assert!(read(&mes).await.is_err(), "the window off");

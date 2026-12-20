@@ -23,9 +23,9 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | holdings | — / — / — | — / — / — | — / — / — | — / — / — | offered / — / — | — / — / — | — / — / — | — / — / — |
 | political_trades | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | search | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
-| statistics | sent / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | — / — / — |
+| statistics | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | — / — / — | — / — / — |
 | imbalance | — / — / — | — / — / — | sent / — / — | — / — / — | — / sent / — | — / sent / — | — / — / — | — / — / — |
-| status | — / sent / — | — / — / — | offered / offered / — | — / — / — | — / sent / — | offered / sent / sent | — / — / — | — / — / — |
+| status | — / sent / — | — / — / — | offered / offered / — | sent / — / — | — / sent / — | offered / sent / sent | — / — / — | — / — / — |
 | instrument | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
 | details | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
 
@@ -183,21 +183,21 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 
 ## equity statistics fields
 
-| Field | alpaca | tradestation | databento | massive | ibkr |
-|---|---|---|---|---|---|
-| open | — | — | filled | — | — |
-| close | — | — | filled | — | — |
-| auction_open | filled | — | — | — | — |
-| auction_close | filled | — | — | — | — |
-| hv | — | — | — | — | filled |
-| iv | — | — | — | — | filled |
-| fee_rate | — | — | — | — | filled |
-| high_52w | — | filled | — | — | filled |
-| low_52w | — | filled | — | — | filled |
-| call_volume | filled | — | — | — | filled |
-| put_volume | filled | — | — | — | filled |
-| call_oi | — | — | — | filled | filled |
-| put_oi | — | — | — | filled | filled |
+| Field | alpaca | tradestation | databento | robinhood-agentic | massive | ibkr |
+|---|---|---|---|---|---|---|
+| open | — | — | filled | — | — | — |
+| close | — | — | filled | — | — | — |
+| auction_open | filled | — | — | — | — | — |
+| auction_close | filled | — | — | — | — | — |
+| hv | — | — | — | — | — | filled |
+| iv | — | — | — | — | — | filled |
+| fee_rate | — | — | — | filled | — | filled |
+| high_52w | — | filled | — | — | — | filled |
+| low_52w | — | filled | — | — | — | filled |
+| call_volume | filled | — | — | — | — | filled |
+| put_volume | filled | — | — | — | — | filled |
+| call_oi | — | — | — | — | filled | filled |
+| put_oi | — | — | — | — | filled | filled |
 
 ## equity imbalance fields
 
@@ -213,13 +213,13 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 
 ## equity status fields
 
-| Field | alpaca | massive | ibkr |
-|---|---|---|---|
-| action | filled | filled | filled |
-| reason | filled | — | — |
-| is_trading | filled | filled | filled |
-| is_quoting | filled | — | — |
-| is_short_restricted | filled | — | — |
+| Field | alpaca | robinhood-agentic | massive | ibkr |
+|---|---|---|---|---|
+| action | filled | — | filled | filled |
+| reason | filled | — | — | — |
+| is_trading | filled | — | filled | filled |
+| is_quoting | filled | — | — | — |
+| is_short_restricted | filled | filled | — | — |
 
 ## equity instrument fields
 
@@ -237,9 +237,9 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | shortable | filled | — | filled | — | filled | filled | — |
 | easy_to_borrow | filled | — | — | — | filled | filled | — |
 | fractionable | filled | — | filled | — | — | — | — |
-| marginable | filled | — | — | — | — | — | — |
+| marginable | filled | — | filled | — | — | — | — |
 | halted | — | — | filled | — | — | — | — |
-| listed_date | — | — | — | filled | — | — | filled |
+| listed_date | — | — | filled | filled | — | — | filled |
 | delisted_date | — | — | — | filled | — | — | — |
 
 ## equity details fields
@@ -399,7 +399,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | statistics | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | — / — / — |
 | status | — / — / — | — / — / — | offered / offered / — | — / — / — | — / — / sent | — / — / — | — / — / — | — / — / — | — / — / — |
 | instrument | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
-| details | — / — / — | sent / — / — | — / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — |
+| details | — / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — |
 
 ## future bars fields
 
@@ -483,8 +483,8 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | Field | tradestation | databento | robinhood-agentic | massive | ibkr | schwab | yahoo | tradovate |
 |---|---|---|---|---|---|---|---|---|
 | class | filled | filled | filled | filled | filled | filled | filled | filled |
-| kind | filled | filled | — | filled | filled | filled | filled | filled |
-| exchange | filled | filled | — | filled | filled | — | filled | filled |
+| kind | filled | filled | filled | filled | filled | filled | filled | filled |
+| exchange | filled | filled | filled | filled | filled | — | filled | filled |
 | currency | filled | — | — | — | filled | — | filled | filled |
 | tick_size | filled | filled | — | filled | filled | — | — | filled |
 | multiplier | filled | filled | — | — | filled | — | — | filled |
@@ -498,26 +498,26 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 
 ## future details fields
 
-| Field | tradestation | massive | ibkr | yahoo | tradovate |
-|---|---|---|---|---|---|
-| name | filled | filled | filled | filled | — |
-| kind | filled | filled | filled | filled | filled |
-| exchange | filled | filled | filled | filled | filled |
-| currency | filled | — | filled | — | filled |
-| country | filled | — | — | — | — |
-| price_decimals | filled | — | — | filled | — |
-| price_fraction | filled | — | — | — | — |
-| session_hours | — | — | filled | — | filled |
-| session_liquid_hours | — | — | filled | — | — |
-| session_time_zone | — | — | filled | filled | filled |
-| expiry_date | filled | filled | filled | — | filled |
-| underlying | filled | — | — | — | — |
-| tradable | — | filled | — | — | — |
-| high_52w | filled | — | — | filled | — |
-| low_52w | filled | — | — | filled | — |
-| high_52w_date | filled | — | — | — | — |
-| low_52w_date | filled | — | — | — | — |
-| avg_volume_10d | — | — | — | filled | — |
+| Field | tradestation | robinhood-agentic | massive | ibkr | yahoo | tradovate |
+|---|---|---|---|---|---|---|
+| name | filled | — | filled | filled | filled | — |
+| kind | filled | — | filled | filled | filled | filled |
+| exchange | filled | — | filled | filled | filled | filled |
+| currency | filled | — | — | filled | — | filled |
+| country | filled | — | — | — | — | — |
+| price_decimals | filled | — | — | — | filled | — |
+| price_fraction | filled | — | — | — | — | — |
+| session_hours | — | filled | — | filled | — | filled |
+| session_liquid_hours | — | — | — | filled | — | — |
+| session_time_zone | — | filled | — | filled | filled | filled |
+| expiry_date | filled | — | filled | filled | — | filled |
+| underlying | filled | — | — | — | — | — |
+| tradable | — | — | filled | — | — | — |
+| high_52w | filled | — | — | — | filled | — |
+| low_52w | filled | — | — | — | filled | — |
+| high_52w_date | filled | — | — | — | — | — |
+| low_52w_date | filled | — | — | — | — | — |
+| avg_volume_10d | — | — | — | — | filled | — |
 
 ## option
 
