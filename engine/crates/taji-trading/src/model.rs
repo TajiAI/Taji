@@ -6501,8 +6501,7 @@ impl TradingModel {
                 format!("ALREADY {}", terminal_word(*state))
             }
         };
-        self.write().answers.insert(id, answer);
-        self.settle().await;
+        self.settle_answered(id, answer).await;
         match outcome {
             CancelOutcome::AlreadyTerminal(state) => {
                 self.failed(&node, &nothing_to_cancel(id, state));
@@ -7772,7 +7771,8 @@ impl TradingModel {
                     // `refused` first: a later pair's tranche is bound there.
                     self.hand_over(refused, restore_id);
                     self.hand_over(id, restore_id);
-                    self.said_lost(id, tail, &format!("{lost}; restored at {at}"));
+                    self.said_lost(id, tail, &format!("{lost}; restored at {at}"))
+                        .await;
                     return self
                         .answered(
                             restore_id,
@@ -7789,12 +7789,12 @@ impl TradingModel {
             Err(err) => {
                 self.hand_over(refused, restore_id);
                 let reason = format!("{lost}; the restore at {at} is unconfirmed: {err}");
-                self.said_lost(id, tail, &reason);
+                self.said_lost(id, tail, &reason).await;
                 return self.placed_unconfirmed(id, restore_id, reason, at).await;
             }
         };
         let reason = format!("{lost}; the restore at {at} was refused too: {again}; nothing rests");
-        self.said_lost(id, tail, &reason);
+        self.said_lost(id, tail, &reason).await;
         if kind.entry().is_none() {
             let symbol = symbol_of(&kind).unwrap_or_default();
             self.failed(
@@ -7810,7 +7810,9 @@ impl TradingModel {
 
     /// `words`, what became of `id` once a fallback cancelled it, as its row's
     /// answer and framed `failed` on `tail`.
-    fn said_lost(&self, id: Uuid, tail: &str, words: &str) {
+    async fn said_lost(&self, id: Uuid, tail: &str, words: &str) {
+        // After the refold that holds the fallback's cancel of `id`.
+        self.refold().await;
         self.write().answers.insert(id, words.to_string());
         self.failed(tail, words);
         self.changed(&format!("orders/{id}"));
@@ -11393,6 +11395,15 @@ impl TradingModel {
         }
     }
 
+    /// [`Self::settle`] with `answer` written for `id` between its refold and
+    /// its landing: no read sees it beside a row the refold has not moved, and
+    /// a landing's own word for `id` still wins.
+    async fn settle_answered(&self, id: Uuid, answer: String) {
+        self.refold().await;
+        self.write().answers.insert(id, answer);
+        self.land().await;
+    }
+
     /// [`Self::settle`] past its refold.
     async fn land(&self) {
         self.land_pending();
@@ -12258,15 +12269,13 @@ impl TradingModel {
                     };
                     let words = self.routed(intent_id, reason.clone());
                     self.place_framed(intent_id, &words);
-                    self.write()
-                        .answers
-                        .insert(intent_id, format!("REFUSED · {reason}"));
                     // A broker rejection (an auction cutoff, say) is journaled
                     // as a terminal but never folded synchronously: without a
                     // forced refresh, a reader of `changed` races the read
                     // model's own async fold and may find no node at all
-                    // rather than the answer just above.
-                    self.settle().await;
+                    // rather than this answer.
+                    self.settle_answered(intent_id, format!("REFUSED · {reason}"))
+                        .await;
                     // A gate refusal journals no order: it reads as an unsent
                     // one does, rather than 404.
                     if self
@@ -12285,8 +12294,7 @@ impl TradingModel {
                     Err(TradingError::Refused(reason))
                 }
                 None => {
-                    self.write().answers.insert(intent_id, word);
-                    self.settle().await;
+                    self.settle_answered(intent_id, word).await;
                     self.changed(&path);
                     Ok(intent_id)
                 }
@@ -12300,10 +12308,8 @@ impl TradingModel {
                 };
                 let routed = self.routed(intent_id, detail.clone());
                 log::warn!("{} {path}: unconfirmed: {routed}", self.account);
-                self.write()
-                    .answers
-                    .insert(intent_id, format!("UNCONFIRMED · {routed}"));
-                self.settle().await;
+                self.settle_answered(intent_id, format!("UNCONFIRMED · {routed}"))
+                    .await;
                 self.changed(&path);
                 Err(TradingError::AmbiguousSubmit { intent_id, detail })
             }
@@ -12318,12 +12324,10 @@ impl TradingModel {
         self.place_framed(intent_id, &words);
         // The `Failed` frame is transient; a client that missed it reads
         // the node, which would otherwise sit PENDING with no answer.
-        self.write()
-            .answers
-            .insert(intent_id, format!("FAILED · {err}"));
         // Whatever this attempt journaled, catch the read model up before
         // announcing it, as `landed` does for a refusal.
-        self.settle().await;
+        self.settle_answered(intent_id, format!("FAILED · {err}"))
+            .await;
         self.say_refused(&path, &words, "rejected", "rejected");
         self.changed(&path);
         Err(err)
@@ -22406,6 +22410,115 @@ mod tests {
             read(),
             (Some("REPRICED 199.00".to_string()), Some(d(19900, 2)))
         );
+    }
+
+    /// A cancel's receipt was written before the refold that ends the row, so
+    /// a read between them said CANCELLED beside a working order. Held at
+    /// that refold, the row says neither or both.
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_receipt_is_never_read_beside_a_working_row() {
+        use stadium::journal::Journal;
+        let dir = tempfile::tempdir().unwrap();
+        let (model, gate, id) = gated_limit(dir.path(), crate::arms::Refuses::HeldCancel).await;
+        let read = || {
+            let Some(Order::Placed(row)) = model.order(&id.to_string()) else {
+                panic!("{id} is a placed order")
+            };
+            (row.answer, row.state)
+        };
+        let held = async {
+            // On the paused clock each sleep ends once every task is parked:
+            // first the cancel at the gate, last behind the held refold.
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            let refolds = model.root.read_model().hold_refolds().await;
+            gate.open.add_permits(1);
+            while !(model.root.journal().events_since(ACCOUNT, None).await)
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e.kind, stadium::event::EventKind::OrderTerminated { .. }))
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            let (answer, state) = read();
+            assert!(
+                answer.as_deref() != Some("CANCELLED") || state == OrderState::Canceled,
+                "{answer:?} beside {state:?}"
+            );
+            drop(refolds);
+        };
+        let (cancelled, ()) = tokio::join!(model.cancel(id), held);
+        cancelled.expect("the cancel lands");
+        assert_eq!(
+            read(),
+            (Some("CANCELLED".to_string()), OrderState::Canceled)
+        );
+    }
+
+    /// A buy limit of AMD at 199 placed over `refuses`, its POST held at the
+    /// gate, then let through behind a held refold: the row never says an
+    /// answer starting `said` unless it reads `state`.
+    async fn place_receipt_waits_on_its_refold(
+        refuses: crate::arms::Refuses,
+        said: &str,
+        state: OrderState,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (gate, ops) = crate::arms::Refusing::gated(refuses);
+        let model = launch(dir.path(), &ops).await;
+        let id = taji_types::ids::mint("intent");
+        let read = || match model.order(&id.to_string()) {
+            Some(Order::Placed(row)) => (row.answer, Some(row.state)),
+            _ => (None, None),
+        };
+        let held = async {
+            // On the paused clock each sleep ends once every task is parked:
+            // first the POST at the gate, then the place behind the held refold.
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            let refolds = model.root.read_model().hold_refolds().await;
+            gate.open.add_permits(1);
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            let (answer, read) = read();
+            assert!(
+                !answer.as_deref().is_some_and(|a| a.starts_with(said)) || read == Some(state),
+                "{answer:?} beside {read:?}"
+            );
+            drop(refolds);
+        };
+        let placed = model.place_order(
+            limit("AMD", Side::Buy, 1, d(19900, 2)),
+            None,
+            Actor::Human,
+            false,
+            None,
+            id,
+        );
+        let _ = tokio::join!(placed, held);
+        let (answer, read) = read();
+        assert!(
+            answer.as_deref().is_some_and(|a| a.starts_with(said)) && read == Some(state),
+            "{answer:?} beside {read:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_place_receipt_is_never_read_beside_an_unacked_row() {
+        place_receipt_waits_on_its_refold(
+            crate::arms::Refuses::HeldPlace,
+            "PLACED",
+            OrderState::Acked,
+        )
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_place_refusal_is_never_read_beside_an_unrefused_row() {
+        place_receipt_waits_on_its_refold(
+            crate::arms::Refuses::HeldPlaceAt(d(19900, 2)),
+            "REFUSED",
+            OrderState::Rejected,
+        )
+        .await;
     }
 
     /// A filled 6E bracket over the gated double, its gate open, on IB's
