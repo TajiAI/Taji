@@ -419,6 +419,11 @@ impl Shared {
         locked(&self.stream).upgrade()
     }
 
+    /// Why the chart refuses `symbol`'s `product`, as the window's tap spells it.
+    pub(crate) fn why(&self, product: DataProduct, symbol: &str) -> Option<String> {
+        self.refusals.why(product, symbol)
+    }
+
     /// Whether the window streams: running and not down.
     pub(crate) fn ready(&self) -> bool {
         let task = locked(&self.task);

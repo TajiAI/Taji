@@ -12,7 +12,7 @@ use crate::mcp::calls::{
 use crate::mcp::poll::{RhPoller, Windows};
 use crate::mcp::{self, DataCall, McpError, McpSession};
 use crate::window::Shared;
-use crate::window::stream::WindowStream;
+use crate::window::stream::{HISTORY_WAIT, WindowStream};
 use bytes::Bytes;
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::EquitySession;
@@ -1065,8 +1065,8 @@ pub async fn raw_read(
 ) -> Option<Result<Raw, VendorError>> {
     use DataProduct::{Chains, Earnings, Fundamentals, Instrument, Screener, Search};
     use InstrumentClass::{Crypto, Equity, Index, Option as Opt};
-    if let Some(bars) = carried_bars(rh, ask) {
-        return Some(Ok(bars_raw(ask, &bars)));
+    if let Some(bars) = carried_bars(rh, ask).await {
+        return Some(bars.map(|bars| bars_raw(ask, &bars)));
     }
     let kept = matches!(
         (ask.product, ask.class),
@@ -1082,13 +1082,56 @@ pub async fn raw_read(
 }
 
 /// The 1m bars of a future or a pair the window's chart carries, clipped to `ask`'s range, as its deep series
-/// holds them; none where it carries no whole series of the asked symbol.
-fn carried_bars(rh: &RobinhoodAgentic, ask: &Unit) -> Option<Vec<OHLCV>> {
+/// holds them: at once where carried, else a bars need of the chart's under `class_capacity`, awaited for at most
+/// [`HISTORY_WAIT`] and refused then with the chart's cause; refused at once with its down sentence while the window
+/// is not ready. None with no window or for a symbol it cannot chart.
+async fn carried_bars(
+    rh: &RobinhoodAgentic,
+    ask: &Unit,
+) -> Option<Result<Vec<OHLCV>, VendorError>> {
     (ask.product == DataProduct::Bars
         && matches!(ask.class, InstrumentClass::Future | InstrumentClass::Crypto)
         && ask.words.get("timeframe").map(String::as_str) == Some("1m"))
     .then_some(())?;
-    window_stream(rh)?.history(ask.asked.as_ref()?, ask.from, ask.to)
+    let shared = rh.window.as_ref()?;
+    let window = window_stream(rh)?;
+    let item = ask.asked.as_ref()?;
+    let symbol = crate::window::stream::spell(item).ok()?;
+    let carried = window.history(item, ask.from, ask.to).is_some();
+    if !carried && !shared.ready() {
+        let down = shared.down().map(|down| down.reason);
+        return Some(Err(VendorError::NoSource(
+            down.unwrap_or_else(|| "Robinhood Legend is off".into()),
+        )));
+    }
+    let refused = |otherwise: String| {
+        VendorError::NoSource(shared.why(DataProduct::Bars, &symbol).unwrap_or(otherwise))
+    };
+    let shown = symbol.split(':').next().unwrap_or(&symbol);
+    let by = tokio::time::Instant::now() + HISTORY_WAIT;
+    let capacity = (FACTS.class_capacity.iter())
+        .find(|&&(class, product, _)| class == ask.class && product == DataProduct::Bars)
+        .map_or(usize::MAX, |&(_, _, n)| n);
+    if !carried && !window.need(&symbol, by, capacity) {
+        return Some(Err(refused(format!(
+            "Robinhood Legend's chart carries {capacity} {} at most",
+            if ask.class == InstrumentClass::Future {
+                "futures"
+            } else {
+                "pairs"
+            }
+        ))));
+    }
+    Some(
+        window
+            .history_by(item, ask.from, ask.to, by)
+            .await
+            .ok_or_else(|| {
+                refused(window.ended(item).unwrap_or_else(|| {
+                    format!("Robinhood Legend's chart did not load {shown}'s history in 15 s")
+                }))
+            }),
+    )
 }
 
 fn bars_raw(ask: &Unit, bars: &[OHLCV]) -> Raw {
@@ -2106,9 +2149,9 @@ pub(crate) mod tests {
         assert_eq!(scopes(3).await, [xnas], "the window's again");
     }
 
-    /// A pair's or a future's 1m bars ask is the window's deep series, clipped to its range; a bars ask the window
-    /// carries no whole series of, another interval or an equity's passes on.
-    #[tokio::test]
+    /// A pair's or a future's 1m bars ask is the window's deep series, clipped to its range; one it carries no whole
+    /// series of is refused once its wait ends; another interval or an equity's passes on.
+    #[tokio::test(start_paused = true)]
     async fn carried_one_minute_bars_are_answered_from_the_window() {
         let (shared, window, _dir) = seated_window();
         let rh = RobinhoodAgentic::with_window(shared);
@@ -2127,12 +2170,18 @@ pub(crate) mod tests {
         let pair = |tf, from, to| ask(InstrumentClass::Crypto, "crypto:BTC/USD", tf, from, to);
 
         assert!(
-            raw_read(&rh, &cx, &pair("1m", None, None)).await.is_none(),
+            matches!(
+                raw_read(&rh, &cx, &pair("1m", None, None)).await,
+                Some(Err(VendorError::NoSource(_)))
+            ),
             "none carried"
         );
         window.load(&[row("BTC/USD:CXBITS", 60_000, 0x04, 1.0)]);
         assert!(
-            raw_read(&rh, &cx, &pair("1m", None, None)).await.is_none(),
+            matches!(
+                raw_read(&rh, &cx, &pair("1m", None, None)).await,
+                Some(Err(VendorError::NoSource(_)))
+            ),
             "half a snapshot"
         );
         window.load(&[
@@ -2178,6 +2227,165 @@ pub(crate) mod tests {
         assert!(
             raw_read(&rh, &cx, &equity).await.is_none(),
             "an equity's path stays"
+        );
+    }
+
+    fn deep_row(symbol: &str, ms: i64, flags: u64, close: f64) -> Value {
+        json!({"close": close, "eventFlags": flags, "eventSymbol": format!("{symbol}{{=m,a=m}}"), "eventType": "Candle", "eventTime": 0, "high": close, "low": close, "open": close, "time": ms, "volume": 100.0, "sequence": 0})
+    }
+
+    fn mes_1m() -> Unit {
+        Unit {
+            product: DataProduct::Bars,
+            class: InstrumentClass::Future,
+            asked: Some("continuous:@MES".parse().unwrap()),
+            from: None,
+            to: None,
+            limit: None,
+            words: [("timeframe".to_string(), "1m".to_string())].into(),
+            refresh: false,
+        }
+    }
+
+    /// A history ask for `/MES`, which the chart does not carry, steers the chart, is answered from the deep store
+    /// once its snapshot ends, and the live hold that follows within 60 s finds it carried with no second steer.
+    #[tokio::test(start_paused = true)]
+    async fn a_history_ask_steers_and_the_live_hold_after_finds_it_carried() {
+        use std::time::Duration;
+
+        use taji_plugin::vendor::types::Timeframe;
+        use tokio::time::sleep;
+
+        use crate::window::chart::{Chart, Steer};
+
+        let (shared, window, _dir) = seated_window();
+        crate::window::stream::tests::signed_in(&shared, true);
+        let rh = RobinhoodAgentic::with_window(shared);
+        let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
+        let ask = mes_1m();
+        let mut chart = Chart::default();
+        let mut steers = Vec::new();
+
+        let (answer, ()) = tokio::join!(raw_read(&rh, &cx, &ask), async {
+            sleep(Duration::from_secs(1)).await;
+            steers.extend(chart.want(&window.chart_holds(), 1_000));
+            window.load(&[
+                deep_row("/MES", 60_000, 0x04, 5.0),
+                deep_row("/MES", 120_000, 0x08, 6.0),
+            ]);
+        });
+        let raw = answer.expect("the window's").expect("answered");
+        let body = parse(raw.format, &raw.pages, &ask, 0).unwrap();
+        assert_eq!(
+            body["rows"].as_array().unwrap().len(),
+            2,
+            "the deep store's"
+        );
+        assert_eq!(steers, [Steer::Main("/MES".into())], "the ask steers");
+
+        sleep(Duration::from_secs(30)).await;
+        let item = ask.asked.clone().unwrap();
+        let mut live = (window
+            .subscribe_bars(&item, Timeframe::OneMinute, None)
+            .await)
+            .unwrap();
+        steers.extend(chart.want(&window.chart_holds(), 31_000));
+        sleep(Duration::from_secs(60)).await;
+        steers.extend(chart.want(&window.chart_holds(), 91_000));
+        assert_eq!(steers, [Steer::Main("/MES".into())], "no second steer");
+        assert_eq!(chart.main(), Some("/MES"));
+        window.deliver(vec![deep_row("/MES", 180_000, 0, 7.0)]);
+        assert!(live.try_recv().is_ok(), "the live hold streams");
+
+        drop(live);
+        assert!(
+            window.chart_holds().bars.is_empty(),
+            "the need lapses 60 s after its answer"
+        );
+    }
+
+    /// A history ask the chart does not load within 15 s is refused with the chart's cause and its need lapses; one
+    /// past the class's capacity is refused at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_history_ask_unanswered_in_15_s_is_refused_with_the_charts_cause() {
+        use std::time::Duration;
+
+        use taji_plugin::vendor::types::Timeframe;
+        use tokio::time::Instant;
+
+        use crate::window::chart::{Chart, ChartHolds};
+
+        let launch = Arc::new(crate::window::stream::tests::Unanswered::default());
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, refusals) = crate::window::stream::tests::shared_refusing(&launch, dir.path());
+        let window = Arc::new(WindowStream::window(shared.end()));
+        shared.seat(&window);
+        crate::window::stream::tests::signed_in(&shared, true);
+        let rh = RobinhoodAgentic::with_window(shared);
+        let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
+
+        let mut chart = Chart::default();
+        let mut holds = ChartHolds::default();
+        holds.future_quotes.insert("/MNQ".into());
+        chart.want(&holds, 0);
+        for i in 1..=9 {
+            holds.bars.insert(format!("/C{i}"));
+            chart.want(&holds, 1_000);
+        }
+        refusals.chart(chart.refused());
+        let cause = "Robinhood Legend's chart is showing /MNQ for another pane";
+
+        let asked = Instant::now();
+        let refused = raw_read(&rh, &cx, &mes_1m()).await.expect("the window's");
+        assert!(
+            matches!(&refused, Err(VendorError::NoSource(why)) if why == cause),
+            "{refused:?}"
+        );
+        assert_eq!(asked.elapsed(), Duration::from_secs(15));
+        assert!(window.chart_holds().bars.is_empty(), "its need lapses");
+
+        let mnq = "continuous:@MNQ".parse().unwrap();
+        let _live = (window
+            .subscribe_bars(&mnq, Timeframe::OneMinute, None)
+            .await)
+            .unwrap();
+        let asked = Instant::now();
+        let refused = raw_read(&rh, &cx, &mes_1m()).await.expect("the window's");
+        assert!(
+            matches!(&refused, Err(VendorError::NoSource(why)) if why == cause),
+            "{refused:?}"
+        );
+        assert_eq!(asked.elapsed(), Duration::ZERO, "past capacity, at once");
+        assert_eq!(window.chart_holds().bars, ["/MNQ".to_string()].into());
+    }
+
+    /// A window not ready refuses an uncarried `/MES` 1m history ask at once with its down sentence, needing nothing;
+    /// a whole series it still holds is answered.
+    #[tokio::test(start_paused = true)]
+    async fn a_down_window_refuses_a_history_ask_at_once() {
+        use tokio::time::Instant;
+
+        let (shared, window, _dir) = seated_window();
+        crate::window::stream::tests::signed_in(&shared, false);
+        let rh = RobinhoodAgentic::with_window(shared);
+        let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
+
+        let asked = Instant::now();
+        let refused = raw_read(&rh, &cx, &mes_1m()).await.expect("the window's");
+        assert_eq!(asked.elapsed(), std::time::Duration::ZERO, "at once");
+        assert!(
+            matches!(&refused, Err(VendorError::NoSource(why)) if why == "Sign in to Robinhood in Taji's Chrome window"),
+            "{refused:?}"
+        );
+        assert!(window.chart_holds().bars.is_empty(), "no need");
+
+        window.load(&[
+            deep_row("/MES", 60_000, 0x04, 5.0),
+            deep_row("/MES", 120_000, 0x08, 6.0),
+        ]);
+        assert!(
+            matches!(raw_read(&rh, &cx, &mes_1m()).await, Some(Ok(_))),
+            "carried"
         );
     }
 

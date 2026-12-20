@@ -21,10 +21,13 @@
 //!
 //! Its deep store ([`WindowStream::load`], [`WindowStream::extend`]) keeps each 1m series the page carries, held or
 //! not: the snapshot a reload sends and the live rows after it, [`DEEP_ROWS`] at most, which
-//! [`WindowStream::history`] answers a range of once the snapshot is whole.
+//! [`WindowStream::history`] answers a range of once the snapshot is whole. A history ask the store cannot answer yet
+//! is a bars need ([`WindowStream::need`]) the chart carries like a bars hold, kept [`HISTORY_KEPT`] past its answer
+//! so the live stream that follows finds it carried.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use rust_decimal::Decimal;
 use serde_json::Value;
@@ -36,7 +39,8 @@ use taji_plugin::vendor::brokerage::{
 };
 use taji_plugin::vendor::types::{BarSnapshot, OHLCV, Timeframe};
 use taji_plugin::vendor::{TickEvent, ticks};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{Notify, broadcast, mpsc};
+use tokio::time::Instant;
 
 use super::chart::ChartHolds;
 use super::dxlink::{self, Book, OrderRow, Print, book};
@@ -47,6 +51,12 @@ const DEPTH: usize = 1024;
 
 /// The 1m rows kept of one carried series: a reload's deep snapshot is about 8,000.
 pub(crate) const DEEP_ROWS: usize = 8_000;
+
+/// How long a history ask awaits the store.
+pub(crate) const HISTORY_WAIT: Duration = Duration::from_secs(15);
+
+/// How long a history need stays held after its answer.
+pub(crate) const HISTORY_KEPT: Duration = Duration::from_secs(60);
 
 type BoxFut<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, BrokerageError>> + Send + 'a>>;
@@ -206,6 +216,10 @@ struct Inner {
     ordered: Mutex<BTreeSet<String>>,
     /// Each carried symbol's deep 1m series, as the window's tap spells it.
     deep: Mutex<HashMap<String, Series>>,
+    /// Each history ask's bars need, as the window's tap spells it, held until the instant.
+    needs: Mutex<HashMap<String, Instant>>,
+    /// Told when a deep snapshot ends.
+    loaded: Notify,
 }
 
 /// The window's live bars.
@@ -304,6 +318,8 @@ impl WindowStream {
             books: Mutex::default(),
             ordered: Mutex::default(),
             deep: Mutex::default(),
+            needs: Mutex::default(),
+            loaded: Notify::new(),
         })
     }
 
@@ -518,6 +534,12 @@ impl WindowStream {
                 .collect(),
             ..ChartHolds::default()
         };
+        let now = Instant::now();
+        (holds.bars).extend(
+            (locked(&self.0.needs).iter())
+                .filter(|(_, until)| **until > now)
+                .map(|(symbol, _)| symbol.clone()),
+        );
         for t in (locked(&self.0.ticks).values()).filter(|t| t.class == InstrumentClass::Future) {
             if t.quotes.receiver_count() > 0 {
                 holds.future_quotes.insert(t.spelled.clone());
@@ -549,6 +571,7 @@ impl WindowStream {
     /// that ends it makes the series whole.
     pub(crate) fn load(&self, rows: &[Value]) {
         let mut deep = locked(&self.0.deep);
+        let mut ended = false;
         for row in rows {
             let Some((symbol, bar)) = dxlink::candle(row) else {
                 continue;
@@ -563,7 +586,12 @@ impl WindowStream {
             }
             if flags.ends() {
                 series.whole = true;
+                ended = true;
             }
+        }
+        drop(deep);
+        if ended {
+            self.0.loaded.notify_waiters();
         }
     }
 
@@ -597,6 +625,56 @@ impl WindowStream {
         let series = deep.get(&symbol).filter(|series| series.whole)?;
         let range = (from.unwrap_or(i64::MIN))..(to.unwrap_or(i64::MAX));
         Some(series.bars.range(range).map(|(_, bar)| *bar).collect())
+    }
+
+    /// `symbol`, as the window's tap spells it, a bars need until `until` (or later, if already), the window woken
+    /// for a new one; `false`, and no need, where `capacity` symbols of its class are already held or needed.
+    pub(crate) fn need(&self, symbol: &str, until: Instant, capacity: usize) -> bool {
+        let now = Instant::now();
+        let mut needs = locked(&self.0.needs);
+        needs.retain(|_, held| *held > now);
+        if !needs.contains_key(symbol) {
+            let future = symbol.starts_with('/');
+            let subs = locked(&self.0.subs);
+            let carried: BTreeSet<&str> = (subs.iter())
+                .filter(|(_, h)| h.tx.receiver_count() > 0)
+                .map(|(s, _)| s.as_str())
+                .chain(needs.keys().map(String::as_str))
+                .filter(|s| s.starts_with('/') == future && s.contains('/'))
+                .collect();
+            if !carried.contains(symbol) && carried.len() >= capacity {
+                return false;
+            }
+            drop(subs);
+            let _ = self.0.end.orders.send(Control);
+        }
+        let held = needs.entry(symbol.to_string()).or_insert(until);
+        *held = (*held).max(until);
+        true
+    }
+
+    /// `item`'s carried 1m bars as [`WindowStream::history`] answers them, awaited until `by`, its need then kept
+    /// [`HISTORY_KEPT`]; `None` once `by` passes first.
+    pub(crate) async fn history_by(
+        &self,
+        item: &Subject,
+        from: Option<i64>,
+        to: Option<i64>,
+        by: Instant,
+    ) -> Option<Vec<OHLCV>> {
+        loop {
+            let loaded = self.0.loaded.notified();
+            tokio::pin!(loaded);
+            // Enabled before the read, so a snapshot ending between the two still wakes it.
+            loaded.as_mut().enable();
+            if let Some(bars) = self.history(item, from, to) {
+                if let Ok(symbol) = spell(item) {
+                    self.need(&symbol, Instant::now() + HISTORY_KEPT, usize::MAX);
+                }
+                return Some(bars);
+            }
+            tokio::time::timeout_at(by, loaded).await.ok()?;
+        }
     }
 
     /// The window's live 1m `Candle` rows to their bars consumers: a row as its forming bar unless older than the

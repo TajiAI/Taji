@@ -267,6 +267,35 @@ pub(crate) fn shared(launch: &Arc<Unanswered>, dir: &std::path::Path) -> Arc<Sha
     Arc::new(Shared::new(sidecar, dir.join("robinhood-window")))
 }
 
+/// As [`shared`], its refusals its own.
+pub(crate) fn shared_refusing(
+    launch: &Arc<Unanswered>,
+    dir: &std::path::Path,
+) -> (Arc<Shared>, &'static crate::window::refusals::Refusals) {
+    let refusals: &'static crate::window::refusals::Refusals = Box::leak(Box::default());
+    let sidecar = taji_plugin::launch::Sidecar::new("window", launch.clone());
+    let shared = Shared {
+        refusals,
+        ..Shared::new(sidecar, dir.join("robinhood-window"))
+    };
+    (Arc::new(shared), refusals)
+}
+
+/// `shared` running on a task that never steps, ready when `signed_in`, else down signed out.
+pub(crate) fn signed_in(shared: &Arc<Shared>, signed_in: bool) {
+    shared.start(
+        |_| tokio::spawn(std::future::pending::<()>()).abort_handle(),
+        || {},
+        |_| {},
+    );
+    let health = if signed_in {
+        super::super::Health::Ready
+    } else {
+        super::super::Health::SignedOut
+    };
+    shared.set(health);
+}
+
 fn trade(kind: &str, symbol: &str, time_ms: i64, price: f64, day_volume: f64) -> Value {
     json!({"dayVolume": day_volume, "price": price, "time": time_ms, "eventSymbol": symbol, "eventType": kind})
 }
