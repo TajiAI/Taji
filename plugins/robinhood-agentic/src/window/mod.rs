@@ -2,8 +2,8 @@
 //! `<state dir>/robinhood-window/profile`, from [`Shared::start`] to [`Shared::stop`]: while the hub reads the
 //! provider. It waits for the user's own sign-in, turns the tap
 //! on, brings Taji's Legend layout and its one 1m chart to the front, adds the layout's two watchlist widgets after the
-//! chart, each on one of Taji's lists, then its option chain (unlinked, strikes All, IV shown) unless the layout lists
-//! one, else unlinks the one shown, puts Level 2 on that chart through the MCP and reloads once (twice at most, then a
+//! chart, each on one of Taji's lists, then its option chain (unlinked, strikes All, IV shown) and its asset insights
+//! widget (unlinked) unless the layout lists each, else unlinks the one shown, puts Level 2 on that chart through the MCP and reloads once (twice at most, then a
 //! health note, depth off the window), steers that chart's main and comparisons as [`chart::Chart`] chooses off what the
 //! seated stream holds, and hands the page's live rows to that stream. Every state but ready sets `down`, which the
 //! option's state reports, and lapses the stream; each change of ready is told to the source, which seats its plan. Hidden while
@@ -624,6 +624,11 @@ fn taji_layout(dir: &Path, layouts: &[Layout]) -> Result<Option<Layout>, Health>
     Ok(Some(named.clone()))
 }
 
+/// The `widget_type`s the layout build counts.
+const WATCHLIST: &str = "WATCHLIST";
+const CHAIN: &str = "OPTION_CHAIN";
+const SNAPSHOT: &str = "SNAPSHOT";
+
 /// Taji's layout's name, which one found by its id under another is renamed to.
 const TAJI: &str = "Taji";
 
@@ -638,14 +643,9 @@ struct Layout {
 }
 
 impl Layout {
-    fn watchlists(&self) -> usize {
-        (self.widgets.iter())
-            .filter(|(_, kind)| kind == "WATCHLIST")
-            .count()
-    }
-
-    fn chain(&self) -> bool {
-        self.widgets.iter().any(|(_, kind)| kind == "OPTION_CHAIN")
+    /// How many widgets of `kind` (`WATCHLIST`, `OPTION_CHAIN`, `SNAPSHOT`, …) it holds.
+    fn count(&self, kind: &str) -> usize {
+        self.widgets.iter().filter(|(_, k)| k == kind).count()
     }
 
     /// Its one chart's id; `None` with none or more than one.
@@ -1540,13 +1540,28 @@ async fn flow(
     drop(mcp);
     shared.no_level_two.store(!has, Ordering::SeqCst);
     let listed = layouts.iter().find(|l| l.id == taji);
-    let held = listed.map_or(0, Layout::watchlists);
+    let held = listed.map_or(0, |l| l.count(WATCHLIST));
     let mounted = watchlists(shared, life, &p, held, rows).await?;
     let nodes = p.nodes().await?;
-    let add = !listed.is_some_and(Layout::chain) && legend::chain_scope(&nodes).is_none();
+    let add = !listed.is_some_and(|l| l.count(CHAIN) > 0) && legend::chain_scope(&nodes).is_none();
     if add || legend::chain_linked(&nodes) {
         life.visible().await?;
-        chain(&p, add, nodes).await?;
+        let done = match add {
+            true => p.add_chain().await,
+            false => p.chain_unlinked(nodes).await.map(drop),
+        };
+        built("option chain", add, done)?;
+    }
+    let nodes = p.nodes().await?;
+    let add =
+        !listed.is_some_and(|l| l.count(SNAPSHOT) > 0) && legend::snapshot_scope(&nodes).is_none();
+    if add || legend::snapshot_linked(&nodes) {
+        life.visible().await?;
+        let done = match add {
+            true => p.add_snapshot().await,
+            false => p.snapshot_unlinked(nodes).await.map(drop),
+        };
+        built("asset insights widget", add, done)?;
     }
     rows.loaded(mounted, life.t0);
     shared.set(Health::Ready);
@@ -1817,17 +1832,13 @@ async fn pick_unmade(
     Ok(picked)
 }
 
-/// Taji's option chain after the watchlists (E19's order), `add`ed unlinked with its strikes All and its IV shown, else
-/// the one shown unlinked; a miss leaves it to the next run, the chart streaming meanwhile.
-async fn chain(p: &Page<'_>, add: bool, nodes: Vec<legend::Node>) -> Result<(), CdpError> {
-    let done = match add {
-        true => p.add_chain().await,
-        false => p.chain_unlinked(nodes).await.map(drop),
-    };
+/// Taji's `what` widget, `add`ed unlinked or else the one shown unlinked: a miss leaves it to the next run, the chart
+/// streaming meanwhile.
+fn built(what: &str, add: bool, done: Result<(), Miss>) -> Result<(), CdpError> {
     match done {
-        Ok(()) => log::info!("robinhood: Taji's option chain is set (added: {add})"),
+        Ok(()) => log::info!("robinhood: Taji's {what} is set (added: {add})"),
         Err(Miss::Cdp(e)) => return Err(e),
-        Err(m) => log::warn!("robinhood: Taji's option chain was not set (added: {add}): {m:?}"),
+        Err(m) => log::warn!("robinhood: Taji's {what} was not set (added: {add}): {m:?}"),
     }
     Ok(())
 }
@@ -2469,6 +2480,8 @@ pub(crate) mod tests {
         linger: Arc<Mutex<Duration>>,
         /// A navigation to a layout does not land.
         pinned: Arc<AtomicBool>,
+        /// What the page shows and answers when its widgets matter, in place of the one chart on `symbol`.
+        look: Arc<Mutex<Option<legend::tests::Look>>>,
     }
 
     /// Where macOS leaves a window parked off every screen.
@@ -2504,6 +2517,7 @@ pub(crate) mod tests {
             let product = self.product.clone();
             let linger = self.linger.clone();
             let pinned = self.pinned.clone();
+            let look = self.look.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(program_in).lines();
                 let mut asked = false;
@@ -2556,7 +2570,11 @@ pub(crate) mod tests {
                                 *dialog = None;
                             }
                             let window_state = if normal { "normal" } else { state.as_str() };
-                            let result = match m["method"].as_str().unwrap() {
+                            let method = m["method"].as_str().unwrap();
+                            let seen = look.lock().unwrap().as_ref().and_then(|look| {
+                                look.answer(method, &m["params"], &sent.lock().unwrap())
+                            });
+                            let result = match method {
                                 "Browser.getWindowBounds" => {
                                     let (left, top) = *at.lock().unwrap();
                                     json!({"bounds": {"windowState": window_state, "left": left, "top": top}})
@@ -2594,7 +2612,7 @@ pub(crate) mod tests {
                                 "DOM.getNodeForLocation" => json!({"backendNodeId": 1000}),
                                 _ => json!({}),
                             };
-                            json!({"id": m["id"], "result": result})
+                            json!({"id": m["id"], "result": seen.unwrap_or(result)})
                         }
                     };
                     let line = format!("{reply}\n");
@@ -2686,6 +2704,7 @@ pub(crate) mod tests {
             widgets: vec![
                 ("chart-1".into(), "CHART".into()),
                 ("chain-1".into(), "OPTION_CHAIN".into()),
+                ("snap-1".into(), "SNAPSHOT".into()),
             ],
         }
     }
@@ -3524,6 +3543,87 @@ pub(crate) mod tests {
         assert!(
             chrome.of("Input.dispatchMouseEvent").is_empty(),
             "no interval menu, no rename"
+        );
+    }
+
+    /// The link button's name unlinked, and the menu item that unlinks.
+    const UNLINKED: &str = "Secondary Foreground";
+    const UNLINK: &str = "Secondary Foreground Unlinked";
+
+    /// A page on Taji's layout, which the MCP lists with its chart and `kinds`, shown as `look` until ready: the
+    /// backend nodes pressed, in order.
+    async fn built_on(kinds: &[&str], look: legend::tests::Look) -> (Arc<Shared>, Vec<Value>) {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.look.lock().unwrap() = Some(look);
+        let (shared, _dir) = rig(&chrome);
+        let widgets = std::iter::once("CHART").chain(kinds.iter().copied());
+        let widgets = (widgets.enumerate())
+            .map(|(i, kind)| (format!("w{i}"), kind.to_string()))
+            .collect();
+        faked(
+            &shared,
+            Some(vec![Layout {
+                widgets,
+                ..tajis(TAJI)
+            }]),
+        );
+        to_ready(&chrome).await;
+        let pressed = (chrome.of("DOM.getBoxModel").iter())
+            .map(|(p, _)| p["backendNodeId"].clone())
+            .collect();
+        (shared, pressed)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_empty_layout_is_built_with_the_chain_then_the_asset_insights_widget() {
+        let look = legend::tests::chain_build().then(9, legend::tests::snapshot_build());
+        let (shared, pressed) = built_on(&[], look).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        // The chain's build, then Add Widgets, the asset insights entry, its link button, the unlink item.
+        let ids = [5, 6, 40, 9, 43, 63, 64, 42, 70, 5, 7, 80, 9];
+        assert_eq!(pressed, ids.map(Value::from));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_asset_insights_widget_the_layout_lists_adds_none() {
+        let look = legend::tests::Look::of(|_| legend::tests::snapshotted(Some(UNLINKED)));
+        let (shared, pressed) = built_on(&[CHAIN, SNAPSHOT], look).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        assert!(pressed.is_empty(), "{pressed:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_linked_asset_insights_widget_is_unlinked() {
+        use legend::tests::{node, snapshotted};
+        let look = legend::tests::Look::of(|sent| {
+            let presses = (sent.iter())
+                .filter(|m| m["params"]["type"] == "mousePressed")
+                .count();
+            let mut ns = snapshotted(Some(if presses < 2 { "Green" } else { UNLINKED }));
+            if presses == 1 {
+                ns.push(node("menuitem", UNLINK, 9));
+            }
+            ns
+        });
+        let (shared, pressed) = built_on(&[CHAIN, SNAPSHOT], look).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        assert_eq!(
+            pressed,
+            [80, 9].map(Value::from),
+            "its link button, then the item"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_asset_insights_widget_that_is_not_added_still_reaches_ready() {
+        let look =
+            legend::tests::Look::of(|_| legend::tests::chained(true, UNLINKED, "3D Mon Dec 21"));
+        let (shared, pressed) = built_on(&[CHAIN], look).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        assert_eq!(
+            pressed,
+            [5].map(Value::from),
+            "Add Widgets, whose entry never shows"
         );
     }
 
@@ -4572,14 +4672,15 @@ pub(crate) mod tests {
         ])))
         .unwrap();
         assert_eq!(read[1].id, LAYOUT_ID);
-        assert_eq!((read[0].watchlists(), read[1].watchlists()), (2, 1));
+        assert_eq!((read[0].count(WATCHLIST), read[1].count(WATCHLIST)), (2, 1));
+        assert_eq!(read[1].count("CHART"), 1);
         assert_eq!((read[0].chart(), read[1].chart()), (None, Some("chart-1")));
-        assert!(!read[1].chain());
+        assert_eq!(read[1].count(CHAIN), 0);
         let chained = Layout {
             widgets: vec![("c".into(), "OPTION_CHAIN".into())],
             ..read[1].clone()
         };
-        assert!(chained.chain(), "a listed chain is not added again");
+        assert_eq!(chained.count(CHAIN), 1);
         let two = Layout {
             widgets: vec![("a".into(), "CHART".into()), ("b".into(), "CHART".into())],
             ..read[1].clone()

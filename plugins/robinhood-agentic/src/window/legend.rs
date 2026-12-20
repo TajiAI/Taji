@@ -312,6 +312,11 @@ pub(crate) fn chain_linked(nodes: &[Node]) -> bool {
     chain_link(nodes).is_some_and(|l| l.name != UNLINKED)
 }
 
+/// Whether the one asset insights widget shows a link colour other than unlinked.
+pub(crate) fn snapshot_linked(nodes: &[Node]) -> bool {
+    snapshot_link(nodes).is_some_and(|l| l.name != UNLINKED)
+}
+
 /// Whether a watchlist widget on the page shows the list named `list`: its chooser button reads the name.
 pub(crate) fn shows_list(nodes: &[Node], list: &str) -> bool {
     nodes.iter().any(|n| n.role == "button" && n.name == list)
@@ -1046,12 +1051,14 @@ impl Page<'_> {
             .await
     }
 
+    /// The tree once the one asset insights widget is unlinked, `ns` the tree now.
+    pub(crate) async fn snapshot_unlinked(&self, ns: Vec<Node>) -> Result<Vec<Node>, Miss> {
+        self.unlink(ns, snapshot_link, SNAPSHOT_LINK, SNAPSHOT_UNLINKED)
+            .await
+    }
+
     /// Adds Taji's asset insights widget through Add Widgets, done once one shows ([`snapshot_scope`]); then unlinked,
     /// as it opens in a link group (RH6 Exp 2). Escape and a miss otherwise.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "RH6 T5's layout build calls it")
-    )]
     pub(crate) async fn add_snapshot(&self) -> Result<(), Miss> {
         self.add_widget(ADD_SNAPSHOT).await?;
         let ns = (self.or_escape(self.until(
@@ -1060,9 +1067,7 @@ impl Page<'_> {
             Duration::from_secs(10),
         )))
         .await?;
-        self.unlink(ns, snapshot_link, SNAPSHOT_LINK, SNAPSHOT_UNLINKED)
-            .await
-            .map(drop)
+        self.snapshot_unlinked(ns).await.map(drop)
     }
 
     /// Puts `list` back in the watchlist widget that fell off it: its list chooser ([`fallen`], `lists` the account's
@@ -1359,6 +1364,49 @@ pub(crate) mod tests {
         }
     }
 
+    impl Look {
+        /// The page's answer to `method`, given every message sent so far; `None` for a method it does not read.
+        pub(crate) fn answer(&self, method: &str, p: &Value, sent: &[Value]) -> Option<Value> {
+            Some(match method {
+                "Accessibility.getFullAXTree" => tree(&(self.tree)(sent)),
+                "DOM.getBoxModel" => json!({"model": {"border": [10, 20, 30, 20, 30, 40, 10, 40]}}),
+                "Page.getLayoutMetrics" => json!({"cssVisualViewport": self.viewport}),
+                "DOM.describeNode" => {
+                    let child = if p["backendNodeId"] == TIP {
+                        TIP_INNER
+                    } else {
+                        INNER
+                    };
+                    json!({"node": {"backendNodeId": p["backendNodeId"],
+                        "children": [{"backendNodeId": child}]}})
+                }
+                "DOM.getNodeForLocation" => json!({"backendNodeId": (self.hit)(sent)}),
+                _ => return None,
+            })
+        }
+
+        /// This page for the first `presses` mouse presses, then `next`, which sees only what is sent after them.
+        pub(crate) fn then(self, presses: usize, next: Look) -> Look {
+            let pressed = |m: &Value| m["params"]["type"] == "mousePressed";
+            let after = move |sent: &[Value]| {
+                let mut n = 0;
+                (sent.iter().position(|m| {
+                    n += usize::from(pressed(m));
+                    n == presses
+                }))
+                .map(|i| i + 1)
+            };
+            let (first, second) = (self.tree, next.tree);
+            Look {
+                tree: Box::new(move |sent| match after(sent) {
+                    Some(i) => second(&sent[i..]),
+                    None => first(sent),
+                }),
+                ..self
+            }
+        }
+    }
+
     pub(crate) type Log = Arc<Mutex<Vec<(Instant, Value)>>>;
 
     /// A client with session `S1`, on a peer answering by method; the log holds what was sent after the session.
@@ -1380,28 +1428,7 @@ pub(crate) mod tests {
                         let mut l = seen.lock().unwrap();
                         l.push((Instant::now(), m.clone()));
                         let sent: Vec<Value> = l.iter().map(|(_, v)| v.clone()).collect();
-                        match method {
-                            "Accessibility.getFullAXTree" => tree(&(look.tree)(&sent)),
-                            "DOM.getBoxModel" => {
-                                json!({"model": {"border": [10, 20, 30, 20, 30, 40, 10, 40]}})
-                            }
-                            "Page.getLayoutMetrics" => {
-                                json!({"cssVisualViewport": look.viewport})
-                            }
-                            "DOM.describeNode" => {
-                                let child = if p["backendNodeId"] == TIP {
-                                    TIP_INNER
-                                } else {
-                                    INNER
-                                };
-                                json!({"node": {"backendNodeId": p["backendNodeId"],
-                                "children": [{"backendNodeId": child}]}})
-                            }
-                            "DOM.getNodeForLocation" => {
-                                json!({"backendNodeId": (look.hit)(&sent)})
-                            }
-                            _ => json!({}),
-                        }
+                        look.answer(method, p, &sent).unwrap_or_else(|| json!({}))
                     }
                 };
                 tx.send(json!({"id": m["id"], "result": result}).to_string())
@@ -2249,7 +2276,7 @@ pub(crate) mod tests {
     /// A page with Taji's chart, a watchlist holding its own `Settings` and `Green` link, and, once `chain`, the chain
     /// as the real page nests it: the link and symbol buttons in a header, the filter and `Settings` one node
     /// further in, the body (an expiry reading `expiry`, a Bid cell, `Trade`) a subtree beside the header.
-    fn chained(chain: bool, link: &str, expiry: &str) -> Vec<Node> {
+    pub(crate) fn chained(chain: bool, link: &str, expiry: &str) -> Vec<Node> {
         let mut ns = within(&["root", "chart"], chart(UNLINKED, "SPY"));
         ns.push(node("button", ADD_WIDGETS, 5));
         ns.extend(within(
@@ -2305,7 +2332,7 @@ pub(crate) mod tests {
 
     /// The page through a chain's build, by presses so far: Add Widgets, its chain entry, the chain's link button,
     /// `Secondary Foreground Unlinked`, the filter, the strikes' `All`, `Done`, the chain's `Settings`, the IV toggle.
-    fn chain_build() -> Look {
+    pub(crate) fn chain_build() -> Look {
         Look::of(|sent| {
             let presses = (sent.iter())
                 .filter(|m| m["params"]["type"] == "mousePressed")
@@ -2558,7 +2585,7 @@ pub(crate) mod tests {
     /// header button named for its link, symbol and `Settings`, those three buttons inside it, and a body beside the
     /// header holding its tabs, a headline as a link and as a button, and a related symbol's chip. A watchlist row,
     /// the chain's symbol and the chip read `AAPL` as its symbol button does.
-    fn snapshotted(link: Option<&str>) -> Vec<Node> {
+    pub(crate) fn snapshotted(link: Option<&str>) -> Vec<Node> {
         let mut ns = chained(true, UNLINKED, "3D Mon Dec 21");
         ns.extend(within(
             &["root", "watchlist"],
@@ -2656,7 +2683,7 @@ pub(crate) mod tests {
 
     /// The page through a snapshot's add, by presses: Add Widgets, its asset insights entry, the widget's `Green` link
     /// button, `Secondary Foreground Unlinked`.
-    fn snapshot_build() -> Look {
+    pub(crate) fn snapshot_build() -> Look {
         Look::of(|sent| {
             let presses = (sent.iter())
                 .filter(|m| m["params"]["type"] == "mousePressed")
