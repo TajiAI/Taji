@@ -69,7 +69,7 @@ impl Cap {
 
 impl Blocked {
     /// Its refusal, read `now`.
-    fn sentence(self, now: Instant) -> String {
+    pub(crate) fn sentence(self, now: Instant) -> String {
         match self {
             Blocked::Hidden => "Robinhood Legend is hidden and cannot switch symbols".into(),
             Blocked::Capped { cap, until } => {

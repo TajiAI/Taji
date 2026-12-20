@@ -11,7 +11,9 @@
 //! the page again, or a new Chrome; ten steer-backs within 30 minutes wait for Reopen alone, a sign-out waits in the
 //! shown window, and Reopen while signed out brings it to the front. An md socket silent 120 s while ready reloads the
 //! page once, and 60 s more is not ready. Steers past 20 a minute or 1000 a day are refused,
-//! as hidden is, until the first counted ages out. A dialog still open a tick after one Escape shows the window once and
+//! as hidden is, until the first counted ages out. An asset insights ask ([`Shared::snapshot_body`]) answers from a body
+//! loaded within 5 minutes, else waits for a ready tick with no chart steer and steers that widget once, on the same
+//! budget and gap, never a steer-back. A dialog still open a tick after one Escape shows the window once and
 //! waits for Reopen; a window moved off its parked place is parked again. Each ready tick also places the held trades
 //! and quote symbols on Taji's lists ([`Rows`]): what the page draws is served, what it cannot is refused, and the
 //! health note says why.
@@ -45,13 +47,13 @@ use taji_plugin::BoxFuture;
 use taji_plugin::launch::{Refused, Run, Sidecar, Stdin};
 use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
 use taji_plugin::vendor::{DownState, Downed};
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::mcp::McpSession;
 use crate::mcp::calls::{
-    AddLegendIndicator, AgentCall, DataCall, LegendChartSettings, LegendInterval, McpError,
+    AddLegendIndicator, AgentCall, DataCall, LegendChartSettings, LegendInterval, McpError, Search,
     data_of, rows_of,
 };
 use crate::mcp::session::Lane;
@@ -102,6 +104,14 @@ const ROWS: usize = 33;
 const READ_RETRY_MS: u64 = 60_000;
 /// A served quote's row arrives at least this often, or its symbol goes back to the poll.
 const FRESH_MS: u64 = 30_000;
+/// An ask waits this long for the ready loop to steer for it, a few chart steers and their gaps, or is refused.
+const QUEUE_WAIT: Duration = Duration::from_secs(30);
+/// A body received this recently answers an asset insights ask with no steer.
+const LOADED_MS: u64 = 300_000;
+/// An asset insights steer's body arrives within this (RH6 Exp 4: 211-386 ms), or the ask is refused.
+const BODY_WAIT: Duration = Duration::from_secs(10);
+const BODY_POLL: Duration = Duration::from_millis(100);
+const NOT_READY: &str = "Robinhood's window is not ready";
 /// The DevTools port is picked once per install from here: below macOS's (49152) and Linux's (32768) ephemeral ports.
 const PORTS: std::ops::Range<u16> = 10_000..32_768;
 
@@ -247,6 +257,21 @@ pub(crate) struct Shared {
     note: Mutex<Option<String>>,
     /// This life's build found no Level 2 on Taji's chart after its retry: depth stays off the window.
     no_level_two: AtomicBool,
+    /// The ready loop's asset insights asks and the life whose tap answers them, set at each ready.
+    snapshots: Mutex<Option<(mpsc::UnboundedSender<SnapshotAsk>, Weak<Life>)>>,
+    /// Each equity's instrument id, once searched.
+    instrument_ids: Mutex<BTreeMap<String, String>>,
+    /// The pair catalog, shared with Taji's lists.
+    pairs: lists::Pairs,
+}
+
+/// An asset insights ask the ready loop steers for: the widget to `symbol` unless `prefix`'s body of `id` is fresh by
+/// then; told the life's ms its body must be received at or after, or why not.
+struct SnapshotAsk {
+    symbol: String,
+    prefix: &'static str,
+    id: String,
+    reply: oneshot::Sender<Result<u64, String>>,
 }
 
 impl Shared {
@@ -274,6 +299,9 @@ impl Shared {
             legend: Mutex::new(Weak::<McpSession>::new()),
             note: Mutex::default(),
             no_level_two: AtomicBool::new(false),
+            snapshots: Mutex::default(),
+            instrument_ids: Mutex::default(),
+            pairs: lists::Pairs::default(),
         }
     }
 
@@ -498,6 +526,84 @@ impl Shared {
         }
     }
 
+    /// `prefix`'s body ([`tap::FEED`], [`tap::FOREX`]) for the equity or pair `symbol` as the window spells it (`AAPL`,
+    /// `BTC/USD:CXBITS`): one received within 5 minutes, else what the ready loop's one steer of the asset insights
+    /// widget to it loads within 10 s; otherwise why not.
+    #[cfg_attr(not(test), expect(dead_code, reason = "RH6 T7's news read calls it"))]
+    pub(crate) async fn snapshot_body(
+        &self,
+        class: InstrumentClass,
+        symbol: &str,
+        prefix: &'static str,
+    ) -> Result<String, String> {
+        let id = self.snapshot_id(class, symbol).await?;
+        if !self.ready() {
+            return Err(NOT_READY.into());
+        }
+        let Some((asks, life)) = locked(&self.snapshots).clone() else {
+            return Err(NOT_READY.into());
+        };
+        let loaded = |since| {
+            let life = life.upgrade()?;
+            life.loaded(prefix, &id, since).map(|(body, _)| body)
+        };
+        if let Some(body) = loaded(0) {
+            return Ok(body);
+        }
+        let (reply, told) = oneshot::channel();
+        let ask = SnapshotAsk {
+            symbol: symbol.into(),
+            prefix,
+            id: id.clone(),
+            reply,
+        };
+        asks.send(ask).map_err(|_| NOT_READY.to_string())?;
+        // A dropped ask is a page flow that ended before it.
+        let since = timeout(QUEUE_WAIT, told).await.map_err(|_| {
+            format!(
+                "Robinhood Legend's chart kept steering, so the asset insights widget could not switch to {symbol} within 30 s"
+            )
+        })?;
+        let since = since.map_err(|_| NOT_READY.to_string())??;
+        let end = Instant::now() + BODY_WAIT;
+        loop {
+            if let Some(body) = loaded(since) {
+                return Ok(body);
+            }
+            if Instant::now() >= end {
+                return Err(format!(
+                    "Robinhood Legend's asset insights widget loaded nothing for {symbol} within 10 s"
+                ));
+            }
+            sleep(BODY_POLL).await;
+        }
+    }
+
+    /// The id the asset insights bodies key `symbol` by: an equity's instrument id, searched once, or a pair's id.
+    async fn snapshot_id(&self, class: InstrumentClass, symbol: &str) -> Result<String, String> {
+        if class == InstrumentClass::Equity
+            && let Some(id) = locked(&self.instrument_ids).get(symbol).cloned()
+        {
+            return Ok(id);
+        }
+        let s = locked(&self.mcp).upgrade().ok_or(NOT_READY)?;
+        let id = match class {
+            InstrumentClass::Equity => instrument_id(&s, symbol).await,
+            InstrumentClass::Crypto => lists::pair_id(&self.pairs, &s, symbol).await,
+            _ => {
+                return Err(format!(
+                    "Robinhood Legend's asset insights widget shows an equity or a pair, not {symbol}"
+                ));
+            }
+        };
+        let id = (id.map_err(|e| e.to_string())?)
+            .ok_or_else(|| format!("Robinhood lists no {symbol}"))?;
+        if class == InstrumentClass::Equity {
+            locked(&self.instrument_ids).insert(symbol.into(), id.clone());
+        }
+        Ok(id)
+    }
+
     /// The helper started on the profile and the install's port, counted until it exits, or the supervisor's words.
     async fn launch(&self) -> Result<(Run, Helper), String> {
         let port = port(&self.dir).map_err(|e| e.to_string())?;
@@ -511,6 +617,20 @@ impl Shared {
         self.helpers.send_modify(|n| *n += 1);
         Ok((run, Helper(self.helpers.clone())))
     }
+}
+
+/// `search`'s instrument id for the equity `symbol`: its `results[]` row of that symbol.
+async fn instrument_id(s: &McpSession, symbol: &str) -> Result<Option<String>, McpError> {
+    use crate::mcp::calls::text;
+    const TOOL: &str = "search";
+    let frame = s.read(DataCall::Search(Search::new(symbol))).await?;
+    let data = data_of(TOOL, &frame)?;
+    for row in rows_of(TOOL, &data, "results")? {
+        if text(TOOL, &row, "symbol")? == symbol {
+            return Ok(Some(text(TOOL, &row, "instrument_id")?));
+        }
+    }
+    Ok(None)
 }
 
 /// One helper counted in [`Shared::helpers`] until dropped, once its exit is read.
@@ -916,6 +1036,7 @@ async fn rest(shared: &Shared, health: &Health, tries: &mut usize) {
 pub(crate) async fn run(shared: Arc<Shared>) {
     let mut orders = shared.inbox.lock().await;
     let mut rows = Rows::load(&shared.dir);
+    rows.lists.share(shared.pairs.clone());
     let mut tries = 0;
     loop {
         shared.set(Health::Starting);
@@ -1034,6 +1155,14 @@ impl Life {
     fn blocked(&self) -> Option<Blocked> {
         let hidden = locked(&self.tap).visible(self.now_ms()) == Some(false);
         hidden.then_some(Blocked::Hidden)
+    }
+
+    /// The newest `prefix` body of `id`, received at or after `since` and within [`LOADED_MS`], with when.
+    fn loaded(&self, prefix: &str, id: &str, since: u64) -> Option<(String, u64)> {
+        let now = self.now_ms();
+        let tap = locked(&self.tap);
+        let (body, at) = tap.loaded(prefix, id)?;
+        (at >= since && now.saturating_sub(at) < LOADED_MS).then(|| (body.to_string(), at))
     }
 
     fn visible_now(&self) -> bool {
@@ -1397,7 +1526,7 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
 /// The page flow until it stops, in the state it stopped in.
 async fn page(
     shared: &Shared,
-    life: &Life,
+    life: &Arc<Life>,
     orders: &mut mpsc::UnboundedReceiver<Control>,
     rows: &mut Rows,
 ) -> Health {
@@ -1419,7 +1548,7 @@ async fn page(
 
 async fn flow(
     shared: &Shared,
-    life: &Life,
+    life: &Arc<Life>,
     orders: &mut mpsc::UnboundedReceiver<Control>,
     rows: &mut Rows,
 ) -> Result<Infallible, Health> {
@@ -1564,6 +1693,10 @@ async fn flow(
         built("asset insights widget", add, done)?;
     }
     rows.loaded(mounted, life.t0);
+    // Dropped with this flow, so an ask it never answered is refused.
+    let (ask, mut asks) = mpsc::unbounded_channel();
+    *locked(&shared.snapshots) = Some((ask, Arc::downgrade(life)));
+    let mut asked: Option<SnapshotAsk> = None;
     shared.set(Health::Ready);
 
     let mut last: Option<Instant> = None;
@@ -1580,7 +1713,14 @@ async fn flow(
     // Taji's chart was set to 1 minute this run.
     let mut minute = false;
     loop {
-        let _ = timeout(READY_TICK, orders.recv()).await;
+        tokio::select! {
+            biased;
+            Some(ask) = asks.recv(), if asked.is_none() => asked = Some(ask),
+            _ = orders.recv() => {}
+            () = sleep(READY_TICK) => {}
+        }
+        // An ask given up behind the chart's steers frees its place for the next.
+        asked = asked.take().filter(|ask| !ask.reply.is_closed());
         while orders.try_recv().is_ok() {}
         let stream = shared.stream();
         if let Some(stream) = &stream {
@@ -1622,6 +1762,11 @@ async fn flow(
         }
         let blocked = (life.blocked()).or_else(|| locked(&shared.budget).capped(Instant::now()));
         shared.refusals.block(blocked);
+        if let Some(blocked) = blocked
+            && let Some(ask) = asked.take()
+        {
+            let _ = ask.reply.send(Err(blocked.sentence(Instant::now())));
+        }
         let nodes = p.nodes().await?;
         if nodes.iter().any(legend::is_dialog) {
             if escaped {
@@ -1662,33 +1807,39 @@ async fn flow(
                 note,
             ));
         }
-        let Some(stream) = stream else {
-            continue;
-        };
-        let button = legend::symbol_button(&nodes)
-            .ok()
-            .map(|(_, b)| b.name.clone());
-        let holds = ChartHolds {
-            front_contract: button.clone().filter(|b| dated(b)),
-            ..stream.chart_holds()
-        };
-        let step = match chart.want(&holds, now) {
-            Some(Steer::Main(_)) | None => chart.main().map(|main| Steer::Main(main.to_string())),
-            step => step,
-        };
-        shared.refusals.chart(chart.refused());
-        *locked(&shared.shown) = chart.main().map(str::to_string).zip(button);
-        let Some(step) = step else {
-            continue;
-        };
-        if let Steer::Main(want) = &step {
+        let mut step = None;
+        if let Some(stream) = &stream {
+            let button = legend::symbol_button(&nodes)
+                .ok()
+                .map(|(_, b)| b.name.clone());
+            let holds = ChartHolds {
+                front_contract: button.clone().filter(|b| dated(b)),
+                ..stream.chart_holds()
+            };
+            step = match chart.want(&holds, now) {
+                Some(Steer::Main(_)) | None => {
+                    chart.main().map(|main| Steer::Main(main.to_string()))
+                }
+                step => step,
+            };
+            shared.refusals.chart(chart.refused());
+            *locked(&shared.shown) = chart.main().map(str::to_string).zip(button);
+        }
+        if let Some(Steer::Main(want)) = &step {
             // Read off the page: a chart someone else switched is steered back like any other miss.
             let button = &legend::symbol_button(&nodes)?.1.name;
             if legend::shows(button, want) {
                 confirmed = Some(want.clone());
-                continue;
+                step = None;
             }
         }
+        // The chart's steer first; an asset insights ask waits for a tick with none.
+        let Some(step) = step else {
+            if let Some(ask) = asked.take() {
+                snapshot(shared, life, &p, ask, &mut last).await?;
+            }
+            continue;
+        };
         if blocked.is_some() {
             chart.missed(&step);
             continue;
@@ -1750,6 +1901,59 @@ async fn flow(
             }));
         }
     }
+}
+
+/// One asset insights ask with the chart idle, answered: its body if fresh by now, else the widget steered to its
+/// symbol once, spent from the budget, after the steer gap, on a visible page; the life's ms its body must be received
+/// at or after, or why not. Never a steer-back: the widget is Taji's alone. An ask given up meanwhile spends nothing.
+async fn snapshot(
+    shared: &Shared,
+    life: &Life,
+    p: &Page<'_>,
+    ask: SnapshotAsk,
+    last: &mut Option<Instant>,
+) -> Result<(), Health> {
+    let refused = |blocked: Blocked| {
+        shared.refusals.block(Some(blocked));
+        Err(blocked.sentence(Instant::now()))
+    };
+    let answer = 'answer: {
+        if let Some((_, at)) = life.loaded(ask.prefix, &ask.id, 0) {
+            break 'answer Ok(at);
+        }
+        if let Some(at) = *last {
+            sleep(STEER_GAP.saturating_sub(at.elapsed())).await;
+        }
+        if life.visible().await.is_err() {
+            break 'answer refused(Blocked::Hidden);
+        }
+        if ask.reply.is_closed() {
+            return Ok(());
+        }
+        // Missed steers spend too.
+        if let Err(capped) = locked(&shared.budget).spend(Instant::now()) {
+            break 'answer refused(capped);
+        }
+        *last = Some(Instant::now());
+        let since = life.now_ms();
+        match p.steer_snapshot(&ask.symbol, || life.visible_now()).await {
+            Ok(()) => Ok(since),
+            Err(Miss::NotThere(legend::VISIBLE)) => refused(Blocked::Hidden),
+            Err(Miss::Cdp(e)) => return Err(e.into()),
+            Err(m) => {
+                log::warn!(
+                    "robinhood: the asset insights widget did not switch to {}: {m:?}",
+                    ask.symbol
+                );
+                Err(format!(
+                    "Robinhood Legend's asset insights widget did not switch to {}",
+                    ask.symbol
+                ))
+            }
+        }
+    };
+    let _ = ask.reply.send(answer);
+    Ok(())
 }
 
 /// Whether a chart button's `name` is a dated future (`/MESH27`), the front contract it shows for its root.
@@ -4731,6 +4935,385 @@ pub(crate) mod tests {
         assert!(
             !one_minute(&s, "1a2b3c4d-0000-4000-8000-000000000001").await,
             "not listed"
+        );
+    }
+
+    /// What Taji's page lists in its search, each `{SYM} Example` at backend 100 on.
+    const LISTED: [&str; 12] = [
+        "AAPL", "MSFT", "NVDA", "AMD", "META", "AMZN", "TSLA", "INTC", "ORCL", "CSCO", "IBM",
+        "QCOM",
+    ];
+    const ROW0: i64 = 100;
+
+    fn insight_id(symbol: &str) -> String {
+        format!("id-{symbol}")
+    }
+
+    /// Taji's page with its unlinked chart (on `SPY`) and asset insights widget: a press of either's symbol button (11,
+    /// 81) opens the search, its classes and, once typed, every [`LISTED`] row; Enter puts the chart on what was typed,
+    /// a row's click or Escape closes it. When `fickle`, someone puts the chart back on `SPY` after one tree read.
+    fn insights_page(fickle: bool) -> legend::tests::Look {
+        use legend::tests::{node, snapshotted};
+        legend::tests::Look::of(move |sent| {
+            let (mut chart, mut open, mut typed) = ("SPY".to_string(), None, String::new());
+            let mut reads = 0;
+            for m in sent {
+                let p = &m["params"];
+                match (m["method"].as_str(), p["type"].as_str(), p["key"].as_str()) {
+                    (Some("Accessibility.getFullAXTree"), ..) => reads += 1,
+                    (Some("DOM.getBoxModel"), ..) => match p["backendNodeId"].as_i64() {
+                        Some(b @ (11 | 81)) => (open, typed) = (Some(b), String::new()),
+                        Some(b) if b >= ROW0 => open = None,
+                        _ => {}
+                    },
+                    (_, Some("keyDown"), Some("Enter")) => {
+                        if open == Some(11) {
+                            (chart, reads) = (typed.to_ascii_uppercase(), 0);
+                        }
+                        open = None;
+                    }
+                    (_, Some("rawKeyDown"), Some("Escape")) => open = None,
+                    (_, Some("keyDown"), Some(key)) => typed.push_str(key),
+                    _ => {}
+                }
+            }
+            if fickle && reads > 1 {
+                chart = "SPY".into();
+            }
+            let mut ns = snapshotted(Some(UNLINKED));
+            for n in ns.iter_mut().filter(|n| n.backend == 11) {
+                n.name.clone_from(&chart);
+            }
+            if open.is_some() {
+                ns.push(node("textbox", "Search symbols", 90));
+                let classes = ["All", "Equities", "Futures", "Crypto", "Indexes"];
+                ns.extend((classes.iter().zip(92..)).map(|(c, b)| node("button", c, b)));
+                if !typed.is_empty() {
+                    let rows = LISTED.iter().zip(ROW0..);
+                    ns.extend(rows.map(|(s, b)| node("menuitem", &format!("{s} Example"), b)));
+                }
+            }
+            ns
+        })
+    }
+
+    /// The window ready on [`insights_page`], each listed symbol's id kept; Legend polls every `gap` with md
+    /// keepalives, and each asset insights row clicked loads its symbol's feed body 300 ms later when `loads`.
+    async fn insights(gap: Duration, loads: bool) -> (Arc<Chrome>, Arc<Shared>, tempfile::TempDir) {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.look.lock().unwrap() = Some(insights_page(false));
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        for symbol in LISTED {
+            locked(&shared.instrument_ids).insert(symbol.into(), insight_id(symbol));
+        }
+        md_open(&chrome);
+        tokio::spawn({
+            let chrome = chrome.clone();
+            async move {
+                let mut n = 100;
+                loop {
+                    let poll = json!({"requestId": format!("G{n}"), "request": {"method": "GET",
+                        "url": "https://api.robinhood.com/hippo/bw/groups/?x=1"}});
+                    event(&chrome, "Network.requestWillBeSent", poll);
+                    keepalive(&chrome);
+                    n += 1;
+                    sleep(gap).await;
+                }
+            }
+        });
+        if loads {
+            let (chrome, shared) = (chrome.clone(), shared.clone());
+            tokio::spawn(async move {
+                let mut seen = 0;
+                loop {
+                    sleep(Duration::from_millis(300)).await;
+                    let rows: Vec<i64> = pressed(&chrome)
+                        .into_iter()
+                        .filter(|b| *b >= ROW0)
+                        .collect();
+                    let life = locked(&shared.snapshots)
+                        .as_ref()
+                        .and_then(|(_, life)| life.upgrade());
+                    for row in rows.iter().skip(seen) {
+                        let symbol = LISTED[usize::try_from(row - ROW0).unwrap()];
+                        if let Some(life) = &life {
+                            let now = life.now_ms();
+                            locked(&life.tap).body(
+                                tap::FEED,
+                                insight_id(symbol),
+                                feed(symbol),
+                                now,
+                            );
+                        }
+                    }
+                    seen = rows.len();
+                }
+            });
+        }
+        (chrome, shared, dir)
+    }
+
+    /// The backend nodes pressed, in order.
+    fn pressed(chrome: &Chrome) -> Vec<i64> {
+        (chrome.of("DOM.getBoxModel").iter())
+            .filter_map(|(p, _)| p["backendNodeId"].as_i64())
+            .collect()
+    }
+
+    fn feed(symbol: &str) -> String {
+        format!("{{\"feed\":\"{symbol}\"}}")
+    }
+
+    /// `symbol`'s news body asked of `shared` on its own task.
+    fn ask(shared: &Arc<Shared>, symbol: &str) -> tokio::task::JoinHandle<Result<String, String>> {
+        let (shared, symbol) = (shared.clone(), symbol.to_string());
+        tokio::spawn(async move {
+            shared
+                .snapshot_body(InstrumentClass::Equity, &symbol, tap::FEED)
+                .await
+        })
+    }
+
+    /// The asset insights steer for `row`: its symbol button, Equities, the row.
+    fn steered(row: i64) -> [i64; 3] {
+        [81, 93, row]
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_loaded_within_5_minutes_answers_with_no_steer() {
+        let (chrome, shared, _dir) = insights(Duration::from_millis(5_100), true).await;
+        let life = locked(&shared.snapshots)
+            .as_ref()
+            .unwrap()
+            .1
+            .upgrade()
+            .unwrap();
+        locked(&life.tap).body(tap::FEED, insight_id("AAPL"), feed("AAPL"), life.now_ms());
+        let asked = Instant::now();
+        assert_eq!(ask(&shared, "AAPL").await.unwrap(), Ok(feed("AAPL")));
+        assert_eq!(asked.elapsed(), Duration::ZERO);
+        assert!(pressed(&chrome).is_empty(), "no steer");
+
+        sleep(Duration::from_secs(300)).await;
+        assert_eq!(ask(&shared, "AAPL").await.unwrap(), Ok(feed("AAPL")));
+        assert_eq!(
+            pressed(&chrome),
+            steered(ROW0),
+            "5 minutes old: steered once"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn two_asks_steer_the_asset_insights_widget_one_after_the_other() {
+        let (chrome, shared, _dir) = insights(Duration::from_millis(5_100), true).await;
+        let asked = Instant::now();
+        let first = ask(&shared, "AAPL");
+        sleep(Duration::from_millis(1)).await;
+        let second = ask(&shared, "MSFT");
+        assert_eq!(first.await.unwrap(), Ok(feed("AAPL")));
+        assert_eq!(second.await.unwrap(), Ok(feed("MSFT")));
+        assert!(asked.elapsed() >= STEER_GAP, "{:?}", asked.elapsed());
+        assert_eq!(
+            pressed(&chrome),
+            [steered(ROW0), steered(ROW0 + 1)].concat()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_chart_steer_goes_before_a_queued_asset_insights_ask() {
+        let (chrome, shared, _dir) = insights(Duration::from_millis(5_100), true).await;
+        assert_eq!(ask(&shared, "NVDA").await.unwrap(), Ok(feed("NVDA")));
+        // Waiting out the steer gap after NVDA's, the loop finds MSFT's ask queued and the chart wanting AAPL.
+        let aapl = ask(&shared, "AAPL");
+        sleep(Duration::from_secs(1)).await;
+        let (_stream, _rx) = seated(&shared).await;
+        let msft = ask(&shared, "MSFT");
+        assert_eq!(aapl.await.unwrap(), Ok(feed("AAPL")));
+        assert_eq!(msft.await.unwrap(), Ok(feed("MSFT")));
+        // The chart's steer: its symbol button, Equities, Enter.
+        let chart = [11, 93];
+        let order = [steered(ROW0 + 2), steered(ROW0)].concat();
+        assert_eq!(
+            pressed(&chrome),
+            [order.as_slice(), &chart, &steered(ROW0 + 1)].concat()
+        );
+        assert!(shared.ready(), "{:?}", shared.down());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_ask_behind_a_chart_that_keeps_steering_is_refused_after_30_s_and_never_steered() {
+        let (chrome, shared, _dir) = insights(Duration::from_millis(5_100), true).await;
+        *chrome.look.lock().unwrap() = Some(insights_page(true));
+        let (_stream, _rx) = seated(&shared).await;
+        sleep(Duration::from_secs(1)).await;
+        let asked = Instant::now();
+        assert_eq!(
+            ask(&shared, "MSFT").await.unwrap(),
+            Err("Robinhood Legend's chart kept steering, so the asset insights widget could not switch to MSFT within 30 s".into())
+        );
+        assert_eq!(asked.elapsed(), QUEUE_WAIT);
+        // The chart left alone: a tick with no chart steer, which would have served the ask.
+        *chrome.look.lock().unwrap() = Some(insights_page(false));
+        sleep(Duration::from_secs(15)).await;
+        let presses = pressed(&chrome);
+        assert!(!presses.contains(&81), "{presses:?}");
+        let chart_steers = presses.iter().filter(|b| **b == 11).count();
+        let now = Instant::now();
+        let free = (0..20)
+            .take_while(|_| locked(&shared.budget).spend(now).is_ok())
+            .count();
+        assert_eq!(free, 20 - chart_steers, "the chart's steers alone spent");
+        assert!(shared.ready(), "{:?}", shared.down());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hidden_window_refuses_an_asset_insights_ask_naming_it() {
+        let (chrome, shared, _dir) = insights(Duration::from_secs(6), true).await;
+        sleep(Duration::from_secs(36)).await;
+        assert_eq!(
+            ask(&shared, "AAPL").await.unwrap(),
+            Err("Robinhood Legend is hidden and cannot switch symbols".into())
+        );
+        assert!(pressed(&chrome).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_21st_steer_in_a_minute_refuses_an_asset_insights_ask_naming_the_cap() {
+        let (chrome, shared, _dir) = insights(Duration::from_millis(5_100), true).await;
+        for _ in 0..20 {
+            locked(&shared.budget).spend(Instant::now()).unwrap();
+        }
+        let refused = ask(&shared, "AAPL").await.unwrap().unwrap_err();
+        assert!(
+            refused.starts_with(
+                "Robinhood Legend switched symbols 20 times in a minute, Taji's cap; it can switch again in "
+            ),
+            "{refused}"
+        );
+        assert!(pressed(&chrome).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ten_asset_insights_steers_do_not_trip_the_steer_backs() {
+        let (chrome, shared, _dir) = insights(Duration::from_millis(5_100), true).await;
+        let asks: Vec<_> = LISTED[..10].iter().map(|s| ask(&shared, s)).collect();
+        for (asked, symbol) in asks.into_iter().zip(LISTED) {
+            assert_eq!(asked.await.unwrap(), Ok(feed(symbol)));
+        }
+        assert_eq!(pressed(&chrome).len(), 30, "ten steers");
+        let now = Instant::now();
+        for n in 1..10 {
+            assert!(
+                !locked(&shared.backs).back(now),
+                "steer-back {n} of an empty ring"
+            );
+        }
+        assert!(shared.ready(), "{:?}", shared.down());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_ask_whose_body_never_loads_is_refused_after_10_s() {
+        let (chrome, shared, _dir) = insights(Duration::from_millis(5_100), false).await;
+        assert_eq!(
+            ask(&shared, "AAPL").await.unwrap(),
+            Err(
+                "Robinhood Legend's asset insights widget loaded nothing for AAPL within 10 s"
+                    .into()
+            )
+        );
+        assert_eq!(pressed(&chrome), steered(ROW0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_asset_insights_steer_clicks_no_headline() {
+        let (chrome, shared, _dir) = insights(Duration::from_millis(5_100), true).await;
+        assert_eq!(ask(&shared, "AAPL").await.unwrap(), Ok(feed("AAPL")));
+        let presses = pressed(&chrome);
+        assert_eq!(presses, steered(ROW0));
+        // `snapshotted`'s headline as a link (86) and a button (87), and its related symbol's chip (88).
+        assert!(
+            presses.iter().all(|b| ![86, 87, 88].contains(b)),
+            "{presses:?}"
+        );
+        assert_eq!(clicks(&chrome), 3);
+    }
+
+    #[tokio::test]
+    async fn an_equity_is_searched_once_and_a_pair_read_from_the_catalog_the_lists_share() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        for (tool, data) in [
+            (
+                "search",
+                json!({"results": [
+                    {"symbol": "AAPLW", "instrument_id": "id-other"},
+                    {"symbol": "AAPL", "instrument_id": "id-AAPL"},
+                ]}),
+            ),
+            (
+                "get_currency_pairs",
+                json!({"next": null, "results": [{"id": "pair-btc", "symbol": "BTC-USD"}]}),
+            ),
+        ] {
+            Mock::given(method("POST"))
+                .and(path("/mcp/trading"))
+                .and(body_partial_json(
+                    json!({"method": "tools/call", "params": {"name": tool}}),
+                ))
+                .respond_with(ResponseTemplate::new(200).set_body_json(
+                    json!({"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": {"data": data}}}),
+                ))
+                .mount(&server)
+                .await;
+        }
+        let (shared, dir) = window(&Arc::default());
+        let s = Arc::new(crate::mcp::session::tests::session_primed(
+            server.uri(),
+            Duration::from_secs(5),
+        ));
+        shared.mcp(&s);
+        let id = |class, symbol: &'static str| {
+            let shared = shared.clone();
+            async move { shared.snapshot_id(class, symbol).await }
+        };
+        assert_eq!(
+            id(InstrumentClass::Equity, "AAPL").await,
+            Ok("id-AAPL".into())
+        );
+        assert_eq!(
+            id(InstrumentClass::Equity, "AAPL").await,
+            Ok("id-AAPL".into())
+        );
+        assert_eq!(
+            id(InstrumentClass::Equity, "MSFT").await,
+            Err("Robinhood lists no MSFT".into())
+        );
+        assert_eq!(
+            id(InstrumentClass::Crypto, "BTC/USD:CXBITS").await,
+            Ok("pair-btc".into())
+        );
+        let mut lists = Lists::load(dir.path());
+        lists.share(shared.pairs.clone());
+        assert_eq!(
+            lists.pair_id(&s, "BTC-USD").await.unwrap().as_deref(),
+            Some("pair-btc")
+        );
+        let tools: Vec<String> = (server.received_requests().await.unwrap().iter())
+            .filter_map(|r| serde_json::from_slice::<Value>(&r.body).ok())
+            .filter(|b| b["method"] == "tools/call")
+            .map(|b| b["params"]["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(tools, ["search", "search", "get_currency_pairs"]);
+        assert_eq!(
+            id(InstrumentClass::Future, "/MES").await,
+            Err(
+                "Robinhood Legend's asset insights widget shows an equity or a pair, not /MES"
+                    .into()
+            )
         );
     }
 }

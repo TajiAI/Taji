@@ -1103,7 +1103,6 @@ impl Page<'_> {
     /// Switches the one asset insights widget to `sym` through its own symbol button and search, never the chart's:
     /// unlinked first, as linked its steer also moves its group's widgets (RH6 Exp 2); `sym`'s row clicked once listed
     /// and `visible()` holds after it; otherwise Escape and a miss. The caller confirms the switch through the tap.
-    #[cfg_attr(not(test), expect(dead_code, reason = "RH6 T6's steer queue calls it"))]
     pub(crate) async fn steer_snapshot(
         &self,
         sym: &str,
