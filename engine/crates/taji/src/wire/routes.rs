@@ -547,6 +547,7 @@ pub const CORE: &[Row] = &[
     row("agent/delete", WINDOW),
     row("agent/pin", WINDOW),
     row("agent/move", WINDOW),
+    row("agent/sign_in", WINDOW),
     row("agent/wakes/read", WINDOW),
     row("channels/link", SHEET),
     asks("channels/unlink", LINK),

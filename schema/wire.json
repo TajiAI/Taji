@@ -797,6 +797,17 @@
             "description": "The agent's name as the panel shows it.",
             "type": "string"
           },
+          "sign_in": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SignIn"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its sign-in in the browser since a start was refused for want of one; `null` before, and on an agent whose\nsign-in runs in a terminal."
+          },
           "why": {
             "description": "The sentence when not `installed`, else `null`.",
             "type": [
@@ -810,7 +821,8 @@
           "name",
           "installed",
           "why",
-          "last"
+          "last",
+          "sign_in"
         ],
         "type": "object"
       },
@@ -40113,6 +40125,49 @@
         "pattern": "^([bB][uU][yY]|[sS][eE][lL][lL])$",
         "type": "string"
       },
+      "SignIn": {
+        "description": "An agent's sign-in in the browser: its CLI run with no window, which opens its page itself.",
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/SignInState",
+            "description": "Where it stands."
+          },
+          "url": {
+            "description": "The sign-in page the CLI printed, once read.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "why": {
+            "description": "The CLI's last line when `failed`, else `null`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "url",
+          "why"
+        ],
+        "type": "object"
+      },
+      "SignInAsk": {
+        "additionalProperties": false,
+        "description": "An agent whose sign-in opens in the browser.",
+        "properties": {
+          "agent": {
+            "description": "The agent's id, one `GET /read/agent/adapters` lists with a `sign_in`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent"
+        ],
+        "type": "object"
+      },
       "SignInRedirect": {
         "additionalProperties": false,
         "description": "The address an OAuth sign-in's browser stopped on.",
@@ -40141,6 +40196,17 @@
           "venue"
         ],
         "type": "object"
+      },
+      "SignInState": {
+        "description": "Where an agent's sign-in in the browser stands: `asked` a start was refused for want of one and none runs; `opening`\n`agent/sign_in` started the CLI, which opens its page, its URL not yet read; `open` its URL read, which `agent/sign_in`\nopens again; `landed` the CLI ended signed in, so a start finds the agent connected; `failed` it ended otherwise.",
+        "enum": [
+          "asked",
+          "opening",
+          "open",
+          "landed",
+          "failed"
+        ],
+        "type": "string"
       },
       "SinceKept": {
         "description": "A kept card's count since Keep (Evidence7).",
@@ -61970,7 +62036,7 @@
     },
     "/read/agent/adapters": {
       "get": {
-        "description": "200 `AgentOffers`. Every `agent` route is answered on the connection thread",
+        "description": "200 `AgentOffers`, each with its `sign_in` in the browser (Codex's) once a start was refused for want of one. Every `agent` route is answered on the connection thread",
         "operationId": "read.agent.adapters",
         "parameters": [],
         "responses": {
@@ -72971,9 +73037,72 @@
         }
       }
     },
+    "/verb/agent/sign_in": {
+      "post": {
+        "description": "`SignInAsk` — an agent whose sign-in opens in the browser (Codex's `codex login`): its CLI run with no window, which opens its page in the default browser, its output read for the page's URL (`sign_in` `opening`, then `open` with `url`), `landed` when it exits 0, else `failed` with its last line as `why`; while it runs with its page read, that page opened again; while unread, nothing more. 200 `SignIn`, framed `changed agent/adapters`; 400 `bad_ask` for any other agent; 500 `spawn` when the CLI does not start",
+        "operationId": "verb.agent.sign_in",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInAsk"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignIn"
+                }
+              }
+            },
+            "description": "An agent's sign-in in the browser: its CLI run with no window, which opens its page itself."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`bad_ask`"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`spawn`"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal"
+          }
+        },
+        "summary": "Sign in to an agent in the browser",
+        "tags": [
+          "Agent"
+        ],
+        "x-taji": {
+          "effect": "write",
+          "gate": "none",
+          "scopes": [
+            "local",
+            "page"
+          ]
+        }
+      }
+    },
     "/verb/agent/start": {
       "post": {
-        "description": "`ChatOpening` — the user's own agent with the kernel as its ACP client: its pinned ACP program under `npx -y` (Antigravity's own `agy acp`, Grok's own `grok agent stdio`) in its own process group on an allowlisted environment, spawned only when none of that agent's runs (Claude Code's is also started, initialized alone with no chat, when the run's first window page loads or a phone signs in with no agent running), as one agent process holds every chat as a session; the desk's current chat (kept in `<state dir>/agent-panel.json`), or `session`, one the agent lists for `desk`, or, given `new`, a new one. A chat the agent holds answers at once with no request, keeping its own options, every other chat running on, and one no desk shows that runs no turn and waits on no card is closed (ACP's `session/close`) and its frames dropped; else ACP's `session/resume` when the kernel still holds its frames (after a `stop`), which replays nothing, else `session/load`, whose replayed history is framed as the chat's first `update`s; `session/new` for `new`, a desk with no current chat, or one never asked, no longer listed or that the agent cannot resume; each with Taji's MCP server, on the desk's own cwd under the user's data dir's real path (`taji-agent`, so its \"always\" rules last; Codex lists a thread by its resolved cwd alone); Claude Code with none of the user's permissions, hooks, MCP servers, plugins or skills, only Taji's `taji` skill and Claude Code's project-local settings file in the desk cwd (where its \"always\" rules land), and Claude Code's full built-in tool preset (the agent still reads the user's Claude Code settings file for its effort, `apiKeyHelper` and default mode, which it then leaves, and its model until one is picked); Codex on `<state dir>/codex` as its `CODEX_HOME`, holding links to the user's `auth.json` and Taji's `taji` skill (so none of their `config.toml`, MCP servers, hooks, plugins or sessions), none of their skills, and its default features, shell included, in its own sandbox; Antigravity on `<state dir>/antigravity` as its `--gemini-dir`, empty (none of the user's `~/.gemini`: settings, rules, MCP servers, skills, plugins, conversations), its sign-in the CLI's own; Grok on `<state dir>/grok` as its `HOME`, holding links to the user's `.grok/auth.json` and Taji's `taji` skill under `.grok/skills` (so none of their Grok, Claude Code or Cursor setup at the session's start: skills, plugins, MCP servers, hooks, permissions, instructions; a skill beside a path it later touches still loads), its `always-approve` command never served; `config` `{<id>: <value>}`, the user's picks among the session's `configOptions`, each set by ACP's `session/set_config_option` and confirmed from the answer's `currentValue`: `mode` first, for an agent that has modes (the agent's auto when absent: its own classifier decides every call, Claude Code's `auto`, Codex's `agent`; a requested auto the agent clamps confirmed as its clamped mode, Claude Code's `acceptEdits`), a bypass or full-access mode never; then the rest in the session's own order (a model before its effort), one the session does not offer or take left at the agent's own with a `note` frame saying so. 200 `ChatStarted` once the agent holds one, `config` its options as `/ws/agent`'s `config` serves them, `edit` why `agent/edit` is refused on this agent (it cannot fork, or is not the version Taji pins) else `null`, `images` whether it takes images (its `initialize`'s `promptCapabilities.image`) (a first launch downloads the agent's ACP program, up to 5 min); 400 `bad_ask` for an `agent` not listed or a `desk` that is no desk's id, `config` for one naming a bypass or full-access mode; 404 `chat` for a `session` the agent does not list for `desk` or another desk files, and \"the chat was deleted\" when it was deleted while it opened, the chat closed; 404 `desk` \"the desk was deleted\" when the desk was deleted while the chat opened, the chat closed; 409 `starting` while another start runs, `stopped` when `stop` came first, and `node`; 401 `login`, the vendor's sign-in opened in a terminal window (macOS's Terminal; Linux's first of `x-terminal-emulator`, `gnome-terminal`, `konsole`, `xterm`), or the reason saying none opened and the command to run in one; 502 `agent` or `mode` (`mode` when the mode is not confirmed); 504 `start_timeout`; 500 `spawn` when its process does not start; 409 `node` where the agent would not start, 409 `stopped` when `stop` came first",
+        "description": "`ChatOpening` — the user's own agent with the kernel as its ACP client: its pinned ACP program under `npx -y` (Antigravity's own `agy acp`, Grok's own `grok agent stdio`) in its own process group on an allowlisted environment, spawned only when none of that agent's runs (Claude Code's is also started, initialized alone with no chat, when the run's first window page loads or a phone signs in with no agent running), as one agent process holds every chat as a session; the desk's current chat (kept in `<state dir>/agent-panel.json`), or `session`, one the agent lists for `desk`, or, given `new`, a new one. A chat the agent holds answers at once with no request, keeping its own options, every other chat running on, and one no desk shows that runs no turn and waits on no card is closed (ACP's `session/close`) and its frames dropped; else ACP's `session/resume` when the kernel still holds its frames (after a `stop`), which replays nothing, else `session/load`, whose replayed history is framed as the chat's first `update`s; `session/new` for `new`, a desk with no current chat, or one never asked, no longer listed or that the agent cannot resume; each with Taji's MCP server, on the desk's own cwd under the user's data dir's real path (`taji-agent`, so its \"always\" rules last; Codex lists a thread by its resolved cwd alone); Claude Code with none of the user's permissions, hooks, MCP servers, plugins or skills, only Taji's `taji` skill and Claude Code's project-local settings file in the desk cwd (where its \"always\" rules land), and Claude Code's full built-in tool preset (the agent still reads the user's Claude Code settings file for its effort, `apiKeyHelper` and default mode, which it then leaves, and its model until one is picked); Codex on `<state dir>/codex` as its `CODEX_HOME`, holding links to the user's `auth.json` and Taji's `taji` skill (so none of their `config.toml`, MCP servers, hooks, plugins or sessions), none of their skills, and its default features, shell included, in its own sandbox; Antigravity on `<state dir>/antigravity` as its `--gemini-dir`, empty (none of the user's `~/.gemini`: settings, rules, MCP servers, skills, plugins, conversations), its sign-in the CLI's own; Grok on `<state dir>/grok` as its `HOME`, holding links to the user's `.grok/auth.json` and Taji's `taji` skill under `.grok/skills` (so none of their Grok, Claude Code or Cursor setup at the session's start: skills, plugins, MCP servers, hooks, permissions, instructions; a skill beside a path it later touches still loads), its `always-approve` command never served; `config` `{<id>: <value>}`, the user's picks among the session's `configOptions`, each set by ACP's `session/set_config_option` and confirmed from the answer's `currentValue`: `mode` first, for an agent that has modes (the agent's auto when absent: its own classifier decides every call, Claude Code's `auto`, Codex's `agent`; a requested auto the agent clamps confirmed as its clamped mode, Claude Code's `acceptEdits`), a bypass or full-access mode never; then the rest in the session's own order (a model before its effort), one the session does not offer or take left at the agent's own with a `note` frame saying so. 200 `ChatStarted` once the agent holds one, `config` its options as `/ws/agent`'s `config` serves them, `edit` why `agent/edit` is refused on this agent (it cannot fork, or is not the version Taji pins) else `null`, `images` whether it takes images (its `initialize`'s `promptCapabilities.image`) (a first launch downloads the agent's ACP program, up to 5 min); 400 `bad_ask` for an `agent` not listed or a `desk` that is no desk's id, `config` for one naming a bypass or full-access mode; 404 `chat` for a `session` the agent does not list for `desk` or another desk files, and \"the chat was deleted\" when it was deleted while it opened, the chat closed; 404 `desk` \"the desk was deleted\" when the desk was deleted while the chat opened, the chat closed; 409 `starting` while another start runs, `stopped` when `stop` came first, and `node`; 401 `login`, the vendor's sign-in opened in a terminal window (macOS's Terminal; Linux's first of `x-terminal-emulator`, `gnome-terminal`, `konsole`, `xterm`), or the reason saying none opened and the command to run in one, or, for an agent whose sign-in opens in the browser, none opened and its `agent/adapters` row's `sign_in` `asked`, for `agent/sign_in`; 502 `agent` or `mode` (`mode` when the mode is not confirmed); 504 `start_timeout`; 500 `spawn` when its process does not start; 409 `node` where the agent would not start, 409 `stopped` when `stop` came first",
         "operationId": "verb.agent.start",
         "parameters": [],
         "requestBody": {
