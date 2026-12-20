@@ -452,13 +452,13 @@ impl Wakes {
     }
 
     /// Whether [`Wakes::start`] seeded the cursors.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn seeded(&self) -> bool {
         self.cursors().boot != 0
     }
 
     /// The events folded into a started wake, over every row.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn folded(&self) -> u32 {
         self.ledger().rows.iter().map(|row| row.folded).sum()
     }

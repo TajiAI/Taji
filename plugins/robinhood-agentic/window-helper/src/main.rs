@@ -560,7 +560,8 @@ fn start(chrome: &Path, profile: &Path, port: u16, home: Option<&Path>) -> std::
     command.spawn()
 }
 
-#[cfg(test)]
+// `hand_over` builds macOS's `open` line; `hand_over_page` refuses on any other system.
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 

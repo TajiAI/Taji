@@ -11,6 +11,8 @@ beforeAll(async () => {
   served = await serveProd();
   browser = await chromium.launch({ channel: "chrome", headless: true });
 });
+// Tests run with reduced motion: the live orb's frame loop would hold every step of the page's time to a real frame.
+const open = (o: Parameters<Browser["newPage"]>[0] = {}) => browser.newPage({ reducedMotion: "reduce", ...o });
 afterAll(async () => {
   await browser?.close();
   await served?.close();
@@ -20,7 +22,7 @@ afterAll(async () => {
 // quiet: the silence passed before the link's first frame, heard then at the later time and never aged (the flaky phone-stale.gl).
 test("a silent scene goes stale though the app boots late", async () => {
   const scene = SCENES.find((one) => one.id === "phone-stale")!;
-  const page = await browser.newPage({ ...screenOf(scene), timezoneId: "America/Los_Angeles" });
+  const page = await open({ ...screenOf(scene), timezoneId: "America/Los_Angeles" });
   try {
     page.setDefaultTimeout(15_000);
     await holdClock(page, scene.now ?? NOW);
@@ -48,7 +50,7 @@ test("a silent scene goes stale though the app boots late", async () => {
 // The page's time stood still while a request was out, so on a loaded runner a chunk landed steps later than on an idle one and
 // a scene's timers (a notice's 6 s) ran out at a different act: the `notices` scene's rows varied run to run.
 test("a step returns once what its timers asked of the network has landed", async () => {
-  const page = await browser.newPage();
+  const page = await open();
   try {
     await holdClock(page, NOW);
     let [asked, answer] = [() => {}, () => {}];
@@ -79,7 +81,7 @@ test("a step returns once what its timers asked of the network has landed", asyn
 // A click's point waited 5 s of real time for its element, which only the page's held clock draws (spy-table-copied's
 // Table view row: `Bounding box: Timeout 5000ms exceeded`).
 test("a click waits on the page's time for the element it names", async () => {
-  const page = await browser.newPage();
+  const page = await open();
   try {
     await holdClock(page, NOW);
     await page.route("http://taji.test/", (route) =>
@@ -99,7 +101,7 @@ test("a click waits on the page's time for the element it names", async () => {
 // Chrome resolves an auto margin to the px of the layout pass that last placed the box, stale after a pass that reused
 // cached results; which passes ran hung on the machine's load (the ladder head's held row read 89 px or 0).
 test("a row reads an auto margin as auto", async () => {
-  const page = await browser.newPage();
+  const page = await open();
   try {
     // On localhost, a secure context: the rows hash with `crypto.subtle`.
     await page.route("http://localhost/rows", (route) =>
@@ -116,7 +118,7 @@ test("a row reads an auto margin as auto", async () => {
 
 /** A fresh page on a held clock at `http://taji.test/`, its document `body` and each other path answered by `routes`. */
 async function heldAt(body: string, routes: Record<string, (route: Route) => Promise<void>> = {}) {
-  const page = await browser.newPage();
+  const page = await open();
   await holdClock(page, NOW);
   await page.route("http://taji.test/", (route) => route.fulfill({ contentType: "text/html", body }));
   for (const [path, answer] of Object.entries(routes)) await page.route(`http://taji.test${path}`, answer);

@@ -1019,9 +1019,13 @@ function wireSpec(spec: Spec, item: string): WireSpec {
   };
 }
 
+/** The source a class's bars come from where Alpaca, the desk's, serves none: a CME future Databento's, an index TradeStation's. */
+const FEEDS: Partial<Record<string, string>> = { future: "databento", index: "tradestation" };
+
 /** The paper desk's one pane on `symbol` instead: its bars, instrument and indicators. */
 function chartScene(symbol: string, timeframe: string, rows: Row[], instrument: Spec, indicators: unknown[]): Tree {
   const tree = deskScene("paper", 0);
+  const source = FEEDS[instrument.class] ?? "alpaca";
   const chart = `desk/${DESK}/chart/1`;
   const layout = clone(tree[`desk/${DESK}/layout`] as LayoutNode);
   layout.panes = [{ paneId: 1, kind: "chart", symbol, timeframe }];
@@ -1040,6 +1044,7 @@ function chartScene(symbol: string, timeframe: string, rows: Row[], instrument: 
       ...(tree[`${chart}/series`] as Record<string, unknown>),
       count: rows.length,
       extent: { first_utc: rows[0]!.t, last_utc: rows.at(-1)!.t },
+      source,
       instrument: wireSpec(instrument, itemized(symbol)),
       rows,
       indicators,
@@ -1047,7 +1052,7 @@ function chartScene(symbol: string, timeframe: string, rows: Row[], instrument: 
     "data/liveness": {
       state: "live",
       last_tick_utc: NOW,
-      upstreams: [{ provider: "alpaca", symbol, timeframe, state: "live", last_tick_utc: NOW }],
+      upstreams: [{ provider: source, symbol, timeframe, state: "live", last_tick_utc: NOW }],
     },
     [`trading/${PAPER}/orders`]: [],
   };

@@ -282,7 +282,8 @@ fn reprice() {
         &json!({"price": "51"}),
     );
     assert_eq!(code, 202, "{said}");
-    // The receipt is written after the replace's ack moves `price_now`: wait on it.
+    // The 202 comes before the venue answers; the receipt is written only once
+    // the row has moved, so a row that says it says `price_now` too.
     let row = kernel.order(&id, true, |row| row["answer"] == "REPRICED 51.00");
     assert_eq!(row["price_now"], "51", "{row}");
 }
