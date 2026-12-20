@@ -486,17 +486,28 @@ mod os {
 
     /// The consent prompt, not the slot's key, which signed with no prompt
     /// shown minutes after the last Hello approval (I-223).
+    /// Each `Unavailable` names its step and HRESULT in the log: the wire's
+    /// `device_unavailable` cannot tell them apart (I-274).
     pub(super) fn prove(_credential_id: &[u8], _salt: &[u8; 32]) -> Result<(), DeviceError> {
+        let unavailable = |step: &'static str| {
+            move |err: windows_core::Error| {
+                log::warn!("hello: the device refused at {step} ({})", err.code());
+                DeviceError::Unavailable
+            }
+        };
         let interop = windows_core::factory::<UserConsentVerifier, IUserConsentVerifierInterop>()
-            .map_err(|_| DeviceError::Unavailable)?;
+            .map_err(unavailable("the verifier's factory"))?;
         let message = windows_core::HSTRING::from("Turn on live trading in Taji");
+        let window = foreground().inspect_err(|_| {
+            log::warn!("hello: the device refused at the foreground window (none in front)");
+        })?;
         // SAFETY: a live window handle and a message that outlives the call.
         let verifying = unsafe {
             interop.RequestVerificationForWindowAsync::<
                 IAsyncOperation<UserConsentVerificationResult>,
-            >(foreground()?.cast(), &message)
+            >(window.cast(), &message)
         }
-        .map_err(|_| DeviceError::Unavailable)?;
+        .map_err(unavailable("RequestVerificationForWindowAsync"))?;
         match ask(verifying)? {
             UserConsentVerificationResult::Verified => Ok(()),
             UserConsentVerificationResult::Canceled => Err(DeviceError::Cancelled),
