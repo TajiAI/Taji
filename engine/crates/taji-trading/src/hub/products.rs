@@ -449,14 +449,19 @@ pub fn past_at(g: &Get, now: i64) -> Option<i64> {
     at.filter(|at| *at < now - NOW_SLACK)
 }
 
-/// Whether `provider` answers `product` only as it stands now, holding no
-/// instant before it. A free source's
+/// Whether `provider` answers `product` of `class` only as it stands now, holding no
+/// instant before it; a read of no class (`None`) is now-only where any class of it is. A free source's
 /// statistics are; a gateway's and a keyed source's are not: a now figure's `ts_init` is
 /// its fetch, which a past `at` cuts, and their series are history.
 #[must_use]
-pub fn now_only(provider: ProviderId, product: DataProduct) -> bool {
+pub fn now_only(
+    provider: ProviderId,
+    class: Option<InstrumentClass>,
+    product: DataProduct,
+) -> bool {
     if let Some(facts) = super::plugin::facts(provider) {
-        return facts.now_only.contains(&product);
+        return (facts.now_only.iter())
+            .any(|&(c, p)| p == product && class.is_none_or(|class| class == c));
     }
     matches!(
         product,
@@ -479,7 +484,7 @@ pub(crate) fn lists(ask: &Unit) -> bool {
 /// [`now_only`] for `ask`: a listing asks the vendor's roster as it stands, so
 /// a past instant is the vendor's answer, never the store's.
 fn now_only_ask(ask: &Unit, provider: ProviderId) -> bool {
-    now_only(provider, ask.product) && !lists(ask)
+    now_only(provider, Some(ask.class), ask.product) && !lists(ask)
 }
 
 /// Why `provider` does not take a `search` for `class` that `listing` says
@@ -3045,7 +3050,7 @@ async fn served<F: Future<Output = Result<Value, TradingError>>>(
         // A now-only book (a session source's) is the current one, stamped when the
         // venue answers, at or past the span's `to`: answered whole.
         (Kept::Through, Some((from, to)))
-            if !now_only(provider, ask.product) && !searches_filings(ask) =>
+            if !now_only(provider, Some(ask.class), ask.product) && !searches_filings(ask) =>
         {
             let (fetched, _) = fetch(from, to).await?;
             // Stored nowhere, so in the source's order: a plugin product's is its declared instant's.

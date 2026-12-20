@@ -23,7 +23,7 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | holdings | — / — / — | — / — / — | — / — / — | — / — / — | offered / — / — | — / — / — | — / — / — | — / — / — |
 | political_trades | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | search | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
-| statistics | sent / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | — / — / — |
+| statistics | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | — / — / — | — / — / — |
 | imbalance | — / — / — | — / — / — | sent / — / — | — / — / — | — / sent / — | — / sent / — | — / — / — | — / — / — |
 | status | — / sent / — | — / — / — | offered / offered / — | — / — / — | — / sent / — | offered / sent / sent | — / — / — | — / — / — |
 | instrument | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
@@ -183,21 +183,21 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 
 ## equity statistics fields
 
-| Field | alpaca | tradestation | databento | massive | ibkr |
-|---|---|---|---|---|---|
-| open | — | — | filled | — | — |
-| close | — | — | filled | — | — |
-| auction_open | filled | — | — | — | — |
-| auction_close | filled | — | — | — | — |
-| hv | — | — | — | — | filled |
-| iv | — | — | — | — | filled |
-| fee_rate | — | — | — | — | filled |
-| high_52w | — | filled | — | — | filled |
-| low_52w | — | filled | — | — | filled |
-| call_volume | filled | — | — | — | filled |
-| put_volume | filled | — | — | — | filled |
-| call_oi | — | — | — | filled | filled |
-| put_oi | — | — | — | filled | filled |
+| Field | alpaca | tradestation | databento | robinhood-agentic | massive | ibkr |
+|---|---|---|---|---|---|---|
+| open | — | — | filled | — | — | — |
+| close | — | — | filled | — | — | — |
+| auction_open | filled | — | — | — | — | — |
+| auction_close | filled | — | — | — | — | — |
+| hv | — | — | — | — | — | filled |
+| iv | — | — | — | filled | — | filled |
+| fee_rate | — | — | — | — | — | filled |
+| high_52w | — | filled | — | — | — | filled |
+| low_52w | — | filled | — | — | — | filled |
+| call_volume | filled | — | — | — | — | filled |
+| put_volume | filled | — | — | — | — | filled |
+| call_oi | — | — | — | — | filled | filled |
+| put_oi | — | — | — | — | filled | filled |
 
 ## equity imbalance fields
 

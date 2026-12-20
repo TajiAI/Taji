@@ -433,7 +433,7 @@ pub(crate) async fn union<P: HistoryPlane + ?Sized>(
     for p in order {
         // A now-only vendor states the next event as of now: a past block
         // holds none of its rows.
-        if products::now_only(p, g.product) && g.to < now - products::NOW_SLACK {
+        if products::now_only(p, g.class, g.product) && g.to < now - products::NOW_SLACK {
             continue;
         }
         let others: Vec<&Part> = (spine.iter())

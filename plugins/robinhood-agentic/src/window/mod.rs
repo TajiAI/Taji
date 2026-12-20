@@ -33,6 +33,8 @@ pub(crate) mod stream;
 pub(crate) mod tap;
 
 #[cfg(test)]
+mod daily_iv;
+#[cfg(test)]
 mod deep_history;
 #[cfg(test)]
 mod live_tests;
@@ -4240,8 +4242,16 @@ pub(crate) mod tests {
 
     /// One md frame of `symbol`'s candle at `time_ms`.
     pub(crate) fn md_row(chrome: &Chrome, symbol: &str, time_ms: i64, flags: u64) {
-        let row = json!({"eventType": "Candle", "eventSymbol": symbol, "eventFlags": flags, "time": time_ms,
+        md_row_iv(chrome, symbol, time_ms, flags, &Value::Null);
+    }
+
+    /// [`md_row`] stating `impVolatility` (null: none).
+    pub(crate) fn md_row_iv(chrome: &Chrome, symbol: &str, time_ms: i64, flags: u64, iv: &Value) {
+        let mut row = json!({"eventType": "Candle", "eventSymbol": symbol, "eventFlags": flags, "time": time_ms,
             "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 100.0});
+        if !iv.is_null() {
+            row["impVolatility"] = iv.clone();
+        }
         let frame = json!({"type": "FEED_DATA", "channel": 2, "data": [row]});
         let got =
             json!({"requestId": "WS", "response": {"opcode": 1, "payloadData": frame.to_string()}});

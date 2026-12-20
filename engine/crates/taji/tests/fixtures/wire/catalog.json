@@ -16745,13 +16745,14 @@
               "product": "statistics",
               "providers": [
                 "ibkr",
+                "robinhood-agentic",
                 "unusual-whales"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Interactive Brokers or Unusual Whales",
-          "short": "Needs a source · Interactive Brokers, Unusual Whales"
+          "sentence": "Needs option statistics on equities: link Interactive Brokers, Robinhood or Unusual Whales",
+          "short": "Needs a source · Interactive Brokers, Robinhood +1"
         },
         {
           "class": "index",
@@ -17228,13 +17229,14 @@
               "product": "statistics",
               "providers": [
                 "ibkr",
+                "robinhood-agentic",
                 "unusual-whales"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Interactive Brokers or Unusual Whales",
-          "short": "Needs a source · Interactive Brokers, Unusual Whales"
+          "sentence": "Needs option statistics on equities: link Interactive Brokers, Robinhood or Unusual Whales",
+          "short": "Needs a source · Interactive Brokers, Robinhood +1"
         },
         {
           "class": "index",
@@ -17633,13 +17635,14 @@
               "product": "statistics",
               "providers": [
                 "ibkr",
+                "robinhood-agentic",
                 "unusual-whales"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Interactive Brokers or Unusual Whales",
-          "short": "Needs a source · Interactive Brokers, Unusual Whales"
+          "sentence": "Needs option statistics on equities: link Interactive Brokers, Robinhood or Unusual Whales",
+          "short": "Needs a source · Interactive Brokers, Robinhood +1"
         },
         {
           "class": "index",
@@ -57028,14 +57031,15 @@
                 "databento",
                 "ibkr",
                 "massive",
+                "robinhood-agentic",
                 "tradestation",
                 "unusual-whales"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Alpaca, Databento, Interactive Brokers, Massive, TradeStation or Unusual Whales",
-          "short": "Needs a source · Alpaca, Databento +4"
+          "sentence": "Needs option statistics on equities: link Alpaca, Databento, Interactive Brokers, Massive, Robinhood, TradeStation or Unusual Whales",
+          "short": "Needs a source · Alpaca, Databento +5"
         },
         {
           "class": "index",
@@ -59947,14 +59951,15 @@
                 "databento",
                 "ibkr",
                 "massive",
+                "robinhood-agentic",
                 "tradestation",
                 "unusual-whales"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Alpaca, Databento, Interactive Brokers, Massive, TradeStation or Unusual Whales",
-          "short": "Needs a source · Alpaca, Databento +4"
+          "sentence": "Needs option statistics on equities: link Alpaca, Databento, Interactive Brokers, Massive, Robinhood, TradeStation or Unusual Whales",
+          "short": "Needs a source · Alpaca, Databento +5"
         }
       ],
       "schema": {

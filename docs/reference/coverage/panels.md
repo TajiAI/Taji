@@ -218,7 +218,7 @@ Off the hub's routing (`hub/source.rs` `order`), `details`' composition (`hub/de
 | Product | Class | Default | Linked | Plan-gated |
 |---|---|---|---|---|
 | chains | option | answers off yahoo | tradestation (history/live), robinhood-agentic (history/live), massive (history), unusual-whales (history), schwab (history), ibkr (history/live), alpaca (history), databento (history), yahoo (history) | tradestation · massive · schwab · ibkr · alpaca |
-| statistics | equity | `edgar: reads no equity statistics; cboe-daily: reads no equity statistics; ssga: reads no equity statistics; coinbase: reads no equity statistics; kraken: reads no equity statistics; bitstamp: reads no equity statistics; yahoo: reads no equity statistics` | databento (history), alpaca (history), ibkr (history), massive (history), unusual-whales (history), tradestation (history) · rows: union | databento · alpaca · ibkr · massive · tradestation |
+| statistics | equity | `edgar: reads no equity statistics; cboe-daily: reads no equity statistics; ssga: reads no equity statistics; coinbase: reads no equity statistics; kraken: reads no equity statistics; bitstamp: reads no equity statistics; yahoo: reads no equity statistics` | databento (history), alpaca (history), ibkr (history), massive (history), unusual-whales (history), tradestation (history), robinhood-agentic (history) · rows: union | databento · alpaca · ibkr · massive · tradestation |
 | statistics | index | answers off cboe-daily | cboe-daily (history), tradestation (history) · rows: union | tradestation |
 
 ## DOM (`dom`)

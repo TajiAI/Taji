@@ -158,6 +158,7 @@ pub static BUILD: Ties = Ties {
                 "massive",
                 "unusual-whales",
                 "tradestation",
+                "robinhood-agentic",
                 "yahoo",
             ],
         ),

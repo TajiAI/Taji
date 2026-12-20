@@ -126,7 +126,7 @@ Adapter: built · paper credential record: no · live: yes
 | executive_comp | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | political_trades | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | search | sent / — / — | sent / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — |
-| statistics | — / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — |
+| statistics | sent / — / — | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — |
 | imbalance | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | status | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | instrument | sent / — / — | — / — / — | sent / — / — | — / — / — | sent / — / — | — / — / — | — / — / — |
@@ -161,7 +161,7 @@ Adapter: built · paper credential record: no · live: yes
 | chains live strike_max | — | — | — | — | — | — | — |
 | filings text | — | — | — | — | — | — | — |
 
-- equity: measured plugins/robinhood-agentic/README.md · offered off `the vendor's tools/list` as of 2026-10-31 · news with Robinhood Legend on, trades with Robinhood Legend on · cost free · rate_per_min 960 · depth 1h rolling 41 days, 1m rolling 41 days, 30m rolling 41 days, 4h rolling 41 days, 5m rolling 41 days, D since 2000-01-03 · intervals 1m, 5m, 30m, 1h, 4h, D · live_1m true
+- equity: measured plugins/robinhood-agentic/README.md · offered off `the vendor's tools/list` as of 2026-10-31 · news with Robinhood Legend on, statistics with Robinhood Legend on, trades with Robinhood Legend on · cost free · rate_per_min 960 · depth 1h rolling 41 days, 1m rolling 41 days, 30m rolling 41 days, 4h rolling 41 days, 5m rolling 41 days, D since 2000-01-03 · intervals 1m, 5m, 30m, 1h, 4h, D · live_1m true
 - index: measured plugins/robinhood-agentic/README.md · offered off `the vendor's tools/list` as of 2026-10-31 · trades with Robinhood Legend on · cost free · rate_per_min 960 · depth 1h not measured, 1m not measured, 30m not measured, 4h not measured, 5m not measured, D since 2000-01-03 · intervals 1m, 5m, 30m, 1h, 4h, D
 - future: not measured · offered off `the vendor's tools/list` as of 2026-10-31 · bars with Robinhood Legend on, depth with Robinhood Legend on, instrument with Robinhood Legend on, quotes with Robinhood Legend on, trades with Robinhood Legend on · cost free · rate_per_min 960 · depth 1h rolling 5 days, 1m rolling 5 days, 1s not measured, 30m rolling 5 days, 4h rolling 5 days, 5m rolling 5 days, D not measured · intervals 1s, 1m, 5m, 30m, 1h, 4h, D
 - option: not measured · offered off `the vendor's tools/list` as of 2026-10-31 · cost free · rate_per_min 960 · intervals 1m, 5m, 30m, 1h, 4h, D
@@ -185,6 +185,7 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - equity quotes: bid, ask, last, volume
 - equity screener: name, last, change, change_pct, volume
 - equity search: provider, name, class
+- equity statistics: iv
 - index quotes: last
 - index search: provider, name, class
 - future bars: vwap, trade_count

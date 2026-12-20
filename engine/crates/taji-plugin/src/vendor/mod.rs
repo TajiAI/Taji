@@ -167,8 +167,8 @@ pub struct Facts {
     /// How each live read of a class no plan gates streams: `Realtime` or
     /// `Delayed`. A read with no row streams real-time.
     pub live_access: &'static [(InstrumentClass, DataProduct, Access)],
-    /// The products it answers only as they stand now.
-    pub now_only: &'static [DataProduct],
+    /// The `(class, product)` reads it answers only as they stand now.
+    pub now_only: &'static [(InstrumentClass, DataProduct)],
     /// The products it streams on a plan no probe has learned.
     pub unknown_streams: &'static [DataProduct],
     /// The products its stream polls for rather than is pushed: ranked after

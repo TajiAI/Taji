@@ -28,6 +28,8 @@ pub(crate) struct ChartHolds {
     pub(crate) bars: BTreeSet<String>,
     pub(crate) crypto_depth: BTreeSet<String>,
     pub(crate) equity_depth: BTreeSet<String>,
+    /// An equity whose daily implied volatility history is asked: the last the chart is steered to.
+    pub(crate) implied: BTreeSet<String>,
     /// The dated front contract (`/MESH27`) currently read off the chart's symbol button, if any.
     pub(crate) front_contract: Option<String>,
 }
@@ -147,7 +149,9 @@ impl Chart {
         if let Some(crypto) = holds.crypto_depth.iter().next() {
             return Some(crypto.clone());
         }
-        holds.equity_depth.iter().next().cloned()
+        (holds.equity_depth.iter().next())
+            .or_else(|| holds.implied.iter().next())
+            .cloned()
     }
 
     fn evictable(&self, holds: &ChartHolds, now_ms: u64) -> Option<usize> {
@@ -261,8 +265,9 @@ fn main_kept(main: &str, holds: &ChartHolds) -> bool {
     if is_crypto(main) {
         return holds.bars.contains(main) || holds.crypto_depth.contains(main);
     }
-    // An equity-depth main yields at once to a future quote, trade or depth hold only.
-    first_future_root(holds).is_none() && holds.equity_depth.contains(main)
+    // An equity main yields at once to a future quote, trade or depth hold only.
+    first_future_root(holds).is_none()
+        && (holds.equity_depth.contains(main) || holds.implied.contains(main))
 }
 
 #[cfg(test)]
@@ -312,6 +317,34 @@ mod tests {
             ..no_bars
         };
         assert_eq!(c.want(&only_eq, 0), Some(Steer::Main("AAPL".into())));
+    }
+
+    #[test]
+    fn an_equitys_implied_volatility_history_steers_the_chart_last() {
+        let iv = ChartHolds {
+            implied: set(&["SPY"]),
+            ..Default::default()
+        };
+        let mut c = Chart::default();
+        assert_eq!(c.want(&iv, 0), Some(Steer::Main("SPY".into())));
+
+        let mut c = Chart::default();
+        let depth = ChartHolds {
+            equity_depth: set(&["AAPL"]),
+            ..iv.clone()
+        };
+        assert_eq!(c.want(&depth, 0), Some(Steer::Main("AAPL".into())));
+
+        // Kept while asked, and dropped for a future's quotes.
+        let mut c = Chart::default();
+        c.want(&iv, 0);
+        assert_eq!(c.want(&iv, 1), None);
+        assert_eq!(c.main(), Some("SPY"));
+        let future = ChartHolds {
+            future_quotes: set(&["/MES"]),
+            ..iv
+        };
+        assert_eq!(c.want(&future, 2), Some(Steer::Main("/MES".into())));
     }
 
     #[test]

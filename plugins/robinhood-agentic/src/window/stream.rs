@@ -90,15 +90,23 @@ struct Held {
 #[derive(Default)]
 struct Series {
     bars: BTreeMap<i64, OHLCV>,
+    /// The bars' implied volatility by start, where the row stated one.
+    implied: BTreeMap<i64, Decimal>,
     /// The deep snapshot's last row has come.
     whole: bool,
 }
 
 impl Series {
-    fn put(&mut self, bar: OHLCV) {
+    fn put(&mut self, bar: OHLCV, implied: Option<Decimal>) {
+        match implied {
+            Some(iv) => self.implied.insert(bar.time, iv),
+            None => self.implied.remove(&bar.time),
+        };
         self.bars.insert(bar.time, bar);
         while self.bars.len() > DEEP_ROWS {
-            self.bars.pop_first();
+            if let Some((time, _)) = self.bars.pop_first() {
+                self.implied.remove(&time);
+            }
         }
     }
 }
@@ -614,11 +622,19 @@ impl WindowStream {
             ..ChartHolds::default()
         };
         let now = Instant::now();
-        (holds.bars).extend(
-            (locked(&self.0.needs).iter())
-                .filter(|(_, until)| **until > now)
-                .map(|(symbol, _)| symbol.clone()),
-        );
+        let needs: Vec<String> = (locked(&self.0.needs).iter())
+            .filter(|(_, until)| **until > now)
+            .map(|(symbol, _)| symbol.clone())
+            .collect();
+        // An equity's need is its implied volatility history alone, which steers the chart last.
+        for symbol in needs {
+            let into = if symbol.contains('/') {
+                &mut holds.bars
+            } else {
+                &mut holds.implied
+            };
+            into.insert(symbol);
+        }
         for t in (locked(&self.0.ticks).values()).filter(|t| t.class == InstrumentClass::Future) {
             if t.quotes.receiver_count() > 0 {
                 holds.future_quotes.insert(t.spelled.clone());
@@ -661,7 +677,7 @@ impl WindowStream {
                 *series = Series::default();
             }
             if let Some(bar) = bar {
-                series.put(bar);
+                series.put(bar, dxlink::implied(row));
             }
             if flags.ends() {
                 series.whole = true;
@@ -681,7 +697,7 @@ impl WindowStream {
             if let Some((symbol, interval, Some(bar))) = series_of(row)
                 && let Some(series) = deep.get_mut(&(symbol.to_string(), interval))
             {
-                series.put(bar);
+                series.put(bar, dxlink::implied(row));
             }
         }
     }
@@ -709,6 +725,29 @@ impl WindowStream {
         Some(series.bars.range(range).map(|(_, bar)| *bar).collect())
     }
 
+    /// `item`'s carried implied volatility at `interval` with `from <= time < to` in UTC seconds, by bar start, oldest
+    /// first; empty where the window carries no whole series of it.
+    pub(crate) fn implied(
+        &self,
+        item: &Subject,
+        interval: Interval,
+        from: Option<i64>,
+        to: Option<i64>,
+    ) -> Vec<(i64, Decimal)> {
+        let Ok(symbol) = spell(item) else {
+            return Vec::new();
+        };
+        let deep = locked(&self.0.deep);
+        let range = (from.unwrap_or(i64::MIN))..(to.unwrap_or(i64::MAX));
+        (deep.get(&(symbol, interval)).filter(|series| series.whole))
+            .map(|series| {
+                (series.implied.range(range))
+                    .map(|(time, iv)| (*time, *iv))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// `symbol`, as the window's tap spells it, a bars need until `until` (or later, if already), the window woken
     /// for a new one; `false`, and no need, where `capacity` symbols of its class are already held or needed.
     pub(crate) fn need(&self, symbol: &str, until: Instant, capacity: usize) -> bool {
@@ -716,13 +755,13 @@ impl WindowStream {
         let mut needs = locked(&self.0.needs);
         needs.retain(|_, held| *held > now);
         if !needs.contains_key(symbol) {
-            let future = symbol.starts_with('/');
+            let class = (symbol.starts_with('/'), symbol.contains('/'));
             let subs = locked(&self.0.subs);
             let carried: BTreeSet<&str> = (subs.iter())
                 .filter(|(_, h)| h.tx.receiver_count() > 0)
                 .map(|(s, _)| s.as_str())
                 .chain(needs.keys().map(String::as_str))
-                .filter(|s| s.starts_with('/') == future && s.contains('/'))
+                .filter(|s| (s.starts_with('/'), s.contains('/')) == class)
                 .collect();
             if !carried.contains(symbol) && carried.len() >= capacity {
                 return false;

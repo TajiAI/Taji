@@ -645,6 +645,12 @@
           "cost": "free",
           "from": null,
           "history": "range",
+          "link": "robinhood-agentic"
+        },
+        {
+          "cost": "free",
+          "from": null,
+          "history": "range",
           "link": "massive"
         },
         {

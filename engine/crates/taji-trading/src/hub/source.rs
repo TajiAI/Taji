@@ -927,7 +927,7 @@ fn why_not(
     // (`products::serve_now`); a read-through product stores none.
     if let Some(at) = products::past_at(g, held.now)
         && products::through(g.product)
-        && products::now_only(p, g.product)
+        && products::now_only(p, g.class, g.product)
     {
         return Some(products::now_only_why(g.product, p, at));
     }
@@ -3083,6 +3083,7 @@ mod tests {
         ));
         assert!(!products::now_only(
             taji_edgar::provider(),
+            Some(Equity),
             DataProduct::Fundamentals
         ));
     }
@@ -3493,7 +3494,10 @@ mod tests {
                 ..Policy::default()
             };
             for &product in products {
-                assert!(products::now_only(p, product), "{p:?} {product:?}");
+                assert!(
+                    products::now_only(p, Some(class), product),
+                    "{p:?} {product:?}"
+                );
                 let at = BTreeMap::from([("to".to_string(), AT.to_string())]);
                 let past = Get {
                     words: at,
@@ -3524,7 +3528,11 @@ mod tests {
     fn a_past_span_is_history_on_alpaca_and_now_only_on_ibkr_dividends() {
         let past = (Some(AT - 86_400), AT);
         for product in [DataProduct::News, DataProduct::CorporateActions] {
-            assert!(!products::now_only(taji_alpaca::provider(), product));
+            assert!(!products::now_only(
+                taji_alpaca::provider(),
+                Some(Equity),
+                product
+            ));
             let pinned = Policy {
                 provider: Some(taji_alpaca::provider()),
                 ..Policy::default()
@@ -3546,6 +3554,7 @@ mod tests {
         };
         assert!(products::now_only(
             taji_ibkr::provider(),
+            Some(Equity),
             DataProduct::CorporateActions
         ));
         assert_eq!(
@@ -3853,7 +3862,9 @@ mod tests {
                 }
                 // Yahoo holds no past chain.
                 (DataProduct::Chains, _) => {}
-                (_, Span::History) if !products::now_only(taji_yahoo::provider(), product) => {
+                (_, Span::History)
+                    if !products::now_only(taji_yahoo::provider(), Some(class), product) =>
+                {
                     g.from = Some(AT - 86_400);
                 }
                 _ => {}
