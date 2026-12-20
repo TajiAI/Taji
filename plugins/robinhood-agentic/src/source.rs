@@ -1664,9 +1664,15 @@ fn open_ticks(
     }))
 }
 
-/// Why a live ask does not stream here: a live chain is one expiry, and the window refuses what its
-/// [`crate::window::refusals::REFUSALS`] holds a cause for.
+/// Why a live ask does not stream here: bars stream at 1m alone, a live chain is one expiry, and the
+/// window refuses what its [`crate::window::refusals::REFUSALS`] holds a cause for.
 fn refuses(product: DataProduct, ask: &taji_plugin::vendor::brokerage::Get) -> Option<String> {
+    use taji_plugin::vendor::types::Timeframe;
+    if product == DataProduct::Bars
+        && let Some(tf) = ask.timeframe.filter(|&tf| tf != Timeframe::OneMinute)
+    {
+        return Some(format!("streams 1m bars alone, not {tf}"));
+    }
     if product == DataProduct::Chains && !ask.words.contains_key("expiry") {
         return Some(live_chain::NO_EXPIRY.into());
     }

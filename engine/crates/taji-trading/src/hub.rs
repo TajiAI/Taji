@@ -2341,10 +2341,12 @@ pub fn minutes(item: &Subject, session: EquitySession) -> StreamAsk {
     }
 }
 
-/// A live read of `item`'s bars in `session`, routed at [`products::Span::Live`].
-fn live_bars(item: &Subject, session: EquitySession) -> Get {
+/// A live read of `item`'s `timeframe` bars in `session`, routed at [`products::Span::Live`]:
+/// its timeframe the base wire [`Hub::open`] subscribes ([`feed::base`]).
+fn live_bars(item: &Subject, timeframe: Timeframe, session: EquitySession) -> Get {
     Get {
         session: Some(session),
+        timeframe: Some(feed::base(timeframe)),
         ..Get::new(
             DataProduct::Bars,
             vec![item.clone()],
@@ -4057,8 +4059,8 @@ impl Hub {
         })
     }
 
-    /// [`Hub::source`]'s first for `item`'s live bars that holds a stream
-    /// client, the client and its [`delay_s`].
+    /// [`Hub::source`]'s first for `item`'s live `timeframe` bars that holds a
+    /// stream client, the client and its [`delay_s`].
     ///
     /// # Errors
     /// [`ReadError::NotLinked`] for a pin not linked here, else
@@ -4067,10 +4069,11 @@ impl Hub {
         &self,
         item: &Subject,
         class: InstrumentClass,
+        timeframe: Timeframe,
         session: EquitySession,
         policy: &Policy,
     ) -> Result<BarsStream, ReadError> {
-        let live = live_bars(item, session.vendor(class));
+        let live = live_bars(item, timeframe, session.vendor(class));
         let skipped = match self.judged(&live, products::Span::Live, class, policy) {
             Ok((order, skipped)) => {
                 if let Some((provider, client)) = self.client_of(&order) {

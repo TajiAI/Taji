@@ -325,6 +325,25 @@ mod tests {
         );
     }
 
+    /// A live bars ask at a base other than 1m is refused, whatever the class.
+    #[test]
+    fn a_live_bars_ask_off_1m_is_refused() {
+        use taji_plugin::vendor::brokerage::{Get, Subject};
+        use taji_plugin::vendor::types::Timeframe;
+
+        for text in ["future:ESZ26", "crypto:BTC/USD", "equity:AAPL"] {
+            let ask = Get {
+                timeframe: Some(Timeframe::OneSecond),
+                ..Get::new(DataProduct::Bars, vec![text.parse::<Subject>().unwrap()], 0)
+            };
+            assert_eq!(
+                (FACTS.refuses)(DataProduct::Bars, &ask).as_deref(),
+                Some("streams 1m bars alone, not 1s"),
+                "{text}"
+            );
+        }
+    }
+
     /// With `/MES` the chart's main, a `BTC/USD` bars ask rides a comparison; once nine fill, it is refused naming
     /// `/MES`, and the main and each comparison are not.
     #[test]

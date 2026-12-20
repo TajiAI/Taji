@@ -1360,6 +1360,7 @@ async fn databento_streams_equity_bars_on_an_equity_plan_alone() {
             .judged(
                 &live_bars(
                     &Subject::of_row(InstrumentClass::Equity, SYMBOL).unwrap(),
+                    Timeframe::OneMinute,
                     EquitySession::Extended,
                 ),
                 products::Span::Live,
@@ -11882,6 +11883,67 @@ async fn a_source_swapped_in_serves_a_running_hub() {
         matches!(got, Some(Update::Closed { bar, .. }) if bar.t == MINUTE),
         "{got:?}"
     );
+}
+
+/// A live 15 s future folds off a 1 s wire: a source preferred over another that streams 1m
+/// bars alone is passed over for the one that streams the 1 s base.
+#[tokio::test(start_paused = true)]
+async fn a_seconds_future_streams_off_the_source_of_its_one_second_base() {
+    const READS: &[(InstrumentClass, DataProduct, products::Span)] = &[(
+        InstrumentClass::Future,
+        DataProduct::Bars,
+        products::Span::Live,
+    )];
+    static MINUTES: plugin::Facts = plugin::Facts {
+        id: "toy-t19-1m",
+        reads: READS,
+        permits: 2,
+        refuses: |_, ask| {
+            (ask.timeframe.is_some_and(|tf| tf != Timeframe::OneMinute))
+                .then(|| "streams 1m bars alone".into())
+        },
+        ..plugin::Facts::NONE
+    };
+    static SECONDS: plugin::Facts = plugin::Facts {
+        id: "toy-t19-1s",
+        reads: READS,
+        permits: 2,
+        ..plugin::Facts::NONE
+    };
+    let dir = tempfile::tempdir().expect("a state dir");
+    let config = config_on(dir.path(), None, &[], Egress::new());
+    let vendors = Vendors::default();
+    let hub = Hub::boot(&config, tokio::runtime::Handle::current(), &vendors);
+    let (slow, fast) = (FakeStream::new(), FakeStream::new());
+    let make = |facts: &'static plugin::Facts, client: &Arc<FakeStream>| -> plugin::Make {
+        let client = client.clone();
+        Arc::new(move || Arc::new(Streaming(facts, client.clone())))
+    };
+    assert_eq!(
+        vendors.swap(&[], vec![make(&MINUTES, &slow), make(&SECONDS, &fast)]),
+        Ok(())
+    );
+    let minutes_p = ProviderId::from_wire(MINUTES.id).expect("registered");
+    let seconds_p = ProviderId::from_wire(SECONDS.id).expect("registered");
+    let es = Subject::of_row(InstrumentClass::Future, "ESZ26").expect("a future");
+    let ask = |tf: &str| StreamAsk {
+        symbols: vec![es.clone()],
+        timeframe: Some(Timeframe::from_word(tf).expect("a timeframe")),
+        ..minutes(&es, EquitySession::Extended)
+    };
+    let policy = Policy {
+        prefer: Some(minutes_p),
+        ..Policy::default()
+    };
+
+    let feed = hub.stream(&ask("15s"), &policy).expect("streamed");
+    assert_eq!(feed.provider(), seconds_p);
+    settle("the base relay subscribed", || !fast.asked().is_empty()).await;
+    assert_eq!(fast.asked(), [(es.key(), Timeframe::OneSecond)]);
+    assert!(slow.asked().is_empty(), "{:?}", slow.asked());
+
+    let feed = hub.stream(&ask("5m"), &policy).expect("streamed");
+    assert_eq!(feed.provider(), minutes_p, "a 5m folds off 1m");
 }
 
 /// A [`Streaming`] source's facts under `id`: equity bars and quotes, live.
