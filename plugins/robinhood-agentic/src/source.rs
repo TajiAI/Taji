@@ -1784,6 +1784,17 @@ fn shut(rh: &RobinhoodAgentic, ask: &TickAsk) -> Option<String> {
 }
 
 /// The seated window stream, while the window option has run.
+/// The chain widget's target a live chain holds while it lives: its underlying on its expiry (T6).
+fn chain_target(window: Option<&Shared>, ask: &TickAsk) -> Option<crate::window::ChainHold> {
+    let e = ask.expiry?;
+    let expiry = chrono::NaiveDate::from_ymd_opt(
+        e.year().into(),
+        e.month().try_into().ok()?,
+        e.day().try_into().ok()?,
+    )?;
+    Some(window?.hold_chain(&ask.asked, expiry))
+}
+
 fn window_stream(rh: &RobinhoodAgentic) -> Option<Arc<WindowStream>> {
     rh.window.as_ref()?.stream()
 }
@@ -1881,8 +1892,10 @@ fn open_ticks(
         }
         (InstrumentClass::Option, DataProduct::Chains) => {
             let (session, poller, window) = (rh.session(cx)?, rh.poll()?, window_stream(rh));
+            let target = chain_target(rh.window.as_deref(), ask);
             let (ask, cx) = (ask.clone(), cx.clone());
             return Ok(cx.clone().spawn(async move {
+                let _target = target;
                 let held = (&poller, window.as_deref());
                 let _ = tx.send(live_chain::chain_live(&session, held, &cx, &ask, &tx).await);
             }));
@@ -2589,6 +2602,23 @@ pub(crate) mod tests {
             (print.symbol.as_str(), print.class, print.size),
             ("SPY261224C00500000", option, None)
         );
+    }
+
+    /// A live chain holds the chain widget's target, its underlying on its expiry, while it lives.
+    #[test]
+    fn a_live_chain_holds_the_chain_widgets_target_while_it_lives() {
+        let (shared, _window, _dir) = seated_window();
+        let mut ask = tick_ask(InstrumentClass::Option, DataProduct::Chains, "equity:SPY");
+        assert!(
+            chain_target(Some(&shared), &ask).is_none(),
+            "no expiry, no target"
+        );
+        ask.expiry = Some(jiff::civil::date(2026, 12, 24));
+        let held = chain_target(Some(&shared), &ask).expect("held");
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
+        assert_eq!(shared.chains_wanted(), [("SPY".to_string(), day)]);
+        drop(held);
+        assert!(shared.chains_wanted().is_empty());
     }
 
     /// An option quote hold on Robinhood with its window seated: the window's rows while the contract is in view, the

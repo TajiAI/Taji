@@ -2176,8 +2176,6 @@ impl Drop for ChainHold {
     }
 }
 
-// The source holds through these once its live chain and statistics take the window's rows.
-#[cfg_attr(not(test), allow(dead_code))]
 impl Shared {
     /// `underlying`'s live chain on `expiry` wants the chain widget while the hold lives; an index's is the MCP's
     /// alone, as Legend's chain search takes no index.
@@ -2186,6 +2184,10 @@ impl Shared {
     }
 
     /// `underlying`'s live statistics want the chain widget on it while the hold lives; none for an index.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "RH5 T7's statistics arm holds through it")
+    )]
     pub(crate) fn hold_statistics(&self, underlying: &Subject) -> ChainHold {
         self.want(underlying, Want::Statistics)
     }
@@ -2212,6 +2214,17 @@ impl Shared {
     fn wants(&self) -> Vec<Want> {
         (locked(&self.wants).held.iter())
             .map(|(_, want)| want.clone())
+            .collect()
+    }
+
+    /// The live chains held now, each its underlying and expiry.
+    #[cfg(test)]
+    pub(crate) fn chains_wanted(&self) -> Vec<(String, NaiveDate)> {
+        (self.wants().into_iter())
+            .filter_map(|w| match w {
+                Want::Chain(u, e) => Some((u, e)),
+                Want::Statistics(_) => None,
+            })
             .collect()
     }
 }
