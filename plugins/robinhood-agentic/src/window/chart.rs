@@ -1,5 +1,6 @@
-//! Pure chooser for Robinhood Legend's one chart widget: which symbol holds the main chart, which bars symbols ride
-//! its comparisons (<= 9, LRU), and what [`super::refusals::Refusals`] refuses per product. No I/O and no clock.
+//! Pure chooser for one of Robinhood Legend's chart widgets: which symbol holds its main, which bars symbols ride its
+//! comparisons (<= 9, LRU), and what [`super::refusals::Refusals`] refuses per product. No I/O and no clock.
+//! [`super::charts::Charts`] places each hold on one of Taji's charts.
 
 use std::collections::BTreeSet;
 
@@ -8,7 +9,7 @@ use taji_plugin::vendor::brokerage::data_request::{future_root, is_dated_future}
 
 use super::refusals::Cause;
 
-const MAX_COMPARISONS: usize = 9;
+pub(crate) const MAX_COMPARISONS: usize = 9;
 const RESIDENT_MS: u64 = 60_000;
 
 /// One chart action the ready tick runs.
@@ -19,7 +20,7 @@ pub(crate) enum Steer {
     Uncompare(String),
 }
 
-/// Every hold the window stream currently carries for the chart, plus the chart button's front contract if read.
+/// Every hold the window stream currently carries for the charts, plus chart 1's button's front contract if read.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct ChartHolds {
     pub(crate) future_quotes: BTreeSet<String>,
@@ -28,7 +29,10 @@ pub(crate) struct ChartHolds {
     pub(crate) bars: BTreeSet<String>,
     pub(crate) crypto_depth: BTreeSet<String>,
     pub(crate) equity_depth: BTreeSet<String>,
-    /// An equity whose daily implied volatility history is asked: the last the chart is steered to.
+    /// The bars needs of a history read at another interval than 1m, which a chart no live hold rides takes.
+    pub(crate) reads: BTreeSet<String>,
+    /// An equity whose daily implied volatility history is asked, a read like `reads`: the last its chart is steered
+    /// to.
     pub(crate) implied: BTreeSet<String>,
     /// The dated front contract (`/MESH27`) currently read off the chart's symbol button, if any.
     pub(crate) front_contract: Option<String>,
@@ -97,7 +101,7 @@ impl Chart {
                 self.refused = self.compute_refused(holds, now_ms);
                 return Some(Steer::Compare(new_bar));
             }
-            if let Some(pos) = self.evictable(holds, now_ms) {
+            if let Some(pos) = self.evictable(&holds.bars, now_ms) {
                 let victim = self.comparisons.remove(pos);
                 self.uncompared = Some(victim.clone());
                 let victim = victim.symbol;
@@ -129,6 +133,26 @@ impl Chart {
         }
     }
 
+    /// Whether `symbol` is its main or a comparison.
+    pub(crate) fn carries(&self, symbol: &str) -> bool {
+        self.main.as_deref() == Some(symbol) || self.comparisons.iter().any(|c| c.symbol == symbol)
+    }
+
+    /// Whether a live hold of `held` rides it: its main or a comparison.
+    pub(crate) fn ridden(&self, held: &BTreeSet<String>) -> bool {
+        held.iter().any(|symbol| self.carries(symbol))
+    }
+
+    /// The bars symbols it takes with no eviction: its main while none, and each comparison not yet added.
+    pub(crate) fn free(&self) -> usize {
+        usize::from(self.main.is_none()) + MAX_COMPARISONS - self.comparisons.len()
+    }
+
+    /// Whether a comparison nothing in `held` holds has been there 60 s, so a new bars symbol evicts it.
+    pub(crate) fn evicts(&self, held: &BTreeSet<String>, now_ms: u64) -> bool {
+        self.evictable(held, now_ms).is_some()
+    }
+
     /// What [`super::refusals::Refusals::chart`] needs for the current chart state.
     pub(crate) fn refused(&self) -> Vec<(DataProduct, String, Cause)> {
         self.refused.clone()
@@ -154,12 +178,12 @@ impl Chart {
             .cloned()
     }
 
-    fn evictable(&self, holds: &ChartHolds, now_ms: u64) -> Option<usize> {
+    fn evictable(&self, held: &BTreeSet<String>, now_ms: u64) -> Option<usize> {
         self.comparisons
             .iter()
             .enumerate()
             .filter(|(_, c)| {
-                !holds.bars.contains(&c.symbol) && now_ms >= c.added_ms.saturating_add(RESIDENT_MS)
+                !held.contains(&c.symbol) && now_ms >= c.added_ms.saturating_add(RESIDENT_MS)
             })
             .min_by_key(|(_, c)| (c.last_used_ms, c.added_ms, c.symbol.as_str()))
             .map(|(idx, _)| idx)
@@ -175,7 +199,7 @@ impl Chart {
         };
         let mut out = Vec::new();
         let bars_full =
-            self.comparisons.len() >= MAX_COMPARISONS && self.evictable(holds, now_ms).is_none();
+            self.comparisons.len() >= MAX_COMPARISONS && !self.evicts(&holds.bars, now_ms);
 
         if is_equity(main) {
             out.push((DataProduct::Depth, main.clone(), Cause::Held));

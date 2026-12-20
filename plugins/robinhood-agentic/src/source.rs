@@ -15,6 +15,7 @@ use crate::mcp::calls::{
 use crate::mcp::poll::{RhPoller, Windows};
 use crate::mcp::{self, DataCall, McpError, McpSession};
 use crate::window::bodies::Front;
+use crate::window::charts::CHARTS;
 use crate::window::stream::WindowStream;
 use crate::window::{Shared, snapshot, tap};
 use bytes::Bytes;
@@ -566,6 +567,9 @@ const WINDOW: plugin::SourceOption = plugin::SourceOption {
 /// Trades holds a class: the rows Taji's two watchlists draw, a third each class's (E19).
 const WINDOW_TRADES: usize = 20;
 
+/// A future's quote or trades holds: the rows Taji's futures list draws with no scroll (X7 b).
+const FUTURE_ROWS: usize = crate::window::list_rows::CAP;
+
 /// The window's products, `Realtime` while it is ready, else `Refused`, which routing passes over unasked. Each class
 /// names all it governs, since a seat replaces a class's grant whole; the class's other products keep its default.
 fn plan(window_ready: bool) -> Plan {
@@ -633,13 +637,13 @@ pub static FACTS: plugin::Facts = plugin::Facts {
         (DataProduct::Trades, WINDOW_TRADES),
         (DataProduct::Depth, crate::mcp::MAX_SYMBOLS_PER_BOOK),
     ],
-    // The window's chart: one main and comparisons (`Chart`'s caps), one main for ticks and books; the poller's own
-    // limits for the rest.
+    // The window's charts: each one main and comparisons (`Chart`'s caps), chart 1's main for books; a future's ticks
+    // the rows of Taji's futures list; the poller's own limits for the rest.
     class_capacity: &[
-        (InstrumentClass::Future, DataProduct::Bars, 5),
-        (InstrumentClass::Crypto, DataProduct::Bars, 4),
-        (InstrumentClass::Future, DataProduct::Quotes, 1),
-        (InstrumentClass::Future, DataProduct::Trades, 1),
+        (InstrumentClass::Future, DataProduct::Bars, 5 * CHARTS),
+        (InstrumentClass::Crypto, DataProduct::Bars, 4 * CHARTS),
+        (InstrumentClass::Future, DataProduct::Quotes, FUTURE_ROWS),
+        (InstrumentClass::Future, DataProduct::Trades, FUTURE_ROWS),
         (InstrumentClass::Future, DataProduct::Depth, 1),
         (InstrumentClass::Crypto, DataProduct::Depth, 1),
         // The contracts the chain widget shows with all strikes (X1).
@@ -3171,9 +3175,13 @@ pub(crate) mod tests {
             .await)
             .unwrap();
         let until = Instant::now() + Duration::from_secs(3_600);
-        let others = ["/ES", "/NQ", "/CL", "/GC"];
-        for other in others {
-            assert!(window.need(other, until, 5), "{other} fits under 5");
+        let capacity = 5 * CHARTS;
+        let others: Vec<String> = (1..capacity).map(|i| format!("/F{i}")).collect();
+        for other in &others {
+            assert!(
+                window.need(other, Interval::OneMinute, until, capacity),
+                "{other} fits under {capacity}"
+            );
         }
         let asked = Instant::now();
         let refused = refusal().await;
@@ -3182,11 +3190,8 @@ pub(crate) mod tests {
             "{refused:?}"
         );
         assert_eq!(asked.elapsed(), Duration::ZERO, "past capacity, at once");
-        let held: std::collections::BTreeSet<String> = ["/MNQ"]
-            .into_iter()
-            .chain(others)
-            .map(String::from)
-            .collect();
+        let held: std::collections::BTreeSet<String> =
+            std::iter::once("/MNQ".to_string()).chain(others).collect();
         assert_eq!(window.chart_holds().bars, held);
     }
 

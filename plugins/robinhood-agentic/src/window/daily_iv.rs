@@ -113,7 +113,7 @@ async fn daily_iv_of_a_second_equity_is_passed_over() {
     assert_eq!(at.elapsed(), Duration::ZERO);
     assert_eq!(
         refused,
-        "Robinhood Legend's chart carries 1 equities at most"
+        "Robinhood Legend's charts carry 1 equities at most"
     );
     sleep(INTERVAL_WAIT).await;
     assert_eq!(reloads(&r.chrome), 2);

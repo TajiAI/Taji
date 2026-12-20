@@ -1,14 +1,14 @@
 //! The window's live bars as a [`LiveStream`], and its quotes and prints: the [`super::run`] task's rows, fanned out
 //! to the hub's consumers.
 //!
-//! Its bars holds are the chart's main and comparisons, which [`super::chart::Chart`] chooses off
+//! Its bars holds are the charts' mains and comparisons, which [`super::charts::Charts`] chooses off
 //! [`WindowStream::chart_holds`]; a row goes out only to a held symbol's consumers, as a removed comparison streams on.
 //! A row is the whole bar, so each row goes out forming and a minute's last row goes out closed by the next minute's
 //! first. Nothing replays across a lapse: a minute missed is another provider's history to fill.
 //!
 //! Its tick holds ([`WindowStream::hold_ticks`]) are an equity's, an index's or a pair's `Quote`, `Trade` and
 //! `TradeETH` rows, which the page receives for the rows Taji's watchlists draw, and a dated future's, which it
-//! receives for the chart's front contract. A print goes out once and in order: one no newer than the last sent, or
+//! receives for chart 1's front contract and the rows of Taji's futures list. A print goes out once and in order: one no newer than the last sent, or
 //! the same, as a reconnect's snapshot resends, is dropped. A quote carries the newest `Trade` row's day volume. A
 //! row's quotes go out only for the symbols the window serves ([`WindowStream::serve`]), which the poll's rotation
 //! leaves out; a future's always, as no poll quotes it. A lapse serves none, so every row's quote hold is the poll's
@@ -26,10 +26,10 @@
 //! Its deep store ([`WindowStream::load`], [`WindowStream::extend`]) keeps each series the page carries at a hub
 //! interval, held or not: the snapshot a reload sends and the live rows after it, [`DEEP_ROWS`] at most, which
 //! [`WindowStream::history`] answers a range of once the snapshot is whole. A history ask the store cannot answer yet
-//! is a bars need ([`WindowStream::need`]) the chart carries like a bars hold, kept [`HISTORY_KEPT`] past its answer
-//! so the live stream that follows finds it carried, and a read at its interval ([`WindowStream::read`]): the chart
-//! has one interval, so a read at another than 1m is refused while a live hold rides the chart, and while it runs
-//! every read at another interval and every new live hold is.
+//! is a bars need ([`WindowStream::need`]) a chart carries like a bars hold, kept [`HISTORY_KEPT`] past its answer
+//! so the live stream that follows finds it carried, and a read at its interval ([`WindowStream::read`]): a chart
+//! has one interval, so a read at another than 1m takes a chart no live hold rides, refused while none is
+//! ([`WindowStream::free`]) and while a read at another such interval runs.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, Weak};
@@ -53,7 +53,7 @@ use tokio::time::Instant;
 
 use super::chart::ChartHolds;
 use super::dxlink::{self, Book, OrderRow, Print, book};
-use super::refusals::{self, Refusals};
+use super::refusals;
 use crate::mcp::poll::RhPoller;
 
 /// Events one fan-out buffers per consumer.
@@ -244,12 +244,10 @@ fn spell_book(item: &Subject) -> Result<(String, &'static str, bool), BrokerageE
     }
 }
 
-/// The window task's end of the stream: where a new symbol wakes it, why the window is down while it is, and where a
-/// read at another interval refuses new live holds.
+/// The window task's end of the stream: where a new symbol wakes it, and why the window is down while it is.
 pub(crate) struct WindowEnd {
     pub orders: mpsc::UnboundedSender<Control>,
     pub down: Arc<Mutex<Option<String>>>,
-    pub refusals: &'static Refusals,
 }
 
 struct Inner {
@@ -275,10 +273,12 @@ struct Inner {
     ordered: Mutex<BTreeSet<String>>,
     /// Each carried deep series, by its symbol as the window's tap spells it and its interval.
     deep: Mutex<HashMap<(String, Interval), Series>>,
-    /// The interval the history reads in flight are at, and how many.
+    /// The interval other than 1m the history reads in flight are at, and how many.
     reading: Mutex<Option<(Interval, usize)>>,
-    /// Each history ask's bars need, as the window's tap spells it, held until the instant.
-    needs: Mutex<HashMap<String, Instant>>,
+    /// A chart no live hold rides, or the read's, as the window task last chose.
+    free: Mutex<bool>,
+    /// Each history ask's bars need, as the window's tap spells it, at its interval, held until the instant.
+    needs: Mutex<HashMap<(String, Interval), Instant>>,
     /// Told when a deep snapshot ends.
     loaded: Notify,
 }
@@ -320,17 +320,19 @@ fn series_of(row: &Value) -> Option<(&str, Interval, Option<OHLCV>)> {
     Some((symbol, interval_of(row["eventSymbol"].as_str()?)?, bar))
 }
 
-/// One history read in flight; it ends when dropped.
-pub(crate) struct Reading<'a>(&'a WindowStream);
+/// One history read in flight at another interval than 1m, `None` at 1m; it ends when dropped.
+pub(crate) struct Reading<'a>(Option<&'a WindowStream>);
 
 impl Drop for Reading<'_> {
     fn drop(&mut self) {
-        let mut reading = locked(&self.0.0.reading);
+        let Some(stream) = self.0 else {
+            return;
+        };
+        let mut reading = locked(&stream.0.reading);
         if let Some((_, n)) = reading.as_mut() {
             *n -= 1;
             if *n == 0 {
                 *reading = None;
-                self.0.0.end.refusals.reading(None);
             }
         }
     }
@@ -446,6 +448,7 @@ impl WindowStream {
             ordered: Mutex::default(),
             deep: Mutex::default(),
             reading: Mutex::default(),
+            free: Mutex::new(true),
             needs: Mutex::default(),
             loaded: Notify::new(),
         })
@@ -721,7 +724,7 @@ impl WindowStream {
         }
     }
 
-    /// Every symbol, as the page spells it, a consumer holds of what the chart carries.
+    /// Every symbol, as the page spells it, a consumer holds of what the charts carry.
     pub(crate) fn chart_holds(&self) -> ChartHolds {
         let mut holds = ChartHolds {
             bars: (locked(&self.0.subs).iter())
@@ -731,18 +734,18 @@ impl WindowStream {
             ..ChartHolds::default()
         };
         let now = Instant::now();
-        let needs: Vec<String> = (locked(&self.0.needs).iter())
-            .filter(|(_, until)| **until > now)
-            .map(|(symbol, _)| symbol.clone())
-            .collect();
-        // An equity's need is its implied volatility history alone, which steers the chart last.
-        for symbol in needs {
-            let into = if symbol.contains('/') {
-                &mut holds.bars
-            } else {
-                &mut holds.implied
-            };
-            into.insert(symbol);
+        // An equity's need is its implied volatility history alone, a read that steers its chart last.
+        for ((symbol, interval), until) in locked(&self.0.needs).iter() {
+            if *until > now {
+                let into = if !symbol.contains('/') {
+                    &mut holds.implied
+                } else if *interval == LIVE {
+                    &mut holds.bars
+                } else {
+                    &mut holds.reads
+                };
+                into.insert(symbol.clone());
+            }
         }
         for t in (locked(&self.0.ticks).values()).filter(|t| t.class == InstrumentClass::Future) {
             if t.quotes.receiver_count() > 0 {
@@ -767,6 +770,16 @@ impl WindowStream {
     pub(crate) fn lapse_trades(&self, spelled: &BTreeSet<String>) {
         for ticked in (locked(&self.0.ticks).values_mut()).filter(|t| spelled.contains(&t.spelled))
         {
+            ticked.trades = broadcast::channel(DEPTH).0;
+        }
+    }
+
+    /// The quote and trades holds of the futures `spelled` (`/MNQH27`) end, as a future's quote has no poll behind it.
+    pub(crate) fn lapse_futures(&self, spelled: &BTreeSet<String>) {
+        for ticked in (locked(&self.0.ticks).values_mut())
+            .filter(|t| t.class == InstrumentClass::Future && spelled.contains(&t.spelled))
+        {
+            ticked.quotes = broadcast::channel(DEPTH).0;
             ticked.trades = broadcast::channel(DEPTH).0;
         }
     }
@@ -857,19 +870,27 @@ impl WindowStream {
             .unwrap_or_default()
     }
 
-    /// `symbol`, as the window's tap spells it, a bars need until `until` (or later, if already), the window woken
-    /// for a new one; `false`, and no need, where `capacity` symbols of its class are already held or needed.
-    pub(crate) fn need(&self, symbol: &str, until: Instant, capacity: usize) -> bool {
+    /// `symbol`, as the window's tap spells it, a bars need at `interval` until `until` (or later, if already), the
+    /// window woken for a new one; `false`, and no need, where `capacity` symbols of its class are already held or
+    /// needed.
+    pub(crate) fn need(
+        &self,
+        symbol: &str,
+        interval: Interval,
+        until: Instant,
+        capacity: usize,
+    ) -> bool {
         let now = Instant::now();
         let mut needs = locked(&self.0.needs);
         needs.retain(|_, held| *held > now);
-        if !needs.contains_key(symbol) {
+        let key = (symbol.to_string(), interval);
+        if !needs.contains_key(&key) {
             let class = (symbol.starts_with('/'), symbol.contains('/'));
             let subs = locked(&self.0.subs);
             let carried: BTreeSet<&str> = (subs.iter())
                 .filter(|(_, h)| h.tx.receiver_count() > 0)
                 .map(|(s, _)| s.as_str())
-                .chain(needs.keys().map(String::as_str))
+                .chain(needs.keys().map(|(s, _)| s.as_str()))
                 .filter(|s| (s.starts_with('/'), s.contains('/')) == class)
                 .collect();
             if !carried.contains(symbol) && carried.len() >= capacity {
@@ -878,7 +899,7 @@ impl WindowStream {
             drop(subs);
             let _ = self.0.end.orders.send(Control);
         }
-        let held = needs.entry(symbol.to_string()).or_insert(until);
+        let held = needs.entry(key).or_insert(until);
         *held = (*held).max(until);
         true
     }
@@ -899,7 +920,7 @@ impl WindowStream {
             loaded.as_mut().enable();
             if let Some(bars) = self.history(item, interval, from, to) {
                 if let Ok(symbol) = spell(item) {
-                    self.need(&symbol, Instant::now() + HISTORY_KEPT, usize::MAX);
+                    self.need(&symbol, interval, Instant::now() + HISTORY_KEPT, usize::MAX);
                 }
                 return Some(bars);
             }
@@ -910,10 +931,14 @@ impl WindowStream {
         }
     }
 
-    /// A history read at `interval` begun, the window woken; refused with its sentence at another than 1m while a
-    /// live hold rides the chart, and at any while a read at another runs.
+    /// A history read at `interval` begun, the window woken; at another than 1m refused with its sentence while no
+    /// chart is free for it ([`WindowStream::free`]) and while a read at another such interval runs.
     pub(crate) fn read(&self, interval: Interval) -> Result<Reading<'_>, String> {
-        if interval != LIVE && self.live_held() {
+        if interval == LIVE {
+            let _ = self.0.end.orders.send(Control);
+            return Ok(Reading(None));
+        }
+        if !*locked(&self.0.free) {
             return Err(refusals::LIVE_HELD.into());
         }
         let mut reading = locked(&self.0.reading);
@@ -923,24 +948,19 @@ impl WindowStream {
             None => *reading = Some((interval, 1)),
         }
         drop(reading);
-        if interval != LIVE {
-            self.0.end.refusals.reading(Some(interval));
-        }
         let _ = self.0.end.orders.send(Control);
-        Ok(Reading(self))
+        Ok(Reading(Some(self)))
     }
 
-    /// The interval the chart must show: the reads' in flight, else 1m while a live hold rides it; `None` leaves it.
-    pub(crate) fn wanted(&self) -> Option<Interval> {
-        if let Some((interval, _)) = *locked(&self.0.reading) {
-            return Some(interval);
-        }
-        self.live_held().then_some(LIVE)
+    /// Whether a chart no live hold rides, or the read's, is there for a read at another interval than 1m, as the
+    /// window task's chooser last said ([`super::charts::Charts::free`]).
+    pub(crate) fn free(&self, free: bool) {
+        *locked(&self.0.free) = free;
     }
 
-    /// Whether a consumer holds live bars.
-    fn live_held(&self) -> bool {
-        (locked(&self.0.subs).values()).any(|h| h.tx.receiver_count() > 0)
+    /// The interval other than 1m the reads in flight are at.
+    pub(crate) fn reading(&self) -> Option<Interval> {
+        locked(&self.0.reading).map(|(interval, _)| interval)
     }
 
     /// The window's live 1m `Candle` rows to their bars consumers: a row as its forming bar unless older than the

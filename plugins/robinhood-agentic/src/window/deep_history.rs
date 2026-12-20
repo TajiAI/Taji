@@ -13,7 +13,7 @@ use taji_plugin::vendor::{Source, VendorError};
 use tokio::sync::broadcast;
 use tokio::time::{Instant, sleep};
 
-use super::refusals::{self, LIVE_HELD};
+use super::refusals;
 use super::stream::{INTERVAL_WAIT, WindowStream, locked};
 use super::tests::{
     Chrome, LAYOUT, Legend, clicks, faked, keep_layout, md_add, md_open, md_row, poll, start,
@@ -26,10 +26,9 @@ use crate::source::tests::bars_client;
 const MES: &str = "continuous:@MES";
 const MES_H: &str = "/MES:XCME{=h,tho=false,a=m,cfmc=category}";
 const MES_M: &str = "/MES:XCME{=m,tho=false,a=m,cfmc=category}";
-const BTC_M: &str = "BTC/USD:CXBITS{=m,a=m}";
-const BEGIN: u64 = 0x04;
-const END: u64 = 0x08;
-const HOUR_MS: i64 = 3_600_000;
+pub(super) const BEGIN: u64 = 0x04;
+pub(super) const END: u64 = 0x08;
+pub(super) const HOUR_MS: i64 = 3_600_000;
 
 /// A ready window whose chart shows `/MES` (its button the front contract), its seated stream, a Robinhood on it, the
 /// md socket open, and its Legend MCP faked.
@@ -73,7 +72,7 @@ pub(super) async fn rig_on(shown: &str) -> Rig {
 type Answer = Result<Vec<OHLCV>, VendorError>;
 
 /// `item`'s bars history at the hub interval `tf` asked of `rh` as the hub asks it, the refusal as the hub reads it.
-async fn asked(rh: &RobinhoodAgentic, item: &str, tf: &str) -> Answer {
+pub(super) async fn asked(rh: &RobinhoodAgentic, item: &str, tf: &str) -> Answer {
     let (bars, _host) = bars_client(rh);
     let (item, tf) = (subject(item), Interval::from_wire(tf).unwrap().timeframe());
     let (adjustment, session) = (Adjustment::SplitSpinoff, EquitySession::H24);
@@ -87,7 +86,7 @@ async fn asked(rh: &RobinhoodAgentic, item: &str, tf: &str) -> Answer {
         .map_err(|e| Source::error(rh, &item, e))
 }
 
-fn subject(text: &str) -> Subject {
+pub(super) fn subject(text: &str) -> Subject {
     text.parse().unwrap()
 }
 
@@ -105,7 +104,7 @@ pub(super) async fn until_reloads(chrome: &Chrome, n: usize) {
 }
 
 /// The reloaded page subscribing `symbol`'s deep series, its snapshot rows at each of `hours` then ended.
-fn serve(chrome: &Chrome, symbol: &str, hours: &[i64]) {
+pub(super) fn serve(chrome: &Chrome, symbol: &str, hours: &[i64]) {
     md_add(chrome, symbol);
     for (n, hour) in hours.iter().enumerate() {
         let begin = if n == 0 { BEGIN } else { 0 };
@@ -115,27 +114,26 @@ fn serve(chrome: &Chrome, symbol: &str, hours: &[i64]) {
 }
 
 /// The bar times an answer holds.
-fn times(answer: Answer) -> Vec<i64> {
+pub(super) fn times(answer: Answer) -> Vec<i64> {
     answer.expect("answered").iter().map(|b| b.time).collect()
 }
 
-fn refusal(answer: Answer) -> String {
+pub(super) fn refusal(answer: Answer) -> String {
     match answer {
         Err(VendorError::NoSource(why)) => why,
         other => panic!("{other:?}"),
     }
 }
 
+/// The intervals chart 1 was set to.
 pub(super) fn intervals(legend: &Legend) -> Vec<Interval> {
     (legend.set.lock().unwrap().iter())
-        .map(|(chart, interval)| {
-            assert_eq!(chart, "chart-1");
-            *interval
-        })
+        .filter(|(chart, _)| chart == "chart-1")
+        .map(|(_, interval)| *interval)
         .collect()
 }
 
-async fn live(stream: &WindowStream, item: &str) -> broadcast::Receiver<BarEvent> {
+pub(super) async fn live(stream: &WindowStream, item: &str) -> broadcast::Receiver<BarEvent> {
     (stream.subscribe_bars(&subject(item), Timeframe::OneMinute, None))
         .await
         .unwrap()
@@ -195,59 +193,6 @@ async fn reloads_are_counted_against_the_steer_cap() {
     assert_eq!(*intervals(r.legend).last().unwrap(), Interval::Hour);
 }
 
-/// A live 1m hold on the chart's main passes an hour ask over at once, with no write or reload.
-#[tokio::test(start_paused = true)]
-async fn a_main_held_by_live_1m_bars_passes_the_hour_over() {
-    let r = rig().await;
-    let _mes = live(&r.stream, "continuous:@MES").await;
-    poll(&r.chrome, 5).await;
-    let at = Instant::now();
-    let refused = refusal(asked(&r.rh, MES, "1h").await);
-    assert_eq!(at.elapsed(), Duration::ZERO);
-    assert_eq!(refused, LIVE_HELD);
-    assert_eq!(
-        refused, "Robinhood Legend's chart holds live 1m bars",
-        "the sentence"
-    );
-    sleep(Duration::from_secs(30)).await;
-    assert_eq!(intervals(r.legend), [Interval::OneMinute]);
-    assert_eq!(reloads(&r.chrome), 1);
-}
-
-/// A live 1m hold riding a comparison passes an hour ask over too; a main held by future quotes alone does not.
-#[tokio::test(start_paused = true)]
-async fn a_comparison_held_by_live_1m_bars_passes_the_hour_over() {
-    let r = rig().await;
-    *r.chrome.row.lock().unwrap() = Some("BTC Bitcoin".into());
-    let _quotes = (r.stream)
-        .hold_ticks(&subject("future:MESH27"), DataProduct::Quotes)
-        .unwrap();
-    poll(&r.chrome, 5).await;
-    assert_eq!(clicks(&r.chrome), 0, "the quotes hold the main /MES shows");
-    let btc = live(&r.stream, "crypto:BTC/USD").await;
-    poll(&r.chrome, 6).await;
-    assert_eq!(
-        clicks(&r.chrome),
-        4,
-        "BTC rides a comparison: Comparisons Menu, Add symbol, the class, the search row"
-    );
-    md_add(&r.chrome, BTC_M);
-    poll(&r.chrome, 7).await;
-    poll(&r.chrome, 8).await;
-    assert!(r.shared.ready(), "{:?}", r.shared.down());
-    assert_eq!(clicks(&r.chrome), 4, "compared once");
-
-    let refused = refusal(asked(&r.rh, MES, "1h").await);
-    assert_eq!(refused, LIVE_HELD);
-    assert_eq!(reloads(&r.chrome), 1);
-
-    drop(btc);
-    assert!(
-        r.stream.read(Interval::Hour).is_ok(),
-        "the quotes' main alone takes the hour"
-    );
-}
-
 /// What the hub's bars client saw at each history ask: its interval, whether a live hold rode the chart then, and
 /// whether the window would have taken the read at that interval.
 struct Ordered {
@@ -293,8 +238,8 @@ impl taji_plugin::vendor::brokerage::traits::HistoricalData for Ordered {
 
 /// A 1h `/MES` pane through the hub (`Hub::series`) asks its history before it opens its own live 1m hold: at each
 /// ask no live hold rides the chart, so the window would read it at its interval (the hub tiers a future's hour from
-/// native 5m); the live hold that follows then needs the chart at 1m and a re-ask is passed over. The hub's bars read
-/// is its client's, recorded here.
+/// native 5m); the live hold that follows then rides the page's one chart at 1m, and a re-ask is passed over. The
+/// hub's bars read is its client's, recorded here.
 #[tokio::test(start_paused = true)]
 async fn deep_history_same_symbol() {
     use taji_trading::hub::series::{SeriesAsk, SeriesEvent};
@@ -342,10 +287,11 @@ async fn deep_history_same_symbol() {
         Some(crate::provider()),
         "on the window"
     );
-    assert_eq!(stream.wanted(), Some(Interval::OneMinute));
+    assert_eq!(stream.reading(), None);
+    sleep(Duration::from_secs(6)).await;
     assert_eq!(
         stream.read(Interval::Hour).err().as_deref(),
-        Some(LIVE_HELD),
+        Some(refusals::LIVE_HELD),
         "a re-ask of the hour is passed over now"
     );
 }
@@ -399,11 +345,10 @@ async fn an_hour_never_loaded_is_refused_at_30_s() {
     assert!(r.shared.ready(), "{:?}", r.shared.down());
 }
 
-/// While the hour is read, a new live bars hold and a read at another interval are passed over; one at the same
-/// interval joins it. Once answered, nothing is refused and the chart stays on the hour, until a live 1m hold needs
-/// it, which sets it to 1m the same way.
+/// While the hour is read, a read at another interval than 1m is passed over; one at the same interval joins it.
+/// Once answered, the chart stays on the hour, until a live 1m hold needs it, which sets it to 1m the same way.
 #[tokio::test(start_paused = true)]
-async fn mid_read_holds_are_passed_over_and_the_hour_stays_until_a_1m_hold_needs_the_chart() {
+async fn mid_read_reads_are_passed_over_and_the_hour_stays_until_a_1m_hold_needs_the_chart() {
     let r = rig().await;
     let reading = refusals::reading(Interval::Hour);
     let (answer, btc, ()) = tokio::join!(
@@ -412,24 +357,14 @@ async fn mid_read_holds_are_passed_over_and_the_hour_stays_until_a_1m_hold_needs
         async {
             sleep(Duration::from_millis(10)).await;
             assert_eq!(
-                r.shared.refusals.mid_read(DataProduct::Bars),
-                Some(reading.clone())
-            );
-            let held = Get::new(DataProduct::Bars, vec![subject(MES)], 0);
-            assert_eq!(
-                r.shared.refusals.refuses(DataProduct::Bars, &held),
+                r.stream.read(Interval::HalfHour).err(),
                 Some(reading.clone()),
-                "a new live hold"
+                "a read at 30m"
             );
             let quotes = Get::new(DataProduct::Quotes, vec![subject("future:MESH27")], 0);
             assert_eq!(
                 r.shared.refusals.refuses(DataProduct::Quotes, &quotes),
                 None
-            );
-            assert_eq!(
-                refusal(asked(&r.rh, MES, "1m").await),
-                reading,
-                "a read at 1m"
             );
             until_reloads(&r.chrome, 2).await;
             serve(&r.chrome, MES_H, &[1, 2]);
@@ -439,7 +374,7 @@ async fn mid_read_holds_are_passed_over_and_the_hour_stays_until_a_1m_hold_needs
     );
     assert_eq!(times(answer), [3_600, 7_200]);
     assert_eq!(times(btc), [3_600], "joined the hour");
-    assert_eq!(r.shared.refusals.mid_read(DataProduct::Bars), None);
+    assert_eq!(r.stream.reading(), None);
 
     sleep(Duration::from_secs(120)).await;
     assert_eq!(intervals(r.legend), [Interval::OneMinute, Interval::Hour]);

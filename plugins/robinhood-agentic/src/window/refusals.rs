@@ -3,8 +3,9 @@
 //! writes what the chart holds per product ([`Refusals::chart`]); an entry leaves when its cause clears. The window
 //! task writes what blocks a steer, so a ready window streams the symbol it holds and refuses only asks for another.
 //! The ready tick writes the trades symbols Taji's watchlists have no room for or do not draw ([`Refusals::rows`]), each
-//! refused itself. A history read at another interval than 1m refuses every new live bars hold while it runs
-//! ([`Refusals::reading`]). The ready tick writes the option chain's target apart ([`Refusals::chain`]): an option
+//! refused itself. A dated future's quotes or trades off chart 1's main ride Taji's futures list
+//! ([`Refusals::future_rows`]): refused with its row's cause, or while the window is hidden and no row carries its
+//! root. The ready tick writes the option chain's target apart ([`Refusals::chain`]): an option
 //! trades contract outside it, or in it but not drawn, a statistics ask on another underlying or an index, and one
 //! needing a steer that is blocked, are refused; a live chain never is, as the MCP serves any.
 
@@ -13,16 +14,16 @@ use std::sync::{LazyLock, PoisonError, RwLock};
 use std::time::Duration;
 
 use chrono::{Datelike, NaiveDate};
-use taji_plugin::vendor::brokerage::data_request::Interval;
+use taji_plugin::vendor::brokerage::data_request::{Interval, future_root};
 use taji_plugin::vendor::brokerage::{DataProduct, Get, Instrument, Subject};
 use tokio::time::Instant;
 
 use super::stream::{spell, spell_row, windowed};
 
-/// A history ask at another interval than 1m, refused while a live hold rides the chart.
-pub(crate) const LIVE_HELD: &str = "Robinhood Legend's chart holds live 1m bars";
+/// A history ask at another interval than 1m, refused while a live hold rides every chart.
+pub(crate) const LIVE_HELD: &str = "Robinhood Legend's charts all hold live 1m bars";
 
-/// A bars ask refused while the chart reads history at `interval`.
+/// A history ask at another interval refused while a chart reads history at `interval`.
 pub(crate) fn reading(interval: Interval) -> String {
     format!(
         "Robinhood Legend's chart is reading {} history",
@@ -176,8 +177,14 @@ pub(crate) struct Refusals {
     rows: RwLock<HashMap<String, Cause>>,
     blocked: RwLock<Option<Blocked>>,
     chain: RwLock<Chain>,
-    /// The interval other than 1m the chart reads history at now.
-    reading: RwLock<Option<Interval>>,
+    future_rows: RwLock<FutureRows>,
+}
+
+/// Taji's futures list: the roots its rows carry (`/MNQ`) and the dated contracts refused (`/MNQH27`).
+#[derive(Default)]
+struct FutureRows {
+    carried: BTreeSet<String>,
+    refused: HashMap<String, Cause>,
 }
 
 /// The chain's held target, whether the page shows it, and the contracts in it the page does not draw.
@@ -219,25 +226,59 @@ impl Refusals {
         };
     }
 
-    /// The interval other than 1m the chart reads history at now, `None` once it reads none.
-    pub(crate) fn reading(&self, interval: Option<Interval>) {
-        *self.reading.write().unwrap_or_else(PoisonError::into_inner) = interval;
+    /// The roots Taji's futures list carries and the dated contracts it refuses, each with its cause; apart from
+    /// [`Refusals::chart`] and [`Refusals::rows`], so neither clears it.
+    pub(crate) fn future_rows(
+        &self,
+        carried: BTreeSet<String>,
+        refused: impl IntoIterator<Item = (String, Cause)>,
+    ) {
+        *self
+            .future_rows
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = FutureRows {
+            carried,
+            refused: refused.into_iter().collect(),
+        };
     }
 
-    /// Why a new live hold of `product` is refused while the chart reads history at another interval.
-    pub(crate) fn mid_read(&self, product: DataProduct) -> Option<String> {
-        let reading = *self.reading.read().unwrap_or_else(PoisonError::into_inner);
-        reading
-            .filter(|_| product == DataProduct::Bars)
-            .map(self::reading)
+    /// Why a dated future's (`/MNQH27`) `product`, quotes or trades, is refused: chart 1's own while its main is
+    /// that root ([`Refusals::why`]), else its row's cause, else a hidden window while no row carries its root.
+    fn future_why(&self, product: DataProduct, symbol: &str) -> Option<String> {
+        let root = format!("/{}", future_root(symbol.strip_prefix('/')?)?);
+        let charted = (self
+            .chart
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter())
+        .any(|(p, s, cause)| *p == product && *cause == Cause::Held && *s == root);
+        if charted {
+            return self.why(product, symbol);
+        }
+        let rows = self
+            .future_rows
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(cause) = rows.refused.get(symbol) {
+            return cause.sentence().map(str::to_string);
+        }
+        if rows.carried.contains(&root) {
+            return None;
+        }
+        let blocked = *self.blocked.read().unwrap_or_else(PoisonError::into_inner);
+        (blocked == Some(Blocked::Hidden)).then(|| Blocked::Hidden.sentence(CHART, Instant::now()))
     }
 
-    /// Why `ask` of `product` is refused: a read at another interval for a bars hold of a window symbol, else the first
-    /// of its window symbols holding a cause, a trades symbol as its watchlist row is spelled, an option's as dxLink
-    /// spells it, and a statistics symbol the chain's underlying, an index's refused.
+    /// Why `ask` of `product` is refused: the first of its window symbols holding a cause, a trades symbol as its
+    /// watchlist row is spelled, an option's as dxLink spells it, a dated future's quotes or trades as
+    /// [`Refusals::future_why`] says, and a statistics symbol the chain's underlying, an index's refused.
     pub(crate) fn refuses(&self, product: DataProduct, ask: &Get) -> Option<String> {
         ask.symbols.iter().find_map(|item| {
             let symbol = match (product, item) {
+                (
+                    DataProduct::Quotes | DataProduct::Trades,
+                    Subject::Instrument(Instrument::Future { .. }),
+                ) => return self.future_why(product, &format!("/{}", item.key())),
                 (DataProduct::Trades, _) => spell_row(item).ok()?,
                 (DataProduct::Statistics, Subject::Instrument(Instrument::Index { .. })) => {
                     return Some(EQUITY_ONLY.into());
@@ -248,8 +289,7 @@ impl Refusals {
                 (DataProduct::Statistics, _) => return None,
                 _ => windowed(item).then(|| spell(item).ok()).flatten()?,
             };
-            self.mid_read(product)
-                .or_else(|| self.why(product, &symbol))
+            self.why(product, &symbol)
         })
     }
 
