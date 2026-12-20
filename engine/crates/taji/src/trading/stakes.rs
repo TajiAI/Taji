@@ -137,6 +137,7 @@ pub fn verb_of(target: &str, body: &Value) -> &'static str {
         ["link", "data", "link"] => "Link data source",
         ["link", "data", "unlink"] => "Unlink data source",
         ["link", "data", "reopen"] => "Reopen data source",
+        ["link", "data", "sign_out"] => "Sign out of data source",
         ["link", "prefer"] => "Change routing preference",
         ["link", "account", "alias"] => "Rename account",
         ["link", "vault", "ttl"] => "Change vault timeout",

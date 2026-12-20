@@ -1,21 +1,34 @@
-//! The window's live bars as a [`LiveStream`]: the [`super::run`] task's rows, fanned out to the hub's bars consumers.
+//! The window's live bars as a [`LiveStream`], and its quotes and prints: the [`super::run`] task's rows, fanned out
+//! to the hub's consumers.
 //!
 //! The stream holds one bars symbol at a time, the one the window's chart is steered to ([`WindowStream::wanted_bars`]).
 //! A row is the whole bar, so each row goes out forming and a minute's last row goes out closed by the next minute's
 //! first. Nothing replays across a lapse: a minute missed is another provider's history to fill.
+//!
+//! Its tick holds ([`WindowStream::hold_ticks`]) are an equity's, an index's or a pair's `Quote`, `Trade` and
+//! `TradeETH` rows, which the page receives for the rows Taji's watchlists draw. A print goes out once and in order:
+//! one no newer than the last sent, or the same, as a reconnect's snapshot resends, is dropped. A quote carries the
+//! newest `Trade` row's day volume. Quotes go out only for the symbols the window serves ([`WindowStream::serve`]), which
+//! the poll's rotation leaves out; a lapse serves none, so every quote hold is the poll's again, and ends each trades
+//! hold, which has no other upstream here.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, Weak};
 
+use rust_decimal::Decimal;
 use serde_json::Value;
 use taji_plugin::vendor::brokerage::data_request::{continuous_rank, future_root};
 use taji_plugin::vendor::brokerage::traits::LiveStream;
-use taji_plugin::vendor::brokerage::{BarEvent, BrokerageError, Instrument, StreamStatus, Subject};
+use taji_plugin::vendor::brokerage::{
+    BarEvent, BrokerageError, DataProduct, Instrument, InstrumentClass, StreamStatus, Subject,
+};
 use taji_plugin::vendor::types::{BarSnapshot, OHLCV, Timeframe};
+use taji_plugin::vendor::{TickEvent, ticks};
 use tokio::sync::{broadcast, mpsc};
 
-use super::dxlink;
+use super::dxlink::{self, Book, Print};
 use super::refusals::Refusals;
+use crate::mcp::poll::RhPoller;
 
 /// Events one fan-out buffers per consumer.
 const DEPTH: usize = 1024;
@@ -40,6 +53,60 @@ struct Held {
     windowed: bool,
 }
 
+/// One symbol's quotes and prints.
+struct Ticked {
+    class: InstrumentClass,
+    /// The item's [`Subject::key`], each tick's symbol.
+    key: String,
+    /// As the page spells it.
+    spelled: String,
+    quotes: broadcast::Sender<TickEvent>,
+    trades: broadcast::Sender<TickEvent>,
+    /// The last book sent, re-sent when the day volume moves.
+    book: Option<Book>,
+    /// The newest print sent.
+    printed: Option<Print>,
+    /// The newest `Trade` row's day volume sent.
+    volume: Option<Decimal>,
+}
+
+impl Ticked {
+    fn of(&self) -> ticks::Of<'_> {
+        (&self.key, self.class, crate::provider())
+    }
+
+    /// `book` as a quote, the day volume on it. No sizes: the poll states none, and a symbol moves between the two.
+    fn quote(&self, book: Book) -> Option<TickEvent> {
+        let ns = book.at_ms.map(|ms| ms * 1_000_000);
+        let mut quote = ticks::quote_tick(
+            self.of(),
+            [book.bid, book.ask, None, None],
+            (ns, ticks::now_ns()),
+            None,
+        )?;
+        quote.volume = self.volume;
+        Some(TickEvent::Quote(quote))
+    }
+
+    /// `print` as a trade unless it is no newer than the last sent or the same.
+    fn print(&mut self, print: Print) -> Option<TickEvent> {
+        if let Some(last) = self.printed
+            && (last == print || print.at_ms < last.at_ms)
+        {
+            return None;
+        }
+        let ns = print.at_ms.map(|ms| ms * 1_000_000);
+        let trade = ticks::trade_tick(self.of(), (print.price, None), (ns, ticks::now_ns()), None)?;
+        self.printed = Some(print);
+        self.volume = print.day_volume.or(self.volume);
+        Some(TickEvent::Trade(trade))
+    }
+
+    fn held(&self) -> bool {
+        self.quotes.receiver_count() + self.trades.receiver_count() > 0
+    }
+}
+
 /// The window task's end of the stream: where a new symbol wakes it, why the window is down while it is, and where
 /// the chart's held symbol is refused to others.
 pub(crate) struct WindowEnd {
@@ -55,6 +122,12 @@ struct Inner {
     /// The windowed symbol last told to the refusals.
     charted: Mutex<Option<String>>,
     status: broadcast::Sender<StreamStatus>,
+    /// Each tick hold, by its item's key.
+    ticks: Mutex<HashMap<String, Ticked>>,
+    /// The symbols, as the page spells them, whose quotes the window serves.
+    serving: Mutex<BTreeSet<String>>,
+    /// The poll whose rotation leaves out what the window serves.
+    poll: Mutex<Weak<RhPoller>>,
 }
 
 /// The window's live bars.
@@ -72,6 +145,33 @@ pub(crate) fn windowed(item: &Subject) -> bool {
         Subject::Continuous { .. }
             | Subject::Instrument(Instrument::Future { .. } | Instrument::Crypto { .. })
     )
+}
+
+/// `item` as the page spells its watchlist rows: an equity's or a pair's as its bars ([`spell`]), an index's without
+/// its `$` (`SPX`).
+///
+/// # Errors
+/// [`BrokerageError::Unsupported`] for any other item.
+pub(crate) fn spell_row(item: &Subject) -> Result<String, BrokerageError> {
+    match item {
+        Subject::Instrument(Instrument::Index { symbol }) => (symbol.strip_prefix('$'))
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_uppercase()))
+            .map(str::to_string)
+            .ok_or_else(|| {
+                BrokerageError::Unsupported(format!("Robinhood's window draws no row for {item}"))
+            }),
+        Subject::Instrument(Instrument::Equity { .. } | Instrument::Crypto { .. }) => spell(item),
+        _ => Err(BrokerageError::Unsupported(format!(
+            "Robinhood's window draws an equity's, an index's or a pair's row, not {item}'s"
+        ))),
+    }
+}
+
+/// A served symbol as the poll asks it: a pair dashed (`BTC-USD`), an equity as it is.
+fn polled(spelled: &str) -> String {
+    spelled
+        .split_once(':')
+        .map_or_else(|| spelled.to_string(), |(pair, _)| pair.replace('/', "-"))
 }
 
 /// `item` as the window's tap keys its bars: an equity of 1-5 letters A-Z, a USD pair (`BTC/USD:CXBITS`), or a
@@ -120,12 +220,138 @@ impl WindowStream {
             subs: Mutex::default(),
             charted: Mutex::default(),
             status: broadcast::channel(16).0,
+            ticks: Mutex::default(),
+            serving: Mutex::default(),
+            poll: Mutex::default(),
         })
+    }
+
+    /// `poll` is the one whose rotation leaves out the symbols the window serves.
+    pub(crate) fn rotates(&self, poll: &Arc<RhPoller>) {
+        *locked(&self.0.poll) = Arc::downgrade(poll);
+    }
+
+    /// The symbols, as the page spells them, whose `Quote` rows the page receives now: their quote holds take the
+    /// window's rows and the poll's rotation asks none of them; every other is the poll's again.
+    pub(crate) fn serve(&self, spelled: BTreeSet<String>) {
+        if let Some(poll) = locked(&self.0.poll).upgrade() {
+            poll.serving(spelled.iter().map(|s| polled(s)).collect());
+        }
+        *locked(&self.0.serving) = spelled;
+    }
+
+    /// Whether the window serves `item`'s quotes.
+    pub(crate) fn serves(&self, item: &Subject) -> bool {
+        spell_row(item).is_ok_and(|spelled| locked(&self.0.serving).contains(&spelled))
+    }
+
+    /// Each symbol a consumer holds `product` of, its class and as the page spells it: what Taji's watchlists carry.
+    pub(crate) fn held(&self, product: DataProduct) -> BTreeSet<(InstrumentClass, String)> {
+        (locked(&self.0.ticks).values())
+            .filter(|t| match product {
+                DataProduct::Quotes => t.quotes.receiver_count() > 0,
+                DataProduct::Trades => t.trades.receiver_count() > 0,
+                _ => false,
+            })
+            .map(|t| (t.class, t.spelled.clone()))
+            .collect()
+    }
+
+    /// A receiver of `item`'s quotes (each a [`TickEvent::Quote`] or a [`TickEvent::Trade`] for its last) or of its
+    /// prints ([`TickEvent::Trade`]), its hold new unless held, and the window woken for a new one.
+    ///
+    /// # Errors
+    /// [`BrokerageError::Unsupported`] for an item the page draws no row of, or another product.
+    pub(crate) fn hold_ticks(
+        &self,
+        item: &Subject,
+        product: DataProduct,
+    ) -> Result<broadcast::Receiver<TickEvent>, BrokerageError> {
+        let spelled = spell_row(item)?;
+        let class = item.class().ok_or_else(|| {
+            BrokerageError::Unsupported(format!("Robinhood's window draws no row for {item}"))
+        })?;
+        let key = item.key();
+        let mut held = locked(&self.0.ticks);
+        held.retain(|k, t| *k == key || t.held());
+        let new = !held.contains_key(&key);
+        let ticked = held.entry(key.clone()).or_insert_with(|| Ticked {
+            class,
+            key,
+            spelled,
+            quotes: broadcast::channel(DEPTH).0,
+            trades: broadcast::channel(DEPTH).0,
+            book: None,
+            printed: None,
+            volume: None,
+        });
+        let rx = match product {
+            DataProduct::Quotes => ticked.quotes.subscribe(),
+            DataProduct::Trades => ticked.trades.subscribe(),
+            _ => {
+                return Err(BrokerageError::Unsupported(format!(
+                    "Robinhood's window streams quotes and trades, not {}",
+                    product.wire()
+                )));
+            }
+        };
+        drop(held);
+        if new {
+            let _ = self.0.end.orders.send(Control);
+        }
+        Ok(rx)
+    }
+
+    /// The page's `Quote`, `Trade` and `TradeETH` rows to their holds: a print to its trades and quotes consumers
+    /// once ([`Ticked::print`]), the book re-sent when the print moved the day volume; a book to its quotes
+    /// consumers. Quotes only while the window serves the symbol.
+    pub(crate) fn deliver_ticks(&self, rows: Vec<Value>) {
+        let serving = locked(&self.0.serving).clone();
+        let mut held = locked(&self.0.ticks);
+        for row in rows {
+            let (book, print) = (dxlink::quote(&row), dxlink::print(&row));
+            let Some(symbol) = book.map(|(s, _)| s).or(print.map(|(s, _)| s)) else {
+                continue;
+            };
+            let served = serving.contains(symbol);
+            for ticked in held.values_mut().filter(|t| t.spelled == symbol) {
+                if let Some((_, book)) = book {
+                    ticked.book = Some(book);
+                    if served && let Some(quote) = ticked.quote(book) {
+                        let _ = ticked.quotes.send(quote);
+                    }
+                }
+                let Some((_, print)) = print else {
+                    continue;
+                };
+                let was = ticked.volume;
+                let Some(trade) = ticked.print(print) else {
+                    continue;
+                };
+                let _ = ticked.trades.send(trade.clone());
+                if served {
+                    let _ = ticked.quotes.send(trade);
+                    if ticked.volume != was
+                        && let Some(quote) = ticked.book.and_then(|book| ticked.quote(book))
+                    {
+                        let _ = ticked.quotes.send(quote);
+                    }
+                }
+            }
+        }
     }
 
     /// The one bars symbol held, which the window's chart should show.
     pub(crate) fn wanted_bars(&self) -> Option<String> {
         locked(&self.0.subs).keys().next().cloned()
+    }
+
+    /// The trades holds of `spelled`, as the page spells them, end: each consumer's one `Lapsed`, the others held on.
+    pub(crate) fn lapse_trades(&self, spelled: &BTreeSet<String>) {
+        for ticked in (locked(&self.0.ticks).values_mut()).filter(|t| spelled.contains(&t.spelled))
+        {
+            ticked.trades = broadcast::channel(DEPTH).0;
+        }
     }
 
     /// The window's live 1m `Candle` rows to their bars consumers: a row as its forming bar unless older than the
@@ -170,15 +396,21 @@ impl WindowStream {
         let mut subs = locked(&self.0.subs);
         subs.retain(|_, held| held.tx.receiver_count() > 0);
         self.chart(&subs);
+        drop(subs);
+        locked(&self.0.ticks).retain(|_, t| t.held());
     }
 
-    /// Every subscription drops, but the stream is not ended: a closed window comes back, and a later subscription
-    /// opens.
+    /// Every bars subscription and trades hold drops and no quote is served, but the stream is not ended: a closed
+    /// window comes back, and a later subscription opens.
     pub(crate) fn lapse(&self) {
         let mut subs = locked(&self.0.subs);
         subs.clear();
         self.chart(&subs);
         drop(subs);
+        self.serve(BTreeSet::new());
+        for ticked in locked(&self.0.ticks).values_mut() {
+            ticked.trades = broadcast::channel(DEPTH).0;
+        }
         let _ = self.0.status.send(StreamStatus::Disconnected);
     }
 

@@ -1536,6 +1536,7 @@ pub fn quote_at(
     let provider = hub.linked()[0];
     let ns = i64::try_from(at.as_nanosecond()).expect("an instant in range");
     let quote = taji_brokerage::QuoteTick {
+        volume: None,
         symbol: item.key(),
         class,
         provider,

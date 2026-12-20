@@ -375,6 +375,7 @@
       "index",
       "future",
       "option",
+      "crypto",
       "future_option"
     ],
     "product": "statistics",

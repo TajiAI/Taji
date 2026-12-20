@@ -337,6 +337,11 @@ pub struct QuoteTick {
     /// `24h`); null where it does not say. Never off the clock.
     #[serde(default)]
     pub session: Option<String>,
+    /// The day's volume so far, in shares or units, as the vendor states it;
+    /// null where it does not say. The vendor's own tally, not Taji's minute sum
+    /// (`quotes::session_volume`).
+    #[serde(default)]
+    pub volume: Option<Decimal>,
 }
 
 /// A trade print, plus `exchange` (an ISO 10383 MIC, only where the
@@ -482,6 +487,7 @@ pub const QUOTE_FILLS: &[&str] = &[
     "last",
     "last_exchange",
     "last_conditions",
+    "volume",
 ];
 
 impl Filled for QuoteTick {
@@ -494,6 +500,7 @@ impl Filled for QuoteTick {
             ("delayed", self.delayed.is_some()),
             ("halted", self.halted.is_some()),
             ("session", self.session.is_some()),
+            ("volume", self.volume.is_some()),
         ])
     }
 }
@@ -1543,6 +1550,7 @@ pub fn quotes_schema() -> SchemaRef {
         DataType::List(Arc::new(Field::new_list_field(DataType::Utf8, true))),
         false,
     ));
+    fields.push(Field::new("volume", DEC, true));
     fields.extend(QUOTE_DAY.map(|name| Field::new(name, DEC, true)));
     for name in ["market_session", "next_session"] {
         fields.push(Field::new(name, DataType::Utf8, true));
@@ -2128,6 +2136,9 @@ pub struct QuoteRow {
     pub last_exchange: Option<String>,
     /// The trade's [`TradeTick::conditions`].
     pub last_conditions: Vec<String>,
+    /// The day's volume so far ([`QuoteTick::volume`]): the vendor's tally,
+    /// not the kernel's minute-bar sum.
+    pub volume: Option<Decimal>,
     pub prev_close: Option<Decimal>,
     pub change: Option<Decimal>,
     pub change_pct: Option<Decimal>,
@@ -2183,6 +2194,7 @@ impl QuoteRow {
             last_ts: t.and_then(|t| t.ts_event).map(|ns| ns / 1_000),
             last_exchange: t.and_then(|t| t.exchange.clone()),
             last_conditions: t.map(|t| t.conditions.clone()).unwrap_or_default(),
+            volume: q.and_then(|q| q.volume),
             ..Self::default()
         }
     }
@@ -2261,6 +2273,7 @@ impl QuoteRow {
                 .flatten()
                 .map(str::to_string)
                 .collect(),
+            volume: dec("volume"),
             prev_close: dec("prev_close"),
             change: dec("change"),
             change_pct: dec("change_pct"),
@@ -2341,6 +2354,7 @@ pub fn quotes_batch(rows: &[QuoteRow]) -> RecordBatch {
                 .collect::<Vec<_>>(),
         )),
         Arc::new(conditions.finish()),
+        dec(|r| r.volume),
         dec(|r| r.prev_close),
         dec(|r| r.change),
         dec(|r| r.change_pct),
@@ -4147,6 +4161,7 @@ mod tests {
 
     fn quote() -> QuoteTick {
         QuoteTick {
+            volume: None,
             symbol: "SPY".into(),
             class: InstrumentClass::Equity,
             provider: ProviderId::register("alpaca").expect("a provider id"),
@@ -4642,6 +4657,7 @@ mod tests {
                 col("last_ts", &utc, true),
                 col("last_exchange", &s, true),
                 col("last_conditions", &list_of_text, false),
+                col("volume", &DEC, true),
                 col("prev_close", &DEC, true),
                 col("change", &DEC, true),
                 col("change_pct", &DEC, true),
@@ -4652,6 +4668,22 @@ mod tests {
                 col("next_session", &s, true),
                 col("next_at", &utc, true),
             ]
+        );
+    }
+
+    /// A quote's day volume rides its row and survives the batch; one that states none is null.
+    #[test]
+    fn a_quotes_day_volume_folds_into_its_row() {
+        let mut q = quote();
+        q.volume = Some(Decimal::new(1_234_567, 0));
+        assert!(q.filled().contains(&"volume"));
+        let row = QuoteRow::of_ticks("SPY", None, Some(&q), None);
+        assert_eq!(row.volume, Some(Decimal::new(1_234_567, 0)));
+        let back = QuoteRow::of(&quotes_batch(&[row]), 0).expect("a quotes row");
+        assert_eq!(back.volume, Some(Decimal::new(1_234_567, 0)));
+        assert_eq!(
+            QuoteRow::of_ticks("SPY", None, Some(&quote()), None).volume,
+            None
         );
     }
 

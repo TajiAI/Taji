@@ -2138,7 +2138,8 @@
         "quotes": [
           "bid",
           "ask",
-          "last"
+          "last",
+          "volume"
         ],
         "search": [
           "provider",
@@ -2206,6 +2207,7 @@
         "live": [
           "bars",
           "quotes",
+          "trades",
           "depth"
         ],
         "more": [
@@ -2222,7 +2224,9 @@
       "sampled": [],
       "serves": true,
       "unseated": null,
-      "with_option": {}
+      "with_option": {
+        "trades": "with Robinhood Legend on"
+      }
     },
     {
       "adjustments": [
@@ -2290,7 +2294,8 @@
         ],
         "live": [
           "quotes",
-          "bars"
+          "bars",
+          "trades"
         ],
         "more": [],
         "realtime": [
@@ -2300,7 +2305,9 @@
       "sampled": [],
       "serves": true,
       "unseated": null,
-      "with_option": {}
+      "with_option": {
+        "trades": "with Robinhood Legend on"
+      }
     },
     {
       "adjustments": [
@@ -2484,6 +2491,9 @@
           "provider",
           "name",
           "class"
+        ],
+        "statistics": [
+          "open"
         ]
       },
       "grant": null,
@@ -2496,7 +2506,8 @@
         "as_of": "2026-10-31",
         "history": [
           "search",
-          "instrument"
+          "instrument",
+          "statistics"
         ],
         "live": [
           "bars",
@@ -2516,11 +2527,13 @@
         "history": [
           "search",
           "instrument",
-          "details"
+          "details",
+          "statistics"
         ],
         "live": [
           "quotes",
-          "bars"
+          "bars",
+          "trades"
         ],
         "more": [],
         "realtime": [
@@ -2531,7 +2544,8 @@
       "serves": true,
       "unseated": null,
       "with_option": {
-        "bars": "with Robinhood Legend on"
+        "bars": "with Robinhood Legend on",
+        "trades": "with Robinhood Legend on"
       }
     },
     {

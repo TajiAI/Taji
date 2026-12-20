@@ -2699,6 +2699,16 @@
           },
           "ts_init": {
             "type": "string"
+          },
+          "volume": {
+            "default": null,
+            "description": "The day's volume so far, in shares or units, as the vendor states it;\nnull where it does not say. The vendor's own tally, not Taji's minute sum\n(`quotes::session_volume`).",
+            "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+            "type": [
+              "string",
+              "number",
+              "null"
+            ]
           }
         },
         "required": [
