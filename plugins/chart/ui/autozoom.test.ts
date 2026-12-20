@@ -1,5 +1,5 @@
 import { expect, jest, test } from "bun:test";
-import { autoStep, burst, DETENT_HOLD, detent, commitBurst, gateHint, holdAtEdge, holdsLanding, holdsOld, landOn, landing, lives, PUSH, pushed, restAt, rungRatio, seriesOf, sessionSwitch, warmRungs } from "./autozoom";
+import { autoStep, burst, detent, gateHint, holdsLanding, holdsOld, landOn, landing, lives, rungRatio, seriesOf, sessionSwitch, warmRungs } from "./autozoom";
 import { indexOf, timeAt } from "./frame";
 import type { Row } from "@taji/plugin";
 import { TimeScale } from "./timescale";
@@ -327,73 +327,17 @@ test("wheeled out from 6 px, no gate opens before 2.4 px", () => {
   expect(spacing).toBeGreaterThan(2.1);
 });
 
-test("a burst that began outside the detents lands on the floor and the ceiling, never past them", () => {
-  let spacing = 6;
-  for (let n = 0; n < 100; n++) spacing *= holdAtEdge(spacing, 0.9 ** (1 - DETENT_HOLD * detent(spacing, 1.5, 30)), 1.5, 30, false);
-  expect(spacing).toBeGreaterThanOrEqual(1.5);
-  expect(spacing).toBeCloseTo(1.5, 9);
-  spacing = 6;
-  for (let n = 0; n < 100; n++) spacing *= holdAtEdge(spacing, 1.1 ** (1 - DETENT_HOLD * detent(spacing, 1.5, 30)), 1.5, 30, false);
-  expect(spacing).toBeLessThanOrEqual(30);
-  expect(spacing).toBeCloseTo(30, 9);
-  // A big step lands on the edge too.
-  expect(6 * holdAtEdge(6, 0.01, 1.5, 30, false)).toBeCloseTo(1.5, 12);
-  expect(6 * holdAtEdge(6, 100, 1.5, 30, false)).toBeCloseTo(30, 12);
-});
-
-test("a burst that began in a detent is free to go past the edge", () => {
-  expect(holdAtEdge(1.5, 0.9, 1.5, 30, true)).toBe(0.9);
-  expect(1.5 * holdAtEdge(1.5, 0.9, 1.5, 30, true)).toBeLessThan(1.5);
-  expect(30 * holdAtEdge(30, 1.1, 1.5, 30, true)).toBeGreaterThan(30);
-  // The edge itself switches nothing.
+test("a ⌥ burst switches once it rests past an edge, wherever it began: the edge itself switches nothing", () => {
   expect(autoStep(1.5, "5m", LADDER, 1.5, 30, three)).toBeNull();
   expect(autoStep(1.5 * 0.9, "5m", LADDER, 1.5, 30, three)).toBe("15m");
-});
-
-test("an edge held at rest, the burst's next step outward is held there", () => {
-  expect(holdAtEdge(1.5, 0.9, 1.5, 30, false)).toBe(1);
-  expect(holdAtEdge(30, 1.1, 1.5, 30, false)).toBe(1);
-  expect(holdAtEdge(1.5, 1.1, 1.5, 30, false)).toBe(1.1);
-});
-
-test("a push must carry the bar past the edge by PUSH to switch, else it springs back to the edge", () => {
-  expect(PUSH).toBe(0.7);
-  const step = (spacing: number) => {
-    const rest = restAt(spacing, 1.5, 30);
-    return { rest, to: autoStep(rest, "5m", LADDER, 1.5, 30, three) };
-  };
-  // Floor: resting at 0.8 of it is short; at 0.65 it switches.
-  expect(step(1.5 * 0.8)).toEqual({ rest: 1.5, to: null });
-  expect(pushed(1.5 * 0.8, 1.5, 30)).toBe(false);
-  expect(pushed(1.5 * 0.65, 1.5, 30)).toBe(true);
-  expect(step(1.5 * 0.65)).toEqual({ rest: 1.5 * 0.65, to: "15m" });
-  // Ceiling: 1 / 0.8 and 1 / 0.65 of it.
-  expect(step(30 / 0.8)).toEqual({ rest: 30, to: null });
-  expect(pushed(30 / 0.8, 1.5, 30)).toBe(false);
-  expect(pushed(30 / 0.65, 1.5, 30)).toBe(true);
-  expect(step(30 / 0.65).rest).toBe(30 / 0.65);
-  expect(autoStep(30 / 0.65, "15m", LADDER, 1.5, 30, three)).toBe("5m");
-  // Inside the band a burst stays where it rests.
-  expect(restAt(6, 1.5, 30)).toBe(6);
-  expect(restAt(1.5, 1.5, 30)).toBe(1.5);
-});
-
-test("a ⌥ burst begun outside the band is not sprung back, so it switches from where it rests; one begun at the edge pushes", () => {
-  // A bare zoom left the bar at 1.0 px under a 1.5 floor.
-  expect(commitBurst(1.0, 0.9, 1.5, 30)).toBe(0.9);
-  expect(commitBurst(1.0, 1.1, 1.5, 30)).toBe(1.1);
-  expect(autoStep(commitBurst(1.0, 1.1, 1.5, 30), "1m", LADDER, 1.5, 30, () => 5)).toBe("5m");
-  expect(commitBurst(35, 40, 1.5, 30)).toBe(40);
-  // Exactly the edge is inside: a push short of PUSH springs back, a full push stays past it.
-  expect(commitBurst(1.5, 1.5 * 0.8, 1.5, 30)).toBe(1.5);
-  expect(commitBurst(1.5, 1.5 * 0.65, 1.5, 30)).toBe(1.5 * 0.65);
-  expect(commitBurst(30, 30 / 0.65, 1.5, 30)).toBe(30 / 0.65);
-  expect(commitBurst(6, 6, 1.5, 30)).toBe(6);
+  expect(autoStep(30 / 0.9, "15m", LADDER, 1.5, 30, three)).toBe("5m");
+  // A bare zoom left the bar at 1.0 px under a 1.5 floor; one ⌥ step out switches from there.
+  expect(autoStep(0.9, "1m", LADDER, 1.5, 30, () => 5)).toBe("5m");
 });
 
 test("the hint under the gate prints its keys per platform", () => {
-  expect(gateHint(true)).toBe("Scroll alone to zoom without switching · ⌘ Double tap or open chart settings to turn off auto timeframe");
-  expect(gateHint(false)).toBe("Scroll alone to zoom without switching · Ctrl + Double tap or open chart settings to turn off auto timeframe");
+  expect(gateHint(true)).toBe("⌥ Scroll switches timeframes, scroll alone stays · ⌘ Double tap or open chart settings to turn off auto timeframe");
+  expect(gateHint(false)).toBe("Alt + Scroll switches timeframes, scroll alone stays · Ctrl + Double tap or open chart settings to turn off auto timeframe");
 });
 
 /** A history `n` half-hours long, as a future's ETH and RTH views are. */
