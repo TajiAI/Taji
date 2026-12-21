@@ -22,6 +22,7 @@ export { DEFAULT_ZONE, useDisplayTz, wallParts, wallUtc } from "./state/zone";
 export { invalidate, lastSeq, onFrame, rereadWhere, useConnection, useNode, useNodes, whenSeen } from "./state/store";
 export { wantsWebGL } from "@taji/kit/art/gl";
 export { read, Refused, verb, verbOnLeave } from "./state/wire";
+export { late, type Late } from "./late";
 export { definePlugin, items, run, type CommandAt, type Commands, type DockProps, type Dot, type Fill, type FrameCommands, type FramePlugin, type Item, type Items, type MenuAt, type Page, type Pane, type PaneProps, type Plugin, type Slots, type ToolbarProps, type View } from "./plugin";
 export { ONE_CLICK_TIP, tradingSettings, useTradingSettings, type Alignment, type PnlUnit, type TradingSettings } from "./trade/settings";
 export { draft, type DraftVerb } from "./trade/draft";

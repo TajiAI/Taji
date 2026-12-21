@@ -7,8 +7,8 @@
 // Compact (`compact.ts`) it is the phone's arrangement (`Phone.tsx`): no left bar, toolbar, dock or composer; one pane in
 // front under a header and the pane strip, over the bar with the agent's orb; in theatre (its Maximize) and on its side,
 // the front pane alone under the orb's chip. There the conversation is the sheet's, open while it would float.
-import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from "react";
-import { say, useConnection, useNode, useStage, type LinkNode, type View, run } from "@taji/plugin";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { late, say, useConnection, useNode, useStage, type LinkNode, type View, run } from "@taji/plugin";
 import { sayLine, undoChart, useBookAccount, stageState } from "@taji/plugin/window";
 import { DIGIT } from "@taji/kit/chart/interval";
 import { TICKET } from "@taji/kit/trade/ticket";
@@ -43,6 +43,7 @@ import Announce from "./Announce";
 import type { components } from "@taji/wire";
 import LeftBar, { useBar } from "./LeftBar";
 import type { DeskRow } from "@taji/kit/shell/layout";
+import Opening from "./Opening";
 import Tip from "@taji/kit/shell/Tip";
 import Toolbar from "./Toolbar";
 import ShortcutSheet, { toggleShortcuts } from "./ShortcutSheet";
@@ -51,10 +52,13 @@ import { reachLine, useLink } from "@taji/kit/state/link";
 import { Bar as PhoneBar, Chats, frontChartOf, frontOf, Header, holdsScreen, LoneChip, More, Positions, Strip, Theatre, Title, useTheatre } from "./Phone";
 import { useWakeLock } from "./wakeLock";
 import { showTab, useTab, type Tab } from "./tab";
+import { useWarm } from "./warm";
 
 // Loaded when first shown: the first load stays without the page.
-const Connections = lazy(() => import("../connections/Page"));
-const Settings = lazy(() => import("../settings/Page"));
+const Connections = late(() => import("../connections/Page"));
+const Settings = late(() => import("../settings/Page"));
+/** By their row's word; the phone's Remote Control row opens Connections. */
+const PAGES = { connections: Connections.load, remote: Connections.load, settings: Settings.load };
 
 /** The stage under a page: out of the flow at the card's own size, so no pane resizes. */
 const UNDER: CSSProperties = { position: "absolute", inset: 0, visibility: "hidden" };
@@ -149,6 +153,7 @@ export default function Frame({
   const enabled = desk && active !== null;
   // While the view is undecided, the frame holds nothing of a desk.
   const bare = undecided;
+  useWarm(PAGES, !bare && (active === null || layout.data !== undefined || layout.error !== null));
   const named = desk ? active?.name : ({ connections: "Connections", settings: "Settings", accounts: "Accounts", catalog: "Catalog" } as Record<string, string>)[view];
   useEffect(() => {
     document.title = named ? `${named} · Taji` : "Taji";
@@ -385,13 +390,13 @@ export default function Frame({
           </PaneShown>
           {compact === "compact" && desk && active && (tab === "positions" ? <Positions deskId={active.id} chart={focusedChart} props={toolbarProps} /> : tab === "chats" ? <Chats desks={desks} onChat={askChat} /> : tab === "more" ? <More onView={onView} /> : null)}
           {view === "connections" ? (
-            <Suspense fallback={null}>
+            <Opening key="connections" page="connections" title="Trade with your agent, everywhere you work">
               <Connections link={link} onAgent={showConversation} />
-            </Suspense>
+            </Opening>
           ) : view === "settings" ? (
-            <Suspense fallback={null}>
+            <Opening key="settings" page="settings" title="Settings">
               <Settings link={link} />
-            </Suspense>
+            </Opening>
           ) : view === "accounts" ? (
             <AccountsPage chart={focusedChart} onView={onView} />
           ) : view === "catalog" ? (

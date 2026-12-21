@@ -1,13 +1,12 @@
 // The book: the toolbar's Trade group (the book chip) and the Positions and orders pane.
 import { BookOpen } from "lucide-react";
-import { lazy } from "react";
-import { definePlugin, type ToolbarProps } from "@taji/plugin";
+import { definePlugin, late, type ToolbarProps } from "@taji/plugin";
 import { lucide } from "@taji/kit/ui/lucide";
 import BookChip from "./BookChip";
 
 // Loaded when first shown: the window's first load stays without them.
-const Preview = lazy(() => import("./Preview"));
-const Trading = lazy(() => import("./Trading"));
+const Preview = late(() => import("./Preview"));
+const Trading = late(() => import("./Trading"));
 
 /** The book chip: every account of the stage at a glance, its popover each account and where orders go. */
 function Tools({ link, linkRefused, onView }: ToolbarProps) {
