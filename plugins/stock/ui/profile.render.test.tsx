@@ -4,7 +4,7 @@ import type { ProfileProps } from "./Profile";
 
 registerDom();
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { default: Profile, dollars } = await import("./Profile");
+const { default: Profile } = await import("./Profile");
 
 const PROPS: ProfileProps = {
   source: { product: "taji-gex.strikes", words: { symbols: "future:NQZ26" } },
@@ -48,7 +48,7 @@ test("the foot prints its column by format, toned by sign", async () => {
   const down = await drawn(PROPS, reads(-2_500_000));
   expect(down.querySelector(".pf-foot")?.textContent).toBe("Net GEX−$2.50M");
   expect(down.querySelector(".pf-foot b")?.className).toBe("pf-down");
-  expect(dollars(0)).toBe("+$0.00");
+  expect((await drawn(PROPS, reads(0))).querySelector(".pf-foot")?.textContent).toBe("Net GEX+$0.00");
 });
 
 test("an empty 200 draws one line and no bars", async () => {

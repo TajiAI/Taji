@@ -2,7 +2,7 @@
 // share of the same n a dashed outline, the entry and the median marked, each tail counted from the bins it holds, the base's bars past either edge counted in
 // the key. Every figure carries its unit. Drawn at a fixed 480-unit width that scales with the card.
 import type { Distribution, Edge, Spec, Tally } from "@taji/kit/state/study";
-import { ticks } from "./Paths";
+import { axisTicks } from "@taji/plugin/kit";
 
 /** A tally's 95% interval as the kernel serves it, in percent; empty where it has none. */
 export const between = (t: Tally) => (t.interval ? `${Math.round(100 * t.interval[0]!)}–${Math.round(100 * t.interval[1]!)}%` : "");
@@ -125,7 +125,7 @@ export default function DistributionFigure({ distribution, all, base, edge }: { 
           <text x={SIDE} y={12}>{`under ${at(below.edge)}: ${of(below.count)}`}</text>
           <text x={W - SIDE} y={12} textAnchor="end">{`${at(above.edge)} or higher: ${of(above.count)}`}</text>
         </g>
-        {ticks(from, end, 6).map((tick) => (
+        {axisTicks(from, end, 6).map((tick) => (
           <text key={tick} x={x(tick)} y={H - 4} textAnchor="middle">
             {at(tick)}
           </text>

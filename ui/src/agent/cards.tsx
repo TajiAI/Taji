@@ -1,15 +1,17 @@
 // A reply's card for a tool call that placed or changed a pane: the `acted` row of `GET /read/events` whose `call` is the
 // tool call's id, on the open desk, names it. The card names the pane (its kind's icon and label, its symbol) with Show,
 // which focuses it, first switching to the layout that holds it; it is never dragged, since the act already placed the pane.
-// A miss draws no card.
-import { useNode } from "@taji/plugin";
+// A miss draws no card. A view's card (`taji.view`) draws the view itself under its name, a window on it that scrolls, with
+// Pop out and Keep where it is an answer still in no layout, Show where one holds it, and the kind's own tools (Eject to TSX).
+import { useNode, type PaneProps } from "@taji/plugin";
 import { panes } from "@taji/plugin/host";
 import { textOf } from "@taji/kit/state/item";
 import type { LayoutNode, LayoutRow } from "@taji/kit/shell/layout";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import { Button } from "@/components/ui/button";
+import { Reloadable } from "../failed";
 import { pickLayout } from "../shell/LayoutTabs";
-import { focusPane, refusedLine, wordOf } from "../shell/layout";
+import { focusPane, followedChartOf, keepAnswer, refusedLine, wordOf } from "../shell/layout";
 import type { Posted } from "./transcript";
 
 /** An `/read/events` row, as much of it as a card reads. */
@@ -68,21 +70,53 @@ export function PaneCard({ deskId, call, posted }: { deskId: string; call: strin
     const refused = holder && !holder.active ? await pickLayout(deskId, holder.id) : null;
     say(refused ?? refusedLine(await focusPane(deskId, pane.paneId)));
   };
-  return (
+  const answer = layout?.answers?.find((one) => one.pane_id === pane.paneId);
+  const viewed = pane.kind === "taji.view" ? (answer ?? layout?.panes.find((one) => one.paneId === pane.paneId)) : undefined;
+  const open = holder !== undefined || viewed !== undefined;
+  const card = (view?: PaneProps) => (
     <div className="cp-pane-card" data-eid="agent.pane.card" data-pane={pane.paneId}>
       {registered && <registered.Icon />}
       <span className="cp-pane-name">
-        {registered?.label ?? wordOf(pane.kind)}
+        {(view && answer?.title) || (registered?.label ?? wordOf(pane.kind))}
         {pane.symbol && <span className="cp-pane-sym"> {pane.symbol}</span>}
       </span>
       <Said role="alert" className="cp-pane-said" data-eid="agent.pane.said" said={said} />
-      {holder ? (
+      {view && registered?.Tools && <registered.Tools {...view} />}
+      {view && answer && (
+        <Button size="sm" variant="outline" data-eid="agent.pane.keep" onClick={() => void keepAnswer(deskId, pane.paneId).then(say)}>
+          Keep
+        </Button>
+      )}
+      {open ? (
         <Button size="sm" variant="outline" data-eid="agent.pane.show" onClick={() => void show()}>
-          Show
+          {view && answer ? "Pop out" : "Show"}
         </Button>
       ) : (
         <span className="cp-pane-gone">Closed</span>
       )}
+    </div>
+  );
+  if (!viewed || !registered || !layout) return card();
+  const chart = followedChartOf(layout, pane.paneId);
+  const view: PaneProps = {
+    deskId,
+    chart: chart === null ? null : `desk/${deskId}/chart/${chart}`,
+    place: `${deskId}/${pane.paneId}/card`,
+    paneId: pane.paneId,
+    props: viewed.props,
+    active: false,
+    maximized: false,
+    onMaximize: null,
+    linked: false,
+  };
+  return (
+    <div className="cp-pane-viewed" data-eid="agent.pane.view">
+      {card(view)}
+      <div className="cp-pane-view">
+        <Reloadable>
+          <registered.Body {...view} />
+        </Reloadable>
+      </div>
     </div>
   );
 }
