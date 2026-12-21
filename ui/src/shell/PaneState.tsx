@@ -1,10 +1,15 @@
 // The line a pane states its one condition on, under its head: `no_data`'s sentence (a chart's with what it needs, any
 // other's with the providers that would serve it), a written product's `checking`, `waiting` (its plugin as the provider)
 // and `stale` sentence (`checking` under its phase's label), or a faulted product's sentence over its stored rows (Show as
-// table). The canvas and an answer draw it alike; `hidesBody` is whether the pane draws no body under it.
+// table). The canvas and an answer draw it alike; `hidesBody` is whether the pane draws no body under it. `PaneUnder` is a pane
+// under its head, that line then its body, as the canvas and a mini-monitor (`Monitor.tsx`) draw it; `propsOf` what a body is handed.
+import type { PaneProps } from "@taji/plugin";
+import { panes } from "@taji/plugin/host";
+import { Reloadable } from "../failed";
 import Needs, { Providers } from "../link/Needs";
-import { pluginOf, TableToggle } from "./Fault";
-import { PhaseLabel } from "./NotBuilt";
+import Fault, { pluginOf, storedTable, tabled, TableToggle, useTabled } from "./Fault";
+import { followedChartOf, groupChartOf, tabWord } from "./layout";
+import NotBuilt, { PhaseLabel } from "./NotBuilt";
 import type { LayoutNode } from "@taji/kit/shell/layout";
 
 type Pane = LayoutNode["panes"][number];
@@ -40,6 +45,57 @@ export default function PaneState({ deskId, pane, kind, bare, stored, here }: { 
         {pane.state === "waiting" ? <Providers would={plugin ? [plugin] : undefined} sentence={pane.sentence} /> : <span>{pane.sentence}</span>}
         {stored && <TableToggle deskId={deskId} pane={pane} here={here} />}
       </p>
+    </>
+  );
+}
+
+type DeskPane = PaneProps & { deskId: string };
+
+/** What the body of `node`'s pane `paneId` is handed; `watched`, a chart follows itself, not the desk's focused one. */
+export function propsOf(deskId: string, node: LayoutNode, paneId: number, { watched, ...at }: Pick<PaneProps, "active" | "maximized" | "onMaximize"> & { watched: boolean }): DeskPane {
+  const record = node.panes.find((pane) => pane.paneId === paneId);
+  const followed = watched && record?.kind === "chart" ? paneId : followedChartOf(node, paneId);
+  return {
+    deskId,
+    chart: followed === null ? null : `desk/${deskId}/chart/${followed}`,
+    linked: groupChartOf(node, paneId) !== null,
+    place: `${deskId}/${paneId}`,
+    paneId,
+    props: record?.props,
+    ...at,
+  };
+}
+
+/** The pane under its head: its state's line, then its kind's body, its fault or, shown as a table, its stored rows. `headless`: the surface draws a bare pane no head. */
+export function PaneUnder({ node, props, headless = false }: { node: LayoutNode; props: DeskPane; headless?: boolean }) {
+  useTabled();
+  const { deskId, paneId, active } = props;
+  const record = node.panes.find((pane) => pane.paneId === paneId);
+  const kind = record?.kind ?? "chart";
+  const one = panes().find((pane) => pane.kind === kind);
+  const built = !!record && !!one && record.state !== "not_built";
+  const fault = record?.state === "fault";
+  const stored = fault && tabled(deskId, paneId) ? storedTable(record) : null;
+  const table = stored && panes().find((pane) => pane.kind === "taji.table");
+  const bare = headless && !!one?.bare;
+  const body = !built ? (
+    <NotBuilt kind={kind} sentence={record?.sentence} />
+  ) : stored && table ? (
+    <Reloadable key="taji.table">
+      <table.Body {...props} props={stored} />
+    </Reloadable>
+  ) : fault ? (
+    <Fault deskId={deskId} pane={record} word={tabWord(node, paneId)} here={active} />
+  ) : (
+    <Reloadable key={kind}>
+      <one.Body {...props} />
+    </Reloadable>
+  );
+  return (
+    <>
+      <PaneState deskId={deskId} pane={record} kind={kind} bare={bare} stored={!!(stored && table)} here={active} />
+      {/* Keyed by `built`, so a body built in place is a fresh element and enters. */}
+      {hidesBody(record, kind, bare) ? null : one?.bare && built ? body : <div className="pane-body" key={String(built)}>{body}</div>}
     </>
   );
 }

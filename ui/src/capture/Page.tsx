@@ -7,7 +7,7 @@ import { activeLayout, answer, settled, type Ask, type Drawn } from "./answer";
 import NotBuilt from "../shell/NotBuilt";
 import PaneHead from "../shell/PaneHead";
 import { serial } from "../shell/capture";
-import { followedChartOf, groupChartOf } from "../shell/layout";
+import { propsOf } from "../shell/PaneState";
 import "../shell/shell.css";
 import "../shell/frame.css";
 import "./capture.css";
@@ -37,23 +37,12 @@ export default function CapturePage() {
   const record = node.panes.find((pane) => pane.paneId === paneId);
   const kind = record?.kind ?? "chart";
   const one = panes().find((pane) => pane.kind === kind);
-  const followed = followedChartOf(node, paneId);
   const body = !one || record?.state === "not_built" ? (
     <NotBuilt kind={kind} sentence={record?.sentence} />
   ) : (
     <Contained key={kind}>
       <Suspense fallback={<div data-pending />}>
-        <one.Body
-          deskId={deskId}
-          chart={followed === null ? null : `desk/${deskId}/chart/${followed}`}
-          place={`${deskId}/${paneId}`}
-          paneId={paneId}
-          props={record?.props}
-          linked={groupChartOf(node, paneId) !== null}
-          active
-          maximized={false}
-          onMaximize={null}
-        />
+        <one.Body {...propsOf(deskId, node, paneId, { active: true, maximized: false, onMaximize: null, watched: false })} />
       </Suspense>
     </Contained>
   );

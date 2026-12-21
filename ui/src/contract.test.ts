@@ -223,6 +223,8 @@ const WINDOW_ONLY: [string, string][] = [
   ["agent.canDock", "the Agent's window asks where it can dock"],
   ["agent.ask", "the main page hands a left-bar ask to the Agent's window"],
   ["agent.asked", "the Agent's window takes the ask held for it"],
+  ["monitor.open", "a native window, a pane's mini-monitor"],
+  ["monitor.setOnTop", "that window kept above the others, or let under them"],
   ["sheet.open", "the native sheet over the page, where secrets are typed"],
   ["sheet.place", "the sheet's rectangle over the page"],
   ["sheet.ready", "the sheet says it has drawn"],

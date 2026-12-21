@@ -495,3 +495,24 @@ test("a written pane's versions that could not be read say so, not that they are
   globalThis.fetch = held;
   expect(document.querySelector('[data-eid="versions"] [role="status"]')?.textContent).toStartWith("Could not read the versions: ");
 });
+
+test("Pop out shows in Taji's window alone, sends the pane and says why not", async () => {
+  const node: LayoutNode = { ...base, layout: { kind: "tree", value: { root: stack([2]), focused: 2 } }, panes: [{ paneId: 2, kind: "watchlist" }] } as LayoutNode;
+  await draw(node);
+  expect(pane(2).querySelector('[data-eid="pane.popout"]')).toBeNull();
+  const asks: unknown[] = [];
+  const page = globalThis as { taji?: unknown };
+  page.taji = { monitor: { open: async (ask: unknown) => (asks.push(ask), "4 mini-monitors are open: close one first.") } };
+  try {
+    await act(async () => root.render(<></>));
+    await draw(node);
+    await act(async () => (pane(2).querySelector('[data-eid="pane.popout"]') as HTMLElement).click());
+    expect(asks).toEqual([{ desk: "d", pane: 2, title: "Watchlist" }]);
+    await until(() => pane(2).querySelector(".ph-said")?.textContent === "4 mini-monitors are open: close one first.");
+    // The Agent pane is a slot the main window lays the conversation over: its own tool pops that out.
+    await draw({ ...node, panes: [{ paneId: 2, kind: "agent" }] } as LayoutNode);
+    expect(pane(2).querySelector('[data-eid="pane.popout"]')).toBeNull();
+  } finally {
+    delete page.taji;
+  }
+});

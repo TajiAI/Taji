@@ -2,10 +2,10 @@
 // stored table's badge and the kernel's sentence of the hosts each written plugin it folds reaches, or of the written plugin whose
 // product the pane shows (a lone chart's too), or one tab per pane of its stack, led by a mark on a written plugin's pane, whatever it reads,
 // saying Taji does not check what it draws (C1; on a fork, the Taji pane it was forked from, and once that pane changed an act asking the agent what changed), a slot for the kind's own tools, `⋮` and `✕`; on the phone Expand
-// before `⋮`, into the phone's theatre.
+// before `⋮`, into the phone's theatre; in Taji's window Pop out there, into a mini-monitor.
 import { Menu } from "@base-ui/react/menu";
 import { Tabs } from "@base-ui/react/tabs";
-import { EllipsisVertical, Expand, GitCompareArrows, PenLine, ReceiptText, X } from "lucide-react";
+import { EllipsisVertical, Expand, GitCompareArrows, PenLine, PictureInPicture2, ReceiptText, X } from "lucide-react";
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
 import { keyLabel, tipKeys, useKeymap } from "@taji/kit/shell/keymap";
 import { SHORTCUTS } from "@taji/kit/shell/shortcuts";
@@ -52,6 +52,10 @@ export function WrittenMark({ kind }: { kind: string }) {
     </span>
   );
 }
+
+/** Taji's window pops a pane out (`window/src/preload.ts` `monitor`); a browser tab and a phone have none. */
+type Monitors = { open(ask: { desk: string; pane: number; title: string }): Promise<string | null>; setOnTop(pane: number, onTop: boolean): Promise<void> };
+export const monitors = () => (globalThis as { taji?: { monitor?: Monitors } }).taji?.monitor;
 
 /** A move's refusal as the kernel's sentence alone, as `gallery.said` says an add's. */
 export const told = (_: number, body: unknown) => sentence(body);
@@ -142,6 +146,7 @@ export default function PaneHead({
 }) {
   useKeymap();
   const phone = useCompact() === "compact";
+  const monitor = monitors();
   const [said, setSaid] = useState<string | null>(null);
   useEffect(() => {
     if (refusal) setSaid(refusal.line);
@@ -238,6 +243,12 @@ export default function PaneHead({
       {phone && onMaximize && (
         <button type="button" className="ph-x" data-eid="pane.expand" aria-label={`Expand ${word}`} data-tip={`Expand ${word}`} onClick={onMaximize}>
           <Expand size={16} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      )}
+      {/* The Agent pane's own Pop out is its tool: `Frame` lays the conversation over it, which a mini-monitor has none of. */}
+      {!popup && monitor && kind !== "agent" && (
+        <button type="button" className="ph-x" data-eid="pane.popout" aria-label={`Pop out the ${word} pane`} data-tip="Pop out into a mini-monitor" onClick={() => say(monitor.open({ desk: deskId, pane: paneId, title: word }))}>
+          <PictureInPicture2 size={16} strokeWidth={1.75} aria-hidden="true" />
         </button>
       )}
       {!popup && (

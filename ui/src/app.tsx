@@ -4,6 +4,7 @@ import CapturePage from "./capture/Page";
 import Failed from "./failed";
 import AgentPage from "./agent/Window";
 import { readOpening } from "./shell/asked";
+import Monitor from "./shell/Monitor";
 import Shell from "./shell/Shell";
 import builtin from "./shell/builtin";
 import plugins from "virtual:taji-plugins";
@@ -42,7 +43,7 @@ const contained = (tree: ReactNode) => (
   </StrictMode>
 );
 
-/** Every page but `?gate=sound`: the window, the Agent's own window, or `?gate=capture`. */
+/** Every page but `?gate=sound`: the window, the Agent's own window, a pane's mini-monitor, or `?gate=capture`. */
 export async function open(gate: string | null): Promise<void> {
   setSoundToken(wireToken);
   // The window's own contributions first, then every plugin the build found, before anything renders.
@@ -66,11 +67,13 @@ export async function open(gate: string | null): Promise<void> {
     root.render(
       contained(
         <Realm>
-          {/* `?gate=capture` answers `ui/capture` while the window is closed; the Agent's own window draws it alone (`window/src/main.ts`). */}
+          {/* `?gate=capture` answers `ui/capture` while the window is closed; the Agent's own window draws it alone, a mini-monitor its pane (`window/src/main.ts`). */}
           {gate === "capture" ? (
             <CapturePage />
           ) : view === "agent" ? (
             <AgentPage />
+          ) : view === "monitor" ? (
+            <Monitor />
           ) : (
             <>
               <Linked window={!phone}>
