@@ -3514,7 +3514,8 @@ pub struct SourceDecl {
 }
 
 /// A process source's `bars` table: the timeframes it reads bars at (`1s`,
-/// `1m`, `D`) and the basis its equity bars are on (`raw` where absent).
+/// `1m`, `D`), the basis its equity bars are on (`raw` where absent) and how
+/// late its history bars publish.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BarsDecl {
@@ -3522,6 +3523,9 @@ pub struct BarsDecl {
     pub timeframes: Vec<String>,
     /// The basis its equity bars are on.
     pub adjustment: Option<String>,
+    /// How many seconds behind now its history bars publish: a read stops
+    /// that far short of now (`ProviderCap::clip_s`).
+    pub clip_s: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -5986,6 +5990,21 @@ steps = [{ id = "a", title = "T", say = "S." }, { id = "b", title = "T", say = "
         ));
         assert!(sourced.reads("quotes"), "its own source's product");
         assert!(!sourced.reads("bars"));
+    }
+
+    #[test]
+    fn a_bars_table_reads_its_clip() {
+        let bars = |table: &str| {
+            let m = Manifest::parse(&format!(
+                "{MANIFEST}\n[process]\nrun = [\"x\"]\n\n[[sources]]\nid = \"hi\"\nreads = [{{ class = \"crypto\", product = \"bars\", span = \"history\" }}]\nbars = {table}\n"
+            ));
+            m.sources[0].bars.clone().expect("its bars table")
+        };
+        assert_eq!(
+            bars("{ timeframes = [\"1m\"], clip_s = 660 }").clip_s,
+            Some(660)
+        );
+        assert_eq!(bars("{ timeframes = [\"1m\"] }").clip_s, None);
     }
 
     /// `MANIFEST` with a `taji` range, which `[ui]` needs, and `ui` after it.

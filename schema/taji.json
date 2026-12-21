@@ -1135,6 +1135,11 @@
                 "split-dividend-spinoff"
               ],
               "default": "raw"
+            },
+            "clip_s": {
+              "description": "How many seconds behind now its history bars publish: a read stops that far short of now.",
+              "type": "integer",
+              "minimum": 0
             }
           },
           "required": [

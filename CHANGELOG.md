@@ -6,6 +6,8 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Added
 
+- Plugin API 0.4.0, additive: a process source's `bars` table may carry `clip_s`, how many seconds behind now its history bars publish; the hub stops each history read that far short of now, as it does for Yahoo.
+- Wire 0.11.0, additive: a `link.venues` entry (`LinkedVenue`) carries `plans`, whether the venue has a plan the kernel probes (`LinkFacts.plans`, Alpaca's), so a `null` `tier` is not detected rather than none; Connections draws Alpaca's Plan row as Not detected with Check again.
 - Plugin API 0.4.0 and wire 0.11.0, additive: a manifest's `[details]` (`Details`, `Shot` in taji.json) carries a plugin's longer description, 1 to 2,000 characters of plain text, and at most 6 screenshots, each `ui/<name>.png` of at most 1 MiB with a caption. A `GET /read/plugins` row carries it as `details` (`PluginDetails`: `text`, `shots` of `PluginShot`: `src`, `caption`), an offer carries `details_text`, and `GET /plugin/<id>/shot/<n>` serves a seated plugin's `<n>`th screenshot, enabled or not. GEX declares one.
 - TradeStation live: a funded TradeStation account links from its own form in Connections or `taji link tradestation-live`, and your agent's link picker offers it, opening the form only after your yes. It is TradeStation sim's sign-in, so one sign-in links both.
 - Link a brokerage, the empty desk's starter, opens a picker of the brokerages Connections lists, each opening its link form.
@@ -117,6 +119,8 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Fixed
 
+- A failed account whose retry finds its sign-in expired says "Sign in again" and is not retried again: it was retried on a timer, its reason saying when.
+- On an x64 Windows PC a plugin's process is told its processor (`PROCESSOR_ARCHITECTURE`), so `polars` imports: it ended on `unknown feature flag: 'sse3'`.
 - The kernel no longer hangs at boot on Windows where reused process ids form a parent cycle: the compiler watch walked each process's parents upward, forever, at the first compile.
 - Cancel on a live link waiting on Touch ID ends the link and closes the macOS prompt: it answered that nothing was in flight, and the prompt stayed up until answered or 60 s passed. Windows Hello's prompt still runs to its own end.
 - A strategy that places an order and at once reprices or cancels it is no longer refused as not its own, nor your replace of an order just placed as not an order on the account.

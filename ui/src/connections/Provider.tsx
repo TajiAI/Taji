@@ -366,7 +366,7 @@ export default function ProviderPage({
     return now === key || accounts.some((row) => row.id === now) ? key : "intelligent";
   };
   const twoStages = !data && stages.length === 2;
-  const venuePlan = !data && tier !== undefined;
+  const venuePlan = !data && (tier !== undefined || venue?.plans === true);
   const unlinkable = !env && !keyless(key, forms);
   const faces = [{ id: "intelligent", label: "Intelligent" }, ...accounts.slice(0, FACES).map((row) => ({ id: row.id, label: row.alias }))];
   const routeOf = (cls: string) => {
@@ -520,7 +520,7 @@ export default function ProviderPage({
               {venuePlan && (
                 <div className="vr" data-eid="prov.page.plan">
                   <span className="ls-label">Plan</span>
-                  <span className="vr-val">{tier}</span>
+                  {tier === undefined ? <span className="vr-val stale">Not detected</span> : <span className="vr-val">{tier}</span>}
                   <Said words={saidOf("plan")} eid="prov.page.plan.said" />
                   <Act className="vr-act" disabled={busy === "plan"} onClick={() => void post("plan", "link/venue/redetect", {})}>
                     {busy === "plan" ? "Checking…" : "Check again"}
@@ -562,12 +562,6 @@ export default function ProviderPage({
           facts
         )}
       </fieldset>
-      <p className="ppage-cap" data-eid="prov.page.licence">
-        Taji is open source under Apache-2.0, with no warranty. Source:{" "}
-        <a href="https://github.com/TajiAI/Taji" target="_blank" rel="noreferrer">
-          github.com/TajiAI/Taji
-        </a>
-      </p>
     </div>
   );
 }

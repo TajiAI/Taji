@@ -46,6 +46,7 @@ static LINK: LinkFacts = LinkFacts {
     callback: false,
     refresh_given: false,
     tier_by_class: false,
+    plans: false,
 };
 
 /// The Tradovate arm on [`base`]'s host: orders, the book, the money, and
