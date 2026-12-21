@@ -1,13 +1,14 @@
 //! Steering Legend through the client: controls found by role and accessible name, each click checked against a
 //! closed list and hit-tested first, keys from a closed set, fixed delays. It reads no URL and no file; the caller
 //! checks the layout and the page's visibility (off the tap) and confirms a steer through the tap. A chart is told
-//! from Taji's other widgets by the tree: its link button shares a widget's subtree with `Select an Interval`; the option
+//! from Taji's other widgets by the tree: its link button shares a widget's subtree with `Select an Interval` or `Comparisons Menu`; the option
 //! chain by its `Open filter menu` button sharing one with a `Settings` button and a link button; the asset insights
 //! widget by its
 //! `Summary` and `Fundamentals` tabs sharing one with a link button; the futures list's watchlist widget by its list
 //! chooser sharing one with an `Add symbol` button.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::time::Duration;
 
@@ -25,6 +26,7 @@ use super::lists::NAMES;
 /// is told by its `tab`s.
 const ROLES: &[&str] = &[
     "button",
+    "StaticText",
     "gridcell",
     "tab",
     "menuitem",
@@ -105,13 +107,13 @@ const SEARCH: &str = "Search symbols";
 const SEARCH_FOCUSED: &str = "the symbol search focused";
 /// The chart toolbar's comparisons menu, its `Add symbol` entry, and a comparison's hover button (E8).
 const COMPARISONS_MENU: &str = "Comparisons Menu";
-const REMOVE_COMPARISON: &str = "Remove Comparison";
+const REMOVE_COMPARISON: &str = "Delete comparison";
 /// A watchlist row's hover menu button and its remove entry (measured live 2026-12-21).
 const MORE_ROW_ACTIONS: &str = "More row actions";
 const REMOVE_ROW: &str = "Remove";
 const FUTURES_WIDGET: &str = "the watchlist widget on Taji's futures list";
 const ROW_ADDED: &str = "the future's row in its widget";
-/// A comparison's entry on the chart, which a hover shows its Remove Comparison button for.
+/// A comparison's entry on the chart, which a hover shows its `Delete comparison` button for.
 pub(crate) const COMPARED: &str = "the comparison's entry";
 pub(crate) const ROW: &str = "the symbol's row";
 pub(crate) const VISIBLE: &str = "a visible page";
@@ -125,6 +127,8 @@ const LINKS: &[&str] = &[
     UNLINKED, "Blue", "Orange", "Pink", "Purple", "Green", "Yellow",
 ];
 
+const NO_BOX: &str = "a box for the control";
+const MENU_TRIES: usize = 3;
 const HIT_TRIES: usize = 20;
 const HIT_GAP: Duration = Duration::from_millis(150);
 const REREAD: Duration = Duration::from_millis(300);
@@ -142,6 +146,8 @@ pub(crate) struct Node {
     pub path: Vec<String>,
     /// Whether it has the page's focus.
     pub focused: bool,
+    /// Whether it is a checkbox or radio that is on.
+    pub checked: bool,
     /// Whether a container above it is a row, cell or list item ([`ROW_ROLES`]).
     pub in_row: bool,
 }
@@ -149,7 +155,8 @@ pub(crate) struct Node {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Miss {
     NotThere(&'static str),
-    Covered,
+    /// The control named, still under something else after every hit test.
+    Covered(String),
     Zoomed,
     Dialog,
     Refused,
@@ -198,26 +205,30 @@ pub(crate) fn symbol_buttons(nodes: &[Node]) -> Vec<(&Node, &Node)> {
     let links: Vec<&Node> = (b.iter().copied())
         .filter(|n| LINKS.contains(&n.name.as_str()))
         .collect();
-    let intervals: Vec<&Node> = (b.iter().copied())
-        .filter(|n| n.name == SELECT_INTERVAL)
-        .collect();
+    let marks: Vec<&Node> = b.iter().copied().filter(|n| marks_chart(n)).collect();
     b.windows(2)
         .filter(|w| LINKS.contains(&w[0].name.as_str()) && ticker(&w[1].name))
-        .filter(|w| charted(w[0], &links, &intervals))
+        .filter(|w| charted(w[0], &links, &marks))
         .map(|w| (w[0], w[1]))
         .collect()
 }
 
-/// Whether `link` heads a chart: the smallest subtree holding it and a `Select an Interval` button holds no other
-/// link button, so both are one widget's.
-fn charted(link: &Node, links: &[&Node], intervals: &[&Node]) -> bool {
-    chart_scope(link, links, intervals).is_some()
+/// Whether `n` is a button only a chart has: its interval, which Legend hides on a symbol it cannot draw
+/// ([`unsupported`]), or its comparisons menu.
+fn marks_chart(n: &Node) -> bool {
+    n.role == "button" && [SELECT_INTERVAL, COMPARISONS_MENU].contains(&n.name.as_str())
 }
 
-/// The containers of `link`'s chart widget: the smallest subtree holding it and a `Select an Interval` button that
-/// holds no other link button.
-fn chart_scope<'n>(link: &'n Node, links: &[&Node], intervals: &[&Node]) -> Option<&'n [String]> {
-    intervals.iter().find_map(|i| {
+/// Whether `link` heads a chart: the smallest subtree holding it and one of `marks` ([`marks_chart`]) holds no other
+/// link button, so both are one widget's.
+fn charted(link: &Node, links: &[&Node], marks: &[&Node]) -> bool {
+    chart_scope(link, links, marks).is_some()
+}
+
+/// The containers of `link`'s chart widget: the smallest subtree holding it and one of `marks` that holds no other
+/// link button.
+fn chart_scope<'n>(link: &'n Node, links: &[&Node], marks: &[&Node]) -> Option<&'n [String]> {
+    marks.iter().find_map(|i| {
         let shared = (link.path.iter().zip(&i.path))
             .take_while(|(a, b)| a == b)
             .count();
@@ -284,11 +295,7 @@ pub(crate) fn futures_scope(nodes: &[Node]) -> Option<&[String]> {
             .filter(|n| pick(n) && n.path.starts_with(scope))
             .count()
     };
-    let other = |n: &Node| {
-        named("button", SELECT_INTERVAL)(n)
-            || named("button", FILTER)(n)
-            || named("tab", SUMMARY)(n)
-    };
+    let other = |n: &Node| marks_chart(n) || named("button", FILTER)(n) || named("tab", SUMMARY)(n);
     (0..=chooser.path.len())
         .map(|len| &chooser.path[..len])
         .find(|scope| {
@@ -416,11 +423,11 @@ fn chain_symbol(nodes: &[Node]) -> Option<&Node> {
 }
 
 /// The open expiry's accordion: the one whose next named node in the chain is a row's `gridcell`, as a collapsed
-/// one's is the next accordion; no node tells it expanded.
+/// one's is the next accordion; no node tells it expanded. A `StaticText` is skipped: each accordion holds its own.
 fn open_expiry(nodes: &[Node]) -> Option<&Node> {
     let scope = chain_scope(nodes)?;
     let named: Vec<&Node> = (nodes.iter())
-        .filter(|n| n.path.starts_with(scope) && !n.name.is_empty())
+        .filter(|n| n.path.starts_with(scope) && !n.name.is_empty() && n.role != "StaticText")
         .collect();
     (named.windows(2))
         .find(|w| w[0].role == "button" && expiry(&w[0].name) && w[1].role == "gridcell")
@@ -485,6 +492,23 @@ fn chart_widget(nodes: &[Node], chart: usize) -> Option<&[String]> {
         })
 }
 
+/// Whether chart `chart` says it cannot draw its symbol (`ETC charts aren’t supported on Robinhood Legend.`, seen live
+/// 2026-12-21).
+pub(crate) fn unsupported(nodes: &[Node], chart: usize) -> bool {
+    chart_widget(nodes, chart).is_some_and(|widget| {
+        (nodes.iter()).any(|n| {
+            n.role == "StaticText"
+                && n.name.contains("supported on Robinhood Legend")
+                && n.path.starts_with(widget)
+        })
+    })
+}
+
+/// Whether the one chain widget's expiries read their implied volatility and expected move.
+pub(crate) fn shows_iv(ns: &[Node]) -> bool {
+    (ns.iter()).any(|n| expiry(&n.name) && n.name.contains("% (") && in_chain(n, ns))
+}
+
 /// Whether the one chain widget shows a link colour other than unlinked.
 pub(crate) fn chain_linked(nodes: &[Node]) -> bool {
     chain_link(nodes).is_some_and(|l| l.name != UNLINKED)
@@ -508,11 +532,9 @@ fn choosers(nodes: &[Node]) -> Vec<&Node> {
     let links: Vec<&Node> = (b.iter().copied())
         .filter(|n| LINKS.contains(&n.name.as_str()))
         .collect();
-    let intervals: Vec<&Node> = (b.iter().copied())
-        .filter(|n| n.name == SELECT_INTERVAL)
-        .collect();
+    let marks: Vec<&Node> = b.iter().copied().filter(|n| marks_chart(n)).collect();
     let charts: Vec<&[String]> = (symbol_buttons(nodes).into_iter())
-        .filter_map(|(link, _)| chart_scope(link, &links, &intervals))
+        .filter_map(|(link, _)| chart_scope(link, &links, &marks))
         .collect();
     if charts.is_empty() {
         return Vec::new();
@@ -565,6 +587,10 @@ fn never(n: &Node) -> bool {
 
 fn never_name(name: &str) -> bool {
     let lower = name.to_lowercase();
+    // A chart comparison's own `Delete comparison`: the sole exception to the blanket `delete` word (O4).
+    if lower == REMOVE_COMPARISON.to_lowercase() {
+        return false;
+    }
     NEVER.iter().any(|w| lower.contains(w))
 }
 
@@ -726,12 +752,18 @@ fn class_of(sym: &str) -> &'static str {
 
 impl Page<'_> {
     /// With the search typed, presses `sym`'s class button in the search popup ([`search_scope`]), then waits for
-    /// exactly one row named `searched`: a miss when none or several list, as a ticker can name an ETF and a pair.
+    /// exactly one row named `searched`, the same twice running, as refined results replace the first ones' row: a miss
+    /// when none or several list, as a ticker can name an ETF and a pair.
     async fn lone_row(&self, sym: &str, searched: &str) -> Result<Node, Miss> {
         let class = class_of(sym);
         self.press_class(class).await?;
-        let one = |ns: &[Node]| ns.iter().filter(|n| row_of(searched)(n)).count() == 1;
-        let ns = self.until(ROW, one, Duration::from_secs(3)).await?;
+        let last = Cell::new(None);
+        let settled = move |ns: &[Node]| {
+            let mut rows = ns.iter().filter(|n| row_of(searched)(n));
+            let one = (rows.next().map(|n| n.backend)).filter(|_| rows.next().is_none());
+            one.is_some() && last.replace(one) == one
+        };
+        let ns = self.until(ROW, settled, Duration::from_secs(3)).await?;
         (ns.into_iter())
             .find(|n| row_of(searched)(n))
             .ok_or(Miss::NotThere(ROW))
@@ -779,6 +811,8 @@ impl Page<'_> {
                     path,
                     focused: (n["properties"].as_array().into_iter().flatten())
                         .any(|p| p["name"] == "focused" && p["value"]["value"] == true),
+                    checked: (n["properties"].as_array().into_iter().flatten())
+                        .any(|p| p["name"] == "checked" && p["value"]["value"] == "true"),
                 })
             })
             .collect())
@@ -806,6 +840,7 @@ impl Page<'_> {
     }
 
     /// Whether the node `hit`, or one between it and the top of `inside` ([`Page::subtree`]), is named by a never word.
+    /// Never an ancestor's name: Legend wraps a chart in a `button` named by all its text, `Auto-send` included.
     async fn never_between(
         &self,
         hit: i64,
@@ -877,6 +912,37 @@ impl Page<'_> {
         self.clicks(at, &[1, 2]).await
     }
 
+    /// The centre of `n`'s border quad (without a hit test, for hovering a `StaticText` `#text` node whose
+    /// `DOM.getNodeForLocation` returns its enclosing element); a zoomed or scaled page is refused.
+    async fn box_center(&self, n: &Node) -> Result<(f64, f64), Miss> {
+        let model = match self
+            .call(Method::DomGetBoxModel, json!({"backendNodeId": n.backend}))
+            .await
+        {
+            Ok(model) => model,
+            // A control with no layout box (detached or collapsed) is a click miss, never window drift.
+            Err(Miss::Cdp(CdpError::Protocol { code: -32000, .. })) => {
+                return Err(Miss::NotThere(NO_BOX));
+            }
+            Err(e) => return Err(e),
+        };
+        let q: Vec<f64> = model["model"]["border"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_f64)
+            .collect();
+        if q.len() != 8 {
+            return Err(Miss::NotThere(NO_BOX));
+        }
+        let m = self.call(Method::PageGetLayoutMetrics, json!({})).await?;
+        let v = &m["cssVisualViewport"];
+        if v["scale"].as_f64() != Some(1.0) || v["zoom"].as_f64().is_some_and(|z| z != 1.0) {
+            return Err(Miss::Zoomed);
+        }
+        Ok(((q[0] + q[2]) / 2.0, (q[1] + q[3] + q[5] + q[7]) / 4.0))
+    }
+
     /// The centre of `n`'s border quad once a hit test there lands inside it; a zoomed or scaled page is refused, and
     /// a hit on or under a node a never word names. A hover tooltip over it is moved off once, by the mouse to the
     /// viewport's bottom-right corner.
@@ -894,7 +960,8 @@ impl Page<'_> {
                 Ok(model) => model,
                 // A control with no layout box (detached or collapsed) is a click miss, never window drift.
                 Err(Miss::Cdp(CdpError::Protocol { code: -32000, .. })) => {
-                    return Err(Miss::NotThere("a box for the control"));
+                    log::debug!("robinhood: the {} {} has no box", n.role, n.name);
+                    return Err(Miss::NotThere(NO_BOX));
                 }
                 Err(e) => return Err(e),
             };
@@ -905,7 +972,7 @@ impl Page<'_> {
                 .filter_map(Value::as_f64)
                 .collect();
             if q.len() != 8 {
-                return Err(Miss::NotThere("a box for the control"));
+                return Err(Miss::NotThere(NO_BOX));
             }
             let m = self.call(Method::PageGetLayoutMetrics, json!({})).await?;
             let v = &m["cssVisualViewport"];
@@ -925,7 +992,14 @@ impl Page<'_> {
                         "ignorePointerEventsNone": false,
                     }),
                 )
-                .await?;
+                .await
+                .map_err(|e| match e {
+                    // No node at the point (covered, scrolled off) is a click miss, never window drift.
+                    Miss::Cdp(CdpError::Protocol { code: -32000, .. }) => {
+                        Miss::NotThere("a hit target for the control")
+                    }
+                    e => e,
+                })?;
             let hit = hit["backendNodeId"].as_i64();
             if let Some(h) = hit.filter(|h| inside.contains_key(h)) {
                 if self.never_between(h, &inside).await? {
@@ -947,7 +1021,7 @@ impl Page<'_> {
                 .await?;
             }
         }
-        at.ok_or(Miss::Covered)
+        at.ok_or_else(|| Miss::Covered(n.name.clone()))
     }
 
     /// The mouse moved to `(x, y)`, then pressed and released there once per `counts` entry, as its `clickCount`.
@@ -1061,9 +1135,20 @@ impl Page<'_> {
         name: &str,
         within: Duration,
     ) -> Result<(Node, Vec<Node>), Miss> {
-        let (n, ns) = self.wait_for(what, named("button", name), within).await?;
-        if ns.iter().filter(|m| named("button", name)(m)).count() > 1 {
-            log::warn!("robinhood: several buttons read as {what}; none is clicked");
+        self.wait_for_unique(what, "button", name, within).await
+    }
+
+    /// As [`Page::wait_for`], the one `role` control named `name`: refused, with a warn, when another shares its name.
+    async fn wait_for_unique(
+        &self,
+        what: &'static str,
+        role: &str,
+        name: &str,
+        within: Duration,
+    ) -> Result<(Node, Vec<Node>), Miss> {
+        let (n, ns) = self.wait_for(what, named(role, name), within).await?;
+        if ns.iter().filter(|m| named(role, name)(m)).count() > 1 {
+            log::warn!("robinhood: several {role}s read as {what}; none is clicked");
             return Err(Miss::Refused);
         }
         Ok((n, ns))
@@ -1268,9 +1353,10 @@ impl Page<'_> {
             .wait_for_one(LAYOUT_TAB, from, Duration::from_secs(3))
             .await?;
         self.double_click_tab(&tab, from).await?;
+        // Focused, or SelectAll, the text and Enter would go to whatever else holds focus.
         self.wait_for(
             LAYOUT_NAME,
-            named("textbox", LAYOUT_NAME),
+            |n| n.focused && named("textbox", LAYOUT_NAME)(n),
             Duration::from_secs(3),
         )
         .await?;
@@ -1305,10 +1391,8 @@ impl Page<'_> {
             .map(drop)
     }
 
-    /// Adds Taji's option chain through Add Widgets, done once one chain widget shows ([`chain_scope`]); then unlinked
-    /// ([`Page::chain_unlinked`]), its strikes set to All (the filter, the `All` radio in `Number of strikes`, `Done`)
-    /// and its IV shown (its `Settings`, then `Show IV and expected move` unless an expiry already reads an IV).
-    /// Escape and a miss otherwise.
+    /// Adds Taji's option chain through Add Widgets, done once one chain widget shows ([`chain_scope`]) and is set
+    /// ([`Page::set_chain`]). Escape and a miss otherwise.
     pub(crate) async fn add_chain(&self) -> Result<(), Miss> {
         self.add_widget(ADD_CHAIN).await?;
         let ns = (self.or_escape(self.until(
@@ -1317,7 +1401,17 @@ impl Page<'_> {
             Duration::from_secs(10),
         )))
         .await?;
+        self.set_chain(ns).await
+    }
+
+    /// The one chain widget unlinked ([`Page::chain_unlinked`]) and, unless an expiry already reads an IV
+    /// ([`shows_iv`]), its strikes set to All (the filter, the `All` radio in `Number of strikes`, `Done`) and its IV
+    /// shown (its `Settings`, then `Show IV and expected move` where that is off). Escape and a miss otherwise.
+    pub(crate) async fn set_chain(&self, ns: Vec<Node>) -> Result<(), Miss> {
         let ns = self.chain_unlinked(ns).await?;
+        if shows_iv(&ns) {
+            return Ok(());
+        }
 
         let filter = (ns
             .iter()
@@ -1345,12 +1439,6 @@ impl Page<'_> {
         )))
         .await?;
 
-        let shows_iv = |ns: &[Node]| {
-            (ns.iter()).any(|n| expiry(&n.name) && n.name.contains("% (") && in_chain(n, ns))
-        };
-        if shows_iv(&ns) {
-            return Ok(());
-        }
         let settings = (ns
             .iter()
             .find(|n| n.name == SETTINGS && in_chain(n, &ns))
@@ -1365,6 +1453,9 @@ impl Page<'_> {
                 Duration::from_secs(3),
             )
             .await?;
+        if toggle.checked {
+            return self.escape().await;
+        }
         self.or_escape(self.press(&toggle, &ns)).await?;
         let ns = (self.or_escape(self.until(
             "an expiry showing its IV",
@@ -1568,16 +1659,8 @@ impl Page<'_> {
         .await
     }
 
-    /// Adds `sym` to the unlinked chart `chart`'s comparisons: its own `Comparisons Menu`, `Add symbol`, `sym` typed
-    /// into the search, then its row clicked once listed and `visible()` holds; otherwise Escape and a miss. The
-    /// caller confirms the add through the tap.
-    pub(crate) async fn compare(
-        &self,
-        chart: usize,
-        sym: &str,
-        visible: impl Fn() -> bool,
-    ) -> Result<(), Miss> {
-        let typed = typed(sym)?;
+    /// `Add symbol` pressed in the unlinked chart `chart`'s own `Comparisons Menu`; otherwise Escape and a miss.
+    async fn press_add_symbol(&self, chart: usize) -> Result<(), Miss> {
         let ns = self.unlinked().await?;
         check(&ns, chart)?;
         let widget = chart_widget(&ns, chart).ok_or(Miss::NotThere(A_CHART))?;
@@ -1593,20 +1676,42 @@ impl Page<'_> {
                 Duration::from_secs(3),
             )
             .await?;
-        self.press(&add, &ns).await?;
+        self.or_escape(self.press(&add, &ns)).await
+    }
+
+    /// Adds `sym` to the unlinked chart `chart`'s comparisons: `Add symbol` ([`Page::press_add_symbol`], opened again
+    /// where the menu closed first, as Legend's does while it loads the last symbol added), `sym` typed into the
+    /// search, then its row clicked once listed and `visible()` holds; otherwise Escape and a miss. The caller
+    /// confirms the add through the tap.
+    pub(crate) async fn compare(
+        &self,
+        chart: usize,
+        sym: &str,
+        visible: impl Fn() -> bool,
+    ) -> Result<(), Miss> {
+        let typed = typed(sym)?;
+        let mut tries = 1;
+        while let Err(m) = self.press_add_symbol(chart).await {
+            if m != Miss::NotThere(NO_BOX) || tries == MENU_TRIES {
+                return Err(m);
+            }
+            tries += 1;
+        }
         let row = self.searched_row(sym, &typed, visible).await?;
         // A search row for `sym` alone, which no closed name can list.
         self.or_escape(self.click(&row, true)).await
     }
 
-    /// Removes `sym` from chart `chart`'s comparisons: its entry hovered, then its `Remove Comparison` pressed; done
+    /// Removes `sym` from chart `chart`'s comparisons: its entry hovered, then its `Delete comparison` pressed; done
     /// once the entry is gone. The page sends no unsubscribe, so its rows stream on until a reload (E8).
     pub(crate) async fn uncompare(&self, chart: usize, sym: &str) -> Result<(), Miss> {
         let ns = self.nodes().await?;
         check(&ns, chart)?;
         let (entry, widget) = compared(&ns, chart, sym).ok_or(Miss::NotThere(COMPARED))?;
         let (entry, widget) = (entry.clone(), widget.to_vec());
-        let (x, y) = self.aim(&entry).await?;
+        // `entry` is a `StaticText` (`#text` node), so `DOM.getNodeForLocation` returns its enclosing element;
+        // hover by its layout box, then `self.press` runs the full hit test on `Delete comparison`.
+        let (x, y) = self.box_center(&entry).await?;
         self.call(
             Method::InputDispatchMouseEvent,
             json!({"type": "mouseMoved", "x": x, "y": y}),
@@ -1689,15 +1794,11 @@ impl Page<'_> {
         let more = remover(&ns, &row, &widget, MORE_ROW_ACTIONS)
             .ok_or(Miss::NotThere(MORE_ROW_ACTIONS))?
             .clone();
+        self.press(&more, &ns).await?;
+        // The user's own watchlist menu may be open too: only a lone `Remove` is Taji's.
         self.or_escape(async {
             let (remove, ns) = self
-                .press_to(
-                    &more,
-                    &ns,
-                    REMOVE_ROW,
-                    named("menuitem", REMOVE_ROW),
-                    Duration::from_secs(3),
-                )
+                .wait_for_unique(REMOVE_ROW, "menuitem", REMOVE_ROW, Duration::from_secs(3))
                 .await?;
             self.press(&remove, &ns).await
         })
@@ -1723,21 +1824,34 @@ fn row_of(searched: &str) -> impl Fn(&Node) -> bool + '_ {
     move |n| n.role == "menuitem" && names(n, searched)
 }
 
-/// `sym`'s comparison entry on chart `chart`: a button in the chart's widget ([`chart_widget`]), not its symbol
-/// button, named as Legend searches `sym` ([`names`]); with that widget.
+/// `sym`'s comparison entry on chart `chart`: a `StaticText` in the chart's widget ([`chart_widget`]), outside its symbol
+/// button's subtree, named as Legend searches `sym` ([`names`]); with that widget.
 fn compared<'n>(nodes: &'n [Node], chart: usize, sym: &str) -> Option<(&'n Node, &'n [String])> {
     let (_, symbol) = symbol_button(nodes, chart).ok()?;
     let widget = chart_widget(nodes, chart)?;
     let entry = (nodes.iter()).find(|n| {
-        n.role == "button"
-            && n.backend != symbol.backend
+        n.role == "StaticText"
+            && !n.path.contains(&symbol.id)
             && n.path.starts_with(widget)
             && names(n, searched(sym))
     })?;
     Some((entry, widget))
 }
 
-/// The button named `name` (`Remove Comparison` or `More row actions`) of `entry` in the widget `widget`: the
+/// The futures and pairs of `symbols` that chart `chart` lists as comparisons ([`compared`]), but the one its symbol
+/// button shows.
+pub(crate) fn comparisons(nodes: &[Node], chart: usize, symbols: &BTreeSet<String>) -> Vec<String> {
+    let Ok((_, button)) = symbol_button(nodes, chart) else {
+        return Vec::new();
+    };
+    (symbols.iter())
+        .filter(|sym| sym.contains('/') && !shows(&button.name, sym))
+        .filter(|sym| compared(nodes, chart, sym).is_some())
+        .cloned()
+        .collect()
+}
+
+/// The button named `name` (`Delete comparison` or `More row actions`) of `entry` in the widget `widget`: the
 /// smallest container holding both lies inside the widget and holds no other such button and no other entry of
 /// `entry`'s role ([`row_named`]), so another entry's is never taken.
 fn remover<'n>(nodes: &'n [Node], entry: &Node, widget: &[String], name: &str) -> Option<&'n Node> {
@@ -1789,6 +1903,7 @@ pub(crate) mod tests {
             backend,
             path: Vec::new(),
             focused: false,
+            checked: false,
             in_row: false,
         }
     }
@@ -1810,6 +1925,28 @@ pub(crate) mod tests {
                 ..n
             })
             .collect()
+    }
+
+    /// Legend's chart wrapper is a `button` whose name is all the text in it, `Auto-send` included (read live
+    /// 2026-12-21); a chart's own control inside it is still pressed.
+    #[tokio::test(start_paused = true)]
+    async fn a_chart_control_inside_its_wrapper_is_pressed() {
+        let ns = || {
+            let mut wrapper = node(
+                "button",
+                "Secondary Foreground SPY Comparisons Menu Auto-send",
+                90,
+            );
+            wrapper.id = "w".into();
+            let mut ns = vec![wrapper];
+            ns.extend(within(&["w"], vec![node("button", COMPARISONS_MENU, 3)]));
+            ns
+        };
+        let (cdp, log) = rig(Look::of(move |_| ns())).await;
+        let ns = page(&cdp).nodes().await.unwrap();
+        let menu = ns.iter().find(|n| n.backend == 3).unwrap();
+        assert_eq!(page(&cdp).press(menu, &ns).await, Ok(()));
+        assert!(!of(&log, "Input.dispatchMouseEvent").is_empty());
     }
 
     /// A future's button reads its front contract (`/MESH27`: the root, a month code, two year digits), which shows
@@ -1842,6 +1979,33 @@ pub(crate) mod tests {
         ]
     }
 
+    /// A chart on a symbol Legend cannot draw has no interval button, but is still Taji's chart to steer.
+    #[test]
+    fn a_chart_on_an_unsupported_symbol_is_still_a_chart() {
+        let mut ns = within(&["w1", "hdr"], chart(UNLINKED, "BTC"));
+        ns.extend(within(
+            &["w2", "hdr"],
+            vec![
+                node("button", UNLINKED, 60),
+                node("button", "ETC", 61),
+                node("button", COMPARISONS_MENU, 62),
+            ],
+        ));
+        ns.extend(within(
+            &["w2", "body"],
+            vec![node(
+                "StaticText",
+                "ETC charts aren’t supported on Robinhood Legend.",
+                63,
+            )],
+        ));
+        let names: Vec<&str> = (symbol_buttons(&ns).iter())
+            .map(|(_, b)| b.name.as_str())
+            .collect();
+        assert_eq!(names, ["BTC", "ETC"]);
+        assert_eq!([0, 1].map(|i| unsupported(&ns, i)), [false, true]);
+    }
+
     /// The tree of `nodes`, each path's containers once, as generic nodes with no DOM node.
     fn tree(nodes: &[Node]) -> Value {
         let mut out = Vec::new();
@@ -1858,7 +2022,10 @@ pub(crate) mod tests {
                 "nodeId": n.id, "ignored": false, "backendDOMNodeId": n.backend,
                 "parentId": n.path.last(),
                 "role": {"type": "role", "value": n.role}, "name": {"type": "computedString", "value": n.name},
-                "properties": [{"name": "focused", "value": {"type": "booleanOrUndefined", "value": n.focused}}],
+                "properties": [
+                    {"name": "focused", "value": {"type": "booleanOrUndefined", "value": n.focused}},
+                    {"name": "checked", "value": {"type": "tristate", "value": n.checked.to_string()}},
+                ],
             }));
         }
         json!({"nodes": out})
@@ -1870,10 +2037,14 @@ pub(crate) mod tests {
     /// The node under the pointer, given every message sent so far.
     type Hit = dyn Fn(&[Value]) -> i64 + Send;
 
+    /// Whether a backend node has a layout box, given every message sent so far, the ask for it last.
+    type Boxed = dyn Fn(&[Value], i64) -> bool + Send;
+
     /// What the page answers, given every message sent so far: the tree, and the node under the pointer.
     pub(crate) struct Look {
         tree: Box<Tree>,
-        hit: Box<Hit>,
+        pub(crate) hit: Box<Hit>,
+        boxed: Box<Boxed>,
         viewport: Value,
     }
 
@@ -1882,6 +2053,7 @@ pub(crate) mod tests {
             Look {
                 tree: Box::new(tree),
                 hit: Box::new(|_| INNER),
+                boxed: Box::new(|_, _| true),
                 viewport: json!({"pageX": 0, "pageY": 5, "scale": 1, "clientWidth": 800, "clientHeight": 600}),
             }
         }
@@ -1892,7 +2064,15 @@ pub(crate) mod tests {
         pub(crate) fn answer(&self, method: &str, p: &Value, sent: &[Value]) -> Option<Value> {
             Some(match method {
                 "Accessibility.getFullAXTree" => tree(&(self.tree)(sent)),
-                "DOM.getBoxModel" => json!({"model": {"border": [10, 20, 30, 20, 30, 40, 10, 40]}}),
+                "DOM.getBoxModel" => {
+                    let boxed = (self.boxed)(sent, p["backendNodeId"].as_i64()?);
+                    let border: &[i64] = if boxed {
+                        &[10, 20, 30, 20, 30, 40, 10, 40]
+                    } else {
+                        &[]
+                    };
+                    json!({"model": {"border": border}})
+                }
                 "Page.getLayoutMetrics" => json!({"cssVisualViewport": self.viewport}),
                 "DOM.describeNode" => {
                     let child = if p["backendNodeId"] == TIP {
@@ -2073,7 +2253,7 @@ pub(crate) mod tests {
         let n = node("button", ADD_CHART, 5);
         assert_eq!(
             page(&cdp).press(&n, std::slice::from_ref(&n)).await,
-            Err(Miss::Covered)
+            Err(Miss::Covered(ADD_CHART.into()))
         );
         assert_eq!(of(&log, "DOM.getNodeForLocation").len(), HIT_TRIES);
         assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
@@ -2135,7 +2315,7 @@ pub(crate) mod tests {
         let n = node("button", ADD_CHART, 5);
         assert_eq!(
             page(&cdp).press(&n, std::slice::from_ref(&n)).await,
-            Err(Miss::Covered)
+            Err(Miss::Covered(ADD_CHART.into()))
         );
         assert_eq!(of(&log, "DOM.getNodeForLocation").len(), HIT_TRIES);
         assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
@@ -2146,7 +2326,7 @@ pub(crate) mod tests {
         let (cdp, log) = rig(look).await;
         assert_eq!(
             page(&cdp).press(&n, std::slice::from_ref(&n)).await,
-            Err(Miss::Covered)
+            Err(Miss::Covered(ADD_CHART.into()))
         );
         assert_eq!(of(&log, "DOM.getNodeForLocation").len(), HIT_TRIES);
         assert_eq!(
@@ -2629,6 +2809,57 @@ pub(crate) mod tests {
         })
     }
 
+    /// A comparisons menu that closes before its `Add symbol` is pressed is opened again, three times at most.
+    #[tokio::test(start_paused = true)]
+    async fn a_comparisons_menu_that_closes_first_is_opened_again() {
+        const ADD: i64 = 31;
+        for (closes, added) in [(1, true), (2, true), (3, false)] {
+            let look = Look {
+                boxed: Box::new(move |sent, node| {
+                    let asks = (sent.iter())
+                        .filter(|m| m["method"] == "DOM.getBoxModel")
+                        .filter(|m| m["params"]["backendNodeId"] == ADD)
+                        .count();
+                    node != ADD || asks > closes
+                }),
+                ..comparing(Some("QQQ Invesco QQQ"))
+            };
+            let (cdp, log) = rig(look).await;
+            let r = page(&cdp).compare(0, "QQQ", || true).await;
+            assert_eq!(r.is_ok(), added, "closes {closes} times: {r:?}");
+            let escapes = keys(&log).iter().filter(|(_, k)| k == "Escape").count();
+            assert!(escapes >= closes, "each closed menu escaped");
+        }
+    }
+
+    /// Legend replaces a search's first rows with the refined ones: the row clicked is one that stayed.
+    #[tokio::test(start_paused = true)]
+    async fn a_search_row_the_refined_results_replace_is_not_clicked() {
+        let (cdp, log) = rig(Look::of(|sent| {
+            let mut ns = comparing_chart(sent);
+            let mut presses = 0;
+            // The trees read since the class was pressed, the third press.
+            let read = (sent.iter())
+                .skip_while(|m| {
+                    presses += usize::from(m["params"]["type"] == "mousePressed");
+                    presses < 3
+                })
+                .filter(|m| m["method"] == "Accessibility.getFullAXTree")
+                .count();
+            if read > 0 {
+                ns.push(node(
+                    "menuitem",
+                    "QQQ Example",
+                    if read == 1 { 41 } else { 42 },
+                ));
+            }
+            ns
+        }))
+        .await;
+        page(&cdp).compare(0, "QQQ", || true).await.unwrap();
+        assert_eq!(pressed(&log).last(), Some(&42));
+    }
+
     /// [`comparing`] without a row.
     fn comparing_chart(sent: &[Value]) -> Vec<Node> {
         let mut ns = within(&["w"], chart(UNLINKED, "/MESH27"));
@@ -2680,15 +2911,15 @@ pub(crate) mod tests {
         assert_eq!(keys(&log).last().unwrap().1, "Escape");
     }
 
-    /// The chart comparing QQQ and BTC, each entry with its Remove Comparison; QQQ's shows once the mouse has
+    /// The chart comparing QQQ and BTC, each entry with its Delete comparison; QQQ's shows once the mouse has
     /// moved, and goes with its entry once pressed. A watchlist row named QQQ sits outside the chart.
-    fn compared_page() -> Look {
+    pub(crate) fn compared_page() -> Look {
         Look::of(|sent| {
             let mut ns = within(&["w", "hdr"], chart(UNLINKED, "/MESH27"));
             ns.extend(within(
                 &["w", "cmp", "b"],
                 vec![
-                    node("button", "BTC", 40),
+                    node("StaticText", "BTC", 40),
                     node("button", REMOVE_COMPARISON, 41),
                 ],
             ));
@@ -2699,7 +2930,10 @@ pub(crate) mod tests {
             let moved = sent.iter().any(|m| m["params"]["type"] == "mouseMoved");
             let pressed = sent.iter().any(|m| m["params"]["type"] == "mousePressed");
             if !pressed {
-                ns.extend(within(&["w", "cmp", "q"], vec![node("button", "QQQ", 30)]));
+                ns.extend(within(
+                    &["w", "cmp", "q"],
+                    vec![node("StaticText", "QQQ", 30)],
+                ));
                 if moved {
                     ns.extend(within(
                         &["w", "cmp", "q"],
@@ -2711,17 +2945,53 @@ pub(crate) mod tests {
         })
     }
 
+    /// Of what the page streams, a chart's comparisons are the entries it lists: not its own symbol, a symbol of
+    /// another widget, nor an equity, whose ticker (`V`) can read as a figure's label.
+    #[tokio::test]
+    async fn a_charts_comparisons_are_the_entries_it_lists() {
+        let (cdp, _log) = rig(compared_page()).await;
+        let mut ns = page(&cdp).nodes().await.unwrap();
+        ns.extend(within(
+            &["w", "legend"],
+            vec![node("StaticText", "V", 60), node("StaticText", "/MES", 61)],
+        ));
+        let streamed = ["/MES", "/ES", "BTC/USD:CXBITS", "V"].map(String::from);
+        assert_eq!(
+            comparisons(&ns, 0, &BTreeSet::from(streamed)),
+            ["BTC/USD:CXBITS"]
+        );
+    }
+
+    #[test]
+    fn only_a_comparisons_own_delete_is_clickable_and_the_symbol_button_is_no_entry() {
+        let ns = chart(UNLINKED, "SPY");
+        for name in ["Delete widget", "Delete layout", "Delete", "Delete all"] {
+            assert!(never_name(name), "{name}");
+            assert!(!clickable(&node("button", name, 60), &ns), "{name}");
+        }
+        assert!(!never_name(REMOVE_COMPARISON));
+        let mut ns = chart(UNLINKED, "SPY");
+        let symbol = symbol_button(&ns, 0).unwrap().1.id.clone();
+        let mut inside = node("StaticText", "SPY", 61);
+        inside.path = vec![symbol];
+        ns.push(inside);
+        assert!(compared(&ns, 0, "SPY").is_none());
+    }
+
     #[test]
     fn another_entrys_remove_is_never_taken_while_this_ones_is_not_drawn() {
         let mut ns = within(&["w", "hdr"], chart(UNLINKED, "/MESH27"));
         ns.extend(within(
             &["w", "cmp", "b"],
             vec![
-                node("button", "BTC", 40),
+                node("StaticText", "BTC", 40),
                 node("button", REMOVE_COMPARISON, 41),
             ],
         ));
-        ns.extend(within(&["w", "cmp", "q"], vec![node("button", "QQQ", 30)]));
+        ns.extend(within(
+            &["w", "cmp", "q"],
+            vec![node("StaticText", "QQQ", 30)],
+        ));
         let (entry, widget) = compared(&ns, 0, "QQQ").unwrap();
         assert_eq!(entry.backend, 30);
         assert!(remover(&ns, entry, widget, REMOVE_COMPARISON).is_none());
@@ -3087,6 +3357,9 @@ pub(crate) mod tests {
         assert_eq!(keys(&log).last().unwrap().1, "Escape");
     }
 
+    /// An expiry reading its implied volatility and expected move.
+    pub(crate) const EXPIRY_IV: &str = "3D Mon Dec 21 32.1% (±4.50)";
+
     /// A page with Taji's chart, a watchlist holding its own `Settings` and `Green` link, and, once `chain`, the chain
     /// as the real page nests it: the link and symbol buttons in a header, the filter and `Settings` one node
     /// further in, the body (an expiry reading `expiry`, a Bid cell, `Trade`) a subtree beside the header.
@@ -3151,7 +3424,7 @@ pub(crate) mod tests {
             let presses = (sent.iter())
                 .filter(|m| m["params"]["type"] == "mousePressed")
                 .count();
-            let (plain, iv) = ("3D Mon Dec 21", "3D Mon Dec 21 32.1% (±4.50)");
+            let plain = "3D Mon Dec 21";
             let mut ns = chained(
                 presses >= 2,
                 if presses < 4 { "Green" } else { UNLINKED },
@@ -3168,7 +3441,7 @@ pub(crate) mod tests {
                         node("menuitem", "Delete widget", 71),
                     ],
                 )),
-                9.. => ns = chained(true, UNLINKED, iv),
+                9.. => ns = chained(true, UNLINKED, EXPIRY_IV),
                 _ => {}
             }
             ns
@@ -3186,6 +3459,47 @@ pub(crate) mod tests {
         let order = [5, 6, 40, 9, 43, 63, 64, 42, 70];
         assert_eq!(pressed, order.map(|b| json!(b)));
         assert!(keys(&log).is_empty());
+    }
+
+    /// A chain an earlier layout holds is set as an added one is; its IV already on, though no expiry reads one yet,
+    /// is never clicked off.
+    #[tokio::test(start_paused = true)]
+    async fn a_chain_already_there_shows_its_iv_and_never_loses_it() {
+        for on in [false, true] {
+            let look = Look::of(move |sent| {
+                let presses = (sent.iter())
+                    .filter(|m| m["params"]["type"] == "mousePressed")
+                    .count();
+                let name = if presses >= 5 {
+                    EXPIRY_IV
+                } else {
+                    "3D Mon Dec 21"
+                };
+                let mut ns = chained(true, UNLINKED, name);
+                match presses {
+                    1 | 2 => ns.extend(filter_menu()),
+                    4 => ns.extend(within(
+                        &["root", "menu"],
+                        vec![Node {
+                            checked: on,
+                            ..node("menuitemcheckbox", SHOW_IV, 70)
+                        }],
+                    )),
+                    _ => {}
+                }
+                ns
+            });
+            let (cdp, log) = rig(look).await;
+            let ns = page(&cdp).nodes().await.unwrap();
+            page(&cdp).set_chain(ns).await.unwrap();
+            // Filter, strikes' All, Done, chain's Settings, then Show IV only where it is off.
+            let order: &[i64] = if on {
+                &[43, 63, 64, 42]
+            } else {
+                &[43, 63, 64, 42, 70]
+            };
+            assert_eq!(pressed(&log), order, "on: {on}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -3375,10 +3689,11 @@ pub(crate) mod tests {
             None => &EXPIRIES[..],
         };
         let mut body: Vec<Node> = (shown.iter())
-            .map(|(name, b)| node("button", name, *b))
+            .flat_map(|(name, b)| [node("button", name, *b), node("StaticText", name, *b + 100)])
             .collect();
         if open.is_some() {
             body.extend([
+                node("StaticText", "Bid", 144),
                 node("gridcell", "$9.99", 45),
                 node("button", "$1.23", 46),
                 node("button", "$1.25", 53),
@@ -3542,6 +3857,11 @@ pub(crate) mod tests {
     /// button), a textbox in its place once double-clicked, and the tab named for what is put in once Enter is sent
     /// with its `\r`.
     fn renaming() -> Look {
+        renaming_with(true)
+    }
+
+    /// [`renaming`], its name field focused or not as it opens.
+    fn renaming_with(focused_field: bool) -> Look {
         Look::of(move |sent| {
             let doubled = (sent.iter())
                 .any(|m| m["params"]["type"] == "mousePressed" && m["params"]["clickCount"] == 2);
@@ -3560,7 +3880,10 @@ pub(crate) mod tests {
                 _ => "Untitled layout 2",
             };
             if doubled && !entered {
-                ns.push(node("textbox", LAYOUT_NAME, 6));
+                ns.push(Node {
+                    focused: focused_field,
+                    ..node("textbox", LAYOUT_NAME, 6)
+                });
             } else {
                 ns.push(node("button", name, 4));
             }
@@ -3622,6 +3945,15 @@ pub(crate) mod tests {
             enter["text"], "\r",
             "Legend commits the name only on a keyDown carrying it"
         );
+
+        // A name field that opens unfocused takes no key and no text.
+        let (cdp, log) = rig(renaming_with(false)).await;
+        assert_eq!(
+            page(&cdp).rename_layout("Untitled layout 2", "Taji").await,
+            Err(Miss::NotThere(LAYOUT_NAME))
+        );
+        assert!(keys(&log).is_empty());
+        assert!(of(&log, "Input.insertText").is_empty());
 
         // A name no tab shows: nothing is pressed, and no Escape (it would not close the field).
         let (cdp, log) = rig(renaming()).await;
@@ -3691,7 +4023,7 @@ pub(crate) mod tests {
     /// header holding its tabs, a headline as a link and as a button, and a related symbol's chip. A watchlist row,
     /// the chain's symbol and the chip read `AAPL` as its symbol button does.
     pub(crate) fn snapshotted(link: Option<&str>) -> Vec<Node> {
-        let mut ns = chained(true, UNLINKED, "3D Mon Dec 21");
+        let mut ns = chained(true, UNLINKED, EXPIRY_IV);
         ns.extend(within(
             &["root", "watchlist"],
             vec![node("button", "AAPL", 52)],
@@ -4009,6 +4341,44 @@ pub(crate) mod tests {
         );
     }
 
+    /// A second `Remove` menu item (the user's own watchlist menu, open too) makes the choice Taji's to refuse: neither
+    /// is pressed, and Escape closes the menu.
+    #[tokio::test(start_paused = true)]
+    async fn remove_row_refuses_when_two_remove_items_show() {
+        let look = Look::of(|sent| {
+            let pressed: Vec<i64> = (sent.iter().enumerate())
+                .filter(|(_, m)| m["params"]["type"] == "mousePressed")
+                .filter_map(|(i, _)| {
+                    (sent[..i].iter().rev())
+                        .find(|m| m["method"] == "DOM.getBoxModel")
+                        .and_then(|m| m["params"]["backendNodeId"].as_i64())
+                })
+                .collect();
+            let mut ns = within(&["root", "chart"], chart(UNLINKED, "/MESH27"));
+            ns.extend(within(
+                &["root", "wf", "head"],
+                vec![
+                    node("button", FUTURES_LIST, 60),
+                    node("button", ADD_SYMBOL, 61),
+                ],
+            ));
+            let mut row = vec![node("gridcell", "/MNQ Micro E-mini Nasdaq-100", 70)];
+            if sent.iter().any(|m| m["params"]["type"] == "mouseMoved") {
+                row.push(node("button", "More row actions", 71));
+            }
+            ns.extend(within(&["root", "wf", "rows", "mnq"], row));
+            if pressed.contains(&71) {
+                ns.push(node("menuitem", "Remove", 73));
+            }
+            ns.push(node("menuitem", "Remove", 90));
+            ns
+        });
+        let (cdp, log) = rig(look).await;
+        assert_eq!(page(&cdp).remove_row("/MNQ").await, Err(Miss::Refused));
+        assert_eq!(boxed(&log), [70, 71], "neither Remove is pressed");
+        assert_eq!(keys(&log).first().map(|k| k.1.as_str()), Some("Escape"));
+    }
+
     fn boxed(log: &Log) -> Vec<i64> {
         (of(log, "DOM.getBoxModel").iter())
             .filter_map(|p| p["backendNodeId"].as_i64())
@@ -4136,6 +4506,67 @@ pub(crate) mod tests {
         .unwrap();
         let btn = node("button", ADD_WIDGETS, 99);
         let r = page(&cdp).press(&btn, std::slice::from_ref(&btn)).await;
-        assert_eq!(r, Err(Miss::NotThere("a box for the control")));
+        assert_eq!(r, Err(Miss::NotThere(NO_BOX)));
+    }
+}
+
+#[cfg(test)]
+mod hit_tests {
+    use super::tests::*;
+    use super::*;
+    use tokio::sync::mpsc;
+
+    #[tokio::test(start_paused = true)]
+    async fn no_node_at_the_location_is_a_miss_not_drift() {
+        let look = Look::of(|_| Vec::new());
+        let (out, mut rx) = mpsc::channel::<String>(16);
+        let (tx, inp) = mpsc::channel(16);
+        let (cdp, _ev) = Cdp::new(out, inp);
+        tokio::spawn(async move {
+            let _ev = _ev;
+            while let Some(line) = rx.recv().await {
+                let m: Value = serde_json::from_str(&line).unwrap();
+                let method = m["method"].as_str().unwrap();
+                let reply = match method {
+                    "Target.createTarget" => json!({"id": m["id"], "result": {"targetId": "T1"}}),
+                    "Target.attachToTarget" => {
+                        json!({"id": m["id"], "result": {"sessionId": "S1"}})
+                    }
+                    "DOM.getNodeForLocation" => json!({
+                        "id": m["id"],
+                        "error": {"code": -32000, "message": "No node found at given location"}
+                    }),
+                    _ => {
+                        let r = look
+                            .answer(method, &m["params"], &[])
+                            .unwrap_or_else(|| json!({}));
+                        json!({"id": m["id"], "result": r})
+                    }
+                };
+                tx.send(reply.to_string()).await.unwrap();
+            }
+        });
+        cdp.call(
+            Method::TargetCreateTarget,
+            json!({"url": "about:blank"}),
+            None,
+        )
+        .await
+        .unwrap();
+        cdp.call(
+            Method::TargetAttachToTarget,
+            json!({"targetId": "T1"}),
+            None,
+        )
+        .await
+        .unwrap();
+        let btn = node("button", ADD_WIDGETS, 99);
+        let r = Page {
+            cdp: &cdp,
+            session: "S1",
+        }
+        .press(&btn, std::slice::from_ref(&btn))
+        .await;
+        assert_eq!(r, Err(Miss::NotThere("a hit target for the control")));
     }
 }

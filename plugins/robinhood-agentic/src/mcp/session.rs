@@ -103,14 +103,14 @@ pub struct McpSession {
     /// answer is sealed into it.
     login: Login,
     /// When the access token the login holds dies, once a grant put one there.
-    /// Its lock is the login's one mint turn.
-    pub(super) token: tokio::sync::Mutex<Option<i64>>,
+    /// Its lock is the login's one mint turn, held by the grant's own task.
+    pub(super) token: Arc<tokio::sync::Mutex<Option<i64>>>,
     /// Lazily initialized per process, and re-initialized once if the server forgets
     /// it.
     pub(super) session_id: tokio::sync::Mutex<Option<String>>,
     pub(super) next_id: AtomicU64,
     /// How many refresh grants THIS session has performed. See [`Self::grants_spent`].
-    pub(super) grants: AtomicU64,
+    pub(super) grants: Arc<AtomicU64>,
     /// `rh-agentic-data` and `rh-agentic-account`: every tool call is admitted
     /// on its [`Bucket`]'s before it leaves, so the poller's bars and quotes
     /// cannot spend the reconcile's reads, and a throttle off the lane holds
@@ -230,10 +230,10 @@ impl McpSession {
         Self {
             http: bounded_http(MCP_CALL_TIMEOUT),
             login,
-            token: tokio::sync::Mutex::new(None),
+            token: Arc::default(),
             session_id: tokio::sync::Mutex::new(None),
             next_id: AtomicU64::new(1),
-            grants: AtomicU64::new(0),
+            grants: Arc::default(),
             data: Budget::new(
                 "rh-agentic-data",
                 DATA_CALLS_PER_SECOND,
@@ -266,7 +266,7 @@ impl McpSession {
     #[cfg(any(test, feature = "test-endpoint"))]
     #[must_use]
     pub fn seeded(mut self, expires_at_unix: i64) -> Self {
-        *self.token.get_mut() = Some(expires_at_unix);
+        self.token = Arc::new(tokio::sync::Mutex::new(Some(expires_at_unix)));
         self
     }
 
@@ -441,6 +441,12 @@ impl McpSession {
         Ordering(self)
     }
 
+    /// When the last order's hold on the lane ended.
+    #[cfg(test)]
+    pub(crate) fn last_order_end(&self) -> Option<Instant> {
+        self.lane().last_order_end
+    }
+
     fn lane(&self) -> MutexGuard<'_, LaneState> {
         self.lane.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -515,9 +521,8 @@ impl McpSession {
     /// A place, answered as its ack (`data.order.{id,state}`). Every order-shaped
     /// request leaves through [`Self::order_raw`] beneath it.
     ///
-    /// Sent once; re-posted once, the same `ref_id`, only after a 400 or 404
-    /// that re-handshakes the session, which the upstream dedupes by `ref_id`.
-    /// A place whose send died in transport or was throttled is
+    /// Sent once, never re-posted: a 400 or 404 drops the session and is
+    /// [`McpError::Transport`]. A place whose send died in transport or was throttled is
     /// [`McpError::Ambiguous`], and the caller reconciles off [`Self::orders`]
     /// by `ref_id` before the book moves — it never assumes either way. A call
     /// with no `ref_id` (a cancel, a review) answers that error as it is;
@@ -706,7 +711,7 @@ impl McpSession {
             self.lane_open()?;
             answer = self.post(Some(&fresh), &body).await;
         }
-        let answer = throttle(answer.map(|(_, value)| value));
+        let answer = throttle(answer.and_then(answered));
         if matches!(answer, Err(McpError::RateLimited(_))) {
             let until = Instant::now() + LANE_PAUSE;
             self.lists.hold(until);
@@ -764,7 +769,7 @@ impl McpSession {
             Bucket::Data => (&self.data, false),
             Bucket::Account => (&self.account, true),
         };
-        self.send(tool, kind, &[budget], wait, call.arguments(), true)
+        self.send(tool, kind, &[budget], wait, call.arguments(), Again::Read)
             .await
     }
 
@@ -784,7 +789,12 @@ impl McpSession {
         } else {
             Kind::Write
         };
-        self.send(tool, kind, &[&self.account], true, call.arguments(), false)
+        // A call with no ref is idempotent (a cancel) or moves no book (a review).
+        let again = match call.ref_id() {
+            Some(_) => Again::Never,
+            None => Again::Session,
+        };
+        self.send(tool, kind, &[&self.account], true, call.arguments(), again)
             .await
     }
 
@@ -799,7 +809,7 @@ impl McpSession {
             &[&self.account],
             true,
             call.arguments(),
-            false,
+            Again::Never,
         )
         .await
     }
@@ -816,7 +826,7 @@ impl McpSession {
         budgets: &[&Arc<Budget>],
         wait: bool,
         arguments: Value,
-        retry_on_401: bool,
+        again: Again,
     ) -> Result<Value, McpError> {
         let charges = || budgets.iter().map(|b| Charge::one(b)).collect();
         match queue::admit(kind, charges()) {
@@ -828,7 +838,7 @@ impl McpSession {
                 admitted.map_err(McpError::Budget)?;
             }
         }
-        let answer = throttle(self.exchange(tool, &arguments, retry_on_401).await);
+        let answer = throttle(self.exchange(tool, &arguments, again).await);
         if matches!(answer, Err(McpError::RateLimited(_))) {
             let now = Instant::now();
             self.data.hold(now + RATE_LIMIT_HOLD);
@@ -842,17 +852,18 @@ impl McpSession {
         &self,
         tool: &str,
         arguments: &Value,
-        retry_on_401: bool,
+        again: Again,
     ) -> Result<Value, McpError> {
         let body = self.tools_call(tool, arguments);
         self.access_token().await?;
         let grants_seen = self.grants.load(atomic::Ordering::Acquire);
-        match self.post_with_session(&body).await {
+        let rehandshake = again != Again::Never;
+        match self.post_with_session(&body, rehandshake).await {
             // An early-revoked access token on a read gets one refresh under the
             // token mutex and one resend; order and agent writes never retry 401.
-            Err(McpError::Auth(_)) if retry_on_401 => {
+            Err(McpError::Auth(_)) if again == Again::Read => {
                 self.refresh_after_401(grants_seen).await?;
-                self.post_with_session(&body).await
+                self.post_with_session(&body, rehandshake).await
             }
             other => other,
         }
@@ -869,34 +880,30 @@ impl McpSession {
         })
     }
 
-    async fn post_with_session(&self, body: &Value) -> Result<Value, McpError> {
+    /// A server that has forgotten the session answers 400 or 404 rather than a
+    /// JSON-RPC error. Under `rehandshake`, one re-handshake and one re-post; else
+    /// the call is never re-posted, only its stale session dropped. Either way a
+    /// final 400 or 404 is the error: a loop here would turn a dead credential
+    /// into a silent spin.
+    async fn post_with_session(&self, body: &Value, rehandshake: bool) -> Result<Value, McpError> {
         let session = self.session().await?;
-        let (status, value) = self.post(Some(&session), body).await?;
-        // A server that has forgotten the session answers 4xx rather than a JSON-RPC
-        // error. One re-handshake, then the failure stands: a loop here would turn a
-        // dead credential into a silent spin.
-        if status == 404 || status == 400 {
-            let fresh = self.reinitialize().await?;
-            let (_, retried) = self.post(Some(&fresh), body).await?;
-            return Ok(retried);
+        let mut answer = self.post(Some(&session), body).await?;
+        if matches!(answer.0, 400 | 404) {
+            if rehandshake {
+                let fresh = self.reinitialize().await?;
+                answer = self.post(Some(&fresh), body).await?;
+            } else {
+                *self.session_id.lock().await = None;
+            }
         }
-        Ok(value)
+        answered(answer)
     }
 
     /// A fresh access token in the login: the one it holds while that is fresh
     /// beyond [`TOKEN_REFRESH_MARGIN`], else one bought with a refresh grant,
     /// under the `token` mutex, the login's one mint turn.
     pub(super) async fn access_token(&self) -> Result<(), McpError> {
-        let mut expires = self.token.lock().await;
-        let now = taji_plugin::clock::now().as_second();
-        if expires.is_some_and(|at| fresh_beyond_margin(at, now)) {
-            return Ok(());
-        }
-        let expires_in = self.refresh_grant().await?;
-        self.grants.fetch_add(1, atomic::Ordering::AcqRel);
-        // The cast cannot wrap: `expires_in` is a POSITIVE `i64` or the floor.
-        *expires = Some(taji_plugin::clock::now().as_second() + expires_in as i64);
-        Ok(())
+        self.mint(None).await
     }
 
     /// Drop the access token held when `seen_grants` was read and mint a fresh
@@ -904,106 +911,23 @@ impl McpSession {
     /// another task already refreshed reuses that fresh token rather than
     /// spending the rotated single-use refresh token a second time.
     async fn refresh_after_401(&self, seen_grants: u64) -> Result<(), McpError> {
-        let mut expires = self.token.lock().await;
-        let now = taji_plugin::clock::now().as_second();
-        if self.grants.load(atomic::Ordering::Acquire) != seen_grants
-            && expires.is_some_and(|at| fresh_beyond_margin(at, now))
-        {
-            return Ok(());
-        }
-        *expires = None;
-        let expires_in = self.refresh_grant().await?;
-        self.grants.fetch_add(1, atomic::Ordering::AcqRel);
-        *expires = Some(taji_plugin::clock::now().as_second() + expires_in as i64);
-        Ok(())
+        self.mint(Some(seen_grants)).await
     }
 
-    /// One refresh-token grant, its values the login's markers. Public client,
-    /// no secret (`token_endpoint_auth_method: "none"`). `resource` names
-    /// [`MCP_URL`], as MCP authorization requires of every token request.
-    ///
-    /// The answer is sealed into the login before anything reads it, so the
-    /// rotated refresh token is the login's, and the host's to keep, at once:
-    /// the one sent is spent the moment the server answered (measured
-    /// 2026-08-21). An answer with no `refresh_token` keeps the one held, and
-    /// the next grant's 401 names the relink. No body reaches a log, an error,
-    /// or a refusal detail; only the status line travels.
-    ///
-    /// # Errors
-    ///
-    /// [`McpError::Auth`]: HTTP 401 or HTTP 400 `invalid_grant` (the refresh
-    /// token is invalid or spent; only a new browser authorization repairs it),
-    /// or a 200 body that cannot be sealed or carries no `access_token`.
-    /// [`McpError::RateLimited`]: HTTP 429.
-    /// [`McpError::Transport`]: every other non-success status and any send
-    /// failure after the request left (timeouts included).
-    /// [`McpError::NotSent`]: a send that left nothing.
-    async fn refresh_grant(&self) -> Result<u64, McpError> {
-        let client_id = self.login.secret(CLIENT_ID).to_string();
-        let refresh_token = self.login.secret(REFRESH_TOKEN).to_string();
-        let form = [
-            ("grant_type", "refresh_token"),
-            ("client_id", client_id.as_str()),
-            ("refresh_token", refresh_token.as_str()),
-            ("resource", MCP_URL),
-        ];
-        let request = (self.http.post(self.token_url()))
-            .header("Accept", "application/json")
-            .form(&form);
-        let resp = (self.login.send(request).await)
-            .map_err(|e| unsent(e, "token refresh could not be sent", McpError::Transport))?;
-        let status = resp.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(McpError::Auth(
-                "token refresh refused: HTTP 401 Unauthorized. The stored refresh token is spent \
-                 -- the server rotates on every grant -- and only a new browser authorization can \
-                 replace it. Link Robinhood again from Taji's window."
-                    .to_string(),
-            ));
-        }
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(McpError::RateLimited(format!(
-                "token refresh throttled: HTTP {status}"
-            )));
-        }
-        if status == reqwest::StatusCode::BAD_REQUEST {
-            // Inspect `error` without echoing any body bytes into errors or logs.
-            let invalid_grant = resp
-                .json::<Value>()
-                .await
-                .ok()
-                .and_then(|body| {
-                    body.get("error")
-                        .and_then(Value::as_str)
-                        .map(|e| e == "invalid_grant")
-                })
-                .unwrap_or(false);
-            if invalid_grant {
-                return Err(McpError::Auth(
-                    "token refresh refused: HTTP 400 invalid_grant. The stored refresh token is \
-                     invalid or spent -- only a new browser authorization can replace it. Link \
-                     Robinhood again from Taji's window."
-                        .to_string(),
-                ));
-            }
-            return Err(McpError::Transport(format!(
-                "token refresh failed: HTTP {status}"
-            )));
-        }
-        if !status.is_success() {
-            // Status line only. See this function's doc.
-            return Err(McpError::Transport(format!(
-                "token refresh failed: HTTP {status}"
-            )));
-        }
-        let sealed = (self.login.seal(resp, SEALED).await)
-            .map_err(|e| McpError::Auth(format!("token refresh body could not be read: {e}")))?;
-        if !sealed.fields.iter().any(|(name, _)| name == ACCESS_TOKEN) {
-            return Err(McpError::Auth(
-                "token refresh returned no access_token".to_string(),
-            ));
-        }
-        Ok(expires_in(&sealed.body))
+    /// [`Minter::mint`] on its own task: the server spends the sent refresh
+    /// token the moment it answers, so a caller cancelled mid-grant must not
+    /// drop the rotated one before it is sealed.
+    async fn mint(&self, seen_grants: Option<u64>) -> Result<(), McpError> {
+        let minter = Minter {
+            http: self.http.clone(),
+            login: self.login.clone(),
+            token_url: self.token_url(),
+            token: Arc::clone(&self.token),
+            grants: Arc::clone(&self.grants),
+        };
+        tokio::spawn(minter.mint(seen_grants))
+            .await
+            .map_err(|e| McpError::Transport(format!("token refresh task failed: {e}")))?
     }
 
     /// The MCP session id, opening one if this process has not yet.
@@ -1100,9 +1024,9 @@ impl McpSession {
             return Err(login_refused());
         }
         if !status.is_success() {
-            // Status only, never the body: see this function's doc. `dispatch`
-            // re-handshakes on 400/404 rather than treating them as terminal, so
-            // those two arms carry a value the caller ignores.
+            // Status only, never the body: see this function's doc. A caller
+            // may re-handshake on 400/404 rather than treating them as terminal,
+            // so those two arms carry the status alone.
             if status.as_u16() == 400 || status.as_u16() == 404 {
                 return Ok((status.as_u16(), Value::Null));
             }
@@ -1148,6 +1072,136 @@ impl McpSession {
     }
 }
 
+/// What a call is posted once more after.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Again {
+    /// A 401 (one refresh) or a forgotten session: a read.
+    Read,
+    /// A forgotten session alone: a cancel, a review or a preview.
+    Session,
+    /// Nothing: a place, which a second post could double, and an agent write.
+    Never,
+}
+
+/// What a refresh grant needs, owned, so the grant and its seal outlive the
+/// caller that asked for them.
+struct Minter {
+    http: reqwest::Client,
+    login: Login,
+    token_url: String,
+    token: Arc<tokio::sync::Mutex<Option<i64>>>,
+    grants: Arc<AtomicU64>,
+}
+
+impl Minter {
+    /// Under the `token` mutex: the held token while fresh beyond
+    /// [`TOKEN_REFRESH_MARGIN`] (after a 401 seen at `seen_grants`, only when
+    /// another grant has replaced it since), else one refresh grant.
+    async fn mint(self, seen_grants: Option<u64>) -> Result<(), McpError> {
+        let mut expires = self.token.lock().await;
+        let now = taji_plugin::clock::now().as_second();
+        let replaced =
+            seen_grants.is_none_or(|seen| self.grants.load(atomic::Ordering::Acquire) != seen);
+        if replaced && expires.is_some_and(|at| fresh_beyond_margin(at, now)) {
+            return Ok(());
+        }
+        *expires = None;
+        let expires_in = self.refresh_grant().await?;
+        self.grants.fetch_add(1, atomic::Ordering::AcqRel);
+        // The cast cannot wrap: `expires_in` is a POSITIVE `i64` or the floor.
+        *expires = Some(taji_plugin::clock::now().as_second() + expires_in as i64);
+        Ok(())
+    }
+
+    /// One refresh-token grant, its values the login's markers. Public client,
+    /// no secret (`token_endpoint_auth_method: "none"`). `resource` names
+    /// [`MCP_URL`], as MCP authorization requires of every token request.
+    ///
+    /// The answer is sealed into the login before anything reads it, so the
+    /// rotated refresh token is the login's, and the host's to keep, at once:
+    /// the one sent is spent the moment the server answered (measured
+    /// 2026-08-21). An answer with no `refresh_token` keeps the one held, and
+    /// the next grant's 401 names the relink. No body reaches a log, an error,
+    /// or a refusal detail; only the status line travels.
+    ///
+    /// # Errors
+    ///
+    /// [`McpError::Auth`]: HTTP 401 or HTTP 400 `invalid_grant` (the refresh
+    /// token is invalid or spent; only a new browser authorization repairs it),
+    /// or a 200 body that cannot be sealed or carries no `access_token`.
+    /// [`McpError::RateLimited`]: HTTP 429.
+    /// [`McpError::Transport`]: every other non-success status and any send
+    /// failure after the request left (timeouts included).
+    /// [`McpError::NotSent`]: a send that left nothing.
+    async fn refresh_grant(&self) -> Result<u64, McpError> {
+        let client_id = self.login.secret(CLIENT_ID).to_string();
+        let refresh_token = self.login.secret(REFRESH_TOKEN).to_string();
+        let form = [
+            ("grant_type", "refresh_token"),
+            ("client_id", client_id.as_str()),
+            ("refresh_token", refresh_token.as_str()),
+            ("resource", MCP_URL),
+        ];
+        let request = (self.http.post(&self.token_url))
+            .header("Accept", "application/json")
+            .form(&form);
+        let resp = (self.login.send(request).await)
+            .map_err(|e| unsent(e, "token refresh could not be sent", McpError::Transport))?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(McpError::Auth(
+                "token refresh refused: HTTP 401 Unauthorized. The stored refresh token is spent \
+                 -- the server rotates on every grant -- and only a new browser authorization can \
+                 replace it. Link Robinhood again from Taji's window."
+                    .to_string(),
+            ));
+        }
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(McpError::RateLimited(format!(
+                "token refresh throttled: HTTP {status}"
+            )));
+        }
+        if status == reqwest::StatusCode::BAD_REQUEST {
+            // Inspect `error` without echoing any body bytes into errors or logs.
+            let invalid_grant = resp
+                .json::<Value>()
+                .await
+                .ok()
+                .and_then(|body| {
+                    body.get("error")
+                        .and_then(Value::as_str)
+                        .map(|e| e == "invalid_grant")
+                })
+                .unwrap_or(false);
+            if invalid_grant {
+                return Err(McpError::Auth(
+                    "token refresh refused: HTTP 400 invalid_grant. The stored refresh token is \
+                     invalid or spent -- only a new browser authorization can replace it. Link \
+                     Robinhood again from Taji's window."
+                        .to_string(),
+                ));
+            }
+            return Err(McpError::Transport(format!(
+                "token refresh failed: HTTP {status}"
+            )));
+        }
+        if !status.is_success() {
+            // Status line only. See this function's doc.
+            return Err(McpError::Transport(format!(
+                "token refresh failed: HTTP {status}"
+            )));
+        }
+        let sealed = (self.login.seal(resp, SEALED).await)
+            .map_err(|e| McpError::Auth(format!("token refresh body could not be read: {e}")))?;
+        if !sealed.fields.iter().any(|(name, _)| name == ACCESS_TOKEN) {
+            return Err(McpError::Auth(
+                "token refresh returned no access_token".to_string(),
+            ));
+        }
+        Ok(expires_in(&sealed.body))
+    }
+}
+
 /// A 403: the vendor refuses this login. Not `Auth`, whose refresh would spend
 /// the single-use refresh token on an answer a refresh may not cure.
 pub(crate) fn login_refused() -> McpError {
@@ -1162,6 +1216,16 @@ fn unsent(e: SendError, what: &str, sent: fn(String) -> McpError) -> McpError {
         SendError::Refused(_) => McpError::NotSent(format!("{what}: {e}")),
         SendError::Wire(wire) if wire.is_connect() => McpError::NotSent(format!("{what}: {e}")),
         _ => sent(format!("{what}: {e}")),
+    }
+}
+
+/// A POST's value, or a 400 or 404 as the transport error naming it.
+fn answered((status, value): (u16, Value)) -> Result<Value, McpError> {
+    match status {
+        400 | 404 => Err(McpError::Transport(format!(
+            "HTTP {status} from the MCP endpoint"
+        ))),
+        _ => Ok(value),
     }
 }
 
@@ -2461,22 +2525,132 @@ pub(crate) mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let order = EquityOrder::new(
-            AccountRef::new("RH1EXAMPLE01").expect("a fake number"),
-            Uuid::nil(),
-            "AAPL",
-            EquitySide::Buy,
-            EquitySize::Shares(rust_decimal::Decimal::from(1)),
-            EquityKind::Limit(rust_decimal::Decimal::from(10)),
-            EquityTif::Gfd,
-            EquityHours::Regular,
-        )
-        .expect("a plain limit");
         let ack = session_at(&server)
-            .order(OrderCall::PlaceEquity(order))
+            .order(a_place(Uuid::nil()))
             .await
             .expect("the ack");
         assert_eq!(ack.order_id, "ord-1");
         assert_eq!(ack.state, "confirmed");
+    }
+
+    /// A caller abandoning a refresh mid-grant (the broker's call budget
+    /// firing) never abandons the grant: the rotated refresh token is still
+    /// sealed and the next call spends no second grant.
+    #[tokio::test]
+    async fn a_refresh_its_caller_abandons_still_seals_the_rotation() {
+        use wiremock::matchers::{method, path};
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(method("POST"))
+            .and(path("/oauth2/token/"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(grant("refresh-2"))
+                    .set_delay(std::time::Duration::from_millis(200)),
+            )
+            .mount(&server)
+            .await;
+        let grants_sent = || async {
+            server
+                .received_requests()
+                .await
+                .expect("recorded")
+                .into_iter()
+                .filter(|r| r.url.path() == "/oauth2/token/")
+                .map(|r| String::from_utf8(r.body).expect("a form"))
+                .collect::<Vec<_>>()
+        };
+        let session = session_at(&server);
+        let abandoned =
+            tokio::time::timeout(std::time::Duration::from_millis(20), session.access_token())
+                .await;
+        assert!(abandoned.is_err(), "the caller gave up mid-grant");
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert_eq!(session.grants_spent(), 1, "the grant finished unattended");
+        session.access_token().await.expect("the sealed token");
+        assert_eq!(grants_sent().await.len(), 1, "no second grant");
+        *session.token.lock().await = None;
+        session.access_token().await.expect("a fresh grant");
+        let sent = grants_sent().await;
+        assert!(
+            sent.last()
+                .expect("the second grant")
+                .contains("refresh_token=refresh-2"),
+            "the rotated refresh token was sealed"
+        );
+    }
+
+    /// A read whose re-handshake is answered 400 or 404 again is the transport
+    /// error naming the status, never a null answer.
+    #[tokio::test]
+    async fn a_repeated_400_or_404_is_transport_never_null() {
+        for status in [400, 404] {
+            let server = wiremock::MockServer::start().await;
+            mount_grant(&server, "refresh-2").await;
+            mount_handshake(&server).await;
+            mount_calls(&server, wiremock::ResponseTemplate::new(status)).await;
+            let session = session_primed(server.uri(), std::time::Duration::from_secs(5));
+            let err = session.read(earnings()).await.expect_err("no answer");
+            assert!(
+                matches!(&err, McpError::Transport(d) if d.contains(&status.to_string())),
+                "{err:?}"
+            );
+            assert_eq!(calls_seen(&server).await.len(), 2, "one re-handshake");
+            let err = session_at(&server)
+                .background(a_list_add())
+                .await
+                .expect_err("no answer");
+            assert!(
+                matches!(&err, Lane::Mcp(McpError::Transport(d)) if d.contains(&status.to_string())),
+                "{err:?}"
+            );
+        }
+    }
+
+    /// A forgotten session (400 or 404) costs a cancel one re-handshake and one more send, which lands; a place and an
+    /// agent write are never posted again. None answers null.
+    #[tokio::test]
+    async fn a_forgotten_session_resends_a_cancel_but_never_a_place() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        for status in [400, 404] {
+            let server = wiremock::MockServer::start().await;
+            mount_grant(&server, "refresh-2").await;
+            mount_handshake(&server).await;
+            wiremock::Mock::given(method("POST"))
+                .and(path("/mcp/trading"))
+                .and(body_partial_json(json!({"method": "tools/call"})))
+                .respond_with(wiremock::ResponseTemplate::new(status))
+                .up_to_n_times(1)
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            mount_calls(
+                &server,
+                wiremock::ResponseTemplate::new(200).set_body_json(
+                    json!({"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {"data": {}}}}),
+                ),
+            )
+            .await;
+            let session = session_primed(server.uri(), std::time::Duration::from_secs(5));
+            session
+                .order_raw(a_cancel())
+                .await
+                .expect("the cancel lands");
+            assert_eq!(calls_seen(&server).await.len(), 2, "the cancel twice");
+
+            let server = wiremock::MockServer::start().await;
+            mount_grant(&server, "refresh-2").await;
+            mount_handshake(&server).await;
+            mount_calls(&server, wiremock::ResponseTemplate::new(status)).await;
+            let session = session_primed(server.uri(), std::time::Duration::from_secs(5));
+            let err = session
+                .order_raw(a_place(Uuid::nil()))
+                .await
+                .expect_err("no answer");
+            assert!(matches!(err, McpError::Ambiguous(_)), "{err:?}");
+            assert_eq!(calls_seen(&server).await.len(), 1, "the place once");
+            let err = session.agent(a_list_add()).await.expect_err("no answer");
+            assert!(matches!(err, McpError::Transport(_)), "{err:?}");
+            assert_eq!(calls_seen(&server).await.len(), 2, "the list write once");
+        }
     }
 }

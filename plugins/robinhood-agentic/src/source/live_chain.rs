@@ -167,14 +167,20 @@ pub(super) fn fold(
             let at = |ms: Option<i64>| ms.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok());
             match pushed {
                 Pushed::Quote(book) => {
-                    // The window's quote states no size (`bid_size` and `ask_size` are the MCP's): a side that
-                    // moved no longer has the size the poll stated for it.
-                    if book.bid != row.bid {
-                        row.bid_size = None;
+                    // A side that moved with no size stated no longer has the one it had, and a moved quote stales
+                    // the poll's breakeven and chances of profit.
+                    if book.bid != row.bid || book.ask != row.ask {
+                        row.breakeven = None;
+                        if let Some(p) = &mut row.probability {
+                            (p.be_iv, p.be_short_iv) = (None, None);
+                        }
                     }
-                    if book.ask != row.ask {
-                        row.ask_size = None;
-                    }
+                    let size =
+                        |stated: Option<rust_decimal::Decimal>, kept: Option<u64>, moved: bool| {
+                            (stated.and_then(|n| n.to_u64())).or(kept.filter(|_| !moved))
+                        };
+                    row.bid_size = size(book.bid_size, row.bid_size, book.bid != row.bid);
+                    row.ask_size = size(book.ask_size, row.ask_size, book.ask != row.ask);
                     (row.bid, row.ask) = (book.bid, book.ask);
                     row.ts = at(book.at_ms).or_else(|| jiff::Timestamp::from_second(now).ok());
                     line.pushed = row.ts.max(line.pushed);
@@ -428,6 +434,8 @@ mod tests {
         let row = fold(Update::Pushed(Pushed::Quote(Book {
             bid: d("1.25"),
             ask: d("1.35"),
+            bid_size: None,
+            ask_size: None,
             at_ms: Some((T + 2) * 1_000 + 500),
         })))
         .expect("the window's quote");
@@ -463,10 +471,10 @@ mod tests {
         assert_eq!((row.bid, row.delta), (d("1.15"), d("0.50")));
     }
 
-    /// The window's quote states no size: a side it moves loses the size the poll stated, a side it leaves keeps
-    /// it, and the next poll row states both again.
+    /// The window's quote states its sizes; one that states none clears the size of a side it moves and keeps the
+    /// other's, and the next poll row states both again.
     #[test]
-    fn a_moved_side_clears_the_size_the_poll_stated() {
+    fn a_pushed_quote_fills_its_sizes_and_a_moved_side_with_none_loses_its_own() {
         use crate::window::dxlink::Book;
 
         const T: i64 = 1_800_000_000;
@@ -483,28 +491,80 @@ mod tests {
         let row =
             fold("ZZA", &mut line, Update::Polled(polled.clone()), T).expect("the poll's row");
         assert_eq!(sizes(row), (Some(12), Some(7)));
-        let mut push = |bid: &str, ask: &str| {
+        let mut push = |bid: &str, ask: &str, size: Option<&str>| {
             let book = Book {
                 bid: d(bid),
                 ask: d(ask),
+                bid_size: size.and_then(d),
+                ask_size: size.and_then(d),
                 at_ms: Some(T * 1_000),
             };
             fold("ZZA", &mut line, Update::Pushed(Pushed::Quote(book)), T).expect("a pushed row")
         };
         assert_eq!(
-            sizes(push("1.20", "1.30")),
+            sizes(push("1.20", "1.30", None)),
             (Some(12), Some(7)),
             "nothing moved"
         );
         assert_eq!(
-            sizes(push("1.25", "1.30")),
+            sizes(push("1.25", "1.30", None)),
             (None, Some(7)),
             "the bid moved"
         );
-        assert_eq!(sizes(push("1.25", "1.35")), (None, None), "the ask moved");
+        assert_eq!(
+            sizes(push("1.25", "1.35", None)),
+            (None, None),
+            "the ask moved"
+        );
+        assert_eq!(
+            sizes(push("1.30", "1.35", Some("30"))),
+            (Some(30), Some(30)),
+            "both stated"
+        );
         polled["ts_utc"] = (T + 5).into();
         let row = fold("ZZA", &mut line, Update::Polled(polled), T + 5).expect("a later poll row");
         assert_eq!(sizes(row), (Some(12), Some(7)));
+    }
+
+    /// The poll's breakeven and chances of profit survive a quote that moves nothing and clear on the first
+    /// that moves a side.
+    #[test]
+    fn a_moved_quote_clears_the_polls_breakeven_and_chances() {
+        use crate::window::dxlink::Book;
+
+        const T: i64 = 1_800_000_000;
+        let listing = json!({
+            "instrument_id": "call-10", "chain_symbol": "ZZA", "expiration_date": "2026-12-24",
+            "strike": "10.0000", "type": "call", "tradability": "tradable", "multiplier": "100",
+        });
+        let d = |s: &str| Some(s.parse::<rust_decimal::Decimal>().unwrap());
+        let mut line = Line::new(listing);
+        let mut polled = quote("call-10", "1.20");
+        polled["break_even"] = 11.5.into();
+        polled["chance_of_profit_long"] = 0.4.into();
+        polled["chance_of_profit_short"] = 0.6.into();
+        let kept = |row: ChainRow| {
+            let p = row.probability.unwrap();
+            (row.breakeven, p.be_iv, p.be_short_iv)
+        };
+        let row = fold("ZZA", &mut line, Update::Polled(polled), T).expect("the poll's row");
+        assert_eq!(kept(row), (d("11.5"), d("0.4"), d("0.6")));
+        let mut push = |bid: &str| {
+            let book = Book {
+                bid: d(bid),
+                ask: d("1.30"),
+                bid_size: None,
+                ask_size: None,
+                at_ms: Some(T * 1_000),
+            };
+            fold("ZZA", &mut line, Update::Pushed(Pushed::Quote(book)), T).expect("a pushed row")
+        };
+        assert_eq!(
+            kept(push("1.20")),
+            (d("11.5"), d("0.4"), d("0.6")),
+            "nothing moved"
+        );
+        assert_eq!(kept(push("1.25")), (None, None, None), "the bid moved");
     }
 
     /// A venue listing ZZA's one call, the 10 strike, on `expiry`.
@@ -569,7 +629,7 @@ mod tests {
             .expect("a row within a pass")
             .expect("open");
         regular.store(false, std::sync::atomic::Ordering::Relaxed);
-        let shut = "robinhood-agentic: option quotes publish 09:30 to 16:00 ET on trading days";
+        let shut = "robinhood-agentic: option quotes publish 09:30 to 16:15 ET on trading days";
         let edge = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 match rx.recv().await.expect("open") {

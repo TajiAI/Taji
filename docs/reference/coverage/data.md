@@ -191,16 +191,32 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | close | — | — | filled | — | — | — |
 | auction_open | filled | — | — | — | — | — |
 | auction_close | filled | — | — | — | — | — |
-| hv | — | — | — | — | — | filled |
+| hv | — | — | — | filled | — | filled |
 | iv | — | — | — | filled | — | filled |
 | fee_rate | — | — | — | filled | — | filled |
 | high_52w | — | filled | — | — | — | filled |
 | low_52w | — | filled | — | — | — | filled |
+| vwap | — | — | — | filled | — | — |
 | call_volume | filled | — | — | filled | — | filled |
 | put_volume | filled | — | — | filled | — | filled |
 | call_oi | — | — | — | — | filled | filled |
 | put_oi | — | — | — | — | filled | filled |
+| put_call_volume | — | — | — | filled | — | — |
+| iv_percentile | — | — | — | filled | — | — |
+| iv_high_52w | — | — | — | filled | — | — |
+| iv_low_52w | — | — | — | filled | — | — |
 | expiry_iv | — | — | — | filled | — | — |
+| hv_high_52w | — | — | — | filled | — | — |
+| hv_low_52w | — | — | — | filled | — | — |
+| call_at_bid | — | — | — | filled | — | — |
+| call_at_mid | — | — | — | filled | — | — |
+| call_at_ask | — | — | — | filled | — | — |
+| put_at_bid | — | — | — | filled | — | — |
+| put_at_mid | — | — | — | filled | — | — |
+| put_at_ask | — | — | — | filled | — | — |
+| option_at_bid | — | — | — | filled | — | — |
+| option_at_mid | — | — | — | filled | — | — |
+| option_at_ask | — | — | — | filled | — | — |
 
 ## equity imbalance fields
 
@@ -607,12 +623,14 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | rho | filled | filled | filled | — | — | filled | — |
 | theo | — | filled | — | — | — | — | — |
 | std_dev | — | filled | — | — | — | — | — |
+| breakeven | — | — | filled | — | — | — | — |
 | p_itm | — | filled | — | — | — | — | — |
 | p_otm | — | filled | — | — | — | — | — |
 | p_be | — | filled | — | — | — | — | — |
 | p_itm_iv | — | filled | — | — | — | — | — |
 | p_otm_iv | — | filled | — | — | — | — | — |
-| p_be_iv | — | filled | — | — | — | — | — |
+| p_be_iv | — | filled | filled | — | — | — | — |
+| p_be_short_iv | — | — | filled | — | — | — | — |
 
 ## option search fields
 

@@ -366,8 +366,16 @@ impl RhAgenticBroker {
     ) -> Result<OrderPreview, BrokerageError> {
         let call = OrderCall::ReviewAdvanced(Box::new(order));
         let tool = call.tool_name();
-        let value = self.session.order_raw(call).await.map_err(order_failure)?;
-        equity_review(tool, &value, side_asked(intent))
+        (self.session.order_raw(call).await)
+            .map_err(order_failure)
+            .and_then(|value| equity_review(tool, &value, side_asked(intent)))
+            .map_err(|e| match e {
+                // A review rests nothing, so one that timed out leaves no order to reconcile.
+                BrokerageError::AckedUnconfirmed(_) => BrokerageError::NotSent(format!(
+                    "robinhood-agentic: {tool} was not answered, so no order was placed"
+                )),
+                e => e,
+            })
     }
 
     /// After a place whose answer names no order id, adopt the one venue row
@@ -415,15 +423,25 @@ impl RhAgenticBroker {
             .expect("truncating to whole seconds never leaves the valid range")
             .saturating_sub(jiff::SignedDuration::from_secs(5))
             .expect("5 seconds is not SignedDuration::MIN");
+        // An order another intent already holds is never this one's.
+        let held: std::collections::HashSet<String> = self
+            .books
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
         // Matched on what was asked, never on `ref_id`: rows state the venue's
         // own, not the one sent (2026-11-20).
         let matches: Vec<&RawOrder> = rows
             .iter()
             .filter(|row| {
-                row.created_at
-                    .as_deref()
-                    .and_then(|at| at.parse::<jiff::Timestamp>().ok())
-                    .is_some_and(|at| at >= floor)
+                !held.contains(&row.order_id)
+                    && row
+                        .created_at
+                        .as_deref()
+                        .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+                        .is_some_and(|at| at >= floor)
                     && row.symbol.eq_ignore_ascii_case(&symbol)
                     && side_of(&row.order_id, &row.side).ok() == Some(*side)
                     && matches_readback_order(row, exec, *tif)
@@ -847,6 +865,24 @@ fn acked(mut snapshot: OrderSnapshot, order_id: String, state: String) -> OrderS
     snapshot
 }
 
+/// Long only: an effect naming a short is refused; the others state what the side already does.
+fn check_equity_effect(
+    side: Side,
+    effect: Option<PositionIntentEffect>,
+) -> Result<(), BrokerageError> {
+    match (side, effect) {
+        (Side::Sell, Some(PositionIntentEffect::Open)) => Err(BrokerageError::unsent(
+            BROKER_ID,
+            "a short (effect open on a sell)",
+        )),
+        (Side::Buy, Some(PositionIntentEffect::Close)) => Err(BrokerageError::unsent(
+            BROKER_ID,
+            "a cover (effect close on a buy)",
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// The one equity intent -> the venue's order, and the snapshot of what it asks,
 /// shared by the place and the review.
 fn equity_order(
@@ -871,22 +907,7 @@ fn equity_order(
             intent.kind
         )));
     };
-    // Long only: an effect naming a short is refused; the others state what the side already does.
-    match (side, effect) {
-        (Side::Sell, Some(PositionIntentEffect::Open)) => {
-            return Err(BrokerageError::unsent(
-                BROKER_ID,
-                "a short (effect open on a sell)",
-            ));
-        }
-        (Side::Buy, Some(PositionIntentEffect::Close)) => {
-            return Err(BrokerageError::unsent(
-                BROKER_ID,
-                "a cover (effect close on a buy)",
-            ));
-        }
-        _ => {}
-    }
+    check_equity_effect(*side, *effect)?;
     // A dollar sell has no share count to bound against what is held.
     if notional.is_some() && *side == Side::Sell {
         return Err(BrokerageError::unsent(BROKER_ID, "notional sell"));
@@ -2497,9 +2518,10 @@ mod tests {
             "robinhood_live_999000008",
         );
         broker.readback_pause = std::time::Duration::from_millis(300);
+        // Each admitted write's call, from before to after.
         let admitted = Arc::new(Mutex::new(Vec::new()));
         let writer = tokio::spawn({
-            let admitted = Arc::clone(&admitted);
+            let (admitted, session) = (Arc::clone(&admitted), Arc::clone(&session));
             async move {
                 while admitted.lock().expect("unpoisoned").len() < 20 {
                     let at = tokio::time::Instant::now();
@@ -2511,7 +2533,10 @@ mod tests {
                         .expect("one item"),
                     );
                     match session.background(add).await {
-                        Ok(_) => admitted.lock().expect("unpoisoned").push(at),
+                        Ok(_) => {
+                            let call = (at, tokio::time::Instant::now());
+                            admitted.lock().expect("unpoisoned").push(call);
+                        }
                         Err(Lane::Busy) => {}
                         Err(e) => panic!("{e:?}"),
                     }
@@ -2527,7 +2552,8 @@ mod tests {
             .place_impl(&aapl_limit(), thursday("10:00"))
             .await
             .expect("adopted off the read-back");
-        let quiet_until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        let ended = session.last_order_end().expect("a place ended");
+        let quiet_until = ended + std::time::Duration::from_secs(2);
         assert_eq!(placed.order_id, "ours");
         tokio::time::timeout(std::time::Duration::from_secs(10), writer)
             .await
@@ -2536,10 +2562,13 @@ mod tests {
         let admitted = admitted.lock().expect("unpoisoned").clone();
         let shut: Vec<_> = admitted
             .iter()
-            .filter(|at| (started..quiet_until).contains(at))
+            .filter(|(from, to)| *from >= started && *to < quiet_until)
             .collect();
         assert!(shut.is_empty(), "{} admitted while shut", shut.len());
-        assert!(admitted.iter().any(|at| *at >= quiet_until), "none waited");
+        assert!(
+            admitted.iter().any(|(_, to)| *to >= quiet_until),
+            "none waited"
+        );
         let tools: Vec<String> = calls(&server).await.into_iter().map(|(t, _)| t).collect();
         assert_eq!(
             tools.iter().filter(|t| *t == "add_to_watchlist").count(),
@@ -2666,9 +2695,10 @@ mod tests {
         assert_eq!(adopted.order_id, "ours-stop");
     }
 
-    /// An upstream 5xx or 408 `isError` on a place classifies as `Ambiguous`, so
-    /// equity reads back (adopting a match, else `AckedUnconfirmed`); a 4xx
-    /// refusal, prose refusal or JSON-RPC error stays `Vendor` -> `OrderRejected`.
+    /// An upstream 5xx, 408 or timeout `isError`, or a JSON-RPC internal error,
+    /// on a place classifies as `Ambiguous`, so equity reads back (adopting a
+    /// match, else `AckedUnconfirmed`); a 4xx refusal, prose refusal or JSON-RPC
+    /// invalid-params error stays `Vendor` -> `OrderRejected`.
     #[tokio::test]
     async fn a_place_answered_with_an_upstream_5xx_is_error_is_unconfirmed() {
         use wiremock::matchers::{body_partial_json, method, path};
@@ -2682,6 +2712,8 @@ mod tests {
         for text in [
             "API error 502: bad gateway",
             "API error 408: request timeout",
+            "upstream deadline exceeded",
+            "request timed out",
         ] {
             let server = venue(&[("get_equity_orders", serde_json::json!({"orders": []}))]).await;
             answer(
@@ -2735,7 +2767,7 @@ mod tests {
         // Determinate refusals (4xx and prose) stay OrderRejected with no read-back.
         for text in [
             "API error 400: insufficient buying power",
-            "upstream deadline exceeded",
+            "multi-leg option orders are not available through this tool yet",
         ] {
             let refused = venue(&[]).await;
             answer(
@@ -2781,6 +2813,101 @@ mod tests {
             matches!(err, BrokerageError::OrderRejected(_)),
             "JSON-RPC error must be OrderRejected, got {err:?}"
         );
+
+        // A JSON-RPC internal error leaves the place's fate unknown: read back.
+        let rpc_internal = venue(&[("get_equity_orders", serde_json::json!({"orders": []}))]).await;
+        wiremock::Mock::given(method("POST"))
+            .and(path("/mcp/trading"))
+            .and(body_partial_json(serde_json::json!({
+                "method": "tools/call",
+                "params": {"name": "place_equity_order"},
+            })))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "error": {"code": -32603, "message": "Internal error"},
+                })),
+            )
+            .with_priority(1)
+            .mount(&rpc_internal)
+            .await;
+        let err = broker_at(&rpc_internal)
+            .place_impl(&aapl_limit(), thursday("10:00"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, BrokerageError::AckedUnconfirmed(_)),
+            "JSON-RPC -32603 must be AckedUnconfirmed, got {err:?}"
+        );
+        assert!(
+            calls(&rpc_internal)
+                .await
+                .iter()
+                .any(|(tool, _)| tool == "get_equity_orders"),
+            "-32603 equity place must consult read-back"
+        );
+    }
+
+    /// Two identical places inside the read-back window, the second unanswered:
+    /// its read-back never adopts the first's already-acked order, so cancelling
+    /// it cannot cancel the first.
+    #[tokio::test]
+    async fn an_unread_place_never_adopts_an_order_already_acked() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        let now = taji_plugin::clock::now().to_string();
+        let row = |id: &str| {
+            serde_json::json!({
+                "id": id, "state": "confirmed", "symbol": "AAPL", "side": "buy",
+                "quantity": "1", "price": "11.11", "type": "limit", "trigger": "immediate",
+                "time_in_force": "gfd", "created_at": now,
+            })
+        };
+        for (listed, adopted) in [
+            (vec![row("ord-1")], None),
+            (vec![row("ord-1"), row("ord-2")], Some("ord-2")),
+        ] {
+            let server =
+                venue(&[("get_equity_orders", serde_json::json!({"orders": listed}))]).await;
+            wiremock::Mock::given(method("POST"))
+                .and(path("/mcp/trading"))
+                .and(body_partial_json(serde_json::json!({
+                    "method": "tools/call", "params": {"name": "place_equity_order"}
+                })))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {
+                        "data": {"order": {"id": "ord-1", "state": "confirmed"}},
+                    }}}),
+                ))
+                .up_to_n_times(1)
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            answer(
+                &server,
+                serde_json::json!({"name": "place_equity_order"}),
+                serde_json::json!({
+                    "isError": true,
+                    "content": [{"type": "text", "text": "API error 502: bad gateway"}],
+                }),
+                2,
+            )
+            .await;
+            let broker = broker_at(&server);
+            let first = broker
+                .place_impl(&aapl_limit(), thursday("10:00"))
+                .await
+                .expect("the first place is acked");
+            assert_eq!(first.order_id, "ord-1");
+            let second = broker.place_impl(&aapl_limit(), thursday("10:00")).await;
+            match adopted {
+                None => assert!(
+                    matches!(second, Err(BrokerageError::AckedUnconfirmed(_))),
+                    "{second:?}"
+                ),
+                Some(id) => assert_eq!(second.expect("adopted").order_id, id),
+            }
+        }
     }
 
     fn held_aapl(qty: &str) -> (&'static str, Value) {
@@ -2957,6 +3084,31 @@ mod tests {
             matches!(&err, BrokerageError::OrderRejected(text) if text.contains("EQUITY_MAX_SELL_SHARES_EXCEEDED")),
             "{err:?}"
         );
+        assert!(
+            !calls(&server)
+                .await
+                .iter()
+                .any(|(tool, _)| tool == "place_advanced_order")
+        );
+    }
+
+    /// A review that timed out placed nothing: `NotSent`, no order to reconcile, and no place follows.
+    #[tokio::test]
+    async fn an_oco_whose_review_times_out_is_not_sent() {
+        let server = venue(&[held_aapl("10")]).await;
+        answer(
+            &server,
+            serde_json::json!({"name": "review_advanced_order"}),
+            serde_json::json!({"isError": true, "content": [
+                {"type": "text", "text": "request timed out"}]}),
+            1,
+        )
+        .await;
+        let err = broker_at(&server)
+            .place_impl(&advanced::tests::sell_oco(), thursday("10:00"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
         assert!(
             !calls(&server)
                 .await

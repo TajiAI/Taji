@@ -191,6 +191,9 @@ pub fn implied(row: &Value) -> Option<Decimal> {
 pub struct Book {
     pub bid: Option<Decimal>,
     pub ask: Option<Decimal>,
+    /// Each stated side's size.
+    pub bid_size: Option<Decimal>,
+    pub ask_size: Option<Decimal>,
     /// UTC ms; `None` where both times are 0 or absent.
     pub at_ms: Option<i64>,
 }
@@ -204,9 +207,12 @@ pub fn quote(row: &Value) -> Option<(&str, Book)> {
     let side =
         |key: &str| px::from_json(&row[key]).filter(|p| p.is_sign_positive() && !p.is_zero());
     let at = |key: &str| row[key].as_i64().filter(|ms| *ms > 0);
+    let (bid, ask) = (side("bidPrice"), side("askPrice"));
     let book = Book {
-        bid: side("bidPrice"),
-        ask: side("askPrice"),
+        bid,
+        ask,
+        bid_size: bid.and_then(|_| side("bidSize")),
+        ask_size: ask.and_then(|_| side("askSize")),
         at_ms: at("bidTime").max(at("askTime")),
     };
     (book.bid.is_some() || book.ask.is_some()).then_some((symbol, book))
@@ -455,7 +461,6 @@ pub struct OptStat {
 /// A `Configuration` row's underlying (the `{type=optstat}` cut off) and its attachment; `None` for another kind,
 /// another `type` or a row with no attachment object.
 #[must_use]
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn optstat(row: &Value) -> Option<(&str, OptStat)> {
     let (Kind::Configuration, symbol) = keyed(row)? else {
         return None;

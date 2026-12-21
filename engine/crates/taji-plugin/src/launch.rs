@@ -18,6 +18,8 @@ pub trait Launch: Send + Sync {
     /// The person started the remote or channel, or an unlink must start it to sign out: an off `sidecar` may start
     /// again.
     fn anew(&self, sidecar: &str);
+    /// Bar a loopback `port` this sidecar listens on from every process plugin's proxy CONNECT.
+    fn bar_port(&self, _port: u16) {}
 }
 
 /// One `[[sidecars]]` row of the plugin.
@@ -45,6 +47,11 @@ impl Sidecar {
     /// The person started the remote or channel, or an unlink must start it to sign out: an off row may start again.
     pub fn anew(&self) {
         self.launch.anew(self.name);
+    }
+
+    /// Bar a loopback `port` this sidecar listens on from every process plugin's proxy CONNECT.
+    pub fn bar_port(&self, port: u16) {
+        self.launch.bar_port(port);
     }
 }
 

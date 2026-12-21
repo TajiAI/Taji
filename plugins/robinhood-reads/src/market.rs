@@ -259,6 +259,8 @@ pub fn decode_option_quotes(frame: &Value) -> Result<Vec<Value>, McpError> {
                     ("mark", "mark_price", F::Num),
                     ("adjusted_mark", "adjusted_mark_price", F::Num),
                     ("break_even", "break_even_price", F::Num),
+                    ("chance_of_profit_long", "chance_of_profit_long", F::Num),
+                    ("chance_of_profit_short", "chance_of_profit_short", F::Num),
                     ("previous_close", "previous_close_price", F::Num),
                     ("previous_close_date", "previous_close_date", F::Raw),
                     ("implied_volatility", "implied_volatility", F::Num),
@@ -1136,6 +1138,35 @@ mod tests {
         assert_eq!((weekly.bid_size, weekly.ask_size), (None, None));
         assert_eq!(weekly.facts.settlement, Some(Settlement::Pm));
         assert_eq!(row(Value::Null, &[]).facts.settlement, None);
+    }
+
+    /// The quote's breakeven and chances of profit decode to numbers; null or absent stay null.
+    #[test]
+    fn an_option_quote_decodes_breakeven_and_chances_of_profit() {
+        let frame = |quote: Value| {
+            let mut q = json!({"instrument_id": "opt-1", "updated_at": "2026-11-19T18:36:22Z"});
+            q.as_object_mut()
+                .unwrap()
+                .extend(quote.as_object().unwrap().clone());
+            decode_option_quotes(&json!({"results": [{"quote": q}]}))
+                .unwrap()
+                .remove(0)
+        };
+        let row = frame(
+            json!({"break_even_price": "101.5", "chance_of_profit_long": "0.42",
+            "chance_of_profit_short": "0.58"}),
+        );
+        assert_eq!(row["break_even"], 101.5);
+        assert_eq!(row["chance_of_profit_long"], 0.42);
+        assert_eq!(row["chance_of_profit_short"], 0.58);
+        let row = frame(json!({"chance_of_profit_long": null}));
+        for k in [
+            "break_even",
+            "chance_of_profit_long",
+            "chance_of_profit_short",
+        ] {
+            assert_eq!(row[k], Value::Null, "{k}");
+        }
     }
 
     /// `min_ticks`: `below_tick` from 0, `above_tick` from `cutoff_price`; one rung where no

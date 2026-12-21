@@ -6,7 +6,7 @@ use bytes::Bytes;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use taji_plugin::Cx;
-use taji_plugin::vendor::brokerage::chain::{ChainRow, Expiry};
+use taji_plugin::vendor::brokerage::chain::{ChainRow, Expiry, Probability};
 use taji_plugin::vendor::brokerage::facts::Settlement;
 use taji_plugin::vendor::brokerage::intent::occ_symbol;
 use taji_plugin::vendor::brokerage::traits::Raw;
@@ -262,5 +262,42 @@ pub fn contract_row(underlying: &str, c: &Value) -> Option<ChainRow> {
     row.theta = px::from_json(&c["theta"]);
     row.vega = px::from_json(&c["vega"]);
     row.rho = px::from_json(&c["rho"]);
+    row.breakeven = px::from_json(&c["break_even"]);
+    let (be_iv, be_short_iv) = (
+        px::from_json(&c["chance_of_profit_long"]),
+        px::from_json(&c["chance_of_profit_short"]),
+    );
+    row.probability = (be_iv.is_some() || be_short_iv.is_some()).then_some(Probability {
+        itm: None,
+        otm: None,
+        be: None,
+        itm_iv: None,
+        otm_iv: None,
+        be_iv,
+        be_short_iv,
+    });
     Some(row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_contract_row_takes_breakeven_and_chances_of_profit() {
+        let mut c = json!({"chain_symbol": "ZZA", "expiration_date": "2026-12-24",
+            "strike": "10.0000", "type": "call", "break_even": 11.5,
+            "chance_of_profit_long": 0.4, "chance_of_profit_short": 0.6});
+        let row = contract_row("ZZA", &c).unwrap();
+        let d = |s: &str| Some(s.parse::<Decimal>().unwrap());
+        assert_eq!(row.breakeven, d("11.5"));
+        let p = row.probability.unwrap();
+        assert_eq!((p.be_iv, p.be_short_iv), (d("0.4"), d("0.6")));
+        c["break_even"] = Value::Null;
+        let row = contract_row("ZZA", &c).unwrap();
+        assert_eq!(row.breakeven, None);
+        c["chance_of_profit_long"] = Value::Null;
+        c["chance_of_profit_short"] = Value::Null;
+        assert_eq!(contract_row("ZZA", &c).unwrap().probability, None);
+    }
 }
