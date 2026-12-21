@@ -4442,7 +4442,7 @@ const IBKR_FAILED: Tree = {
   ...CONNECTIONS,
   "data/coverage": coverageLinked(["ibkr"]),
   link: linked({
-    venues: { alpaca: ALPACA, ibkr: { provider: "ibkr", method: "gateway", source: null, sealed: { paper: true, live: false }, tier: null } },
+    venues: { alpaca: ALPACA, ibkr: { provider: "ibkr", method: "gateway", source: null, sealed: { paper: true, live: false }, tier: null, plans: false } },
     accounts: [
       clone(ROWS[0]!),
       PAPER_ROW,
@@ -4477,6 +4477,7 @@ const SCHWAB_VENUE = {
   source: "vault",
   sealed: { paper: false, live: true },
   tier: null,
+  plans: false,
   refresh_by_utc: NOW + 20 * 3600,
   relink: true,
   rotated: false,
@@ -4506,7 +4507,7 @@ const robinhood = (over: Partial<AccountRow> = {}): Tree => ({
   link: linked({
     venues: {
       alpaca: ALPACA,
-      "robinhood-agentic": { provider: "robinhood-agentic", method: "oauth", source: "vault", sealed: { paper: false, live: true }, tier: null },
+      "robinhood-agentic": { provider: "robinhood-agentic", method: "oauth", source: "vault", sealed: { paper: false, live: true }, tier: null, plans: false },
     },
     accounts: [
       clone(ROWS[0]!),
@@ -5072,6 +5073,13 @@ export const SCENES: Scene[] = [
     height: 1400,
   },
   { id: "connections-alpaca", title: "Connections › Alpaca's page: a paper account, its stages, plan, routing, what it gives and its Coverage on equities' Orders", url: "?view=connections&provider=alpaca", tree: CONNECTIONS, height: 1900 },
+  {
+    id: "connections-alpaca-undetected",
+    title: "Alpaca's page, its plan not detected: the Plan row says Not detected with Check again",
+    url: "?view=connections&provider=alpaca",
+    height: 1900,
+    get tree() { return { ...CONNECTIONS, link: linked({ venues: { alpaca: { ...ALPACA, tier: null, plans: true } } }) }; },
+  },
   { id: "connections-alpaca-coverage", title: "Connections › Alpaca's page opened on options: its Coverage tab on Options, Alpaca's column alone", url: "?view=connections&provider=alpaca&class=option", tree: CONNECTIONS, height: 1900 },
   { id: "connections-schwab", title: "Connections › Schwab's page, unlinked: Not linked, its Link, what linking adds and its Coverage", url: "?view=connections&provider=schwab", tree: CONNECTIONS, height: 1400 },
   {
@@ -15627,7 +15635,7 @@ function bookDeskScene(symbol = "AMD", rows: AccountRow[] = liveRows() as unknow
   const mark = close ?? Number(LIVE_BOOK.positions.find((one) => one.symbol === symbol)?.mark ?? 185.22);
   const scaled = scaledBars(bars.rows ?? [], mark);
   const layout = tree[`desk/${DESK}/layout`] as LayoutNode;
-  const sealed = (provider: string, method: string) => ({ provider, method, source: "vault", sealed: { paper: false, live: true }, tier: null });
+  const sealed = (provider: string, method: string) => ({ provider, method, source: "vault", sealed: { paper: false, live: true }, tier: null, plans: false });
   const all = rows.length === LIVE_BOOK.accounts.length;
   return {
     ...tree,
@@ -15841,7 +15849,7 @@ import { IBKR, LIVE_BOOK, LIVE_FILLS, LIVE_TRADES, liveNodes, liveRows, SCHWAB }
 /** The four live accounts at four brokerages beside the sim row, each row's own nodes, and the kernel's own book over
  *  them (`trading-book.json`); the seat's desk named as the matrix names it. */
 function accountsTree(rows: AccountRow[] = liveRows() as unknown as AccountRow[]): Tree {
-  const brokerage = (provider: string, method: string) => ({ provider, method, source: "vault", sealed: { paper: false, live: true }, tier: null });
+  const brokerage = (provider: string, method: string) => ({ provider, method, source: "vault", sealed: { paper: false, live: true }, tier: null, plans: false });
   return {
     ...BASE,
     ui: { ...root.ui, stage: "live" },
@@ -16975,7 +16983,7 @@ const CLIP_RH = "robinhood_live_00002";
 const clipLink = (): Tree => ({
   ...emptyBook(CLIP_RH),
   link: linkWith({
-    venues: { "robinhood-agentic": { provider: "robinhood-agentic", method: "oauth", source: "vault", sealed: { paper: false, live: true }, tier: null } },
+    venues: { "robinhood-agentic": { provider: "robinhood-agentic", method: "oauth", source: "vault", sealed: { paper: false, live: true }, tier: null, plans: false } },
     accounts: [
       clone(ROWS[0]!),
       { ...PAPER_ROW, id: CLIP_RH, brokerage: "robinhood-agentic", alias: "Robinhood ····00002", arm: "live", live: true, tail: "00002", record: "robinhood-agentic", kind: "margin", approvals: true },

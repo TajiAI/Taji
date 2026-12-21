@@ -25217,6 +25217,10 @@
             "description": "How it was linked: `key` (a pasted key pair) or `oauth` (a sign-in this device holds a refresh token for).",
             "type": "string"
           },
+          "plans": {
+            "description": "Whether the venue has a plan the kernel probes, so a `null` `tier` is undetected rather than none.",
+            "type": "boolean"
+          },
           "provider": {
             "description": "The venue's own word.",
             "type": "string"
@@ -25265,7 +25269,8 @@
           "method",
           "source",
           "sealed",
-          "tier"
+          "tier",
+          "plans"
         ],
         "type": "object"
       },
@@ -67613,6 +67618,7 @@
                   "venues": {
                     "alpaca": {
                       "method": "key",
+                      "plans": true,
                       "provider": "alpaca",
                       "sealed": {
                         "live": false,

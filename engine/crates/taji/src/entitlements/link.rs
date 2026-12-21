@@ -81,6 +81,8 @@ pub struct LinkedVenue {
     pub sealed: Sealed,
     /// The plan a key buys or what a sign-in serves, `null` until detected or probed.
     pub tier: Option<Tier>,
+    /// Whether the venue has a plan the kernel probes, so a `null` `tier` is undetected rather than none.
+    pub plans: bool,
     /// A sign-in that lapses carries its lapse; a key does not.
     #[serde(flatten)]
     pub lapse: Option<Lapse>,
@@ -733,6 +735,7 @@ pub(crate) fn skeleton_at(
                     .and_then(ceremony::tier_wire)
                     .map(|word| Tier::Plan(word.to_string()))
             },
+            plans: facts.is_some_and(|l| l.plans),
             lapse: facts
                 .is_some_and(|l| l.lapses_s.is_some())
                 .then_some(Lapse {
@@ -1916,6 +1919,39 @@ ALPACA_API_SECRET=s
 
         let link = link(dir.path());
         assert_eq!(link["venues"]["alpaca"]["tier"], "atp", "{link}");
+    }
+
+    /// An undetected plan still says the venue has one, so a client draws its
+    /// Plan row; a venue with no plan concept says it has none.
+    #[test]
+    fn plans_reads_whether_a_null_tier_is_undetected() {
+        let _vendors = crate::wire::fixture::composed();
+        let dir = tempfile::tempdir().unwrap();
+        for (venue, method, tier) in [
+            (
+                taji_alpaca::venue(),
+                LinkMethod::Key,
+                Some(PlanTier::Undetected),
+            ),
+            (taji_tradestation::venue(), LinkMethod::Oauth, None),
+        ] {
+            ceremony::write_marker_at(
+                &dir.path()
+                    .join("sources")
+                    .join(format!("{}.json", venue.wire())),
+                tier,
+                Some("2026-12-21"),
+                method,
+                None,
+            )
+            .unwrap();
+        }
+
+        let link = link(dir.path());
+        let alpaca = &link["venues"]["alpaca"];
+        assert_eq!(alpaca["tier"], Value::Null, "{link}");
+        assert_eq!(alpaca["plans"], true, "{link}");
+        assert_eq!(link["venues"]["tradestation"]["plans"], false, "{link}");
     }
 
     /// A venue linked by a sign-in has no key record, so the marker is what

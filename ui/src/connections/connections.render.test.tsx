@@ -212,11 +212,15 @@ test("a string tier is the summary's plan word; a Plan row with Check again on a
   expect(data).not.toContain("Check again");
 });
 
-test("a venue whose plan was never detected draws no plan and no Unknown; nor does a data provider with no tier", () => {
-  const undetected = { ...linked, venues: { alpaca: { ...linked.venues.alpaca, tier: null } } };
+test("a venue whose plan was never detected says Not detected with Check again; a venue with no plan, or a data provider with no tier, draws no plan", () => {
+  const undetected = { ...linked, venues: { alpaca: { ...linked.venues.alpaca, tier: null, plans: true } } };
   const venue = pageOf("alpaca", undetected);
-  for (const gone of ["prov.page.plan", "prov.page.summary.plan"]) expect(venue).not.toContain(`data-eid="${gone}"`);
+  expect(from(venue, "prov.page.plan")).toMatch(/^<div[^>]*>.*Not detected.*Check again/);
+  expect(venue).not.toContain('data-eid="prov.page.summary.plan"');
   expect(venue).not.toContain("Unknown");
+  const planless = { ...linked, venues: { alpaca: { ...linked.venues.alpaca, tier: null, plans: false } } };
+  const none = pageOf("alpaca", planless);
+  for (const gone of ["prov.page.plan", "prov.page.summary.plan"]) expect(none).not.toContain(`data-eid="${gone}"`);
   expect(pageOf("fred", linked)).not.toContain('data-eid="prov.page.plan"');
 });
 
@@ -224,7 +228,7 @@ test("a venue whose plan was never detected draws no plan and no Unknown; nor do
 function robinhood(over: object = {}) {
   const link = {
     ...linked,
-    venues: { ...linked.venues, "robinhood-agentic": { provider: "robinhood-agentic", method: "oauth", source: "vault", sealed: { paper: false, live: true }, tier: null } },
+    venues: { ...linked.venues, "robinhood-agentic": { provider: "robinhood-agentic", method: "oauth", source: "vault", sealed: { paper: false, live: true }, tier: null, plans: false } },
     accounts: [
       ...linked.accounts,
       { ...linked.accounts[1]!, id: "robinhood_live_00002", brokerage: "robinhood-agentic", alias: "Robinhood ····00002", live: true, tail: "00002", record: "robinhood-agentic", kind: "margin", state: "bound", bound: true, reason: null, ...over },

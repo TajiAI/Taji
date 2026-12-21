@@ -7626,6 +7626,8 @@ export interface components {
             expired?: boolean;
             /** How it was linked: `key` (a pasted key pair) or `oauth` (a sign-in this device holds a refresh token for). */
             method: string;
+            /** Whether the venue has a plan the kernel probes, so a `null` `tier` is undetected rather than none. */
+            plans: boolean;
             /** The venue's own word. */
             provider: string;
             /** The Unix second the sign-in dies, 7 days after the code exchange, `null` without a marker. */
