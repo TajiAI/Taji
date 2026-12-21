@@ -1,14 +1,13 @@
 // The Stock Screener: a pane and its `/screen` composer command.
 import { Gauge } from "lucide-react";
-import { lazy } from "react";
-import { definePlugin, verb, type CommandAt } from "@taji/plugin";
+import { definePlugin, late, verb, type CommandAt } from "@taji/plugin";
 import { SETS } from "@taji/kit/screener/fields";
 import { said } from "@taji/kit/trade/refusal";
 import { lucide } from "@taji/kit/ui/lucide";
 
 // Loaded when first shown: the window's first load stays without them.
-const Preview = lazy(() => import("./Preview"));
-const Screener = lazy(() => import("./Screener"));
+const Preview = late(() => import("./Preview"));
+const Screener = late(() => import("./Screener"));
 
 /** Opens the screener popup on `at.deskId`, optionally switching it to the column set matching `arg` by case-insensitive prefix. */
 export async function runScreen(arg: string, at: CommandAt): Promise<void> {

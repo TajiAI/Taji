@@ -1,0 +1,9 @@
+/* a late page's ground and title (`Opening`), in the page's own place and size: its sheet loads with its body */
+.fr-center>.fr-opening{flex:1;container:opening-w/inline-size;min-width:0;min-height:0;overflow:clip;border-radius:var(--r-chrome);background:var(--surface-1);color:var(--ink);
+  font:400 var(--fs-page-body)/var(--lh-page) var(--sans)}
+.fr-opening>div{padding:clamp(var(--sp-16),calc(12.3vh - 63px),var(--sp-48)) clamp(var(--sp-16),2.5vw,var(--sp-32))}
+.fr-opening h1{max-width:720px;margin:0 auto;font-size:var(--fs-page-title);font-weight:500;letter-spacing:-0.02em;line-height:1.25}
+.fr-opening[data-page="connections"] h1{max-width:896px;text-align:center;font-size:var(--fs-heading);letter-spacing:-0.01em}
+@container opening-w (width < 840px){
+  .fr-opening>div{--fs-page-title:24px;padding:var(--sp-24) var(--sp-16)}
+}

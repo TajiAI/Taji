@@ -15,12 +15,20 @@ export default function Failed({ error, act, what = "Taji's page" }: { error: Er
   );
 }
 
-/** A pane's, page's or the phone book's body contained: a throw draws `Failed` over it, and Reload pane mounts it afresh; a body still loading (`lazy`) shows nothing, marked `data-pending` for a capture to wait on. Key it by what it holds. */
+/** A pane's, page's or the phone book's body contained: a throw draws `Failed` over it, and Reload pane mounts it afresh; a body still loading (`late`) says so under the pane's head, marked `data-pending` for a capture to wait on. Key it by what it holds. */
 export function Reloadable({ children }: { children: ReactNode }) {
   const [mounts, setMounts] = useState(0);
   return (
     <Contained key={mounts} fallback={(error) => <Failed what="This pane" error={error} act={{ label: "Reload pane", run: () => setMounts(mounts + 1) }} />}>
-      <Suspense fallback={<span data-pending hidden />}>{children}</Suspense>
+      <Suspense
+        fallback={
+          <p className="pending-line" role="status" data-pending>
+            Loading…
+          </p>
+        }
+      >
+        {children}
+      </Suspense>
     </Contained>
   );
 }

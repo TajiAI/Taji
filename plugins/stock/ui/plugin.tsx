@@ -2,17 +2,17 @@
 // the card, a study's or a product row's; the profile, a product's latest row as bars by price; the levels, a chart's
 // named levels; the view, a tree of parts over kernel reads.
 import { ChartSpline, LayoutDashboard, List, Rows3, Table2 } from "lucide-react";
-import { lazy, Suspense } from "react";
-import { definePlugin, type PaneProps } from "@taji/plugin";
+import { Suspense } from "react";
+import { definePlugin, late, type PaneProps } from "@taji/plugin";
 import { lucide } from "@taji/kit/ui/lucide";
 
 // Loaded when first shown: the window's first load stays without them.
-const Table = lazy(() => import("./Table"));
-const Card = lazy(() => import("./Card"));
-const Profile = lazy(() => import("./Profile"));
-const Levels = lazy(() => import("./Levels"));
-const View = lazy(() => import("./View"));
-const Eject = lazy(() => import("./View").then(({ ViewTools }) => ({ default: ViewTools })));
+const Table = late(() => import("./Table"));
+const Card = late(() => import("./Card"));
+const Profile = late(() => import("./Profile"));
+const Levels = late(() => import("./Levels"));
+const View = late(() => import("./View"));
+const Eject = late(() => import("./View").then(({ ViewTools }) => ({ default: ViewTools })));
 /** Its own boundary: a pane's head has none, so it would take the window down to load. */
 const ViewTools = (pane: PaneProps) => (
   <Suspense>
