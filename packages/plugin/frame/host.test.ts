@@ -14,7 +14,7 @@ import { Refused } from "../state/wire";
 import { bindShell } from "../ui/shell";
 import { API, connect, type Channel } from "./channel";
 import { floorLive } from "./floor";
-import { drawnBy, focusFrame, holding, serve, type Grant, type Offer, type Seat } from "./host";
+import { drawnBy, focusFrame, holding, serve, tell, type Grant, type Offer, type Seat } from "./host";
 
 const CHART = "desk/d/chart/1";
 const real = globalThis.fetch;
@@ -68,7 +68,7 @@ function open(grant = GRANT) {
     pointer: () => void pointers++,
     picked(on, cls) {
       following.set(on, cls);
-      void on(pick);
+      tell(on, { cls }, pick);
       return () => void following.delete(on);
     },
     kept: () => held,
@@ -900,6 +900,22 @@ test("a socket event in flight when the frame closes is dropped, raising nothing
     live().frame({ type: "changed", paths: [] });
     host.close();
     // A rejection is reported when the turn that raised it drains its microtasks: one turn on is past it.
+    await new Promise((done) => setTimeout(done, 0));
+  } finally {
+    process.off("unhandledRejection", hear);
+  }
+  expect(unhandled).toEqual([]);
+});
+
+test("a pick in flight when the frame closes is dropped, raising nothing", async () => {
+  const unhandled: unknown[] = [];
+  const hear = (e: unknown) => void unhandled.push(e);
+  process.on("unhandledRejection", hear);
+  try {
+    let heard = 0;
+    await frame.call("picked", () => (heard++, new Promise(() => {})));
+    await until(() => heard === 1);
+    host.close();
     await new Promise((done) => setTimeout(done, 0));
   } finally {
     process.off("unhandledRejection", hear);

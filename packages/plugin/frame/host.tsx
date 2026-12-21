@@ -46,12 +46,18 @@ type Picked = ReturnType<typeof usePickedAccount>;
 /** A frame following the book's pick: its class, and the pick it last heard, as JSON. */
 type Following = { cls?: string; said?: string };
 
+/** An event's answer, which no one reads: one still crossing when the frame closes has no one to hear it. */
+const unread = (answer: unknown) =>
+  void Promise.resolve(answer).catch((e: unknown) => {
+    if (!(e instanceof Gone)) throw e;
+  });
+
 /** `pick` to a follower, unless it is the one it last heard: the book's rows read again tell it nothing. */
-function tell(on: (account: Picked) => unknown, follow: Following, pick: Picked): void {
+export function tell(on: (account: Picked) => unknown, follow: Following, pick: Picked): void {
   const said = JSON.stringify(pick);
   if (said === follow.said) return;
   follow.said = said;
-  void on(pick);
+  unread(on(pick));
 }
 
 /** The frame's side of the host, for `serve`: who it is, its chart now and whether the pane is linked to it, whether it has focus, what its `hello`, keys, Esc depth and pointer
@@ -202,14 +208,11 @@ export function serve(seat: Seat, sockets: Set<{ close(): void }>) {
     openSocket: after("openSocket", (path: string, on: { frame(header: Omit<Header, "seq">, arrow: Uint8Array | null): void } & Omit<Parameters<typeof openSocket>[1], "frame">) => {
       if (!SOCKETS.includes(path) || opened.has(path)) throw new Refused(path, 403, { error: "scope", reason: `A framed pane may not open ${path}` });
       opened.add(path);
-      // The frame's handlers are events: one still crossing when the frame closes has no one to hear it.
-      const tell =
+      const event =
         <A extends unknown[]>(f: (...a: A) => unknown) =>
         (...a: A) =>
-          void Promise.resolve(f(...a)).catch((e: unknown) => {
-            if (!(e instanceof Gone)) throw e;
-          });
-      const to = { frame: tell(on.frame), opened: tell(on.opened), down: tell(on.down) };
+          unread(f(...a));
+      const to = { frame: event(on.frame), opened: event(on.opened), down: event(on.down) };
       const socket = openSocket(
         path,
         path !== "/ws/live"
