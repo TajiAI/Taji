@@ -1,8 +1,8 @@
 /* One approval (ApprovalCard.tsx): Taji glass, as every float (`base.css` `.float`), or the phone's sheet's body. Head (who
    asks and the stage, the verb, the stakes) and foot never shrink; the middle scrolls, so the buttons stay in view at any
    height the column allows. A live or standing act shows only in its StageTag or LiveMark */
-.ask,.ask.float{display:flex;flex-direction:column;gap:var(--sp-6);min-height:0;font-size:var(--fs-ui);color:var(--ink-2);pointer-events:auto}
-.ask.float{padding:var(--sp-12) var(--sp-16)}
+.ask-card,.ask-card.float{display:flex;flex-direction:column;gap:var(--sp-6);min-height:0;font-size:var(--fs-ui);color:var(--ink-2);pointer-events:auto}
+.ask-card.float{padding:var(--sp-12) var(--sp-16)}
 .ask-head,.ask-foot{flex:none}
 .ask-head{display:flex;flex-direction:column;gap:var(--sp-4)}
 .ask-body{display:flex;flex-direction:column;gap:var(--sp-6);min-height:0;overflow-y:auto}
@@ -35,9 +35,9 @@
 .ask-left{margin-right:auto;font-size:var(--fs-dense);color:var(--ink-2);white-space:nowrap}
 .ask-warn{flex-basis:100%;margin:0;color:var(--ink)}
 /* the phone's sheet: its words at arm's length, the primary over Decline, each full width, its label wrapping */
-.ask--sheet{padding:var(--sp-4) var(--sp-16) max(var(--sp-12),env(safe-area-inset-bottom));font-size:var(--fs-page-line)}
-.ask--sheet .ask-verb{font-size:var(--fs-lead)}
-.ask--sheet .ask-foot{display:grid;justify-content:stretch;gap:var(--sp-16);margin-top:var(--sp-8)}
-.ask--sheet .ask-foot .glass-ui-button__label{height:auto;min-height:50px;padding-block:var(--sp-8);white-space:normal;text-align:center;line-height:1.25}
+.ask-card--sheet{padding:var(--sp-4) var(--sp-16) max(var(--sp-12),env(safe-area-inset-bottom));font-size:var(--fs-page-line)}
+.ask-card--sheet .ask-verb{font-size:var(--fs-lead)}
+.ask-card--sheet .ask-foot{display:grid;justify-content:stretch;gap:var(--sp-16);margin-top:var(--sp-8)}
+.ask-card--sheet .ask-foot .glass-ui-button__label{height:auto;min-height:50px;padding-block:var(--sp-8);white-space:normal;text-align:center;line-height:1.25}
 .ask-ended{margin:0;font-size:var(--fs-page-body);font-weight:600;color:var(--ink)}
-@media (pointer:coarse){.ask .glass-ui-button{min-height:44px}.ask-acts{gap:var(--sp-16)}}
+@media (pointer:coarse){.ask-card .glass-ui-button{min-height:44px}.ask-acts{gap:var(--sp-16)}}
