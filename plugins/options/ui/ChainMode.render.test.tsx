@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { answered, registerDom, until } from "@taji/kit/test/dom";
-import { chainsArrow, install, live, sent } from "@taji/plugin/test";
+import { chainsArrow, dayQuotesArrow, install, live, sent } from "@taji/plugin/test";
 import { Refused, type ChainBody, type ChainRow } from "@taji/plugin";
 import ChainMode from "./ChainMode";
 
@@ -130,6 +130,36 @@ const frame = (header: object, rows?: Record<string, unknown>[], at?: number) =>
   act(async () => {
     live().frame({ id: stream().id, ...header }, rows && chainsArrow({ parts: [{ symbol: ITEM, fetched_at_utc: at && at / 1000, rows: { rows } }] }));
   });
+
+/** SPY's own quote stream framing `last`. */
+const quoted = (last: string, delayed?: true) =>
+  act(async () => {
+    const id = sent.findLast((one) => one.type === "stream" && one.product === "quotes")?.id as string;
+    if (delayed) live().frame({ type: "status", id, symbol: "SPY", provider: "yahoo", liveness: "delayed", delay_s: 900 });
+    live().frame({ type: "rows", id, history: false }, dayQuotesArrow([{ symbol: "SPY", last, last_ts: SNAPSHOT / 1000, prev_close: null, change: null, change_pct: null, session: "regular", session_change: null, session_change_pct: null, next: null }]));
+  });
+/** The spot in the head and on the pill, the strike the pill stands before, and each strike's shaded side. */
+const money = (host: HTMLElement) => {
+  const pill = host.querySelector('[data-eid="options.spot"]')!;
+  return [host.querySelector(".ox-quote")?.textContent, pill.textContent, (pill.nextElementSibling as HTMLElement | null)?.dataset.strike ?? null, ...[...host.querySelectorAll<HTMLElement>(".ox-row")].map((row) => row.dataset.itm ?? null)];
+};
+
+test("the spot, its pill and the in-the-money shading follow the underlying's quote across a strike", async () => {
+  const host = await shown();
+  expect(money(host)).toEqual(["600.00", "600.00", "600", "call", null, "put"]);
+  await quoted("600.75");
+  expect(money(host)).toEqual(["600.75", "600.75", "601", "call", "call", "put"]);
+});
+
+test("a delayed quote never moves the spot of a chain that is not delayed itself", async () => {
+  const host = await shown();
+  await quoted("598.50", true);
+  expect(money(host)).toEqual(["600.00", "600.00", "600", "call", null, "put"]);
+  await act(async () => roots.splice(0).forEach((root) => root.unmount()));
+  const late = await shown([], { feed: "delayed", provider: "yahoo", delay_s: 900 });
+  await quoted("598.50", true);
+  expect(money(late)).toEqual(["598.50", "598.50", "599", "put", "put", "put"]);
+});
 
 test("a held leg's row outside the asked strikes does not widen the stream", async () => {
   await shown([{ ...row(550, "put"), listed: false } as ChainRow]);

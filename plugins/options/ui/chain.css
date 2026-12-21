@@ -53,7 +53,8 @@
 .ox-dim{color:var(--ink-3)}
 .ox-dte{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:var(--r-chip);font-size:var(--fs-micro);font-weight:600;white-space:nowrap}
 .ox-rows{padding-bottom:15px}
-.ox-row{height:40px}
+/* a row out of view is neither laid out nor painted; its height is fixed, so none shifts */
+.ox-row{height:40px;content-visibility:auto}
 /* a side is its scrolled cells and its Bid and Ask: shaded in the money, lit hovered or staged; the strike never */
 .ox-row[data-itm="call"] :is(.ox-sx.call,.ox-q.call),.ox-row[data-itm="put"] :is(.ox-sx.put,.ox-q.put){background:var(--ox-shade)}
 .ox-row[data-lit~="call"] :is(.ox-sx.call,.ox-q.call),.ox-row[data-lit~="put"] :is(.ox-sx.put,.ox-q.put){background:var(--surface-2)}

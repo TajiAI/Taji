@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { EQUITY } from "@taji/kit/chart/instrument";
 import type { Order } from "@taji/kit/book/trades";
-import { bookFeed, domTick, edge, keptPer, ladder, perOf, qtyOf, rowOf, served, startQty, zoomed, ZOOM } from "./rows";
+import { bookFeed, domTick, edge, keptPer, ladder, perOf, qtyOf, rolled, rowOf, served, startQty, zoomed, ZOOM } from "./rows";
 import { move } from "@taji/kit/book/trades";
 
 /** One row of a folded `get/depth` book as the window decodes it: decimals as text. */
@@ -131,4 +131,28 @@ test("bookFeed: the worst feed any row carries and the newest confirmed instant,
   expect(bookFeed([{ feed: "behind", confirmed: 1_000_000_000 }, { feed: "stale", confirmed: 3_000_000_000 }, { feed: "stale", confirmed: 2_000_000_000n }])).toEqual({ feed: "stale", confirmed: 3000 });
   expect(bookFeed([{ feed: "stale", confirmed: 1_000_000 }, { feed: "lost", confirmed: null }, { feed: "behind" }]).feed).toBe("lost");
   expect(bookFeed([{ feed: "behind", confirmed: null }])).toEqual({ feed: "behind", confirmed: null });
+});
+
+/** The rows a wheel moves over `turns`, each its `deltaY` and the ms since the turn before. */
+const wheeled = (turns: [number, number][]) => {
+  let [held, at, rows] = [{ px: 0, at: 0 }, 1000, 0];
+  for (const [deltaY, after] of turns) {
+    at += after;
+    const next = rolled(held, deltaY, at, 24);
+    rows += next.rows;
+    held = next;
+  }
+  return rows;
+};
+
+test("rolled: 24 turns of 1 px move one row, one of 120 px moves five, and what is short of a row is kept for the next turn", () => {
+  expect(wheeled(Array.from({ length: 24 }, () => [1, 8]))).toBe(1);
+  expect(wheeled([[120, 8]])).toBe(5);
+  expect(wheeled([[-30, 8], [-18, 8]])).toBe(-2);
+});
+
+test("rolled: a reversal or a pause drops the remainder", () => {
+  expect(wheeled([[20, 8], [-4, 8], [8, 8]])).toBe(0);
+  expect(wheeled([[20, 8], [4, 8]])).toBe(1);
+  expect(wheeled([[20, 8], [4, 400]])).toBe(0);
 });

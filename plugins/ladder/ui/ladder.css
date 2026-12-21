@@ -63,8 +63,8 @@
 .dm-row[data-pos="short"] .dm-px{background:var(--dom-short)}
 .dm-row[data-drop] .dm-px{outline:1px dashed var(--ink);outline-offset:-1px}
 .dm-side{position:relative;min-width:0}
-/* a bar from the price column outward, its size beyond its end */
-.dm-cell{display:flex;contain:layout style;align-items:center;gap:var(--sp-4);width:100%;height:100%;padding:1px var(--sp-4);box-sizing:border-box;font-size:var(--fs-dense);color:var(--ink)}
+/* a bar from the price column outward, its size beyond its end, both cut at that column */
+.dm-cell{display:flex;contain:layout style;overflow:clip;align-items:center;width:100%;height:100%;padding:1px var(--sp-4);box-sizing:border-box;font-size:var(--fs-dense);color:var(--ink)}
 .dm-cell.bid{--h:var(--dom-bid);flex-direction:row-reverse;padding-right:0}
 .dm-cell.ask{--h:var(--dom-ask);padding-left:0}
 /* a row's orders take its side's outer end, so its size moves inward rather than under them */
@@ -74,14 +74,17 @@
 .dm-cell[data-hover].bid{outline:1px dashed var(--dom-bid);outline-offset:-1px}
 .dm-cell[data-hover].ask{outline:1px dashed var(--dom-ask);outline-offset:-1px}
 .dm-cell:focus-visible{outline-offset:-2px}
-/* a slim pill, --f the row's size against the largest shown: faint at the price column, its hue at its outer end under
-   a brighter 1px cap */
-.dm-bar{flex:none;width:calc((100% - var(--dom-size-w)) * var(--f));min-width:var(--sp-6);height:var(--dom-pill-h);border-radius:var(--r-pill);
-  transition:width var(--dur-dom) var(--ease-dom)}
-.dm-cell.bid .dm-bar{background:linear-gradient(to left,rgb(from var(--h) r g b/var(--dom-pill-tint)),var(--h));
-  box-shadow:inset 1px 0 color-mix(in srgb,var(--h),var(--ink-white) var(--dom-cap-lift))}
-.dm-cell.ask .dm-bar{background:linear-gradient(to right,rgb(from var(--h) r g b/var(--dom-pill-tint)),var(--h));
-  box-shadow:inset -1px 0 color-mix(in srgb,var(--h),var(--ink-white) var(--dom-cap-lift))}
+/* --f, the row's size (--n) against the largest shown (--peak, on the rows): the run, a full bar and the size past its
+   outer end, slides under the price column by what the row lacks, so a new size moves it with no layout */
+.dm-run{--f:calc(var(--n) / var(--peak));--cut:min(100% - var(--sp-6),100% * (1 - var(--f)));flex:none;display:flex;align-items:center;gap:var(--sp-4);
+  width:calc(100% - var(--dom-size-w));min-width:var(--sp-6);height:100%}
+.dm-cell.bid .dm-run{flex-direction:row-reverse;translate:var(--cut)}
+.dm-cell.ask .dm-run{translate:calc(-1 * var(--cut))}
+/* a slim pill, faint at the price column (its tint sized to the length shown), its hue at its outer end under a
+   brighter 1px cap */
+.dm-bar{flex:none;width:100%;height:var(--dom-pill-h);border-radius:var(--r-pill);background:0 0/max(var(--sp-6),100% * var(--f)) 100% no-repeat}
+.dm-cell.bid .dm-bar{background-image:linear-gradient(to left,rgb(from var(--h) r g b/var(--dom-pill-tint)),var(--h));box-shadow:inset 1px 0 color-mix(in srgb,var(--h),var(--ink-white) var(--dom-cap-lift))}
+.dm-cell.ask .dm-bar{background-position:right;background-image:linear-gradient(to right,rgb(from var(--h) r g b/var(--dom-pill-tint)),var(--h));box-shadow:inset -1px 0 color-mix(in srgb,var(--h),var(--ink-white) var(--dom-cap-lift))}
 .dm-size{flex:none}
 /* the working orders in a row, at their side's outer end: ✕, then the quantity dragged to reprice; a second stacks 2px
    wide until the side is hovered */

@@ -18,7 +18,7 @@ import { refusalLine, said as sentence } from "@taji/kit/trade/refusal";
 import { quoteAt, quoteOff } from "@taji/kit/trade/rules";
 import { TIF_WORD } from "@taji/kit/trade/words";
 import { askedOver, confirmOf, domActs, postEach, type Asked, type Heard } from "./acts";
-import { bookFeed, domTick, edge, keptPer, ladder, perOf, qtyOf, rowOf, served, snap, zoomed, ZOOM } from "./rows";
+import { bookFeed, domTick, edge, keptPer, ladder, perOf, qtyOf, rolled, rowOf, served, snap, zoomed, ZOOM, type Rolled } from "./rows";
 import { MarkChip } from "@taji/kit/book/mark";
 import { OrderTo } from "@taji/kit/book/AccountFace";
 import "./ladder.css";
@@ -122,6 +122,8 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
   const listening = useRef<{ symbol: string | null; end: () => void } | null>(null);
   /** ⌘-wheel travel not yet a zoom step: a trackpad's many small turns make one. */
   const spun = useRef(0);
+  /** The wheel's travel not yet a row. */
+  const turned = useRef<Rolled>({ px: 0, at: 0 });
   /** An order act is out: another posts nothing until it ends. */
   const acting = useRef(false);
   const hands = useRef<Hands>(null!);
@@ -217,7 +219,8 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
     followed.current = { symbol, at };
   }
   const rows = at === null || n === 0 ? [] : ladder(at, tick, grid, n);
-  const peak = Math.max(0, ...rows.flatMap((row) => [grouped.bids.get(row) ?? 0, grouped.asks.get(row) ?? 0]));
+  /** The largest size shown, every bar's full length: one variable on the rows, so a new one renders no rung. */
+  const peak = Math.max(0, ...rows.flatMap((row) => [grouped.bids.get(row) ?? 0, grouped.asks.get(row) ?? 0])) || 1;
 
   const position = held?.rows.find((p) => p.symbol === symbol && Number(p.net) !== 0) ?? null;
   const long = position !== null && Number(position.net) > 0;
@@ -324,8 +327,10 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
       return;
     }
     if (at === null || event.deltaY === 0) return;
-    const by = Math.sign(event.deltaY) * Math.max(1, Math.round(Math.abs(event.deltaY) / ROW));
-    setPinned(Math.max(tick, snap(at - by * grid * tick, tick)));
+    const next = rolled(turned.current, event.deltaY, event.timeStamp, ROW);
+    turned.current = next;
+    // Off the rows as last set, not as drawn: two turns may land before one render.
+    if (next.rows !== 0) setPinned((was) => Math.max(tick, snap((was ?? at) - next.rows * grid * tick, tick)));
   };
   const rowUnder = (event: PointerEvent) => {
     const row = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>(".dm-row");
@@ -479,7 +484,7 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
           </p>
         )
       )}
-      <div className="dm-rows" data-eid="ladder.rows" data-stale={frozen || undefined} ref={setRegion} onWheel={wheel} onPointerEnter={() => setInside(true)} onPointerLeave={() => setInside(false)}>
+      <div className="dm-rows" data-eid="ladder.rows" data-stale={frozen || undefined} style={{ "--peak": peak } as CSSProperties} ref={setRegion} onWheel={wheel} onPointerEnter={() => setInside(true)} onPointerLeave={() => setInside(false)}>
         {rows.map((row) => {
           const hovered = hover?.row === row ? hover.side : null;
           const isSpot = row === spotRow;
@@ -494,7 +499,6 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
               spec={spec}
               bid={grouped.bids.get(row)}
               ask={grouped.asks.get(row)}
-              peak={peak}
               buys={buys}
               sells={sells}
               hover={hovered}
@@ -577,7 +581,6 @@ const Rung = memo(function Rung({
   spec,
   bid,
   ask,
-  peak,
   buys,
   sells,
   hover,
@@ -600,7 +603,6 @@ const Rung = memo(function Rung({
   spec: Spec;
   bid: number | undefined;
   ask: number | undefined;
-  peak: number;
   buys: Order[];
   sells: Order[];
   /** The side hovered in this row; `aimed` the same while no chip is dragged, whose exact price the price column names. */
@@ -668,7 +670,6 @@ const Rung = memo(function Rung({
         data-eid={side === "buy" ? "ladder.bid" : "ladder.ask"}
         data-price={px.toFixed(digits)}
         data-hover={on || undefined}
-        style={{ "--f": peak > 0 && n !== undefined ? n / peak : 0 } as CSSProperties}
         aria-label={`${side === "buy" ? "Buy" : "Sell"} ${on && meta ? "stop" : "limit"} at ${fmt(px)}${n === undefined ? "" : `, ${size(n)} resting`}`}
         disabled={off}
         data-tip={why}
@@ -676,8 +677,12 @@ const Rung = memo(function Rung({
         onPointerLeave={() => hands.current.aim(null)}
         onClick={(event) => hands.current.limitAt(side, px, event.metaKey)}
       >
-        {n !== undefined && <i className="dm-bar" />}
-        {n !== undefined && <span className="dm-size">{size(n)}</span>}
+        {n !== undefined && (
+          <span className="dm-run" style={{ "--n": n } as CSSProperties}>
+            <i className="dm-bar" />
+            <span className="dm-size">{size(n)}</span>
+          </span>
+        )}
       </button>
     );
   };

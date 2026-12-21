@@ -126,6 +126,7 @@
 .ob-add-sides{display:grid;grid-template-columns:1fr 1fr;padding:12px 20px 4px;text-align:center;font-weight:600}
 .ob-add-table{flex:1;min-height:0;overflow:auto}
 .ob-add-row{display:grid;grid-template-columns:70px 90px 1fr 72px 1fr 90px 70px;align-items:center;height:41px;border-bottom:1px solid var(--line);font-size:var(--fs-ui)}
+.ob-add-row:not(.head){content-visibility:auto}
 .ob-add-row.head{position:sticky;top:0;z-index:1;background:var(--menu-bg);color:var(--ink-2)}
 .ob-add-row>span{text-align:center;height:100%;display:flex;align-items:center;justify-content:center}
 .ob-add-row>span.itm{background:var(--ox-itm)}
