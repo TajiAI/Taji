@@ -1612,10 +1612,10 @@ fn front_of<'a>(
     front_match(item, |root| rh.window.as_ref()?.front(root))
 }
 
-fn front_match<'a>(
-    item: Option<&'a Subject>,
+fn front_match(
+    item: Option<&Subject>,
     lookup: impl FnOnce(&str) -> Option<Front>,
-) -> Result<(&'a Subject, Front), String> {
+) -> Result<(&Subject, Front), String> {
     let refused = || {
         format!(
             "Robinhood's window states the front contract of the continuous future its chart holds alone, not {}",

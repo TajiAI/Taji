@@ -1361,18 +1361,17 @@ mod tests {
             );
         }
         // Legend sends the list's commas percent-encoded (measured 2026-12-21).
-        for (rid, query, key) in [("E1", "mnq", "mnq")] {
-            let url = format!(
-                "{api}?content_types={}&query={query}",
-                kinds.replace(',', "%2C")
-            );
-            answered(&mut tap, rid, "Fetch", 200, &url);
-            assert_eq!(
-                finished(&mut tap, rid),
-                wants(&tap, rid, SEARCH, key),
-                "{url}"
-            );
-        }
+        let (rid, query, key) = ("E1", "mnq", "mnq");
+        let url = format!(
+            "{api}?content_types={}&query={query}",
+            kinds.replace(',', "%2C")
+        );
+        answered(&mut tap, rid, "Fetch", 200, &url);
+        assert_eq!(
+            finished(&mut tap, rid),
+            wants(&tap, rid, SEARCH, key),
+            "{url}"
+        );
         for (rid, url) in [
             (
                 "N1",

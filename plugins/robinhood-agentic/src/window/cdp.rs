@@ -74,10 +74,12 @@ pub(crate) struct Event {
     pub session: Option<String>,
 }
 
+type Pending = (&'static str, oneshot::Sender<Result<Value, CdpError>>);
+
 #[derive(Default)]
 struct State {
     next: u64,
-    waiting: HashMap<u64, (&'static str, oneshot::Sender<Result<Value, CdpError>>)>,
+    waiting: HashMap<u64, Pending>,
     targets: HashSet<String>,
     /// `page` targets learned from `targetCreated`, until destroyed.
     pages: HashSet<String>,
