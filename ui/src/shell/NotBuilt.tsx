@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+import type { Step } from "@taji/plugin/frame/host";
 import "./enter.css";
 
 const ROWS = (n: number, cells: number) =>
@@ -47,6 +49,26 @@ export default function NotBuilt({ kind = "", sentence }: { kind?: string; sente
         <Skeleton kind={kind} />
       </div>
       <p data-eid="pane.missing">{sentence ?? "Not built"}</p>
+    </div>
+  );
+}
+
+/** How long a framed pane loads before its skeleton says the step it is at. */
+export const STEP_MS = 1000;
+
+/** The body of a framed pane until its frame has drawn: a skeleton, then the step under it. */
+export function Loading({ kind, step }: { kind: string; step: Step }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), STEP_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <div className="skel" data-eid="framed.loading">
+      <div className="skel-art" aria-hidden>
+        <Skeleton kind={kind} />
+      </div>
+      <p role="status">{slow && step}</p>
     </div>
   );
 }

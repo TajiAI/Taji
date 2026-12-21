@@ -1,6 +1,7 @@
 // The window's answers in a DOM over a fake kernel: a chip per answer in the order they opened, the shown one's frame,
 // a recall posting `focus_pane`, Escape and the shown chip collapsing it with nothing posted, Keep posting `layout/keep`
-// and saying the layers it released, Dismiss `close_pane`, a faulted answer's fault view, and a written pane's mark (C1) on its head.
+// and saying the layers it released, Dismiss `close_pane`, a faulted answer's fault view, a written pane's mark (C1) on its head, and a
+// framed answer keeping its frame while hidden.
 import { answered, mountIn, press, registerDom, until } from "@taji/kit/test/dom";
 import { beforeEach, expect, test } from "bun:test";
 import type { Answer, LayoutNode } from "@taji/kit/shell/layout";
@@ -227,4 +228,37 @@ test("a written plugin's answer wears its mark on the head, saying Taji does not
   }
   await mount([ANSWERS[1]!]);
   expect(find("answer")!.querySelector('[data-eid="pane.written"]')).toBeNull();
+});
+
+test("a framed answer folded, or behind another, keeps its iframe, inert and no longer the shown answer, and shows that same element again; a stock one is unmounted", async () => {
+  const { default: Installed } = await import("./installed");
+  const row = { id: "mine", source: "written", enabled: true, claims: [], verbs: [], ui: { frame: "/plugin/mine/frame", name: "Mine", panes: [{ kind: "mine.levels", label: "Levels", icon: null }], items: [], reads: [], trades: false } };
+  queryClient.setQueryData(["read", "plugins"], [row]);
+  Object.assign(window, { taji: { frames: true } });
+  try {
+    await mountIn(
+      <QueryClientProvider client={queryClient}>
+        <Installed />
+      </QueryClientProvider>,
+    );
+    await mount(ANSWERS.map((one) => (one.pane_id === 12 ? { ...one, kind: "mine.levels" } : one)));
+    const frame = find("answer")!.querySelector("iframe.framed")!;
+    expect(frame === null).toBe(false);
+    await press(find("answers.chip.12")!);
+    expect([document.querySelector("iframe.framed") === frame, find("answer") === null, boxOf("12")]).toEqual([true, true, null]);
+    expect([frame.closest("section")!.hasAttribute("inert"), frame.closest(".ans-room")!.hasAttribute("inert")]).toEqual([true, true]);
+    await press(find("answers.chip.12")!);
+    expect(find("answer")!.querySelector("iframe.framed") === frame).toBe(true);
+
+    await press(find("answers.chip.15")!);
+    await until(() => find("answer.title")!.textContent === "Answer 15");
+    expect([find("answer")!.contains(frame), frame.isConnected]).toEqual([false, true]);
+    await press(find("answers.chip.15")!);
+    expect(find("answer.body")).toBeNull();
+    await press(find("answers.chip.12")!);
+    await until(() => find("answer.title")?.textContent === "Answer 12");
+    expect(find("answer")!.querySelector("iframe.framed") === frame).toBe(true);
+  } finally {
+    delete (window as { taji?: unknown }).taji;
+  }
 });

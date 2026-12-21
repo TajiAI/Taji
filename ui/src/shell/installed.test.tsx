@@ -4,7 +4,8 @@
 // its health hears why, and Restart mounts a new frame; on a phone's host it frames the row under the phone's frame key;
 // in a local plain browser no frame is made and the pane says where it runs. A written plugin's pane on the phone is the
 // stock table over its first own product, else a sentence naming its id. A pane marked page is one left bar page opening it. A changed row keeps its pane's frame shown while the
-// next loads unseen beside it, which replaces it once mounted and starts from the state the first pushed.
+// next loads unseen beside it, which replaces it once mounted and starts from the state the first pushed. Until its first frame has
+// drawn a pane shows a skeleton, then the step it is at; hidden, it keeps its frame, the fifth hidden dropping the first.
 import { registerDom, until } from "@taji/kit/test/dom";
 import { allowConsoleError } from "@taji/kit/test/quiet";
 import { afterEach, beforeEach, expect, test } from "bun:test";
@@ -19,7 +20,7 @@ const { createRoot } = await import("react-dom/client");
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { items } = await import("@taji/plugin");
 const { queryClient } = await import("@taji/plugin/window");
-const { boot, connect, holdFrames, pages, panes, register, useRegistry } = await import("@taji/plugin/host");
+const { boot, connect, holdFrames, pages, panes, PaneShown, register, useRegistry } = await import("@taji/plugin/host");
 const { forceWebGL } = await import("@taji/kit/art/gl");
 const { connect: wirePort } = await import("../../../packages/plugin/frame/channel");
 const { served } = await import("../../../packages/plugin/frame/boot");
@@ -28,6 +29,9 @@ const { API } = await import("../../../packages/plugin/frame/channel");
 const { install } = await import("../../mock/app/kernel");
 const { default: Installed, pageId, pageTip, pluginOf } = await import("./installed");
 const { default: Canvas } = await import("./Canvas");
+const { KEPT_MAX } = await import("./installed");
+const { STEP_MS } = await import("./NotBuilt");
+const { closeTopmost } = await import("../../../packages/plugin/ui/overlays");
 
 const OUTSIDER: PluginRow = {
   id: "outsider",
@@ -54,12 +58,14 @@ const grid = (kinds: string[]) => ({
 });
 const mock = () => window as unknown as { __tree: Record<string, unknown>; __push(event: string, data: unknown): void };
 
-function Page() {
+function Page({ maximized = false, under = false }) {
   useRegistry();
   return (
     <>
       <Installed />
-      <Canvas deskId="d" maximized={false} onMaximize={null} />
+      <PaneShown value={!under}>
+        <Canvas deskId="d" maximized={maximized} onMaximize={null} />
+      </PaneShown>
     </>
   );
 }
@@ -533,4 +539,120 @@ test("an installed page pane is a left bar page whose tip names its plugin by id
   await changed([]);
   await settle();
   expect([pages().some((one) => one.id === "outsider_2elevels"), pageTip("outsider_2elevels")]).toEqual([false, undefined]);
+});
+
+const loadingOf = (at: Element) => at.querySelector('[data-eid="framed.loading"]');
+
+test("until its first frame has drawn a pane shows a skeleton, after a second the step it is at, and both go in the commit that shows the frame", async () => {
+  await open(true);
+  await settle(() => pane()?.querySelector("iframe") !== null);
+  const began = Date.now();
+  const frame = pane().querySelector<HTMLIFrameElement>("iframe.framed")!;
+  const seen = () => [loadingOf(pane()) !== null, frame.classList.contains("framed-next"), frame.hasAttribute("inert")];
+  expect(seen()).toEqual([true, true, true]);
+  expect(loadingOf(pane())!.querySelector(".skel-art i")).not.toBeNull();
+  const line = () => loadingOf(pane())?.querySelector('[role="status"]')?.textContent;
+  expect(line()).toBe("");
+  // No hello yet.
+  await until(() => line() !== "");
+  expect(line()).toBe("Starting");
+  expect(Date.now() - began).toBeGreaterThanOrEqual(STEP_MS - 50);
+
+  let port!: MessagePort;
+  Object.defineProperty(frame, "contentWindow", { value: { postMessage: (_m: unknown, _t: unknown, ports: MessagePort[]) => (port = ports[0]!) } });
+  await act(async () => frame.dispatchEvent(new Event("load")));
+  const draw = Promise.withResolvers<void>();
+  const toHost = wirePort(port, { mount: () => draw.promise, props: () => {}, ping: () => {} });
+  fakes.push(toHost);
+  await act(async () => void (await toHost.call("hello", { api: API, offer: { id: "outsider", panes: ["outsider.levels"], items: [] } })));
+  expect([line(), ...seen()]).toEqual(["Loading data", true, true, true]);
+
+  const commits: boolean[][] = [];
+  const watching = new MutationObserver(() => void commits.push(seen()));
+  watching.observe(pane(), { subtree: true, childList: true, attributes: true });
+  draw.resolve();
+  await until(() => loadingOf(pane()) === null);
+  watching.disconnect();
+  expect(commits).toEqual([[false, false, false]]);
+  expect(pane().querySelector("iframe.framed") === frame).toBe(true);
+});
+
+/** The layout of `ids`, each an Outsider pane, tabbed in one stack with `active` shown. */
+const tabs = (ids: number[], active: number) => ({
+  ...grid(ids.map(() => "outsider.levels")),
+  layout: { kind: "tree", value: { focused: active, root: { stack: { panes: ids, active } } } },
+});
+const paneAt = (id: number) => document.querySelector(`[data-pane-id="${id}"]`);
+const frameAt = (id: number) => paneAt(id)?.querySelector<HTMLIFrameElement>("iframe.framed") ?? null;
+async function layout(next: unknown) {
+  mock().__tree["desk/d/layout"] = next;
+  await act(async () => mock().__push("changed", { path: "desk/d/layout" }));
+}
+const page = (props: { maximized?: boolean; under?: boolean }) => act(async () => root!.render(<QueryClientProvider client={queryClient}><Page {...props} /></QueryClientProvider>));
+
+test("a pane hidden by a tab, a page or a maximized neighbour keeps its frame, told it is hidden, and shows that same element again", async () => {
+  await open(true, [OUTSIDER], undefined, { "desk/d/layout": tabs([1, 2], 1) });
+  await settle(() => frameAt(1) !== null);
+  // A tab never shown mounts no frame.
+  expect(frameAt(2)).toBeNull();
+  const frame = frameAt(1)!;
+  let port!: MessagePort;
+  Object.defineProperty(frame, "contentWindow", { value: { postMessage: (_m: unknown, _t: unknown, ports: MessagePort[]) => (port = ports[0]!) } });
+  await act(async () => frame.dispatchEvent(new Event("load")));
+  const told: boolean[] = [];
+  const note = (props: { hidden?: boolean }) => void told.push(props.hidden === true);
+  const toHost = wirePort(port, { mount: (_region: string, _id: string, props: object) => note(props), props: note, ping: () => {}, closeTopmost: () => {} });
+  fakes.push(toHost);
+  await act(async () => void (await toHost.call("hello", { api: API, offer: { id: "outsider", panes: ["outsider.levels"], items: [] } })));
+  await until(() => told.length > 0 && loadingOf(paneAt(1)!) === null);
+  await act(async () => void (await toHost.call("overlay", 1)));
+  expect([told.at(-1), closeTopmost()]).toEqual([false, true]);
+
+  const hides = async () => {
+    expect(frameAt(1) === frame).toBe(true);
+    await until(() => told.at(-1) === true);
+    // Unseen, its overlay takes no Esc.
+    expect(closeTopmost()).toBe(false);
+  };
+  const shows = async () => {
+    await until(() => told.at(-1) === false);
+    expect([frameAt(1) === frame, paneAt(1)!.hasAttribute("inert"), loadingOf(paneAt(1)!) === null]).toEqual([true, false, true]);
+  };
+  await layout(tabs([1, 2], 2));
+  await settle(() => frameAt(2) !== null);
+  await hides();
+  await layout(tabs([1, 2], 1));
+  await shows();
+  await page({ under: true });
+  await hides();
+  await page({});
+  await shows();
+  const beside = grid(["outsider.levels", "outsider.levels"]);
+  await layout({ ...beside, layout: { ...beside.layout, value: { ...beside.layout.value, focused: 2 } } });
+  await settle(() => paneAt(2)?.getAttribute("data-active") === "true");
+  await page({ maximized: true });
+  await hides();
+  await page({});
+  await shows();
+});
+
+test("at most four hidden panes keep their frame: the fifth hidden drops the one hidden longest, which mounts a new one when shown", async () => {
+  const ids = [1, 2, 3, 4, 5, 6];
+  await open(true, [OUTSIDER], undefined, { "desk/d/layout": tabs(ids, 1) });
+  const first = new Map<number, HTMLIFrameElement>();
+  for (const id of ids) {
+    await layout(tabs(ids, id));
+    await settle(() => frameAt(id) !== null);
+    first.set(id, frameAt(id)!);
+    if (id === KEPT_MAX + 1) expect(ids.filter((one) => frameAt(one) !== null)).toEqual([1, 2, 3, 4, 5]);
+  }
+  expect(ids.filter((id) => frameAt(id) !== null)).toEqual([2, 3, 4, 5, 6]);
+  await layout(tabs(ids, 2));
+  await settle(() => !paneAt(2)!.hasAttribute("inert"));
+  expect(frameAt(2) === first.get(2)).toBe(true);
+  await layout(tabs(ids, 1));
+  await settle(() => frameAt(1) !== null);
+  expect(frameAt(1) === first.get(1)).toBe(false);
+  // 3 has been hidden the longest now.
+  expect(ids.filter((id) => frameAt(id) !== null)).toEqual([1, 2, 4, 5, 6]);
 });

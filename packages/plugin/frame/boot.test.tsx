@@ -1,17 +1,19 @@
 // `frame(loader)`: the port is connected before the loader runs, so a module that fails to load leaves a frame that
 // still answers the host, having said no `hello`, and the fault is reported instead, marked `render`. A body that throws, and an unhandled
 // rejection, are reported once per message too, the body's marked `render` once nothing of it is drawn. The frame takes the pane's declared state at boot, and `mount` answers once drawn.
+// A body reads `usePaneShown` false while the host says the pane is hidden.
 import { afterAll, expect, test } from "bun:test";
 import type { Plugin } from "../plugin";
 import { registerDom, until } from "@taji/kit/test/dom";
 
 registerDom();
-const { act } = await import("react");
+const { act, useState } = await import("react");
 const { frame } = await import("./boot");
 const { connect } = await import("./channel");
 const { setTransport } = await import("../state/transport");
 const { usePaneState } = await import("../state/paneState");
 const { useNode } = await import("../state/store");
+const { usePaneShown } = await import("../ui/shown");
 const { RENDERED_WAIT_MS } = await import("./boot");
 
 afterAll(() => setTransport(null));
@@ -112,6 +114,25 @@ test("a host serving no state still mounts", async () => {
     console.warn = real;
   }
   expect(document.getElementById("root")!.textContent).toBe("shown");
+  host.close();
+});
+
+test("a body told it is hidden reads usePaneShown false, is not handed the prop, and keeps its own state", async () => {
+  const Shown = (props: object) => {
+    const [first] = useState(() => mounts++);
+    return <p>{[usePaneShown(), Object.keys(props).join(), first].join(" ")}</p>;
+  };
+  let mounts = 0;
+  const { host } = await up({ id: "s6", panes: [{ kind: "shown", Body: Shown }] } as unknown as Plugin, holding(null).serve);
+  const text = () => document.getElementById("root")!.textContent;
+  await mounted(host, "shown");
+  expect(text()).toBe("true  0");
+  void host.call("props", { chart: null, hidden: true });
+  await until(() => text() !== "true  0");
+  expect(text()).toBe("false chart 0");
+  void host.call("props", { chart: null });
+  await until(() => text() !== "false chart 0");
+  expect(text()).toBe("true chart 0");
   host.close();
 });
 

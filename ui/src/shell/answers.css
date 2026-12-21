@@ -1,6 +1,6 @@
 /* The answers (Answers.tsx). On the window one rectangle over the canvas, placed as the grid places the popup: the strip
    of chips at its top left, ending short of a chart's price axis under the rectangle's right edge, the shown answer's
-   frame under it on the popup's Taji glass. Its empty room takes no press,
+   frame under it on the popup's Taji glass, a hidden framed answer's under that, inert. Its empty room takes no press,
    so the desk under a collapsed frame stays live. */
 .ans{z-index:21;display:flex;flex-direction:column;gap:var(--sp-6);margin:calc(var(--frame-gap) / -2);pointer-events:none}
 .ans>*{pointer-events:auto}
@@ -15,6 +15,7 @@
 .ans-glass{position:absolute;inset:0}
 /* The frame lies on its glass, as the popup's pane does: no ground, no head or body fill; its head holds Keep. */
 .ans-frame{position:absolute;inset:0;--pane-head:40px;background:none;border-radius:var(--r-glass-dialog)}
+.ans-frame[inert]{visibility:hidden}
 .ans-frame>:is(.pane-head,.pane-body){background:none}
 .ans-frame>.pane-head{padding:0 var(--sp-6) 0 var(--sp-12);cursor:grab}
 .ans-frame>.pane-body{top:var(--pane-head)}
