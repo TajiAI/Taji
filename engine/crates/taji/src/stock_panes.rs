@@ -1,5 +1,5 @@
-//! The stock pane kinds `taji.table`, `taji.card`, `taji.profile` and
-//! `taji.levels`, `[[ui.panes]]` rows of
+//! The stock pane kinds `taji.table`, `taji.card`, `taji.profile`,
+//! `taji.levels` and `taji.view`, `[[ui.panes]]` rows of
 //! the kernel plugin `taji` (`sessions.toml`) whose window half is compiled
 //! in (`plugins/stock/ui`), and the core kind `calendar`'s props. A pane
 //! holds its props whole: [`check`] is the
@@ -8,6 +8,8 @@
 //! for a pane (View8) is [`title`]'s, what a docked one keeps current
 //! is [`kept`]'s, what a desk keeps current is [`named`]'s, and the product
 //! a table or card reads, which judges its state and `origin`, is [`product`]'s.
+//! A `taji.view` is a tree of parts as data, no expression in it: each figure
+//! names a product's column, and [`view_readiness`] judges each node.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -15,12 +17,14 @@ use std::path::Path;
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use taji_brokerage::Subject;
 use taji_pane_layout::{ColumnRef, Desk, KindPane, PaneKindRecord, PaneLayout};
 use taji_plugin::Manifest;
 use taji_types::DeskId;
 
 use crate::badge::Signal;
 use crate::desks_dir::{STUDIES, TABLES};
+use crate::plugin::readiness::{self, NeedPlan, World};
 use crate::study::runs::Kept;
 
 /// The table's kind.
@@ -31,6 +35,8 @@ pub const CARD: &str = "taji.card";
 pub const PROFILE: &str = "taji.profile";
 /// The levels list's kind.
 pub const LEVELS: &str = "taji.levels";
+/// The view's kind.
+pub const VIEW: &str = "taji.view";
 /// The core calendar's kind.
 pub const CALENDAR: &str = "calendar";
 
@@ -354,6 +360,911 @@ pub struct IndicatorCard {
     pub title: Option<String>,
 }
 
+/// A `taji.view` pane's props: a tree of parts over kernel reads.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ViewProps {
+    /// The head's words; the kind's label when unset.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Each named value a control sets, by name: a lowercase letter or `_`, then those and digits.
+    #[serde(default)]
+    pub params: BTreeMap<String, ViewParam>,
+    pub root: ViewNode,
+}
+
+/// A named value: a word of a read spells it `$<name>`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ViewParam {
+    /// A `slider`'s, which needs both bounds, or a `number_input`'s.
+    Number {
+        default: f64,
+        #[serde(default)]
+        min: Option<f64>,
+        #[serde(default)]
+        max: Option<f64>,
+        /// Above zero.
+        #[serde(default)]
+        step: Option<f64>,
+    },
+    /// A `segmented`'s.
+    Select {
+        /// One of the options' values.
+        default: String,
+        #[schemars(length(min = 1))]
+        options: Vec<ViewOption>,
+    },
+    /// A `switch`'s: `true` or `false` in a word.
+    Toggle { default: bool },
+}
+
+/// One choice of a `select` param.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ViewOption {
+    pub value: String,
+    /// What the control shows; the value when unset.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+/// One part of a view.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ViewNode {
+    /// Its children in a line.
+    Stack {
+        #[serde(default)]
+        dir: StackDir,
+        children: Vec<ViewNode>,
+    },
+    /// Its children in columns.
+    Grid {
+        /// As many as fit when unset.
+        #[serde(default)]
+        #[schemars(range(min = 1, max = 12))]
+        columns: Option<u8>,
+        children: Vec<ViewNode>,
+    },
+    /// Its children on a card.
+    Card {
+        #[serde(default)]
+        title: Option<String>,
+        children: Vec<ViewNode>,
+        /// What a press does.
+        #[serde(default)]
+        action: Option<ViewAction>,
+    },
+    /// Its children under a heading.
+    Section {
+        title: String,
+        children: Vec<ViewNode>,
+    },
+    /// Sets a `number` param that has both bounds.
+    Slider {
+        param: String,
+        /// The param's name when unset.
+        #[serde(default)]
+        label: Option<String>,
+    },
+    /// Sets a `number` param.
+    NumberInput {
+        param: String,
+        /// The param's name when unset.
+        #[serde(default)]
+        label: Option<String>,
+    },
+    /// Sets a `select` param.
+    Segmented {
+        param: String,
+        /// The param's name when unset.
+        #[serde(default)]
+        label: Option<String>,
+    },
+    /// Sets a `toggle` param.
+    Switch {
+        param: String,
+        /// The param's name when unset.
+        #[serde(default)]
+        label: Option<String>,
+    },
+    /// A labelled figure.
+    Stat {
+        label: String,
+        value: ViewBinding,
+        /// How it prints; by the column's unit when unset.
+        #[serde(default)]
+        format: Option<Format>,
+        /// A signed figure beside it.
+        #[serde(default)]
+        delta: Option<ViewBinding>,
+        #[serde(default)]
+        delta_format: Option<Format>,
+        /// What a press does.
+        #[serde(default)]
+        action: Option<ViewAction>,
+    },
+    /// A bare figure that flashes as it moves.
+    Tick {
+        value: ViewBinding,
+        /// How it prints; by the column's unit when unset.
+        #[serde(default)]
+        format: Option<Format>,
+        /// What a press does.
+        #[serde(default)]
+        action: Option<ViewAction>,
+    },
+    /// A product's rows.
+    Table {
+        source: ProductRead,
+        /// Drawn in order; empty, every served column in its order.
+        #[serde(default)]
+        columns: Vec<TableColumn>,
+        /// The order rows are drawn in; `null`, as served.
+        #[serde(default)]
+        sort: Option<Sort>,
+    },
+    /// A spread's profit and loss by price.
+    Payoff {
+        /// `options/payoff`, `GET /read/options/payoff` with these words.
+        source: ProductRead,
+    },
+    /// Implied volatility by strike, a line an expiry.
+    Smile {
+        /// `options/surface`, `GET /read/options/surface` with these words.
+        source: ProductRead,
+    },
+    /// Implied volatility by strike and expiry.
+    Surface {
+        /// `options/surface`, `GET /read/options/surface` with these words.
+        source: ProductRead,
+    },
+    /// Columns drawn as lines over a product's rows, as served.
+    Paths {
+        source: ProductRead,
+        #[schemars(length(min = 1))]
+        columns: Vec<TableColumn>,
+    },
+    /// One column's values over a product's rows, counted in bins.
+    Histogram { source: ProductRead, column: String },
+    /// A product's latest row as bars by price, as a `taji.profile` pane draws it.
+    Profile {
+        /// A product whose latest row holds a `price` list, ascending, beside list columns.
+        source: ProductRead,
+        /// One or two list columns: the first drawn left of the price axis, the second right.
+        #[schemars(length(min = 1, max = 2))]
+        columns: Vec<String>,
+        #[serde(default)]
+        marks: Option<Marks>,
+        #[serde(default)]
+        line: Option<ProfileLine>,
+    },
+    /// Named prices and their distance from `price`.
+    Levels {
+        price: ViewBinding,
+        #[schemars(length(min = 1, max = 12))]
+        levels: Vec<ViewLevel>,
+    },
+    /// `template` once a row of a product.
+    Repeat {
+        source: ProductRead,
+        /// Its bindings that name no product read the row.
+        template: Box<ViewNode>,
+    },
+}
+
+/// Which way a `stack` runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StackDir {
+    #[default]
+    Column,
+    Row,
+}
+
+/// One figure: a column of a product's latest row, or of the row the enclosing `repeat` is at.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ViewBinding {
+    /// Its word, `bars` or `<plugin>.<name>`; the `repeat`'s row when unset.
+    #[serde(default)]
+    pub product: Option<String>,
+    /// Its query words, `symbols` among them; `$<param>` in one is that param's value.
+    #[serde(default)]
+    pub words: BTreeMap<String, String>,
+    /// The served column's name.
+    pub column: String,
+}
+
+/// One named price of a view's `levels`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ViewLevel {
+    pub label: String,
+    pub tone: Tone,
+    pub value: ViewBinding,
+}
+
+/// What a press does. None sends a message or an order: `ask_draft` and
+/// `stage_draft` leave a draft for the person to send.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ViewAction {
+    /// Sets a param.
+    SetParam {
+        param: String,
+        /// One the param takes.
+        value: ParamValue,
+    },
+    /// Moves the chart to a symbol.
+    SetSymbol { symbol: ViewSymbol },
+    /// Fills the agent's composer.
+    AskDraft { text: String },
+    /// Fills the ticket.
+    StageDraft {
+        symbol: ViewSymbol,
+        side: ViewSide,
+        /// A decimal above zero, or `$<param>` of a `number` param.
+        #[serde(default)]
+        qty: Option<String>,
+        /// The entry price, a decimal above zero, or `$<param>` of a `number` param.
+        #[serde(default)]
+        price: Option<String>,
+    },
+}
+
+/// A param's value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ParamValue {
+    Toggle(bool),
+    Number(f64),
+    Select(String),
+}
+
+/// The symbol an action names.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ViewSymbol {
+    /// An item, `equity:SPY`, or `$<param>` of a `select` param.
+    Item(String),
+    /// The item in a column of the enclosing `repeat`'s row.
+    Row(RowColumn),
+}
+
+/// A column of the enclosing `repeat`'s row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RowColumn {
+    pub column: String,
+}
+
+/// A staged draft's side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewSide {
+    Buy,
+    Sell,
+}
+
+/// The `/read/` roots no view binds: `DENIED_ROOTS` of
+/// `packages/plugin/frame/floor.ts`, which a test holds this to.
+const DENIED_ROOTS: [&str; 17] = [
+    "agent",
+    "approvals",
+    "strategies",
+    "busy",
+    "channels",
+    "desk",
+    "desks",
+    "events",
+    "flows",
+    "link",
+    "plugins",
+    "recorder",
+    "remote",
+    "reports",
+    "trading",
+    "ui",
+    "voice",
+];
+/// The `/read/` route a `payoff` draws.
+const PAYOFF_READ: &str = "options/payoff";
+/// The `/read/` route a `smile` and a `surface` draw.
+const SURFACE_READ: &str = "options/surface";
+
+/// One read a view's node makes: a product, its words and the columns drawn.
+struct ViewRead<'a> {
+    product: &'a str,
+    words: &'a BTreeMap<String, String>,
+    columns: Vec<&'a str>,
+}
+
+/// A node with where it sits and the read of the `repeat` it is in.
+struct Placed<'a> {
+    /// `root`, `root.children[1]`, `root.children[1].template`.
+    id: String,
+    node: &'a ViewNode,
+    row: Option<&'a ProductRead>,
+}
+
+impl ViewProps {
+    /// Every node, each before its children.
+    fn nodes(&self) -> Vec<Placed<'_>> {
+        fn walk<'a>(
+            id: String,
+            node: &'a ViewNode,
+            row: Option<&'a ProductRead>,
+            out: &mut Vec<Placed<'a>>,
+        ) {
+            out.push(Placed {
+                id: id.clone(),
+                node,
+                row,
+            });
+            match node {
+                ViewNode::Stack { children, .. }
+                | ViewNode::Grid { children, .. }
+                | ViewNode::Card { children, .. }
+                | ViewNode::Section { children, .. } => {
+                    for (i, child) in children.iter().enumerate() {
+                        walk(format!("{id}.children[{i}]"), child, row, out);
+                    }
+                }
+                ViewNode::Repeat { source, template } => {
+                    walk(format!("{id}.template"), template, Some(source), out);
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk("root".to_owned(), &self.root, None, &mut out);
+        out
+    }
+
+    /// Why these props, which fit the schema, are no view: the first fault, at its place.
+    fn sound(&self) -> Result<(), String> {
+        for (name, param) in &self.params {
+            param
+                .sound(name)
+                .map_err(|why| format!("params.{name}: {why}"))?;
+        }
+        if let Some(title) = &self.title {
+            plain(title).map_err(|why| format!("title: {why}"))?;
+        }
+        for placed in self.nodes() {
+            self.node(&placed)
+                .map_err(|why| format!("{}: {why}", placed.id))?;
+        }
+        Ok(())
+    }
+
+    fn node(&self, placed: &Placed<'_>) -> Result<(), String> {
+        let node = placed.node;
+        for text in node.texts() {
+            plain(text)?;
+        }
+        for read in placed.reads()? {
+            let drawn = match node {
+                ViewNode::Payoff { .. } => Some(PAYOFF_READ),
+                ViewNode::Smile { .. } | ViewNode::Surface { .. } => Some(SURFACE_READ),
+                _ => None,
+            };
+            admitted(read.product, drawn)?;
+            for (word, value) in read.words {
+                self.substituted(value)
+                    .map_err(|why| format!("words.{word}: {why}"))?;
+            }
+        }
+        let count = |what: &str, n: usize, most: usize| match n {
+            0 => Err(format!("{what} names none")),
+            n if n > most => Err(format!("{what} takes at most {most}")),
+            _ => Ok(()),
+        };
+        match node {
+            ViewNode::Grid {
+                columns: Some(columns),
+                ..
+            } => count("columns", usize::from(*columns), 12)?,
+            ViewNode::Paths { columns, .. } => count("columns", columns.len(), usize::MAX)?,
+            ViewNode::Profile { columns, .. } => count("columns", columns.len(), 2)?,
+            ViewNode::Levels { levels, .. } => count("levels", levels.len(), 12)?,
+            ViewNode::Slider { param, .. } => match self.param(param)? {
+                ViewParam::Number {
+                    min: Some(_),
+                    max: Some(_),
+                    ..
+                } => {}
+                _ => {
+                    return Err(format!(
+                        "a slider sets a number with min and max, not {param}"
+                    ));
+                }
+            },
+            ViewNode::NumberInput { param, .. } => self.number(param)?,
+            ViewNode::Segmented { param, .. } => match self.param(param)? {
+                ViewParam::Select { .. } => {}
+                _ => return Err(format!("{param} is no select param")),
+            },
+            ViewNode::Switch { param, .. } => match self.param(param)? {
+                ViewParam::Toggle { .. } => {}
+                _ => return Err(format!("{param} is no toggle param")),
+            },
+            _ => {}
+        }
+        match node.action() {
+            Some(action) => {
+                (self.action(action, placed.row.is_some())).map_err(|why| format!("action: {why}"))
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn param(&self, name: &str) -> Result<&ViewParam, String> {
+        (self.params.get(name)).ok_or_else(|| format!("no param {name}"))
+    }
+
+    fn number(&self, name: &str) -> Result<(), String> {
+        match self.param(name)? {
+            ViewParam::Number { .. } => Ok(()),
+            _ => Err(format!("{name} is no number param")),
+        }
+    }
+
+    fn action(&self, action: &ViewAction, repeated: bool) -> Result<(), String> {
+        let symbol = |symbol: &ViewSymbol| match symbol {
+            ViewSymbol::Row(_) if repeated => Ok(()),
+            ViewSymbol::Row(_) => Err("symbol: a column is a repeat's row's".to_owned()),
+            ViewSymbol::Item(item) => match item.strip_prefix('$') {
+                Some(name) => match self.param(name)? {
+                    ViewParam::Select { options, .. } => {
+                        (options.iter()).try_for_each(|option| item_of(&option.value))
+                    }
+                    _ => Err(format!("{name} is no select param")),
+                },
+                None => item_of(item),
+            },
+        };
+        let amount = |what: &str, said: &Option<String>| match said.as_deref() {
+            None => Ok(()),
+            Some(said) => match said.strip_prefix('$') {
+                Some(name) => self.number(name),
+                None => match said.parse::<rust_decimal::Decimal>() {
+                    Ok(n) if n > rust_decimal::Decimal::ZERO => Ok(()),
+                    _ => Err(format!("{what} is a decimal above zero or a $param")),
+                },
+            },
+        };
+        match action {
+            ViewAction::SetParam { param, value } => self.param(param)?.takes(value),
+            ViewAction::SetSymbol { symbol: of } => symbol(of),
+            ViewAction::AskDraft { text } if text.trim().is_empty() => {
+                Err("ask_draft has no text".to_owned())
+            }
+            ViewAction::AskDraft { text } => plain(text),
+            ViewAction::StageDraft {
+                symbol: of,
+                qty,
+                price,
+                ..
+            } => {
+                symbol(of)?;
+                amount("qty", qty)?;
+                amount("price", price)
+            }
+        }
+    }
+
+    /// `word` as sent before any control moves: each `$<param>` its default.
+    ///
+    /// # Errors
+    /// A `$<name>` no param declares, or an expression.
+    fn substituted(&self, word: &str) -> Result<String, String> {
+        no_expression(word)?;
+        let mut out = String::new();
+        let mut rest = word;
+        while let Some((before, name, after)) = reference(rest) {
+            out.push_str(before);
+            out.push_str(&self.param(name)?.word());
+            rest = after;
+        }
+        out.push_str(rest);
+        Ok(out)
+    }
+
+    /// The symbol `words` read, its params at their defaults; a list's first.
+    fn symbol(&self, words: &BTreeMap<String, String>) -> Option<Subject> {
+        let symbols = self.substituted(words.get("symbols")?).ok()?;
+        (symbols.parse().ok()).or_else(|| symbols.split(',').next()?.parse().ok())
+    }
+}
+
+impl ViewParam {
+    fn sound(&self, name: &str) -> Result<(), String> {
+        if !matches!(reference(&format!("${name}")), Some(("", whole, "")) if whole == name) {
+            return Err("a name is lowercase letters, digits and _, no digit first".into());
+        }
+        match self {
+            Self::Number {
+                default,
+                min,
+                max,
+                step,
+            } => {
+                if matches!((min, max), (Some(min), Some(max)) if min >= max) {
+                    return Err("min is below max".into());
+                }
+                if step.is_some_and(|step| step <= 0.0) {
+                    return Err("step is above zero".into());
+                }
+                self.takes(&ParamValue::Number(*default))
+            }
+            Self::Select { default, options } => {
+                for (i, option) in options.iter().enumerate() {
+                    no_expression(&option.value)?;
+                    if let Some(label) = &option.label {
+                        plain(label)?;
+                    }
+                    if options[..i].iter().any(|other| other.value == option.value) {
+                        return Err(format!("{} is an option twice", option.value));
+                    }
+                }
+                self.takes(&ParamValue::Select(default.clone()))
+            }
+            Self::Toggle { .. } => Ok(()),
+        }
+    }
+
+    fn takes(&self, value: &ParamValue) -> Result<(), String> {
+        match (self, value) {
+            (Self::Toggle { .. }, ParamValue::Toggle(_)) => Ok(()),
+            (Self::Number { min, max, .. }, ParamValue::Number(n)) => {
+                if min.is_some_and(|min| *n < min) || max.is_some_and(|max| *n > max) {
+                    Err(format!("{n} is outside min and max"))
+                } else {
+                    Ok(())
+                }
+            }
+            (Self::Select { options, .. }, ParamValue::Select(value)) => {
+                if options.iter().any(|option| option.value == *value) {
+                    Ok(())
+                } else {
+                    Err(format!("{value} is none of the options"))
+                }
+            }
+            _ => Err("the value is not of the param's type".into()),
+        }
+    }
+
+    /// Its default as a word of a read.
+    fn word(&self) -> String {
+        match self {
+            Self::Number { default, .. } => default.to_string(),
+            Self::Select { default, .. } => default.clone(),
+            Self::Toggle { default } => default.to_string(),
+        }
+    }
+}
+
+impl ViewNode {
+    fn action(&self) -> Option<&ViewAction> {
+        match self {
+            Self::Card { action, .. } | Self::Stat { action, .. } | Self::Tick { action, .. } => {
+                action.as_ref()
+            }
+            _ => None,
+        }
+    }
+
+    /// The words it prints.
+    fn texts(&self) -> Vec<&str> {
+        fn labels(columns: &[TableColumn]) -> impl Iterator<Item = &str> {
+            columns.iter().filter_map(|column| column.label.as_deref())
+        }
+        match self {
+            Self::Card { title, .. } => title.as_deref().into_iter().collect(),
+            Self::Section { title, .. } => vec![title],
+            Self::Slider { label, .. }
+            | Self::NumberInput { label, .. }
+            | Self::Segmented { label, .. }
+            | Self::Switch { label, .. } => label.as_deref().into_iter().collect(),
+            Self::Stat { label, .. } => vec![label],
+            Self::Table { columns, .. } | Self::Paths { columns, .. } => labels(columns).collect(),
+            Self::Profile {
+                marks: Some(marks), ..
+            } => labels(&marks.columns)
+                .chain(marks.foot.iter().filter_map(|foot| foot.label.as_deref()))
+                .chain(
+                    marks
+                        .aside
+                        .iter()
+                        .filter_map(|aside| aside.label.as_deref()),
+                )
+                .collect(),
+            Self::Levels { levels, .. } => {
+                levels.iter().map(|level| level.label.as_str()).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+impl<'a> Placed<'a> {
+    /// Its own reads, a `repeat`'s without its template's.
+    ///
+    /// # Errors
+    /// A binding that names no product outside a `repeat`, or gives the row words.
+    fn reads(&self) -> Result<Vec<ViewRead<'a>>, String> {
+        fn of<'a>(source: &'a ProductRead, columns: Vec<&'a str>) -> ViewRead<'a> {
+            ViewRead {
+                product: &source.product,
+                words: &source.words,
+                columns,
+            }
+        }
+        fn names(columns: &[TableColumn]) -> impl Iterator<Item = &str> {
+            columns.iter().map(|column| column.column.as_str())
+        }
+        let bound = |binding: &'a ViewBinding| match (&binding.product, self.row) {
+            (Some(product), _) => Ok(ViewRead {
+                product,
+                words: &binding.words,
+                columns: vec![&binding.column],
+            }),
+            (None, Some(row)) if binding.words.is_empty() => Ok(of(row, vec![&binding.column])),
+            (None, Some(_)) => Err(format!("{}: a repeat's row takes no words", binding.column)),
+            (None, None) => Err(format!(
+                "{} names no product and is in no repeat",
+                binding.column
+            )),
+        };
+        let mut reads = match self.node {
+            ViewNode::Stack { .. }
+            | ViewNode::Grid { .. }
+            | ViewNode::Card { .. }
+            | ViewNode::Section { .. }
+            | ViewNode::Slider { .. }
+            | ViewNode::NumberInput { .. }
+            | ViewNode::Segmented { .. }
+            | ViewNode::Switch { .. } => Vec::new(),
+            ViewNode::Stat { value, delta, .. } => (std::iter::once(value).chain(delta))
+                .map(bound)
+                .collect::<Result<_, _>>()?,
+            ViewNode::Tick { value, .. } => vec![bound(value)?],
+            ViewNode::Table {
+                source,
+                columns,
+                sort,
+            } => vec![of(
+                source,
+                names(columns)
+                    .chain(sort.iter().map(|sort| sort.column.as_str()))
+                    .collect(),
+            )],
+            ViewNode::Payoff { source }
+            | ViewNode::Smile { source }
+            | ViewNode::Surface { source }
+            | ViewNode::Repeat { source, .. } => vec![of(source, Vec::new())],
+            ViewNode::Paths { source, columns } => vec![of(source, names(columns).collect())],
+            ViewNode::Histogram { source, column } => vec![of(source, vec![column])],
+            ViewNode::Profile {
+                source,
+                columns,
+                marks,
+                line,
+            } => {
+                let mut reads = vec![of(source, columns.iter().map(String::as_str).collect())];
+                reads.extend(marks.iter().map(|marks| {
+                    ViewRead {
+                        product: &marks.product,
+                        words: &marks.words,
+                        columns: names(&marks.columns)
+                            .chain(marks.foot.iter().map(|foot| foot.column.as_str()))
+                            .chain(marks.aside.iter().map(|aside| aside.column.as_str()))
+                            .collect(),
+                    }
+                }));
+                reads.extend(line.iter().map(|line| ViewRead {
+                    product: &line.product,
+                    words: &line.words,
+                    columns: vec![&line.column],
+                }));
+                reads
+            }
+            ViewNode::Levels { price, levels } => std::iter::once(price)
+                .chain(levels.iter().map(|level| &level.value))
+                .map(bound)
+                .collect::<Result<_, _>>()?,
+        };
+        if let Some(
+            ViewAction::SetSymbol {
+                symbol: ViewSymbol::Row(of_row),
+            }
+            | ViewAction::StageDraft {
+                symbol: ViewSymbol::Row(of_row),
+                ..
+            },
+        ) = self.node.action()
+            && let Some(row) = self.row
+        {
+            reads.push(of(row, vec![&of_row.column]));
+        }
+        Ok(reads)
+    }
+}
+
+/// `product` as a view may bind it: no [`DENIED_ROOTS`] root, then `drawn`,
+/// the `/read/` route its node draws, else a `GET /get/<product>` word.
+fn admitted(product: &str, drawn: Option<&str>) -> Result<(), String> {
+    let root = product.split('/').next().unwrap_or_default();
+    if DENIED_ROOTS.contains(&root) {
+        return Err(format!("a view may not read {root}"));
+    }
+    if let Some(route) = drawn {
+        return if product == route {
+            Ok(())
+        } else {
+            Err(format!("it draws {route}, not {product}"))
+        };
+    }
+    let word = |part: &str| {
+        !part.is_empty()
+            && (part.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    if product.split('.').all(word) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{product} is no product: a core word or <plugin>.<name>"
+        ))
+    }
+}
+
+/// The first `$<name>` in `text`, with what is before and after it; a `$`
+/// before no lowercase word (`index:$SPX`) is literal.
+fn reference(text: &str) -> Option<(&str, &str, &str)> {
+    text.match_indices('$').find_map(|(at, _)| {
+        let after = &text[at + 1..];
+        let end = after
+            .bytes()
+            .take_while(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+            .count();
+        let (name, rest) = after.split_at(end);
+        (name.starts_with(|c: char| !c.is_ascii_digit())).then_some((&text[..at], name, rest))
+    })
+}
+
+/// A template's braces are refused: a word takes `$<param>` and nothing is computed.
+fn no_expression(text: &str) -> Result<(), String> {
+    if text.contains("${") || text.contains("{{") {
+        return Err(format!("{text}: a view holds no expression"));
+    }
+    Ok(())
+}
+
+/// Printed text: no markup, no expression and no param.
+fn plain(text: &str) -> Result<(), String> {
+    no_expression(text)?;
+    let tag = |at: usize| {
+        text[at + 1..]
+            .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
+    };
+    if text.match_indices('<').any(|(at, _)| tag(at)) {
+        return Err(format!("{text}: text holds no markup"));
+    }
+    match reference(text) {
+        Some((_, name, _)) => Err(format!("{text}: text takes no ${name}")),
+        None => Ok(()),
+    }
+}
+
+/// Whether `item` is one, as `equity:SPY`.
+fn item_of(item: &str) -> Result<(), String> {
+    (item.parse::<Subject>().map(|_| ())).map_err(|_| format!("{item} is no item, as equity:SPY"))
+}
+
+/// How far one node of a view can be drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeStatus {
+    Ready,
+    /// A need no linked, on provider serves.
+    MissingData,
+    /// A product or column nobody holds.
+    NotBuilt,
+}
+
+/// One node of a view as [`view_readiness`] judges it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NodeReadiness {
+    /// `root`, `root.children[1]`, `root.children[1].template`.
+    pub node_id: String,
+    pub status: NodeStatus,
+    /// `Ready: bars from Yahoo`, `Needs order book on equities: link Schwab`,
+    /// `Not built: no product acme.flow`.
+    pub detail: String,
+    /// The products it reads, each once; none, a layout part or a control.
+    pub products: Vec<String>,
+    /// Each need they come to.
+    pub needs: Vec<NeedPlan>,
+}
+
+/// Each node of `props`, props [`check`] takes, judged on what it reads of
+/// `world` with every param at its default, on the class of its `symbols`.
+#[must_use]
+pub fn view_readiness(props: &ViewProps, world: &World) -> Vec<NodeReadiness> {
+    (props.nodes().into_iter())
+        .map(|placed| {
+            let (mut products, mut needs, mut gone) = (Vec::new(), Vec::new(), Vec::new());
+            for read in placed.reads().unwrap_or_default() {
+                if !products.iter().any(|product| product == read.product) {
+                    products.push(read.product.to_owned());
+                }
+                match read.plans(props, world) {
+                    Ok(plans) => {
+                        for plan in plans {
+                            if !needs.contains(&plan) {
+                                needs.push(plan);
+                            }
+                        }
+                    }
+                    Err(why) if gone.contains(&why) => {}
+                    Err(why) => gone.push(why),
+                }
+            }
+            let short = needs.iter().any(|plan: &NeedPlan| plan.asks.is_empty());
+            let (status, detail) = if !gone.is_empty() {
+                (NodeStatus::NotBuilt, gone.join("; "))
+            } else if short {
+                (NodeStatus::MissingData, world.sentence(&needs))
+            } else {
+                (NodeStatus::Ready, world.sentence(&needs))
+            };
+            NodeReadiness {
+                node_id: placed.id,
+                status,
+                detail,
+                products,
+                needs,
+            }
+        })
+        .collect()
+}
+
+impl ViewRead<'_> {
+    /// Each need it comes to in `world`.
+    ///
+    /// # Errors
+    /// The sentence naming the product or column nobody holds.
+    fn plans(&self, props: &ViewProps, world: &World) -> Result<Vec<NeedPlan>, String> {
+        let class = props.symbol(self.words).and_then(|symbol| symbol.class());
+        let product = self.product;
+        if [PAYOFF_READ, SURFACE_READ].contains(&product) {
+            // Both routes price off the chain.
+            return Ok(world.plans(None, &[world.need("chains")], class));
+        }
+        let gone = || readiness::words::not_built("product", product);
+        let Some((id, name)) = product.split_once('.') else {
+            return match crate::wire::routes::core_product(product) {
+                Some(_) => Ok(world.plans(None, &[world.need(product)], class)),
+                None => Err(gone()),
+            };
+        };
+        let (m, decl) = (world.plugin(id))
+            .and_then(|m| Some((m, m.products.iter().find(|p| p.name == name)?)))
+            .ok_or_else(gone)?;
+        let held = |column: &&str| decl.columns.iter().any(|one| one.name == **column);
+        match self.columns.iter().find(|column| !held(column)) {
+            Some(column) => Err(readiness::words::not_built(
+                "column",
+                &format!("{column} of {product}"),
+            )),
+            None => Ok(world.plans(Some(m), &decl.needs, class)),
+        }
+    }
+}
+
 /// Why props were refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
@@ -399,6 +1310,9 @@ pub fn check(kind: &str, props: &Value) -> Result<(), Refused> {
                 Ok(())
             }
         }),
+        (VIEW, _) => (ViewProps::deserialize(props).map_err(|why| why.to_string()))
+            .and_then(|view| view.sound())
+            .map_err(Refused::Bad),
         _ => Err(Refused::NoProps),
     }
 }
@@ -436,6 +1350,7 @@ pub fn schema(kind: &str) -> Option<Schema> {
         CARD => Some(schemars::schema_for!(CardProps)),
         PROFILE => Some(schemars::schema_for!(ProfileProps)),
         LEVELS => Some(schemars::schema_for!(LevelsProps)),
+        VIEW => Some(schemars::schema_for!(ViewProps)),
         CALENDAR => Some(schemars::schema_for!(CalendarProps)),
         _ => None,
     }
@@ -582,6 +1497,7 @@ pub fn title(
                 TableSource::Table(stored) => words(Named::Table(&stored.table)),
             })
         }
+        VIEW => ViewProps::deserialize(props).ok()?.title,
         CALENDAR => CalendarProps::deserialize(props).ok()?.title,
         CARD => match CardProps::deserialize(props).ok()? {
             CardProps::Study(card) => {
@@ -1016,6 +1932,371 @@ mod tests {
         }
     }
 
+    /// UC1: a gamma desk's levels and live figures.
+    fn gamma() -> Value {
+        let spx = json!({"symbols": "index:$SPX"});
+        let gex =
+            |column: &str| json!({"product": "taji-gex.levels", "words": spx, "column": column});
+        json!({"title": "SPX gamma", "root": {"type": "card", "title": "Gamma", "children": [
+            {"type": "stat", "label": "Net GEX", "value": gex("net"), "format": "dollars",
+             "action": {"type": "set_symbol", "symbol": "index:$SPX"}},
+            {"type": "tick", "value": {"product": "quotes", "words": spx, "column": "last"}, "format": "price"},
+            {"type": "levels", "price": {"product": "quotes", "words": spx, "column": "last"}, "levels": [
+                {"label": "Call wall", "tone": "up", "value": gex("call_wall")},
+                {"label": "Put wall", "tone": "down", "value": gex("put_wall")}]},
+            {"type": "profile", "source": {"product": "taji-gex.strikes", "words": spx}, "columns": ["puts", "calls"]}]}})
+    }
+
+    /// UC5: two names' earnings side by side.
+    fn earnings() -> Value {
+        let side = |symbol: &str| {
+            json!({"type": "card", "title": symbol, "children": [
+                {"type": "stat", "label": "Implied move", "format": "percent",
+                 "value": {"product": "statistics", "words": {"symbols": symbol}, "column": "implied_move"}},
+                {"type": "histogram", "source": {"product": "taji.sessions", "words": {"symbols": symbol}}, "column": "gap_pct"},
+                {"type": "smile", "source": {"product": "options/surface", "words": {"symbols": symbol}}}]})
+        };
+        json!({"root": {"type": "grid", "columns": 2, "children": [side("equity:NVDA"), side("equity:AMD")]}})
+    }
+
+    /// UC6: sliders over a written valuation's words.
+    fn valuation() -> Value {
+        let number = |default: f64| json!({"type": "number", "default": default, "min": 0, "max": 40, "step": 0.5});
+        let words = json!({"symbols": "equity:RKLB", "growth": "$growth", "margin": "$margin", "discount": "$discount"});
+        json!({"params": {"growth": number(12.0), "margin": number(20.0), "discount": number(9.5)},
+            "root": {"type": "section", "title": "What it is worth", "children": [
+                {"type": "slider", "param": "growth", "label": "Growth %"},
+                {"type": "slider", "param": "margin"},
+                {"type": "number_input", "param": "discount"},
+                {"type": "stat", "label": "Fair value", "value": {"product": "mine.dcf", "words": words, "column": "fair"},
+                 "delta": {"product": "mine.dcf", "words": words, "column": "upside"}, "delta_format": "percent"},
+                {"type": "paths", "source": {"product": "mine.dcf", "words": words}, "columns": [{"column": "fair", "label": "Fair"}]}]}})
+    }
+
+    /// UC9: a condor's payoff under a time and an IV shift.
+    fn condor() -> Value {
+        json!({"params": {
+                "days": {"type": "number", "default": 7, "min": 0, "max": 30, "step": 1},
+                "iv": {"type": "number", "default": -8, "min": -40, "max": 40},
+                "root": {"type": "select", "default": "equity:SPY", "options": [{"value": "equity:SPY", "label": "SPY"}, {"value": "equity:QQQ"}]},
+                "wide": {"type": "toggle", "default": false}},
+            "root": {"type": "stack", "dir": "row", "children": [
+                {"type": "slider", "param": "days"},
+                {"type": "slider", "param": "iv"},
+                {"type": "segmented", "param": "root"},
+                {"type": "switch", "param": "wide"},
+                {"type": "payoff", "source": {"product": "options/payoff", "words": {
+                    "symbols": "spread:buy:1:SPY261218P00560000,sell:1:SPY261218P00570000", "what_if": "$days:$iv"}}},
+                {"type": "surface", "source": {"product": "options/surface", "words": {"symbols": "$root"}}},
+                {"type": "card", "title": "Reset", "children": [], "action": {"type": "set_param", "param": "iv", "value": 0}}]}})
+    }
+
+    /// UC11: a screenshot's regions, a row a card.
+    fn like_this() -> Value {
+        json!({"params": {"qty": {"type": "number", "default": 100, "min": 1}},
+            "root": {"type": "stack", "children": [
+                {"type": "table", "source": {"product": "taji.sessions", "words": {"symbols": "equity:SPY"}},
+                 "columns": [{"column": "gap_pct", "format": "percent"}], "sort": {"column": "gap_pct", "dir": "desc"}},
+                {"type": "repeat", "source": {"product": "movers"}, "template": {"type": "card", "children": [
+                    {"type": "stat", "label": "Last", "value": {"column": "last"},
+                     "action": {"type": "set_symbol", "symbol": {"column": "symbol"}}},
+                    {"type": "tick", "value": {"column": "last"},
+                     "action": {"type": "stage_draft", "symbol": {"column": "symbol"}, "side": "buy", "qty": "$qty"}}],
+                    "action": {"type": "ask_draft", "text": "Why is this moving?"}}},
+                {"type": "stat", "label": "Flow", "value": {"product": "acme.flow", "column": "net"}}]}})
+    }
+
+    #[test]
+    fn a_view_takes_the_reference_specs() {
+        for props in [gamma(), earnings(), valuation(), condor(), like_this()] {
+            assert_eq!(check(VIEW, &props), Ok(()), "{props}");
+            let view = ViewProps::deserialize(&props).expect("a view");
+            let again = serde_json::to_value(&view).expect("renders");
+            assert_eq!(ViewProps::deserialize(&again).ok(), Some(view), "{props}");
+        }
+    }
+
+    /// `root` alone, over one param of each type.
+    fn view(root: Value) -> Value {
+        json!({"params": {
+                "n": {"type": "number", "default": 5, "min": 0, "max": 10},
+                "free": {"type": "number", "default": 5},
+                "pick": {"type": "select", "default": "a", "options": [{"value": "a"}, {"value": "b"}]},
+                "on": {"type": "toggle", "default": true}},
+            "root": root})
+    }
+
+    fn stat(value: &Value) -> Value {
+        view(json!({"type": "stat", "label": "x", "value": value}))
+    }
+
+    /// Every root the frame floor denies a written pane, a view is denied, in
+    /// any node, bare or with a path; so is a path of the floor's own spelling.
+    #[test]
+    fn a_view_reads_no_denied_root() {
+        let floor = include_str!("../../../../packages/plugin/frame/floor.ts");
+        let listed = (floor
+            .split_once("DENIED_ROOTS: readonly string[] = [")
+            .expect("the list")
+            .1)
+            .split_once("];")
+            .expect("its end")
+            .0;
+        let floors: Vec<&str> = (listed.split(',').map(|root| root.trim().trim_matches('"')))
+            .filter(|root| !root.is_empty())
+            .collect();
+        assert_eq!(floors, DENIED_ROOTS);
+        for root in floors {
+            for product in [root.to_owned(), format!("{root}/x")] {
+                let source = json!({"product": product});
+                for node in [
+                    json!({"type": "stat", "label": "x", "value": {"product": product, "column": "c"}}),
+                    json!({"type": "tick", "value": {"product": product, "column": "c"}}),
+                    json!({"type": "table", "source": source}),
+                    json!({"type": "payoff", "source": source}),
+                    json!({"type": "smile", "source": source}),
+                    json!({"type": "surface", "source": source}),
+                    json!({"type": "paths", "source": source, "columns": [{"column": "c"}]}),
+                    json!({"type": "histogram", "source": source, "column": "c"}),
+                    json!({"type": "profile", "source": source, "columns": ["c"]}),
+                    json!({"type": "profile", "source": {"product": "p.q"}, "columns": ["c"],
+                           "marks": {"product": product, "columns": []}}),
+                    json!({"type": "profile", "source": {"product": "p.q"}, "columns": ["c"],
+                           "line": {"product": product, "column": "c"}}),
+                    json!({"type": "levels", "price": {"product": "quotes", "column": "last"},
+                           "levels": [{"label": "x", "tone": "up", "value": {"product": product, "column": "c"}}]}),
+                    json!({"type": "repeat", "source": source, "template": {"type": "stack", "children": []}}),
+                ] {
+                    let why = bad(VIEW, view(json!({"type": "stack", "children": [node]})));
+                    assert_eq!(why, format!("root.children[0]: a view may not read {root}"));
+                }
+            }
+        }
+        for product in [
+            "",
+            "/trading/x",
+            "options/../trading",
+            "bars?symbols=x",
+            "bars#x",
+            "https://x.test",
+            "%74rading",
+            "options/finder",
+            "a..b",
+        ] {
+            bad(VIEW, stat(&json!({"product": product, "column": "c"})));
+        }
+        bad(
+            VIEW,
+            view(json!({"type": "payoff", "source": {"product": "bars"}})),
+        );
+    }
+
+    #[test]
+    fn a_view_names_only_params_it_declares_each_by_its_control() {
+        let words = |word: &str| {
+            stat(&json!({"product": "bars", "words": {"symbols": word}, "column": "c"}))
+        };
+        for word in ["$n", "$n:$free", "index:$SPX", "a$", "$5"] {
+            assert_eq!(check(VIEW, &words(word)), Ok(()), "{word}");
+        }
+        for word in ["$gone", "$n:$gone", "equity:$gone", "$n_", "${n}", "{{n}}"] {
+            bad(VIEW, words(word));
+        }
+        assert_eq!(
+            bad(VIEW, words("$gone")),
+            "root: words.symbols: no param gone"
+        );
+        let control = |kind: &str, param: &str| view(json!({"type": kind, "param": param}));
+        for (kind, takes) in [
+            ("slider", vec!["n"]),
+            ("number_input", vec!["n", "free"]),
+            ("segmented", vec!["pick"]),
+            ("switch", vec!["on"]),
+        ] {
+            for param in ["n", "free", "pick", "on", "gone"] {
+                assert_eq!(
+                    check(VIEW, &control(kind, param)).is_ok(),
+                    takes.contains(&param),
+                    "{kind} {param}"
+                );
+            }
+        }
+        let param = |name: &str, param: Value| json!({"params": {name: param}, "root": {"type": "stack", "children": []}});
+        assert_eq!(
+            check(VIEW, &param("a_1", json!({"type": "number", "default": 1}))),
+            Ok(())
+        );
+        for (name, one) in [
+            ("A", json!({"type": "number", "default": 1})),
+            ("1a", json!({"type": "number", "default": 1})),
+            ("", json!({"type": "number", "default": 1})),
+            ("a", json!({"type": "number", "default": 11, "max": 10})),
+            (
+                "a",
+                json!({"type": "number", "default": 1, "min": 1, "max": 1}),
+            ),
+            ("a", json!({"type": "number", "default": 1, "step": 0})),
+            ("a", json!({"type": "number", "default": "1 + 1"})),
+            ("a", json!({"type": "number"})),
+            (
+                "a",
+                json!({"type": "select", "default": "x", "options": []}),
+            ),
+            (
+                "a",
+                json!({"type": "select", "default": "x", "options": [{"value": "x"}, {"value": "x"}]}),
+            ),
+            ("a", json!({"type": "toggle", "default": "true"})),
+            ("a", json!({"type": "expr", "default": 1})),
+        ] {
+            bad(VIEW, param(name, one));
+        }
+    }
+
+    #[test]
+    fn a_view_takes_its_four_actions_alone() {
+        let act = |action: Value| view(json!({"type": "card", "children": [], "action": action}));
+        for action in [
+            json!({"type": "set_param", "param": "n", "value": 3}),
+            json!({"type": "set_param", "param": "pick", "value": "b"}),
+            json!({"type": "set_param", "param": "on", "value": false}),
+            json!({"type": "set_symbol", "symbol": "equity:SPY"}),
+            json!({"type": "ask_draft", "text": "Why under $5?"}),
+            json!({"type": "stage_draft", "symbol": "equity:SPY", "side": "sell", "qty": "$n", "price": "12.50"}),
+        ] {
+            assert_eq!(check(VIEW, &act(action.clone())), Ok(()), "{action}");
+        }
+        for action in [
+            json!({"type": "place_order", "symbol": "equity:SPY", "side": "buy"}),
+            json!({"type": "open_url", "url": "https://x.test"}),
+            json!({"type": "ask", "text": "x"}),
+            json!({"type": "set_param", "param": "gone", "value": 3}),
+            json!({"type": "set_param", "param": "n", "value": 11}),
+            json!({"type": "set_param", "param": "n", "value": "$n + 1"}),
+            json!({"type": "set_param", "param": "pick", "value": "c"}),
+            json!({"type": "set_symbol", "symbol": "SPY"}),
+            json!({"type": "set_symbol", "symbol": "$pick"}),
+            json!({"type": "set_symbol", "symbol": {"column": "symbol"}}),
+            json!({"type": "ask_draft", "text": " "}),
+            json!({"type": "ask_draft", "text": "x", "send": true}),
+            json!({"type": "stage_draft", "symbol": "equity:SPY", "side": "buy", "live": true}),
+            json!({"type": "stage_draft", "symbol": "equity:SPY", "side": "buy", "qty": "-1"}),
+            json!({"type": "stage_draft", "symbol": "equity:SPY", "side": "buy", "qty": "$pick"}),
+        ] {
+            bad(VIEW, act(action));
+        }
+    }
+
+    #[test]
+    fn a_view_holds_no_unknown_field_node_markup_or_expression() {
+        let quote = json!({"product": "quotes", "column": "last"});
+        for root in [
+            json!({"type": "html", "html": "<b>x</b>"}),
+            json!({"type": "stack"}),
+            json!({"children": []}),
+            json!({"type": "stack", "children": [], "style": "x"}),
+            json!({"type": "stack", "children": [{"type": "script"}]}),
+            json!({"type": "grid", "columns": 0, "children": []}),
+            json!({"type": "grid", "columns": 13, "children": []}),
+            json!({"type": "card", "title": "<img src=x onerror=y>", "children": []}),
+            json!({"type": "section", "title": "</p>", "children": []}),
+            json!({"type": "section", "title": "${n}", "children": []}),
+            json!({"type": "section", "title": "At $n", "children": []}),
+            json!({"type": "stat", "label": "x", "value": 42}),
+            json!({"type": "stat", "label": "x", "value": "a + b"}),
+            json!({"type": "stat", "label": "x", "value": {"expr": "a + b"}}),
+            json!({"type": "stat", "label": "x", "value": {"column": "last"}}),
+            json!({"type": "table", "source": {"table": "t1"}}),
+            json!({"type": "paths", "source": {"product": "bars"}, "columns": []}),
+            json!({"type": "profile", "source": {"product": "p.q"}, "columns": ["a", "b", "c"]}),
+            json!({"type": "levels", "price": quote, "levels": []}),
+            json!({"type": "repeat", "source": {"product": "movers"},
+                   "template": {"type": "tick", "value": {"words": {"symbols": "x"}, "column": "last"}}}),
+        ] {
+            bad(VIEW, view(root));
+        }
+        let root = json!({"type": "section", "title": "DTE < 7", "children": []});
+        assert_eq!(check(VIEW, &view(root.clone())), Ok(()));
+        bad(VIEW, json!({"root": root, "script": "x"}));
+        bad(VIEW, json!({"root": root, "title": "<script>"}));
+        bad(VIEW, json!({}));
+    }
+
+    /// UC11: each node by its place: what a linked provider serves, what none
+    /// linked does, and what nobody built.
+    #[test]
+    fn a_views_nodes_say_what_each_lacks() {
+        use taji_brokerage::{
+            DataProduct,
+            InstrumentClass::{Equity, Option as Opt},
+        };
+        use taji_plugin::{Plugin as _, vendor::Span};
+        let server = |id, reads, on| readiness::Server {
+            id,
+            name: id.to_uppercase(),
+            reads,
+            fills: &[],
+            unclassed: &[],
+            metered: false,
+            linked: on,
+            on,
+        };
+        let world = World {
+            servers: vec![
+                server("on", &[(Equity, DataProduct::Quotes, Span::Now)], true),
+                server("far", &[(Opt, DataProduct::Chains, Span::Now)], false),
+            ],
+            plugins: vec![crate::sessions::Sessions.manifest()],
+            ..World::default()
+        };
+        let props = json!({"params": {"who": {"type": "select", "default": "equity:SPY", "options": [{"value": "equity:SPY"}]}},
+            "root": {"type": "stack", "children": [
+                {"type": "segmented", "param": "who"},
+                {"type": "stat", "label": "Last", "value": {"product": "quotes", "words": {"symbols": "$who"}, "column": "last"}},
+                {"type": "smile", "source": {"product": "options/surface", "words": {"symbols": "$who"}}},
+                {"type": "stat", "label": "Flow", "value": {"product": "acme.flow", "column": "net"}},
+                {"type": "repeat", "source": {"product": "taji.sessions", "words": {"symbols": "$who"}},
+                 "template": {"type": "tick", "value": {"column": "nope"}}},
+                {"type": "table", "source": {"product": "barz"}}]}});
+        assert_eq!(check(VIEW, &props), Ok(()));
+        let nodes = view_readiness(&ViewProps::deserialize(&props).expect("a view"), &world);
+        let said: Vec<_> = (nodes.iter())
+            .map(|node| (node.node_id.as_str(), node.status, node.detail.as_str()))
+            .collect();
+        use NodeStatus::{MissingData, NotBuilt, Ready};
+        assert_eq!(said[0], ("root", Ready, "Ready"));
+        assert_eq!(said[1], ("root.children[0]", Ready, "Ready"));
+        assert_eq!(
+            said[2],
+            ("root.children[1]", Ready, "Ready: quotes from ON")
+        );
+        assert_eq!((said[3].0, said[3].1), ("root.children[2]", MissingData));
+        assert!(said[3].2.contains("link FAR"), "{}", said[3].2);
+        assert_eq!(nodes[3].needs[0].class, Some("option"));
+        assert_eq!(
+            said[4],
+            (
+                "root.children[3]",
+                NotBuilt,
+                "Not built: no product acme.flow"
+            )
+        );
+        assert_eq!((said[5].0, said[5].1), ("root.children[4]", MissingData));
+        assert_eq!(
+            said[6],
+            (
+                "root.children[4].template",
+                NotBuilt,
+                "Not built: no column nope of taji.sessions"
+            )
+        );
+        assert_eq!(
+            said[7],
+            ("root.children[5]", NotBuilt, "Not built: no product barz")
+        );
+        assert_eq!(said.len(), 8);
+    }
+
     #[test]
     fn unknown_fields_are_refused() {
         let unknown = [
@@ -1064,6 +2345,7 @@ mod tests {
             CARD,
             PROFILE,
             LEVELS,
+            VIEW,
             CALENDAR,
             "chart",
             "table",
@@ -1120,7 +2402,7 @@ mod tests {
 
     #[test]
     fn the_stock_kinds_alone_have_a_schema() {
-        for kind in [TABLE, CARD, PROFILE, LEVELS, CALENDAR] {
+        for kind in [TABLE, CARD, PROFILE, LEVELS, VIEW, CALENDAR] {
             let schema = schema(kind).expect("a schema").to_value();
             assert!(
                 schema
@@ -1213,6 +2495,16 @@ mod tests {
                 LEVELS,
                 json!({"chart": 1, "levels": [], "title": "Levels · distance"}),
                 Some("Levels · distance"),
+            ),
+            (
+                VIEW,
+                json!({"title": "Gamma", "root": {"type": "stack", "children": []}}),
+                Some("Gamma"),
+            ),
+            (
+                VIEW,
+                json!({"root": {"type": "stack", "children": []}}),
+                None,
             ),
             ("chart", json!({"study": "s1"}), None),
         ];

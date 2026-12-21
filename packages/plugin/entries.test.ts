@@ -104,13 +104,14 @@ test("chart/index.tsx exports exactly Chart, treemap, stepped, PlotTokens and Un
   expect(WINDOW_MODULES.filter((file) => reached.has(file))).toEqual([]);
 });
 
-// `@taji/plugin/kit`, a frame's as `index.ts` is: the kit parts, Base UI namespaces and icons Taji's option pane uses.
+// `@taji/plugin/kit`, a frame's as `index.ts` is: the kit's parts, the view parts, Base UI namespaces and icons.
 const KIT = [
-    "ArrowDown", "ArrowUp", "Atm", "Calendar", "Camera", "Check", "ChevronLeft", "ChevronRight", "CircleHelp", "Columns", "Dialog", "DraftNode",
-    "Dropdown", "Eye", "EyeOff", "Float", "Info", "KernelInstrument", "Maximize2", "Menu", "Meta", "Minus", "NOT_YET", "Net", "Option", "Pencil",
-    "Plus", "Popover", "RotateCcw", "Said", "SaidValue", "Segmented", "SegmentedOption", "Settings", "SlidersHorizontal", "Sort", "SpreadLeg",
-    "SurfaceAnswer", "Switch", "TabBar", "TabItem", "Table", "Tabs", "Trash2", "VolumeRow", "X", "enter", "occOption", "percent", "runs",
-    "sortLine", "spell", "surfacePath", "useSaid", "useScoped",
+    "ArrowDown", "ArrowUp", "Atm", "Calendar", "Camera", "Card", "CardProps", "Check", "ChevronLeft", "ChevronRight", "CircleHelp", "Columns",
+    "Dialog", "DraftNode", "Dropdown", "Eye", "EyeOff", "Float", "Grid", "GridProps", "Info", "KernelInstrument", "Maximize2", "Menu", "Meta",
+    "Minus", "NOT_YET", "Net", "NumberInput", "NumberInputProps", "Option", "Pencil", "Plus", "Popover", "RotateCcw", "Said", "SaidValue", "Section",
+    "SectionProps", "Segmented", "SegmentedOption", "Settings", "Slider", "SliderProps", "SlidersHorizontal", "Sort", "SpreadLeg", "Stack",
+    "StackProps", "Stat", "StatProps", "SurfaceAnswer", "Switch", "TabBar", "TabItem", "Table", "Tabs", "TakeawayRow", "TakeawayRowProps", "Tick",
+    "Trash2", "VolumeRow", "X", "enter", "occOption", "percent", "runs", "sortLine", "spell", "surfacePath", "useSaid", "useScoped",
 ];
 
 test("kit/index.ts exports exactly the listed names, carries the sheet and reaches no window module", () => {

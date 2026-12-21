@@ -1,4 +1,4 @@
-// What a written pane may import from "@taji/plugin/kit": each part's props are the subset Taji's option pane passes.
+// What a written pane may import from "@taji/plugin/kit": each part's props are the subset a pane passes.
 // Imports react's types alone; held to the real exports by held.ts.
 import type { ForwardRefExoticComponent, HTMLAttributes, ReactElement, ReactNode, Ref, RefAttributes } from "react";
 
@@ -17,6 +17,38 @@ export function Segmented(p: { options: readonly SegmentedOption[]; value: strin
 export type TabItem = { value: string; name: ReactNode; eid: string };
 /** Inside a `Tabs.Root` whose value is `value`. */
 export function TabBar(p: { tabs: readonly TabItem[]; value: string; label: string; eid: string }): ReactElement;
+/** Around a streaming figure's words: its moves flash up or down ink. */
+export function Tick(p: { value: number | null; children: ReactNode }): ReactElement;
+
+// The view parts: each stands with no props.
+export type StackProps = HTMLAttributes<HTMLDivElement> & { row?: boolean; gap?: "s" | "m" | "l" };
+export function Stack(p: StackProps): ReactElement;
+/** As many equal columns as fit at `min` px (160), at most `columns`. */
+export type GridProps = HTMLAttributes<HTMLDivElement> & { min?: number; columns?: number; gap?: "s" | "m" | "l" };
+export function Grid(p: GridProps): ReactElement;
+export type CardProps = Omit<HTMLAttributes<HTMLElement>, "title"> & { title?: ReactNode; aside?: ReactNode };
+export function Card(p: CardProps): ReactElement;
+export type SectionProps = Omit<HTMLAttributes<HTMLElement>, "title"> & { title?: ReactNode; aside?: ReactNode };
+export function Section(p: SectionProps): ReactElement;
+/** `delta` is a served, signed change: `-` or `−` is down, zero neutral, anything else up. */
+export type StatProps = { label?: ReactNode; value?: ReactNode; unit?: ReactNode; delta?: number | string | null; source?: ReactNode; asOf?: ReactNode; className?: string };
+export function Stat(p: StatProps): ReactElement;
+/** `onCommit` hears the value let go at (pointer or key up, Enter), never one passed on the way. */
+export type SliderProps = {
+  label?: ReactNode; value?: number; min?: number; max?: number; step?: number; unit?: string; format?(value: number): string;
+  disabled?: boolean; eid?: string; className?: string; onCommit?(value: number): void;
+};
+export function Slider(p: SliderProps): ReactElement;
+/** `onCommit` on Enter, on leaving or as an arrow key is let go; a number outside `min`, `max` or `step` is refused in place. */
+export type NumberInputProps = {
+  label?: ReactNode; value?: number | null; min?: number; max?: number; step?: number; unit?: ReactNode;
+  disabled?: boolean; eid?: string; className?: string; onCommit?(value: number): void;
+};
+export function NumberInput(p: NumberInputProps): ReactElement;
+/** Around the row a takeaway fact names as `{pane, row}`. */
+export type TakeawayRowProps = { row: string; className?: string; children?: ReactNode };
+export function TakeawayRow(p: TakeawayRowProps): ReactElement;
+
 export function useScoped<T>(scope: unknown, initial: T): [T, (next: T | ((was: T) => T)) => void];
 export function sortLine(head: string, dir: "ascending" | "descending" | null): string;
 

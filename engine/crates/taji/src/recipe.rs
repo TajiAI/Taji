@@ -41,7 +41,9 @@ pub use of::of;
 
 use crate::playbooks::{self, Step, Written};
 use crate::plugin::readiness::{self, NeedPlan, World};
-use crate::stock_panes::{self, CardProps, Refused, TableProps, TableSource};
+use crate::stock_panes::{
+    self, CardProps, NodeStatus, Refused, TableProps, TableSource, ViewProps,
+};
 use crate::study::{Events, Spec};
 use crate::table::{self, Table};
 use crate::watches::{self, AlertSpec};
@@ -401,7 +403,18 @@ impl Checking<'_> {
     /// A `$name` left anywhere a recipe is read: only a playbook's `## Desk`
     /// takes params, substituted before it is checked ([`played`]).
     fn unbound(&mut self, recipe: &Recipe) {
-        let mut value = serde_json::to_value(recipe).expect("plain data renders");
+        let mut recipe = recipe.clone();
+        // A view declares its own params, which its check holds each `$name` to.
+        let mut panes = Vec::new();
+        for tree in recipe.layouts.iter_mut().filter_map(|l| l.tree.as_mut()) {
+            tree.panes_mut(&mut panes);
+        }
+        for pane in panes {
+            if stock_panes::word(&pane.kind) == stock_panes::VIEW {
+                pane.props = None;
+            }
+        }
+        let mut value = serde_json::to_value(&recipe).expect("plain data renders");
         if let Some(members) = value.as_object_mut() {
             members.remove("customs");
             members.remove("playbooks");
@@ -1043,6 +1056,7 @@ impl Node {
 #[schemars(rename = "RecipeItem")]
 pub struct Item {
     /// Where it sits in the recipe: `layouts[0].pane[2]`, `….indicators[1]`,
+    /// `….root.children[0]` (a `taji.view`'s node, of kind `pane`),
     /// `tools.t`, `alerts[0]`, `watchlist.columns[1]`, `customs.<name>`,
     /// `playbooks.<id>`.
     pub path: String,
@@ -1364,6 +1378,31 @@ fn pane_item(
             "pane",
             &word,
         )
+    } else if let Some(view) = view(pane) {
+        let nodes = stock_panes::view_readiness(&view, world);
+        let title = view.title.unwrap_or_else(|| word.clone());
+        let gone: Vec<&str> = (nodes.iter())
+            .filter(|node| node.status == NodeStatus::NotBuilt)
+            .map(|node| node.detail.as_str())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut needs: Vec<NeedPlan> = Vec::new();
+        for plan in nodes.iter().flat_map(|node| &node.needs) {
+            if !needs.contains(plan) {
+                needs.push(plan.clone());
+            }
+        }
+        let item = ready(world, path, ItemKind::Pane, word, title, needs);
+        if gone.is_empty() {
+            item
+        } else {
+            Item {
+                state: State::NotBuilt,
+                sentence: gone.join("; "),
+                ..item
+            }
+        }
     } else if let Some((what, name)) = tool {
         match tools.get(name) {
             Some((title, needs)) => ready(
@@ -1429,7 +1468,34 @@ fn pane_item(
     }
 }
 
-/// `checked`'s requirements sheet: one item per pane, each binding after its
+/// The view `pane` holds; `None` for another kind, or one not yet configured.
+fn view(pane: &Pane) -> Option<ViewProps> {
+    (stock_panes::word(&pane.kind) == stock_panes::VIEW).then_some(())?;
+    ViewProps::deserialize(pane.props.as_ref()?).ok()
+}
+
+/// Each node of the view at `path` that reads something, as an item of its pane's.
+fn node_items(view: &ViewProps, world: &World, path: &str) -> Vec<Item> {
+    (stock_panes::view_readiness(view, world).into_iter())
+        .filter(|node| !node.products.is_empty())
+        .map(|node| Item {
+            path: format!("{path}.{}", node.node_id),
+            kind: ItemKind::Pane,
+            id: stock_panes::VIEW.to_owned(),
+            title: node.products.join(", "),
+            state: match node.status {
+                NodeStatus::Ready => State::Ready,
+                NodeStatus::MissingData => State::NoData,
+                NodeStatus::NotBuilt => State::NotBuilt,
+            },
+            needs: node.needs,
+            sentence: node.detail,
+        })
+        .collect()
+}
+
+/// `checked`'s requirements sheet: one item per pane, each of a `taji.view`'s
+/// nodes that reads something after it and each binding after its
 /// chart, then each table and study tool, alert, added watchlist column,
 /// custom and saved playbook, every need resolved by [`World::plan`]. A pane
 /// is judged on the class of its chart, another pane on the chart it
@@ -1454,6 +1520,11 @@ pub fn plan(checked: &Checked, world: &World) -> Vec<Item> {
                 pane,
                 built(&path),
             ));
+            if built(&path)
+                && let Some(view) = view(pane)
+            {
+                items.extend(node_items(&view, world, &path));
+            }
             let followed = followed(&charts, i, pane);
             for (j, binding) in pane.indicators.iter().enumerate() {
                 let path = format!("{path}.indicators[{j}]");
@@ -2415,6 +2486,76 @@ mod plan {
         assert_eq!(chart.sentence, "Ready: bars from ON");
         let sma = at(&items, "layouts[0].pane[0].indicators[0]");
         assert_eq!((sma.kind, sma.state), (ItemKind::Indicator, State::Ready));
+    }
+
+    /// A view's nodes follow its pane, each at its place with what it lacks;
+    /// its own `$param`s are no playbook's, and one it lacks is its refusal.
+    #[test]
+    fn a_views_nodes_are_items_after_its_pane() {
+        let mut world = world();
+        let ui = world.plugins[0].ui.as_mut().expect("its [ui]");
+        ui.panes.retain(|pane| pane.kind != stock_panes::VIEW);
+        let mut pane = ui.panes[0].clone();
+        pane.kind = stock_panes::VIEW.into();
+        ui.panes.push(pane);
+        let host = IndicatorHost::of(taji_indicators::defs::DEFS);
+        let ground = Ground {
+            world: &world,
+            host: &host,
+            chart: ("equity:SIMA".parse().unwrap(), Timeframe::Daily),
+            settings: None,
+            now: NOW,
+        };
+        let recipe = |symbols: &str| -> Recipe {
+            let view = json!({"title": "Mine",
+                "params": {"who": {"type": "select", "default": "equity:SIMA", "options": [{"value": "equity:SIMA"}]}},
+                "root": {"type": "stack", "children": [
+                    {"type": "segmented", "param": "who"},
+                    {"type": "tick", "value": {"product": "quotes", "words": {"symbols": symbols}, "column": "bid"}},
+                    {"type": "tick", "value": {"product": "depth", "words": {"symbols": symbols}, "column": "bid"}},
+                    {"type": "tick", "value": {"product": "acme.flow", "column": "net"}}]}});
+            serde_json::from_value(
+                json!({"layouts": [{"name": "Main", "tree": {"stack": {"panes": [
+                {"kind": "taji.view", "props": view}]}}}]}),
+            )
+            .expect("a recipe")
+        };
+        let checked = check(&recipe("$who"), &ground).expect("checks");
+        let items = plan(&checked, &world);
+        let said: Vec<_> = (items.iter())
+            .map(|item| (item.path.as_str(), item.title.as_str(), item.state))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("layouts[0].pane[0]", "Mine", State::NotBuilt),
+                (
+                    "layouts[0].pane[0].root.children[1]",
+                    "quotes",
+                    State::Ready
+                ),
+                (
+                    "layouts[0].pane[0].root.children[2]",
+                    "depth",
+                    State::NoData
+                ),
+                (
+                    "layouts[0].pane[0].root.children[3]",
+                    "acme.flow",
+                    State::NotBuilt
+                ),
+            ]
+        );
+        assert!(items.iter().all(|item| item.kind == ItemKind::Pane));
+        assert_eq!(items[0].sentence, "Not built: no product acme.flow");
+        let refused = check(&recipe("$gone"), &ground).expect_err("refused");
+        assert_eq!(
+            refused,
+            [(
+                "layouts[0].pane[0]".to_owned(),
+                "props: root.children[1]: words.symbols: no param gone".to_owned()
+            )]
+        );
     }
 
     /// The ladder follows the chart's class and names both who would serve.

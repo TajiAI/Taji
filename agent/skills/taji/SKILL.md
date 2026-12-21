@@ -57,7 +57,7 @@ A desk is the unit of work: a directory holding `DESK.md` (goals, in the user's 
 - `read/data/coverage`: one row per provider or venue × instrument class, linked or not: read it before choosing an account or a source.
 - `read/calendar/<class>?from&to`: session days and half days; whether a market is open, its hours and holidays: from it, never memory.
 - `read/plugins`: one row per plugin, yours `written`; a plugin's routes are in `describe` like Taji's own, refused `plugin_disabled` with the reason while it is off. Where an install laid this skill, `references/plugins.md` carries each plugin's routes and skill files.
-- With a shell in a source checkout, `bun run <repo>/agent/src/mcp/cli.ts read <route> <key>=<value>... --out <file>` writes the whole answer, every page, to a file (`{out, bytes, rows}`); `describe`, `call`, `commit`, `stage`, `order` and `wait` are there too, a held act exiting 3.
+- With a shell in a source checkout, `bun run <repo>/agent/src/mcp/cli.ts read <route> <key>=<value>... --out <file>` writes every page to a file (`{out, bytes, rows}`); `describe`, `call`, `commit`, `stage`, `order` and `wait` are there too, a held act exiting 3.
 
 ## Working on a chart with the user
 
@@ -101,7 +101,7 @@ A ranking, model or data source the catalog lacks is a plugin you write; Taji ch
 | Indicator | a backend a layer draws: libraries, models, other data | per-bar math: Rust (§ Indicators) |
 | Backend | statistics, models, heavy arrays | light logic |
 | Source | a Python-only vendor library | plain API and JSON (default) |
-| Pane | `ui/plugin.tsx` beside the backend, reading its product | `ui/plugin.tsx`: formats a product, never computes |
+| Pane | `ui/plugin.tsx` beside the backend, reading its product | `ui/plugin.tsx`: formats, never computes; its parts: `references/view-kit.md` |
 
 `call verb/plugins/<id>/write {base, files, note}`; on a 422 `check`, fix each `report` line; read `get/<id>.<name>`. After a write, edit or seat, hold `wait {path: "plugins/<id>/health"}`; on a fault of the seated version, read its fault rows and repair the source with `edit`, no workaround. Tell the user its `hosts`. Declare what you import: `[process.python] packages`; `package.json` `dependencies` (a pane's too). A `503 network` or a 422 naming `packages` stores nothing: `references/written.md`.
 

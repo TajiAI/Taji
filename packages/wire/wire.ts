@@ -11399,6 +11399,7 @@ export interface components {
             needs: components["schemas"]["NeedPlan"][];
             /**
              * Where it sits in the recipe: `layouts[0].pane[2]`, `….indicators[1]`,
+             * `….root.children[0]` (a `taji.view`'s node, of kind `pane`),
              * `tools.t`, `alerts[0]`, `watchlist.columns[1]`, `customs.<name>`,
              * `playbooks.<id>`.
              */

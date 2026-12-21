@@ -35,6 +35,8 @@ struct Drew {
 #[derive(Debug, Deserialize)]
 struct Shapes {
     rects: u64,
+    #[serde(default)]
+    marks: u64,
 }
 
 /// The `pane` step's line, none for a plugin with no `[[ui.panes]]`.
@@ -215,13 +217,16 @@ fn judged(d: &Drew) -> Option<String> {
             "fix what the pane throws or the Chart refuses, then run check again",
         ));
     }
-    d.shapes.as_ref().filter(|s| s.rects == 0).map(|_| {
-        fail(
-            "pane",
-            &format!("{word}'s Chart states \"rects\": 0"),
-            "serve rows its shapes function draws: fixtures/<product>.jsonl rows with a positive size column",
-        )
-    })
+    d.shapes
+        .as_ref()
+        .filter(|s| s.rects == 0 && s.marks == 0)
+        .map(|_| {
+            fail(
+                "pane",
+                &format!("{word}'s Chart states \"rects\": 0"),
+                "serve rows its shapes function draws: fixtures/<product>.jsonl rows with a positive size column",
+            )
+        })
 }
 
 #[cfg(test)]
