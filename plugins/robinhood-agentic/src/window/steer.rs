@@ -32,6 +32,12 @@ impl Budget {
             .map(|(until, cap)| Blocked::Capped { cap, until })
     }
 
+    /// The steers spent over the last day.
+    #[cfg(test)]
+    pub(crate) fn spent(&self) -> usize {
+        self.0.len()
+    }
+
     /// A steer at `now` spent, or the cap it would pass.
     pub(crate) fn spend(&mut self, now: Instant) -> Result<(), Blocked> {
         if let Some(capped) = self.capped(now) {

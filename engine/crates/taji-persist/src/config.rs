@@ -37,6 +37,13 @@ pub fn stateless() -> bool {
     std::env::var(ENV_STATELESS).as_deref() == Ok("1")
 }
 
+/// The person's own state dir, whatever `TAJI_STATE_DIR` says: what a
+/// test-state aid (`TAJI_DEV_UNLOCK`) must never run against.
+#[must_use]
+pub fn own_state_dir() -> PathBuf {
+    platform_dir()
+}
+
 /// A test never resolves the person's state: a per-process temp dir.
 fn default_dir() -> PathBuf {
     if cfg!(any(test, feature = "test-support")) {

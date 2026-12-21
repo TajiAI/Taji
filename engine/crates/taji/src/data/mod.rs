@@ -2155,7 +2155,7 @@ fn step(
         let (minute, closed) = match event {
             FeedEvent::Closed { bar, .. } => (bar, true),
             FeedEvent::Forming(bar) => (bar, false),
-            FeedEvent::Lapsed(_) | FeedEvent::Refused(_) => continue,
+            FeedEvent::Lapsed(_) | FeedEvent::Refused(_) | FeedEvent::PlanRefused(_) => continue,
         };
         if tf.is_intraday() && !in_session(item, fold.session, &minute) {
             continue;

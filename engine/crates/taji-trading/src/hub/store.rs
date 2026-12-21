@@ -4743,6 +4743,52 @@ mod tests {
         }
     }
 
+    /// A clipped provider's `empty` minute pull replays to the span its serve held:
+    /// the piece ends at the unrounded ceiling, and the minute starting before it
+    /// is whole.
+    #[test]
+    fn an_empty_late_minute_pull_replays_to_the_minute_before_its_ceiling() {
+        let (_tmp, store) = store();
+        let series = Series {
+            symbol: "MESH24".into(),
+            class: InstrumentClass::Future,
+            interval: Interval::OneMinute,
+            adjustment: Adjustment::Raw,
+            provider: taji_yahoo::provider(),
+            session: EquitySession::Extended,
+        };
+        let id = series_id(&series);
+        let at = JAN_31_1430 + 61;
+        // Yahoo's future clip is 660 s: its ceiling at `at` is 14:20:01.
+        let piece = (JAN_31_1430 - 3_600, at - 660);
+        let log = Pulls::open_for_test(&store.root);
+        log.local(
+            &PullAsk {
+                at_utc: at,
+                provider: series.provider.wire(),
+                product: "bars",
+                dataset: &id,
+                ask: json!({
+                    "symbol": series.symbol,
+                    "class": series.class.wire(),
+                    "interval": series.interval.wire(),
+                    "adjustment": taji_brokerage::adjustment_word(series.adjustment),
+                    "session": series.session.wire(),
+                    "from": piece.0,
+                    "to": piece.1,
+                    "timeframe": "1m",
+                }),
+                cost_usd: Decimal::ZERO,
+            },
+            0,
+            None,
+        )
+        .expect("logged");
+        drop(log);
+        let held = find_id(&store.root, &id).expect("its coverage");
+        assert_eq!(held.held(), [(piece.0, JAN_31_1430 - 540)]);
+    }
+
     /// An `empty` pull's span, answered with rows by a later pull no parser reads,
     /// is not held after a rebuild: the rows are gone, so the span reads as a gap.
     #[test]
@@ -7126,6 +7172,16 @@ mod tests {
         row.ask = Some("2.051234567".parse().expect("9 dp"));
         row.volume = Some(12);
         row.open_interest = Some(3_400);
+        (row.bid_size, row.ask_size, row.last_size) = (Some(7), Some(0), Some(2));
+        row.probability = Some(taji_brokerage::chain::Probability {
+            itm: None,
+            otm: None,
+            be: None,
+            itm_iv: None,
+            otm_iv: None,
+            be_iv: Some(d("0.4")),
+            be_short_iv: Some(d("0.6")),
+        });
         row.iv = Some(d("0.183412345"));
         row.bid_iv = Some(d("0.18"));
         row.ask_iv = Some(d("0.19"));
@@ -7134,6 +7190,7 @@ mod tests {
         row.theta = Some(d("-123.456789012"));
         row.vega = Some(d("0.2"));
         row.rho = Some(d("0.034"));
+        row.breakeven = Some(d("472.351234567"));
         row.ts = Some(chain.ts);
         let want = chain.rows[0].clone();
         store.put_chain(&chain, &spy()).expect("held");

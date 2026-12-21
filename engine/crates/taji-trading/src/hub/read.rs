@@ -1206,6 +1206,7 @@ fn native_refusal(
         }
         TradingError::NoStoredCredentials if symbol.is_empty() => "no source for this ask".into(),
         TradingError::NoStoredCredentials => format!("no source for {symbol}"),
+        TradingError::NoSource(why) => source::said(provider, &why),
         e => e.to_string(),
     };
     ReadError::NotListed {
@@ -3235,6 +3236,25 @@ mod tests {
         assert_eq!(
             wire["tried"][1],
             serde_json::json!({"provider": "schwab", "why": "empty"})
+        );
+    }
+
+    /// A provider's own reason is quoted as its, never glued after "no source for".
+    #[test]
+    fn a_native_no_source_quotes_the_providers_reason() {
+        let robinhood = taji_robinhood::provider();
+        let e = native_refusal(
+            DataProduct::Bars,
+            robinhood,
+            Equity,
+            "AAPL",
+            TradingError::NoSource("Robinhood Legend's charts all hold live 1m bars".into()),
+            0,
+        );
+        assert!(
+            matches!(&e, ReadError::NotListed { reason, .. }
+                if reason == &source::said(robinhood, "Robinhood Legend's charts all hold live 1m bars")),
+            "{e:?}"
         );
     }
 

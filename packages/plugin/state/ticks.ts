@@ -15,14 +15,18 @@ import type { Delay } from "@taji/kit/state/quote";
 import { keyedReaders, useKeyed } from "./keyed";
 import { market } from "./market";
 import type { MarketEvent } from "./socket";
+import type { components } from "@taji/wire";
 
 export type TickProduct = "depth" | "trades" | "chains" | OwnProduct;
 
+/** What a book covers, as its frame's `scope` states it: `levels` how deep, `venues` the MICs it sums; null where unsaid. */
+export type Scope = components["schemas"]["BookScope"];
 /** `lapsed` the kernel's words for an upstream that ended, null while live or when the stream was refused; `delay` who
- *  serves it and how late where the kernel says it is delayed, else null; `at` a `chains` stream's newest frame's
- *  `snapshot_dt` (UTC ms), when the kernel's feed took its rows. */
-export type Ticks = { rows: ArrowRow[]; lapsed: string | null; delay: Delay | null; at?: number };
-const NO_TICKS: Ticks = { rows: [], lapsed: null, delay: null };
+ *  serves it and how late where the kernel says it is delayed, else null; `scope` a `depth` frame's own, null where it
+ *  states none; `at` a `chains` stream's newest frame's `snapshot_dt` (UTC ms), when the kernel's feed took its rows. */
+export type Ticks = { rows: ArrowRow[]; lapsed: string | null; delay: Delay | null; scope: Scope | null; at?: number };
+const NO_TICKS: Ticks = { rows: [], lapsed: null, delay: null, scope: null };
+
 /** A stream's words as its `get` takes them: a `depth` book's `ticks` the ticks a row folds, the kernel summing the book; a
  *  `chains` stream's `expiry` the one expiry it streams, `strike_min` and `strike_max` (decimal text) the strikes it keeps. */
 export type TickWords = { ticks?: number; expiry?: string; strike_min?: string; strike_max?: string };
@@ -56,7 +60,7 @@ export function heldRows(product: TickProduct, rows: ArrowRow[], held: ArrowRow[
 }
 
 function show(one: Stream, next: Ticks): void {
-  if (next.lapsed === one.shown.lapsed && next.rows === one.shown.rows && JSON.stringify(next.delay) === JSON.stringify(one.shown.delay)) return;
+  if (next.lapsed === one.shown.lapsed && next.rows === one.shown.rows && JSON.stringify(next.delay) === JSON.stringify(one.shown.delay) && JSON.stringify(next.scope) === JSON.stringify(one.shown.scope)) return;
   one.shown = next;
   one.version++;
   wakes.moved(one.key);
@@ -90,7 +94,7 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
     const ms = one.lapseMs;
     if (one.retry === null) one.lapseMs = Math.min(ms * 2, REFUSED_RETRY_MS);
     again(one, ms);
-    return show(one, { rows: one.product === "depth" || one.product === "chains" ? NO_TICKS.rows : one.shown.rows, lapsed: typeof header.error === "string" ? header.error : "disconnected", delay: null });
+    return show(one, { rows: one.product === "depth" || one.product === "chains" ? NO_TICKS.rows : one.shown.rows, lapsed: typeof header.error === "string" ? header.error : "disconnected", delay: null, scope: null });
   }
   if (header.type !== "rows" || !arrow) return;
   const table = tableFromIPC(arrow);
@@ -100,7 +104,7 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
   if (rows.length === 0) return;
   one.lapseMs = LAPSE_RETRY_MS;
   const held = heldRows(one.product, rows, one.shown.rows);
-  show(one, { rows: held, lapsed: null, delay: delayOf(one, held), ...(chain?.snapshot == null ? {} : { at: chain.snapshot }) });
+  show(one, { rows: held, lapsed: null, delay: delayOf(one, held), scope: one.product === "depth" ? (header.scope ?? null) : null, ...(chain?.snapshot == null ? {} : { at: chain.snapshot }) });
 }
 
 /** The stream's delay: its status's, else its newest row's own `delayed` (who unsaid, its `delay_s` where stated). */

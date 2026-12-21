@@ -1366,6 +1366,7 @@ async fn databento_streams_equity_bars_on_an_equity_plan_alone() {
             .judged(
                 &live_bars(
                     &Subject::of_row(InstrumentClass::Equity, SYMBOL).unwrap(),
+                    Timeframe::OneMinute,
                     EquitySession::Extended,
                 ),
                 products::Span::Live,
@@ -9485,7 +9486,13 @@ fn a_delayed_plan_holds_its_lateness_and_a_bar_short_of_now() {
             "atp {atp}"
         );
         assert_eq!(
-            held_from(alpaca, InstrumentClass::Equity, &grants, through),
+            held_from(
+                alpaca,
+                InstrumentClass::Equity,
+                Interval::OneMinute,
+                &grants,
+                through
+            ),
             MINUTE,
             "atp {atp}"
         );
@@ -12076,6 +12083,215 @@ async fn a_source_swapped_in_serves_a_running_hub() {
     );
 }
 
+/// A live 15 s future folds off a 1 s wire: a source preferred over another that streams 1m
+/// bars alone is passed over for the one that streams the 1 s base.
+#[tokio::test(start_paused = true)]
+async fn a_seconds_future_streams_off_the_source_of_its_one_second_base() {
+    const READS: &[(InstrumentClass, DataProduct, products::Span)] = &[(
+        InstrumentClass::Future,
+        DataProduct::Bars,
+        products::Span::Live,
+    )];
+    static MINUTES: plugin::Facts = plugin::Facts {
+        id: "toy-t19-1m",
+        reads: READS,
+        permits: 2,
+        refuses: |_, ask| {
+            (ask.timeframe.is_some_and(|tf| tf != Timeframe::OneMinute))
+                .then(|| "streams 1m bars alone".into())
+        },
+        ..plugin::Facts::NONE
+    };
+    static SECONDS: plugin::Facts = plugin::Facts {
+        id: "toy-t19-1s",
+        reads: READS,
+        permits: 2,
+        ..plugin::Facts::NONE
+    };
+    let dir = tempfile::tempdir().expect("a state dir");
+    let config = config_on(dir.path(), None, &[], Egress::new());
+    let vendors = Vendors::default();
+    let hub = Hub::boot(&config, tokio::runtime::Handle::current(), &vendors);
+    let (slow, fast) = (FakeStream::new(), FakeStream::new());
+    let make = |facts: &'static plugin::Facts, client: &Arc<FakeStream>| -> plugin::Make {
+        let client = client.clone();
+        Arc::new(move || Arc::new(Streaming(facts, client.clone())))
+    };
+    assert_eq!(
+        vendors.swap(&[], vec![make(&MINUTES, &slow), make(&SECONDS, &fast)]),
+        Ok(())
+    );
+    let minutes_p = ProviderId::from_wire(MINUTES.id).expect("registered");
+    let seconds_p = ProviderId::from_wire(SECONDS.id).expect("registered");
+    let es = Subject::of_row(InstrumentClass::Future, "ESZ26").expect("a future");
+    let ask = |tf: &str| StreamAsk {
+        symbols: vec![es.clone()],
+        timeframe: Some(Timeframe::from_word(tf).expect("a timeframe")),
+        ..minutes(&es, EquitySession::Extended)
+    };
+    let policy = Policy {
+        prefer: Some(minutes_p),
+        ..Policy::default()
+    };
+
+    let feed = hub.stream(&ask("15s"), &policy).expect("streamed");
+    assert_eq!(feed.provider(), seconds_p);
+    settle("the base relay subscribed", || !fast.asked().is_empty()).await;
+    assert_eq!(fast.asked(), [(es.key(), Timeframe::OneSecond)]);
+    assert!(slow.asked().is_empty(), "{:?}", slow.asked());
+
+    let feed = hub.stream(&ask("5m"), &policy).expect("streamed");
+    assert_eq!(feed.provider(), minutes_p, "a 5m folds off 1m");
+}
+
+/// A [`Streaming`] source whose stream refusals read as its second field words them.
+struct Refusing(Streaming, fn(String) -> VendorError);
+
+#[async_trait::async_trait]
+impl plugin::Source for Refusing {
+    fn facts(&self) -> &'static plugin::Facts {
+        self.0.facts()
+    }
+
+    fn seat(&self, cx: &plugin::Cx) -> Option<plugin::Seated> {
+        self.0.seat(cx)
+    }
+
+    async fn probe(&self, _: &plugin::Cx) -> Option<plugin::Plan> {
+        None
+    }
+
+    async fn read(&self, cx: &plugin::Cx, unit: &Unit) -> Result<Value, VendorError> {
+        self.0.read(cx, unit).await
+    }
+
+    fn error(&self, _: &Subject, e: BrokerageError) -> VendorError {
+        (self.1)(e.to_string())
+    }
+}
+
+/// Each source's client and provider.
+type Clients = [(Arc<FakeStream>, ProviderId); 2];
+
+/// A running hub over `refuses`, a [`Refusing`] source whose every subscribe is refused in
+/// `refusal`'s words, and `serves`, a [`Streaming`] one.
+fn refused_then_served(
+    dir: &Path,
+    refuses: &'static plugin::Facts,
+    refusal: fn(String) -> VendorError,
+    serves: &'static plugin::Facts,
+) -> (Arc<Hub>, Vendors, Clients) {
+    let config = config_on(dir, None, &[], Egress::new());
+    let vendors = Vendors::default();
+    let hub = Hub::boot(&config, tokio::runtime::Handle::current(), &vendors);
+    let (refused, served) = (FakeStream::refusing("the window closed"), FakeStream::new());
+    let (r, s) = (refused.clone(), served.clone());
+    let makes: Vec<plugin::Make> = vec![
+        Arc::new(move || Arc::new(Refusing(Streaming(refuses, r.clone()), refusal))),
+        Arc::new(move || Arc::new(Streaming(serves, s.clone()))),
+    ];
+    assert_eq!(vendors.swap(&[], makes), Ok(()));
+    let p = |facts: &plugin::Facts| ProviderId::from_wire(facts.id).expect("registered");
+    (hub, vendors, [(refused, p(refuses)), (served, p(serves))])
+}
+
+/// A live 1m wire whose ranked provider refuses its subscribe at the open, routing having
+/// admitted it, learns the refusal and moves to the next provider, as a tick hold does.
+#[tokio::test(start_paused = true)]
+async fn a_bars_subscribe_refused_at_open_moves_to_the_next_provider() {
+    static REFUSES: plugin::Facts = streamed("toy-t20-1");
+    static SERVES: plugin::Facts = streamed("toy-t20-2");
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, _vendors, [(refused, refuses_p), (served, serves_p)]) =
+        refused_then_served(dir.path(), &REFUSES, VendorError::PlanRefused, &SERVES);
+    let policy = Policy {
+        prefer: Some(refuses_p),
+        ..Policy::default()
+    };
+    let mut feed = attach(&hub, SYMBOL, policy).expect("streamed");
+    assert_eq!(feed.provider(), refuses_p, "routing admits it");
+    // The hold moves as it reads the refusal.
+    let publisher = served.clone();
+    tokio::spawn(async move {
+        settle("the next provider subscribed", || {
+            !publisher.asked().is_empty()
+        })
+        .await;
+        publisher.publish(FakeStream::closed_bar(MINUTE, 12.5));
+    });
+    let got = tokio::time::timeout(fake::HANG, feed.recv())
+        .await
+        .expect("a bar arrived in time");
+    assert!(
+        matches!(got, Some(Update::Closed { provider, bar, .. }) if provider == serves_p && bar.t == MINUTE),
+        "{got:?}"
+    );
+    assert_eq!(refused.asked().len(), 1, "{:?}", refused.asked());
+    assert_eq!(feed.provider(), serves_p);
+    let again = attach(&hub, SYMBOL, policy).expect("streamed");
+    assert_eq!(again.provider(), serves_p, "the refusal is learned");
+    let pinned = Policy {
+        provider: Some(refuses_p),
+        ..Policy::default()
+    };
+    let pinned = attach(&hub, SYMBOL, pinned);
+    assert!(pinned.is_err(), "a pin moves to nothing: {pinned:?}");
+}
+
+/// A bars subscribe refused at its open as `NoSource`, a source not ready (Robinhood's window
+/// restarting), is no plan refusal: the wire lapses, nothing is learned, and routing still
+/// reaches that provider.
+#[tokio::test(start_paused = true)]
+async fn a_bars_subscribe_refused_as_no_source_lapses_unlearned() {
+    static REFUSES: plugin::Facts = streamed("toy-t20-5");
+    static SERVES: plugin::Facts = streamed("toy-t20-6");
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, _vendors, [(refused, refuses_p), (served, _)]) =
+        refused_then_served(dir.path(), &REFUSES, VendorError::NoSource, &SERVES);
+    let policy = Policy {
+        prefer: Some(refuses_p),
+        ..Policy::default()
+    };
+    let mut feed = attach(&hub, SYMBOL, policy).expect("streamed");
+    let got = tokio::time::timeout(fake::HANG, feed.recv())
+        .await
+        .expect("an update in time");
+    assert!(matches!(got, Some(Update::Lapsed { .. })), "{got:?}");
+    assert_eq!(refused.asked().len(), 1, "{:?}", refused.asked());
+    assert!(served.asked().is_empty(), "{:?}", served.asked());
+    let again = attach(&hub, SYMBOL, policy).expect("streamed");
+    assert_eq!(again.provider(), refuses_p, "nothing learned");
+}
+
+/// A series whose stream is refused at its open re-opens on the next provider, not on the
+/// refusing one after a wait.
+#[tokio::test(start_paused = true)]
+async fn a_series_stream_refused_at_open_reopens_on_the_next_provider() {
+    static REFUSES: plugin::Facts = streamed("toy-t20-3");
+    static SERVES: plugin::Facts = streamed("toy-t20-4");
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, _vendors, [(refused, refuses_p), (served, serves_p)]) =
+        refused_then_served(dir.path(), &REFUSES, VendorError::PlanRefused, &SERVES);
+    // The history is the refusing provider's, so the stream prefers it.
+    let minutes: Vec<i64> = (MINUTE..MINUTE + 3_600).step_by(60).collect();
+    let adjustment = Adjustment::SplitSpinoff;
+    fake::stored_minutes_on(&hub.store, SYMBOL, &minutes, refuses_p, adjustment);
+    let ask = series::SeriesAsk {
+        symbol: item(SYMBOL),
+        timeframe: Timeframe::OneMinute,
+        adjustment: None,
+        session: EquitySession::Regular,
+        from: MINUTE,
+    };
+    let mut series = hub.series(&ask, &Policy::default());
+    let mut moved = std::pin::pin!(settle("the next provider subscribed", || {
+        !served.asked().is_empty()
+    }));
+    while series.recv_or(moved.as_mut()).await.is_ok() {}
+    assert_eq!(refused.asked().len(), 1, "{:?}", refused.asked());
+    assert_eq!(series.feed().map(Feed::provider), Some(serves_p));
+}
+
 /// A [`Streaming`] source's facts under `id`: equity bars and quotes, live.
 const fn streamed(id: &'static str) -> plugin::Facts {
     plugin::Facts {
@@ -12971,13 +13187,8 @@ fn agentic_reads_refuse(rt: &tokio::runtime::Runtime, hub: &Hub) {
         words: BTreeMap::from([("search".to_string(), "AAPL".to_string())]),
         refresh: false,
     };
-    for ask in [
-        unit(DataProduct::Quotes, InstrumentClass::Equity, "equity:AAPL"),
-        unit(DataProduct::Depth, InstrumentClass::Equity, "equity:AAPL"),
-    ] {
-        let read = rt.block_on(source.read(&cx, &ask)).map(drop);
-        unlinked(&format!("{:?} {:?}", ask.class, ask.product), read);
-    }
+    let book = unit(DataProduct::Depth, InstrumentClass::Equity, "equity:AAPL");
+    unlinked("book", rt.block_on(source.read(&cx, &book)).map(drop));
     for ask in [
         unit(DataProduct::Chains, InstrumentClass::Option, "equity:AAPL"),
         unit(
@@ -24693,7 +24904,7 @@ fn the_fetched_size_is_native_where_the_probe_passed() {
                     matches!(c, C::Equity | C::Index | C::Future | C::Option)
                 }
                 p if p == taji_robinhood::provider() => {
-                    matches!(c, C::Equity | C::Option | C::Index)
+                    matches!(c, C::Equity | C::Option | C::Index | C::Future | C::Crypto)
                 }
                 p if p == taji_yahoo::provider() => matches!(
                     c,

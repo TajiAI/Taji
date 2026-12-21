@@ -293,6 +293,12 @@
           "cost": "free",
           "from": null,
           "history": "range",
+          "link": "robinhood-agentic"
+        },
+        {
+          "cost": "free",
+          "from": null,
+          "history": "range",
           "link": "massive"
         },
         {
@@ -467,6 +473,12 @@
           "cost": "free",
           "from": null,
           "history": "today",
+          "link": "robinhood-agentic"
+        },
+        {
+          "cost": "free",
+          "from": null,
+          "history": "today",
           "link": "edgar"
         }
       ],
@@ -477,6 +489,12 @@
     },
     {
       "extend": [
+        {
+          "cost": "free",
+          "from": null,
+          "history": "today",
+          "link": "robinhood-agentic"
+        },
         {
           "cost": "free",
           "from": null,
@@ -551,6 +569,20 @@
           "cost": "free",
           "from": null,
           "history": "today",
+          "link": "robinhood-agentic"
+        }
+      ],
+      "from": null,
+      "granularity": null,
+      "product": "political_trades",
+      "sources": []
+    },
+    {
+      "extend": [
+        {
+          "cost": "free",
+          "from": null,
+          "history": "today",
           "link": "tradestation"
         },
         {
@@ -608,6 +640,12 @@
           "from": null,
           "history": "range",
           "link": "tradestation"
+        },
+        {
+          "cost": "free",
+          "from": null,
+          "history": "range",
+          "link": "robinhood-agentic"
         },
         {
           "cost": "free",
@@ -674,6 +712,20 @@
           "total_return": false
         }
       ]
+    },
+    {
+      "extend": [
+        {
+          "cost": "free",
+          "from": null,
+          "history": "range",
+          "link": "robinhood-agentic"
+        }
+      ],
+      "from": null,
+      "granularity": null,
+      "product": "status",
+      "sources": []
     },
     {
       "extend": [

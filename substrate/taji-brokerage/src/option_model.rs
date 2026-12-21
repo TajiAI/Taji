@@ -68,7 +68,7 @@ pub fn inputs(row: &ChainRow, spot: f64, t_years: f64) -> Option<Inputs> {
 /// Per share, the long holder's. `theo` is [`value`]'s, the greeks the
 /// European price's; `theta` per calendar day, `vega` and `rho` per 1.00
 /// point; `std_dev` the underlying's one-standard-deviation move to expiry as
-/// a fraction of its price; `be_iv` `None` without a mid.
+/// a fraction of its price; `be_iv` `None` without a mid, `be_short_iv` its complement.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Figures {
     pub theo: f64,
@@ -81,6 +81,7 @@ pub struct Figures {
     pub itm_iv: f64,
     pub otm_iv: f64,
     pub be_iv: Option<f64>,
+    pub be_short_iv: Option<f64>,
 }
 
 fn n(x: f64) -> f64 {
@@ -239,6 +240,7 @@ pub fn figures(sigma: f64, i: &Inputs, mid: Option<f64>) -> Figures {
         itm_iv,
         otm_iv: 1.0 - itm_iv,
         be_iv,
+        be_short_iv: be_iv.map(|p| 1.0 - p),
     }
 }
 
@@ -286,8 +288,33 @@ pub fn years_to(
 /// `row`'s missing figures off its [`inputs`] at `spot`, to [`years_to`] its
 /// expiry, σ the row's IV else solved from its mid (then `theo` is the mid);
 /// `bid_iv` and `ask_iv` solved from each side. Without a spot, a model, a σ
-/// or time left, nothing is written.
+/// or time left, no model figure is written; the [`complete_spotless`] fill
+/// follows either way.
 pub fn complete(row: &mut ChainRow, spot: Option<Decimal>, now: Timestamp) {
+    model(row, spot, now);
+    complete_spotless(row);
+}
+
+/// `row`'s figures that need no spot, so a live chain line gets them too: the
+/// kernel's `breakeven` off the mid where the vendor states none, and a
+/// `be_iv`'s short complement.
+pub fn complete_spotless(row: &mut ChainRow) {
+    if row.breakeven.is_none()
+        && let Some(breakeven) = row.model_breakeven()
+    {
+        row.breakeven = Some(breakeven);
+        row.computed.push("breakeven".into());
+    }
+    if let Some(p) = &mut row.probability
+        && p.be_short_iv.is_none()
+        && let Some(be_iv) = p.be_iv
+    {
+        p.be_short_iv = Some(Decimal::ONE - be_iv);
+        row.computed.push("p_be_short_iv".into());
+    }
+}
+
+fn model(row: &mut ChainRow, spot: Option<Decimal>, now: Timestamp) {
     let Some(spot) = spot.and_then(|s| s.to_f64()).filter(|s| *s > 0.0) else {
         return;
     };
@@ -342,6 +369,7 @@ pub fn complete(row: &mut ChainRow, spot: Option<Decimal>, now: Timestamp) {
             itm_iv: dec(f.itm_iv),
             otm_iv: dec(f.otm_iv),
             be_iv: f.be_iv.and_then(dec),
+            be_short_iv: f.be_short_iv.and_then(dec),
         });
         computed.push("probability".into());
     }
@@ -403,6 +431,24 @@ mod tests {
         assert!(be < f.itm_iv, "{be} vs {}", f.itm_iv);
     }
 
+    /// The short side profits where the long does not: its chance is the
+    /// long's complement, for a call and a put, and absent without a mid.
+    #[test]
+    fn the_short_chance_is_the_longs_complement() {
+        for right in [OptionRight::Call, OptionRight::Put] {
+            let i = bsm(100.0, 100.0, 1.0, 0.05, right);
+            let f = figures(0.2, &i, Some(8.0));
+            let (long, short) = (f.be_iv.unwrap(), f.be_short_iv.unwrap());
+            assert!(long > 0.0 && short > 0.0);
+            close(long + short, 1.0, 1e-12);
+            assert_eq!(figures(0.2, &i, None).be_short_iv, None);
+        }
+        // A put at strike 5 with a mid of 6 breaks even below zero: the long never profits.
+        let put = bsm(100.0, 5.0, 1.0, 0.05, OptionRight::Put);
+        let f = figures(0.2, &put, Some(6.0));
+        assert_eq!((f.be_iv, f.be_short_iv), (Some(0.0), Some(1.0)));
+    }
+
     #[test]
     fn std_dev_is_sigma_root_t() {
         let f = figures(0.2, &bsm(100.0, 90.0, 0.25, 0.05, OptionRight::Put), None);
@@ -420,6 +466,14 @@ mod tests {
             "2026-10-10T15:00:00Z".parse().unwrap(),
         );
         assert_eq!(row.theo, row.mid);
+        let p = row.probability.clone().unwrap();
+        close(
+            (p.be_iv.unwrap() + p.be_short_iv.unwrap())
+                .to_f64()
+                .unwrap(),
+            1.0,
+            1e-3,
+        );
         assert_eq!(
             row.computed,
             [
@@ -431,9 +485,82 @@ mod tests {
                 "rho",
                 "theo",
                 "std_dev",
-                "probability"
+                "probability",
+                "breakeven"
             ]
         );
+    }
+
+    /// A vendor's `breakeven` stands and is not named in `computed`; with none
+    /// the kernel's, strike ± `mid` (not `theo`), is, with or without a spot to model at.
+    #[test]
+    fn a_vendors_breakeven_wins_over_strike_plus_mid() {
+        let now: Timestamp = "2026-10-10T15:00:00Z".parse().unwrap();
+        let row = |breakeven| {
+            let mut row = ChainRow::listing("SPY", "SPY261120C00500000").unwrap();
+            (row.theo, row.mid, row.breakeven) = (
+                Some(Decimal::new(500, 2)),
+                Some(Decimal::new(540, 2)),
+                breakeven,
+            );
+            row
+        };
+        let mut stated = row(Some(Decimal::new(50535, 2)));
+        complete(&mut stated, Some(Decimal::new(500, 0)), now);
+        assert_eq!(stated.breakeven, Some(Decimal::new(50535, 2)));
+        assert!(!stated.computed.contains(&"breakeven".into()));
+        for spot in [Some(Decimal::new(500, 0)), None] {
+            let mut bare = row(None);
+            complete(&mut bare, spot, now);
+            assert_eq!(bare.breakeven, Some(Decimal::new(50540, 2)));
+            assert!(bare.computed.contains(&"breakeven".into()));
+        }
+        let mut put = ChainRow::listing("SPY", "SPY261120P00500000").unwrap();
+        (put.theo, put.mid) = (Some(Decimal::new(500, 2)), Some(Decimal::new(540, 2)));
+        complete(&mut put, None, now);
+        assert_eq!(put.breakeven, Some(Decimal::new(49460, 2)));
+        // A theo with no two-sided quote gives none.
+        let mut unquoted = ChainRow::listing("SPY", "SPY261120C00500000").unwrap();
+        unquoted.theo = Some(Decimal::new(500, 2));
+        complete(&mut unquoted, None, now);
+        assert_eq!(unquoted.breakeven, None);
+    }
+
+    /// A vendor that states `be_iv` alone (TradeStation) gets the short
+    /// chance as its complement, named in `computed`; its own figures stand.
+    #[test]
+    fn a_stated_long_chance_gets_its_short_complement() {
+        let now: Timestamp = "2026-10-10T15:00:00Z".parse().unwrap();
+        let mut row = ChainRow::listing("SPY", "SPY261120C00500000").unwrap();
+        row.iv = Some(Decimal::new(25, 2));
+        row.probability = Some(Probability {
+            itm: None,
+            otm: None,
+            be: Some(Decimal::new(40, 2)),
+            itm_iv: None,
+            otm_iv: None,
+            be_iv: Some(Decimal::new(35, 2)),
+            be_short_iv: None,
+        });
+        complete(&mut row, Some(Decimal::new(500, 0)), now);
+        let p = row.probability.clone().unwrap();
+        assert_eq!(
+            (p.be, p.be_iv),
+            (Some(Decimal::new(40, 2)), Some(Decimal::new(35, 2)))
+        );
+        assert_eq!(p.be_short_iv, Some(Decimal::new(65, 2)));
+        assert!(row.computed.contains(&"p_be_short_iv".into()));
+        assert!(!row.computed.contains(&"probability".into()));
+        // A stated short chance is not overwritten.
+        let mut both = row.clone();
+        both.computed.clear();
+        both.probability.as_mut().unwrap().be_short_iv = Some(Decimal::new(60, 2));
+        complete(&mut both, Some(Decimal::new(500, 0)), now);
+        assert_eq!(
+            both.probability.unwrap().be_short_iv,
+            Some(Decimal::new(60, 2))
+        );
+        assert!(!both.computed.contains(&"p_be_short_iv".into()));
     }
 
     /// Each side's σ is solved from that side alone, bracketing the mid's,
@@ -553,12 +680,14 @@ mod tests {
     }
 
     /// VIX's model is Black-76 on its expiry's VIX future, a price `complete`
-    /// is not given: its row keeps the vendor's figures alone.
+    /// is not given: its row gets no model figure, only the mid's `breakeven`.
     #[test]
     fn a_vix_option_is_left_unmodelled() {
         let mut row = ChainRow::listing("VIX", "VIX261216C00020000").unwrap();
         row.mid = Some(Decimal::new(250, 2));
-        let before = row.clone();
+        let mut before = row.clone();
+        before.breakeven = Some(Decimal::new(2250, 2));
+        before.computed = vec!["breakeven".into()];
         complete(
             &mut row,
             Some(Decimal::new(18, 0)),
@@ -571,7 +700,9 @@ mod tests {
     fn an_expired_row_is_left_alone() {
         let mut row = ChainRow::listing("SPY", "SPY261016C00500000").unwrap();
         row.mid = Some(Decimal::new(500, 2));
-        let before = row.clone();
+        let mut before = row.clone();
+        before.breakeven = Some(Decimal::new(50500, 2));
+        before.computed = vec!["breakeven".into()];
         let after_expiry = "2026-10-17T00:00:00Z".parse().unwrap();
         complete(&mut row, Some(Decimal::new(500, 0)), after_expiry);
         assert_eq!(row, before);

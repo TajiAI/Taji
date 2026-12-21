@@ -35,6 +35,7 @@ export interface paths {
     "/get/news": {};
     "/get/option_flow": {};
     "/get/ownership_stakes": {};
+    "/get/political_trades": {};
     "/get/quotes": {};
     "/get/screener": {};
     "/get/search": {};
@@ -1944,6 +1945,13 @@ export interface components {
             /** The legs' sum; `null` where any leg's is: a partial sum would understate. */
             unrealized: (string | null);
         };
+        /** What a depth book covers, each `null` where the source does not say. */
+        BookScope: {
+            /** The levels a side holds. */
+            levels: (number | null);
+            /** The venues the book joins, by MIC. */
+            venues: (string[] | null);
+        };
         /** Each figure the sum over the rows that state it, `null` where none does. */
         BookTotals: {
             /** How many rows the stage has. */
@@ -2538,6 +2546,8 @@ export interface components {
             ask?: (string | null);
             /** σ solved from the ask, as `bid_iv` is from the bid. */
             ask_iv?: (string | null);
+            /** Contracts at the best ask. */
+            ask_size?: (number | null);
             /** The best bid per share. */
             bid?: (string | null);
             /**
@@ -2545,6 +2555,13 @@ export interface components {
              * vendor states them.
              */
             bid_iv?: (string | null);
+            /** Contracts at the best bid. */
+            bid_size?: (number | null);
+            /**
+             * The underlying's price at expiry where a position opened at the mid breaks even: the
+             * vendor's where it states one, else Taji's (`computed`), strike ± `mid`.
+             */
+            breakeven?: (string | null);
             /**
              * The figures Taji computed from an option model where the vendor
              * stated none; empty, every present figure is the vendor's. Not stored.
@@ -2563,13 +2580,15 @@ export interface components {
             iv?: (string | null);
             /** The last trade's price per share. */
             last?: (string | null);
+            /** Contracts in the last trade. */
+            last_size?: (number | null);
             /** The last print's vendor time where the vendor dates only that. */
             last_ts?: (string | null);
             /** `(bid + ask) / 2`, absent unless both sides are above zero. */
             mid?: (string | null);
             /** Contracts open, as the vendor states it. */
             open_interest?: (number | null);
-            /** The vendor's, off its streams only, else Taji's model. */
+            /** The vendor's where it states them, else Taji's model. */
             probability?: (components["schemas"]["Probability"] | null);
             /** Per share, per 1.00 point of the rate in Taji's model. */
             rho?: (string | null);
@@ -3955,7 +3974,7 @@ export interface components {
          * One data product a provider may serve, in the words `data/coverage` renders.
          * Account reads (fills, balances, watchlists, alerts) are not data products.
          */
-        DataProduct: (("bars" | "trades" | "quotes" | "depth" | "chains" | "corporate_actions" | "news" | "screener" | "fundamentals" | "earnings") | "filings" | "filing_sections" | "insider_trades" | "holdings" | "ownership_stakes" | "executive_comp" | "search" | "statistics" | "imbalance" | "status" | "instrument" | "details" | "series" | "economic" | "ipos" | "index_daily" | "constituents" | "option_flow" | components["schemas"]["ProductSlot"]);
+        DataProduct: (("bars" | "trades" | "quotes" | "depth" | "chains" | "corporate_actions" | "news" | "screener" | "fundamentals" | "earnings") | "filings" | "filing_sections" | "insider_trades" | "holdings" | "ownership_stakes" | "executive_comp" | "political_trades" | "search" | "statistics" | "imbalance" | "status" | "instrument" | "details" | "series" | "economic" | "ipos" | "index_daily" | "constituents" | "option_flow" | components["schemas"]["ProductSlot"]);
         /** What `link/data/reopen` answers: the provider whose source is starting again. */
         DataReopened: {
             /** The provider's word. */
@@ -8270,6 +8289,8 @@ export interface components {
             load?: boolean;
             /** A view stream's rows: first every row, then only those a mark or an account change touched, the latest per row id. Else absent. */
             rows?: components["schemas"]["ViewRow"][];
+            /** A depth stream's live rows: what the book covers, `get/depth`'s `scope` metadata, where every symbol in the frame states one and they agree. Else absent. */
+            scope?: components["schemas"]["BookScope"];
             /** This socket's count of the frames it sent before this one: `hello` 0, then one more a frame. */
             seq: number;
             /** `rows`. */
@@ -10881,6 +10902,8 @@ export interface components {
             be: (string | null);
             /** Chance of finishing past breakeven at expiry, off implied volatility. */
             be_iv: (string | null);
+            /** Chance a short position profits at expiry, off implied volatility: `1 - be_iv`. */
+            be_short_iv: (string | null);
             /** Chance of finishing in the money at expiry, off historical volatility. */
             itm: (string | null);
             /** Chance of finishing in the money at expiry, off implied volatility. */

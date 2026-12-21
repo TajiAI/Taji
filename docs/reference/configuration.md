@@ -10,6 +10,7 @@ Set an environment variable before you start `taji`, or a [setting](#settings) i
 | [`TAJI_STATELESS`](#taji_stateless) | Unset | `1` starts every launch fresh |
 | [`TAJI_WIRE`](#taji_wire) | Unset | The wire's port |
 | [`TAJI_HEADLESS`](#taji_headless) | Unset | Runs the kernel with no window |
+| [`TAJI_DEV_UNLOCK`](#taji_dev_unlock) | Unset | `1` opens a test state's vault with no one at the device |
 | [`TAJI_BIN`](#taji_bin) | The package's kernel | The kernel the window and the bridge start |
 | [`TAJI_WINDOW`](#taji_window) | The package's window | A source tree's `window/` to run |
 | [`TAJI_UI_DIR`](#taji_ui_dir) | The embedded page | Serves the page from a directory |
@@ -94,6 +95,16 @@ Default: unset: bare `taji` is `taji ui`.
 
 ```sh
 TAJI_HEADLESS=1 taji
+```
+
+### `TAJI_DEV_UNLOCK`
+
+`1`, with `TAJI_STATE_DIR` naming a dir other than your own state (an empty one, or one naming yours, leaves it off), keeps the vault's device secret in `<state dir>/secrets/dev-unlock` at the next Touch ID or Windows Hello unlock, and opens the vault from it at every later boot, headless or windowed, and at every later device unlock, with no prompt. A vault sealed while it is set gets a software device slot in place of Touch ID or Windows Hello, its secret written to the file at once, so that state never asks the device. A new device slot or a forgotten vault removes the file, and a secret the slot refuses is removed and the next unlock asks the device. The file opens the vault to anything that reads the state dir, so never set it on the state that holds real money's links. While the file exists a live link is refused `no_device`, whatever the slot, since nothing then proves you are at the device; enroll a device, which removes the file, to link live again.
+
+Default: unset. Any value but `1` is unset; set without `TAJI_STATE_DIR`, it is ignored with a warning, so your own state never keeps the file.
+
+```sh
+TAJI_STATE_DIR="$(mktemp -d)" TAJI_DEV_UNLOCK=1 TAJI_HEADLESS=1 taji
 ```
 
 ### `TAJI_BIN`

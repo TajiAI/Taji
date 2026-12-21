@@ -109,11 +109,13 @@ pub struct Facts {
     pub kinds: &'static [FundamentalKind],
     /// The hotlists it scans.
     pub hotlists: &'static [Hotlist],
+    /// The slugs of its own named lists, asked `screener?list=<id>:<slug>`.
+    pub named_lists: &'static [&'static str],
     /// The reads its details rows map.
     pub details_from: &'static [DataProduct],
-    /// Whether its details rows are its own call's ([`Source::details`]),
+    /// The classes whose details rows are its own call's ([`Source::details`]),
     /// answered only at now, not mapped off its reads.
-    pub own_details: bool,
+    pub own_details: &'static [InstrumentClass],
     /// The sessions past the regular one it serves a class in (an equity's,
     /// an option's `Extended` bars), each with the products it serves there.
     pub sessions: &'static [(InstrumentClass, EquitySession, &'static [DataProduct])],
@@ -165,8 +167,8 @@ pub struct Facts {
     /// How each live read of a class no plan gates streams: `Realtime` or
     /// `Delayed`. A read with no row streams real-time.
     pub live_access: &'static [(InstrumentClass, DataProduct, Access)],
-    /// The products it answers only as they stand now.
-    pub now_only: &'static [DataProduct],
+    /// The `(class, product)` reads it answers only as they stand now.
+    pub now_only: &'static [(InstrumentClass, DataProduct)],
     /// The products it streams on a plan no probe has learned.
     pub unknown_streams: &'static [DataProduct],
     /// The products its stream polls for rather than is pushed: ranked after
@@ -280,8 +282,9 @@ impl Facts {
         market_wide: &[],
         kinds: &[],
         hotlists: &[],
+        named_lists: &[],
         details_from: &[],
-        own_details: false,
+        own_details: &[],
         sessions: &[],
         symbology: |symbology, futures| match symbology {
             "raw_symbol" => Ok(()),
@@ -392,6 +395,7 @@ rows! {
     Holdings(reference::holdings::Row),
     OwnershipStakes(reference::ownership_stakes::Row),
     ExecutiveComp(reference::executive_comp::Row),
+    PoliticalTrades(reference::political_trades::Row),
     Constituents(reference::constituents::Row),
 }
 

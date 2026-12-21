@@ -158,6 +158,7 @@ pub static BUILD: Ties = Ties {
                 "massive",
                 "unusual-whales",
                 "tradestation",
+                "robinhood-agentic",
                 "yahoo",
             ],
         ),
@@ -170,6 +171,13 @@ pub static BUILD: Ties = Ties {
             DataProduct::Fundamentals,
             None,
             &["edgar", "massive", "robinhood-agentic", "yahoo"],
+        ),
+        // EDGAR states each filing's period, URL and items, which Robinhood's index lacks.
+        (DataProduct::Filings, None, &["edgar", "robinhood-agentic"]),
+        (
+            DataProduct::FilingSections,
+            None,
+            &["edgar", "robinhood-agentic"],
         ),
         (
             DataProduct::Status,
@@ -295,7 +303,7 @@ pub static BUILD: Ties = Ties {
                     "yahoo",
                 ],
             ),
-            (Crypto, "profile", &["yahoo"]),
+            (Crypto, "profile", &["robinhood-agentic", "yahoo"]),
             (
                 Crypto,
                 "contract",
@@ -308,7 +316,7 @@ pub static BUILD: Ties = Ties {
                     "yahoo",
                 ],
             ),
-            (Crypto, "stats", &["yahoo"]),
+            (Crypto, "stats", &["robinhood-agentic", "yahoo"]),
         ]
     },
     groups: &[

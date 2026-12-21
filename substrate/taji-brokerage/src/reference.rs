@@ -1,6 +1,6 @@
 //! Arrow row schemas of the reference and tick products: `instrument`, `search`, `details`, `fundamentals`, `news`,
 //! `corporate_actions`, `earnings`, `filings`, `filing_sections`,
-//! `insider_trades`, `holdings`, `ownership_stakes`, `executive_comp`, `economic`, `screener`,
+//! `insider_trades`, `holdings`, `ownership_stakes`, `executive_comp`, `political_trades`, `economic`, `screener`,
 //! `statistics`, `imbalance`, `status`, `depth`, `index_daily`, `constituents`. Each module holds its `Row`, `schema()` and `to_batch`. A field a
 //! vendor lacks is `None`, null in the batch; prices and quantities are
 //! `Decimal128(38,10)` ([`crate::read::DEC`]), instants `Int64`, calendar
@@ -254,7 +254,7 @@ word_enum! {
 word_enum! {
     /// The `fundamentals` line vocabulary: the ids `packages/kit/financials/rows.ts`
     /// reads, the balance-sheet and cash-flow lines, the `details` stats, the
-    /// short-interest, `days_to_cover` and short-volume figures, an analyst's `target_price`,
+    /// short-interest, `days_to_cover` and short-volume figures, an analyst's `target_price`, `target_high` and `target_low` and `analyst_buy`, `analyst_hold` and `analyst_sell` counts,
     /// and the kernel's derived `total_debt`, `net_debt`, `free_cash_flow`,
     /// `net_margin`, `target_upside` and `ratios` lines. A vendor line outside
     /// it is not emitted. Every source states a line in its own
@@ -325,6 +325,8 @@ word_enum! {
         DividendYield = "dividend_yield", DividendPerShare = "dividend_per_share",
         EpsTtm = "eps_ttm", Beta = "beta", ShortInterest = "short_interest",
         DaysToCover = "days_to_cover", ShortVolume = "short_volume", NetMargin = "net_margin", TargetPrice = "target_price",
+        AnalystBuy = "analyst_buy", AnalystHold = "analyst_hold", AnalystSell = "analyst_sell",
+        TargetHigh = "target_high", TargetLow = "target_low",
         TargetUpside = "target_upside", GrossMargin = "gross_margin",
         OperatingMargin = "operating_margin", ReturnOnEquity = "return_on_equity",
         ReturnOnAssets = "return_on_assets", CurrentRatio = "current_ratio",
@@ -459,7 +461,10 @@ impl Line {
             | Self::Low52w
             | Self::DividendPerShare
             | Self::EpsTtm
-            | Self::TargetPrice => Unit::USD,
+            | Self::TargetPrice
+            | Self::TargetHigh
+            | Self::TargetLow => Unit::USD,
+            Self::AnalystBuy | Self::AnalystHold | Self::AnalystSell => Unit::Count,
         }
     }
 
@@ -886,7 +891,7 @@ product! {
     news keys[id, knowable_utc, published_utc] {
         id: String, symbols: Vec<String>, knowable_utc: i64, published_utc: i64,
         updated_utc: T, headline: String, summary: S, body: S, url: S, author: S, source: S,
-        image_url: S, provider: S,
+        image_url: S, provider: S, category: S, kind: S, popularity: D, reactions: T,
     }
 }
 
@@ -909,7 +914,7 @@ product! {
         fiscal_period: S, eps_estimate: D, eps_actual: D, eps_surprise: D,
         eps_surprise_pct: D, revenue_estimate: D, revenue_actual: D, revenue_surprise: D,
         revenue_surprise_pct: D, verified: B, provider: S, revenue_estimate_provider: S,
-        revenue_actual_provider: S, name: S, primary: B,
+        revenue_actual_provider: S, name: S, primary: B, call_utc: T, call_url: S, report_time: S,
     }
 }
 
@@ -973,6 +978,18 @@ product! {
         accession: String, symbol: String, item: String, knowable_utc: i64, filed: Date, year: T,
         name: String, title: S, salary: D, bonus: D, stock_awards: D, option_awards: D,
         non_equity: D, other: D, total: D,
+    }
+}
+
+product! {
+    /// One trade a member of Congress disclosed; `chamber`: house|senate;
+    /// `kind`: buy|sell|exchange|other; `asset` the traded asset's type as
+    /// disclosed; `amount_min` and `amount_max` the disclosed dollar range,
+    /// `amount_max` null on an open top; `date` the trade's, `filed` the
+    /// disclosure's; `source` the disclosure's origin as the provider states it.
+    political_trades keys[politician, knowable_utc] {
+        politician: String, party: S, chamber: S, symbol: S, item: S, knowable_utc: i64,
+        filed: Date, date: Date, kind: S, asset: S, amount_min: D, amount_max: D, source: S,
     }
 }
 
@@ -1176,6 +1193,7 @@ mod tests {
             holdings,
             ownership_stakes,
             executive_comp,
+            political_trades,
             constituents,
             ipos,
             screener,
@@ -1648,6 +1666,28 @@ mod tests {
             &executive_comp::schema(),
             1,
         );
+        round_trip(
+            &political_trades::to_batch(&[political_trades::Row {
+                politician: "Jane Q. Member".into(),
+                chamber: Some("house".into()),
+                symbol: Some("SYNA".into()),
+                knowable_utc: 1,
+                kind: Some("buy".into()),
+                amount_min: Some(dec("1001")),
+                amount_max: Some(dec("15000")),
+                ..Default::default()
+            }])
+            .unwrap(),
+            &political_trades::schema(),
+            1,
+        );
+        assert!(
+            political_trades::to_batch(&[political_trades::Row {
+                knowable_utc: 1,
+                ..Default::default()
+            }])
+            .is_err()
+        );
         assert!(
             insider_trades::to_batch(&[insider_trades::Row {
                 accession: "a".into(),
@@ -1917,6 +1957,10 @@ mod tests {
                 ("source", Utf8),
                 ("image_url", Utf8),
                 ("provider", Utf8),
+                ("category", Utf8),
+                ("kind", Utf8),
+                ("popularity", crate::read::DEC),
+                ("reactions", Int64),
             ],
         );
         pin(

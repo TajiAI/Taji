@@ -15,9 +15,10 @@
 //! one strong one, so its end closes the channel and every consumer reads
 //! `Lapsed` without a watcher of its own.
 //!
-//! A source's `PlanRefused` moves each consumer, not the upstream: its hold
-//! learns the refusal and re-opens its own ask and policy on the next
-//! provider routing allows, joining whichever consumer opened it first.
+//! A source's `PlanRefused`, a tick task's or a bars relay's refused
+//! subscribe, moves each consumer, not the upstream: its hold learns the
+//! refusal and re-opens its own ask and policy on the next provider routing
+//! allows ([`Hub::reroute`]), joining whichever consumer opened it first.
 //!
 //! A source sends `Shut` at each edge into hours it does not publish in; each
 //! hold also asks the source at its open ([`Hub::shut`]), since a joiner
@@ -302,13 +303,14 @@ pub fn schema(product: DataProduct) -> Option<SchemaRef> {
 }
 
 /// One live chain line of `provider` as its frame on the chains schema,
-/// snapshot at `ts` (UTC seconds), its IV and greeks
-/// [`super::options::model_places`]d.
+/// snapshot at `ts` (UTC seconds), [`taji_brokerage::option_model::complete_spotless`]d,
+/// its IV and greeks [`super::options::model_places`]d.
 pub(super) fn chain_frame(
     provider: ProviderId,
     mut row: taji_brokerage::chain::ChainRow,
     ts: i64,
 ) -> Option<TickEvent> {
+    taji_brokerage::option_model::complete_spotless(&mut row);
     super::options::model_places(&mut row);
     let meta = taji_brokerage::read::ChainMeta {
         underlying: row.underlying.clone(),
@@ -614,37 +616,27 @@ impl Ticks {
             .map_or((None, None), |q| (q.bid_price, q.ask_price))
     }
 
-    /// The plan refused this hold's provider in `why`: learned, then the ask
-    /// re-opened on the next provider routing allows, or ended refused.
+    /// The plan refused this hold's provider in `why`: [`Hub::reroute`].
     fn reroute(&mut self, why: String) -> Option<Update> {
-        let (product, symbol) = (self.ask.product, self.ask.asked.clone());
-        let lapsed = |ticks: &mut Self, symbol, why| {
-            ticks.ended = true;
-            Some(Update::Lapsed {
-                product,
-                symbol,
+        let Some(hub) = self.hub.upgrade() else {
+            self.ended = true;
+            return Some(Update::Lapsed {
+                product: self.ask.product,
+                symbol: self.ask.asked.clone(),
                 timeframe: None,
                 reason: why,
+            });
+        };
+        let (ask, policy) = (&self.ask, &self.policy);
+        let open = || {
+            hub.open_ticks(ask, policy).map(|(p, _, hold)| match hold {
+                Some(Hold::Ticks(next)) => (p, Some(next)),
+                _ => (p, None),
             })
         };
-        let live_only = self.policy.live_only;
-        let Some(hub) = self.hub.upgrade() else {
-            return lapsed(self, symbol, why);
-        };
-        hub.learn_refusal(
-            self.provider,
-            self.ask.class,
-            product,
-            super::products::Span::Live,
-        );
-        match hub.open_ticks(&self.ask, &self.policy) {
-            Ok((_, _, Some(Hold::Ticks(next)))) => {
-                log::info!(
-                    "hub: {symbol} {} moved from {} to {} ({why})",
-                    product.wire(),
-                    self.provider.wire(),
-                    next.provider.wire()
-                );
+        let (from, class, product) = (self.provider, ask.class, ask.product);
+        match hub.reroute(from, class, product, &ask.asked, None, policy, why, open) {
+            Ok(next) => {
                 self.provider = next.provider;
                 self.delay_s = next.delay_s;
                 self.rx = next.rx;
@@ -659,24 +651,9 @@ impl Ticks {
                 self._hold = next._hold;
                 None
             }
-            // A dry run holds nothing to move.
-            Ok(_) => lapsed(self, symbol, why),
-            Err(_) if live_only => {
-                let why = format!(
-                    "{symbol}: no live source left after {} ({why}); {}",
-                    self.provider.wire(),
-                    super::grants::LIVE_ONLY
-                );
-                lapsed(self, symbol, why)
-            }
-            Err(error) => {
+            Err(ended) => {
                 self.ended = true;
-                Some(Update::Refused(Missing {
-                    product,
-                    symbol,
-                    timeframe: None,
-                    error,
-                }))
+                Some(*ended)
             }
         }
     }
@@ -771,8 +748,64 @@ impl Ticks {
     }
 }
 
+/// How [`Hub::stream`] opened a bars hold: what a refusal of its provider re-opens it on, and
+/// that provider's delay ([`Feed::delay_s`]).
+pub(super) struct Routed {
+    class: InstrumentClass,
+    session: EquitySession,
+    policy: Policy,
+    delay_s: Option<i64>,
+}
+
+impl Bars {
+    /// The plan refused this hold's provider in `why`: [`Hub::reroute`].
+    pub(super) fn reroute(&mut self, why: String) -> Option<Update> {
+        let (item, timeframe) = (self.wire.item.clone(), self.wire.timeframe);
+        let Some(Routed {
+            class,
+            session,
+            policy,
+            ..
+        }) = self.routed
+        else {
+            return Some(Update::Lapsed {
+                product: DataProduct::Bars,
+                symbol: item,
+                timeframe: Some(timeframe),
+                reason: why,
+            });
+        };
+        let hub = self.hub.clone();
+        let open = || {
+            hub.open_bars(&item, class, timeframe, session, &policy)
+                .map(|(p, _, hold)| match hold {
+                    Some(Hold::Bars(next)) => (p, Some(next)),
+                    _ => (p, None),
+                })
+        };
+        let (from, bars) = (self.wire.provider, DataProduct::Bars);
+        match hub.reroute(
+            from,
+            class,
+            bars,
+            &item,
+            Some(timeframe),
+            &policy,
+            why,
+            open,
+        ) {
+            // The refused upstream detaches here, after the new one holds.
+            Ok(next) => {
+                *self = *next;
+                None
+            }
+            Err(ended) => Some(*ended),
+        }
+    }
+}
+
 enum Hold {
-    Bars(Bars),
+    Bars(Box<Bars>),
     Ticks(Box<Ticks>),
 }
 
@@ -788,6 +821,19 @@ impl Hold {
         match self {
             Self::Bars(bars) => bars.drain(out),
             Self::Ticks(ticks) => ticks.drain(out),
+        }
+    }
+
+    /// The provider serving this hold and its delay, as a reroute left them,
+    /// where it holds `symbol` (any, `None`); a bars hold [`Hub::stream`] did not open, none.
+    fn served(&self, symbol: Option<&Subject>) -> Option<(ProviderId, Option<i64>)> {
+        let held = |item: &Subject| symbol.is_none_or(|s| s == item);
+        match self {
+            Self::Bars(bars) if held(&bars.wire.item) => {
+                (bars.routed.as_ref()).map(|routed| (bars.wire.provider, routed.delay_s))
+            }
+            Self::Ticks(ticks) if held(&ticks.ask.asked) => Some((ticks.provider, ticks.delay_s)),
+            _ => None,
         }
     }
 }
@@ -900,18 +946,21 @@ impl Feed {
         })
     }
 
+    /// `symbol`'s hold's [`Hold::served`], else the first one's.
+    fn served(&self, symbol: Option<&Subject>) -> Option<(ProviderId, Option<i64>)> {
+        self.holds.iter().find_map(|(hold, _)| hold.served(symbol))
+    }
+
     /// The provider serving the first symbol opened.
     #[must_use]
     pub fn provider(&self) -> ProviderId {
-        self.ticks(None)
-            .map_or(self.provider, |ticks| ticks.provider)
+        self.served(None).map_or(self.provider, |(p, _)| p)
     }
 
     /// The provider serving `symbol`; `None` for one refused or not asked.
     #[must_use]
     pub fn provider_of(&self, symbol: &Subject) -> Option<ProviderId> {
-        (self.ticks(Some(symbol)).map(|ticks| ticks.provider))
-            .or_else(|| self.providers.get(symbol).copied())
+        (self.served(Some(symbol)).map(|(p, _)| p)).or_else(|| self.providers.get(symbol).copied())
     }
 
     /// Whether `symbol`, a spread, streams as one instrument on its provider
@@ -927,14 +976,14 @@ impl Feed {
     /// ([`super::delay_s`]); `None` as it happens.
     #[must_use]
     pub fn delay_s(&self) -> Option<i64> {
-        self.ticks(None).map_or(self.delay_s, |ticks| ticks.delay_s)
+        self.served(None)
+            .map_or(self.delay_s, |(_, delay_s)| delay_s)
     }
 
     /// [`Feed::delay_s`] of `symbol`'s serving provider.
     #[must_use]
     pub fn delay_of(&self, symbol: &Subject) -> Option<i64> {
-        self.ticks(Some(symbol))
-            .map_or(self.delay_s, |ticks| ticks.delay_s)
+        (self.served(Some(symbol))).map_or(self.delay_s, |(_, delay_s)| delay_s)
     }
 
     /// Whether a bar upstream is re-dialing.
@@ -1127,15 +1176,74 @@ impl Hub {
         session: EquitySession,
         policy: &Policy,
     ) -> Result<Opened, ReadError> {
-        let (provider, client, delay) = self.bars_stream(item, class, session, policy)?;
+        let (provider, client, delay) =
+            self.bars_stream(item, class, timeframe, session, policy)?;
         let hold = if policy.dry_run {
             None
         } else {
-            Some(Hold::Bars(
-                self.open(provider, client, item, timeframe, session)?,
-            ))
+            let mut bars = self.open(provider, client, item, timeframe, session)?;
+            bars.routed = Some(Routed {
+                class,
+                session,
+                policy: *policy,
+                delay_s: delay,
+            });
+            Some(Hold::Bars(Box::new(bars)))
         };
         Ok((provider, delay, hold))
+    }
+
+    /// A live hold's answer to `from` refusing `class` `product` of `symbol`
+    /// in `why`: the refusal learned, so routing passes over `from` until its
+    /// grants are seated again ([`Hub::learn_refusal`]), then the hold
+    /// re-opened by `open` on the next provider routing allows; else the
+    /// hold's last update: lapsed off a dry run or `policy.live_only`, else
+    /// the routing's refusal.
+    #[allow(clippy::too_many_arguments)]
+    fn reroute<T>(
+        &self,
+        from: ProviderId,
+        class: InstrumentClass,
+        product: DataProduct,
+        symbol: &Subject,
+        timeframe: Option<Timeframe>,
+        policy: &Policy,
+        why: String,
+        open: impl FnOnce() -> Result<(ProviderId, Option<T>), ReadError>,
+    ) -> Result<T, Box<Update>> {
+        let lapsed = |reason| {
+            Box::new(Update::Lapsed {
+                product,
+                symbol: symbol.clone(),
+                timeframe,
+                reason,
+            })
+        };
+        self.learn_refusal(from, class, product, super::products::Span::Live);
+        match open() {
+            Ok((to, Some(next))) => {
+                log::info!(
+                    "hub: {symbol} {} moved from {} to {} ({why})",
+                    product.wire(),
+                    from.wire(),
+                    to.wire()
+                );
+                Ok(next)
+            }
+            // A dry run holds nothing to move.
+            Ok((_, None)) => Err(lapsed(why)),
+            Err(_) if policy.live_only => Err(lapsed(format!(
+                "{symbol}: no live source left after {} ({why}); {}",
+                from.wire(),
+                super::grants::LIVE_ONLY
+            ))),
+            Err(error) => Err(Box::new(Update::Refused(Missing {
+                product,
+                symbol: symbol.clone(),
+                timeframe,
+                error,
+            }))),
+        }
     }
 
     fn open_ticks(self: &Arc<Self>, ask: &TickAsk, policy: &Policy) -> Result<Opened, ReadError> {
@@ -1663,6 +1771,39 @@ mod tests {
     use crate::hub::tests::FakeStream;
     use taji_brokerage::reference::option_flow;
     use taji_plugin::vendor::ticks::trade_tick;
+
+    /// A live chain line gets the get's spotless fill: the kernel's
+    /// `breakeven` off its mid and a stated `be_iv`'s short complement.
+    #[test]
+    fn a_live_chain_frame_carries_breakeven_and_the_short_chance() {
+        let mut row =
+            taji_brokerage::chain::ChainRow::listing("SPY", "SPY261120C00500000").unwrap();
+        row.mid = Some(Decimal::new(540, 2));
+        row.probability = Some(taji_brokerage::chain::Probability {
+            itm: None,
+            otm: None,
+            be: None,
+            itm_iv: None,
+            otm_iv: None,
+            be_iv: Some(Decimal::new(35, 2)),
+            be_short_iv: None,
+        });
+        let Some(TickEvent::Batch(batch)) = chain_frame(taji_alpaca::provider(), row, 1) else {
+            panic!("a chain frame");
+        };
+        let at = |name: &str| {
+            let column = batch.column_by_name(name).expect(name);
+            taji_brokerage::read::dec_at(
+                column
+                    .as_any()
+                    .downcast_ref::<arrow::array::Decimal128Array>()
+                    .expect(name),
+                0,
+            )
+        };
+        assert_eq!(at("breakeven"), Some(Decimal::new(50540, 2)));
+        assert_eq!(at("p_be_short_iv"), Some(Decimal::new(65, 2)));
+    }
 
     #[test]
     fn a_replay_window_keeps_its_own_unit() {
@@ -3914,5 +4055,63 @@ mod tests {
         drop(feed);
         crate::hub::tests::settle("the provider aborted", || gone.load(Ordering::SeqCst)).await;
         assert!(hub.ticks.open.lock().expect("the map").is_empty());
+    }
+
+    /// A live chain keys on its underlying under the option class, option
+    /// prints on the contract under it, statistics on the underlying's own
+    /// class; a class cap counts each apart.
+    #[tokio::test]
+    async fn rh5_holds_key_by_class() {
+        use crate::hub::plugin::Facts;
+        use crate::hub::products::Span;
+        use InstrumentClass::{Equity, Option as Opt};
+        static FACTS: Facts = Facts {
+            id: "rh5-holds",
+            reads: &[
+                (Opt, DataProduct::Chains, Span::Live),
+                (Opt, DataProduct::Trades, Span::Live),
+                (Equity, DataProduct::Statistics, Span::Live),
+            ],
+            words: &[(DataProduct::Chains, Span::Live, "expiry")],
+            class_capacity: &[
+                (Opt, DataProduct::Trades, 70),
+                (Equity, DataProduct::Statistics, 1),
+            ],
+            ..Facts::NONE
+        };
+        crate::hub::plugin::admit(&[&FACTS]).expect("admitted");
+        let id = ProviderId::register(FACTS.id).expect("an id");
+        let (hub, _, _, _) = faked(&[id]);
+        let ask = |product, item: &str, words: &[(&str, &str)]| StreamAsk {
+            symbols: vec![item.parse().unwrap()],
+            ..worded(product, words)
+        };
+        let _holds = [
+            ask(
+                DataProduct::Chains,
+                "equity:SPY",
+                &[("expiry", "2026-12-24")],
+            ),
+            ask(DataProduct::Trades, "option:SPY261224C00500000", &[]),
+            ask(DataProduct::Statistics, "equity:SPY", &[]),
+        ]
+        .map(|a| open(&hub, &a, Some(id)).expect("served"));
+        let held = |class, product| hub.ticks.streaming(class, product);
+        assert_eq!(held(Opt, DataProduct::Chains), [(id, "SPY".to_string())]);
+        assert_eq!(
+            held(Opt, DataProduct::Trades),
+            [(id, "SPY261224C00500000".to_string())]
+        );
+        assert_eq!(
+            held(Equity, DataProduct::Statistics),
+            [(id, "SPY".to_string())]
+        );
+        assert!(held(Equity, DataProduct::Chains).is_empty());
+        assert!(held(Equity, DataProduct::Trades).is_empty());
+        assert!(held(Opt, DataProduct::Statistics).is_empty());
+        assert!(
+            hub.slots(id)
+                .contains(&(DataProduct::Trades, Some(Opt), 1, 70))
+        );
     }
 }

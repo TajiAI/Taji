@@ -90,6 +90,7 @@ get "/get/quotes?symbols=equity:SPY"
       "ts_init": 1796398200000000000,
       "provider": "samplefeed",
       "delayed": false,
+      "delay_s": null,
       "halted": null,
       "session": null,
       "bid": 141.27,
@@ -101,6 +102,7 @@ get "/get/quotes?symbols=equity:SPY"
       "last_ts": null,
       "last_exchange": null,
       "last_conditions": [],
+      "volume": null,
       "prev_close": 142.62,
       "change": -1.34,
       "change_pct": -0.9396,
@@ -147,6 +149,7 @@ get "/get/chains?symbols=equity:SPY&expiry=2026-12-18&strikes=2&right=call"
       "listed": true,
       "tradable": null,
       "ts": null,
+      "last_ts": null,
       "ticks": [
         {
           "from": 0,
@@ -174,6 +177,9 @@ get "/get/chains?symbols=equity:SPY&expiry=2026-12-18&strikes=2&right=call"
       "spot": 141.28,
       "volume": null,
       "open_interest": 10046,
+      "bid_size": null,
+      "ask_size": null,
+      "last_size": null,
       "iv": 0.1606,
       "bid_iv": 0.1584,
       "ask_iv": 0.162,
@@ -184,12 +190,14 @@ get "/get/chains?symbols=equity:SPY&expiry=2026-12-18&strikes=2&right=call"
       "rho": 0.0296,
       "theo": 2.0543,
       "std_dev": 0.0317,
+      "breakeven": 143.05,
       "p_itm": null,
       "p_otm": null,
       "p_be": null,
       "p_itm_iv": 0.5399,
       "p_otm_iv": 0.4601,
       "p_be_iv": 0.3612,
+      "p_be_short_iv": 0.6388,
       "computed": [
         "bid_iv",
         "ask_iv",
@@ -200,12 +208,12 @@ get "/get/chains?symbols=equity:SPY&expiry=2026-12-18&strikes=2&right=call"
         "rho",
         "theo",
         "std_dev",
-        "probability"
+        "probability",
+        "breakeven"
       ],
       "intrinsic": 0.28,
-      "time_value": 1.7743,
-      "breakeven": 143.0543,
-      "to_breakeven_pct": 1.2558748584,
+      "time_value": 1.77,
+      "to_breakeven_pct": 1.2528312571,
       "distance": 0.28,
       "distance_pct": 0.1981879955,
       "spread_pct": 1.9512195122,
@@ -227,6 +235,7 @@ get "/get/chains?symbols=equity:SPY&expiry=2026-12-18&strikes=2&right=call"
       "listed": true,
       "tradable": null,
       "ts": null,
+      "last_ts": null,
       "ticks": [
         {
           "from": 0,
@@ -254,6 +263,9 @@ get "/get/chains?symbols=equity:SPY&expiry=2026-12-18&strikes=2&right=call"
       "spot": 141.28,
       "volume": null,
       "open_interest": 15101,
+      "bid_size": null,
+      "ask_size": null,
+      "last_size": null,
       "iv": 0.1585,
       "bid_iv": 0.1742,
       "ask_iv": 0.1778,
@@ -264,12 +276,14 @@ get "/get/chains?symbols=equity:SPY&expiry=2026-12-18&strikes=2&right=call"
       "rho": 0.0249,
       "theo": 1.5365,
       "std_dev": 0.0313,
+      "breakeven": 143.73,
       "p_itm": null,
       "p_otm": null,
       "p_be": null,
       "p_itm_iv": 0.4506,
       "p_otm_iv": 0.5494,
       "p_be_iv": 0.3046,
+      "p_be_short_iv": 0.6954,
       "computed": [
         "bid_iv",
         "ask_iv",
@@ -280,12 +294,12 @@ get "/get/chains?symbols=equity:SPY&expiry=2026-12-18&strikes=2&right=call"
         "rho",
         "theo",
         "std_dev",
-        "probability"
+        "probability",
+        "breakeven"
       ],
       "intrinsic": 0,
-      "time_value": 1.5365,
-      "breakeven": 143.5365,
-      "to_breakeven_pct": 1.5971828992,
+      "time_value": 1.73,
+      "to_breakeven_pct": 1.7341449604,
       "distance": 0.72,
       "distance_pct": 0.5096262741,
       "spread_pct": 2.3121387283,
@@ -337,7 +351,10 @@ get "/get/earnings?symbols=equity:ACME&from=2026-01-01&to=2027-02-01"
       "revenue_estimate_provider": "samplefeed",
       "revenue_actual_provider": "samplefeed",
       "name": null,
-      "primary": null
+      "primary": null,
+      "call_utc": null,
+      "call_url": null,
+      "report_time": null
     },
     {
       "symbol": "ACME",
@@ -360,7 +377,10 @@ get "/get/earnings?symbols=equity:ACME&from=2026-01-01&to=2027-02-01"
       "revenue_estimate_provider": "samplefeed",
       "revenue_actual_provider": "samplefeed",
       "name": null,
-      "primary": null
+      "primary": null,
+      "call_utc": null,
+      "call_url": null,
+      "report_time": null
     },
     {
       "symbol": "ACME",
@@ -383,7 +403,10 @@ get "/get/earnings?symbols=equity:ACME&from=2026-01-01&to=2027-02-01"
       "revenue_estimate_provider": "samplefeed",
       "revenue_actual_provider": "samplefeed",
       "name": null,
-      "primary": null
+      "primary": null,
+      "call_utc": null,
+      "call_url": null,
+      "report_time": null
     },
     {
       "symbol": "ACME",
@@ -406,7 +429,10 @@ get "/get/earnings?symbols=equity:ACME&from=2026-01-01&to=2027-02-01"
       "revenue_estimate_provider": "samplefeed",
       "revenue_actual_provider": "samplefeed",
       "name": null,
-      "primary": null
+      "primary": null,
+      "call_utc": null,
+      "call_url": null,
+      "report_time": null
     },
     {
       "symbol": "ACME",
@@ -429,7 +455,10 @@ get "/get/earnings?symbols=equity:ACME&from=2026-01-01&to=2027-02-01"
       "revenue_estimate_provider": "samplefeed",
       "revenue_actual_provider": null,
       "name": null,
-      "primary": null
+      "primary": null,
+      "call_utc": null,
+      "call_url": null,
+      "report_time": null
     }
   ]
 }

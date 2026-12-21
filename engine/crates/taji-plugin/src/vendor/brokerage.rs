@@ -138,7 +138,7 @@ pub mod read {
 
     /// As `taji_brokerage::read::meta`.
     pub mod meta {
-        pub use taji_brokerage::read::meta::{SUMMARY, of};
+        pub use taji_brokerage::read::meta::{SCOPE, SUMMARY, of};
     }
 }
 
@@ -232,6 +232,11 @@ pub mod reference {
     /// As `taji_brokerage::reference::ownership_stakes`.
     pub mod ownership_stakes {
         pub use taji_brokerage::reference::ownership_stakes::Row;
+    }
+
+    /// As `taji_brokerage::reference::political_trades`.
+    pub mod political_trades {
+        pub use taji_brokerage::reference::political_trades::Row;
     }
 
     /// As `taji_brokerage::reference::screener`.

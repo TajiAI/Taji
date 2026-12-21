@@ -59,7 +59,7 @@ impl LiveStream for Live {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
@@ -153,7 +153,11 @@ mod tests {
                 .class_capacity
                 .iter()
                 .find(|row| row.0 == InstrumentClass::Future),
-            Some(&(InstrumentClass::Future, DataProduct::Bars, 1))
+            Some(&(
+                InstrumentClass::Future,
+                DataProduct::Bars,
+                5 * crate::window::charts::CHARTS
+            ))
         );
     }
 
@@ -230,7 +234,7 @@ mod tests {
 
     /// A Robinhood whose window runs over `chrome` and whose ticks take `poll`, in a hub with its live stream, seated
     /// and the window on and ready; the window's directory lives as long as the test.
-    async fn ready(
+    pub(crate) async fn ready(
         chrome: &std::sync::Arc<crate::window::tests::Chrome>,
         poll: std::sync::Arc<crate::mcp::poll::RhPoller>,
     ) -> (
@@ -250,10 +254,9 @@ mod tests {
             polled: Some(poll.clone()),
             ..RobinhoodAgentic::default()
         });
-        let live = std::sync::Arc::new(Live {
-            poll,
-            window: std::sync::Arc::new(WindowStream::window(shared.end())),
-        });
+        let window = std::sync::Arc::new(WindowStream::window(shared.end()));
+        shared.seat(&window);
+        let live = std::sync::Arc::new(Live { poll, window });
         let hub = hub_of(source.clone(), live);
         let cx = taji_trading::hub::fake::cx(&hub, crate::provider());
         let _ = source.seat(&cx);
@@ -325,35 +328,60 @@ mod tests {
         );
     }
 
-    /// With `/MES` on the chart, a `BTC/USD` bars ask is refused naming it; once `/MES` is let go, it is not.
-    #[tokio::test]
-    async fn a_second_chart_symbol_is_passed_over_with_the_held_one_named() {
+    /// A live bars ask at a base other than 1m is refused, whatever the class.
+    #[test]
+    fn a_live_bars_ask_off_1m_is_refused() {
         use taji_plugin::vendor::brokerage::{Get, Subject};
         use taji_plugin::vendor::types::Timeframe;
 
-        let launch = std::sync::Arc::new(Unanswered::default());
-        let dir = tempfile::tempdir().unwrap();
-        let window = WindowStream::window(shared(&launch, dir.path()).end());
-        let mes: Subject = "continuous:@MES".parse().unwrap();
-        let rx = (window
-            .subscribe_bars(&mes, Timeframe::OneMinute, None)
-            .await)
-            .unwrap();
-        let btc = Get::new(
-            DataProduct::Bars,
-            vec!["crypto:BTC/USD".parse().unwrap()],
-            0,
-        );
+        for text in ["future:ESZ26", "crypto:BTC/USD", "equity:AAPL"] {
+            let ask = Get {
+                timeframe: Some(Timeframe::OneSecond),
+                ..Get::new(DataProduct::Bars, vec![text.parse::<Subject>().unwrap()], 0)
+            };
+            assert_eq!(
+                (FACTS.refuses)(DataProduct::Bars, &ask).as_deref(),
+                Some("streams 1m bars alone, not 1s"),
+                "{text}"
+            );
+        }
+    }
+
+    /// With `/MES` the chart's main, a `BTC/USD` bars ask rides a comparison; once nine fill, it is refused naming
+    /// `/MES`, and the main and each comparison are not.
+    #[test]
+    fn a_bars_symbol_past_a_full_chart_is_passed_over_with_the_main_named() {
+        use taji_plugin::vendor::brokerage::{Get, Subject};
+
+        use crate::window::chart::{Chart, ChartHolds};
+        use crate::window::refusals::REFUSALS;
+
+        let ask = |text: &str| {
+            let item: Subject = text.parse().unwrap();
+            Get::new(DataProduct::Bars, vec![item], 0)
+        };
+        let (mut chart, mut holds) = (Chart::default(), ChartHolds::default());
+        holds.bars.insert("/MES".into());
+        chart.want(&holds, 0);
+        REFUSALS.chart(chart.refused());
+        let btc = ask("crypto:BTC/USD");
+        assert_eq!((FACTS.refuses)(DataProduct::Bars, &btc), None, "room");
+
+        let roots = ["MNQ", "ES", "NQ", "YM", "RTY", "CL", "GC", "SI", "ZB"];
+        for root in roots {
+            holds.bars.insert(format!("/{root}"));
+            chart.want(&holds, 1_000);
+        }
+        REFUSALS.chart(chart.refused());
         assert_eq!(
             (FACTS.refuses)(DataProduct::Bars, &btc).as_deref(),
             Some("Robinhood Legend's chart is showing /MES for another pane")
         );
-        let held = Get::new(DataProduct::Bars, vec![mes.clone()], 0);
-        assert_eq!((FACTS.refuses)(DataProduct::Bars, &held), None, "its own");
-
-        drop(rx);
-        (window.unsubscribe(&mes, Timeframe::OneMinute).await).unwrap();
-        assert_eq!((FACTS.refuses)(DataProduct::Bars, &btc), None);
+        for held in std::iter::once("MES").chain(roots) {
+            let held = ask(&format!("continuous:@{held}"));
+            assert_eq!((FACTS.refuses)(DataProduct::Bars, &held), None, "{held:?}");
+        }
+        REFUSALS.chart(Vec::new());
     }
 
     /// A candle's bar per class, off the web app's rows (the 2026-11-04 HAR's shape, figures made up), fills what

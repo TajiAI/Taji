@@ -14,7 +14,8 @@
 //! others lapses its hold at the poll, the sender dropped.
 //!
 //! While a depth consumer holds one, `get_equity_price_book` for every held
-//! book symbol (at most the tool's 4) in one call every other tick over the
+//! book symbol (at most the tool's 4) the window does not serve
+//! ([`RhPoller::serving_books`]) in one call every other tick over the
 //! 24/5 day: bars at 2/s, quotes at 2/s a class and the book at 1/s is at most
 //! 7 calls/s, equities and crypto both full, with 5 when they are not. The
 //! 6/s measured clean and the 8/s that throttled
@@ -32,7 +33,10 @@
 //! held contract (at most the tool's [`MAX_IDS_PER_CALL`]) in one call ([`option_step`]), and its
 //! quote `get_option_quotes` for every held contract in one, each on the odd
 //! ticks in the regular session, so options add at most 2 calls/s to the
-//! rest. The contract resolves to its venue id once per subscription.
+//! rest. The contract resolves to its venue id once per subscription. A live
+//! chain's contracts ([`RhPoller::subscribe_chain`]) join the held quote
+//! contracts in that call, which rotates past 20 ids ([`option_chunk`]): every
+//! contract once a pass. A contract the window serves is asked of neither.
 //!
 //! One task for the process, not one per symbol: the grant's rate ceiling is
 //! account-wide (`plugins/robinhood-agentic/README.md`). The whole bar decision is the
@@ -109,6 +113,25 @@ fn rotate(held: &[String], serving: &BTreeSet<String>, tick: u64) -> Vec<String>
         .take(MAX_SYMBOLS_PER_QUOTE)
         .cloned()
         .collect()
+}
+
+/// This odd tick's option quote ids: the held quote contracts, then the chain contracts none holds, as one rotation
+/// of [`MAX_SYMBOLS_PER_QUOTE`] from `at`, which moves past them and back to the start once a pass ends, so a chain
+/// shares each call with the held contracts and every contract is asked once a pass, all in every call while they
+/// fit one.
+fn option_chunk(held: &[String], chain: &[String], at: &mut usize) -> Vec<String> {
+    let all: Vec<&String> = (held.iter())
+        .chain(chain.iter().filter(|id| !held.contains(id)))
+        .collect();
+    if *at >= all.len() {
+        *at = 0;
+    }
+    let next: Vec<String> = (all.iter().skip(*at))
+        .take(MAX_SYMBOLS_PER_QUOTE)
+        .map(|id| (*id).clone())
+        .collect();
+    *at += next.len();
+    next
 }
 
 /// What every subscribed symbol has closed and holds open.
@@ -481,6 +504,8 @@ pub struct RhPoller {
     held: Mutex<Held>,
     /// The quote symbols the window serves, which the rotation leaves out.
     serving: Mutex<BTreeSet<String>>,
+    /// The book symbols the window serves, which the book call leaves out.
+    serving_books: Mutex<BTreeSet<String>>,
     status: broadcast::Sender<StreamStatus>,
 }
 
@@ -494,6 +519,9 @@ struct Held {
     index_quotes: IdHeld<Value>,
     option_bars: IdHeld<BarEvent>,
     option_quotes: IdHeld<Value>,
+    /// A live chain's contracts, uncapped, rotating with `option_quotes`
+    /// ([`option_chunk`]).
+    chain_quotes: IdHeld<Value>,
     books: BTreeMap<String, broadcast::Sender<Value>>,
     polling: bool,
 }
@@ -512,6 +540,7 @@ struct Listened {
     index_bars: Vec<String>,
     option_bars: BTreeMap<String, String>,
     option_quotes: BTreeMap<String, String>,
+    chain_quotes: BTreeMap<String, String>,
     booked: Vec<String>,
 }
 
@@ -523,6 +552,7 @@ impl Listened {
             && self.indexes.is_empty()
             && self.option_bars.is_empty()
             && self.option_quotes.is_empty()
+            && self.chain_quotes.is_empty()
             && self.booked.is_empty()
     }
 }
@@ -570,14 +600,24 @@ impl RhPoller {
             windows: watch::channel(Windows::default()).0,
             held: Mutex::default(),
             serving: Mutex::default(),
+            serving_books: Mutex::default(),
             status: broadcast::channel(8).0,
         })
     }
 
-    /// Replace the quote symbols (a held equity, a pair as held) the window
-    /// serves: the rotation asks the venue for none of them.
+    /// Replace the quote symbols (a held equity, a pair or an option contract
+    /// as held) the window serves: the rotation asks the venue for none of them.
     pub fn serving(&self, symbols: BTreeSet<String>) {
         *self.serving.lock().unwrap_or_else(|why| why.into_inner()) = symbols;
+    }
+
+    /// Replace the equities whose books the window serves: the book call asks
+    /// the venue for none of them.
+    pub fn serving_books(&self, symbols: BTreeSet<String>) {
+        *self
+            .serving_books
+            .lock()
+            .unwrap_or_else(|why| why.into_inner()) = symbols;
     }
 
     /// Drop each of `gone`'s senders, which ends its receivers: the poll's one
@@ -630,6 +670,8 @@ impl RhPoller {
             .retain(|_, (_, tx)| tx.receiver_count() > 0);
         held.option_quotes
             .retain(|_, (_, tx)| tx.receiver_count() > 0);
+        held.chain_quotes
+            .retain(|_, (_, tx)| tx.receiver_count() > 0);
         held.books.retain(|_, tx| tx.receiver_count() > 0);
         let listened = Listened {
             bars: held.symbols.keys().cloned().collect(),
@@ -642,6 +684,7 @@ impl RhPoller {
             index_bars: held.indexes.keys().cloned().collect(),
             option_bars: by_id(&held.option_bars),
             option_quotes: by_id(&held.option_quotes),
+            chain_quotes: by_id(&held.chain_quotes),
             booked: held.books.keys().cloned().collect(),
         };
         if listened.is_empty() {
@@ -674,9 +717,13 @@ impl RhPoller {
         }
     }
 
-    fn send_option_quote(&self, symbol: &str, row: Value) {
-        if let Some((_, tx)) = self.held().option_quotes.get(symbol) {
-            let _ = tx.send(row);
+    /// `row` to the venue id's quote hold and chain hold, each where held.
+    fn send_option_quote(&self, id: &str, row: &Value) {
+        let held = self.held();
+        for map in [&held.option_quotes, &held.chain_quotes] {
+            if let Some((_, tx)) = map.values().find(|(held, _)| held == id) {
+                let _ = tx.send(row.clone());
+            }
         }
     }
 
@@ -712,6 +759,7 @@ impl RhPoller {
         held.index_quotes.clear();
         held.option_bars.clear();
         held.option_quotes.clear();
+        held.chain_quotes.clear();
         held.books.clear();
         held.polling = false;
     }
@@ -729,6 +777,7 @@ impl RhPoller {
         let mut sent_index = BTreeMap::new();
         let mut sent_options = BTreeMap::new();
         let mut sent_books = BTreeMap::new();
+        let mut chain_at = 0;
         let (mut skip, mut errors) = (0, 0);
         let mut ticks: u64 = 0;
         let mut status = None;
@@ -750,6 +799,7 @@ impl RhPoller {
                 index_bars,
                 option_bars: contracts,
                 option_quotes: contract_quotes,
+                chain_quotes,
                 booked,
             } = heard;
             state.track(&symbols);
@@ -758,7 +808,8 @@ impl RhPoller {
             sent.retain(|symbol, _| quoted.contains(symbol));
             sent_crypto.retain(|pair: &String, _| pairs.iter().any(|asked| bare(asked) == *pair));
             sent_index.retain(|id, _| indexes.contains_key(id));
-            sent_options.retain(|id, _| contract_quotes.contains_key(id));
+            sent_options
+                .retain(|id, _| contract_quotes.contains_key(id) || chain_quotes.contains_key(id));
             sent_books.retain(|symbol, _| booked.contains(symbol));
             let serving = poller
                 .serving
@@ -766,6 +817,13 @@ impl RhPoller {
                 .unwrap_or_else(|why| why.into_inner())
                 .clone();
             let quote_chunk = rotate(&quoted, &serving, ticks);
+            let unserved_books: Vec<String> = {
+                let served = (poller.serving_books.lock()).unwrap_or_else(|why| why.into_inner());
+                (booked.iter())
+                    .filter(|symbol| !served.contains(*symbol))
+                    .cloned()
+                    .collect()
+            };
             let pair_chunk = rotate(&pairs, &serving, ticks);
             if skip > 0 {
                 skip -= 1;
@@ -785,8 +843,17 @@ impl RhPoller {
                 && (symbols.is_empty() || even);
             let ask_option_bars =
                 !contracts.is_empty() && !even && (regular || option_state.holding());
-            let ask_option_quotes = !contract_quotes.is_empty() && !even && regular;
-            let ask_books = !booked.is_empty() && quoting && even;
+            // A contract the window pushes (`serving`) is asked of neither.
+            let unserved = |held: &BTreeMap<String, String>| -> Vec<String> {
+                (held.iter())
+                    .filter(|(_, symbol)| !serving.contains(*symbol))
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            };
+            let (option_held, option_chain) = (unserved(&contract_quotes), unserved(&chain_quotes));
+            let ask_option_quotes =
+                !(option_held.is_empty() && option_chain.is_empty()) && !even && regular;
+            let ask_books = !unserved_books.is_empty() && quoting && even;
             ticks += 1;
             if !ask_bars
                 && !ask_quotes
@@ -828,9 +895,10 @@ impl RhPoller {
             let quotes = ask_quotes.then(|| (poller.quote_rows)(quote_chunk));
             let crypto = (!pair_chunk.is_empty()).then(|| (poller.crypto_rows)(pair_chunk));
             let index = ask_index.then(|| (poller.index_rows)(indexes.keys().cloned().collect()));
-            let option_quote_rows = ask_option_quotes
-                .then(|| (poller.option_rows)(contract_quotes.keys().cloned().collect()));
-            let books = ask_books.then(|| (poller.books)(booked));
+            let option_quote_rows = ask_option_quotes.then(|| {
+                (poller.option_rows)(option_chunk(&option_held, &option_chain, &mut chain_at))
+            });
+            let books = ask_books.then(|| (poller.books)(unserved_books));
             let (bars, quotes, crypto, index, option_bar_rows, option_quote_rows, books) = tokio::join!(
                 async move { Some(bars?.await) },
                 async move { Some(quotes?.await) },
@@ -896,9 +964,7 @@ impl RhPoller {
             match option_quote_rows {
                 Some(Ok(rows)) => {
                     for (id, row) in quote_step(&mut sent_options, &rows, &OPTION_QUOTE) {
-                        if let Some(symbol) = contract_quotes.get(&id) {
-                            poller.send_option_quote(symbol, row);
-                        }
+                        poller.send_option_quote(&id, &row);
                     }
                 }
                 Some(Err(why)) => failed.push(why),
@@ -1138,6 +1204,28 @@ impl RhPoller {
             |held| &mut held.option_quotes,
         )
         .await
+    }
+
+    /// Hold a live chain's contracts, each `(OCC, venue id)` as its listing
+    /// names it: one receiver per contract, in order, its quote rows asked in
+    /// the rotation it shares with the held quote contracts ([`option_chunk`]).
+    /// It asks the venue nothing and holds any number.
+    pub fn subscribe_chain(
+        &self,
+        contracts: &[(String, String)],
+    ) -> Vec<broadcast::Receiver<Value>> {
+        let mut held = self.held();
+        let rxs = contracts
+            .iter()
+            .map(|(occ, id)| {
+                let (_, tx) = (held.chain_quotes)
+                    .entry(occ.to_uppercase())
+                    .or_insert_with(|| (id.clone(), broadcast::channel(8).0));
+                tx.subscribe()
+            })
+            .collect();
+        self.start(&mut held);
+        rxs
     }
 }
 
@@ -1418,21 +1506,21 @@ pub(crate) mod tests {
         bounds: Option<Bounds>,
         regular: bool,
     ) -> (Arc<RhPoller>, Arc<Fake>) {
-        let (poller, fake, _) = hours(answer, quote_answer, bounds, bounds.is_some(), regular);
+        let (poller, fake, ..) = hours(answer, quote_answer, bounds, bounds.is_some(), regular);
         (poller, fake)
     }
 
     /// `$SPX` resolves to `SPX_ID`, every other index is refused; an index
     /// call answers each id at 5000 stamped now. The minutes' bounds, then
     /// each flag its session open: the 24/5 day (quotes, books), the regular;
-    /// the 24/5 day's is returned to move.
-    fn hours(
+    /// each is returned to move.
+    pub(crate) fn hours(
         answer: impl FnMut(usize) -> Result<Vec<RawSeries>, BrokerageError> + Send + 'static,
         quote_answer: impl FnMut(usize) -> Vec<Value> + Send + 'static,
         bounds: Option<Bounds>,
         h24: bool,
         regular: bool,
-    ) -> (Arc<RhPoller>, Arc<Fake>, Arc<AtomicBool>) {
+    ) -> (Arc<RhPoller>, Arc<Fake>, Arc<AtomicBool>, Arc<AtomicBool>) {
         let fake = Arc::new(Fake {
             calls: Mutex::default(),
             answer: Mutex::new(Box::new(answer)),
@@ -1575,6 +1663,8 @@ pub(crate) mod tests {
             Box::pin(async move {
                 if symbol == OPTION {
                     Ok(OPTION_ID.to_string())
+                } else if symbol.starts_with("ZZA") {
+                    Ok(format!("id-{symbol}"))
                 } else {
                     Err(BrokerageError::NotFound(format!("{symbol} is not listed")))
                 }
@@ -1598,6 +1688,7 @@ pub(crate) mod tests {
         let h24 = Arc::new(AtomicBool::new(h24));
         let h24_flag = h24.clone();
         let regular = Arc::new(AtomicBool::new(regular));
+        let regular_flag = regular.clone();
         let poller = RhPoller::new(
             bars,
             quotes,
@@ -1613,12 +1704,27 @@ pub(crate) mod tests {
             Arc::new(move || h24.load(Ordering::Relaxed)),
             Arc::new(move || regular.load(Ordering::Relaxed)),
         );
-        (poller, fake, h24_flag)
+        (poller, fake, h24_flag, regular_flag)
     }
 
     const SPX_ID: &str = "00000000-0000-4000-8000-00000000000a";
-    const OPTION: &str = "ZZA260116C00012500";
-    const OPTION_ID: &str = "00000000-0000-4000-8000-000000000001";
+    pub(crate) const OPTION: &str = "ZZA260116C00012500";
+    pub(crate) const OPTION_ID: &str = "00000000-0000-4000-8000-000000000001";
+
+    /// What every option quotes call answers from now.
+    pub(crate) fn answer_options(fake: &Fake, rows: Vec<Value>) {
+        *fake.option_quote_rows.lock().expect("rows") = rows;
+    }
+
+    /// Every option quotes call's ids.
+    pub(crate) fn option_quote_calls(fake: &Fake) -> Vec<Vec<String>> {
+        fake.option_quote_calls.lock().expect("calls").clone()
+    }
+
+    /// Every book call's symbols.
+    pub(crate) fn book_calls(fake: &Fake) -> Vec<Vec<String>> {
+        fake.book_calls.lock().expect("calls").clone()
+    }
 
     fn index_calls(fake: &Fake) -> Vec<Vec<String>> {
         fake.index_calls.lock().expect("calls").clone()
@@ -1836,7 +1942,7 @@ pub(crate) mod tests {
     /// pass after it.
     #[tokio::test(start_paused = true)]
     async fn the_quote_window_changes_once_per_edge_and_rows_resume_when_it_opens() {
-        let (poller, _fake, h24) = hours(
+        let (poller, _fake, h24, _) = hours(
             |_| Ok(Vec::new()),
             |n| vec![quote(&format!("2026-09-15T14:00:{:02}Z", n % 60))],
             None,
@@ -1870,7 +1976,7 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn overnight_on_a_weekday_minutes_ask_24_5_beside_quotes_and_nothing_on_a_weekend() {
         for (bounds, h24) in [(Some(Bounds::Hours24x5), true), (None, false)] {
-            let (poller, fake, _) = hours(|_| Ok(Vec::new()), |_| Vec::new(), bounds, h24, false);
+            let (poller, fake, ..) = hours(|_| Ok(Vec::new()), |_| Vec::new(), bounds, h24, false);
             let _bars = poller
                 .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
                 .await
@@ -2570,6 +2676,49 @@ pub(crate) mod tests {
             ));
         }
         assert_eq!(seen, [(T, Some(1.2)), (T + 1, Some(1.25))]);
+    }
+
+    /// Twenty held quote contracts and a live chain's 30 share each option call's 20 ids: every contract, held or
+    /// chain, asked once within a pass of 3 calls, then the pass starts over; a row reaches its contract's receiver
+    /// alone.
+    #[tokio::test(start_paused = true)]
+    async fn a_live_chain_shares_the_option_calls_with_the_held_quotes() {
+        let (poller, fake) = poller(|_| Ok(Vec::new()), true);
+        let mut held = Vec::new();
+        for i in 0..MAX_SYMBOLS_PER_QUOTE {
+            let occ = format!("ZZA260116P{:05}000", 100 + i);
+            held.push(poller.subscribe_option_quotes(&occ).await.expect("held"));
+        }
+        let chain: Vec<(String, String)> = (0..30)
+            .map(|i| {
+                (
+                    format!("ZZA260116C{:05}000", 100 + i),
+                    format!("chain-{i:02}"),
+                )
+            })
+            .collect();
+        let mut rows = poller.subscribe_chain(&chain);
+        let mut row = option_quote_row(T, 1.2);
+        row["instrument_id"] = "chain-03".into();
+        answer_options(&fake, vec![row]);
+        tokio::time::sleep(Duration::from_millis(3_750)).await;
+        let calls = option_quote_calls(&fake);
+        assert_eq!(calls.len(), 4, "the odd ticks, 0.5 to 3.5 s");
+        assert!(calls.iter().all(|call| call.len() <= MAX_SYMBOLS_PER_QUOTE));
+        let pass: Vec<&String> = calls[..3].iter().flatten().collect();
+        let every: BTreeSet<String> = (0..MAX_SYMBOLS_PER_QUOTE)
+            .map(|i| format!("id-ZZA260116P{:05}000", 100 + i))
+            .chain(chain.iter().map(|(_, id)| id.clone()))
+            .collect();
+        assert_eq!(pass.len(), every.len(), "each once a pass");
+        assert_eq!(
+            pass.into_iter().cloned().collect::<BTreeSet<_>>(),
+            every,
+            "every contract within a pass"
+        );
+        assert_eq!(calls[3], calls[0], "the next pass starts over");
+        assert!(rows[3].try_recv().is_ok());
+        assert!(rows[4].try_recv().is_err());
     }
 
     /// The index's rows are its quote consumer's with no bar consumer held,

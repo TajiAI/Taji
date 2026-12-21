@@ -55,7 +55,7 @@ test("the facts block draws each leg's figures, its probabilities only where sen
           theta: "-0.08",
           vega: "0.11",
           ...leg,
-          probability: { itm: "0.5606", otm: "0.4394", be: "0.3701", itm_iv: "0.5747", otm_iv: "0.4253", be_iv: null },
+          probability: { itm: "0.5606", otm: "0.4394", be: "0.3701", itm_iv: "0.5747", otm_iv: "0.4253", be_iv: null, be_short_iv: null },
         },
         { contract: "AAPL251017C00195000", iv: "0.27", delta: "0.45", gamma: "0.03", theta: null, vega: "0.08", ...leg, probability: null },
       ],
@@ -94,7 +94,7 @@ test("every label of the facts block has its tooltip line", () => {
       {
         contract: "AAPL251017C00190000",
         ...{ iv: no, delta: no, gamma: no, theta: no, vega: no, rho: no, theo: no, std_dev: no },
-        probability: { itm: no, otm: no, be: no, itm_iv: no, otm_iv: no, be_iv: no },
+        probability: { itm: no, otm: no, be: no, itm_iv: no, otm_iv: no, be_iv: no, be_short_iv: no },
       },
     ],
     net: { delta: no, gamma: no, theta: no, vega: no, rho: no },

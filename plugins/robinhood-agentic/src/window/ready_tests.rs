@@ -1,7 +1,11 @@
 //! The ready tick over Taji's lists ([`Rows`]): a fake MCP host answers the list tools, the window stream is the
 //! seated one's, and the page's subscriptions are given; the live set's clock is moved by aging `t0`.
 
+use std::sync::Mutex;
 use std::time::Duration;
+
+use taji_plugin::BoxFuture;
+use taji_plugin::vendor::brokerage::data_request::Interval;
 
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::{DataProduct, Get, Subject};
@@ -14,8 +18,13 @@ use super::dxlink::Kind;
 use super::refusals::{REFUSALS, Refusals};
 use super::stream::WindowStream;
 use super::tap::Subscribed;
-use super::{Facing, Rows};
+use super::{
+    Facing, Health, LEVEL_TWO_CONFIRM, Layout, LegendMcp, Reloads, Rows, level_two, level_two_id,
+    lists_level_two, with_level_two,
+};
 use crate::mcp::McpSession;
+use crate::mcp::calls::McpError;
+use crate::mcp::session::Lane;
 use crate::mcp::session::tests::session_primed;
 
 /// `tool` answers `structured` as its structured content.
@@ -460,4 +469,198 @@ async fn an_unmade_list_is_made_again_at_most_once_a_minute() {
     age(&mut r, 60);
     r.tick(&at, &quoted(&[]), true, [true, false]).await;
     assert_eq!(tries().await, 2, "again after it");
+}
+
+/// Legend's MCP for Level 2, faked: Taji's layout listing `chart-1`, whether Level 2 is listed, the lane's answers to
+/// each add (then `Ok`), and each add sent.
+struct Indicators {
+    listed: Mutex<bool>,
+    /// An add lists Level 2.
+    takes: bool,
+    lane: Mutex<Vec<Lane>>,
+    adds: Mutex<Vec<String>>,
+    /// Each read of the indicators fails.
+    unread: bool,
+}
+
+const TAJI: &str = "1a2b3c4d-0000-4000-8000-000000000002";
+
+fn indicators(listed: bool, takes: bool, lane: Vec<Lane>) -> Indicators {
+    Indicators {
+        listed: Mutex::new(listed),
+        takes,
+        lane: Mutex::new(lane),
+        adds: Mutex::default(),
+        unread: false,
+    }
+}
+
+impl LegendMcp for Indicators {
+    fn layouts(&self) -> BoxFuture<'_, Result<Vec<Layout>, McpError>> {
+        Box::pin(async {
+            Ok(vec![Layout {
+                id: TAJI.into(),
+                name: "Taji".into(),
+                widgets: vec![("chart-1".into(), "CHART".into())],
+            }])
+        })
+    }
+
+    fn interval<'a>(&'a self, _: &'a str, _: Interval) -> BoxFuture<'a, Result<(), Lane>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn chart_interval<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Interval>, McpError>> {
+        Box::pin(async { Ok(Some(Interval::OneMinute)) })
+    }
+
+    fn level_two<'a>(&'a self, chart: &'a str) -> BoxFuture<'a, Result<bool, McpError>> {
+        let listed = chart == "chart-1" && *self.listed.lock().unwrap();
+        let unread = self.unread;
+        Box::pin(async move {
+            match unread {
+                true => Err(McpError::Shape("get_legend_indicators: no charts".into())),
+                false => Ok(listed),
+            }
+        })
+    }
+
+    fn add_level_two<'a>(&'a self, chart: &'a str) -> BoxFuture<'a, Result<(), Lane>> {
+        let lane = self.lane.lock().unwrap().pop();
+        if lane.is_none() {
+            self.adds.lock().unwrap().push(chart.to_string());
+            *self.listed.lock().unwrap() |= self.takes;
+        }
+        Box::pin(async move { lane.map_or(Ok(()), Err) })
+    }
+}
+
+/// The page, faked: each reload counted, an `Order` subscribed after one when `streams` and Level 2 is listed.
+struct Shown<'a> {
+    legend: &'a Indicators,
+    streams: bool,
+    reloads: Mutex<usize>,
+    orders: Mutex<bool>,
+}
+
+fn shown(legend: &Indicators, streams: bool) -> Shown<'_> {
+    Shown {
+        legend,
+        streams,
+        reloads: Mutex::default(),
+        orders: Mutex::default(),
+    }
+}
+
+impl Reloads for Shown<'_> {
+    async fn reload(&self) -> Result<(), Health> {
+        *self.reloads.lock().unwrap() += 1;
+        *self.orders.lock().unwrap() = self.streams && *self.legend.listed.lock().unwrap();
+        Ok(())
+    }
+
+    fn orders(&self) -> bool {
+        *self.orders.lock().unwrap()
+    }
+
+    fn candles(&self, _: &str, _: Interval) -> bool {
+        false
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn level_two_is_added_then_the_page_reloaded_once_and_confirmed() {
+    let legend = indicators(false, true, vec![]);
+    let page = shown(&legend, true);
+    assert_eq!(level_two(&legend, &page, TAJI).await, Ok(true));
+    assert_eq!(*legend.adds.lock().unwrap(), ["chart-1"]);
+    assert_eq!(*page.reloads.lock().unwrap(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn level_two_listed_is_neither_added_nor_reloaded() {
+    let legend = indicators(true, true, vec![]);
+    let page = shown(&legend, true);
+    assert_eq!(level_two(&legend, &page, TAJI).await, Ok(true));
+    assert!(legend.adds.lock().unwrap().is_empty());
+    assert_eq!(*page.reloads.lock().unwrap(), 0);
+}
+
+/// An unread list may hold Level 2 already: no add, which would put a second on the chart.
+#[tokio::test(start_paused = true)]
+async fn level_two_unread_is_not_added() {
+    let legend = Indicators {
+        unread: true,
+        ..indicators(true, true, vec![])
+    };
+    let page = shown(&legend, true);
+    assert_eq!(level_two(&legend, &page, TAJI).await, Ok(false));
+    assert!(legend.adds.lock().unwrap().is_empty());
+    assert_eq!(*page.reloads.lock().unwrap(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_or_paused_lane_is_waited_out_before_the_add() {
+    let until = Instant::now() + Duration::from_secs(20);
+    let legend = indicators(false, true, vec![Lane::Paused(until), Lane::Busy]);
+    let page = shown(&legend, true);
+    assert_eq!(level_two(&legend, &page, TAJI).await, Ok(true));
+    assert!(Instant::now() >= until, "not ready meanwhile");
+    assert_eq!(legend.adds.lock().unwrap().len(), 1);
+    assert_eq!(*page.reloads.lock().unwrap(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn level_two_unconfirmed_is_tried_once_more_then_noted() {
+    // Listed, but no `Order` within 30 s of either reload: one add, two reloads.
+    let legend = indicators(false, true, vec![]);
+    let page = shown(&legend, false);
+    let started = Instant::now();
+    assert_eq!(level_two(&legend, &page, TAJI).await, Ok(false));
+    assert_eq!(legend.adds.lock().unwrap().len(), 1);
+    assert_eq!(*page.reloads.lock().unwrap(), 2);
+    assert!(started.elapsed() >= 2 * LEVEL_TWO_CONFIRM);
+
+    // Never listed: added again on the retry.
+    let legend = indicators(false, false, vec![]);
+    let page = shown(&legend, true);
+    assert_eq!(level_two(&legend, &page, TAJI).await, Ok(false));
+    assert_eq!(legend.adds.lock().unwrap().len(), 2);
+    assert_eq!(*page.reloads.lock().unwrap(), 2);
+
+    assert_eq!(
+        with_level_two(true, Some("a list note".into())).as_deref(),
+        Some("Legend's chart has no Level 2; a list note")
+    );
+    assert_eq!(with_level_two(false, None), None);
+}
+
+/// `add_legend_indicator` takes a catalog id, never a display name (refused live 2026-12-21: "invalid UUID length: 7").
+#[test]
+fn level_two_is_added_by_its_catalog_id() {
+    let frame = |data: Value| json!({"result": {"structuredContent": {"data": data}}});
+    let id = "00000000-0000-4000-8000-000000000002";
+    let catalog = frame(json!({"built_in": [
+        {"id": "00000000-0000-4000-8000-000000000001", "name": "RSI"},
+        {"id": id, "name": "Level 2", "parameters": []},
+    ]}));
+    assert_eq!(level_two_id(&catalog).ok().as_deref(), Some(id));
+    assert!(level_two_id(&frame(json!({"built_in": [{"id": "x", "name": "RSI"}]}))).is_err());
+}
+
+#[test]
+fn level_two_is_read_under_its_chart_alone() {
+    let frame = |data: Value| json!({"result": {"structuredContent": {"data": data}}});
+    let of = |chart: &str, names: &[&str]| json!({"chart_id": chart, "indicators": names.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()});
+    let both = frame(json!({"charts": [of("chart-1", &["Level 2"]), of("chart-2", &["RSI"])]}));
+    assert_eq!(lists_level_two(&both, "chart-1").ok(), Some(true));
+    assert_eq!(lists_level_two(&both, "chart-2").ok(), Some(false));
+    assert!(lists_level_two(&frame(json!({"layouts": []})), "chart-1").is_err());
+    assert_eq!(
+        lists_level_two(&frame(json!({"charts": []})), "chart-1").ok(),
+        Some(false)
+    );
 }

@@ -3,6 +3,8 @@
 use rust_decimal::Decimal;
 use serde_json::json;
 
+use taji_plugin::vendor::brokerage::reference::depth;
+
 use super::*;
 
 fn d(text: &str) -> Decimal {
@@ -164,4 +166,265 @@ fn trade_and_trade_eth_rows_are_size_less_prints_the_trade_rows_with_the_day_vol
     );
     let quote_row = json!({"bidPrice": 1.0, "eventSymbol": "SPX", "eventType": "Quote"});
     assert_eq!(print(&quote_row), None);
+}
+
+fn order_row(index: i64, side: &str, price: Value, size: f64, flags: u64) -> Value {
+    json!({"eventType": "Order", "eventSymbol": "/MESH27:XCME", "eventFlags": flags, "index": index, "orderSide": side, "price": price, "size": size, "source": "GLBX", "time": 1_800_000_000_000_i64 + index, "sequence": 0})
+}
+
+fn orders(rows: &[Value]) -> Vec<OrderRow> {
+    rows.iter().map(|row| order(row).unwrap().1).collect()
+}
+
+/// `(side, level, price, size)` of each row.
+fn levels(rows: &[depth::Row]) -> Vec<(&str, i64, Decimal, Decimal)> {
+    rows.iter()
+        .map(|r| {
+            (
+                r.side.as_deref().unwrap(),
+                r.level,
+                r.price.unwrap(),
+                r.size.unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn an_order_row_is_its_index_side_price_size_source_and_flags() {
+    let row = order_row(7, "BUY", json!(6100.25), 3.0, 4);
+    assert_eq!(
+        order(&row),
+        Some((
+            "/MESH27:XCME",
+            OrderRow {
+                index: 7,
+                side: Some(BookSide::Bid),
+                price: Some(d("6100.25")),
+                size: Some(d("3")),
+                source: "GLBX".into(),
+                at_ms: Some(1_800_000_000_007),
+                flags: Flags::of(&json!({"eventFlags": 4})),
+            }
+        ))
+    );
+    let (_, sell) = order(&order_row(8, "SELL", json!(6100.5), 1.0, 0)).unwrap();
+    assert_eq!(sell.side, Some(BookSide::Ask));
+    assert!(sell.rests());
+    let (_, end) = order(&order_row(0, "UNDEFINED", json!("NaN"), 0.0, 14)).unwrap();
+    assert_eq!((end.side, end.price), (None, None));
+    assert!(!end.rests(), "an empty snapshot's marker");
+    let mut no_index = order_row(1, "BUY", json!(1.0), 1.0, 0);
+    no_index["index"] = Value::Null;
+    assert_eq!(order(&no_index), None);
+    assert_eq!(
+        order(&json!({"eventType": "Quote", "eventSymbol": "AAPL", "index": 1})),
+        None
+    );
+}
+
+#[test]
+fn a_book_serves_nothing_until_its_snapshot_ends_across_frames() {
+    let mut book = book::Book::new("/MESH27:XCME");
+    assert_eq!(
+        book.frame(&orders(&[order_row(9, "BUY", json!(6099.0), 1.0, 0)])),
+        None,
+        "before a snapshot"
+    );
+    let begun = orders(&[
+        order_row(1, "BUY", json!(6100.0), 2.0, 4),
+        order_row(2, "BUY", json!(6100.0), 3.0, 0),
+    ]);
+    assert_eq!(book.frame(&begun), None, "a snapshot not yet ended");
+    let ended = orders(&[
+        order_row(3, "BUY", json!(6099.75), 1.0, 0),
+        order_row(4, "SELL", json!(6100.5), 4.0, 0),
+        order_row(5, "SELL", json!(6100.25), 6.0, 8),
+    ]);
+    let rows = book.frame(&ended).unwrap();
+    assert_eq!(
+        levels(&rows),
+        [
+            ("bid", 0, d("6100"), d("5")),
+            ("bid", 1, d("6099.75"), d("1")),
+            ("ask", 0, d("6100.25"), d("6")),
+            ("ask", 1, d("6100.5"), d("4")),
+        ],
+        "orders at one price are one level; the row before the snapshot is gone"
+    );
+    assert!(
+        rows.iter()
+            .all(|r| r.symbol == "/MESH27:XCME" && r.ts_event == 1_800_000_000_009_000_000)
+    );
+}
+
+#[test]
+fn after_its_snapshot_a_book_folds_each_frame_once() {
+    let mut book = book::Book::new("/MESH27:XCME");
+    let snapshot = orders(&[
+        order_row(1, "BUY", json!(6100.0), 2.0, 4),
+        order_row(2, "SELL", json!(6100.25), 3.0, 0),
+        order_row(3, "SELL", json!(6100.5), 1.0, 8),
+    ]);
+    assert_eq!(book.frame(&snapshot).map(|rows| rows.len()), Some(3));
+    let update = orders(&[
+        order_row(1, "BUY", json!(6100.0), 7.0, 0),
+        order_row(2, "UNDEFINED", json!("NaN"), 0.0, 2),
+        order_row(3, "SELL", json!(6100.5), 0.0, 0),
+        order_row(4, "BUY", json!(6099.75), 1.0, 0),
+    ]);
+    assert_eq!(
+        levels(&book.frame(&update).unwrap()),
+        [
+            ("bid", 0, d("6100"), d("7")),
+            ("bid", 1, d("6099.75"), d("1"))
+        ],
+        "a removal and a zero size delete by index; a set replaces"
+    );
+    assert_eq!(book.frame(&[]), None, "a frame with no row");
+    let again = orders(&[order_row(5, "SELL", json!(6101.0), 2.0, 4 | 8)]);
+    assert_eq!(
+        levels(&book.frame(&again).unwrap()),
+        [("ask", 0, d("6101"), d("2"))],
+        "a new snapshot replaces the book"
+    );
+    let empty = orders(&[order_row(0, "UNDEFINED", json!("NaN"), 0.0, 4 | 8 | 2)]);
+    assert_eq!(book.frame(&empty), Some(vec![]), "an empty snapshot");
+}
+
+#[test]
+fn a_snapshot_closed_while_pending_ends_with_its_transaction() {
+    let mut book = book::Book::new("/MESH27:XCME");
+    let closed = orders(&[
+        order_row(1, "BUY", json!(6100.0), 2.0, 4),
+        order_row(2, "SELL", json!(6100.25), 3.0, 8 | 1),
+    ]);
+    assert_eq!(book.frame(&closed), None, "its transaction pending");
+    let done = orders(&[order_row(2, "SELL", json!(6100.25), 5.0, 0)]);
+    assert_eq!(
+        levels(&book.frame(&done).unwrap()),
+        [
+            ("bid", 0, d("6100"), d("2")),
+            ("ask", 0, d("6100.25"), d("5"))
+        ]
+    );
+}
+
+/// Live Legend `Order` rows send `index` as a 64-bit decimal string and `side` instead of `orderSide` (seen live
+/// 2026-12-21 on `/MESH27:XCME`).
+#[test]
+fn order_decodes_string_index_and_side_field() {
+    let row = json!({
+        "eventType": "Order",
+        "eventSymbol": "/MESH27:XCME",
+        "eventFlags": 0,
+        "index": "7382910485710293841",
+        "side": "SELL",
+        "price": 6100.25,
+        "size": 5,
+        "source": "GLBX",
+        "time": 1_800_000_000_000_i64,
+        "sequence": 0,
+    });
+    let (sym, ord) = order(&row).expect("decoded");
+    assert_eq!(sym, "/MESH27:XCME");
+    assert_eq!(ord.index, 7_382_910_485_710_293_841);
+    assert_eq!(ord.side, Some(BookSide::Ask));
+    assert_eq!(ord.price, Some(d("6100.25")));
+    assert_eq!(ord.size, Some(d("5")));
+    assert_eq!(ord.source, "GLBX");
+}
+
+#[test]
+fn an_options_quote_and_size_less_trade_read_as_any_symbols() {
+    let quote_row = json!({"askPrice": 1.25, "askSize": "NaN", "askTime": 0, "bidPrice": 1.2, "bidSize": "NaN", "bidTime": 1800000000000_i64, "eventSymbol": ".SPY261224C500", "eventType": "Quote"});
+    let (symbol, book) = quote(&quote_row).unwrap();
+    assert_eq!(symbol, ".SPY261224C500");
+    assert_eq!((book.bid, book.ask), (Some(d("1.2")), Some(d("1.25"))));
+    let trade_row = json!({"price": 1.22, "dayVolume": 40.0, "eventSymbol": ".SPY261224C500", "eventType": "Trade", "time": 1800000000500_i64});
+    let (_, print) = print(&trade_row).unwrap();
+    assert_eq!(print.price, d("1.22"));
+    assert_eq!(print.day_volume, Some(d("40")));
+}
+
+#[test]
+fn greeks_and_a_summary_are_read_by_field_and_nan_is_absent() {
+    let row = json!({"delta": 0.52, "gamma": 0.01, "rho": "NaN", "theta": -0.04, "vega": 0.2, "volatility": 0.31, "time": 1800000000000_i64, "eventSymbol": ".SPY261224C500", "eventType": "Greeks"});
+    let (symbol, g) = greeks(&row).unwrap();
+    assert_eq!(symbol, ".SPY261224C500");
+    assert_eq!(
+        (g.iv, g.delta, g.theta, g.rho),
+        (Some(d("0.31")), Some(d("0.52")), Some(d("-0.04")), None)
+    );
+    assert_eq!(g.at_ms, Some(1_800_000_000_000));
+    let none = json!({"delta": "NaN", "eventSymbol": ".X", "eventType": "Greeks"});
+    assert_eq!(greeks(&none), None);
+
+    let row = json!({"dayClosePrice": "NaN", "dayHighPrice": 1.5, "dayLowPrice": 1.0, "dayOpenPrice": 1.1, "openInterest": 812.0, "prevDayClosePrice": 1.2, "prevDayVolume": 30.0, "eventSymbol": ".SPY261224C500", "eventType": "Summary"});
+    let (_, day) = summary(&row).unwrap();
+    assert_eq!(
+        (
+            day.open,
+            day.high,
+            day.low,
+            day.close,
+            day.prev_close,
+            day.prev_volume,
+            day.open_interest
+        ),
+        (
+            Some(d("1.1")),
+            Some(d("1.5")),
+            Some(d("1")),
+            None,
+            Some(d("1.2")),
+            Some(d("30")),
+            Some(d("812"))
+        )
+    );
+}
+
+#[test]
+fn an_underlyings_statistics_are_its_underlying_configuration_and_series_rows() {
+    let row = json!({"callVolume": 1000.0, "putVolume": 900.0, "volatility": 0.22, "time": 1800000000000_i64, "eventSymbol": "SPY", "eventType": "Underlying"});
+    let (symbol, stats) = underlying(&row).unwrap();
+    assert_eq!(symbol, "SPY");
+    assert_eq!(
+        (stats.iv, stats.call_volume, stats.put_volume),
+        (Some(d("0.22")), Some(d("1000")), Some(d("900")))
+    );
+
+    let delta: Vec<f64> = (1..=10).map(f64::from).collect();
+    let row = json!({"eventSymbol": "SPY{type=optstat}", "eventType": "Configuration", "attachment": {
+        "iv": 0.2, "hv": 0.18, "52wIVHigh": 0.4, "52wIVLow": 0.1, "52wHVHigh": 0.35, "52wHVLow": "NaN", "ivPercentile": 55.0,
+        "callVolume": 1000.0, "putVolume": 900.0, "putCallRatio": 0.9, "vwap": 500.5,
+        "callBelowBidFrac": 0.1, "callBetweenMarketFrac": 0.6, "callOverAskFrac": 0.3,
+        "putBelowBidFrac": 0.2, "putBetweenMarketFrac": 0.5, "putOverAskFrac": 0.3,
+        "totalBelowBidFrac": 0.15, "totalBetweenMarketFrac": 0.55, "totalOverAskFrac": 0.3,
+        "perDeltaCall": delta, "perDeltaPut": ["NaN", 2.0]}});
+    let (symbol, stat) = optstat(&row).unwrap();
+    assert_eq!(symbol, "SPY");
+    assert_eq!(
+        (stat.iv, stat.hv, stat.iv_high_52w, stat.hv_low_52w),
+        (Some(d("0.2")), Some(d("0.18")), Some(d("0.4")), None)
+    );
+    assert_eq!(
+        (stat.put_call_ratio, stat.vwap, stat.total_over_ask),
+        (Some(d("0.9")), Some(d("500.5")), Some(d("0.3")))
+    );
+    assert_eq!(stat.per_delta_call.len(), 10);
+    assert_eq!(stat.per_delta_put, [None, Some(d("2"))]);
+    let other =
+        json!({"eventSymbol": "SPY{type=other}", "eventType": "Configuration", "attachment": {}});
+    assert_eq!(optstat(&other), None);
+
+    let row = json!({"expiration": 20_450, "volatility": 0.27, "eventSymbol": "SPY", "eventType": "Series"});
+    let (_, expiry) = series(&row).unwrap();
+    assert_eq!((expiry.expiration, expiry.iv), (20_450, d("0.27")));
+    assert_eq!(
+        series(
+            &json!({"expiration": 20_450, "volatility": "NaN", "eventSymbol": "SPY", "eventType": "Series"})
+        ),
+        None
+    );
 }

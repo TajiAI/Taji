@@ -583,7 +583,8 @@ pub fn extended(
 
 /// `date`'s extended session of the US option `symbol`: an index option's
 /// ([`crate::facts::is_index_option_root`]) from its 09:30 ET open to Cboe's
-/// Curb end, [`CURB_END_LAG_MIN`] past the equities' close (17:00 ET); any
+/// Curb end, [`CURB_END_LAG_MIN`] past the equities' close (17:00 ET), or on a
+/// half day, with no Curb, to its 13:15 close; any
 /// other's from Cboe's pre-market open, 07:30 ET, to its post-market's end,
 /// [`LATE_OPTION_CLOSE_LAG_MIN`] past the equities' close (16:15 ET, 13:15 on
 /// a half day). Cboe's single-stock and ETF sessions, 07:30-09:25 and
@@ -602,8 +603,10 @@ pub fn option_extended(
         crate::intent::Instrument::of_symbol(symbol),
         Some(crate::intent::Instrument::Option { root, .. }) if crate::facts::is_index_option_root(&root)
     );
-    let (open, lag) = if index {
+    let (open, lag) = if index && !session.early {
         (session.open, CURB_END_LAG_MIN)
+    } else if index {
+        (session.open, LATE_OPTION_CLOSE_LAG_MIN)
     } else {
         (et_wall_instant(date, 7, 30)?, LATE_OPTION_CLOSE_LAG_MIN)
     };
@@ -615,8 +618,9 @@ pub fn option_extended(
 }
 
 /// Minutes Cboe's index option Curb runs past the equities' close: to 17:00
-/// ET. Cboe's holiday table does not say whether Curb runs on a half day; this
-/// assumes it does, to 14:00.
+/// ET. None runs on a half day: Cboe's holiday table lists no Curb, and
+/// Robinhood's dated `markets/XNYS/hours` for 2026-12-24 and 2027-11-26 (read
+/// 2026-12-20) carry no index Curb where a full day's carry 16:15-17:00.
 pub const CURB_END_LAG_MIN: i64 = 60;
 
 /// The ET hour a US equities 24/5 trading day opens, on the evening before.
@@ -990,6 +994,11 @@ mod tests {
         assert_eq!(
             option_extended("SPXW261204C07400000", day(2026, 12, 1)),
             Some((ts("2026-12-01T14:30:00Z"), ts("2026-12-01T22:00:00Z")))
+        );
+        // No Curb on a half day: the index option ends at its 13:15 close.
+        assert_eq!(
+            option_extended("SPXW261127C07400000", day(2026, 11, 27)),
+            Some((ts("2026-11-27T14:30:00Z"), ts("2026-11-27T18:15:00Z")))
         );
         assert_eq!(option_extended(spy, day(2026, 11, 26)), None);
     }

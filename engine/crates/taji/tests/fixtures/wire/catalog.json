@@ -16745,13 +16745,14 @@
               "product": "statistics",
               "providers": [
                 "ibkr",
+                "robinhood-agentic",
                 "unusual-whales"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Interactive Brokers or Unusual Whales",
-          "short": "Needs a source · Interactive Brokers, Unusual Whales"
+          "sentence": "Needs option statistics on equities: link Interactive Brokers, Robinhood or Unusual Whales",
+          "short": "Needs a source · Interactive Brokers, Robinhood +1"
         },
         {
           "class": "index",
@@ -17228,13 +17229,14 @@
               "product": "statistics",
               "providers": [
                 "ibkr",
+                "robinhood-agentic",
                 "unusual-whales"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Interactive Brokers or Unusual Whales",
-          "short": "Needs a source · Interactive Brokers, Unusual Whales"
+          "sentence": "Needs option statistics on equities: link Interactive Brokers, Robinhood or Unusual Whales",
+          "short": "Needs a source · Interactive Brokers, Robinhood +1"
         },
         {
           "class": "index",
@@ -17633,13 +17635,14 @@
               "product": "statistics",
               "providers": [
                 "ibkr",
+                "robinhood-agentic",
                 "unusual-whales"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Interactive Brokers or Unusual Whales",
-          "short": "Needs a source · Interactive Brokers, Unusual Whales"
+          "sentence": "Needs option statistics on equities: link Interactive Brokers, Robinhood or Unusual Whales",
+          "short": "Needs a source · Interactive Brokers, Robinhood +1"
         },
         {
           "class": "index",
@@ -30792,13 +30795,14 @@
               "providers": [
                 "alpaca",
                 "ibkr",
+                "robinhood-agentic",
                 "unusual-whales"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Alpaca, Interactive Brokers or Unusual Whales",
-          "short": "Needs a source · Alpaca, Interactive Brokers +1"
+          "sentence": "Needs option statistics on equities: link Alpaca, Interactive Brokers, Robinhood or Unusual Whales",
+          "short": "Needs a source · Alpaca, Interactive Brokers +2"
         },
         {
           "class": "index",
@@ -50549,13 +50553,14 @@
               "product": "depth",
               "providers": [
                 "ibkr",
+                "robinhood-agentic",
                 "tradestation"
               ],
               "span": "live"
             }
           ],
-          "sentence": "Needs order book on futures: link Interactive Brokers or TradeStation",
-          "short": "Needs a source · Interactive Brokers, TradeStation"
+          "sentence": "Needs order book on futures: link Interactive Brokers, Robinhood or TradeStation",
+          "short": "Needs a source · Interactive Brokers, Robinhood +1"
         },
         {
           "class": "option",
@@ -50572,13 +50577,14 @@
               "product": "trades",
               "providers": [
                 "alpaca",
-                "massive"
+                "massive",
+                "robinhood-agentic"
               ],
               "span": "live"
             }
           ],
-          "sentence": "Needs order book on options: link Schwab or TradeStation; Needs trades on options: link Alpaca or Massive",
-          "short": "Needs a source · Schwab, TradeStation +2"
+          "sentence": "Needs order book on options: link Schwab or TradeStation; Needs trades on options: link Alpaca, Massive or Robinhood",
+          "short": "Needs a source · Schwab, TradeStation +3"
         },
         {
           "class": "crypto",
@@ -53727,6 +53733,24 @@
           "watch": false
         },
         {
+          "name": "bid_size",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "ask_size",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "last_size",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
           "name": "iv",
           "nullable": true,
           "type": "Decimal128(38, 10)",
@@ -53787,6 +53811,12 @@
           "watch": false
         },
         {
+          "name": "breakeven",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
           "name": "p_itm",
           "nullable": true,
           "type": "Decimal128(38, 10)",
@@ -53823,6 +53853,12 @@
           "watch": false
         },
         {
+          "name": "p_be_short_iv",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
           "name": "computed",
           "nullable": false,
           "type": "List(Utf8)",
@@ -53836,12 +53872,6 @@
         },
         {
           "name": "time_value",
-          "nullable": true,
-          "type": "Decimal128(38, 10)",
-          "watch": false
-        },
-        {
-          "name": "breakeven",
           "nullable": true,
           "type": "Decimal128(38, 10)",
           "watch": false
@@ -54398,6 +54428,30 @@
           "name": "provider",
           "nullable": true,
           "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "category",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "kind",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "popularity",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "reactions",
+          "nullable": true,
+          "type": "Int64",
           "watch": false
         }
       ],
@@ -55039,6 +55093,24 @@
           "name": "primary",
           "nullable": true,
           "type": "Boolean",
+          "watch": false
+        },
+        {
+          "name": "call_utc",
+          "nullable": true,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "call_url",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "report_time",
+          "nullable": true,
+          "type": "Utf8",
           "watch": false
         }
       ],
@@ -56423,6 +56495,199 @@
       "uses": []
     },
     {
+      "about": "Trades members of Congress disclosed.",
+      "columns": [
+        {
+          "name": "politician",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "party",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "chamber",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "symbol",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "item",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "knowable_utc",
+          "nullable": false,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "filed",
+          "nullable": true,
+          "type": "Date32",
+          "watch": false
+        },
+        {
+          "name": "date",
+          "nullable": true,
+          "type": "Date32",
+          "watch": false
+        },
+        {
+          "name": "kind",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "asset",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "amount_min",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "amount_max",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "source",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        }
+      ],
+      "id": "political_trades",
+      "kind": "product",
+      "needs": [
+        {
+          "product": "political_trades",
+          "span": "history"
+        }
+      ],
+      "origin": "taji",
+      "readiness": [
+        {
+          "class": "equity",
+          "missing": [
+            {
+              "product": "political_trades",
+              "providers": [
+                "robinhood-agentic"
+              ],
+              "span": "history"
+            }
+          ],
+          "sentence": "Needs politician trades on equities: link Robinhood",
+          "short": "Needs a source · Robinhood"
+        }
+      ],
+      "schema": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "description": "Answer as of this instant: only what was knowable then.",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "class": {
+            "description": "The class read where no item names one; beside `symbols` 400.",
+            "enum": [
+              "crypto",
+              "equity",
+              "forex",
+              "future",
+              "future_option",
+              "index",
+              "option"
+            ],
+            "type": "string"
+          },
+          "cursor": {
+            "description": "A page's `cursor` metadata, alone: the next page of the read that minted it.",
+            "type": "string"
+          },
+          "from": {
+            "description": "The start, inclusive: epoch seconds, a `YYYY-MM-DD` New York date, or RFC 3339.",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "kinds": {
+            "description": "Transaction kinds kept, a comma list.",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Rows per page (per symbol on a span, default 5,000); on a point product a top-N.",
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "politician": {
+            "description": "One member of Congress, by name.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "One source alone: a provider word (`x-taji.words.provider`) or an account handle off `link.accounts`.",
+            "type": "string"
+          },
+          "refresh": {
+            "description": "`1` asks the vendor for the window whatever the store holds.",
+            "enum": [
+              "0",
+              "1"
+            ],
+            "type": "string"
+          },
+          "symbols": {
+            "description": "A comma list of items, each `kind:text`: `equity:AAPL`, `index:$SPX`, `future:ESZ26`, `continuous:ES.c.0`, `parent:ES.FUT`, `option:<OCC>`, `spread:` and its legs, `series:<table>`.",
+            "type": "string"
+          },
+          "to": {
+            "description": "The end, exclusive, as `from`; a date runs through its end.",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "wait": {
+            "description": "`1`: a joined read answers once every candidate is read, never `pending`.",
+            "enum": [
+              "0",
+              "1"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "title": "Politician trades",
+      "uses": []
+    },
+    {
       "about": "Find symbols by name, ticker or exchange.",
       "columns": [
         {
@@ -56792,14 +57057,15 @@
                 "databento",
                 "ibkr",
                 "massive",
+                "robinhood-agentic",
                 "tradestation",
                 "unusual-whales"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Alpaca, Databento, Interactive Brokers, Massive, TradeStation or Unusual Whales",
-          "short": "Needs a source · Alpaca, Databento +4"
+          "sentence": "Needs option statistics on equities: link Alpaca, Databento, Interactive Brokers, Massive, Robinhood, TradeStation or Unusual Whales",
+          "short": "Needs a source · Alpaca, Databento +5"
         },
         {
           "class": "index",
@@ -59711,14 +59977,15 @@
                 "databento",
                 "ibkr",
                 "massive",
+                "robinhood-agentic",
                 "tradestation",
                 "unusual-whales"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs option statistics on equities: link Alpaca, Databento, Interactive Brokers, Massive, TradeStation or Unusual Whales",
-          "short": "Needs a source · Alpaca, Databento +4"
+          "sentence": "Needs option statistics on equities: link Alpaca, Databento, Interactive Brokers, Massive, Robinhood, TradeStation or Unusual Whales",
+          "short": "Needs a source · Alpaca, Databento +5"
         }
       ],
       "schema": {

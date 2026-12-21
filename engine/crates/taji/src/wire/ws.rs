@@ -1492,6 +1492,19 @@ pub struct Rows {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<String>")]
     cursor: Option<Option<String>>,
+    /// A depth stream's live rows: what the book covers, `get/depth`'s `scope` metadata, where every symbol in the frame states one and they agree. Else absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "BookScope")]
+    scope: Option<BookScope>,
+}
+
+/// What a depth book covers, each `null` where the source does not say.
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct BookScope {
+    /// The levels a side holds.
+    levels: Option<u32>,
+    /// The venues the book joins, by MIC.
+    venues: Option<Vec<String>>,
 }
 
 impl Rows {
@@ -1507,6 +1520,7 @@ impl Rows {
             binding: None,
             from: None,
             cursor: None,
+            scope: None,
         }
     }
 }
@@ -2423,6 +2437,7 @@ enum Taken {
     Ticks {
         id: String,
         frames: Vec<arrow::array::RecordBatch>,
+        scope: Option<BookScope>,
         statuses: BTreeMap<Subject, Sourcing>,
     },
     Indicators {
@@ -2490,6 +2505,8 @@ fn take(pending: &mut BTreeMap<u64, Pending>) -> (Vec<Taken>, Vec<u64>) {
             }
             Pending::Ticks {
                 id,
+                product,
+                providers,
                 frames,
                 statuses,
                 failed,
@@ -2500,9 +2517,21 @@ fn take(pending: &mut BTreeMap<u64, Pending>) -> (Vec<Taken>, Vec<u64>) {
                     dropped.push(*request_id);
                     continue;
                 }
+                let symbols: Vec<Subject> = (frames.iter())
+                    .filter(|(_, held)| !held.is_empty())
+                    .map(|(symbol, _)| symbol.clone())
+                    .collect();
+                let frames: Vec<_> = std::mem::take(frames).into_values().flatten().collect();
+                let scope = (*product == DataProduct::Depth)
+                    .then(|| {
+                        super::data::agreed_scope(&symbols, |s| providers.get(s).copied(), &frames)
+                    })
+                    .flatten()
+                    .and_then(|scope| serde_json::from_str(&scope).ok());
                 taken.push(Taken::Ticks {
                     id: id.clone(),
-                    frames: std::mem::take(frames).into_values().flatten().collect(),
+                    frames,
+                    scope,
                     statuses: std::mem::take(&mut statuses.due),
                 });
             }
@@ -2552,6 +2581,7 @@ fn framed(taken: Taken, now: i64, out: &mut Vec<(Market, Option<Vec<u8>>)>) -> O
         Taken::Ticks {
             id,
             frames,
+            scope,
             statuses,
         } => {
             if let Some(first) = frames.first() {
@@ -2559,6 +2589,7 @@ fn framed(taken: Taken, now: i64, out: &mut Vec<(Market, Option<Vec<u8>>)>) -> O
                     Ok(rows) => out.push((
                         Market::Rows(Rows {
                             history: Some(false),
+                            scope,
                             ..Rows::of(&id)
                         }),
                         Some(read::encode_ipc(&rows)),
@@ -11478,6 +11509,59 @@ mod tests {
         let kept = batch.column(2).as_primitive::<Int64Type>();
         assert_eq!(kept.len(), TICK_DEPTH);
         assert_eq!(kept.value(TICK_DEPTH - 1), sent, "the newest kept");
+    }
+
+    /// A depth stream's rows header states the scope its frames' metadata
+    /// carries, as `get/depth`'s Arrow does.
+    #[test]
+    fn a_depth_streams_rows_state_their_books_scope() {
+        let aapl = crate::it("equity:AAPL");
+        let pending = Conflated::default();
+        pending.lock().unwrap().insert(
+            1,
+            Pending::Ticks {
+                id: "d1".into(),
+                product: DataProduct::Depth,
+                providers: BTreeMap::from([(aapl.clone(), taji_alpaca::provider())]),
+                frames: BTreeMap::new(),
+                statuses: Said::default(),
+                quiet: BTreeSet::new(),
+                fold: None,
+                folded: None,
+                failed: None,
+            },
+        );
+        let batch =
+            taji_brokerage::reference::depth::to_batch(&[taji_brokerage::reference::depth::Row {
+                symbol: "AAPL".into(),
+                ts_event: 1,
+                ts_init: 1,
+                level: 0,
+                ..Default::default()
+            }])
+            .unwrap();
+        let mut metadata = batch.schema().metadata().clone();
+        metadata.insert(
+            read::meta::SCOPE.to_string(),
+            r#"{"levels":10,"venues":["XNAS"]}"#.to_string(),
+        );
+        let schema = batch.schema().as_ref().clone().with_metadata(metadata);
+        let batch = batch.with_schema(Arc::new(schema)).unwrap();
+        let update = Update::Batch {
+            product: DataProduct::Depth,
+            symbol: aapl.clone(),
+            provider: taji_alpaca::provider(),
+            batch,
+        };
+        tick(&pending, 1, update, &spelled(&[aapl]), &|_| (None, None));
+        let rows: Vec<Value> = (drained(&pending, 0).into_iter())
+            .filter(|(header, _)| header["type"] == "rows")
+            .map(|(header, _)| header)
+            .collect();
+        assert_eq!(
+            rows.iter().map(|h| h["scope"].clone()).collect::<Vec<_>>(),
+            [json!({"levels": 10, "venues": ["XNAS"]})]
+        );
     }
 
     /// The `get` reads a market socket has begun, each held until `open`.

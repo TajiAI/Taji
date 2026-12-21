@@ -527,7 +527,7 @@ pub fn decode_option_instruments(frame: &Value) -> Result<(Vec<Value>, Option<St
     Ok((rows, next_cursor(&data, "next")))
 }
 
-/// Each contract with its chain's `min_ticks_multileg` beside it, off the
+/// Each contract with its chain's `min_ticks_multileg` and `settle_on_open` beside it, off the
 /// [`decode_option_chains`] row of its `chain_id`.
 pub fn join_listing(contracts: Vec<Value>, listed: &[Value]) -> Vec<Value> {
     contracts
@@ -538,6 +538,7 @@ pub fn join_listing(contracts: Vec<Value>, listed: &[Value]) -> Vec<Value> {
                 .find(|row| row["chain_id"] == contract["chain_id"])
             {
                 contract["min_ticks_multileg"] = chain["min_ticks_multileg"].clone();
+                contract["settle_on_open"] = chain["settle_on_open"].clone();
             }
             contract
         })
@@ -1100,6 +1101,41 @@ mod tests {
             result["close"] = close;
         }
         json!({ "results": [result] })
+    }
+
+    /// A contract's quote sizes and its chain's `settle_on_open` ride its listing into the row: true is AM, false PM,
+    /// absent none.
+    #[test]
+    fn a_chain_row_takes_the_quotes_sizes_and_the_listings_settlement() {
+        use taji_plugin::vendor::brokerage::facts::Settlement;
+        let contract = || {
+            let frame = json!({"instruments": [{
+                "id": "opt-1", "chain_id": "c-1", "chain_symbol": "SPX",
+                "expiration_date": "2026-12-18", "strike_price": "6800.0000", "type": "call",
+                "state": "active", "tradability": "tradable", "trade_value_multiplier": "100.0000"}]});
+            decode_option_instruments(&frame).unwrap().0
+        };
+        let chain = |on_open: Value| {
+            let mut chain =
+                json!({"id": "c-1", "symbol": "SPX", "expiration_dates": ["2026-12-18"]});
+            chain["settle_on_open"] = on_open;
+            decode_option_chains(&json!({"chains": [chain]})).unwrap()
+        };
+        let quotes = decode_option_quotes(&json!({"results": [{"quote": {
+            "instrument_id": "opt-1", "updated_at": "2026-11-19T18:36:22Z",
+            "bid_price": "4.10", "bid_size": 12, "ask_price": "4.25", "ask_size": 7}}]}))
+        .unwrap();
+        let row = |on_open: Value, quotes: &[Value]| {
+            let joined = join_chain(join_listing(contract(), &chain(on_open)), quotes, 1);
+            crate::chain::contract_row("SPX", &joined[0]).expect("a contract")
+        };
+        let monthly = row(json!(true), &quotes);
+        assert_eq!((monthly.bid_size, monthly.ask_size), (Some(12), Some(7)));
+        assert_eq!(monthly.facts.settlement, Some(Settlement::Am));
+        let weekly = row(json!(false), &[]);
+        assert_eq!((weekly.bid_size, weekly.ask_size), (None, None));
+        assert_eq!(weekly.facts.settlement, Some(Settlement::Pm));
+        assert_eq!(row(Value::Null, &[]).facts.settlement, None);
     }
 
     /// `min_ticks`: `below_tick` from 0, `above_tick` from `cutoff_price`; one rung where no

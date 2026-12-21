@@ -433,7 +433,7 @@ pub(crate) async fn union<P: HistoryPlane + ?Sized>(
     for p in order {
         // A now-only vendor states the next event as of now: a past block
         // holds none of its rows.
-        if products::now_only(p, g.product) && g.to < now - products::NOW_SLACK {
+        if products::now_only(p, g.class, g.product) && g.to < now - products::NOW_SLACK {
             continue;
         }
         let others: Vec<&Part> = (spine.iter())
@@ -1372,6 +1372,9 @@ fn rows_of(batch: &RecordBatch) -> Vec<Row> {
             revenue_actual_provider: word("revenue_actual_provider", i),
             name: None,
             primary: None,
+            call_utc: number("call_utc", i),
+            call_url: word("call_url", i),
+            report_time: word("report_time", i),
         })
         .collect()
 }

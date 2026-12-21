@@ -341,7 +341,9 @@
       "classes": [
         "equity",
         "index",
-        "option"
+        "future",
+        "option",
+        "crypto"
       ],
       "panel": "chart",
       "product": "bars",
@@ -355,6 +357,7 @@
       "classes": [
         "equity",
         "index",
+        "future",
         "option",
         "crypto"
       ],
@@ -376,12 +379,35 @@
       "title": "Chart events"
     },
     {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "news",
+      "provider": "robinhood-agentic",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [
+        "edgar"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "filings",
+      "provider": "robinhood-agentic",
+      "title": "Chart events"
+    },
+    {
       "ahead": [
         "massive"
       ],
       "classes": [
         "equity",
         "index",
+        "future",
         "crypto"
       ],
       "panel": "symbol-search",
@@ -402,6 +428,40 @@
       "product": "details",
       "provider": "robinhood-agentic",
       "title": "Symbol info"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "equity"
+      ],
+      "panel": "news",
+      "product": "news",
+      "provider": "robinhood-agentic",
+      "title": "News"
+    },
+    {
+      "ahead": [
+        "edgar"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "filings",
+      "product": "filings",
+      "provider": "robinhood-agentic",
+      "title": "Filings"
+    },
+    {
+      "ahead": [
+        "edgar"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "filings",
+      "product": "filing_sections",
+      "provider": "robinhood-agentic",
+      "title": "Filings"
     },
     {
       "ahead": [
@@ -455,7 +515,9 @@
     {
       "ahead": [],
       "classes": [
-        "equity"
+        "equity",
+        "future",
+        "crypto"
       ],
       "panel": "dom",
       "product": "depth",
@@ -469,6 +531,8 @@
       "classes": [
         "equity",
         "index",
+        "future",
+        "option",
         "crypto"
       ],
       "panel": "dom",

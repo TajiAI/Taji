@@ -339,6 +339,10 @@ impl Series {
                     log::info!("series {}: lapsed ({why}), re-opening", self.ask.symbol);
                     self.lapsed().await;
                 }
+                Ok(FeedEvent::PlanRefused(why)) => {
+                    log::info!("series {}: refused ({why}), re-routing", self.ask.symbol);
+                    self.refused().await;
+                }
                 // A minute wire's is for good (a continuous its provider
                 // states no contract of): no re-open, as a refused open.
                 Ok(FeedEvent::Refused(why)) => {
@@ -1073,7 +1077,7 @@ impl Series {
             .filter(|open| *open < now);
         let provider = (self.stream)
             .or(self.upper.as_ref().and_then(|upper| upper.provider))
-            .filter(|provider| self.serves_base(*provider, now));
+            .filter(|provider| self.serves_base(*provider, open, now));
         let Some(open) = open else {
             self.minutes = Level::new(provider, self.base(), i64::MAX);
             return Vec::new();
@@ -1118,14 +1122,16 @@ impl Series {
         minutes
     }
 
-    /// Whether `provider` serves the history of the series' base tier.
-    fn serves_base(&self, provider: ProviderId, now: i64) -> bool {
+    /// Whether `provider` serves the history of the series' base tier from
+    /// `from`, its plan's depth reaching it.
+    fn serves_base(&self, provider: ProviderId, from: Option<i64>, now: i64) -> bool {
         let Some(class) = self.ask.symbol.class() else {
             return false;
         };
         let g = Get {
             timeframe: Some(self.base()),
             session: Some(self.read_session(self.base(), now)),
+            from,
             ..Get::new(DataProduct::Bars, vec![self.ask.symbol.clone()], now)
         };
         let pinned = Policy {
@@ -1199,6 +1205,18 @@ impl Series {
         self.spans.close();
         (self.feed, self.events) = (None, None);
         self.wait();
+    }
+
+    /// The stream's provider refused it at its open: learned, as a live hold
+    /// learns it ([`Hub::reroute`]), and the hold re-opened at once on the
+    /// next provider routing allows.
+    async fn refused(&mut self) {
+        if let (Some(provider), Some(class)) = (self.stream, self.ask.symbol.class()) {
+            let live = super::products::Span::Live;
+            self.hub
+                .learn_refusal(provider, class, DataProduct::Bars, live);
+        }
+        self.reopen().await;
     }
 
     /// The hold re-opened at once, and after a refusal at the next
@@ -1349,7 +1367,7 @@ impl Series {
         let boundary = super::tier_ceil(super::tape(on, interval), interval, end);
         (
             through >= end,
-            super::held_from(provider, class, grants, boundary),
+            super::held_from(provider, class, interval, grants, boundary),
         )
     }
 
@@ -3807,8 +3825,29 @@ mod tests {
 
     const MES: &str = "MESZ26";
 
-    /// Yahoo's clip of a future's bars: how long after a minute the hub holds it.
+    /// Yahoo's clip of a future's bars: how long after a minute's start the
+    /// hub holds it, from the second after.
     const LATE: i64 = 660;
+
+    /// The second the hub first holds the minute from `minute`.
+    fn held_at(minute: i64) -> i64 {
+        minute + LATE + 1
+    }
+
+    /// The second `hub` first holds Yahoo's minutes of the future through
+    /// `end`, a minute's start ([`super::super::held_from`]).
+    fn yahoo_holds(hub: &Hub, end: i64) -> i64 {
+        let (yahoo, future) = (taji_yahoo::provider(), InstrumentClass::Future);
+        super::super::held_from(yahoo, future, Interval::OneMinute, &hub.grants(), end)
+    }
+
+    /// What `hub`'s Yahoo holds of the future's minutes at the seam's read,
+    /// `T0 + 61` ([`late_series`]), as [`super::super::held_through`] says.
+    fn yahoo_held_at_seam(hub: &Hub) -> i64 {
+        let on = (MES, InstrumentClass::Future, EquitySession::Regular);
+        let (yahoo, grants) = (taji_yahoo::provider(), &hub.grants());
+        super::super::held_through(yahoo, on, Interval::OneMinute, grants, T0 + 61)
+    }
 
     fn mes_closed(time: i64) -> BarEvent {
         BarEvent::Live(BarSnapshot {
@@ -3821,14 +3860,18 @@ mod tests {
 
     /// The owner's chart of 2026-12-18: a future's `timeframe` series from an
     /// hour before `T0`, its history off Yahoo, whose CME bars are out `late`
-    /// seconds after they close (600 then), its stream the Robinhood window's
-    /// off `live`, which serves no history of a future. The hub's clock runs
-    /// with tokio's from `T0`. With the tape, the history's last bar, and the
-    /// events of the window's first close, `T0`'s, a minute later.
+    /// seconds after they close (600 then), its stream the [`window`]'s off
+    /// `live`. With `window_history` that is Robinhood's, which ranks first for
+    /// the history but serves none here, so every read is composed and passes
+    /// to Yahoo; without, it is [`ToyWindow`], which reads no history, so
+    /// Yahoo's reads are its own. The hub's clock runs with tokio's from `T0`.
+    /// With the tape, the history's last bar, and the events of the window's
+    /// first close, `T0`'s, a minute later.
     async fn late_history_live_stream(
         live: &Arc<FakeStream>,
         timeframe: Timeframe,
         late: i64,
+        window_history: bool,
     ) -> (
         Arc<Hub>,
         tempfile::TempDir,
@@ -3837,7 +3880,7 @@ mod tests {
         i64,
         Vec<SeriesEvent>,
     ) {
-        late_series(live, &mes(timeframe, T0 - 3_660), late).await
+        late_series(live, &mes(timeframe, T0 - 3_660), late, window_history).await
     }
 
     /// [`late_history_live_stream`] of `ask`.
@@ -3845,6 +3888,7 @@ mod tests {
         live: &Arc<FakeStream>,
         ask: &SeriesAsk,
         late: i64,
+        window_history: bool,
     ) -> (
         Arc<Hub>,
         tempfile::TempDir,
@@ -3853,17 +3897,16 @@ mod tests {
         i64,
         Vec<SeriesEvent>,
     ) {
-        let (hub, tmp, tape) = late_history(live, late, ask.from.min(T0 - 3_660));
+        let from = ask.from.min(T0 - 3_660);
+        let (hub, tmp, tape) = late_history(live, late, from, window_history);
         let mut series = hub.series(ask, &Policy::default());
         let SeriesEvent::History { bars, gaps, .. } = next(&mut series).await else {
             panic!("no history first");
         };
         assert_eq!(gaps, [], "{gaps:?}");
         assert_eq!(series.provider(), Some(taji_yahoo::provider()));
-        assert_eq!(
-            series.feed().map(Feed::provider),
-            Some(taji_robinhood::provider())
-        );
+        let window = window(window_history);
+        assert_eq!(series.feed().map(Feed::provider), Some(window));
         subscribed(live).await;
         tokio::time::advance(Duration::from_secs(61)).await;
         live.publish(mes_closed(T0));
@@ -3890,11 +3933,17 @@ mod tests {
         live: &Arc<FakeStream>,
         late: i64,
         from: i64,
+        window_history: bool,
     ) -> (Arc<Hub>, tempfile::TempDir, Arc<Tape>) {
-        let (window, yahoo) = (taji_robinhood::provider(), taji_yahoo::provider());
+        let (window, yahoo) = (window(window_history), taji_yahoo::provider());
+        let mut sources = super::super::Vendors::builtin().seat().0;
+        if !window_history {
+            sources.push(Arc::new(ToyWindow));
+        }
         let (tmp, store) = store();
-        let hub = Hub::stored(
+        let hub = Hub::sourced(
             vec![(window, live.clone() as Arc<dyn LiveStream>)],
+            sources,
             tokio::runtime::Handle::current(),
             store,
         );
@@ -3913,6 +3962,60 @@ mod tests {
         super::super::lock(&hub.wanted).push(yahoo);
         hub.clock_at(T0);
         (hub, tmp, tape)
+    }
+
+    /// The provider [`late_history`] streams the future's minutes off:
+    /// Robinhood's window `with_history` of the future, else [`ToyWindow`].
+    fn window(with_history: bool) -> ProviderId {
+        if with_history {
+            taji_robinhood::provider()
+        } else {
+            ProviderId::register(TOY_WINDOW.id).expect("a provider id")
+        }
+    }
+
+    /// A window streaming a future's minutes that reads none of its history:
+    /// what Robinhood's was before it served one.
+    struct ToyWindow;
+
+    static TOY_WINDOW: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+        id: "toy-window",
+        reads: &[(
+            InstrumentClass::Future,
+            DataProduct::Bars,
+            products::Span::Live,
+        )],
+        permits: 2,
+        ..taji_plugin::vendor::Facts::NONE
+    };
+
+    #[async_trait::async_trait]
+    impl super::super::plugin::Source for ToyWindow {
+        fn facts(&self) -> &'static taji_plugin::vendor::Facts {
+            &TOY_WINDOW
+        }
+
+        fn seat(&self, _: &taji_plugin::Cx) -> Option<super::super::plugin::Seated> {
+            Some(super::super::plugin::Seated {
+                history: None,
+                live: None,
+                kept: true,
+            })
+        }
+
+        async fn probe(&self, _: &taji_plugin::Cx) -> Option<super::super::plugin::Plan> {
+            None
+        }
+
+        async fn read(
+            &self,
+            _: &taji_plugin::Cx,
+            ask: &products::Unit,
+        ) -> Result<serde_json::Value, taji_plugin::vendor::VendorError> {
+            Err(taji_plugin::vendor::VendorError::NoSource(
+                ask.product.wire().into(),
+            ))
+        }
     }
 
     /// Every event through the half second after the hub's clock reads `at`.
@@ -3937,17 +4040,17 @@ mod tests {
     async fn a_late_historys_seam_is_filled_once_it_holds_it_though_the_stream_lapsed() {
         let live = FakeStream::new();
         let (hub, _tmp, mut series, _, last, seam) =
-            late_history_live_stream(&live, Timeframe::OneMinute, 600).await;
+            late_history_live_stream(&live, Timeframe::OneMinute, 600, true).await;
         assert_eq!(last, T0 - LATE - 60);
-        // The minute at Yahoo's ceiling is answered, and held a minute on.
-        assert_eq!(closes(&seam), [T0 - LATE, T0 - LATE + 60, T0], "{seam:?}");
+        // At T0 + 61 Yahoo's ceiling is T0 - 599: the minute from T0 - 600 is whole.
+        assert_eq!(closes(&seam), [T0 - LATE, T0 - 600, T0], "{seam:?}");
 
         hub.data_off(vec![taji_robinhood::provider()]);
-        let early = events_to(&hub, &mut series, T0 + LATE - 1).await;
+        let early = events_to(&hub, &mut series, held_at(T0 - 60) - 1).await;
         assert!(series.feed().is_none(), "{early:?}");
         assert_eq!(closes(&early), Vec::<i64>::new(), "asked early");
-        let healed = events_to(&hub, &mut series, T0 + LATE).await;
-        assert_eq!(closes(&healed), minutes(T0 - LATE + 60, T0), "{healed:?}");
+        let healed = events_to(&hub, &mut series, held_at(T0 - 60)).await;
+        assert_eq!(closes(&healed), minutes(T0 - 540, T0), "{healed:?}");
         assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
     }
 
@@ -3958,7 +4061,7 @@ mod tests {
     async fn a_reopened_hold_asks_a_late_historys_gaps_again_and_keeps_their_deadlines() {
         let live = FakeStream::new();
         let (hub, _tmp, mut series, _, _, _) =
-            late_history_live_stream(&live, Timeframe::OneMinute, 600).await;
+            late_history_live_stream(&live, Timeframe::OneMinute, 600, true).await;
         let window = taji_robinhood::provider();
         hub.data_off(vec![window]);
         events_to(&hub, &mut series, T0 + 120).await;
@@ -3973,24 +4076,59 @@ mod tests {
         tokio::time::advance(Duration::from_secs(121)).await;
         live.publish(mes_closed(T0 + 240));
         let reopened = until(&mut series, closed_at(T0 + 240)).await;
-        // At T0 + 301 Yahoo holds through T0 - 360, and answers that minute.
+        // At T0 + 301 Yahoo holds through T0 - 300.
         assert_eq!(
             closes(&reopened),
-            [minutes(T0 - LATE + 60, T0 - 300), vec![T0 + 240]].concat(),
+            [minutes(T0 - 540, T0 - 300), vec![T0 + 240]].concat(),
             "{reopened:?}"
         );
         let lapse = (T0 + 60, T0 + 180);
         assert_eq!(
             gaps_of(&reopened).last(),
-            Some(&vec![(T0 - 360, T0), lapse]),
+            Some(&vec![(T0 - 300, T0), lapse]),
             "{reopened:?}"
         );
-        let seam = events_to(&hub, &mut series, T0 + LATE).await;
-        assert_eq!(closes(&seam), minutes(T0 - 360, T0), "{seam:?}");
+        let seam = events_to(&hub, &mut series, held_at(T0 - 60)).await;
+        assert_eq!(closes(&seam), minutes(T0 - 300, T0), "{seam:?}");
         assert_eq!(gaps_of(&seam), [vec![lapse]], "{seam:?}");
-        let healed = events_to(&hub, &mut series, lapse.1 + LATE).await;
+        let healed = events_to(&hub, &mut series, held_at(lapse.1 - 60)).await;
         assert_eq!(closes(&healed), minutes(lapse.0, lapse.1), "{healed:?}");
         assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
+    }
+
+    /// A late history read alone, no member beside it: the minute starting
+    /// before its ceiling is whole, so it is held and sent, and no gap.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_history_alone_holds_the_minute_before_its_ceiling() {
+        let yahoo = taji_yahoo::provider();
+        let (_tmp, store) = store();
+        let hub = Hub::stored(Vec::new(), tokio::runtime::Handle::current(), store);
+        let tape = Tape::of((T0 - 3_660..T0 + 1_800).step_by(60));
+        let _ = tape.late.set((Arc::downgrade(&hub), 600));
+        hub.seat(yahoo, tape);
+        super::super::lock(&hub.wanted).push(yahoo);
+        hub.clock_at(T0 + 61);
+        let ask = SeriesAsk {
+            symbol: format!("future:{MES}").parse().expect("an item"),
+            timeframe: Timeframe::OneMinute,
+            adjustment: None,
+            session: EquitySession::Regular,
+            from: T0 - 3_660,
+        };
+        let mut series = hub.series(&ask, &Policy::default());
+        let seen = events_to(&hub, &mut series, T0 + 62).await;
+        let Some(SeriesEvent::History { bars, gaps, .. }) = seen.first() else {
+            panic!("no history first: {seen:?}");
+        };
+        assert_eq!(series.provider(), Some(yahoo));
+        // Its ceiling is T0 - 599: the minute from T0 - 600 closed 601 s ago.
+        assert_eq!(bars.last().map(|bar| bar.time), Some(T0 - 600));
+        assert_eq!(gaps, &[], "{seen:?}");
+        assert_eq!(gaps_of(&seen), Vec::<Vec<_>>::new(), "{seen:?}");
+        let id = series.minutes.dataset.clone().expect("its series");
+        hub.store.settled().expect("landed");
+        let held = hub.store.find_id(&id).expect("held").held().to_vec();
+        assert_eq!(held.last().map(|span| span.1), Some(T0 - 540), "{held:?}");
     }
 
     /// The owner's 5m chart: the minutes a late history does not hold yet at
@@ -4000,19 +4138,19 @@ mod tests {
     async fn a_late_historys_unfilled_seam_is_reported_until_it_fills() {
         let live = FakeStream::new();
         let (hub, _tmp, mut series, _, last, seam) =
-            late_history_live_stream(&live, Timeframe::FiveMinute, 600).await;
+            late_history_live_stream(&live, Timeframe::FiveMinute, 600, true).await;
         // 10:15, the last 5m bar closed 600 s before 10:31; its minutes are asked again.
         assert_eq!(last, T0 - 960);
         assert_eq!(
             closes(&seam),
-            [minutes(last, T0 - LATE + 120), vec![T0]].concat(),
+            [minutes(last, T0 - 540), vec![T0]].concat(),
             "{seam:?}"
         );
-        let unfilled = [(T0 - LATE + 60, T0)];
+        let unfilled = [(T0 - 540, T0)];
         assert_eq!(gaps_of(&seam), [unfilled], "{seam:?}");
         assert_eq!(series.gaps(), unfilled);
-        let healed = events_to(&hub, &mut series, T0 + LATE).await;
-        assert_eq!(closes(&healed), minutes(T0 - LATE + 60, T0), "{healed:?}");
+        let healed = events_to(&hub, &mut series, held_at(T0 - 60)).await;
+        assert_eq!(closes(&healed), minutes(T0 - 540, T0), "{healed:?}");
         assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
     }
 
@@ -4024,17 +4162,19 @@ mod tests {
     async fn a_scroll_outlasting_the_deadline_with_the_stream_lapsed_still_fills() {
         let live = FakeStream::new();
         let ask = mes(Timeframe::OneMinute, T0 - 1_800);
-        let (hub, _tmp, mut series, tape, _, _) = late_series(&live, &ask, 600).await;
-        hub.data_off(vec![taji_robinhood::provider()]);
+        let (hub, _tmp, mut series, tape, _, _) = late_series(&live, &ask, 600, false).await;
+        hub.data_off(vec![window(false)]);
         tape.pause_s.store(LATE.unsigned_abs(), Ordering::Relaxed);
         let scrolled = series.scroll(T0 - 3_660, |_, _, _| {}).await;
         tape.pause_s.store(0, Ordering::Relaxed);
         assert!(scrolled.is_ok(), "{scrolled:?}");
         assert_eq!(super::super::lock(&tape.spans).len(), 3, "one scroll read");
-        assert!(hub.wall() > T0 + LATE, "the scroll ended at {}", hub.wall());
+        let deadline = yahoo_holds(&hub, T0);
+        assert!(hub.wall() > deadline, "the scroll ended at {}", hub.wall());
         let healed = events_to(&hub, &mut series, hub.wall() + 1).await;
         assert!(series.feed().is_none(), "{healed:?}");
-        assert_eq!(closes(&healed), minutes(T0 - LATE + 60, T0), "{healed:?}");
+        let seam = yahoo_held_at_seam(&hub);
+        assert_eq!(closes(&healed), minutes(seam, T0), "{healed:?}");
         assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
     }
 
@@ -4046,7 +4186,7 @@ mod tests {
     async fn a_history_later_than_its_clip_is_asked_on_a_backoff_until_it_fills() {
         let live = FakeStream::new();
         let ask = mes(Timeframe::OneMinute, T0 - 7_260);
-        let (hub, _tmp, mut series, tape, last, seam) = late_series(&live, &ask, 900).await;
+        let (hub, _tmp, mut series, tape, last, seam) = late_series(&live, &ask, 900, false).await;
         let asks = || {
             (super::super::lock(&tape.spans).iter())
                 .filter(|(from, to, _)| *from < T0 && *to > last + 60)
@@ -4068,17 +4208,18 @@ mod tests {
     async fn a_rate_limited_ask_at_the_deadline_is_asked_again_after_its_rest() {
         let live = FakeStream::new();
         let (hub, _tmp, mut series, tape, _, _) =
-            late_history_live_stream(&live, Timeframe::OneMinute, 600).await;
+            late_history_live_stream(&live, Timeframe::OneMinute, 600, false).await;
         *super::super::lock(&tape.limited) = Some((T0 - 300, 300_000));
-        let limited = events_to(&hub, &mut series, T0 + LATE).await;
+        let deadline = yahoo_holds(&hub, T0);
+        let limited = events_to(&hub, &mut series, deadline).await;
         assert_eq!(closes(&limited), minutes(T0 - 300, T0), "{limited:?}");
-        let rest = (T0 - LATE + 60, T0 - 300);
+        let rest = (yahoo_held_at_seam(&hub), T0 - 300);
         assert_eq!(gaps_of(&limited), [vec![rest]], "{limited:?}");
         let asked = super::super::lock(&tape.spans).len();
-        let resting = events_to(&hub, &mut series, T0 + LATE + 299).await;
+        let resting = events_to(&hub, &mut series, deadline + 299).await;
         let spans = super::super::lock(&tape.spans).len();
         assert_eq!(spans, asked, "asked while resting: {resting:?}");
-        let healed = events_to(&hub, &mut series, T0 + LATE + 300).await;
+        let healed = events_to(&hub, &mut series, deadline + 300).await;
         assert_eq!(closes(&healed), minutes(rest.0, rest.1), "{healed:?}");
         assert_eq!(gaps_of(&healed), [vec![]], "{healed:?}");
     }
@@ -4089,7 +4230,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_lapse_before_the_first_close_still_reports_and_fills() {
         let live = FakeStream::new();
-        let (hub, _tmp, tape) = late_history(&live, 600, T0 - 3_660);
+        let (hub, _tmp, tape) = late_history(&live, 600, T0 - 3_660, true);
         let ask = mes(Timeframe::OneMinute, T0 - 3_660);
         let stored = hub.series(&ask, &Policy::default());
         let hole = (T0 - 2_400, T0 - 1_800);
@@ -4118,8 +4259,8 @@ mod tests {
     }
 
     /// A composed level's gap waits on the latest member answering inside
-    /// it: on a future, Yahoo's 660 s where it meets TradeStation's stretch,
-    /// none past it.
+    /// it: on a future, Yahoo's lateness where it meets TradeStation's
+    /// stretch, none past it.
     #[tokio::test]
     async fn a_composed_gap_waits_on_its_latest_member() {
         let hub = Hub::quiet(tokio::runtime::Handle::current());
@@ -4142,25 +4283,46 @@ mod tests {
         let (met, past) = ((T0 - 360, T0 - 240), (T0 - 180, T0 - 120));
         assert_eq!(series.levels().1, [met, past]);
         let tf = Timeframe::OneMinute;
-        assert_eq!(series.next_ask(met, tf), Some(met.1 + LATE));
+        assert_eq!(series.next_ask(met, tf), Some(yahoo_holds(&hub, met.1)));
         assert_eq!(series.next_ask(past, tf), Some(past.1 + 60));
         assert_eq!(series.due(), Some(past.1 + 60));
     }
 
-    /// A daily future's series streaming off the window, which serves no
-    /// history of a future: its seed minutes are read off Yahoo, which does.
+    /// A daily future's series streaming off a window that serves no history
+    /// of a future ([`ToyWindow`]): its seed minutes are read off Yahoo, which
+    /// does.
     #[tokio::test(start_paused = true)]
     async fn a_daily_futures_series_seeds_off_its_history_provider_not_its_stream() {
         let live = FakeStream::new();
-        let (hub, _tmp, _tape) = late_history(&live, 0, T0 - 3_660);
+        let (hub, _tmp, _tape) = late_history(&live, 0, T0 - 3_660, false);
         let mut series = hub.series(&mes(Timeframe::Daily, T0 - 10 * DAY), &Policy::default());
         let SeriesEvent::History { minutes: seed, .. } = next(&mut series).await else {
             panic!("no history first");
         };
-        let window = taji_robinhood::provider();
-        assert_eq!(series.feed().map(Feed::provider), Some(window));
+        assert_eq!(series.feed().map(Feed::provider), Some(window(false)));
         assert_eq!(times(&seed), minutes(T0 - 3_660, T0 - LATE));
         assert_eq!(series.minutes.provider, Some(taji_yahoo::provider()));
+    }
+
+    /// A stream whose plan's 1m depth stops short of the seed's session open
+    /// is not pinned as the seed: the minutes are read off Yahoo.
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_too_shallow_for_the_seed_is_not_pinned_as_it() {
+        let live = FakeStream::new();
+        let (hub, _tmp, _tape) = late_history(&live, 0, T0 - 3_660, true);
+        let bars = crate::hub::grants::ClassGrant {
+            products: [(DataProduct::Bars, Access::Realtime)].into(),
+            depth: Some(taji_brokerage::data_request::Depth::Since(T0 - 600)),
+            ..Default::default()
+        };
+        hub.seat_grants(window(true), [(InstrumentClass::Future, Some(bars))].into());
+        let mut series = hub.series(&mes(Timeframe::Daily, T0 - 10 * DAY), &Policy::default());
+        let SeriesEvent::History { minutes: seed, .. } = next(&mut series).await else {
+            panic!("no history first");
+        };
+        assert_eq!(series.feed().map(Feed::provider), Some(window(true)));
+        assert_eq!(series.minutes.provider, Some(taji_yahoo::provider()));
+        assert_eq!(times(&seed), minutes(T0 - 3_660, T0 - LATE));
     }
 
     /// AAPL's 1m series off TradeStation, which clips none of its bars,

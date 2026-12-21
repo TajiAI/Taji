@@ -1,6 +1,5 @@
-use taji_plugin::vendor::brokerage::DataProduct::{
-    Bars, Chains, Depth, Earnings, Fundamentals, Instrument, Quotes, Screener, Search, Statistics,
-};
+use taji_plugin::vendor::Span;
+use taji_plugin::vendor::brokerage::DataProduct::{Bars, Quotes};
 use taji_plugin::vendor::brokerage::{
     InstrumentClass, OrderCoverage, OrderWord, SessionSet, TifWord, Tri,
 };
@@ -29,51 +28,26 @@ const DOC: &str = "plugins/robinhood-agentic/README.md";
 const DATA_AUDITED: &str = "2026-10-31";
 const AUDITED: &str = "2026-12-17";
 
-/// The MCP is request and answer: nothing streams (but the Legend window's future and crypto 1m bars), so equity and option 1m
-/// bars and equity, crypto, option and index quotes are polled live
-/// (the plugin's `mcp::poll`), and a quote or the book is answered realtime
-/// on request. No tool answers a past quote or book.
+/// Each cell is what [`crate::source::READS`] serve of `class`: `realtime` its `Now` reads, a quote or the book
+/// answered on request; the MCP and the Legend window offer nothing Taji does not read.
 fn offered(class: InstrumentClass) -> Option<DataOffered> {
-    let (history, realtime, measured) = match class {
-        // Daily bars, measured 2026-08-21; `instrument` (tradability) 2026-09-28;
-        // the rest reads its assumed frame.
-        InstrumentClass::Equity => (
-            vec![Bars, Screener, Fundamentals, Earnings, Search, Instrument],
-            vec![Quotes, Depth],
-            Some(DOC),
-        ),
-        InstrumentClass::Option => (vec![Bars, Chains], vec![Quotes], None),
-        // `search` takes `asset_type: market_index | currency_pair`, each read
-        // 2026-09-28.
-        InstrumentClass::Index => (vec![Bars, Search], vec![Quotes], Some(DOC)),
-        // The BTC-USD pair's `instrument`, read 2026-09-28; its `statistics` open off `get_crypto_quotes`.
-        InstrumentClass::Crypto => (
-            vec![Search, Instrument, Statistics],
-            vec![Quotes],
-            Some(DOC),
-        ),
-        // No tool in `tools/list` names a future; its live bars, and the front contract a continuous trades as, are
-        // the Legend window's.
-        InstrumentClass::Future => (vec![Instrument], Vec::new(), None),
-        InstrumentClass::FutureOption => (Vec::new(), Vec::new(), None),
-        // No tool in `tools/list` names a currency pair's quote or bars
-        // (2026-10-31); `search` takes `currency_pair` alone.
-        InstrumentClass::Forex => (Vec::new(), Vec::new(), None),
+    let read = |span| {
+        (crate::source::READS.iter())
+            .filter(|(c, _, s)| *c == class && *s == span)
+            .map(|(_, product, _)| *product)
+            .collect()
     };
-    // Option bars: `get_option_historicals` `minute`, the equity poll's shape;
-    // option and index quotes are polled like the equity quote.
-    let live = match class {
-        InstrumentClass::Equity | InstrumentClass::Option => vec![Bars, Quotes],
-        InstrumentClass::Crypto => vec![Bars, Quotes],
-        InstrumentClass::Index => vec![Quotes],
-        InstrumentClass::Future => vec![Bars],
-        _ => Vec::new(),
+    // Equity daily bars, measured 2026-08-21; `instrument` (tradability) 2026-09-28; an index's and a currency pair's
+    // `search` 2026-09-28; the BTC-USD pair's `instrument` 2026-09-28.
+    let measured = match class {
+        InstrumentClass::Equity | InstrumentClass::Index | InstrumentClass::Crypto => Some(DOC),
+        _ => None,
     };
     Some(DataOffered {
         note: None,
-        history,
-        live,
-        realtime,
+        history: read(Span::History),
+        live: read(Span::Live),
+        realtime: read(Span::Now),
         // `get_equity_historicals` `bounds: extended | 24_5`; the fundamentals
         // tool picked by `kind`; a scan by id.
         // An option's 24h bars are `get_option_historicals` `bounds: 24_5` (an
@@ -222,6 +196,28 @@ mod tests {
         );
         let offered = super::orders(InstrumentClass::Option).expect("options are offered");
         assert_eq!(offered.orders.sessions, option.orders.sessions);
+    }
+
+    /// Each cell states what `READS` serve of its class: history, live, and realtime its `Now` reads.
+    #[test]
+    fn each_cell_is_what_reads_serve() {
+        use std::collections::BTreeSet;
+        use taji_plugin::vendor::Span;
+        for class in InstrumentClass::ALL {
+            let read = |span| -> BTreeSet<_> {
+                (crate::source::READS.iter())
+                    .filter(|(c, _, s)| *c == class && *s == span)
+                    .map(|(_, product, _)| *product)
+                    .collect()
+            };
+            let cells = super::offered(class).expect("every class");
+            let cell = |products: Vec<_>| products.into_iter().collect::<BTreeSet<_>>();
+            assert_eq!(
+                (cell(cells.history), cell(cells.live), cell(cells.realtime)),
+                (read(Span::History), read(Span::Live), read(Span::Now)),
+                "{class:?}"
+            );
+        }
     }
 
     /// `mcp::history` serves an option's bars in the regular session and the 24h

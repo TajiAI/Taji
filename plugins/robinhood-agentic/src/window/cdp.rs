@@ -33,8 +33,6 @@ methods! {
     TargetCloseTarget => "Target.closeTarget",
     TargetGetTargetInfo => "Target.getTargetInfo",
     NetworkEnable => "Network.enable",
-    // On the closed list, refusal rules and all, though no flow reads a body.
-    #[allow(dead_code)]
     NetworkGetResponseBody => "Network.getResponseBody",
     PageNavigate => "Page.navigate",
     PageReload => "Page.reload",
@@ -60,7 +58,11 @@ methods! {
 #[derive(Debug, PartialEq)]
 pub(crate) enum CdpError {
     Refused(String),
-    Protocol { code: i64, message: String },
+    Protocol {
+        method: &'static str,
+        code: i64,
+        message: String,
+    },
     Timeout(&'static str),
     Closed,
 }
@@ -72,10 +74,12 @@ pub(crate) struct Event {
     pub session: Option<String>,
 }
 
+type Pending = (&'static str, oneshot::Sender<Result<Value, CdpError>>);
+
 #[derive(Default)]
 struct State {
     next: u64,
-    waiting: HashMap<u64, oneshot::Sender<Result<Value, CdpError>>>,
+    waiting: HashMap<u64, Pending>,
     targets: HashSet<String>,
     /// `page` targets learned from `targetCreated`, until destroyed.
     pages: HashSet<String>,
@@ -101,8 +105,6 @@ const BODY_ALLOW: &[(&str, &str)] = &[
     ("api.robinhood.com", "/options/chains/"),
     ("api.robinhood.com", "/arsenal/v1/futures/"),
     ("api.robinhood.com", "/markets/"),
-    ("api.robinhood.com", "/hippo/bw/groups"),
-    ("api.robinhood.com", "/hippo/bw/widgets/charts/comparisons"),
     ("bonfire.robinhood.com", "/search/"),
     ("dora.robinhood.com", "/feed/instrument/"),
 ];
@@ -126,7 +128,22 @@ fn body_allowed(url: &str) -> bool {
     })
 }
 
-/// The url as plugin code may see it: its query and fragment cut unless a body read of it is allowed.
+/// The groups poll, whose path alone the tap times (whether the page is visible).
+const POLL: (&str, &str) = ("api.robinhood.com", "/hippo/bw/groups");
+
+/// A request's url as plugin code may see it, or `None`: whole when a body read of it is allowed, else its path
+/// alone for the groups poll or a robinhood.com `.js` script (Legend's build); any other path can name an account.
+fn requested(url: &str, script: bool) -> Option<&str> {
+    if body_allowed(url) {
+        return Some(url);
+    }
+    let (host, path) = host_path(url)?;
+    let robinhood = host == "robinhood.com" || host.ends_with(".robinhood.com");
+    let bundle = script && robinhood && path.ends_with(".js");
+    ((host == POLL.0 && path.starts_with(POLL.1)) || bundle).then(|| visible(url))
+}
+
+/// The url with its query and fragment cut unless a body read of it is allowed.
 fn visible(url: &str) -> &str {
     if body_allowed(url) {
         return url;
@@ -155,7 +172,7 @@ fn key_ok(params: &Value) -> bool {
     let mut chars = key.chars();
     let single = matches!((chars.next(), chars.next()),
         (Some(c), None) if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '/' | '.' | ' '));
-    modifiers == 0 && (single || matches!(key, "Enter" | "Escape" | "Backspace"))
+    modifiers == 0 && (single || matches!(key, "Enter" | "Escape"))
 }
 
 /// Text put in a field with no key event, so no hotkey: letters, digits and spaces, at most 32.
@@ -182,7 +199,6 @@ fn reduce(s: &mut State, ev: Event) -> Option<Event> {
             "targetInfo": {
                 "targetId": p["targetInfo"]["targetId"],
                 "type": p["targetInfo"]["type"],
-                "url": p["targetInfo"]["url"].as_str().map(visible),
             },
         }),
         "Target.targetCreated" => {
@@ -236,10 +252,19 @@ fn reduce(s: &mut State, ev: Event) -> Option<Event> {
                     s.requests.remove(&old);
                 }
             }
-            json!({"requestId": p["requestId"], "request": {"url": visible(url), "method": p["request"]["method"]}, "type": p["type"]})
+            let mut request = json!({"method": p["request"]["method"]});
+            if let Some(url) = requested(url, p["type"] == "Script") {
+                request["url"] = url.into();
+            }
+            json!({"requestId": p["requestId"], "request": request, "type": p["type"]})
         }
         "Network.responseReceived" => {
-            json!({"requestId": p["requestId"], "response": pick(&p["response"], &["status", "mimeType"])})
+            let mut response = pick(&p["response"], &["status", "mimeType"]);
+            // Only a body read's url: no other response's url is read, and its path can name an account.
+            if let Some(url) = p["response"]["url"].as_str().filter(|u| body_allowed(u)) {
+                response["url"] = url.into();
+            }
+            json!({"requestId": p["requestId"], "type": p["type"], "response": response})
         }
         "Network.loadingFinished" => pick(p, &["requestId"]),
         "Network.loadingFailed" => {
@@ -275,15 +300,16 @@ impl Cdp {
                     continue;
                 };
                 if let Some(id) = msg["id"].as_u64() {
-                    let reply = match msg.get("error") {
-                        Some(e) => Err(CdpError::Protocol {
-                            code: e["code"].as_i64().unwrap_or(0),
-                            message: e["message"].as_str().unwrap_or_default().to_string(),
-                        }),
-                        None => Ok(msg["result"].clone()),
-                    };
-                    if let Some(w) = reader.lock().unwrap().waiting.remove(&id) {
-                        let _ = w.send(reply);
+                    let waiting = reader.lock().unwrap().waiting.remove(&id);
+                    if let Some((method, w)) = waiting {
+                        let _ = w.send(match msg.get("error") {
+                            Some(e) => Err(CdpError::Protocol {
+                                method,
+                                code: e["code"].as_i64().unwrap_or(0),
+                                message: e["message"].as_str().unwrap_or_default().to_string(),
+                            }),
+                            None => Ok(msg["result"].clone()),
+                        });
                     }
                     continue;
                 }
@@ -399,7 +425,7 @@ impl Cdp {
             s.next += 1;
             let id = s.next;
             let (tx, rx) = oneshot::channel();
-            s.waiting.insert(id, tx);
+            s.waiting.insert(id, (name, tx));
             *s.sent.entry(name).or_default() += 1;
             (id, rx)
         };
@@ -707,6 +733,7 @@ mod tests {
         assert_eq!(
             r,
             Err(CdpError::Protocol {
+                method: "Page.navigate",
                 code: -32000,
                 message: "no".into()
             })
@@ -858,6 +885,60 @@ mod tests {
     }
 
     #[test]
+    fn only_the_paths_the_tap_reads_leave() {
+        let mut s = State::default();
+        let mut url = |method: &str, params: Value| {
+            let ev = Event {
+                method: method.into(),
+                params,
+                session: None,
+            };
+            let seen = reduce(&mut s, ev).unwrap().params;
+            seen.pointer("/request/url")
+                .or(seen.pointer("/targetInfo/url"))
+                .cloned()
+        };
+        let sent = |url: &str, kind: &str| json!({"requestId": "r", "type": kind, "request": {"url": url, "method": "GET"}});
+        let account = "https://api.robinhood.com/accounts/100000001/positions/";
+        assert_eq!(url("Network.requestWillBeSent", sent(account, "XHR")), None);
+        assert_eq!(
+            url("Network.requestWillBeSent", sent(account, "Script")),
+            None,
+            "not a .js bundle"
+        );
+        assert_eq!(
+            url(
+                "Network.requestWillBeSent",
+                sent("https://robinhood.com/legend/layout/100000001", "Document")
+            ),
+            None
+        );
+        assert_eq!(
+            url(
+                "Network.requestWillBeSent",
+                sent("https://api.robinhood.com/hippo/bw/groups/?x=1", "XHR")
+            ),
+            Some(json!("https://api.robinhood.com/hippo/bw/groups/"))
+        );
+        assert_eq!(
+            url(
+                "Network.requestWillBeSent",
+                sent("https://cdn.robinhood.com/legend/main.js?v=1", "Script")
+            ),
+            Some(json!("https://cdn.robinhood.com/legend/main.js"))
+        );
+        let attached = json!({"sessionId": "S", "targetInfo": {"targetId": "T", "type": "page",
+            "url": "https://robinhood.com/legend/layout/100000001"}});
+        assert_eq!(url("Target.attachedToTarget", attached), None);
+        for path in ["/hippo/bw/groups/", "/hippo/bw/widgets/charts/comparisons/"] {
+            assert!(
+                !body_allowed(&format!("https://api.robinhood.com{path}")),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
     fn unallowed_requests_are_not_kept() {
         let mut s = State::default();
         for i in 0..10_000 {
@@ -926,12 +1007,6 @@ mod tests {
         let mut s = State::default();
         let seen = reduce(
             &mut s,
-            will_be_sent("a", "https://robinhood.com/login?code=SECRET#frag"),
-        )
-        .unwrap();
-        assert_eq!(seen.params["request"]["url"], "https://robinhood.com/login");
-        let seen = reduce(
-            &mut s,
             will_be_sent("b", "https://api.robinhood.com/marketdata/q/?ids=1"),
         )
         .unwrap();
@@ -948,15 +1023,27 @@ mod tests {
             reduce(&mut s, ws).unwrap().params["url"],
             "wss://x.robinhood.com/s"
         );
-        let att = Event {
-            method: "Target.attachedToTarget".into(),
-            params: json!({"sessionId": "S", "targetInfo": {"targetId": "T", "type": "page", "url": "https://robinhood.com/x?a=SECRET#h"}}),
+        let answered = |url: &str| Event {
+            method: "Network.responseReceived".into(),
+            params: json!({"requestId": "r", "type": "Fetch", "response": {"url": url, "status": 200, "headers": {"set-cookie": "SECRET"}}}),
             session: None,
         };
+        let seen = reduce(
+            &mut s,
+            answered("https://api.robinhood.com/marketdata/earnings/?instrument=1"),
+        )
+        .unwrap();
         assert_eq!(
-            reduce(&mut s, att).unwrap().params["targetInfo"]["url"],
-            "https://robinhood.com/x"
+            seen.params,
+            json!({"requestId": "r", "type": "Fetch", "response": {"status": 200,
+                "url": "https://api.robinhood.com/marketdata/earnings/?instrument=1"}})
         );
+        let seen = reduce(
+            &mut s,
+            answered("https://api.robinhood.com/accounts/100000001/positions/?token=SECRET"),
+        )
+        .unwrap();
+        assert_eq!(seen.params["response"].get("url"), None, "an account path");
     }
 
     #[tokio::test]
@@ -984,10 +1071,12 @@ mod tests {
             cdp.call(Method::InputDispatchKeyEvent, key(json!("A")), None)
                 .await,
         );
-        refused(
-            cdp.call(Method::InputDispatchKeyEvent, key(json!("Tab")), None)
-                .await,
-        );
+        for k in ["Tab", "Backspace"] {
+            refused(
+                cdp.call(Method::InputDispatchKeyEvent, key(json!(k)), None)
+                    .await,
+            );
+        }
         refused(
             cdp.call(Method::InputDispatchKeyEvent, key(json!("ab")), None)
                 .await,
@@ -1052,7 +1141,6 @@ mod tests {
             json!({"key": " "}),
             json!({"key": "Enter"}),
             json!({"key": "Escape"}),
-            json!({"key": "Backspace"}),
             json!({"key": "a", "commands": ["selectAll"], "modifiers": select_all}),
         ] {
             let call = cdp.call(Method::InputDispatchKeyEvent, p, None);

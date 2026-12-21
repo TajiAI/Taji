@@ -183,6 +183,12 @@ pub mod reference_rows {
         }
     }
 
+    /// A figure the venue prints as a string, `1.0186e+08` included.
+    fn scientific(v: &Value) -> Option<Decimal> {
+        let s = v.as_str()?;
+        s.parse().or_else(|_| Decimal::from_scientific(s)).ok()
+    }
+
     use super::market::equity_tradable;
 
     /// A stated halt ([`super::market::halt_stated`]), inside its start and
@@ -421,9 +427,9 @@ pub mod reference_rows {
         rows
     }
 
-    /// A ratings frame (`get_equity_analyst_ratings`) as one `analyst` row per
-    /// symbol, `target_price` its mean target, knowable at the ratings'
-    /// `updated_at`; an equity fundamentals frame as one `float` row per
+    /// A ratings frame (`get_equity_analyst_ratings`) as `analyst` rows per
+    /// symbol: the mean, high and low target and the buy, hold and sell
+    /// counts, knowable at the ratings' `updated_at`; an equity fundamentals frame as one `float` row per
     /// symbol, knowable when fetched. `shares_outstanding` is not float. A
     /// financials frame (`get_financials`) as `income` rows, a revenue, gross
     /// profit and net income line per fiscal period, knowable when fetched (it
@@ -446,17 +452,26 @@ pub mod reference_rows {
                 ..Default::default()
             };
             let ratings = &result["ratings"];
-            if let Some(target) = dec(&ratings["mean_price_target"]) {
-                let stated = ratings["updated_at"]
-                    .as_str()
-                    .and_then(|t| t.parse::<jiff::Timestamp>().ok())
-                    .map(jiff::Timestamp::as_second);
-                out.push(row(
-                    FundamentalKind::Analyst,
-                    Line::TargetPrice,
-                    target,
-                    reference::knowable(stated, None, first_seen),
-                ));
+            let stated = ratings["updated_at"]
+                .as_str()
+                .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+                .map(jiff::Timestamp::as_second);
+            for (key, line) in [
+                ("mean_price_target", Line::TargetPrice),
+                ("high_price_target", Line::TargetHigh),
+                ("low_price_target", Line::TargetLow),
+                ("num_buy_ratings", Line::AnalystBuy),
+                ("num_hold_ratings", Line::AnalystHold),
+                ("num_sell_ratings", Line::AnalystSell),
+            ] {
+                if let Some(value) = dec(&ratings[key]) {
+                    out.push(row(
+                        FundamentalKind::Analyst,
+                        line,
+                        value,
+                        reference::knowable(stated, None, first_seen),
+                    ));
+                }
             }
             if let Some(float) = dec(&result["float"]) {
                 out.push(row(
@@ -498,8 +513,11 @@ pub mod reference_rows {
         out
     }
 
-    /// `run_scan`'s matches as `screener` rows ranked in the venue's order. The
-    /// scan's columns are the user's own words, so every figure stays null. A row whose `ticker` is
+    /// `run_scan`'s matches as `screener` rows ranked in the venue's order. A
+    /// row's figures sit in its `columns`, each a string keyed by the scan
+    /// column's display name; the default names read here (`Name`, `Last`,
+    /// `Net change`, `% Change` a ratio, `Volume`), each null where the scan
+    /// lacks it, so a renamed column is missed. A row whose `ticker` is
     /// empty (the guide: the scan shows no Symbol column) is named by its
     /// `instrument_id`; one with no `ticker` key is dropped.
     pub fn screener_rows(raw: &Value, first_seen: i64) -> Vec<reference::screener::Row> {
@@ -515,11 +533,20 @@ pub mod reference_rows {
                 Some((symbol, r))
             })
             .zip(1_i64..)
-            .map(|((symbol, _), rank)| reference::screener::Row {
-                rank,
-                symbol,
-                knowable_utc: at,
-                ..Default::default()
+            .map(|((symbol, r), rank)| {
+                let column = |name: &str| &r["columns"][name];
+                reference::screener::Row {
+                    rank,
+                    symbol,
+                    knowable_utc: at,
+                    name: word(column("Name")),
+                    last: scientific(column("Last")),
+                    change: scientific(column("Net change")),
+                    change_pct: scientific(column("% Change"))
+                        .map(|ratio| ratio * Decimal::ONE_HUNDRED),
+                    volume: scientific(column("Volume")),
+                    ..Default::default()
+                }
             })
             .collect()
     }
@@ -569,7 +596,8 @@ pub mod reference_rows {
 
     /// Each [`earnings_json`] row, known at its report instant (`am` 09:30 New
     /// York on its date, else the date's end) or when fetched if sooner: a
-    /// quarter not yet reported is known as scheduled.
+    /// quarter not yet reported is known as scheduled. `call_utc`, `call_url`
+    /// and `report_time` are what robinhood-agentic merges off Legend's body.
     pub fn earnings_rows(raw: &Value, first_seen: i64) -> Vec<reference::earnings::Row> {
         list(raw, "rows")
             .iter()
@@ -596,6 +624,9 @@ pub mod reference_rows {
                     eps_estimate: dec(&row["eps_estimate"]),
                     eps_actual: dec(&row["eps_actual"]),
                     verified: row["verified"].as_bool(),
+                    call_utc: whole(&row["call_utc"]),
+                    call_url: word(&row["call_url"]),
+                    report_time: word(&row["report_time"]),
                     ..Default::default()
                 })
             })
@@ -623,6 +654,34 @@ mod tests {
         assert_eq!(row.avg_volume_1y, None);
         assert_eq!(row.avg_volume_2w, Some(Decimal::from(50_000_000)));
         assert_eq!(row.avg_volume_30d, Some(Decimal::from(60_000_000)));
+    }
+
+    /// A scan's figures are strings in `columns` under its display names; a
+    /// `% Change` is a ratio and a volume may be in scientific notation.
+    #[test]
+    fn a_scan_row_reads_its_columns_by_display_name() {
+        let raw = json!({"result": {"scan_id": "s-1", "results": [{
+            "ticker": "AAA", "instrument_id": "i-1", "instrument_type": "EQUITY",
+            "columns": {"Symbol": "AAA", "Name": "Aaa Corp", "Last": "123.45",
+                "Net change": "0.19", "% Change": "0.0026", "Volume": "1.0186e+08"}},
+            {"ticker": "BBB", "columns": {"Last": "n/a"}}]}});
+        let rows = reference_rows::screener_rows(&raw, 1_791_469_800);
+        let d = |s: &str| Some(s.parse::<Decimal>().unwrap());
+        let a = &rows[0];
+        assert_eq!(
+            (a.name.as_deref(), a.last, a.change, a.change_pct, a.volume),
+            (
+                Some("Aaa Corp"),
+                d("123.45"),
+                d("0.19"),
+                d("0.26"),
+                d("101860000")
+            )
+        );
+        assert_eq!(
+            (rows[1].last, rows[1].volume, rows[1].name.clone()),
+            (None, None, None)
+        );
     }
 
     #[test]

@@ -49,6 +49,9 @@ pub struct Held {
     pub option_down: Vec<Down>,
     /// The hub's [`Ties`].
     pub ties: &'static Ties,
+    /// Each provider judged by what it declares alone, as a coverage page judges it: no `Facts::refuses`, which may
+    /// read what a provider holds now.
+    pub declared: bool,
 }
 
 impl Held {
@@ -280,6 +283,7 @@ impl Hub {
                 .filter(|down| down.products.is_some())
                 .collect(),
             ties: self.ties,
+            declared: false,
         }
     }
 
@@ -927,7 +931,7 @@ fn why_not(
     // (`products::serve_now`); a read-through product stores none.
     if let Some(at) = products::past_at(g, held.now)
         && products::through(g.product)
-        && products::now_only(p, g.product)
+        && products::now_only(p, g.class, g.product)
     {
         return Some(products::now_only_why(g.product, p, at));
     }
@@ -1061,7 +1065,8 @@ fn why_not_live(
             return Some(format!("streams {cap} symbols at once, {in_use} in use"));
         }
     }
-    super::plugin::facts(p).and_then(|facts| (facts.refuses)(product, g))
+    (super::plugin::facts(p).filter(|_| !held.declared))
+        .and_then(|facts| (facts.refuses)(product, g))
 }
 
 /// `p`'s place within `span`, its plan's ([`grants::rank`]) first in bars and
@@ -1464,8 +1469,8 @@ mod tests {
     /// A class a provider does not serve stops at the table: the ask never
     /// reaches that venue, and `serving` names who does. Crypto is Alpaca's
     /// (`CryptoBars`, `plugins/alpaca/README.md`), TradeStation's (`BTCUSD`),
-    /// Massive's, IBKR's and Yahoo's, and an index TradeStation's (`$SPX.X`,
-    /// `plugins/tradestation/README.md`).
+    /// Robinhood's (the Legend window's chart, first on its rate), Massive's, IBKR's and Yahoo's, and an index
+    /// TradeStation's (`$SPX.X`, `plugins/tradestation/README.md`).
     #[test]
     fn a_class_a_provider_does_not_serve_is_refused() {
         let _table = crate::hub::plugin::TABLE.blocking_read();
@@ -1477,14 +1482,20 @@ mod tests {
             Adjustment::SplitSpinoff,
         )
         .unwrap();
+        // The free three, the higher measured rate leading among equal places; Alpaca's place is after both.
         assert_eq!(
             bars_rank(&crypto, &all(), &BUILD),
-            [taji_tradestation::provider(), taji_alpaca::provider()]
+            [
+                taji_robinhood::provider(),
+                taji_tradestation::provider(),
+                taji_alpaca::provider()
+            ]
         );
         assert!(capable(&crypto, taji_databento::provider()).is_none());
         let listed = [
             taji_alpaca::provider(),
             taji_tradestation::provider(),
+            taji_robinhood::provider(),
             taji_massive::provider(),
             taji_ibkr::provider(),
             taji_yahoo::provider(),
@@ -1528,10 +1539,14 @@ mod tests {
             Adjustment::SplitSpinoff,
         )
         .unwrap();
-        // Databento's raw futures bars answer too, metered, so last.
+        // The free two, the higher measured rate leading; Databento's raw futures bars answer too, metered, so last.
         assert_eq!(
             bars_rank(&future, &all(), &BUILD),
-            [taji_tradestation::provider(), taji_databento::provider()]
+            [
+                taji_robinhood::provider(),
+                taji_tradestation::provider(),
+                taji_databento::provider()
+            ]
         );
         let listed = [
             taji_alpaca::provider(),
@@ -3073,6 +3088,7 @@ mod tests {
         ));
         assert!(!products::now_only(
             taji_edgar::provider(),
+            Some(Equity),
             DataProduct::Fundamentals
         ));
     }
@@ -3483,7 +3499,10 @@ mod tests {
                 ..Policy::default()
             };
             for &product in products {
-                assert!(products::now_only(p, product), "{p:?} {product:?}");
+                assert!(
+                    products::now_only(p, Some(class), product),
+                    "{p:?} {product:?}"
+                );
                 let at = BTreeMap::from([("to".to_string(), AT.to_string())]);
                 let past = Get {
                     words: at,
@@ -3514,7 +3533,11 @@ mod tests {
     fn a_past_span_is_history_on_alpaca_and_now_only_on_ibkr_dividends() {
         let past = (Some(AT - 86_400), AT);
         for product in [DataProduct::News, DataProduct::CorporateActions] {
-            assert!(!products::now_only(taji_alpaca::provider(), product));
+            assert!(!products::now_only(
+                taji_alpaca::provider(),
+                Some(Equity),
+                product
+            ));
             let pinned = Policy {
                 provider: Some(taji_alpaca::provider()),
                 ..Policy::default()
@@ -3536,6 +3559,7 @@ mod tests {
         };
         assert!(products::now_only(
             taji_ibkr::provider(),
+            Some(Equity),
             DataProduct::CorporateActions
         ));
         assert_eq!(
@@ -3843,7 +3867,9 @@ mod tests {
                 }
                 // Yahoo holds no past chain.
                 (DataProduct::Chains, _) => {}
-                (_, Span::History) if !products::now_only(taji_yahoo::provider(), product) => {
+                (_, Span::History)
+                    if !products::now_only(taji_yahoo::provider(), Some(class), product) =>
+                {
                     g.from = Some(AT - 86_400);
                 }
                 _ => {}

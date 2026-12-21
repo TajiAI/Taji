@@ -808,12 +808,10 @@ fn pull_piece(
         storable(ask, shaped(ask, provider, class, bars, timeframe)).map_err(|e| e.to_string())?;
     let symbol = ask.item.key().to_uppercase();
     let on = (symbol.as_str(), class, ask.session);
-    let complete = complete_before(
-        on,
-        interval.timeframe(),
-        reach(on, interval, ceiling(provider, class, grants, at_utc)),
+    let span = (
+        span.0,
+        held_to(provider, on, interval, grants, span.1, at_utc),
     );
-    let span = (span.0, span.1.min(complete));
     let span = (
         span.0,
         returned_through(
@@ -1427,6 +1425,18 @@ fn ceiling(provider: ProviderId, class: InstrumentClass, grants: &grants::Grants
     now - lateness(provider, class, grants)
 }
 
+/// How far past `provider`'s ceiling of `class` a bar of `interval` it answers
+/// whole may end: a clip stops a read a minute past what is out (Yahoo's CME
+/// delay), so the minute starting before it is whole; unclipped, the ceiling
+/// is now or a plan's [`lateness`], inside a minute not yet whole.
+fn whole_past(provider: ProviderId, class: InstrumentClass, interval: Interval) -> i64 {
+    let clipped = bars_cap(provider).is_some_and(|cap| cap.clip_s(class) > 0);
+    match interval {
+        Interval::OneMinute if clipped => interval.timeframe().seconds() - 1,
+        _ => 0,
+    }
+}
+
 /// The end of what `provider`'s series of the `class` item `symbol` in `session` at
 /// `interval` can hold at `now` under `grants`, as [`serve`] stores it: a span
 /// held to here holds all there is.
@@ -1439,20 +1449,41 @@ pub fn held_through(
     now: i64,
 ) -> i64 {
     let on = tape(on, interval);
-    let ceiling = ceiling(provider, on.1, grants, now);
-    complete_before(on, interval.timeframe(), ceiling)
+    let whole = ceiling(provider, on.1, grants, now) + whole_past(provider, on.1, interval);
+    complete_before(on, interval.timeframe(), whole)
 }
 
 /// The first instant [`held_through`] of `provider`'s intraday series of `class`
-/// reaches `end`, a bar's start: its [`lateness`] after it.
+/// at `interval` under `grants` reaches `end`, a bar's start: its [`lateness`]
+/// after it, less what [`whole_past`] holds whole.
 #[must_use]
 pub fn held_from(
     provider: ProviderId,
     class: InstrumentClass,
+    interval: Interval,
     grants: &grants::Grants,
     end: i64,
 ) -> i64 {
-    end + lateness(provider, class, grants)
+    end + lateness(provider, class, grants) - whole_past(provider, class, interval)
+}
+
+/// Where an answer at `now` under `grants` to a piece of `provider`'s series
+/// ending at `to` holds: a minute piece may end at the unrounded ceiling
+/// ([`reach`]), and the minute starting before it is answered, so held where
+/// whole.
+fn held_to(
+    provider: ProviderId,
+    on: On<'_>,
+    interval: Interval,
+    grants: &grants::Grants,
+    to: i64,
+    now: i64,
+) -> i64 {
+    let to = match interval {
+        Interval::OneMinute => tier_ceil(on, interval, to),
+        _ => to,
+    };
+    to.min(held_through(provider, on, interval, grants, now))
 }
 
 /// `ask`'s vendor pieces off what `provider`'s series `p` ([`found`]) holds:
@@ -1714,8 +1745,8 @@ impl Merge<'_> {
         let key = self.key;
         let on = (key.symbol.as_str(), key.class, key.session);
         let tier = key.interval.timeframe();
-        let end = piece.1.min(complete_before(on, tier, self.ceiling));
         let (provider, grants) = (key.provider, self.grants);
+        let end = held_to(provider, on, key.interval, grants, piece.1, self.now);
         let mut judged = (whole.filter(|_| tier.is_intraday()))
             .and_then(|p| self.store.read(p, tier, piece.0 - DAY, piece.0).ok())
             .unwrap_or_default();
@@ -2458,10 +2489,12 @@ pub fn minutes(item: &Subject, session: EquitySession) -> StreamAsk {
     }
 }
 
-/// A live read of `item`'s bars in `session`, routed at [`products::Span::Live`].
-fn live_bars(item: &Subject, session: EquitySession) -> Get {
+/// A live read of `item`'s `timeframe` bars in `session`, routed at [`products::Span::Live`]:
+/// its timeframe the base wire [`Hub::open`] subscribes ([`feed::base`]).
+fn live_bars(item: &Subject, timeframe: Timeframe, session: EquitySession) -> Get {
     Get {
         session: Some(session),
+        timeframe: Some(feed::base(timeframe)),
         ..Get::new(
             DataProduct::Bars,
             vec![item.clone()],
@@ -4166,8 +4199,8 @@ impl Hub {
         })
     }
 
-    /// [`Hub::source`]'s first for `item`'s live bars that holds a stream
-    /// client, the client and its [`delay_s`].
+    /// [`Hub::source`]'s first for `item`'s live `timeframe` bars that holds a
+    /// stream client, the client and its [`delay_s`].
     ///
     /// # Errors
     /// [`ReadError::NotLinked`] for a pin not linked here, else
@@ -4176,10 +4209,11 @@ impl Hub {
         &self,
         item: &Subject,
         class: InstrumentClass,
+        timeframe: Timeframe,
         session: EquitySession,
         policy: &Policy,
     ) -> Result<BarsStream, ReadError> {
-        let live = live_bars(item, session.vendor(class));
+        let live = live_bars(item, timeframe, session.vendor(class));
         let skipped = match self.judged(&live, products::Span::Live, class, policy) {
             Ok((order, skipped)) => {
                 if let Some((provider, client)) = self.client_of(&order) {
@@ -4351,6 +4385,7 @@ impl Hub {
             upstream,
             delivered,
             cut,
+            routed: None,
         })
     }
 
@@ -5902,7 +5937,25 @@ fn spawn_relay(
                         Some(held) => held.dial(&delivered, dialing),
                         None => delivered.dial(dialing),
                     };
-                    let relay = |item| {
+                    let relay = |item: Subject| {
+                        // Read as the source reads its history's refusals: its plan's is
+                        // learned and passed over; any other lapses, a source not ready
+                        // (`NoSource`) included.
+                        let refused = {
+                            let (hub, item) = (hub.clone(), item.clone());
+                            move |e: taji_brokerage::BrokerageError| {
+                                let words = format!("subscribe_bars({timeframe}) for {item}: {e}");
+                                let said = match hub.upgrade().map(|h| h.plugin(wire.provider)) {
+                                    Some(Ok(source)) => source.error(&item, e),
+                                    _ => vendor_error(e),
+                                };
+                                match TradingError::from(said) {
+                                    e @ (TradingError::PlanRefused(_)
+                                    | TradingError::NoContinuous(_)) => e,
+                                    _ => TradingError::Vendor(words),
+                                }
+                            }
+                        };
                         feed::bar_relay(
                             client.clone(),
                             item,
@@ -5912,6 +5965,7 @@ fn spawn_relay(
                             &delivered,
                             now,
                             dial,
+                            refused,
                         )
                     };
                     // A continuous the provider streams none of streams the
@@ -5946,7 +6000,11 @@ fn spawn_relay(
                 return; // every consumer detached: the ordered stop
             };
             let why = e.to_string();
-            log::warn!("hub: {item} {timeframe} LAPSED; its series re-opens through routing unless refused: {why}");
+            let refused = matches!(e, TradingError::PlanRefused(_));
+            match refused {
+                true => log::warn!("hub: {item} {timeframe} REFUSED; each consumer moves to the next provider: {why}"),
+                false => log::warn!("hub: {item} {timeframe} LAPSED; its series re-opens through routing unless refused: {why}"),
+            }
             // Under the lock `Hub::open` subscribes under: a consumer it is
             // attaching hears the lapse, or finds the wire lapsed and opens anew.
             let held = hub.upgrade();
@@ -5961,7 +6019,10 @@ fn spawn_relay(
                 let refused = read::refusal(DataProduct::Bars, wire.provider, class, e, &[], &[], now());
                 let _ = tx.send(FeedEvent::Refused(refused));
             }
-            let _ = tx.send(FeedEvent::Lapsed(why));
+            let _ = tx.send(match refused {
+                true => FeedEvent::PlanRefused(why),
+                false => FeedEvent::Lapsed(why),
+            });
         })
         .abort_handle()
 }
@@ -6223,6 +6284,8 @@ struct Bars {
     /// The class and session this hold keeps ([`store::cuts`]); `None` every
     /// bar sent.
     cut: Option<(InstrumentClass, EquitySession)>,
+    /// How [`Hub::stream`] opened it; `None` on a fold's base hold, read raw.
+    routed: Option<stream::Routed>,
 }
 
 impl Bars {
@@ -6248,7 +6311,11 @@ impl Bars {
         loop {
             match self.rx.recv().await {
                 Ok(event) if !self.kept(&event) => {}
-                Ok(event) => return Some(self.update(event)),
+                Ok(event) => {
+                    if let Some(update) = self.update(event) {
+                        return Some(update);
+                    }
+                }
                 Err(broadcast::error::RecvError::Lagged(lost)) => self.lagged(lost),
                 Err(broadcast::error::RecvError::Closed) => return None,
             }
@@ -6260,7 +6327,7 @@ impl Bars {
         loop {
             match self.rx.try_recv() {
                 Ok(event) if !self.kept(&event) => {}
-                Ok(event) => out.push(self.update(event)),
+                Ok(event) => out.extend(self.update(event)),
                 Err(broadcast::error::TryRecvError::Lagged(lost)) => self.lagged(lost),
                 Err(broadcast::error::TryRecvError::Empty)
                 | Err(broadcast::error::TryRecvError::Closed) => return,
@@ -6293,13 +6360,14 @@ impl Bars {
         log::warn!("hub: {} lagged by {lost} events", self.wire.item);
     }
 
-    fn update(&self, event: FeedEvent) -> Update {
+    /// `event` as its update; `None` where a refusal moved this hold.
+    fn update(&mut self, event: FeedEvent) -> Option<Update> {
         let (symbol, provider, timeframe) = (
             self.wire.item.clone(),
             self.wire.provider,
             self.wire.timeframe,
         );
-        match event {
+        Some(match event {
             FeedEvent::Closed { bar, .. } => Update::Closed {
                 symbol,
                 provider,
@@ -6324,7 +6392,8 @@ impl Bars {
                 timeframe: Some(timeframe),
                 error,
             }),
-        }
+            FeedEvent::PlanRefused(why) => return self.reroute(why),
+        })
     }
 }
 

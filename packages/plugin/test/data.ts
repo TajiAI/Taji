@@ -125,9 +125,9 @@ type ChainExpiry = { expiry: string; root: string; dte: number; atm_strike?: str
 type ChainJson = { spot?: number | string | null; feed?: string | null; expiries?: ChainExpiry[]; rows: JsonRow[] };
 
 const FIGURES = ["bid", "ask", "mid", "last", "spot"] as const;
-const GREEKS = ["iv", "bid_iv", "ask_iv", "delta", "gamma", "theta", "vega", "rho", "theo", "std_dev"] as const;
-const ODDS = ["itm", "otm", "be", "itm_iv", "otm_iv", "be_iv"] as const;
-const DERIVED = ["intrinsic", "time_value", "breakeven", "to_breakeven_pct", "distance", "distance_pct", "spread_pct", "bid_yield_pct", "ask_yield_pct", "bid_yield_ann_pct", "ask_yield_ann_pct", "iv_spread"] as const;
+const GREEKS = ["iv", "bid_iv", "ask_iv", "delta", "gamma", "theta", "vega", "rho", "theo", "std_dev", "breakeven"] as const;
+const ODDS = ["itm", "otm", "be", "itm_iv", "otm_iv", "be_iv", "be_short_iv"] as const;
+const DERIVED = ["intrinsic", "time_value", "to_breakeven_pct", "distance", "distance_pct", "spread_pct", "bid_yield_pct", "ask_yield_pct", "bid_yield_ann_pct", "ask_yield_ann_pct", "iv_spread"] as const;
 
 const day = (date: string, days: number) => new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000);
 const ymd = (date: Date) => date.toISOString().slice(0, 10);
@@ -237,16 +237,17 @@ function cut(part: Part<ChainJson>, q: URLSearchParams) {
   const figured = rows.map((row) => {
     const [k, call] = [Number(row.strike), row.right === "Call"];
     const [bid, ask, theo] = [num(row.bid), num(row.ask), num(row.theo) ?? mid(row)];
+    const midOf = mid(row);
     const dte = dteOf(row);
     const intrinsic = spot === null ? null : Math.max(0, call ? spot - k : k - spot);
-    const breakeven = theo === null ? null : call ? k + theo : k - theo;
+    const stated = num(row.breakeven);
+    const breakeven = stated ?? (midOf === null ? null : call ? k + midOf : k - midOf);
     const of = (n: number | null) => (n === null || spot === null || spot === 0 ? null : (n / spot) * 100);
     const ann = (n: number | null) => (n === null || dte <= 0 ? null : (n * 365) / dte);
     const [bidnum, asknum] = [num(row.bid_iv), num(row.ask_iv)];
     const figures: Record<(typeof DERIVED)[number], number | null> = {
       intrinsic,
-      time_value: theo === null || intrinsic === null ? null : Math.max(0, theo - intrinsic),
-      breakeven,
+      time_value: midOf === null || intrinsic === null ? null : Math.max(0, midOf - intrinsic),
       to_breakeven_pct: breakeven === null || spot === null ? null : ((breakeven - spot) / spot) * 100,
       distance: spot === null ? null : Math.abs(k - spot),
       distance_pct: spot === null ? null : (Math.abs(k - spot) / spot) * 100,
@@ -257,7 +258,8 @@ function cut(part: Part<ChainJson>, q: URLSearchParams) {
       ask_yield_ann_pct: ann(of(ask)),
       iv_spread: bidnum !== null && asknum !== null ? asknum - bidnum : null,
     };
-    return { ...row, ...(row.theo === undefined && theo !== null ? { theo: theo.toFixed(2) } : {}), ...Object.fromEntries(DERIVED.map((name) => [name, figures[name] === null ? null : figures[name]!.toFixed(10)])) } as JsonRow;
+    const kernel = stated === null && breakeven !== null;
+    return { ...row, ...(row.theo === undefined && theo !== null ? { theo: theo.toFixed(2) } : {}), ...(breakeven === null ? {} : { breakeven: breakeven.toFixed(10) }), ...(kernel ? { computed: [...((row.computed as string[] | undefined) ?? []), "breakeven"] } : {}), ...Object.fromEntries(DERIVED.map((name) => [name, figures[name] === null ? null : figures[name]!.toFixed(10)])) } as JsonRow;
   });
   const expiries = listed
     .filter((e) => figured.some((row) => row.expiry === e.expiry && row.root === e.root))
@@ -310,6 +312,9 @@ export function chainsArrow(answer: Answer<ChainJson>, query = new URLSearchPara
       ...FIGURES.map((key): [string, boolean, Data] => [key, true, decimals(at(key))]),
       ["volume", true, decimals(at("volume"))],
       ["open_interest", true, decimals(at("open_interest"))],
+      ["bid_size", true, decimals(at("bid_size"))],
+      ["ask_size", true, decimals(at("ask_size"))],
+      ["last_size", true, decimals(at("last_size"))],
       ...GREEKS.map((key): [string, boolean, Data] => [key, true, decimals(at(key))]),
       ...ODDS.map((key): [string, boolean, Data] => [`p_${key}`, true, decimals(rows.map(({ row }) => row.probability?.[key]))]),
       ["computed", false, vectorFromArray(rows.map(({ row }) => (row.computed as string[] | undefined) ?? []), new List(new Field("item", new Utf8(), true))).data[0]!],

@@ -569,6 +569,7 @@ pub fn fills_of(product: DataProduct) -> &'static [&'static str] {
         DataProduct::Holdings => r::holdings::FILLS,
         DataProduct::OwnershipStakes => r::ownership_stakes::FILLS,
         DataProduct::ExecutiveComp => r::executive_comp::FILLS,
+        DataProduct::PoliticalTrades => r::political_trades::FILLS,
         DataProduct::Search => r::search::FILLS,
         DataProduct::Statistics => r::Stat::WORDS,
         DataProduct::Imbalance => r::imbalance::FILLS,
@@ -1791,7 +1792,7 @@ pub fn chain_fields() -> Vec<Field> {
     for name in CHAIN_PRICES {
         fields.push(Field::new(name, DEC, true));
     }
-    for name in ["volume", "open_interest"] {
+    for name in CHAIN_COUNTS {
         fields.push(Field::new(name, DEC, true));
     }
     for name in CHAIN_FIGURES {
@@ -1846,11 +1847,18 @@ fn word<T: Serialize>(fact: Option<T>) -> Option<String> {
 
 const CHAIN_PRICES: [&str; 6] = ["multiplier", "bid", "ask", "mid", "last", "spot"];
 
+const CHAIN_COUNTS: [&str; 5] = [
+    "volume",
+    "open_interest",
+    "bid_size",
+    "ask_size",
+    "last_size",
+];
+
 /// [`crate::chain::RowFigures`]' fields, in order.
-pub const CHAIN_DERIVED: [&str; 12] = [
+pub const CHAIN_DERIVED: [&str; 11] = [
     "intrinsic",
     "time_value",
-    "breakeven",
     "to_breakeven_pct",
     "distance",
     "distance_pct",
@@ -1862,9 +1870,25 @@ pub const CHAIN_DERIVED: [&str; 12] = [
     "iv_spread",
 ];
 
-const CHAIN_FIGURES: [&str; 16] = [
-    "iv", "bid_iv", "ask_iv", "delta", "gamma", "theta", "vega", "rho", "theo", "std_dev", "p_itm",
-    "p_otm", "p_be", "p_itm_iv", "p_otm_iv", "p_be_iv",
+const CHAIN_FIGURES: [&str; 18] = [
+    "iv",
+    "bid_iv",
+    "ask_iv",
+    "delta",
+    "gamma",
+    "theta",
+    "vega",
+    "rho",
+    "theo",
+    "std_dev",
+    "breakeven",
+    "p_itm",
+    "p_otm",
+    "p_be",
+    "p_itm_iv",
+    "p_otm_iv",
+    "p_be_iv",
+    "p_be_short_iv",
 ];
 
 /// A part batch's schema metadata keys, which the door re-keys by symbol:
@@ -2506,6 +2530,9 @@ pub fn chain_columns(lines: &[ChainLine]) -> Result<Vec<arrow::array::ArrayRef>,
         dec(&|l| l.spot),
         Arc::new(count_array(rows().map(|r| r.volume))),
         Arc::new(count_array(rows().map(|r| r.open_interest))),
+        Arc::new(count_array(rows().map(|r| r.bid_size))),
+        Arc::new(count_array(rows().map(|r| r.ask_size))),
+        Arc::new(count_array(rows().map(|r| r.last_size))),
         dec(&|l| l.row.iv),
         dec(&|l| l.row.bid_iv),
         dec(&|l| l.row.ask_iv),
@@ -2516,12 +2543,14 @@ pub fn chain_columns(lines: &[ChainLine]) -> Result<Vec<arrow::array::ArrayRef>,
         dec(&|l| l.row.rho),
         dec(&|l| l.row.theo),
         dec(&|l| l.row.std_dev),
+        dec(&|l| l.row.breakeven),
         p(|p| p.itm),
         p(|p| p.otm),
         p(|p| p.be),
         p(|p| p.itm_iv),
         p(|p| p.otm_iv),
         p(|p| p.be_iv),
+        p(|p| p.be_short_iv),
         Arc::new(computed.finish()),
     ])
 }
@@ -2544,7 +2573,6 @@ pub fn chain_figure_columns(
     vec![
         column(|f| f.intrinsic),
         column(|f| f.time_value),
-        column(|f| f.breakeven),
         column(|f| f.to_breakeven_pct),
         column(|f| f.distance),
         column(|f| f.distance_pct),
@@ -2693,6 +2721,9 @@ pub struct ChainColumns<'a> {
     derived: Vec<Option<&'a arrow::array::Decimal128Array>>,
     volume: &'a arrow::array::Decimal128Array,
     open_interest: &'a arrow::array::Decimal128Array,
+    bid_size: &'a arrow::array::Decimal128Array,
+    ask_size: &'a arrow::array::Decimal128Array,
+    last_size: &'a arrow::array::Decimal128Array,
     computed: &'a arrow::array::ListArray,
 }
 
@@ -2739,6 +2770,9 @@ impl<'a> ChainColumns<'a> {
             derived: CHAIN_DERIVED.iter().map(|n| named(batch, n).ok()).collect(),
             volume: named(batch, "volume")?,
             open_interest: named(batch, "open_interest")?,
+            bid_size: named(batch, "bid_size")?,
+            ask_size: named(batch, "ask_size")?,
+            last_size: named(batch, "last_size")?,
             computed: named(batch, "computed")?,
         };
         for i in 0..batch.num_rows() {
@@ -2752,7 +2786,13 @@ impl<'a> ChainColumns<'a> {
             if c.right.is_null(i) || !matches!(c.right.value(i), "call" | "put") {
                 return Err(format!("{contract}: right {:?}", c.right.value(i)));
             }
-            for (name, column) in [("volume", c.volume), ("open_interest", c.open_interest)] {
+            for (name, column) in [
+                ("volume", c.volume),
+                ("open_interest", c.open_interest),
+                ("bid_size", c.bid_size),
+                ("ask_size", c.ask_size),
+                ("last_size", c.last_size),
+            ] {
                 if column.is_valid(i) && count_at(column, i).is_none() {
                     let figure = dec_at(column, i).map_or_else(String::new, |d| d.to_string());
                     return Err(format!("{contract}: {name} {figure} is no whole count"));
@@ -2915,6 +2955,7 @@ impl<'a> ChainColumns<'a> {
             itm_iv: p("p_itm_iv"),
             otm_iv: p("p_otm_iv"),
             be_iv: p("p_be_iv"),
+            be_short_iv: p("p_be_short_iv"),
         };
         let stated = [
             probability.itm,
@@ -2923,6 +2964,7 @@ impl<'a> ChainColumns<'a> {
             probability.itm_iv,
             probability.otm_iv,
             probability.be_iv,
+            probability.be_short_iv,
         ]
         .iter()
         .any(Option::is_some);
@@ -2946,6 +2988,9 @@ impl<'a> ChainColumns<'a> {
             last: p("last"),
             volume: self.volume(i),
             open_interest: self.open_interest(i),
+            bid_size: count_at(self.bid_size, i),
+            ask_size: count_at(self.ask_size, i),
+            last_size: count_at(self.last_size, i),
             iv: p("iv"),
             bid_iv: p("bid_iv"),
             ask_iv: p("ask_iv"),
@@ -2956,6 +3001,7 @@ impl<'a> ChainColumns<'a> {
             rho: p("rho"),
             theo: p("theo"),
             std_dev: p("std_dev"),
+            breakeven: p("breakeven"),
             probability: stated.then_some(probability),
             computed: self.computed(i),
             root,
@@ -4827,10 +4873,28 @@ mod tests {
             fields.push(col(name, &DEC, true));
         }
         fields.push(col("volume", &DEC, true));
-        fields.push(col("open_interest", &DEC, true));
+        for name in ["open_interest", "bid_size", "ask_size", "last_size"] {
+            fields.push(col(name, &DEC, true));
+        }
         for name in [
-            "iv", "bid_iv", "ask_iv", "delta", "gamma", "theta", "vega", "rho", "theo", "std_dev",
-            "p_itm", "p_otm", "p_be", "p_itm_iv", "p_otm_iv", "p_be_iv",
+            "iv",
+            "bid_iv",
+            "ask_iv",
+            "delta",
+            "gamma",
+            "theta",
+            "vega",
+            "rho",
+            "theo",
+            "std_dev",
+            "breakeven",
+            "p_itm",
+            "p_otm",
+            "p_be",
+            "p_itm_iv",
+            "p_otm_iv",
+            "p_be_iv",
+            "p_be_short_iv",
         ] {
             fields.push(col(name, &DEC, true));
         }
@@ -4867,9 +4931,11 @@ mod tests {
         (full.bid, full.ask, full.last) = (d(1205, 2), d(1235, 2), d(122, 1));
         full = full.with_mid();
         (full.volume, full.open_interest) = (Some(1_234), Some(u64::MAX / 2));
+        (full.bid_size, full.ask_size, full.last_size) = (Some(12), Some(0), Some(3));
         (full.iv, full.bid_iv, full.ask_iv) = (d(1834, 4), d(18, 2), d(19, 2));
         (full.delta, full.gamma, full.theta) = (d(-4_123_456_789, 10), d(12, 4), d(-35, 1));
         (full.vega, full.rho, full.theo, full.std_dev) = (d(41, 1), d(-2, 2), d(1221, 2), d(9, 0));
+        full.breakeven = d(571_735, 2);
         full.probability = Some(crate::chain::Probability {
             itm: d(31, 2),
             otm: d(69, 2),
@@ -4877,6 +4943,7 @@ mod tests {
             itm_iv: d(3, 1),
             otm_iv: None,
             be_iv: d(28, 2),
+            be_short_iv: d(72, 2),
         });
         full.computed = vec!["bid_iv".into(), "ask_iv".into()];
         let mut bare = ChainRow::listing("SPX", "SPX261120C06000000").unwrap();
@@ -4892,7 +4959,7 @@ mod tests {
         };
         let batch = chain_batch(meta, &rows).unwrap();
         assert_eq!(batch.schema().fields(), chains_schema().fields());
-        assert_eq!(batch.num_columns(), chain_fields().len() + 3 + 12);
+        assert_eq!(batch.num_columns(), chain_fields().len() + 3 + 11);
         assert_eq!(meta::of(&batch, meta::EXPIRIES), Some("[]"));
         assert_eq!(meta::of(&batch, meta::SPOT), Some("5712.25"));
         assert_eq!(meta::of(&batch, meta::FEED), Some("opra"));
@@ -4907,7 +4974,7 @@ mod tests {
     #[test]
     fn a_chain_batch_carries_the_rows_figures() {
         let mut row = ChainRow::listing("SPY", "SPY261016C00098000").unwrap();
-        row.theo = Some(Decimal::new(230, 2));
+        row.mid = Some(Decimal::new(220, 2));
         let expiry = |dte| crate::chain::Expiry {
             expiry: row.expiry,
             root: "SPY".into(),
@@ -4941,7 +5008,9 @@ mod tests {
             )
         };
         assert_eq!(at("intrinsic"), Some(Decimal::from(2)));
-        assert_eq!(at("breakeven"), Some(Decimal::new(10030, 2)));
+        // Off the mid (2.20) where the row states no breakeven.
+        assert_eq!(at("time_value"), Some(Decimal::new(20, 2)));
+        assert_eq!(at("to_breakeven_pct"), Some(Decimal::new(20, 2)));
         let bare = chain_batch(meta(None, Vec::new()), &[row]).unwrap();
         for name in CHAIN_DERIVED {
             let column: &arrow::array::Decimal128Array = bare
@@ -4950,7 +5019,7 @@ mod tests {
                 .as_any()
                 .downcast_ref()
                 .unwrap();
-            assert_eq!(dec_at(column, 0).is_some(), name == "breakeven", "{name}");
+            assert_eq!(dec_at(column, 0), None, "{name}");
         }
     }
 

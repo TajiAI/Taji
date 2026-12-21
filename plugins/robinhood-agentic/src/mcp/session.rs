@@ -716,6 +716,13 @@ impl McpSession {
         tool_error(&value, &[]).map_or(Ok(value), |e| Err(Lane::Mcp(e)))
     }
 
+    /// A list write the Legend window's page makes, as no tool writes a future's row: admitted as [`Self::background`]
+    /// admits one, but spending `rh-agentic-lists` alone, so the page's writes and the lane's share its 6 a minute.
+    /// Never waits. Whether it was admitted.
+    pub(crate) fn window_list_write(&self) -> bool {
+        self.lane_open().is_ok() && queue::admit(Kind::Read, vec![Charge::one(&self.lists)]).is_ok()
+    }
+
     /// Open or hold the connection to the MCP host: one JSON-RPC `ping`, which
     /// calls no tool, on the access token and session held. Holding neither it
     /// sends nothing, so a warm never spends a refresh grant. A failure is

@@ -61,7 +61,7 @@ test("a lapsed chain holds no rows and names its lapse", async () => {
   const id = sent.find((one) => one.type === "stream")!.id;
   live().frame({ type: "rows", id, history: false }, chain(contract("SPY261120C600", "1.10")));
   live().frame({ type: "status", id, symbol: "SPY", provider: "tradestation", liveness: "disconnected", error: "upstream closed" });
-  expect(ticksOf("chains", "equity:SPY", { expiry: "2026-11-20" })).toEqual({ rows: [], lapsed: "upstream closed", delay: null });
+  expect(ticksOf("chains", "equity:SPY", { expiry: "2026-11-20" })).toEqual({ rows: [], lapsed: "upstream closed", delay: null, scope: null });
 });
 
 test("one stream per product and item however many read it, unsubscribed when the last stops", async () => {
@@ -111,7 +111,7 @@ test("a lapsed feed's book is gone and its lapse named, the tape keeps its print
   live().frame({ type: "rows", id: trades, history: false }, prints("6"));
   live().frame({ type: "status", id: depth, symbol: "SPY", provider: "alpaca", liveness: "disconnected", error: "upstream closed" });
   live().frame({ type: "status", id: trades, symbol: "SPY", provider: "alpaca", liveness: "disconnected", error: "upstream closed" });
-  expect(ticksOf("depth", "equity:SPY")).toEqual({ rows: [], lapsed: "upstream closed", delay: null });
+  expect(ticksOf("depth", "equity:SPY")).toEqual({ rows: [], lapsed: "upstream closed", delay: null, scope: null });
   expect(prices(ticksOf("trades", "equity:SPY").rows)).toEqual(["6"]);
   expect(held.map((one) => one.ms)).toEqual([1000, 1000]);
   sent.length = 0;
@@ -121,9 +121,9 @@ test("a lapsed feed's book is gone and its lapse named, the tape keeps its print
   expect(again!.id).not.toBe(depth);
   // The lapse stays shown until the fresh stream frames; the old id's frames are no longer heard.
   live().frame({ type: "rows", id: depth, history: false }, book("9"));
-  expect(ticksOf("depth", "equity:SPY")).toEqual({ rows: [], lapsed: "upstream closed", delay: null });
+  expect(ticksOf("depth", "equity:SPY")).toEqual({ rows: [], lapsed: "upstream closed", delay: null, scope: null });
   live().frame({ type: "rows", id: again!.id, history: false }, book("4"));
-  expect(ticksOf("depth", "equity:SPY")).toEqual({ rows: expect.anything(), lapsed: null, delay: null });
+  expect(ticksOf("depth", "equity:SPY")).toEqual({ rows: expect.anything(), lapsed: null, delay: null, scope: null });
   expect(prices(ticksOf("depth", "equity:SPY").rows)).toEqual(["4"]);
 });
 
@@ -134,7 +134,7 @@ test("a stream that keeps lapsing keeps one notice through its retries, which ba
   const lapse = () => live().frame({ type: "status", id, symbol: "SPY", provider: "robinhood-agentic", liveness: "disconnected", error: "refused" });
   lapse();
   const notice = ticksOf("depth", "equity:SPY");
-  expect(notice).toEqual({ rows: [], lapsed: "refused", delay: null });
+  expect(notice).toEqual({ rows: [], lapsed: "refused", delay: null, scope: null });
   for (const _ of [1, 2]) {
     sent.length = 0;
     held.at(-1)!.fn();
@@ -176,8 +176,8 @@ test("a refusal or a failed feed shows no rows and no lapse, and is asked again 
   live().frame({ type: "rows", id: trades, history: false }, prints("6"));
   live().frame({ type: "error", id: depth, status: 501, error: { error: "not_served", reason: "alpaca: no depth for equity" } });
   live().frame({ type: "status", id: trades, symbol: "SPY", provider: "failed", error: "feed failed" });
-  expect(ticksOf("depth", "equity:SPY")).toEqual({ rows: [], lapsed: null, delay: null });
-  expect(ticksOf("trades", "equity:SPY")).toEqual({ rows: [], lapsed: null, delay: null });
+  expect(ticksOf("depth", "equity:SPY")).toEqual({ rows: [], lapsed: null, delay: null, scope: null });
+  expect(ticksOf("trades", "equity:SPY")).toEqual({ rows: [], lapsed: null, delay: null, scope: null });
   expect(held.map((one) => one.ms)).toEqual([30_000, 30_000]);
   sent.length = 0;
   held[0]!.fn();
@@ -190,7 +190,7 @@ test("a closed socket shows no rows; the reopened socket asks the same stream ag
   const ask = sent.find((one) => one.type === "stream")!;
   live().frame({ type: "rows", id: ask.id, history: false }, book("3"));
   live().onclose?.({ code: 1006 });
-  expect(ticksOf("depth", "equity:SPY")).toEqual({ rows: [], lapsed: null, delay: null });
+  expect(ticksOf("depth", "equity:SPY")).toEqual({ rows: [], lapsed: null, delay: null, scope: null });
   // The socket reopens after its retry second, a fresh one that auths and hellos.
   sent.length = 0;
   const before = sockets.length;
@@ -198,4 +198,18 @@ test("a closed socket shows no rows; the reopened socket asks the same stream ag
   await turn();
   expect(sockets.length).toBe(before + 1);
   expect(sent.filter((one) => one.type === "stream")).toEqual([ask]);
+});
+
+test("a depth frame's scope is held with its book, none where the frame states none, and a lapse drops it", async () => {
+  stops.push(watchTicks("depth", "equity:SPY"));
+  await turn();
+  const id = sent.find((one) => one.type === "stream")!.id;
+  live().frame({ type: "rows", id, history: false }, book("3"));
+  expect(ticksOf("depth", "equity:SPY").scope).toBeNull();
+  live().frame({ type: "rows", id, history: false, scope: { levels: null, venues: ["XNAS"] } }, book("3"));
+  expect(ticksOf("depth", "equity:SPY").scope).toEqual({ levels: null, venues: ["XNAS"] });
+  live().frame({ type: "rows", id, history: false, scope: { levels: 10, venues: null } }, book("4"));
+  expect(ticksOf("depth", "equity:SPY").scope).toEqual({ levels: 10, venues: null });
+  live().frame({ type: "status", id, symbol: "SPY", provider: "alpaca", liveness: "disconnected", error: "upstream closed" });
+  expect(ticksOf("depth", "equity:SPY").scope).toBeNull();
 });

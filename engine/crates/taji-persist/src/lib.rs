@@ -7,5 +7,5 @@
 mod config;
 mod write;
 
-pub use config::{state_dir, stateless};
+pub use config::{own_state_dir, state_dir, stateless};
 pub use write::{private_dir, write_atomic, write_owner_only};

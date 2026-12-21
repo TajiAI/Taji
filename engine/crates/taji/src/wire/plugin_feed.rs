@@ -75,7 +75,6 @@ use taji_brokerage::{
     DataProduct, EquitySession, Policy, ProviderId, ReadError, StreamAsk, Subject, Update,
 };
 use taji_host::{FED_DEPTH, Fed, RowKind};
-use taji_plugin::vendor::BookScope;
 use taji_plugin::{Refusal, Scope};
 use taji_trading::depth::Slice;
 use taji_trading::hub::{Feed, HistoryPlane};
@@ -679,10 +678,10 @@ fn settle(
     Ok(())
 }
 
-/// A known depth symbol's open slice and its provider's book scope.
+/// A known depth symbol's open slice and its book scope, as the JSON its frames state.
 struct Known {
     slice: Slice,
-    scope: Option<BookScope>,
+    scope: Option<String>,
 }
 
 /// A depth feed's books and its frames not yet sent.
@@ -730,8 +729,16 @@ impl Books {
     /// Takes `symbol`'s `book` from `provider` in, received at `now`.
     fn book(&mut self, symbol: Subject, provider: ProviderId, book: &RecordBatch, now: u128) {
         let key = symbol.to_string();
-        let scope =
-            (symbol.class()).and_then(|class| taji_trading::hub::book_scope(provider, class));
+        // A batch's own scope, as the plugin states it, else its provider's.
+        let scope = book
+            .schema()
+            .metadata()
+            .get(read_meta::SCOPE)
+            .cloned()
+            .or_else(|| {
+                let class = symbol.class()?;
+                Some(json!(taji_trading::hub::book_scope(provider, class)?).to_string())
+            });
         let (ticks, levels) = (self.ticks, self.levels);
         if self.every.is_none() {
             let rows = match ticks {
@@ -745,19 +752,24 @@ impl Books {
             };
             self.sending
                 .retain(|fed| !matches!(fed, Fed::Arrow { symbol: Some(s), .. } if *s == key));
-            self.sending.push_back(framed(&key, &rows, scope, ms(now)));
+            self.sending
+                .push_back(framed(&key, &rows, scope.as_deref(), ms(now)));
             return;
         }
         let known = self.known.entry(key.clone()).or_insert_with(|| Known {
             slice: Slice::new(symbol, ticks, levels),
-            scope,
+            scope: scope.clone(),
         });
         (known.slice).capped(
             scope
+                .as_deref()
                 .filter(|_| self.extended)
-                .and_then(|scope| scope.levels),
+                .and_then(|scope| serde_json::from_str::<serde_json::Value>(scope).ok())
+                .and_then(|scope| scope["levels"].as_u64())
+                .and_then(|levels| u16::try_from(levels).ok()),
         );
-        let early = (known.slice.take(book)).map(|rows| framed(&key, &rows, known.scope, ms(now)));
+        let early = (known.slice.take(book))
+            .map(|rows| framed(&key, &rows, known.scope.as_deref(), ms(now)));
         known.scope = scope;
         if let Some(early) = early {
             self.commit();
@@ -770,7 +782,7 @@ impl Books {
         self.closed = (self.known.iter_mut())
             .map(|(key, known)| {
                 let rows = known.slice.close(nanos(close));
-                framed(key, &rows, known.scope, ms(close))
+                framed(key, &rows, known.scope.as_deref(), ms(close))
             })
             .collect();
     }
@@ -801,7 +813,7 @@ impl Books {
     /// `known`'s open slice framed at `now`.
     fn flush(&mut self, key: &str, mut known: Known, now: u128) {
         let rows = known.slice.close(nanos(now));
-        (self.sending).push_back(framed(key, &rows, known.scope, ms(now)));
+        (self.sending).push_back(framed(key, &rows, known.scope.as_deref(), ms(now)));
     }
 
     /// The closed slice joins the frames going out: it can no longer be replaced.
@@ -826,13 +838,14 @@ fn nanos(ns: u128) -> i64 {
 }
 
 /// `symbol`'s depth frame of `rows`, stating `scope`, knowable at `knowable_ms`.
-fn framed(symbol: &str, rows: &RecordBatch, scope: Option<BookScope>, knowable_ms: i64) -> Fed {
+fn framed(symbol: &str, rows: &RecordBatch, scope: Option<&str>, knowable_ms: i64) -> Fed {
     let mut rows = rows.clone();
     if let Some(scope) = scope {
         let mut metadata = rows.schema().metadata().clone();
-        metadata.insert(read_meta::SCOPE.to_string(), json!(scope).to_string());
+        metadata.insert(read_meta::SCOPE.to_string(), scope.to_string());
         let schema = rows.schema().as_ref().clone().with_metadata(metadata);
-        rows = rows.with_schema(Arc::new(schema)).expect("the same fields");
+        rows = RecordBatch::try_new(Arc::new(schema), rows.columns().to_vec())
+            .expect("the same fields");
     }
     Fed::Arrow {
         knowable_utc: knowable_ms.div_euclid(1000),
@@ -2795,6 +2808,41 @@ mod tests {
         qqq[0].send(book("QQQ", 2)).unwrap();
         let (symbol, _, rows) = depth_frame(&mut fed).await;
         assert_eq!((symbol.as_str(), scope(&rows)), ("equity:QQQ", None));
+    }
+
+    /// A batch's own `scope` reaches its frame ahead of its provider's.
+    #[tokio::test(start_paused = true)]
+    async fn a_batchs_stated_scope_reaches_its_frame() {
+        taji_trading::hub::Vendors::default()
+            .add(
+                vec![Arc::new(|| {
+                    Arc::new(taji_databento::source::Databento::default())
+                })],
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap();
+        let plane = Arc::new(Feeds::default());
+        let (spy, feed) = holds(&["equity:SPY"], taji_databento::provider());
+        plane.feeds.lock().unwrap().push_back(feed);
+        let mut fed = depth_on(&plane, "symbols=equity:SPY&session=24h", None);
+        let stated = r#"{"levels":null,"venues":["XNAS"]}"#;
+        let TickEvent::Batch(batch) = book("SPY", 1) else {
+            unreachable!()
+        };
+        let mut metadata = batch.schema().metadata().clone();
+        metadata.insert(read_meta::SCOPE.to_string(), stated.to_string());
+        let schema = batch.schema().as_ref().clone().with_metadata(metadata);
+        let batch = batch.with_schema(Arc::new(schema)).unwrap();
+        spy[0].send(TickEvent::Batch(batch)).unwrap();
+        let (_, _, rows) = depth_frame(&mut fed).await;
+        assert_eq!(
+            rows.schema()
+                .metadata()
+                .get(read_meta::SCOPE)
+                .map(String::as_str),
+            Some(stated)
+        );
     }
 
     /// The databento source, whose equity book holds 10 levels a side.

@@ -223,6 +223,26 @@ pub const HOTLISTS: [&str; 11] = [
     "trade_count_leaders",
 ];
 
+/// A provider-named list's provider and slug: `list=<provider>:<slug>`, a
+/// list that provider alone names and serves; `None` for a standard hotlist.
+#[must_use]
+pub fn named_list(list: &str) -> Option<(&str, &str)> {
+    list.split_once(':')
+        .filter(|(provider, slug)| !provider.is_empty() && !slug.is_empty())
+}
+
+/// Why `provider`, declaring `slugs`, does not serve the named `list`
+/// ([`named_list`]): another provider's, or a slug it does not declare.
+fn named_why(provider: &str, slugs: &[&str], (named, slug): (&str, &str)) -> Option<String> {
+    if named != provider {
+        return Some(format!("the list is {named}'s"));
+    }
+    (!slugs.contains(&slug)).then(|| match slugs {
+        [] => format!("names no lists; not {slug}"),
+        _ => format!("names no list {slug}: one of {}", slugs.join(" ")),
+    })
+}
+
 /// The hotlists `provider` ranks: its source file's `HOTLISTS`.
 fn hotlists(provider: ProviderId) -> &'static [Hotlist] {
     super::plugin::facts(provider).map_or(&[], |facts| facts.hotlists)
@@ -265,7 +285,7 @@ pub(crate) fn hotlist_rank(
 }
 
 /// `ask` as `provider` is asked it: a hotlist's `list` and `market` its own
-/// scan words; any other ask as it is.
+/// scan words; any other ask, a provider-named list's among them, as it is.
 fn scan_of(provider: ProviderId, ask: &Unit) -> Unit {
     let mut ask = ask.clone();
     if ask.product != DataProduct::Screener {
@@ -274,6 +294,10 @@ fn scan_of(provider: ProviderId, ask: &Unit) -> Unit {
     let Some(list) = ask.words.remove("list") else {
         return ask;
     };
+    if named_list(&list).is_some() {
+        ask.words.insert("list".to_string(), list);
+        return ask;
+    }
     let market = ask.words.remove("market");
     let words = hotlist(provider, &list, market.as_deref().unwrap_or(EVERY_US))
         .map_or(&[][..], |h| h.words);
@@ -381,9 +405,19 @@ pub(crate) fn why_not(
     if product == DataProduct::Screener
         && let Some(list) = word("list")
     {
-        let market = word("market").unwrap_or(EVERY_US);
-        if hotlist(provider, list, market).is_none() {
-            return Some(format!("ranks no {list} on {market}"));
+        let why = match named_list(list) {
+            Some(named) => {
+                let slugs = facts.map_or(&[][..], |facts| facts.named_lists);
+                named_why(provider.wire(), slugs, named)
+            }
+            None => {
+                let market = word("market").unwrap_or(EVERY_US);
+                (hotlist(provider, list, market).is_none())
+                    .then(|| format!("ranks no {list} on {market}"))
+            }
+        };
+        if why.is_some() {
+            return why;
         }
     }
     if product == DataProduct::Search
@@ -415,14 +449,19 @@ pub fn past_at(g: &Get, now: i64) -> Option<i64> {
     at.filter(|at| *at < now - NOW_SLACK)
 }
 
-/// Whether `provider` answers `product` only as it stands now, holding no
-/// instant before it. A free source's
+/// Whether `provider` answers `product` of `class` only as it stands now, holding no
+/// instant before it; a read of no class (`None`) is now-only where any class of it is. A free source's
 /// statistics are; a gateway's and a keyed source's are not: a now figure's `ts_init` is
 /// its fetch, which a past `at` cuts, and their series are history.
 #[must_use]
-pub fn now_only(provider: ProviderId, product: DataProduct) -> bool {
+pub fn now_only(
+    provider: ProviderId,
+    class: Option<InstrumentClass>,
+    product: DataProduct,
+) -> bool {
     if let Some(facts) = super::plugin::facts(provider) {
-        return facts.now_only.contains(&product);
+        return (facts.now_only.iter())
+            .any(|&(c, p)| p == product && class.is_none_or(|class| class == c));
     }
     matches!(
         product,
@@ -445,7 +484,7 @@ pub(crate) fn lists(ask: &Unit) -> bool {
 /// [`now_only`] for `ask`: a listing asks the vendor's roster as it stands, so
 /// a past instant is the vendor's answer, never the store's.
 fn now_only_ask(ask: &Unit, provider: ProviderId) -> bool {
-    now_only(provider, ask.product) && !lists(ask)
+    now_only(provider, Some(ask.class), ask.product) && !lists(ask)
 }
 
 /// Why `provider` does not take a `search` for `class` that `listing` says
@@ -647,6 +686,7 @@ fn reuse_secs(provider: ProviderId, product: DataProduct) -> Option<i64> {
         | DataProduct::Filings
         | DataProduct::OwnershipStakes
         | DataProduct::InsiderTrades
+        | DataProduct::PoliticalTrades
         | DataProduct::CorporateActions => Some(300),
         _ => None,
     }
@@ -2125,7 +2165,7 @@ pub(super) fn page<'a, T>(rows: &'a [&'a (i64, T)], limit: usize) -> (&'a [&'a (
 /// read's instant, not what it asks about; a news span's `to` is its read's
 /// instant too, the wire's now, so a reopened page reads one key; a future's
 /// statistics span's too, its now-only answer the same whatever its `to`), and
-/// a news or stakes ask's `limit`, which sizes what the vendor was asked. The
+/// a news, stakes or political trades ask's `limit`, which sizes what the vendor was asked. The
 /// symbol is the key's own.
 pub(super) fn asked(ask: &Unit) -> String {
     let mut words: BTreeMap<&str, String> = ask
@@ -2143,7 +2183,7 @@ pub(super) fn asked(ask: &Unit) -> String {
     }
     if matches!(
         ask.product,
-        DataProduct::News | DataProduct::OwnershipStakes
+        DataProduct::News | DataProduct::OwnershipStakes | DataProduct::PoliticalTrades
     ) && let Some(limit) = ask.limit
     {
         words.insert("limit", limit.to_string());
@@ -3026,7 +3066,7 @@ async fn served<F: Future<Output = Result<Value, TradingError>>>(
         // A now-only book (a session source's) is the current one, stamped when the
         // venue answers, at or past the span's `to`: answered whole.
         (Kept::Through, Some((from, to)))
-            if !now_only(provider, ask.product) && !searches_filings(ask) =>
+            if !now_only(provider, Some(ask.class), ask.product) && !searches_filings(ask) =>
         {
             let (fetched, _) = fetch(from, to).await?;
             // Stored nowhere, so in the source's order: a plugin product's is its declared instant's.
@@ -3419,6 +3459,61 @@ mod tests {
                 "{word}"
             );
         }
+    }
+
+    /// A provider-named list is passed over by every provider but the named
+    /// one, which serves only a slug it declares, its own words unchanged.
+    #[test]
+    fn a_named_list_is_its_providers_alone() {
+        assert_eq!(named_list("acme:top-100"), Some(("acme", "top-100")));
+        for standard in ["volume_gainers", ":top-100", "acme:"] {
+            assert_eq!(named_list(standard), None, "{standard}");
+        }
+        let slugs = ["top-100", "new-on-the-street"];
+        assert_eq!(named_why("acme", &slugs, ("acme", "top-100")), None);
+        assert_eq!(
+            named_why("other", &slugs, ("acme", "top-100")).as_deref(),
+            Some("the list is acme's")
+        );
+        assert_eq!(
+            named_why("acme", &slugs, ("acme", "nope")).as_deref(),
+            Some("names no list nope: one of top-100 new-on-the-street")
+        );
+        assert_eq!(
+            named_why("acme", &[], ("acme", "nope")).as_deref(),
+            Some("names no lists; not nope")
+        );
+
+        let mut ask = now_ask(DataProduct::Screener, Equity);
+        ask.words = BTreeMap::from([("list".to_string(), "acme:top-100".to_string())]);
+        assert_eq!(scan_of(taji_alpaca::provider(), &ask).words, ask.words);
+        let alpaca = taji_alpaca::provider();
+        assert_eq!(
+            why_not(
+                alpaca,
+                Equity,
+                DataProduct::Screener,
+                None,
+                EquitySession::Regular,
+                Span::History,
+                &[("list", "acme:top-100")],
+            )
+            .as_deref(),
+            Some("the list is acme's")
+        );
+        assert_eq!(
+            why_not(
+                alpaca,
+                Equity,
+                DataProduct::Screener,
+                None,
+                EquitySession::Regular,
+                Span::History,
+                &[("list", "alpaca:top-100")],
+            )
+            .as_deref(),
+            Some("names no lists; not top-100")
+        );
     }
 
     /// A hotlist names a standard list, never a vendor's scan: each linked
@@ -3862,7 +3957,7 @@ mod tests {
     #[tokio::test]
     async fn unserved_bars_the_store_lacks_are_not_served() {
         let hub = super::super::tests::hub_over_many(vec![(
-            taji_robinhood::provider(),
+            taji_databento::provider(),
             super::super::tests::FakeStream::new(),
         )]);
         let ask = Unit {
@@ -3871,10 +3966,10 @@ mod tests {
             words: BTreeMap::from([("timeframe".into(), "1m".into())]),
             ..ask(DataProduct::Bars, Some(0), Some(3_600))
         };
-        for named in [None, Some(taji_robinhood::provider())] {
+        for named in [None, Some(taji_databento::provider())] {
             let refused = super::super::tests::wire_bars(&*hub, &ask, named).await;
             assert!(
-                matches!(&refused, Err(ReadError::NotServed { skipped, .. }) if skipped.iter().map(|s| s.provider).eq([taji_robinhood::provider()])),
+                matches!(&refused, Err(ReadError::NotServed { skipped, .. }) if skipped.iter().map(|s| s.provider).eq([taji_databento::provider()])),
                 "{named:?}: {refused:?}"
             );
         }
@@ -4245,31 +4340,41 @@ mod tests {
         }
     }
 
-    /// A live bars ask is held to its class's own intervals: Robinhood's window streams a future's and a pair's 1m
-    /// alone.
+    /// A bars ask is held to its class's own intervals: Robinhood serves a future's and a pair's at every one (the
+    /// window's chart set to it), an equity's from 1m. No live tier above 1m asks its window: the hub folds it off
+    /// the 1m wire (`Hub::open`).
     #[test]
-    fn a_live_5m_future_bars_ask_is_not_robinhoods() {
+    fn a_bars_ask_is_held_to_its_classs_intervals() {
         let _table = crate::hub::plugin::TABLE.blocking_read();
-        let live = |class, interval| {
+        let at = |class, interval, span| {
             why_not(
                 taji_robinhood::provider(),
                 class,
                 DataProduct::Bars,
                 Some(interval),
                 EquitySession::Regular,
-                Span::Live,
+                span,
                 &[],
             )
         };
         for class in [InstrumentClass::Future, InstrumentClass::Crypto] {
-            assert_eq!(live(class, Interval::OneMinute), None, "{class:?}");
+            for interval in Interval::ALL {
+                assert_eq!(
+                    at(class, interval, Span::History),
+                    None,
+                    "{class:?} {interval:?}"
+                );
+            }
             assert_eq!(
-                live(class, Interval::FiveMinute).as_deref(),
-                Some("has no 5m bars"),
+                at(class, Interval::OneMinute, Span::Live),
+                None,
                 "{class:?}"
             );
         }
-        assert_eq!(live(InstrumentClass::Equity, Interval::FiveMinute), None);
+        assert_eq!(
+            at(Equity, Interval::OneSecond, Span::History).as_deref(),
+            Some("has no 1s bars")
+        );
     }
 
     /// A provider serves the fundamentals kinds it declares: Massive its seven,
@@ -5930,6 +6035,28 @@ mod tests {
         }
     }
 
+    /// Robinhood's news is the Legend window's latest stories: a past `to` or span is the store's alone, refused
+    /// with nothing stored by then, never today's stories.
+    #[test]
+    fn robinhoods_news_at_a_past_time_is_refused() {
+        let (_tmp, store) = store();
+        let rh = taji_robinhood::provider();
+        let end = SATURDAY - DAY;
+        let never = || unreachable!("a now-only past asks no vendor");
+        for past in [
+            ask(DataProduct::News, None, Some(end)),
+            ask(DataProduct::News, Some(end - DAY), Some(end)),
+        ] {
+            let refused = serve_now(&past, rh, &store, SATURDAY, &never).expect_err("none stored");
+            assert!(
+                refused
+                    .to_string()
+                    .contains(&now_only_why(DataProduct::News, rh, end)),
+                "{refused}"
+            );
+        }
+    }
+
     /// A past span on a now-only provider (IBKR's next dividend) is the
     /// store's alone: refused with nothing stored by its end, answered off
     /// what was; the vendor is never asked.
@@ -6175,29 +6302,31 @@ mod tests {
         assert_eq!(*asked.borrow(), [2, 5]);
     }
 
-    /// A stored stakes answer is reused only under its own `limit`: a
-    /// default read after a `limit=10` one reads on.
+    /// A stored stakes or political trades answer is reused only under its
+    /// own `limit`: a default read after a `limit=10` one reads on.
     #[test]
     fn a_stakes_answer_is_filed_under_its_limit() {
-        let (_tmp, store) = store();
-        let asked = std::cell::RefCell::new(Vec::new());
-        let read = |limit: Option<usize>| {
-            let stakes = Unit {
-                limit,
-                ..ask(DataProduct::OwnershipStakes, None, Some(SATURDAY))
+        for product in [DataProduct::OwnershipStakes, DataProduct::PoliticalTrades] {
+            let (_tmp, store) = store();
+            let asked = std::cell::RefCell::new(Vec::new());
+            let read = |limit: Option<usize>| {
+                let disclosed = Unit {
+                    limit,
+                    ..ask(product, None, Some(SATURDAY))
+                };
+                let fetch = || {
+                    asked.borrow_mut().push(limit);
+                    Ok(json!({ "rows": [] }))
+                };
+                serve_now(&disclosed, taji_edgar::provider(), &store, SATURDAY, &fetch)
+                    .expect("the answer")["source"]
+                    .clone()
             };
-            let fetch = || {
-                asked.borrow_mut().push(limit);
-                Ok(json!({ "rows": [] }))
-            };
-            serve_now(&stakes, taji_edgar::provider(), &store, SATURDAY, &fetch)
-                .expect("the answer")["source"]
-                .clone()
-        };
-        assert_eq!(read(Some(10)), "edgar");
-        assert_eq!(read(None), "edgar");
-        assert_eq!(read(Some(10)), "cache");
-        assert_eq!(*asked.borrow(), [Some(10), None]);
+            assert_eq!(read(Some(10)), "edgar", "{product:?}");
+            assert_eq!(read(None), "edgar", "{product:?}");
+            assert_eq!(read(Some(10)), "cache", "{product:?}");
+            assert_eq!(*asked.borrow(), [Some(10), None], "{product:?}");
+        }
     }
 
     /// 2025-12-01 and 2025-12-12 00:00 UTC.

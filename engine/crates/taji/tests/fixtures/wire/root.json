@@ -54,6 +54,7 @@
       "holdings",
       "ownership_stakes",
       "executive_comp",
+      "political_trades",
       "search",
       "statistics",
       "imbalance",

@@ -84,6 +84,7 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
   if (shown !== per && !keeping) setShown(per);
   const depth = keeping ? kept : wanted;
   const book = bookFeed(depth.rows);
+  const venue = depth.scope?.venues?.length === 1 ? depth.scope.venues[0]! : null;
   // A book not heard from, or whose feed is lost, is not one to trade against: its cells refuse, its sizes dim.
   const frozen = book.feed === "stale" || book.feed === "lost";
   const [now, setNow] = useState(() => Date.now());
@@ -399,6 +400,11 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
           <span className={`dm-change num ${hue(day?.change ?? null) ?? ""}`} data-eid="ladder.change">
             {day?.change == null ? "—" : `${cents(day.change, true)} (${cents(day.change_pct, true)}%)`}
           </span>
+          {venue !== null && (
+            <span className="dm-change" data-eid="ladder.venue" data-tip="The book sums one venue's orders">
+              1 venue · {venue}
+            </span>
+          )}
         </div>
         <div className="dm-status">
           <dl className="dm-pnl">

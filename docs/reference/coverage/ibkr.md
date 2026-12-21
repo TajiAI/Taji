@@ -124,6 +124,7 @@ Adapter: built · paper credential record: yes · live: yes
 | holdings | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | ownership_stakes | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | executive_comp | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
+| political_trades | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | search | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | — / — / — | offered / — / — |
 | statistics | sent / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | imbalance | — / sent / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
