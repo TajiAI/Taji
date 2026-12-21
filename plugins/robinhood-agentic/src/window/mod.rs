@@ -230,9 +230,12 @@ impl From<CdpError> for Health {
         match e {
             CdpError::Closed => Health::Closed(None),
             CdpError::Timeout(method) => Health::Drift(format!("Chrome did not answer {method}")),
-            CdpError::Protocol { .. } | CdpError::Refused(_) => {
-                Health::Drift("Chrome refused a call".into())
-            }
+            CdpError::Protocol {
+                method,
+                code,
+                message,
+            } => Health::Drift(format!("Chrome refused {method} ({code}: {message})")),
+            CdpError::Refused(why) => Health::Drift(format!("a call was off Taji's list ({why})")),
         }
     }
 }

@@ -58,7 +58,11 @@ methods! {
 #[derive(Debug, PartialEq)]
 pub(crate) enum CdpError {
     Refused(String),
-    Protocol { code: i64, message: String },
+    Protocol {
+        method: &'static str,
+        code: i64,
+        message: String,
+    },
     Timeout(&'static str),
     Closed,
 }
@@ -73,7 +77,7 @@ pub(crate) struct Event {
 #[derive(Default)]
 struct State {
     next: u64,
-    waiting: HashMap<u64, oneshot::Sender<Result<Value, CdpError>>>,
+    waiting: HashMap<u64, (&'static str, oneshot::Sender<Result<Value, CdpError>>)>,
     targets: HashSet<String>,
     /// `page` targets learned from `targetCreated`, until destroyed.
     pages: HashSet<String>,
@@ -294,15 +298,16 @@ impl Cdp {
                     continue;
                 };
                 if let Some(id) = msg["id"].as_u64() {
-                    let reply = match msg.get("error") {
-                        Some(e) => Err(CdpError::Protocol {
-                            code: e["code"].as_i64().unwrap_or(0),
-                            message: e["message"].as_str().unwrap_or_default().to_string(),
-                        }),
-                        None => Ok(msg["result"].clone()),
-                    };
-                    if let Some(w) = reader.lock().unwrap().waiting.remove(&id) {
-                        let _ = w.send(reply);
+                    let waiting = reader.lock().unwrap().waiting.remove(&id);
+                    if let Some((method, w)) = waiting {
+                        let _ = w.send(match msg.get("error") {
+                            Some(e) => Err(CdpError::Protocol {
+                                method,
+                                code: e["code"].as_i64().unwrap_or(0),
+                                message: e["message"].as_str().unwrap_or_default().to_string(),
+                            }),
+                            None => Ok(msg["result"].clone()),
+                        });
                     }
                     continue;
                 }
@@ -418,7 +423,7 @@ impl Cdp {
             s.next += 1;
             let id = s.next;
             let (tx, rx) = oneshot::channel();
-            s.waiting.insert(id, tx);
+            s.waiting.insert(id, (name, tx));
             *s.sent.entry(name).or_default() += 1;
             (id, rx)
         };
@@ -726,6 +731,7 @@ mod tests {
         assert_eq!(
             r,
             Err(CdpError::Protocol {
+                method: "Page.navigate",
                 code: -32000,
                 message: "no".into()
             })
