@@ -49,6 +49,7 @@ import { priced, shares } from "./ticket";
 import { filing, FILINGS, filingScenes, type Kit } from "./filings";
 import { holdingsScenes } from "./holdings";
 import { ownershipScenes } from "./ownership";
+import { VIEW_READS, VIEWS } from "./views";
 import { secDepthScenes } from "./secdepth";
 import { APPS_OFFERS, APPS_ROWS, APPS_STATES, featureSheet, OFFERS, PLUGIN_ROWS, pluginScenes, writtenRow } from "./plugins";
 import { featureCatalog, featureRows, SSGA_OFF_READINESS } from "./readiness";
@@ -17693,6 +17694,55 @@ SCENES.push(
     press: ["Not now"],
     click: { at: '[data-eid="ph.answer.13"]' },
   },
+);
+
+/** The chart with `VIEWS[of]` as its one answer, every figure its parts read made up. */
+const viewScene = (of: keyof typeof VIEWS, title: string, shown: number | null = 10): Tree => {
+  const tree = canvasScene(stackOf([1]), [AAPL_5M], 1);
+  const layout = tree[`desk/${DESK}/layout`] as LayoutNode;
+  const answer = { pane_id: 10, kind: "taji.view", props: VIEWS[of], title, chat: null, at_utc: NOW - 60, last_focus_utc: NOW - 60, lease: null };
+  return { ...tree, ...VIEW_READS, [`desk/${DESK}/layout`]: { ...layout, answers: [answer], shown } };
+};
+const VALUE_TITLE = "RKLB: what it is worth";
+SCENES.push(
+  {
+    id: "view-earnings",
+    title: "A view answering over the chart: NVDA and AMD side by side, each its implied move, its past gaps and its smile",
+    url: "?view=desk",
+    book: PAPER,
+    get tree() { return viewScene("earnings", "Earnings: NVDA and AMD"); },
+  },
+  {
+    id: "view-phone",
+    title: "A valuation on the phone: three guesses to sweep, the fair value and its path under them, in the answer's sheet",
+    url: "?view=desk",
+    book: PAPER,
+    get tree() { return viewScene("valuation", VALUE_TITLE); },
+    width: 390,
+    height: 844,
+    touch: true,
+    phone: { booted: true },
+    press: ["Not now"],
+    click: { at: '[data-eid="ph.answer.10"]' },
+  },
+  (() => {
+    const route = `verb/desk/${DESK}/layout/add_pane`;
+    const _meta = { claudeCode: { toolName: "mcp__taji__call" } };
+    const scene = asking([
+      ...THINKING,
+      acp({ sessionUpdate: "tool_call", toolCallId: "t3", title: "mcp__taji__call", status: "pending", rawInput: { route, body: { kind: "taji.view", provisional: true, props: VIEWS.valuation } }, _meta }),
+      acp({ sessionUpdate: "tool_call_update", toolCallId: "t3", status: "completed", content: [{ type: "content", content: { type: "text", text: JSON.stringify({ node: `desk/${DESK}/layout`, pane_ids: [10] }) } }], _meta }),
+      chunk("agent_message_chunk", "Sweep the three guesses: the fair value and its path follow."),
+      ["done", { stopReason: "end_turn" }],
+    ]);
+    const acted = { seq: 1, at_utc: NOW - 59, kind: "acted", title: "add pane", who: "agent", call: "t3", desk: DESK, node: `desk/${DESK}/layout`, undo: null, client: null, agent: { session: AGENT_SESSION, agent: "claude", name: "Claude Code" }, account: null, approval: null, instrument: null, order: null, price: null, qty: null, side: null, source: null, stop: null, venue: null, was: null, words: null };
+    return {
+      id: "view-chat",
+      title: "The valuation in the conversation: its card names it with Eject to TSX, Keep and Pop out, the view itself live under them",
+      ...scene,
+      get tree() { return { ...scene.tree, ...viewScene("valuation", VALUE_TITLE, null), events: { seq: 1, rows: [acted] } }; },
+    };
+  })(),
 );
 
 /** AAPL's 1m session to NOW, opened at 13:30 UTC on a gap up from a 184.10 prior close. */

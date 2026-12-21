@@ -11,9 +11,9 @@
 // `Chart`) in its labels; a click on `gateask`'s (`written/gateask/`) button drafts its question and a chip of its rows
 // in the shown, focused composer and sends nothing; `gatethrow` (`written/gatethrow/`), whose pane throws as it renders, reads its fault in health
 // at its source line; `gatedraft` (`written/gatedraft/`), drafted in one call, floats as an answer, takes a revision in place with
-// its count, refuses one that does not bundle, and on a click of Keep is stored `@1` and docked; a `taji.view` and the code its
-// Eject opens draw the same parts, which Dismiss ends; Pop out draws the kept pane in a mini-monitor; `gateloop` (`written/gateloop/`), whose pane never yields after its first paint, leaves the page
-// answering `page.evaluate` inside 2 s, and `gate_tick`'s (`written/gate_tick/`, an id holding `_`) count, up each
+// its count, refuses one that does not bundle, and on a click of Keep is stored `@1` and docked; a `taji.view` draws its
+// parts; Pop out draws the kept pane in a mini-monitor; `gateloop` (`written/gateloop/`), whose pane never yields after
+// its first paint, leaves the page answering `page.evaluate` inside 2 s, and `gate_tick`'s (`written/gate_tick/`, an id holding `_`) count, up each
 // animation frame, still going up in its own frames process on `gate-0tick.localhost`; within 9 s of its loop
 // `gateloop`'s pane says it was stopped, as its health's `window` row does, and its Restart
 // mounts it again in a new frames process. Closing the window quits Taji. Each check one `PASS|FAIL  <words>` line.
@@ -294,7 +294,7 @@ try {
   const asker = await addPane(page, "gateask.board", '[data-eid="gateask.ask"]');
   await (await (await page.$(frameOf("gateask.board")))?.contentFrame())?.locator('[data-eid="gateask.ask"]').click({ timeout: WAIT });
   const drew = (await paneFrame(page, "gateask.board", "gateask.said", "asked")) !== null;
-  const ROWS = JSON.stringify([{ symbol: "equity:QRV" }]);
+  const ROWS = JSON.stringify({ provenance: "plugin; source=gateask", from: "gateask@1", rows: [{ symbol: "equity:QRV" }] });
   let draft: { text?: string; chips?: { uri: string; name: string; text?: string }[] } | undefined;
   for (const end = Date.now() + WAIT; Date.now() < end && !draft?.chips?.length; await page.waitForTimeout(100)) draft = (await call("/read/ui/settings")).body?.[`taji.agent.draft.${desk}`] as typeof draft;
   const chip = draft?.chips?.find((one) => /^taji:\/\/plugin\/gateask\/ask\/\d+$/.test(one.uri));
@@ -311,7 +311,7 @@ try {
     });
   }
   line(
-    composer?.value === "Why is this row moving?" && composer.focused && composer.chips.includes("gateask · ask"),
+    composer?.value === "Why is this row moving?" && composer.focused && composer.chips.some((chip) => chip.includes("gateask@1 · ask")),
     `the composer is shown and focused with the draft and its chip: ${JSON.stringify(composer)}`,
   );
   await page.waitForTimeout(1000);
@@ -332,7 +332,7 @@ try {
     `a pane that throws reads its fault in health at its source line ui/plugin.tsx:${at}: write ${thrown.said}, add_pane ${threw.status}, ${fault ? `${fault.where}:${fault.line}:${fault.column} ${JSON.stringify(fault.message)}` : "no placed fault"}`,
   );
 
-  // Drafts: one call floats a pane, a revision seats in its open answer, and Keep, Dismiss and Eject are real clicks.
+  // Drafts: one call floats a pane, a revision seats in its open answer, and Keep is a real click.
   const drafting = (version: number, change = (tsx: string) => tsx) =>
     call("/verb/plugins/gatedraft/provisional", { tsx: change(String(files("gatedraft", version)[0]!.text)), title: "Gate draft", desk });
   const answers = async () => ((await call(`/read/desk/${desk}/layout`)).body?.answers ?? []) as { pane_id: number; kind: string }[];
@@ -374,7 +374,7 @@ try {
     `Keep checks the draft, stores gatedraft@1 and docks its answer: ${JSON.stringify(docked)}, head ${(await headOf("gatedraft"))?.written?.head}, ${keptDraft ? "drawn" : "not drawn"}`,
   );
 
-  // A view drawn by Taji, then the same view as code: one set of parts.
+  // A view drawn by Taji; this window holds no by-hand token, so Eject is `order.ts`'s.
   const VIEW = {
     title: "Gate view",
     params: { days: { type: "number", default: 30, min: 0, max: 90 } },
@@ -382,31 +382,22 @@ try {
   };
   const viewed = await call(`/verb/desk/${desk}/layout/add_pane`, { kind: "taji.view", provisional: true, props: VIEW });
   const card = page.locator('[data-eid="answer"][data-kind="taji.view"]');
+  await card.locator('[data-eid="stock.view.eject_answer"]').waitFor({ timeout: WAIT }).catch(() => null);
   const viewText = await card.innerText({ timeout: WAIT }).catch(() => "no view");
   await shotOf("view");
-  await card.locator('[data-eid="stock.view.eject_answer"]').click({ timeout: WAIT }).catch(() => null);
-  let ejected: string | undefined;
-  for (const end = Date.now() + WAIT; Date.now() < end && !ejected?.includes("Gate days"); await page.waitForTimeout(100)) {
-    const code = (await answers()).find((one) => one.kind.endsWith(".pane"));
-    ejected = code && (await (await (await page.$(frameOf(code.kind)))?.contentFrame())?.locator("body").innerText({ timeout: 500 }).catch(() => undefined));
-  }
-  await shotOf("view-ejected");
   line(
-    viewed.status === 200 && ["Gate section", "Gate days"].every((words) => viewText.includes(words) && ejected?.includes(words)),
-    `a view and the code ejected from it draw the same parts: add_pane ${viewed.status}, the view ${JSON.stringify(viewText.slice(0, 200))}, the code ${JSON.stringify(ejected?.slice(0, 200))}`,
+    viewed.status === 200 && ["Gate section", "Gate days"].every((words) => viewText.includes(words)),
+    `a view draws its parts from data alone: add_pane ${viewed.status}, ${JSON.stringify(viewText.slice(0, 200))}`,
   );
-  const ejectedId = (await answers()).find((one) => one.kind.endsWith(".pane"))?.kind.split(".")[0];
   await page.locator('[data-eid="answer.dismiss"]').click({ timeout: WAIT });
-  let gone = false;
-  for (const end = Date.now() + WAIT; Date.now() < end && !gone; await page.waitForTimeout(100)) gone = ejectedId !== undefined && (await headOf(ejectedId)) === undefined;
-  line(gone, `Dismiss ends a draft with its files: ${ejectedId} ${gone ? "is no plugin now" : "still stands"}`);
 
   const popped = app.waitForEvent("window", { timeout: WAIT }).catch(() => null);
   await page.locator('.pane[data-kind="gatedraft.pane"] [data-eid="pane.popout"]').click({ timeout: WAIT });
   const mini = await popped;
   const mirrored = mini && (await paneFrame(mini, "gatedraft.pane", "gatedraft.title", "gatedraft version 2"));
   await (mini && shotOf("popped-out", mini));
-  line(mirrored !== null && mini !== null && mini.url().includes("view=monitor"), `Pop out draws the pane alone in a window of its own: ${mini ? new URL(mini.url()).search : "no window"}`);
+  const others = (await mini?.locator('[data-eid="toolbar.layouts"]').count()) ?? 0;
+  line(Boolean(mirrored) && others === 0, `Pop out draws the pane alone in a window of its own: ${mini ? `${mirrored ? "drawn" : "not drawn"}, ${others} toolbars` : "no window"}`);
   await mini?.close();
 
   const tick = await write("gate_tick", 1, null);
