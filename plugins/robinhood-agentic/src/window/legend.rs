@@ -865,9 +865,17 @@ impl Page<'_> {
             if i > 0 {
                 sleep(HIT_GAP).await;
             }
-            let model = self
+            let model = match self
                 .call(Method::DomGetBoxModel, json!({"backendNodeId": n.backend}))
-                .await?;
+                .await
+            {
+                Ok(model) => model,
+                // A control with no layout box (detached or collapsed) is a click miss, never window drift.
+                Err(Miss::Cdp(CdpError::Protocol { code: -32000, .. })) => {
+                    return Err(Miss::NotThere("a box for the control"));
+                }
+                Err(e) => return Err(e),
+            };
             let q: Vec<f64> = model["model"]["border"]
                 .as_array()
                 .into_iter()
@@ -4012,5 +4020,49 @@ pub(crate) mod tests {
             fallen(&ns, "Taji", &lists).is_none(),
             "never the futures widget's"
         );
+    }
+
+    /// Chrome answering `DOM.getBoxModel` with `-32000` (a control with no layout box) is a click miss, never window
+    /// drift (seen live 2026-12-21 on a futures-row add retry).
+    #[tokio::test(start_paused = true)]
+    async fn a_missing_box_model_is_a_miss_not_drift() {
+        let (out, mut rx) = mpsc::channel::<String>(16);
+        let (tx, inp) = mpsc::channel(16);
+        let (cdp, _ev) = Cdp::new(out, inp);
+        tokio::spawn(async move {
+            let _ev = _ev;
+            while let Some(line) = rx.recv().await {
+                let m: Value = serde_json::from_str(&line).unwrap();
+                let reply = match m["method"].as_str().unwrap() {
+                    "Target.createTarget" => json!({"id": m["id"], "result": {"targetId": "T1"}}),
+                    "Target.attachToTarget" => {
+                        json!({"id": m["id"], "result": {"sessionId": "S1"}})
+                    }
+                    "DOM.getBoxModel" => json!({
+                        "id": m["id"],
+                        "error": {"code": -32000, "message": "Could not compute box model."}
+                    }),
+                    _ => json!({"id": m["id"], "result": {}}),
+                };
+                tx.send(reply.to_string()).await.unwrap();
+            }
+        });
+        cdp.call(
+            Method::TargetCreateTarget,
+            json!({"url": "about:blank"}),
+            None,
+        )
+        .await
+        .unwrap();
+        cdp.call(
+            Method::TargetAttachToTarget,
+            json!({"targetId": "T1"}),
+            None,
+        )
+        .await
+        .unwrap();
+        let btn = node("button", ADD_WIDGETS, 99);
+        let r = page(&cdp).press(&btn, std::slice::from_ref(&btn)).await;
+        assert_eq!(r, Err(Miss::NotThere("a box for the control")));
     }
 }
