@@ -52,7 +52,7 @@ export function TakeawayRow(p: TakeawayRowProps): ReactElement;
 // The trading parts: each reads the product its `of` or `value` names, says so while it waits or where nothing serves it, and
 // draws what is served. A bad request there is the read's own refusal.
 type Row = Record<string, unknown>;
-export type Format = "price" | "percent" | "ratio" | "int" | "date" | "time" | "dollars" | "text";
+export type Format = "price" | "percent" | "fraction" | "ratio" | "int" | "date" | "time" | "dollars" | "text";
 export type Source = { product: string; words?: Record<string, string> };
 /** A column of a product's latest row or, inside `Each`, of its `row`. */
 export type Binding = { product?: string; words?: Record<string, string>; row?: Row; column: string };
@@ -92,7 +92,7 @@ export function AskAgent(p: { text: string; row?: Row }): ReactElement;
 /** Fills the ticket, at the last price without a `price`; needs `[ui] trades` and places nothing. */
 export function DraftOrder(p: { symbol: string; side: "buy" | "sell"; qty?: string; price?: string }): ReactElement;
 /** A served value's words, null where nothing was served; `fraction` prints 0.05 as 5% under `percent`. */
-export function printed(value: unknown, format: Format | null | undefined, zone: string, fraction?: boolean): string | null;
+export function printed(value: unknown, format: Format | null | undefined, zone: string): string | null;
 /** Round values, about `count` of them, across `[lo, hi]`. */
 export function axisTicks(lo: number, hi: number, count: number): number[];
 

@@ -2,7 +2,7 @@
 import { decimalNumber } from "@taji/kit/state/arrow";
 import { asOfIn } from "@taji/kit/state/time";
 
-export type Format = "price" | "percent" | "ratio" | "int" | "date" | "time" | "dollars" | "text";
+export type Format = "price" | "percent" | "fraction" | "ratio" | "int" | "date" | "time" | "dollars" | "text";
 
 const digitsOf = (digits: number, signed = false) => new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits, signDisplay: signed ? "exceptZero" : "auto" });
 
@@ -31,15 +31,16 @@ function stampsIn(zone: string) {
   return held;
 }
 
-/** A served value's words in `format` and `zone`: a decimal's exact text prints as its number, a `fraction` as a percent is ×100, and
- *  with no format text stands as served and a number plain. Null where nothing was served. */
-export function printed(value: unknown, format: Format | null | undefined, zone: string, fraction = false): string | null {
+/** A served value's words in `format` and `zone`: a decimal's exact text prints as its number, a `fraction` as
+ *  its percent, and with no format text stands as served and a number plain. Null where nothing was served. */
+export function printed(value: unknown, format: Format | null | undefined, zone: string): string | null {
   if (value === null || value === undefined || (typeof value === "number" && !Number.isFinite(value))) return null;
   const n = decimalNumber(value);
   if (n === null || format === "text") return String(value);
   if (!format) return typeof value === "number" ? plain(n) : String(value);
   if (format === "price") return (Math.abs(n) < 1 ? SMALL_PRICE : PRICE).format(n);
-  if (format === "percent") return `${PERCENT.format(fraction ? n * 100 : n)}%`;
+  if (format === "percent") return `${PERCENT.format(n)}%`;
+  if (format === "fraction") return `${PERCENT.format(n * 100)}%`;
   if (format === "int") return INT.format(n);
   if (format === "date" || format === "time") return stampsIn(zone)[format](n);
   return (format === "dollars" ? DOLLARS : RATIO).format(n);

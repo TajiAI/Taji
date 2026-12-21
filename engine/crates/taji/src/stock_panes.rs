@@ -119,7 +119,10 @@ pub struct TableColumn {
 #[serde(rename_all = "snake_case")]
 pub enum Format {
     Price,
+    /// A value already in percent: `7.14` is `+7.14%`.
     Percent,
+    /// A part of one as a percent: `0.0714` is `+7.14%`, as `implied_move` is served.
+    Fraction,
     Ratio,
     Int,
     Date,
@@ -1951,7 +1954,7 @@ mod tests {
     fn earnings() -> Value {
         let side = |symbol: &str| {
             json!({"type": "card", "title": symbol, "children": [
-                {"type": "stat", "label": "Implied move", "format": "percent",
+                {"type": "stat", "label": "Implied move", "format": "fraction",
                  "value": {"product": "statistics", "words": {"symbols": symbol}, "column": "implied_move"}},
                 {"type": "histogram", "source": {"product": "taji.sessions", "words": {"symbols": symbol}}, "column": "gap_pct"},
                 {"type": "smile", "source": {"product": "options/surface", "words": {"symbols": symbol}}}]})

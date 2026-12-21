@@ -31,7 +31,7 @@ export type TableProps = {
 
 /** A served column: `format` null prints a product's figure as served; `tool` the column a watchlist adds it as, null off a
  *  product; `origin` the Desk custom that computed it. */
-type Served = { name: string; label: string; format: Format | null; fraction: boolean; how: string | null; tool: string | null; origin: StoredTable["columns"][number]["origin"] };
+type Served = { name: string; label: string; format: Format | null; how: string | null; tool: string | null; origin: StoredTable["columns"][number]["origin"] };
 type Cell = { value: number | string; text: string; tip: string } | null;
 type Row = { key: string; symbol: string | null; cells: Cell[] };
 type Grid = { columns: Served[]; rows: Row[]; at: number | null };
@@ -42,10 +42,10 @@ const STAMPS = new Set(["symbol", "knowable_utc", "recorded", "version", "stated
 /** `raw` as the props' object, or null where the pane holds none: the kernel holds props to the schema. */
 export const propsOf = (raw: unknown): TableProps | null => (raw !== null && typeof raw === "object" && "source" in raw ? (raw as TableProps) : null);
 
-/** A stored column's format by its unit: a fraction prints as a percent. */
+/** A stored column's format by its unit. */
 function unitFormat(unit: string | null): Format {
   if (unit === "price" || unit === "usd") return "price";
-  if (unit === "fraction" || unit === "percent") return "percent";
+  if (unit === "fraction" || unit === "percent") return unit;
   if (unit === "count" || unit === "shares" || unit === "contracts") return "int";
   return "ratio";
 }
@@ -58,8 +58,10 @@ function picked(served: Served[], wanted: TableProps["columns"]): { column: Serv
   if (!wanted?.length) return served.map((column, at) => ({ column, at }));
   return wanted.map(({ column: name, label, format }) => {
     const at = served.findIndex((one) => one.name === name);
-    const base = served[at] ?? { name, label: name, format: null, fraction: false, how: null, tool: null, origin: null };
-    return { column: { ...base, label: label ?? base.label, format: format ?? base.format }, at };
+    const base = served[at] ?? { name, label: name, format: null, how: null, tool: null, origin: null };
+    // A fraction asked for as a percent is still a fraction.
+    const as = format === "percent" && base.format === "fraction" ? base.format : (format ?? base.format);
+    return { column: { ...base, label: label ?? base.label, format: as }, at };
   });
 }
 
@@ -70,7 +72,6 @@ function storedGrid(table: StoredTable, wanted: TableProps["columns"], asOf: (t:
     name,
     label,
     format: unitFormat(unit),
-    fraction: unit === "fraction",
     how,
     tool: table.rank && at === last ? "rank" : name,
     origin,
@@ -83,7 +84,7 @@ function storedGrid(table: StoredTable, wanted: TableProps["columns"], asOf: (t:
       const cell = row.cells[at];
       if (!cell) return null;
       const tip = tipOf([cell.provider ? `From ${cell.provider}` : "Computed by Taji", `Known at ${asOf(cell.at_utc)}`, column.how, column.origin?.said ?? null]);
-      return { value: cell.value, text: typeof cell.value === "string" ? cell.value : (printed(cell.value, column.format, zone, column.fraction) ?? ""), tip };
+      return { value: cell.value, text: typeof cell.value === "string" ? cell.value : (printed(cell.value, column.format, zone) ?? ""), tip };
     }),
   }));
   return { columns: columns.map(({ column }) => column), rows, at: table.computed_utc };
@@ -91,7 +92,7 @@ function storedGrid(table: StoredTable, wanted: TableProps["columns"], asOf: (t:
 
 function productGrid(body: RowsBody, wanted: TableProps["columns"], asOf: (t: number) => string, zone: string): Grid {
   const names = Object.keys(body.rows[0] ?? {}).filter((name) => !STAMPS.has(name));
-  const served = names.map((name) => ({ name, label: name, format: name.endsWith("_utc") ? ("date" as const) : null, fraction: false, how: body.model ?? null, tool: null, origin: null }));
+  const served = names.map((name) => ({ name, label: name, format: name.endsWith("_utc") ? ("date" as const) : null, how: body.model ?? null, tool: null, origin: null }));
   const columns = picked(served, wanted);
   const from = body.provider ? `From ${body.provider}` : body.computed_by ? `Computed by ${body.computed_by.plugin} ${body.computed_by.version}` : null;
   let at: number | null = null;

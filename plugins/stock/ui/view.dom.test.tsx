@@ -125,7 +125,7 @@ test("UC1: a gamma desk's figure, streamed price, levels high to low and profile
 
 test("UC5: two names side by side, each its move, its gaps in bins and its smile", async () => {
   for (const symbols of ["equity:NVDA", "equity:AMD"]) {
-    serve("statistics", { symbols }, [{ implied_move: 7.5 }]);
+    serve("statistics", { symbols }, [{ implied_move: "0.075" }]);
     serve("taji.sessions", { symbols }, [-2, -1, 0, 1, 1.5, null].map((gap_pct) => ({ gap_pct })));
   }
   const host = await mount(EARNINGS);
