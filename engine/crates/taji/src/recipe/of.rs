@@ -1196,7 +1196,7 @@ mod tests {
             settings: None,
             now: NOW,
         };
-        let states = pane_states(&Desk::new(grid), None, &ground, &|_| None);
+        let states = pane_states(&Desk::new(grid), &Shelf::default(), &ground, &|_| None);
         assert_eq!(
             (states[&1].state, &states[&1].sentence),
             (Judged::Ready, &None)

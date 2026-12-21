@@ -7473,8 +7473,11 @@ impl App {
         let desks = &self.desks;
         let active = desks.active_id();
         self.indicator_sinks.push(&mut self.indicators, |chart| {
-            let (desk, pane) = chart_pane_of(desks, chart)?;
-            Some((Some(desk) == active).then_some(pane))
+            match chart_pane_of(desks, chart) {
+                Some((desk, pane)) => Some((Some(desk) == active).then_some(pane)),
+                // The window keeps its charts mounted: relisted on its return, it is sent whole.
+                None => put_away(desks, chart).then_some(None),
+            }
         });
     }
 
@@ -11221,6 +11224,19 @@ fn chart_pane_of(desks: &Desks, chart: &str) -> Option<(DeskId, PaneId)> {
         rest => rest.strip_prefix('/')?.parse().ok()?,
     };
     panes.contains(&pane).then_some((desk.id, pane))
+}
+
+/// Whether `chart` (`desk/<id>/chart/<pane>`) names a pane of a layout its
+/// Desk has put away.
+fn put_away(desks: &Desks, chart: &str) -> bool {
+    let named = |chart: &str| {
+        let (id, tail) = chart.strip_prefix("desk/")?.split_once('/')?;
+        let pane: u32 = tail.strip_prefix("chart/")?.parse().ok()?;
+        let desk = desks.all().iter().find(|desk| desk.id.to_string() == id)?;
+        let mut shelves = desk.layouts.iter().filter_map(|slot| slot.shelved.as_ref());
+        Some(shelves.any(|shelf| shelf.pane_ids().contains(&pane)))
+    };
+    named(chart).unwrap_or(false)
 }
 
 /// A pipeline message's variant, as a slow `turn()` names what it drained.
@@ -16287,6 +16303,55 @@ mod lane_tests {
         }
         rig.app.turn();
         (rig, desk, panes)
+    }
+
+    /// A chart put away with its layout keeps its `indicators` stream: silent
+    /// while away, then its indicator whole once the layout is back.
+    #[test]
+    fn a_chart_put_away_with_its_layout_streams_whole_on_its_return() {
+        use crate::indicators::Pushed;
+        use crate::wire::AppVerb;
+        let (mut rig, desk, panes) = seated_rig(&["AAPL"], 60);
+        let first = (rig.app.desks.active()).and_then(taji_pane_layout::Desk::active_layout);
+        let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let chart = format!("desk/{desk}/chart/{}", panes[0]);
+        rig.app.indicator_sinks.watch(chart, tx);
+        let mut turned = |rig: &mut app_fixture::Rig| -> Vec<Pushed> {
+            rig.app.turn();
+            std::iter::from_fn(|| heard.try_recv().ok()).collect()
+        };
+        assert!(matches!(turned(&mut rig)[..], [Pushed::Rows(_)]));
+
+        let added = AppVerb::LayoutAdd {
+            desk,
+            name: None,
+            arrangement: None,
+            scope: taji_plugin::Scope::Local,
+        };
+        rig.app.wire_verb(added).expect("a second layout");
+        let away = turned(&mut rig);
+        assert!(away.is_empty(), "{away:?}");
+
+        let id = first.expect("layout 1");
+        (rig.app.wire_verb(AppVerb::LayoutPick { desk, id })).expect("back");
+        (rig.app.desks.active_mut())
+            .and_then(|desk| desk.layout.as_grid_mut())
+            .and_then(|grid| grid.chart_pane_mut(panes[0]))
+            .expect("the pane")
+            .set_pipeline_subscription(Box::new(Seat(200)));
+        rig.feed
+            .send(DataMessage::AtomicLoad {
+                bars: (0..61).map(bar).collect(),
+                source: data::BarSource::Store,
+                request_id: 200,
+                key: bench_key("AAPL"),
+            })
+            .expect("the feed");
+        let back = turned(&mut rig);
+        assert!(
+            matches!(back.last(), Some(Pushed::Whole(slice)) if slice.times.len() == 61),
+            "{back:?}"
+        );
     }
 
     /// Nearest-rank percentile of `sorted`, in ms.
