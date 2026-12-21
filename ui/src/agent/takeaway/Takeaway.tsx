@@ -18,7 +18,7 @@ import { useNode, verb } from "@taji/plugin";
 import type { components } from "@taji/wire";
 import { X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ChatAsk } from "../chats";
 import { draftOf, keepDraft } from "../drafts";
@@ -467,6 +467,9 @@ export default function Takeaway({
 /** The shown desk's agent surface: the takeaway and the working card, from the desk's chat, and the book account's agent proposal. */
 export function Island({ deskId, conversation, onChat, onShow }: { deskId: string; conversation: boolean; onChat: (ask: ChatAsk) => void; onShow: () => void }) {
   const turn = useTurn(deskId);
-  const onOpen = () => void (turn.chat && onChat({ desk: deskId, ...turn.chat }));
-  return <Takeaway deskId={deskId} turn={turn} conversation={conversation} onShow={onShow} onOpen={onOpen} />;
+  // The turn is read again each frame of the chat: the island is drawn again only once it moves.
+  return useMemo(
+    () => <Takeaway deskId={deskId} turn={turn} conversation={conversation} onShow={onShow} onOpen={() => void (turn.chat && onChat({ desk: deskId, ...turn.chat }))} />,
+    [deskId, turn, conversation, onChat, onShow],
+  );
 }

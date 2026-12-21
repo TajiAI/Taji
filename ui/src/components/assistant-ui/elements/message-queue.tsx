@@ -8,6 +8,8 @@ import { field, ghostButton, mono } from "./surfaces";
 export interface QueuedMessage {
   id: string;
   text: string;
+  /** Taji: sent, and not in the kernel's queue yet: nothing to remove. */
+  pending?: boolean | undefined;
 }
 
 /** Taji: the registry's queue without its running row; the composer already shows the turn running. */
@@ -56,7 +58,7 @@ export function MessageQueue({
             <span className="tw:text-muted-foreground tw:min-w-0 tw:flex-1 tw:truncate">
               {message.text}
             </span>
-            {onCancel && (
+            {onCancel && !message.pending && (
               <button
                 type="button"
                 aria-label={`Remove "${message.text}" from the queue`}

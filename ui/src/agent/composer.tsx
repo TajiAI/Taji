@@ -6,7 +6,7 @@ import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { ComposerPrimitive, SimpleImageAttachmentAdapter, useAui, useAuiState, type Attachment, type CompleteAttachment, type DirectiveFormatter, type TriggerAdapter, type TriggerItem } from "@assistant-ui/react";
 import { Camera, ChevronRight, LayoutGrid, Link2, Paperclip, Plus, Reply, X, Zap } from "lucide-react";
-import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PropsWithChildren } from "react";
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PropsWithChildren } from "react";
 import { ComposerAttachments } from "@/components/assistant-ui/elements/attachment.aui";
 import { MessageQueue } from "@/components/assistant-ui/elements/message-queue";
 import Float from "@taji/kit/ui/Float";
@@ -15,7 +15,7 @@ import { useLayer } from "@taji/kit/ui/Sheet";
 import { symbolsWord, textOf } from "@taji/kit/state/item";
 import type { LayoutNode } from "@taji/kit/shell/layout";
 import { intervalWord } from "@taji/kit/chart/interval";
-import { getProduct, items as slotItems, read, searchQuery, say, setSymbol, useNode, verb, type Item, type LinkNode, type Pane } from "@taji/plugin";
+import { getProduct, items as slotItems, read, searchQuery, say, setSymbol, useNode, type Item, type LinkNode, type Pane } from "@taji/plugin";
 import { openView, send } from "@taji/plugin/window";
 import { bindShell, panes, useRegistry } from "@taji/plugin/host";
 import { said as sentence } from "@taji/kit/trade/refusal";
@@ -349,8 +349,12 @@ export const Waiting = createContext<{ queue: Queued[]; remove: (id: string) => 
 export function QueueRows() {
   const { queue, remove } = useContext(Waiting);
   if (!queue.length) return null;
-  return <MessageQueue className="cp-queue" data-eid="agent.queue" queued={queue.map((one) => ({ id: one.id, text: one.text || (one.images?.length === 1 ? "An image" : `${one.images?.length ?? 0} images`) }))} onCancel={remove} />;
+  return <MessageQueue className="cp-queue" data-eid="agent.queue" queued={queue.map((one) => ({ id: one.id, text: one.text || (one.images?.length === 1 ? "An image" : `${one.images?.length ?? 0} images`), pending: one.pending }))} onCancel={remove} />;
 }
+
+/** Stop pressed, and the turn not ended yet: the composer's Stop says so until it has. */
+const Stopping = createContext(false);
+export const useStopping = () => useContext(Stopping);
 
 /** Prefix a reply's quote as a markdown blockquote above the user's message. */
 export function quoted(body: string, quote?: { text: string } | null): string {
@@ -752,9 +756,9 @@ export function ComposerTriggers() {
   );
 }
 
-/** The composer's six contexts off the desk's chat, around `<Chat>`'s children, the voice's (`VoiceLayer`) innermost. `agentPage`: this page is the Agent's
+/** The composer's contexts off the desk's chat, around `<Chat>`'s children, the voice's (`VoiceLayer`) innermost. `agentPage`: this page is the Agent's
  *  own OS window, which has no chart pixels to attach. `chat` is `<Chat>`'s state, handed down because this module is `Chat.tsx`'s. */
-export function ComposerLayer({ chat: state, agentPage, children }: PropsWithChildren<{ chat: ChatState; agentPage: boolean }>) {
+export const ComposerLayer = memo(function ComposerLayer({ chat: state, agentPage, children }: PropsWithChildren<{ chat: ChatState; agentPage: boolean }>) {
   const { deskId, phase, chat, config, chips, setChips, mention, noImages, items, layout, choose, refusal, clearRefusal, setOptions, unqueue, runtime, offers, runOffer, reading } = state;
   const deskPath = deskId && phase.at === "live" ? `desk/${deskId}` : null;
   const watchlist = useNode<{ rows: { symbol: string; class: string; section?: string }[] }>(deskPath && `${deskPath}/watchlist`).data;
@@ -858,7 +862,7 @@ export function ComposerLayer({ chat: state, agentPage, children }: PropsWithChi
   const broker = useNode<LinkNode>("link").data?.accounts.some((row) => row.brokerage !== "sim") ?? false;
   const connected = useConnectedApp();
   const starting = {
-    shown: deskChats?.length === 0 && chat.items.length === 0 && state.agents !== null,
+    shown: deskChats?.length === 0 && chat.empty && state.agents !== null,
     agent: connected != null,
     broker,
     // As typed and sent with Enter: a question with no chat open starts one (`Chat.tsx` `ask`).
@@ -877,10 +881,12 @@ export function ComposerLayer({ chat: state, agentPage, children }: PropsWithChi
               <Starting.Provider value={starting}>
                 <Open.Provider value={state.session}>
                   <Beside.Provider value={beside}>
-                    <VoiceLayer desk={deskId}>
-                      {children}
-                      <VoiceDock />
-                    </VoiceLayer>
+                    <Stopping.Provider value={state.stopping}>
+                      <VoiceLayer desk={deskId}>
+                        {children}
+                        <VoiceDock />
+                      </VoiceLayer>
+                    </Stopping.Provider>
                   </Beside.Provider>
                 </Open.Provider>
               </Starting.Provider>
@@ -890,7 +896,7 @@ export function ComposerLayer({ chat: state, agentPage, children }: PropsWithChi
       </Slash.Provider>
     </Mentions.Provider>
   );
-}
+});
 
 /** Zed's card keys: ⌘Y allow, ⌘⌥Y always, ⌘⌥Z reject (Ctrl off a Mac), by the letter the layout puts on the key
  *  (`letterOf`), never its QWERTY place: on QWERTZ that place is Z, the undo key. A letter only guessed is declined, and
@@ -909,12 +915,12 @@ export function keyed(
 }
 
 const CARD = '[data-slot="tool-fallback-approval"]';
-/** The conversation panel's keys, off its chat. Claude Code's Esc stops the turn; Zed's ⇧Esc zooms the panel. Not from
+/** The conversation panel's keys, off its chat. Claude Code's Esc stops the turn, as Stop does; Zed's ⇧Esc zooms the panel. Not from
  *  inside an open menu or dialog, which take Esc. Zed's card keys answer the card focus is in, else the only waiting
  *  card (two waiting and focus in neither, none), from inside the panel only: the window's ⌘Y is the chart's redo. A
  *  key presses the card's own button, so it shares the kit's lock (one answer per card) and its error under the card. */
 export const panelKeys =
-  ({ chat, session, config, setOptions, runtime }: ChatState) =>
+  ({ chat, stop, config, setOptions, runtime }: ChatState) =>
   (event: KeyboardEvent<HTMLElement>) => {
     const kind = keyed(event.nativeEvent);
     if (kind) {
@@ -941,7 +947,7 @@ export const panelKeys =
       return;
     }
     if (event.key !== "Escape" || (event.target as Element).closest('[role="menu"],[role="dialog"]')) return;
-    if (!event.shiftKey && chat.busy) void verb("agent/cancel", { session });
+    if (!event.shiftKey && chat.busy) void stop();
     else return;
     event.preventDefault();
   };

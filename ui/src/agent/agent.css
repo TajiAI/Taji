@@ -242,6 +242,10 @@
 .cp-steer{margin:0 0 var(--sp-4);color:var(--ink-2);font-size:var(--fs-dense);text-align:right}
 .cp-steered{display:flex;flex-direction:column;align-items:flex-end;margin:var(--sp-8) 0 var(--sp-8) 72px}
 .cp-steered-q{margin:0;padding:var(--sp-8) var(--sp-16);border-radius:var(--composer-radius);background:var(--surface-2);color:var(--ink);overflow-wrap:anywhere}
+.cp-welcome .cp-steered{align-self:stretch;margin:0 0 var(--sp-8) 72px}
+.cp-welcome .cp-steered-q{border-radius:var(--r-composer)}
+/* A question sent and not on the stream yet: its words muted until the kernel has them */
+.cp-steered[data-pending] .cp-steered-q{color:var(--ink-2)}
 /* A turn's subagents, a line over the kit's task cards; a card's "always" and what it grants */
 .cp-agents{display:flex;flex-direction:column;gap:var(--sp-4);margin:var(--sp-8) 0}
 .cp-agents-head{margin:0;color:var(--ink-2);font-size:var(--fs-dense)}

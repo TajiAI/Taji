@@ -40,6 +40,7 @@ import { BidiNote, showBidi } from "@taji/kit/ui/bidi";
 import Card from "@taji/kit/ui/Card";
 import { tipKeys, useKeymap } from "@taji/kit/shell/keymap";
 import { Textarea } from "@/components/ui/textarea";
+import type { Work } from "@/agent/work";
 
 const ANIMATION_DURATION = 200;
 
@@ -157,11 +158,13 @@ function ToolFallbackDuration({
 
 function ToolFallbackTrigger({
   toolName,
+  work,
   status,
   className,
   ...props
 }: React.ComponentProps<typeof CollapsibleTrigger> & {
   toolName: string;
+  work?: Work | undefined;
   status?: ToolCallMessagePartStatus;
 }) {
   const statusType = status?.type ?? "complete";
@@ -180,6 +183,8 @@ function ToolFallbackTrigger({
         : statusType === "incomplete"
           ? `${isCancelled ? "Cancelled" : "Failed"} tool`
           : "Used tool";
+  // Taji: a call of Taji's says its work, "Building Gap scanner", then "Built Gap scanner".
+  const ahead = statusType === "requires-action" ? "Waiting for you: " : statusType !== "incomplete" ? "" : isCancelled ? "Stopped: " : "Failed: ";
 
   return (
     <CollapsibleTrigger
@@ -207,8 +212,17 @@ function ToolFallbackTrigger({
           isRunning && "tw:shimmer tw:motion-reduce:animate-none",
         )}
       >
-        {label}: <b>{name}</b>
-        {server && <span data-slot="tool-fallback-trigger-server">{server}</span>}
+        {work ? (
+          <>
+            {ahead}
+            <b>{statusType === "complete" ? work.done : work.now}</b>
+          </>
+        ) : (
+          <>
+            {label}: <b>{name}</b>
+            {server && <span data-slot="tool-fallback-trigger-server">{server}</span>}
+          </>
+        )}
       </span>
       <ToolFallbackDuration />
       <ChevronDownIcon
@@ -1163,8 +1177,12 @@ function ToolFallbackApprovalImpl({
 }
 
 // `argsView` (Taji's addition) draws the input in place of its JSON: a shell call's command line.
+/** Taji: `argsView` in place of the input as sent, `work` in place of the tool's name. */
+type ToolFallbackProps = ToolCallMessagePartProps & { argsView?: React.ReactNode; work?: Work | undefined };
+
 const ToolFallbackImpl = ({
   toolName,
+  work,
   argsText,
   argsView,
   result,
@@ -1174,7 +1192,7 @@ const ToolFallbackImpl = ({
   interrupt,
   approval,
   respondToApproval,
-}: ToolCallMessagePartProps & { argsView?: React.ReactNode }) => {
+}: ToolFallbackProps) => {
   const isCancelled =
     status?.type === "incomplete" && status.reason === "cancelled";
   const isRequiresAction = status?.type === "requires-action";
@@ -1217,7 +1235,7 @@ const ToolFallbackImpl = ({
 
   return (
     <ToolFallbackRoot open={open} onOpenChange={setOpen}>
-      <ToolFallbackTrigger toolName={toolName} status={status} />
+      <ToolFallbackTrigger toolName={toolName} work={work} status={status} />
       <ToolFallbackContent>
         <ToolFallbackError status={status} />
         {argsView ? (
@@ -1266,7 +1284,7 @@ const ToolFallbackImpl = ({
 
 const ToolFallback = memo(
   ToolFallbackImpl,
-) as unknown as React.ComponentType<ToolCallMessagePartProps & { argsView?: React.ReactNode }> & {
+) as unknown as React.ComponentType<ToolFallbackProps> & {
   Root: typeof ToolFallbackRoot;
   Trigger: typeof ToolFallbackTrigger;
   Content: typeof ToolFallbackContent;
