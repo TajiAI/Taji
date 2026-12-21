@@ -809,8 +809,8 @@ impl Frames {
         }
     }
 
-    /// What was kept, then `turn`'s frame, and the frames after them, with
-    /// none lost or repeated between them: one lock covers all three.
+    /// What was kept, then `turn`'s frame and `replayed`, and the frames after
+    /// them, with none lost or repeated between them: one lock covers all.
     fn subscribe(
         &self,
         turn: impl FnOnce() -> Value,
@@ -818,6 +818,7 @@ impl Frames {
         let kept = self.kept.lock().expect("kept lock");
         let mut frames = kept.clone();
         frames.push(sse("turn", &turn()));
+        frames.push(sse("replayed", &json!({})));
         (frames, self.tx.subscribe())
     }
 }
@@ -3970,7 +3971,8 @@ impl Agent {
 
     /// A chat open on the running adapter: its frames, every one kept so far,
     /// then `turn` `{busy, done}` (whether a turn runs, and the last one's
-    /// `PromptResponse`), then each as it comes; `None` for any other session.
+    /// `PromptResponse`) and `replayed`, then each as it comes; `None` for any
+    /// other session.
     #[must_use]
     pub fn frames(&self, session: &str) -> Option<(Vec<String>, broadcast::Receiver<String>)> {
         let (_, chat) = self.open(session)?;
@@ -12465,7 +12467,7 @@ read l; echo '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode","c
         );
         assert_eq!(session, "old");
         let (kept, _) = agent.frames("old").unwrap();
-        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(kept.len(), 3, "{kept:?}");
         assert!(kept[0].contains("user_message_chunk"), "{kept:?}");
     }
 
@@ -12723,7 +12725,8 @@ esac; done"#,
                 "event: prompt",
                 "event: update",
                 "event: done",
-                "event: turn"
+                "event: turn",
+                "event: replayed"
             ]
         );
         assert!(

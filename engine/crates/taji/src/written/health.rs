@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
 use serde::Serialize;
+use taji_brokerage::ProviderId;
 use taji_host::process::clip;
 use taji_host::registry::Fail;
 use taji_host::sidecar::Sidecars;
@@ -584,11 +585,12 @@ impl Installed {
     }
 
     /// Written plugin `id`'s version seated, as its panes read it; `None`
-    /// for an id no written record holds, or none seated.
+    /// for an id no written record holds, or none seated. `linked` is the
+    /// device's links, as the kernel holds them.
     #[must_use]
-    pub fn seated_version(&self, id: &str) -> Option<Seated> {
+    pub fn seated_version(&self, id: &str, linked: &[ProviderId]) -> Option<Seated> {
         let n = lock(&self.records).get(id)?.written.as_ref()?.seated?;
-        let state = self.health(id, Scope::Agent).ok()?.state;
+        let state = self.health_over(id, Scope::Agent, linked).ok()?.state;
         let all = lock(&self.health.0);
         let kept = all.get(id).filter(|_| state != HealthState::Off);
         Some(Seated {
@@ -606,6 +608,15 @@ impl Installed {
     /// # Errors
     /// 404 `not_found` for an id no plugin Taji runs holds.
     pub fn health(&self, id: &str, scope: Scope) -> Result<PluginHealth, Reply> {
+        self.health_over(id, scope, &crate::entitlements::link::data_linked())
+    }
+
+    fn health_over(
+        &self,
+        id: &str,
+        scope: Scope,
+        linked: &[ProviderId],
+    ) -> Result<PluginHealth, Reply> {
         let record = lock(&self.records).get(id).cloned();
         let manifest = (self.registry.manifests().into_iter()).find(|m| m.id == id);
         if record.is_none() && manifest.is_none() {
@@ -626,13 +637,7 @@ impl Installed {
             match (process.as_ref().map(Process::phase), &manifest) {
                 (Some(Phase::Off(_) | Phase::Exited), _) | (_, None) => HealthState::Fault,
                 (None, Some(m)) if m.process.is_some() => HealthState::Fault,
-                (_, Some(m))
-                    if crate::plugin::readiness::unlinked(
-                        m,
-                        &crate::entitlements::link::data_linked(),
-                    )
-                    .is_some() =>
-                {
+                (_, Some(m)) if crate::plugin::readiness::unlinked(m, linked).is_some() => {
                     HealthState::Waiting
                 }
                 (Some(Phase::Idle), _) => HealthState::Starting,
@@ -1063,7 +1068,7 @@ p.run();
         };
         let seated = rig
             .installed
-            .seated_version("mine")
+            .seated_version("mine", &crate::entitlements::link::data_linked())
             .expect("a written plugin");
         let words = (symbols.into_iter())
             .map(|symbols| ("symbols".to_owned(), symbols.to_owned()))

@@ -6829,7 +6829,8 @@ mod tests {
         };
         assert_eq!(heard(4, 2), ["prompt", "update", "done", "turn"], "kept");
         turn(&agent, &session, "two");
-        assert_eq!(heard(3, 6), ["prompt", "update", "done"], "live");
+        assert_eq!(heard(1, 6), ["replayed"], "the end of what was kept");
+        assert_eq!(heard(3, 7), ["prompt", "update", "done"], "live");
     }
 
     /// A chat client's frames are closed: a member they do not declare, or a
@@ -6949,13 +6950,13 @@ mod tests {
                 .to_string(),
         ];
         chat_says(&mut socket, &ask);
-        // The second subscription ends at its `turn`.
-        while heard.last().map(String::as_str) != Some("turn") {
+        // The second subscription's replay ends at its `replayed`.
+        while heard.last().map(String::as_str) != Some("replayed") {
             let header = chat_next(&mut socket);
             assert_eq!(header["id"], "c1");
             heard.push(header["event"].as_str().unwrap().to_string());
         }
-        // A third subscription, asked after, is heard through its own `turn`: no frame of the first came meanwhile.
+        // A third subscription, asked after, is heard through its own `replayed`: no frame of the first came meanwhile.
         chat_says(
             &mut socket,
             &json!({ "type": "subscribe", "id": "c2", "agent": session }),
@@ -6963,13 +6964,13 @@ mod tests {
         loop {
             let header = chat_next(&mut socket);
             assert_eq!(header["id"], "c2", "{header}");
-            if header["event"] == "turn" {
+            if header["event"] == "replayed" {
                 break;
             }
         }
         assert!(heard.len() < 2 * kept, "{} of {kept} kept", heard.len());
-        assert_eq!(heard.iter().filter(|event| *event == "turn").count(), 1);
-        assert_eq!(heard.last().map(String::as_str), Some("turn"));
+        let replayed = heard.iter().filter(|event| *event == "replayed");
+        assert_eq!(replayed.count(), 1);
     }
 
     // `/ws/market`'s readers: every frame a test sends or hears is held to the contract.

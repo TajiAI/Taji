@@ -2860,6 +2860,14 @@ impl App {
         )
     }
 
+    /// The data providers this device links, off `link`'s memo while it holds.
+    fn data_linked(&self) -> Vec<taji_brokerage::ProviderId> {
+        match &*self.link_memo.borrow() {
+            Some(skeleton) => skeleton.data_linked().to_vec(),
+            None => crate::entitlements::link::data_linked(),
+        }
+    }
+
     /// [`Self::linked`] with where its time went: the skeleton's families when
     /// this read filled it, the overlay's otherwise.
     fn linked_timed(&self) -> (serde_json::Value, crate::entitlements::link::LinkedTiming) {
@@ -5862,23 +5870,19 @@ impl App {
             UserEvent::Wire { request, .. } => Some(request.path.as_str()),
             _ => None,
         };
-        self.loop_watch
-            .enter(event_kind(&event), path, Instant::now());
+        let kind = event_kind(&event);
+        let started = Instant::now();
+        self.loop_watch.enter(kind, path, started);
         // At the default log the timing lines take nothing more per event.
         if !telemetry::timing_on() {
             self.handle_event(event);
-            self.loop_watch.leave();
+            self.loop_watch.leave(Instant::now());
             return;
         }
-        let kind = event_kind(&event);
-        let path = match &event {
-            UserEvent::Wire { request, .. } => Some(request.path.clone()),
-            _ => None,
-        };
+        let path = path.map(str::to_string);
         let held = self.held.waiting();
-        let started = Instant::now();
         self.handle_event(event);
-        self.loop_watch.leave();
+        self.loop_watch.leave(Instant::now());
         let spent = started.elapsed();
         if spent <= telemetry::frame() {
             return;
@@ -6522,13 +6526,14 @@ impl App {
         // Bounded so a burst cannot starve `turn()`; leftovers wake the next
         // `recv_timeout` at once.
         for event in events.try_iter().take(BACKGROUND_BURST) {
-            handled += 1;
             self.user_event(event);
+            handled += 1 + self.serve_users(USER_BURST);
         }
         let turned = Instant::now();
-        self.loop_watch.enter("turn", None, turned);
         self.turn();
-        self.loop_watch.leave();
+        for line in self.loop_watch.held(Instant::now()) {
+            log::warn!("{line}");
+        }
         if telemetry::timing_on() {
             log::debug!(
                 target: telemetry::TIMING,
@@ -6902,7 +6907,7 @@ impl App {
         while let Some(msg) = self.backlog.pop_front() {
             let (kind, history) = (message_kind(&msg), is_history(&msg));
             let at = Instant::now();
-            self.apply_message(msg);
+            self.step(kind, |app| app.apply_message(msg));
             timing.drained(kind, at.elapsed());
             n += 1;
             if slice_ends(history, n, slice.elapsed()) {
@@ -7046,6 +7051,14 @@ impl App {
         text
     }
 
+    /// `run`, one step of a turn, named `name` to the loop's watch.
+    fn step<R>(&mut self, name: &'static str, run: impl FnOnce(&mut Self) -> R) -> R {
+        self.loop_watch.enter(name, None, Instant::now());
+        let ran = run(self);
+        self.loop_watch.leave(Instant::now());
+        ran
+    }
+
     /// What the pipeline sent since the last intake onto `backlog`, a forming
     /// bar over its own last forming tick ([`data::conflate_into`]).
     fn intake(&mut self, timing: &mut telemetry::TurnTiming) {
@@ -7083,14 +7096,11 @@ impl App {
         // There is no frame to run the observation reconcilers: a turn that
         // emptied the backlog runs them, else one a frame, never one a slice.
         if self.backlog.is_empty() || self.last_reconcile.elapsed() >= telemetry::FRAME {
+            self.serve_users(USER_BURST);
             self.last_reconcile = Instant::now();
             self.reconcile_observations();
-            let at = telemetry::timing_on().then(Instant::now);
-            self.push_indicators();
-            self.reconciled("push_indicators", at);
-            let at = telemetry::timing_on().then(Instant::now);
-            self.requote_drafts();
-            self.reconciled("requote_drafts", at);
+            self.reconcile("push_indicators", Self::push_indicators);
+            self.reconcile("requote_drafts", Self::requote_drafts);
             timing.reconcile_ms = self.last_reconcile.elapsed().as_secs_f64() * 1000.0;
         }
 
@@ -7099,54 +7109,72 @@ impl App {
         let now = Instant::now();
         if crate::persist_capture::is_poll_due(self.last_poll, now) {
             self.last_poll = now;
-            let due = self.previews.due(now);
-            let _ = self.revert_previews(due);
-            self.sweep_answers();
-            self.keep_current();
-            self.poll_watches();
-            self.poll_trades_as();
-            if let Some(sweep) = self.sweep_written(taji_types::clock::system_now()) {
-                self.tokio_handle.spawn_blocking(move || sweep.run());
-            }
-            let state = taji_persist::state_dir();
-            let off = crate::wire::settings::recorder_off(&state);
-            let tape = crate::wire::settings::tape(&state);
-            self.recorder.poll(
-                taji_types::clock::now(),
-                off,
-                &tape,
-                || {
-                    crate::recorder::Ask::of(
-                        self.desks.all(),
-                        self.trading.models(),
-                        self.plugins.recorded(),
-                        &self.plugins.enabled_manifests(),
-                        off,
-                        tape.clone(),
-                        |desk, id| {
-                            let dir = self.native.desk_dir(desk)?;
-                            crate::study::runs::spec(&dir, id)
-                        },
-                    )
-                },
-                &(self.trading.plane() as std::sync::Arc<dyn taji_trading::hub::HistoryPlane>),
-                &taji_trading::hub::store::Store::open(),
-                &self.tokio_handle,
-            );
-            self.rebind_stale_series();
+            self.serve_users(USER_BURST);
+            self.step("previews", |app| {
+                let due = app.previews.due(now);
+                let _ = app.revert_previews(due);
+            });
+            self.step("sweep_answers", Self::sweep_answers);
+            self.step("keep_current", Self::keep_current);
+            self.step("watches", Self::poll_watches);
+            self.step("trades_as", Self::poll_trades_as);
+            self.step("sweep_written", |app| {
+                if let Some(sweep) = app.sweep_written(taji_types::clock::system_now()) {
+                    app.tokio_handle.spawn_blocking(move || sweep.run());
+                }
+            });
+            self.step("recorder", Self::poll_recorder);
+            self.step("stale_series", Self::rebind_stale_series);
             timing.poll_ms = now.elapsed().as_secs_f64() * 1000.0;
         }
+        self.serve_users(USER_BURST);
         // Capture-compare-write: capture the live stack + globals on this
         // (main) thread, compare against what was last written, write only
         // what changed. Idle ⇒ zero writes.
         let at = Instant::now();
-        if self.persist_step(now) {
+        if self.step("persist", |app| app.persist_step(now)) {
             timing.persist_ms = at.elapsed().as_secs_f64() * 1000.0;
         }
 
-        // Deep-history prefetch trigger ([`older_wanted`]), one ask in flight at
-        // most (a chart's reach and scroll-back chunks are never read twice).
         let prefetch = Instant::now();
+        self.step("prefetch", Self::prefetch_older);
+        timing.prefetch_ms = prefetch.elapsed().as_secs_f64() * 1000.0;
+        timing.turn_ms = started.elapsed().as_secs_f64() * 1000.0;
+        timing.log(&mut self.over_budget_turns);
+    }
+
+    /// The recorder's own look at what to record ([`crate::recorder::Recorder::poll`]).
+    fn poll_recorder(&mut self) {
+        let state = taji_persist::state_dir();
+        let off = crate::wire::settings::recorder_off(&state);
+        let tape = crate::wire::settings::tape(&state);
+        self.recorder.poll(
+            taji_types::clock::now(),
+            off,
+            &tape,
+            || {
+                crate::recorder::Ask::of(
+                    self.desks.all(),
+                    self.trading.models(),
+                    self.plugins.recorded(),
+                    &self.plugins.enabled_manifests(),
+                    off,
+                    tape.clone(),
+                    |desk, id| {
+                        let dir = self.native.desk_dir(desk)?;
+                        crate::study::runs::spec(&dir, id)
+                    },
+                )
+            },
+            &(self.trading.plane() as std::sync::Arc<dyn taji_trading::hub::HistoryPlane>),
+            &taji_trading::hub::store::Store::open(),
+            &self.tokio_handle,
+        );
+    }
+
+    /// Deep-history prefetch trigger ([`older_wanted`]), one ask in flight at
+    /// most (a chart's reach and scroll-back chunks are never read twice).
+    fn prefetch_older(&mut self) {
         if !self.scrolling()
             && let Some((key, asker, count, seen)) = self.older_ask()
         {
@@ -7156,9 +7184,6 @@ impl App {
             self.deep_history_started_at = Some(telemetry::ManualSpanTimer::start());
             log::debug!(target: "crate::deep_history", "triggered {count} bars of {key:?}");
         }
-        timing.prefetch_ms = prefetch.elapsed().as_secs_f64() * 1000.0;
-        timing.turn_ms = started.elapsed().as_secs_f64() * 1000.0;
-        timing.log(&mut self.over_budget_turns);
     }
 
     /// The first active-Desk chart wanting older history ([`Self::older_read`]).
@@ -7243,11 +7268,14 @@ impl App {
     fn stop(&mut self) {
         log::info!("persist: app exiting — final flush");
         self.persist_quit_flush();
+        crate::behind::flush();
         self.record_snapshot();
         let parking = self.trading.quit(&self.tokio_handle);
         self.tokio_handle.block_on(parking.wait());
         self.tokio_handle.block_on(self.trading.stop_children());
         self.tokio_handle.block_on(self.plugins.stop());
+        // What the wire set while the rest stopped.
+        crate::behind::flush();
     }
 }
 
@@ -7260,15 +7288,12 @@ impl App {
         // Size every Desk's layout to the headless viewport. Idempotent on no-change,
         // so this pass costs nothing once every Desk's layout is sized — and a
         // Desk born later is sized on the next one.
-        let at = telemetry::timing_on().then(Instant::now);
-        let _ = self
-            .desks
-            .on_window_resized(crate::boot::headless_viewport());
-        self.reconciled("resize", at);
-        let at = telemetry::timing_on().then(Instant::now);
-        let setup = self.refresh_headless_indicators();
-        if self.reconciled("indicators", at)
-            && let Some(setup) = setup
+        self.reconcile("resize", |app| {
+            let _ = app
+                .desks
+                .on_window_resized(crate::boot::headless_viewport());
+        });
+        if let (Some(setup), true) = self.reconcile("indicators", Self::refresh_headless_indicators)
         {
             telemetry::timing_line(&format!(
                 "reconcile indicators split setup:{:.2},{}",
@@ -7279,20 +7304,27 @@ impl App {
         // The model owns no feed: this is the app handing it the same last-bar
         // close the ticket reads as spot, once per pass, for every pane the
         // active Desk shows.
-        let at = telemetry::timing_on().then(Instant::now);
-        self.mark_panes();
-        self.reconciled("mark_panes", at);
+        self.reconcile("mark_panes", |app| app.mark_panes());
 
         // The receipt's linger is the one thing on the chart that expires on a
         // clock. `TradingState::rebuild` is what takes the chip off, so ask for
         // one the pass its two seconds are up.
+        self.reconcile("echo", |app| {
+            if app.trading.expire_echo()
+                && let Some((_, symbol, _)) = app.trading_target(None)
+            {
+                app.rebuild_trading_objects(&symbol);
+            }
+        });
+    }
+
+    /// The reconciler `name` run as a [`Self::step`]: what it answered, and
+    /// whether it wrote a line ([`Self::reconciled`]).
+    fn reconcile<R>(&mut self, name: &'static str, run: impl FnOnce(&mut Self) -> R) -> (R, bool) {
         let at = telemetry::timing_on().then(Instant::now);
-        if self.trading.expire_echo()
-            && let Some((_, symbol, _)) = self.trading_target(None)
-        {
-            self.rebuild_trading_objects(&symbol);
-        }
-        self.reconciled("echo", at);
+        let ran = self.step(name, run);
+        let wrote = self.reconciled(name, at);
+        (ran, wrote)
     }
 
     /// `name`'s [`telemetry::TIMING`] line when the reconciler begun `at`
@@ -7784,6 +7816,7 @@ impl App {
         self.desks.add(desk);
         if let Some(path) = &path {
             self.native.desk_made(id, path.clone());
+            let _ = self.studies.shelf(path);
             self.make_records(&[id]);
         }
         self.desk_moved(&taji_plugin::DeskMove::Made(id.to_string()));
@@ -8056,6 +8089,11 @@ impl App {
                 return;
             }
         }
+        let active = self.desks.active_id();
+        let mut shelved: Vec<DeskId> = self.desks.all().iter().map(|desk| desk.id).collect();
+        shelved.sort_by_key(|id| Some(*id) != active);
+        let dirs = shelved.iter().filter_map(|id| self.native.desk_dir(*id));
+        self.studies.shelve(dirs.collect());
         let restored: Vec<String> = (self.desks.all().iter())
             .map(|desk| desk.id.to_string())
             .collect();
@@ -8400,6 +8438,13 @@ impl App {
         })
     }
 
+    /// What `desk`'s stored studies and tables say, as the runs hold it.
+    fn shelf(&self, desk: DeskId) -> std::sync::Arc<crate::study::shelf::Shelf> {
+        (self.native.desk_dir(desk))
+            .map(|dir| self.studies.shelf(&dir))
+            .unwrap_or_default()
+    }
+
     /// The Desk's directory, made now if it has none yet. `None` when there is
     /// no desks directory (`TAJI_STATELESS=1`, a snapshot boot), the list does
     /// not hold `id`, or the directory could not be made (logged).
@@ -8412,6 +8457,7 @@ impl App {
         match crate::desks_dir::create(root, desk) {
             Ok(path) => {
                 self.native.desk_made(id, path.clone());
+                let _ = self.studies.shelf(&path);
                 self.make_records(&[id]);
                 Some(path)
             }
@@ -8454,6 +8500,7 @@ impl App {
             .desk_deleted(&id.to_string(), &self.tokio_handle);
         if let Some(path) = self.native.desk_deleted(id) {
             crate::desks_dir::remove(&path);
+            self.studies.unshelve(&path);
             crate::plugin::records::sweep(&self.installed.host.state, &id.to_string());
             self.frame_busy();
             log::debug!("persist: removed desk {id} at {}", path.display());
@@ -8505,7 +8552,7 @@ impl App {
                 .lap(clock, Stage::TradingObjects)
                 .with_data(
                     taji_trading::hub::store::Store::new(self.dataset_cache()),
-                    crate::data::budget::device_at(&taji_persist::state_dir()),
+                    Some(taji_persist::state_dir()),
                 )
                 .lap(clock, Stage::Data)
                 .with_series(self.series.get(&id).map_or(&[], Vec::as_slice))
@@ -9532,20 +9579,21 @@ impl App {
                 Ok(crate::wire::to_wire(crate::recipe::of(
                     held,
                     dir.as_deref(),
+                    &self.shelf(desk),
                 )))
             }
             AppVerb::PaneStates { desk } => {
                 let held = (self.desks.all().iter())
                     .find(|row| row.id == desk)
                     .ok_or_else(|| no_desk(desk))?;
-                let world = crate::plugin::readiness::World::now(&self.plugins);
+                let linked = self.data_linked();
+                let world = crate::plugin::readiness::World::over(&self.plugins, &linked);
                 let ground = self.recipe_ground(&world);
-                let dir = self.native.desk_dir(desk);
                 Ok(crate::wire::to_wire(crate::recipe::pane_states(
                     held,
-                    dir.as_deref(),
+                    &self.shelf(desk),
                     &ground,
-                    &|id| self.installed.seated_version(id),
+                    &|id| self.installed.seated_version(id, &linked),
                 )))
             }
             AppVerb::StudyRead { desk, id } => {
@@ -14302,31 +14350,102 @@ mod lane_tests {
         assert!(rig.app.backlog.is_empty());
     }
 
-    /// A read past a pass's user burst, its marker taken by the first pass,
-    /// is served by the next one at once.
+    /// A read whose marker an earlier pass took is served by the next one at
+    /// once.
     #[test]
-    fn a_read_past_the_user_burst_is_served_without_a_sleep() {
+    fn a_read_with_its_marker_taken_is_served_without_a_sleep() {
         let mut rig = seated(7);
-        let answers: Vec<_> = (0..=USER_BURST)
-            .map(|_| {
-                let (reply, answer) = mpsc::sync_channel(1);
-                rig.app
-                    .wake
-                    .send_event(UserEvent::Wire {
-                        request: read_ui(),
-                        reply,
-                    })
-                    .expect("the loop");
-                answer
-            })
-            .collect();
-        assert!(rig.app.pass(&rig.events).is_none());
-        assert!(rig.app.users_pending(), "one read is left past the burst");
+        let answer = post_read(&rig);
+        assert!(matches!(rig.events.try_recv(), Ok(UserEvent::Asked)));
         assert_eq!(rig.app.wait(), Duration::ZERO);
         assert!(rig.app.pass(&rig.events).is_none());
-        for answer in answers {
-            assert_eq!(answer.try_recv().expect("answered").status, 200);
+        assert_eq!(answer.try_recv().expect("answered").status, 200);
+    }
+
+    /// Run by [`Acts`] on the loop's thread, as the background event it is.
+    struct Act(Box<dyn Fn() + Send>);
+
+    /// A plugin whose every event is an [`Act`].
+    struct Acts;
+
+    impl taji_plugin::Plugin for Acts {
+        fn manifest(&self) -> taji_plugin::Manifest {
+            taji_plugin::Manifest::parse("id = \"acts\"\nname = \"Acts\"\nversion = \"0.1.0\"\n")
         }
+        fn build(&self, _: &mut taji_plugin::Build) {}
+        fn on_event(&self, event: &dyn std::any::Any, _: &mut taji_plugin::Emit) {
+            (event.downcast_ref::<Act>().expect("an act").0)();
+        }
+    }
+
+    /// A click posted while a background event runs is answered before the
+    /// next one, not after the burst.
+    #[test]
+    fn a_click_mid_burst_is_answered_before_the_next_background_event() {
+        let mut rig = seated(7);
+        rig.plug(vec![std::sync::Arc::new(Acts)]);
+        let acts = crate::plugin::tests::slot(&rig.app.plugins, "acts");
+        let act = |run: Box<dyn Fn() + Send>| {
+            let event = crate::plugin::Event(Box::new(Act(run)));
+            (rig.app.wake)
+                .send_event(UserEvent::Plugin(acts, event))
+                .expect("the loop");
+        };
+        let (wake, (reply, answer)) = (rig.app.wake.clone(), mpsc::sync_channel(1));
+        let (seen, order) = mpsc::channel();
+        act(Box::new(|| {}));
+        act(Box::new(move || {
+            let (request, reply) = (read_ui(), reply.clone());
+            wake.send_event(UserEvent::Wire { request, reply })
+                .expect("the loop");
+        }));
+        act(Box::new(move || {
+            seen.send(answer.try_recv().map(|reply| reply.status))
+                .expect("heard");
+        }));
+        assert!(rig.app.pass(&rig.events).is_none());
+        assert_eq!(order.try_recv(), Ok(Ok(200)));
+    }
+
+    /// A turn serves a burst of clicks before each of its reconcile, its poll
+    /// and its persist.
+    #[test]
+    fn a_turn_serves_clicks_before_its_reconcile_its_poll_and_its_persist() {
+        let mut rig = seated(7);
+        let answers: Vec<_> = (0..3 * USER_BURST).map(|_| post_read(&rig)).collect();
+        rig.app.last_poll = Instant::now()
+            .checked_sub(crate::persist_capture::POLL_INTERVAL)
+            .expect("a clock past the interval");
+        rig.app.turn();
+        let answered = answers.iter().filter(|a| a.try_recv().is_ok()).count();
+        assert_eq!(answered, 3 * USER_BURST);
+    }
+
+    /// At the default log level a pass writes a line for the event and for
+    /// each step of its turn that held the loop, by name.
+    #[test]
+    fn a_pass_names_the_event_and_the_poll_step_that_held_the_loop() {
+        crate::logged();
+        let mut rig = seated(7);
+        let path = format!("/read/held-{}", std::process::id());
+        let (reply, _answer) = mpsc::sync_channel(1);
+        let request = crate::wire::Request {
+            path: format!("{path}?q=1"),
+            ..read_ui()
+        };
+        (rig.app.wake)
+            .send_event(UserEvent::Wire { request, reply })
+            .expect("the loop");
+        rig.app.last_poll = Instant::now()
+            .checked_sub(crate::persist_capture::POLL_INTERVAL)
+            .expect("a clock past the interval");
+        assert!(!telemetry::timing_on(), "the default level");
+        // Any step is a hold over a zero threshold.
+        telemetry::set_hold(Some(Duration::ZERO));
+        assert!(rig.app.pass(&rig.events).is_none());
+        telemetry::set_hold(None);
+        assert!(heard(&format!(" ms by Wire {path}, the worst of 1")));
+        assert!(heard(" ms by recorder, the worst of "));
     }
 
     /// A drain past its budget carries the rest, and the turns after take it.
@@ -14713,6 +14832,7 @@ mod lane_tests {
         rig.app.desks.get_mut(first).expect("the desk").name = Some("renamed".into());
         rig.app.persist_quit_flush();
         assert_eq!(rig.app.last_persisted_desks.len(), 3);
+        crate::behind::flush();
         let path = rig.app.native.desk_dir(first).expect("its directory");
         assert!(path.starts_with(root.path()));
         let meta = std::fs::read_to_string(path.join("desk.json")).expect("desk.json");
@@ -15546,28 +15666,73 @@ mod lane_tests {
         );
     }
 
-    /// A refused keep is not asked again for the same value: once the write
-    /// can land, the next pass writes nothing until the value moves.
+    /// While the disk refuses the settings a keep is refused too, and not
+    /// asked again for the same value: once the write can land, what was held
+    /// lands, and the next pass keeps nothing until the value moves.
     #[test]
     fn a_refused_keep_is_not_retried_until_its_value_moves() {
         let (mut rig, _root, due) = persisting();
-        let file = rig.state.path().join("settings.json");
+        let kept = |rig: &app_fixture::Rig| {
+            let file = std::fs::read(rig.state.path().join("settings.json")).ok()?;
+            let map: serde_json::Value = serde_json::from_slice(&file).expect("JSON");
+            Some(map["ui.display_tz"].as_str().expect("a zone").to_string())
+        };
+        let zone = |name| jiff::tz::TimeZone::get(name).unwrap();
         let blocker = rig.state.path().join("settings.json.tmp");
         std::fs::create_dir(&blocker).expect("a directory where the write's temp file goes");
+        rig.app.display_tz = zone("Asia/Tokyo");
         assert!(rig.app.persist_step(due));
-        assert!(!file.exists(), "the write was refused");
-        std::fs::remove_dir(&blocker).expect("the blocker goes");
+        crate::behind::flush();
+        assert_eq!(kept(&rig), None, "the write was refused");
+        rig.app.display_tz = zone("Europe/Paris");
         let mut next = due + crate::persist_capture::PERSIST_INTERVAL;
         assert!(rig.app.persist_step(next));
-        assert!(!file.exists(), "the refused values are not asked again");
-        rig.app.display_tz = jiff::tz::TimeZone::get("Europe/London").unwrap();
+        std::fs::remove_dir(&blocker).expect("the blocker goes");
+        crate::behind::flush();
         next += crate::persist_capture::PERSIST_INTERVAL;
         assert!(rig.app.persist_step(next));
-        let kept = crate::wire::settings::Settings::load(rig.state.path());
-        assert_eq!(
-            kept.string("ui.display_tz").as_deref(),
-            Some("Europe/London")
+        crate::behind::flush();
+        assert_eq!(kept(&rig).as_deref(), Some("Asia/Tokyo"), "not asked again");
+        rig.app.display_tz = zone("Europe/London");
+        next += crate::persist_capture::PERSIST_INTERVAL;
+        assert!(rig.app.persist_step(next));
+        crate::behind::flush();
+        assert_eq!(kept(&rig).as_deref(), Some("Europe/London"));
+    }
+
+    /// A Desk switch answers while the disk holds the settings' write, which
+    /// lands once the disk lets it, and the quit waits for it.
+    #[cfg(unix)]
+    #[test]
+    fn a_switch_answers_while_the_disk_is_stuck() {
+        use std::os::unix::ffi::OsStrExt;
+        let (mut rig, _root, _due) = persisting();
+        // Opening a pipe to write waits for a reader: a disk that takes nothing.
+        let stuck = rig.state.path().join("settings.json.tmp");
+        let name = std::ffi::CString::new(stuck.as_os_str().as_bytes()).expect("a path");
+        // SAFETY: `name` is a NUL-terminated string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (let_go, held) = mpsc::channel::<()>();
+        let disk = std::thread::spawn(move || {
+            let answered = held.recv_timeout(app_fixture::HANG).is_ok();
+            let pipe = std::fs::File::open(&stuck).expect("the pipe opens");
+            std::fs::remove_file(&stuck).expect("the pipe goes");
+            drop(pipe);
+            answered
+        });
+        let second = rig.app.desks.all()[1].id;
+        rig.app
+            .wire_verb(crate::wire::AppVerb::Switch { desk: second })
+            .expect("switched");
+        let _ = let_go.send(());
+        assert!(
+            disk.join().expect("the disk"),
+            "the switch waited for the disk"
         );
+        rig.app.stop();
+        let file = std::fs::read(rig.state.path().join("settings.json")).expect("written");
+        let map: serde_json::Value = serde_json::from_slice(&file).expect("JSON");
+        assert_eq!(map["desks.active"], second.to_string());
     }
 
     /// With no desks directory, as `TAJI_STATELESS=1` boots
@@ -18537,6 +18702,72 @@ schema = { type = "object" }
         };
         assert_eq!(chart_after(second), json!(second));
         assert_eq!(chart_after(watch), json!(second));
+    }
+
+    /// A layout read again touches no disk: with the Desk's directory and the
+    /// state dir gone, each pane's title, badge and state are as they were.
+    #[test]
+    fn a_layout_read_again_touches_no_disk() {
+        use crate::stock_panes::{CARD, TABLE};
+        let (desks, chart) = crate::tree::tests::stack_with_pane("option:SPY270115C00600000");
+        let id = desks.active_id().expect("a Desk");
+        let root = tempfile::tempdir().expect("a desks root");
+        let state = tempfile::tempdir().expect("a state dir");
+        let dir = crate::desks_dir::create(root.path(), desks.active().expect("a Desk"))
+            .expect("its directory");
+        let (table, study) = (
+            taji_types::ids::mint("table").to_string(),
+            taji_types::ids::mint("study").to_string(),
+        );
+        let spec = json!({"universe": {"list": ["equity:SIMA"]}, "columns": ["last"]});
+        let spec = serde_json::from_value(spec).expect("a table spec");
+        crate::table::plant(&dir, &table, spec, None, 0).expect("planted");
+        let events = json!({"rank": table, "top": 1, "each": "week"});
+        crate::badge::tests::stored(&dir, &study, 100, "done", events, &["2 of 3"]);
+        let vault = taji_secrets::VaultHandle::open(state.path())
+            .and_then(|vault| vault.unlock(&taji_secrets::SecretBytes::from_slice(b"a password")))
+            .expect("a vault");
+        let source = taji_secrets::ProviderId::new(taji_databento::provider().wire());
+        vault
+            .store(
+                &source.expect("an id"),
+                &taji_secrets::SecretBytes::from_slice(b"db-FAKE-0000"),
+            )
+            .expect("sealed");
+        let mut rig = app_fixture::app(desks);
+        rig.app.plugins = std::sync::Arc::new(crate::wire::fixture::composed());
+        rig.seat_link(state.path());
+        rig.app.native.desk_restored(id, dir);
+        let mut hit = |method: &str, path: String, body: Value| {
+            let reply = rig.answer(&ask(method, &path, &body));
+            let body: Value = serde_json::from_slice(&reply.body).expect("a JSON body");
+            assert_eq!(reply.status, 200, "{body}");
+            body
+        };
+        for (kind, props) in [
+            (TABLE, json!({"source": {"table": table}})),
+            (CARD, json!({"study": study})),
+        ] {
+            let body =
+                json!({"anchor_pane_id": chart, "position": "right", "kind": kind, "props": props});
+            hit("POST", format!("/verb/desk/{id}/layout/add_pane"), body);
+        }
+        let mut layout = || hit("GET", format!("/read/desk/{id}/layout"), Value::Null);
+        let read = layout();
+        let pane = |kind: &str| {
+            (read["panes"].as_array().expect("panes").iter())
+                .find(|pane| pane["kind"] == kind)
+                .unwrap_or_else(|| panic!("no {kind}: {read}"))
+        };
+        let sentence = pane("chart")["sentence"].as_str().unwrap_or_default();
+        assert!(sentence.contains("Databento"), "{sentence}");
+        assert!(pane(TABLE)["title"].is_string(), "{read}");
+        assert_eq!(pane(TABLE)["badge"]["study"], json!(study), "{read}");
+        assert!(pane(CARD)["title"].is_string(), "{read}");
+        assert_eq!(pane(CARD)["state"], "ready", "{read}");
+        root.close().expect("the Desks gone");
+        state.close().expect("the state dir gone");
+        assert_eq!(layout(), read);
     }
 
     /// `layout/set_link` groups any pane: a watchlist's reads back as its

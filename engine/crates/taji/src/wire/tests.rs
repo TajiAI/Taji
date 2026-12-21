@@ -10821,7 +10821,12 @@ fn judged_read(
         settings: None,
         now: 1_734_386_400,
     };
-    let states = super::to_wire(crate::recipe::pane_states(desk, None, &ground, seated));
+    let states = super::to_wire(crate::recipe::pane_states(
+        desk,
+        &crate::study::shelf::Shelf::default(),
+        &ground,
+        seated,
+    ));
     let tree = Tree::from_desk(desk);
     let addr = wire(
         move |request| {
@@ -11255,8 +11260,10 @@ fn heavy_the_layout_read_badges_an_indicator_card_as_the_badge_route() {
         "",
     )
     .expect("ma_src@1 written");
-    let tree =
-        Tree::from_desk(stack.active().expect("a Desk")).with_path(Some(dir.path().to_path_buf()));
+    let runs = crate::study::runs::Runs::default();
+    let tree = Tree::from_desk(stack.active().expect("a Desk"))
+        .with_path(Some(dir.path().to_path_buf()))
+        .with_studies(runs.clone());
     let addr = wire(
         move |request| {
             answer(
@@ -11306,6 +11313,8 @@ fn heavy_the_layout_read_badges_an_indicator_card_as_the_badge_route() {
         crate::badge::tests::trigger(crate::badge::tests::rsi("ma_src@1")),
         &["2 of 3"],
     );
+    // Stored by no run, so its shelf is read again.
+    runs.unshelve(dir.path());
     let (held, served) = badges();
     assert_eq!(held, served);
     assert_eq!(
@@ -12348,7 +12357,7 @@ fn app_wire(changes: &Stamper, id: Option<DeskId>) -> (SocketAddr, Arc<Mutex<Tes
                     .with_path(app.paths.get(&active).cloned())
                     .with_data(
                         Store::new(app.dir.path().join("store")),
-                        crate::data::budget::device_at(app.dir.path()),
+                        Some(app.dir.path().to_owned()),
                     )
             });
             let root = app.root();

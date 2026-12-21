@@ -10,7 +10,8 @@
 //! Warnings go to `log::warn!` under the `taji::telemetry` target.
 //!
 //! The kernel loop's per-answer and per-turn lines ([`WireTiming`],
-//! [`TurnTiming`]) go to [`TIMING`] instead.
+//! [`TurnTiming`]) go to [`TIMING`] instead; a step that holds the loop past
+//! [`HOLD`] is a line at the default log level ([`LoopWatch::held`]).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -266,8 +267,35 @@ pub const STUCK: Duration = Duration::from_secs(10);
 /// How often the watchdog looks at the step.
 const STUCK_POLL: Duration = Duration::from_secs(1);
 
-/// The kernel loop's step now (each event, each `turn()`) and since when,
-/// shared with one watchdog thread ([`LoopWatch::watch`]) that logs
+/// How long one loop step runs before the default log names it
+/// ([`LoopWatch::held`]).
+pub const HOLD: Duration = Duration::from_millis(100);
+
+/// The most often one kind of step is named for its holds.
+const HOLD_LINE: Duration = Duration::from_secs(10);
+
+/// [`HOLD`], or what a test on this thread set.
+fn hold() -> Duration {
+    #[cfg(test)]
+    if let Some(set) = TEST_HOLD.with(std::cell::Cell::get) {
+        return set;
+    }
+    HOLD
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_HOLD: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// This thread's threshold for a hold; `None` is [`HOLD`] again.
+#[cfg(test)]
+pub(crate) fn set_hold(over: Option<Duration>) {
+    TEST_HOLD.with(|h| h.set(over));
+}
+
+/// The kernel loop's step now (each event, each step of `turn()`) and since
+/// when, shared with one watchdog thread ([`LoopWatch::watch`]) that logs
 /// `loop: stuck <N> s in <kind> <path>` once per step held past [`STUCK`]:
 /// a loop that never returns writes no "held the loop" line of its own.
 #[derive(Clone, Default)]
@@ -280,6 +308,18 @@ struct LoopStep {
     path: String,
     since: Option<Instant>,
     named: bool,
+    /// Each kind that ever held the loop past [`HOLD`].
+    holds: std::collections::BTreeMap<&'static str, Holds>,
+}
+
+/// One kind's holds not yet logged, and when it last was.
+#[derive(Default)]
+struct Holds {
+    said: Option<Instant>,
+    count: usize,
+    worst: Duration,
+    /// The worst one's wire path, `""` for none.
+    path: String,
 }
 
 impl LoopWatch {
@@ -302,9 +342,46 @@ impl LoopWatch {
         step.named = false;
     }
 
-    /// The loop's step is done.
-    pub fn leave(&self) {
-        self.step().since = None;
+    /// The loop's step is done at `at`, counted when it was a hold.
+    pub fn leave(&self, at: Instant) {
+        let step = &mut *self.step();
+        let Some(since) = step.since.take() else {
+            return;
+        };
+        let took = at.saturating_duration_since(since);
+        if took < hold() {
+            return;
+        }
+        let holds = step.holds.entry(step.kind).or_default();
+        holds.count += 1;
+        if holds.count == 1 || took > holds.worst {
+            holds.worst = took;
+            holds.path.clone_from(&step.path);
+        }
+    }
+
+    /// A line for each kind with holds not yet logged, unless it had one less
+    /// than [`HOLD_LINE`] before `now`: the worst one, and how many there were.
+    pub fn held(&self, now: Instant) -> Vec<String> {
+        let mut lines = Vec::new();
+        for (kind, holds) in &mut self.step().holds {
+            let said = (holds.said).is_some_and(|at| now.duration_since(at) < HOLD_LINE);
+            if holds.count == 0 || said {
+                continue;
+            }
+            let gap = if holds.path.is_empty() { "" } else { " " };
+            lines.push(format!(
+                "loop: held {} ms by {kind}{gap}{}, the worst of {}",
+                holds.worst.as_millis(),
+                holds.path,
+                holds.count
+            ));
+            *holds = Holds {
+                said: Some(now),
+                ..Holds::default()
+            };
+        }
+        lines
     }
 
     /// The line for a step held `after` or longer at `now`, once per step;
@@ -670,15 +747,49 @@ mod tests {
         );
         assert_eq!(watch.stuck(after(60), STUCK), None);
 
-        watch.enter("turn", None, after(61));
-        watch.leave();
+        watch.enter("recorder", None, after(61));
+        watch.leave(after(62));
         assert_eq!(watch.stuck(after(600), STUCK), None);
 
-        watch.enter("turn", None, after(601));
+        watch.enter("recorder", None, after(601));
         assert_eq!(
             watch.stuck(after(611), STUCK).as_deref(),
-            Some("loop: stuck 10 s in turn")
+            Some("loop: stuck 10 s in recorder")
         );
+    }
+
+    /// A step under the threshold is never named. One over it is named at
+    /// once, and its kind then again after ten seconds at the soonest, with
+    /// how many there were since and the worst; another kind waits on no one.
+    #[test]
+    fn a_hold_is_a_line_a_kind_every_ten_seconds_with_a_count_and_the_worst() {
+        let (watch, at) = (LoopWatch::default(), Instant::now());
+        let after = |ms| at + Duration::from_millis(ms);
+        let step = |kind, path, from, took| {
+            watch.enter(kind, path, after(from));
+            watch.leave(after(from + took));
+        };
+        step("Wire", Some("/read/ui"), 0, 99);
+        assert_eq!(watch.held(after(99)), Vec::<String>::new());
+
+        step("Wire", Some("/read/data/bars?q=x"), 100, 250);
+        assert_eq!(
+            watch.held(after(350)),
+            ["loop: held 250 ms by Wire /read/data/bars, the worst of 1"]
+        );
+        step("Wire", Some("/verb/a"), 400, 100);
+        step("Wire", Some("/verb/b"), 600, 700);
+        step("recorder", None, 1_300, 150);
+        step("Wire", Some("/verb/c"), 1_500, 300);
+        assert_eq!(
+            watch.held(after(10_349)),
+            ["loop: held 150 ms by recorder, the worst of 1"]
+        );
+        assert_eq!(
+            watch.held(after(10_350)),
+            ["loop: held 700 ms by Wire /verb/b, the worst of 3"]
+        );
+        assert_eq!(watch.held(after(60_000)), Vec::<String>::new());
     }
 
     #[test]

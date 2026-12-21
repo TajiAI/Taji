@@ -218,6 +218,7 @@ impl Sweep {
     /// # Errors
     /// What could not be read.
     fn kept(&self, id: &str) -> io::Result<bool> {
+        crate::behind::flush();
         let state = &self.installed.host.state;
         for file in ["agent-proposals.json", "settings.json", "prefer.json"] {
             if names(&state.join(file), id)? {

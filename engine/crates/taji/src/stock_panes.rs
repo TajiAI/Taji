@@ -23,9 +23,9 @@ use taji_plugin::Manifest;
 use taji_types::DeskId;
 
 use crate::badge::Signal;
-use crate::desks_dir::{STUDIES, TABLES};
 use crate::plugin::readiness::{self, NeedPlan, World};
 use crate::study::runs::Kept;
+use crate::study::shelf::Shelf;
 
 /// The table's kind.
 pub const TABLE: &str = "taji.table";
@@ -1409,7 +1409,7 @@ pub fn named(desk: &Desk) -> Vec<Kept> {
 }
 
 /// What a `kind` pane holding `props` is badged on: a `taji.table` pane's
-/// stored table that `dir` holds, with its columns' signals where it reads,
+/// stored table that `shelf` holds, with its columns' signals where it reads,
 /// an indicator card's indicator as `indicator` resolves it, a table or card
 /// over a product `written` says a written plugin serves, on whichever column
 /// a study of its rows tested;
@@ -1417,26 +1417,19 @@ pub fn named(desk: &Desk) -> Vec<Kept> {
 pub fn badged(
     kind: &PaneKindRecord,
     props: &Value,
-    dir: Option<&Path>,
+    shelf: &Shelf,
     indicator: impl FnOnce(&str) -> Option<Signal>,
     written: impl FnOnce(&str) -> bool,
 ) -> Option<Signal> {
     let word = word(kind);
     match (word.as_str(), kept(kind, props)) {
-        (TABLE, Some(Kept::Table(id))) => {
-            let dir = dir?;
-            let held = (uuid::Uuid::parse_str(&id).ok())
-                .and_then(|uuid| crate::study::runs::stored(dir, uuid));
-            match held {
-                Some(table) => Some(table.signal()),
-                None => (dir.join(TABLES).join(format!("{id}.json")).is_file()).then_some(
-                    Signal::Table {
-                        id,
-                        columns: Vec::new(),
-                    },
-                ),
-            }
-        }
+        (TABLE, Some(Kept::Table(id))) => Some(match &shelf.table(&id)?.table {
+            Some(table) => table.signal(),
+            None => Signal::Table {
+                id,
+                columns: Vec::new(),
+            },
+        }),
         (CARD, _) if let Ok(CardProps::Indicator(card)) = CardProps::deserialize(props) => {
             indicator(&card.indicator)
         }
@@ -1548,66 +1541,28 @@ pub(crate) fn file<T: serde::de::DeserializeOwned>(
     serde_json::from_slice(&body).ok()
 }
 
-/// The words [`title`] takes on a desk whose directory is `dir`: a plugin
-/// product's description, else a core product's summary; a stored study's
-/// title, else, where its spec no longer reads, its symbols said so; a stored
-/// table's title. A study still running and run from no playbook, or an id
-/// that names no file of the desk's, has none.
+/// The words [`title`] takes on a desk whose studies and tables are `shelf`'s:
+/// a plugin product's description, else a core product's summary; a stored
+/// study's title ([`crate::study::shelf::Study::title`]) or table's. A study
+/// still running and run from no playbook, or an id the desk does not store,
+/// has none.
 #[must_use]
-pub fn words(named: Named<'_>, dir: Option<&Path>, manifests: &[Manifest]) -> Option<String> {
-    #[derive(Deserialize)]
-    struct Study {
-        #[serde(default)]
-        question: Option<String>,
-        #[serde(default)]
-        spec: crate::study::runs::StoredSpec,
-        card: Option<Card>,
-    }
-    #[derive(Deserialize)]
-    struct Card {
-        symbols: Vec<String>,
-        bar: String,
-        rows: Vec<Row>,
-    }
-    #[derive(Deserialize)]
-    struct Row {
-        horizon: crate::study::Horizon,
-    }
-    #[derive(Deserialize)]
-    struct Titled {
-        title: String,
-    }
+pub fn words(named: Named<'_>, shelf: &Shelf, manifests: &[Manifest]) -> Option<String> {
     match named {
         Named::Product(product) => (manifests.iter())
             .flat_map(|m| m.products.iter().map(move |p| (m, p)))
             .find(|(m, p)| product == format!("{}.{}", m.id, p.name))
             .map(|(_, p)| p.description.clone())
             .or_else(|| crate::wire::routes::product_summary(product)),
-        Named::Study(id) => {
-            let study = file::<Study>(dir, STUDIES, id)?;
-            if let Some(question) = study.question {
-                return Some(question);
-            }
-            let Ok(spec) = study.spec.0 else {
-                let symbols = study.card.map(|card| card.symbols).unwrap_or_default();
-                return Some(crate::study::card::unread_title(&symbols));
-            };
-            let card = study.card?;
-            let horizons: Vec<_> = card.rows.iter().map(|row| row.horizon).collect();
-            Some(crate::study::card::title(
-                &spec,
-                &card.symbols,
-                &card.bar,
-                &horizons,
-            ))
-        }
-        Named::Table(id) => file::<Titled>(dir, TABLES, id).map(|t| t.title),
+        Named::Study(id) => shelf.study(id)?.title.clone(),
+        Named::Table(id) => shelf.table(id)?.title.clone(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desks_dir::{STUDIES, TABLES};
     use serde_json::json;
 
     fn bad(kind: &str, props: Value) -> String {
@@ -1765,9 +1720,10 @@ mod tests {
             ("chart", Value::Null, None),
         ];
         let written = |product: &str| product == "mine.picks";
+        let shelf = Shelf::load(dir.path());
         for (word, props, want) in cases {
             assert_eq!(
-                badged(&kind(word), &props, Some(dir.path()), custom, written),
+                badged(&kind(word), &props, &shelf, custom, written),
                 want,
                 "{word} {props}"
             );
@@ -1776,7 +1732,7 @@ mod tests {
             badged(
                 &kind(CARD),
                 &json!({"indicator": "gone@1"}),
-                None,
+                &Shelf::default(),
                 |_| None,
                 |_| true
             ),
@@ -1789,7 +1745,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("a dir");
         let kind = PaneKindRecord::Plugin(TABLE.to_owned());
         let props = json!({"source": {"product": "mine.ranks"}});
-        let signal = badged(&kind, &props, Some(dir.path()), |_| None, |_| true).expect("badged");
+        let signal =
+            badged(&kind, &props, &Shelf::load(dir.path()), |_| None, |_| true).expect("badged");
         let read = || crate::badge::badge(&crate::study::runs::studies(dir.path()), &signal);
         assert_eq!(read().text, crate::badge::UNTESTED);
         let events = json!({"product": "mine.ranks", "where": {"rank": {"below": 4}},
@@ -1833,7 +1790,8 @@ mod tests {
         );
         let kind = PaneKindRecord::Plugin(TABLE.to_owned());
         let props = json!({"source": {"table": id}});
-        let signal = badged(&kind, &props, Some(dir.path()), |_| None, |_| false).expect("badged");
+        let signal =
+            badged(&kind, &props, &Shelf::load(dir.path()), |_| None, |_| false).expect("badged");
         let read = || crate::badge::badge(&crate::study::runs::studies(dir.path()), &signal);
         assert_eq!(read().text, crate::badge::UNTESTED);
         let events = json!({"product": "mine.score", "where": {"score": {"above": 90}},
@@ -2564,7 +2522,8 @@ mod tests {
             .expect("written");
         }
         let manifests = [crate::sessions::Sessions.manifest()];
-        let words = |named| words(named, Some(dir.path()), &manifests);
+        let shelf = Shelf::load(dir.path());
+        let words = |named| words(named, &shelf, &manifests);
         assert!(
             words(Named::Product("taji.sessions"))
                 .is_some_and(|d| d.starts_with("Each regular session's opening gap"))

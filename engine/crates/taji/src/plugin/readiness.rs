@@ -170,8 +170,13 @@ impl World {
     /// products of those written.
     #[must_use]
     pub fn now(registry: &super::Registry) -> Self {
-        let linked = crate::entitlements::link::data_linked();
-        let on = crate::entitlements::link::data_providers();
+        Self::over(registry, &crate::entitlements::link::data_linked())
+    }
+
+    /// [`Self::now`] with `linked` the device's links, as the kernel holds them.
+    #[must_use]
+    pub fn over(registry: &super::Registry, linked: &[ProviderId]) -> Self {
+        let off = crate::wire::settings::data_off(&taji_persist::state_dir());
         let manifests = registry.manifests();
         let servers = (taji_trading::hub::capped().into_iter())
             .map(|(p, _)| Server {
@@ -184,7 +189,7 @@ impl World {
                 unclassed: products::unclassed(p),
                 metered: products::metered(p),
                 linked: linked.contains(&p),
-                on: on.contains(&p),
+                on: linked.contains(&p) && !off.contains(&p),
             })
             .collect();
         let plugins = registry.enabled_manifests();
@@ -197,7 +202,7 @@ impl World {
                     reach: crate::badge::reach(&name, &hosts, &added),
                     checking: registry.checks(&m.id).map(|n| format!("{}@{n}", m.id)),
                     name,
-                    unlinked: unlinked(m, &linked),
+                    unlinked: unlinked(m, linked),
                 })
             })
             .collect();

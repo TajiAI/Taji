@@ -1227,10 +1227,10 @@ pub struct Tree {
     /// The display timezone the watches' schedules are read in, seated by
     /// [`Self::with_zone`].
     zone: String,
-    /// The dataset cache the Desk's spend is summed over, and the device's
-    /// default data budget; seated by [`Self::with_data`].
+    /// The dataset cache the Desk's spend is summed over, and the state dir
+    /// whose data budget the summary alone reads; seated by [`Self::with_data`].
     store: Option<Store>,
-    device_budget: Option<Decimal>,
+    budget_under: Option<PathBuf>,
     /// `(undo, redo)`: whether the Desk's next `chart/undo` and `chart/redo`
     /// act, seated by [`Self::with_undo`]; both false off the active Desk.
     undo: (bool, bool),
@@ -1268,7 +1268,7 @@ impl Tree {
             // The kernel's default display timezone, until [`Self::with_zone`].
             zone: "America/New_York".into(),
             store: None,
-            device_budget: None,
+            budget_under: None,
             undo: (false, false),
             looks: HashMap::new(),
             defs: HashMap::new(),
@@ -1283,11 +1283,11 @@ impl Tree {
         self
     }
 
-    /// The dataset cache and the device's default data budget.
+    /// The dataset cache, and the state dir holding the device's data budget.
     #[must_use]
-    pub fn with_data(mut self, store: Store, device_budget: Option<Decimal>) -> Self {
+    pub fn with_data(mut self, store: Store, state: Option<PathBuf>) -> Self {
         self.store = Some(store);
-        self.device_budget = device_budget;
+        self.budget_under = state;
         self
     }
 
@@ -1628,7 +1628,7 @@ impl Tree {
             // The kernel's default display timezone, until [`Self::with_zone`].
             zone: "America/New_York".into(),
             store: None,
-            device_budget: None,
+            budget_under: None,
             undo: (false, false),
             looks: HashMap::new(),
             defs,
@@ -2067,7 +2067,9 @@ impl Tree {
             last_active: meta.map(|m| m.last_active.timestamp()),
             active,
             capital_allocation: capital_usd(meta.map_or(0.0, |m| m.capital_allocation)),
-            data_budget: usd(self.device_budget.unwrap_or_default()),
+            data_budget: usd((self.budget_under.as_deref())
+                .map(crate::data::budget::ceiling)
+                .unwrap_or_default()),
             data_spend: DataSpend {
                 spent_usd: usd(spend),
             },
@@ -2377,6 +2379,14 @@ impl Tree {
     #[must_use]
     pub fn dir(&self) -> Option<&std::path::Path> {
         self.path.as_deref()
+    }
+
+    /// What the Desk's stored studies and tables say, as its runs hold it.
+    #[must_use]
+    pub fn shelf(&self) -> Arc<crate::study::shelf::Shelf> {
+        (self.path.as_deref())
+            .map(|dir| self.studies.shelf(dir))
+            .unwrap_or_default()
     }
 
     /// `layout` at `path` as a client reads it: [`Self::arrangement`], `None`

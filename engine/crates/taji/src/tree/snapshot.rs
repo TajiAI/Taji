@@ -255,7 +255,7 @@ impl Tree {
                 refused: HashMap::new(),
                 zone: "America/New_York".into(),
                 store: None,
-                device_budget: None,
+                budget_under: None,
                 undo: (false, false),
                 looks,
                 defs: HashMap::new(),

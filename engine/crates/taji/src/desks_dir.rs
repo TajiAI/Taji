@@ -3,7 +3,7 @@
 //!
 //! | File | Holds | Written |
 //! |---|---|---|
-//! | `desk.json` | [`DeskMeta`] | the persist cadence, when its bytes change |
+//! | `desk.json` | [`DeskMeta`] | the persist cadence, when its bytes change, behind the loop ([`behind`]) |
 //! | `layout.json` | [`LayoutRecord`], `schemaVersion` inside | the same |
 //! | `notes.jsonl` | one [`Note`] per line, oldest first, the newest [`MAX_NOTES`] | the same, whole file |
 //! | `DESK.md` | the instructions, ≤ 64 KiB | [`write_file`]; absent is empty |
@@ -17,8 +17,8 @@
 //!
 //! The directory is named once, at creation, from the Desk's name ([`slug`]);
 //! a rename never moves it. Every write is `taji_persist::write_atomic`
-//! (`<file>.tmp`, synced, a rename, the directory synced), on the app thread:
-//! the files are small and the rename is the atomicity.
+//! (`<file>.tmp`, synced, a rename, the directory synced): the rename is the
+//! atomicity.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -34,6 +34,7 @@ use taji_pane_layout::{Desk, Note};
 use taji_persist::write_atomic;
 use taji_types::DeskId;
 
+use crate::behind;
 use crate::wire::{DeskVersion, DeskVersions};
 
 pub const DESK_JSON: &str = "desk.json";
@@ -109,7 +110,7 @@ pub fn load(dir: &Path) -> Vec<LoadedDesk> {
     let mut desks: Vec<LoadedDesk> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| path.join(DESK_JSON).is_file())
+        .filter(|path| behind::is_file(&path.join(DESK_JSON)))
         .filter_map(|path| {
             let read = read_meta(&path).and_then(|meta| Ok((meta, read_layout(&path)?)));
             match read {
@@ -150,7 +151,7 @@ pub fn unflatten(dir: &Path) {
     };
     (entries.filter_map(Result::ok))
         .map(|entry| entry.path())
-        .filter(|path| path.join(DESK_JSON).is_file())
+        .filter(|path| behind::is_file(&path.join(DESK_JSON)))
         .for_each(|path| unflatten_playbooks(&path));
 }
 
@@ -192,7 +193,8 @@ fn unflatten_playbooks(path: &Path) {
     }
 }
 
-/// A new directory for `desk` under `dir`, holding its three mirrored files.
+/// A new directory for `desk` under `dir`, its three mirrored files handed
+/// over ([`behind`]).
 ///
 /// # Errors
 /// Whatever the filesystem answered; the directory is removed.
@@ -220,36 +222,37 @@ pub fn create(dir: &Path, desk: &Desk) -> io::Result<PathBuf> {
     })?;
     fs::create_dir_all(&path)?;
     let (meta, record) = persist::capture(desk);
-    let written = write_atomic(&path.join(DESK_JSON), desk_json(&meta).as_bytes())
-        .and_then(|()| write_atomic(&path.join(LAYOUT_JSON), layout_json(&record).as_bytes()))
-        .and_then(|()| write_atomic(&path.join(NOTES_JSONL), notes_jsonl(&desk.notes).as_bytes()));
-    if let Err(e) = written {
-        remove(&path);
-        return Err(e);
+    let mirrored = mirrored(&meta, &record, &desk.notes);
+    for (file, body) in MIRRORED.iter().zip(mirrored) {
+        if let Err(e) = behind::put(&path.join(file), body.into_bytes()) {
+            remove(&path);
+            return Err(e);
+        }
     }
     Ok(path)
 }
 
-/// Write each of `desk`'s mirrored files whose bytes differ from what `last`
-/// holds for it. The first sight of a Desk this run seeds `last` from disk, so
-/// a restored Desk nobody touched writes nothing. A failed write is logged and
-/// retried next pass.
+/// [`MIRRORED`]'s bytes.
+fn mirrored(meta: &DeskMeta, record: &LayoutRecord, notes: &[Note]) -> [String; 3] {
+    [desk_json(meta), layout_json(record), notes_jsonl(notes)]
+}
+
+/// Hand over ([`behind`]) each of `desk`'s mirrored files whose bytes differ
+/// from what `last` holds for it. The first sight of a Desk this run seeds
+/// `last` from disk, so a restored Desk nobody touched writes nothing. One
+/// whose directory is refused is logged and retried next pass.
 pub fn write_if_changed(path: &Path, desk: &Desk, last: &mut HashMap<DeskId, [String; 3]>) {
     let (meta, record) = persist::capture(desk);
-    let next = [
-        desk_json(&meta),
-        layout_json(&record),
-        notes_jsonl(&desk.notes),
-    ];
+    let next = mirrored(&meta, &record, &desk.notes);
     let last = last.entry(desk.id).or_insert_with(|| {
-        MIRRORED.map(|file| fs::read_to_string(path.join(file)).unwrap_or_default())
+        MIRRORED.map(|file| behind::read_to_string(&path.join(file)).unwrap_or_default())
     });
     for ((file, prev), next) in MIRRORED.iter().zip(last.iter_mut()).zip(next) {
         if *prev == next {
             continue;
         }
         let target = path.join(file);
-        match write_atomic(&target, next.as_bytes()) {
+        match behind::put(&target, next.as_bytes()) {
             Ok(()) => *prev = next,
             Err(e) => log::warn!("desks: {} not written ({e})", target.display()),
         }
@@ -258,6 +261,7 @@ pub fn write_if_changed(path: &Path, desk: &Desk, last: &mut HashMap<DeskId, [St
 
 /// The Desk's directory and everything in it.
 pub fn remove(path: &Path) {
+    behind::forget(path);
     if let Err(e) = fs::remove_dir_all(path) {
         log::warn!("desks: {} not removed ({e})", path.display());
     }
@@ -460,7 +464,7 @@ pub fn notes_jsonl(notes: &[Note]) -> String {
 /// # Errors
 /// The file is missing, unreadable, or not a [`DeskMeta`].
 pub fn read_meta(path: &Path) -> io::Result<DeskMeta> {
-    serde_json::from_str(&fs::read_to_string(path.join(DESK_JSON))?).map_err(invalid)
+    serde_json::from_str(&behind::read_to_string(&path.join(DESK_JSON))?).map_err(invalid)
 }
 
 /// `layout.json` at its own `schemaVersion` (the current one when it names
@@ -469,7 +473,7 @@ pub fn read_meta(path: &Path) -> io::Result<DeskMeta> {
 /// # Errors
 /// The file is unreadable, not JSON, or a record this build cannot decode.
 pub fn read_layout(path: &Path) -> io::Result<LayoutRecord> {
-    let text = match fs::read_to_string(path.join(LAYOUT_JSON)) {
+    let text = match behind::read_to_string(&path.join(LAYOUT_JSON)) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(empty_layout()),
         Err(e) => return Err(e),
@@ -485,7 +489,7 @@ pub fn read_layout(path: &Path) -> io::Result<LayoutRecord> {
 /// does not read is logged and skipped.
 #[must_use]
 pub fn read_notes(path: &Path) -> Vec<Note> {
-    let Ok(text) = fs::read_to_string(path.join(NOTES_JSONL)) else {
+    let Ok(text) = behind::read_to_string(&path.join(NOTES_JSONL)) else {
         return Vec::new();
     };
     text.lines()
@@ -939,6 +943,7 @@ mod tests {
         let mut live = desk(Some("Open Drive"));
         let mut last = HashMap::new();
         write_if_changed(dir.path(), &live, &mut last);
+        behind::flush();
         let desk_json = dir.path().join(DESK_JSON);
         assert!(desk_json.is_file() && dir.path().join(LAYOUT_JSON).is_file());
 
@@ -957,6 +962,7 @@ mod tests {
         });
         write_if_changed(dir.path(), &live, &mut last);
         assert_eq!(read_notes(dir.path()), live.notes);
+        behind::flush();
         assert_eq!(
             fs::read_to_string(&desk_json).expect("desk.json"),
             "sentinel"
@@ -968,6 +974,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp desks dir");
         let good = create(dir.path(), &desk(Some("good"))).expect("good");
         let bad = create(dir.path(), &desk(Some("bad"))).expect("bad");
+        behind::flush();
         fs::write(bad.join(DESK_JSON), "{not json").expect("corrupt it");
         let loaded = load(dir.path());
         assert_eq!(loaded.len(), 1);
