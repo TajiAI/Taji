@@ -24,6 +24,8 @@
 .agent.float .cp-btn{border-radius:50%}
 .agent.float[data-place="pane"]{z-index:2}
 .agent.float[data-place="popup"]{z-index:21}
+/* The float being used comes over a shown answer (`.ans`), which opens over it */
+.agent.float:not([data-place]):focus-within,.agent-glass:has(+.agent.float:focus-within){z-index:22}
 /* The `agent` pane's body (plugin.tsx): the slot the conversation lies over, or where it is instead */
 .agent-slot{height:100%}
 .agent-elsewhere{flex-direction:column;gap:var(--sp-12)}

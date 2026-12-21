@@ -7,7 +7,7 @@
 // in a sheet carrying Keep and Dismiss.
 import { Minus, X } from "lucide-react";
 import { useReducedMotion } from "motion/react";
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { say, usePaneShown } from "@taji/plugin";
 import { panes, PaneShown } from "@taji/plugin/host";
 import { tipKeys } from "@taji/kit/shell/keymap";
@@ -39,6 +39,24 @@ const dismiss = (deskId: string, paneId: number) => told(closePaneAct(deskId, pa
 
 /** The shown answer's frame on screen; null while it is collapsed or there is none. */
 export const openAnswer = () => document.querySelector<HTMLElement>('[data-eid="answer"]');
+
+/** The answers open on screen, as `<desk>/<pane>`: the conversation's card draws a view only where its answer does not already. */
+const opened = new Set<string>();
+const heard = new Set<() => void>();
+const wake = () => heard.forEach((hear) => hear());
+const listen = (hear: () => void) => (heard.add(hear), () => void heard.delete(hear));
+export const useAnswerOpen = (deskId: string, paneId: number | undefined) => useSyncExternalStore(listen, () => opened.has(`${deskId}/${paneId}`));
+function useOpened(key: string | null) {
+  useLayoutEffect(() => {
+    if (key === null) return;
+    opened.add(key);
+    wake();
+    return () => {
+      opened.delete(key);
+      wake();
+    };
+  }, [key]);
+}
 
 /** The answer as `Fault` and `AskPane` take a pane. */
 const paneOf = (answer: Answer) => ({ paneId: answer.pane_id, kind: answer.kind, props: answer.props, title: answer.title, origin: answer.origin, state: answer.state, sentence: answer.sentence });
@@ -91,34 +109,36 @@ function Body({ deskId, node, answer, shown }: { deskId: string; node: LayoutNod
 export default function Answers({ deskId, node, canvas }: { deskId: string; node: LayoutNode; canvas: Size }) {
   const answers = [...(node.answers ?? [])].sort((a, b) => a.at_utc - b.at_utc);
   const shown = answers.find((one) => one.pane_id === node.shown) ?? null;
-  // The answer collapsed: a newly shown one opens.
-  const [collapsed, setCollapsed] = useState<number | null>(null);
+  // The focus collapsed: a newly shown answer opens, and one focused again (the conversation's Pop out).
+  const [collapsed, setCollapsed] = useState<string | null>(null);
+  const focus = shown && `${shown.pane_id}@${shown.last_focus_utc}`;
   const [rect, setRect] = useState<Box | null>(null);
-  const open = shown !== null && collapsed !== shown.pane_id;
+  const open = shown !== null && collapsed !== focus;
   const onScreen = usePaneShown();
   const still = useReducedMotion() ?? false;
   const strip = useRef<HTMLElement>(null);
   const frame = useRef<HTMLElement>(null);
   const glass = useRef<HTMLDivElement>(null);
   // The frame opens out of its chip, its pane and its glass as one, as the popup opens out of its dock app.
-  const opened = open ? shown.pane_id : null;
+  const from = open ? shown.pane_id : null;
+  useOpened(open && canvas.w > 0 ? `${deskId}/${shown.pane_id}` : null);
   useLayoutEffect(() => {
-    if (opened === null) return;
-    const chip = strip.current?.querySelector(`[data-answer="${opened}"]`) ?? null;
+    if (from === null) return;
+    const chip = strip.current?.querySelector(`[data-answer="${from}"]`) ?? null;
     const moving = grow([frame.current, glass.current], chip, still);
     return () => moving.forEach((one) => one.complete());
-  }, [opened, still]);
+  }, [from, still]);
   if (answers.length === 0 || canvas.w === 0) return null;
 
   const at = popupBox(rect, FIRST, canvas, LEAST);
   const collapse = (focusChip: boolean) => {
     if (!shown) return;
-    setCollapsed(shown.pane_id);
+    setCollapsed(focus);
     if (focusChip) strip.current?.querySelector<HTMLElement>(`[data-answer="${shown.pane_id}"]`)?.focus();
   };
   const onChip = (answer: Answer) => {
     if (answer.pane_id !== shown?.pane_id) return void focusPane(deskId, answer.pane_id);
-    setCollapsed(open ? answer.pane_id : null);
+    setCollapsed(open ? focus : null);
   };
   // After any menu open in the frame: a menu is portalled, so its Escape reaches here from outside and is its own.
   const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
