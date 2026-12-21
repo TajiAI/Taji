@@ -683,3 +683,120 @@ test("where the kernel serves no default exits (a coin, no known tick), a switch
     globalThis.fetch = realFetch;
   }
 });
+
+/** The ticket over a kernel that holds every `draft/edit` until `answer` is called, in the order posted. */
+async function heldEdits() {
+  const seed: Record<string, unknown> = stagedSeed(SCHWAB);
+  const one = await wired(seed);
+  const waiting: ((answer: Response) => void)[] = [];
+  const stub = globalThis.fetch;
+  globalThis.fetch = ((url: string, init?: RequestInit) => {
+    const answered = stub(url, init);
+    return String(url).endsWith("/draft/edit") ? new Promise<Response>((done) => waiting.push(done)) : answered;
+  }) as unknown as typeof fetch;
+  const at = <T extends HTMLElement = HTMLButtonElement>(eid: string) => one.host.querySelector<T>(`[data-eid="${eid}"]`)!;
+  const answer = (body: unknown, status = 200) => act(async () => waiting.shift()!(Response.json(body, { status })));
+  /** The kernel's draft moves to `rev`: its two nodes, read again from here on. */
+  const seat = (rev: string, draft: Record<string, unknown>, ticket: Record<string, unknown> = {}) => Object.assign(seed, stagedSeed(SCHWAB, { draft: { rev, ...draft }, ticket: { rev, ...ticket } }));
+  const side = () => ["buy", "sell"].filter((which) => at(`tk.side.${which}`).getAttribute("aria-pressed") === "true");
+  const kind = () => one.host.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')!.dataset.eid;
+  const places = () => one.posts.filter((post) => post.path.endsWith("/draft/place"));
+  return { ...one, seed, at, answer, seat, side, kind, places, note: () => at("tk.said").textContent };
+}
+
+test("a side picked shows at the press; Buy is held, naming the draft's own side, until the draft holding it lands", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    const one = await heldEdits();
+    expect(one.at("tk.place").disabled).toBe(false);
+    await one.press("tk.side.sell");
+    expect(one.side()).toEqual(["sell"]);
+    expect(one.at("tk.place").disabled).toBe(true);
+    expect(one.at("tk.place").textContent).toStartWith("Buy");
+    await act(async () => one.at("tk.head").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    expect(one.places()).toEqual([]);
+    // Accepted, its rereads out: the draft drawn is still the old one.
+    const reads = globalThis.fetch;
+    let land = () => {};
+    const landing = new Promise<void>((done) => (land = done));
+    globalThis.fetch = (async (url: string, init?: RequestInit) => (String(url).startsWith("/read/") && (await landing), reads(url, init))) as unknown as typeof fetch;
+    one.seat(NEXT, { side: "Sell" });
+    await one.answer({ rev: NEXT });
+    await one.settle();
+    expect([one.side(), one.at("tk.place").disabled]).toEqual([["sell"], true]);
+    land();
+    await until(() => !one.at("tk.place").disabled);
+    expect(one.side()).toEqual(["sell"]);
+    expect(one.at("tk.place").textContent).toStartWith("Sell");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a refused pick puts the kernel's value back and says why; so does one no answer came to", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    const one = await heldEdits();
+    await one.press("tk.side.sell");
+    await one.answer({ error: "bad_ask", reason: "side is buy or sell" }, 400);
+    await one.settle();
+    expect(one.side()).toEqual(["buy"]);
+    expect(one.note()).toBe("Side is buy or sell");
+    expect(one.at("tk.place").disabled).toBe(false);
+    globalThis.fetch = (async (url: string) => {
+      if (String(url).startsWith("/read/")) return Response.json(one.seed[String(url).slice("/read/".length)] ?? {});
+      throw new TypeError("network down");
+    }) as unknown as typeof fetch;
+    await one.press("tk.side.sell");
+    await one.settle();
+    expect(one.side()).toEqual(["buy"]);
+    expect(one.note()).not.toBe("");
+    expect(one.at("tk.place").disabled).toBe(false);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a type and a time in force show at the press, each until its own draft lands; a refusal restores its own alone", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    const one = await heldEdits();
+    await one.press("tk.tab.stop");
+    expect(one.kind()).toBe("tk.tab.stop");
+    const tif = () => one.at("tk.tif").textContent;
+    const was = tif();
+    await one.press("tk.tif");
+    await until(() => document.querySelector('[data-eid="tk.tif.menu"]') !== null);
+    const gtc = [...document.querySelectorAll<HTMLElement>('[data-eid="tk.tif.menu"] [role="option"]')].find((row) => row.textContent!.includes("Good till canceled"))!;
+    await act(async () => {
+      gtc.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+      gtc.click();
+    });
+    expect(tif()).not.toBe(was);
+    expect(one.posts).toHaveLength(1);
+    one.seat(NEXT, { order_type: "stop" }, { order_type: "stop" });
+    await one.answer({ rev: NEXT });
+    await until(() => one.posts.length === 2);
+    // The second names the first's rev, and is still out: its pick shows, the send held.
+    expect(one.posts[1]!.body).toEqual({ tif: "GTC", rev: NEXT });
+    expect([one.kind(), tif() !== was, one.at("tk.place").disabled]).toEqual(["tk.tab.stop", true, true]);
+    await one.answer({ error: "bad_ask", reason: "a trailing stop is day or gtc" }, 400);
+    await one.settle();
+    expect([one.kind(), tif(), one.at("tk.place").disabled]).toEqual(["tk.tab.stop", was, false]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a pick the kernel's draft already held keeps its rev, and frees Buy", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    const one = await heldEdits();
+    await one.press("tk.side.sell");
+    await one.answer({ rev: BASE_DRAFT.rev });
+    await one.settle();
+    expect([one.side(), one.at("tk.place").disabled]).toEqual([["buy"], false]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

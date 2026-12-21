@@ -5,7 +5,8 @@
 // when listed), and Shift closes the dialog on the add; as Compare a row's hover
 // shows the scale buttons and the compared symbols list over the recents, a pick
 // or a ✓ shown at once and the kernel's refusal said.
-// A class is read `first=1`, drawn at once, then in full, its other providers' rows added under those shown.
+// A class is read `first=1`, drawn at once, then in full, its other providers' rows added under those shown. Until a
+// text's own rows land the last ones stay, dimmed; Enter waits for the typed text's.
 // Opened bare on a chart it holds the chart's ticker, selected, its first row lit; the field empty,
 // the last picks show. A future's row opens on its contracts
 // (`get/search?contracts=<root>`); under Futures a root so listed shows open. Picking a root
@@ -285,8 +286,11 @@ export default function SymbolSearch({
   const chosen = useRef(false);
   /** The text Enter was pressed on, taken once its read lands (the exact row, else the top one). */
   const [entered, setEntered] = useState<string | null>(null);
+  /** The last rows drawn for a text that was answered. */
+  const last = useRef<Line[]>([]);
   useEffect(() => {
     if (!open) return;
+    last.current = [];
     const start = heldDraft(open.key, item, !onPick);
     setDraft(start);
     setEntered(null);
@@ -346,6 +350,14 @@ export default function SymbolSearch({
       ? [hit, ...futureHits(contracts, listed?.data?.provider ?? hit.provider).map((one) => ({ ...one, nested: true }))]
       : [hit],
   );
+  /** The text typed has no rows of its own yet: the last ones stay, and none is Enter's. */
+  const stale = draft.trim() !== "" && (asked !== draft.trim() || (found.length === 0 && pending));
+  if (!stale) last.current = draft.trim() ? lines : [];
+  const drawn = stale ? last.current : lines;
+  // A row lit among the last ones was never the new ones': Enter takes the typed text's.
+  useEffect(() => {
+    if (!stale) chosen.current = false;
+  }, [stale]);
   const failed = reads.find((one) => one.error)?.error;
   const needle = sought.replace(/^\$/, "");
   const refused = answered.length === 0 && failed && !listed?.data ? failed : null;
@@ -542,7 +554,7 @@ export default function SymbolSearch({
               inline
               open
               grid
-              items={sections ?? lines}
+              items={sections ?? drawn}
               filter={null}
               // The held ticker's first row lit; never after a keystroke. Pinned to Base UI 1.9: its Root forwards
               // AriaCombobox's runtime 'always', though its type says boolean.
@@ -579,7 +591,7 @@ export default function SymbolSearch({
                     if (event.key === "Escape") onClose();
                     // Typed, Enter takes exactly the typed text (the form's submit) unless the arrows or the pointer lit a
                     // row: a row lit before the keystroke, or one of the rows still showing the last read, is never taken.
-                    if (event.key === "Enter" && !held && !chosen.current) event.preventBaseUIHandler();
+                    if (event.key === "Enter" && (stale || (!held && !chosen.current))) event.preventBaseUIHandler();
                   }}
                 />
                 {draft && (
@@ -602,9 +614,9 @@ export default function SymbolSearch({
               <div className="sr-tabs">
                 <Segmented aria-label="Class" eid="search.class" value={tab} options={TABS.map((one) => ({ value: one.id, label: one.name }))} onValueChange={(next) => setTab(next as Tab)} />
               </div>
-              {lines.length === 0 && <div className="empty">{noRows(draft, asked, pending, refused, tab)}</div>}
+              {drawn.length === 0 && <div className="empty">{noRows(draft, asked, pending, refused, tab)}</div>}
               {/* Mounted while empty, hidden: the field's `aria-controls` names it. */}
-              <Combobox.List className="list" hidden={lines.length === 0}>
+              <Combobox.List className="list" hidden={drawn.length === 0} aria-busy={stale || undefined}>
                 {(entry: Line | Section) =>
                   "items" in entry ? (
                     <Combobox.Group key={entry.value} items={entry.items} className="sr-group">
@@ -616,7 +628,7 @@ export default function SymbolSearch({
                   )
                 }
               </Combobox.List>
-              {lines.length > 0 && draft.trim() && pending && <div className="sr-searching">{SEARCHING}</div>}
+              {drawn.length > 0 && draft.trim() && pending && <div className="sr-searching">{SEARCHING}</div>}
             </Combobox.Root>
             {/* The combobox's own hidden text input makes two fields, which blocks Enter's implicit submit without a default button. */}
             <button type="submit" hidden />

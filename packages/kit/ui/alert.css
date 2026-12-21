@@ -12,8 +12,9 @@
 .tb-alert:not(.confirm) .tb-alert__description{font-size:var(--fs-body);color:rgb(from var(--ink) r g b/86%)}
 .tb-alert__actions{display:flex;flex-direction:column;gap:var(--sp-6);width:100%}
 .tb-alert__actions .act--danger{--lit:var(--down-ink)}
-/* a plain Alert's pill: the white of --wash at 8%, 13% on hover, no rim */
+/* a plain Alert's pill: the white of --wash at 8%, 13% on hover, 20% pressed, no rim */
 .tb-alert:not(.confirm) .tb-alert__actions .act{width:100%;border-radius:var(--r-pill);background:rgb(from var(--wash) r g b/8%);box-shadow:none}
 .tb-alert:not(.confirm) .tb-alert__actions .act:hover:not(:disabled){background:rgb(from var(--wash) r g b/13%)}
+.tb-alert:not(.confirm) .tb-alert__actions .act:active:not(:disabled){background:rgb(from var(--wash) r g b/20%)}
 /* forced colours drop the Alert's edge: a CanvasText one instead */
 @media (forced-colors:active){.tb-alert{outline:1px solid CanvasText;outline-offset:-1px}}
