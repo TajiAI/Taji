@@ -244,7 +244,8 @@ async fn legend_indicator() {
     let session = session(&up);
     session
         .background(AgentCall::AddLegendIndicator(
-            AddLegendIndicator::new("chart-1", "Level 2").expect("both named"),
+            AddLegendIndicator::new("chart-1", "00000000-0000-4000-8000-000000000002")
+                .expect("both named"),
         ))
         .await
         .expect("admitted");

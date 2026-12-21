@@ -19,7 +19,7 @@ use super::refusals::{REFUSALS, Refusals};
 use super::stream::WindowStream;
 use super::tap::Subscribed;
 use super::{
-    Facing, Health, LEVEL_TWO_CONFIRM, Layout, LegendMcp, Reloads, Rows, level_two,
+    Facing, Health, LEVEL_TWO_CONFIRM, Layout, LegendMcp, Reloads, Rows, level_two, level_two_id,
     lists_level_two, with_level_two,
 };
 use crate::mcp::McpSession;
@@ -636,6 +636,19 @@ async fn level_two_unconfirmed_is_tried_once_more_then_noted() {
         Some("Legend's chart has no Level 2; a list note")
     );
     assert_eq!(with_level_two(false, None), None);
+}
+
+/// `add_legend_indicator` takes a catalog id, never a display name (refused live 2026-12-21: "invalid UUID length: 7").
+#[test]
+fn level_two_is_added_by_its_catalog_id() {
+    let frame = |data: Value| json!({"result": {"structuredContent": {"data": data}}});
+    let id = "00000000-0000-4000-8000-000000000002";
+    let catalog = frame(json!({"built_in": [
+        {"id": "00000000-0000-4000-8000-000000000001", "name": "RSI"},
+        {"id": id, "name": "Level 2", "parameters": []},
+    ]}));
+    assert_eq!(level_two_id(&catalog).ok().as_deref(), Some(id));
+    assert!(level_two_id(&frame(json!({"built_in": [{"id": "x", "name": "RSI"}]}))).is_err());
 }
 
 #[test]

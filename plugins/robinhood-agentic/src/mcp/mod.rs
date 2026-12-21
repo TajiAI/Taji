@@ -272,6 +272,7 @@ pub const ALLOWED_TOOLS: &[&str] = &[
     "get_legend_layouts",
     "get_legend_charts",
     "get_legend_indicators",
+    "get_legend_indicator_catalog",
 ];
 
 /// Every ORDER-SHAPED request this process may dispatch, and the whole of

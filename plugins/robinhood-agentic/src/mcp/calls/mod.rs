@@ -159,6 +159,7 @@ pub enum DataCall {
     LegendLayouts,
     LegendCharts,
     LegendIndicators,
+    LegendIndicatorCatalog,
 }
 
 impl DataCall {
@@ -231,6 +232,7 @@ impl DataCall {
             DataCall::LegendLayouts => "get_legend_layouts",
             DataCall::LegendCharts => "get_legend_charts",
             DataCall::LegendIndicators => "get_legend_indicators",
+            DataCall::LegendIndicatorCatalog => "get_legend_indicator_catalog",
         }
     }
 
@@ -390,7 +392,8 @@ impl DataCall {
             | DataCall::CreditCardAccount
             | DataCall::LegendLayouts
             | DataCall::LegendCharts
-            | DataCall::LegendIndicators => json!({}),
+            | DataCall::LegendIndicators
+            | DataCall::LegendIndicatorCatalog => json!({}),
         }
     }
 }
@@ -1564,6 +1567,7 @@ mod tests {
                 "get_legend_layouts",
                 "get_legend_charts",
                 "get_legend_indicators",
+                "get_legend_indicator_catalog",
             ],
             "widening this list widens what the READ dispatch can name"
         );

@@ -961,8 +961,10 @@ impl LegendMcp for McpSession {
 
     fn add_level_two<'a>(&'a self, chart: &'a str) -> BoxFuture<'a, Result<(), Lane>> {
         Box::pin(async move {
-            let add = AddLegendIndicator::new(chart, LEVEL_TWO)
-                .map_err(|e| Lane::Mcp(McpError::Shape(e)))?;
+            let catalog = (self.read(DataCall::LegendIndicatorCatalog).await).map_err(Lane::Mcp)?;
+            let id = level_two_id(&catalog).map_err(Lane::Mcp)?;
+            let add =
+                AddLegendIndicator::new(chart, &id).map_err(|e| Lane::Mcp(McpError::Shape(e)))?;
             self.background(AgentCall::AddLegendIndicator(add))
                 .await
                 .map(drop)
@@ -1020,6 +1022,20 @@ fn lists_level_two(frame: &Value, chart: &str) -> Result<bool, McpError> {
                 .flatten()
         })
         .any(|i| i.get("name").and_then(Value::as_str) == Some(LEVEL_TWO)))
+}
+
+/// Level 2's id in Legend's built-in catalog, which `add_legend_indicator` takes in place of its name.
+fn level_two_id(frame: &Value) -> Result<String, McpError> {
+    let data = data_of("get_legend_indicator_catalog", frame)?;
+    (data
+        .get("built_in")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten())
+    .find(|i| i.get("name").and_then(Value::as_str) == Some(LEVEL_TWO))
+    .and_then(|i| i.get("id").and_then(Value::as_str))
+    .map(str::to_string)
+    .ok_or_else(|| McpError::Shape("get_legend_indicator_catalog: no Level 2".into()))
 }
 
 /// Taji's charts' ids, read off the layouts; none while they do not list them.

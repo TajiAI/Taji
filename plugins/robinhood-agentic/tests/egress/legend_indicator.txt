@@ -26,8 +26,8 @@ http POST /mcp/trading
 accept: application/json, text/event-stream
 accept-encoding: gzip
 authorization: Bearer AT-TEST-ONE
-content-length: 144
+content-length: 173
 content-type: application/json
 mcp-protocol-version: 2025-06-18
-body {"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"chart_id":"chart-1","indicator":"Level 2"},"name":"add_legend_indicator"}}
+body {"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"chart_id":"chart-1","indicator":"00000000-0000-4000-8000-000000000002"},"name":"add_legend_indicator"}}
 
