@@ -2153,10 +2153,10 @@ async fn quote_legs(
 
 /// Why the poll publishes no `class` `product` under `windows`: an equity's
 /// quotes and book outside the 24/5 day, an index's or option's quotes outside
-/// the regular session; a coin's at every hour.
+/// the regular session; a coin's at every hour, and a future's never, the window's alone.
 fn shut_in(class: InstrumentClass, product: DataProduct, windows: Windows) -> Option<String> {
     let (open, hours) = match class {
-        InstrumentClass::Crypto => return None,
+        InstrumentClass::Crypto | InstrumentClass::Future => return None,
         InstrumentClass::Equity => (windows.h24, "Sun 20:00 to Fri 20:00 ET"),
         _ => (windows.regular, "09:30 to 16:00 ET on trading days"),
     };
@@ -2540,6 +2540,29 @@ pub(crate) mod tests {
 
     use super::reference_rows::*;
     use super::*;
+
+    /// A future's live rows are the window's, which streams while the future trades: the poll's windows, shut on a
+    /// Sunday evening, never shut them (seen live 2026-12-21 02:20Z: "future quotes publish 09:30 to 16:00 ET").
+    #[test]
+    fn the_polls_windows_never_shut_a_future() {
+        let closed = Windows {
+            h24: false,
+            regular: false,
+        };
+        for product in [
+            DataProduct::Quotes,
+            DataProduct::Trades,
+            DataProduct::Depth,
+            DataProduct::Statistics,
+        ] {
+            assert_eq!(
+                shut_in(InstrumentClass::Future, product, closed),
+                None,
+                "{product:?}"
+            );
+        }
+        assert!(shut_in(InstrumentClass::Option, DataProduct::Quotes, closed).is_some());
+    }
 
     /// `rows`, what a fixture decodes of `class` and `product`, fill what [`FACTS`] declares.
     pub(crate) fn holds<R: Filled>(class: InstrumentClass, product: DataProduct, rows: &[R]) {
