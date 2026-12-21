@@ -282,8 +282,11 @@ pub fn order(row: &Value) -> Option<(&str, OrderRow)> {
         return None;
     };
     let order = OrderRow {
-        index: row["index"].as_i64()?,
-        side: match row["orderSide"].as_str() {
+        // Live Legend sends 64-bit order indices as decimal strings and names the side field `side`.
+        index: row["index"]
+            .as_i64()
+            .or_else(|| row["index"].as_str()?.parse().ok())?,
+        side: match row["orderSide"].as_str().or_else(|| row["side"].as_str()) {
             Some("BUY") => Some(BookSide::Bid),
             Some("SELL") => Some(BookSide::Ask),
             _ => None,

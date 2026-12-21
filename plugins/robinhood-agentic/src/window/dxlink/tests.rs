@@ -310,6 +310,31 @@ fn a_snapshot_closed_while_pending_ends_with_its_transaction() {
     );
 }
 
+/// Live Legend `Order` rows send `index` as a 64-bit decimal string and `side` instead of `orderSide` (seen live
+/// 2026-12-21 on `/MESH27:XCME`).
+#[test]
+fn order_decodes_string_index_and_side_field() {
+    let row = json!({
+        "eventType": "Order",
+        "eventSymbol": "/MESH27:XCME",
+        "eventFlags": 0,
+        "index": "7382910485710293841",
+        "side": "SELL",
+        "price": 6100.25,
+        "size": 5,
+        "source": "GLBX",
+        "time": 1_800_000_000_000_i64,
+        "sequence": 0,
+    });
+    let (sym, ord) = order(&row).expect("decoded");
+    assert_eq!(sym, "/MESH27:XCME");
+    assert_eq!(ord.index, 7_382_910_485_710_293_841);
+    assert_eq!(ord.side, Some(BookSide::Ask));
+    assert_eq!(ord.price, Some(d("6100.25")));
+    assert_eq!(ord.size, Some(d("5")));
+    assert_eq!(ord.source, "GLBX");
+}
+
 #[test]
 fn an_options_quote_and_size_less_trade_read_as_any_symbols() {
     let quote_row = json!({"askPrice": 1.25, "askSize": "NaN", "askTime": 0, "bidPrice": 1.2, "bidSize": "NaN", "bidTime": 1800000000000_i64, "eventSymbol": ".SPY261224C500", "eventType": "Quote"});

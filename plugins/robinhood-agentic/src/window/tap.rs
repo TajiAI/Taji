@@ -87,6 +87,9 @@ pub(crate) struct Tap {
     deep: HashMap<(String, u64, String), Phase>,
     /// Each `(requestId, channel)`'s subscriptions, `(kind, eventSymbol)` to when subscribed.
     subs: HashMap<(String, u64), HashMap<(Kind, String), u64>>,
+    /// `(requestId, channel, eventSymbol)` -> `source` (`GLBX`, `NTV`, `AGGREGATE`) from `Order` subscriptions,
+    /// attached to live `Order` rows that omit `source`.
+    order_sources: HashMap<(String, u64, String), String>,
     last_row: HashMap<(Kind, String), u64>,
     polls: VecDeque<u64>,
     /// When the last md rows or keepalive were received.
@@ -113,6 +116,7 @@ impl Tap {
                 self.sockets.remove(rid);
                 let gone = self.drop_deep(|(r, _, _)| r == rid);
                 self.subs.retain(|(r, _), _| r != rid);
+                self.order_sources.retain(|(r, _, _), _| r != rid);
                 self.prune();
                 return gone.map(Out::Gone).into_iter().collect();
             }
@@ -318,19 +322,37 @@ impl Tap {
             Some("CHANNEL_CANCEL") => {
                 out.extend(self.drop_deep(on_channel).map(Out::Gone));
                 self.subs.remove(&at);
+                self.order_sources.retain(|k, _| !on_channel(k));
                 self.prune();
             }
             Some("FEED_SUBSCRIPTION") => {
                 if frame["reset"] == true {
                     out.extend(self.drop_deep(on_channel).map(Out::Gone));
                     self.subs.remove(&at);
+                    self.order_sources.retain(|k, _| !on_channel(k));
                 }
                 let subs = self.subs.entry(at).or_default();
                 for (kind, symbol) in entries(&frame["remove"]) {
                     subs.remove(&(kind, symbol.to_string()));
+                    if kind == Kind::Order {
+                        self.order_sources
+                            .remove(&(rid.to_string(), channel, symbol.to_string()));
+                    }
                 }
                 for (kind, symbol) in entries(&frame["add"]) {
                     subs.entry((kind, symbol.to_string())).or_insert(now_ms);
+                }
+                for entry in frame["add"].as_array().into_iter().flatten() {
+                    if entry["type"] == "Order"
+                        && let (Some(symbol), Some(source)) =
+                            (entry["symbol"].as_str(), entry["source"].as_str())
+                        && !source.is_empty()
+                    {
+                        self.order_sources.insert(
+                            (rid.to_string(), channel, symbol.to_string()),
+                            source.to_string(),
+                        );
+                    }
                 }
                 self.prune();
                 for entry in candles(&frame["remove"]) {
@@ -406,6 +428,13 @@ impl Tap {
                     row["eventSymbol"] = keyed(&key.1).into();
                 }
                 if kind == Kind::Order {
+                    if row["source"].as_str().is_none_or(str::is_empty)
+                        && let Some(source) =
+                            self.order_sources
+                                .get(&(rid.to_string(), channel, key.1.clone()))
+                    {
+                        row["source"] = source.clone().into();
+                    }
                     orders.push(row);
                 } else {
                     ticks.push(row);
@@ -1429,5 +1458,43 @@ mod tests {
             tap.body(FEED, ID.into(), *answer, body, 30);
         }
         assert_eq!(tap.loaded(FEED, ID), Some(("{\"r\":\"F2\"}", 30)));
+    }
+
+    /// Live Legend `Order` rows carry no `source` field: the tap attaches the `source` from the channel's
+    /// `FEED_SUBSCRIPTION` (seen live 2026-12-21 on `/MESH27:XCME`).
+    #[test]
+    fn order_rows_inherit_source_from_their_subscription() {
+        let mut tap = Tap::default();
+        tap.event(
+            &ev("Network.webSocketCreated", json!({"requestId": SOCKET})),
+            1,
+        );
+        sent(
+            &mut tap,
+            json!({
+                "type": "FEED_SUBSCRIPTION",
+                "channel": CH,
+                "add": [{"type": "Order", "symbol": "/MESH27:XCME", "source": "GLBX"}],
+            }),
+        );
+        let out = received(
+            &mut tap,
+            vec![json!({
+                "eventType": "Order",
+                "eventSymbol": "/MESH27:XCME",
+                "eventFlags": 12,
+                "index": "1001",
+                "side": "BUY",
+                "price": 6100.0,
+                "size": 3,
+                "time": 1_800_000_000_000_i64,
+            })],
+        );
+        assert_eq!(out.len(), 1);
+        let Out::Book(rows) = &out[0] else {
+            panic!("{out:?}");
+        };
+        assert_eq!(rows[0]["eventSymbol"], "/MESH27");
+        assert_eq!(rows[0]["source"], "GLBX");
     }
 }
