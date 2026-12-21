@@ -157,11 +157,35 @@ fn url_ok(params: &Value) -> bool {
         .is_some_and(|u| u == "about:blank" || u.starts_with("https://robinhood.com/legend"))
 }
 
+/// The `Input.dispatchKeyEvent` params Legend's keys send; any other would be an unvetted field.
+const KEY_PARAMS: &[&str] = &[
+    "type",
+    "key",
+    "code",
+    "text",
+    "unmodifiedText",
+    "windowsVirtualKeyCode",
+    "nativeVirtualKeyCode",
+    "modifiers",
+    "commands",
+];
+
 fn key_ok(params: &Value) -> bool {
-    let (Some(key), modifiers) = (
-        params["key"].as_str(),
-        params["modifiers"].as_i64().unwrap_or(0),
-    ) else {
+    if !params
+        .as_object()
+        .is_some_and(|o| o.keys().all(|k| KEY_PARAMS.contains(&k.as_str())))
+    {
+        return false;
+    }
+    // Absent or null is 0; any other modifiers that is not an integer (a float `8.0`, a string) is refused, not read as 0.
+    let modifiers = match params.get("modifiers") {
+        None | Some(Value::Null) => 0,
+        Some(m) => match m.as_i64() {
+            Some(m) => m,
+            None => return false,
+        },
+    };
+    let Some(key) = params["key"].as_str() else {
         return false;
     };
     let commands = params.get("commands").filter(|c| !c.is_null());
@@ -1160,5 +1184,35 @@ mod tests {
             peer.reply(&m["id"], json!({})).await;
         };
         tokio::join!(call, answer).0.unwrap();
+    }
+
+    #[test]
+    fn key_ok_refuses_non_integer_modifiers_and_unlisted_fields() {
+        for p in [
+            json!({"key": "a", "modifiers": 8.0}),
+            json!({"key": "Enter", "modifiers": 1.0}),
+            json!({"key": "a", "modifiers": 0.0}),
+            json!({"key": "a", "modifiers": "8"}),
+            json!({"key": "a", "modifiers": true}),
+            json!({"key": "a", "modifiers": {}}),
+            json!({"key": "a", "isKeypad": true}),
+            json!({"key": "Enter", "location": 3}),
+        ] {
+            assert!(!key_ok(&p), "{p}");
+        }
+        let select_all = if cfg!(target_os = "macos") { 4 } else { 2 };
+        for p in [
+            json!({"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13,
+                   "modifiers": 0, "text": "\r", "unmodifiedText": "\r"}),
+            json!({"type": "rawKeyDown", "key": "Escape", "code": "Escape", "windowsVirtualKeyCode": 27,
+                   "modifiers": 0, "nativeVirtualKeyCode": 27}),
+            json!({"type": "rawKeyDown", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65,
+                   "modifiers": select_all, "commands": ["selectAll"]}),
+            json!({"type": "keyUp", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65, "modifiers": 0}),
+            json!({"key": "a", "modifiers": null}),
+            json!({"key": "a"}),
+        ] {
+            assert!(key_ok(&p), "{p}");
+        }
     }
 }

@@ -19,16 +19,18 @@
 //! ([`WindowStream::hold_chain`]). Its prints are its trades holds' at any time.
 //!
 //! Its statistics holds ([`WindowStream::hold_statistics`]) are an equity's, the chain widget's underlying's
-//! `Underlying`, `Series` and `Summary` rows, and a future's or an option contract's `Summary` rows, a continuous its
-//! front contract's ([`live_statistics`]), each frame's sent as one batch. A new hold is first sent the newest such rows
-//! already come ([`WindowStream::keep_stated`]), so a quiet symbol's pane is not empty until its next row. A lapse ends
-//! them and forgets those rows; a future's also ends once chart 1's main moves off it
+//! `Underlying`, `Series`, `Summary` and `Configuration` (`optstat`) rows, and a future's or an option contract's
+//! `Summary` rows, a continuous its front contract's ([`live_statistics`]), each frame's sent as one batch. A new hold is
+//! first sent the newest such rows already come, before ready too ([`WindowStream::feed_ticks`],
+//! [`WindowStream::keep_stated`]), so a quiet symbol's pane is not empty until its next row. A lapse ends them and
+//! forgets those rows; a future's also ends once chart 1's main moves off it
 //! ([`WindowStream::lapse_statistics`]).
 //!
 //! Its depth holds ([`WindowStream::hold_depth`]) are an equity's `NTV`, a future's `GLBX` and a pair's `AGGREGATE`
-//! book off the chart's `Order` rows, each folded a frame at a time ([`book::Book`]) and sent whole to the holds of
-//! its symbol alone; a continuous holds its front contract's book. A lapse ends them. An equity's book is served
-//! while the page subscribes its `Order` rows ([`WindowStream::serve_books`]), the poll's otherwise.
+//! book off the chart's `Order` rows, each folded a frame at a time ([`book::Book`]), before ready too
+//! ([`WindowStream::feed_book`]), and sent whole to the holds of its symbol alone; a continuous holds its front
+//! contract's book. A lapse ends them. An equity's book is served while the page subscribes its `Order` rows
+//! ([`WindowStream::serve_books`]), the poll's otherwise; a book it no longer subscribes is forgotten.
 //!
 //! Its deep store ([`WindowStream::load`], [`WindowStream::extend`]) keeps each series the page carries at a hub
 //! interval, held or not: the snapshot a reload sends and the live rows after it, [`DEEP_ROWS`] at most, which
@@ -220,8 +222,8 @@ struct Stated {
 /// A row as its statistics, named `key`, first seen at `now` (ns): an underlying's `Underlying` 30-day `iv`,
 /// `call_volume` and `put_volume` at its time; its `Series`' `expiry_iv`, its `ts_ref` the expiration's UTC midnight
 /// (dxFeed's day id); any symbol's `Summary` day `open`, `high` and `low`, and a future's or an option's
-/// `open_interest`, a quantity. None off `Configuration`: the `optstat` words wait on their meaning measurement (RH5
-/// X2). Its `dayClosePrice` is no `close` nor `settlement`, as Legend's `Summary` states no final-close flag (RH7 X6).
+/// `open_interest`, a quantity; an underlying's `Configuration` `optstat` words (a `NaN` or absent figure none; its
+/// per-delta volumes no word). Its `dayClosePrice` is no `close` nor `settlement`, as Legend's `Summary` states no final-close flag (RH7 X6).
 pub(crate) fn live_statistics(row: &Value, key: &str, now: i64) -> Vec<statistics::Row> {
     let ns = |ms: Option<i64>| ms.map_or(now, |ms| ms.saturating_mul(1_000_000));
     let mut figures: Vec<(Stat, Option<Decimal>, i64, Option<i64>)> = Vec::new();
@@ -232,6 +234,32 @@ pub(crate) fn live_statistics(row: &Value, key: &str, now: i64) -> Vec<statistic
             (Stat::CallVolume, u.call_volume, at, None),
             (Stat::PutVolume, u.put_volume, at, None),
         ]);
+    } else if let Some((_, o)) = dxlink::optstat(row) {
+        figures.extend(
+            [
+                (Stat::Iv, o.iv),
+                (Stat::Hv, o.hv),
+                (Stat::IvHigh52w, o.iv_high_52w),
+                (Stat::IvLow52w, o.iv_low_52w),
+                (Stat::HvHigh52w, o.hv_high_52w),
+                (Stat::HvLow52w, o.hv_low_52w),
+                (Stat::IvPercentile, o.iv_percentile),
+                (Stat::CallVolume, o.call_volume),
+                (Stat::PutVolume, o.put_volume),
+                (Stat::PutCallVolume, o.put_call_ratio),
+                (Stat::Vwap, o.vwap),
+                (Stat::CallAtBid, o.call_below_bid),
+                (Stat::CallAtMid, o.call_between),
+                (Stat::CallAtAsk, o.call_over_ask),
+                (Stat::PutAtBid, o.put_below_bid),
+                (Stat::PutAtMid, o.put_between),
+                (Stat::PutAtAsk, o.put_over_ask),
+                (Stat::OptionAtBid, o.total_below_bid),
+                (Stat::OptionAtMid, o.total_between),
+                (Stat::OptionAtAsk, o.total_over_ask),
+            ]
+            .map(|(stat, figure)| (stat, figure, now, None)),
+        );
     } else if let Some((_, e)) = dxlink::series(row) {
         let midnight = e.expiration.checked_mul(86_400 * 1_000_000_000);
         figures.push((Stat::ExpiryIv, Some(e.iv), now, midnight));
@@ -310,6 +338,7 @@ impl Deep {
 /// Whether `symbol`, as the page spells it, is the hold spelled `spelled`'s: that symbol, or, for a continuous
 /// (`front`), any dated contract of its root the page streams.
 fn of_root(spelled: &str, front: bool, symbol: &str) -> bool {
+    let symbol = symbol.split_once('{').map_or(symbol, |(root, _)| root);
     spelled == symbol
         || front
             && (symbol.strip_prefix('/'))
@@ -361,7 +390,7 @@ struct Inner {
     poll: Mutex<Weak<RhPoller>>,
     /// Each statistics hold, by its symbol as the page spells it.
     stats: Mutex<HashMap<String, Stated>>,
-    /// The newest `Summary`, `Underlying` and `Series` row of each symbol the page subscribes, by that symbol as the
+    /// The newest `Summary`, `Configuration`, `Underlying` and `Series` row of each symbol the page subscribes, by that symbol as the
     /// page spells it, kind and a `Series` row's expiration, with when it came (ns): a new statistics hold's first batch.
     stated: Mutex<HashMap<StatedKey, (Value, i64)>>,
     /// Each depth hold, by its item's key.
@@ -641,11 +670,13 @@ impl WindowStream {
     }
 
     /// The symbols, as the page spells them, whose `Order` rows the page subscribes now: an equity's book is the
-    /// window's while it is among them, which the poll's book call leaves out, the poll's otherwise.
+    /// window's while it is among them, which the poll's book call leaves out, the poll's otherwise. Every other's
+    /// book is forgotten: a new subscription's snapshot makes it whole again.
     pub(crate) fn serve_books(&self, spelled: BTreeSet<String>) {
         if let Some(poll) = locked(&self.0.poll).upgrade() {
             poll.serving_books(spelled.clone());
         }
+        locked(&self.0.books).retain(|(symbol, _), _| spelled.contains(symbol));
         *locked(&self.0.ordered) = spelled;
     }
 
@@ -718,14 +749,22 @@ impl WindowStream {
         Ok(rx)
     }
 
-    /// The page's `Quote`, `Trade` and `TradeETH` rows to their holds: a print to its trades and quotes consumers
-    /// once ([`Ticked::print`]), the book re-sent when the print moved the day volume; a book to its quotes
-    /// consumers. A row's quotes only while the window serves the symbol or, an option's, it is in view, which its
-    /// `Quote` row puts it. An option's `Quote`, `Trade`, `Greeks` and `Summary` rows also go to its live chains, and
-    /// statistics rows to their statistics holds.
+    /// [`Self::feed_ticks`] with the window ready.
+    #[cfg(test)]
     pub(crate) fn deliver_ticks(&self, rows: Vec<Value>) {
+        self.feed_ticks(rows, true);
+    }
+
+    /// The page's `Quote`, `Trade` and `TradeETH` rows to their holds while `emit` (the window ready) and not lapsed:
+    /// a print to its trades and quotes consumers once ([`Ticked::print`]), the book re-sent when the print moved the
+    /// day volume; a book to its quotes consumers. A row's quotes only while the window serves the symbol or, an
+    /// option's, it is in view, which its `Quote` row puts it. An option's `Quote`, `Trade`, `Greeks` and `Summary` rows
+    /// also go to its live chains, and statistics rows to their statistics holds. The statistics rows are kept for a
+    /// later hold's first batch either way.
+    pub(crate) fn feed_ticks(&self, rows: Vec<Value>, emit: bool) {
         let lapsed = locked(&self.0.lapsed);
-        if *lapsed {
+        if !emit || *lapsed {
+            self.keep(&rows, ticks::now_ns());
             return;
         }
         let now = Instant::now();
@@ -794,19 +833,7 @@ impl WindowStream {
         // Under the holds' lock, so a new hold either replays a row or receives it, never both or neither.
         let held = locked(&self.0.stats);
         let now = ticks::now_ns();
-        let mut stated = locked(&self.0.stated);
-        for row in rows {
-            if let Some((kind @ (Kind::Summary | Kind::Underlying | Kind::Series), symbol)) =
-                dxlink::keyed(row)
-            {
-                let expiration = (kind == Kind::Series).then(|| row["expiration"].as_i64());
-                stated.insert(
-                    (symbol.to_string(), kind, expiration.flatten()),
-                    (row.clone(), now),
-                );
-            }
-        }
-        drop(stated);
+        self.keep(rows, now);
         for (spelled, stated) in held.iter() {
             let stats: Vec<_> = (rows.iter())
                 .filter(|row| {
@@ -820,6 +847,24 @@ impl WindowStream {
                 statistics::to_batch(&stats),
             ) {
                 let _ = stated.tx.send(event);
+            }
+        }
+    }
+
+    /// A frame's statistics rows, each its symbol's and kind's newest, seen at `now` (ns).
+    fn keep(&self, rows: &[Value], now: i64) {
+        let mut stated = locked(&self.0.stated);
+        for row in rows {
+            if let Some((
+                kind @ (Kind::Summary | Kind::Configuration | Kind::Underlying | Kind::Series),
+                symbol,
+            )) = dxlink::keyed(row)
+            {
+                let expiration = (kind == Kind::Series).then(|| row["expiration"].as_i64());
+                stated.insert(
+                    (symbol.to_string(), kind, expiration.flatten()),
+                    (row.clone(), now),
+                );
             }
         }
     }
@@ -899,13 +944,18 @@ impl WindowStream {
         Ok(rx)
     }
 
-    /// One frame's `Order` rows folded into each book of a [`SOURCES`] source, held or not, as a quiet book sends
-    /// no rows a later hold could wait on; a book the frame changed goes out whole to its holds.
+    /// [`Self::feed_book`] with the window ready.
+    #[cfg(test)]
     pub(crate) fn deliver_book(&self, rows: &[Value]) {
+        self.feed_book(rows, true);
+    }
+
+    /// One frame's `Order` rows folded into each book of a [`SOURCES`] source, held or not and ready or not, as a quiet
+    /// book sends no rows a later hold could wait on; a book the frame changed goes out whole to its holds while `emit`
+    /// (the window ready) and not lapsed.
+    pub(crate) fn feed_book(&self, rows: &[Value], emit: bool) {
         let lapsed = locked(&self.0.lapsed);
-        if *lapsed {
-            return;
-        }
+        let emit = emit && !*lapsed;
         let mut frames: Vec<((String, String), Vec<OrderRow>)> = Vec::new();
         for (symbol, order) in rows.iter().filter_map(dxlink::order) {
             if !SOURCES.contains(&order.source.as_str()) {
@@ -922,7 +972,7 @@ impl WindowStream {
         for ((symbol, source), orders) in frames {
             let book = (books.entry((symbol.clone(), source.clone())))
                 .or_insert_with(|| book::Book::new(&symbol));
-            let Some(levels) = book.frame(&orders) else {
+            let Some(levels) = book.frame(&orders).filter(|_| emit) else {
                 continue;
             };
             for deep in held.values().filter(|d| d.takes(&symbol, &source)) {

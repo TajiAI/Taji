@@ -39,7 +39,8 @@ pub enum McpError {
     /// nobody measured.
     Shape(String),
     /// A place was sent once and the transport died, the venue throttled it, or
-    /// the MCP server relayed an upstream 5xx/408, so this process does not
+    /// the MCP server relayed an upstream failure (a 5xx/408, timeout prose, or a
+    /// JSON-RPC internal or server error), so this process does not
     /// know whether the venue took it. The caller reconciles before the book
     /// moves; it never re-sends and never assumes.
     Ambiguous(String),
@@ -199,17 +200,30 @@ pub fn is_rate_limited_text(text: &str) -> bool {
     })
 }
 
-/// Is this tool-result text an upstream 5xx or 408 timeout relayed by the MCP
-/// server?
+/// Is this tool-result text an upstream failure that leaves a write's fate
+/// unknown?
 ///
-/// Only an anchored `API error 5xx` or `API error 408` (optionally prefixed
-/// with `error:`) classifies as [`McpError::Ambiguous`], because the upstream
-/// order may have landed; every other refusal stays [`McpError::Vendor`].
-pub fn is_ambiguous_api_error_text(text: &str) -> bool {
+/// An anchored `API error <code>` (optionally prefixed with `error:`) is
+/// decided by its code alone: 5xx or 408 classifies as [`McpError::Ambiguous`],
+/// any other stays [`McpError::Vendor`], whatever prose follows it. Unanchored
+/// text classifies on case-insensitive timeout or upstream-failure prose,
+/// because a timed-out upstream order may have landed.
+pub fn is_ambiguous_error_text(text: &str) -> bool {
+    const PROSE: [&str; 8] = [
+        "deadline exceeded",
+        "timed out",
+        "timeout",
+        "bad gateway",
+        "service unavailable",
+        "gateway timeout",
+        "connection reset",
+        "connection closed",
+    ];
     let text = text.trim();
     let text = text.strip_prefix("error:").map_or(text, str::trim_start);
     let Some(rest) = text.strip_prefix("API error ") else {
-        return false;
+        let lower = text.to_lowercase();
+        return PROSE.iter().any(|p| lower.contains(p));
     };
     let Some(digits) = rest.get(..3) else {
         return false;
@@ -231,6 +245,7 @@ pub fn tool_error(value: &Value, requested: &[String]) -> Option<McpError> {
     // A JSON-RPC-level error, and an MCP `isError: true` result, are the same event
     // wearing two envelopes -- the vendor uses the second for tool refusals and the
     // first for protocol ones.
+    let rpc_code = value.pointer("/error/code").and_then(Value::as_i64);
     let error_text = if let Some(err) = value.get("error") {
         Some(
             err.get("message")
@@ -261,8 +276,12 @@ pub fn tool_error(value: &Value, requested: &[String]) -> Option<McpError> {
         // boundary that already parses this text -- rather than by matching the
         // string a second time at the call site.
         None if is_rate_limited_text(&text) => McpError::RateLimited(text),
-        // A relayed upstream 5xx or 408 leaves whether a write landed unknown.
-        None if is_ambiguous_api_error_text(&text) => McpError::Ambiguous(text),
+        // A JSON-RPC internal or server error, or a relayed upstream failure,
+        // leaves whether a write landed unknown.
+        None if rpc_code.is_some_and(|c| c == -32603 || (-32099..=-32000).contains(&c)) => {
+            McpError::Ambiguous(text)
+        }
+        None if is_ambiguous_error_text(&text) => McpError::Ambiguous(text),
         // Everything else keeps the vendor's own words: a cap refusal names the
         // fix ("split your request into smaller batches", "narrow the range or
         // coarsen the interval"), and paraphrasing it would throw that away.
@@ -270,12 +289,17 @@ pub fn tool_error(value: &Value, requested: &[String]) -> Option<McpError> {
     })
 }
 
-/// The tool result's `data` object, or the shape refusal naming the tool. A
-/// value that is no frame (neither `result` nor `error`) is Robinhood's REST
-/// body itself, which the tool carries under `data` (a web-app read).
+/// The tool result's `data` object, or the shape refusal naming the tool. An
+/// object or array that is no frame (neither `result` nor `error`) is
+/// Robinhood's REST body itself, which the tool carries under `data` (a web-app
+/// read); any other value is no data.
 pub fn data_of(tool: &str, value: &Value) -> Result<Value, McpError> {
     if value.get("result").is_none() && value.get("error").is_none() {
-        return Ok(value.clone());
+        return if value.is_object() || value.is_array() {
+            Ok(value.clone())
+        } else {
+            Err(McpError::Shape(format!("{tool}: no data")))
+        };
     }
     if let Some(e) = tool_error(value, &[]) {
         return Err(e);
@@ -339,10 +363,11 @@ mod tests {
         assert!(parse_not_found_alone("API error 500: {}", &syms(&["BK"])).is_none());
     }
 
-    /// Only a relayed upstream 5xx or 408 classifies as `Ambiguous`; every
-    /// other `isError` or JSON-RPC error stays `Vendor`.
+    /// A relayed upstream 5xx or 408, timeout or upstream-failure prose, and a
+    /// JSON-RPC internal or server error classify as `Ambiguous`; an anchored
+    /// 4xx refusal (whatever prose it carries) and every other error stay `Vendor`.
     #[test]
-    fn upstream_5xx_and_408_classify_as_ambiguous_others_stay_vendor() {
+    fn upstream_failures_classify_as_ambiguous_refusals_stay_vendor() {
         let is_err = |text: &str| {
             serde_json::json!({
                 "result": {"isError": true, "content": [{"type": "text", "text": text}]},
@@ -354,6 +379,14 @@ mod tests {
             "API error 504",
             "error: API error 503: upstream busy",
             "API error 408: request timeout",
+            "upstream deadline exceeded",
+            "request timed out",
+            "error: Request Timeout",
+            "Bad Gateway",
+            "service unavailable",
+            "upstream gateway timeout",
+            "connection reset by peer",
+            "connection closed before message completed",
         ] {
             assert!(
                 matches!(tool_error(&is_err(text), &[]), Some(McpError::Ambiguous(_))),
@@ -368,7 +401,8 @@ mod tests {
             "API error 422: tick size",
             "API error 429: too many requests",
             "API error 5000: not an HTTP status",
-            "upstream deadline exceeded",
+            "API error 400: upstream timeout on the quote",
+            "error: API error 422: connection closed by the exchange",
             "multi-leg option orders are not available through this tool yet",
         ] {
             assert!(
@@ -376,14 +410,46 @@ mod tests {
                 "{text}"
             );
         }
-        let rpc_err = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "error": {"code": -32602, "message": "Invalid params: bad price"},
-        });
-        assert!(matches!(
-            tool_error(&rpc_err, &[]),
-            Some(McpError::Vendor(_))
-        ));
+        let rpc_err = |code: i64, message: &str| {
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "error": {"code": code, "message": message},
+            })
+        };
+        for (code, message) in [(-32603, "Internal error"), (-32000, "Server error")] {
+            assert!(
+                matches!(
+                    tool_error(&rpc_err(code, message), &[]),
+                    Some(McpError::Ambiguous(_))
+                ),
+                "{code}"
+            );
+        }
+        for (code, message) in [
+            (-32602, "Invalid params: bad price"),
+            (-32601, "Method not found"),
+            (-32600, "Invalid Request"),
+        ] {
+            assert!(
+                matches!(
+                    tool_error(&rpc_err(code, message), &[]),
+                    Some(McpError::Vendor(_))
+                ),
+                "{code}"
+            );
+        }
+    }
+
+    /// A null value is no frame and no REST body: the shape refusal, never
+    /// `Ok(Null)`.
+    #[test]
+    fn a_null_value_is_no_data() {
+        assert_eq!(
+            data_of("tool", &Value::Null),
+            Err(McpError::Shape("tool: no data".to_string()))
+        );
+        let body = serde_json::json!({"results": []});
+        assert_eq!(data_of("tool", &body), Ok(body));
     }
 }

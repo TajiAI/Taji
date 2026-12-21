@@ -455,7 +455,6 @@ pub struct OptStat {
 /// A `Configuration` row's underlying (the `{type=optstat}` cut off) and its attachment; `None` for another kind,
 /// another `type` or a row with no attachment object.
 #[must_use]
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn optstat(row: &Value) -> Option<(&str, OptStat)> {
     let (Kind::Configuration, symbol) = keyed(row)? else {
         return None;

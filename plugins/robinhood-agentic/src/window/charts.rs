@@ -68,6 +68,17 @@ impl Charts {
         }
     }
 
+    /// Chart `i` takes the comparisons `listed` on the page ([`Chart::adopt`]).
+    pub(crate) fn adopt(&mut self, i: usize, listed: Vec<String>, now_ms: u64) {
+        for symbol in listed {
+            self.charts[i].adopt(symbol, now_ms);
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.charts.len()
+    }
+
     /// The next steer for `holds` at `now_ms` and the chart it is for, updating `refused()`: a chart's chosen main is
     /// steered again unless `shown(chart, main)` says its button shows it.
     pub(crate) fn want(
@@ -271,6 +282,37 @@ mod tests {
             rh,
             _dir: dir,
         }
+    }
+
+    /// A comparison an earlier run left on a chart is neither added again nor placed on another chart, and a full
+    /// chart evicts it once it has been there 60 s.
+    #[test]
+    fn a_comparison_left_on_the_page_is_carried_and_evictable() {
+        let mut charts = Charts::new(1);
+        charts.adopt(0, vec!["/ES".into(), "BTC/USD:CXBITS".into()], 0);
+        let mut holds = ChartHolds {
+            bars: set(&["/MES", "/ES"]),
+            ..ChartHolds::default()
+        };
+        let mut steps = Vec::new();
+        while let Some((_, step)) = charts.want(&holds, 0, |_, _| !steps.is_empty()) {
+            steps.push(step);
+        }
+        assert_eq!(steps, [Steer::Main("/MES".into())]);
+
+        holds.bars.extend(roots(0, 8));
+        while charts
+            .want(&holds, 60_000, |_, _| true)
+            .is_some_and(|(_, step)| {
+                steps.push(step);
+                true
+            })
+        {}
+        assert!(
+            steps.contains(&Steer::Uncompare("BTC/USD:CXBITS".into())),
+            "{steps:?}"
+        );
+        assert!(!steps.contains(&Steer::Compare("/ES".into())), "{steps:?}");
     }
 
     fn set(items: &[&str]) -> BTreeSet<String> {

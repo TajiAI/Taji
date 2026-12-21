@@ -18,8 +18,8 @@ use taji_plugin::vendor::brokerage::{
 };
 
 use super::{
-    BROKER_ID, WORKING_STATES, decimal, equity_side, field, filled_of, read_failure, terminal_word,
-    venue_tif,
+    BROKER_ID, WORKING_STATES, check_equity_effect, decimal, equity_side, field, filled_of,
+    read_failure, terminal_word, venue_tif,
 };
 use crate::mcp::calls::{
     AccountRef, OcoOrder, RawOrder, data_of, maybe_text, next_of, order_row, rows_of,
@@ -41,6 +41,7 @@ pub(super) fn order(
         exits,
         tif,
         session,
+        effect,
         ..
     } = &intent.kind
     else {
@@ -49,6 +50,7 @@ pub(super) fn order(
             intent.kind
         )));
     };
+    check_equity_effect(*side, *effect)?;
     let [exit] = exits.as_slice() else {
         return Err(BrokerageError::unsent(
             BROKER_ID,
@@ -481,6 +483,35 @@ pub(super) mod tests {
             order(&account(), &buy).is_ok(),
             "a buy's stop is above its take"
         );
+    }
+
+    /// Long only: a buy closing or a sell opening is a short's OCO, refused
+    /// before it is a request.
+    #[test]
+    fn an_oco_naming_a_short_is_refused_unsent() {
+        use taji_plugin::vendor::brokerage::PositionIntentEffect;
+        for (to, effect) in [
+            (Side::Buy, PositionIntentEffect::Close),
+            (Side::Sell, PositionIntentEffect::Open),
+        ] {
+            let intent = edited(|kind| {
+                if let OrderKind::Order {
+                    side, effect: e, ..
+                } = kind
+                {
+                    (*side, *e) = (to, Some(effect));
+                }
+                if to == Side::Buy {
+                    let exit = exit_of(kind);
+                    (exit.take, exit.stop.price) = (Some(px("90")), px("120"));
+                }
+            });
+            let err = order(&account(), &intent).expect_err("a short");
+            assert!(
+                matches!(&err, BrokerageError::Unsupported(text) if text.contains("does not send")),
+                "{to:?} {effect:?}: {err:?}"
+            );
+        }
     }
 
     /// Day is `gfd`; the pair is asked as its take limit and its stop.
