@@ -803,29 +803,30 @@ impl TradingRoot {
     pub async fn probe(
         config: &TradingConfig,
         account: &str,
-    ) -> Result<crate::config::Armed, String> {
+    ) -> Result<crate::config::Armed, crate::config::ProbeFailed> {
+        let retried = |why: String| crate::config::ProbeFailed { why, retry: true };
         let hub = config
             .carry
             .as_ref()
             .map(|carry| carry.hub.clone())
-            .ok_or("bind: no hub to probe on")?;
+            .ok_or_else(|| retried("bind: no hub to probe on".into()))?;
         let row = config
             .accounts
             .iter()
             .find(|a| a.account == account)
-            .ok_or_else(|| format!("bind: no row {account}"))?;
+            .ok_or_else(|| retried(format!("bind: no row {account}")))?;
         let Arm::Venue { venue, env } = row.arm else {
-            return Err("bind: a sim row is not probed".to_string());
+            return Err(retried("bind: a sim row is not probed".into()));
         };
         // An adapter with no request timeout would otherwise hold the probe,
         // and every boot asked behind it, for ever.
         let deadline = tokio::time::Instant::now() + PROBE_WAIT;
         let late = |step: &str| {
-            format!(
+            retried(format!(
                 "{step}: {} did not answer in {} s",
                 venue.wire(),
                 PROBE_WAIT.as_secs()
-            )
+            ))
         };
         let (ops, reads, wake) = tokio::time::timeout_at(
             deadline,
@@ -842,8 +843,16 @@ impl TradingRoot {
         )
         .await
         .map_err(|_| late("bind"))?
-        .map_err(|e| format!("bind: {}", bind_reason(venue, e.error())))?;
-        let refused = |e| format!("reconcile: {}", stadium::StadiumError::from_venue(e));
+        .map_err(|e| crate::config::ProbeFailed {
+            retry: matches!(e, crate::hub::plugin::BindError::Later(_)),
+            why: format!("bind: {}", bind_reason(venue, e.error())),
+        })?;
+        let refused = |e| {
+            retried(format!(
+                "reconcile: {}",
+                stadium::StadiumError::from_venue(e)
+            ))
+        };
         let reads_answered = async {
             ops.orders_since(SESSION_TOKEN, account, jiff::Timestamp::UNIX_EPOCH)
                 .await

@@ -799,7 +799,10 @@ pub(crate) fn facts(
         .transpose()?;
     let bars_cap = table
         .filter(|_| !bars.is_empty())
-        .map(|(intervals, adjustment)| bars_cap(bars, intervals, adjustment));
+        .map(|(intervals, adjustment)| {
+            let clip_s = decl.bars.as_ref().and_then(|b| b.clip_s);
+            bars_cap(bars, intervals, adjustment, clip_s)
+        });
     let own = (manifest.products.iter())
         .map(|decl| product(manifest, decl))
         .collect::<Result<Vec<_>, _>>()?;
@@ -901,12 +904,20 @@ pub(crate) fn bars_table(
     Ok((intervals, adjustment))
 }
 
-/// The hub's bars row for `classes`, its bars-history classes.
+/// The hub's bars row for `classes`, its bars-history classes, each clipped
+/// `clip_s` short of now.
 fn bars_cap(
     classes: Vec<InstrumentClass>,
     intervals: Vec<Interval>,
     adjustment: Adjustment,
+    clip_s: Option<u32>,
 ) -> &'static ProviderCap {
+    let clip_s: Vec<(InstrumentClass, i64)> = match clip_s {
+        Some(secs) if secs > 0 => (classes.iter())
+            .map(|&class| (class, i64::from(secs)))
+            .collect(),
+        _ => Vec::new(),
+    };
     Box::leak(Box::new(ProviderCap {
         classes: Box::leak(classes.into_boxed_slice()),
         intervals: Box::leak(intervals.into_boxed_slice()),
@@ -918,7 +929,7 @@ fn bars_cap(
         cost: CostClass::Free,
         rate_per_min: 0,
         native: &[],
-        clip_s: &[],
+        clip_s: Box::leak(clip_s.into_boxed_slice()),
         basisless: false,
         forms_day: false,
     }))
@@ -4276,6 +4287,7 @@ pub(crate) mod tests {
             bars: timeframes.map(|tfs| taji_plugin::BarsDecl {
                 timeframes: tfs.iter().map(|tf| (*tf).into()).collect(),
                 adjustment: None,
+                clip_s: None,
             }),
             ..decl(id, ["crypto", "bars", "history"])
         }
@@ -4311,6 +4323,14 @@ pub(crate) mod tests {
             assert_eq!(cap.intervals, intervals, "{timeframes:?}");
             assert_eq!(cap.classes, [InstrumentClass::Crypto]);
             assert_eq!(cap.adjustments, [Adjustment::Raw], "one basis");
+            assert_eq!(cap.clip_s(InstrumentClass::Crypto), 0, "unclipped");
+        }
+        for (clip_s, held) in [(Some(660), 660), (Some(0), 0)] {
+            let mut row = bars_row("host-bars-clip", Some(&["1m"]));
+            row.bars.as_mut().unwrap().clip_s = clip_s;
+            let (facts, _) = facts(&bare(), &row).unwrap();
+            let cap = facts.bars_cap.expect("a bars read has its table");
+            assert_eq!(cap.clip_s(InstrumentClass::Crypto), held, "{clip_s:?}");
         }
         assert_eq!(
             facts(&bare(), &bars_row("host-bars-none", None)).map(|_| ()),

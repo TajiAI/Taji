@@ -536,7 +536,7 @@ pub enum Wake {
     Probed(
         u64,
         String,
-        Box<Result<taji_trading::config::Armed, String>>,
+        Box<Result<taji_trading::config::Armed, taji_trading::config::ProbeFailed>>,
     ),
     /// A flight rendered the books it keeps once their old root was quiet,
     /// under the generation it started.
@@ -1584,7 +1584,12 @@ impl TradingState {
                 std::panic::AssertUnwindSafe(taji_trading::TradingRoot::probe(&config, &row))
                     .catch_unwind()
                     .await
-                    .unwrap_or_else(|_| Err("bind: the probe panicked".to_string()));
+                    .unwrap_or_else(|_| {
+                        Err(taji_trading::config::ProbeFailed {
+                            why: "bind: the probe panicked".into(),
+                            retry: true,
+                        })
+                    });
             let ms = started.elapsed().as_millis();
             match &probed {
                 Ok(_) => log::info!("account {row} answered its probe in {ms} ms"),
@@ -1597,12 +1602,13 @@ impl TradingState {
 
     /// A probe landed. One that answered boots the root again over the seated
     /// root's arms and this one, or over what a request during the probe asks
-    /// for. One that failed says why and when it retries; then the asked boot
-    /// starts, else the next row due.
+    /// for. One that failed says why and when it retries, or leaves `failed`
+    /// where no retry could bind it; then the asked boot starts, else the
+    /// next row due.
     fn probed(
         &mut self,
         row: String,
-        probed: Result<taji_trading::config::Armed, String>,
+        probed: Result<taji_trading::config::Armed, taji_trading::config::ProbeFailed>,
         ground: impl FnOnce() -> Ground,
         tokio: &Handle,
         tx: impl Fn(ModelEvent) + Send + Sync + 'static,
@@ -1620,10 +1626,14 @@ impl TradingState {
                     .map(|carry| carry.arm(&row, armed));
                 self.reboot(ground, tokio, tx, carry, Trigger::Probed);
             }
-            Err(why) => {
-                *self.failed.entry(row.clone()).or_default() += 1;
-                self.unbound.insert(row.clone(), why);
-                self.arm_retry(tokio, row);
+            Err(fail) => {
+                self.unbound.insert(row.clone(), fail.why);
+                if fail.retry {
+                    *self.failed.entry(row.clone()).or_default() += 1;
+                    self.arm_retry(tokio, row);
+                } else {
+                    self.failed.remove(&row);
+                }
                 self.tell();
                 if let Some(next) = self.next.take() {
                     let ground = ground();
@@ -2934,6 +2944,14 @@ mod tests {
         );
     }
 
+    /// A probe failure a later probe could repair, saying `why`.
+    fn retried(why: &str) -> taji_trading::config::ProbeFailed {
+        taji_trading::config::ProbeFailed {
+            why: why.into(),
+            retry: true,
+        }
+    }
+
     fn runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -3477,6 +3495,39 @@ mod tests {
         assert_eq!(app.states().get(&spent), None);
     }
 
+    /// A retry whose probe finds the sign-in expired says so as the boot
+    /// does, and leaves `failed`: no retry fixes it.
+    #[test]
+    fn a_sign_in_refused_at_a_retry_probe_is_not_retried_again() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let (ground, spent) = beside(dir.path(), "spent");
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        app.vendors = fake_vendors().clone();
+        app.reboot(ground(), rt.handle(), |_| {}, None, Trigger::Boot);
+        settle(&mut app, &rx, &rt, &ground);
+        app.failed.insert(spent.clone(), 1);
+        app.woke_over(
+            Wake::Due(app.boots, spent.clone()),
+            &ground,
+            rt.handle(),
+            |_| {},
+        );
+        let Ok(probed @ Wake::Probed(..)) = rx.recv_timeout(HANG) else {
+            panic!("the probe lands");
+        };
+        app.woke_over(probed, &ground, rt.handle(), |_| {});
+        assert!(
+            !app.failed.contains_key(&spent),
+            "a refused sign-in is retried"
+        );
+        assert_eq!(
+            app.unbound().get(&spent).map(String::as_str),
+            Some("bind: Your Spent sign-in expired. Sign in again.")
+        );
+        assert_eq!(app.states().get(&spent), None);
+    }
+
     /// A row that fails its boot check never stays unbound until a relaunch.
     /// A failed probe says why and when it retries, and counts.
     #[test]
@@ -3492,7 +3543,7 @@ mod tests {
         });
 
         let settled = app.woke_over(
-            Wake::Probed(1, paper.clone(), Box::new(Err("reconcile: down".into()))),
+            Wake::Probed(1, paper.clone(), Box::new(Err(retried("reconcile: down")))),
             &ground,
             rt.handle(),
             |_| {},
@@ -3552,7 +3603,7 @@ mod tests {
             "one flight at a time"
         );
 
-        let down = Box::new(Err("bind: down".to_string()));
+        let down = Box::new(Err(retried("bind: down")));
         woke(&mut app, Wake::Probed(9, "another".into(), down));
         assert!(
             matches!(&app.flight, Some(Flight::Probe { account, .. }) if *account == paper),
@@ -3773,7 +3824,7 @@ mod tests {
         assert_eq!(refused, Some((409, "parked".into())));
 
         app.woke_over(
-            Wake::Probed(2, "another".into(), Box::new(Err("bind: down".into()))),
+            Wake::Probed(2, "another".into(), Box::new(Err(retried("bind: down")))),
             &ground,
             desk.tokio(),
             |_| {},
@@ -3834,7 +3885,7 @@ mod tests {
         assert_eq!(app.states().get(&paper), Some(&AccountState::Connecting));
 
         app.woke_over(
-            Wake::Probed(2, "another".into(), Box::new(Err("bind: down".into()))),
+            Wake::Probed(2, "another".into(), Box::new(Err(retried("bind: down")))),
             &ground,
             rt.handle(),
             |_| {},
@@ -3895,7 +3946,7 @@ mod tests {
             app.vault_opened_over(open(), rt.handle(), |_| {});
             assert_eq!(app.next, Some(Next::Opened), "unlink {unlink}");
             app.woke_over(
-                Wake::Probed(2, "another".into(), Box::new(Err("bind: down".into()))),
+                Wake::Probed(2, "another".into(), Box::new(Err(retried("bind: down")))),
                 open,
                 rt.handle(),
                 |_| {},

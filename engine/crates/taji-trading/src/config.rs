@@ -266,6 +266,20 @@ impl std::fmt::Debug for Armed {
     }
 }
 
+/// Why [`TradingRoot::probe`](crate::TradingRoot::probe) brought no arm up,
+/// and whether a later probe could.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeFailed {
+    pub why: String,
+    pub retry: bool,
+}
+
+impl std::fmt::Display for ProbeFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
 impl Armed {
     /// A sim arm marking off `hub`, as a probe's answer, for a test.
     #[cfg(any(test, feature = "test-support"))]

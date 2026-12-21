@@ -316,7 +316,7 @@ Schema types `Source` and `SourceRead`. A data source it registers, by provider 
 | `id` | string | required | `^[a-z0-9][a-z0-9-]{0,63}$`, declared once; in a process plugin the plugin's `id` or `<id>-<word>`, and no first-party provider's |
 | `reads` | tables | a process plugin's, at least one | each below; a compiled-in plugin's, its own `[[products]]` alone, at `history` or `live` |
 | `permits` | int | `2` | 2 to 64: the calls in flight at once; a process plugin's alone |
-| `bars` | table | a process plugin's, required where a read is `bars` | `timeframes`: any of `1s`, `1m` and `D`, one at least (the kernel folds 2s to 59s from `1s`, 5m, 30m, 1h and 4h from `1m`); `adjustment`: `raw` (default), `split`, `split-spinoff` or `split-dividend-spinoff`, the basis its equity bars are on |
+| `bars` | table | a process plugin's, required where a read is `bars` | `timeframes`: any of `1s`, `1m` and `D`, one at least (the kernel folds 2s to 59s from `1s`, 5m, 30m, 1h and 4h from `1m`); `adjustment`: `raw` (default), `split`, `split-spinoff` or `split-dividend-spinoff`, the basis its equity bars are on; `clip_s`: how many seconds behind now its history bars publish, a read stopping that far short of now |
 
 ### `[[sources.reads]]`
 
