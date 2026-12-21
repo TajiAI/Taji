@@ -158,6 +158,7 @@ Give your agent the skill that teaches it to drive Taji.
 - [Sign-ins that need more than the form](agent/skills/taji/references/links.md)
 - [Alerts and watchlist columns on a product or a table, and saying where a figure came from](agent/skills/taji/references/reach.md)
 - [Pinning an answer to the desk](agent/skills/taji/references/takeaway.md)
+- [Drawing a view with Taji's parts](agent/skills/taji/references/view-kit.md)
 - [Answering a turn Taji started](agent/skills/taji/references/wakes.md)
 - [Writing a plugin](agent/skills/taji/references/written.md)
 

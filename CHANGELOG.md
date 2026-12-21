@@ -78,6 +78,10 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - Plugin API 0.4.0, additive: a `[[products]]` row takes `piece_s` and `reach_s`: the host walks a history read in pieces, newest first, never past `reach_s`, and live keeps its own seconds.
 - Wire 0.9.0, additive: a trades feed frame and a `get` with `rows: true` carry `provider` and `sampled`. Coinbase and Kraken read trade history over REST; crypto trades history follows the live venue.
 - A Robinhood equity tape is sized and ranks after every whole tape as a sample (`Facts.sampled`); the recorder leaves a sampled second's volume null.
+- Your agent can put a new pane in front of you before anything is stored: a draft floats over the desk from one call, takes each revision in place with the state you left in it, and is checked and stored only when you press Keep. Wire 0.11.0, additive: `POST /verb/plugins/<id>/provisional` (`TsxPane`, `ProvisionalPane`) and `POST /verb/plugins/<id>/dismiss`.
+- A view: your agent lays out figures, tables, sliders and Taji's own charts from data alone, with no code, as a pane, an answer or a card in the chat (`taji.view`). A slider you move reads again at the new value, and **Eject to TSX** opens the same view as code of yours.
+- **Pop out** in a pane's head opens that pane alone in a small window that stays on top.
+- Plugin SDK, unversioned while 0.x: `@taji/plugin/kit` carries the layout and trading parts a view is drawn with (`Stack`, `Grid`, `Card`, `Section`, `Stat`, `Slider`, `Listing`, `Payoff`, `Smile` and the rest of `agent/skills/taji/references/view-kit.md`), and `@taji/plugin/chart`'s `Chart` draws lines, areas, bands and scatter.
 
 ### Changed
 

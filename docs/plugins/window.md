@@ -129,7 +129,7 @@ Frames import `packages/plugin/index.ts`. `packages/plugin/entries.test.ts` list
 
 Three more entries are a frame's: `@taji/plugin/chart` (`Chart`, `treemap`, `stepped`, `Units`, `PlotTokens`: [Draw with `Chart`](#draw-with-chart); [a chart with no backend](pane.md#draw-a-chart-with-no-backend)), `@taji/plugin/kit` and `@taji/plugin/layer` (`defineLayer`, `columnsOf` and the layer contract's types: [a chart layer](layer.md)). `packages/plugin/entries.test.ts` holds the chart entry's names and that it reaches no window module.
 
-`@taji/plugin/kit` (`packages/plugin/kit/index.ts`) is Taji's own parts: `Table`, `Dropdown`, `Float`, `Said`, `Switch`, `Segmented`, `TabBar` and their helpers, Base UI's `Dialog`, `Menu`, `Popover` and `Tabs`, and a set of lucide icons. The frame runtime serves the window's one copy of each, so a kit part and a pane's own Base UI part share one dismiss and focus context. A written pane's checker types it by `packages/plugin/pane/kit.d.ts`, whose props are the subset Taji's option pane passes.
+`@taji/plugin/kit` (`packages/plugin/kit/index.ts`) is Taji's own parts: `Table`, `Dropdown`, `Float`, `Said`, `Switch`, `Segmented`, `TabBar` and their helpers, the layout and trading parts a `taji.view` is drawn with (`Stack`, `Card`, `Stat`, `Slider`, `Listing`, `Payoff` and the rest of [`view-kit.md`](../../agent/skills/taji/references/view-kit.md)), Base UI's `Dialog`, `Menu`, `Popover` and `Tabs`, and a set of lucide icons. The frame runtime serves the window's one copy of each, so a kit part and a pane's own Base UI part share one dismiss and focus context. A written pane's checker types it by `packages/plugin/pane/kit.d.ts`, whose props are the subset Taji's option pane passes.
 
 The rest (`act`, `setSymbol`, `setView`, the display-zone helpers) are Taji's own acts and types; the complete list is `INDEX` in `packages/plugin/entries.test.ts`.
 
@@ -146,7 +146,7 @@ The rest (`act`, `setSymbol`, `setView`, the display-zone helpers) are Taji's ow
 - On a phone, the tooltip docked to the plot's foot, a tap focusing a tile and a tap on the focused one picking.
 - A place in `GET /read/ui/capture`, since the tiles are DOM.
 
-A `Chart` states what it drew in `data-chart-shapes` as `{"rects", "labels"}`, which `check` reads.
+A `Chart` states what it drew in `data-chart-shapes` as `{"rects", "labels"}`, with `"marks"` where it drew lines, areas, bands or scatter, which `check` reads.
 
 ### `shapes` and when it reruns
 
