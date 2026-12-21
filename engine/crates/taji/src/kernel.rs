@@ -1516,6 +1516,8 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
     let studies = crate::study::runs::Runs::framing(changes.clone());
     let recorder =
         crate::recorder::Recorder::new(taji_types::clock::now(), recorded, changes.clone());
+    let reaper =
+        crate::written::reaper::Reaper::new(crate::written::reaper::Policy::default(), &changes);
     let loop_watch = telemetry::LoopWatch::default();
     loop_watch.watch();
     let mut app = App {
@@ -1606,6 +1608,7 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
         link_wakes: (Instant::now(), 0),
         held: crate::wire::Held::default(),
         studies,
+        reaper,
         loop_watch,
     };
 
@@ -2198,6 +2201,8 @@ struct App {
     held: crate::wire::Held<std::sync::mpsc::SyncSender<crate::wire::Reply>>,
     /// Every study run since boot, with its progress.
     studies: crate::study::runs::Runs,
+    /// When unused written plugins were last swept ([`Self::sweep_written`]).
+    reaper: crate::written::reaper::Reaper,
     /// The step this loop is in, for the watchdog `app` starts.
     loop_watch: telemetry::LoopWatch,
 }
@@ -6922,6 +6927,41 @@ impl App {
         }
     }
 
+    /// The sweep of unused written plugins due at `now`
+    /// ([`crate::written::reaper`]), while the loop is quiet and keeps its
+    /// Desks: a boot that keeps none (S1) cannot tell what is unused.
+    fn sweep_written(
+        &mut self,
+        now: std::time::SystemTime,
+    ) -> Option<crate::written::reaper::Sweep> {
+        let desks = self.desks_root.clone()?;
+        let quiet = self.backlog.is_empty() && !self.users_pending();
+        if !self.reaper.due(now, quiet) {
+            return None;
+        }
+        let named = self.named();
+        Some((self.reaper).sweep(self.installed.clone(), desks, named, now))
+    }
+
+    /// The text of what the loop holds that may name a written plugin.
+    fn named(&self) -> String {
+        let mut text = String::new();
+        for desk in self.desks.all() {
+            let kept = taji_pane_layout::persist::capture(desk);
+            text += &serde_json::to_string(&kept).expect("a Desk serializes");
+            for run in self.studies.list(desk.id, None).0 {
+                if run.state == crate::study::runs::RunState::Running {
+                    text += &serde_json::to_string(&run).expect("a study serializes");
+                }
+            }
+        }
+        for model in self.trading.models() {
+            let read = self.agents.proposed(model.account()).origin;
+            text += &format!("{:?}{read:?}", model.draft());
+        }
+        text
+    }
+
     /// What the pipeline sent since the last intake onto `backlog`, a forming
     /// bar over its own last forming tick ([`data::conflate_into`]).
     fn intake(&mut self, timing: &mut telemetry::TurnTiming) {
@@ -6981,6 +7021,9 @@ impl App {
             self.keep_current();
             self.poll_watches();
             self.poll_trades_as();
+            if let Some(sweep) = self.sweep_written(taji_types::clock::system_now()) {
+                self.tokio_handle.spawn_blocking(move || sweep.run());
+            }
             let state = taji_persist::state_dir();
             let off = crate::wire::settings::recorder_off(&state);
             let tape = crate::wire::settings::tape(&state);
@@ -13087,6 +13130,125 @@ mod watch_feed_tests {
     }
 }
 
+/// What the loop gives a sweep of the written plugins ([`App::sweep_written`]).
+#[cfg(test)]
+mod sweep_written_tests {
+    use super::*;
+
+    /// A rig on one Desk, its Desks kept under the directory returned.
+    fn keeping() -> (app_fixture::Rig, tempfile::TempDir) {
+        let mut rig = app_fixture::app(crate::fake::stack_with_pane("equity:AAPL").0);
+        let root = tempfile::tempdir().expect("a desks root");
+        rig.keep_at(root.path());
+        (rig, root)
+    }
+
+    fn pane() -> taji_pane_layout::persist::PaneKindRecord {
+        taji_pane_layout::persist::PaneKindRecord::Plugin("mine.pane".into())
+    }
+
+    /// A boot keeping no Desk, stateless or a snapshot's, sweeps nothing (S1).
+    #[test]
+    fn a_boot_that_keeps_no_desk_never_sweeps() {
+        let now = taji_types::clock::system_now();
+        let (mut kept, _root) = keeping();
+        assert!(kept.app.sweep_written(now).is_some(), "a boot that does");
+        let mut stateless = app_fixture::app(Desks::empty());
+        assert!(stateless.app.sweep_written(now).is_none());
+        let snapshot = tempfile::tempdir().expect("a snapshot dir");
+        crate::tree::tests::tree()
+            .write(snapshot.path(), None)
+            .expect("written");
+        let mut rig = app_fixture::app(Desks::empty());
+        assert!(rig.app.boot_snapshot(snapshot.path(), 800.0, 600.0));
+        assert!(rig.app.sweep_written(now).is_none());
+    }
+
+    #[test]
+    fn a_loop_with_work_waiting_does_not_sweep() {
+        let now = taji_types::clock::system_now();
+        let (mut rig, _root) = keeping();
+        rig.app.asked.store(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(rig.app.sweep_written(now).is_none());
+        rig.app.asked.store(0, std::sync::atomic::Ordering::SeqCst);
+        assert!(rig.app.sweep_written(now).is_some());
+    }
+
+    #[test]
+    fn every_desks_answers_and_shelved_layouts_are_named() {
+        let (mut rig, _root) = keeping();
+        assert!(!rig.app.named().contains("mine"));
+        let desk = rig.app.desks.all()[0].id;
+        rig.app
+            .desks
+            .answer_add(
+                desk,
+                pane(),
+                serde_json::json!({}),
+                None,
+                None,
+                now_utc_secs(),
+            )
+            .expect("an answer");
+        assert!(rig.app.named().contains("mine.pane"), "an open answer");
+
+        let (mut rig, _root) = keeping();
+        let desk = rig.app.desks.all()[0].id;
+        let desk = rig.app.desks.get_mut(desk).expect("the Desk");
+        let mut shelf = taji_pane_layout::persist::capture_shelf(desk);
+        shelf.panes = vec![taji_pane_layout::persist::PaneRecord::of_kind(1, pane())];
+        desk.layouts.push(taji_pane_layout::persist::LayoutSlot {
+            id: 2,
+            name: "shelved".into(),
+            shelved: Some(shelf),
+        });
+        assert!(rig.app.named().contains("mine.pane"), "a shelved layout");
+    }
+
+    /// A draft a plugin's pane staged, and one your agent staged having read it (A3).
+    #[test]
+    fn a_pending_draft_is_named() {
+        let _bound = crate::fake::bound_guard();
+        let state = tempfile::tempdir().expect("a state dir");
+        taji_trading::accounts::ensure_sim(state.path()).expect("the sim row");
+        let (mut rig, _root) = keeping();
+        let tokio = rig.app.tokio_handle.clone();
+        let (trading, _rx) = crate::trading::TradingState::seated_at(state.path(), &tokio);
+        rig.app.trading = trading;
+        rig.seat_link(state.path());
+        let model = rig.app.trading.models()[0].clone();
+        model.mark(
+            "AMD",
+            rust_decimal::Decimal::new(20_000, 2),
+            taji_types::clock::now(),
+        );
+        let mut draft = taji_trading::Draft::human(
+            "equity:AMD".parse().unwrap(),
+            rust_decimal::Decimal::new(10_000, 2),
+            rust_decimal::Decimal::new(20_000, 2),
+            taji_brokerage::intent::Side::Buy,
+        );
+        model.stage(draft.clone()).expect("the draft seats");
+        assert!(!rig.app.named().contains("mine"), "yours");
+        rig.app.agents.propose(
+            model.account(),
+            vec![crate::badge::Sourced::yours("mine@1".into())],
+            None,
+            false,
+        );
+        assert!(rig.app.named().contains("mine@1"), "read before the stage");
+        (rig.app.agents).propose(model.account(), Vec::new(), None, false);
+        assert!(!rig.app.named().contains("mine"));
+        draft.actor = taji_trading::Actor::Pane(taji_trading::PaneRef {
+            plugin: "mine".into(),
+            version: "1".into(),
+            written: true,
+        });
+        model.stage(draft).expect("the draft seats");
+        assert!(rig.app.named().contains("mine"), "its pane's own");
+    }
+}
+
 #[cfg(test)]
 mod new_desk_tests {
     use super::*;
@@ -13257,6 +13419,10 @@ pub(crate) mod app_fixture {
         let changes = crate::wire::ws::Stamper::booted();
         let indicator_host = taji_indicators_host::IndicatorHost::of(taji_indicators::defs::DEFS);
         let studies = crate::study::runs::Runs::framing(changes.clone());
+        let reaper = crate::written::reaper::Reaper::new(
+            crate::written::reaper::Policy::default(),
+            &changes,
+        );
         let app = App {
             native: std::sync::Arc::new(crate::native::Native::new(None)),
             events: crate::wire::events::Events::new(changes.clone()),
@@ -13339,6 +13505,7 @@ pub(crate) mod app_fixture {
             link_wakes: (Instant::now(), 0),
             held: crate::wire::Held::default(),
             studies,
+            reaper,
             loop_watch: crate::telemetry::LoopWatch::default(),
         };
         // As `run` seats it before any verb, so a plugin's `Native::hub` answers.

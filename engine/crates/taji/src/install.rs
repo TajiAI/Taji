@@ -1294,12 +1294,12 @@ pub(crate) fn vacated(home: &Path) {
     }
 }
 
-/// Removes `home`, a plugin's `<state dir>/plugins/<id>/`, whole. A process
+/// Removes `home`, a plugin's `<state dir>/plugins/<id>/` or a directory in it, whole. A process
 /// plugin may have made a folder of its own `data/` unwritable from inside
 /// its sandbox, so on Unix each directory is first given back its owner's
 /// rwx through a handle opened in its parent's, never through a link. An
 /// absent `home` is removed already.
-fn removed(home: &Path) -> std::io::Result<()> {
+pub(crate) fn removed(home: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     match writable(rustix::fs::CWD, home) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),

@@ -28,7 +28,8 @@
 //! starts it again, and `uninstall` refuses it. `seat`, `enable` and a
 //! launch hold a version's files to those its write stored and to [`admit`]
 //! ([`Installed::admitted`]). The record's `served` is the version that last
-//! started: a seat's `added` is counted against it.
+//! started: a seat's `added` is counted against it. One long unused gives back
+//! its `run/` and its process, never a version ([`reaper`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,7 @@ pub(crate) mod builtin;
 pub mod health;
 pub(crate) mod pane;
 pub mod provisional;
+pub(crate) mod reaper;
 pub(crate) mod served;
 
 use serde::{Deserialize, Serialize};
@@ -1869,6 +1871,14 @@ impl Installed {
         };
         let m = self.admitted(id, n)?;
         self.start(id, r, n, m).await.map(drop)
+    }
+
+    /// Each written plugin's id.
+    fn written_ids(&self) -> Vec<String> {
+        (lock(&self.records).iter())
+            .filter(|(_, r)| r.written.is_some())
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// `id`'s `written`, where it is a written plugin.
