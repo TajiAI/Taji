@@ -6,10 +6,12 @@
 // refusal (4401) of the token still held gives up: one a step-up replaced reopens
 // under the new (`wire.ts` `carry`). `auth` adds fields to every auth, `/ws/live`'s `hidden` among them.
 // A reopen waits a jittered delay, half to all of 1 s doubling to 30 s, and starts over at `hello`.
-// `/ws/live` hears a `beat` every 10 s: 25 s of silence, or any close of it, closes and
-// reopens every other socket (which carry no beat); wake (`visibilitychange` to visible, `pageshow`,
-// `online`) reopens a stale `/ws/live` (>= 12 s) and any socket waiting out its delay at once.
-// `offline` closes every socket and holds it closed until `online`.
+// `/ws/live` hears a `beat` every 10 s: 25 s of silence closes and reopens it and every other
+// socket (which carry no beat); wake (`visibilitychange` to visible, `pageshow`, `online`)
+// reopens a stale `/ws/live` (>= 12 s) and any socket waiting out its delay at once.
+// The window's kernel is on its own machine: a network loss moves nothing there, and a silence it
+// slept through is not counted. On a phone `offline` closes every socket and holds it closed until
+// `online`, and any close of `/ws/live` reopens the others.
 import type { components } from "@taji/wire";
 import { via } from "./transport";
 
@@ -69,6 +71,9 @@ export type AgentEvent = Exclude<AgentFrame, Schemas["NumberedGreeting"]>;
 /** The initial `hello` greeting frame of any kernel socket. */
 export type Greeting = Schemas["Hello"] | Schemas["NumberedGreeting"];
 
+/** Whether the kernel is across a network: a phone's page is HTTPS always, the window's loopback `http:`. `wire.ts`'s `onPhone` would import in a circle. */
+const remote = (): boolean => location.protocol === "https:";
+
 const RETRY_MS = 1000;
 const RETRY_MAX_MS = 30_000;
 const UNAUTHORIZED = 4401;
@@ -104,6 +109,7 @@ function wakeAll(): void {
 }
 
 function offlineAll(): void {
+  if (!remote()) return;
   for (const entry of [...held]) entry.offline();
 }
 
@@ -218,6 +224,14 @@ export function openSocket(
   let last: number | null = null;
   /** Time of the last frame (or open attempt) on `/ws/live`, for silence and wake checks. */
   let heardAt = Date.now();
+  /** Time of the last silence check, or of the open that began them. */
+  let checkedAt = heardAt;
+
+  /** A check over one period late means the machine slept, not that the kernel fell silent: the count starts over. */
+  const slept = () => {
+    if (remote() || Date.now() - checkedAt <= 2 * CHECK_MS) return;
+    checkedAt = heardAt = Date.now();
+  };
 
   const stopWatch = () => {
     if (watch !== null) {
@@ -276,6 +290,7 @@ export function openSocket(
         open();
         return;
       }
+      slept();
       if (rising && socket && Date.now() - heardAt >= WAKE_STALE_MS) {
         reopened.add(entry);
         drop(true);
@@ -296,16 +311,18 @@ export function openSocket(
 
   const open = () => {
     if (stopped || terminalDown) return;
-    const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${path}`);
+    const ws = new WebSocket(`${remote() ? "wss" : "ws"}://${location.host}${path}`);
     ws.binaryType = "arraybuffer";
     socket = ws;
     ready = false;
     let seq = -1;
     let carried = "";
     if (rising) {
-      heardAt = Date.now();
+      checkedAt = heardAt = Date.now();
       stopWatch();
       watch = setInterval(() => {
+        slept();
+        checkedAt = Date.now();
         if (socket !== ws || Date.now() - heardAt < DEAD_MS) return;
         drop(false);
         reopenOthers(entry, false);
@@ -355,7 +372,7 @@ export function openSocket(
       if (stopped || terminal) return;
       later();
       // A peer's socket can stay half open when the network under the live feed drops (iOS resume): reopen it too.
-      if (rising) reopenOthers(entry, false);
+      if (rising && remote()) reopenOthers(entry, false);
     };
   };
   open();
