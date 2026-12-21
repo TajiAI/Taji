@@ -9138,8 +9138,8 @@ SCENES.push(
         600,
       ],
       ["bottom-futures", "ESZ26's bottom bar: B-ADJ and SET dimmed, SET hovered to why no feed serves settlement prices", GLOBEX_AT, null, null],
-      ["legend-futures-halt", "ESZ26's status card in Globex's daily halt, 16:30 CT: closed, opening at 17:00 CT in 30 minutes", GLOBEX_AT + 2 * 3600, "Market closed · Alpaca", null],
-      ["legend-futures-weekend", "ESZ26's status card on Saturday: closed all day, opening Sunday 17:00 CT", GLOBEX_AT + 4 * 86_400, "Market closed · Alpaca", null],
+      ["legend-futures-halt", "ESZ26's status card in Globex's daily halt, 16:30 CT: closed, opening at 17:00 CT in 30 minutes", GLOBEX_AT + 2 * 3600, "Market closed · Databento", null],
+      ["legend-futures-weekend", "ESZ26's status card on Saturday: closed all day, opening Sunday 17:00 CT", GLOBEX_AT + 4 * 86_400, "Market closed · Databento", null],
     ] as const
   ).map(([id, title, now, pill, delay]): Scene => {
     const tree = chartScene("ESZ26", "D", walk(200, 86_400, 6_700, 40, 0.25), ES, []);
