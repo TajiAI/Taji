@@ -21,7 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { tipKeys, useKeymap } from "@taji/kit/shell/keymap";
-import { unquoted } from "@/agent/composer";
+import { unquoted, useStopping } from "@/agent/composer";
 import { useVoice } from "@/agent/VoiceLayer";
 import {
   ActionBarPrimitive,
@@ -60,6 +60,7 @@ import {
 } from "lucide-react";
 import {
   createContext,
+  memo,
   useContext,
   useEffect,
   type RefObject,
@@ -101,21 +102,25 @@ export type ThreadComponents = {
   TaskGroup?: ComponentType<{ group: ThreadGroupPart }> | undefined;
   /** Taji: the right end of the row under the composer's box, such as the pickers and the context ring. */
   ComposerExtra?: ComponentType | undefined;
-  /** Taji: the composer's placeholder. */
-  placeholder?: string | undefined;
   /** Taji: in the composer's box above its input, such as the picked mentions. */
   ComposerTop?: ComponentType | undefined;
   /** Taji: a `ComposerPrimitive.TriggerPopover` over the composer, such as `@`'s. */
   ComposerTrigger?: ComponentType | undefined;
   /** Taji: above a user message's bubble and its edit, such as its mentions. */
   UserTop?: ComponentType | undefined;
-  /** Taji: why a past question cannot be edited now; its Edit is disabled with these words. */
-  editRefused?: string | undefined;
   /** Taji: the left end of the row under the composer's box, such as the `+` menu. */
   ComposerStart?: ComponentType | undefined;
   /** Taji: in the composer's box above `ComposerTop`, such as the queued questions. */
   ComposerAbove?: ComponentType | undefined;
-  /** Taji: why the composer cannot send what it holds; Send is disabled with these words. */
+};
+
+/** Taji: the thread's words that change as the chat does, apart from `ThreadComponents`, which every message reads. */
+export type ThreadWords = {
+  /** The composer's placeholder. */
+  placeholder?: string | undefined;
+  /** Why a past question cannot be edited now; its Edit is disabled with these words. */
+  editRefused?: string | undefined;
+  /** Why the composer cannot send what it holds; Send is disabled with these words. */
   sendRefused?: string | null | undefined;
 };
 
@@ -151,13 +156,15 @@ const taskAwareGroupBy = (
 
 export type ThreadProps = {
   components?: ThreadComponents | undefined;
+  words?: ThreadWords | undefined;
   autoFocus?: boolean | undefined;
 };
 
-const EMPTY_COMPONENTS: ThreadComponents = {};
+const EMPTY_COMPONENTS: ThreadComponents & ThreadWords = {};
 
 const ThreadComponentsContext =
   createContext<ThreadComponents>(EMPTY_COMPONENTS);
+const ThreadWordsContext = createContext<ThreadWords>(EMPTY_COMPONENTS);
 
 // Startup exposes a loading placeholder thread; treat it as a new chat so
 // the composer mounts centered. Loads after startup keep the docked layout.
@@ -195,6 +202,7 @@ const ThreadHistorySkeleton: FC = () => (
 
 export const Thread: FC<ThreadProps> = ({
   components = EMPTY_COMPONENTS,
+  words = EMPTY_COMPONENTS,
   autoFocus = true,
 }) => {
   const isEmpty = useAuiState(isNewChatView);
@@ -205,7 +213,9 @@ export const Thread: FC<ThreadProps> = ({
 
   return (
     <ThreadComponentsContext.Provider value={components}>
-      <ThreadRoot isEmpty={isEmpty} autoFocus={focusFree} />
+      <ThreadWordsContext.Provider value={words}>
+        <ThreadRoot isEmpty={isEmpty} autoFocus={focusFree} />
+      </ThreadWordsContext.Provider>
     </ThreadComponentsContext.Provider>
   );
 };
@@ -250,7 +260,10 @@ const FooterPress: FC<{ footer: RefObject<HTMLDivElement | null> }> = ({ footer 
   return null;
 };
 
-const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
+/** Taji: one function for the thread's life; a new one would render every message again. */
+const drawMessage = () => <ThreadMessage />;
+
+const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = memo(({
   isEmpty,
   autoFocus,
 }) => {
@@ -309,9 +322,7 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
             data-slot="aui_message-group"
             className="tw:mb-14 tw:flex tw:flex-col tw:gap-y-6 tw:empty:hidden"
           >
-            <ThreadPrimitive.Messages>
-              {() => <ThreadMessage />}
-            </ThreadPrimitive.Messages>
+            <ThreadPrimitive.Messages>{drawMessage}</ThreadPrimitive.Messages>
           </div>
 
           <ThreadPrimitive.ViewportFooter
@@ -335,7 +346,7 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
       </ThreadPrimitive.Viewport>
     </ThreadPrimitive.Root>
   );
-};
+});
 
 const ThreadMessage: FC = () => {
   const { AssistantMessage: AssistantMessageComponent = AssistantMessage } =
@@ -565,10 +576,12 @@ const ThreadSuggestionItem: FC = () => {
  *  field's last line. The row under it: the start slot, the note (dropped where the row cannot hold it beside the
  *  controls), the pickers. The conversation's foot draws it inside `Thread`; the window's (`shell/Prompt.tsx`) draws it
  *  alone, handing it the slots `Thread` would (`components`). */
-export const Composer: FC<{ autoFocus?: boolean; components?: ThreadComponents }> = ({ components, ...props }) =>
+export const Composer: FC<{ autoFocus?: boolean; components?: ThreadComponents & ThreadWords }> = ({ components, ...props }) =>
   components ? (
     <ThreadComponentsContext.Provider value={components}>
-      <ComposerForm {...props} />
+      <ThreadWordsContext.Provider value={components}>
+        <ComposerForm {...props} />
+      </ThreadWordsContext.Provider>
     </ThreadComponentsContext.Provider>
   ) : (
     <ComposerForm {...props} />
@@ -598,7 +611,8 @@ const ComposerInput: FC<{ placeholder: string; autoFocus: boolean; focusOnRunSta
 const noopSubscribe = () => () => {};
 
 const ComposerForm: FC<{ autoFocus?: boolean }> = ({ autoFocus = false }) => {
-  const { placeholder = "Send a message...", ComposerTop, ComposerTrigger, ComposerAbove, ComposerStart, ComposerExtra } = useContext(ThreadComponentsContext);
+  const { ComposerTop, ComposerTrigger, ComposerAbove, ComposerStart, ComposerExtra } = useContext(ThreadComponentsContext);
+  const { placeholder = "Send a message..." } = useContext(ThreadWordsContext);
   const voicing = useVoice().state.at !== "off";
   return (
     <ComposerPrimitive.TriggerPopoverRoot>
@@ -644,7 +658,8 @@ const SEND = "tw:size-8 tw:shrink-0 tw:p-2 tw:text-foreground tw:hover:bg-transp
 
 const ComposerSend: FC = () => {
   useKeymap();
-  const { sendRefused } = useContext(ThreadComponentsContext);
+  const { sendRefused } = useContext(ThreadWordsContext);
+  const stopping = useStopping();
   // The stop control only cancels the send while no run it could stop is going.
   const isSending = useAuiState(
     (s) =>
@@ -654,6 +669,8 @@ const ComposerSend: FC = () => {
 
   return (
     <>
+      {/* Taji: from the press to the turn's end, beside Send once the stopped queue's words are back in the field. */}
+      {stopping && <span role="status" data-eid="agent.stopping" className="tw:text-muted-foreground tw:shrink-0 tw:py-1 tw:pe-2 tw:leading-6">Stopping…</span>}
       {/* Taji: while a turn runs, Send takes what is typed (it steers the turn); Stop only while the composer is empty. */}
       <AuiIf
         condition={(s) =>
@@ -670,6 +687,7 @@ const ComposerSend: FC = () => {
       </AuiIf>
       <AuiIf
         condition={(s) =>
+          !stopping &&
           s.composer.canCancel &&
           s.composer.isEmpty &&
           (s.thread.voice === undefined ||
@@ -822,6 +840,7 @@ const AssistantActionBar: FC = () => {
 const UserMessage: FC = () => {
   const { UserTop } = useContext(ThreadComponentsContext);
   const editing = useAuiState((s) => s.message.composer.isEditing);
+  const pending = useAuiState(isPending);
   if (editing) return <EditComposer />;
   return (
     <MessagePrimitive.Root
@@ -832,7 +851,7 @@ const UserMessage: FC = () => {
       <div className="tw:aui-user-message-content-wrapper tw:relative tw:col-start-2 tw:min-w-0">
         {UserTop && <UserTop />}
         <UserMessageAttachments />
-        <div className="tw:aui-user-message-content tw:peer tw:bg-muted tw:text-foreground tw:rounded-(--composer-radius) tw:px-4 tw:py-2 tw:wrap-break-word tw:empty:hidden">
+        <div data-pending={pending || undefined} className="tw:aui-user-message-content tw:peer tw:bg-muted tw:text-foreground tw:data-pending:text-muted-foreground tw:rounded-(--composer-radius) tw:px-4 tw:py-2 tw:wrap-break-word tw:empty:hidden">
           <MessagePrimitive.Parts components={{ Text: UserText }} />
         </div>
         <div className="tw:aui-user-action-bar-wrapper tw:absolute tw:top-1/2 tw:left-0 tw:-translate-x-full tw:-translate-y-1/2 tw:pe-2">
@@ -848,13 +867,17 @@ const UserMessage: FC = () => {
   );
 };
 
+/** Taji: a question sent and not on the stream yet (`Chat.tsx`). */
+const isPending = (s: AssistantState) => s.message.metadata.custom.pending === true;
+
 /** Taji: the agent forks a chat only between turns. */
 const EDIT_WAITS = "Wait for the answer, or stop it, to edit a question";
 
 const UserActionBar: FC = () => {
-  const { editRefused } = useContext(ThreadComponentsContext);
+  const { editRefused } = useContext(ThreadWordsContext);
   const running = useAuiState((s) => s.thread.isRunning);
-  const refused = running ? EDIT_WAITS : editRefused;
+  const pending = useAuiState(isPending);
+  const refused = pending ? "Sending…" : running ? EDIT_WAITS : editRefused;
   return (
     <ActionBarPrimitive.Root
       autohide="not-last"

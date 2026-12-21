@@ -14,12 +14,12 @@
 // the agent's own modes and model options (`Options.tsx`), Auto unless the user picks another; a plan card draws the plan
 // and the agent's own choices.
 import { Popover } from "@base-ui/react/popover";
-import { makeAssistantDataUI, SelectionToolbarPrimitive, TextMessagePartProvider, useAuiState, type ToolCallMessagePartComponent, type ToolCallMessagePartProps } from "@assistant-ui/react";
+import { makeAssistantDataUI, SelectionToolbarPrimitive, TextMessagePartProvider, useAuiState, useThreadViewport, type ToolCallMessagePartComponent, type ToolCallMessagePartProps } from "@assistant-ui/react";
 import { SentImage } from "@/components/assistant-ui/elements/attachment.aui";
 import { AppWindow, PanelRight, Reply, Sparkle, SquarePen, SquareSplitHorizontal, Square, X } from "lucide-react";
 import { useReducedMotion } from "motion/react";
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type PropsWithChildren, type ReactNode } from "react";
-import { Thread, type ThreadGroupPart } from "@/components/assistant-ui/elements/thread.aui";
+import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type PropsWithChildren, type ReactNode } from "react";
+import { Thread, type ThreadComponents, type ThreadGroupPart } from "@/components/assistant-ui/elements/thread.aui";
 import { ToolGroupContent, ToolGroupRoot, ToolGroupTrigger } from "@/components/assistant-ui/elements/tool-group.aui";
 import { ThreadActions, ThreadList } from "@/components/assistant-ui/elements/thread-list.aui";
 import { ToolFallback } from "@/components/assistant-ui/elements/tool-fallback.aui";
@@ -55,7 +55,7 @@ import Said, { useSaid } from "@taji/kit/ui/Said";
 import { Unserved } from "@taji/plugin";
 import { Quiet } from "./HandStrip";
 import { agentWindow } from "./popout";
-import { useChat, type Agent as Offer } from "./Chat";
+import { useChat, useTranscript, type Agent as Offer } from "./Chat";
 import { PaneCard } from "./cards";
 import { useChats } from "./chats";
 import { floatAt, keepPosition, keptPosition, publishGates, showAgent, usePlacedPane, useSlot, type Point } from "./place";
@@ -176,8 +176,8 @@ export function CommandLine({ command, description }: { command: string; descrip
 const InGroup = createContext(false);
 
 /**
- * The kit's tool call, with what a venue or destructive tool acts on above it, a shell call's input as its command line,
- * what its card's always grants under it, then a command's output, the files it changes (from the moment it names them,
+ * The kit's tool call, a Taji tool's under the words for its work, with what a venue or destructive tool acts on above it, a shell call's input as its command line,
+ * what its card's always grants under it, then a command's output (its last lines while it runs), the files it changes (from the moment it names them,
  * its card's wait included), any other text it returned in the kit's Result slot, and, outside a tool group, the card of a
  * pane it placed or changed.
  */
@@ -235,22 +235,24 @@ export function ActsAsk({ id, acts, options, respond, argsText, agent, name }: {
   );
 }
 
-const TajiTool: ToolCallMessagePartComponent = (props) => {
+/** A call whose part is unchanged stays as drawn while the answer it is in grows. */
+const TajiTool: ToolCallMessagePartComponent = memo(function TajiTool(props) {
   const { deskId, phase, name } = useChat();
   const agent = phase.at === "pick" ? null : phase.agent;
   return <ToolCall {...props} deskId={deskId} agent={agent} name={agent === null ? "Your agent" : name(agent)} />;
-};
+});
 
 /** A tool call drawn for the chat on `deskId` whose agent is `agent`, named `name`. */
 export function ToolCall({ deskId, agent, name, ...props }: ToolCallMessagePartProps & { deskId: string | null; agent: string | null; name: string }) {
-  const out = props.result as Output | undefined;
   const artifact = (props.artifact ?? {}) as Artifact;
+  const out = props.result as Output | undefined;
+  const running = artifact.running;
   const input = props.args as { command?: unknown; description?: unknown; CommandLine?: unknown; toolSummary?: unknown } | undefined;
   // Antigravity's run_command names them `CommandLine` and `toolSummary`.
   const [line, why] = [input?.command ?? input?.CommandLine, input?.description ?? input?.toolSummary];
   const command = props.argsText && typeof line === "string" ? <CommandLine command={line} description={typeof why === "string" ? why : undefined} /> : undefined;
   const details = artifact.acts?.order && props.argsText ? <Details text={props.argsText} /> : undefined;
-  const shell = out?.console?.replace(/\n$/, "").split("\n");
+  const shell = (running ?? out)?.console?.replace(/\n$/, "").split("\n").slice(running ? -FOLD : 0);
   const waiting = props.approval && props.approval.approved === undefined && props.approval.resolution === undefined;
   const grants = waiting ? (props.approval?.options?.flatMap((option) => (option.grants ?? []).map((grant) => `${option.label}: ${grant}`)) ?? []) : [];
   const grouped = useContext(InGroup);
@@ -272,11 +274,11 @@ export function ToolCall({ deskId, agent, name, ...props }: ToolCallMessagePartP
   return (
     <div data-eid="agent.tool">
       {artifact.acts?.order ? <OrderCard order={artifact.acts.order} /> : artifact.acts ? <ActsLine acts={artifact.acts} /> : null}
-      <ToolFallback {...props} result={out?.text} argsView={command ?? details} />
+      <ToolFallback {...props} work={artifact.work} result={out?.text} argsView={command ?? details} />
       {grants.length > 0 && <PermissionReach className="cp-grants" data-eid="agent.card.grants" reach={grants} />}
       {shell && (
         // An exit Claude leaves unsaid reads as its own rule does (claude-agent-acp renderer.js:254-257): 1 for a failure, else 0.
-        <TerminalBlock className="cp-out" data-eid="agent.tool.console" command={out?.command ?? props.toolName} lines={shell} visibleCount={shell.length} done exitCode={out?.exit ?? (props.isError ? 1 : 0)} maxCollapsedLines={FOLD} />
+        <TerminalBlock className="cp-out" data-eid="agent.tool.console" command={(running ?? out)?.command ?? props.toolName} lines={shell} visibleCount={shell.length} done={!running} exitCode={out?.exit ?? (props.isError ? 1 : 0)} maxCollapsedLines={FOLD} />
       )}
       {artifact.diffs?.map((diff, n) => <Diff key={n} diff={diff} />)}
       {artifact.posted && deskId && !grouped && <PaneCard deskId={deskId} call={props.toolCallId} posted={artifact.posted} />}
@@ -455,24 +457,69 @@ function SentChips() {
   return <MentionChips mentions={mentions} />;
 }
 
-/** A question sent into the running turn, where it landed in that turn: the user's bubble, marked. */
-const SteerUI = makeAssistantDataUI<Steer>({
-  name: "steer",
-  render: ({ data }) => (
-    <div className="cp-steered" data-eid="agent.steer">
-      <p className="cp-steer">Sent while working</p>
+/** A question's bubble under `line`: its mentions, its images, its words, muted while `pending`. */
+function Bubble({ eid, line, data, pending }: { eid: string; line: string; data: Omit<Steer, "pending">; pending: boolean }) {
+  return (
+    <div className="cp-steered" data-eid={eid} data-pending={pending || undefined}>
+      <p className="cp-steer">{line}</p>
       <MentionChips mentions={data.mentions} />
       {data.images.length > 0 && (
         <div className="cp-attach-row cp-attach-row--sent">
-          {data.images.map((src: string, n: number) => (
+          {data.images.map((src, n) => (
             <SentImage key={n} src={src} name={`Image ${n + 1}`} />
           ))}
         </div>
       )}
       {data.text && <p className="cp-steered-q">{data.text}</p>}
     </div>
-  ),
-});
+  );
+}
+
+/** A question sent into the running turn, where it landed in that turn: the user's bubble, marked. One just sent brings the view down to it. */
+function Steered({ data }: { data: Steer }) {
+  const pending = data.pending === true;
+  const toBottom = useThreadViewport((view) => view.scrollToBottom);
+  useLayoutEffect(() => void (pending && toBottom()), [pending, toBottom]);
+  return <Bubble eid="agent.steer" line={pending ? "Sending…" : "Sent while working"} data={data} pending={pending} />;
+}
+
+const SteerUI = makeAssistantDataUI<Steer>({ name: "steer", render: ({ data }) => <Steered data={data} /> });
+
+/** The question that waits for its chat to open, in the thread's place until there is one. */
+function Waiting() {
+  return useTranscript().pending?.map(({ id, item }) => (
+    <Bubble key={id} eid="agent.waiting" line="Sends once the chat opens" data={{ text: item.text, mentions: item.mentions ?? [], images: item.images ?? [] }} pending />
+  ));
+}
+
+/** Tells `<Chat>` whether the thread here is on screen. */
+function Drawn() {
+  const { setDrawn } = useChat();
+  const drawn = useContext(ComposerDrawn);
+  useLayoutEffect(() => {
+    setDrawn(drawn);
+    return () => setDrawn(false);
+  }, [drawn, setDrawn]);
+  return null;
+}
+
+function Welcome() {
+  const { symbol } = useChat();
+  return <p className="cp-welcome-t">{symbol ? `Ask about ${symbol}` : "Ask anything"}</p>;
+}
+
+/** The kit's thread on Taji's parts, one object for the window's life: every message reads it. */
+const PARTS: ThreadComponents = {
+  ComposerExtra: ComposerEnd,
+  ComposerTop: ComposerChips,
+  ComposerTrigger: ComposerTriggers,
+  ComposerStart: AttachActs,
+  ComposerAbove: ComposerOver,
+  UserTop: SentChips,
+  ToolFallback: TajiTool,
+  ToolGroup: TajiToolGroup,
+  Welcome,
+};
 
 /** No agent chosen (`ensure` starts a chosen one): one sentence, Connect on the first installed agent, the rest behind Other apps. */
 function Pick({ agents, error, start }: { agents: Offer[] | null; error: Error | null; start: (id: string) => void }) {
@@ -632,6 +679,9 @@ export default function Agent({
     taskStop,
   } = chatState;
   const keys = panelKeys(chatState);
+  const placeholder = editing ? "Editing…" : chat.ended ? "This chat has ended. Ask to reopen it" : `Ask anything${symbol ? ` about ${symbol}` : ""}...`;
+  const editRefused = editing ? "Editing…" : phase.at === "live" ? (phase.edit ?? undefined) : undefined;
+  const words = useMemo(() => ({ placeholder, editRefused, sendRefused: refused }), [placeholder, editRefused, refused]);
   const signIn = phase.at === "failed" && phase.code === "login" ? signingIn(agents?.find((one) => one.id === phase.agent)) : null;
   // On the phone with the link down the composer keeps the words, sending nothing (`Chat.tsx`); its card says why.
   const waits = downLine(useLink(), "A message waits here until your device answers.");
@@ -685,6 +735,7 @@ export default function Agent({
 
   const body = (
     <>
+      <Drawn />
       {!placed && !sheet && (
         <header className="cp-head" data-drag={floating || undefined}>
           <h2 className="cp-name">{phase.at === "pick" ? "AI Agent" : <Quiet agent={phase.agent} name={name(phase.agent)} />}</h2>
@@ -739,22 +790,7 @@ export default function Agent({
         <div className="cp-body" ref={thread}>
           {phase.at === "live" ? (
             <>
-              <Thread
-                components={{
-                  placeholder: editing ? "Editing…" : chat.ended ? "This chat has ended. Ask to reopen it" : `Ask anything${symbol ? ` about ${symbol}` : ""}...`,
-                  editRefused: editing ? "Editing…" : (phase.edit ?? undefined),
-                  ComposerExtra: ComposerEnd,
-                  ComposerTop: ComposerChips,
-                  ComposerTrigger: ComposerTriggers,
-                  ComposerStart: AttachActs,
-                  ComposerAbove: ComposerOver,
-                  sendRefused: refused,
-                  UserTop: SentChips,
-                  ToolFallback: TajiTool,
-                  ToolGroup: TajiToolGroup,
-                  Welcome: () => <p className="cp-welcome-t">{symbol ? `Ask about ${symbol}` : "Ask anything"}</p>,
-                }}
-              />
+              <Thread components={PARTS} words={words} />
               <SelectionToolbarPrimitive.Root asChild className="cp-reply-bar" role="toolbar" aria-label="Selection actions">
                 <Float>
                   <SelectionToolbarPrimitive.Quote
@@ -773,6 +809,7 @@ export default function Agent({
               {phase.at === "pick" && <Pick agents={agents} error={agentsError} start={(id) => void start(id)} />}
               {phase.at === "starting" && (
                 <>
+                  <Waiting />
                   <p className="cp-welcome-t">
                     Starting {name(phase.agent)} <Dots />
                   </p>

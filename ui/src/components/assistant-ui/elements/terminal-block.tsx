@@ -384,7 +384,8 @@ export function TerminalBlock({
             const isLast = index === revealedLines.length - 1;
             return (
               <div
-                key={`${index}-${line}`}
+                // Taji: by place alone, so a running command's lines moving up do not fade in again each frame.
+                key={index}
                 className={cn(
                   "tw:fade-in tw:animate-in tw:fill-mode-both tw:break-words tw:whitespace-pre-wrap tw:duration-300 tw:motion-reduce:animate-none",
                   isStderr

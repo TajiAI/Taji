@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { until } from "@taji/kit/test/until";
-import { asked, contentOf, diffLines, EMPTY, fold, follow, lastPick, messages, orderWords, output, panesNamed, postedOf, questionAt, retired, said, tokens, toolName, type CardOrder, type Phase, type Tool, type Transcript } from "./transcript";
+import wire from "../../../schema/wire.json";
+import { asked, contentOf, diffLines, EMPTY, fold, follow, lastPick, messages, orderWords, output, panesNamed, pend, postedOf, questionAt, replayed, retired, said, taken, tokens, toolName, unpend, type Artifact, type CardOrder, type Output, type Phase, type Tool, type Transcript } from "./transcript";
+import { workOf } from "./work";
 
 const update = (update: object) => ({ sessionId: "s", update });
 const run = (frames: [string, unknown][], from: Transcript = asked(EMPTY, "What symbol?")) => frames.reduce((at, [event, data]) => fold(at, event, data), from);
@@ -132,6 +134,7 @@ test("the transcript reads as assistant-ui's messages: a card its tool call's ap
           argsText: JSON.stringify({ price: 200 }, null, 2),
           result: {},
           isError: true,
+          artifact: { work: { now: "Working in Taji", done: "Worked in Taji" } },
           approval: {
             id: "1",
             options: [
@@ -344,8 +347,91 @@ test("starts run one at a time and only the last pick lands, its result the only
   expect(await landed).toEqual([null, null, "third"]);
 });
 
-test("a connection opening starts the transcript over, since the kernel replays the chat from its first frame", () => {
-  expect(run([["open", {}]])).toEqual(EMPTY);
+const chunk = (text: string): [string, unknown] => ["update", update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } })];
+const row = (frame: object) => messages(run([["update", update({ toolCallId: "t9", ...frame })]]), "claude").at(-1)!.content.at(-1) as unknown as { artifact?: Artifact };
+const posts = (route: string, body: object = {}) => row({ sessionUpdate: "tool_call", title: "mcp__taji__call", status: "in_progress", rawInput: { route, body } }).artifact?.work;
+
+test("a Taji call says the work its route does, running then done, and never \"call\"", () => {
+  expect(posts("verb/plugins/gap-scanner/write", { files: {} })).toEqual({ now: "Building Gap scanner", done: "Built Gap scanner" });
+  expect(posts("verb/desk/d1/chart/1/set_symbol", { symbol: "AAPL" })?.now).toBe("Changing the symbol");
+  expect(row({ sessionUpdate: "tool_call", title: "mcp__taji__read", status: "in_progress", rawInput: { route: "get/bars?symbol=SPY" } }).artifact?.work).toEqual({ now: "Reading bars", done: "Read bars" });
+  // The route comes with a later update: until then the tool's own words.
+  expect(row({ sessionUpdate: "tool_call", title: "mcp__taji__call", status: "pending" }).artifact?.work?.now).toBe("Working in Taji");
+  expect(row({ sessionUpdate: "tool_call", title: "Bash", status: "pending" }).artifact).toBeUndefined();
+});
+
+test("an account's call is only asked for: its words never say an order was placed", () => {
+  expect(posts("verb/trading/paper/orders/place")).toEqual({ now: "Asking to place an order", done: "Asked to place an order" });
+  expect(posts("verb/trading/paper/orders/018f2a11-0000/cancel")?.done).toBe("Asked to cancel an order");
+});
+
+test("every route Taji serves reads as work, none of them a call", () => {
+  const routes = Object.keys(wire.paths).map((path) => path.slice(1).replace("{pane}", "1").replace(/\{[^}]+\}/g, "018f2a11-0000"));
+  expect(routes.length).toBeGreaterThan(100);
+  for (const route of routes) {
+    const work = workOf("call", { route })!;
+    for (const words of [work.now, work.done]) {
+      expect([route, words]).toEqual([route, expect.stringMatching(/^[A-Z][a-z]+( \S+)+$/)]);
+      expect([route, words]).toEqual([route, expect.not.stringMatching(/\bcalls?\b|undefined/i)]);
+    }
+  }
+});
+
+test("a running command draws the end of its output so far, and its result once it ends", () => {
+  const shell: [string, unknown] = ["update", update({ sessionUpdate: "tool_call", toolCallId: "t9", title: "Shell", status: "in_progress", rawInput: { command: "make" } })];
+  const delta = (data: string): [string, unknown] => ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "t9", _meta: { terminal_output_delta: { data } } })];
+  const part = (...frames: [string, unknown][]) => messages(run([shell, ...frames]), "codex").at(-1)!.content.at(-1) as unknown as { artifact?: Artifact; result?: Output };
+  expect(part(delta("compiling\n"), delta("linking\n"))).toMatchObject({ artifact: { running: { command: "make", console: "compiling\nlinking\n" } } });
+  expect(part(delta("x".repeat(9000)), delta("\nlast"))!.artifact!.running!.console).toMatch(/^x{4091}\nlast$/);
+  const ended = part(delta("linking\n"), ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "t9", status: "completed" })]);
+  expect(ended.artifact).toBeUndefined();
+  expect(ended.result).toMatchObject({ console: "linking\n" });
+});
+
+test("a token leaves every message but its own as it was, the unchanged parts of its own too", () => {
+  const tool: [string, unknown] = ["update", update({ sessionUpdate: "tool_call", toolCallId: "t9", title: "mcp__taji__read", status: "completed", rawInput: { route: "get/bars" } })];
+  const was = run([chunk("SPY"), ["done", { stopReason: "end_turn" }], ["prompt", { text: "And the trend?" }], tool, chunk("Up")]);
+  const now = fold(was, ...chunk(" today"));
+  const [before, after] = [messages(was, "claude"), messages(now, "claude")];
+  expect(after.map((message, n) => message === before[n])).toEqual([true, true, true, false]);
+  expect(after[3]!.content[0]).toBe(before[3]!.content[0] as never);
+  expect(after[3]!.content.at(-1)).toEqual({ type: "text", text: "Up today" });
+  expect(messages(now, "claude").every((message, n) => message === after[n])).toBe(true);
+});
+
+const roles = (at: Transcript) => messages(at, "claude").map((message) => [message.role, (message.metadata?.custom as { pending?: true } | undefined)?.pending ?? false]);
+
+test("a sent question is the last message until its frame takes its place", () => {
+  const was = run([chunk("SPY."), ["done", { stopReason: "end_turn" }]]);
+  const sent = pend(was, 1, "And the trend?", [], []);
+  expect(roles(sent)).toEqual([["user", false], ["assistant", false], ["user", true]]);
+  expect(messages(sent, "claude")[1]).toBe(messages(was, "claude")[1]!);
+  const framed = fold(taken(sent, 1), "prompt", { text: "And the trend?" });
+  expect(framed.pending).toEqual([]);
+  expect(roles(framed)).toEqual([["user", false], ["assistant", false], ["user", false]]);
+  expect(messages(framed, "claude")[2]!.id).toBe(messages(sent, "claude")[2]!.id!);
+  // Two of the same words are two questions: each frame takes one.
+  expect(fold(pend(sent, 2, "And the trend?", [], []), "prompt", { text: "And the trend?" }).pending?.map((one) => one.id)).toEqual([2]);
+  expect(roles(unpend(sent, 1))).toEqual(roles(was));
+});
+
+test("a question sent into a running turn waits inside it, a queued one in the queue alone, an edited one over what it asks again", () => {
+  const busy = run([chunk("SPY")]);
+  expect(messages(pend(busy, 1, "also AAPL", [], []), "claude").at(-1)!.content.at(-1)).toEqual({ type: "data-steer", data: { text: "also AAPL", mentions: [], images: [], pending: true } } as never);
+  const queued = pend(busy, 1, "then QQQ", [], [], { next: true });
+  expect(messages(queued, "claude")).toEqual(messages(busy, "claude"));
+  expect(fold(queued, "queue", { queue: [{ id: "q1", text: "then QQQ" }] }).pending).toEqual([]);
+  const done = run([chunk("SPY"), ["done", { stopReason: "end_turn" }], ["prompt", { text: "Why?" }], chunk("Because"), ["done", { stopReason: "end_turn" }]]);
+  expect(messages(pend(done, 1, "Why now?", [], [], { from: 2 }), "claude").map((message) => message.content)).toEqual([[{ type: "text", text: "What symbol?" }], [{ type: "text", text: "SPY" }], [{ type: "text", text: "Why now?" }]]);
+});
+
+test("a replay takes the place of the whole transcript but a question it does not hold yet", () => {
+  const was = pend(run([chunk("SPY")]), 1, "And the trend?", [], []);
+  const whole = run([chunk("SPY, on 1D")]);
+  expect(replayed(was, whole)).toEqual({ ...whole, pending: was.pending! });
+  expect(replayed(was, fold(whole, "prompt", { text: "And the trend?" })).pending).toEqual([]);
+  // Answered 200, its frame went out: a replay without it is the kernel's word.
+  expect(replayed(taken(was, 1), whole).pending ?? []).toEqual([]);
 });
 
 test("token counts read as the panels show them", () => {

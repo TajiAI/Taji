@@ -103,6 +103,7 @@ test("with the float closed, the turn follows the desk's working hand's chat by 
   await follow([hand("s1", "working")]);
   expect(opened.map((one) => one.session)).toEqual(["s1"]);
   await frame("open", {});
+  await frame("replayed", {});
   await frame("prompt", { text: "Where is support?", mentions: [] });
   await update({ sessionUpdate: "plan", entries: [{ content: "Reading bars", status: "in_progress", priority: "medium" }] });
   expect(turn).toMatchObject({ live: true, ask: "Where is support?", row: { text: "Reading bars", running: true }, lit: [], answered: false, chat: { session: "s1", agent: "claude" } });
@@ -126,6 +127,18 @@ test("with the float closed, the turn follows the desk's working hand's chat by 
     jest.useRealTimers();
   }
   expect(posted).not.toContain("/verb/agent/start");
+});
+
+test("a token that moves nothing the card draws leaves its turn as it was", async () => {
+  await follow([hand("s1", "working")]);
+  await frame("open", {});
+  await frame("replayed", {});
+  await frame("prompt", { text: "Where is support?", mentions: [] });
+  await update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "At" } });
+  const before = turn;
+  await update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: " 512" } });
+  expect(turn).toMatchObject({ live: true, ask: "Where is support?" });
+  expect(Object.is(turn, before)).toBe(true);
 });
 
 test("the card counts as on screen until it has faded out, not from the render its turn's row goes", async () => {
@@ -172,6 +185,7 @@ test("the turn names the chat it draws: the open <Chat>'s session, else the foll
 test("a running turn whose hand asks reads what it waits on, with neither dots nor a check", async () => {
   await follow([hand("s1", "working")]);
   await frame("open", {});
+  await frame("replayed", {});
   await frame("prompt", { text: "Commit it?", mentions: [] });
   await hands(hand("s1", "asking", "commit"));
   await until(() => turn.row?.waiting === true);
@@ -197,6 +211,7 @@ test("the working card's open button, named and reachable by Tab, opens the conv
     </QueryClientProvider>,
   );
   await frame("open", {});
+  await frame("replayed", {});
   await frame("prompt", { text: "Where is support?", mentions: [] });
   await update({ sessionUpdate: "plan", entries: [{ content: "Reading bars", status: "in_progress", priority: "medium" }] });
   await until(() => document.querySelector('[data-eid="agent.thread.open"]') !== null);
@@ -237,6 +252,7 @@ async function sourced(node: object, post = true) {
     </QueryClientProvider>,
   );
   await frame("open", {});
+  await frame("replayed", {});
   await frame("prompt", { text: "Read my tools", mentions: [], images: [PIC] });
   await update({ sessionUpdate: "plan", entries: [{ content: "Reading TradingView", status: "in_progress", priority: "medium" }] });
   if (post) await update({ sessionUpdate: "tool_call", toolCallId: "s", title: "mcp__taji__call", status: "completed", rawInput: { route: "verb/ui/sources", body: {} } });

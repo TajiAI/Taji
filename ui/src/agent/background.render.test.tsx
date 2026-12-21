@@ -17,7 +17,7 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { default: Agent } = await import("./Agent");
-const { default: Chat, useChat } = await import("./Chat");
+const { default: Chat, useChat, useTranscript } = await import("./Chat");
 
 test("a hidden chat folds its turn, the surface shown again lands on it without a start, and hiding stops nothing", async () => {
   const posted: string[] = [];
@@ -33,7 +33,8 @@ test("a hidden chat folds its turn, the surface shown again lands on it without 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(["read", "agent/adapters"], [{ id: "claude", name: "Claude Code", installed: true, why: null, last: false }]);
   let latest!: ReturnType<typeof useChat>;
-  const Probe = () => ((latest = useChat()), null);
+  let heard!: ReturnType<typeof useTranscript>;
+  const Probe = () => ((latest = useChat()), (heard = useTranscript()), null);
   // The floating card sizes itself against the frame's chart card.
   document.body.appendChild(document.createElement("div")).className = "fr-center";
   const mount = document.body.appendChild(document.createElement("div"));
@@ -61,7 +62,7 @@ test("a hidden chat folds its turn, the surface shown again lands on it without 
 
     // The turn's text arrives while no surface is mounted.
     await act(async () => subscriptions[0]!.onFrame("update", { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Reading the tape" } } }));
-    expect(latest.chat.items.map((item) => item.kind)).toEqual(["message"]);
+    expect(heard.items.map((item) => item.kind)).toEqual(["message"]);
 
     await draw(<Agent at="float" onAt={() => {}} onClose={() => {}} />);
     expect(mount.textContent).toContain("Reading the tape");
