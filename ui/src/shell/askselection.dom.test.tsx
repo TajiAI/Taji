@@ -57,7 +57,7 @@ async function withSelected(layout: LayoutNode, body: (cursor: () => Record<stri
   /** `ui/cursor` as the kernel holds it: what the chart last posted. */
   let cursor: Record<string, unknown> = { desk: "d", pane: 1, selection: [], time: null, price: null, at_utc: 1 };
   const served: Record<string, unknown> = {
-    "desk/d/layouts": [{ id: 1, name: "Main", active: true, symbol: null, timeframe: null }],
+    "desk/d/layouts": [{ id: 1, name: "Main", active: true, symbol: null, timeframe: null, panes: [1] }],
     "desk/d/layout": layout,
     "desk/d/chart/1/view": { symbol: "equity:AAPL", timeframe: "5m" },
     "desk/d/chart/1/objects": [{ id: "h", kind: "horizontal", node: "desk/d/chart/1/objects/h" }],

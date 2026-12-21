@@ -11,6 +11,7 @@ const { queryClient } = await import("@taji/plugin/window");
 const { register } = await import("@taji/plugin/host");
 
 const mounts: Record<number, number> = {};
+let bodies = 0;
 register([
   {
     id: "sash-stub",
@@ -22,6 +23,7 @@ register([
         bare: true,
         keep: true,
         Body: ({ paneId }) => {
+          bodies++;
           useEffect(() => {
             mounts[paneId] = (mounts[paneId] ?? 0) + 1;
           }, [paneId]);
@@ -150,6 +152,22 @@ test("a drag moves the line live without posting, never remounts a pane, and pos
   expect(pane(3)).toBe(pane3);
   expect(mounts).toEqual({ 1: 1, 2: 1, 3: 1 });
   observer.disconnect();
+});
+
+test("a drag draws the pointer's own pixel, a hundred moves draw no pane's body, and the release snaps to the kernel's line", async () => {
+  await draw(tree());
+  const sash = sashOf(11);
+  await press(sash, 480);
+  bodies = 0;
+  for (let x = 479; x >= 380; x--) await move(sash, x);
+  await move(sash, 365);
+  expect(bodies).toBe(0);
+  const at = `${(365 / 960) * 100}%`;
+  expect(pane(3).style.left).toBe(`calc(${at} + var(--frame-gap) / 2)`);
+  expect(sash.style.left).toBe(`calc(${at} - calc(var(--frame-gap) + 8px) / 2)`);
+  await release(sash);
+  expect(posts).toEqual([{ path: "desk/d/layout/resize", body: { split: 11, at: 9 } }]);
+  expect(pane(3).style.left).toBe("calc(37.5% + var(--frame-gap) / 2)");
 });
 
 test("Escape cancels a drag to the read's line and a release where it began posts nothing", async () => {
