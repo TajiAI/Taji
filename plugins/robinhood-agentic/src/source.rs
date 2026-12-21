@@ -1373,8 +1373,9 @@ async fn equity_statistics(
     }
     if wants_fee {
         answers.push(match ask.to {
-            None => fee_rate(rh, ask, now),
-            Some(_) => Err(VendorError::NoSource(FEE_NOW.into())),
+            // Wire reads omit `to` by setting `open_end(now)` (`>= now`); only a past `to` asks for history.
+            Some(to) if to < now => Err(VendorError::NoSource(FEE_NOW.into())),
+            _ => fee_rate(rh, ask, now),
         });
     }
     let (rows, refused): (Vec<_>, Vec<_>) = answers.into_iter().partition(Result::is_ok);
@@ -1602,11 +1603,18 @@ fn fee_rate(rh: &RobinhoodAgentic, ask: &Unit, now: i64) -> Result<Value, Vendor
     }] }))
 }
 
-/// The continuous future `item` and the front contract the window's chart shows for it ([`Shared::front`]), or why
-/// not.
+/// The continuous future `item` (or the dated front contract matching it) and the front contract the window's chart
+/// shows for it ([`Shared::front`]), or why not.
 fn front_of<'a>(
     rh: &RobinhoodAgentic,
     item: Option<&'a Subject>,
+) -> Result<(&'a Subject, Front), String> {
+    front_match(item, |root| rh.window.as_ref()?.front(root))
+}
+
+fn front_match<'a>(
+    item: Option<&'a Subject>,
+    lookup: impl FnOnce(&str) -> Option<Front>,
 ) -> Result<(&'a Subject, Front), String> {
     let refused = || {
         format!(
@@ -1614,13 +1622,23 @@ fn front_of<'a>(
             item.map_or_else(|| "this ask".to_string(), Subject::to_string)
         )
     };
-    let item = item
-        .filter(|item| matches!(item, Subject::Continuous { .. }))
-        .ok_or_else(refused)?;
-    let front = (crate::window::stream::spell(item).ok())
-        .zip(rh.window.as_ref())
-        .and_then(|(root, window)| window.front(&root))
-        .ok_or_else(refused)?;
+    let item = item.ok_or_else(refused)?;
+    let front = match item {
+        Subject::Continuous { .. } => {
+            let root = crate::window::stream::spell(item).map_err(|_| refused())?;
+            lookup(&root).ok_or_else(refused)?
+        }
+        Subject::Instrument(taji_plugin::vendor::brokerage::Instrument::Future {
+            root, ..
+        }) => {
+            let front = lookup(&format!("/{root}")).ok_or_else(refused)?;
+            if front.contract != format!("/{}", item.key()) {
+                return Err(refused());
+            }
+            front
+        }
+        _ => return Err(refused()),
+    };
     Ok((item, front))
 }
 
@@ -3218,24 +3236,61 @@ pub(crate) mod tests {
         );
     }
 
-    /// A `fee_rate` ask with an end is refused, not answered with no rows the hub would store as covered.
+    /// A `fee_rate` ask with a past end is refused, not answered with no rows the hub would store as covered; an
+    /// open-ended wire ask (`to >= now`, as `open_end(now)` sets when `to` is omitted) reaches `fee_rate`.
     #[tokio::test]
     async fn a_fee_rate_ask_with_an_end_is_refused() {
-        let ask = Unit {
+        let now = 1_800_003_600;
+        let past = Unit {
             product: DataProduct::Statistics,
             class: InstrumentClass::Equity,
             asked: Some(Subject::of_row(InstrumentClass::Equity, "AAPL").unwrap()),
             from: None,
-            to: Some(1_800_000_000),
+            to: Some(now - 3600),
             limit: None,
             words: [("kind".to_string(), "fee_rate".to_string())].into(),
             refresh: false,
         };
-        let refused = equity_statistics(&RobinhoodAgentic::default(), &ask, 0).await;
+        let refused = equity_statistics(&RobinhoodAgentic::default(), &past, now).await;
         assert!(
             matches!(&refused, Err(VendorError::NoSource(why)) if why == FEE_NOW),
             "{refused:?}"
         );
+        let open = Unit {
+            to: Some(now + 1),
+            ..past
+        };
+        let reached = equity_statistics(&RobinhoodAgentic::default(), &open, now).await;
+        assert!(
+            matches!(&reached, Err(VendorError::NoSource(why)) if why != FEE_NOW),
+            "open-ended ask must reach fee_rate (window off), not FEE_NOW: {reached:?}"
+        );
+    }
+
+    /// `front_match` accepts both the continuous front (`continuous:@MES`) and its dated front contract
+    /// (`future:MESH27`, which `get/details` requires since `details` takes no `continuous:`), while refusing back
+    /// months (`future:MESM27`).
+    #[test]
+    fn front_match_accepts_dated_front_contract_and_refuses_back_months() {
+        let mes = || Front {
+            contract: "/MESH27".into(),
+            exchange: Some("XCME".into()),
+            until: None,
+            sessions: Some("23:00-22:00".into()),
+        };
+        let lookup = |root: &str| (root == "/MES").then(mes);
+        let cont: Subject = "continuous:@MES".parse().unwrap();
+        let front: Subject = "future:MESH27".parse().unwrap();
+        let back: Subject = "future:MESM27".parse().unwrap();
+        assert_eq!(
+            front_match(Some(&cont), lookup).unwrap().1.contract,
+            "/MESH27"
+        );
+        assert_eq!(
+            front_match(Some(&front), lookup).unwrap().1.contract,
+            "/MESH27"
+        );
+        assert!(front_match(Some(&back), lookup).is_err());
     }
 
     /// A live chain holds the chain widget's target, its underlying on its expiry, while it lives.
