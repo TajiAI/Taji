@@ -112,7 +112,7 @@ const MORE_ROW_ACTIONS: &str = "More row actions";
 const REMOVE_ROW: &str = "Remove";
 const FUTURES_WIDGET: &str = "the watchlist widget on Taji's futures list";
 const ROW_ADDED: &str = "the future's row in its widget";
-/// A comparison's entry on the chart, which a hover shows its Remove Comparison button for.
+/// A comparison's entry on the chart, which a hover shows its `Delete comparison` button for.
 pub(crate) const COMPARED: &str = "the comparison's entry";
 pub(crate) const ROW: &str = "the symbol's row";
 pub(crate) const VISIBLE: &str = "a visible page";
@@ -566,7 +566,7 @@ fn never(n: &Node) -> bool {
 
 fn never_name(name: &str) -> bool {
     let lower = name.to_lowercase();
-    // A chart comparison's own remove: the one `delete` control Legend may press.
+    // A chart comparison's own `Delete comparison`: the sole exception to the blanket `delete` word (O4).
     if lower == REMOVE_COMPARISON.to_lowercase() {
         return false;
     }
@@ -810,11 +810,13 @@ impl Page<'_> {
         Ok(ids)
     }
 
-    /// Whether the node `hit`, or one between it and the top of `inside` ([`Page::subtree`]), is named by a never word.
+    /// Whether the node `hit`, one between it and the top of `inside` ([`Page::subtree`]), or any ancestor of these or
+    /// of the target `top` (a click bubbles up to them) is named by a never word.
     async fn never_between(
         &self,
         hit: i64,
         inside: &HashMap<i64, Option<i64>>,
+        top: &Node,
     ) -> Result<bool, Miss> {
         let mut chain = HashSet::new();
         let mut at = Some(hit);
@@ -825,9 +827,36 @@ impl Page<'_> {
         let t = self
             .call(Method::AccessibilityGetFullAxTree, json!({}))
             .await?;
-        Ok((t["nodes"].as_array().into_iter().flatten())
+        let all = t["nodes"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let by_id: HashMap<&str, &Value> = (all.iter())
+            .filter_map(|n| Some((n["nodeId"].as_str()?, n)))
+            .collect();
+        let mut starts: Vec<&str> = (all.iter())
             .filter(|n| (n["backendDOMNodeId"].as_i64()).is_some_and(|b| chain.contains(&b)))
-            .any(|n| never_name(n["name"]["value"].as_str().unwrap_or_default())))
+            .filter_map(|n| n["nodeId"].as_str())
+            .collect();
+        starts.push(&top.id);
+        let mut seen = HashSet::new();
+        for start in starts {
+            let mut at = Some(start);
+            while let Some(id) = at.filter(|id| seen.insert(*id)) {
+                let Some(n) = by_id.get(id) else { break };
+                // The document root's name is the page `<title>`, not a control container.
+                if n["role"]["value"].as_str() == Some("RootWebArea") {
+                    break;
+                }
+                if never_name(n["name"]["value"].as_str().unwrap_or_default()) {
+                    return Ok(true);
+                }
+                at = n["parentId"].as_str();
+            }
+        }
+        Ok(top.path.iter().any(|id| {
+            by_id.get(id.as_str()).is_some_and(|n| {
+                n["role"]["value"].as_str() != Some("RootWebArea")
+                    && never_name(n["name"]["value"].as_str().unwrap_or_default())
+            })
+        }))
     }
 
     /// Whether `hit` is inside a node of the tree whose role is `tooltip`.
@@ -971,7 +1000,7 @@ impl Page<'_> {
                 })?;
             let hit = hit["backendNodeId"].as_i64();
             if let Some(h) = hit.filter(|h| inside.contains_key(h)) {
-                if self.never_between(h, &inside).await? {
+                if self.never_between(h, &inside, n).await? {
                     return Err(Miss::Refused);
                 }
                 at = Some((x, y));
@@ -1104,9 +1133,20 @@ impl Page<'_> {
         name: &str,
         within: Duration,
     ) -> Result<(Node, Vec<Node>), Miss> {
-        let (n, ns) = self.wait_for(what, named("button", name), within).await?;
-        if ns.iter().filter(|m| named("button", name)(m)).count() > 1 {
-            log::warn!("robinhood: several buttons read as {what}; none is clicked");
+        self.wait_for_unique(what, "button", name, within).await
+    }
+
+    /// As [`Page::wait_for`], the one `role` control named `name`: refused, with a warn, when another shares its name.
+    async fn wait_for_unique(
+        &self,
+        what: &'static str,
+        role: &str,
+        name: &str,
+        within: Duration,
+    ) -> Result<(Node, Vec<Node>), Miss> {
+        let (n, ns) = self.wait_for(what, named(role, name), within).await?;
+        if ns.iter().filter(|m| named(role, name)(m)).count() > 1 {
+            log::warn!("robinhood: several {role}s read as {what}; none is clicked");
             return Err(Miss::Refused);
         }
         Ok((n, ns))
@@ -1311,9 +1351,10 @@ impl Page<'_> {
             .wait_for_one(LAYOUT_TAB, from, Duration::from_secs(3))
             .await?;
         self.double_click_tab(&tab, from).await?;
+        // Focused, or SelectAll, the text and Enter would go to whatever else holds focus.
         self.wait_for(
             LAYOUT_NAME,
-            named("textbox", LAYOUT_NAME),
+            |n| n.focused && named("textbox", LAYOUT_NAME)(n),
             Duration::from_secs(3),
         )
         .await?;
@@ -1734,15 +1775,11 @@ impl Page<'_> {
         let more = remover(&ns, &row, &widget, MORE_ROW_ACTIONS)
             .ok_or(Miss::NotThere(MORE_ROW_ACTIONS))?
             .clone();
+        self.press(&more, &ns).await?;
+        // The user's own watchlist menu may be open too: only a lone `Remove` is Taji's.
         self.or_escape(async {
             let (remove, ns) = self
-                .press_to(
-                    &more,
-                    &ns,
-                    REMOVE_ROW,
-                    named("menuitem", REMOVE_ROW),
-                    Duration::from_secs(3),
-                )
+                .wait_for_unique(REMOVE_ROW, "menuitem", REMOVE_ROW, Duration::from_secs(3))
                 .await?;
             self.press(&remove, &ns).await
         })
@@ -1855,6 +1892,58 @@ pub(crate) mod tests {
                 ..n
             })
             .collect()
+    }
+
+    /// A click bubbles to its ancestors, so a control inside one named by a never word is not pressed.
+    #[tokio::test(start_paused = true)]
+    async fn a_control_inside_a_never_named_ancestor_is_covered_by_it() {
+        for ancestor in ["Buy AAPL", "Delete layout"] {
+            let look = Look::of(move |_| {
+                let mut group = node("group", ancestor, 90);
+                group.id = "g".into();
+                let mut ns = vec![group];
+                ns.extend(within(&["g"], vec![node("button", ADD_CHART, 3)]));
+                ns
+            });
+            let (cdp, log) = rig(look).await;
+            let button = node("button", ADD_CHART, 3);
+            let r = page(&cdp)
+                .press(
+                    &Node {
+                        path: vec!["g".into()],
+                        ..button.clone()
+                    },
+                    &[button],
+                )
+                .await;
+            assert_eq!(r, Err(Miss::Refused), "{ancestor}");
+            assert!(
+                of(&log, "Input.dispatchMouseEvent").is_empty(),
+                "{ancestor}"
+            );
+        }
+
+        // The document root's name (the page `<title>`) does not block legitimate controls.
+        let look = Look::of(move |_| {
+            let mut doc = node("RootWebArea", "Trade | Robinhood Legend", 91);
+            doc.id = "doc".into();
+            let mut ns = vec![doc];
+            ns.extend(within(&["doc"], vec![node("button", ADD_CHART, 3)]));
+            ns
+        });
+        let (cdp, log) = rig(look).await;
+        let button = node("button", ADD_CHART, 3);
+        let r = page(&cdp)
+            .press(
+                &Node {
+                    path: vec!["doc".into()],
+                    ..button.clone()
+                },
+                &[button],
+            )
+            .await;
+        assert_eq!(r, Ok(()));
+        assert!(!of(&log, "Input.dispatchMouseEvent").is_empty());
     }
 
     /// A future's button reads its front contract (`/MESH27`: the root, a month code, two year digits), which shows
@@ -3609,6 +3698,11 @@ pub(crate) mod tests {
     /// button), a textbox in its place once double-clicked, and the tab named for what is put in once Enter is sent
     /// with its `\r`.
     fn renaming() -> Look {
+        renaming_with(true)
+    }
+
+    /// [`renaming`], its name field focused or not as it opens.
+    fn renaming_with(focused_field: bool) -> Look {
         Look::of(move |sent| {
             let doubled = (sent.iter())
                 .any(|m| m["params"]["type"] == "mousePressed" && m["params"]["clickCount"] == 2);
@@ -3627,7 +3721,10 @@ pub(crate) mod tests {
                 _ => "Untitled layout 2",
             };
             if doubled && !entered {
-                ns.push(node("textbox", LAYOUT_NAME, 6));
+                ns.push(Node {
+                    focused: focused_field,
+                    ..node("textbox", LAYOUT_NAME, 6)
+                });
             } else {
                 ns.push(node("button", name, 4));
             }
@@ -3689,6 +3786,15 @@ pub(crate) mod tests {
             enter["text"], "\r",
             "Legend commits the name only on a keyDown carrying it"
         );
+
+        // A name field that opens unfocused takes no key and no text.
+        let (cdp, log) = rig(renaming_with(false)).await;
+        assert_eq!(
+            page(&cdp).rename_layout("Untitled layout 2", "Taji").await,
+            Err(Miss::NotThere(LAYOUT_NAME))
+        );
+        assert!(keys(&log).is_empty());
+        assert!(of(&log, "Input.insertText").is_empty());
 
         // A name no tab shows: nothing is pressed, and no Escape (it would not close the field).
         let (cdp, log) = rig(renaming()).await;
@@ -4074,6 +4180,44 @@ pub(crate) mod tests {
             [70, 71, 73],
             "its row hovered, More row actions opened, Remove pressed"
         );
+    }
+
+    /// A second `Remove` menu item (the user's own watchlist menu, open too) makes the choice Taji's to refuse: neither
+    /// is pressed, and Escape closes the menu.
+    #[tokio::test(start_paused = true)]
+    async fn remove_row_refuses_when_two_remove_items_show() {
+        let look = Look::of(|sent| {
+            let pressed: Vec<i64> = (sent.iter().enumerate())
+                .filter(|(_, m)| m["params"]["type"] == "mousePressed")
+                .filter_map(|(i, _)| {
+                    (sent[..i].iter().rev())
+                        .find(|m| m["method"] == "DOM.getBoxModel")
+                        .and_then(|m| m["params"]["backendNodeId"].as_i64())
+                })
+                .collect();
+            let mut ns = within(&["root", "chart"], chart(UNLINKED, "/MESH27"));
+            ns.extend(within(
+                &["root", "wf", "head"],
+                vec![
+                    node("button", FUTURES_LIST, 60),
+                    node("button", ADD_SYMBOL, 61),
+                ],
+            ));
+            let mut row = vec![node("gridcell", "/MNQ Micro E-mini Nasdaq-100", 70)];
+            if sent.iter().any(|m| m["params"]["type"] == "mouseMoved") {
+                row.push(node("button", "More row actions", 71));
+            }
+            ns.extend(within(&["root", "wf", "rows", "mnq"], row));
+            if pressed.contains(&71) {
+                ns.push(node("menuitem", "Remove", 73));
+            }
+            ns.push(node("menuitem", "Remove", 90));
+            ns
+        });
+        let (cdp, log) = rig(look).await;
+        assert_eq!(page(&cdp).remove_row("/MNQ").await, Err(Miss::Refused));
+        assert_eq!(boxed(&log), [70, 71], "neither Remove is pressed");
+        assert_eq!(keys(&log).first().map(|k| k.1.as_str()), Some("Escape"));
     }
 
     fn boxed(log: &Log) -> Vec<i64> {

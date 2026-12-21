@@ -890,7 +890,7 @@ async fn an_hours_deep_rows_are_their_own_series_and_never_live() {
 }
 
 /// An underlying's `Underlying`, `Series` and `Summary` rows, synthetic, and its `optstat` row.
-fn statistics_rows(symbol: &str) -> Vec<Value> {
+pub(crate) fn statistics_rows(symbol: &str) -> Vec<Value> {
     vec![
         json!({"callVolume": 1000.0, "putVolume": 900.0, "volatility": 0.22, "time": 1_800_000_000_000_i64, "eventSymbol": symbol, "eventType": "Underlying"}),
         json!({"expiration": 20_450, "volatility": 0.27, "eventSymbol": symbol, "eventType": "Series"}),
@@ -1255,4 +1255,29 @@ fn an_optstat_row_is_its_twenty_words_and_no_more() {
 
     let deltas = row(json!({"perDeltaCall": [1.0], "perDeltaPut": [2.0]}));
     assert!(live_statistics(&deltas, "SPY", NOW).is_empty());
+}
+
+/// A snapshot the page sends before the window is ready is folded, so the first change after ready goes out whole.
+#[tokio::test]
+async fn a_book_snapshot_before_ready_is_folded_and_the_first_change_after_goes_out_whole() {
+    let (stream, _orders, _) = window();
+    stream.lapse();
+    stream.feed_book(&snapshot("AAPL", "NTV"), false);
+    stream.up();
+    let mut aapl = stream.hold_depth(&subject("equity:AAPL")).unwrap();
+    stream.feed_book(&[order("AAPL", "NTV", 3, 0, "BUY", 99.5)], true);
+    assert!(
+        matches!(&frames(&mut aapl)[..], [(3, _)]),
+        "the snapshot's bid and ask and the new bid"
+    );
+}
+
+/// A book the page no longer subscribes is forgotten.
+#[test]
+fn a_book_no_longer_ordered_is_forgotten() {
+    let (stream, _, _) = window();
+    stream.deliver_book(&[snapshot("AAPL", "NTV"), snapshot("/MESH27", "GLBX")].concat());
+    stream.serve_books(["/MESH27".to_string()].into());
+    let books: Vec<_> = locked(&stream.0.books).keys().cloned().collect();
+    assert_eq!(books, [("/MESH27".to_string(), "GLBX".to_string())]);
 }

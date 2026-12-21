@@ -22,6 +22,11 @@ const POLL_SPAN_MS: u64 = 30_000;
 /// 5.03-5.17 s visible, 6.00 s hidden (R12).
 const VISIBLE_UNDER_MS: u64 = 5_600;
 
+/// A kept body's age past which no reader takes it: twice the 5 minutes most ask, and a CME trading day for a roll
+/// or a session row.
+const BODY_MS: u64 = 600_000;
+const DAY_MS: u64 = 24 * 3600 * 1000;
+
 /// The asset-insights widget's news feed, by instrument or pair id.
 pub(crate) const FEED: &str = "/feed/instrument/";
 /// An equity's earnings, by the id its `instrument` query names.
@@ -45,7 +50,7 @@ pub(crate) const SEARCH: &str = "/search/";
 pub(crate) enum Out {
     /// One frame's live rows of the deep series at a hub interval.
     Bars(Vec<Value>),
-    /// One frame's `Quote`, `Trade`, `TradeETH`, `Greeks`, `Summary`, `Underlying` and `Series` rows.
+    /// One frame's `Quote`, `Trade`, `TradeETH`, `Greeks`, `Summary`, `Configuration`, `Underlying` and `Series` rows.
     Ticks(Vec<Value>),
     /// One frame's `Order` rows.
     Book(Vec<Value>),
@@ -178,7 +183,7 @@ impl Tap {
     }
 
     /// Keeps `body`, of the response that arrived `answer`th, under `prefix` and `key` unless a later response's is
-    /// kept: parallel reads' fetches end in any order.
+    /// kept: parallel reads' fetches end in any order. Bodies past what any reader asks of them are dropped.
     pub(crate) fn body(
         &mut self,
         prefix: &'static str,
@@ -187,6 +192,14 @@ impl Tap {
         body: String,
         now_ms: u64,
     ) {
+        for (prefix, kept) in &mut self.bodies {
+            let ttl = if [ROLLS, SESSIONS].contains(prefix) {
+                DAY_MS
+            } else {
+                BODY_MS
+            };
+            kept.retain(|_, (_, at, _)| now_ms.saturating_sub(*at) <= ttl);
+        }
         let kept = self.bodies.entry(prefix).or_default();
         if kept.get(&key).is_none_or(|(_, _, held)| *held <= answer) {
             kept.insert(key, (body, now_ms, answer));
@@ -734,8 +747,8 @@ mod tests {
             .collect()
     }
 
-    /// A frame's `Quote`, `Trade`, `TradeETH`, `Greeks`, `Summary`, `Underlying` and `Series` rows go out together,
-    /// apart from its live bars; other kinds stay.
+    /// A frame's `Quote`, `Trade`, `TradeETH`, `Greeks`, `Summary`, `Configuration`, `Underlying` and `Series` rows go
+    /// out together, apart from its live bars; other kinds stay.
     #[test]
     fn quote_trade_greeks_summary_and_underlying_rows_go_out_as_ticks_beside_the_bars() {
         let mut tap = live(AAPL_M);
@@ -1436,6 +1449,26 @@ mod tests {
         assert_eq!(tap.loaded(EARNINGS, ID), Some(("{\"e\":1}", 11)));
         assert_eq!(tap.loaded(FOREX, ID), None);
         assert_eq!(tap.loaded(FEED, "other"), None);
+    }
+
+    /// A kept body past what any reader asks of it is dropped at the next body kept: a roll or a session row
+    /// after a day, any other after 10 minutes.
+    #[test]
+    fn bodies_past_their_readers_are_dropped() {
+        const DAY: u64 = 24 * 3600 * 1000;
+        let mut tap = Tap::default();
+        tap.body(FEED, "old".into(), 1, "{}".into(), 0);
+        tap.body(ROLLS, "roll".into(), 2, "{}".into(), 0);
+        tap.body(FEED, "kept".into(), 3, "{}".into(), 1);
+        tap.body(EARNINGS, ID.into(), 4, "{}".into(), 600_000);
+        assert_eq!(tap.loaded(FEED, "old"), Some(("{}", 0)), "10 minutes old");
+        tap.body(EARNINGS, ID.into(), 5, "{}".into(), 600_001);
+        assert_eq!(tap.loaded(FEED, "old"), None);
+        assert_eq!(tap.loaded(FEED, "kept"), Some(("{}", 1)));
+        assert_eq!(tap.loaded(ROLLS, "roll"), Some(("{}", 0)), "a day's");
+        tap.body(EARNINGS, ID.into(), 6, "{}".into(), DAY + 1);
+        assert_eq!(tap.loaded(ROLLS, "roll"), None);
+        assert_eq!(tap.kept(FEED).count(), 0);
     }
 
     /// Two reads of one key fetched in parallel: the later response's body is kept whichever fetch ends last.

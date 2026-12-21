@@ -30,8 +30,13 @@ use crate::mcp::calls::{
 };
 use crate::mcp::session::McpSession;
 
-/// Pages a cursor-paged read follows before it answers what it has.
+/// Pages a cursor-paged read follows before it refuses.
 const MAX_PAGES: usize = 10;
+
+/// A walk that ends on [`MAX_PAGES`] with a cursor left answers nothing, never a part read as the whole.
+fn truncated(tool: &str) -> McpError {
+    McpError::Shape(format!("{tool}: more than {MAX_PAGES} pages"))
+}
 
 /// Contracts per `get_option_quotes` call: above 20 the tool still answers but
 /// omits `close` and sets `closes_error`.
@@ -294,10 +299,10 @@ async fn walk_currency_pairs(
         }
         match next {
             Some(next) => cursor = Some(next),
-            None => break,
+            None => return Ok(None),
         }
     }
-    Ok(None)
+    Err(truncated("get_currency_pairs"))
 }
 
 /// The decoded `get_currency_pairs` row for `symbol`, if listed.
@@ -534,10 +539,10 @@ async fn instruments(
         rows.extend(page);
         match next {
             Some(next) => cursor = Some(next),
-            None => break,
+            None => return Ok((rows, raw)),
         }
     }
-    Ok((rows, raw))
+    Err(truncated("get_option_instruments"))
 }
 
 /// An index's UUID. Taji spells an index `$SPX` or TradeStation's `$SPX.X`;
@@ -575,6 +580,48 @@ mod tests {
     use super::*;
 
     const NOW: i64 = 1_800_000_000;
+
+    async fn endless(tool: &str, data: Value) -> (wiremock::MockServer, McpSession) {
+        use wiremock::matchers::{body_partial_json, method};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(
+                json!({"method": "tools/call", "params": {"name": tool}}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0", "id": 1,
+                "result": {"structuredContent": {"data": data}},
+            })))
+            .mount(&server)
+            .await;
+        let session = crate::mcp::session::tests::session_primed(
+            server.uri(),
+            std::time::Duration::from_secs(5),
+        );
+        (server, session)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_listing_with_a_cursor_left_at_the_page_cap_is_refused() {
+        let (_server, session) = endless(
+            "get_option_instruments",
+            json!({"instruments": [], "next": "more"}),
+        )
+        .await;
+        let refused = instruments(&session, "SPY", "2026-12-18", Some("call")).await;
+        assert!(
+            matches!(&refused, Err(McpError::Shape(why)) if why.contains("get_option_instruments")),
+            "{refused:?}"
+        );
+        let (_server, session) =
+            endless("get_currency_pairs", json!({"results": [], "next": "more"})).await;
+        let refused = currency_pair(&session, "BTC-USD").await;
+        assert!(
+            matches!(&refused, Err(McpError::Shape(why)) if why.contains("get_currency_pairs")),
+            "{refused:?}"
+        );
+    }
 
     #[test]
     fn an_occ_symbol_reads_root_expiry_kind_and_strike() {

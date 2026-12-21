@@ -523,6 +523,9 @@ struct Held {
     /// ([`option_chunk`]).
     chain_quotes: IdHeld<Value>,
     books: BTreeMap<String, broadcast::Sender<Value>>,
+    /// Held keys a listener joined since the last poll: the poll forgets what it sent
+    /// for them, so a quiet contract's current row reaches the newcomer.
+    replay: BTreeSet<String>,
     polling: bool,
 }
 
@@ -805,6 +808,13 @@ impl RhPoller {
             state.track(&symbols);
             index_state.track(&index_bars);
             option_state.track(&contracts.values().cloned().collect::<Vec<_>>());
+            for key in std::mem::take(&mut poller.held().replay) {
+                sent.remove(&key);
+                sent_crypto.remove(&bare(&key));
+                sent_index.remove(&key);
+                sent_options.remove(&key);
+                sent_books.remove(&key);
+            }
             sent.retain(|symbol, _| quoted.contains(symbol));
             sent_crypto.retain(|pair: &String, _| pairs.iter().any(|asked| bare(asked) == *pair));
             sent_index.retain(|id, _| indexes.contains_key(id));
@@ -1048,13 +1058,14 @@ impl RhPoller {
         &self,
         key: String,
         what: &str,
-        of: impl FnOnce(&mut Held) -> &mut BTreeMap<String, broadcast::Sender<Value>>,
+        of: impl Fn(&mut Held) -> &mut BTreeMap<String, broadcast::Sender<Value>>,
     ) -> Result<broadcast::Receiver<Value>, BrokerageError> {
         let mut held = self.held();
-        let senders = of(&mut held);
-        if let Some(tx) = senders.get(&key) {
-            return Ok(tx.subscribe());
+        if let Some(rx) = of(&mut held).get(&key).map(broadcast::Sender::subscribe) {
+            held.replay.insert(key);
+            return Ok(rx);
         }
+        let senders = of(&mut held);
         if senders.len() >= MAX_QUOTE_HOLDS {
             return Err(BrokerageError::Provider(format!(
                 "robinhood-agentic streams at most {MAX_QUOTE_HOLDS} {what}"
@@ -1075,8 +1086,13 @@ impl RhPoller {
         symbol: &str,
     ) -> Result<broadcast::Receiver<Value>, BrokerageError> {
         let symbol = symbol.to_uppercase();
-        if let Some(tx) = self.held().books.get(&symbol) {
-            return Ok(tx.subscribe());
+        {
+            let mut held = self.held();
+            if let Some(tx) = held.books.get(&symbol) {
+                let rx = tx.subscribe();
+                held.replay.insert(symbol);
+                return Ok(rx);
+            }
         }
         let full = || {
             BrokerageError::Provider(format!(
@@ -1094,7 +1110,9 @@ impl RhPoller {
         }
         let mut held = self.held();
         if let Some(tx) = held.books.get(&symbol) {
-            return Ok(tx.subscribe());
+            let rx = tx.subscribe();
+            held.replay.insert(symbol);
+            return Ok(rx);
         }
         if held.books.len() >= MAX_SYMBOLS_PER_BOOK {
             return Err(full());
@@ -1115,8 +1133,13 @@ impl RhPoller {
         what: &str,
         held: fn(&mut Held) -> &mut IdHeld<T>,
     ) -> Result<broadcast::Receiver<T>, BrokerageError> {
-        if let Some((_, tx)) = held(&mut self.held()).get(&symbol) {
-            return Ok(tx.subscribe());
+        {
+            let mut guard = self.held();
+            if let Some((id, tx)) = held(&mut guard).get(&symbol) {
+                let (id, rx) = (id.clone(), tx.subscribe());
+                guard.replay.insert(id);
+                return Ok(rx);
+            }
         }
         let full =
             || BrokerageError::Provider(format!("robinhood-agentic streams at most {cap} {what}"));
@@ -1126,8 +1149,10 @@ impl RhPoller {
         let id = resolve(symbol.clone()).await?;
         let mut guard = self.held();
         let map = held(&mut guard);
-        if let Some((_, tx)) = map.get(&symbol) {
-            return Ok(tx.subscribe());
+        if let Some((id, tx)) = map.get(&symbol) {
+            let (id, rx) = (id.clone(), tx.subscribe());
+            guard.replay.insert(id);
+            return Ok(rx);
         }
         if map.len() >= cap {
             return Err(full());
@@ -1221,7 +1246,9 @@ impl RhPoller {
                 let (_, tx) = (held.chain_quotes)
                     .entry(occ.to_uppercase())
                     .or_insert_with(|| (id.clone(), broadcast::channel(8).0));
-                tx.subscribe()
+                let rx = tx.subscribe();
+                held.replay.insert(id.clone());
+                rx
             })
             .collect();
         self.start(&mut held);
@@ -2313,6 +2340,25 @@ pub(crate) mod tests {
             bids.push(row["bid_at_utc"].as_i64().expect("a bid time"));
         }
         assert_eq!(bids, [1_789_480_801, 1_789_480_802]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_listener_on_a_quiet_quote_gets_its_current_row() {
+        let (poller, _fake) = quoting(
+            |_| Ok(Vec::new()),
+            |_| vec![quote("2026-09-15T14:00:01Z")],
+            true,
+        );
+        let mut first = poller.subscribe_quotes("AAPL").await.expect("held");
+        tokio::time::sleep(Duration::from_millis(3_500)).await;
+        assert!(first.try_recv().is_ok(), "the first listener's row");
+        assert!(first.try_recv().is_err(), "a quiet quote is not resent");
+        let mut second = poller.subscribe_quotes("AAPL").await.expect("held");
+        tokio::time::sleep(Duration::from_millis(1_600)).await;
+        assert_eq!(
+            second.try_recv().expect("the joiner's row")["bid_at_utc"],
+            1_789_480_801
+        );
     }
 
     /// Crypto trades around the clock: its quotes are polled with the equity

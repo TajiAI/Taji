@@ -39,6 +39,8 @@ pub(crate) type Pairs = Arc<tokio::sync::OnceCell<HashMap<String, String>>>;
 pub(crate) enum Applied {
     Created(String),
     Changed,
+    /// A list made, its id not read back yet: the write was sent all the same.
+    Unlisted,
 }
 
 /// One list on the account.
@@ -123,7 +125,9 @@ impl Lists {
     /// The slot's list: the account's own list of its name, adopted with its rows, else one made and read back by
     /// its name.
     async fn create(&mut self, s: &McpSession, slot: usize) -> Result<Applied, Lane> {
-        let (id, adopted) = Self::own_or_made(s, NAMES[slot]).await?;
+        let Some((id, adopted)) = Self::own_or_make(s, NAMES[slot]).await? else {
+            return Ok(Applied::Unlisted);
+        };
         let members = match adopted {
             true => {
                 let read = s.read(DataCall::WatchlistItems(One::list(&id))).await;
@@ -145,17 +149,25 @@ impl Lists {
     /// The id of the account's own list named `name`, adopted (`true`), else of one made through the lane and read
     /// back by its name.
     pub(crate) async fn own_or_made(s: &McpSession, name: &str) -> Result<(String, bool), Lane> {
-        if let Some(id) = Self::own(s, name).await? {
-            return Ok((id, true));
-        }
-        let call = AgentCall::WatchlistCreate(WatchlistCreate::new(name).map_err(vendor)?);
-        data_of("create_watchlist", &s.background(call).await?).map_err(Lane::Mcp)?;
-        let id = Self::own(s, name).await?.ok_or_else(|| {
+        Self::own_or_make(s, name).await?.ok_or_else(|| {
             Lane::Mcp(McpError::Shape(format!(
                 "{name} was made but is not listed"
             )))
-        })?;
-        Ok((id, false))
+        })
+    }
+
+    /// As [`Self::own_or_made`]; `None` for a list made whose id is not read back.
+    async fn own_or_make(s: &McpSession, name: &str) -> Result<Option<(String, bool)>, Lane> {
+        if let Some(id) = Self::own(s, name).await? {
+            return Ok(Some((id, true)));
+        }
+        let call = AgentCall::WatchlistCreate(WatchlistCreate::new(name).map_err(vendor)?);
+        data_of("create_watchlist", &s.background(call).await?).map_err(Lane::Mcp)?;
+        let made = Self::own(s, name).await.unwrap_or_else(|e| {
+            log::info!("robinhood: {name} was made but not read back: {e:?}");
+            None
+        });
+        Ok(made.map(|id| (id, false)))
     }
 
     /// The id of the account's own list named `name`.
