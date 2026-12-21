@@ -1975,7 +1975,7 @@ impl Installed {
             return Err(stale(id, base, head));
         }
         let hosts = hosts(&m);
-        let floating = provisional::dir(&self.registry, id).filter(|_| head.is_none());
+        let floating = self.registry.draft(id);
         let (n, report) = self
             .stored_checked(id, head, &files, &m, note, from)
             .await?;

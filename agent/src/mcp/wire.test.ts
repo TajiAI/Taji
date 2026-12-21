@@ -23,12 +23,12 @@ test("a kernel of another version refuses every call but `ui/quit`, which reache
   expect(heard).toEqual(["GET /read/busy", "POST /verb/ui/quit"]);
 });
 
-test("a write, check or draft is bound long, a link's ceremony and a capture not at all, any other answer short", () => {
-  for (const long of ["/verb/plugins/mine/write", "/verb/plugins/mine/provisional", "/verb/desk/d/studies/run", "/get/bars?from=0"]) {
+test("a write, check, draft or Keep is bound long, a link's ceremony and a capture not at all, any other answer short", () => {
+  for (const long of ["/verb/plugins/mine/write", "/verb/plugins/mine/provisional", "/verb/desk/d/layout/keep", "/verb/desk/d/studies/run", "/get/bars?from=0"]) {
     expect(answerMs(long)).toBe(LONG_MS);
   }
   for (const none of ["/verb/link/venue/start", "/read/ui/capture?id=1"]) expect(answerMs(none)).toBeUndefined();
-  for (const short of ["/read/desks", "/verb/desk/d/layout/keep", "/verb/plugins/mine/writer"]) expect(answerMs(short)).toBe(ANSWER_MS);
+  for (const short of ["/read/desks", "/verb/desk/d/layout/keeper", "/verb/plugins/mine/writer"]) expect(answerMs(short)).toBe(ANSWER_MS);
 });
 
 test("an answer past its bound is an interruption, its outcome unknown, and so is the caller's hang-up", async () => {

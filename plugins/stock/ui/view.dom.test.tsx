@@ -125,7 +125,7 @@ test("UC1: a gamma desk's figure, streamed price, levels high to low and profile
 
 test("UC5: two names side by side, each its move, its gaps in bins and its smile", async () => {
   for (const symbols of ["equity:NVDA", "equity:AMD"]) {
-    serve("statistics", { symbols }, [{ implied_move: 7.5 }]);
+    serve("statistics", { symbols }, [{ implied_move: "0.075" }]);
     serve("taji.sessions", { symbols }, [-2, -1, 0, 1, 1.5, null].map((gap_pct) => ({ gap_pct })));
   }
   const host = await mount(EARNINGS);
@@ -279,13 +279,23 @@ test("Eject posts the view's TSX as a provisional pane on the desk, and says a r
   const host = await mount(GAMMA, { Body: ViewTools as unknown as typeof View });
   await press(eid(host, "stock.view.eject"));
   await until(() => notes.length === 1);
-  expect(posts[0]).toMatchObject({ path: "plugins/view-spx-gamma-7/provisional", body: { title: "SPX gamma", desk: "d", reads: ["quotes", "taji-gex.levels", "taji-gex.strikes"] } });
+  expect(posts[0]).toMatchObject({ path: "plugins/view-spx-gamma-7/provisional", body: { title: "SPX gamma", desk: "d", reads: ["quotes", "taji-gex.levels", "taji-gex.strikes"], trades: false } });
   expect(posts[0]!.body.tsx).toContain('id: "view-spx-gamma-7"');
   expect(notes[0]).toBe("Ejected to TSX: Keep stores it as a plugin");
   refusals.set("plugins/view-spx-gamma-7/provisional", { status: 409, body: { error: "busy", reason: "It is being written." } });
   await press(eid(host, "stock.view.eject"));
   await until(() => notes.length === 2);
   expect(notes[1]).toContain("It is being written.");
+});
+
+test("Eject takes the next free id once the last one was kept, and draws over a draft", async () => {
+  const row = (id: string, head: number | null) => ({ id, source: "written", written: { head } });
+  node("plugins", [row("view-spx-gamma-7", 1), row("view-spx-gamma-7-2", 3), row("view-spx-gamma-7-3", null)]);
+  const host = await mount(GAMMA, { Body: ViewTools as unknown as typeof View });
+  await press(eid(host, "stock.view.eject"));
+  await until(() => notes.length === 1);
+  expect(posts[0]!.path).toBe("plugins/view-spx-gamma-7-3/provisional");
+  expect(posts[0]!.body.tsx).toContain('id: "view-spx-gamma-7-3"');
 });
 
 test("a pane with no props says so; view.css scrolls the view and carries Eject at an answer's foot alone", async () => {

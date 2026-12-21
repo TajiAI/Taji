@@ -14337,6 +14337,8 @@ export interface components {
             reads: string[];
             /** The pane's label and the plugin's name; absent, `<id>`. */
             title: (string | null);
+            /** `[ui] trades`: it may stage orders in the ticket and ask to place them; absent, `false`. */
+            trades: boolean;
             /** `ui/plugin.tsx`, its default export `definePlugin(...)`. */
             tsx: string;
         };

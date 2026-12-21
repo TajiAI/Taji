@@ -31,7 +31,7 @@ export type PluginRow = {
   /** Its manifest's. */
   version?: string;
   ui?: UiRow | null;
-  written?: { upstream: Upstream | null; seated?: number | null } | null;
+  written?: { upstream: Upstream | null; head?: number | null; seated?: number | null } | null;
 };
 type Shown = PluginRow & { ui: UiRow };
 

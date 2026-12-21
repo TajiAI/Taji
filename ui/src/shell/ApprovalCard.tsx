@@ -159,7 +159,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
       </div>
     );
   const root = {
-    className: `ask ask--${surface}`,
+    className: `ask-card ask-card--${surface}`,
     "data-level": level,
     "data-eid": props.eid,
     "data-id": props.id,

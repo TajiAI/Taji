@@ -51703,12 +51703,21 @@
               {
                 "enum": [
                   "price",
-                  "percent",
                   "ratio",
                   "int",
                   "date",
                   "text"
                 ],
+                "type": "string"
+              },
+              {
+                "const": "percent",
+                "description": "A value already in percent: `7.14` is `+7.14%`.",
+                "type": "string"
+              },
+              {
+                "const": "fraction",
+                "description": "A part of one as a percent: `0.0714` is `+7.14%`, as `implied_move` is served.",
                 "type": "string"
               },
               {
@@ -52067,12 +52076,21 @@
               {
                 "enum": [
                   "price",
-                  "percent",
                   "ratio",
                   "int",
                   "date",
                   "text"
                 ],
+                "type": "string"
+              },
+              {
+                "const": "percent",
+                "description": "A value already in percent: `7.14` is `+7.14%`.",
+                "type": "string"
+              },
+              {
+                "const": "fraction",
+                "description": "A part of one as a percent: `0.0714` is `+7.14%`, as `implied_move` is served.",
                 "type": "string"
               },
               {
@@ -52446,12 +52464,21 @@
               {
                 "enum": [
                   "price",
-                  "percent",
                   "ratio",
                   "int",
                   "date",
                   "text"
                 ],
+                "type": "string"
+              },
+              {
+                "const": "percent",
+                "description": "A value already in percent: `7.14` is `+7.14%`.",
+                "type": "string"
+              },
+              {
+                "const": "fraction",
+                "description": "A part of one as a percent: `0.0714` is `+7.14%`, as `implied_move` is served.",
                 "type": "string"
               },
               {
@@ -53098,7 +53125,7 @@
                       }
                     ],
                     "default": null,
-                    "description": "How it prints; by the column's unit when unset."
+                    "description": "How it prints; as served when unset."
                   },
                   "label": {
                     "type": "string"
@@ -53144,7 +53171,7 @@
                       }
                     ],
                     "default": null,
-                    "description": "How it prints; by the column's unit when unset."
+                    "description": "How it prints; as served when unset."
                   },
                   "type": {
                     "const": "tick",

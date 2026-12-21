@@ -119,7 +119,10 @@ pub struct TableColumn {
 #[serde(rename_all = "snake_case")]
 pub enum Format {
     Price,
+    /// A value already in percent: `7.14` is `+7.14%`.
     Percent,
+    /// A part of one as a percent: `0.0714` is `+7.14%`, as `implied_move` is served.
+    Fraction,
     Ratio,
     Int,
     Date,
@@ -473,7 +476,7 @@ pub enum ViewNode {
     Stat {
         label: String,
         value: ViewBinding,
-        /// How it prints; by the column's unit when unset.
+        /// How it prints; as served when unset.
         #[serde(default)]
         format: Option<Format>,
         /// A signed figure beside it.
@@ -488,7 +491,7 @@ pub enum ViewNode {
     /// A bare figure that flashes as it moves.
     Tick {
         value: ViewBinding,
-        /// How it prints; by the column's unit when unset.
+        /// How it prints; as served when unset.
         #[serde(default)]
         format: Option<Format>,
         /// What a press does.
@@ -1254,7 +1257,10 @@ impl ViewRead<'_> {
         let (m, decl) = (world.plugin(id))
             .and_then(|m| Some((m, m.products.iter().find(|p| p.name == name)?)))
             .ok_or_else(gone)?;
-        let held = |column: &&str| decl.columns.iter().any(|one| one.name == **column);
+        let held = |column: &&str| {
+            taji_plugin::KERNELS.contains(column)
+                || decl.columns.iter().any(|one| one.name == **column)
+        };
         match self.columns.iter().find(|column| !held(column)) {
             Some(column) => Err(readiness::words::not_built(
                 "column",
@@ -1951,7 +1957,7 @@ mod tests {
     fn earnings() -> Value {
         let side = |symbol: &str| {
             json!({"type": "card", "title": symbol, "children": [
-                {"type": "stat", "label": "Implied move", "format": "percent",
+                {"type": "stat", "label": "Implied move", "format": "fraction",
                  "value": {"product": "statistics", "words": {"symbols": symbol}, "column": "implied_move"}},
                 {"type": "histogram", "source": {"product": "taji.sessions", "words": {"symbols": symbol}}, "column": "gap_pct"},
                 {"type": "smile", "source": {"product": "options/surface", "words": {"symbols": symbol}}}]})
@@ -2257,7 +2263,8 @@ mod tests {
                 {"type": "stat", "label": "Flow", "value": {"product": "acme.flow", "column": "net"}},
                 {"type": "repeat", "source": {"product": "taji.sessions", "words": {"symbols": "$who"}},
                  "template": {"type": "tick", "value": {"column": "nope"}}},
-                {"type": "table", "source": {"product": "barz"}}]}});
+                {"type": "table", "source": {"product": "barz"}},
+                {"type": "stat", "label": "As of", "value": {"product": "taji.sessions", "column": "knowable_utc"}}]}});
         assert_eq!(check(VIEW, &props), Ok(()));
         let nodes = view_readiness(&ViewProps::deserialize(&props).expect("a view"), &world);
         let said: Vec<_> = (nodes.iter())
@@ -2294,7 +2301,9 @@ mod tests {
             said[7],
             ("root.children[5]", NotBuilt, "Not built: no product barz")
         );
-        assert_eq!(said.len(), 8);
+        // The kernel's own column, in no product's declaration.
+        assert_eq!((said[8].0, said[8].1), ("root.children[6]", MissingData));
+        assert_eq!(said.len(), 9);
     }
 
     #[test]

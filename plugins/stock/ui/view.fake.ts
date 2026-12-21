@@ -30,7 +30,7 @@ const side = (symbols: string): ViewNode => ({
   type: "card",
   title: symbols,
   children: [
-    { type: "stat", label: "Implied move", format: "percent", value: { product: "statistics", words: { symbols }, column: "implied_move" } },
+    { type: "stat", label: "Implied move", format: "fraction", value: { product: "statistics", words: { symbols }, column: "implied_move" } },
     { type: "histogram", source: { product: "taji.sessions", words: { symbols } }, column: "gap_pct" },
     { type: "smile", source: { product: "options/surface", words: { symbols } } },
   ],

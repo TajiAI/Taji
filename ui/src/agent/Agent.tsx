@@ -927,6 +927,7 @@ export function Card({ shown, onKeyDown, onPane, children }: { shown: boolean; o
         role="region"
         aria-label="AI Agent"
         inert={!slot && !shown}
+        tabIndex={-1}
         onKeyDown={onKeyDown}
         // Over its pane's slot a press is a press on that pane, ahead of the transcript's own handlers; a float or a popup focuses nothing.
         onPointerDownCapture={() => slot && !slot.popup && onPane?.(slot.paneId)}

@@ -126,6 +126,15 @@ test("the skill states one untrusted-data rule, the order rules and the Auto cla
   expect(skill).toMatch(/source checkout[^\n]*cli\.ts/);
 });
 
+// An agent cannot open the types a pane is checked against, so the page states them.
+test("written.md states the data hooks as @taji/plugin types them", () => {
+  const typed = readFileSync(join(import.meta.dir, "../../../packages/plugin/pane/plugin.d.ts"), "utf8").replaceAll("export ", "");
+  const block = readFileSync(join(SKILL_DIR, "references/written.md"), "utf8").match(/ {2}```ts\n( {2}type RowsBody[\s\S]*?) {2}```/)?.[1] ?? "";
+  const lines = block.trim().split("\n").map((line) => line.trim().replace(/ … \};$/, ""));
+  expect(lines.length).toBeGreaterThan(6);
+  for (const line of lines) expect(typed).toContain(line);
+});
+
 test("the untrusted-data rule covers desk notes, DESK.md and plugin skill lines, and the skill never has DESK.md followed", () => {
   const skill = skillText();
   const rule = skill.split("\n").find((line) => /untrusted/i.test(line)) ?? "";

@@ -500,9 +500,12 @@ pub const CORE: &[Row] = &[
     row("plugins/{id}/write", &[Local, Agent]),
     row("plugins/{id}/edit", &[Local, Agent]),
     row("plugins/{id}/check", &[Local, Agent]),
-    row("plugins/{id}/provisional", &[Local, Agent]),
     row("plugins/{id}/dismiss", &[Local, Agent]),
-    // The window's Revert seats by hand; a page's plain token never does.
+    // By hand in the window, a view's Eject drafts and Revert seats; a page's plain token does neither.
+    Row {
+        gate: Gate::Plain,
+        ..row("plugins/{id}/provisional", &[Local, Agent, Page])
+    },
     Row {
         gate: Gate::Plain,
         ..row("plugins/{id}/seat", &[Local, Agent, Page])
@@ -1995,7 +1998,10 @@ schema = { type = "object" }
             ]
         );
         assert_eq!(gated(Gate::Hand), ["link/accounts/{handle}/approve"]);
-        assert_eq!(gated(Gate::Plain), ["plugins/{id}/seat"]);
+        assert_eq!(
+            gated(Gate::Plain),
+            ["plugins/{id}/provisional", "plugins/{id}/seat"]
+        );
         assert_eq!(
             gated(Gate::Window),
             [

@@ -48,6 +48,9 @@ pub struct TsxPane {
     /// The products it reads, `[grants] reads`; absent, none.
     #[serde(default)]
     pub reads: Vec<String>,
+    /// `[ui] trades`: it may stage orders in the ticket and ask to place them; absent, `false`.
+    #[serde(default)]
+    pub trades: bool,
     /// `package.json`'s `dependencies`, name to range; absent, none, and the bundle lays no package.
     #[serde(default)]
     pub packages: BTreeMap<String, String>,
@@ -62,8 +65,13 @@ impl TsxPane {
         let quoted = |s: &str| serde_json::to_string(s).expect("a string serializes");
         let title = self.title.as_deref().unwrap_or(id);
         let reads: Vec<String> = self.reads.iter().map(|r| quoted(r)).collect();
+        let trades = if self.trades {
+            "[ui]\ntrades = true\n\n"
+        } else {
+            ""
+        };
         let manifest = format!(
-            "id = {}\nname = {}\nversion = {}\ntaji = {}\n\n[grants]\nreads = [{}]\n\n[[ui.panes]]\nkind = {}\nlabel = {}\n",
+            "id = {}\nname = {}\nversion = {}\ntaji = {}\n\n[grants]\nreads = [{}]\n\n{trades}[[ui.panes]]\nkind = {}\nlabel = {}\n",
             quoted(id),
             quoted(title),
             quoted(version),
@@ -118,19 +126,11 @@ pub struct ProvisionalPane {
     pub pane_ids: Vec<u32>,
 }
 
-/// The directory of the provisional plugin `registry` seats under `id`:
-/// one seated off a kernel scratch, which no stored version is.
-pub fn dir(registry: &Registry, id: &str) -> Option<PathBuf> {
-    let (code, _) = registry.ui(id)?;
-    let name = code.file_name()?.to_str()?;
-    name.starts_with("check-").then_some(code)
-}
-
 /// The version a draft of `id` takes: `0.1.0`, or one past the draft it
 /// replaces, which is what moves the plugin's row and so has the window seat
 /// the new bundle in the frame already open.
 fn version(registry: &Registry, id: &str) -> String {
-    let last = dir(registry, id)
+    let last = (registry.draft(id))
         .and_then(|_| registry.ui(id))
         .and_then(|(_, m)| m.version.rsplit('.').next()?.parse::<u32>().ok());
     format!("0.1.{}", last.map_or(0, |n| n + 1))
@@ -149,13 +149,13 @@ pub fn lost(registry: &Registry, installed: &Installed, word: &str) -> bool {
 /// Whether any provisional plugin floats in `registry`.
 #[must_use]
 pub fn floats(registry: &Registry) -> bool {
-    (registry.manifests().iter()).any(|m| dir(registry, &m.id).is_some())
+    (registry.manifests().iter()).any(|m| registry.draft(&m.id).is_some())
 }
 
 /// The files of `id`'s provisional plugin as a write sends them.
 #[must_use]
 pub fn files(registry: &Registry, id: &str) -> Option<Vec<File>> {
-    let files = Files::read(&dir(registry, id)?).ok()?;
+    let files = Files::read(&registry.draft(id)?).ok()?;
     Some(
         (files.0.into_iter())
             .map(|(path, text)| File { path, text })
@@ -254,7 +254,7 @@ impl Installed {
             ));
         }
         let kind = format!("{id}.{PANE}");
-        let before = dir(&self.registry, id);
+        let before = self.registry.draft(id);
         let made = self.made(scratch.path(), m, taji_host::Kind::Written { version: 0 })?;
         let row = Origin {
             source: PluginSource::Written,
@@ -284,9 +284,13 @@ impl Installed {
     /// and its directory removed, its home with it where nothing else is there.
     ///
     /// # Errors
-    /// 404 `not_found` where none floats under `id`.
+    /// 404 `not_found` where none floats under `id`; 409 `busy` while a write
+    /// checks it, which would store and seat what this removes.
     pub fn dismiss(&self, id: &str) -> Result<(), Reply> {
-        let Some(at) = dir(&self.registry, id).filter(|_| self.written(id).is_none()) else {
+        let Some(_busy) = self.try_busy(id) else {
+            return Err(busy(id));
+        };
+        let Some(at) = self.registry.draft(id) else {
             return Err(Reply::refusal(
                 Code::NotFound,
                 format!("no provisional plugin floats under `{id}`"),
@@ -315,6 +319,7 @@ pub(crate) mod heavy_tests {
     use super::TsxPane;
     use crate::install::lock;
     use crate::install::tests::Rig;
+    use crate::plugin::Origin;
     use crate::wire::Reply;
 
     /// A pane drawing `body`, its entry's JSX.
@@ -326,6 +331,7 @@ pub(crate) mod heavy_tests {
             css: Some("p { color: red; }\n".into()),
             title: Some("Mine".into()),
             reads: vec!["quotes".into()],
+            trades: false,
             packages: Default::default(),
             desk: None,
         }
@@ -394,6 +400,57 @@ pub(crate) mod heavy_tests {
         assert!(!rig.state().join("plugins/mine").exists());
     }
 
+    /// A plugin of the user's own is no draft, whatever its directory is called.
+    #[test]
+    fn a_plugin_in_a_directory_named_as_a_checks_is_not_dismissed() {
+        let rig = Rig::new();
+        let own = tempfile::tempdir().expect("a plugins root");
+        let at = own.path().join("check-prices");
+        let (files, m) = (rig.installed)
+            .parsed("mine", drafted("<p>one</p>").files("mine", "0.1.0"))
+            .expect("parses");
+        std::fs::create_dir_all(at.join("ui")).expect("its directory");
+        for (path, text) in &files.0 {
+            std::fs::write(at.join(path), text).expect("a file");
+        }
+        std::fs::write(at.join("ui/index.js"), "").expect("its bundle");
+        let made = (rig.installed)
+            .made(&at, m, taji_host::Kind::Written { version: 0 })
+            .expect("made");
+        (rig.registry
+            .seat(made.0, None, Some(&at), Origin::default()))
+        .expect("seated");
+        assert!(rig.registry.ui("mine").is_some());
+        assert!(!super::floats(&rig.registry));
+        assert_eq!(rig.installed.dismiss("mine").unwrap_err().status, 404);
+        assert!(at.join("ui/plugin.tsx").is_file());
+    }
+
+    #[test]
+    fn a_draft_whose_keep_is_being_checked_is_not_dismissed() {
+        let rig = Rig::new();
+        draft(&rig, drafted("<p>one</p>")).expect("drafted");
+        let keeping = rig.installed.try_busy("mine").expect("free");
+        assert_eq!(rig.installed.dismiss("mine").unwrap_err().status, 409);
+        assert!(rig.registry.draft("mine").is_some());
+        drop(keeping);
+        rig.installed.dismiss("mine").expect("dismissed");
+    }
+
+    #[test]
+    fn a_draft_trades_where_it_says_so() {
+        let rig = Rig::new();
+        for trades in [false, true] {
+            let ask = TsxPane {
+                trades,
+                ..drafted("<p>one</p>")
+            };
+            draft(&rig, ask).expect("drafted");
+            let (_, m) = rig.registry.ui("mine").expect("seated");
+            assert_eq!(m.ui.expect("its [ui]").trades, trades);
+        }
+    }
+
     #[test]
     fn a_written_plugins_id_takes_no_draft() {
         let rig = Rig::new();
@@ -414,10 +471,7 @@ pub(crate) mod heavy_tests {
         let files = super::files(&rig.registry, "mine").expect("its files");
         let write = rig.installed.write("mine", None, files, "kept", None);
         assert_eq!(rig.rt.block_on(write).unwrap_err().status, 422);
-        assert!(
-            super::dir(&rig.registry, "mine").is_some(),
-            "the draft floats on"
-        );
+        assert!(rig.registry.draft("mine").is_some(), "the draft floats on");
 
         draft(&rig, drafted("<p>one</p>")).expect("drafted");
         let files = super::files(&rig.registry, "mine").expect("its files");

@@ -3002,6 +3002,15 @@ impl Registry {
         Some((code, manifest))
     }
 
+    /// The package directory of the draft seated under `id`: a written plugin
+    /// with no version stored (`written::provisional`).
+    pub(crate) fn draft(&self, id: &str) -> Option<PathBuf> {
+        let t = read(&self.tables);
+        let (_, p) = t.added().find(|(_, p)| p.manifest.id == id)?;
+        let unstored = p.row.written.as_ref()?.head.is_none();
+        unstored.then(|| p.code.clone())?
+    }
+
     /// `id`'s declared mark: its file's bytes, and the decl. Any seated
     /// plugin's, enabled or not, or a switchable one's left out.
     #[must_use]
