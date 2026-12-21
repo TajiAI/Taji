@@ -4,9 +4,8 @@
 // pointer and, with Status line › Volume, its volume, and every bound indicator's (its title and inputs, `looks.ts`) and
 // compared symbol's value there. Its symbol and interval words open the symbol search and this pane's Change interval
 // box; its title row's end holds the flag and the ⋯.
-// A new symbol plays the chart's one particle flight over the identity and
-// OHLC, on the focused pane. What the hovered bar reads is written outside
-// React on each of the pane's frames (`paints`), so a hover renders no legend.
+// What the hovered bar reads is written outside React on each of the pane's
+// frames (`paints`), so a hover renders no legend.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { sentence } from "@taji/kit/book/rows";
 import { lagWords } from "@taji/kit/connections/fresh";
@@ -30,7 +29,6 @@ import { changeAt } from "./compare";
 import type { Signal } from "./frames";
 import IndicatorSettings, { editIndicator } from "./IndicatorSettings";
 import { wordsOf } from "./InputRows";
-import { useFlight } from "@taji/kit/ui/morph";
 import { refusalLine } from "@taji/kit/trade/refusal";
 import { contractHead, fmtPrice, named, spreadOf, type Spec } from "@taji/kit/chart/instrument";
 import type { Style } from "@taji/kit/shell/tbglyphs";
@@ -244,27 +242,14 @@ export default function Legend({
   // No indicator reads no palette, so the legend renders without a document (legend.test.tsx).
   const looks = useMemo(() => (indicators.length === 0 ? [] : looksOf(indicators, documentPalette())), [indicators]);
 
-  // The legend shows `shown` until the flight samples it, then the new symbol.
-  const box = useRef<HTMLDivElement>(null);
-  const content = useRef<HTMLDivElement>(null);
-  const flight = useFlight(box, content);
-  const [shown, setShown] = useState(symbol);
-  const head = shown === symbol && shown ? contractHead(shown, spec) : null;
+  const head = symbol ? contractHead(symbol, spec) : null;
   // The symbol button's visible words; its name starts with them (WCAG 2.5.3). The ticker shown is its `data-symbol`.
-  const title = !shown || !look.title ? "" : head ? head.text + (head.dim ?? "") : named(shown, spec) ?? ((look.title_source !== "ticker" && shown === symbol && listing.description) || shown);
+  const title = !symbol || !look.title ? "" : head ? head.text + (head.dim ?? "") : named(symbol, spec) ?? ((look.title_source !== "ticker" && listing.description) || symbol);
   /** The layer row whose model is open, by binding. */
   const [modelOf, setModelOf] = useState<string | null>(null);
   /** The chevron folded the price's rows into one line of their names: the pane's setting. */
   const folded = look.indicators_folded;
   const fold = (on: boolean) => void send(foldPost(chart, on));
-  useEffect(() => {
-    if (symbol === shown) return;
-    const focused = box.current?.closest(".pane")?.getAttribute("data-active") === "true";
-    if (shown === null || !focused) return setShown(symbol);
-    // A frame later: the flight commits through flushSync, which an effect may not call.
-    const frame = requestAnimationFrame(() => flight(() => setShown(symbol)));
-    return () => cancelAnimationFrame(frame);
-  }, [symbol]);
 
   /** The bindings drawn in strip `k` (-1 the price), one per binding, each output keeping its colour slot `n`. */
   const bindingsIn = (k: number) => byBinding(indicators).filter(({ outputs }) => strips[outputs[0]!.n] === k);
@@ -506,21 +491,20 @@ export default function Legend({
     <>
     <div className="pane-hud">
     <div className="legend" data-eid="pane.legend">
-      <div className="lg-morph" ref={box}>
-      <div className="lg-morph-content" ref={content}>
+      <div className="lg-morph-content">
       <div className="lg-id" data-eid="pane.legend.identity">
         {/* The titles: hovered, a card whose symbol and interval words open the search and the Change interval box. */}
         <span className="lg-t">
-          <button type="button" className="sym" data-eid="pane.legend.symbol" aria-label={`${title} Change symbol`.trim()} data-tip={head?.why ?? "Change symbol"} data-tip-side="top" data-symbol={shown ?? undefined} onClick={() => onTitle("symbol")}>
-            {shown && look.logo && <Logo symbol={shown} cls={spec.class} size={18} />}
-            {shown && look.title && <span className="lg-name">{head ? <>{head.text}{head.dim && <span className="lg-dim">{head.dim}</span>}</> : title}</span>}
+          <button type="button" className="sym" data-eid="pane.legend.symbol" aria-label={`${title} Change symbol`.trim()} data-tip={head?.why ?? "Change symbol"} data-tip-side="top" data-symbol={symbol ?? undefined} onClick={() => onTitle("symbol")}>
+            {symbol && look.logo && <Logo symbol={symbol} cls={spec.class} size={18} />}
+            {symbol && look.title && <span className="lg-name">{head ? <>{head.text}{head.dim && <span className="lg-dim">{head.dim}</span>}</> : title}</span>}
           </button>
           {timeframe && look.title && (
             <button type="button" className="meta" data-eid="pane.legend.interval" aria-label={`Change interval, ${intervalWord(timeframe)}`} data-tip="Change interval" data-tip-side="top" onClick={() => onTitle("interval")}>
               {intervalWord(timeframe)}
             </button>
           )}
-          {listing.exchange && shown === symbol && look.title && (
+          {listing.exchange && look.title && (
             <span className="meta" data-eid="pane.legend.exchange">
               {listing.exchange}
             </span>
@@ -585,7 +569,6 @@ export default function Legend({
           )}
         </div>
       )}
-      </div>
       </div>
       {!folded && rowsIn(-1)}
       {!folded && legs.length > 0 && (

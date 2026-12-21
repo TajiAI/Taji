@@ -29,7 +29,7 @@ beforeAll(() => {
       posts.push(url.slice("/verb/".length));
       return Response.json({});
     }
-    if (url === "/read/desk/d/chart/1/view") return Response.json({ symbol: "AAPL", timeframe: "1m", instrument });
+    if (url === "/read/desk/d/chart/1/view") return Response.json({ symbol: "equity:AAPL", timeframe: "1m", instrument });
     if (url === "/read/ui/settings") return Response.json({});
     return new Response("{}", { status: 404 });
   }) as typeof fetch;

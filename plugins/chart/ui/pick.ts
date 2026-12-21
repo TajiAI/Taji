@@ -2,9 +2,9 @@
 // `price` property) is added once the user has clicked the chart for each, a time and a price sharing an `x-inline` id in one
 // click (the pair is allowed only where exactly one of each shares the id). Window state, one pick at a time; Escape adds nothing.
 import { useSyncExternalStore } from "react";
-import { verb } from "@taji/plugin";
 import type { Post } from "@taji/plugin/window";
 import { addIndicator } from "./acts";
+import { addOnce } from "./adding";
 import type { CatalogRow } from "./Catalog";
 import { wordsOf, type Params, type Schema } from "./InputRows";
 import { watchFocus } from "./focus";
@@ -84,11 +84,10 @@ export function startPick(chart: string, row: CatalogRow): boolean {
 /** A click on `chart`'s bar opening at `time` (UTC seconds) at `price`; the binding is posted once every input holds a value. */
 export function pickAt(time: number, price: number): void {
   if (!picking) return;
+  const { chart, row } = picking;
   const { picking: next, add } = clickedOf(picking, time, price);
   set(next);
-  if (add) {
-    void verb(add.path, add.body);
-  }
+  if (add) void addOnce(chart, row, add);
 }
 
 export const cancelPick = () => set(null);

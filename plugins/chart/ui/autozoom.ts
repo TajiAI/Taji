@@ -141,9 +141,11 @@ export function landing(was: Row[], rows: Row[], { x, i, spacing }: Anchor, fact
   return [j - x / next, j + (w - x) / next];
 }
 
-/** A switch landing on `rows`: the window `landing` gives, a session switch's anchored by the switch's anchor (the newest bar, or by time when scrolled back) so the clamp never moves its right edge. */
-export function landOn(time: { w: number; frame(i0: number, i1: number, anchored?: boolean): void }, { was, anchor, factor, auto }: Switch, rows: Row[]): void {
+/** A switch landing on `rows`: the window `landing` gives, a session switch's anchored by the switch's anchor (the newest bar, or by time when scrolled back) so the clamp never moves its right edge; false for one of no factor, which takes the default frame. */
+export function landOn(time: { w: number; frame(i0: number, i1: number, anchored?: boolean): void }, { was, anchor, factor, auto }: Switch, rows: Row[]): boolean {
+  if (factor === null) return false;
   time.frame(...landing(was, rows, anchor, factor, time.w), !auto);
+  return true;
 }
 
 /**
@@ -161,9 +163,10 @@ export function holdsLanding(rows: Row[], was: Row[], { x, i, spacing }: Anchor,
 /**
  * A switch in flight: the series it left (`seriesOf`) and that one's rows, which the pane draws until the new rows
  * cover the window it lands on (`holdsOld`); the anchor on the rows drawn (`was`) and the bar's width `factor`, which
- * frame the new rows (`landing`) across `w`. `auto` is the auto timeframe's, which turning auto off ends.
+ * frame the new rows (`landing`) across `w`; null for an interval picked, whose rows take the default frame. `auto` is
+ * the auto timeframe's, which turning auto off ends.
  */
-export type Switch = { from: string; to: string; rows: Row[]; was: Row[]; anchor: Anchor; w: number; factor: number; auto: boolean };
+export type Switch = { from: string; to: string; rows: Row[]; was: Row[]; anchor: Anchor; w: number; factor: number | null; auto: boolean };
 
 /** A pane's series, which a switch goes between: its symbol, its interval and its session. */
 export const seriesOf = (symbol: string, timeframe: string, session: string) => `${symbol}|${timeframe}|${session}`;
@@ -172,14 +175,23 @@ export const seriesOf = (symbol: string, timeframe: string, session: string) => 
 export const lives = ({ from, to, auto: of }: Pick<Switch, "from" | "to" | "auto">, identity: string, auto: boolean) => (auto || !of) && (identity === from || identity === to);
 
 /**
- * The switch a change of session alone makes: the rows drawn held until the new session's cover the
- * window, which lands at the bar's width it had and on the time at its right edge. Null for any other change.
+ * The switch a change of session or interval on one symbol makes: the rows drawn held until the new series' cover the
+ * window, which a session's lands at the bar's width it had and on the time at its right edge. Null for another symbol,
+ * whose rows are never held under this one's name.
  */
-export function sessionSwitch(from: string, to: string, rows: Row[], was: Row[], time: { w: number; spacing: number; index(px: number): number }): Switch | null {
-  const series = (id: string) => id.slice(0, id.lastIndexOf("|"));
-  if (from === to || series(from) !== series(to) || was.length < 2) return null;
-  return { from, to, rows, was, anchor: { x: time.w, i: time.index(time.w), spacing: time.spacing }, w: time.w, factor: 1, auto: false };
+export function heldSwitch(from: string, to: string, rows: Row[], was: Row[], time: { w: number; spacing: number; index(px: number): number }): Switch | null {
+  // The symbol first: a session change leaves all before the last `|`, an interval's all before the one before it.
+  const cut = (id: string) => id.slice(0, id.lastIndexOf("|"));
+  if (from === to || cut(cut(from)) !== cut(cut(to)) || was.length < 2) return null;
+  return { from, to, rows, was, anchor: { x: time.w, i: time.index(time.w), spacing: time.spacing }, w: time.w, factor: cut(from) === cut(to) ? 1 : null, auto: false };
 }
+
+/**
+ * The switch on a pane whose series went from `seen` to `to`: the one in flight there; else, from the series drawn, a
+ * new one, so an interval picked before the last landed still holds the same rows, and one picked back ends the hold.
+ */
+export const switchedTo = (inFlight: Switch | null, seen: string, to: string, rows: Row[], was: Row[], time: Parameters<typeof heldSwitch>[4]): Switch | null =>
+  inFlight?.to === to ? inFlight : heldSwitch(inFlight?.from ?? seen, to, rows, was, time);
 
 /** Whether the pane draws `inFlight`'s old rows on `identity`: until the new `rows` are `whole` or cover its landing. Its live frames wait with them. */
 export const holdsOld = (inFlight: Switch | null, identity: string, rows: Row[], whole: boolean, timeframe: string): inFlight is Switch =>
