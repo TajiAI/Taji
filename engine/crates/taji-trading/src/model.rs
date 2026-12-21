@@ -22455,6 +22455,70 @@ mod tests {
         );
     }
 
+    /// A fallback whose replacement the venue refused says so on the old
+    /// row, which never reads that beside a working order: held at the
+    /// refold that ends the row, it says neither or both.
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_reprice_receipt_is_never_read_beside_a_working_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::HeldCancel);
+        let mut model = launch(dir.path(), &ops).await;
+        held_plan(&model).await;
+        model
+            .arm_plan("AMD", false, false)
+            .await
+            .expect("the plan arms");
+        let (_, id) = model
+            .read_state()
+            .tranches("AMD")
+            .into_iter()
+            .next()
+            .expect("the seat bound its tranche");
+        model.declared = Declared::default();
+        *gate.next_place.lock().unwrap() = Some((
+            false,
+            taji_brokerage::error::BrokerageError::OrderRejected(
+                "the double refuses the replacement POST".into(),
+            ),
+        ));
+        let said = "cancelled; the replacement at 218.00 was refused: ";
+        let read = || {
+            let Some(Order::Placed(row)) = model.order(&id.to_string()) else {
+                panic!("{id} is a placed order")
+            };
+            (row.answer, row.state)
+        };
+        let held = async {
+            // On the paused clock each sleep ends once every task is parked:
+            // first the fallback's cancel at the gate, then `said_lost` behind
+            // the held refold.
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            let refolds = model.root.read_model().hold_refolds().await;
+            gate.open.add_permits(1);
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            let (answer, state) = read();
+            assert!(
+                !answer.as_deref().is_some_and(|a| a.starts_with(said))
+                    || state == OrderState::Canceled,
+                "{answer:?} beside {state:?}"
+            );
+            drop(refolds);
+        };
+        let (answer, ()) = tokio::join!(
+            model.reprice(id, Some((0, Leg::Take)), d(21800, 2), false, Actor::Human),
+            held
+        );
+        assert!(
+            matches!(answer, Ok(RepriceAnswer::Fallback { .. })),
+            "{answer:?}"
+        );
+        let (answer, state) = read();
+        assert!(
+            answer.as_deref().is_some_and(|a| a.starts_with(said)) && state == OrderState::Canceled,
+            "{answer:?} beside {state:?}"
+        );
+    }
+
     /// A buy limit of AMD at 199 placed over `refuses`, its POST held at the
     /// gate, then let through behind a held refold: the row never says an
     /// answer starting `said` unless it reads `state`.
