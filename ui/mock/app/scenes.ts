@@ -10948,7 +10948,7 @@ SCENES.push(
     ]);
     return {
       id: "chat-cards",
-      title: "A reply that opened an AAPL option chain and switched the chart to NVDA, its tool calls folded: under 3 tool calls a card per act, its kind, symbol and Show; the alerts popup, which no acted event names, has none",
+      title: "A reply that opened an AAPL option chain and switched the chart to NVDA, its steps folded: under 3 steps a card per act, its kind, symbol and Show; the alerts popup, which no acted event names, has none",
       ...scene,
       get tree() { return {
         ...scene.tree,

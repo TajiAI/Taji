@@ -1630,12 +1630,12 @@ export function install(scene: Scene): () => void {
       push();
     }, 50);
   };
-  // A desk's chat opens on every frame the kernel holds of it, as the kernel's subscription does.
+  // A desk's chat opens on every frame the kernel holds of it, then `replayed`, as the kernel's subscription does.
   const agentAuthed = (agent: LiveSocket) => void agents.add(agent);
   const subscribed = (agent: LiveSocket, ask: Ask) => {
     if (ask.type === "unsubscribe") return void agent.chats.delete(ask.id);
     if (ask.agent) agent.chats.set(ask.id, ask.agent);
-    agent.frame((kept.get(ask.agent ?? "") ?? []).map(([event, data]) => ({ type: "agent", id: ask.id, event, data })));
+    agent.frame([...(kept.get(ask.agent ?? "") ?? []), ["replayed", {}] as const].map(([event, data]) => ({ type: "agent", id: ask.id, event, data })));
   };
   // A bar subscription's history and status are the scene tree's `chart/series` for the pair, as the kernel frames them
   // (no history frame for no rows); then it hears `__bar`.
