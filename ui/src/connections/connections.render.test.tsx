@@ -181,16 +181,6 @@ test("a provider's Coverage opens on the address's class where the provider has 
   expect(on("schwab", "nonesuch")).toContain('data-eid="prov.page.cov.equity"');
 });
 
-test("a provider's page ends on the licence, the no-warranty notice and the source link", () => {
-  for (const provider of ["alpaca", "databento"]) {
-    const markup = pageOf(provider, linked);
-    expect(markup).toContain('data-eid="prov.page.licence"');
-    expect(markup).toContain("Apache-2.0");
-    expect(markup).toContain("no warranty");
-    expect(markup).toContain('href="https://github.com/TajiAI/Taji"');
-  }
-});
-
 test("the Allocated column draws only while some account has capital allocated", () => {
   const base = linked.accounts.find((row) => row.brokerage === "alpaca")!;
   const withUsd = (usd: string) => ({ ...linked, accounts: [{ ...base, allocated_usd: usd }] });

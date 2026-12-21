@@ -562,12 +562,6 @@ export default function ProviderPage({
           facts
         )}
       </fieldset>
-      <p className="ppage-cap" data-eid="prov.page.licence">
-        Taji is open source under Apache-2.0, with no warranty. Source:{" "}
-        <a href="https://github.com/TajiAI/Taji" target="_blank" rel="noreferrer">
-          github.com/TajiAI/Taji
-        </a>
-      </p>
     </div>
   );
 }
