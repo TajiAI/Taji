@@ -119,7 +119,10 @@ pub static FACTS: VenueFacts = VenueFacts {
     ..VenueFacts::NONE
 };
 
-static LINK: LinkFacts = LinkFacts::of(LinkMethod::Key);
+static LINK: LinkFacts = LinkFacts {
+    plans: true,
+    ..LinkFacts::of(LinkMethod::Key)
+};
 
 fn fee(class: InstrumentClass) -> Option<Fee> {
     let zero = Decimal::ZERO;

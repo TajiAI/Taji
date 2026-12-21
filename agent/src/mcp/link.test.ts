@@ -62,7 +62,7 @@ test("the menu says what is linked beside the form that linked it", () => {
   expect(rows[4]).toBe("5  alpaca-live");
   const live = menu({
     ...LINKED,
-    venues: { alpaca: { provider: "alpaca", method: "key", tier: "basic", sealed: { paper: false, live: true }, source: "vault" } },
+    venues: { alpaca: { provider: "alpaca", method: "key", tier: "basic", sealed: { paper: false, live: true }, source: "vault", plans: true } },
     accounts: [row("alpaca", true, "999000001", "live")],
   }).split("\n");
   expect(live[0]).toBe("1  alpaca-paper");
@@ -72,7 +72,7 @@ test("the menu says what is linked beside the form that linked it", () => {
 test("each TradeStation form lists only its own env's accounts", () => {
   const link = {
     ...NOTHING,
-    venues: { tradestation: { provider: "tradestation", method: "oauth", tier: null, sealed: { paper: true, live: true }, source: "vault" } },
+    venues: { tradestation: { provider: "tradestation", method: "oauth", tier: null, sealed: { paper: true, live: true }, source: "vault", plans: false } },
     accounts: [row("tradestation", false, "SIM1", "paper"), row("tradestation", true, "LIVE1", "live")],
   } as Link;
   expect(formState(link, FORMS["tradestation-sim"]!)).toBe("linked · SIM1");
@@ -83,7 +83,7 @@ test("the schwab row lists its live accounts and says when the sign-in is due", 
   const schwab = (relink: boolean) =>
     menu({
       ...NOTHING,
-      venues: { schwab: { provider: "schwab", method: "oauth", tier: null, sealed: { paper: false, live: true }, source: "vault", refresh_by_utc: 1_790_000_000, relink } },
+      venues: { schwab: { provider: "schwab", method: "oauth", tier: null, sealed: { paper: false, live: true }, source: "vault", refresh_by_utc: 1_790_000_000, relink, plans: false } },
       accounts: [row("schwab", true, "999000002", "live")],
     }).split("\n")[9];
   expect(schwab(false)).toBe("10  schwab             linked · 999000002");

@@ -82,7 +82,7 @@ pub(crate) fn app_root(active: Option<DeskId>) -> WireRoot {
         link: {
             let mut link = json!({
                 "vault": { "state": "unlocked", "locks_at": Value::Null, "device": { "kind": Value::Null, "enrolled": false, "bound": false }, "ttl_hours": 12 },
-                "venues": { "alpaca": { "provider": "alpaca", "method": "key", "source": "env", "sealed": { "paper": true, "live": false }, "tier": "atp" } },
+                "venues": { "alpaca": { "provider": "alpaca", "method": "key", "source": "env", "sealed": { "paper": true, "live": false }, "tier": "atp", "plans": true } },
                 "accounts": [{ "id": PAPER_ROW, "brokerage": "alpaca", "live": false, "alias": "alpaca paper", "tail": "0000", "kind": "", "record": "alpaca", "linked_at": "2026-09-16T00:00:00Z", "arm": "paper", "state": "bound", "bound": true, "settling": false, "reason": Value::Null, "approved": true, "allocated_usd": "0", "strategies": [], "approvals": false, "classes": classes("alpaca") }, sim_row()],
                 "data": { "databento": Value::Null },
                 "prefer": crate::wire::to_wire(crate::entitlements::prefer::read_at(std::path::Path::new("/none"))),
@@ -16506,7 +16506,7 @@ fn the_vault_account_data_and_preference_verbs_refuse_an_unknown_member() {
 #[test]
 fn a_venue_on_link_holds_a_plan_a_class_tier_and_a_lapse() {
     use crate::entitlements::link::{Access, Lapse, LinkedVenue, Sealed, Tier, Venues};
-    let venue = |word, tier, lapse| LinkedVenue {
+    let venue = |word, tier, plans, lapse| LinkedVenue {
         provider: word,
         method: "oauth",
         source: Some("vault"),
@@ -16515,12 +16515,13 @@ fn a_venue_on_link_holds_a_plan_a_class_tier_and_a_lapse() {
             live: false,
         },
         tier,
+        plans,
         lapse,
     };
     let venues = Venues(BTreeMap::from([
         (
             "alpaca".to_string(),
-            venue("alpaca", Some(Tier::Plan("basic".into())), None),
+            venue("alpaca", Some(Tier::Plan("basic".into())), true, None),
         ),
         (
             "schwab".to_string(),
@@ -16530,6 +16531,7 @@ fn a_venue_on_link_holds_a_plan_a_class_tier_and_a_lapse() {
                     ("equity".to_string(), Some(Access::Realtime)),
                     ("option".to_string(), None),
                 ]))),
+                false,
                 Some(Lapse {
                     refresh_by_utc: None,
                     relink: true,
@@ -16543,6 +16545,8 @@ fn a_venue_on_link_holds_a_plan_a_class_tier_and_a_lapse() {
     assert_eq!(body["schwab"]["tier"]["equity"], "realtime", "{body}");
     assert!(body["schwab"]["refresh_by_utc"].is_null(), "{body}");
     assert!(body["alpaca"].get("relink").is_none(), "{body}");
+    assert_eq!(body["alpaca"]["plans"], true, "{body}");
+    assert_eq!(body["schwab"]["plans"], false, "{body}");
     super::answers::conforms(
         "GET",
         "/read/link/venues",

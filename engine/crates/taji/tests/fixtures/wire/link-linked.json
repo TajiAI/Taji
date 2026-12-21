@@ -104,6 +104,7 @@
   "venues": {
     "alpaca": {
       "method": "key",
+      "plans": true,
       "provider": "alpaca",
       "sealed": {
         "live": false,

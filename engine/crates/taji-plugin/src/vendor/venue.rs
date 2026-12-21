@@ -176,6 +176,9 @@ pub struct LinkFacts {
     pub refresh_given: bool,
     /// `link.venues.<id>.tier` is each class's learned access (the grants), not the marker's plan word.
     pub tier_by_class: bool,
+    /// The link has a plan tier the kernel probes (`link/venue/redetect`), so a
+    /// null `tier` reads as undetected rather than none.
+    pub plans: bool,
 }
 
 impl LinkFacts {
@@ -190,6 +193,7 @@ impl LinkFacts {
             callback: false,
             refresh_given: false,
             tier_by_class: false,
+            plans: false,
         }
     }
 }

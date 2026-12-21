@@ -126,6 +126,15 @@ struct Held {
     /// Lags of the relay the session has handled so far.
     #[cfg(test)]
     lags: usize,
+    /// Sessions in their loop.
+    #[cfg(test)]
+    live: usize,
+    /// Client pings the session has read so far.
+    #[cfg(test)]
+    pings: u64,
+    /// At the loop's last wait: whether [`Session::is_quiet`], and the pings read by then.
+    #[cfg(test)]
+    quiet: (bool, u64),
 }
 
 fn no_provider(id: &str) -> Reply {
@@ -1381,6 +1390,21 @@ impl Session {
         self.seq
     }
 
+    /// Nothing waits in the loop's channels and the arm has taken every input. A running
+    /// call is not waited on: whoever answers it may hold it.
+    #[cfg(test)]
+    fn is_quiet<A, B, C>(
+        &self,
+        ran: &mpsc::Receiver<A>,
+        says: &mpsc::Receiver<B>,
+        told: &mpsc::Receiver<C>,
+    ) -> bool {
+        ran.is_empty()
+            && says.is_empty()
+            && told.is_empty()
+            && self.hears.capacity() == self.hears.max_capacity()
+    }
+
     /// `header` as one binary frame, `pcm` after it; `false` once the socket is gone.
     async fn say(&mut self, header: &impl serde::Serialize, pcm: Option<&[u8]>) -> bool {
         ws::send(&mut self.ws, ws::frame(header, pcm)).await
@@ -2201,6 +2225,10 @@ impl Voices {
             voiced: None,
             cut_off: None,
         };
+        #[cfg(test)]
+        {
+            self.held().live += 1;
+        }
         let end = 'session: {
             self.set_error(session.arm.id(), None);
             if !session.ready().await {
@@ -2210,6 +2238,12 @@ impl Voices {
                 let deadline = session.deadline();
                 let progress_due = session.progress_due();
                 let idle_due = session.idle_due();
+                #[cfg(test)]
+                {
+                    let quiet = session.is_quiet(&ran_rx, &says_rx, &told_rx);
+                    let mut held = self.held();
+                    held.quiet = (quiet, held.pings);
+                }
                 let alive = tokio::select! {
                     () = mine.notified() => {
                         break 'session Some(End("replaced", "Voice moved to another Taji window.".into()));
@@ -2222,7 +2256,12 @@ impl Voices {
                         self.set_error(session.arm.id(), Some(say.clone()));
                         break 'session Some(End("provider", say));
                     }
-                    message = session.ws.next() => match heard(&mut session.ws, message).await {
+                    message = session.ws.next() => {
+                        #[cfg(test)]
+                        if matches!(message, Some(Ok(Message::Ping(_)))) {
+                            self.held().pings += 1;
+                        }
+                        match heard(&mut session.ws, message).await {
                         Heard::Start(start) => {
                             session.starts += 1;
                             match bind(&agent, &app, start.desk).await {
@@ -2240,7 +2279,8 @@ impl Voices {
                         }
                         Heard::Nothing => true,
                         Heard::Gone => break 'session None,
-                    },
+                        }
+                    }
                     Some(output) = says_rx.recv() => session.output(output, &agent, &app, &ran).await,
                     Some((of, relayed)) = told_rx.recv() => {
                         if of == session.bind {
@@ -2323,6 +2363,10 @@ impl Voices {
         };
         self.release(&mine);
         run.abort();
+        #[cfg(test)]
+        {
+            self.held().live -= 1;
+        }
         // A `send` still out lands first: its lines are in the chat's next prompt
         // if the chat took it, else in the aside.
         if let Some((call, took)) = session.sending.take() {
@@ -2470,9 +2514,17 @@ mod tests {
         deaf: Mutex<Option<Arc<tokio::sync::Notify>>>,
         /// Each run's `Setup::voice`.
         spoke_in: Mutex<Vec<String>>,
+        /// Inputs heard whose outputs are all said.
+        settled: std::sync::atomic::AtomicUsize,
     }
 
     impl Scripted {
+        /// Every input heard has its outputs said.
+        fn settled_all(&self) -> bool {
+            self.settled.load(std::sync::atomic::Ordering::Acquire)
+                == self.heard.lock().unwrap().len()
+        }
+
         fn step(&self, kind: &str) -> Vec<Output> {
             let mut script = self.script.lock().unwrap();
             match script.front() {
@@ -2552,6 +2604,8 @@ mod tests {
                 for output in self.step(kind) {
                     let _ = says.send(output).await;
                 }
+                self.settled
+                    .fetch_add(1, std::sync::atomic::Ordering::Release);
             }
             Ok(())
         }
@@ -2624,6 +2678,7 @@ mod tests {
             fail_run: Mutex::new(VecDeque::new()),
             deaf: Mutex::new(None),
             spoke_in: Mutex::new(Vec::new()),
+            settled: Default::default(),
         })
     }
 
@@ -3092,11 +3147,11 @@ mod tests {
         let mut socket = started(serve_on(&rig.voices, &agent, app, clock.clone()));
         ready(&mut socket);
         utter(&mut socket);
-        only(&arm, 3);
+        only(&mut socket, &rig.voices, &arm, 3);
         replied(&agent, &sessions[0], 1);
         advance(&clock, by);
         utter(&mut socket);
-        only(&arm, 6);
+        only(&mut socket, &rig.voices, &arm, 6);
         replied(&agent, &sessions[0], 2);
         mentioned(&log)
     }
@@ -3181,7 +3236,7 @@ mod tests {
         );
         assert_eq!(inputs(&arm, 2)[1], Input::Played { ms: 300 });
         utter(&mut socket);
-        only(&arm, 5);
+        only(&mut socket, &rig.voices, &arm, 5);
         let mentions = mentioned(&log);
         assert_eq!(mentions.len(), 1, "{mentions:?}");
         assert_eq!(
@@ -3212,7 +3267,7 @@ mod tests {
         let mut socket = started(serve_on(&rig.voices, &agent, app, frozen()));
         ready(&mut socket);
         utter(&mut socket);
-        only(&arm, 3);
+        only(&mut socket, &rig.voices, &arm, 3);
         replied(&agent, &sessions[0], 1);
         let mentions = mentioned(&log);
         assert_eq!(mentions.len(), 1, "{mentions:?}");
@@ -3322,9 +3377,12 @@ mod tests {
 
     /// The close after an `ended` frame.
     fn closed(socket: &mut Client) -> u16 {
-        match socket.read() {
-            Ok(Message::Close(Some(close))) => close.code.into(),
-            other => panic!("a close frame, not {other:?}"),
+        loop {
+            match socket.read() {
+                Ok(Message::Close(Some(close))) => return close.code.into(),
+                Ok(Message::Ping(_) | Message::Pong(_)) => {}
+                other => panic!("a close frame, not {other:?}"),
+            }
         }
     }
 
@@ -3362,12 +3420,31 @@ mod tests {
         arm.heard.lock().unwrap().clone()
     }
 
-    /// `arm`'s inputs once it has heard `n`, asserted still `n` 300 ms on: what
-    /// must not come has no event to wait on, so the moment is bounded.
+    /// `arm`'s inputs once it has heard `n`, asserted still `n` once the session
+    /// on `socket` is at rest: with the arm done with every input, a ping read
+    /// behind every frame sent before it finds the session quiet and nothing
+    /// new heard. A call running or a chat at work is not waited on.
     #[cfg(unix)]
-    fn only(arm: &Scripted, n: usize) -> Vec<Input> {
+    fn only(socket: &mut Client, voices: &Voices, arm: &Scripted, n: usize) -> Vec<Input> {
         inputs(arm, n);
-        std::thread::sleep(Duration::from_millis(300));
+        until("the voice session at rest", || {
+            let heard = arm.heard.lock().unwrap().len();
+            if !arm.settled_all() {
+                return false;
+            }
+            let pings = voices.held().pings;
+            // Fails once the session closed the socket, which `live` then says.
+            let _ = socket.send(Message::Ping(Default::default()));
+            until("the ping read", || {
+                let held = voices.held();
+                held.live == 0 || held.quiet.1 > pings
+            });
+            let (live, (quiet, _)) = {
+                let held = voices.held();
+                (held.live, held.quiet)
+            };
+            live == 0 || (quiet && arm.settled_all() && arm.heard.lock().unwrap().len() == heard)
+        });
         let heard = arm.heard.lock().unwrap().clone();
         assert_eq!(heard.len(), n, "{heard:?}");
         heard
@@ -3462,7 +3539,7 @@ mod tests {
         );
         utter(&mut socket);
         assert_eq!(
-            only(&arm, 3),
+            only(&mut socket, &rig.voices, &arm, 3),
             [uttered(), result("c1", SENT), answered("Buy 1 AAPL")]
         );
         assert_eq!(prompts(&agent, &sessions[0]), ["Buy 1 AAPL"]);
@@ -3545,10 +3622,10 @@ mod tests {
         let mut socket = started(serve(&rig.voices, &agent));
         ready(&mut socket);
         utter(&mut socket);
-        only(&arm, 2);
+        only(&mut socket, &rig.voices, &arm, 2);
         held_answers_land(&rig.voices, 1);
         utter(&mut socket);
-        let heard = only(&arm, 4);
+        let heard = only(&mut socket, &rig.voices, &arm, 4);
         assert!(matches!(&heard[3], Input::Result { call, .. } if call == "c2"));
     }
 
@@ -3585,16 +3662,16 @@ mod tests {
         let mut socket = started(serve(&rig.voices, &agent));
         ready(&mut socket);
         utter(&mut socket);
-        only(&arm, 3);
+        only(&mut socket, &rig.voices, &arm, 3);
         replied(&agent, &sessions[0], 2);
         // Both answers wait: the turn runs.
-        only(&arm, 3);
+        only(&mut socket, &rig.voices, &arm, 3);
         utter(&mut socket);
         // The cut turn ended, but the new one runs.
-        only(&arm, 4);
+        only(&mut socket, &rig.voices, &arm, 4);
         utter(&mut socket);
         assert_eq!(
-            only(&arm, 7)[3..],
+            only(&mut socket, &rig.voices, &arm, 7)[3..],
             [uttered(), uttered(), answered("one"), answered("two")]
         );
     }
@@ -3630,13 +3707,13 @@ mod tests {
         ready(&mut socket);
         utter(&mut socket);
         replied(&agent, &sessions[0], 2);
-        only(&arm, 4);
+        only(&mut socket, &rig.voices, &arm, 4);
         // Its turn began, and runs.
         utter(&mut socket);
-        only(&arm, 5);
+        only(&mut socket, &rig.voices, &arm, 5);
         utter(&mut socket);
         assert_eq!(
-            only(&arm, 7)[3..],
+            only(&mut socket, &rig.voices, &arm, 7)[3..],
             [answered("one"), uttered(), uttered(), answered("two")]
         );
     }
@@ -3832,7 +3909,10 @@ mod tests {
         *rows.lock().unwrap() = json!([approval("a1", &session)]);
         changed_approvals(&rig);
         let line = "[waiting on the user] approval: AAPL · BUY · MARKET · 1 shares · DAY on taji_sim. Approvals are on for this account.";
-        assert_eq!(only(&arm, 3)[2..], [Input::Tell(line.into())]);
+        assert_eq!(
+            only(&mut socket, &rig.voices, &arm, 3)[2..],
+            [Input::Tell(line.into())]
+        );
         let caption = loop {
             let caption = next_of(&mut socket, "caption");
             if caption["role"] == "agent" {
@@ -3846,7 +3926,7 @@ mod tests {
         assert_eq!(caption["from"], "Claude Code");
         // The same row again tells nothing more.
         changed_approvals(&rig);
-        only(&arm, 3);
+        only(&mut socket, &rig.voices, &arm, 3);
     }
 
     #[cfg(unix)]
@@ -3869,14 +3949,14 @@ mod tests {
         // No hand-off pending.
         *rows.lock().unwrap() = json!([approval("a1", &session)]);
         changed_approvals(&rig);
-        only(&arm, 0);
+        only(&mut socket, &rig.voices, &arm, 0);
         utter(&mut socket);
         assert_eq!(inputs(&arm, 2)[1], result("c1", SENT));
         assert_eq!(prompts(&agent, &session), ["hold"]);
         // Pending, but a1 parked before it and a2 is another chat's.
         *rows.lock().unwrap() = json!([approval("a1", &session), approval("a2", "another")]);
         changed_approvals(&rig);
-        only(&arm, 2);
+        only(&mut socket, &rig.voices, &arm, 2);
     }
 
     #[cfg(unix)]
@@ -3900,7 +3980,7 @@ mod tests {
         assert_eq!(inputs(&arm, 2)[1], result("c1", SENT));
         assert_eq!(prompts(&agent, &session), ["hold"]);
         changed_approvals(&rig);
-        only(&arm, 2);
+        only(&mut socket, &rig.voices, &arm, 2);
     }
 
     #[cfg(unix)]
@@ -3949,7 +4029,10 @@ mod tests {
                 b"next".to_vec()
             )
         );
-        assert_eq!(only(&arm, 2), [uttered(), uttered()]);
+        assert_eq!(
+            only(&mut socket, &rig.voices, &arm, 2),
+            [uttered(), uttered()]
+        );
         assert!(prompts(&agent, &sessions[0]).is_empty());
     }
 
@@ -4014,7 +4097,7 @@ mod tests {
         speaks(&mut socket, b"during");
         speaks(&mut socket, b"after");
         assert_eq!(
-            only(&arm, 3),
+            only(&mut socket, &rig.voices, &arm, 3),
             [
                 Input::Audio(b"before".to_vec()),
                 Input::Audio(b"during".to_vec()),
@@ -4046,7 +4129,7 @@ mod tests {
         says(&mut socket, &json!({ "type": "start", "desk": "d1" }));
         ready(&mut socket);
         deaf.notify_one();
-        only(&arm, 256 - HEARD_ROOM);
+        only(&mut socket, &rig.voices, &arm, 256 - HEARD_ROOM);
     }
 
     #[cfg(unix)]
@@ -4198,7 +4281,10 @@ mod tests {
                 &json!({ "type": "played", "id": id, "ms": ms }),
             );
         }
-        assert_eq!(only(&arm, 2), [uttered(), Input::Played { ms: 120 }]);
+        assert_eq!(
+            only(&mut socket, &rig.voices, &arm, 2),
+            [uttered(), Input::Played { ms: 120 }]
+        );
     }
 
     #[cfg(unix)]
@@ -4245,7 +4331,7 @@ mod tests {
             &json!({ "type": "played", "id": "c1", "ms": 40 }),
         );
         assert_eq!(
-            only(&arm, 4),
+            only(&mut socket, &rig.voices, &arm, 4),
             [
                 uttered(),
                 Input::Tell(r#"[connection] cut after """#.into()),
@@ -4289,7 +4375,7 @@ mod tests {
             &json!({ "type": "played", "id": "c1", "ms": 500 }),
         );
         assert_eq!(
-            only(&arm, 3),
+            only(&mut socket, &rig.voices, &arm, 3),
             [
                 uttered(),
                 Input::Played { ms: 500 },
@@ -4329,7 +4415,7 @@ mod tests {
         utter(&mut socket);
         let tail: String = reply.chars().skip(reply.chars().count() - 80).collect();
         assert_eq!(
-            only(&arm, 5)[2..],
+            only(&mut socket, &rig.voices, &arm, 5)[2..],
             [
                 answered("q"),
                 Input::Tell(format!("[connection] cut after \"{tail}\"")),
@@ -4362,14 +4448,14 @@ mod tests {
         advance(&clock, Duration::from_secs(5));
         utter(&mut socket);
         assert_eq!(
-            only(&arm, 3)[1..],
+            only(&mut socket, &rig.voices, &arm, 3)[1..],
             [
                 uttered(),
                 Input::Tell("[connection] back after 5 seconds".into())
             ]
         );
         utter(&mut socket);
-        only(&arm, 4);
+        only(&mut socket, &rig.voices, &arm, 4);
     }
 
     #[cfg(unix)]
@@ -4399,7 +4485,7 @@ mod tests {
         utter(&mut socket);
         let refused = json!({ "error": NOT_SPOKEN }).to_string();
         assert_eq!(
-            only(&arm, 5),
+            only(&mut socket, &rig.voices, &arm, 5),
             [
                 uttered(),
                 result("c1", SENT),
@@ -4469,7 +4555,7 @@ mod tests {
         ready(&mut socket);
         utter(&mut socket);
         assert_eq!(
-            only(&arm, 4)[1..],
+            only(&mut socket, &rig.voices, &arm, 4)[1..],
             [
                 result("c1", "Opened Options."),
                 result("c2", SENT),
@@ -4542,7 +4628,7 @@ mod tests {
         assert_ne!(fresh, sessions[0]);
         utter(&mut socket);
         assert_eq!(
-            only(&arm, 3),
+            only(&mut socket, &rig.voices, &arm, 3),
             [uttered(), result("c1", SENT), answered("q")]
         );
         assert_eq!(prompts(&agent, fresh), ["q"]);
@@ -4605,7 +4691,7 @@ mod tests {
         assert_eq!(inputs(&arm, 2)[1], result("c1", SENT));
         utter(&mut socket);
         assert_eq!(
-            only(&arm, 5)[2..],
+            only(&mut socket, &rig.voices, &arm, 5)[2..],
             [
                 uttered(),
                 result("c2", "Stopping; a [stopped] line confirms it."),
@@ -4641,7 +4727,7 @@ mod tests {
         ready(&mut socket);
         utter(&mut socket);
         assert_eq!(
-            only(&arm, 4)[1..],
+            only(&mut socket, &rig.voices, &arm, 4)[1..],
             [
                 result("c1", "Progress updates are on."),
                 result("c2", "Progress updates are off."),
@@ -4785,7 +4871,7 @@ mod tests {
         let mut socket = started(serve(&rig.voices, &agent));
         ready(&mut socket);
         utter(&mut socket);
-        only(&arm, 3);
+        only(&mut socket, &rig.voices, &arm, 3);
         replied(&agent, &sessions[0], 1);
         utter(&mut socket);
         assert_eq!(closes(&mut socket).1, 1000);
@@ -4958,7 +5044,7 @@ mod tests {
             "{heard:?}"
         );
         utter(&mut socket);
-        only(&arm, 5);
+        only(&mut socket, &rig.voices, &arm, 5);
     }
 
     #[test]
@@ -5160,7 +5246,10 @@ mod tests {
         );
         free.send(()).unwrap();
         assert_eq!(next_of(&mut socket, "ready")["desk"], "d2");
-        assert_eq!(only(&arm, 4)[3..], [late("open_desk", "Opened Options.")]);
+        assert_eq!(
+            only(&mut socket, &rig.voices, &arm, 4)[3..],
+            [late("open_desk", "Opened Options.")]
+        );
     }
 
     #[cfg(unix)]
@@ -5204,7 +5293,7 @@ mod tests {
         );
         free.send(()).unwrap();
         assert_eq!(
-            only(&arm, 4)[3..],
+            only(&mut socket, &rig.voices, &arm, 4)[3..],
             [late(
                 "open_desk",
                 "The screen moved to Options, then to another desk before its conversation opened, so the voice stays where it was."
@@ -5239,10 +5328,13 @@ mod tests {
         ready(&mut socket);
         utter(&mut socket);
         replied(&agent, &sessions[0], 1);
-        only(&arm, 2);
+        only(&mut socket, &rig.voices, &arm, 2);
         advance(&clock, TURN_IDLE);
         next_of(&mut socket, "cut");
-        assert_eq!(only(&arm, 4)[2..], [Input::Cut, answered("q")]);
+        assert_eq!(
+            only(&mut socket, &rig.voices, &arm, 4)[2..],
+            [Input::Cut, answered("q")]
+        );
     }
 
     #[cfg(unix)]
@@ -5260,10 +5352,10 @@ mod tests {
         let mut socket = started(serve_on(&rig.voices, &agent, app, clock.clone()));
         ready(&mut socket);
         utter(&mut socket);
-        only(&arm, 1);
+        only(&mut socket, &rig.voices, &arm, 1);
         advance(&clock, TURN_IDLE / 2);
         utter(&mut socket);
-        only(&arm, 2);
+        only(&mut socket, &rig.voices, &arm, 2);
         advance(&clock, TURN_IDLE / 2);
         next_of(&mut socket, "cut");
         assert_eq!(inputs(&arm, 3)[2], Input::Cut);
@@ -5347,10 +5439,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_step_is_told_30_s_after_the_hand_off_and_the_same_step_30_s_after_that() {
-        let s = stepping(true, desks(), finishing());
+        let mut s = stepping(true, desks(), finishing());
         s.step("read");
         s.advance(PROGRESS_EVERY - Duration::from_secs(1));
-        only(&s.arm, 3);
+        only(&mut s.socket, &s.rig.voices, &s.arm, 3);
         s.advance(Duration::from_secs(1));
         assert_eq!(inputs(&s.arm, 4)[3], progress("reading"));
         s.advance(PROGRESS_EVERY);
@@ -5373,7 +5465,7 @@ mod tests {
     #[test]
     fn an_approval_pauses_progress_until_the_next_step() {
         let rows = Arc::new(Mutex::new(json!([])));
-        let s = stepping(true, approving(rows.clone()), finishing());
+        let mut s = stepping(true, approving(rows.clone()), finishing());
         s.step("read");
         *rows.lock().unwrap() = json!([approval("a1", &s.session)]);
         changed_approvals(&s.rig);
@@ -5383,10 +5475,10 @@ mod tests {
             "{heard:?}"
         );
         s.advance(PROGRESS_EVERY * 2);
-        only(&s.arm, 4);
+        only(&mut s.socket, &s.rig.voices, &s.arm, 4);
         s.step("read");
         s.advance(PROGRESS_EVERY - Duration::from_secs(1));
-        only(&s.arm, 4);
+        only(&mut s.socket, &s.rig.voices, &s.arm, 4);
         s.advance(Duration::from_secs(1));
         assert_eq!(inputs(&s.arm, 5)[4], progress("reading"));
     }
@@ -5408,12 +5500,12 @@ mod tests {
         // The voice's turn still runs at 30 s, so the cue waits behind it.
         s.advance(Duration::from_secs(20));
         utter(&mut s.socket);
-        only(&s.arm, 4);
+        only(&mut s.socket, &s.rig.voices, &s.arm, 4);
         s.advance(Duration::from_secs(10));
         crate::agent::tests::turn(&s.agent, &s.session, "end");
         held_answers_land(&s.rig.voices, 1);
         utter(&mut s.socket);
-        let heard = only(&s.arm, 6);
+        let heard = only(&mut s.socket, &s.rig.voices, &s.arm, 6);
         assert!(
             matches!(&heard[5], Input::Tell(line) if line.starts_with("[answer to \"hold\"]")),
             "{heard:?}"
@@ -5437,7 +5529,7 @@ mod tests {
         s.advance(PROGRESS_EVERY);
         s.advance(PROGRESS_EVERY);
         utter(&mut s.socket);
-        let heard = only(&s.arm, 7);
+        let heard = only(&mut s.socket, &s.rig.voices, &s.arm, 7);
         let told: Vec<_> = (heard.iter())
             .filter(|input| matches!(input, Input::Tell(_)))
             .collect();
@@ -5470,16 +5562,16 @@ mod tests {
             result("c2", "Progress updates are off.")
         );
         s.advance(PROGRESS_EVERY * 2);
-        only(&s.arm, 5);
+        only(&mut s.socket, &s.rig.voices, &s.arm, 5);
     }
 
     #[cfg(unix)]
     #[test]
     fn no_cue_is_told_while_progress_is_off() {
-        let s = stepping(false, desks(), finishing());
+        let mut s = stepping(false, desks(), finishing());
         s.step("read");
         s.advance(PROGRESS_EVERY * 2);
-        only(&s.arm, 3);
+        only(&mut s.socket, &s.rig.voices, &s.arm, 3);
     }
 
     /// A frozen-clock session on `d1` with nothing said, whose arm follows `script`.
@@ -5510,11 +5602,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_quiet_call_is_asked_at_the_check_time_and_not_before() {
-        let s = quiet(vec![("tell", vec![began(false), Output::Done])]);
+        let mut s = quiet(vec![("tell", vec![began(false), Output::Done])]);
         s.advance(IDLE_CHECK - Duration::from_secs(1));
-        only(&s.arm, 0);
+        only(&mut s.socket, &s.rig.voices, &s.arm, 0);
         s.advance(Duration::from_secs(1));
-        assert_eq!(only(&s.arm, 1), [idle("check")]);
+        assert_eq!(
+            only(&mut s.socket, &s.rig.voices, &s.arm, 1),
+            [idle("check")]
+        );
     }
 
     #[cfg(unix)]
@@ -5525,9 +5620,12 @@ mod tests {
             ("tell", vec![began(false), Output::Done]),
         ]);
         s.advance(IDLE_CHECK);
-        assert_eq!(only(&s.arm, 1), [idle("check")]);
+        assert_eq!(
+            only(&mut s.socket, &s.rig.voices, &s.arm, 1),
+            [idle("check")]
+        );
         s.advance(IDLE_LEFT - Duration::from_secs(1));
-        only(&s.arm, 1);
+        only(&mut s.socket, &s.rig.voices, &s.arm, 1);
         s.advance(Duration::from_secs(1));
         assert_eq!(inputs(&s.arm, 2)[1], idle("goodbye"));
         let (before, code) = closes(&mut s.socket);
@@ -5551,12 +5649,15 @@ mod tests {
             ("tell", vec![began(false), Output::Done]),
         ]);
         s.advance(IDLE_CHECK);
-        assert_eq!(only(&s.arm, 1), [idle("check")]);
+        assert_eq!(
+            only(&mut s.socket, &s.rig.voices, &s.arm, 1),
+            [idle("check")]
+        );
         s.advance(IDLE_LEFT / 2);
         utter(&mut s.socket);
-        only(&s.arm, 2);
+        only(&mut s.socket, &s.rig.voices, &s.arm, 2);
         s.advance(IDLE_LEFT);
-        only(&s.arm, 2);
+        only(&mut s.socket, &s.rig.voices, &s.arm, 2);
         s.advance(IDLE_CHECK - IDLE_LEFT);
         assert_eq!(inputs(&s.arm, 3)[2], idle("check"));
     }
@@ -5564,9 +5665,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn no_check_is_told_while_a_hand_offs_chat_works_and_it_comes_a_quiet_minute_after() {
-        let s = stepping(false, desks(), finishing());
+        let mut s = stepping(false, desks(), finishing());
         s.advance(IDLE_CHECK * 2);
-        only(&s.arm, 3);
+        only(&mut s.socket, &s.rig.voices, &s.arm, 3);
         crate::agent::tests::turn(&s.agent, &s.session, "end");
         let heard = inputs(&s.arm, 4);
         assert!(
@@ -5574,7 +5675,7 @@ mod tests {
             "{heard:?}"
         );
         s.advance(IDLE_CHECK - Duration::from_secs(1));
-        only(&s.arm, 4);
+        only(&mut s.socket, &s.rig.voices, &s.arm, 4);
         s.advance(Duration::from_secs(1));
         assert_eq!(inputs(&s.arm, 5)[4], idle("check"));
     }
@@ -5608,12 +5709,12 @@ mod tests {
         utter(&mut socket);
         switching.recv_timeout(HANG).unwrap();
         advance(&clock, IDLE_CHECK);
-        only(&arm, 1);
+        only(&mut socket, &rig.voices, &arm, 1);
         free.send(()).unwrap();
         assert_eq!(next_of(&mut socket, "ready")["desk"], "d2");
-        only(&arm, 2);
+        only(&mut socket, &rig.voices, &arm, 2);
         advance(&clock, IDLE_CHECK - Duration::from_secs(1));
-        only(&arm, 2);
+        only(&mut socket, &rig.voices, &arm, 2);
         advance(&clock, Duration::from_secs(1));
         assert_eq!(inputs(&arm, 3)[2], idle("check"));
     }
@@ -5627,9 +5728,12 @@ mod tests {
         assert!(s.agent.fresh(None).is_ok());
         next_of(&mut s.socket, "ready");
         s.advance(IDLE_CHECK - Duration::from_secs(1));
-        only(&s.arm, 0);
+        only(&mut s.socket, &s.rig.voices, &s.arm, 0);
         s.advance(Duration::from_secs(1));
-        assert_eq!(only(&s.arm, 1), [idle("check")]);
+        assert_eq!(
+            only(&mut s.socket, &s.rig.voices, &s.arm, 1),
+            [idle("check")]
+        );
     }
 
     #[cfg(unix)]
@@ -5653,7 +5757,7 @@ mod tests {
         ready(&mut socket);
         crate::agent::tests::turn(&agent, &sessions[0], "is AAPL up");
         assert_eq!(
-            only(&arm, 2),
+            only(&mut socket, &rig.voices, &arm, 2),
             [sent_in_chat("is AAPL up"), answered("is AAPL up")]
         );
         let caption = next_of(&mut socket, "caption");
@@ -5689,7 +5793,7 @@ mod tests {
         assert_eq!(inputs(&arm, 3)[2], answered("Buy 1 AAPL"));
         crate::agent::tests::turn(&agent, &sessions[0], "and MSFT");
         assert_eq!(
-            only(&arm, 5),
+            only(&mut socket, &rig.voices, &arm, 5),
             [
                 uttered(),
                 result("c1", SENT),
@@ -5718,11 +5822,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn no_check_is_told_while_a_typed_turn_runs_and_it_comes_a_quiet_minute_after_its_answer() {
-        let s = quiet(vec![told_turn(), told_turn(), told_turn()]);
+        let mut s = quiet(vec![told_turn(), told_turn(), told_turn()]);
         crate::agent::tests::hold(&s.agent, &s.session, "hold");
-        assert_eq!(only(&s.arm, 1), [sent_in_chat("hold")]);
+        assert_eq!(
+            only(&mut s.socket, &s.rig.voices, &s.arm, 1),
+            [sent_in_chat("hold")]
+        );
         s.advance(IDLE_CHECK * 2);
-        only(&s.arm, 1);
+        only(&mut s.socket, &s.rig.voices, &s.arm, 1);
         crate::agent::tests::turn(&s.agent, &s.session, "end");
         let heard = inputs(&s.arm, 2);
         assert!(
@@ -5730,7 +5837,7 @@ mod tests {
             "{heard:?}"
         );
         s.advance(IDLE_CHECK - Duration::from_secs(1));
-        only(&s.arm, 2);
+        only(&mut s.socket, &s.rig.voices, &s.arm, 2);
         s.advance(Duration::from_secs(1));
         assert_eq!(inputs(&s.arm, 3)[2], idle("check"));
     }
@@ -5762,7 +5869,7 @@ mod tests {
         ready(&mut socket);
         crate::agent::tests::turn(&agent, &sessions[0], "is AAPL up");
         assert_eq!(
-            only(&arm, 2),
+            only(&mut socket, &rig.voices, &arm, 2),
             [sent_in_chat("is AAPL up"), answered("is AAPL up")]
         );
         utter(&mut socket);
@@ -5799,7 +5906,7 @@ mod tests {
         let mut socket = started(serve_with(&rig.voices, &agent, app));
         ready(&mut socket);
         utter(&mut socket);
-        let heard = only(&arm, 1 + 2 * names.len());
+        let heard = only(&mut socket, &rig.voices, &arm, 1 + 2 * names.len());
         assert!(!heard.contains(&Input::Cut), "{heard:?}");
         let opened: Vec<&str> = (heard.iter())
             .filter_map(|input| match input {
@@ -5990,7 +6097,7 @@ mod tests {
 
         // Queue "hang" (pending = 1), then steer "nudge" into the window turn.
         utter(&mut socket);
-        only(&arm, 3);
+        only(&mut socket, &rig.voices, &arm, 3);
 
         // End the steered window turn; its answer is told, then queued "hang" starts.
         crate::agent::tests::ask(&agent, &sessions[0], "end");
@@ -6035,7 +6142,7 @@ mod tests {
         let mut socket = started(serve(&rig.voices, &agent));
         ready(&mut socket);
         utter(&mut socket);
-        only(&arm, 2);
+        only(&mut socket, &rig.voices, &arm, 2);
 
         let closed = agent.delete(crate::agent::DeskChat {
             desk: "d1".into(),
@@ -6079,7 +6186,7 @@ mod tests {
         let mut socket = started(serve(&rig.voices, &agent));
         ready(&mut socket);
         utter(&mut socket);
-        only(&arm, 2);
+        only(&mut socket, &rig.voices, &arm, 2);
 
         let (kept, _) = agent.frames(&sessions[0]).unwrap();
         let id = (kept.iter())
@@ -6104,7 +6211,7 @@ mod tests {
         });
         assert_eq!(closed.status, 200);
         next_of(&mut socket, "ready");
-        let heard = only(&arm, 2);
+        let heard = only(&mut socket, &rig.voices, &arm, 2);
         let tells: Vec<&Input> = heard
             .iter()
             .filter(|input| matches!(input, Input::Tell(_)))
@@ -6144,7 +6251,7 @@ mod tests {
             // Hold the select loop briefly in `start` so both `ran_rx` and `told_rx` are ready together.
             says(&mut socket, &json!({ "type": "start", "desk": "d1" }));
             next_of(&mut socket, "ready");
-            only(&arm, (n + 1) * 3);
+            only(&mut socket, &rig.voices, &arm, (n + 1) * 3);
         }
 
         let closed = agent.delete(crate::agent::DeskChat {
@@ -6153,7 +6260,7 @@ mod tests {
         });
         assert_eq!(closed.status, 200);
         next_of(&mut socket, "ready");
-        let heard = only(&arm, rounds * 3);
+        let heard = only(&mut socket, &rig.voices, &arm, rounds * 3);
         let tells: Vec<&Input> = heard
             .iter()
             .filter(|input| matches!(input, Input::Tell(_)))
