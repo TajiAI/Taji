@@ -3,7 +3,7 @@ import { Bool, Decimal, makeData, makeVector, Table, TimestampMicrosecond, Utf8,
 import { turn } from "@taji/kit/test/until";
 
 import { install, live, sent } from "./market.fake";
-const { joinPair, joinSpan, settled, watchView } = await import("./chart");
+const { joinPair, joinSpan, joinStyled, settled, watchView } = await import("./chart");
 
 const leaves: (() => void)[] = [];
 beforeEach(install);
@@ -182,4 +182,65 @@ test("a frozen pane over a hole carries the refusal's gaps", async () => {
   live().frame({ type: "error", id, status: 409, error: { error: "fetch_first", provider: "alpaca", from: gap.from, to: gap.to, gaps: [gap], reason: "the store does not hold 1 span(s) of this read" } });
   expect(span.node()!.gaps).toEqual([[gap.from, gap.to]]);
   expect(span.node()!.code).toBe("fetch_first");
+});
+
+/** The pair `symbol`'s `5m`, joined, with the id its stream was asked under. */
+async function joined(symbol: string) {
+  sent.length = 0;
+  const pair = joinPair(symbol, "5m", undefined, "extended", undefined, () => {});
+  await turn();
+  return { pair, id: sent.find((ask) => ask.type === "stream")!.id };
+}
+
+test("a series left and joined again holds its rows before any frame, claiming no liveness, on a new subscription whose load replaces them", async () => {
+  const rows = fives(1_791_878_400, 3);
+  const first = await joined("equity:AAPL");
+  live().frame({ type: "rows", id: first.id, history: true, load: true }, batch(rows));
+  live().frame({ type: "status", id: first.id, provider: "alpaca", liveness: "live", delay_s: null, last_tick_utc: null, session: "extended", adjusted: true, error: null, code: null });
+  sent.length = 0;
+  first.pair.leave();
+  expect(sent).toEqual([{ type: "unsubscribe", id: first.id }]);
+
+  const back = joinPair("equity:AAPL", "5m", undefined, "extended", undefined, () => {});
+  leaves.push(back.leave);
+  expect(back.node()?.rows?.map((row) => row.t)).toEqual(rows);
+  expect([back.node()?.liveness, back.node()?.whole]).toEqual([null, true]);
+  const again = sent.find((ask) => ask.type === "stream")!.id;
+  expect(again).not.toBe(first.id);
+  const epoch = back.node()!.epoch;
+  live().frame({ type: "rows", id: again, history: true, load: true }, batch([rows[2]!]));
+  expect(back.node()?.rows?.map((row) => row.t)).toEqual([rows[2]!]);
+  expect(back.node()!.epoch).not.toBe(epoch);
+});
+
+test("the last 8 left series are kept, the oldest left dropped first", async () => {
+  const names = Array.from({ length: 9 }, (_, i) => `equity:KEPT${i}`);
+  for (const name of names) {
+    const { pair, id } = await joined(name);
+    live().frame({ type: "rows", id, history: true, load: true }, batch([1_791_878_400]));
+    pair.leave();
+  }
+  const held = names.map((name) => {
+    const pair = joinPair(name, "5m", undefined, "extended", undefined, () => {});
+    leaves.push(pair.leave);
+    return pair.node()?.rows?.length ?? 0;
+  });
+  expect(held).toEqual([0, 1, 1, 1, 1, 1, 1, 1, 1]);
+});
+
+test("a styled series left and joined again holds its rows, and the load that replaces them is another epoch", async () => {
+  const words = { style: "heikin" };
+  const styled = joinStyled({ symbol: "equity:AAPL", timeframe: "5m" }, words, () => {})!;
+  await turn();
+  const id = sent.find((ask) => ask.type === "stream")!.id;
+  live().frame({ type: "rows", id, history: true }, batch([1_791_878_400]));
+  styled.leave();
+  sent.length = 0;
+  const back = joinStyled({ symbol: "equity:AAPL", timeframe: "5m" }, words, () => {})!;
+  leaves.push(back.leave);
+  expect(back.node()?.rows.map((row) => row.t)).toEqual([1_791_878_400]);
+  const epoch = back.node()!.epoch;
+  live().frame({ type: "rows", id: sent.find((ask) => ask.type === "stream")!.id, history: true }, batch([1_791_878_700]));
+  expect(back.node()?.rows.map((row) => row.t)).toEqual([1_791_878_700]);
+  expect(back.node()!.epoch).not.toBe(epoch);
 });

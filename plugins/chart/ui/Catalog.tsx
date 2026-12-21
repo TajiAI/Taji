@@ -11,7 +11,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { Tabs } from "@base-ui/react/tabs";
 import { ChartLine, ChevronRight, FileCode, Search, Star } from "lucide-react";
 import { useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactElement } from "react";
-import { keep, setting, useNode, verb, setView, type LinkNode } from "@taji/plugin";
+import { keep, setting, useNode, setView, type LinkNode } from "@taji/plugin";
 import { openLink, openView } from "@taji/plugin/window";
 import Act from "@taji/kit/ui/Act";
 import Badge, { type Verdict } from "@taji/kit/ui/Badge";
@@ -21,6 +21,7 @@ import Float from "@taji/kit/ui/Float";
 import { useScoped } from "@taji/kit/ui/scoped";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import { addIndicator } from "./acts";
+import { adding, addOnce, forgetAdded, useAdds } from "./adding";
 import { Head } from "@taji/kit/chart/Sheet";
 import { startPick } from "./pick";
 import { pluginOf } from "./layers";
@@ -161,12 +162,11 @@ export const catalogRowOf = (chart: string, definition: string) => {
 
 /**
  * Adds `row`, a built-in or a custom by its `definition`, to `chart` at its defaults; the volume profile is the pane's view.
- * One with `confirm` inputs starts their pick on the chart instead, and answers null.
+ * One with `confirm` inputs starts their pick on the chart instead, and answers null. An add out answers a repeat with nothing (`addOnce`).
  */
 export function addRow(chart: string, row: CatalogRow) {
-  if (row !== PROFILE && startPick(chart, row)) return null;
-  const post = row === PROFILE ? setView(chart, { profile: true }) : addIndicator(chart, row.id, row.indicator.defaults);
-  return verb(post.path, post.body);
+  if (row !== PROFILE && !adding(chart, row.id) && startPick(chart, row)) return null;
+  return addOnce(chart, row, row === PROFILE ? setView(chart, { profile: true }) : addIndicator(chart, row.id, row.indicator.defaults));
 }
 
 /** The row an arrow key moves the keyboard's `lit` to among `count`, wrapping; from none, the first or the last. */
@@ -236,8 +236,11 @@ export default function Catalog({ chart, trigger }: { chart: string; trigger: Re
   };
   const pick = (row: CatalogRow | undefined) => {
     if (!row || off(row)) return;
-    if (addRow(chart, row) === null) setOpen(false);
+    const answer = addRow(chart, row);
+    if (answer === null) return setOpen(false);
+    void answer.then((added) => added && say(`Added ${row.title}`));
   };
+  const addOf = useAdds(chart);
   const [said, say] = useSaid();
   const star = (name: string) => {
     say(stars.includes(name) ? "Removed from favorites" : "Added to favorites");
@@ -251,7 +254,7 @@ export default function Catalog({ chart, trigger }: { chart: string; trigger: Re
   );
 
   return (
-    <Dialog.Root open={open} onOpenChange={(now) => (setOpen(now), now && (setQuery(""), setUnfolded(false)))}>
+    <Dialog.Root open={open} onOpenChange={(now) => (setOpen(now), now && (setQuery(""), setUnfolded(false), forgetAdded()))}>
       <Dialog.Trigger render={trigger} />
       <Dialog.Portal>
         <Dialog.Popup className="sheet ix" data-eid="indicators" render={(props) => <Float {...props} corner="--r-glass-dialog" drag />}>
@@ -339,6 +342,8 @@ export default function Catalog({ chart, trigger }: { chart: string; trigger: Re
                       const tip = ready?.why ?? [row.about, sentence].filter(Boolean).join("\n");
                       const said = [stars.includes(name) && "Favorite", ready?.why].filter(Boolean).join(". ");
                       const plugin = row.kind === "layer" ? pluginOf(name) : null;
+                      const add = addOf(row.id);
+                      const addWords = add && (add === "adding" ? "Adding…" : "Added");
                       const option = (
                         <div
                           id={`${listId}-${at}`}
@@ -346,11 +351,12 @@ export default function Catalog({ chart, trigger }: { chart: string; trigger: Re
                           className="ix-row"
                           data-name={name}
                           data-ready={ready?.state}
-                          aria-label={[row.title, plugin, row.badge?.tested && row.badge.text, sentence].filter(Boolean).join(" ")}
+                          aria-label={[row.title, plugin, row.badge?.tested && row.badge.text, sentence, addWords].filter(Boolean).join(" ")}
                           aria-description={said || undefined}
                           data-tip={tip}
                           aria-selected={at === lit}
                           aria-disabled={off(row)}
+                          aria-busy={add === "adding" || undefined}
                           data-disabled={off(row) || undefined}
                           data-highlighted={at === lit || undefined}
                           onMouseMove={() => at !== lit && setLit(at)}
@@ -380,6 +386,7 @@ export default function Catalog({ chart, trigger }: { chart: string; trigger: Re
                             {sentence && " "}
                             {sentence && <span className="ix-need">{sentence}</span>}
                           </span>
+                          {addWords && <span className="ix-need" data-eid="indicators.add">{addWords}</span>}
                         </div>
                       );
                       // The Link is its own cell, laid over the row's end.

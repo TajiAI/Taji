@@ -52,7 +52,13 @@ type View = { symbol?: string | null; timeframe?: string | null; adjust_dividend
 /** The view's fields the bars are keyed by, so the rest of the view (its held window, its instrument) neither renders nor
  *  resubscribes a reader: the read keeps this object while they hold. */
 const barsOf = ({ symbol, timeframe, adjust_dividends, session, pin, window }: View): View => ({ symbol, timeframe, adjust_dividends, session, pin, window });
-const instrumentOf = (view: View) => view.instrument;
+/** The view's instrument, the last symbol's until the kernel's frame names the new one's (`setSymbol`): that one trades as
+ *  nothing meanwhile, so the rows a return draws at once take no order on it. */
+const instrumentOf = ({ symbol, instrument }: View): View["instrument"] => {
+  if (!instrument || instrument.item === symbol) return instrument;
+  const { trades_as: _as, trades_as_why: _why, charted: _charted, ...facts } = instrument;
+  return facts;
+};
 
 /** The bar fields of the view at `chart` and its instrument. */
 function useBarsView(chart: string | null) {
@@ -106,11 +112,33 @@ export function settled(asked: { from: number }, node: BarsNode | undefined): bo
   return node.extent != null && node.extent.first_utc <= asked.from;
 }
 
-/** The pair at `key` while any reader is on it, opened by `open`, whose stop the last `leave` calls. */
+/** How many left series keep their rows. */
+const KEPT = 8;
+/** Each left series' last node by its key, oldest left first: a return draws it until its new load lands. */
+const kept = new Map<string, BarsNode>();
+const keptStyles = new Map<string, StyledNode>();
+
+function keep<T>(held: Map<string, T>, key: string, node: T): void {
+  held.set(key, node);
+  if (held.size > KEPT) held.delete(held.keys().next().value!);
+}
+
+/** `key`'s kept node, no longer kept: the series is held again. */
+function taken<T>(held: Map<string, T>, key: string): T | undefined {
+  const node = held.get(key);
+  held.delete(key);
+  return node;
+}
+
+/**
+ * The pair at `key` while any reader is on it, opened by `open`, whose stop the last `leave` calls. The last `leave`
+ * keeps its rows, and a pair opened on kept rows holds them, claiming no liveness, until its own load replaces them.
+ */
 function join(key: string, wake: () => void, open: (pair: Pair) => () => void): { node(): BarsNode | undefined; leave(): void } {
   let pair = pairs.get(key);
   if (!pair) {
-    const held: Pair = { rows: [], status: null, epoch: 0, node: undefined, heard: new Set(), stop: () => {} };
+    const node = taken(kept, key);
+    const held: Pair = { rows: node?.rows ?? [], status: null, epoch: 0, node, heard: new Set(), stop: () => {} };
     pairs.set(key, held);
     held.stop = open(held);
     pair = held;
@@ -124,6 +152,8 @@ function join(key: string, wake: () => void, open: (pair: Pair) => () => void): 
       if (joined.heard.size > 0) return;
       pairs.delete(key);
       joined.stop();
+      // `whole` stays: the rows are all here, so a switch lands on them at once. Epoch 0, so the next load's 1 is another.
+      if (joined.node?.rows?.length) keep(kept, key, { ...joined.node, liveness: null, error: null, code: null, down: [], epoch: 0 });
     },
   };
 }
@@ -153,7 +183,8 @@ export function mergeHistory(held: Row[], rows: Row[]): Row[] {
  * mixes two vendors' bars; its next frames and a reach's merge by bucket ([`mergeHistory`]); a live row replaces its
  * `t` or goes in order, and the rows take a new identity whenever the node is rebuilt, so a reader comparing them hears every change but a tick's.
  * A live frame wakes `wake` only when the bars' shape changes (a new bar, a bar closing): a tick rewriting the last row
- * wakes no one, and the surface that draws that row hears it off `subscribeBars`. Nothing until the first history or status frame. The last `leave` unsubscribes.
+ * wakes no one, and the surface that draws that row hears it off `subscribeBars`. Nothing until the first history or status frame,
+ * but the rows a return finds kept ([`join`]). The last `leave` unsubscribes.
  */
 export function joinPair(item: string, timeframe: string, adjustment: string | undefined, session: Session | undefined, pin: string | undefined, wake: () => void): { node(): BarsNode | undefined; leave(): void } {
   return join(pairKey(item, timeframe, adjustment, session, pin), wake, (held) =>
@@ -216,6 +247,9 @@ function keyOf(view: View | undefined): string | null {
   return spanKey(symbol, timeframe, span);
 }
 
+/** The node at `key`: its pair's, or before a reader's effect joins one, the kept one it will open on; so a return's first render draws. */
+const nodeAt = (key: string | null): BarsNode | undefined => (key === null ? undefined : (pairs.get(key)?.node ?? kept.get(key)));
+
 /** Joins the read `view`'s pane takes ([`keyOf`]), null where it takes none. */
 export function joinView(view: View | undefined, wake: () => void): { node(): BarsNode | undefined; leave(): void } | null {
   if (keyOf(view) === null) return null;
@@ -241,7 +275,7 @@ export function useChartBars(chart: string | null): { data: BarsNode | undefined
   const { view, instrument, error } = useBarsView(chart);
   const key = keyOf(view);
   const subscribe = useCallback((wake: () => void) => watchView(view, wake), [view]);
-  const held = () => (key === null ? undefined : pairs.get(key)?.node);
+  const held = () => nodeAt(key);
   const node = useSyncExternalStore(subscribe, held, held);
   const data = useMemo(() => (node ? { ...node, instrument } : instrument === undefined ? undefined : { instrument }), [node, instrument]);
   return { data, error };
@@ -255,7 +289,7 @@ export function useBarsPick<S>(chart: string | null, select: (node: BarsNode | u
   const { view, instrument } = useBarsView(chart);
   const key = keyOf(view);
   const subscribe = useCallback((wake: () => void) => watchView(view, wake), [view]);
-  const held = () => select(key === null ? undefined : pairs.get(key)?.node, instrument);
+  const held = () => select(nodeAt(key), instrument);
   return useSyncExternalStore(subscribe, held, held);
 }
 
@@ -304,7 +338,7 @@ export function foldStyled(held: StyledRow[], frames: StyledFrame[], at: { histo
 function holdStyled(key: string, wake: () => void, open: (held: Styled, publish: (node: StyledNode) => void) => () => void): { node(): StyledNode | undefined; leave(): void } {
   let held = styles.get(key);
   if (!held) {
-    const one: Styled = { node: undefined, heard: new Set(), stop: () => {} };
+    const one: Styled = { node: taken(keptStyles, key), heard: new Set(), stop: () => {} };
     styles.set(key, one);
     one.stop = open(one, (node) => {
       one.node = node;
@@ -321,6 +355,7 @@ function holdStyled(key: string, wake: () => void, open: (held: Styled, publish:
       if (joined.heard.size > 0) return;
       styles.delete(key);
       joined.stop();
+      if (joined.node?.rows.length) keep(keptStyles, key, { ...joined.node, epoch: 0 });
     },
   };
 }
@@ -367,5 +402,5 @@ export function useStyledBars(chart: string | null, words: StyleWords | null): S
   const { view } = useBarsView(chart);
   const key = words === null || !view || keyOf(view) === null ? null : styledKey(view, words);
   const subscribe = useCallback((wake: () => void) => (words === null || !view ? () => {} : (joinStyled(view, words, wake)?.leave ?? (() => {}))), [view, words]);
-  return useSyncExternalStore(subscribe, () => (key === null ? undefined : styles.get(key)?.node));
+  return useSyncExternalStore(subscribe, () => (key === null ? undefined : (styles.get(key)?.node ?? keptStyles.get(key))));
 }

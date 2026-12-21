@@ -60,9 +60,9 @@ import { brickAt, figureStrokes, type Column, kagiStrokes } from "./bricks";
 import { glider, keptOnReread, releaseSpeed, sampled, type Sample } from "./kinetic";
 import { COMPUTED, figureReads, fitOfValue, numberedDrawings, numberedProfile, profileSpan, valuesById, type DrawingsRead, type ProfileNodeRead } from "./figures";
 import { applyBar, bandIds, boxMethod, BRICKED, brickKey, byBinding, priceLike, styleWords, toMarks, toSeries, unblended, unitFormat, valueColour, volume, withValues, type BoxMethod, type HLine, type Indicator, type ValuesRead } from "./marks";
-import { axisTick, fmtPrice, groupText, grouped, legWords, orderTick, orderedItem, precision, spell, spreadOf, units, type KernelInstrument, specOf } from "@taji/kit/chart/instrument";
+import { axisTick, fmtPrice, groupText, grouped, legWords, named, orderTick, orderedItem, precision, spell, spreadOf, units, type KernelInstrument, specOf } from "@taji/kit/chart/instrument";
 import { asking, atOrAfter, carryOf, covers, echoOf, heldAt, indexOf, keyedIndex, keyedOf, rangePost, timeAt, type Keyed, type RangeAsk } from "./frame";
-import { AUTO_REST_MS, autoStep, burst, detent, holdsOld, landOn, lives, rungRatio, seriesOf, sessionSwitch, warmRungs, type Switch } from "./autozoom";
+import { AUTO_REST_MS, autoStep, burst, detent, holdsOld, landOn, lives, rungRatio, seriesOf, switchedTo, warmRungs, type Switch } from "./autozoom";
 import AutoGate, { type Gate, GATE_HOLD_MS, haptic } from "./AutoGate";
 import { DEFAULT_SPACING, rangeFrame, TimeScale } from "./timescale";
 import { minMax, shownSpan, widened } from "./minmax";
@@ -129,6 +129,9 @@ const UNMEASURED = { w: 1, h: 1 };
 const EDGE_MS = 150;
 /** How long the loading cue stands after the last chunk of older history landed. */
 const LOAD_CAP = 12_000;
+
+/** How long a series may hold no rows before the plot says it is loading. */
+const LOADING_MS = 100;
 
 /** How long the undo note stands. */
 const NOTE_MS = 4000;
@@ -549,7 +552,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     combine: dataOf,
   });
 
-  // ── a switch: the auto timeframe's, or a change of session (`autozoom.ts`) ──
+  // ── a switch: the auto timeframe's, or a change of session or interval (`autozoom.ts`) ──
   const viewIdentity = seriesOf(view.data?.symbol ?? "", view.data?.timeframe ?? "", view.data?.session ?? "");
   const liveBase = bars.data?.rows ?? EMPTY;
   // The camera: the time scale (`timescale.ts`), which every gesture moves
@@ -564,7 +567,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   const switched = useRef<Switch | null>(null);
   const seen = useRef(viewIdentity);
   if (seen.current !== viewIdentity) {
-    switched.current ??= sessionSwitch(seen.current, viewIdentity, held.current ?? EMPTY, drawnRows.current, time);
+    switched.current = switchedTo(switched.current, seen.current, viewIdentity, held.current ?? EMPTY, drawnRows.current, time);
     seen.current = viewIdentity;
   }
   if (switched.current && !lives(switched.current, viewIdentity, look.auto_timeframe)) switched.current = null;
@@ -1731,8 +1734,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     // A switch lands: the new rows framed off the zoom's anchor, then committed; on fewer than two, the default frame.
     const span = switched.current;
     if (span?.to === identity) switched.current = null;
-    if (span?.to === identity && rows.length > 1 && !rebricked) {
-      landOn(time, span, rows);
+    if (span?.to === identity && rows.length > 1 && !rebricked && landOn(time, span, rows)) {
       zoomedAt.current = time.spacing;
       const [i0, i1] = time.window();
       pinned.current = { identity, t0: timeAt(rows, i0), t1: timeAt(rows, i1) };
@@ -2680,6 +2682,16 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
         ? feedLines(bars.data.error, bars.data.code, symbol ?? "")
         : null;
   const alive = rows.length > 0;
+  /** The view's series has no rows yet and no word of why; one a switch holds old rows for too, and bricks yet to be cut. */
+  const waiting = symbol !== null && dead === null && (liveBase.length === 0 ? !bars.data?.whole : bricked && styledBars === undefined);
+  /** The series that has waited `LOADING_MS`. */
+  const [slow, setSlow] = useState<string | null>(null);
+  useEffect(() => {
+    if (!waiting) return setSlow(null);
+    const told = setTimeout(() => setSlow(viewIdentity), LOADING_MS);
+    return () => clearTimeout(told);
+  }, [waiting, viewIdentity]);
+  const loadingWords = waiting && slow === viewIdentity ? `Loading ${named(symbol, spec) ?? symbol}` : loading !== null ? "Loading bars" : null;
   /** The vendor's last bar: in bricks too, the last price is the vendor's close. */
   const last = timeRows.at(-1) ?? null;
   /** Bar `k` rose, as the renderer colours it (`render.ts` `rising`): on its prior close where the bars are so coloured
@@ -4737,9 +4749,9 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
       </Menu.Root>
       <Said as="div" className="axsaid" data-eid="pane.menu.said" data-tip={orderSaid?.text ?? undefined} said={orderSaid} />
       <Said className="said-unseen" data-eid="pane.bar.said" said={barSaid} />
-      {loading !== null && (
-        <div className="loadcap t-label" data-eid="state.pane.loading">
-          Loading bars
+      {loadingWords !== null && (
+        <div className="loadcap t-label" data-eid="state.pane.loading" role="status">
+          {loadingWords}
         </div>
       )}
       {pickHere && (
