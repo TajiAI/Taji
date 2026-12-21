@@ -507,7 +507,7 @@ fn body_key(url: &str) -> Option<(&'static str, String)> {
         |name: &str| (query.split('&')).find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='));
     let segment = |prefix: &str| path[prefix.len()..].split('/').next();
     if host == "bonfire.robinhood.com" && path == SEARCH {
-        let futures = param("content_types")?
+        let futures = unescaped(param("content_types")?)
             .split(',')
             .any(|c| c == "futures_products");
         let query = unescaped(param("query")?);
@@ -1324,6 +1324,19 @@ mod tests {
             ("Q4", "me%", "me%"),
         ] {
             let url = format!("{api}?content_types={kinds}&query={query}");
+            answered(&mut tap, rid, "Fetch", 200, &url);
+            assert_eq!(
+                finished(&mut tap, rid),
+                wants(&tap, rid, SEARCH, key),
+                "{url}"
+            );
+        }
+        // Legend sends the list's commas percent-encoded (measured 2026-12-21).
+        for (rid, query, key) in [("E1", "mnq", "mnq")] {
+            let url = format!(
+                "{api}?content_types={}&query={query}",
+                kinds.replace(',', "%2C")
+            );
             answered(&mut tap, rid, "Fetch", 200, &url);
             assert_eq!(
                 finished(&mut tap, rid),
