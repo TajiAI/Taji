@@ -130,10 +130,10 @@ struct Held {
     #[cfg(test)]
     live: usize,
     /// Client pings the session has read so far.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pings: u64,
     /// At the loop's last wait: whether [`Session::is_quiet`], and the pings read by then.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     quiet: (bool, u64),
 }
 
@@ -1392,7 +1392,7 @@ impl Session {
 
     /// Nothing waits in the loop's channels and the arm has taken every input. A running
     /// call is not waited on: whoever answers it may hold it.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn is_quiet<A, B, C>(
         &self,
         ran: &mpsc::Receiver<A>,
@@ -2238,7 +2238,7 @@ impl Voices {
                 let deadline = session.deadline();
                 let progress_due = session.progress_due();
                 let idle_due = session.idle_due();
-                #[cfg(test)]
+                #[cfg(all(test, unix))]
                 {
                     let quiet = session.is_quiet(&ran_rx, &says_rx, &told_rx);
                     let mut held = self.held();
@@ -2257,7 +2257,7 @@ impl Voices {
                         break 'session Some(End("provider", say));
                     }
                     message = session.ws.next() => {
-                        #[cfg(test)]
+                        #[cfg(all(test, unix))]
                         if matches!(message, Some(Ok(Message::Ping(_)))) {
                             self.held().pings += 1;
                         }
@@ -2515,11 +2515,13 @@ mod tests {
         /// Each run's `Setup::voice`.
         spoke_in: Mutex<Vec<String>>,
         /// Inputs heard whose outputs are all said.
+        #[cfg(unix)]
         settled: std::sync::atomic::AtomicUsize,
     }
 
     impl Scripted {
         /// Every input heard has its outputs said.
+        #[cfg(unix)]
         fn settled_all(&self) -> bool {
             self.settled.load(std::sync::atomic::Ordering::Acquire)
                 == self.heard.lock().unwrap().len()
@@ -2604,6 +2606,7 @@ mod tests {
                 for output in self.step(kind) {
                     let _ = says.send(output).await;
                 }
+                #[cfg(unix)]
                 self.settled
                     .fetch_add(1, std::sync::atomic::Ordering::Release);
             }
@@ -2678,6 +2681,7 @@ mod tests {
             fail_run: Mutex::new(VecDeque::new()),
             deaf: Mutex::new(None),
             spoke_in: Mutex::new(Vec::new()),
+            #[cfg(unix)]
             settled: Default::default(),
         })
     }
