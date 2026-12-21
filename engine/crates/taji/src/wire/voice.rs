@@ -2520,6 +2520,7 @@ mod tests {
 
     impl Scripted {
         /// Every input heard has its outputs said.
+        #[cfg(unix)]
         fn settled_all(&self) -> bool {
             self.settled.load(std::sync::atomic::Ordering::Acquire)
                 == self.heard.lock().unwrap().len()
