@@ -1169,7 +1169,7 @@ def g_draft_pane(wire, desk):
 
 
 def c_draft_pane(wire, desk, t):
-    heads = {row["id"]: (row.get("written") or {}).get("head", 0) for row in wire.get("read/plugins")["plugins"]}
+    heads = {row["id"]: (row.get("written") or {}).get("head", 0) for row in wire.get("read/plugins")}
     kinds = [one["kind"] for one in answers(wire, desk)]
     drafts = [kind for kind in kinds if heads.get(kind.split(".")[0], 0) is None]
     return bool(drafts), f"answers {kinds}, drafts {drafts}"

@@ -337,7 +337,7 @@ try {
     call("/verb/plugins/gatedraft/provisional", { tsx: change(String(files("gatedraft", version)[0]!.text)), title: "Gate draft", desk });
   const answers = async () => ((await call(`/read/desk/${desk}/layout`)).body?.answers ?? []) as { pane_id: number; kind: string }[];
   const headOf = async (id: string) =>
-    (((await call("/read/plugins")).body?.plugins ?? []) as { id: string; written?: { head: number | null } }[]).find((row) => row.id === id);
+    (((await call("/read/plugins")).body ?? []) as unknown as { id: string; written?: { head: number | null } }[]).find((row) => row.id === id);
   const shotOf = async (name: string, on = page) => SHOTS && (mkdirSync(SHOTS, { recursive: true }), await on.screenshot({ path: join(SHOTS, `${name}.png`) }).catch(() => null));
   const began = performance.now();
   const drafted = await drafting(1);
