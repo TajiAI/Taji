@@ -45,7 +45,9 @@ test("live says the measured lag when linked, streamed or snapshot when not", ()
   const s = sheet();
   expect(facet(s, "live.quotes").cells.alpaca).toEqual({ text: "15 min delayed", linked: true });
   expect(facet(s, "live.quotes").cells.massive).toEqual({ text: "Streamed", linked: false });
-  expect(facet(s, "live.depth").cells["robinhood-agentic"]).toEqual({ text: "Snapshot", linked: false });
+  expect(facet(s, "live.depth").cells["robinhood-agentic"]).toEqual({ text: "Streamed", linked: false });
+  const option = dataSheet(NODE.data, COV, FRESH, "option", ORDER, null);
+  expect(facet(option, "live.quotes").cells.yahoo).toEqual({ text: "Snapshot", linked: true });
   expect(lagWords(0)).toBe("Real-time");
   expect(lagWords(1)).toBe("1 s behind");
 });
