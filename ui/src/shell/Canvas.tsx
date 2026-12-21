@@ -6,21 +6,18 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { useNode, usePaneShown } from "@taji/plugin";
 import { panes, PaneShown } from "@taji/plugin/host";
-import { Reloadable } from "../failed";
 import { grabbed } from "@taji/kit/ui/drag";
 import Corner, { type Size } from "@taji/kit/ui/Corner";
 import Float, { grow } from "@taji/kit/ui/Float";
 import Sash from "@taji/kit/ui/Sash";
-import { atSplit, boxPx, clampAt, closePaneAct, focusedPaneOf, focusPane, followedChartOf, groupChartOf, keepPopupAct, layoutAct, LINES, moveBox, movePane, POPUP_LEAST, popupBox, presetOf, rects, resizeAct, stackOf, tabWord, type Box, type Drop } from "./layout";
+import { atSplit, boxPx, clampAt, closePaneAct, focusedPaneOf, focusPane, keepPopupAct, layoutAct, LINES, moveBox, movePane, POPUP_LEAST, popupBox, presetOf, rects, resizeAct, stackOf, tabWord, type Box, type Drop } from "./layout";
 import type { DeskRow, Dir, LayoutNode, LayoutRow, Node, Rect, Tree } from "@taji/kit/shell/layout";
 import { pickLayout } from "./LayoutTabs";
 import { boxStyle, dragPane, drawDrop, pct } from "./dragPane";
 import Answers from "./Answers";
 import Gallery from "./Gallery";
-import Fault, { storedTable, tabled, useTabled } from "./Fault";
-import NotBuilt from "./NotBuilt";
 import PaneHead, { told } from "./PaneHead";
-import PaneState, { hidesBody } from "./PaneState";
+import { PaneUnder, propsOf } from "./PaneState";
 import { drawnAgentOf, publishSlot } from "../agent/place";
 
 /** Whether an ⌥-click on `target` is the Toggle maximize chart. */
@@ -131,7 +128,6 @@ export default function Canvas({
   }, [canvas]);
   // Under a page, a pane kind without `keep` renders nothing.
   const onScreen = usePaneShown();
-  useTabled();
   // After every render, so a split, a move, a tab, a page or the canvas's own resize (`box`) moves the slot with it.
   const agentPane = data ? drawnAgentOf(data) : null;
   useLayoutEffect(() => {
@@ -299,35 +295,7 @@ export default function Canvas({
         // Maximize shows the focused pane, so this one is focused before the toggle.
         const maximize = !isPopup && onMaximize ? () => void focus(paneId).then(() => onMaximize()) : null;
         // In front on the phone a chart is the one watched, as the focused chart is on the window.
-        const followed = compact && kind === "chart" ? paneId : followedChartOf(data, paneId);
-        const props = {
-          deskId,
-          chart: followed === null ? null : `desk/${deskId}/chart/${followed}`,
-          linked: groupChartOf(data, paneId) !== null,
-          place: `${deskId}/${paneId}`,
-          paneId,
-          props: record?.props,
-          active: paneId === active,
-          maximized: maximized && !isPopup,
-          onMaximize: maximize,
-        };
-        const built = !!builtNow?.has(paneId);
-        const fault = record?.state === "fault";
-        const stored = fault && tabled(deskId, paneId) ? storedTable(record) : null;
-        const table = stored && panes().find((pane) => pane.kind === "taji.table");
-        const body = !built || !one ? (
-          <NotBuilt kind={kind} sentence={record?.sentence} />
-        ) : stored && table ? (
-          <Reloadable key="taji.table">
-            <table.Body {...props} props={stored} />
-          </Reloadable>
-        ) : fault ? (
-          <Fault deskId={deskId} pane={record} word={tabWord(data, paneId)} here={paneId === active} />
-        ) : (
-          <Reloadable key={kind}>
-            <one.Body {...props} />
-          </Reloadable>
-        );
+        const props = propsOf(deskId, data, paneId, { active: paneId === active, maximized: maximized && !isPopup, onMaximize: maximize, watched: compact });
         // The bottom-row pane under the canvas's middle (a split there gives the right one) holds the agent's orb in its
         // foot (prompt.css), clear of the corners a two-up desk puts at the middle.
         const foot = !isPopup && shown && rect!.y + rect!.h === LINES && rect!.x * 2 <= LINES && (rect!.x + rect!.w) * 2 > LINES;
@@ -383,9 +351,7 @@ export default function Canvas({
                   linkable={!!one?.link}
                   tools={one?.Tools && <one.Tools {...props} />}
                 />}
-                <PaneState deskId={deskId} pane={record} kind={kind} bare={compact && !!one?.bare} stored={!!(stored && table)} here={paneId === active} />
-                {/* Keyed by `built`, so a body built in place is a fresh element and enters. */}
-                {hidesBody(record, kind, compact && !!one?.bare) ? null : one?.bare && built ? body : <div className="pane-body" key={String(built)}>{body}</div>}
+                <PaneUnder node={data} props={props} headless={compact} />
                 {isPopup && (
                   <Corner
                     eid="popup.resize"

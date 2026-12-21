@@ -18,7 +18,8 @@
 // or closed to the tray are OS notifications. Every sound cue is decided here (`cues.ts`) and played by the window's page, or, while the
 // window is closed, by a page that never shows; a second such page draws one pane at a phone's width for `ui/capture`
 // while the window is closed. On a Mac the page can tap the trackpad (`haptic.ts`). The Agent pops out
-// into a window of its own on the main page's chat (`agent.ts`), which closes with the main window. An installed
+// into a window of its own on the main page's chat (`agent.ts`), and a pane into a small always-on-top one (`monitor.ts`);
+// both close with the main window. An installed
 // plugin's framed half reaches no host from it: every contents carries WebRTC with no UDP, the page's session proxies
 // through the kernel, which refuses, and Chromium resolves no host name (`docs/architecture/security.md`). Started by the kernel
 // (`ui/window`) it is `--keyed` and reads the window key from its stdin, which each `ui/open` and `ui/sheet` carries. A packaged
@@ -36,6 +37,7 @@ import { NotListening, Unauthorized, stateDir, wire, wirePort, wireToken } from 
 import { formRows, granted, verdict } from "./allowed";
 import { baseline, missed, posts, watched, type Seen, type Watch } from "./alerts";
 import { chatAskOf, MIN_WIDTH, placed, type ChatAsk } from "./agent";
+import { MAX_OPEN, MIN_HEIGHT as MONITOR_HEIGHT, MIN_WIDTH as MONITOR_WIDTH, monitorAskOf, monitors, placed as monitorPlaced, type MonitorAsk } from "./monitor";
 import { latest, remint } from "./remint";
 import { cues } from "./cues";
 import { haptic } from "./haptic";
@@ -167,6 +169,8 @@ const setDocks = (at: "desk" | null) => {
 let docking = true;
 /** The main page's pending ask for the Agent window, returned once on `agent.asked`. */
 let agentAsk: ChatAsk | null = null;
+/** The panes popped out (`?view=monitor`), each in a window of its own. */
+const mini = monitors<BrowserWindow>();
 /** The page that plays cues while the window is closed: `?gate=sound`, never shown. */
 let sounder: BrowserWindow | null = null;
 /** The page that answers `ui/capture` while the window is closed: `?gate=capture`, never shown, one pane 390 px wide. */
@@ -457,6 +461,7 @@ function open() {
       agentWin.close();
       void taji.verb("agent", "stop", {}).catch(() => {});
     }
+    mini.closeAll();
     if (!tray) return app.quit();
     app.dock?.hide();
     sounding();
@@ -516,6 +521,57 @@ async function loadAgent(why?: string) {
 
 const keepAgentBounds = () =>
   agentWin ? taji.verb("ui/settings", "set", { key: "taji.agent.window", value: agentWin.getNormalBounds() }).then(() => {}, () => {}) : Promise.resolve();
+
+/** `ask`'s pane in a mini-monitor, at the kept bounds while they lie on a display; a second ask fronts it. Why not, when it is one too many. */
+async function openMonitor(ask: MonitorAsk): Promise<string | null> {
+  const read = await taji.read("ui/settings").catch(() => null);
+  if (!win) return null;
+  const kept = read?.status === 200 ? (read.body as Record<string, unknown>)["taji.monitor.window"] : null;
+  const home = screen.getDisplayMatching(win.getBounds()).workArea;
+  const one = mini.open(
+    ask,
+    () =>
+      new BrowserWindow({
+        ...monitorPlaced(kept, (r) => screen.getDisplayMatching(r).workArea, home),
+        minWidth: MONITOR_WIDTH,
+        minHeight: MONITOR_HEIGHT,
+        alwaysOnTop: true,
+        title: ask.title,
+        autoHideMenuBar: true,
+        backgroundColor: "#0f0f0f",
+        webPreferences: PAGE,
+      }),
+  );
+  if (!one) return `${MAX_OPEN} mini-monitors are open: close one first.`;
+  const { window: made, opened } = one;
+  if (!opened) {
+    front(made);
+    return null;
+  }
+  guard(made, made, (why) => void loadMonitor(ask, why));
+  made.on("page-title-updated", (e) => e.preventDefault());
+  made.on("close", () => void keepMonitorBounds(made));
+  void loadMonitor(ask);
+  return null;
+}
+
+/** One mint and load at a time: each `ui/open` kills the nonce before it. */
+const monitorTurn = inTurn(async (query) => {
+  const url = await pageUrl(flags.gl);
+  const pane = Number(new URLSearchParams(query).get("pane"));
+  await mini.get(pane)?.loadURL(`${url}&${query}`);
+});
+
+async function loadMonitor({ desk, pane }: MonitorAsk, why?: string) {
+  if (why && crashLoop()) {
+    mini.get(pane)?.loadURL(said(`This mini-monitor's page stopped: ${why}. Close this window.`));
+    return;
+  }
+  await monitorTurn(`view=monitor&desk=${encodeURIComponent(desk)}&pane=${pane}&top=${mini.get(pane)?.isAlwaysOnTop() ? 1 : 0}`).catch((err: Error) => mini.get(pane)?.loadURL(said(err.message)));
+}
+
+const keepMonitorBounds = (made: BrowserWindow) =>
+  taji.verb("ui/settings", "set", { key: "taji.monitor.window", value: made.getNormalBounds() }).then(() => {}, () => {});
 
 /** The kernel, booted if nothing answers, and this process listening to it. */
 async function reach() {
@@ -626,8 +682,8 @@ async function quitTaji(stopExits: boolean): Promise<string[] | null> {
     kernelGone = true;
     app.quit();
   };
-  // The Agent window's bounds before the kernel goes: its own close comes after.
-  await keepAgentBounds();
+  // The Agent window's and the mini-monitors' bounds before the kernel goes: their own close comes after.
+  await Promise.all([keepAgentBounds(), ...mini.list().map(({ pane }) => keepMonitorBounds(mini.get(pane)!))]);
   const answer = await taji.verb("ui", "quit", stopExits ? { stop_exits: true } : {}).catch(() => null);
   const refused = answer && heldRefusal(answer.status, answer.body);
   if (refused) {
@@ -784,7 +840,10 @@ async function stopped() {
   open();
   await remint({
     main: () => attach(),
-    agent: () => (agentWin ? loadAgent() : undefined),
+    agent: async () => {
+      if (agentWin) await loadAgent();
+      for (const one of mini.list()) await loadMonitor(one);
+    },
     sounder: resound,
     capturer: recapture,
     hear,
@@ -862,11 +921,14 @@ else proxied.then(() => {
           [view],
     ),
   );
-  // Only Taji's own pages ask, the main window's or the Agent's: the sound page plays, and asks nothing; the capture page asks
+  // Only Taji's own pages ask, the main window's, the Agent's or a mini-monitor's: the sound page plays, and asks nothing; the capture page asks
   // only its own PNG.
   const from = (w: BrowserWindow | null, e: Electron.IpcMainInvokeEvent) => w !== null && e.sender === w.webContents && !!e.senderFrame?.url.startsWith(APP);
   const main = (e: Electron.IpcMainInvokeEvent) => from(win, e);
   const ours = (e: Electron.IpcMainInvokeEvent) => main(e) || from(agentWin, e);
+  /** A mini-monitor's page, which acts on its own pane alone. */
+  const monitor = (e: Electron.IpcMainInvokeEvent, pane: unknown) => from(mini.get(pane), e);
+  const monitorOf = (e: Electron.IpcMainInvokeEvent) => mini.list().find(({ pane }) => monitor(e, pane));
   // The sheet's own contents on its own path: it says it has drawn, asks its close, the Agent out and the window forward, nothing else.
   const theSheet = (e: Electron.IpcMainInvokeEvent) => !!sheet?.holds(e.sender) && !!e.senderFrame?.url.startsWith(`${APP}sheet/`);
   ipcMain.handle("cue.refused", (e) => void (ours(e) && cue.refused()));
@@ -892,6 +954,11 @@ else proxied.then(() => {
     docking = dock === true;
     agentWin.close();
   });
+  ipcMain.handle("monitor.open", (e, value: unknown) => {
+    const ask = main(e) ? monitorAskOf(value) : null;
+    return ask ? openMonitor(ask) : null;
+  });
+  ipcMain.handle("monitor.setOnTop", (e, pane: unknown, onTop: unknown) => void (monitor(e, pane) && mini.setOnTop(pane, onTop)));
   // The page opens and places the sheet; either closes it, the welcome only itself (`sheet.ts`). Nothing the sheet does
   // reaches the page but its close and the Agent's pop-out.
   ipcMain.handle("sheet.open", async (e, value) => {
@@ -911,12 +978,14 @@ else proxied.then(() => {
   ipcMain.handle("quit", (e, stopExits: unknown) => (main(e) ? quitTaji(stopExits === true) : null));
   ipcMain.handle("recover", (e) => {
     const why = "the page threw while drawing";
-    if (main(e)) void recover(why);
-    else if (from(agentWin, e)) void loadAgent(why);
+    if (main(e)) return void recover(why);
+    if (from(agentWin, e)) return void loadAgent(why);
+    const one = monitorOf(e);
+    if (one) void loadMonitor(one, why);
   });
-  // The page's hung plugin: its frames process killed, never the page's own.
+  // The page's or a mini-monitor's hung plugin: its frames process killed, never the page's own.
   ipcMain.handle("frames.stop", (e, plugin: unknown) =>
-    main(e)
+    main(e) || monitorOf(e)
       ? stopFrames(
           e.sender.mainFrame.framesInSubtree.filter((f) => !f.detached),
           e.sender.mainFrame.osProcessId,

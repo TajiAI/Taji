@@ -1,0 +1,5 @@
+/* A mini-monitor (Monitor.tsx): its one pane fills the window under the thin head. */
+.monitor{position:fixed;inset:0;margin:0}
+.monitor>.pane{height:100%}
+.monitor .pane-head>.ph-x{margin-left:auto}
+.ph-x[aria-pressed="true"]{color:var(--ink)}
