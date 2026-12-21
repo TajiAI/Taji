@@ -21,8 +21,9 @@
 //! `bonfire` search body received within 10 s, else types its query into the search of the chart no live hold rides,
 //! chart 1 if none, once on the same budget and gap, never a pick, and Escapes once the body is read. An asset insights
 //! ask ([`Shared::snapshot_body`]) answers from a body loaded within 5 minutes, else waits for a ready tick with no chart steer and steers that widget once, on the same
-//! budget and gap, never a steer-back. A dialog still open a tick after one Escape shows the window once and
-//! waits for Reopen; a window moved off its parked place is parked again. Each ready tick also places the held trades
+//! budget and gap, never a steer-back. A dialog still open a tick after one Escape (one a build or a steer meets, a
+//! moment after) shows the window once and waits for Reopen, a window closed meanwhile too; a window moved off its
+//! parked place is parked again. Each ready tick also places the held trades
 //! and quote symbols on Taji's lists ([`Rows`]), then, after the charts' choice, the futures past chart 1's main on
 //! Taji's futures list: what the page draws is served, what it cannot is refused, and the health note says why. The option chain's target ([`ChainView`]) is the first live chain hold's underlying and expiry,
 //! else the first statistics hold's underlying on its nearest expiry, equities alone, kept while a hold needs it; it is
@@ -114,6 +115,10 @@ const INTERVAL_CONFIRM: Duration = Duration::from_secs(10);
 /// Legend's built-in order-book indicator.
 const LEVEL_TWO: &str = "Level 2";
 const NO_LEVEL_TWO: &str = "Legend's chart has no Level 2";
+/// A page step's [`Miss::Dialog`] as drift, which [`page`] escapes once.
+const DIALOG: &str = "a dialog opened";
+/// An Escape closes a dialog within this.
+const ESCAPED: Duration = Duration::from_secs(1);
 /// No md frame this long while ready reloads the page once; this much more is not ready.
 const SILENCE: Duration = Duration::from_secs(120);
 const SILENCE_AFTER_RELOAD: Duration = Duration::from_secs(60);
@@ -246,9 +251,9 @@ impl From<Miss> for Health {
         match m {
             Miss::NotThere(legend::VISIBLE) => Health::Hidden,
             Miss::NotThere(what) => Health::Drift(format!("expected {what}")),
-            Miss::Covered => Health::Drift("a control was covered".into()),
+            Miss::Covered(name) => Health::Drift(format!("{name} was covered")),
             Miss::Zoomed => Health::Drift("the page is zoomed".into()),
-            Miss::Dialog => Health::Drift("a dialog opened".into()),
+            Miss::Dialog => Health::Drift(DIALOG.into()),
             Miss::Refused => Health::Drift("a control was off Taji's list".into()),
             Miss::Cdp(e) => e.into(),
         }
@@ -350,6 +355,9 @@ struct SearchAsk {
 
 impl Shared {
     pub(crate) fn new(sidecar: Sidecar, dir: PathBuf) -> Self {
+        if let Some(port) = stored_port(&dir) {
+            sidecar.bar_port(port);
+        }
         let (orders, inbox) = mpsc::unbounded_channel();
         Self {
             sidecar,
@@ -717,6 +725,8 @@ impl Shared {
     /// The helper started on the profile and the install's port, counted until it exits, or the supervisor's words.
     async fn launch(&self) -> Result<(Run, Helper), String> {
         let port = port(&self.dir).map_err(|e| e.to_string())?;
+        // Chrome's DevTools answers any local caller: no process plugin's proxy may reach it.
+        self.sidecar.bar_port(port);
         let profile = self.dir.join("profile").to_string_lossy().into_owned();
         let run =
             (self.sidecar.start([profile, port.to_string()]).await).map_err(
@@ -779,13 +789,8 @@ impl Drop for Held {
 
 /// The install's DevTools port: the stored one while `127.0.0.1` can bind it, else a new random one, stored.
 fn port(dir: &Path) -> std::io::Result<u16> {
-    let path = dir.join("port");
     let free = |port: u16| std::net::TcpListener::bind(("127.0.0.1", port)).is_ok();
-    if let Some(port) = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| text.trim().parse::<u16>().ok())
-        .filter(|port| PORTS.contains(port) && free(*port))
-    {
+    if let Some(port) = stored_port(dir).filter(|port| free(*port)) {
         return Ok(port);
     }
     let span = u128::from(PORTS.end - PORTS.start);
@@ -800,8 +805,16 @@ fn port(dir: &Path) -> std::io::Result<u16> {
         .find(|p| free(*p))
         .unwrap_or_else(pick);
     std::fs::create_dir_all(dir)?;
-    std::fs::write(&path, format!("{port}\n"))?;
+    std::fs::write(dir.join("port"), format!("{port}\n"))?;
     Ok(port)
+}
+
+/// The install's stored DevTools port, where it is one of [`PORTS`].
+fn stored_port(dir: &Path) -> Option<u16> {
+    std::fs::read_to_string(dir.join("port"))
+        .ok()
+        .and_then(|text| text.trim().parse::<u16>().ok())
+        .filter(|port| PORTS.contains(port))
 }
 
 /// The launch's line for its Chrome and Legend `build`, with the pair kept in `<dir>/seen` where either changed;
@@ -832,26 +845,52 @@ fn stored_layout(dir: &Path) -> Option<String> {
     .then(|| id.to_string())
 }
 
-/// `id` kept as Taji's layout.
+/// `id` kept as Taji's layout, any build's record gone.
 fn keep_layout(dir: &Path, id: &str) -> Result<(), Health> {
     std::fs::create_dir_all(dir)
         .and_then(|()| std::fs::write(dir.join("layout"), format!("{id}\n")))
-        .map_err(|e| Health::Drift(format!("Taji could not keep its layout: {e}")))
+        .map_err(|e| Health::Drift(format!("Taji could not keep its layout: {e}")))?;
+    end_build(dir);
+    Ok(())
 }
 
+fn end_build(dir: &Path) {
+    match std::fs::remove_file(dir.join(BUILDING)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            log::warn!("robinhood: the layout build's record was not removed: {e}");
+        }
+        _ => {}
+    }
+}
+
+/// Before a build, the ids of the account's `layouts`, kept in `<dir>/building` until a layout's id is.
+const BUILDING: &str = "building";
+
 /// Taji's layout among the account's: the kept id, whatever the layout is named now, else the account's layout named
-/// [`TAJI`], adopted and its id kept; `None` where neither is listed, so it is built.
+/// [`TAJI`], else one Legend named untitled that a build cut off before keeping its id made (not listed before that
+/// build), each adopted and its id kept; `None` where none is listed, so it is built.
 fn taji_layout(dir: &Path, layouts: &[Layout]) -> Result<Option<Layout>, Health> {
     let kept = stored_layout(dir);
     if let Some(layout) = layouts.iter().find(|l| kept.as_ref() == Some(&l.id)) {
         return Ok(Some(layout.clone()));
     }
-    let Some(named) = layouts.iter().find(|l| l.name == TAJI) else {
+    let before = std::fs::read_to_string(dir.join(BUILDING)).ok();
+    let made = |l: &&Layout| {
+        before.as_deref().is_some_and(|before| {
+            l.name.starts_with(UNTITLED) && !before.lines().any(|id| id == l.id)
+        })
+    };
+    let Some(found) =
+        (layouts.iter().find(|l| l.name == TAJI)).or_else(|| layouts.iter().find(made))
+    else {
         return Ok(None);
     };
-    keep_layout(dir, &named.id)?;
-    log::info!("robinhood: the account's layout named {TAJI} is Taji's");
-    Ok(Some(named.clone()))
+    keep_layout(dir, &found.id)?;
+    log::info!(
+        "robinhood: the account's layout named {} is Taji's",
+        found.name
+    );
+    Ok(Some(found.clone()))
 }
 
 /// The `widget_type`s the layout build counts.
@@ -861,6 +900,8 @@ const SNAPSHOT: &str = "SNAPSHOT";
 
 /// Taji's layout's name, which one found by its id under another is renamed to.
 const TAJI: &str = "Taji";
+/// The head of the name Legend gives a layout started from scratch (`Untitled layout 2`).
+const UNTITLED: &str = "Untitled layout";
 
 /// One of the account's Legend layouts as `get_legend_layouts` lists it: `data.layouts[]` (`layout_id`, `name`,
 /// `widgets[]` of `widget_id` and `widget_type`). It does not say which is in front.
@@ -1321,10 +1362,14 @@ pub(crate) async fn run(shared: Arc<Shared>) {
                 tries = 0;
             }
             shared.set(health.clone());
-            let closed = matches!(health, Health::Closed(_));
+            // Closed while it waits for the person, it stays closed until Reopen.
+            let watch = !matches!(
+                health,
+                Health::Closed(_) | Health::NeedsYou | Health::SteeredBack
+            );
             tokio::select! {
                 () = rest(&shared, &health, &mut tries) => {}
-                () = life.lost(), if !closed => {
+                () = life.lost(), if watch => {
                     shared.set(Health::Closed(None));
                     rest(&shared, &Health::Closed(None), &mut tries).await;
                 }
@@ -1745,14 +1790,15 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                         stream.forget(&symbols);
                     }
                 }
-                Out::Ticks(rows) if shared.ready() => {
+                // Folded before ready too: a book's snapshot and a quiet symbol's stated rows come once.
+                Out::Ticks(rows) => {
                     if let Some(stream) = shared.stream() {
-                        stream.deliver_ticks(rows);
+                        stream.feed_ticks(rows, shared.ready());
                     }
                 }
-                Out::Book(rows) if shared.ready() => {
+                Out::Book(rows) => {
                     if let Some(stream) = shared.stream() {
-                        stream.deliver_book(&rows);
+                        stream.feed_book(&rows, shared.ready());
                     }
                 }
                 Out::Added { symbol, period } => {
@@ -1791,7 +1837,6 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                         }
                     });
                 }
-                Out::Ticks(_) | Out::Book(_) => {}
             }
         }
     }
@@ -1814,10 +1859,39 @@ async fn page(
             Err(health) => health,
         }
     };
-    tokio::select! {
+    let health = tokio::select! {
         health = flow => health,
+        () = life.lost() => return Health::Closed(None),
+    };
+    if health != Health::Drift(DIALOG.into()) {
+        return health;
+    }
+    let shown = async {
+        let ids = locked(&life.page).clone().ok_or(Health::Closed(None))?;
+        escaped(life, &ids).await
+    };
+    tokio::select! {
+        shown = shown => shown.err().unwrap_or(health),
         () = life.lost() => Health::Closed(None),
     }
+}
+
+/// A dialog a page step met, escaped once: one still open a moment later shows the window and needs the person.
+async fn escaped(life: &Life, ids: &Ids) -> Result<(), Health> {
+    let p = Page {
+        cdp: &life.cdp,
+        session: &ids.session,
+    };
+    p.escape().await?;
+    sleep(ESCAPED).await;
+    if !p.nodes().await?.iter().any(legend::is_dialog) {
+        return Ok(());
+    }
+    life.bounds(ids, SHOWN).await?;
+    let session = Some(ids.session.as_str());
+    life.call(Method::PageBringToFront, json!({}), session)
+        .await?;
+    Err(Health::NeedsYou)
 }
 
 async fn flow(
@@ -1892,7 +1966,7 @@ async fn flow(
             }
             (layout.id, Some(layout.name))
         }
-        None => (build(shared, life, &ids, &p).await?, None),
+        None => (build(shared, life, &ids, &p, &layouts).await?, None),
     };
 
     // The chart, unless Taji's layout already shows one; its interval is set through the MCP once ready.
@@ -2078,20 +2152,8 @@ async fn flow(
         if let Some(stream) = &stream {
             let mut shown = lists::NAMES.map(|list| legend::shows_list(&nodes, list));
             let subs = locked(&life.tap).subscribed();
-            stream.serve_books(
-                (subs.since.keys())
-                    .filter(|(kind, _)| *kind == Kind::Order)
-                    .map(|(_, symbol)| symbol.clone())
-                    .collect(),
-            );
-            stream.keep_stated(
-                &(subs.since.keys())
-                    .filter(|(kind, _)| {
-                        matches!(kind, Kind::Summary | Kind::Underlying | Kind::Series)
-                    })
-                    .map(|(_, symbol)| tap::keyed(symbol).to_string())
-                    .collect(),
-            );
+            stream.serve_books(ordered(&subs));
+            stream.keep_stated(&stated(&subs));
             let session = locked(&shared.mcp).upgrade();
             if let Some(s) = &session
                 && blocked.is_none()
@@ -2129,6 +2191,10 @@ async fn flow(
                 front_contract: button.clone().filter(|b| dated(b)),
                 ..stream.chart_holds()
             };
+            let carried = locked(&life.tap).carried();
+            for i in 0..charts.len() {
+                charts.adopt(i, legend::comparisons(&nodes, i, &carried), now);
+            }
             // Read off the page: a chart someone else switched is steered back like any other miss.
             step = charts.want(&holds, now, |i, main| {
                 let shown = buttons.get(i).is_some_and(|b| legend::shows(b, main));
@@ -2271,6 +2337,28 @@ async fn flow(
             }));
         }
     }
+}
+
+/// The symbols whose `Order` rows the page subscribes, keyed as the tap keys their rows.
+fn ordered(subs: &tap::Subscribed) -> BTreeSet<String> {
+    subscribed(subs, |kind| kind == Kind::Order)
+}
+
+/// The symbols whose statistics rows the page subscribes, keyed as the tap keys their rows.
+fn stated(subs: &tap::Subscribed) -> BTreeSet<String> {
+    subscribed(subs, |kind| {
+        matches!(
+            kind,
+            Kind::Summary | Kind::Underlying | Kind::Series | Kind::Configuration
+        )
+    })
+}
+
+fn subscribed(subs: &tap::Subscribed, of: impl Fn(Kind) -> bool) -> BTreeSet<String> {
+    (subs.since.keys())
+        .filter(|(kind, _)| of(*kind))
+        .map(|(_, symbol)| tap::keyed(symbol).to_string())
+        .collect()
 }
 
 /// One asset insights ask with the chart idle, answered: its body if fresh by now, else the widget steered to its
@@ -2858,15 +2946,23 @@ impl MakeList for Made<'_> {
             if self.rows.lists.kept()[slot].id.is_some() {
                 return true;
             }
+            let now = self.rows.now_ms();
+            if self.rows.live.capped(now) {
+                return false;
+            }
             match (self.rows.lists)
                 .write(self.session, &Write::Create { slot })
                 .await
             {
                 Ok(Applied::Created(id)) => {
-                    let now = self.rows.now_ms();
+                    self.rows.live.spent(now);
                     let members = &self.rows.lists.kept()[slot].members;
                     self.rows.live.created(slot, id, members, now);
                     true
+                }
+                Ok(Applied::Unlisted) => {
+                    self.rows.live.spent(now);
+                    false
                 }
                 Ok(Applied::Changed) => true,
                 Err(e) => {
@@ -2989,15 +3085,30 @@ async fn to_front(life: &Life, ids: &Ids, id: &str) -> Result<(), Health> {
     }
 }
 
-/// Taji's layout built from scratch, its id kept the moment the URL shows it.
-async fn build(shared: &Shared, life: &Life, ids: &Ids, p: &Page<'_>) -> Result<String, Health> {
+/// Taji's layout built from scratch, its id kept the moment the URL shows it; the account's `layouts` kept before,
+/// so a build cut off between the two is adopted, not built again toward the cap.
+async fn build(
+    shared: &Shared,
+    life: &Life,
+    ids: &Ids,
+    p: &Page<'_>,
+    layouts: &[Layout],
+) -> Result<String, Health> {
     let before = match at(&life.url(ids).await?) {
         At::Layout(id) => Some(id),
         _ => None,
     };
     life.visible().await?;
+    let listed: String = layouts.iter().map(|l| format!("{}\n", l.id)).collect();
+    std::fs::create_dir_all(&shared.dir)
+        .and_then(|()| std::fs::write(shared.dir.join(BUILDING), listed))
+        .map_err(|e| Health::Drift(format!("Taji could not keep its layout build: {e}")))?;
     p.begin_layout().await.map_err(|m| match m {
-        Miss::NotThere(legend::OPEN_PRESETS) => Health::LayoutCap,
+        Miss::NotThere(legend::OPEN_PRESETS) => {
+            // Nothing was built, so a layout the person opens next is not Taji's.
+            end_build(&shared.dir);
+            Health::LayoutCap
+        }
         m => m.into(),
     })?;
     let id = (life
@@ -3042,8 +3153,8 @@ fn off_interval(chart: usize, symbol: &str, interval: Interval) -> Health {
     ))
 }
 
-/// One steer of chart `chart` to `want`: whether Legend confirmed it within 6 s. No row listed, or no confirmation,
-/// is a miss; a deep add of `want` on another period than the chart's `interval`, where known, is drift.
+/// One steer of chart `chart` to `want`: whether Legend confirmed it within 6 s. No row listed, a covered control or no
+/// confirmation is a miss; a deep add of `want` on another period than the chart's `interval`, where known, is drift.
 async fn steer(
     life: &Life,
     p: &Page<'_>,
@@ -3055,7 +3166,7 @@ async fn steer(
     let steered = async {
         match p.steer(chart, want, || life.visible_now()).await {
             Ok(()) => {}
-            Err(Miss::NotThere(legend::ROW)) => return Ok(false),
+            Err(Miss::NotThere(legend::ROW) | Miss::Covered(_)) => return Ok(false),
             Err(m) => return Err(m.into()),
         }
         let end = Instant::now() + CONFIRM;
@@ -3080,8 +3191,9 @@ async fn steer(
     r
 }
 
-/// `symbol` added to chart `chart`'s comparisons: whether the tap saw its add at the chart's `interval` within 6 s.
-/// A control or row not there, or no add, is a miss; an add on another period than a known `interval` is drift.
+/// `symbol` added to chart `chart`'s comparisons: whether the tap saw its add at the chart's `interval`, or the chart
+/// lists it while the page streams it, within 6 s.
+/// A control or row not there or covered, or no add, is a miss; an add on another period than a known `interval` is drift.
 async fn compare(
     life: &Life,
     p: &Page<'_>,
@@ -3091,18 +3203,26 @@ async fn compare(
 ) -> Result<bool, Health> {
     *locked(&life.steering) = Some(Vec::new());
     let compared = async {
-        match p.compare(chart, symbol, || life.visible_now()).await {
-            Ok(()) => {}
-            Err(Miss::NotThere(what)) if what != legend::VISIBLE => return Ok(false),
-            Err(m) => return Err(m.into()),
+        if let Err(m) = p.compare(chart, symbol, || life.visible_now()).await {
+            return missed(chart, symbol, m);
         }
         let end = Instant::now() + CONFIRM;
         loop {
-            match added(life, chart, symbol, interval) {
-                Some(added) => return added.map(|()| true),
-                None if Instant::now() >= end => return Ok(false),
-                None => sleep(Duration::from_millis(500)).await,
+            if let Some(added) = added(life, chart, symbol, interval) {
+                return added.map(|()| true);
             }
+            // The page adds nothing for a symbol it still streams: another chart's, or one compared before.
+            let streams = BTreeSet::from([symbol.to_string()]);
+            if locked(&life.tap).carried().contains(symbol)
+                && !legend::comparisons(&p.nodes().await?, chart, &streams).is_empty()
+            {
+                return Ok(true);
+            }
+            if Instant::now() >= end {
+                log::info!("robinhood: chart {} never listed {symbol}", chart + 1);
+                return Ok(false);
+            }
+            sleep(Duration::from_millis(500)).await;
         }
     };
     let r = compared.await;
@@ -3110,13 +3230,24 @@ async fn compare(
     r
 }
 
-/// `symbol` removed from chart `chart`'s comparisons: whether its entry left the chart. A control not there is a
-/// miss.
+/// `symbol` removed from chart `chart`'s comparisons: whether its entry left the chart. A control not there
+/// or covered is a miss.
 async fn uncompare(p: &Page<'_>, chart: usize, symbol: &str) -> Result<bool, Health> {
     match p.uncompare(chart, symbol).await {
         Ok(()) => Ok(true),
-        Err(Miss::NotThere(what)) if what != legend::VISIBLE => Ok(false),
-        Err(m) => Err(m.into()),
+        Err(m) => missed(chart, symbol, m),
+    }
+}
+
+/// A comparison step's `m`: tried again, unless the page is hidden or the miss is no control's.
+fn missed(chart: usize, symbol: &str, m: Miss) -> Result<bool, Health> {
+    match m {
+        Miss::NotThere(legend::VISIBLE) => Err(Health::Hidden),
+        Miss::NotThere(_) | Miss::Covered(_) => {
+            log::info!("robinhood: chart {} missed {symbol}: {m:?}", chart + 1);
+            Ok(false)
+        }
+        m => Err(m.into()),
     }
 }
 
@@ -3302,8 +3433,12 @@ impl Rows {
         self.note(paused, now)
     }
 
-    /// The first slot whose list was not made (a refused login, a busy lane), made again at most once a minute.
+    /// The first slot whose list was not made (a refused login, a busy lane), made again at most once a minute while
+    /// the day's writes last.
     async fn make_missing(&mut self, s: &McpSession, now: u64) {
+        if self.live.capped(now) {
+            return;
+        }
         let Some(slot) = (0..2).find(|&slot| {
             self.lists.kept()[slot].id.is_none()
                 && *self.live.widget(slot) == Widget::Missing
@@ -3315,9 +3450,11 @@ impl Rows {
         self.make_after[slot] = now + READ_RETRY_MS;
         match self.lists.write(s, &Write::Create { slot }).await {
             Ok(Applied::Created(id)) => {
+                self.live.spent(now);
                 let members = &self.lists.kept()[slot].members;
                 self.live.created(slot, id, members, now);
             }
+            Ok(Applied::Unlisted) => self.live.spent(now),
             Ok(Applied::Changed) => {}
             Err(e) => log::info!("robinhood: {} was not made: {e:?}", lists::NAMES[slot]),
         }
@@ -4553,6 +4690,38 @@ pub(crate) mod tests {
         );
     }
 
+    /// The layout saves comparisons, so a run can start on a page that lists and streams one an earlier run added: its
+    /// hold rides it with no click. Adding it again brings no add from the page, which read as drift.
+    #[tokio::test(start_paused = true)]
+    async fn a_comparison_an_earlier_run_left_streams_with_no_click() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "/MESH27".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        *chrome.look.lock().unwrap() = Some(legend::tests::compared_page());
+        md_open(&chrome);
+        md_add(&chrome, "BTC/USD:CXBITS{=m,a=m}");
+        let stream = Arc::new(WindowStream::window(shared.end()));
+        shared.seat(&stream);
+        let mut held = Vec::new();
+        for text in ["continuous:@MES", "crypto:BTC/USD"] {
+            let item: Subject = text.parse().unwrap();
+            held.push(
+                (stream
+                    .subscribe_bars(&item, Timeframe::OneMinute, None)
+                    .await)
+                    .unwrap(),
+            );
+        }
+        for n in 5..12 {
+            poll(&chrome, n).await;
+        }
+        assert!(shared.ready(), "{:?}", shared.down());
+        assert_eq!(clicks(&chrome), 0);
+    }
+
     /// A future's statistics hold rides chart 1's main: once the main moves off its symbol, it lapses, refused first.
     #[tokio::test(start_paused = true)]
     async fn a_futures_statistics_hold_lapses_when_chart_1s_main_moves_off_it() {
@@ -5182,6 +5351,18 @@ pub(crate) mod tests {
         assert_eq!(access(), [Some(Access::Refused); 2], "closed");
     }
 
+    /// A control something covers is a miss, tried again, not drift that restarts the window.
+    #[tokio::test(start_paused = true)]
+    async fn a_covered_comparison_is_a_miss() {
+        let mut look = legend::tests::compared_page();
+        look.hit = Box::new(|_| 77);
+        let (cdp, _log) = legend::tests::rig(look).await;
+        assert_eq!(
+            uncompare(&legend::tests::page(&cdp), 0, "QQQ").await,
+            Ok(false)
+        );
+    }
+
     /// A continuous future's `instrument` row trades as the dated contract the chart's button shows, through no stated
     /// date, while the window is ready and holds it; before it holds it, another future, or the window off, refused.
     #[tokio::test(start_paused = true)]
@@ -5258,6 +5439,22 @@ pub(crate) mod tests {
             &["exchange"],
         );
         assert!(read(&es).await.is_err(), "another future");
+        // The hub asks Robinhood for the contract only where it can name it.
+        let held = |item: &str| {
+            let ask =
+                crate::source::tests::tick_ask(InstrumentClass::Future, DataProduct::Quotes, item);
+            let (tx, _rx) = taji_plugin::vendor::tick_channel(16);
+            crate::source::open_ticks(&source, &cx, &ask, tx).map(drop)
+        };
+        use taji_plugin::vendor::VendorError;
+        assert!(matches!(
+            held("continuous:@MES"),
+            Err(VendorError::NoContinuous(_))
+        ));
+        assert!(matches!(
+            held("continuous:@ES"),
+            Err(VendorError::NoSource(_))
+        ));
         shared.stop();
         assert!(read(&mes).await.is_err(), "the window off");
     }
@@ -6892,5 +7089,225 @@ pub(crate) mod tests {
                 "Taji's option chain did not switch to SPY".into()
             ))
         );
+    }
+
+    /// A launcher that records each port barred and each start, refusing every start.
+    #[derive(Default)]
+    struct Barring(Mutex<Vec<String>>);
+
+    impl Launch for Barring {
+        fn start(&self, _: &str, _: Vec<String>) -> BoxFuture<'static, Result<Run, Refused>> {
+            self.0.lock().unwrap().push("start".into());
+            Box::pin(async { Err(Refused::Off("off".into())) })
+        }
+
+        fn anew(&self, _: &str) {}
+
+        fn bar_port(&self, port: u16) {
+            self.0.lock().unwrap().push(format!("bar {port}"));
+        }
+    }
+
+    /// The install's DevTools port is barred from the plugins' proxies at boot where one is stored, and before each
+    /// start, as Chrome's DevTools answers any local caller.
+    #[tokio::test]
+    async fn the_devtools_port_is_barred_at_boot_and_before_each_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let free = PORTS
+            .clone()
+            .find(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
+            .unwrap();
+        std::fs::write(dir.path().join("port"), format!("{free}\n")).unwrap();
+        let launch = Arc::new(Barring::default());
+        let shared = Shared::new(Sidecar::new("window", launch.clone()), dir.path().into());
+        assert_eq!(*launch.0.lock().unwrap(), [format!("bar {free}")]);
+
+        assert!(shared.launch().await.is_err());
+        assert_eq!(
+            *launch.0.lock().unwrap(),
+            [format!("bar {free}"), format!("bar {free}"), "start".into()]
+        );
+
+        let fresh = tempfile::tempdir().unwrap();
+        let launch = Arc::new(Barring::default());
+        let shared = Shared::new(Sidecar::new("window", launch.clone()), fresh.path().into());
+        assert!(launch.0.lock().unwrap().is_empty(), "none stored");
+        assert!(shared.launch().await.is_err());
+        let picked = port(fresh.path()).unwrap();
+        assert_eq!(
+            *launch.0.lock().unwrap(),
+            [format!("bar {picked}"), "start".into()]
+        );
+    }
+
+    /// An `optstat` row and the underlying's other stated rows that come before ready are replayed to the first
+    /// statistics hold after it, as the page subscribes each.
+    #[test]
+    fn stated_rows_before_ready_are_kept_with_the_optstat_row() {
+        let stream = WindowStream::window(stream::tests::end());
+        let subs = tap::Subscribed {
+            since: [
+                (Kind::Underlying, "SPY"),
+                (Kind::Series, "SPY"),
+                (Kind::Summary, "SPY"),
+                (Kind::Configuration, "SPY{type=optstat}"),
+                (Kind::Order, "/MESH27:XCME"),
+            ]
+            .map(|(kind, symbol)| ((kind, symbol.to_string()), 0))
+            .into(),
+            last_row: Default::default(),
+        };
+        stream.lapse();
+        stream.feed_ticks(stream::tests::statistics_rows("SPY"), false);
+        stream.keep_stated(&stated(&subs));
+        stream.up();
+        let (_, first) = stream
+            .hold_statistics(&"equity:SPY".parse().unwrap())
+            .unwrap();
+        let Some(taji_plugin::vendor::TickEvent::Batch(batch)) = first else {
+            panic!("{first:?}");
+        };
+        assert_eq!(
+            batch.num_rows(),
+            27,
+            "the 7 measured words and optstat's 20"
+        );
+        assert_eq!(
+            ordered(&subs),
+            ["/MESH27".to_string()].into(),
+            "keyed as its rows are"
+        );
+    }
+
+    /// A list made but not read back still spends a write: the 200th of a day is the last, made after a miss or not.
+    #[tokio::test]
+    async fn a_list_made_but_not_listed_counts_toward_the_days_200_writes() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        for (tool, data) in [
+            ("get_watchlists", json!({"watchlists": []})),
+            ("create_watchlist", json!({})),
+        ] {
+            Mock::given(method("POST"))
+                .and(path("/mcp/trading"))
+                .and(body_partial_json(
+                    json!({"method": "tools/call", "params": {"name": tool}}),
+                ))
+                .respond_with(ResponseTemplate::new(200).set_body_json(
+                    json!({"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": {"data": data}}}),
+                ))
+                .mount(&server)
+                .await;
+        }
+        let s = crate::mcp::session::tests::session_primed(server.uri(), Duration::from_secs(5));
+        let dir = tempfile::tempdir().unwrap();
+        let mut rows = Rows::drawing(dir.path(), 2);
+        let other = Write::Add {
+            list: "list-1".into(),
+            items: Vec::new(),
+        };
+        for _ in 0..199 {
+            rows.live.acked(&other, true, 0);
+        }
+        rows.make_missing(&s, 0).await;
+        assert!(rows.live.capped(0), "the 200th");
+        rows.make_missing(&s, READ_RETRY_MS).await;
+        let made = (server.received_requests().await.unwrap().iter())
+            .filter_map(|r| serde_json::from_slice::<Value>(&r.body).ok())
+            .filter(|b| b["params"]["name"] == "create_watchlist")
+            .count();
+        assert_eq!(made, 1, "none past the cap");
+    }
+
+    /// A page whose tree holds a dialog alone, which Escape closes when `closes`.
+    fn a_dialog(closes: bool) -> legend::tests::Look {
+        legend::tests::Look::of(move |sent| {
+            let escaped = sent.iter().any(|m| m["params"]["key"] == "Escape");
+            match closes && escaped {
+                true => Vec::new(),
+                false => vec![legend::tests::node("dialog", "", 12)],
+            }
+        })
+    }
+
+    /// A dialog that opens while the layout is built is escaped once; one still open shows the window and waits for
+    /// Reopen, and one gone is drift, retried.
+    #[tokio::test(start_paused = true)]
+    async fn a_dialog_during_the_build_is_escaped_once_then_needs_you() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.look.lock().unwrap() = Some(a_dialog(false));
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        sleep(Duration::from_secs(10)).await;
+        let down = shared.down().unwrap();
+        assert_eq!(down.state, DownState::Stopped, "{down:?}");
+        assert_eq!(escapes(&chrome), 1);
+        assert_eq!(chrome.of("Page.bringToFront").len(), 1);
+        let set = chrome.of("Browser.setWindowBounds");
+        assert_eq!(set.last().map(|s| &s.0), Some(&bounds(SHOWN)));
+
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.look.lock().unwrap() = Some(a_dialog(true));
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        sleep(Duration::from_secs(4)).await;
+        let down = shared.down().unwrap();
+        assert_eq!(
+            (down.state, down.reason.as_str()),
+            (
+                DownState::Retrying,
+                "Robinhood Legend changed: a dialog opened"
+            )
+        );
+        assert_eq!(escapes(&chrome), 1);
+        assert!(chrome.of("Page.bringToFront").is_empty());
+    }
+
+    /// The person closing the window while it waits for them leaves it closed until Reopen, which starts it again.
+    #[tokio::test(start_paused = true)]
+    async fn a_window_closed_while_it_needs_you_waits_for_reopen() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.look.lock().unwrap() = Some(a_dialog(false));
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        sleep(Duration::from_secs(10)).await;
+        assert_eq!(shared.down().map(|d| d.state), Some(DownState::Stopped));
+        chrome.say(Say::Quit);
+        sleep(Duration::from_secs(600)).await;
+        assert_eq!(chrome.starts.load(Ordering::SeqCst), 1, "no restart");
+        assert_eq!(shared.down().map(|d| d.state), Some(DownState::Stopped));
+        shared.reopen();
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!(chrome.starts.load(Ordering::SeqCst), 2);
+    }
+
+    /// A build cut off after Legend made its layout, before its id was kept, leaves that layout to adopt: the one
+    /// Legend names untitled that the account did not list before the build.
+    #[test]
+    fn a_layout_made_by_a_cut_off_build_is_adopted() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = "1a2b3c4d-0000-4000-8000-000000000001";
+        let made = "1a2b3c4d-0000-4000-8000-000000000003";
+        let layout = |id: &str, name: &str| Layout {
+            id: id.into(),
+            name: name.into(),
+            widgets: Vec::new(),
+        };
+        let found = |layouts: &[Layout]| taji_layout(dir.path(), layouts).unwrap().map(|l| l.id);
+        let listed = [
+            layout(other, "Untitled layout"),
+            layout(made, "Untitled layout 2"),
+        ];
+        assert_eq!(found(&listed), None, "no build was cut off");
+
+        std::fs::write(dir.path().join("building"), format!("{other}\n")).unwrap();
+        assert_eq!(
+            found(&[layout(other, "Untitled layout"), layout(made, "spx")]),
+            None
+        );
+        assert_eq!(found(&listed).as_deref(), Some(made));
+        assert_eq!(stored_layout(dir.path()).as_deref(), Some(made), "kept");
+        assert!(!dir.path().join("building").exists());
     }
 }

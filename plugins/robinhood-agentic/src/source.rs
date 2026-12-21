@@ -202,9 +202,26 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
         DataProduct::Statistics,
         &[
             "iv",
+            "hv",
+            "iv_high_52w",
+            "iv_low_52w",
+            "hv_high_52w",
+            "hv_low_52w",
+            "iv_percentile",
             "fee_rate",
             "call_volume",
             "put_volume",
+            "put_call_volume",
+            "vwap",
+            "call_at_bid",
+            "call_at_mid",
+            "call_at_ask",
+            "put_at_bid",
+            "put_at_mid",
+            "put_at_ask",
+            "option_at_bid",
+            "option_at_mid",
+            "option_at_ask",
             "expiry_iv",
             "open",
             "high",
@@ -245,6 +262,9 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
             "open_interest",
             "bid_size",
             "ask_size",
+            "breakeven",
+            "p_be_iv",
+            "p_be_short_iv",
             "iv",
             "delta",
             "gamma",
@@ -1264,8 +1284,14 @@ fn poller(session: Arc<McpSession>) -> Arc<RhPoller> {
         resolve_option,
         Arc::new(|| crate::mcp::poll::live_bounds(taji_plugin::clock::now())),
         Arc::new(|| read::in_h24(taji_plugin::clock::now())),
-        Arc::new(|| read::in_session(taji_plugin::clock::now())),
+        Arc::new(|| in_option_session(taji_plugin::clock::now())),
     )
+}
+
+/// Index and ETF options trade 15 minutes past the equities close.
+fn in_option_session(ts: jiff::Timestamp) -> bool {
+    read::session_bounds(ts.as_second())
+        .is_some_and(|(open, close)| (open..=close + 15 * 60).contains(&ts.as_second()))
 }
 
 /// One product off the linked grant, as `{rows}`, that [`raw_read`] keeps no
@@ -1322,7 +1348,7 @@ pub async fn read(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Value, V
                 ask.product.wire()
             ))),
         };
-        rows.map_err(|e| VendorError::Vendor(e.to_string()))
+        rows.map_err(mcp_vendor_error)
     });
     let (mut rows, frames) = rows.await?;
     if ask.product == Earnings
@@ -1497,8 +1523,7 @@ async fn pair_details(
     let session = rh.session(cx).map_err(|e| e.to_string())?;
     let pair = cx
         .call(async {
-            (mcp::market::currency_pair(&session, &symbol).await)
-                .map_err(|e| VendorError::Vendor(e.to_string()))
+            (mcp::market::currency_pair(&session, &symbol).await).map_err(mcp_vendor_error)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -1902,9 +1927,19 @@ async fn raw(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Raw, VendorEr
                 ask.product.wire()
             ))),
         };
-        raw.map_err(|e| VendorError::Vendor(e.to_string()))
+        raw.map_err(mcp_vendor_error)
     })
     .await
+}
+
+/// An MCP refusal as the hub reads it: the throttle keeps its wait, a spent sign-in stays one, the rest is the vendor's words.
+pub(super) fn mcp_vendor_error(e: McpError) -> VendorError {
+    match e {
+        McpError::Auth(d) => VendorError::SignIn(d),
+        e => e
+            .rate_limited()
+            .map_or_else(|| VendorError::Vendor(e.to_string()), plugin::vendor_error),
+    }
 }
 
 /// `accession`'s sections, passed over (`NoSource`) where this provider does not serve the filing.
@@ -1918,7 +1953,7 @@ async fn sections(
         .await
         .map_err(|e| match e {
             mcp::filings::SectionsError::Unserved(said) => VendorError::NoSource(said),
-            mcp::filings::SectionsError::Venue(e) => VendorError::Vendor(e.to_string()),
+            mcp::filings::SectionsError::Venue(e) => mcp_vendor_error(e),
         })
 }
 
@@ -2063,8 +2098,7 @@ async fn forming_day(
     let session = rh.session(cx)?;
     let frame = cx
         .call(async {
-            (session.read(DataCall::EquityFundamentals(call)).await)
-                .map_err(|e| VendorError::Vendor(e.to_string()))
+            (session.read(DataCall::EquityFundamentals(call)).await).map_err(mcp_vendor_error)
         })
         .await?;
     Ok(day_of(&frame, open, cx.wall()))
@@ -2133,7 +2167,7 @@ async fn quote(
             mcp::market::point_quote(&session, class, symbol)
                 .await
                 .ok_or_else(|| VendorError::NoSource(format!("robinhood quotes no {symbol} here")))?
-                .map_err(|e| VendorError::Vendor(e.to_string()))
+                .map_err(mcp_vendor_error)
         })
         .await?
         .into_iter()
@@ -2154,7 +2188,7 @@ async fn quote_legs(
             .call(async {
                 mcp::market::option_quote(&session, &row.contract)
                     .await
-                    .map_err(|e| VendorError::Vendor(e.to_string()))
+                    .map_err(mcp_vendor_error)
             })
             .await?;
         let Some(q) = quoted.first() else {
@@ -2225,6 +2259,16 @@ fn open_window(
             ask.product.wire()
         ))
     })?;
+    if matches!(ask.asked, Subject::Continuous { .. })
+        && matches!(ask.product, DataProduct::Quotes | DataProduct::Trades)
+    {
+        // `NoContinuous` has the hub ask Robinhood alone for the contract, which it knows for chart 1's future only.
+        front_of(rh, Some(&ask.asked)).map_err(VendorError::NoSource)?;
+        return Err(VendorError::NoContinuous(format!(
+            "Robinhood Legend streams a dated contract, not {}",
+            ask.asked
+        )));
+    }
     let (mut rx, first) = match ask.product {
         DataProduct::Depth => window.hold_depth(&ask.asked).map(|rx| (rx, None)),
         DataProduct::Statistics => window.hold_statistics(&ask.asked),
@@ -2298,7 +2342,7 @@ fn ntv_scoped(event: TickEvent) -> TickEvent {
 /// otherwise, the same way. Trades, a future's quotes, a future's or a
 /// pair's book and live statistics are the window's ([`open_window`]); a live chain is
 /// [`live_chain::chain_live`]'s.
-fn open_ticks(
+pub(crate) fn open_ticks(
     rh: &RobinhoodAgentic,
     cx: &Cx,
     ask: &TickAsk,
@@ -2997,7 +3041,7 @@ pub(crate) mod tests {
         ));
     }
 
-    fn tick_ask(class: InstrumentClass, product: DataProduct, item: &str) -> TickAsk {
+    pub(crate) fn tick_ask(class: InstrumentClass, product: DataProduct, item: &str) -> TickAsk {
         TickAsk {
             class,
             product,
@@ -3020,6 +3064,55 @@ pub(crate) mod tests {
         let window = Arc::new(WindowStream::window(shared.end()));
         shared.seat(&window);
         (shared, window, dir)
+    }
+
+    /// A continuous future whose contract the window does not know passes to the next provider.
+    #[tokio::test]
+    async fn a_continuous_no_chart_shows_is_no_source() {
+        let (shared, _window, _dir) = seated_window();
+        let rh = RobinhoodAgentic::with_window(shared);
+        let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
+        for product in [DataProduct::Quotes, DataProduct::Trades] {
+            let ask = tick_ask(InstrumentClass::Future, product, "continuous:@MES");
+            let (tx, _rx) = plugin::tick_channel(16);
+            let held = open_ticks(&rh, &cx, &ask, tx);
+            assert!(
+                matches!(held, Err(VendorError::NoSource(_))),
+                "{product:?}: {held:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_mcp_refusal_keeps_its_throttle_and_its_sign_in() {
+        assert!(matches!(
+            mcp_vendor_error(McpError::RateLimited("slow".into())),
+            VendorError::RateLimited {
+                retry_after_ms: 5_000
+            }
+        ));
+        assert!(matches!(
+            mcp_vendor_error(McpError::Auth("expired".into())),
+            VendorError::SignIn(d) if d == "expired"
+        ));
+        assert!(matches!(
+            mcp_vendor_error(McpError::Vendor("no".into())),
+            VendorError::Vendor(d) if d == "vendor: no"
+        ));
+    }
+
+    #[test]
+    fn option_polls_run_until_a_quarter_past_the_close() {
+        let at = |s: &str| s.parse::<jiff::Timestamp>().unwrap();
+        // 2026-12-21 is a Monday, EST (UTC-5): 16:00 ET is 21:00Z.
+        assert!(in_option_session(at("2026-12-21T20:59:00Z")));
+        assert!(in_option_session(at("2026-12-21T21:05:00Z")));
+        assert!(in_option_session(at("2026-12-21T21:15:00Z")));
+        assert!(!in_option_session(at("2026-12-21T21:16:00Z")));
+        assert!(!in_option_session(at("2026-12-20T17:00:00Z")), "a Sunday");
+        // 2026-11-27, the day after Thanksgiving, closes at 13:00 ET (18:00Z).
+        assert!(in_option_session(at("2026-11-27T18:15:00Z")));
+        assert!(!in_option_session(at("2026-11-27T18:16:00Z")));
     }
 
     /// `symbol`'s `NTV` book, as the page's `Order` rows: one bid at `bid`, one ask, the snapshot whole.
@@ -4129,7 +4222,9 @@ pub(crate) mod tests {
         let quotes = decode_option_quotes(&json!({"results": [{"quote": {
             "instrument_id": "i-1", "updated_at": "2026-11-19T18:36:22Z",
             "bid_price": "4.10", "bid_size": 12, "ask_price": "4.25", "ask_size": 7,
-            "mark_price": "4.175", "implied_volatility": "0.1820", "delta": "-0.3100",
+            "mark_price": "4.175", "break_even_price": "495.825",
+            "chance_of_profit_long": "0.38", "chance_of_profit_short": "0.62",
+            "implied_volatility": "0.1820", "delta": "-0.3100",
             "gamma": "0.0100", "theta": "-0.0500", "vega": "0.2000", "rho": "-0.0400",
             "open_interest": 900, "volume": 30}}]}))
         .unwrap();

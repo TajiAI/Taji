@@ -10,7 +10,8 @@
 //! day; the second loss is `Drift`.
 //!
 //! Choices the algorithm leaves open: a day is a rolling 24 h; coalescing is no write within 10 s of the last; a write
-//! counts toward the day cap once acked; quotes take room newest ask first and evict only members no hold wants; room
+//! counts toward the day cap once acked, a list made but not read back and one made outside [`LiveSet::want`] too
+//! ([`LiveSet::spent`]); quotes take room newest ask first and evict only members no hold wants; room
 //! is a free row or an evictable member on a written list; a cap is restored by the first observe after a read-back
 //! or reload with the whole list served; a gone list's members are placed again like any unlisted symbol; a member
 //! kept from before a restart counts as added at the restart.
@@ -367,10 +368,7 @@ impl LiveSet {
         if !ok {
             return;
         }
-        while self.day.front().is_some_and(|t| now_ms >= t + DAY_MS) {
-            self.day.pop_front();
-        }
-        self.day.push_back(now_ms);
+        self.spent(now_ms);
         match w {
             Write::Create { slot } => self.lists[*slot].create = false,
             Write::Add { list, items } => {
@@ -389,6 +387,14 @@ impl LiveSet {
                 }
             }
         }
+    }
+
+    /// One write sent at `now_ms`, counted toward the day cap.
+    pub fn spent(&mut self, now_ms: u64) {
+        while self.day.front().is_some_and(|t| now_ms >= t + DAY_MS) {
+            self.day.pop_front();
+        }
+        self.day.push_back(now_ms);
     }
 
     /// The venue refused `w`: an add's items are never added to its list again, as if read back missing twice, and a

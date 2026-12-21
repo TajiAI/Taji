@@ -133,6 +133,18 @@ impl Chart {
         }
     }
 
+    /// Takes `symbol`, which the page already lists as a comparison: the layout saves them, so one outlives the run
+    /// that added it.
+    pub(crate) fn adopt(&mut self, symbol: String, now_ms: u64) {
+        if self.comparisons.len() < MAX_COMPARISONS && !self.carries(&symbol) {
+            self.comparisons.push(Comparison {
+                symbol,
+                added_ms: now_ms,
+                last_used_ms: now_ms,
+            });
+        }
+    }
+
     /// Whether `symbol` is its main or a comparison.
     pub(crate) fn carries(&self, symbol: &str) -> bool {
         self.main.as_deref() == Some(symbol) || self.comparisons.iter().any(|c| c.symbol == symbol)

@@ -235,7 +235,10 @@ word_enum! {
     /// `expiry_iv` one option expiration's IV, a fraction, its `ts_ref` the
     /// expiration's UTC midnight; `implied_move` the at-the-money straddle's
     /// mid over the spot, a fraction, off one chain snapshot, its `ts_ref` the
-    /// straddle's expiration's UTC midnight.
+    /// straddle's expiration's UTC midnight; `hv_high_52w` and `hv_low_52w`
+    /// fractions like `iv_high_52w`; the nine `*_at_*` words (`call`, `put`,
+    /// `option` at the bid, mid or ask) the share of that volume traded there,
+    /// 0 to 1.
     Stat {
         Open = "open", High = "high", Low = "low", Close = "close", Settlement = "settlement",
         OpenInterest = "open_interest", ClearedVolume = "cleared_volume",
@@ -247,7 +250,10 @@ word_enum! {
         CallOi = "call_oi", PutOi = "put_oi", PutCallVolume = "put_call_volume",
         PutCallOi = "put_call_oi", IvRank = "iv_rank", IvPercentile = "iv_percentile",
         IvHigh52w = "iv_high_52w", IvLow52w = "iv_low_52w", ExpiryIv = "expiry_iv",
-        ImpliedMove = "implied_move",
+        ImpliedMove = "implied_move", HvHigh52w = "hv_high_52w", HvLow52w = "hv_low_52w",
+        CallAtBid = "call_at_bid", CallAtMid = "call_at_mid", CallAtAsk = "call_at_ask",
+        PutAtBid = "put_at_bid", PutAtMid = "put_at_mid", PutAtAsk = "put_at_ask",
+        OptionAtBid = "option_at_bid", OptionAtMid = "option_at_mid", OptionAtAsk = "option_at_ask",
     }
 }
 
@@ -2169,7 +2175,7 @@ mod tests {
         for l in Line::ALL {
             assert_eq!(Line::of_word(l.word()), Some(*l));
         }
-        assert_eq!((Caev::ALL.len(), Stat::ALL.len()), (13, 34));
+        assert_eq!((Caev::ALL.len(), Stat::ALL.len()), (13, 45));
         assert_eq!(Line::of_word("nonsense"), None);
     }
 
