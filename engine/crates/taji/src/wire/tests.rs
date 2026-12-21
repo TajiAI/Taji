@@ -1114,13 +1114,6 @@ fn heavy_a_drafts_answer_opens_closes_and_keeps_through_the_connection() {
     let home = rig.state().join("plugins/mine");
     assert!(home.exists());
 
-    let close = format!("/verb/desk/{desk}/layout/close_pane");
-    let (status, body) = post(addr, &close, r#"{"pane_id": 7}"#);
-    assert_eq!(status, 200, "{body}");
-    assert!(!home.exists(), "its dismiss leaves nothing");
-    assert!(rig.registry.ui("mine").is_none());
-
-    assert_eq!(post(addr, "/verb/plugins/mine/provisional", &draft).0, 200);
     let keep = format!("/verb/desk/{desk}/layout/keep");
     let (status, body) = post(addr, &keep, r#"{"pane": 7}"#);
     assert_eq!(
@@ -10944,7 +10937,9 @@ fn the_layout_read_says_an_answer_over_a_throwing_written_product_is_fault() {
     let desk = stack.active_id().expect("a Desk");
     let table = taji_pane_layout::PaneKindRecord::Plugin("taji.table".into());
     let mut add = |props: Value| {
-        (stack.answer_add(desk, table.clone(), props, None, None, 1)).expect("an answer")
+        (stack.answer_add(desk, table.clone(), props, None, None, 1))
+            .expect("an answer")
+            .0
     };
     let mine = add(json!({"source": {"product": "mine.levels"}, "title": "My levels"}));
     let other = add(json!({"source": {"product": "taji.sessions"}, "title": "Gaps"}));

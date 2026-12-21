@@ -2,14 +2,14 @@
 //! step an in-process ask of the app as the request's scope: a draft posted
 //! with `desk` opened there as an answer; `layout/keep` on its answer sent
 //! as a write of its files first, checked in full, the keep refused with
-//! the write's refusal; `layout/close_pane` on it followed by its dismiss.
+//! the write's refusal.
 
 use serde_json::{Value, json};
 
 use super::{Reply, Request, in_process};
 use crate::plugin::Registry;
 
-/// `request` answered here where it is one of the three asks above; `None`
+/// `request` answered here where it is one of the two asks above; `None`
 /// for any other, which goes on as asked (a keep its write passed among them).
 pub(super) fn route(
     request: &Request,
@@ -55,26 +55,17 @@ pub(super) fn route(
             out["pane_ids"] = parsed(&opened)["pane_ids"].clone();
             Some(Reply::of(200, &out))
         }
-        ["desk", desk, "layout", verb @ ("keep" | "close_pane")]
-            if crate::written::provisional::floats(plugins) =>
-        {
-            let pane = body.get(if verb == "keep" { "pane" } else { "pane_id" })?;
+        ["desk", desk, "layout", "keep"] if crate::written::provisional::floats(plugins) => {
+            let pane = body.get("pane")?;
             let layout = ask("GET", format!("/read/desk/{desk}/layout"), Value::Null);
             let answers = parsed(&layout)["answers"].as_array().cloned()?;
             let kind = (answers.iter()).find(|a| &a["pane_id"] == pane)?["kind"].clone();
             let id = kind.as_str()?.split_once('.')?.0.to_string();
             let files = crate::written::provisional::files(plugins, &id)?;
-            if verb == "keep" {
-                let note = "Kept from its draft";
-                let write = json!({ "base": null, "files": files, "note": note, "from": null });
-                let written = ask("POST", format!("/verb/plugins/{id}/write"), write);
-                return (written.status != 200).then_some(written);
-            }
-            let closed = answer(forwarded(request)).settled();
-            if (200..300).contains(&closed.status) {
-                ask("POST", format!("/verb/plugins/{id}/dismiss"), json!({}));
-            }
-            Some(closed)
+            let note = "Kept from its draft";
+            let write = json!({ "base": null, "files": files, "note": note, "from": null });
+            let written = ask("POST", format!("/verb/plugins/{id}/write"), write);
+            (written.status != 200).then_some(written)
         }
         _ => None,
     }

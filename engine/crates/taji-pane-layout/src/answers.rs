@@ -99,7 +99,7 @@ impl Desk {
 
 impl Desks {
     /// Open an answer on desk `desk` under a minted id, shown; with [`HELD`]
-    /// held, the least recently focused ends first.
+    /// held, the least recently focused ends first and is answered beside it.
     ///
     /// # Errors
     /// [`PaneLayoutError::NoActivePane`] for a desk not held.
@@ -111,13 +111,12 @@ impl Desks {
         chat: Option<String>,
         lease: Option<Lease>,
         now: i64,
-    ) -> Result<u32, PaneLayoutError> {
+    ) -> Result<(u32, Option<Answer>), PaneLayoutError> {
         let (desk, next) = self.desk_and_counter(desk)?;
-        if desk.answers.len() >= HELD
-            && let Some(at) = (0..desk.answers.len()).min_by_key(|&i| desk.answers[i].focused())
-        {
-            desk.answers.remove(at);
-        }
+        let ended = (desk.answers.len() >= HELD)
+            .then(|| (0..desk.answers.len()).min_by_key(|&i| desk.answers[i].focused()))
+            .flatten()
+            .map(|at| desk.answers.remove(at));
         let pane_id = mint(next);
         let focus_seq = next_focus(&desk.answers);
         desk.answers.push(Answer {
@@ -130,7 +129,7 @@ impl Desks {
             focus_seq,
             lease,
         });
-        Ok(pane_id)
+        Ok((pane_id, ended))
     }
 
     /// Dock answer `pane` on desk `desk` as a [`KindPane`] under its own id,
@@ -206,6 +205,7 @@ mod tests {
         desks
             .answer_add(desk, CARD(), json!({"study": "s1"}), None, None, now)
             .expect("the desk is held")
+            .0
     }
 
     fn desk(desks: &Desks, id: DeskId) -> &Desk {

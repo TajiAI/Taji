@@ -6,7 +6,8 @@
 //! lock resolved and laid first. It is seated with no record: nothing in
 //! `plugins.json`, no version. Its directory is the kernel's scratch, so a
 //! boot removes what a crash left. It floats until one of two ends:
-//! `plugins/<id>/dismiss` unseats it and removes its directory, and a write
+//! `plugins/<id>/dismiss`, or the last answer showing it ending however it does
+//! (`App::answers_ended`), unseats it and removes its directory, and a write
 //! of `<id>` (what `layout/keep` on its answer sends) checks its files in
 //! full, stores `@1`, and seats it in the provisional's place, which is then
 //! removed.
@@ -56,15 +57,16 @@ pub struct TsxPane {
 }
 
 impl TsxPane {
-    /// The files a write of `id` would send for it.
-    fn files(&self, id: &str) -> Vec<File> {
+    /// The files a write of `id` would send for it, its manifest's `version` as given.
+    fn files(&self, id: &str, version: &str) -> Vec<File> {
         let quoted = |s: &str| serde_json::to_string(s).expect("a string serializes");
         let title = self.title.as_deref().unwrap_or(id);
         let reads: Vec<String> = self.reads.iter().map(|r| quoted(r)).collect();
         let manifest = format!(
-            "id = {}\nname = {}\nversion = \"0.1.0\"\ntaji = {}\n\n[grants]\nreads = [{}]\n\n[[ui.panes]]\nkind = {}\nlabel = {}\n",
+            "id = {}\nname = {}\nversion = {}\ntaji = {}\n\n[grants]\nreads = [{}]\n\n[[ui.panes]]\nkind = {}\nlabel = {}\n",
             quoted(id),
             quoted(title),
+            quoted(version),
             quoted(&range()),
             reads.join(", "),
             quoted(&format!("{id}.{PANE}")),
@@ -122,6 +124,26 @@ pub fn dir(registry: &Registry, id: &str) -> Option<PathBuf> {
     let (code, _) = registry.ui(id)?;
     let name = code.file_name()?.to_str()?;
     name.starts_with("check-").then_some(code)
+}
+
+/// The version a draft of `id` takes: `0.1.0`, or one past the draft it
+/// replaces, which is what moves the plugin's row and so has the window seat
+/// the new bundle in the frame already open.
+fn version(registry: &Registry, id: &str) -> String {
+    let last = dir(registry, id)
+        .and_then(|_| registry.ui(id))
+        .and_then(|(_, m)| m.version.rsplit('.').next()?.parse::<u32>().ok());
+    format!("0.1.{}", last.map_or(0, |n| n + 1))
+}
+
+/// Whether the pane kind `word` was a draft's of an earlier run: a `<id>.pane`
+/// whose `<id>` no plugin of this one has.
+#[must_use]
+pub fn lost(registry: &Registry, installed: &Installed, word: &str) -> bool {
+    word.split_once('.').is_some_and(|(id, pane)| {
+        let listed = || crate::install::listing(registry, installed);
+        pane == PANE && !listed().0.iter().any(|row| row.id == id)
+    })
 }
 
 /// Whether any provisional plugin floats in `registry`.
@@ -205,10 +227,10 @@ impl Installed {
     /// `network`; 500 `checker`; 409 `claim` where the registry refused its seat.
     pub async fn provisional(&self, id: &str, ask: TsxPane) -> Result<ProvisionalPane, Reply> {
         let laid = !ask.packages.is_empty();
-        let (files, m) = self.parsed(id, ask.files(id))?;
         let Some(_busy) = self.try_busy(id) else {
             return Err(busy(id));
         };
+        let (files, m) = self.parsed(id, ask.files(id, &version(&self.registry, id)))?;
         self.writable(id)?;
         if self.written(id).is_some() {
             return Err(Reply::refusal(
@@ -345,6 +367,11 @@ pub(crate) mod heavy_tests {
         let again = left(&rig);
         assert_eq!(again.len(), 1, "{again:?}");
         assert_ne!(first, again, "a draft takes the last one's place");
+        let (_, redrawn) = rig.registry.ui("mine").expect("seated");
+        assert_ne!(
+            m.version, redrawn.version,
+            "the row the window seats by moves"
+        );
 
         rig.installed.dismiss("mine").expect("dismissed");
         assert!(rig.registry.ui("mine").is_none());

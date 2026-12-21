@@ -4138,7 +4138,12 @@ impl App {
             .and_then(|desk| desk.layout.as_grid())
             .map(|grid| grid.panes_iter().map(|(id, _)| id).collect::<Vec<_>>())
             .unwrap_or_default();
+        let answers = (self.desks.all().iter())
+            .find(|desk| desk.id == id)
+            .map(|desk| desk.answers.clone())
+            .unwrap_or_default();
         self.desks.remove(id)?;
+        self.answers_ended(answers);
         self.desk_moved(&taji_plugin::DeskMove::Deleted(id.to_string()));
         for pane in panes {
             self.panned.remove(&pane);
@@ -4817,15 +4822,28 @@ impl App {
             }
             PanePlan::AddAnswer { kind, props, lease } => {
                 self.leased(desk_id, lease.as_ref())?;
-                let id = self
+                let now = now_utc_secs();
+                // A draft revised is seated in the answer already showing it.
+                if props.is_null()
+                    && lease.is_none()
+                    && self.drafted(&kind).is_some()
+                    && let Some(desk) = self.desks.get_mut(desk_id)
+                    && let Some(id) =
+                        (desk.answers.iter().find(|a| a.kind == kind)).map(|a| a.pane_id)
+                {
+                    desk.answer_focus(id, now);
+                    return Ok(vec![id]);
+                }
+                let (id, ended) = self
                     .desks
-                    .answer_add(desk_id, kind, props, chat, lease, now_utc_secs())
+                    .answer_add(desk_id, kind, props, chat, lease, now)
                     .map_err(|e| {
                         crate::agent_dispatch::pane_layout_rejection(
                             taji_chart_objects::agent_command::TOOL_ADD_PANE,
                             &e,
                         )
                     })?;
+                self.answers_ended(ended);
                 Ok(vec![id])
             }
             PanePlan::FocusAnswer { pane_id } => {
@@ -6916,8 +6934,35 @@ impl App {
         let now = now_utc_secs();
         let ids: Vec<DeskId> = self.desks.all().iter().map(|d| d.id).collect();
         for id in ids {
-            if (self.desks.get_mut(id)).is_some_and(|d| !d.sweep(now).is_empty()) {
+            let ended = (self.desks.get_mut(id)).map_or_else(Vec::new, |d| d.sweep(now));
+            if !ended.is_empty() {
+                self.answers_ended(ended);
                 self.changed(&format!("desk/{id}/layout"));
+            }
+        }
+    }
+
+    /// The id of the draft (`written::provisional`) whose pane `kind` is.
+    fn drafted(&self, kind: &taji_pane_layout::PaneKindRecord) -> Option<String> {
+        let taji_pane_layout::PaneKindRecord::Plugin(word) = kind else {
+            return None;
+        };
+        let (id, _) = word.split_once('.')?;
+        crate::written::provisional::dir(&self.plugins, id).map(|_| id.to_string())
+    }
+
+    /// `ended`, answers gone from their Desk however they went: a draft none of
+    /// the answers left shows is dismissed.
+    fn answers_ended(&mut self, ended: impl IntoIterator<Item = taji_pane_layout::Answer>) {
+        for answer in ended {
+            let mut left = self.desks.all().iter().flat_map(|desk| &desk.answers);
+            if left.any(|one| one.kind == answer.kind) {
+                continue;
+            }
+            if let Some(id) = self.drafted(&answer.kind)
+                && let Err(refused) = self.installed.dismiss(&id)
+            {
+                log::warn!("draft {id}: not dismissed: {refused:?}");
             }
         }
     }
@@ -7844,6 +7889,13 @@ impl App {
             match taji_pane_layout::Desk::from_record(meta, &record, panes, &mut rebind) {
                 Ok(mut desk) => {
                     desk.notes = notes;
+                    // A draft ends with the kernel that seated it, and its answer with it.
+                    desk.answers.retain(|answer| match &answer.kind {
+                        taji_pane_layout::PaneKindRecord::Plugin(word) => {
+                            !crate::written::provisional::lost(&self.plugins, &self.installed, word)
+                        }
+                        _ => true,
+                    });
                     for answer in &mut desk.answers {
                         answer.props = crate::stock_panes::stored(
                             desk_id,
@@ -8915,7 +8967,9 @@ impl App {
             // answer, on any Desk, ends.
             AppVerb::ClosePane { desk, pane } => {
                 self.seated(desk)?;
-                if (self.desks.get_mut(desk)).is_some_and(|row| row.answer_end(pane).is_some()) {
+                let ended = (self.desks.get_mut(desk)).and_then(|row| row.answer_end(pane));
+                if ended.is_some() {
+                    self.answers_ended(ended);
                     self.changed(&format!("desk/{desk}/layout"));
                     return Ok(Changed::at(format!("desk/{desk}/layout")).into());
                 }
@@ -21979,5 +22033,125 @@ mod heavy_canary_gate_tests {
             "the shutdown waited {:?} on the canary",
             quit.elapsed()
         );
+    }
+}
+
+/// A draft (`written::provisional`) lives as long as an answer shows it.
+#[cfg(all(test, unix))]
+mod heavy_draft_tests {
+    use super::app_fixture::{self, ask};
+    use super::*;
+    use crate::install::tests::Rig as Plugins;
+    use crate::written::provisional::heavy_tests::drafted;
+    use serde_json::{Value, json};
+
+    /// A rig on one Desk with `mine` drafted, its registry and installed set the rig's.
+    fn rig() -> (app_fixture::Rig, DeskId, Plugins) {
+        let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
+        let desk = desks.active_id().expect("a Desk");
+        let mut rig = app_fixture::app(desks);
+        let plugins = Plugins::new();
+        rig.app.plugins = plugins.registry.clone();
+        rig.app.installed = plugins.installed.clone();
+        draft(&plugins);
+        (rig, desk, plugins)
+    }
+
+    fn draft(plugins: &Plugins) {
+        let made = plugins.installed.provisional("mine", drafted("<p>one</p>"));
+        assert!(plugins.rt.block_on(made).is_ok(), "it bundles");
+    }
+
+    fn floats(plugins: &Plugins) -> bool {
+        crate::written::provisional::floats(&plugins.registry)
+    }
+
+    /// `kind` opened as an answer on `desk`: its pane id.
+    fn open(rig: &mut app_fixture::Rig, desk: DeskId, kind: &str, props: &Value) -> u64 {
+        let path = format!("/verb/desk/{desk}/layout/add_pane");
+        let body = json!({ "kind": kind, "provisional": true, "props": props });
+        let reply = rig.answer(&ask("POST", &path, &body)).settled();
+        let body: Value = serde_json::from_slice(&reply.body).expect("a JSON body");
+        assert_eq!(reply.status, 200, "{body}");
+        body["pane_ids"][0].as_u64().expect("its id")
+    }
+
+    fn close(rig: &mut app_fixture::Rig, desk: DeskId, pane: u64) {
+        let path = format!("/verb/desk/{desk}/layout/close_pane");
+        let reply = (rig.answer(&ask("POST", &path, &json!({ "pane_id": pane })))).settled();
+        assert_eq!(reply.status, 200);
+    }
+
+    #[test]
+    fn a_redraft_is_shown_in_the_answer_already_open() {
+        let (mut rig, desk, plugins) = rig();
+        let first = open(&mut rig, desk, "mine.pane", &Value::Null);
+        let other = open(&mut rig, desk, "notes", &Value::Null);
+        assert_ne!(first, other);
+        draft(&plugins);
+        assert_eq!(open(&mut rig, desk, "mine.pane", &Value::Null), first);
+        let held = rig.app.desks.get_mut(desk).expect("the Desk");
+        assert_eq!(held.answers.len(), 2);
+        assert_eq!(held.shown().map(u64::from), Some(first));
+    }
+
+    #[test]
+    fn a_draft_is_dismissed_with_the_last_answer_showing_it() {
+        let (mut rig, desk, plugins) = rig();
+        let first = open(&mut rig, desk, "mine.pane", &Value::Null);
+        let elsewhere = rig
+            .app
+            .desks
+            .add_below_active(taji_pane_layout::PaneLayout::create());
+        let elsewhere = elsewhere.expect("a second Desk");
+        open(&mut rig, elsewhere, "mine.pane", &Value::Null);
+        close(&mut rig, desk, first);
+        assert!(floats(&plugins), "the other Desk shows it");
+        rig.app.delete_desk(elsewhere).expect("deleted");
+        assert!(!floats(&plugins), "with its Desk");
+        assert!(!plugins.state().join("plugins/mine").exists());
+
+        draft(&plugins);
+        open(&mut rig, desk, "mine.pane", &Value::Null);
+        for _ in 0..taji_pane_layout::answers::HELD {
+            assert!(floats(&plugins));
+            open(&mut rig, desk, "notes", &Value::Null);
+        }
+        assert!(!floats(&plugins), "past the eighth");
+
+        draft(&plugins);
+        open(&mut rig, desk, "mine.pane", &Value::Null);
+        for answer in &mut rig.app.desks.get_mut(desk).expect("the Desk").answers {
+            answer.last_focus_utc = 0;
+        }
+        rig.app.sweep_answers();
+        assert!(!floats(&plugins), "swept");
+    }
+
+    /// The next boot removed the draft, so the answer that showed it is not restored; a written plugin's is.
+    #[test]
+    fn a_drafts_answer_is_not_restored() {
+        let (mut kept, desk, plugins) = rig();
+        open(&mut kept, desk, "mine.pane", &Value::Null);
+        let notes = open(&mut kept, desk, "notes", &Value::Null);
+        let root = tempfile::tempdir().expect("a desks root");
+        kept.app.desks_root = Some(root.path().to_path_buf());
+        let due = kept.app.last_persist + crate::persist_capture::PERSIST_INTERVAL;
+        assert!(kept.app.persist_step(due));
+        plugins.installed.dismiss("mine").expect("a boot's sweep");
+        let loaded = || crate::desks_dir::load(root.path());
+
+        let mut next = app_fixture::app(Desks::empty());
+        next.app.restore_desks(loaded(), Some(desk), 800.0, 600.0);
+        let answers = &next.app.desks.get_mut(desk).expect("the Desk").answers;
+        let ids: Vec<u64> = answers.iter().map(|a| a.pane_id.into()).collect();
+        assert_eq!(ids, [notes]);
+
+        draft(&plugins);
+        let mut next = app_fixture::app(Desks::empty());
+        next.app.plugins = plugins.registry.clone();
+        next.app.restore_desks(loaded(), Some(desk), 800.0, 600.0);
+        let answers = &next.app.desks.get_mut(desk).expect("the Desk").answers;
+        assert_eq!(answers.len(), 2, "a plugin this run has keeps its answer");
     }
 }

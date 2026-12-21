@@ -145,6 +145,17 @@ An installed Taji carries the checkers, so a write declaring no packages works o
 
 `console.log` goes to the log. `Bun.*`, `node:*` and `process` are type errors in your files.
 
+## Draft a pane first
+
+Show a new pane as a draft: one call, no manifest and no check, on screen as soon as it bundles, well under a second with no new package.
+
+`call verb/plugins/<id>/provisional {tsx, css?, title?, reads?, packages?, desk}`: `tsx` is `ui/plugin.tsx` (§ A pane), its one pane's kind `<id>.pane`; `reads` the products it asks for; `packages` npm names to ranges; `desk` the desk it floats over. It answers `{kind, report, pane_ids}`; 422 `check {fix, report}` is a bundle error at its line, and what was showing stays.
+
+- Revise by posting the whole `tsx` again under the same id: the open pane takes the new code in place and keeps its `usePaneState` values. Never a new id for a revision.
+- A bundle is not a check: look at what it drew (`read/ui/capture`) and its health before you say it works.
+- `layout/keep {pane}`, on the user's word, runs the full check, stores `<id>@1` and docks it; on 422 `check` it floats on: fix the draft, then keep again. From then on revise with `edit` or `write` on its head (a draft of its id is 409 `manifest`).
+- Closing it (`layout/close_pane`) ends the draft. So does a day unlooked at, a ninth answer, or Taji's restart, so keep the `tsx` in the conversation.
+
 ## A pane
 
 A tool no stock pane shows is a pane you write: `[[ui.panes]]` (`kind`, `label`, `icon`) with no `[process]` or beside `[process.bun]` or `[process.python]`, and `ui/plugin.tsx`, TSX whose default export is `definePlugin({id, panes: [{kind, label, Body}]})`. Taji bundles it with its own Bun, with its own files and declared npm packages, into one module (at most 8 MiB, else a `bundle` finding at `ui/plugin.tsx:0`) and serves it to the sandboxed frame an installed pane runs in; the frame fetches nothing.

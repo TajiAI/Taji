@@ -837,6 +837,16 @@ Then `GET /get/shorts.interest?symbols=equity:AAPL` over the ten weeks before th
 
 A vendor that needs a key streams to a source over its HTTP stream (SSE or chunked), read through the relay on a `GET` as it arrives, or is polled. A keyed websocket is refused, since a key that rides one can place an order with a broker Taji does not know ([K4](../architecture/constraints.md#k4-a-process-plugin-holds-a-marker-never-a-key)).
 
+## How does your agent draft a pane?
+
+A draft puts a pane in front of you before anything is stored. Your agent sends the pane's TSX to `POST /verb/plugins/<id>/provisional` with the desk to show it on; the kernel writes the manifest itself, bundles the code and floats the pane over the desk. No checker runs, so a pane with no new npm package shows in well under a second.
+
+- **Revising** sends the TSX again under the same id. The open pane takes the new code in place and keeps the state it declared ([how a pane keeps its state](#how-does-a-pane-keep-its-state-across-versions)).
+- **Keep** runs the full check, stores the pane as version 1 and docks it in your layout. If the check refuses it, the draft goes on floating.
+- **Dismiss** removes it and leaves nothing behind. So does a day without a look, a ninth answer opening, deleting its desk, or restarting Taji.
+
+A draft runs in the same sandboxed frame as a stored pane and is marked as written by your agent.
+
 ## How does your agent write a pane?
 
 It declares the pane in `[[ui.panes]]` and writes it as TSX, `<dir>/ui/plugin.tsx`, whose default export is `definePlugin(...)` from `@taji/plugin`. The kernel bundles it at the write and serves the module to the same sandboxed frame an installed pane runs in ([P5](../architecture/constraints.md#p5-a-pane-runs-in-a-frame-with-no-token)), so a pane needs no bundler of its own and no install step. Here the agent writes `moves`, a pane of SPY's and QQQ's day with no process of its own:

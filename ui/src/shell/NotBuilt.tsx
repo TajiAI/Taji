@@ -38,37 +38,15 @@ function Skeleton({ kind }: { kind: string }) {
   return <div className="skel-table">{ROWS(8, 4)}</div>;
 }
 
-/** What a pane being built is doing, in the words its label says. */
-export const PHASES = {
-  drafting: "Drafting",
-  reading: "Reading data",
-  installing: "Installing packages",
-  bundling: "Bundling",
-  checking: "Checking",
-} as const;
-export type Phase = keyof typeof PHASES;
-
-/** A building pane's phase, one live line. */
-export function PhaseLabel({ phase }: { phase: Phase }) {
-  return (
-    <p className="pane-phase" role="status" aria-live="polite" data-eid="pane.phase" data-phase={phase}>
-      {PHASES[phase]}…
-    </p>
-  );
-}
-
 /** The body of a pane the kernel calls not built, or of a kind no plugin registers: its kind's skeleton under one quiet
- *  centred line, the kernel's sentence (it opens "Not built:"), else "Not built"; while it is built, its `phase` above. */
-export default function NotBuilt({ kind = "", sentence, phase }: { kind?: string; sentence?: string | null; phase?: Phase }) {
+ *  centred line, the kernel's sentence (it opens "Not built:"), else "Not built". */
+export default function NotBuilt({ kind = "", sentence }: { kind?: string; sentence?: string | null }) {
   return (
     <div className="skel">
       <div className="skel-art" aria-hidden data-eid="pane.skeleton" data-kind={kind}>
         <Skeleton kind={kind} />
       </div>
-      <div className="skel-msg">
-        {phase && <PhaseLabel phase={phase} />}
-        <p data-eid="pane.missing">{sentence ?? "Not built"}</p>
-      </div>
+      <p data-eid="pane.missing">{sentence ?? "Not built"}</p>
     </div>
   );
 }
