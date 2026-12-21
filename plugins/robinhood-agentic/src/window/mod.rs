@@ -2640,11 +2640,11 @@ async fn chain(
     *last = Some(Instant::now());
     let since = life.now_ms();
     let ChainTarget { underlying, expiry } = target;
-    match p
+    let steered = match p
         .steer_chain(underlying, *expiry, || life.visible_now())
         .await
     {
-        Ok(()) => {}
+        Ok(steered) => steered,
         Err(Miss::NotThere(legend::VISIBLE)) => return blocked(Blocked::Hidden),
         Err(Miss::Cdp(e)) => return Err(e.into()),
         Err(m) => {
@@ -2653,7 +2653,10 @@ async fn chain(
             );
             return Ok(Ok(false));
         }
-    }
+    };
+    // When the widget already showed the underlying and expiry, no new subscription fires (and out of hours no Quote
+    // ticks arrive), so an already-held subscription confirms it.
+    let since = if steered { since } else { 0 };
     let end = Instant::now() + CONFIRM;
     loop {
         if chain_confirmed(&locked(&life.tap).subscribed(), target, since) {
@@ -6732,10 +6735,14 @@ pub(crate) mod tests {
         let nearest = target("SPY", None).unwrap();
         let dec31 = key(Kind::Quote, ".SPY261231P480");
         assert!(chain_confirmed(
-            &subs(&[(underlying.clone(), 5), (dec31, 10)]),
+            &subs(&[(underlying.clone(), 5), (dec31.clone(), 10)]),
             &nearest,
             10
         ));
+        assert!(
+            chain_confirmed(&subs(&[(underlying.clone(), 5), (dec31, 4)]), &nearest, 0),
+            "already-shown target confirms off its held subscription out of hours"
+        );
         let qqq = key(Kind::Quote, ".QQQ261224C500");
         assert!(!chain_confirmed(
             &subs(&[(underlying, 5), (qqq, 10)]),

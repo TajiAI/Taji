@@ -1505,20 +1505,22 @@ impl Page<'_> {
     /// Switches the one option chain to `underlying`'s `expiry`, `None` for any open one else the nearest: unlinked
     /// first; unless its own symbol button shows `underlying`, that button, its search and `underlying`'s row, done
     /// once the button reads it; then the open expiry closed unless it is `expiry`'s, as an open one hides the others
-    /// (RH5 X1), and `expiry`'s opened once `visible()` holds. Otherwise Escape after a search and a miss. The caller
-    /// confirms the switch through the tap.
+    /// (RH5 X1), and `expiry`'s opened once `visible()` holds. Returns `true` when it changed the symbol or expiry and
+    /// `false` when the widget already showed both. Otherwise Escape after a search and a miss. The caller confirms
+    /// the switch through the tap.
     pub(crate) async fn steer_chain(
         &self,
         underlying: &str,
         expiry: Option<NaiveDate>,
         visible: impl Fn() -> bool,
-    ) -> Result<(), Miss> {
+    ) -> Result<bool, Miss> {
         let typed = typed(underlying)?;
         let ns = self.nodes().await?;
         let mut ns = self.chain_unlinked(ns).await?;
         if ns.iter().any(is_dialog) {
             return Err(Miss::Dialog);
         }
+        let mut steered = false;
         let button = chain_symbol(&ns).ok_or(Miss::NotThere(CHAIN_SYMBOL))?;
         if !shows(&button.name, underlying) {
             self.press(button, &ns).await?;
@@ -1527,10 +1529,11 @@ impl Page<'_> {
             self.or_escape(self.click(&row, true)).await?;
             let on = |ns: &[Node]| chain_symbol(ns).is_some_and(|b| shows(&b.name, underlying));
             ns = self.until(CHAIN_ON, on, Duration::from_secs(5)).await?;
+            steered = true;
         }
         if let Some(open) = open_expiry(&ns) {
             if expiry.is_none_or(|e| expiry_on(&open.name, e)) {
-                return Ok(());
+                return Ok(steered);
             }
             self.press(open, &ns).await?;
         }
@@ -1540,7 +1543,8 @@ impl Page<'_> {
             return Err(Miss::NotThere(VISIBLE));
         }
         let target = expiry_button(&ns, expiry).ok_or(Miss::NotThere(EXPIRY))?;
-        self.press(target, &ns).await
+        self.press(target, &ns).await?;
+        Ok(true)
     }
 
     /// With a search just opened: `typed` put in over its last query, then `sym`'s one row ([`Page::lone_row`]) once
@@ -3453,29 +3457,35 @@ pub(crate) mod tests {
         assert_eq!(pressed(&log), [44, 48], "Dec 21 closed, Dec 24 opened");
 
         let (cdp, log) = rig(chain_steer("SPY", Some(48))).await;
-        page(&cdp)
-            .steer_chain("SPY", Some(dec24()), || true)
-            .await
-            .unwrap();
+        assert!(
+            !page(&cdp)
+                .steer_chain("SPY", Some(dec24()), || true)
+                .await
+                .unwrap(),
+            "already showing returns false"
+        );
         assert!(pressed(&log).is_empty(), "already showing");
 
         let (cdp, log) = rig(chain_steer("SPY", None)).await;
         let jan15 = NaiveDate::from_ymd_opt(2027, 1, 15).unwrap();
-        page(&cdp)
-            .steer_chain("SPY", Some(jan15), || true)
-            .await
-            .unwrap();
+        assert!(
+            page(&cdp)
+                .steer_chain("SPY", Some(jan15), || true)
+                .await
+                .unwrap(),
+            "steered returns true"
+        );
         assert_eq!(pressed(&log), [49]);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_chain_steer_with_no_expiry_keeps_an_open_one_else_opens_the_nearest() {
         let (cdp, log) = rig(chain_steer("AAPL", None)).await;
-        page(&cdp).steer_chain("SPY", None, || true).await.unwrap();
+        assert!(page(&cdp).steer_chain("SPY", None, || true).await.unwrap());
         assert_eq!(pressed(&log), [41, 93, 98, 44], "Dec 21");
 
         let (cdp, log) = rig(chain_steer("SPY", Some(48))).await;
-        page(&cdp).steer_chain("SPY", None, || true).await.unwrap();
+        assert!(!page(&cdp).steer_chain("SPY", None, || true).await.unwrap());
         assert!(pressed(&log).is_empty(), "Dec 24 kept");
     }
 
