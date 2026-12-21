@@ -1158,6 +1158,49 @@ mod tests {
         );
     }
 
+    /// A docked view is drawn whatever it lacks, as an answer's is: each of its parts says its own.
+    #[test]
+    fn a_docked_view_missing_a_product_is_ready() {
+        use crate::recipe::{Ground, State as Judged, pane_states};
+        let view = json!({"root": {"type": "stack", "children": [
+            {"type": "tick", "value": {"product": "quotes", "words": {"symbols": "equity:SIMA"}, "column": "bid"}},
+            {"type": "tick", "value": {"product": "gone.flow", "column": "net"}}]}});
+        let mut grid = PaneLayout::create();
+        grid.insert_pane_with(1, |id| {
+            Box::new(KindPane {
+                id,
+                kind: PaneKindRecord::Plugin(crate::stock_panes::VIEW.into()),
+                props: view,
+            })
+        });
+        grid.set_workspace_layout(Tree {
+            root: tree::Node::Stack {
+                active: 1,
+                panes: vec![1],
+            },
+            focused: 1,
+        })
+        .expect("a tree");
+        let mut world = crate::recipe::tests::world();
+        let ui = world.plugins[0].ui.as_mut().expect("its [ui]");
+        let mut pane = ui.panes[0].clone();
+        pane.kind = crate::stock_panes::VIEW.into();
+        ui.panes.push(pane);
+        let host = taji_indicators_host::IndicatorHost::of(taji_indicators::defs::DEFS);
+        let ground = Ground {
+            world: &world,
+            host: &host,
+            chart: (crate::it("equity:SIMA"), Timeframe::Daily),
+            settings: None,
+            now: NOW,
+        };
+        let states = pane_states(&Desk::new(grid), None, &ground, &|_| None);
+        assert_eq!(
+            (states[&1].state, &states[&1].sentence),
+            (Judged::Ready, &None)
+        );
+    }
+
     /// A table or card over a stored tool is judged by the tool on the
     /// layout: `no_data` where a column's read has no linked provider,
     /// `not_built` once its file is gone.

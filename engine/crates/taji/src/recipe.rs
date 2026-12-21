@@ -1206,13 +1206,16 @@ pub fn pane_states(
         let words = stock_panes::asked_words(&kind, props);
         Some(written_pane(judged, writing, &seated, product, &words))
     };
+    let ready = || PaneState {
+        state: State::Ready,
+        sentence: None,
+        would: Vec::new(),
+    };
     let answers = (desk.answers.iter()).filter_map(|answer| {
-        let ready = PaneState {
-            state: State::Ready,
-            sentence: None,
-            would: Vec::new(),
-        };
-        Some((answer.pane_id, written(&answer.kind, &answer.props, ready)?))
+        Some((
+            answer.pane_id,
+            written(&answer.kind, &answer.props, ready())?,
+        ))
     });
     let mut states: BTreeMap<u32, PaneState> = answers.collect();
     let (DeskLayoutRecord::Tree(tree), Some(layout)) =
@@ -1258,6 +1261,10 @@ pub fn pane_states(
                 sentence: Some(item.sentence),
                 would,
             };
+            // A view stands whatever it lacks: each of its parts says its own.
+            if built && stock_panes::word(&pane.kind) == stock_panes::VIEW {
+                return (id, ready());
+            }
             let state = record.and_then(|p| written(&p.kind, &p.props, judged.clone()));
             (id, state.unwrap_or(judged))
         });
