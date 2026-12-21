@@ -42,3 +42,93 @@ test("Esc with focus on the body closes a hovered tile's tip as the topmost over
   await act(async () => root.unmount());
   host.remove();
 });
+
+const render = async (node: Parameters<ReturnType<typeof createRoot>["render"]>[0]) => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () => root.render(node));
+  return {
+    host,
+    done: async () => {
+      await act(async () => root.unmount());
+      host.remove();
+    },
+  };
+};
+const f64 = (...v: number[]) => Float64Array.from(v);
+
+test("lines, areas and bands draw in an SVG the plot's size, a labelled one an image of that name", async () => {
+  const { host, done } = await render(
+    <Chart
+      label="Paths"
+      rows={rows}
+      shapes={() => ({
+        lines: [{ points: f64(0, 0, 400, 200), rgba: 0xff0000ff, width: 2, dashed: true, label: "Spot" }],
+        areas: [{ points: f64(0, 10, 400, 20), baseline: 200, rgba: 0x00ff0080, label: "Payoff" }],
+        bands: [{ upper: f64(0, 1, 400, 2), lower: f64(0, 8, 400, 9), rgba: 0x0000ff40, label: "Range" }],
+      })}
+    />,
+  );
+  expect(host.querySelector("svg.chart-marks")!.getAttribute("viewBox")).toBe("0 0 400 200");
+  expect([...host.querySelectorAll('path[role="img"]')].map((p) => p.getAttribute("aria-label"))).toEqual(["Range", "Payoff", "Spot"]);
+  const spot = host.querySelector('[aria-label="Spot"]')!;
+  expect([spot.getAttribute("class"), spot.getAttribute("fill"), spot.getAttribute("stroke"), spot.getAttribute("stroke-width")]).toEqual(["chart-path dashed", "none", "#ff0000ff", "2"]);
+  await done();
+});
+
+test("a scatter point is a named button: hover shows its tip, a click, Enter or Space picks its row, arrows move between points", async () => {
+  const picked: number[] = [];
+  const { host, done } = await render(
+    <Chart label="Members" rows={rows} onPick={(row) => picked.push(row)} shapes={() => ({ scatter: { x: f64(10, 100), y: f64(50, 50), rgba: Uint32Array.from([1, 2]), row: Uint32Array.from([1, 0]) } })} />,
+  );
+  const [a, b] = [...host.querySelectorAll<SVGElement>("circle.chart-dot")];
+  expect(a!.getAttribute("role")).toBe("button");
+  expect(a!.getAttribute("aria-label")).toBe("Symbol BBB, Weight 1");
+  expect([a!.getAttribute("tabindex"), b!.getAttribute("tabindex")]).toEqual(["0", "-1"]);
+  await act(async () => void a!.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse", clientX: 10, clientY: 50 })));
+  expect(host.querySelector(".chart-tip")!.textContent).toBe("SymbolBBBWeight1");
+  const key = (el: Element, key: string) => act(async () => void el.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key })));
+  await act(async () => a!.focus());
+  await key(a!, "ArrowRight");
+  expect(document.activeElement).toBe(b!);
+  expect(b!.getAttribute("tabindex")).toBe("0");
+  await key(b!, "Enter");
+  await key(b!, " ");
+  await act(async () => void a!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+  expect(picked).toEqual([0, 0, 1]);
+  expect(host.querySelector(".chart-box")!.getAttribute("data-chart-shapes")).toBe('{"rects":0,"labels":0}');
+  await done();
+});
+
+test("marks past 10,000 points draw nothing but the refusal", async () => {
+  const { host, done } = await render(<Chart label="Big" rows={rows} shapes={() => ({ lines: [{ points: new Float64Array(20_002), rgba: 1 }] })} />);
+  expect(host.querySelector(".chart-said")!.textContent).toBe("Chart draws up to 10,000 points of lines, areas, bands and scatter; got 10,001");
+  expect(host.querySelector("svg")).toBeNull();
+  await done();
+});
+
+test("rects and the points inside them are two tab stops, each roved by its own arrows", async () => {
+  const { host, done } = await render(
+    <Chart
+      label="Both"
+      rows={rows}
+      shapes={() => ({
+        rects: { x0: f64(0, 200), x1: f64(199, 400), y0: f64(0, 0), y1: f64(200, 200), rgba: Uint32Array.from([1, 2]), row: Uint32Array.from([0, 1]) },
+        scatter: { x: f64(50, 100), y: f64(50, 50), rgba: Uint32Array.from([1, 2]), row: Uint32Array.from([0, 1]) },
+      })}
+    />,
+  );
+  const all = [...host.querySelectorAll<HTMLElement>("[data-tile]")];
+  const stops = () => all.map((el) => el.getAttribute("tabindex"));
+  const right = async (from: HTMLElement) => {
+    await act(async () => from.focus());
+    await act(async () => void from.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" })));
+    return all.indexOf(document.activeElement as HTMLElement);
+  };
+  expect(stops()).toEqual(["0", "-1", "0", "-1"]);
+  expect(await right(all[0]!)).toBe(1);
+  expect(await right(all[2]!)).toBe(3);
+  expect(stops()).toEqual(["-1", "0", "-1", "0"]);
+  expect(host.querySelector(".chart-box")!.getAttribute("data-chart-shapes")).toBe('{"rects":2,"labels":0}');
+  await done();
+});

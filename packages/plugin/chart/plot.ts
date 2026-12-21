@@ -1,16 +1,30 @@
-// What `Chart` draws of a pane's `Shapes`, as pure functions: the tiles and label stacks inside the plot, each stack's
-// size, the rect an arrow key moves to and where the tooltip sits.
+// What `Chart` draws of a pane's `Shapes`, as pure functions: the tiles (rects and scatter points), the marks' paths and
+// the label stacks inside the plot, each stack's size, the tile an arrow key moves to and where the tooltip sits.
 import { checkShapes, type Columns, type Shapes } from "../layer/contract";
+import { cssOf } from "../layer/rows";
 import { cellText, type Unit } from "../layer/tip";
 
 export type Box = { x0: number; y0: number; x1: number; y1: number };
 /** A column's unit, and with `signed` a `+` on a positive cell. */
 export type Units<R> = Partial<Record<keyof R & string, Unit | { unit: Unit; signed: true }>>;
-export type Tile = Box & { row: number; rgba: number };
+/** A rect, or with `dot` a scatter point, boxed by its radius. */
+export type Tile = Box & { row: number; rgba: number; dot?: true };
+/** The marks `Chart` draws over the plot: pixels, `points`, `upper` and `lower` interleaved `x, y`, colours `0xRRGGBBAA` (an area's `stroke` the colour of its top edge). A non-finite pair is a gap. */
+export type Marks = {
+  lines?: { points: Float64Array; rgba: number; width?: number; dashed?: boolean; label?: string }[];
+  areas?: { points: Float64Array; baseline: number; rgba: number; stroke?: number; label?: string }[];
+  bands?: { upper: Float64Array; lower: Float64Array; rgba: number; label?: string }[];
+  scatter?: { x: Float64Array; y: Float64Array; r?: Float64Array; rgba: Uint32Array; row: Uint32Array };
+};
+export type ChartShapes = Shapes & Marks;
+/** One `<path>` of a mark: filled, or stroked at `width`. */
+export type Path = { d: string; fill?: string; stroke?: string; width?: number; dashed?: boolean; label?: string };
 /** A label drawn: a boxed stack at `px` (its first line the bolder), or with `start` one line from the box's left edge, clipped by the sheet. */
 export type Block = Box & { lines: string[]; px: number | null; start: boolean };
 
 const MAX_RECTS = 5_000;
+const MAX_POINTS = 10_000;
+const DOT_RADIUS = 4;
 const SIZES = [22, 16, 12, 10];
 
 /** The largest size at which `lines` fit a `w` by `h` box, a character 0.62 of the size wide and a line 1.25 high, inside 3 px a side and 2 above and below; else the stack less its last line; null where the first line fits at no size. */
@@ -48,6 +62,15 @@ export function nearest(tiles: readonly Box[], from: number, dir: "left" | "righ
   return best.at;
 }
 
+/** The scatter point an arrow key moves to from `tiles[from]`, -1 past the last: left and right walk the points in x order, up
+ *  and down in y order, so every point is reached, one inside a rect or under another too. */
+export function step(tiles: readonly Tile[], from: number, dir: "left" | "right" | "up" | "down"): number {
+  const across = dir === "left" || dir === "right";
+  const key = (t: Tile) => (across ? [t.x0 + t.x1, t.y0 + t.y1] : [t.y0 + t.y1, t.x0 + t.x1]) as [number, number];
+  const order = tiles.flatMap((t, at) => (t.dot ? [at] : [])).sort((a, b) => key(tiles[a]!)[0] - key(tiles[b]!)[0] || key(tiles[a]!)[1] - key(tiles[b]!)[1] || a - b);
+  return order[order.indexOf(from) + (dir === "right" || dir === "down" ? 1 : -1)] ?? -1;
+}
+
 const clamp = (v: number, hi: number) => Math.min(Math.max(v, 0), Math.max(hi, 0));
 
 /** The tooltip's top left: 12 px right of and below `box` (the pointer, a point), or `beside` it top-aligned; on the other side where it would leave the plot, then held inside it. */
@@ -64,19 +87,73 @@ function waiting(s: Shapes): string | null {
   return what.length ? what.join(", ") : null;
 }
 
-/** The tiles and label stacks of `s` that meet a plot of `size`, each label's cell printed by its column's unit. Throws
+type Point = [x: number, y: number];
+
+/** The unbroken stretches of interleaved `points`, split where `also` (a band's other edge) or the pair itself is not finite. */
+function runs(points: Float64Array, also: Float64Array = points): Point[][] {
+  const out: Point[][] = [[]];
+  for (let i = 0; i < points.length; i += 2) {
+    if ([points[i], points[i + 1], also[i], also[i + 1]].every(Number.isFinite)) out.at(-1)!.push([points[i]!, points[i + 1]!]);
+    else out.push([]);
+  }
+  return out.filter((run) => run.length > 0);
+}
+
+const through = (run: Point[]) => run.map(([x, y], i) => `${i ? "L" : "M"}${x} ${y}`).join("");
+// A lone point draws as its round cap.
+const stroked = (points: Float64Array) => runs(points).map((run) => through(run) + (run.length === 1 ? "h0" : "")).join("");
+
+/** `s`'s bands, areas and lines as paths, back to front. Throws on a set past `MAX_POINTS`, uneven or unpaired. */
+function pathsOf({ lines = [], areas = [], bands = [], scatter }: Marks): Path[] {
+  const pairs = [...lines.map((l) => l.points), ...areas.map((a) => a.points), ...bands.flatMap((b) => [b.upper, b.lower])];
+  const n = pairs.reduce((sum, p) => sum + p.length / 2, scatter?.row.length ?? 0);
+  if (n > MAX_POINTS) throw new Error(`Chart draws up to 10,000 points of lines, areas, bands and scatter; got ${Math.ceil(n).toLocaleString("en-US")}`);
+  const odd = pairs.find((p) => p.length % 2);
+  if (odd) throw new Error(`Chart reads x, y pairs; a mark holds ${odd.length} numbers`);
+
+  const paths: Path[] = [];
+  for (const { upper, lower, rgba, label } of bands) {
+    if (upper.length !== lower.length) throw new Error(`bands: upper has ${upper.length / 2} points but lower has ${lower.length / 2}`);
+    const under = runs(lower, upper);
+    const d = runs(upper, lower).map((run, i) => `${through(run)}L${[...under[i]!].reverse().map((p) => p.join(" ")).join("L")}Z`);
+    paths.push({ d: d.join(""), fill: cssOf(rgba), label });
+  }
+  for (const { points, baseline, rgba, stroke, label } of areas) {
+    if (!Number.isFinite(baseline)) throw new Error(`areas: baseline ${baseline} is not a pixel`);
+    const d = runs(points).map((run) => `${through(run)}L${run.at(-1)![0]} ${baseline}L${run[0]![0]} ${baseline}Z`);
+    paths.push({ d: d.join(""), fill: cssOf(rgba), label });
+    if (stroke !== undefined) paths.push({ d: stroked(points), stroke: cssOf(stroke), width: 1.5 });
+  }
+  for (const { points, rgba, width = 1.5, dashed, label } of lines) paths.push({ d: stroked(points), stroke: cssOf(rgba), width, dashed, label });
+  return paths.filter((path) => path.d);
+}
+
+/** The tiles, paths and label stacks of `s` that meet a plot of `size`, each label's cell printed by its column's unit. Throws
  *  `checkShapes`' fault, or what `Chart` refuses to draw. */
-export function plotOf<R>(s: Shapes, rows: Columns<R>, units: Units<R>, size: { w: number; h: number }, price: (v: number) => string): { tiles: Tile[]; labels: Block[] } {
+export function plotOf<R>(s: ChartShapes, rows: Columns<R>, units: Units<R>, size: { w: number; h: number }, price: (v: number) => string): { tiles: Tile[]; paths: Path[]; labels: Block[] } {
   checkShapes(s, rows as Columns<unknown>);
   const what = waiting(s);
   if (what) throw new Error(`Chart draws up to 5,000 rects and their labels; ${what} waits for its GPU backend`);
   const meets = (b: Box) => b.x0 < size.w && b.x1 > 0 && b.y0 < size.h && b.y1 > 0;
+  const paths = pathsOf(s);
 
   const tiles: Tile[] = [];
   const r = s.rects;
   for (let i = 0; r && i < r.row.length; i++) {
     const tile = { x0: r.x0[i]!, y0: r.y0[i]!, x1: r.x1[i]!, y1: r.y1[i]!, row: r.row[i]!, rgba: r.rgba[i]! };
     if (meets(tile)) tiles.push(tile);
+  }
+  const p = s.scatter;
+  if (p) {
+    const odd = Object.entries(p).find(([, a]) => a && a.length !== p.row.length);
+    if (odd) throw new Error(`scatter: ${odd[0]} has ${odd[1]!.length} entries but row has ${p.row.length}`);
+  }
+  for (let i = 0; p && i < p.row.length; i++) {
+    const row = p.row[i]!;
+    if (row >= rows.length) throw new Error(`scatter: row ${row} is past the ${rows.length} rows served`);
+    const [x, y, radius] = [p.x[i]!, p.y[i]!, p.r?.[i] ?? DOT_RADIUS];
+    const tile: Tile = { x0: x - radius, y0: y - radius, x1: x + radius, y1: y + radius, row, rgba: p.rgba[i]!, dot: true };
+    if (radius > 0 && meets(tile)) tiles.push(tile);
   }
 
   const cells = rows as unknown as Record<string, ArrayLike<number | string>>;
@@ -102,5 +179,5 @@ export function plotOf<R>(s: Shapes, rows: Columns<R>, units: Units<R>, size: { 
     const fits = fit(stack.lines, stack.x1 - stack.x0, stack.y1 - stack.y0);
     return fits ? [{ ...stack, ...fits, start: false }] : [];
   });
-  return { tiles, labels: [...starts, ...boxed].filter((b) => (b.x1 > b.x0 ? meets(b) : b.x0 >= 0 && b.x0 < size.w && b.y0 >= 0 && b.y0 < size.h)) };
+  return { tiles, paths, labels: [...starts, ...boxed].filter((b) => (b.x1 > b.x0 ? meets(b) : b.x0 >= 0 && b.x0 < size.w && b.y0 >= 0 && b.y0 < size.h)) };
 }

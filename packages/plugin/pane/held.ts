@@ -15,6 +15,9 @@ type Assignable<Real, Declared, Skip extends PropertyKey = never> = { [K in Excl
 // Every declared value is a real export, the five held by name included.
 type Named = [None<Exclude<keyof typeof D, keyof typeof R>>, None<Exclude<keyof typeof DC, keyof typeof RC>>, None<Exclude<keyof typeof DK, keyof typeof RK>>];
 
+// Every value `@taji/plugin/kit` exports is declared, so `Values` holds each new one with no line here.
+type Whole = None<Exclude<keyof typeof RK, keyof typeof DK>>;
+
 // Held by name alone: the declared signature differs from the real one on purpose.
 type ByName = [typeof R.definePlugin, typeof R.useProduct, typeof R.useRows, typeof R.useNode, typeof R.read];
 type ByNameKeys = { definePlugin: 0; useProduct: 0; useRows: 0; useNode: 0; read: 0 };
@@ -115,6 +118,14 @@ type KitEntry = [
   Is<typeof RK.Segmented, typeof DK.Segmented>,
   Is<RK.TabItem, DK.TabItem>,
   Is<typeof RK.TabBar, typeof DK.TabBar>,
+  Is<RK.StackProps, DK.StackProps>,
+  Is<RK.GridProps, DK.GridProps>,
+  Is<RK.CardProps, DK.CardProps>,
+  Is<RK.SectionProps, DK.SectionProps>,
+  Is<RK.StatProps, DK.StatProps>,
+  Is<RK.SliderProps, DK.SliderProps>,
+  Is<RK.NumberInputProps, DK.NumberInputProps>,
+  Is<RK.TakeawayRowProps, DK.TakeawayRowProps>,
   Is<typeof RK.useScoped, typeof DK.useScoped>,
   Is<typeof RK.sortLine, typeof DK.sortLine>,
   Is<RK.Meta, DK.Meta>,
@@ -161,4 +172,4 @@ type KitEntry = [
   Is<typeof RK.X, typeof DK.X>,
 ];
 
-export type Held = [Named, ByName, Values, Plugin, Kit, Chart, KitEntry];
+export type Held = [Named, Whole, ByName, Values, Plugin, Kit, Chart, KitEntry];

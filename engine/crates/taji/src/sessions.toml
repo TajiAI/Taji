@@ -121,3 +121,8 @@ description = "A product's latest values drawn as bars by price."
 kind = "taji.levels"
 label = "Levels"
 description = "A chart's key levels and how far price is from each."
+
+[[ui.panes]]
+kind = "taji.view"
+label = "View"
+description = "Figures, tables and charts your agent lays out over live data, with controls to change them."

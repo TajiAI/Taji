@@ -7,6 +7,25 @@ export { default as Said, useSaid, type SaidValue } from "@taji/kit/ui/Said";
 export { default as Switch } from "@taji/kit/ui/Switch";
 export { default as Segmented, type SegmentedOption } from "@taji/kit/ui/Segmented";
 export { default as TabBar, type TabItem } from "@taji/kit/ui/TabBar";
+export { default as Tick } from "@taji/kit/ui/Tick";
+export {
+  Card,
+  Grid,
+  NumberInput,
+  Section,
+  Slider,
+  Stack,
+  Stat,
+  TakeawayRow,
+  type CardProps,
+  type GridProps,
+  type NumberInputProps,
+  type SectionProps,
+  type SliderProps,
+  type StackProps,
+  type StatProps,
+  type TakeawayRowProps,
+} from "@taji/kit/ui/view/index";
 export { useScoped } from "@taji/kit/ui/scoped";
 export { sortLine } from "@taji/kit/ui/sortLine";
 export { default as Table, type Columns, type Meta, type Sort } from "@taji/kit/table/Table";

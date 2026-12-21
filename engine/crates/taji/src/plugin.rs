@@ -7279,7 +7279,7 @@ style = [{ name = "opacity", type = "float", default = 0.8, min = 0, max = 1 }]
     /// carries its kind's props schema, null for a kind that holds none.
     #[test]
     fn the_stock_kinds_are_the_kernel_plugins_and_list_their_props() {
-        use crate::stock_panes::{CARD, LEVELS, PROFILE, TABLE, schema};
+        use crate::stock_panes::{CARD, LEVELS, PROFILE, TABLE, VIEW, schema};
         use schemars::Schema;
         let (wake, _) = crate::data::wake_lanes();
         let mut registry = Registry::new(&wake, None);
@@ -7296,6 +7296,7 @@ style = [{ name = "opacity", type = "float", default = 0.8, min = 0, max = 1 }]
                 {"kind": CARD, "label": "Card", "props": schema(CARD).map(Schema::to_value)},
                 {"kind": PROFILE, "label": "Profile", "props": schema(PROFILE).map(Schema::to_value)},
                 {"kind": LEVELS, "label": "Levels", "props": schema(LEVELS).map(Schema::to_value)},
+                {"kind": VIEW, "label": "View", "props": schema(VIEW).map(Schema::to_value)},
             ])
         );
 
