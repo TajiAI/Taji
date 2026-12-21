@@ -5,9 +5,9 @@ import { keep, type LinkNode } from "@taji/plugin";
 /** The setting set by the welcome's Continue: the welcome shows until the user has continued past it once. */
 export const WELCOMED = "taji.welcomed";
 
-/** A first run: at most the one desk Taji opens on, no account but the sim, no venue linked, and the welcome not yet continued past. */
-export function firstRun(desks: DeskRow[], link: LinkNode, welcomed = false): boolean {
-  return !welcomed && desks.length <= 1 && link.accounts.every((row) => row.brokerage === "sim") && Object.keys(link.venues).length === 0;
+/** A first run where the welcome was never continued past: at most the one desk Taji opens on, no account but the sim, and no venue linked. */
+export function firstRun(desks: DeskRow[], link: LinkNode): boolean {
+  return desks.length <= 1 && link.accounts.every((row) => row.brokerage === "sim") && Object.keys(link.venues).length === 0;
 }
 
 /** A first run's steps after the welcome, in order. */
@@ -53,9 +53,9 @@ export const UNDECIDED: Decided = { first: null, desks: null, link: null, decide
 
 type Read<T> = { data: T | undefined; error: Error | null };
 
-/** `prev` with the reads' answers folded in, `prev` itself when nothing changed. A first run is decided once, so a link landing mid-session does not flip the view; a refusal decides the view too, and once decided it stays so. */
+/** `prev` with the reads' answers folded in, `prev` itself when nothing changed. Past the welcome no answer of `link`'s makes a first run, so the desk draws without waiting on it. A first run is decided once, so a link landing mid-session does not flip the view; a refusal decides the view too, and once decided it stays so. */
 export function decide(prev: Decided, desks: Read<DeskRow[]>, link: Read<LinkNode>, welcomed: boolean): Decided {
-  const first = prev.first ?? (link.data !== undefined && desks.data !== undefined ? firstRun(desks.data, link.data, welcomed) : null);
+  const first = prev.first ?? (desks.data === undefined ? null : welcomed ? false : link.data === undefined ? null : firstRun(desks.data, link.data));
   const refusedDesks = heldRefusal(prev.desks, desks);
   const refusedLink = heldRefusal(prev.link, link);
   const decided = prev.decided || first !== null || refusedDesks !== null || refusedLink !== null;

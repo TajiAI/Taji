@@ -8,7 +8,8 @@ import Monitor from "./shell/Monitor";
 import Shell from "./shell/Shell";
 import builtin from "./shell/builtin";
 import plugins from "virtual:taji-plugins";
-import { askPasskey, boot, connect, Contained, holdToken, loadSettings, Realm, register, watchInput, wireToken } from "@taji/plugin/host";
+import { askPasskey, connect, Contained, holdToken, loadSettings, Realm, register, watchInput, wireToken } from "@taji/plugin/host";
+import { forceWebGL } from "@taji/kit/art/gl";
 import { setSoundToken } from "@taji/kit/trade/sounds";
 import { followPlugins } from "./link/providers";
 import HomeHint from "./remote/HomeHint";
@@ -43,24 +44,26 @@ const contained = (tree: ReactNode) => (
   </StrictMode>
 );
 
-/** Every page but `?gate=sound`: the window, the Agent's own window, a pane's mini-monitor, or `?gate=capture`. */
-export async function open(gate: string | null): Promise<void> {
+/** Every page but `?gate=sound`: the window, the Agent's own window, a pane's mini-monitor, or `?gate=capture`. `entering` is `enter()`'s (`enter.ts`). */
+export async function open(gate: string | null, entering: Promise<boolean>): Promise<void> {
   setSoundToken(wireToken);
   // The window's own contributions first, then every plugin the build found, before anything renders.
   register([builtin, ...plugins]);
   watchInput();
   registerWorker();
   const root = createRoot(document.getElementById("root") as HTMLElement);
-  const view = new URLSearchParams(location.search).get("view");
-  // The ask is read before `boot()` drops the query and hash. No nonce, or one the kernel would not honour: the window's
+  const query = new URLSearchParams(location.search);
+  const view = query.get("view");
+  // The ask is read before the address drops the query and hash. No nonce, or one the kernel would not honour: the window's
   // page has no way to reach the kernel and no way to ask for one, the phone's only its passkey. A reload lands here by design.
   readOpening();
   const opened = unbooted(location);
+  // The nonce leaves no trace to reload from.
+  history.replaceState(null, "", location.pathname);
   // The phone's door asks Face ID again for a by-hand act; the window's never does.
   const phone = opened.page !== "window";
   if (phone) askPasskey(stepUp);
-  const booted = async () => {
-    await loadSettings();
+  const draw = () => {
     connect(gate === "capture");
     // Not awaited: the frame draws before any read answers; a page naming providers reads `plugins` itself and redraws.
     void followPlugins();
@@ -92,10 +95,12 @@ export async function open(gate: string | null): Promise<void> {
     // A reload of the typed code's page would ask for a code again; this phone now unlocks.
     if (location.pathname === "/app/pair") history.replaceState(null, "", "/app/");
     holdToken(token);
-    void booted();
+    void loadSettings().then(draw);
   };
-  if (await boot()) await booted();
-  else if (opened.page === "window") {
+  if (await entering) {
+    forceWebGL(query.get("gl") === "1");
+    draw();
+  } else if (opened.page === "window") {
     root.render(<p className="empty">Open Taji from your agent: ui_open</p>);
   } else {
     root.render(contained(<Realm>{opened.page === "pair" ? <Pair code={opened.code} entered={entered} /> : <Unlock entered={entered} />}</Realm>));

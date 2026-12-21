@@ -21,15 +21,15 @@ export function chatAskOf(value: unknown): ChatAsk | null {
 const isRect = (r: unknown): r is Rect =>
   typeof r === "object" && r !== null && (["x", "y", "width", "height"] as const).every((k) => Number.isFinite((r as Rect)[k]));
 
-/** The kept bounds where they overlap the work area `on` matches them to, else the default size centred on `home`. */
-export function placed(kept: unknown, on: (r: Rect) => Rect, home: Rect): Rect {
-  if (isRect(kept) && kept.width >= MIN_WIDTH && kept.height > 0) {
+/** The kept bounds where they overlap the work area `on` matches them to, else the default size centred on `home`, the Agent's unless another window names its own. */
+export function placed(kept: unknown, on: (r: Rect) => Rect, home: Rect, { least, size } = { least: MIN_WIDTH, size: SIZE }): Rect {
+  if (isRect(kept) && kept.width >= least && kept.height > 0) {
     const area = on(kept);
     const across = Math.min(kept.x + kept.width, area.x + area.width) - Math.max(kept.x, area.x);
     const down = Math.min(kept.y + kept.height, area.y + area.height) - Math.max(kept.y, area.y);
     if (across > 0 && down > 0) return kept;
   }
-  const width = Math.min(SIZE.width, home.width);
-  const height = Math.min(SIZE.height, home.height);
+  const width = Math.min(size.width, home.width);
+  const height = Math.min(size.height, home.height);
   return { x: Math.round(home.x + (home.width - width) / 2), y: Math.round(home.y + (home.height - height) / 2), width, height };
 }

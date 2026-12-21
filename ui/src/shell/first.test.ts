@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import root from "../../../engine/crates/taji/tests/fixtures/wire/root.json";
-import { continueWelcome, firstRun, heldRefusal, nextStep, opening, stepsFor, WELCOMED, type Doors } from "./first";
+import { continueWelcome, decide, firstRun, heldRefusal, nextStep, opening, stepsFor, UNDECIDED, WELCOMED, type Doors } from "./first";
 import type { DeskRow } from "@taji/kit/shell/layout";
 import { keep, setting, type LinkNode } from "@taji/plugin";
 
@@ -22,16 +22,25 @@ test("a first run is over once the welcome was continued past", async () => {
   const real = globalThis.fetch;
   globalThis.fetch = (async () => Response.json({})) as unknown as typeof fetch;
   try {
-    expect(firstRun([desk], fresh, setting<boolean>(WELCOMED, false))).toBe(true);
+    const decided = () => decide(UNDECIDED, { data: [desk], error: null }, { data: fresh, error: null }, setting<boolean>(WELCOMED, false)).first;
+    expect(decided()).toBe(true);
     expect(continueWelcome()).toBe("desk");
     expect(setting<boolean>(WELCOMED, false)).toBe(true);
     // The next launch reads the kept setting: still one desk and no venue, no welcome.
-    expect(firstRun([desk], fresh, setting<boolean>(WELCOMED, false))).toBe(false);
+    expect(decided()).toBe(false);
     keep(WELCOMED, null);
     await Bun.sleep(0);
   } finally {
     globalThis.fetch = real;
   }
+});
+
+test("past the welcome the desk waits on desks alone, not on link; before it, on both", () => {
+  const pending = { data: undefined, error: null };
+  const desks = { data: [desk], error: null };
+  expect(decide(UNDECIDED, desks, pending, true)).toMatchObject({ first: false, decided: true });
+  expect(decide(UNDECIDED, pending, pending, true)).toBe(UNDECIDED);
+  expect(decide(UNDECIDED, desks, pending, false)).toBe(UNDECIDED);
 });
 
 const doors = (over: Partial<Doors> = {}): Doors => ({ first: false, connections: false, settings: false, accounts: false, catalog: false, ...over });
