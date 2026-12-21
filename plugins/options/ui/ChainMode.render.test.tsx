@@ -161,6 +161,15 @@ test("a delayed quote never moves the spot of a chain that is not delayed itself
   expect(money(late)).toEqual(["598.50", "598.50", "599", "put", "put", "put"]);
 });
 
+test("a quote whose feed lapsed leaves the chain at its own spot", async () => {
+  const host = await shown();
+  await quoted("598.50");
+  expect(money(host)[0]).toBe("598.50");
+  const id = sent.findLast((one) => one.type === "stream" && one.product === "quotes")!.id as string;
+  await act(async () => live().frame({ type: "status", id, symbol: "SPY", provider: "yahoo", liveness: "disconnected", error: "the feed closed" }));
+  expect(money(host)[0]).toBe("600.00");
+});
+
 test("a held leg's row outside the asked strikes does not widen the stream", async () => {
   await shown([{ ...row(550, "put"), listed: false } as ChainRow]);
   expect([stream().strike_min, stream().strike_max]).toEqual(["599", "601"]);

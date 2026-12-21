@@ -116,8 +116,8 @@ export function useChainView(item: string, day?: string | null): ChainView {
   // No frame moves the chain's own spot: the listing's, else an expiry read's (a listing without one: Schwab, IBKR, Yahoo).
   const stated = listing.data?.spot ?? reads.find((one) => one.data?.spot != null)?.data?.spot ?? null;
   const quote = useQuotes(item === "" ? [] : [item])[0];
-  // A delayed quote is older than a live chain's own spot.
-  const spot = (quote?.delayed && delay === null ? null : decimalNumber(quote?.last)) ?? stated;
+  // A delayed quote is older than a live chain's own spot, and a lapsed one moves no more.
+  const spot = (quote?.lapsed !== undefined || (quote?.delayed && delay === null) ? null : decimalNumber(quote?.last)) ?? stated;
   return { item, underlying, listing, expiries, readOf, opened, toggle, day: shown, ticksOf, lapsed, spot, rowOf, asOf, indicative, delay };
 }
 

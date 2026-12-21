@@ -65,12 +65,12 @@ export const holdsScreen = (deskShown: boolean, node: LayoutNode | undefined, fr
 /** The front chart's symbol. */
 const useSymbol = (chart: string | null) => useNode<{ symbol?: string | null }>(chart && `${chart}/view`).data?.symbol ?? null;
 
-/** The symbol's last price, its D where the kernel says it is delayed, and its day's change; while the link is down or the
- *  figures stale, the time it was last seen. */
+/** The symbol's last price, its D where the kernel says it is delayed, and its day's change; while the link is down, the
+ *  figures stale or its feed lapsed, the time it was last seen. */
 function Last({ symbol }: { symbol: string | null }) {
   const day = useDayQuote(symbol);
   const link = useLink();
-  const old = link.state !== "on" || link.stale;
+  const old = link.state !== "on" || link.stale || day?.lapsed !== undefined;
   const zone = useDisplayTz();
   if (day?.last == null) return null;
   const at = day.as_of == null ? null : clockIn(zone)(day.as_of * 1000);

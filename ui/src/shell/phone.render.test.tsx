@@ -237,7 +237,7 @@ test("a refused desk switch from the picker is said", async () => {
   expect(said).toEqual(["desk_busy: a replay holds it"]);
 });
 
-test("the header's price carries the D while its quote is delayed, named by who and how late; a live quote none", async () => {
+test("the header's price carries the D while its quote is delayed, named by who and how late; a live quote none, and one whose feed lapsed the time it was last seen", async () => {
   const { dayQuotesArrow, live, sent } = await import("@taji/plugin/test");
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(["read", "desk/d/chart/1/view"], { symbol: "future:ESZ26" });
@@ -254,4 +254,7 @@ test("the header's price carries the D while its quote is delayed, named by who 
   expect(mark()?.getAttribute("aria-label")).toMatch(/^Delayed data: .+ is 10 min delayed$/);
   await act(async () => live().frame({ type: "status", id, symbol: "future:ESZ26", provider: "yahoo", liveness: "live", delay_s: null }));
   expect(mark()).toBeNull();
+
+  await act(async () => live().frame({ type: "status", id, symbol: "future:ESZ26", provider: "yahoo", liveness: "disconnected", error: "the feed closed" }));
+  expect(host.querySelector(".cf-px")?.textContent).toMatch(/^6699\.75as of /);
 });

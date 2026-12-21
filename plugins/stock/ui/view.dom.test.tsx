@@ -123,6 +123,18 @@ test("UC1: a gamma desk's figure, streamed price, levels high to low and profile
   expect(host.querySelectorAll(".pf-row")).toHaveLength(3);
 });
 
+test("a price whose feed lapsed says so beside the last known figure, and no order starts from it", async () => {
+  const host = await mount(root({ type: "card", title: "QRV", children: [{ type: "tick", value: { product: "quotes", words: { symbols: "equity:QRV" }, column: "last" } }], action: { type: "stage_draft", symbol: "equity:QRV", side: "buy" } }));
+  await quote("QRV", "10.25");
+  expect(eid(host, "view.off")).toBeNull();
+  const id = sent.findLast((one) => one.type === "stream")!.id;
+  await act(async () => live().frame({ type: "status", id, symbol: "equity:QRV", provider: "yahoo", liveness: "disconnected", error: "the feed closed" }));
+  expect(host.querySelector(".tick")!.textContent).toBe("10.25");
+  expect(eid(host, "view.off").getAttribute("data-tip")).toBe("the feed closed");
+  await press(eid(host, "view.stage_draft"));
+  expect(posts).toEqual([]);
+});
+
 test("UC5: two names side by side, each its move, its gaps in bins and its smile", async () => {
   for (const symbols of ["equity:NVDA", "equity:AMD"]) {
     serve("statistics", { symbols }, [{ implied_move: "0.075" }]);

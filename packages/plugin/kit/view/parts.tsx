@@ -2,6 +2,7 @@
 // and a pane in a frame run this one copy: what differs between them (a read, a draft, a question) differs under `@taji/plugin`.
 import { useMemo, type CSSProperties, type ReactNode } from "react";
 import type { SurfaceAnswer } from "@taji/kit/options/surface";
+import { OffChip } from "@taji/kit/ui/DelayedChip";
 import Segmented from "@taji/kit/ui/Segmented";
 import Tick from "@taji/kit/ui/Tick";
 import { Grid, Stack, Stat, TakeawayRow } from "@taji/kit/ui/view/index";
@@ -31,7 +32,7 @@ const NOTHING: Binding = { row: {}, column: "" };
 /** Who served `body`: a provider, else the plugin that computed it. */
 export const servedBy = (body: RowsBody | undefined) => (body?.provider ? providerName(body.provider) : (body?.computed_by?.plugin ?? null));
 
-/** `binding`'s value as served, with who served it and when. */
+/** `binding`'s value as served, with who served it and when; `lapsed` why a streamed one is only the last known. */
 export function useFigure({ product = "", words = {}, row, column }: Binding) {
   const symbol = words.symbols ?? "";
   const live = !row && product === "quotes" && STREAMED.includes(column) && symbol !== "" && !symbol.includes(",");
@@ -39,11 +40,11 @@ export function useFigure({ product = "", words = {}, row, column }: Binding) {
   const read = useSource(row || live ? null : { product, words });
   if (live) {
     const value = (quote as Row | undefined)?.[column] ?? null;
-    return { value, error: value === null && quote?.refused ? new Error(quote.refused) : null, pending: !quote, by: null, at: quote?.as_of ?? null, delay: quote?.delayed ? (quote.delay ?? { provider: null, delay_s: null }) : null };
+    return { value, error: value === null && quote?.refused ? new Error(quote.refused) : null, pending: !quote, by: null, at: quote?.as_of ?? null, delay: quote?.delayed ? (quote.delay ?? { provider: null, delay_s: null }) : null, lapsed: quote?.lapsed ?? null };
   }
   const { data, error, pending } = read;
   const from = row ?? data?.rows.at(-1);
-  return { value: from?.[column] ?? null, error, pending, by: row ? null : servedBy(data), at: row ? null : (decimalNumber(from?.knowable_utc) ?? decimalNumber(from?.ts_utc)), delay: null };
+  return { value: from?.[column] ?? null, error, pending, by: row ? null : servedBy(data), at: row ? null : (decimalNumber(from?.knowable_utc) ?? decimalNumber(from?.ts_utc)), delay: null, lapsed: null };
 }
 
 /** A figure with its change, who served it and when. */
@@ -57,7 +58,7 @@ export function Figure({ label, value, format, delta, deltaFormat }: { label: st
       label={label}
       value={figure.pending ? "…" : printed(figure.value, format, zone)}
       delta={printed(change.value, deltaFormat, zone)}
-      source={figure.delay ? <DelayedChip eid="view.delayed" delay={figure.delay} /> : figure.by}
+      source={figure.lapsed !== null ? <OffChip eid="view.off" lapsed why={figure.lapsed} /> : figure.delay ? <DelayedChip eid="view.delayed" delay={figure.delay} /> : figure.by}
       asOf={printed(figure.at, "date", zone)}
     />
   );
@@ -71,7 +72,7 @@ export function Live({ value, format }: { value: Binding; format?: Format }) {
   return (
     <span className="num" style={{ fontSize: "var(--fs-title)", fontWeight: 600 }}>
       <Tick value={decimalNumber(figure.value)}>{figure.pending ? "…" : (printed(figure.value, format, zone) ?? "—")}</Tick>
-      {figure.delay && <DelayedChip eid="view.delayed" delay={figure.delay} short />}
+      {figure.lapsed !== null ? <OffChip eid="view.off" lapsed why={figure.lapsed} short /> : figure.delay && <DelayedChip eid="view.delayed" delay={figure.delay} short />}
     </span>
   );
 }
@@ -403,12 +404,14 @@ export function AskAgent({ text, row }: { text: string; row?: Row }) {
 export function DraftOrder({ symbol, side, qty, price }: { symbol: string; side: "buy" | "sell"; qty?: string; price?: string }) {
   const stage = useStage();
   const account = usePickedAccount(classOf(symbol));
-  const last = useQuotes([symbol])[0]?.last ?? null;
+  const quote = useQuotes([symbol])[0];
+  // A lapsed quote keeps its old price, which no order may start from.
+  const last = quote?.lapsed === undefined ? (quote?.last ?? null) : null;
   const at = price ?? last;
   const go = async () => {
     if (!stage) return say(STAGE_LOADING);
     if (!account) return say(`No ${stage} account trades ${textOf(symbol)}`);
-    if (!at) return say(`${textOf(symbol)} has no price yet`);
+    if (!at) return say(`${textOf(symbol)} has no live price`);
     const answer = await draft(account.id, "stage", { symbol, side, order_type: "limit", price: at, spot: last ?? at, ...(qty && { qty }), live: stage === "live", ...(!price && trackTerms()) });
     say(answer.status === 200 ? `${textOf(symbol)} is in your ticket, not sent` : refusalLine(answer.status, answer.body));
   };

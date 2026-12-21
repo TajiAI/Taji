@@ -485,6 +485,9 @@ test("Stats discloses the figures in pairs, the mark the kernel's, High, Low and
     await one.frame("bars", dayBar("AAPL", 1_086_400, 102, 99, 2000));
     await act(async () => socket().frame({ type: "rows", id: one.asked("bars").id, history: true }, dayBar("AAPL", 1_000_000, 101, 98, 1500)));
     expect(shown().slice(4)).toEqual(["102.00", "99.00", "100.00", "2,000"]);
+    // A lapsed feed's last price is no longer the last trade; the day before's close still is one.
+    await act(async () => socket().frame({ type: "status", id: one.asked("quotes").id, symbol: "equity:AAPL", provider: "schwab", liveness: "disconnected", error: "the feed closed" }));
+    expect([one.figure("Last trade"), one.figure("Previous close")]).toEqual(["—", "99.00"]);
   } finally {
     await one.done();
   }
