@@ -607,3 +607,28 @@ test("Buy MKT with no draft stages a market buy of the chart's symbol and posts 
     globalThis.fetch = realFetch;
   }
 });
+
+test("a second press on Buy MKT while the first's stage is out posts nothing; a refusal frees both and is said", async () => {
+  const realFetch = globalThis.fetch;
+  let stages = 0;
+  let answer = (_: Response) => {};
+  globalThis.fetch = ((url: unknown) => {
+    if (!String(url).endsWith("/draft/stage")) return new Promise<Response>(() => {});
+    stages++;
+    return new Promise<Response>((done) => (answer = done));
+  }) as unknown as typeof fetch;
+  const one = await idle();
+  try {
+    const at = (eid: string) => one.host.querySelector<HTMLButtonElement>(`[data-eid="${eid}"]`)!;
+    await act(async () => at("tk.idle.buy").click());
+    expect([at("tk.idle.buy").disabled, at("tk.idle.sell").disabled]).toEqual([true, true]);
+    await act(async () => at("tk.idle.buy").click());
+    expect(stages).toBe(1);
+    await act(async () => answer(Response.json({ error: "bad_ask", reason: "qty is above zero" }, { status: 400 })));
+    expect([at("tk.idle.buy").disabled, at("tk.idle.sell").disabled]).toEqual([false, false]);
+    expect(at("tk.idle.said").textContent).toBe("Qty is above zero");
+  } finally {
+    await one.done();
+    globalThis.fetch = realFetch;
+  }
+});

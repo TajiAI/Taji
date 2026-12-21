@@ -36,14 +36,14 @@ import { useRefused } from "@taji/kit/state/link";
 import PhoneSheet, { type Height } from "@taji/kit/ui/Sheet";
 import DelayedChip from "@taji/kit/ui/DelayedChip";
 import Float from "@taji/kit/ui/Float";
-import { MenuPop } from "@taji/kit/ui/Pop";
+import { MenuPop, PopoverTrigger } from "@taji/kit/ui/Pop";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import { Dropdown } from "@taji/kit/ui/Select";
 import type { LayoutNode } from "@taji/kit/shell/layout";
 import { shownKind } from "../shell/layout";
 import { showTab } from "../shell/tab";
 import "./trade.css";
-import { type ExitBy, type TicketNode, type TicketRead, faced, type SpreadLeg, type DraftNode } from "@taji/kit/trade/ticket";
+import { revAfter, type ExitBy, type TicketNode, type TicketRead, faced, type SpreadLeg, type DraftNode } from "@taji/kit/trade/ticket";
 import Act from "@taji/kit/ui/Act";
 
 type Capability = {
@@ -111,9 +111,9 @@ function greeksOf(preview: TicketNode["preview"], contract: string): Partial<Cha
 function Term({ label, children }: { label: string; children: ReactNode }) {
   return (
     <Popover.Root>
-      <Popover.Trigger openOnHover delay={150} className="tk-term" data-eid="tk.term" data-term={label}>
+      <PopoverTrigger openOnHover delay={150} className="tk-term" data-eid="tk.term" data-term={label}>
         {children}
-      </Popover.Trigger>
+      </PopoverTrigger>
       <Popover.Portal>
         <Popover.Positioner className="presets-layer" side="left" sideOffset={8}>
           <Popover.Popup className="tk-tip" data-eid="tk.tip" initialFocus={false} render={(props) => <Float {...props} />}>
@@ -218,6 +218,8 @@ function Idle({ chart, symbol, account, live }: { chart: string; symbol: string;
   const since = book?.day?.since_utc;
   const curve = useNode<{ curve?: { pnl: string }[] }>(since === undefined ? null : `trading/${account}/analytics?from=${since}`).data?.curve ?? [];
   const [said, say] = useSaid();
+  /** A stage out: a second press would stage again over it. */
+  const [staging, setStaging] = useState(false);
   const { spec, digits } = grid(bars?.instrument, bars?.rows ?? null, String(quote.trade?.price ?? ""), "", "equity");
   const contract = spec.trades_as && "Future" in spec.trades_as ? spell(spec.trades_as) : null;
   const last = quote.trade?.price ?? null;
@@ -227,8 +229,10 @@ function Idle({ chart, symbol, account, live }: { chart: string; symbol: string;
   const stage = async (side: "buy" | "sell") => {
     const px = sidePrice(quote, side);
     if (px === null) return;
-    const post = stageOrder(account, { symbol, price: String(px), spot: String(last ?? px), side, order_type: "market", live });
-    const answer = await verb(post.path, post.body);
+    const { body } = stageOrder(account, { symbol, price: String(px), spot: String(last ?? px), side, order_type: "market", live });
+    setStaging(true);
+    const answer = await draftPost(account, "draft/stage", body);
+    setStaging(false);
     say(answer.status === 0 || answer.status >= 400 ? sentenceOf(answer.body) : null);
   };
   const unquoted = quote.bid === null && quote.ask === null && last === null;
@@ -243,10 +247,10 @@ function Idle({ chart, symbol, account, live }: { chart: string; symbol: string;
         </span>
       </div>
       <div className="tk-idle-sides">
-        <button type="button" className="tk-idle-side buy" data-eid="tk.idle.buy" disabled={unquoted} onClick={() => void stage("buy")}>
+        <button type="button" className="tk-idle-side buy" data-eid="tk.idle.buy" disabled={unquoted || staging} onClick={() => void stage("buy")}>
           Buy MKT
         </button>
-        <button type="button" className="tk-idle-side sell" data-eid="tk.idle.sell" disabled={unquoted} onClick={() => void stage("sell")}>
+        <button type="button" className="tk-idle-side sell" data-eid="tk.idle.sell" disabled={unquoted || staging} onClick={() => void stage("sell")}>
           Sell MKT
         </button>
       </div>
@@ -271,6 +275,11 @@ function Idle({ chart, symbol, account, live }: { chart: string; symbol: string;
     </section>
   );
 }
+
+/** What a control shows of the draft before the draft does. */
+type Shown = { side?: "buy" | "sell"; tab?: string; tif?: string };
+/** A pick posted from the draft of `order`; `from`, once accepted, the rev its edit was made on. */
+type Picked = { n: number; order: string; shown: Shown; from?: string };
 
 /** What the phone's commit came to: the act and account it sent, then the kernel's answer (`intent` the order's id, an
  *  `approval` parked, `replaces` the order a Modify acted on), `unknown` with its words where none came; `answer` null
@@ -367,6 +376,8 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
   const [exitUnits, setExitUnits] = useState<Record<"take" | "stop", ExitUnit>>({ take: "ticks", stop: "ticks" });
   /** An exit switched on where the kernel serves no default: on, unstaged, until a price is typed. */
   const [armed, setArmed] = useState<"take" | "stop" | null>(null);
+  const [picks, setPicks] = useState<Picked[]>([]);
+  const pickNo = useRef(0);
 
   const tif = ticket ? (AUCTION[ticket.order_type] ?? draft?.tif.toLowerCase() ?? "day") : "day";
   const pairs = ticket?.drops === null ? ticket.prices.pairs.length : 0;
@@ -506,10 +517,26 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
 
   const post = (path: string, body: unknown, on = account) =>
     draftPost(on, path, body).then((answer) => {
-      say(answer.status >= 400 ? sentenceOf(answer.body) : null);
+      say(answer.status === 0 || answer.status >= 400 ? sentenceOf(answer.body) : null);
       return answer;
     });
   const edit = (patch: Record<string, unknown>) => editAfter(inflight, ticket.rev, (rev) => post("draft/edit", { ...patch, rev }));
+
+  // Picked and not yet in the draft drawn: refused it is dropped, accepted it holds until both reads have left the rev it was made on.
+  const seat = `${account} ${order}`;
+  const out = picks.filter((one) => one.order === seat && (one.from === undefined || one.from === ticket.rev || one.from === draft.rev));
+  const picked: Shown = Object.assign({}, ...out.map((one) => one.shown));
+  /** `edit`, its pick shown at the press. */
+  const choose = (shown: Shown, patch: Record<string, unknown>) => {
+    const n = ++pickNo.current;
+    setPicks([...out, { n, order: seat, shown }]);
+    let named = ticket.rev;
+    void editAfter(inflight, ticket.rev, (rev) => ((named = rev), post("draft/edit", { ...patch, rev }))).then((answer) => {
+      // An edit that changes no term keeps the rev: nothing more is to land.
+      const moved = answer.status >= 200 && answer.status < 300 && revAfter(answer, named) !== named;
+      setPicks((now) => now.flatMap((one) => (one.n !== n ? one : moved ? { ...one, from: named } : [])));
+    });
+  };
 
   const side = draft.side.toLowerCase() === "sell" ? "sell" : "buy";
   const market = ["market", "moo", "moc"].includes(ticket.order_type);
@@ -568,8 +595,9 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
   const orders = capability?.capabilities?.orders;
   const has = (word: string) => orders?.kinds?.includes(word) ?? true;
   const tabs = equity ? TABS.filter((t) => t.type === "limit" || has(t.type)) : TABS.slice(0, 3);
-  const tab = TAB_OF[ticket.order_type] ?? ticket.order_type;
+  const tab = picked.tab ?? TAB_OF[ticket.order_type] ?? ticket.order_type;
   const auction = AUCTION[ticket.order_type] ?? null;
+  const shownTif = picked.tif ?? tif;
   const tifs = equity
     ? [
         ...["day", "gtc", "ioc", "fok"].filter((word) => orders?.tifs?.includes(word) ?? true),
@@ -581,19 +609,19 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
 
   const chooseTab = (type: string) => {
     if (type === tab) return;
-    if (type === "trailing_stop") return void edit({ order_type: type, trail: draft.trail ?? { percent: "1" } });
+    if (type === "trailing_stop") return choose({ tab: type }, { order_type: type, trail: draft.trail ?? { percent: "1" } });
     // A market order named no price, so its limit starts at the last tracking choice.
-    void edit({ order_type: type, ...(type === "limit" && market ? trackTerms() : {}) });
+    choose({ tab: type }, { order_type: type, ...(type === "limit" && tab === "market" ? trackTerms() : {}) });
   };
   const chooseTif = (word: string) => {
-    if (word === "open" || word === "close") return void edit({ order_type: `lo${word[0]}` });
-    void edit({ tif: word.toUpperCase(), ...(auction ? { order_type: "limit" } : {}) });
+    if (word === "open" || word === "close") return choose({ tif: word }, { order_type: `lo${word[0]}` });
+    choose({ tif: word }, { tif: word.toUpperCase(), ...(shownTif === "open" || shownTif === "close" ? { order_type: "limit" } : {}) });
   };
 
   /** A side flipped: the kernel's edit, which mirrors the exits and a stop limit's limit about the price. */
   const flip = (to: "buy" | "sell") => {
-    if (to === side || spread) return;
-    void edit({ side: to });
+    if (to === (picked.side ?? side) || spread) return;
+    choose({ side: to }, { side: to });
   };
 
   // ── the quantity, in the unit the label's menu picks ─────────────────────
@@ -666,7 +694,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
   const line = spread
     ? (ticket.send.split(" — ")[1] ?? ticket.send)
     : placeLine(crypto ? units(draft.qty) : groupText(draft.qty), name, priced ? groupText(draft.price) : null, ticket.order_type);
-  const sendable = ticket.can_send && flagged.length === 0;
+  const sendable = ticket.can_send && flagged.length === 0 && out.length === 0;
   const why = flagged.length > 0 ? FLAGGED : (said?.text ?? heldReason(ticket));
   /** Where the order goes, under the Buy and Sell halves (or a modify's or spread's head): the account `place` sends to,
    *  or Intelligent routing only while the draft sits where the router answered for it (never a modify or a spread,
@@ -770,7 +798,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
                     type="button"
                     className={`tk-side ${one}`}
                     data-eid={`tk.side.${one}`}
-                    aria-pressed={side === one}
+                    aria-pressed={(picked.side ?? side) === one}
                     onClick={() => flip(one)}
                   >
                     <span className="w">{one === "buy" ? "Buy" : "Sell"}</span>
@@ -984,7 +1012,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
             {extraOpen && !market && (
               <div className="tk-row">
                 <span className="tk-label">Time in force</span>
-                <Choice eid="tk.tif" label="Time in force" value={tif} options={tifs.map((id) => ({ id, word: TIF_WORD[id] ?? id }))} choose={chooseTif} wide />
+                <Choice eid="tk.tif" label="Time in force" value={shownTif} options={tifs.map((id) => ({ id, word: TIF_WORD[id] ?? id }))} choose={chooseTif} wide />
               </div>
             )}
             {extraOpen && equity && !auction && (

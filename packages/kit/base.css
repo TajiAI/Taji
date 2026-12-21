@@ -141,6 +141,15 @@ kbd{font-family:var(--mono);font-size:var(--fs-micro);color:var(--ink-2);
 .select.split{gap:0;padding:0}
 .select.split>button{font:inherit;display:inline-flex;align-items:center;height:100%;min-width:0;padding:0 var(--sp-4) 0 var(--sp-12);border-radius:inherit;cursor:inherit}
 .select.split>button:last-child{flex:none;padding:0 var(--sp-4)}
+
+/* A press answers at once: a step over the hover fill (a wash, so it steps up on glass and on a pane alike) with no fade
+   in; let go, it eases out over the control's own transition. The one rule for every control that takes a press; a row
+   whose own button is pressed stays, and the phone's chip draws its own (.ch-chips). */
+:where(.dock-app,.tk-side,.ix-row),:where(.wl-row)::after{transition:background-color var(--dur-1)}
+:is(.act:not(.act--prominent,.ghost),.select:not(.ch-chips *),.dock-app,.tk-side):active:not(:disabled,[data-disabled],:has(>:disabled)),
+.ix-row:active:not([aria-disabled="true"],:has(button:active)),
+.wl-row:active:not(:has(button:active))::after{background-color:rgb(from var(--wash) r g b/16%);transition-duration:0s}
+.act--prominent:active:not(:disabled){background-color:color-mix(in srgb,var(--accent-fill) 78%,var(--ground));transition-duration:0s}
 /* a value list (ui/Pop.tsx SelectPop): at least its trigger wide, scrolling inside the window */
 .tb-menu.tb-select{min-width:max(180px,var(--anchor-width));max-height:var(--available-height)}
 .tb-select>.glass-pane__content{overflow-y:auto}
@@ -233,6 +242,8 @@ kbd{font-family:var(--mono);font-size:var(--fs-micro);color:var(--ink-2);
 .scrim.sr-scrim{background:var(--scrim-search);opacity:.5}
 /* a 5px scrollbar: a thumb rounded in its gutter, no track; a dialog's keeps its gutter as tb-scroll does */
 .sh-body,.ix-list,.search .list{scrollbar-gutter:stable}
+/* the search's last rows, held while the text typed since is asked */
+.search .list[aria-busy="true"]{opacity:.5}
 .tb-scroll::-webkit-scrollbar,.sh-body::-webkit-scrollbar,.ix-list::-webkit-scrollbar,.search .list::-webkit-scrollbar{width:5px}
 .tb-scroll::-webkit-scrollbar-track,.sh-body::-webkit-scrollbar-track,.ix-list::-webkit-scrollbar-track,.search .list::-webkit-scrollbar-track{background:none}
 .tb-scroll::-webkit-scrollbar-thumb,.sh-body::-webkit-scrollbar-thumb,.ix-list::-webkit-scrollbar-thumb,.search .list::-webkit-scrollbar-thumb{

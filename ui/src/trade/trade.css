@@ -19,6 +19,8 @@
 .tk-idle-side{height:calc(var(--sp-32) + var(--sp-4));border:0;border-radius:var(--r-button);font:600 var(--fs-ui) var(--sans);color:var(--ink-on-mark)}
 .tk-idle-side.buy{background:var(--up)}
 .tk-idle-side.sell{background:var(--down)}
+.tk-idle-side.buy:active:not(:disabled){background:color-mix(in srgb,var(--up) 78%,var(--ground))}
+.tk-idle-side.sell:active:not(:disabled){background:color-mix(in srgb,var(--down) 78%,var(--ground))}
 .tk-idle-side:disabled{opacity:.4}
 .tk-idle-kv{display:grid;grid-template-columns:1fr auto;margin:0}
 .tk-idle-kv :is(dt,dd){margin:0;height:var(--sp-32);display:flex;align-items:center;border-bottom:1px solid var(--line)}
@@ -138,6 +140,8 @@
 .tk-place.sell{background:var(--down);color:var(--ink-on-mark)}
 .tk-place:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 88%,var(--ground))}
 .tk-place.sell:hover:not(:disabled){background:color-mix(in srgb,var(--down) 84%,var(--ground))}
+.tk-place:active:not(:disabled){background:color-mix(in srgb,var(--accent) 78%,var(--ground))}
+.tk-place.sell:active:not(:disabled){background:color-mix(in srgb,var(--down) 74%,var(--ground))}
 .tk-place:disabled{opacity:.4;cursor:default}
 .tk-place .w{font-size:var(--fs-title);font-weight:600;line-height:20px}
 .tk-place .l{font-size:var(--fs-ui);font-weight:400;line-height:16px}
