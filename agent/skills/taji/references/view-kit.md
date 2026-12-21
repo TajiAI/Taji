@@ -43,6 +43,24 @@ One set of parts draws both a `taji.view` and a pane you write. Take the lowest 
 - **Figures are served.** P&L, a greek, a sum with trading meaning is a product's column, never worked out in the pane. Name each figure's source and time, and say delayed where the row does.
 - **`TakeawayRow`** sets the row's name alone, one to a pane, at most 40 characters. A price level is a chart's to anchor. A written pane draws in its own frame, where a takeaway finds no row: point its fact at `{pane}`.
 
+## The trading parts
+
+Same import. Each reads its product itself (`of={{ product, words }}`, or a `value` binding with a `column`) and says so where nothing serves it: grant the product in `[grants] reads`. A `taji.view` ejected to TSX is these parts.
+
+| Part | Reads |
+|---|---|
+| `Figure`, `Live` | One column of a product's latest row, or of a `row`; `quotes` streams. `Live` flashes its moves |
+| `Listing` | Any product's rows, as a table that sorts; a row's click moves the linked chart |
+| `Each` | Any product's rows, its child drawn once a row |
+| `Lines` | A row a point, a number column a line: a path fan's percentiles |
+| `Histogram` | One number column over the rows |
+| `Profile` | The latest row's lists: `price`, then one or two of sizes, as long as it |
+| `Levels` | A price column and one per level; `LevelTable` takes figures already read |
+| `Payoff` | `options/payoff` |
+| `Smile` | `options/surface`; `tenors` adds the expiries |
+
+`Choice` picks a word and `Do` is a button with a note. `Show` moves the linked chart. `AskAgent` drafts a question and `DraftOrder` fills the ticket (it needs `[ui] trades` and `quotes`): the user sends both. `printed(value, format, zone)` prints a figure as the parts do; `axisTicks(lo, hi, count)` gives an axis its round values.
+
 ## The look
 
 Colour, type and space are Taji's CSS variables, never literals, so a pane follows the user's accent and contrast settings:

@@ -1,4 +1,4 @@
-// `@taji/plugin/kit`: Taji's own parts for a pane, served by the frame runtime from the window's one copy of `@taji/kit`,
+// `@taji/plugin/kit`: Taji's own parts for a pane, the trading ones that read a product (`view/`) among them, served by the frame runtime from the window's one copy of `@taji/kit`,
 // Base UI and lucide, so a kit part and a pane's own Base UI part share one dismiss and focus context.
 import "@taji/kit/chart/sheet.css";
 export { Dropdown, type Option } from "@taji/kit/ui/Select";
@@ -26,6 +26,11 @@ export {
   type StatProps,
   type TakeawayRowProps,
 } from "@taji/kit/ui/view/index";
+export { AskAgent, Choice, Do, DraftOrder, Each, Figure, Histogram, Lines, Live, Payoff, Show, Smile, type Binding, type Column, type Source } from "./view/parts";
+export { Levels, LevelTable, type Tone } from "./view/Levels";
+export { Listing } from "./view/Listing";
+export { Profile } from "./view/Profile";
+export { axisTicks, printed, type Format } from "./view/figures";
 export { useScoped } from "@taji/kit/ui/scoped";
 export { sortLine } from "@taji/kit/ui/sortLine";
 export { default as Table, type Columns, type Meta, type Sort } from "@taji/kit/table/Table";

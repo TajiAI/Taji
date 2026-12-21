@@ -6,7 +6,8 @@
 import { Menu } from "@base-ui/react/menu";
 import { AtSign, Ellipsis } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
-import { act, fieldPatch, mention, setSymbol, Unserved, useDisplayTz, useNode, useProduct, useTicks, verb, type Patch, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
+import { act, decimalNumber, mention, setSymbol, Unserved, useDisplayTz, useNode, useProduct, useTicks, verb, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
+import { printed, type Format } from "@taji/plugin/kit";
 import { asOfIn } from "@taji/kit/state/time";
 import { textOf } from "@taji/kit/state/item";
 import { storedTableNode, type StoredTable } from "@taji/kit/state/study";
@@ -17,9 +18,9 @@ import { MenuPop } from "@taji/kit/ui/Pop";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import { said as sentence } from "@taji/kit/trade/refusal";
 import Caveats from "./Caveats";
+import { setProps } from "./setProps";
 import "./table.css";
 
-export type Format = "price" | "percent" | "ratio" | "int" | "date" | "time" | "dollars" | "text";
 export type TableProps = {
   source: { product: string; words?: Record<string, string> } | { table: string };
   columns?: { column: string; label?: string; format?: Format }[];
@@ -49,35 +50,6 @@ function unitFormat(unit: string | null): Format {
   return "ratio";
 }
 
-const number = (digits: number, signed = false) => new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits, signDisplay: signed ? "exceptZero" : "auto" });
-const PRICE = number(2);
-const SMALL_PRICE = number(4);
-const PERCENT = number(2, true);
-const RATIO = number(2);
-const INT = number(0);
-const DOLLARS = new Intl.NumberFormat("en-US", { notation: "compact", style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: "exceptZero" });
-const clockIn = (zone: string) => new Intl.DateTimeFormat("en-US", { timeZone: zone, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
-
-/** `value` printed in `format`; a number of a `fraction` column is a share, ×100 as a percent. */
-function shown(value: number | string, format: Format | null, fraction: boolean, asOf: (t: number) => string, clock: (t: number) => string): string {
-  if (typeof value === "string" || format === "text" || format === null) return String(value);
-  if (format === "price") return (Math.abs(value) < 1 ? SMALL_PRICE : PRICE).format(value);
-  if (format === "percent") return `${PERCENT.format(fraction ? value * 100 : value)}%`;
-  if (format === "int") return INT.format(value);
-  if (format === "date") return asOf(value);
-  if (format === "time") return clock(value);
-  if (format === "dollars") return DOLLARS.format(value);
-  return RATIO.format(value);
-}
-
-/** A served value as a figure where it is one: a decimal arrives as its exact text. */
-function figureOf(value: unknown): number | string | null {
-  if (value === null || value === undefined) return null;
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  const text = String(value);
-  return text.trim() !== "" && Number.isFinite(Number(text)) ? Number(text) : text;
-}
-
 /** The tip a cell shows on focus: who served it, when it stood and was known, and how it was computed. */
 const tipOf = (lines: (string | null)[]) => lines.filter(Boolean).join("\n");
 
@@ -91,7 +63,7 @@ function picked(served: Served[], wanted: TableProps["columns"]): { column: Serv
   });
 }
 
-function storedGrid(table: StoredTable, wanted: TableProps["columns"], asOf: (t: number) => string, clock: (t: number) => string): Grid {
+function storedGrid(table: StoredTable, wanted: TableProps["columns"], asOf: (t: number) => string, zone: string): Grid {
   // A ranked table's score is its last column; the watchlist takes it as the row's place, `rank`.
   const last = table.columns.length - 1;
   const served = table.columns.map(({ name, label, unit, how, origin }, at) => ({
@@ -111,13 +83,13 @@ function storedGrid(table: StoredTable, wanted: TableProps["columns"], asOf: (t:
       const cell = row.cells[at];
       if (!cell) return null;
       const tip = tipOf([cell.provider ? `From ${cell.provider}` : "Computed by Taji", `Known at ${asOf(cell.at_utc)}`, column.how, column.origin?.said ?? null]);
-      return { value: cell.value, text: shown(cell.value, column.format, column.fraction, asOf, clock), tip };
+      return { value: cell.value, text: typeof cell.value === "string" ? cell.value : (printed(cell.value, column.format, zone, column.fraction) ?? ""), tip };
     }),
   }));
   return { columns: columns.map(({ column }) => column), rows, at: table.computed_utc };
 }
 
-function productGrid(body: RowsBody, wanted: TableProps["columns"], asOf: (t: number) => string, clock: (t: number) => string): Grid {
+function productGrid(body: RowsBody, wanted: TableProps["columns"], asOf: (t: number) => string, zone: string): Grid {
   const names = Object.keys(body.rows[0] ?? {}).filter((name) => !STAMPS.has(name));
   const served = names.map((name) => ({ name, label: name, format: name.endsWith("_utc") ? ("date" as const) : null, fraction: false, how: body.model ?? null, tool: null, origin: null }));
   const columns = picked(served, wanted);
@@ -137,10 +109,10 @@ function productGrid(body: RowsBody, wanted: TableProps["columns"], asOf: (t: nu
       key: nth === 1 ? base : `${base}~${nth}`,
       symbol,
       cells: columns.map(({ column }): Cell => {
-        const value = figureOf(row[column.name]);
-        if (value === null) return null;
-        const text = typeof row[column.name] === "string" && column.format === null ? String(row[column.name]) : shown(value, column.format, false, asOf, clock);
-        return { value, text, tip: tipOf([...stamp, column.how]) };
+        const value = row[column.name];
+        const text = printed(value, column.format, zone);
+        if (text === null) return null;
+        return { value: decimalNumber(value) ?? text, text: column.format === null ? String(value) : text, tip: tipOf([...stamp, column.how]) };
       }),
     };
   });
@@ -150,17 +122,6 @@ function productGrid(body: RowsBody, wanted: TableProps["columns"], asOf: (t: nu
 /** A row as the agent gets it (M3 decision 11): its symbol, then each column's shown text and stamps. */
 export const rowText = (columns: Served[], row: Row): string =>
   JSON.stringify({ symbol: row.symbol, cells: columns.map((column, i) => ({ column: column.label, value: row.cells[i]?.text ?? null, stamps: row.cells[i]?.tip.split("\n") ?? null })) });
-
-/** The pane's props with `sort` in place of its own, and the patches that paint them on the layout before the post. */
-function sorted(deskId: string, paneId: number, props: TableProps, sort: TableProps["sort"]): { body: unknown; patches: Patch[] } {
-  const next = { ...props, sort };
-  const key = `desk/${deskId}/layout`;
-  const swap = <T,>(match: (one: T) => boolean) => (was: unknown) => (Array.isArray(was) ? was.map((one: T) => (match(one) ? { ...one, props: next } : one)) : was);
-  return {
-    body: { pane: paneId, props: next },
-    patches: [fieldPatch(key, "panes", swap<{ paneId: number }>((one) => one.paneId === paneId)), fieldPatch(key, "answers", swap<{ pane_id: number }>((one) => one.pane_id === paneId))],
-  };
-}
 
 const isProduct = (source: TableProps["source"]): source is { product: string; words?: Record<string, string> } => "product" in source;
 
@@ -186,10 +147,10 @@ function HeadMenu({ label, onAdd }: { label: string; onAdd: () => void }) {
   );
 }
 
-const lastOf = (values: number[]) => (values.length ? INT.format(values.at(-1)!) : "no data");
+const lastOf = (values: number[]) => (values.length ? printed(values.at(-1), "int", "UTC") : "no data");
 
 /** The line's figures: the column's served values in order, nulls dropped. */
-const runOf = (body: RowsBody | undefined, column: string): number[] => (body?.rows ?? []).map((row) => figureOf(row[column])).filter((value): value is number => typeof value === "number");
+const runOf = (body: RowsBody | undefined, column: string): number[] => (body?.rows ?? []).map((row) => decimalNumber(row[column])).filter((value) => value !== null);
 
 /** `values` as an area and line over a 100×100 box, the newest value at the right edge; null under two points. */
 function Line({ values, label }: { values: number[]; label: string }) {
@@ -208,7 +169,7 @@ const TAPE_REREAD_MS = 1000;
 
 /** While shown, a live-only tape (a `marks` product no source reads with history) streams, since the kernel records it only
  *  then; each push rereads the table's GET, at most once a second: the kernel's read stays the only source of rows. */
-function useTape(product: { product: string; words?: Record<string, string> } | null, reread: () => void): void {
+export function useTape(product: { product: string; words?: Record<string, string> } | null, reread: () => void): void {
   const listed = useNode(product ? "plugins" : null).data;
   const own = listed?.flatMap((plugin) => plugin.products ?? []).find((one) => one.product === product?.product);
   const live = own?.shape === "marks" && own.spans.length > 0 && !own.spans.includes("history");
@@ -246,15 +207,11 @@ export default function StockTable({ deskId, chart, paneId, props: raw }: PanePr
   const zone = useDisplayTz();
   const current = useNode<{ symbol: string | null }>(chart ? `${chart}/view` : null).data?.symbol ?? null;
   const asOf = useMemo(() => asOfIn(zone), [zone]);
-  const clock = useMemo(() => {
-    const format = clockIn(zone);
-    return (t: number) => format.format(t * 1000);
-  }, [zone]);
   const [said, say] = useSaid();
   const wanted = props?.columns;
   const grid = useMemo(
-    () => (product ? (read.data ? productGrid(read.data, wanted, asOf, clock) : null) : table.data ? storedGrid(table.data, wanted, asOf, clock) : null),
-    [product, read.data, table.data, wanted, asOf, clock],
+    () => (product ? (read.data ? productGrid(read.data, wanted, asOf, zone) : null) : table.data ? storedGrid(table.data, wanted, asOf, zone) : null),
+    [product, read.data, table.data, wanted, asOf, zone],
   );
 
   const { error, pending } = product ? read : table;
@@ -331,9 +288,8 @@ export default function StockTable({ deskId, chart, paneId, props: raw }: PanePr
   ] as Columns<Row>;
   const sort: Sort | null = props.sort ? { id: props.sort.column, dir: props.sort.dir === "asc" ? 1 : -1 } : null;
   const onSort = (to: Sort | null) => {
-    if (!deskId) return;
-    const post = sorted(deskId, paneId, props, to ? { column: to.id.split("#")[0]!, dir: to.dir === 1 ? "asc" : "desc" } : null);
-    void act(`desk/${deskId}/layout/set_props`, post.body, post.patches);
+    const next: TableProps["sort"] = to ? { column: to.id.split("#")[0]!, dir: to.dir === 1 ? "asc" : "desc" } : null;
+    if (deskId) void setProps(deskId, paneId, { ...props, sort: next });
   };
   const pick = (row: Row) => {
     if (!chart || !row.symbol || row.symbol === current) return;

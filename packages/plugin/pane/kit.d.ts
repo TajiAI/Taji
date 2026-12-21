@@ -49,6 +49,53 @@ export function NumberInput(p: NumberInputProps): ReactElement;
 export type TakeawayRowProps = { row: string; className?: string; children?: ReactNode };
 export function TakeawayRow(p: TakeawayRowProps): ReactElement;
 
+// The trading parts: each reads the product its `of` or `value` names, says so while it waits or where nothing serves it, and
+// draws what is served. A bad request there is the read's own refusal.
+type Row = Record<string, unknown>;
+export type Format = "price" | "percent" | "ratio" | "int" | "date" | "time" | "dollars" | "text";
+export type Source = { product: string; words?: Record<string, string> };
+/** A column of a product's latest row or, inside `Each`, of its `row`. */
+export type Binding = { product?: string; words?: Record<string, string>; row?: Row; column: string };
+export type Column = { column: string; label?: string; format?: Format };
+export type Tone = "up" | "down" | "accent" | "blue" | "muted";
+/** A `Stat` with its source and time; `quotes` streams. */
+export function Figure(p: { label: string; value: Binding; format?: Format; delta?: Binding; deltaFormat?: Format }): ReactElement;
+/** A figure whose moves flash. */
+export function Live(p: { value: Binding; format?: Format }): ReactElement;
+/** `children` once a row, 24 at most. */
+export function Each(p: { of: Source; children: (row: Row) => ReactNode }): ReactElement;
+/** Rows as a sortable table, every column where `columns` is empty; a row's click shows its symbol. `sort` is the first sort, the sort itself beside an `onSort`. */
+export function Listing(p: { of: Source; columns: Column[]; sort?: Sort | null; onSort?(to: Sort | null): void; onShow?(symbol: string): unknown }): ReactElement;
+/** Columns of a product's rows as lines, a path fan's percentiles say, in the order served. */
+export function Lines(p: { of: Source; columns: Column[] }): ReactElement;
+export function Histogram(p: { of: Source; column: string }): ReactElement;
+/** The latest row's list columns as bars at its `price` list, the first left and the second right. */
+export function Profile(p: {
+  of: Source; columns: string[]; title?: string; line?: Source & { column: string };
+  marks?: Source & { columns: ProfileColumn[]; foot?: ProfileColumn; aside?: ProfileColumn };
+}): ReactElement;
+type ProfileColumn = { column: string; label?: string; format?: "price" | "dollars" | "text" };
+/** Named prices high to low, each with its distance from `price`. */
+export function Levels(p: { price: Binding; levels: { label: string; tone?: Tone; value: Binding }[] }): ReactElement;
+/** `Levels` off figures already read; a `badge` stands in the price's place. */
+export function LevelTable(p: { last: number | null; rows: { label: string; tone?: Tone; price: number | null; badge?: { tested: boolean; text: string; short?: string | null; study: string | null; at_utc: number | null } | null }[] }): ReactElement;
+/** `options/payoff`: at expiry, now and under each what-if. */
+export function Payoff(p: { of: Source }): ReactElement;
+/** `options/surface`: implied volatility by strike; `tenors` adds more expiries and at the money by days. */
+export function Smile(p: { of: Source; tenors?: boolean }): ReactElement;
+export function Choice(p: { label: string; options: { value: string; label: string }[]; value: string; onChange(value: string): void }): ReactElement;
+export function Do(p: { eid: string; note?: string; onClick(): void; children: ReactNode }): ReactElement;
+/** Shows `symbol` on the pane's linked chart, or by `onShow`. */
+export function Show(p: { symbol: string; onShow?(symbol: string): unknown }): ReactElement;
+/** Drafts `text` to the agent, `row` with it; the person sends it. */
+export function AskAgent(p: { text: string; row?: Row }): ReactElement;
+/** Fills the ticket, at the last price without a `price`; needs `[ui] trades` and places nothing. */
+export function DraftOrder(p: { symbol: string; side: "buy" | "sell"; qty?: string; price?: string }): ReactElement;
+/** A served value's words, null where nothing was served; `fraction` prints 0.05 as 5% under `percent`. */
+export function printed(value: unknown, format: Format | null | undefined, zone: string, fraction?: boolean): string | null;
+/** Round values, about `count` of them, across `[lo, hi]`. */
+export function axisTicks(lo: number, hi: number, count: number): number[];
+
 export function useScoped<T>(scope: unknown, initial: T): [T, (next: T | ((was: T) => T)) => void];
 export function sortLine(head: string, dir: "ascending" | "descending" | null): string;
 
@@ -81,9 +128,9 @@ export function spell(i: KernelInstrument): string;
 
 export type Atm = { expiry: string; root: string; dte: number; iv: string };
 export type VolumeRow = { expiry: string; root: string; strike: string; calls: number | null; puts: number | null };
-type Smile = { expiry: string; root: string; dte: number; points: [string, string][] };
+type SmileRow = { expiry: string; root: string; dte: number; points: [string, string][] };
 type Tenor = { tenor: string; days: number; iv: string | null; from: string[] };
-export type SurfaceAnswer = { underlying: string; provider: string | null; feed: string | null; spot: string; smiles: Smile[]; atm: Atm[]; tenors: Tenor[]; volume: VolumeRow[] };
+export type SurfaceAnswer = { underlying: string; provider: string | null; feed: string | null; spot: string; smiles: SmileRow[]; atm: Atm[]; tenors: Tenor[]; volume: VolumeRow[] };
 export function surfacePath(item: string, expiries?: string[], around?: number | null): string;
 export function runs(values: (number | null)[]): number[][];
 

@@ -5,7 +5,7 @@ import { wordsOf } from "@taji/plugin/layer";
 import type { Near, Spec } from "@taji/kit/state/study";
 import { clockIn } from "@taji/kit/state/time";
 import { signed } from "./Distribution";
-import { ticks } from "./Paths";
+import { axisTicks } from "@taji/plugin/kit";
 
 /** What a near line is the distance to, as `run.rs` `line()` anchors it: a touch's figure, a trigger's level column in the kernel's words, else the open. */
 export function levelWord(spec: Spec): string {
@@ -117,7 +117,7 @@ export function Like({ near, level }: { near: Near; level: string }) {
             </g>
           </>
         )}
-        {ticks(0, max || 1, 4)
+        {axisTicks(0, max || 1, 4)
           .filter((tick) => tick <= max)
           .map((tick) => (
             // The span's own ends anchor inward, so neither clock time is cut at the edge.

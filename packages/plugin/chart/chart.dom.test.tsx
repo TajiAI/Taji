@@ -96,7 +96,7 @@ test("a scatter point is a named button: hover shows its tip, a click, Enter or 
   await key(b!, " ");
   await act(async () => void a!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
   expect(picked).toEqual([0, 0, 1]);
-  expect(host.querySelector(".chart-box")!.getAttribute("data-chart-shapes")).toBe('{"rects":0,"labels":0}');
+  expect(host.querySelector(".chart-box")!.getAttribute("data-chart-shapes")).toBe('{"rects":0,"labels":0,"marks":2}');
   await done();
 });
 
@@ -129,6 +129,6 @@ test("rects and the points inside them are two tab stops, each roved by its own 
   expect(await right(all[0]!)).toBe(1);
   expect(await right(all[2]!)).toBe(3);
   expect(stops()).toEqual(["-1", "0", "-1", "0"]);
-  expect(host.querySelector(".chart-box")!.getAttribute("data-chart-shapes")).toBe('{"rects":2,"labels":0}');
+  expect(host.querySelector(".chart-box")!.getAttribute("data-chart-shapes")).toBe('{"rects":2,"labels":0,"marks":2}');
   await done();
 });

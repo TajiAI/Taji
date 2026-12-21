@@ -1,0 +1,6 @@
+/* `Listing`: the kit's dense table in a box of its own, its columns sized to their figures, scrolling under its head. */
+.listing{display:flex;flex:1 1 240px;min-width:0;max-height:320px}
+:is(.vw-stack:not([data-row-wise]),.vw-card-in,.vw-section)>.listing{flex:none}
+.listing>.tbl{flex:1;min-width:0;min-height:0;overflow:auto}
+.listing>.tbl table{table-layout:auto}
+.listing>.tbl th{position:sticky;top:0;z-index:1;background:var(--surface-1)}
