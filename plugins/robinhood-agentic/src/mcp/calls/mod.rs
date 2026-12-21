@@ -881,7 +881,8 @@ impl OrderCall {
 
     /// The intent ref this call stakes, which an unanswered send is reconciled
     /// by: a PLACE (and an exercise) carries one, and everything else is either
-    /// idempotent (a cancel) or moves no book (a review, a preview).
+    /// idempotent (a cancel) or moves no book (a review, a preview). Exhaustive, as a
+    /// call with none is resent once after a forgotten session.
     pub(crate) fn ref_id(&self) -> Option<Uuid> {
         match self {
             OrderCall::PlaceEquity(order) => Some(order.ref_id()),
@@ -889,7 +890,16 @@ impl OrderCall {
             OrderCall::ExerciseOption(exercise) => Some(exercise.ref_id()),
             OrderCall::PlaceCrypto(order) => Some(order.ref_id()),
             OrderCall::PlaceAdvanced(order) => Some(order.ref_id()),
-            _ => None,
+            OrderCall::CancelEquity { .. }
+            | OrderCall::ReviewEquity(_)
+            | OrderCall::ReviewOption(_)
+            | OrderCall::CancelOption(_)
+            | OrderCall::CancelOptionExercise(_)
+            | OrderCall::PreviewCrypto(_)
+            | OrderCall::CancelCrypto(_)
+            | OrderCall::ReviewAdvanced(_)
+            | OrderCall::CancelAdvanced(_)
+            | OrderCall::DeclineTradeApproval { .. } => None,
         }
     }
 }
