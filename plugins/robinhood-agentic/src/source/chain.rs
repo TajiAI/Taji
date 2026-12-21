@@ -7,14 +7,7 @@ use taji_plugin::vendor::brokerage::traits::Raw;
 use taji_robinhood_reads::chain::ChainCalls;
 use taji_robinhood_reads::market::ChainFrames;
 
-use taji_plugin::vendor::{VendorError, vendor_error};
-
-/// A tool's refusal: the throttle and the session's spent budget stay rate
-/// limits with their own wait, so the gate learns the hold.
-fn refused(e: crate::mcp::McpError) -> VendorError {
-    e.rate_limited()
-        .map_or_else(|| VendorError::Vendor(e.to_string()), vendor_error)
-}
+use taji_plugin::vendor::VendorError;
 
 /// Agentic's chain calls: its tools, each frame kept.
 pub(super) struct AgenticChain<'a>(pub &'a crate::mcp::McpSession);
@@ -27,7 +20,7 @@ impl ChainCalls for AgenticChain<'_> {
     async fn listing(&self, underlying: &str) -> Result<(Vec<Value>, Raw), VendorError> {
         market::option_chain_raw(self.0, underlying)
             .await
-            .map_err(refused)
+            .map_err(super::mcp_vendor_error)
     }
 
     async fn instruments(
@@ -39,13 +32,13 @@ impl ChainCalls for AgenticChain<'_> {
         let chains = market::chains_on(listed, expiry);
         market::option_instruments_raw(self.0, &chains, expiry)
             .await
-            .map_err(refused)
+            .map_err(super::mcp_vendor_error)
     }
 
     async fn quotes(&self, contracts: &[Value]) -> Result<Raw, VendorError> {
         market::option_quotes_raw(self.0, contracts)
             .await
-            .map_err(refused)
+            .map_err(super::mcp_vendor_error)
     }
 
     fn held(frames: &[Value], underlying: &str, _answered: i64) -> Result<ChainFrames, String> {

@@ -494,6 +494,10 @@ impl Launch for Sidecars {
             row.slot.anew();
         }
     }
+
+    fn bar_port(&self, port: u16) {
+        crate::proxy::never(port);
+    }
 }
 
 impl Row {
@@ -1061,5 +1065,18 @@ mod tests {
             none.argv(Vec::new()),
             Err(format!("chat.js is not beside {}", dir.path().display()))
         );
+    }
+
+    #[test]
+    fn bar_port_fences_a_sidecar_port_from_plugin_proxies() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = Manifest::parse("id = \"fenced\"\nname = \"Fenced\"\nversion = \"0.1.0\"\n");
+        let sidecars = compiled(&manifest, dir.path(), dir.path());
+        let port = 29_471;
+        assert!(!crate::proxy::barred(port));
+        sidecars.bar_port(port);
+        assert!(crate::proxy::barred(port));
+        let err = crate::proxy::Hosts::parse(&[format!("127.0.0.1:{port}")]).unwrap_err();
+        assert!(err.contains("Taji itself listens on"), "{err}");
     }
 }
