@@ -23,6 +23,7 @@ pub mod near;
 pub mod path;
 pub mod run;
 pub mod runs;
+pub mod shelf;
 pub mod stat;
 
 use schemars::JsonSchema;

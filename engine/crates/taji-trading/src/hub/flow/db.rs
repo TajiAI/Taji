@@ -381,11 +381,25 @@ impl Flow {
     /// # Errors
     /// A body that does not decode, or SQLite's words.
     pub fn roll(&self, now_ms: i64) -> Result<(), String> {
+        self.roll_from(i64::MIN, now_ms)
+    }
+
+    /// [`Self::roll`] of what may have closed since one at `rolled_ms` rolled the rest: the UTC
+    /// days from two before it on.
+    ///
+    /// # Errors
+    /// [`Self::roll`]'s.
+    pub fn roll_since(&self, rolled_ms: i64, now_ms: i64) -> Result<(), String> {
+        self.roll_from((rolled_ms.div_euclid(DAY_MS) - 2) * DAY_MS, now_ms)
+    }
+
+    /// [`Self::roll`] of the runs starting at or after `from_ms`, a day's start.
+    fn roll_from(&self, from_ms: i64, now_ms: i64) -> Result<(), String> {
         for (lower, uppers, window) in [
             (15_000, [60_000, 900_000], HOUR_MS),
             (900_000, [3_600_000, 86_400_000], DAY_MS),
         ] {
-            let open = self.read(|c| unrolled(c, lower, uppers[0], window, now_ms))?;
+            let open = self.read(|c| unrolled(c, lower, uppers[0], window, from_ms, now_ms))?;
             for Unrolled {
                 dataset,
                 origin,
@@ -665,30 +679,31 @@ struct Unrolled {
     runs: Vec<i64>,
 }
 
-/// Each run of `lower` segments in a closed `window` with no `upper` segment of its own (none
-/// starting where it starts), by window. Per run, so a roll cut short after some of a window's
-/// runs leaves the rest to the next.
+/// [`unrolled`]'s query. Its datasets are named, as the table's key starts with one.
+const UNROLLED: &str = "SELECT s.dataset, s.origin, s.provider, (s.from_ms / ?3) * ?3 AS start, s.from_ms \
+     FROM segments s WHERE s.dataset IN (SELECT id FROM datasets WHERE product = 'depth') \
+     AND s.tier_ms = ?1 AND s.from_ms >= ?5 AND (s.from_ms / ?3) * ?3 + ?3 <= ?4 \
+     AND NOT EXISTS (SELECT 1 FROM segments p WHERE p.dataset = s.dataset \
+     AND p.tier_ms = ?1 AND p.origin = s.origin AND p.provider = s.provider \
+     AND p.from_ms >= (s.from_ms / ?3) * ?3 AND p.from_ms < s.from_ms AND p.to_ms = s.from_ms) \
+     AND NOT EXISTS (SELECT 1 FROM segments u WHERE u.dataset = s.dataset \
+     AND u.tier_ms = ?2 AND u.from_ms = s.from_ms AND u.origin = s.origin) \
+     ORDER BY s.dataset, s.origin, s.provider, s.from_ms";
+
+/// Each run of `lower` segments from `from_ms` on in a closed `window` with no `upper` segment
+/// of its own (none starting where it starts), by window. Per run, so a roll cut short after some
+/// of a window's runs leaves the rest to the next.
 fn unrolled(
     c: &Connection,
     lower: i64,
     upper: i64,
     window: i64,
+    from_ms: i64,
     now_ms: i64,
 ) -> Result<Vec<Unrolled>, String> {
-    let mut statement = c
-        .prepare_cached(
-            "SELECT s.dataset, s.origin, s.provider, (s.from_ms / ?3) * ?3 AS start, s.from_ms \
-             FROM segments s WHERE s.tier_ms = ?1 AND (s.from_ms / ?3) * ?3 + ?3 <= ?4 \
-             AND NOT EXISTS (SELECT 1 FROM segments p WHERE p.dataset = s.dataset \
-             AND p.tier_ms = ?1 AND p.origin = s.origin AND p.provider = s.provider \
-             AND p.from_ms >= (s.from_ms / ?3) * ?3 AND p.from_ms < s.from_ms AND p.to_ms = s.from_ms) \
-             AND NOT EXISTS (SELECT 1 FROM segments u WHERE u.dataset = s.dataset \
-             AND u.tier_ms = ?2 AND u.from_ms = s.from_ms AND u.origin = s.origin) \
-             ORDER BY s.dataset, s.origin, s.provider, s.from_ms",
-        )
-        .map_err(words)?;
+    let mut statement = c.prepare_cached(UNROLLED).map_err(words)?;
     let rows = statement
-        .query_map(params![lower, upper, window, now_ms], |r| {
+        .query_map(params![lower, upper, window, now_ms, from_ms], |r| {
             Ok(Unrolled {
                 dataset: r.get(0)?,
                 origin: r.get(1)?,
@@ -853,6 +868,58 @@ pub(crate) mod tests {
             origin: run.origin,
             provider: run.provider,
         }
+    }
+
+    /// The minute's roll reads each depth dataset's own days by the table's key, never every
+    /// segment held.
+    #[test]
+    fn the_rolls_query_walks_no_table_whole() {
+        let flow = Flow::memory();
+        let plan: Vec<String> = flow
+            .read(|c| {
+                let mut statement = c
+                    .prepare(&format!("EXPLAIN QUERY PLAN {UNROLLED}"))
+                    .map_err(words)?;
+                let steps = statement
+                    .query_map(params![15_000, 60_000, HOUR, T0, T0], |r| r.get(3))
+                    .map_err(words)?;
+                steps.collect::<Result<_, _>>().map_err(words)
+            })
+            .unwrap();
+        assert!(
+            plan.contains(
+                &"SEARCH s USING PRIMARY KEY (dataset=? AND tier_ms=? AND from_ms>?)".to_string()
+            ),
+            "{plan:#?}"
+        );
+        assert!(
+            !plan.iter().any(|step| step.starts_with("SCAN")),
+            "{plan:#?}"
+        );
+    }
+
+    /// A roll since an earlier one looks two days back from it: a window older is left to a roll
+    /// of all, and one that closed while the machine slept is not missed.
+    #[test]
+    fn a_roll_since_another_looks_two_days_back_from_it() {
+        let flow = Flow::memory();
+        let ds = book(&flow);
+        let run = recorded("coinbase");
+        let now = T0 + 5 * DAY + 2 * HOUR;
+        for from_ms in [T0, T0 + 3 * DAY, T0 + 5 * DAY] {
+            flow.seal(ds, &run, &minute(from_ms, false)).unwrap();
+        }
+        let rolled = || -> Vec<i64> {
+            (flow.segments(ds, 60_000, 0, i64::MAX, None).unwrap())
+                .iter()
+                .map(|(span, _)| span.from_ms)
+                .collect()
+        };
+        flow.roll_since(now - MIN, now).unwrap();
+        assert_eq!(rolled(), [T0 + 3 * DAY, T0 + 5 * DAY]);
+        flow.roll_since(T0 + 2 * DAY + MIN, now).unwrap();
+        assert_eq!(rolled(), [T0, T0 + 3 * DAY, T0 + 5 * DAY]);
+        assert_eq!(count(&flow, ds, 86_400_000), 2, "the closed days");
     }
 
     #[test]

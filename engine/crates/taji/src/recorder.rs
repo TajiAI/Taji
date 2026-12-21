@@ -20,7 +20,8 @@
 //!   day tiers are rolled on the first pass and each minute after. On the
 //!   first pass and at each close, rows and recorded days older than
 //!   `recorder_tape_days` are pruned, then `flow.db`'s oldest recorded days
-//!   until it fits `recorder_tape_gb`.
+//!   until it fits `recorder_tape_gb`. Both run on one blocking thread, one
+//!   pass at a time ([`Upkeep`]), never on the loop.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -270,13 +271,50 @@ pub struct Recorder {
     streams: HashMap<Bound, Result<(Feed, ProviderId), String>>,
     /// Each tape stream's fold task and its provider, or why it was refused.
     tape: HashMap<Bound, Result<(Taped, ProviderId), String>>,
-    /// Whether a pass has pruned the tape.
-    pruned: bool,
-    /// The minute `flow.db` was last rolled in.
-    rolled: Option<i64>,
+    /// Whether the tape is due a prune.
+    unpruned: bool,
+    /// The minute the last [`Upkeep`] started in.
+    kept_up: Option<i64>,
+    /// The last [`Upkeep`]'s run.
+    upkeep: Option<tokio::task::JoinHandle<()>>,
+    /// Through when `flow.db` is rolled, UTC ms, `None` until a roll of all of it succeeds.
+    rolled: Arc<Mutex<Option<i64>>>,
     listing: Listing,
     /// Where a flipped switch frames `changed recorder`.
     changes: Stamper,
+}
+
+/// One pass of the store's own upkeep, which reads and deletes for seconds.
+struct Upkeep {
+    store: Store,
+    /// Where due: the instant the tape is pruned before, UTC seconds, and `flow.db`'s cap in bytes.
+    prune: Option<(i64, u64)>,
+    /// What `flow.db` holds whole: its windows closed by then are rolled.
+    sealed_ms: i64,
+    /// [`Recorder::rolled`].
+    rolled: Arc<Mutex<Option<i64>>>,
+}
+
+impl Upkeep {
+    fn run(self) {
+        if let Some((before, cap)) = self.prune {
+            if let Err(why) = self.store.prune_tape(before) {
+                log::warn!("recorder: the tape not pruned: {why}");
+            }
+            if let Err(why) = (self.store.flow()).and_then(|flow| flow.prune(before * 1_000, cap)) {
+                log::warn!("recorder: flow not pruned: {why}");
+            }
+        }
+        let mut rolled = self.rolled.lock().unwrap_or_else(PoisonError::into_inner);
+        let roll = |flow: Arc<taji_trading::hub::flow::db::Flow>| match *rolled {
+            Some(at) => flow.roll_since(at, self.sealed_ms),
+            None => flow.roll(self.sealed_ms),
+        };
+        match self.store.flow().and_then(roll) {
+            Ok(()) => *rolled = Some(self.sealed_ms),
+            Err(why) => log::warn!("recorder: flow not rolled: {why}"),
+        }
+    }
 }
 
 impl Recorder {
@@ -292,8 +330,10 @@ impl Recorder {
             gates: HashMap::new(),
             streams: HashMap::new(),
             tape: HashMap::new(),
-            pruned: false,
-            rolled: None,
+            unpruned: true,
+            kept_up: None,
+            upkeep: None,
+            rolled: Arc::default(),
             listing,
             changes,
         }
@@ -309,8 +349,8 @@ impl Recorder {
     /// is read; at the close each of its symbols' chains is read as a task on
     /// `runtime`, and each pass holds a subscription to every product it
     /// binds and each tape stream folding into `store`, one refused or ended
-    /// tried again, and drops the rest; the first pass and each close prune
-    /// the tape; `off` flipped or `tape` changed since the last read is read
+    /// tried again, and drops the rest; each minute starts an [`Upkeep`] once
+    /// the last is done, the first and each after a close pruning the tape; `off` flipped or `tape` changed since the last read is read
     /// at once and framed `changed recorder` once the listing holds it.
     #[expect(clippy::too_many_arguments)]
     pub fn poll(
@@ -366,25 +406,22 @@ impl Recorder {
             let opened = open_tape(&bound, plane, store, runtime);
             self.tape.insert(bound, opened);
         }
-        if !ask.off && (closed || !self.pruned) {
-            self.pruned = true;
-            let before = now.as_second() - i64::from(ask.tape.days) * 86_400;
-            if let Err(why) = store.prune_tape(before) {
-                log::warn!("recorder: the tape not pruned: {why}");
-            }
-            let cap = bytes_of(ask.tape.gb);
-            if let Err(why) = (store.flow()).and_then(|flow| flow.prune(before * 1_000, cap)) {
-                log::warn!("recorder: flow not pruned: {why}");
-            }
-        }
+        self.unpruned |= closed;
         let minute = now.as_millisecond().div_euclid(60_000);
-        if !ask.off && self.rolled != Some(minute) {
-            self.rolled = Some(minute);
-            // A window's last minute seals after the minute ends; roll a minute behind so it has landed.
-            let sealed = now.as_millisecond() - 60_000;
-            if let Err(why) = (store.flow()).and_then(|flow| flow.roll(sealed)) {
-                log::warn!("recorder: flow not rolled: {why}");
-            }
+        let idle = (self.upkeep.as_ref()).is_none_or(tokio::task::JoinHandle::is_finished);
+        if !ask.off && idle && (self.unpruned || self.kept_up != Some(minute)) {
+            self.kept_up = Some(minute);
+            let upkeep = Upkeep {
+                store: store.clone(),
+                prune: std::mem::take(&mut self.unpruned).then(|| {
+                    let before = now.as_second() - i64::from(ask.tape.days) * 86_400;
+                    (before, bytes_of(ask.tape.gb))
+                }),
+                // A window's last minute seals after the minute ends; roll a minute behind so it has landed.
+                sealed_ms: now.as_millisecond() - 60_000,
+                rolled: self.rolled.clone(),
+            };
+            self.upkeep = Some(runtime.spawn_blocking(move || upkeep.run()));
         }
         let mut held = self
             .listing
@@ -491,8 +528,13 @@ fn open_tape(
     let item = &bound.symbol;
     let writer = |product| {
         let flow = store.flow()?;
-        let dataset = flow.dataset(product, item)?;
-        Ok::<_, String>(book::Writer { flow, dataset })
+        // Refused here for an item the store keeps none of.
+        flow.find(product, item)?;
+        Ok::<_, String>(book::Writer {
+            flow,
+            product,
+            item: item.clone(),
+        })
     };
     let book = match bound.product {
         DataProduct::Depth => Some(writer(DataProduct::Depth)?),
@@ -1397,6 +1439,12 @@ mod tests {
         );
     }
 
+    /// The upkeep the last poll started, done.
+    fn kept_up(recorder: &mut Recorder, rt: &tokio::runtime::Runtime) {
+        let run = recorder.upkeep.take().expect("an upkeep");
+        rt.block_on(run).expect("it ran");
+    }
+
     fn tape_rows(rows: &[RecordedItem]) -> Vec<Shown<'_>> {
         (rows.iter())
             .map(|r| {
@@ -1670,6 +1718,7 @@ mod tests {
             ..Tape::default()
         };
         tape_poll(&mut recorder, CLOSE - 9, false, &tape, &plane, &store, &rt);
+        kept_up(&mut recorder, &rt);
         store.settled().expect("landed");
         let held: Vec<i64> = (store.load(&key, 0, i64::MAX).expect("loaded"))
             .into_iter()
@@ -1730,6 +1779,7 @@ mod tests {
             ..Tape::default()
         };
         tape_poll(&mut recorder, CLOSE - 9, false, &tape, &plane, &store, &rt);
+        kept_up(&mut recorder, &rt);
         let kept = flow
             .covered(ds, 0, i64::MAX)
             .expect("covered")
@@ -1737,6 +1787,73 @@ mod tests {
             .map(|s| s.from_ms)
             .collect::<Vec<_>>();
         assert_eq!(kept, [today], "{:?}", (old / day_ms, yesterday / day_ms));
+    }
+
+    /// The upkeep never runs on the thread that polls, and one waits for the
+    /// last: with the blocking thread taken, polls return with nothing pruned
+    /// or rolled and one upkeep queued. A close passed meanwhile is pruned at
+    /// by the next.
+    #[test]
+    fn the_upkeep_runs_off_the_polling_thread_one_at_a_time() {
+        use taji_trading::hub::flow::codec::Body;
+        use taji_trading::hub::flow::db::{Origin, Run, Segment};
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let fake = ProviderId::register("fake").expect("a provider id");
+        let plane: Arc<dyn HistoryPlane> = Taping::new(fake);
+        let store = Store::temp();
+        let flow = store.flow().expect("flow.db");
+        let ds = flow.dataset(DataProduct::Depth, &spy()).expect("a dataset");
+        let run = Run {
+            provider: fake,
+            origin: Origin::Recorded,
+            pull: None,
+        };
+        let day = 86_400;
+        let hour = |at: i64| (at - at.rem_euclid(3_600)) * 1_000;
+        let (old, today) = (hour(CLOSE - 3 * day), hour(CLOSE - 7_200));
+        for from_ms in [old, today] {
+            let segment = |tier_ms| Segment {
+                tier_ms,
+                from_ms,
+                to_ms: from_ms + 60_000,
+                body: Body::Book(Vec::new()),
+            };
+            flow.seal(ds, &run, &[segment(100), segment(15_000)])
+                .expect("sealed");
+        }
+        let rolled = || -> Vec<i64> {
+            (flow.segments(ds, 60_000, 0, i64::MAX, None).expect("read"))
+                .iter()
+                .map(|(span, _)| span.from_ms)
+                .collect()
+        };
+        let (free, taken) = std::sync::mpsc::channel::<()>();
+        rt.spawn_blocking(move || taken.recv());
+
+        let tape = |days| Tape {
+            days,
+            ..Tape::default()
+        };
+        let mut recorder = Recorder::new(at(CLOSE - 100), Listing::default(), Stamper::booted());
+        let poll = |recorder: &mut Recorder, now, days| {
+            tape_poll(recorder, now, false, &tape(days), &plane, &store, &rt);
+        };
+        poll(&mut recorder, CLOSE - 90, 30);
+        let first = recorder.upkeep.as_ref().expect("an upkeep").id();
+        poll(&mut recorder, CLOSE + 60, 2);
+        assert_eq!(rolled(), [0; 0], "rolled on the polling thread");
+        assert_eq!(recorder.upkeep.as_ref().map(|run| run.id()), Some(first));
+
+        free.send(()).expect("the thread waits");
+        kept_up(&mut recorder, &rt);
+        assert_eq!(rolled(), [old, today]);
+        poll(&mut recorder, CLOSE + 70, 2);
+        kept_up(&mut recorder, &rt);
+        assert_eq!(rolled(), [today], "the close's prune");
     }
 
     /// The order-flow manifest: a heatmap's `cells` and a `values` product,

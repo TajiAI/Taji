@@ -11,7 +11,6 @@
 //! or operand), marked `not_built`. [`of`] reads a desk back as a recipe.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -44,6 +43,7 @@ use crate::plugin::readiness::{self, NeedPlan, World};
 use crate::stock_panes::{
     self, CardProps, NodeStatus, Refused, TableProps, TableSource, ViewProps,
 };
+use crate::study::shelf::Shelf;
 use crate::study::{Events, Spec};
 use crate::table::{self, Table};
 use crate::watches::{self, AlertSpec};
@@ -1187,15 +1187,15 @@ pub fn written_pane(
 /// [`written_pane`] says it, `seated` that plugin's version seated by id. A
 /// pane the recipe cannot carry (the popup) is not in it. An answer over a
 /// written plugin's product is judged as such a pane, from `ready`: no recipe
-/// carries it.
+/// carries it. The desk's studies and tables are `stored`'s, so no disk is read.
 #[must_use]
 pub fn pane_states(
     desk: &Desk,
-    dir: Option<&Path>,
+    stored: &Shelf,
     ground: &Ground,
     seated: &dyn Fn(&str) -> Option<crate::written::health::Seated>,
 ) -> BTreeMap<u32, PaneState> {
-    let recipe = of(desk, dir).recipe;
+    let recipe = of(desk, None, stored).recipe;
     let shelf = capture_shelf(desk);
     // `judged` as a written plugin's pane, `None` unless the read is one's product.
     let written = |kind: &PaneKindRecord, props: &serde_json::Value, judged: PaneState| {
@@ -1781,6 +1781,8 @@ pub fn text(items: &[Item]) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::path::Path;
+
     use serde_json::json;
 
     use super::*;
@@ -2245,7 +2247,10 @@ pub(crate) mod tests {
             })
             .collect();
         let desk = Desk::from_record(meta, &record, panes, &mut |_| None).expect("a desk");
-        (checked.recipe, of(&desk, Some(dir)).recipe)
+        (
+            checked.recipe,
+            of(&desk, Some(dir), &Shelf::load(dir)).recipe,
+        )
     }
 
     /// Decision 4: the answer's recipe is the desk read back at once. The

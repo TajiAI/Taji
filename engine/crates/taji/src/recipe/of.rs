@@ -18,17 +18,19 @@ use taji_pane_layout::{
 use taji_pane_layout::{Desk, PaneKindRecord};
 
 use super::{Binding, Custom, DeskRecipe, Layout, Node, Pane, Recipe};
-use crate::desks_dir::{self, STUDIES, TABLES};
+use crate::desks_dir::{self, STUDIES};
 use crate::playbooks::{self, Step};
 use crate::stock_panes::{self, CardProps, TableProps, TableSource};
-use crate::study::runs::StoredSpec;
+use crate::study::shelf::Shelf;
 use crate::study::{Events, Spec};
 use crate::table::{self, Table};
 use crate::watches::{self, AlertSpec, Said};
 
-/// `desk`, whose directory is `dir`, as a recipe and what it leaves out.
+/// `desk`, whose directory is `dir` and its studies and tables `stored`'s, as
+/// a recipe and what it leaves out; with no `dir` its layouts and tools alone,
+/// no disk read.
 #[must_use]
-pub fn of(desk: &Desk, dir: Option<&Path>) -> DeskRecipe {
+pub fn of(desk: &Desk, dir: Option<&Path>, stored: &Shelf) -> DeskRecipe {
     let shelves: Vec<(&str, ShelvedLayout)> = (desk.layouts.iter())
         .map(|slot| {
             let shelf = slot.shelved.clone().unwrap_or_else(|| capture_shelf(desk));
@@ -37,6 +39,7 @@ pub fn of(desk: &Desk, dir: Option<&Path>) -> DeskRecipe {
         .collect();
     let mut tools = Tools {
         dir,
+        stored,
         tables: Vec::new(),
         studies: Vec::new(),
         names: BTreeMap::new(),
@@ -97,17 +100,8 @@ pub fn of(desk: &Desk, dir: Option<&Path>) -> DeskRecipe {
     }
 }
 
-/// A stored study as the recipe reads it.
-#[derive(Deserialize)]
-struct Stored {
-    #[serde(default)]
-    spec: StoredSpec,
-    #[serde(flatten)]
-    held: Held,
-}
-
 /// What the recipe leaves out of a stored study beside its spec.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Held {
     #[serde(default)]
     question: Option<String>,
@@ -125,8 +119,9 @@ struct Focus {
 /// order first named, and the name each takes.
 struct Tools<'a> {
     dir: Option<&'a Path>,
-    tables: Vec<(String, Table)>,
-    studies: Vec<(String, Spec, Held)>,
+    stored: &'a Shelf,
+    tables: Vec<(String, &'a Table)>,
+    studies: Vec<(String, &'a Spec)>,
     names: BTreeMap<String, String>,
     /// Each study named whose spec no longer reads, as `left_out` says it.
     unread: Vec<String>,
@@ -160,7 +155,7 @@ impl Tools<'_> {
         if self.names.contains_key(id) {
             return true;
         }
-        let Some(table) = stock_panes::file::<Table>(self.dir, TABLES, id) else {
+        let Some(table) = (self.stored.table(id)).and_then(|stored| stored.table.as_ref()) else {
             return false;
         };
         self.name(id, table.spec.name.as_deref().unwrap_or("table"));
@@ -174,10 +169,10 @@ impl Tools<'_> {
         if self.names.contains_key(id) {
             return true;
         }
-        let Some(Stored { spec, held }) = stock_panes::file::<Stored>(self.dir, STUDIES, id) else {
+        let Some(study) = self.stored.study(id) else {
             return false;
         };
-        let spec = match spec.0 {
+        let spec = match &study.spec {
             Ok(spec) => spec,
             Err(refused) => {
                 let said = format!("study {id}: {}", refused.reason);
@@ -193,7 +188,7 @@ impl Tools<'_> {
             return false;
         }
         self.name(id, spec.name.as_deref().unwrap_or("study"));
-        self.studies.push((id.to_owned(), spec, held));
+        self.studies.push((id.to_owned(), spec));
         true
     }
 
@@ -203,7 +198,7 @@ impl Tools<'_> {
         for (id, _) in self.tables.drain(tables..) {
             self.names.remove(&id);
         }
-        for (id, ..) in self.studies.drain(studies..) {
+        for (id, _) in self.studies.drain(studies..) {
             self.names.remove(&id);
         }
     }
@@ -483,8 +478,9 @@ impl Reading<'_> {
             tables.push((name, steps));
         }
         let mut studies: Vec<(&String, Step)> = Vec::new();
-        for (id, spec, held) in &tools.studies {
+        for (id, spec) in &tools.studies {
             let name = &names[id];
+            let held = stock_panes::file::<Held>(tools.dir, STUDIES, id).unwrap_or_default();
             let me = lineages.iter().find(|one| one.id == *id);
             let carried = me.map_or(0, |me| {
                 let members = lineages.iter().filter(|one| one.root == me.root).count();
@@ -496,7 +492,7 @@ impl Reading<'_> {
                 name: Some(name.clone()),
                 revises: None,
                 carried: (carried > 0).then_some(carried),
-                ..spec.clone()
+                ..(*spec).clone()
             };
             if let Events::Rank(ranked) = &mut spec.events {
                 ranked.rank.clone_from(&names[&ranked.rank]);
@@ -704,12 +700,18 @@ mod tests {
     use taji_types::Timeframe;
 
     use super::*;
+    use crate::desks_dir::TABLES;
     use crate::recipe::tests::{NOW, checked};
     use crate::stock_panes::{CARD, TABLE};
     use crate::study::run;
 
     fn mint(kind: &'static str) -> String {
         taji_types::ids::mint(kind).to_string()
+    }
+
+    /// [`super::of`] off what `dir` stores.
+    fn of(desk: &Desk, dir: Option<&Path>) -> DeskRecipe {
+        super::of(desk, dir, &dir.map(Shelf::load).unwrap_or_default())
     }
 
     /// A rank playbook's tools as asking stores them: table `t` ranked on
@@ -1128,7 +1130,7 @@ mod tests {
             ["layouts[0].pane[0].indicators[0]", "layouts[0].pane[3]"]
         );
         let items = plan(&checked, &world);
-        let states = pane_states(&desk, Some(dir.path()), &ground, &|_| None);
+        let states = pane_states(&desk, &Shelf::load(dir.path()), &ground, &|_| None);
         let judged = |k: usize| {
             let item = (items.iter())
                 .find(|item| item.path == format!("layouts[0].pane[{k}]"))
@@ -1190,7 +1192,7 @@ mod tests {
             settings: None,
             now: NOW,
         };
-        let ready = pane_states(&kept(&t, &s), Some(dir.path()), &ground, &|_| None);
+        let ready = pane_states(&kept(&t, &s), &Shelf::load(dir.path()), &ground, &|_| None);
         assert_eq!(
             (ready[&2].state, ready[&3].state),
             (Judged::Ready, Judged::Ready),
@@ -1202,11 +1204,11 @@ mod tests {
             "universe": {"list": ["equity:SIMA"]}, "columns": [{"statistic": "iv"}]}))
         .expect("a table spec");
         table::plant(dir.path(), &c, chains, None, NOW).expect("planted");
-        let short = pane_states(&kept(&c, &s), Some(dir.path()), &ground, &|_| None);
+        let short = pane_states(&kept(&c, &s), &Shelf::load(dir.path()), &ground, &|_| None);
         assert_eq!(short[&2].state, Judged::NoData, "{short:?}");
 
         std::fs::remove_file(dir.path().join(TABLES).join(format!("{t}.json"))).unwrap();
-        let gone = pane_states(&kept(&t, &s), Some(dir.path()), &ground, &|_| None);
+        let gone = pane_states(&kept(&t, &s), &Shelf::load(dir.path()), &ground, &|_| None);
         assert_eq!(
             (gone[&2].state, gone[&3].state),
             (Judged::NotBuilt, Judged::NotBuilt),
@@ -1330,7 +1332,7 @@ mod tests {
             }),
         };
         let judge = |thrown: bool| {
-            pane_states(&desk, None, &ground, &|id| match id {
+            pane_states(&desk, &Shelf::default(), &ground, &|id| match id {
                 "mine" => Some(Seated {
                     name: "mine@2".into(),
                     state: HealthState::Live,

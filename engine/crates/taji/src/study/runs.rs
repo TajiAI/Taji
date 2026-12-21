@@ -9,6 +9,8 @@
 //! [`Runs::due`] once a close passes its last compute, and
 //! [`Runs::refresh`] runs it again under its id. A tool a desk is built
 //! with is stored as a run not yet begun and computed by [`Runs::first`].
+//! What a desk layout read says of its studies and tables is held in memory
+//! ([`Runs::shelf`]).
 //! Each run's progress and end frame its read's path.
 
 use std::cell::{Cell, RefCell};
@@ -34,6 +36,7 @@ use taji_types::Timeframe;
 
 use super::card::{Card, FORMAT};
 use super::run::{self, Carried, Context, Lineage};
+use super::shelf::{self, Shelf};
 use super::stat::Assumed;
 use super::{Horizon, Measure, Spec, feature, near, path};
 use crate::data::SubscriptionKey;
@@ -165,6 +168,9 @@ pub struct Runs {
     kept: Arc<Mutex<HashMap<String, Current>>>,
     /// Each kept view's file that did not read, warned of once.
     unread: Arc<Mutex<HashSet<PathBuf>>>,
+    /// What a layout read says of each desk's stored studies and tables, by
+    /// its directory; empty until it is first read ([`Self::shelf`]).
+    shelves: Arc<Mutex<HashMap<PathBuf, Slot>>>,
     /// The stored tables an alert reads, each dropped as it is computed again.
     reach: crate::reach::Reach,
     /// Where each run's progress and end are framed; `None` frames nothing.
@@ -183,6 +189,7 @@ impl Default for Runs {
             playbooks: Arc::default(),
             kept: Arc::default(),
             unread: Arc::default(),
+            shelves: Arc::default(),
             reach: crate::reach::Reach::default(),
             changes: None,
             answer: ANSWER,
@@ -261,6 +268,10 @@ struct Current {
     again: bool,
 }
 
+/// One desk's shelf, `None` until it is read; held while it is, so a write
+/// meanwhile lands on what was read before it.
+type Slot = Arc<Mutex<Option<Arc<Shelf>>>>;
+
 /// Each playbook run since Taji started, by id, with its desk.
 type Playbooks = HashMap<String, (DeskId, Arc<Mutex<Playing>>)>;
 
@@ -311,6 +322,55 @@ impl Runs {
 
     fn kept(&self) -> MutexGuard<'_, HashMap<String, Current>> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn shelves(&self) -> MutexGuard<'_, HashMap<PathBuf, Slot>> {
+        self.shelves.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the studies and tables stored under `dir`, a desk's directory,
+    /// say: read off disk once, then as each run stores one.
+    #[must_use]
+    pub fn shelf(&self, dir: &Path) -> Arc<Shelf> {
+        let slot = self.shelves().entry(dir.to_owned()).or_default().clone();
+        let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        (slot.get_or_insert_with(|| Arc::new(Shelf::load(dir)))).clone()
+    }
+
+    /// [`Self::shelf`] of each of `dirs` in turn, on a thread of its own.
+    pub fn shelve(&self, dirs: Vec<PathBuf>) {
+        let runs = self.clone();
+        std::thread::Builder::new()
+            .name("taji-shelves".into())
+            .spawn(move || {
+                for dir in dirs {
+                    let _ = runs.shelf(&dir);
+                }
+            })
+            .expect("spawn the shelves' read");
+    }
+
+    /// Drops the shelf of `dir`, deleted with its desk.
+    pub fn unshelve(&self, dir: &Path) {
+        self.shelves().remove(dir);
+    }
+
+    /// `put` on the shelf of `dir`, where it was read.
+    fn reshelve(&self, dir: &Path, put: impl FnOnce(&mut Shelf)) {
+        let Some(slot) = self.shelves().get(dir).cloned() else {
+            return;
+        };
+        let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(shelf) = slot.as_mut() {
+            put(Arc::make_mut(shelf));
+        }
+    }
+
+    /// The study `id` just written under `dir`, on its shelf before a frame
+    /// says it moved.
+    fn restudied(&self, dir: &Path, id: &str) {
+        let read = shelf::study(dir, id);
+        self.reshelve(dir, |shelf| shelf.put_study(id, read));
     }
 
     /// `changed desk/<desk>/<what>/<id>`, where runs are framed.
@@ -449,6 +509,7 @@ impl Runs {
             table.due = was.due;
         }
         table.store(dir)?;
+        self.reshelve(dir, |shelf| shelf.put_table(table));
         self.reach.computed(desk, &table.id);
         self.changed(desk, "tables", &table.id);
         self.verdict_moved(desk);
@@ -638,6 +699,7 @@ impl Runs {
             (Err(why), Some(id)) => self.end(&setup.dir, &id, Err(why), began),
             (Err(why), None) => return Err(why),
         };
+        self.restudied(&setup.dir, &ended.id);
         self.changed(setup.desk, "studies", &ended.id);
         self.verdict_moved(setup.desk);
         Ok(ended)
@@ -698,6 +760,7 @@ impl Runs {
         if let Some(held) = self.lock().get_mut(id) {
             held.run = kept.clone();
         }
+        self.restudied(&setup.dir, id);
         self.changed(setup.desk, "studies", id);
         self.verdict_moved(setup.desk);
         Ok(kept)
@@ -1009,14 +1072,21 @@ pub fn studies(dir: &Path) -> Vec<(i64, StudyRun)> {
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
         .filter_map(|path| {
-            let read = read_stored::<serde_json::Value>(&path).and_then(|body| {
-                let at = body["at_utc"].as_i64().ok_or("no at_utc")?;
-                Ok((at, stored_run(body)?))
-            });
-            read.map_err(|e| log::warn!("runs: skipping {} ({e})", path.display()))
+            (read_stored(&path).and_then(ran))
+                .map_err(|e| log::warn!("runs: skipping {} ({e})", path.display()))
                 .ok()
         })
         .collect()
+}
+
+/// When the study stored as `body` last ran, UTC seconds, and the study as
+/// [`stored_run`] reads it.
+///
+/// # Errors
+/// A body that is no study.
+pub(super) fn ran(body: serde_json::Value) -> Result<(i64, StudyRun), String> {
+    let at = body["at_utc"].as_i64().ok_or("no at_utc")?;
+    Ok((at, stored_run(body)?))
 }
 
 /// The spec of the study `id` stored under `dir`. One that does not read is
@@ -1037,7 +1107,7 @@ pub fn spec(dir: &Path, id: &str) -> Option<Spec> {
 pub struct StoredSpec(pub Result<Spec, Refusal>);
 
 impl StoredSpec {
-    fn of(body: serde_json::Value) -> Self {
+    pub(super) fn of(body: serde_json::Value) -> Self {
         Self(serde_json::from_value(body).map_err(|_| unread()))
     }
 }
@@ -1223,7 +1293,7 @@ fn stamp(path: &Path, kept: Option<i64>, due: Due) -> Result<(), String> {
 
 /// A study or table stored by an earlier run of Taji, as it ended; one that
 /// does not read is logged and skipped.
-fn stored_file<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+pub(super) fn stored_file<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     read_stored(path)
         .map_err(|e| log::warn!("runs: skipping {} ({e})", path.display()))
         .ok()
@@ -1996,9 +2066,17 @@ mod tests {
         assert_eq!(read.refused, Some(older()));
     }
 
+    /// The shelf `runs` hold of `dir` is what its files say.
+    fn shelved(runs: &Runs, dir: &Path) {
+        assert_eq!(
+            format!("{:?}", runs.shelf(dir)),
+            format!("{:?}", Shelf::load(dir))
+        );
+    }
+
     /// A kept study run again whose reads all fail (offline) keeps the card
     /// it had, says when and why the run again measured nothing, and is due
-    /// again at the next close.
+    /// again at the next close. The desk's shelf follows each write.
     #[test]
     fn a_kept_run_again_that_measures_nothing_keeps_the_card_before() {
         let (desk, dir) = (DeskId::new(), tempfile::tempdir().unwrap());
@@ -2010,6 +2088,7 @@ mod tests {
         let spec = serde_json::from_value(json!({"events": {"list": list}, "horizons": [1]}))
             .expect("a spec");
         let runs = Runs::default();
+        shelved(&runs, dir.path());
         let good = bars.clone();
         let first = (runs.study(
             &setup(
@@ -2027,6 +2106,8 @@ mod tests {
         .expect("runs");
         let card = first.card.clone().expect("a card");
         assert_eq!(card.symbols, ["equity:SIMA"]);
+        assert!(runs.shelf(dir.path()).study(&first.id).is_some());
+        shelved(&runs, dir.path());
         runs.keep(
             desk,
             dir.path(),
@@ -2060,6 +2141,7 @@ mod tests {
                 "{reason}"
             );
         }
+        shelved(&runs, dir.path());
         assert!(!runs.due(dir.path(), &view, evening(251) + 3_600));
         assert!(
             runs.due(dir.path(), &view, evening(252)),
@@ -2427,7 +2509,8 @@ mod tests {
     }
 
     /// A playbook's rank step stores its table again: the held copy an alert
-    /// reads is dropped with it, so a rank alert reads the ranked cell.
+    /// reads is dropped with it, so a rank alert reads the ranked cell, and the
+    /// desk's shelf holds the table ranked.
     #[test]
     fn a_playbooks_rank_drops_the_table_an_alert_holds() {
         let (desk, dir) = (DeskId::new(), tempfile::tempdir().unwrap());
@@ -2452,9 +2535,11 @@ mod tests {
             crate::reach::cell(&held, crate::reach::RANK, "equity:AAPL").map(|cell| cell.value)
         };
         assert_eq!(rank_of(&runs), None, "unranked as computed");
+        shelved(&runs, dir.path());
         let by = serde_json::from_value(json!({"of": "t", "weights": {"gap": 1}})).unwrap();
         runs.rank(desk, dir.path(), &mut table, by).expect("ranks");
         assert_eq!(rank_of(&runs), Some(1.0));
+        shelved(&runs, dir.path());
     }
 
     /// A plane serving [`daily`]'s bars for every symbol.

@@ -3,15 +3,15 @@
 //! thread: no app state is read, and the map is the kernel's so it outlives the
 //! window's origin, which moves with the port. The kernel keeps its own keys
 //! here too ([`Settings::keep`]): the last session chosen per class, the active
-//! Desk and the display zone.
+//! Desk and the display zone. The file is written behind the map ([`behind`]).
 
+use crate::behind;
 use crate::wire::Code;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use serde_json::{Map, Value, json};
 use taji_brokerage::{EquitySession, InstrumentClass, ProviderId};
-use taji_persist::write_atomic;
 use taji_trading::ModelEvent;
 use taji_types::DeskId;
 
@@ -194,7 +194,7 @@ impl Settings {
         let mut next = map.clone();
         next.retain(|k, _| !should_drop(k));
         let bytes = serde_json::to_vec(&next).expect("a map prints");
-        if let Err(e) = write_atomic(&self.path, &bytes) {
+        if let Err(e) = behind::put(&self.path, bytes) {
             log::warn!("settings: sweep failed ({e})");
             return;
         }
@@ -243,7 +243,7 @@ impl Settings {
     #[must_use]
     pub fn load(state: &Path) -> Self {
         let path = state.join(FILE);
-        let map = match std::fs::read(&path) {
+        let map = match behind::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
                 let bad = state.join(BAD);
                 let kept = match std::fs::rename(&path, &bad) {
@@ -280,8 +280,8 @@ impl Settings {
         )
     }
 
-    /// `null` removes the key. Written before it is held, so a failed write
-    /// changes nothing. The key set.
+    /// `null` removes the key. Refused, changing nothing, while the disk refuses
+    /// the file. The key set.
     fn set(&self, body: &[u8]) -> Result<String, Reply> {
         let Setting { key, mut value } = answers::ask(body)?;
         if !well_formed(&key) {
@@ -330,8 +330,10 @@ impl Settings {
                 "the settings are 4 MiB at most",
             ));
         }
-        if let Err(e) = write_atomic(&self.path, &bytes) {
-            return Err(Reply::refusal(Code::Io, format!("settings.json: {e}")));
+        let refused = behind::refused(&self.path)
+            .or_else(|| (behind::put(&self.path, bytes).err()).map(|e| e.to_string()));
+        if let Some(why) = refused {
+            return Err(Reply::refusal(Code::Io, format!("settings.json: {why}")));
         }
         *map = next;
         Ok(key)
