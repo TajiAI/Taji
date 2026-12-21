@@ -2262,6 +2262,8 @@ fn open_window(
     if matches!(ask.asked, Subject::Continuous { .. })
         && matches!(ask.product, DataProduct::Quotes | DataProduct::Trades)
     {
+        // `NoContinuous` has the hub ask Robinhood alone for the contract, which it knows for chart 1's future only.
+        front_of(rh, Some(&ask.asked)).map_err(VendorError::NoSource)?;
         return Err(VendorError::NoContinuous(format!(
             "Robinhood Legend streams a dated contract, not {}",
             ask.asked
@@ -2340,7 +2342,7 @@ fn ntv_scoped(event: TickEvent) -> TickEvent {
 /// otherwise, the same way. Trades, a future's quotes, a future's or a
 /// pair's book and live statistics are the window's ([`open_window`]); a live chain is
 /// [`live_chain::chain_live`]'s.
-fn open_ticks(
+pub(crate) fn open_ticks(
     rh: &RobinhoodAgentic,
     cx: &Cx,
     ask: &TickAsk,
@@ -3039,7 +3041,7 @@ pub(crate) mod tests {
         ));
     }
 
-    fn tick_ask(class: InstrumentClass, product: DataProduct, item: &str) -> TickAsk {
+    pub(crate) fn tick_ask(class: InstrumentClass, product: DataProduct, item: &str) -> TickAsk {
         TickAsk {
             class,
             product,
@@ -3064,8 +3066,9 @@ pub(crate) mod tests {
         (shared, window, dir)
     }
 
+    /// A continuous future whose contract the window does not know passes to the next provider.
     #[tokio::test]
-    async fn a_continuous_futures_quote_or_trade_hold_is_no_continuous() {
+    async fn a_continuous_no_chart_shows_is_no_source() {
         let (shared, _window, _dir) = seated_window();
         let rh = RobinhoodAgentic::with_window(shared);
         let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
@@ -3074,7 +3077,7 @@ pub(crate) mod tests {
             let (tx, _rx) = plugin::tick_channel(16);
             let held = open_ticks(&rh, &cx, &ask, tx);
             assert!(
-                matches!(held, Err(VendorError::NoContinuous(_))),
+                matches!(held, Err(VendorError::NoSource(_))),
                 "{product:?}: {held:?}"
             );
         }

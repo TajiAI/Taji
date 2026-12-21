@@ -366,8 +366,16 @@ impl RhAgenticBroker {
     ) -> Result<OrderPreview, BrokerageError> {
         let call = OrderCall::ReviewAdvanced(Box::new(order));
         let tool = call.tool_name();
-        let value = self.session.order_raw(call).await.map_err(order_failure)?;
-        equity_review(tool, &value, side_asked(intent))
+        (self.session.order_raw(call).await)
+            .map_err(order_failure)
+            .and_then(|value| equity_review(tool, &value, side_asked(intent)))
+            .map_err(|e| match e {
+                // A review rests nothing, so one that timed out leaves no order to reconcile.
+                BrokerageError::AckedUnconfirmed(_) => BrokerageError::NotSent(format!(
+                    "robinhood-agentic: {tool} was not answered, so no order was placed"
+                )),
+                e => e,
+            })
     }
 
     /// After a place whose answer names no order id, adopt the one venue row
@@ -3068,6 +3076,31 @@ mod tests {
             matches!(&err, BrokerageError::OrderRejected(text) if text.contains("EQUITY_MAX_SELL_SHARES_EXCEEDED")),
             "{err:?}"
         );
+        assert!(
+            !calls(&server)
+                .await
+                .iter()
+                .any(|(tool, _)| tool == "place_advanced_order")
+        );
+    }
+
+    /// A review that timed out placed nothing: `NotSent`, no order to reconcile, and no place follows.
+    #[tokio::test]
+    async fn an_oco_whose_review_times_out_is_not_sent() {
+        let server = venue(&[held_aapl("10")]).await;
+        answer(
+            &server,
+            serde_json::json!({"name": "review_advanced_order"}),
+            serde_json::json!({"isError": true, "content": [
+                {"type": "text", "text": "request timed out"}]}),
+            1,
+        )
+        .await;
+        let err = broker_at(&server)
+            .place_impl(&advanced::tests::sell_oco(), thursday("10:00"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
         assert!(
             !calls(&server)
                 .await

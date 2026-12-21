@@ -7,7 +7,8 @@
 //! `Summary` and `Fundamentals` tabs sharing one with a link button; the futures list's watchlist widget by its list
 //! chooser sharing one with an `Add symbol` button.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::time::Duration;
 
@@ -150,7 +151,8 @@ pub(crate) struct Node {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Miss {
     NotThere(&'static str),
-    Covered,
+    /// The control named, still under something else after every hit test.
+    Covered(String),
     Zoomed,
     Dialog,
     Refused,
@@ -417,11 +419,11 @@ fn chain_symbol(nodes: &[Node]) -> Option<&Node> {
 }
 
 /// The open expiry's accordion: the one whose next named node in the chain is a row's `gridcell`, as a collapsed
-/// one's is the next accordion; no node tells it expanded.
+/// one's is the next accordion; no node tells it expanded. A `StaticText` is skipped: each accordion holds its own.
 fn open_expiry(nodes: &[Node]) -> Option<&Node> {
     let scope = chain_scope(nodes)?;
     let named: Vec<&Node> = (nodes.iter())
-        .filter(|n| n.path.starts_with(scope) && !n.name.is_empty())
+        .filter(|n| n.path.starts_with(scope) && !n.name.is_empty() && n.role != "StaticText")
         .collect();
     (named.windows(2))
         .find(|w| w[0].role == "button" && expiry(&w[0].name) && w[1].role == "gridcell")
@@ -731,12 +733,18 @@ fn class_of(sym: &str) -> &'static str {
 
 impl Page<'_> {
     /// With the search typed, presses `sym`'s class button in the search popup ([`search_scope`]), then waits for
-    /// exactly one row named `searched`: a miss when none or several list, as a ticker can name an ETF and a pair.
+    /// exactly one row named `searched`, the same twice running, as refined results replace the first ones' row: a miss
+    /// when none or several list, as a ticker can name an ETF and a pair.
     async fn lone_row(&self, sym: &str, searched: &str) -> Result<Node, Miss> {
         let class = class_of(sym);
         self.press_class(class).await?;
-        let one = |ns: &[Node]| ns.iter().filter(|n| row_of(searched)(n)).count() == 1;
-        let ns = self.until(ROW, one, Duration::from_secs(3)).await?;
+        let last = Cell::new(None);
+        let settled = move |ns: &[Node]| {
+            let mut rows = ns.iter().filter(|n| row_of(searched)(n));
+            let one = (rows.next().map(|n| n.backend)).filter(|_| rows.next().is_none());
+            one.is_some() && last.replace(one) == one
+        };
+        let ns = self.until(ROW, settled, Duration::from_secs(3)).await?;
         (ns.into_iter())
             .find(|n| row_of(searched)(n))
             .ok_or(Miss::NotThere(ROW))
@@ -810,13 +818,12 @@ impl Page<'_> {
         Ok(ids)
     }
 
-    /// Whether the node `hit`, one between it and the top of `inside` ([`Page::subtree`]), or any ancestor of these or
-    /// of the target `top` (a click bubbles up to them) is named by a never word.
+    /// Whether the node `hit`, or one between it and the top of `inside` ([`Page::subtree`]), is named by a never word.
+    /// Never an ancestor's name: Legend wraps a chart in a `button` named by all its text, `Auto-send` included.
     async fn never_between(
         &self,
         hit: i64,
         inside: &HashMap<i64, Option<i64>>,
-        top: &Node,
     ) -> Result<bool, Miss> {
         let mut chain = HashSet::new();
         let mut at = Some(hit);
@@ -827,36 +834,9 @@ impl Page<'_> {
         let t = self
             .call(Method::AccessibilityGetFullAxTree, json!({}))
             .await?;
-        let all = t["nodes"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let by_id: HashMap<&str, &Value> = (all.iter())
-            .filter_map(|n| Some((n["nodeId"].as_str()?, n)))
-            .collect();
-        let mut starts: Vec<&str> = (all.iter())
+        Ok((t["nodes"].as_array().into_iter().flatten())
             .filter(|n| (n["backendDOMNodeId"].as_i64()).is_some_and(|b| chain.contains(&b)))
-            .filter_map(|n| n["nodeId"].as_str())
-            .collect();
-        starts.push(&top.id);
-        let mut seen = HashSet::new();
-        for start in starts {
-            let mut at = Some(start);
-            while let Some(id) = at.filter(|id| seen.insert(*id)) {
-                let Some(n) = by_id.get(id) else { break };
-                // The document root's name is the page `<title>`, not a control container.
-                if n["role"]["value"].as_str() == Some("RootWebArea") {
-                    break;
-                }
-                if never_name(n["name"]["value"].as_str().unwrap_or_default()) {
-                    return Ok(true);
-                }
-                at = n["parentId"].as_str();
-            }
-        }
-        Ok(top.path.iter().any(|id| {
-            by_id.get(id.as_str()).is_some_and(|n| {
-                n["role"]["value"].as_str() != Some("RootWebArea")
-                    && never_name(n["name"]["value"].as_str().unwrap_or_default())
-            })
-        }))
+            .any(|n| never_name(n["name"]["value"].as_str().unwrap_or_default())))
     }
 
     /// Whether `hit` is inside a node of the tree whose role is `tooltip`.
@@ -959,6 +939,7 @@ impl Page<'_> {
                 Ok(model) => model,
                 // A control with no layout box (detached or collapsed) is a click miss, never window drift.
                 Err(Miss::Cdp(CdpError::Protocol { code: -32000, .. })) => {
+                    log::debug!("robinhood: the {} {} has no box", n.role, n.name);
                     return Err(Miss::NotThere("a box for the control"));
                 }
                 Err(e) => return Err(e),
@@ -1000,7 +981,7 @@ impl Page<'_> {
                 })?;
             let hit = hit["backendNodeId"].as_i64();
             if let Some(h) = hit.filter(|h| inside.contains_key(h)) {
-                if self.never_between(h, &inside, n).await? {
+                if self.never_between(h, &inside).await? {
                     return Err(Miss::Refused);
                 }
                 at = Some((x, y));
@@ -1019,7 +1000,7 @@ impl Page<'_> {
                 .await?;
             }
         }
-        at.ok_or(Miss::Covered)
+        at.ok_or_else(|| Miss::Covered(n.name.clone()))
     }
 
     /// The mouse moved to `(x, y)`, then pressed and released there once per `counts` entry, as its `clickCount`.
@@ -1819,6 +1800,19 @@ fn compared<'n>(nodes: &'n [Node], chart: usize, sym: &str) -> Option<(&'n Node,
     Some((entry, widget))
 }
 
+/// The futures and pairs of `symbols` that chart `chart` lists as comparisons ([`compared`]), but the one its symbol
+/// button shows.
+pub(crate) fn comparisons(nodes: &[Node], chart: usize, symbols: &BTreeSet<String>) -> Vec<String> {
+    let Ok((_, button)) = symbol_button(nodes, chart) else {
+        return Vec::new();
+    };
+    (symbols.iter())
+        .filter(|sym| sym.contains('/') && !shows(&button.name, sym))
+        .filter(|sym| compared(nodes, chart, sym).is_some())
+        .cloned()
+        .collect()
+}
+
 /// The button named `name` (`Delete comparison` or `More row actions`) of `entry` in the widget `widget`: the
 /// smallest container holding both lies inside the widget and holds no other such button and no other entry of
 /// `entry`'s role ([`row_named`]), so another entry's is never taken.
@@ -1894,55 +1888,25 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// A click bubbles to its ancestors, so a control inside one named by a never word is not pressed.
+    /// Legend's chart wrapper is a `button` whose name is all the text in it, `Auto-send` included (read live
+    /// 2026-12-21); a chart's own control inside it is still pressed.
     #[tokio::test(start_paused = true)]
-    async fn a_control_inside_a_never_named_ancestor_is_covered_by_it() {
-        for ancestor in ["Buy AAPL", "Delete layout"] {
-            let look = Look::of(move |_| {
-                let mut group = node("group", ancestor, 90);
-                group.id = "g".into();
-                let mut ns = vec![group];
-                ns.extend(within(&["g"], vec![node("button", ADD_CHART, 3)]));
-                ns
-            });
-            let (cdp, log) = rig(look).await;
-            let button = node("button", ADD_CHART, 3);
-            let r = page(&cdp)
-                .press(
-                    &Node {
-                        path: vec!["g".into()],
-                        ..button.clone()
-                    },
-                    &[button],
-                )
-                .await;
-            assert_eq!(r, Err(Miss::Refused), "{ancestor}");
-            assert!(
-                of(&log, "Input.dispatchMouseEvent").is_empty(),
-                "{ancestor}"
+    async fn a_chart_control_inside_its_wrapper_is_pressed() {
+        let ns = || {
+            let mut wrapper = node(
+                "button",
+                "Secondary Foreground SPY Comparisons Menu Auto-send",
+                90,
             );
-        }
-
-        // The document root's name (the page `<title>`) does not block legitimate controls.
-        let look = Look::of(move |_| {
-            let mut doc = node("RootWebArea", "Trade | Robinhood Legend", 91);
-            doc.id = "doc".into();
-            let mut ns = vec![doc];
-            ns.extend(within(&["doc"], vec![node("button", ADD_CHART, 3)]));
+            wrapper.id = "w".into();
+            let mut ns = vec![wrapper];
+            ns.extend(within(&["w"], vec![node("button", COMPARISONS_MENU, 3)]));
             ns
-        });
-        let (cdp, log) = rig(look).await;
-        let button = node("button", ADD_CHART, 3);
-        let r = page(&cdp)
-            .press(
-                &Node {
-                    path: vec!["doc".into()],
-                    ..button.clone()
-                },
-                &[button],
-            )
-            .await;
-        assert_eq!(r, Ok(()));
+        };
+        let (cdp, log) = rig(Look::of(move |_| ns())).await;
+        let ns = page(&cdp).nodes().await.unwrap();
+        let menu = ns.iter().find(|n| n.backend == 3).unwrap();
+        assert_eq!(page(&cdp).press(menu, &ns).await, Ok(()));
         assert!(!of(&log, "Input.dispatchMouseEvent").is_empty());
     }
 
@@ -2007,7 +1971,7 @@ pub(crate) mod tests {
     /// What the page answers, given every message sent so far: the tree, and the node under the pointer.
     pub(crate) struct Look {
         tree: Box<Tree>,
-        hit: Box<Hit>,
+        pub(crate) hit: Box<Hit>,
         viewport: Value,
     }
 
@@ -2207,7 +2171,7 @@ pub(crate) mod tests {
         let n = node("button", ADD_CHART, 5);
         assert_eq!(
             page(&cdp).press(&n, std::slice::from_ref(&n)).await,
-            Err(Miss::Covered)
+            Err(Miss::Covered(ADD_CHART.into()))
         );
         assert_eq!(of(&log, "DOM.getNodeForLocation").len(), HIT_TRIES);
         assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
@@ -2269,7 +2233,7 @@ pub(crate) mod tests {
         let n = node("button", ADD_CHART, 5);
         assert_eq!(
             page(&cdp).press(&n, std::slice::from_ref(&n)).await,
-            Err(Miss::Covered)
+            Err(Miss::Covered(ADD_CHART.into()))
         );
         assert_eq!(of(&log, "DOM.getNodeForLocation").len(), HIT_TRIES);
         assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
@@ -2280,7 +2244,7 @@ pub(crate) mod tests {
         let (cdp, log) = rig(look).await;
         assert_eq!(
             page(&cdp).press(&n, std::slice::from_ref(&n)).await,
-            Err(Miss::Covered)
+            Err(Miss::Covered(ADD_CHART.into()))
         );
         assert_eq!(of(&log, "DOM.getNodeForLocation").len(), HIT_TRIES);
         assert_eq!(
@@ -2763,6 +2727,34 @@ pub(crate) mod tests {
         })
     }
 
+    /// Legend replaces a search's first rows with the refined ones: the row clicked is one that stayed.
+    #[tokio::test(start_paused = true)]
+    async fn a_search_row_the_refined_results_replace_is_not_clicked() {
+        let (cdp, log) = rig(Look::of(|sent| {
+            let mut ns = comparing_chart(sent);
+            let mut presses = 0;
+            // The trees read since the class was pressed, the third press.
+            let read = (sent.iter())
+                .skip_while(|m| {
+                    presses += usize::from(m["params"]["type"] == "mousePressed");
+                    presses < 3
+                })
+                .filter(|m| m["method"] == "Accessibility.getFullAXTree")
+                .count();
+            if read > 0 {
+                ns.push(node(
+                    "menuitem",
+                    "QQQ Example",
+                    if read == 1 { 41 } else { 42 },
+                ));
+            }
+            ns
+        }))
+        .await;
+        page(&cdp).compare(0, "QQQ", || true).await.unwrap();
+        assert_eq!(pressed(&log).last(), Some(&42));
+    }
+
     /// [`comparing`] without a row.
     fn comparing_chart(sent: &[Value]) -> Vec<Node> {
         let mut ns = within(&["w"], chart(UNLINKED, "/MESH27"));
@@ -2816,7 +2808,7 @@ pub(crate) mod tests {
 
     /// The chart comparing QQQ and BTC, each entry with its Delete comparison; QQQ's shows once the mouse has
     /// moved, and goes with its entry once pressed. A watchlist row named QQQ sits outside the chart.
-    fn compared_page() -> Look {
+    pub(crate) fn compared_page() -> Look {
         Look::of(|sent| {
             let mut ns = within(&["w", "hdr"], chart(UNLINKED, "/MESH27"));
             ns.extend(within(
@@ -2846,6 +2838,23 @@ pub(crate) mod tests {
             }
             ns
         })
+    }
+
+    /// Of what the page streams, a chart's comparisons are the entries it lists: not its own symbol, a symbol of
+    /// another widget, nor an equity, whose ticker (`V`) can read as a figure's label.
+    #[tokio::test]
+    async fn a_charts_comparisons_are_the_entries_it_lists() {
+        let (cdp, _log) = rig(compared_page()).await;
+        let mut ns = page(&cdp).nodes().await.unwrap();
+        ns.extend(within(
+            &["w", "legend"],
+            vec![node("StaticText", "V", 60), node("StaticText", "/MES", 61)],
+        ));
+        let streamed = ["/MES", "/ES", "BTC/USD:CXBITS", "V"].map(String::from);
+        assert_eq!(
+            comparisons(&ns, 0, &BTreeSet::from(streamed)),
+            ["BTC/USD:CXBITS"]
+        );
     }
 
     #[test]
@@ -3531,10 +3540,11 @@ pub(crate) mod tests {
             None => &EXPIRIES[..],
         };
         let mut body: Vec<Node> = (shown.iter())
-            .map(|(name, b)| node("button", name, *b))
+            .flat_map(|(name, b)| [node("button", name, *b), node("StaticText", name, *b + 100)])
             .collect();
         if open.is_some() {
             body.extend([
+                node("StaticText", "Bid", 144),
                 node("gridcell", "$9.99", 45),
                 node("button", "$1.23", 46),
                 node("button", "$1.25", 53),

@@ -763,7 +763,7 @@ impl McpSession {
             Bucket::Data => (&self.data, false),
             Bucket::Account => (&self.account, true),
         };
-        self.send(tool, kind, &[budget], wait, call.arguments(), true)
+        self.send(tool, kind, &[budget], wait, call.arguments(), Again::Read)
             .await
     }
 
@@ -783,7 +783,12 @@ impl McpSession {
         } else {
             Kind::Write
         };
-        self.send(tool, kind, &[&self.account], true, call.arguments(), false)
+        // A call with no ref is idempotent (a cancel) or moves no book (a review).
+        let again = match call.ref_id() {
+            Some(_) => Again::Never,
+            None => Again::Session,
+        };
+        self.send(tool, kind, &[&self.account], true, call.arguments(), again)
             .await
     }
 
@@ -798,7 +803,7 @@ impl McpSession {
             &[&self.account],
             true,
             call.arguments(),
-            false,
+            Again::Never,
         )
         .await
     }
@@ -815,7 +820,7 @@ impl McpSession {
         budgets: &[&Arc<Budget>],
         wait: bool,
         arguments: Value,
-        retry_on_401: bool,
+        again: Again,
     ) -> Result<Value, McpError> {
         let charges = || budgets.iter().map(|b| Charge::one(b)).collect();
         match queue::admit(kind, charges()) {
@@ -827,7 +832,7 @@ impl McpSession {
                 admitted.map_err(McpError::Budget)?;
             }
         }
-        let answer = throttle(self.exchange(tool, &arguments, retry_on_401).await);
+        let answer = throttle(self.exchange(tool, &arguments, again).await);
         if matches!(answer, Err(McpError::RateLimited(_))) {
             let now = Instant::now();
             self.data.hold(now + RATE_LIMIT_HOLD);
@@ -841,17 +846,16 @@ impl McpSession {
         &self,
         tool: &str,
         arguments: &Value,
-        retry_on_401: bool,
+        again: Again,
     ) -> Result<Value, McpError> {
         let body = self.tools_call(tool, arguments);
         self.access_token().await?;
         let grants_seen = self.grants.load(atomic::Ordering::Acquire);
-        // Reads re-post on a forgotten session; order and agent writes never re-post.
-        let rehandshake = retry_on_401;
+        let rehandshake = again != Again::Never;
         match self.post_with_session(&body, rehandshake).await {
             // An early-revoked access token on a read gets one refresh under the
             // token mutex and one resend; order and agent writes never retry 401.
-            Err(McpError::Auth(_)) if retry_on_401 => {
+            Err(McpError::Auth(_)) if again == Again::Read => {
                 self.refresh_after_401(grants_seen).await?;
                 self.post_with_session(&body, rehandshake).await
             }
@@ -871,8 +875,8 @@ impl McpSession {
     }
 
     /// A server that has forgotten the session answers 400 or 404 rather than a
-    /// JSON-RPC error. Under `rehandshake`, one re-handshake and one re-post; a
-    /// write is never re-posted, only its stale session dropped. Either way a
+    /// JSON-RPC error. Under `rehandshake`, one re-handshake and one re-post; else
+    /// the call is never re-posted, only its stale session dropped. Either way a
     /// final 400 or 404 is the error: a loop here would turn a dead credential
     /// into a silent spin.
     async fn post_with_session(&self, body: &Value, rehandshake: bool) -> Result<Value, McpError> {
@@ -1060,6 +1064,17 @@ impl McpSession {
         }
         self.login.send(req.json(body)).await
     }
+}
+
+/// What a call is posted once more after.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Again {
+    /// A 401 (one refresh) or a forgotten session: a read.
+    Read,
+    /// A forgotten session alone: a cancel, a review or a preview.
+    Session,
+    /// Nothing: a place, which a second post could double, and an agent write.
+    Never,
 }
 
 /// What a refresh grant needs, owned, so the grant and its seal outlive the
@@ -2504,19 +2519,8 @@ pub(crate) mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let order = EquityOrder::new(
-            AccountRef::new("RH1EXAMPLE01").expect("a fake number"),
-            Uuid::nil(),
-            "AAPL",
-            EquitySide::Buy,
-            EquitySize::Shares(rust_decimal::Decimal::from(1)),
-            EquityKind::Limit(rust_decimal::Decimal::from(10)),
-            EquityTif::Gfd,
-            EquityHours::Regular,
-        )
-        .expect("a plain limit");
         let ack = session_at(&server)
-            .order(OrderCall::PlaceEquity(order))
+            .order(a_place(Uuid::nil()))
             .await
             .expect("the ack");
         assert_eq!(ack.order_id, "ord-1");
@@ -2596,19 +2600,48 @@ pub(crate) mod tests {
         }
     }
 
-    /// A cancel or an agent write answered 400 or 404 is sent once: never
-    /// re-posted, and never a null answer.
+    /// A forgotten session (400 or 404) costs a cancel one re-handshake and one more send, which lands; a place and an
+    /// agent write are never posted again. None answers null.
     #[tokio::test]
-    async fn a_write_answered_400_or_404_is_sent_once() {
+    async fn a_forgotten_session_resends_a_cancel_but_never_a_place() {
+        use wiremock::matchers::{body_partial_json, method, path};
         for status in [400, 404] {
+            let server = wiremock::MockServer::start().await;
+            mount_grant(&server, "refresh-2").await;
+            mount_handshake(&server).await;
+            wiremock::Mock::given(method("POST"))
+                .and(path("/mcp/trading"))
+                .and(body_partial_json(json!({"method": "tools/call"})))
+                .respond_with(wiremock::ResponseTemplate::new(status))
+                .up_to_n_times(1)
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            mount_calls(
+                &server,
+                wiremock::ResponseTemplate::new(200).set_body_json(
+                    json!({"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {"data": {}}}}),
+                ),
+            )
+            .await;
+            let session = session_primed(server.uri(), std::time::Duration::from_secs(5));
+            session
+                .order_raw(a_cancel())
+                .await
+                .expect("the cancel lands");
+            assert_eq!(calls_seen(&server).await.len(), 2, "the cancel twice");
+
             let server = wiremock::MockServer::start().await;
             mount_grant(&server, "refresh-2").await;
             mount_handshake(&server).await;
             mount_calls(&server, wiremock::ResponseTemplate::new(status)).await;
             let session = session_primed(server.uri(), std::time::Duration::from_secs(5));
-            let err = session.order_raw(a_cancel()).await.expect_err("no answer");
-            assert!(matches!(err, McpError::Transport(_)), "{err:?}");
-            assert_eq!(calls_seen(&server).await.len(), 1, "the cancel once");
+            let err = session
+                .order_raw(a_place(Uuid::nil()))
+                .await
+                .expect_err("no answer");
+            assert!(matches!(err, McpError::Ambiguous(_)), "{err:?}");
+            assert_eq!(calls_seen(&server).await.len(), 1, "the place once");
             let err = session.agent(a_list_add()).await.expect_err("no answer");
             assert!(matches!(err, McpError::Transport(_)), "{err:?}");
             assert_eq!(calls_seen(&server).await.len(), 2, "the list write once");

@@ -238,6 +238,13 @@ impl Tap {
         }
     }
 
+    /// The bare symbols of the deep series held.
+    pub(crate) fn carried(&self) -> BTreeSet<String> {
+        (self.deep.keys())
+            .map(|(_, _, s)| keyed(s.split_once('{').map_or(s, |(bare, _)| bare)).to_string())
+            .collect()
+    }
+
     /// Forgets each deep series `gone` names; the bare symbols of those at a hub interval no channel holds now.
     fn drop_deep(
         &mut self,

@@ -251,7 +251,7 @@ impl From<Miss> for Health {
         match m {
             Miss::NotThere(legend::VISIBLE) => Health::Hidden,
             Miss::NotThere(what) => Health::Drift(format!("expected {what}")),
-            Miss::Covered => Health::Drift("a control was covered".into()),
+            Miss::Covered(name) => Health::Drift(format!("{name} was covered")),
             Miss::Zoomed => Health::Drift("the page is zoomed".into()),
             Miss::Dialog => Health::Drift(DIALOG.into()),
             Miss::Refused => Health::Drift("a control was off Taji's list".into()),
@@ -850,13 +850,17 @@ fn keep_layout(dir: &Path, id: &str) -> Result<(), Health> {
     std::fs::create_dir_all(dir)
         .and_then(|()| std::fs::write(dir.join("layout"), format!("{id}\n")))
         .map_err(|e| Health::Drift(format!("Taji could not keep its layout: {e}")))?;
+    end_build(dir);
+    Ok(())
+}
+
+fn end_build(dir: &Path) {
     match std::fs::remove_file(dir.join(BUILDING)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             log::warn!("robinhood: the layout build's record was not removed: {e}");
         }
         _ => {}
     }
-    Ok(())
 }
 
 /// Before a build, the ids of the account's `layouts`, kept in `<dir>/building` until a layout's id is.
@@ -2187,6 +2191,10 @@ async fn flow(
                 front_contract: button.clone().filter(|b| dated(b)),
                 ..stream.chart_holds()
             };
+            let carried = locked(&life.tap).carried();
+            for i in 0..charts.len() {
+                charts.adopt(i, legend::comparisons(&nodes, i, &carried), now);
+            }
             // Read off the page: a chart someone else switched is steered back like any other miss.
             step = charts.want(&holds, now, |i, main| {
                 let shown = buttons.get(i).is_some_and(|b| legend::shows(b, main));
@@ -3096,7 +3104,11 @@ async fn build(
         .and_then(|()| std::fs::write(shared.dir.join(BUILDING), listed))
         .map_err(|e| Health::Drift(format!("Taji could not keep its layout build: {e}")))?;
     p.begin_layout().await.map_err(|m| match m {
-        Miss::NotThere(legend::OPEN_PRESETS) => Health::LayoutCap,
+        Miss::NotThere(legend::OPEN_PRESETS) => {
+            // Nothing was built, so a layout the person opens next is not Taji's.
+            end_build(&shared.dir);
+            Health::LayoutCap
+        }
         m => m.into(),
     })?;
     let id = (life
@@ -3141,8 +3153,8 @@ fn off_interval(chart: usize, symbol: &str, interval: Interval) -> Health {
     ))
 }
 
-/// One steer of chart `chart` to `want`: whether Legend confirmed it within 6 s. No row listed, or no confirmation,
-/// is a miss; a deep add of `want` on another period than the chart's `interval`, where known, is drift.
+/// One steer of chart `chart` to `want`: whether Legend confirmed it within 6 s. No row listed, a covered control or no
+/// confirmation is a miss; a deep add of `want` on another period than the chart's `interval`, where known, is drift.
 async fn steer(
     life: &Life,
     p: &Page<'_>,
@@ -3154,7 +3166,7 @@ async fn steer(
     let steered = async {
         match p.steer(chart, want, || life.visible_now()).await {
             Ok(()) => {}
-            Err(Miss::NotThere(legend::ROW)) => return Ok(false),
+            Err(Miss::NotThere(legend::ROW) | Miss::Covered(_)) => return Ok(false),
             Err(m) => return Err(m.into()),
         }
         let end = Instant::now() + CONFIRM;
@@ -3179,8 +3191,9 @@ async fn steer(
     r
 }
 
-/// `symbol` added to chart `chart`'s comparisons: whether the tap saw its add at the chart's `interval` within 6 s.
-/// A control or row not there, or no add, is a miss; an add on another period than a known `interval` is drift.
+/// `symbol` added to chart `chart`'s comparisons: whether the tap saw its add at the chart's `interval`, or the chart
+/// lists it while the page streams it, within 6 s.
+/// A control or row not there or covered, or no add, is a miss; an add on another period than a known `interval` is drift.
 async fn compare(
     life: &Life,
     p: &Page<'_>,
@@ -3190,18 +3203,26 @@ async fn compare(
 ) -> Result<bool, Health> {
     *locked(&life.steering) = Some(Vec::new());
     let compared = async {
-        match p.compare(chart, symbol, || life.visible_now()).await {
-            Ok(()) => {}
-            Err(Miss::NotThere(what)) if what != legend::VISIBLE => return Ok(false),
-            Err(m) => return Err(m.into()),
+        if let Err(m) = p.compare(chart, symbol, || life.visible_now()).await {
+            return missed(chart, symbol, m);
         }
         let end = Instant::now() + CONFIRM;
         loop {
-            match added(life, chart, symbol, interval) {
-                Some(added) => return added.map(|()| true),
-                None if Instant::now() >= end => return Ok(false),
-                None => sleep(Duration::from_millis(500)).await,
+            if let Some(added) = added(life, chart, symbol, interval) {
+                return added.map(|()| true);
             }
+            // The page adds nothing for a symbol it still streams: another chart's, or one compared before.
+            let streams = BTreeSet::from([symbol.to_string()]);
+            if locked(&life.tap).carried().contains(symbol)
+                && !legend::comparisons(&p.nodes().await?, chart, &streams).is_empty()
+            {
+                return Ok(true);
+            }
+            if Instant::now() >= end {
+                log::info!("robinhood: chart {} never listed {symbol}", chart + 1);
+                return Ok(false);
+            }
+            sleep(Duration::from_millis(500)).await;
         }
     };
     let r = compared.await;
@@ -3209,13 +3230,24 @@ async fn compare(
     r
 }
 
-/// `symbol` removed from chart `chart`'s comparisons: whether its entry left the chart. A control not there is a
-/// miss.
+/// `symbol` removed from chart `chart`'s comparisons: whether its entry left the chart. A control not there
+/// or covered is a miss.
 async fn uncompare(p: &Page<'_>, chart: usize, symbol: &str) -> Result<bool, Health> {
     match p.uncompare(chart, symbol).await {
         Ok(()) => Ok(true),
-        Err(Miss::NotThere(what)) if what != legend::VISIBLE => Ok(false),
-        Err(m) => Err(m.into()),
+        Err(m) => missed(chart, symbol, m),
+    }
+}
+
+/// A comparison step's `m`: tried again, unless the page is hidden or the miss is no control's.
+fn missed(chart: usize, symbol: &str, m: Miss) -> Result<bool, Health> {
+    match m {
+        Miss::NotThere(legend::VISIBLE) => Err(Health::Hidden),
+        Miss::NotThere(_) | Miss::Covered(_) => {
+            log::info!("robinhood: chart {} missed {symbol}: {m:?}", chart + 1);
+            Ok(false)
+        }
+        m => Err(m.into()),
     }
 }
 
@@ -4658,6 +4690,38 @@ pub(crate) mod tests {
         );
     }
 
+    /// The layout saves comparisons, so a run can start on a page that lists and streams one an earlier run added: its
+    /// hold rides it with no click. Adding it again brings no add from the page, which read as drift.
+    #[tokio::test(start_paused = true)]
+    async fn a_comparison_an_earlier_run_left_streams_with_no_click() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "/MESH27".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        *chrome.look.lock().unwrap() = Some(legend::tests::compared_page());
+        md_open(&chrome);
+        md_add(&chrome, "BTC/USD:CXBITS{=m,a=m}");
+        let stream = Arc::new(WindowStream::window(shared.end()));
+        shared.seat(&stream);
+        let mut held = Vec::new();
+        for text in ["continuous:@MES", "crypto:BTC/USD"] {
+            let item: Subject = text.parse().unwrap();
+            held.push(
+                (stream
+                    .subscribe_bars(&item, Timeframe::OneMinute, None)
+                    .await)
+                    .unwrap(),
+            );
+        }
+        for n in 5..12 {
+            poll(&chrome, n).await;
+        }
+        assert!(shared.ready(), "{:?}", shared.down());
+        assert_eq!(clicks(&chrome), 0);
+    }
+
     /// A future's statistics hold rides chart 1's main: once the main moves off its symbol, it lapses, refused first.
     #[tokio::test(start_paused = true)]
     async fn a_futures_statistics_hold_lapses_when_chart_1s_main_moves_off_it() {
@@ -5287,6 +5351,18 @@ pub(crate) mod tests {
         assert_eq!(access(), [Some(Access::Refused); 2], "closed");
     }
 
+    /// A control something covers is a miss, tried again, not drift that restarts the window.
+    #[tokio::test(start_paused = true)]
+    async fn a_covered_comparison_is_a_miss() {
+        let mut look = legend::tests::compared_page();
+        look.hit = Box::new(|_| 77);
+        let (cdp, _log) = legend::tests::rig(look).await;
+        assert_eq!(
+            uncompare(&legend::tests::page(&cdp), 0, "QQQ").await,
+            Ok(false)
+        );
+    }
+
     /// A continuous future's `instrument` row trades as the dated contract the chart's button shows, through no stated
     /// date, while the window is ready and holds it; before it holds it, another future, or the window off, refused.
     #[tokio::test(start_paused = true)]
@@ -5363,6 +5439,22 @@ pub(crate) mod tests {
             &["exchange"],
         );
         assert!(read(&es).await.is_err(), "another future");
+        // The hub asks Robinhood for the contract only where it can name it.
+        let held = |item: &str| {
+            let ask =
+                crate::source::tests::tick_ask(InstrumentClass::Future, DataProduct::Quotes, item);
+            let (tx, _rx) = taji_plugin::vendor::tick_channel(16);
+            crate::source::open_ticks(&source, &cx, &ask, tx).map(drop)
+        };
+        use taji_plugin::vendor::VendorError;
+        assert!(matches!(
+            held("continuous:@MES"),
+            Err(VendorError::NoContinuous(_))
+        ));
+        assert!(matches!(
+            held("continuous:@ES"),
+            Err(VendorError::NoSource(_))
+        ));
         shared.stop();
         assert!(read(&mes).await.is_err(), "the window off");
     }
