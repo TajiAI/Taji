@@ -10,7 +10,9 @@
 // with a plain browser page connected beside the window, and the one planted in `gatechart` (`written/gatechart/`, a
 // `Chart`) in its labels; a click on `gateask`'s (`written/gateask/`) button drafts its question and a chip of its rows
 // in the shown, focused composer and sends nothing; `gatethrow` (`written/gatethrow/`), whose pane throws as it renders, reads its fault in health
-// at its source line; `gateloop` (`written/gateloop/`), whose pane never yields after its first paint, leaves the page
+// at its source line; `gatedraft` (`written/gatedraft/`), drafted in one call, floats as an answer, takes a revision in place with
+// its count, refuses one that does not bundle, and on a click of Keep is stored `@1` and docked; a `taji.view` and the code its
+// Eject opens draw the same parts, which Dismiss ends; Pop out draws the kept pane in a mini-monitor; `gateloop` (`written/gateloop/`), whose pane never yields after its first paint, leaves the page
 // answering `page.evaluate` inside 2 s, and `gate_tick`'s (`written/gate_tick/`, an id holding `_`) count, up each
 // animation frame, still going up in its own frames process on `gate-0tick.localhost`; within 9 s of its loop
 // `gateloop`'s pane says it was stopped, as its health's `window` row does, and its Restart
@@ -329,6 +331,83 @@ try {
     thrown.ok && threw.status === 200 && fault?.where === "ui/plugin.tsx" && fault.line === at,
     `a pane that throws reads its fault in health at its source line ui/plugin.tsx:${at}: write ${thrown.said}, add_pane ${threw.status}, ${fault ? `${fault.where}:${fault.line}:${fault.column} ${JSON.stringify(fault.message)}` : "no placed fault"}`,
   );
+
+  // Drafts: one call floats a pane, a revision seats in its open answer, and Keep, Dismiss and Eject are real clicks.
+  const drafting = (version: number, change = (tsx: string) => tsx) =>
+    call("/verb/plugins/gatedraft/provisional", { tsx: change(String(files("gatedraft", version)[0]!.text)), title: "Gate draft", desk });
+  const answers = async () => ((await call(`/read/desk/${desk}/layout`)).body?.answers ?? []) as { pane_id: number; kind: string }[];
+  const headOf = async (id: string) =>
+    (((await call("/read/plugins")).body?.plugins ?? []) as { id: string; written?: { head: number | null } }[]).find((row) => row.id === id);
+  const shotOf = async (name: string, on = page) => SHOTS && (mkdirSync(SHOTS, { recursive: true }), await on.screenshot({ path: join(SHOTS, `${name}.png`) }).catch(() => null));
+  const began = performance.now();
+  const drafted = await drafting(1);
+  const bundled = Math.round(performance.now() - began);
+  const floated = await paneFrame(page, "gatedraft.pane", "gatedraft.title", "gatedraft version 1");
+  const drewIn = Math.round(performance.now() - began);
+  const [answer] = await answers();
+  line(
+    drafted.status === 200 && floated !== null && answer?.kind === "gatedraft.pane" && (await headOf("gatedraft"))?.written?.head === null,
+    `a draft floats from one call, stored nowhere: provisional ${drafted.status} in ${bundled} ms, drawn in ${drewIn} ms, the desk's answer ${JSON.stringify(answer)}`,
+  );
+  for (let i = 0; i < 3; i++) await floated?.frame.locator('[data-eid="gatedraft.bump"]').click({ timeout: WAIT });
+  await page.waitForTimeout(300);
+  const revised = await drafting(2);
+  const redrawn2 = await paneFrame(page, "gatedraft.pane", "gatedraft.title", "gatedraft version 2");
+  const count2 = await redrawn2?.frame.locator('[data-eid="gatedraft.count"]').innerText({ timeout: WAIT });
+  const after2 = await answers();
+  line(
+    revised.status === 200 && count2 === "3" && after2.length === 1 && after2[0]!.pane_id === answer?.pane_id,
+    `a revision draws in the same answer with its count kept: provisional ${revised.status}, count ${count2 ?? "no frame"}, the desk's answers ${JSON.stringify(after2)}`,
+  );
+  const broken = await drafting(3, (tsx) => tsx.replace("</Section>", "</Sectio>"));
+  const still2 = await redrawn2?.frame.locator('[data-eid="gatedraft.title"]').innerText({ timeout: 2000 }).catch(() => null);
+  line(broken.status === 422 && JSON.stringify(broken.body).includes("ui/plugin.tsx") && still2 === "gatedraft version 2", `a revision that does not bundle is refused at its line and what showed stays: ${broken.status} ${JSON.stringify(broken.body).slice(0, 200)}, showing ${still2}`);
+  await shotOf("draft");
+  await page.locator('[data-eid="answer.keep"]').click({ timeout: WAIT });
+  let docked: { paneId: number; kind: string } | undefined;
+  for (const end = Date.now() + WRITE_MS; Date.now() < end && !docked; await page.waitForTimeout(250)) {
+    docked = (((await call(`/read/desk/${desk}/layout`)).body?.panes ?? []) as { paneId: number; kind: string }[]).find((one) => one.kind === "gatedraft.pane");
+  }
+  const keptDraft = await paneFrame(page, "gatedraft.pane", "gatedraft.title", "gatedraft version 2");
+  line(
+    docked !== undefined && docked.paneId === answer?.pane_id && keptDraft !== null && (await answers()).length === 0 && (await headOf("gatedraft"))?.written?.head === 1,
+    `Keep checks the draft, stores gatedraft@1 and docks its answer: ${JSON.stringify(docked)}, head ${(await headOf("gatedraft"))?.written?.head}, ${keptDraft ? "drawn" : "not drawn"}`,
+  );
+
+  // A view drawn by Taji, then the same view as code: one set of parts.
+  const VIEW = {
+    title: "Gate view",
+    params: { days: { type: "number", default: 30, min: 0, max: 90 } },
+    root: { type: "section", title: "Gate section", children: [{ type: "slider", param: "days", label: "Gate days" }] },
+  };
+  const viewed = await call(`/verb/desk/${desk}/layout/add_pane`, { kind: "taji.view", provisional: true, props: VIEW });
+  const card = page.locator('[data-eid="answer"][data-kind="taji.view"]');
+  const viewText = await card.innerText({ timeout: WAIT }).catch(() => "no view");
+  await shotOf("view");
+  await card.locator('[data-eid="stock.view.eject_answer"]').click({ timeout: WAIT }).catch(() => null);
+  let ejected: string | undefined;
+  for (const end = Date.now() + WAIT; Date.now() < end && !ejected?.includes("Gate days"); await page.waitForTimeout(100)) {
+    const code = (await answers()).find((one) => one.kind.endsWith(".pane"));
+    ejected = code && (await (await (await page.$(frameOf(code.kind)))?.contentFrame())?.locator("body").innerText({ timeout: 500 }).catch(() => undefined));
+  }
+  await shotOf("view-ejected");
+  line(
+    viewed.status === 200 && ["Gate section", "Gate days"].every((words) => viewText.includes(words) && ejected?.includes(words)),
+    `a view and the code ejected from it draw the same parts: add_pane ${viewed.status}, the view ${JSON.stringify(viewText.slice(0, 200))}, the code ${JSON.stringify(ejected?.slice(0, 200))}`,
+  );
+  const ejectedId = (await answers()).find((one) => one.kind.endsWith(".pane"))?.kind.split(".")[0];
+  await page.locator('[data-eid="answer.dismiss"]').click({ timeout: WAIT });
+  let gone = false;
+  for (const end = Date.now() + WAIT; Date.now() < end && !gone; await page.waitForTimeout(100)) gone = ejectedId !== undefined && (await headOf(ejectedId)) === undefined;
+  line(gone, `Dismiss ends a draft with its files: ${ejectedId} ${gone ? "is no plugin now" : "still stands"}`);
+
+  const popped = app.waitForEvent("window", { timeout: WAIT }).catch(() => null);
+  await page.locator('.pane[data-kind="gatedraft.pane"] [data-eid="pane.popout"]').click({ timeout: WAIT });
+  const mini = await popped;
+  const mirrored = mini && (await paneFrame(mini, "gatedraft.pane", "gatedraft.title", "gatedraft version 2"));
+  await (mini && shotOf("popped-out", mini));
+  line(mirrored !== null && mini !== null && mini.url().includes("view=monitor"), `Pop out draws the pane alone in a window of its own: ${mini ? new URL(mini.url()).search : "no window"}`);
+  await mini?.close();
 
   const tick = await write("gate_tick", 1, null);
   const ticker = await addPane(page, "gate_tick.board", '[data-eid="gate_tick.count"]');

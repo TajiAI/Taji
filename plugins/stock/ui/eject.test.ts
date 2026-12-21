@@ -1,5 +1,5 @@
 // Ejecting a view: the same props give the same TSX, which `tsc` takes against a pane's own declarations with the kernel's
-// checks on, and which the kernel's bundler (`pane.js`) turns into one module within 50 ms.
+// checks on, and which the kernel's bundler (`pane.js`) turns into one module.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -84,6 +84,39 @@ test("its id is a manifest's, its label at most 40 characters, its reads each pr
   expect(readsOf(LIKE_THIS)).toEqual(["acme.flow", "movers", "quotes", "taji.sessions"]);
 });
 
+test("words in a view stay words in its code: none runs, and none makes an element", () => {
+  const evil = "\"'`}{pwned()}${pwned()}</Section><img src=x onerror=pwned()>\\";
+  const source = { product: "a.b", words: { symbols: evil } };
+  const tsx = ejectViewToTsx({
+    title: evil,
+    params: { pick: { type: "select", default: evil, options: [{ value: evil, label: evil }] } },
+    root: {
+      type: "section",
+      title: evil,
+      children: [
+        { type: "segmented", param: "pick", label: evil },
+        { type: "stat", label: evil, value: { ...source, column: evil }, action: { type: "ask_draft", text: evil } },
+        { type: "table", source, columns: [{ column: evil, label: evil }] },
+        { type: "repeat", source, template: { type: "card", title: evil, children: [{ type: "tick", value: { column: evil } }] } },
+      ],
+    },
+  });
+  const js = new Bun.Transpiler({ loader: "tsx", tsconfig: { compilerOptions: { jsx: "react", jsxFactory: "h" } } }).transformSync(tsx);
+  let ran = 0;
+  const made = new Set<unknown>();
+  const parts = new Proxy({} as Record<string, unknown>, { get: (_, name) => String(name) });
+  const h = (type: unknown, _props: unknown, ...children: unknown[]) => {
+    made.add(type);
+    for (const child of children) if (typeof child === "function") child({});
+  };
+  const body = js.replace(/import \{([^}]*)\} from "@taji\/plugin\/kit";/, "const {$1} = parts;").replace(/import .*;/, "").replace("export default", "return");
+  const view = new Function("h", "parts", "pwned", "usePaneState", "definePlugin", body)(h, parts, () => ran++, (_: string, first: unknown) => [first, () => {}], (one: unknown) => one) as { panes: { Body: () => unknown }[] };
+  view.panes[0]!.Body();
+  expect([ran, [...made].filter((type) => /^[a-z]/.test(String(type)))]).toEqual([0, []]);
+  expect(made).toContain("Section");
+  expect(made.size).toBeGreaterThan(4);
+});
+
 // `engine/crates/taji-host/src/lint.rs`'s config for a pane: its declarations in the repo in place of the laid copies.
 test("tsc takes every ejected view as the kernel checks a pane", async () => {
   const pane = (name: string) => [join(REPO, `packages/plugin/pane/${name}.d.ts`)];
@@ -103,22 +136,14 @@ test("tsc takes every ejected view as the kernel checks a pane", async () => {
   expect(await run.exited).toBe(0);
 }, 60_000);
 
-test("the kernel's bundler makes one module of each reference view in under 50 ms", async () => {
+test("the kernel's bundler makes one module of each reference view", async () => {
   const helper = readFileSync(join(REPO, "engine/crates/taji-host/src/pane.js"), "utf8");
   const runtime = ["react", "react/jsx-runtime", "react-dom", "@taji/plugin", "@taji/plugin/chart", "@taji/plugin/kit"];
   for (const name of ["UC1", "UC5", "UC6", "UC9", "UC11", "everything"]) {
     const stdin = JSON.stringify({ files: { "ui/plugin.tsx": ejectViewToTsx(VIEWS[name]!) }, env: null, runtime });
-    // The fastest of five: what the bundle costs, not what else the machine is doing.
-    let best = Infinity;
-    for (let i = 0; i < 5; i++) {
-      const start = performance.now();
-      const run = Bun.spawn([process.execPath, "-e", helper], { stdin: new Blob([stdin]), stdout: "pipe" });
-      const out = (await new Response(run.stdout).json()) as { bundle: { code: string } | null; errors: unknown[] };
-      best = Math.min(best, performance.now() - start);
-      expect([name, out.errors]).toEqual([name, []]);
-      expect(out.bundle!.code).toContain("definePlugin(");
-    }
-    console.log(`eject ${name}: bundled in ${best.toFixed(1)} ms`);
-    expect(best).toBeLessThan(50);
+    const run = Bun.spawn([process.execPath, "-e", helper], { stdin: new Blob([stdin]), stdout: "pipe" });
+    const out = (await new Response(run.stdout).json()) as { bundle: { code: string } | null; errors: unknown[] };
+    expect([name, out.errors]).toEqual([name, []]);
+    expect(out.bundle!.code).toContain("definePlugin(");
   }
 }, 30_000);

@@ -1869,11 +1869,12 @@ describe("a write whose answer was lost is never sent again", () => {
     { tool: "call", route: `verb/desk/${DESK}/watches/add`, body: { symbol: "AAPL" } },
   ];
   const sentTo = (route: string) => posts.filter((one) => one.path === `/${route}`);
-  // An in-process bridge re-reads its token from the suite's state dir, and waits 1 s, not 15, for an outcome.
+  // An in-process bridge re-reads its token from the suite's state dir. No test here is about a wait that ends, so a busy
+  // machine never ends one.
   const env = { state: process.env.TAJI_STATE_DIR, wait: process.env.TAJI_OUTCOME_WAIT_MS };
   beforeAll(() => {
     process.env.TAJI_STATE_DIR = STATE;
-    process.env.TAJI_OUTCOME_WAIT_MS = "1000";
+    process.env.TAJI_OUTCOME_WAIT_MS = "60000";
     waveFrames = true;
     NODES[`desk/${DESK}/hello`] = { waved: true };
   });
