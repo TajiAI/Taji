@@ -5,6 +5,7 @@
 import { act, type Patch } from "../state/act";
 import { rereadWhere } from "../state/store";
 import { kernelNow, verb, verbWithin } from "../state/wire";
+import { sayRefused } from "../ui/undo";
 
 type Answer = Awaited<ReturnType<typeof verb>>;
 
@@ -49,13 +50,33 @@ export const approvalPost = (id: string, act: "approve" | "decline", answerMs = 
 /** `account` names an order act's account: its post goes under the order budget. */
 export type Post = { path: string; body: unknown; patches?: Patch[]; account?: string };
 
-/** `post` by `orderPost` when it names an account, through `act` when it carries patches, else bare. */
-export const send = (post: Post, answerMs = PLACE_BUDGET_MS): Promise<{ status: number; body: unknown }> =>
-  post.account !== undefined
-    ? orderPost(post.account, post.path.slice(`trading/${post.account}/`.length), post.body, answerMs)
-    : post.patches
-      ? act(post.path, post.body, post.patches)
-      : verb(post.path, post.body);
+/** An answer that knows whether its sender listens: a subclass, since `await` never calls the `then` set on a plain promise. */
+class Sent extends Promise<Answer> {
+  static override get [Symbol.species]() {
+    return Promise;
+  }
+  heard = false;
+  override then<A = Answer, B = never>(took?: ((answer: Answer) => A | PromiseLike<A>) | null, failed?: ((reason: unknown) => B | PromiseLike<B>) | null): Promise<A | B> {
+    this.heard = true;
+    return super.then(took, failed);
+  }
+}
+
+/** `post` by `orderPost` when it names an account, through `act` when it carries patches, else bare. A refusal its caller
+ *  does not listen for is said on the focused pane's note. */
+export function send(post: Post, answerMs = PLACE_BUDGET_MS): Promise<Answer> {
+  const answer =
+    post.account !== undefined
+      ? orderPost(post.account, post.path.slice(`trading/${post.account}/`.length), post.body, answerMs)
+      : post.patches
+        ? act(post.path, post.body, post.patches)
+        : verb(post.path, post.body);
+  const sent = new Sent((resolve, reject) => void answer.then(resolve, reject));
+  void answer.then((got) => {
+    if (got.status !== 200 && !sent.heard) sayRefused(got.body);
+  });
+  return sent;
+}
 
 /**
  * An order staged on `account`'s draft from the chart: an axis or context-menu

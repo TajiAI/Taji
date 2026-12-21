@@ -8,9 +8,13 @@ import { useSyncExternalStore } from "react";
 import { LIMITS, withLogins, type LimitsNode } from "./limits";
 import { covers } from "./paths";
 import { openSocket } from "./socket";
-import { read, tokenRefused, type ReadAnswer } from "./wire";
+import { onPhone, read, tokenRefused, type ReadAnswer } from "./wire";
 
 type Schemas = components["schemas"];
+
+/** A phone's reads wait out a lost network; the window's kernel, and a plugin frame's host (`<label>.localhost`), are on this machine. */
+export const networkMode = (at: Pick<Location, "hostname"> | undefined = globalThis.location): "always" | "online" =>
+  onPhone(at) && !at?.hostname.endsWith(".localhost") ? "online" : "always";
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -20,6 +24,7 @@ export const queryClient = new QueryClient({
       retry: false,
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
+      networkMode: networkMode(),
     },
   },
 });
@@ -53,7 +58,7 @@ function reread(query: Query): Promise<void> {
     return chained.next;
   }
   const one = { queryKey: query.queryKey, exact: true };
-  // A `paused` read is not out on the wire (networkMode online): invalidating it cancels nothing that would land.
+  // A `paused` read is not out on the wire (a phone's, offline): invalidating it cancels nothing that would land.
   if (query.state.fetchStatus !== "fetching") return queryClient.invalidateQueries(one);
   let land = () => {};
   const chain = { again: true, next: new Promise<void>((resolve) => (land = resolve)) };
@@ -279,6 +284,10 @@ export function connect(hidden = false): void {
   }, hidden ? { hidden: true } : {});
 }
 
+/** The small nodes a desk or page opens on: kept unread for good, so it draws at once and a stale one corrects itself. */
+const LASTING = /^(desks|plugins|link\/forms|data\/(coverage|panels)|desk\/[^/]+\/(layouts?|chart(\/\d+)?\/view))$/;
+const kept = (path: string | null) => (path !== null && LASTING.test(path) ? { gcTime: Infinity } : {});
+
 /** `select` narrows the read: the caller renders again only when what it returns changes, not on every change of the node. */
 export function useNode<P extends string, S = ReadAnswer<P>>(
   path: P | null,
@@ -309,6 +318,7 @@ export function useNode<T, S = T>(
     queryFn: ({ signal }) => read(path as string, signal) as Promise<T>,
     enabled: path !== null,
     select,
+    ...kept(path),
   });
   return {
     data: answer.data,
@@ -325,6 +335,7 @@ export function useNodes<T>(paths: string[]): { data: T | undefined; error: Erro
     queries: paths.map((path) => ({
       queryKey: ["read", path],
       queryFn: ({ signal }) => read(path, signal) as Promise<T>,
+      ...kept(path),
     })),
   }).map((answer) => ({ data: answer.data, error: (answer.error as Error | null) ?? null }));
 }
