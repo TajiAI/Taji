@@ -2,9 +2,9 @@ name: platforms
 
 # macOS and Windows tests, which ci.yml (Linux) leaves out, and the staged packages' gates on macOS, Windows and Linux.
 # release.yml runs them on a v* tag and a dispatch unless a run here already passed on the same commit.
-# Per OS (after Codex's rust-ci-full-nextest-platform.yml): one job builds a nextest archive and three shards run it;
-# clippy, the gates and the TypeScript suite run beside them. Each OS has one rust-cache entry, saved by main's runs alone,
-# and its own prefix in sccache's bucket.
+# Per OS (after Codex's rust-ci-full-nextest-platform.yml): one job builds a nextest archive and shards run it (2 on
+# macOS so peak concurrency stays at 4 hosted runners, 3 on Windows); clippy, the gates and the TypeScript suite run
+# beside them. Each OS has one rust-cache entry, saved by main's runs alone, and its own prefix in sccache's bucket.
 on:
   # Nightly, so a platform break shows before a release finds it.
   schedule:
@@ -108,7 +108,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2]
     steps:
       - *checkout
       - *macos-mise
@@ -158,10 +158,11 @@ jobs:
       - &plugins
         run: make build-plugin-workspaces
       # Stage 1, then stage 2 only when it passed, as test-linux runs them.
-      - run: cargo nextest run --profile unit --archive-file "$RUNNER_TEMP/nextest-macos.tar.zst" --extract-to . --extract-overwrite --partition hash:${{ matrix.shard }}/3
-      - run: cargo nextest run --profile heavy --archive-file "$RUNNER_TEMP/nextest-macos.tar.zst" --extract-to . --extract-overwrite --partition hash:${{ matrix.shard }}/3
+      - run: cargo nextest run --profile unit --archive-file "$RUNNER_TEMP/nextest-macos.tar.zst" --extract-to . --extract-overwrite --partition hash:${{ matrix.shard }}/2
+      - run: cargo nextest run --profile heavy --archive-file "$RUNNER_TEMP/nextest-macos.tar.zst" --extract-to . --extract-overwrite --partition hash:${{ matrix.shard }}/2
 
-  # The lint job is Linux's: this lints the macOS-only code. Substrate's tests ride along: the archive holds the root workspace alone.
+  # The lint job is Linux's: this lints the macOS-only code. Substrate's tests and the TypeScript suite ride along so
+  # platforms.yml caps macOS concurrency at 4 hosted runners instead of queuing a fifth behind gates-macos.
   clippy-macos:
     if: ${{ !inputs.windows-checks-only }}
     runs-on: macos-latest
@@ -170,9 +171,11 @@ jobs:
     steps:
       - *checkout
       - *macos-mise
+      - *uv
       - *toolchain
       - *sccache-action
       - *sccache-server
+      - *setup
       - &macos-cache-read
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -188,6 +191,8 @@ jobs:
       - &test-substrate
         run: cargo nextest run --locked --profile ci --workspace && cargo test --locked --doc --workspace
         working-directory: substrate
+      - run: make test
+      - run: make type-check
       - *sccache-stats
 
   # What needs the built kernel, the window server and Chrome.
@@ -321,19 +326,6 @@ jobs:
           PACKAGE_GATE_SANDBOX: required
         run: bash engine/crates/taji/scripts/package_gate.sh "$RUNNER_TEMP/stage"
       - *sccache-stats
-
-  ts-macos:
-    if: ${{ !inputs.windows-checks-only }}
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - *checkout
-      - *macos-mise
-      - *uv
-      - *toolchain
-      - *setup
-      - run: make test
-      - run: make type-check
 
   build-windows:
     if: ${{ !inputs.windows-checks-only }}
