@@ -11,7 +11,8 @@
 // menu-bar item (Open, About, Quit) for as long as the port answers; Quit, Cmd+Q and the
 // Dock's Quit are `ui/quit`, confirmed while the kernel's `busy` names something running or held, and whenever the kernel
 // refuses a quit over the exits it holds (`quit.ts`). A kernel that stops unasked says so, with Restart, naming the exits
-// it held. The first close is held for the page to say so, once per state
+// it held, as does one that listens but leaves every ask unanswered (`silent.ts`). The window opens where it was left
+// (`place.ts`). The first close is held for the page to say so, once per state
 // dir. A renderer crash or a failed load re-mints; so does Restart, for every page (`remint.ts`). A wake from sleep says the exits went unwatched and that a level crossed
 // meanwhile is sent at market on the next live print (the kernel keeps the computer from idle sleep while it holds one);
 // an exit the kernel suspended (a level crossed while Taji was closed) and an alert that fires with the window unfocused
@@ -38,6 +39,7 @@ import { formRows, granted, verdict } from "./allowed";
 import { baseline, missed, posts, watched, type Seen, type Watch } from "./alerts";
 import { chatAskOf, MIN_WIDTH, placed, type ChatAsk } from "./agent";
 import { MAX_OPEN, MIN_HEIGHT as MONITOR_HEIGHT, MIN_WIDTH as MONITOR_WIDTH, monitorAskOf, monitors, placed as monitorPlaced, type MonitorAsk } from "./monitor";
+import { keepPlace, MIN_WIDTH as MAIN_WIDTH, readPlace } from "./place";
 import { latest, remint } from "./remint";
 import { cues } from "./cues";
 import { haptic } from "./haptic";
@@ -49,6 +51,7 @@ import { quitAsk, quitVerdict, seats, stopNow, suspensions, tail, type ExitsRow 
 import { escape, LATE_MS, page, startingHtml, stepOf } from "./starting";
 import { heldRefusal, quitSaid } from "../../ui/src/shell/running";
 import { asked, IDLE, rectOf, scaleRect, sheets, snapshotAsk } from "./sheet";
+import { ASK_MS, bootedPid, end, ended, PATIENT_MS, watchAnswers } from "./silent";
 import { unthrottledWhileAudible } from "./throttle";
 import { inTurn } from "./turn";
 
@@ -84,6 +87,8 @@ if (!process.env.TAJI_BIN) {
 // Support/Taji`, the kernel's own default state dir.
 app.setPath("userData", join(stateDir(), "electron"));
 const CLOSED_ONCE = join(app.getPath("userData"), "closed-once");
+/** The main window's place (`place.ts`). */
+const PLACE = join(app.getPath("userData"), "place.json");
 
 // Windows shows a notification only when the process's id is the Start menu shortcut's, set before any UI. The installer
 // writes the shortcut without it; the window its kernel starts stamps it ("update" changes only the given properties).
@@ -153,11 +158,18 @@ const proxied = app.whenReady().then(() => {
 const APP = `http://127.0.0.1:${port}/app/`;
 const ORIGIN = `http://127.0.0.1:${port}`;
 const taji = wire(port, wireToken);
+/** For what a quit or a restart asks: a hung kernel holds neither past `ASK_MS`. */
+const brisk = wire(port, wireToken, undefined, undefined, () => ASK_MS);
+const patient = wire(port, wireToken, undefined, undefined, () => PATIENT_MS);
 let win: BrowserWindow | null = null;
 /** The window's starting page, then its own: a running kernel answers before the first has loaded. */
 let load: ((url: string) => Promise<unknown>) | null = null;
 /** The link sheet over the main page's pane (`sheet.ts`), made with the window. */
 let sheet: ReturnType<typeof sheets> | null = null;
+/** The window shows a failure in place of its page: asked open again, it tries again. */
+let failed = false;
+/** The newest `attach`, the one that says what became of the page. */
+let attaches = 0;
 /** The Agent's own window (`?view=agent`), and whether its closing docks the Agent back, else hides it (the chat runs on). */
 let agentWin: BrowserWindow | null = null;
 /** Where the main page can take the Agent (`"desk"`), or `null` when it has no place. */
@@ -246,15 +258,14 @@ const leave = async (to: string, from: BrowserWindow | null) => {
 };
 const said = (words: string) => page(escape(words));
 const STARTING = page(startingHtml(undefined, false, ""));
-/** The main window's frame, which the hand-off's starting page takes too, so the one window replaces the other in place. */
+/** The main window's frame and place, which the hand-off's starting page takes too, so the one window replaces the other in place. */
 const startWith = {
-  // Wide enough for the full rail (its collapse is at 1300 px).
-  width: 1440,
-  height: 900,
-  minWidth: 580, // `CHART_LEAST` (ui/src/shell/Frame.tsx): narrower, the book chip's stage tag covers More or clips
+  minWidth: MAIN_WIDTH,
   autoHideMenuBar: true,
   backgroundColor: "#0f0f0f", // `--surface-1`, the page's own `html` background
 } as const;
+
+const kept = () => readPlace(PLACE, (r) => screen.getDisplayMatching(r).workArea, screen.getPrimaryDisplay().workArea);
 
 /** The starting page through `show`, kept to the kernel's newest boot step since `since` and, past `LATE_MS`, the log's path, until the returned stop. */
 function starting(show: (url: string) => Promise<unknown> | undefined, since = Date.now()): () => void {
@@ -282,35 +293,40 @@ const listens = () =>
 /**
  * The first hand-off of a packaged window opened the normal way: where no kernel listens yet, this process shows the
  * starting page while the kernel `taji ui` starts boots, and leaves once `taji ui` has (the kernel's keyed window then
- * shows the page), saying why where it failed. `--background`, or a kernel already listening, hands off at once.
+ * shows the page), saying why where it failed, and trying again when the Dock's icon asks. `--background`, or a kernel already listening, hands off at once.
  */
 async function handOffStarting(args: string[]) {
   if (flags.background || (await listens())) handOff(args);
-  const since = Date.now();
-  const ui = uiProcess(args);
+  const first = { since: Date.now(), ui: uiProcess(args) };
   await app.whenReady();
   nativeTheme.themeSource = "dark";
-  const fit = screen.getPrimaryDisplay().workAreaSize;
+  const at = kept();
   const shown = new BrowserWindow({
     ...startWith,
-    width: Math.min(startWith.width, fit.width),
-    height: Math.min(startWith.height, fit.height),
+    ...at.bounds,
     title: "Taji",
     webPreferences: { sandbox: true, contextIsolation: true, javascript: false },
   });
+  // Not full screen: on a Mac that is a Space of its own, which the window replacing this one would leave.
+  if (at.maximized) shown.maximize();
   shown.webContents.on("will-navigate", (e) => e.preventDefault());
-  shown.loadURL(STARTING).catch(() => {});
-  const stop = starting((url) => (shown.isDestroyed() ? undefined : shown.loadURL(url)), since);
-  const failed = (why: string) => {
-    stop();
-    if (!shown.isDestroyed()) shown.loadURL(said(`Taji did not open: ${why}`)).catch(() => {});
+  const watch = ({ since, ui }: typeof first) => {
+    shown.loadURL(STARTING).catch(() => {});
+    const stop = starting((url) => (shown.isDestroyed() ? undefined : shown.loadURL(url)), since);
+    const failed = (why: string) => {
+      stop();
+      if (shown.isDestroyed()) return;
+      shown.loadURL(said(`Taji did not open: ${why}`)).catch(() => {});
+      app.once("activate", () => shown.isDestroyed() || watch({ since: Date.now(), ui: uiProcess(args) }));
+    };
+    ui.once("error", (err) => failed(err.message));
+    ui.once("exit", (code) => {
+      if (code === 0) return app.exit(0);
+      const lines = tail(join(stateDir(), "window.log")).split(/\r?\n/);
+      failed(lines.findLast((line) => line.startsWith("taji ui: "))?.slice("taji ui: ".length) ?? `taji ui exited ${code ?? "on a signal"}`);
+    });
   };
-  ui.once("error", (err) => failed(err.message));
-  ui.once("exit", (code) => {
-    if (code === 0) return app.exit(0);
-    const lines = tail(join(stateDir(), "window.log")).split(/\r?\n/);
-    failed(lines.findLast((line) => line.startsWith("taji ui: "))?.slice("taji ui: ".length) ?? `taji ui exited ${code ?? "on a signal"}`);
-  });
+  watch(first);
 }
 const sleep = (ms: number) => new Promise((wake) => setTimeout(wake, ms));
 const cue = cues(
@@ -419,22 +435,23 @@ function guard(made: BrowserWindow, from: BrowserWindow | null, gone: (why: stri
   });
 }
 
+/** The window, fronted or made; whether it now wants `attach`: a new one, or one that showed a failure. */
 function open() {
+  const again = failed;
+  failed = false;
   if (win) {
     win.show();
     front(win);
-    return false;
+    if (again) void load?.(STARTING).catch(() => {});
+    return again;
   }
   sounder?.destroy();
   capturer?.destroy();
-  const fit = screen.getPrimaryDisplay().workAreaSize;
-  const made = new BrowserWindow({
-    ...startWith,
-    width: Math.min(startWith.width, fit.width),
-    height: Math.min(startWith.height, fit.height),
-    title: IDLE,
-    webPreferences: PAGE,
-  });
+  const at = kept();
+  const made = new BrowserWindow({ ...startWith, ...at.bounds, title: IDLE, webPreferences: PAGE });
+  if (at.maximized) made.maximize();
+  if (at.fullScreen) made.setFullScreen(true);
+  keepPlace(PLACE, made, at);
   unthrottledWhileAudible(made.webContents);
   made.on("page-title-updated", (e) => e.preventDefault());
   guard(made, made, (why) => void recover(why));
@@ -520,7 +537,7 @@ async function loadAgent(why?: string) {
 }
 
 const keepAgentBounds = () =>
-  agentWin ? taji.verb("ui/settings", "set", { key: "taji.agent.window", value: agentWin.getNormalBounds() }).then(() => {}, () => {}) : Promise.resolve();
+  agentWin ? brisk.verb("ui/settings", "set", { key: "taji.agent.window", value: agentWin.getNormalBounds() }).then(() => {}, () => {}) : Promise.resolve();
 
 /** `ask`'s pane in a mini-monitor, at the kept bounds while they lie on a display; a second ask fronts it. Why not, when it is one too many. */
 async function openMonitor(ask: MonitorAsk): Promise<string | null> {
@@ -571,7 +588,7 @@ async function loadMonitor({ desk, pane }: MonitorAsk, why?: string) {
 }
 
 const keepMonitorBounds = (made: BrowserWindow) =>
-  taji.verb("ui/settings", "set", { key: "taji.monitor.window", value: made.getNormalBounds() }).then(() => {}, () => {});
+  brisk.verb("ui/settings", "set", { key: "taji.monitor.window", value: made.getNormalBounds() }).then(() => {}, () => {});
 
 /** The kernel, booted if nothing answers, and this process listening to it. */
 async function reach() {
@@ -607,14 +624,23 @@ async function background() {
 
 /** The kernel, then this window's page. */
 async function attach(form?: string, target?: string, gl = flags.gl) {
+  const mine = ++attaches;
   const stop = starting((url) => load?.(url));
   try {
     await reach().finally(stop);
+    // A Restart began another meanwhile.
+    if (mine !== attaches) return;
     load?.(page(startingHtml("opening the window", false, ""))).catch(() => {});
     await mint(form, target, gl);
   } catch (err) {
-    load?.(said((err as Error).message)).catch(() => {});
+    if (mine === attaches) fail((err as Error).message);
   }
+}
+
+/** The window's page is `words`, a failure, until it is asked open again. */
+function fail(words: string) {
+  failed = true;
+  load?.(said(words)).catch(() => {});
 }
 
 /** A page URL on a fresh nonce. */
@@ -667,11 +693,12 @@ function crashLoop() {
 
 async function recover(why: string) {
   if (crashLoop()) {
-    win?.loadURL(said(`Taji's page stopped: ${why}. Close this window and open Taji from the menu bar.`));
+    failed = true;
+    win?.loadURL(said(`Taji's page stopped: ${why}. Open Taji from the menu bar to try again.`));
     return;
   }
   console.error(`taji ui: ${why}, reopening`);
-  await mint().catch((err: Error) => win?.loadURL(said(err.message)));
+  await mint().catch((err: Error) => fail(err.message));
 }
 
 /** Stops the kernel, `stopExits` the exits it holds too, then quits; the kernel's held exits instead when it refused over them. */
@@ -684,7 +711,7 @@ async function quitTaji(stopExits: boolean): Promise<string[] | null> {
   };
   // The Agent window's and the mini-monitors' bounds before the kernel goes: their own close comes after.
   await Promise.all([keepAgentBounds(), ...mini.list().map(({ pane }) => keepMonitorBounds(mini.get(pane)!))]);
-  const answer = await taji.verb("ui", "quit", stopExits ? { stop_exits: true } : {}).catch(() => null);
+  const answer = await brisk.verb("ui", "quit", stopExits ? { stop_exits: true } : {}).catch(() => null);
   const refused = answer && heldRefusal(answer.status, answer.body);
   if (refused) {
     quitting = false;
@@ -786,7 +813,7 @@ async function confirmQuit() {
   if (quitting || asking) return;
   asking = true;
   try {
-    const busy = await seats(taji);
+    const busy = await seats(brisk);
     let said = quitAsk(busy);
     let holds = busy?.held ?? [];
     for (;;) {
@@ -823,17 +850,65 @@ async function stopped() {
   if (verdict.asked) return app.exit(0);
   void cue.stopped();
   app.focus({ steal: true });
-  const unwatched =
-    held.length === 0 ? "" : ` ${held.length === 1 ? "1 exit Taji held is" : `${held.length} exits Taji held are`} not watched until Taji is open again: ${held.join(", ")}.`;
   const { response } = await dialog.showMessageBox({
     type: "error",
     message: "Taji stopped unexpectedly.",
-    detail: `Its log is ${log}.${unwatched}`,
+    detail: `Its log is ${log}.${unwatched()}`,
     buttons: ["Restart Taji", "Quit"],
     defaultId: 0,
     cancelId: 1,
   });
   if (response !== 0) return app.quit();
+  await restart();
+}
+
+/** The held exits the kernel no longer watches, as a sentence after another; none held, nothing. */
+const unwatched = () =>
+  held.length === 0 ? "" : ` ${held.length === 1 ? "1 exit Taji held is" : `${held.length} exits Taji held are`} not watched until Taji is open again: ${held.join(", ")}.`;
+
+/** The kernel listens and has left every ask unanswered: the user is offered its Restart. */
+async function silent() {
+  const log = join(stateDir(), "taji.log");
+  // A kernel still booting takes the connect and answers once it is up.
+  if (quitting || asking || kernelGone || stepOf(tail(log), Date.now() - LATE_MS)) return;
+  app.focus({ steal: true });
+  const { response } = await dialog.showMessageBox({
+    type: "warning",
+    message: "Taji is not answering.",
+    detail: `Restart stops it and opens it again. Its log is ${log}.${unwatched()}`,
+    buttons: ["Restart Taji", "Keep waiting"],
+    defaultId: 1,
+    cancelId: 1,
+  });
+  if (response !== 0 || quitting || kernelGone) return;
+  // The stop is the user's: the probe says nothing of it.
+  kernelGone = true;
+  const answer = await brisk.verb("ui", "quit", {}).catch(() => null);
+  if (answer && answer.status !== 200) {
+    // It answers after all, and refuses to stop over the exits it holds.
+    kernelGone = false;
+    return void dialog.showMessageBox({ message: "Taji is answering again, so it was not restarted." });
+  }
+  // A keyed window's parent is the kernel that started it, and 1 once that has gone.
+  const pid = key && process.ppid > 1 ? process.ppid : (bootedPid(whole(log)) ?? bootedPid(whole(`${log}.1`)));
+  const stopped = pid !== undefined && ((answer !== null && (await ended(pid, PATIENT_MS))) || (await end(pid)));
+  if (!stopped) {
+    kernelGone = false;
+    return fail(`Taji did not stop${pid === undefined ? "" : ` (process ${pid})`}. Its log is ${log}`);
+  }
+  await restart();
+}
+
+const whole = (path: string) => {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return "";
+  }
+};
+
+/** A new kernel after one that has gone, and every page on it. */
+async function restart() {
   if (key) handOff(uiArgs({ gl: flags.gl }));
   seen = false;
   kernelGone = false;
@@ -1042,6 +1117,7 @@ else proxied.then(() => {
   );
   // Windows and Linux: activating the item opens the window (on Linux the host picks the gesture); the menu stays.
   if (process.platform !== "darwin") tray.on("click", () => open() && void attach());
+  void watchAnswers(() => patient.read("busy"), silent);
   if (flags.background) void background();
   else {
     open();
