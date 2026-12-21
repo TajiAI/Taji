@@ -1609,6 +1609,7 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
         held: crate::wire::Held::default(),
         studies,
         reaper,
+        ended_drafts: std::collections::BTreeSet::new(),
         loop_watch,
     };
 
@@ -2203,6 +2204,8 @@ struct App {
     studies: crate::study::runs::Runs,
     /// When unused written plugins were last swept ([`Self::sweep_written`]).
     reaper: crate::written::reaper::Reaper,
+    /// Drafts whose last answer ended, not yet dismissed ([`Self::dismiss_ended`]).
+    ended_drafts: std::collections::BTreeSet<String>,
     /// The step this loop is in, for the watchdog `app` starts.
     loop_watch: telemetry::LoopWatch,
 }
@@ -6945,6 +6948,7 @@ impl App {
                 self.changed(&format!("desk/{id}/layout"));
             }
         }
+        self.dismiss_ended();
     }
 
     /// The id of the draft (`written::provisional`) whose pane `kind` is.
@@ -6953,23 +6957,58 @@ impl App {
             return None;
         };
         let (id, _) = word.split_once('.')?;
-        crate::written::provisional::dir(&self.plugins, id).map(|_| id.to_string())
+        self.plugins.draft(id).map(|_| id.to_string())
     }
 
     /// `ended`, answers gone from their Desk however they went: a draft none of
     /// the answers left shows is dismissed.
     fn answers_ended(&mut self, ended: impl IntoIterator<Item = taji_pane_layout::Answer>) {
         for answer in ended {
-            let mut left = self.desks.all().iter().flat_map(|desk| &desk.answers);
-            if left.any(|one| one.kind == answer.kind) {
+            self.ended_drafts.extend(self.drafted(&answer.kind));
+        }
+        self.dismiss_ended();
+    }
+
+    /// Dismiss each of `ended_drafts` no answer shows; one whose Keep is being
+    /// checked waits for the next sweep, where it is kept or dismissed.
+    fn dismiss_ended(&mut self) {
+        for id in std::mem::take(&mut self.ended_drafts) {
+            let mut answers = self.desks.all().iter().flat_map(|desk| &desk.answers);
+            if answers.any(|one| self.drafted(&one.kind).as_ref() == Some(&id))
+                || self.plugins.draft(&id).is_none()
+            {
                 continue;
             }
-            if let Some(id) = self.drafted(&answer.kind)
-                && let Err(refused) = self.installed.dismiss(&id)
-            {
-                log::warn!("draft {id}: not dismissed: {refused:?}");
+            if self.installed.dismiss(&id).is_err() {
+                self.ended_drafts.insert(id);
             }
         }
+    }
+
+    /// `id`'s draft dismissed, and every answer showing it ended.
+    ///
+    /// # Errors
+    /// [`crate::install::Installed::dismiss`]'s.
+    fn dismiss_draft(&mut self, id: &str) -> Result<(), crate::wire::Reply> {
+        let shows = |kind: &taji_pane_layout::PaneKindRecord| match kind {
+            taji_pane_layout::PaneKindRecord::Plugin(word) => {
+                word.split_once('.').is_some_and(|(of, _)| of == id)
+            }
+            _ => false,
+        };
+        self.installed.dismiss(id)?;
+        let desks: Vec<DeskId> = self.desks.all().iter().map(|d| d.id).collect();
+        for desk in desks {
+            let ended = self.desks.get_mut(desk).is_some_and(|row| {
+                let held = row.answers.len();
+                row.answers.retain(|answer| !shows(&answer.kind));
+                row.answers.len() < held
+            });
+            if ended {
+                self.changed(&format!("desk/{desk}/layout"));
+            }
+        }
+        Ok(())
     }
 
     /// The sweep of unused written plugins due at `now`
@@ -8627,6 +8666,10 @@ impl App {
         })
         .expect("invariant: the wire's layout verbs ingest pane-structure commands only")
         .map_err(|rejection| pane_refusal(&rejection))?;
+        // A draft ends with its last answer, and a docked pane would lose its code.
+        if let Some(id) = plan.docks().into_iter().find_map(|kind| self.drafted(kind)) {
+            return Err(format!("{id} is a draft: Keep on its answer docks it"));
+        }
         let pane_ids = self
             .dispatch_agent_pane(desk, agent_turn(scope), chat, plan)
             .map_err(|rejection| pane_refusal(&rejection))?;
@@ -9030,6 +9073,10 @@ impl App {
                 Ok(Changed::at(format!("desk/{desk}/layout")).into())
             }
             AppVerb::Keep { desk, keeping } => self.keep(desk, &keeping),
+            AppVerb::DismissDraft { id } => {
+                self.dismiss_draft(&id)?;
+                Ok(Changed::at("plugins").into())
+            }
             // Any Desk: an answer's, which shows it, or a pane of the active layout's.
             AppVerb::SetProps { desk, pane, props } => {
                 let row = self.desks.get_mut(desk).ok_or_else(|| no_desk(desk))?;
@@ -13560,6 +13607,7 @@ pub(crate) mod app_fixture {
             held: crate::wire::Held::default(),
             studies,
             reaper,
+            ended_drafts: std::collections::BTreeSet::new(),
             loop_watch: crate::telemetry::LoopWatch::default(),
         };
         // As `run` seats it before any verb, so a plugin's `Native::hub` answers.
@@ -22293,6 +22341,62 @@ mod heavy_draft_tests {
         }
         rig.app.sweep_answers();
         assert!(!floats(&plugins), "swept");
+    }
+
+    /// Only Keep docks a draft: its code goes with its last answer, and a docked pane would lose it.
+    #[test]
+    fn a_draft_is_docked_by_keep_alone() {
+        let (mut rig, desk, plugins) = rig();
+        let first = open(&mut rig, desk, "mine.pane", &Value::Null);
+        let docked = (rig.app.desks.get_mut(desk))
+            .and_then(|row| row.layout.as_grid())
+            .and_then(|grid| grid.panes_iter().map(|(id, _)| id).next())
+            .expect("a pane");
+        for (verb, body) in [
+            ("add_pane", json!({ "kind": "mine.pane" })),
+            ("popup", json!({ "kind": "mine.pane" })),
+            (
+                "set_kind",
+                json!({ "pane_id": docked, "kind": "mine.pane" }),
+            ),
+        ] {
+            let path = format!("/verb/desk/{desk}/layout/{verb}");
+            let reply = rig.answer(&ask("POST", &path, &body)).settled();
+            let said = String::from_utf8_lossy(&reply.body).into_owned();
+            assert_eq!(reply.status, 409, "{verb}: {said}");
+            assert!(said.contains("mine is a draft: Keep"), "{verb}: {said}");
+        }
+        assert!(floats(&plugins));
+        close(&mut rig, desk, first);
+        assert!(!floats(&plugins));
+    }
+
+    /// Dismissed by its route, its answers end with it on every Desk.
+    #[test]
+    fn a_dismissed_draft_takes_its_answers() {
+        let (mut rig, desk, plugins) = rig();
+        open(&mut rig, desk, "mine.pane", &Value::Null);
+        let notes = open(&mut rig, desk, "notes", &Value::Null);
+        let reply = (rig.answer(&ask("POST", "/verb/plugins/mine/dismiss", &json!({})))).settled();
+        assert_eq!(reply.status, 200);
+        assert!(!floats(&plugins));
+        let answers = &rig.app.desks.get_mut(desk).expect("the Desk").answers;
+        let ids: Vec<u64> = answers.iter().map(|a| a.pane_id.into()).collect();
+        assert_eq!(ids, [notes]);
+    }
+
+    /// Its last answer closed while its Keep is checked: a Keep refused leaves it for the next sweep.
+    #[test]
+    fn a_draft_ended_during_its_keep_is_dismissed_after_it() {
+        let (mut rig, desk, plugins) = rig();
+        let first = open(&mut rig, desk, "mine.pane", &Value::Null);
+        let keeping = plugins.installed.try_busy("mine").expect("free");
+        close(&mut rig, desk, first);
+        rig.app.sweep_answers();
+        assert!(floats(&plugins), "its Keep runs");
+        drop(keeping);
+        rig.app.sweep_answers();
+        assert!(!floats(&plugins));
     }
 
     /// The next boot removed the draft, so the answer that showed it is not restored; a written plugin's is.

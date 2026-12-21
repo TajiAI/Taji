@@ -19,12 +19,12 @@ import "./gallery.css";
 type Section = { id: string; name: string; dev: boolean; panes: Pane[] };
 
 /** "Taji" (its kinds in `KINDS`' order), then each enabled plugin holding a registered pane, by name; a plugin that is
- *  off lists its kinds nowhere, though a compiled-in one stays registered. */
+ *  off lists its kinds nowhere, though a compiled-in one stays registered, nor does a draft, which Keep alone docks. */
 export function sectionsOf(all: Pane[], rows: PluginRow[] | undefined): Section[] {
   const theirs = new Set((rows ?? []).flatMap((row) => row.ui?.panes.map((pane) => pane.kind) ?? []));
   const plugins = (rows ?? [])
     .flatMap((row) => {
-      const held = row.enabled ? all.filter((pane) => row.ui?.panes.some((one) => one.kind === pane.kind)) : [];
+      const held = row.enabled && row.written?.head !== null ? all.filter((pane) => row.ui?.panes.some((one) => one.kind === pane.kind)) : [];
       return held.length > 0 ? [{ id: row.id, name: row.ui!.name, dev: row.source === "dev", panes: held }] : [];
     })
     .sort((a, b) => a.name.localeCompare(b.name));

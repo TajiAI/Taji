@@ -211,6 +211,11 @@ export const labelOf = ({ title }: ViewProps): string => [...(title?.trim() || "
 /** Every node of `root`, each before its children. */
 const nodesOf = (root: ViewNode): ViewNode[] => [root, ...("children" in root ? root.children : root.type === "repeat" ? [root.template] : []).flatMap(nodesOf)];
 
+const drafts = (node: ViewNode) => "action" in node && node.action?.type === "stage_draft";
+
+/** Whether the ejected pane needs `[ui] trades`: an act of it drafts an order. */
+export const tradesOf = ({ root }: ViewProps): boolean => nodesOf(root).some(drafts);
+
 /** The products the ejected pane asks for, `[grants] reads`; a `/read/` route (`options/payoff`) needs none. */
 export function readsOf({ root }: ViewProps): string[] {
   const products = nodesOf(root).flatMap((node) => [
@@ -219,7 +224,7 @@ export function readsOf({ root }: ViewProps): string[] {
     ...(node.type === "stat" ? [node.delta?.product] : []),
     ...(node.type === "profile" ? [node.marks?.product, node.line?.product] : []),
     ...(node.type === "levels" ? [node.price.product, ...node.levels.map((level) => level.value.product)] : []),
-    ...("action" in node && node.action?.type === "stage_draft" ? ["quotes"] : []),
+    ...(drafts(node) ? ["quotes"] : []),
   ]);
   return [...new Set(products)].filter((product) => product != null && !product.includes("/")).sort() as string[];
 }

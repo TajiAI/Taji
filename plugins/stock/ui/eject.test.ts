@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ejectViewToTsx, labelOf, readsOf, viewId } from "./eject";
+import { ejectViewToTsx, labelOf, readsOf, tradesOf, viewId } from "./eject";
 import type { ViewNode, ViewProps } from "./spec";
 import { CONDOR, EARNINGS, EVERYTHING, GAMMA, LIKE_THIS, VALUATION } from "./view.fake";
 
@@ -81,6 +81,7 @@ test("its id is a manifest's, its label at most 40 characters, its reads each pr
   expect([labelOf(EARNINGS), labelOf({ ...GAMMA, title: "x".repeat(60) }).length]).toEqual(["View", 40]);
   expect(readsOf(GAMMA)).toEqual(["quotes", "taji-gex.levels", "taji-gex.strikes"]);
   expect(readsOf(CONDOR)).toEqual([]);
+  expect([tradesOf(GAMMA), tradesOf({ root: { type: "stack", children: [{ type: "card", children: [], action: { type: "stage_draft", symbol: "equity:ZLM", side: "buy" } }] } })]).toEqual([false, true]);
   expect(readsOf(LIKE_THIS)).toEqual(["acme.flow", "movers", "quotes", "taji.sessions"]);
 });
 

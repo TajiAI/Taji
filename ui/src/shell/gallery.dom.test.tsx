@@ -83,6 +83,8 @@ test("a kind whose plugin is off is in no section, Taji's included", () => {
   const panes = ["chart", "solo.hello"].map((kind) => ({ kind, label: kind, Icon, Body }));
   const sections = sectionsOf(panes, [{ ...plugin, enabled: false } as never]);
   expect(sections.map((sec) => [sec.id, sec.panes.map((pane) => pane.kind)])).toEqual([["taji", ["chart"]]]);
+  const written = (head: number | null) => sectionsOf(panes, [{ ...plugin, enabled: true, source: "written", written: { head } } as never]).length;
+  expect([written(1), written(null)]).toEqual([2, 1]);
 });
 
 test("a card's well holds its pane's Preview, else its Icon; a pinned kind wears the pin", () => {

@@ -53125,7 +53125,7 @@
                       }
                     ],
                     "default": null,
-                    "description": "How it prints; by the column's unit when unset."
+                    "description": "How it prints; as served when unset."
                   },
                   "label": {
                     "type": "string"
@@ -53171,7 +53171,7 @@
                       }
                     ],
                     "default": null,
-                    "description": "How it prints; by the column's unit when unset."
+                    "description": "How it prints; as served when unset."
                   },
                   "type": {
                     "const": "tick",

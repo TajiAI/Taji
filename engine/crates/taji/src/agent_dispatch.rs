@@ -870,6 +870,19 @@ pub enum PanePlan {
     },
 }
 
+impl PanePlan {
+    /// The kinds it puts in the layout or the popup, no answer's.
+    pub fn docks(&self) -> Vec<&PaneKindRecord> {
+        match self {
+            Self::SetLayout { slots, .. } => slots.iter().filter_map(|s| s.kind.as_ref()).collect(),
+            Self::AddPane { kind, .. } | Self::SetKind { kind, .. } | Self::Popup { kind, .. } => {
+                vec![kind]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// Resolve + validate a pane-structure command into its [`PanePlan`]
 /// Returns `None` for non-pane commands.
 ///

@@ -2,7 +2,7 @@
 // sets its param by posting the pane's whole props, drawn at once and undone, with the kernel's words, where it refuses. An
 // action moves the chart, sets a param, or leaves a draft for you to send: none places an order. Eject (`eject.ts`) opens
 // the same view as a written pane's TSX.
-import { Act, act, IconAct, say, setSymbol, refusalLine, useRows, verb, type PaneProps } from "@taji/plugin";
+import { Act, act, IconAct, say, setSymbol, refusalLine, useNode, useRows, verb, type PaneProps } from "@taji/plugin";
 import { AskAgent, Card, Choice, Do, DraftOrder, Each, Figure, Grid, Histogram, Levels, Lines, Listing, Live, NumberInput, Payoff, Profile, Said, Section, Show, Slider, Smile, Stack, Switch, useSaid, type Binding, type Column, type Source } from "@taji/plugin/kit";
 import { CodeXml } from "lucide-react";
 import { useMemo, useRef, useState, type ReactNode } from "react";
@@ -160,13 +160,18 @@ function Paths({ node, scope }: { node: Extract<ViewNode, { type: "paths" }>; sc
 function useEject({ deskId, paneId, props }: PaneProps) {
   const [busy, setBusy] = useState(false);
   const view = viewOf(props);
+  const plugins = useNode<{ id: string; written?: { head: number | null } | null }[]>("plugins").data;
   const eject = async () => {
     if (!view || busy) return;
     setBusy(true);
     try {
-      const { ejectViewToTsx, labelOf, readsOf, viewId } = await import("./eject");
-      const id = `${viewId(view)}-${paneId}`;
-      const answer = await verb(`plugins/${id}/provisional`, { tsx: ejectViewToTsx(view, id), title: labelOf(view), reads: readsOf(view), ...(deskId && { desk: deskId }) });
+      const { ejectViewToTsx, labelOf, readsOf, tradesOf, viewId } = await import("./eject");
+      const own = `${viewId(view)}-${paneId}`;
+      // One kept from this view before holds its id; a draft is drawn over in place.
+      const kept = (one: string) => plugins?.some((row) => row.id === one && row.written?.head !== null);
+      let id = own;
+      for (let n = 2; kept(id); n++) id = `${own}-${n}`;
+      const answer = await verb(`plugins/${id}/provisional`, { tsx: ejectViewToTsx(view, id), title: labelOf(view), reads: readsOf(view), trades: tradesOf(view), ...(deskId && { desk: deskId }) });
       say(answer.status === 200 ? "Ejected to TSX: Keep stores it as a plugin" : refusalLine(answer.status, answer.body));
     } catch (error) {
       say(error instanceof Error ? error.message : String(error));

@@ -149,7 +149,7 @@ An installed Taji carries the checkers, so a write declaring no packages works o
 
 Show a new pane as a draft: one call, no manifest and no check, on screen as soon as it bundles, well under a second with no new package.
 
-`call verb/plugins/<id>/provisional {tsx, css?, title?, reads?, packages?, desk}`: `tsx` is `ui/plugin.tsx` (§ A pane), its one pane's kind `<id>.pane`; `reads` the products it asks for; `packages` npm names to ranges; `desk` the desk it floats over. It answers `{kind, report, pane_ids}`; 422 `check {fix, report}` is a bundle error at its line, and what was showing stays.
+`call verb/plugins/<id>/provisional {tsx, css?, title?, reads?, trades?, packages?, desk}`: `tsx` is `ui/plugin.tsx` (§ A pane), its one pane's kind `<id>.pane`; `reads` the products it asks for; `trades: true` where it stages orders; `packages` npm names to ranges; `desk` the desk it floats over. It answers `{kind, report, pane_ids}`; 422 `check {fix, report}` is a bundle error at its line, and what was showing stays.
 
 - Revise by posting the whole `tsx` again under the same id: the open pane takes the new code in place and keeps its `usePaneState` values. Never a new id for a revision.
 - A bundle is not a check: look at what it drew (`read/ui/capture`) and its health before you say it works.

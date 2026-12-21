@@ -1140,23 +1140,9 @@ fn heavy_a_drafts_answer_opens_closes_and_keeps_through_the_connection() {
             &json!("ui/plugin.tsx")
         ]
     );
-    assert!(
-        crate::written::provisional::dir(&rig.registry, "mine").is_some(),
-        "the draft floats on"
-    );
-    let (status, body) = post(addr, "/verb/plugins/mine/dismiss", "{}");
-    assert_eq!(
-        (status, &json(&body)["node"]),
-        (200, &json!("plugins")),
-        "{body}"
-    );
+    assert!(rig.registry.draft("mine").is_some(), "the draft floats on");
+    rig.installed.dismiss("mine").expect("dismissed");
     assert!(!home.exists());
-    let (status, body) = post(addr, "/verb/plugins/mine/dismiss", "{}");
-    assert_eq!(
-        (status, &json(&body)["error"]),
-        (404, &json!("not_found")),
-        "{body}"
-    );
 }
 
 /// A draft's body as the wire carries it.
@@ -11696,6 +11682,10 @@ impl TestApp {
                     node: format!("desk/{desk}/chart"),
                     act: None,
                 }))
+            }
+            AppVerb::DismissDraft { .. } => {
+                self.changed("plugins");
+                Ok(super::to_wire(super::Changed::at("plugins")))
             }
             // The App's ⌘W-by-id arm in the one list this double holds.
             AppVerb::ClosePane { desk, pane } => {
