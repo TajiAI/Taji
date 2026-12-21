@@ -48,6 +48,10 @@ const parked: { due: number; wake: () => void; fail: (e: unknown) => void }[] = 
 let stepping = false;
 /** The pointer's rest, just off the window's foot: each chapter starts there, so no hover is carried over a cut. */
 const REST: Point = [720, 900];
+const rest = (): Point => {
+  const size = page?.viewportSize();
+  return size ? [size.width / 2, size.height] : REST;
+};
 let tip: Point = REST;
 /** The current chapter's first frame: `at`'s zero. */
 let chapter = 0;
@@ -134,7 +138,7 @@ function settled() {
 /** A cut to `id` on a new page, its clock from the scene's `now`: loaded off camera, then filmed once every entrance has run.
  *  `opening` replaces the scene's film state as the chapter's opening one; `prep` sets the rest of the page's opening
  *  (a mock part the chapter brings on); with `steps`, the scene's steps played first (`play.ts`), else the page left to settle. */
-export async function load(id: string, opening?: FilmState, prep?: () => unknown, steps = false) {
+export async function load(id: string, opening?: FilmState, prep?: () => unknown, steps = false, settings?: Record<string, unknown>) {
   const scene = SCENES.find((one) => one.id === id)!;
   cut();
   await page?.close();
@@ -143,6 +147,7 @@ export async function load(id: string, opening?: FilmState, prep?: () => unknown
   page.on("console", (m) => m.type() === "error" && errors.push(`${id} console.error ${m.text()}`));
   page.on("pageerror", (e) => errors.push(`${id} pageerror ${e.message.split("\n")[0]}`));
   await filmClock(page, scene.now ?? NOW);
+  if (settings) await page.addInitScript((s) => ((window as unknown as { __settings?: Record<string, unknown> }).__settings = s), settings);
   cdp = await context.newCDPSession(page);
   await page.goto(`${base}?scene=${id}`, { waitUntil: "load" });
   await page.locator("html[data-booted]").waitFor({ state: "attached" });
@@ -153,7 +158,7 @@ export async function load(id: string, opening?: FilmState, prep?: () => unknown
   if (opening) await film({ ...CLEAR, ...opening });
   await prep?.();
   await page.evaluate(settled);
-  tip = REST;
+  tip = rest();
   await page.mouse.move(...tip);
   await ring(false);
   await roll();
@@ -206,7 +211,7 @@ export function mark(n: number, name: string) {
 }
 
 /** Cue `name` for the camera at the current film time, framing the union of the `eids`' window rects; none, the whole window. */
-export async function cue(name: string, eids: string[] = []) {
+export async function cue(name: string, eids: string[] = []): Promise<Box | null> {
   const t = frame / FPS;
   const boxes = await Promise.all(eids.map(async (eid) => (await control(eid).boundingBox())!));
   const box = boxes.length
@@ -216,6 +221,7 @@ export async function cue(name: string, eids: string[] = []) {
       })
     : null;
   cues.push({ t, name, box });
+  return box;
 }
 
 /** Waits until `s` seconds after the chapter's cut, then runs `step`; one already late runs at once. */
@@ -247,7 +253,7 @@ export async function send() {
   await ring(true);
   await wait(160);
   await ring(false);
-  void spawn(() => glide(REST, 900));
+  void spawn(() => glide(rest(), 900));
 }
 
 /** `draw(t)` every 40 ms over `s` seconds, `t` from 0 to 1, as the storyboard's counters run. */

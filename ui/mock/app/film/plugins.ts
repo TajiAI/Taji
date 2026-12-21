@@ -11,14 +11,20 @@ const LOOP = { s: 6, fade: 0.6 };
 const SETTLE = 0.5;
 /** A chart's plot, price axis and time axis: the pane past its toolbar and over its range bar. */
 const PLOT = ["pane.drawn", "pane.axis", "pane.corner"];
-/** The window each chart loop is filmed in: its one chart's `PLOT` is 1200×750. */
-const WINDOW = { width: 1236, height: 925 };
+/** Every plugin loop's `frame` cue size (16:10, scaled to 1920×1200 in `loop.ts`). */
+const FRAME = { width: 1200, height: 750 };
+/** The window each chart loop is filmed in with the composer unhidden below the canvas: its one chart's `PLOT` is 1200×750. */
+const WINDOW = { width: 1236, height: 1078 };
 
 /** Scene `id` in `window`, cued `frame` on `eids`, each of `beats` run in turn at even steps over the loop and its crossfade.
  *  `settle`, where given, runs at the cut and the loop starts `SETTLE` s later, cued `start`: what it changes has drawn. */
 async function film(id: string, eids: string[], beats: (() => unknown)[], window = WINDOW, settle?: () => unknown) {
-  await load(id, undefined, () => page.setViewportSize(window));
-  await cue("frame", eids);
+  // Keep the composer in its own row below the canvas so the floating agent orb never protrudes into the cropped plot.
+  await load(id, undefined, () => page.setViewportSize(window), false, { "taji.composer.hide": false });
+  const box = await cue("frame", eids);
+  if (!box || Math.round(box.width) !== FRAME.width || Math.round(box.height) !== FRAME.height) {
+    throw new Error(`${id}: frame cue is ${box ? `${box.width}×${box.height}` : "missing"}, expected ${FRAME.width}×${FRAME.height}`);
+  }
   const [t0, s] = [settle ? SETTLE : 0, LOOP.s + LOOP.fade];
   const steps: [number, () => unknown][] = [
     ...(settle ? ([[0, settle], [t0, () => cue("start")]] as [number, () => unknown][]) : []),
@@ -71,7 +77,7 @@ export async function orderflow() {
     };
   });
   // The view framed at the filmed window: the scene's range is laid out at the kit's, and a resize keeps its bar spacing.
-  await film("plugin-orderflow", ["pane.drawn", "pane.axis"], beats, { width: 1236, height: 953 }, () => framed(flowView()));
+  await film("plugin-orderflow", ["pane.drawn", "pane.axis"], beats, { width: 1236, height: 1106 }, () => framed(flowView()));
 }
 
 /** SPX's forming 5m bar run up from 6,021.40 to just under the call wall at 6,050 and turned back, a beat every 60 ms: price
@@ -125,5 +131,5 @@ export async function sectors() {
     await framed({ "get/constituents": { rows: sectorRows(k) } });
     await minute();
   });
-  await film("plugin-sectors", ["taji-sectors.map"], beats, { width: 1236, height: 895 });
+  await film("plugin-sectors", ["taji-sectors.map"], beats, { width: 1236, height: 1048 });
 }
