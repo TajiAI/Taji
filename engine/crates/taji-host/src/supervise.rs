@@ -668,15 +668,15 @@ fn commanded(
     }
     #[cfg(not(unix))]
     let _ = low;
-    let mut child = command
+    command
         .args(&argv[1..])
         .env_clear()
         .envs(env.iter().map(|(k, v)| (k, v)))
         .current_dir(cwd)
         .stdin(piped())
         .stdout(piped())
-        .stderr(piped())
-        .spawn()?;
+        .stderr(piped());
+    let mut child = sandbox::start(&mut command)?;
     let missing = || std::io::Error::other("no stdio pipe");
     Ok(sandbox::Child {
         pid: child.id(),

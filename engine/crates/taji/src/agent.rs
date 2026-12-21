@@ -5545,11 +5545,12 @@ fn open_login(state: &Path, line: &[String]) -> std::io::Result<()> {
                 format!("no terminal was found to open; run {command} in one"),
             ));
         };
-        let mut child = std::process::Command::new(&program)
-            .arg(flag)
-            .arg(&script)
-            .stdin(std::process::Stdio::null())
-            .spawn()?;
+        let mut child = taji_host::sandbox::start(
+            std::process::Command::new(&program)
+                .arg(flag)
+                .arg(&script)
+                .stdin(std::process::Stdio::null()),
+        )?;
         // Some terminals stay until their window closes: reaped off the request.
         std::thread::spawn(move || child.wait());
         Ok(())
@@ -5726,7 +5727,7 @@ fn spawn(
 fn lead(command: &mut std::process::Command) -> std::io::Result<(Child, Group)> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
-    let child = command.spawn()?;
+    let child = taji_host::sandbox::start(command)?;
     let group = Group::new(&child)?;
     GROUPS.lock().expect("groups lock").push(group.pid);
     Ok((child, group))

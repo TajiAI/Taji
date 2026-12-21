@@ -266,7 +266,7 @@ pub const STUCK: Duration = Duration::from_secs(10);
 /// How often the watchdog looks at the step.
 const STUCK_POLL: Duration = Duration::from_secs(1);
 
-/// The kernel loop's step now (each event, each `turn()`) and since when,
+/// The kernel loop's step now (its start, each event, each `turn()`) and since when,
 /// shared with one watchdog thread ([`LoopWatch::watch`]) that logs
 /// `loop: stuck <N> s in <kind> <path>` once per step held past [`STUCK`]:
 /// a loop that never returns writes no "held the loop" line of its own.

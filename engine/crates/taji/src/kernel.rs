@@ -1627,8 +1627,10 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
         .set_watch_products(std::sync::Arc::new(move |item, product, words| {
             crate::indicators::watch_product(item, product, words, watches.as_ref())
         }));
+    app.loop_watch.enter("start", None, Instant::now());
     app.start();
     app.dev_unlock_at_boot();
+    app.loop_watch.leave();
     let reason = loop {
         if let Some(reason) = app.pass(&events) {
             break reason;
