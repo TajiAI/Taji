@@ -50,17 +50,19 @@ fn root_of(contract: &str) -> Option<String> {
     Some(format!("/{}", future_root(bare)?))
 }
 
-/// The dated contracts whose `Quote` or `Trade` rows the page subscribes, without the exchange (`/MNQH27:XCME`).
-fn drawn(subs: &Subscribed) -> BTreeSet<String> {
+/// The dated contracts whose `Quote` or `Trade` rows the page subscribes, without the exchange (`/MNQH27:XCME`),
+/// resolving a continuous row subscription (`/MNQ:XCME{cfmc=category}`) via the widget's `fronts` (`/MNQ` -> `/MNQH27`).
+fn drawn(subs: &Subscribed, fronts: &BTreeMap<String, String>) -> BTreeSet<String> {
     (subs.since.keys())
         .filter(|(kind, symbol)| {
             matches!(kind, Kind::Quote | Kind::Trade) && symbol.starts_with('/')
         })
         .map(|(_, symbol)| {
-            symbol
-                .split_once(':')
-                .map_or(symbol.as_str(), |(s, _)| s)
-                .to_string()
+            let bare = symbol.split([':', '{']).next().unwrap_or(symbol);
+            fronts
+                .get(bare)
+                .cloned()
+                .unwrap_or_else(|| bare.to_string())
         })
         .collect()
 }
@@ -239,6 +241,8 @@ pub(crate) struct Ticking<'a> {
     pub(crate) stream: &'a WindowStream,
     pub(crate) refusals: &'a Refusals,
     pub(crate) subs: &'a Subscribed,
+    /// Each future root (`/MNQ`) drawn in Taji's futures widget -> its dated front contract (`/MNQH27`).
+    pub(crate) fronts: &'a BTreeMap<String, String>,
     pub(crate) main: Option<&'a str>,
     pub(crate) shown: bool,
     pub(crate) visible: bool,
@@ -330,9 +334,14 @@ impl FutureList {
         let held = &holds.future_quotes | &holds.future_trades;
         let writable = at.shown && self.id.is_some();
         let cap = if writable { CAP } else { 0 };
-        let plan = self
-            .rows
-            .plan(&held, at.main, &drawn(at.subs), cap, at.reloaded, at.now);
+        let plan = self.rows.plan(
+            &held,
+            at.main,
+            &drawn(at.subs, at.fronts),
+            cap,
+            at.reloaded,
+            at.now,
+        );
         let writes = (plan.adds.iter().map(|root| (root, true)))
             .chain(plan.removes.iter().map(|root| (root, false)));
         let mut wrote = false;
@@ -464,6 +473,7 @@ mod tests {
         stream: WindowStream,
         refusals: Refusals,
         session: McpSession,
+        fronts: BTreeMap<String, String>,
         page: FakePage,
         dir: tempfile::TempDir,
     }
@@ -475,6 +485,7 @@ mod tests {
             refusals: Refusals::default(),
             // Nothing listens: a window write sends nothing.
             session: session_primed("http://127.0.0.1:9".into(), Duration::from_secs(5)),
+            fronts: BTreeMap::new(),
             page: FakePage::default(),
             dir: tempfile::tempdir().unwrap(),
         }
@@ -488,6 +499,7 @@ mod tests {
                 stream: &self.stream,
                 refusals: &self.refusals,
                 subs,
+                fronts: &self.fronts,
                 main,
                 shown: true,
                 visible: true,
@@ -906,5 +918,22 @@ mod tests {
         let kept = FutureList::load(dir.path());
         assert_eq!(kept.id.as_deref(), Some("other"));
         assert!(kept.rows.carried().is_empty());
+    }
+
+    /// A continuous row in `Taji futures` subscribes `/MNQ:XCME{cfmc=category}` while its widget gridcell shows
+    /// `/MNQH27` (measured live 2026-12-21): the front contract is drawn and never refused unrendered, while a back
+    /// month `/MNQM27` still is.
+    #[test]
+    fn continuous_row_subscription_draws_its_front_contract_only() {
+        let mut since = HashMap::new();
+        since.insert((Kind::Quote, "/MNQ:XCME{cfmc=category}".to_string()), 0);
+        let subs = Subscribed {
+            since,
+            last_row: HashMap::new(),
+        };
+        let fronts = BTreeMap::from([("/MNQ".to_string(), "/MNQH27".to_string())]);
+        let got = drawn(&subs, &fronts);
+        assert!(got.contains("/MNQH27"), "front contract drawn: {got:?}");
+        assert!(!got.contains("/MNQM27"), "back month not drawn");
     }
 }

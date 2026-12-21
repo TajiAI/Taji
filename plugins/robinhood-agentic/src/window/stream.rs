@@ -351,6 +351,8 @@ struct Inner {
     ticks: Mutex<HashMap<String, Ticked>>,
     /// The symbols, as the page spells them, whose quotes the window serves.
     serving: Mutex<BTreeSet<String>>,
+    /// Each future root (`/MNQ`) in Taji's futures widget -> its dated front contract (`/MNQH27`).
+    future_fronts: Mutex<BTreeMap<String, String>>,
     /// Each option contract, as the page spells it, by when its last `Quote` row came: in view within [`IN_VIEW`].
     pushed: Mutex<HashMap<String, Instant>>,
     /// Each contract a live chain holds, as the page spells it.
@@ -543,6 +545,7 @@ impl WindowStream {
             status: broadcast::channel(16).0,
             ticks: Mutex::default(),
             serving: Mutex::default(),
+            future_fronts: Mutex::default(),
             pushed: Mutex::default(),
             chained: Mutex::default(),
             poll: Mutex::default(),
@@ -570,6 +573,11 @@ impl WindowStream {
     pub(crate) fn serve(&self, spelled: BTreeSet<String>) {
         *locked(&self.0.serving) = spelled;
         self.rotate();
+    }
+
+    /// Updates the future root (`/MNQ`) -> dated front contract (`/MNQH27`) map read off Taji's futures widget.
+    pub(crate) fn set_future_fronts(&self, fronts: BTreeMap<String, String>) {
+        *locked(&self.0.future_fronts) = fronts;
     }
 
     /// Whether the window serves `item`'s quotes: a symbol [`WindowStream::serve`] names, or an option in view.
@@ -740,13 +748,18 @@ impl WindowStream {
         self.deliver_statistics(&rows);
         let mut serving = locked(&self.0.serving).clone();
         serving.extend(self.in_view());
+        let fronts = locked(&self.0.future_fronts).clone();
         let mut held = locked(&self.0.ticks);
         for row in rows {
             let (book, print) = (dxlink::quote(&row), dxlink::print(&row));
             let Some(symbol) = book.map(|(s, _)| s).or(print.map(|(s, _)| s)) else {
                 continue;
             };
-            for ticked in held.values_mut().filter(|t| t.spelled == symbol) {
+            let mapped = fronts.get(symbol).map(String::as_str);
+            for ticked in held
+                .values_mut()
+                .filter(|t| t.spelled == symbol || mapped == Some(t.spelled.as_str()))
+            {
                 let served = ticked.class == InstrumentClass::Future || serving.contains(symbol);
                 if let Some((_, book)) = book {
                     ticked.book = Some(book);
@@ -1239,6 +1252,7 @@ impl WindowStream {
         *lapsed = true;
         locked(&self.0.subs).clear();
         locked(&self.0.pushed).clear();
+        locked(&self.0.future_fronts).clear();
         self.serve(BTreeSet::new());
         self.serve_books(BTreeSet::new());
         for ticked in locked(&self.0.ticks).values_mut() {

@@ -7,12 +7,13 @@
 //! `Summary` and `Fundamentals` tabs sharing one with a link button; the futures list's watchlist widget by its list
 //! chooser sharing one with an `Add symbol` button.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::time::Duration;
 
 use chrono::{Datelike, Month, NaiveDate, Weekday};
 use serde_json::{Value, json};
+use taji_plugin::vendor::brokerage::data_request::{future_root, is_dated_future};
 use tokio::time::{Instant, sleep};
 
 use super::cdp::{Cdp, CdpError, Method};
@@ -304,6 +305,23 @@ fn future_row<'n>(nodes: &'n [Node], root: &str) -> Option<&'n Node> {
             && n.path.starts_with(scope)
             && (shows(&n.name, root) || names(n, root))
     })
+}
+
+/// Each future root (`/MNQ`) drawn in Taji's futures widget mapped to the dated contract its `gridcell` shows
+/// (`/MNQH27`): a continuous row in the widget subscribes `/MNQ:XCME{cfmc=category}` while showing its front
+/// contract in the cell (measured live 2026-12-21).
+pub(crate) fn future_fronts(nodes: &[Node]) -> BTreeMap<String, String> {
+    let Some(scope) = futures_scope(nodes) else {
+        return BTreeMap::new();
+    };
+    (nodes.iter())
+        .filter(|n| n.role == "gridcell" && n.path.starts_with(scope))
+        .filter_map(|n| {
+            let bare = n.name.strip_prefix('/').filter(|b| is_dated_future(b))?;
+            let root = future_root(bare)?;
+            Some((format!("/{root}"), n.name.clone()))
+        })
+        .collect()
 }
 
 /// The containers of the symbol search's popup: the smallest subtree holding its one `Search symbols` textbox and one

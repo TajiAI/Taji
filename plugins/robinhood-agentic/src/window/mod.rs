@@ -2150,12 +2150,15 @@ async fn flow(
             // After the charts' choice: chart 1's main's root takes no row.
             let session = locked(&shared.mcp).upgrade();
             let subs = locked(&life.tap).subscribed();
+            let fronts = legend::future_fronts(&nodes);
+            stream.set_future_fronts(fronts.clone());
             let ticking = Ticking {
                 session: session.as_deref(),
                 budget: &shared.budget,
                 stream,
                 refusals: shared.refusals,
                 subs: &subs,
+                fronts: &fronts,
                 main: charts.main(0),
                 shown: legend::shows_list(&nodes, list_rows::NAME),
                 visible: life.visible_now(),

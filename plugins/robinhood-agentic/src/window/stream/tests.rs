@@ -1143,3 +1143,27 @@ fn a_new_hold_replays_nothing_stale() {
         "an old day's"
     );
 }
+
+/// A `Quote` or `Trade` row on a continuous root (`/MNQ`, off `/MNQ:XCME{cfmc=category}` in `Taji futures`) routes to
+/// the front contract (`/MNQH27`) that widget's gridcell names, and never to a back month (`/MNQM27`).
+#[test]
+fn continuous_future_row_ticks_route_to_their_widgets_front_contract() {
+    let (stream, _, _) = window();
+    stream.set_future_fronts([("/MNQ".to_string(), "/MNQH27".to_string())].into());
+    let mut front = stream
+        .hold_ticks(&subject("future:MNQH27"), DataProduct::Quotes)
+        .unwrap();
+    let mut back = stream
+        .hold_ticks(&subject("future:MNQM27"), DataProduct::Quotes)
+        .unwrap();
+    stream.deliver_ticks(vec![json!({
+        "askPrice": 21000.5,
+        "askTime": 1_800_000_000_000_i64,
+        "bidPrice": 21000.25,
+        "bidTime": 1_800_000_000_000_i64,
+        "eventSymbol": "/MNQ",
+        "eventType": "Quote",
+    })]);
+    assert!(matches!(front.try_recv(), Ok(TickEvent::Quote(q)) if q.symbol == "MNQH27"));
+    assert!(back.try_recv().is_err());
+}
