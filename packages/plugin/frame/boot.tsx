@@ -1,6 +1,7 @@
 // A framed pane's entry (`frame(plugin)`, imported by frame entries only): takes the port the host posts, reaches the
 // kernel through it (`setTransport`), says `hello` with what the plugin offers (`offerOf`), takes the declared state the host
-// held for this pane (`state/paneState.ts`), and renders the contribution the host mounts inside `Realm` (`home` none, where the plugin's items run). A chord (⌘, Ctrl or ⌥) goes to the host's keymap whatever the pane does
+// held for this pane (`state/paneState.ts`), and renders the contribution the host mounts inside `Realm` (`home` none, where the plugin's items run), its
+// `usePaneShown` false while the host says the pane is `hidden`. A chord (⌘, Ctrl or ⌥) goes to the host's keymap whatever the pane does
 // with it; a bare key only when the pane left it and no field of the frame holds it, Esc first closing the frame's own
 // topmost overlay. A pointer pressed anywhere in the frame is the host's to hear too. A `data-tip` draws its tip in the frame.
 // A fault goes to the host, marked `render` where the module or the body threw and nothing of the pane is left drawn.
@@ -17,6 +18,7 @@ import { connect as live, queryClient } from "../state/store";
 import { setTransport } from "../state/transport";
 import { NO_ANSWER, type verb } from "../state/wire";
 import { say, type Answer } from "../ui/host";
+import { PaneShown } from "../ui/shown";
 import { closeTopmost, listenOverlays } from "../ui/overlays";
 import { API, connect, type Channel } from "./channel";
 import type { Offer, Region } from "./host";
@@ -163,13 +165,16 @@ async function start(source: Plugin | Loader, port: MessagePort): Promise<void> 
     if (Shown === null) return Promise.resolve();
     if (Shown !== shown) [shown, mounts] = [Shown, mounts + 1];
     last = props;
+    const { hidden, ...given } = props;
     const { promise, resolve } = Promise.withResolvers<void>();
     waiting.push(resolve);
     root.render(
       <Realm>
         <Tip />
         <Contained key={mounts} report={contained}>
-          <Shown {...props} />
+          <PaneShown value={hidden !== true}>
+            <Shown {...given} />
+          </PaneShown>
         </Contained>
         <Committed done={committed} />
       </Realm>,

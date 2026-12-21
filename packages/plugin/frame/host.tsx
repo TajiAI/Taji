@@ -9,8 +9,9 @@
 // its fault's view (`Framing.fault`), held until Reload or a new seat. A sentence names a written plugin by its id, never the name its agent wrote, but
 // the one saying Taji stopped a hung frame (`hung.ts`), which names it as its pane's head does, beside Restart. A new
 // `seat` (the row's generation) loads its frame unseen over the shown one, which it replaces once its `mount` answers or it
-// takes a sentence; the pane's declared state (`state`) is held across the two, and dropped with a hang.
-import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
+// takes a sentence; the pane's declared state (`state`) is held across the two, and dropped with a hang. A shown frame that has not
+// drawn is unseen under what `loading` draws for its step, both gone in the commit that shows it.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import "@taji/kit/frame.css";
 import { wantsWebGL } from "@taji/kit/art/gl";
 import { forwardKey } from "@taji/kit/shell/keys";
@@ -344,8 +345,11 @@ export function callHome(plugin: string, name: string, ...args: unknown[]): Prom
   return home ? home.call(name, ...args) : Promise.reject(new Error(`${plugin} has no home frame`));
 }
 
-/** `fault` draws a held fault's view; without it the region takes the sentence alone. */
-type Framing = { src: string; plugin: string; region: Region; id: string; props: Record<string, unknown>; grant: Grant; fault?: (faulted: Faulted) => ReactElement };
+/** What a frame is at until its `mount` answers: before its hello, then after it. */
+export type Step = "Starting" | "Loading data";
+/** `fault` draws a held fault's view; without it the region takes the sentence alone. `loading` draws the region until its first frame has
+ *  drawn. `hidden`: mounted out of sight, its body's `usePaneShown` false (crossing as the prop `hidden`, which `boot.tsx` takes off). */
+type Framing = { src: string; plugin: string; region: Region; id: string; props: Record<string, unknown>; grant: Grant; hidden?: boolean; loading?: (step: Step) => ReactElement; fault?: (faulted: Faulted) => ReactElement };
 
 /** A pane's declared state across its frames. Once a frame pulls it, no other frame writes it: a replaced frame's push
  *  after its successor pulled would otherwise reach the version after. */
@@ -405,8 +409,11 @@ function Frame(p: Framing & { kept: Holding; next: boolean; onSettled?: () => vo
   const onSettled = useRef(p.onSettled);
   onSettled.current = p.onSettled;
   const settle = () => onSettled.current?.();
-  const props = useRef(p.props);
-  props.current = p.props;
+  const given = useMemo(() => (p.hidden ? { ...p.props, hidden: true } : p.props), [p.props, p.hidden]);
+  const props = useRef(given);
+  props.current = given;
+  // Null once this mount's frame has drawn.
+  const [step, setStep] = useState<Step | null>("Starting");
   const live = useRef<{ channel: Channel; sockets: Set<{ close(): void }>; mounted: boolean; following: Map<(account: Picked) => unknown, Following> } | null>(null);
   const pickOf = usePicks();
   const picks = useRef(pickOf);
@@ -429,10 +436,10 @@ function Frame(p: Framing & { kept: Holding; next: boolean; onSettled?: () => vo
     setMounts((n) => n + 1);
   };
   // While the frame has an overlay open, the host's Esc stack holds one entry that closes the frame's topmost.
-  useOverlay(() => void live.current?.channel.call("closeTopmost"), depth > 0 && !p.next);
+  useOverlay(() => void live.current?.channel.call("closeTopmost"), depth > 0 && !p.next && !p.hidden);
   useEffect(() => {
-    if (live.current?.mounted) void live.current.channel.call("props", p.props);
-  }, [p.props]);
+    if (live.current?.mounted) void live.current.channel.call("props", given);
+  }, [given]);
   const shut = () => {
     clearTimeout(silent.current);
     beat.current?.();
@@ -442,6 +449,7 @@ function Frame(p: Framing & { kept: Holding; next: boolean; onSettled?: () => vo
     if (live.current && HOMES.get(p.plugin) === live.current.channel) HOMES.delete(p.plugin);
     live.current?.channel.close();
     live.current = null;
+    setStep("Starting");
   };
   useEffect(() => shut, []);
   // Its plugin's frames process killed (`hung.ts`): hung, the sentence and Restart; another plugin's hang, a new mount. A
@@ -490,7 +498,12 @@ function Frame(p: Framing & { kept: Holding; next: boolean; onSettled?: () => vo
       // Its hello: watched from here on, so a frame that never starts says so, never that it hung.
       mount() {
         clearTimeout(silent.current);
-        channel.call("mount", p.region, p.id, props.current).then(settle, (error: unknown) => void (error instanceof Gone || settle()));
+        setStep("Loading data");
+        const drew = () => {
+          setStep(null);
+          settle();
+        };
+        channel.call("mount", p.region, p.id, props.current).then(drew, (error: unknown) => void (error instanceof Gone || drew()));
         open.mounted = true;
         if (canStop()) beat.current = watch(() => channel.call("ping"), () => void stopped(p.plugin));
       },
@@ -540,5 +553,11 @@ function Frame(p: Framing & { kept: Holding; next: boolean; onSettled?: () => vo
         )}
       </div>
     );
-  return <iframe key={mounts} ref={el} className={p.next ? "framed framed-next" : "framed"} inert={p.next} title={p.grant.written ? p.plugin : p.grant.name} sandbox="allow-scripts" src={framesAt(pluginUrl(p.src, wantsWebGL() ? { gl: "1" } : {}))} onLoad={loaded} />;
+  const unseen = p.next || step !== null;
+  return (
+    <>
+      <iframe key={mounts} ref={el} className={unseen ? "framed framed-next" : "framed"} inert={unseen} title={p.grant.written ? p.plugin : p.grant.name} sandbox="allow-scripts" src={framesAt(pluginUrl(p.src, wantsWebGL() ? { gl: "1" } : {}))} onLoad={loaded} />
+      {!p.next && step !== null && p.loading?.(step)}
+    </>
+  );
 }

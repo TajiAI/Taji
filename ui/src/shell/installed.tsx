@@ -1,16 +1,18 @@
 // The installed plugins' window halves: each enabled row of `GET /read/plugins` with a `ui` key becomes a `Plugin` whose
 // bodies are `Framed` at the row's frame, held to the row (`Grant`), and the rows replace the installed set as they move
 // (`changed plugins`). A pane stays mounted across its row's change: its body is one component per plugin and kind for the
-// window's life, so its `Framed` takes the new row as a new seat, never a remount. A pane marked `page` is also a left bar entry opening it. A plugin declaring items gets one hidden home frame. Only Taji's window and a paired phone mount a
+// window's life, so its `Framed` takes the new row as a new seat, never a remount. A pane hidden (a tab, a page, a maximized neighbour, a folded
+// answer) keeps its frame mounted, up to `KEPT_MAX` of them. A pane marked `page` is also a left bar entry opening it. A plugin declaring items gets one hidden home frame. Only Taji's window and a paired phone mount a
 // frame: the window holds it to no host (the bridge's `frames`), the phone loads it under its frame key (`pluginUrl`) and
 // its browser's own containment; a local plain browser gets the sentence saying so and no frame is made. The phone's door
 // serves no written plugin's frame: there its pane is the stock table over the plugin's first own product, else a sentence.
 // A frame held on its fault draws the fault's view `Fault.tsx` binds (`bindFrameFault`), over that same product where it has one.
 import { useLayoutEffect, useMemo, useState, type ComponentType, type ReactElement } from "react";
-import { useNode, type CommandAt, type Item, type MenuAt, type PaneProps, type Plugin } from "@taji/plugin";
+import { useNode, usePaneShown, type CommandAt, type Item, type MenuAt, type PaneProps, type Plugin } from "@taji/plugin";
 import { callHome, Framed, onPhone, panes, pluginUrl, setInstalled, useRegistry, type Grant } from "@taji/plugin/host";
 import type { Faulted } from "@taji/plugin/frame/host";
 import type { components } from "@taji/wire";
+import { Loading } from "./NotBuilt";
 
 /** A row's `ui`, as the kernel writes it (`wire/mod.rs`, `GET /read/plugins`). */
 export type UiRow = {
@@ -86,15 +88,40 @@ const ROWS = new Map<string, { row: Shown; grant: Grant; seat: string }>();
 /** One body per `<id>/<kind>`, made once: a changed row redraws it with a new seat instead of mounting another. */
 const BODIES = new Map<string, ComponentType<PaneProps>>();
 
+/** The most frames kept mounted out of sight. */
+export const KEPT_MAX = 4;
+/** What drops each frame kept out of sight, the longest hidden first. */
+const KEPT = new Set<() => void>();
+
+/** `children` from the first time they are shown, and once hidden until `KEPT_MAX` others were hidden after them. */
+function Kept({ shown, children }: { shown: boolean; children: ReactElement }) {
+  const [alive, setAlive] = useState(shown);
+  if (shown && !alive) setAlive(true);
+  useLayoutEffect(() => {
+    if (shown || !alive) return;
+    const drop = () => setAlive(false);
+    KEPT.add(drop);
+    if (KEPT.size > KEPT_MAX) {
+      const [longest] = KEPT;
+      KEPT.delete(longest!);
+      longest!();
+    }
+    return () => void KEPT.delete(drop);
+  }, [shown, alive]);
+  return alive ? children : null;
+}
+
 function bodyOf(id: string, kind: string): ComponentType<PaneProps> {
   const key = `${id}/${kind}`;
   const held = BODIES.get(key);
   if (held) return held;
   const Body = (props: PaneProps) => {
     useRegistry();
+    const shown = usePaneShown();
     const at = ROWS.get(id);
     if (!at) return null;
     const { row, grant, seat } = at;
+    if (!shown && (!framesHere() || (grant.written && onPhone()))) return null;
     if (grant.written && onPhone()) return <OnPhone row={row} pane={props} />;
     if (!framesHere())
       return (
@@ -105,16 +132,20 @@ function bodyOf(id: string, kind: string): ComponentType<PaneProps> {
     const word = row.ui.panes.find((one) => one.kind === kind)?.label ?? kind;
     const View = FrameFault;
     return (
-      <Framed
-        src={row.ui.frame}
-        plugin={id}
-        region="panes"
-        id={kind}
-        props={props as unknown as Record<string, unknown>}
-        grant={grant}
-        seat={seat}
-        fault={View ? (faulted) => <View pane={props} kind={kind} word={word} row={row} product={ownProduct(row)} {...faulted} /> : undefined}
-      />
+      <Kept shown={shown}>
+        <Framed
+          src={row.ui.frame}
+          plugin={id}
+          region="panes"
+          id={kind}
+          props={props as unknown as Record<string, unknown>}
+          grant={grant}
+          seat={seat}
+          hidden={!shown}
+          loading={(step) => <Loading kind={kind} step={step} />}
+          fault={View ? (faulted) => <View pane={props} kind={kind} word={word} row={row} product={ownProduct(row)} {...faulted} /> : undefined}
+        />
+      </Kept>
     );
   };
   BODIES.set(key, Body);
@@ -160,7 +191,7 @@ export function pluginOf(row: Shown): Plugin {
   const written = row.source === "written";
   return {
     id: row.id,
-    panes: ui.panes.map((pane) => ({ kind: pane.kind, label: pane.label, Icon: iconOf(pane, written), Body: bodyOf(row.id, pane.kind) })),
+    panes: ui.panes.map((pane) => ({ kind: pane.kind, label: pane.label, Icon: iconOf(pane, written), Body: bodyOf(row.id, pane.kind), keep: true })),
     pages: ui.panes
       .filter((pane) => pane.page)
       .map((pane, i) => ({ id: pageId(pane.kind), label: pane.label, order: 1000 + i, Icon: iconOf(pane, written), pane: pane.kind })),

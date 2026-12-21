@@ -1,7 +1,8 @@
 // The answers an agent's reply opened (the layout read's `answers`), in no layout until kept. On the window the shown one
 // (the kernel's `shown`, the one focused last) floats over the desk on the popup's glass, its head a written plugin's mark (C1, as a pane head's), the title, a stored table's badge and the hosts each written plugin it folds reaches, or the written plugin it shows, under the strip of chips in the
 // order they opened, so a chip never moves, from the frame's left edge and clear of a chart's price axis; a chip recalls its answer (`focus_pane`). Collapsing is the window's alone:
-// Escape and the shown chip hide the frame and post nothing, so a passing look costs nothing; Ask mentions it, as a pane head does; Dismiss ends the answer,
+// Escape and the shown chip hide the frame and post nothing, so a passing look costs nothing, and an answer an installed or written
+// plugin draws stays mounted, inert, while hidden, so it comes back as it was (`installed.tsx` `KEPT_MAX`); Ask mentions it, as a pane head does; Dismiss ends the answer,
 // Keep docks it. A faulted answer over a written product draws the kept pane's fault view (`Fault.tsx`), a framed one's frame its own (`FrameFault`). The rectangle is
 // this component's, gone with a reload. On the phone the chips follow the pane strip's (`Phone.tsx`) and an answer opens
 // in a sheet carrying Keep and Dismiss.
@@ -24,6 +25,7 @@ import Fault, { storedTable, tabled, useTabled } from "./Fault";
 import PaneState, { hidesBody } from "./PaneState";
 import NotBuilt from "./NotBuilt";
 import { AskPane, Reach, WrittenMark } from "./PaneHead";
+import { installedName, writtenBy } from "./installed";
 import { boxPx, closePaneAct, focusPane, followedChartOf, intoView, keepAnswer, moveBox, popupBox, refusedLine, wordOf, type Box } from "./layout";
 import "./answers.css";
 
@@ -87,6 +89,9 @@ function Body({ deskId, node, answer, shown }: { deskId: string; node: LayoutNod
   );
 }
 
+/** Whether a frame draws the answer, which it keeps while hidden. */
+const framed = ({ kind, state }: Answer) => state !== "fault" && (installedName(kind) !== null || writtenBy(kind) !== null);
+
 /** The window's answers over a `canvas`-sized canvas: the strip, and the shown answer's frame unless collapsed. */
 export default function Answers({ deskId, node, canvas }: { deskId: string; node: LayoutNode; canvas: Size }) {
   const answers = [...(node.answers ?? [])].sort((a, b) => a.at_utc - b.at_utc);
@@ -130,6 +135,7 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
     if (start.button === 0 && grabbed(start.target as Element)) moveBox(start, at, canvas, setRect, () => {});
   };
   const word = shown ? wordFor(shown) : "";
+  const drawn = answers.filter((answer) => (open && answer.pane_id === shown.pane_id) || framed(answer));
 
   return (
     <div className="ans" data-eid="answers" style={boxPx(at)} onKeyDown={onKey}>
@@ -154,36 +160,49 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
           );
         })}
       </nav>
-      {open && (
-        <div className="ans-room">
-          <Float ref={glass} className="ans-glass" corner="--r-glass-dialog" aria-hidden />
-          <section className="pane ans-frame" ref={frame} id={`${deskId}-answer`} data-eid="answer" data-pane-id={shown.pane_id} data-kind={shown.kind} aria-label={word}>
-            <div className="pane-head" data-drag="" onPointerDown={press}>
-              <WrittenMark kind={shown.kind} />
-              <span className="ph-kind" data-eid="answer.title">
-                {word}
-              </span>
-              <Badge badge={shown.badge} />
-              <Reach deskId={deskId} kind={shown.kind} props={shown.props} origin={shown.origin} here onSaid={say} />
-              <span className="ans-gap" />
-              <AskPane deskId={deskId} pane={paneOf(shown)} word={word} here onSaid={say} />
-              <IconAct label="Collapse" eid="answer.collapse" icon={Minus} onClick={() => collapse(true)} />
-              <Act eid="answer.keep" data-tip="Dock it in this layout" {...tipKeys("keep")} onClick={() => keep(deskId, shown.pane_id)}>
-                Keep
-              </Act>
-              <IconAct label="Dismiss" eid="answer.dismiss" icon={X} onClick={() => dismiss(deskId, shown.pane_id)} />
-            </div>
-            <Body deskId={deskId} node={node} answer={shown} shown={onScreen} />
-            <Corner
-              eid="answer.resize"
-              name={`Resize ${word}`}
-              size={at}
-              least={LEAST}
-              room={() => ({ w: canvas.w - at.x, h: canvas.h - at.y })}
-              onLive={(size) => size && setRect({ ...at, ...size })}
-              onCommit={(size) => setRect(size && { ...at, ...size })}
-            />
-          </section>
+      {drawn.length > 0 && (
+        <div className="ans-room" inert={!open}>
+          {open && <Float ref={glass} className="ans-glass" corner="--r-glass-dialog" aria-hidden />}
+          {drawn.map((answer) => {
+            const here = open && answer.pane_id === shown.pane_id;
+            if (!here)
+              return (
+                <section key={answer.pane_id} className="pane ans-frame" inert>
+                  {/* In the head's place, so the body keeps its own and is not mounted again. */}
+                  {null}
+                  <Body deskId={deskId} node={node} answer={answer} shown={false} />
+                </section>
+              );
+            return (
+              <section key={answer.pane_id} className="pane ans-frame" ref={frame} id={`${deskId}-answer`} data-eid="answer" data-pane-id={answer.pane_id} data-kind={answer.kind} aria-label={word}>
+                <div className="pane-head" data-drag="" onPointerDown={press}>
+                  <WrittenMark kind={answer.kind} />
+                  <span className="ph-kind" data-eid="answer.title">
+                    {word}
+                  </span>
+                  <Badge badge={answer.badge} />
+                  <Reach deskId={deskId} kind={answer.kind} props={answer.props} origin={answer.origin} here onSaid={say} />
+                  <span className="ans-gap" />
+                  <AskPane deskId={deskId} pane={paneOf(answer)} word={word} here onSaid={say} />
+                  <IconAct label="Collapse" eid="answer.collapse" icon={Minus} onClick={() => collapse(true)} />
+                  <Act eid="answer.keep" data-tip="Dock it in this layout" {...tipKeys("keep")} onClick={() => keep(deskId, answer.pane_id)}>
+                    Keep
+                  </Act>
+                  <IconAct label="Dismiss" eid="answer.dismiss" icon={X} onClick={() => dismiss(deskId, answer.pane_id)} />
+                </div>
+                <Body deskId={deskId} node={node} answer={answer} shown={onScreen} />
+                <Corner
+                  eid="answer.resize"
+                  name={`Resize ${word}`}
+                  size={at}
+                  least={LEAST}
+                  room={() => ({ w: canvas.w - at.x, h: canvas.h - at.y })}
+                  onLive={(size) => size && setRect({ ...at, ...size })}
+                  onCommit={(size) => setRect(size && { ...at, ...size })}
+                />
+              </section>
+            );
+          })}
         </div>
       )}
     </div>
