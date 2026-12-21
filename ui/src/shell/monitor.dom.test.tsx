@@ -114,7 +114,9 @@ test("a pane that is no chart follows the desk's focused one", async () => {
 
 test("a written plugin's pane draws its frame under its mark", async () => {
   await open("desk=d&pane=4");
-  await until(() => document.querySelector("iframe.framed") !== null);
+  await until(() => document.querySelector("iframe.framed") !== null && queryClient.isFetching() === 0);
+  // The frame reads as it mounts, and a read's answer is drawn a turn after it lands.
+  await until(() => true);
   expect(at("pane.head")!.querySelector('[data-eid="pane.written"]')?.getAttribute("aria-label")).toBe("levels, written by your agent. Taji does not check the figures it draws.");
 });
 
