@@ -348,6 +348,8 @@ export const ANSWER_MS = 30_000;
 export const LONG_MS = 180_000;
 const LONG = [
   /^\/verb\/plugins\/[^/]+\/(write|edit|check|provisional)$/,
+  // Keep on a draft writes its files first, checked whole.
+  /^\/verb\/desk\/[^/]+\/layout\/keep$/,
   /^\/verb\/desk\/[^/]+\/(studies\/run|playbooks\/[^/]+\/run|indicators\/(write|check))$/,
   /^\/fetch$/,
   /^\/get\//,
