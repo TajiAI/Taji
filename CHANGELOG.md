@@ -117,6 +117,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Fixed
 
+- On an x64 Windows PC a plugin's process is told its processor (`PROCESSOR_ARCHITECTURE`), so `polars` imports: it ended on `unknown feature flag: 'sse3'`.
 - The kernel no longer hangs at boot on Windows where reused process ids form a parent cycle: the compiler watch walked each process's parents upward, forever, at the first compile.
 - Cancel on a live link waiting on Touch ID ends the link and closes the macOS prompt: it answered that nothing was in flight, and the prompt stayed up until answered or 60 s passed. Windows Hello's prompt still runs to its own end.
 - A strategy that places an order and at once reprices or cancels it is no longer refused as not its own, nor your replace of an order just placed as not an order on the account.
