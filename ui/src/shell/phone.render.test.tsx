@@ -196,7 +196,8 @@ const DESKS = [
 
 /** A switch of `e` the kernel refuses with a 409, and the refusals the page said while `go` ran. */
 async function refusedSwitch(go: (client: InstanceType<typeof QueryClient>) => Promise<void>) {
-  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, staleTime: Infinity } } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false, staleTime: Infinity } } });
+  client.setQueryData(["read", "agent/chats/d"], []);
   client.setQueryData(["read", "agent/chats/e"], [{ session: "s1", agent: "claude", title: "SPY levels", at: null, pinned: false }]);
   client.setQueryData(["read", "agent"], { hands: [] });
   client.setQueryData(["read", "agent/adapters"], []);
@@ -222,7 +223,7 @@ test("a refused desk switch from Chats is said, and opens no chat", async () => 
     await act(async () => root.render(<QueryClientProvider client={client}><Chats desks={DESKS} onChat={(ask) => void opened.push(ask)} /></QueryClientProvider>));
     await act(async () => host.querySelector<HTMLElement>('[data-eid="ph.chats.s1"]')!.click());
   });
-  expect(posted.filter((path) => path.startsWith("/verb/"))).toEqual(["/verb/desk/e/switch"]);
+  expect(posted).toEqual(["/verb/desk/e/switch"]);
   expect(said).toEqual(["desk_busy: a replay holds it"]);
   expect(opened).toEqual([]);
 });
