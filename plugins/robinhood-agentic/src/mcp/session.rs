@@ -441,6 +441,12 @@ impl McpSession {
         Ordering(self)
     }
 
+    /// When the last order's hold on the lane ended.
+    #[cfg(test)]
+    pub(crate) fn last_order_end(&self) -> Option<Instant> {
+        self.lane().last_order_end
+    }
+
     fn lane(&self) -> MutexGuard<'_, LaneState> {
         self.lane.lock().unwrap_or_else(PoisonError::into_inner)
     }

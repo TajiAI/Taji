@@ -497,7 +497,7 @@ pub struct RhPoller {
     live_bounds: Arc<dyn Fn() -> Option<Bounds> + Send + Sync>,
     /// The equity quotes' and books' session: the venue quotes its 24/5 day.
     in_h24: Arc<dyn Fn() -> bool + Send + Sync>,
-    /// The index's session: it publishes no value outside RTH.
+    /// The index's and option's session: neither publishes outside 09:30 to 16:15 ET.
     in_regular: Arc<dyn Fn() -> bool + Send + Sync>,
     /// The windows as last judged: by every poll tick, and by [`Self::windows`].
     windows: watch::Sender<Windows>,

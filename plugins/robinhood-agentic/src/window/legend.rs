@@ -127,6 +127,8 @@ const LINKS: &[&str] = &[
     UNLINKED, "Blue", "Orange", "Pink", "Purple", "Green", "Yellow",
 ];
 
+const NO_BOX: &str = "a box for the control";
+const MENU_TRIES: usize = 3;
 const HIT_TRIES: usize = 20;
 const HIT_GAP: Duration = Duration::from_millis(150);
 const REREAD: Duration = Duration::from_millis(300);
@@ -920,7 +922,7 @@ impl Page<'_> {
             Ok(model) => model,
             // A control with no layout box (detached or collapsed) is a click miss, never window drift.
             Err(Miss::Cdp(CdpError::Protocol { code: -32000, .. })) => {
-                return Err(Miss::NotThere("a box for the control"));
+                return Err(Miss::NotThere(NO_BOX));
             }
             Err(e) => return Err(e),
         };
@@ -931,7 +933,7 @@ impl Page<'_> {
             .filter_map(Value::as_f64)
             .collect();
         if q.len() != 8 {
-            return Err(Miss::NotThere("a box for the control"));
+            return Err(Miss::NotThere(NO_BOX));
         }
         let m = self.call(Method::PageGetLayoutMetrics, json!({})).await?;
         let v = &m["cssVisualViewport"];
@@ -959,7 +961,7 @@ impl Page<'_> {
                 // A control with no layout box (detached or collapsed) is a click miss, never window drift.
                 Err(Miss::Cdp(CdpError::Protocol { code: -32000, .. })) => {
                     log::debug!("robinhood: the {} {} has no box", n.role, n.name);
-                    return Err(Miss::NotThere("a box for the control"));
+                    return Err(Miss::NotThere(NO_BOX));
                 }
                 Err(e) => return Err(e),
             };
@@ -970,7 +972,7 @@ impl Page<'_> {
                 .filter_map(Value::as_f64)
                 .collect();
             if q.len() != 8 {
-                return Err(Miss::NotThere("a box for the control"));
+                return Err(Miss::NotThere(NO_BOX));
             }
             let m = self.call(Method::PageGetLayoutMetrics, json!({})).await?;
             let v = &m["cssVisualViewport"];
@@ -1657,16 +1659,8 @@ impl Page<'_> {
         .await
     }
 
-    /// Adds `sym` to the unlinked chart `chart`'s comparisons: its own `Comparisons Menu`, `Add symbol`, `sym` typed
-    /// into the search, then its row clicked once listed and `visible()` holds; otherwise Escape and a miss. The
-    /// caller confirms the add through the tap.
-    pub(crate) async fn compare(
-        &self,
-        chart: usize,
-        sym: &str,
-        visible: impl Fn() -> bool,
-    ) -> Result<(), Miss> {
-        let typed = typed(sym)?;
+    /// `Add symbol` pressed in the unlinked chart `chart`'s own `Comparisons Menu`; otherwise Escape and a miss.
+    async fn press_add_symbol(&self, chart: usize) -> Result<(), Miss> {
         let ns = self.unlinked().await?;
         check(&ns, chart)?;
         let widget = chart_widget(&ns, chart).ok_or(Miss::NotThere(A_CHART))?;
@@ -1682,7 +1676,27 @@ impl Page<'_> {
                 Duration::from_secs(3),
             )
             .await?;
-        self.or_escape(self.press(&add, &ns)).await?;
+        self.or_escape(self.press(&add, &ns)).await
+    }
+
+    /// Adds `sym` to the unlinked chart `chart`'s comparisons: `Add symbol` ([`Page::press_add_symbol`], opened again
+    /// where the menu closed first, as Legend's does while it loads the last symbol added), `sym` typed into the
+    /// search, then its row clicked once listed and `visible()` holds; otherwise Escape and a miss. The caller
+    /// confirms the add through the tap.
+    pub(crate) async fn compare(
+        &self,
+        chart: usize,
+        sym: &str,
+        visible: impl Fn() -> bool,
+    ) -> Result<(), Miss> {
+        let typed = typed(sym)?;
+        let mut tries = 1;
+        while let Err(m) = self.press_add_symbol(chart).await {
+            if m != Miss::NotThere(NO_BOX) || tries == MENU_TRIES {
+                return Err(m);
+            }
+            tries += 1;
+        }
         let row = self.searched_row(sym, &typed, visible).await?;
         // A search row for `sym` alone, which no closed name can list.
         self.or_escape(self.click(&row, true)).await
@@ -2023,10 +2037,14 @@ pub(crate) mod tests {
     /// The node under the pointer, given every message sent so far.
     type Hit = dyn Fn(&[Value]) -> i64 + Send;
 
+    /// Whether a backend node has a layout box, given every message sent so far, the ask for it last.
+    type Boxed = dyn Fn(&[Value], i64) -> bool + Send;
+
     /// What the page answers, given every message sent so far: the tree, and the node under the pointer.
     pub(crate) struct Look {
         tree: Box<Tree>,
         pub(crate) hit: Box<Hit>,
+        boxed: Box<Boxed>,
         viewport: Value,
     }
 
@@ -2035,6 +2053,7 @@ pub(crate) mod tests {
             Look {
                 tree: Box::new(tree),
                 hit: Box::new(|_| INNER),
+                boxed: Box::new(|_, _| true),
                 viewport: json!({"pageX": 0, "pageY": 5, "scale": 1, "clientWidth": 800, "clientHeight": 600}),
             }
         }
@@ -2045,7 +2064,15 @@ pub(crate) mod tests {
         pub(crate) fn answer(&self, method: &str, p: &Value, sent: &[Value]) -> Option<Value> {
             Some(match method {
                 "Accessibility.getFullAXTree" => tree(&(self.tree)(sent)),
-                "DOM.getBoxModel" => json!({"model": {"border": [10, 20, 30, 20, 30, 40, 10, 40]}}),
+                "DOM.getBoxModel" => {
+                    let boxed = (self.boxed)(sent, p["backendNodeId"].as_i64()?);
+                    let border: &[i64] = if boxed {
+                        &[10, 20, 30, 20, 30, 40, 10, 40]
+                    } else {
+                        &[]
+                    };
+                    json!({"model": {"border": border}})
+                }
                 "Page.getLayoutMetrics" => json!({"cssVisualViewport": self.viewport}),
                 "DOM.describeNode" => {
                     let child = if p["backendNodeId"] == TIP {
@@ -2780,6 +2807,29 @@ pub(crate) mod tests {
             }
             ns
         })
+    }
+
+    /// A comparisons menu that closes before its `Add symbol` is pressed is opened again, three times at most.
+    #[tokio::test(start_paused = true)]
+    async fn a_comparisons_menu_that_closes_first_is_opened_again() {
+        const ADD: i64 = 31;
+        for (closes, added) in [(1, true), (2, true), (3, false)] {
+            let look = Look {
+                boxed: Box::new(move |sent, node| {
+                    let asks = (sent.iter())
+                        .filter(|m| m["method"] == "DOM.getBoxModel")
+                        .filter(|m| m["params"]["backendNodeId"] == ADD)
+                        .count();
+                    node != ADD || asks > closes
+                }),
+                ..comparing(Some("QQQ Invesco QQQ"))
+            };
+            let (cdp, log) = rig(look).await;
+            let r = page(&cdp).compare(0, "QQQ", || true).await;
+            assert_eq!(r.is_ok(), added, "closes {closes} times: {r:?}");
+            let escapes = keys(&log).iter().filter(|(_, k)| k == "Escape").count();
+            assert!(escapes >= closes, "each closed menu escaped");
+        }
     }
 
     /// Legend replaces a search's first rows with the refined ones: the row clicked is one that stayed.
@@ -4456,7 +4506,7 @@ pub(crate) mod tests {
         .unwrap();
         let btn = node("button", ADD_WIDGETS, 99);
         let r = page(&cdp).press(&btn, std::slice::from_ref(&btn)).await;
-        assert_eq!(r, Err(Miss::NotThere("a box for the control")));
+        assert_eq!(r, Err(Miss::NotThere(NO_BOX)));
     }
 }
 

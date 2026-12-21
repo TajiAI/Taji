@@ -72,12 +72,9 @@ const DEPTH: usize = 1024;
 /// The rows kept of one carried series: a reload's deep snapshot is about 8,000.
 pub(crate) const DEEP_ROWS: usize = 8_000;
 
-/// How long a 1m history ask awaits the store.
-pub(crate) const HISTORY_WAIT: Duration = Duration::from_secs(15);
-
-/// How long a history ask at another interval awaits the store: its write, a reload (about 4 s) and the first row
-/// (2.1-5.6 s after it, RH7 X1).
-pub(crate) const INTERVAL_WAIT: Duration = Duration::from_secs(30);
+/// How long a history ask awaits the store: at 1m the charts' steps ahead of its own, 4 to 5 s each (measured live
+/// 2026-12-21); at another interval its write, a reload (about 4 s) and the first row (2.1-5.6 s after it, RH7 X1).
+pub(crate) const HISTORY_WAIT: Duration = Duration::from_secs(30);
 
 /// How long a history need stays held after its answer.
 pub(crate) const HISTORY_KEPT: Duration = Duration::from_secs(60);

@@ -2518,9 +2518,10 @@ mod tests {
             "robinhood_live_999000008",
         );
         broker.readback_pause = std::time::Duration::from_millis(300);
+        // Each admitted write's call, from before to after.
         let admitted = Arc::new(Mutex::new(Vec::new()));
         let writer = tokio::spawn({
-            let admitted = Arc::clone(&admitted);
+            let (admitted, session) = (Arc::clone(&admitted), Arc::clone(&session));
             async move {
                 while admitted.lock().expect("unpoisoned").len() < 20 {
                     let at = tokio::time::Instant::now();
@@ -2532,7 +2533,10 @@ mod tests {
                         .expect("one item"),
                     );
                     match session.background(add).await {
-                        Ok(_) => admitted.lock().expect("unpoisoned").push(at),
+                        Ok(_) => {
+                            let call = (at, tokio::time::Instant::now());
+                            admitted.lock().expect("unpoisoned").push(call);
+                        }
                         Err(Lane::Busy) => {}
                         Err(e) => panic!("{e:?}"),
                     }
@@ -2548,7 +2552,8 @@ mod tests {
             .place_impl(&aapl_limit(), thursday("10:00"))
             .await
             .expect("adopted off the read-back");
-        let quiet_until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        let ended = session.last_order_end().expect("a place ended");
+        let quiet_until = ended + std::time::Duration::from_secs(2);
         assert_eq!(placed.order_id, "ours");
         tokio::time::timeout(std::time::Duration::from_secs(10), writer)
             .await
@@ -2557,10 +2562,13 @@ mod tests {
         let admitted = admitted.lock().expect("unpoisoned").clone();
         let shut: Vec<_> = admitted
             .iter()
-            .filter(|at| (started..quiet_until).contains(at))
+            .filter(|(from, to)| *from >= started && *to < quiet_until)
             .collect();
         assert!(shut.is_empty(), "{} admitted while shut", shut.len());
-        assert!(admitted.iter().any(|at| *at >= quiet_until), "none waited");
+        assert!(
+            admitted.iter().any(|(_, to)| *to >= quiet_until),
+            "none waited"
+        );
         let tools: Vec<String> = calls(&server).await.into_iter().map(|(t, _)| t).collect();
         assert_eq!(
             tools.iter().filter(|t| *t == "add_to_watchlist").count(),

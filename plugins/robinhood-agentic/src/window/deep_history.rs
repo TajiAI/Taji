@@ -14,7 +14,7 @@ use tokio::sync::broadcast;
 use tokio::time::{Instant, sleep};
 
 use super::refusals;
-use super::stream::{INTERVAL_WAIT, WindowStream, locked};
+use super::stream::{HISTORY_WAIT, WindowStream, locked};
 use super::tests::{
     Chrome, LAYOUT, Legend, clicks, faked, keep_layout, md_add, md_open, md_row, poll, start,
     tajis, to_ready, window,
@@ -216,7 +216,7 @@ async fn reloads_are_counted_against_the_steer_cap() {
     }
     let at = Instant::now();
     let refused = refusal(asked(&r.rh, MES, "30m").await);
-    assert_eq!(at.elapsed(), INTERVAL_WAIT);
+    assert_eq!(at.elapsed(), HISTORY_WAIT);
     assert!(
         refused.starts_with("Robinhood Legend switched symbols 20 times in a minute, Taji's cap"),
         "{refused}"
@@ -345,7 +345,7 @@ async fn a_read_back_miss_is_drift_never_a_retry() {
         refusal(answer),
         "Robinhood Legend changed: Taji's chart 1 did not follow 1h: Legend lists it on 1m"
     );
-    assert!(at.elapsed() < INTERVAL_WAIT, "at the drift, not the bound");
+    assert!(at.elapsed() < HISTORY_WAIT, "at the drift, not the bound");
     sleep(Duration::from_secs(120)).await;
     let hours = (intervals(r.legend).into_iter())
         .filter(|i| *i == Interval::Hour)
@@ -374,7 +374,7 @@ async fn an_hour_never_loaded_is_refused_at_30_s() {
         refusal(answer),
         "Robinhood Legend's chart did not load /MES's 1h history in 30 s"
     );
-    assert_eq!(at.elapsed(), INTERVAL_WAIT);
+    assert_eq!(at.elapsed(), HISTORY_WAIT);
     assert!(r.shared.ready(), "{:?}", r.shared.down());
 }
 

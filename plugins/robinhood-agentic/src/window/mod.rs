@@ -2247,11 +2247,7 @@ async fn flow(
         // A chart's steer first, then its interval, then an asset insights ask, then the chain's.
         let Some((on, step)) = step else {
             let reading = stream.as_ref().and_then(|s| s.reading());
-            let due = (0..built.min(CHARTS)).find_map(|i| {
-                let (want, main) = (charts.wanted(i, reading)?, charts.main(i)?);
-                (Some(want) != intervals[i] && !legend::unsupported(&nodes, i))
-                    .then(|| (i, main.to_string(), want))
-            });
+            let due = charts.due(reading, &intervals, |i| !legend::unsupported(&nodes, i));
             let mcp = locked(&shared.legend).upgrade();
             if let (Some((i, main, want)), Some(mcp), None) = (due, mcp, blocked) {
                 let page = Reload {
