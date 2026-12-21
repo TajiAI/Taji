@@ -36934,7 +36934,7 @@
             "type": "array"
           },
           "path": {
-            "description": "Where it sits in the recipe: `layouts[0].pane[2]`, `….indicators[1]`,\n`tools.t`, `alerts[0]`, `watchlist.columns[1]`, `customs.<name>`,\n`playbooks.<id>`.",
+            "description": "Where it sits in the recipe: `layouts[0].pane[2]`, `….indicators[1]`,\n`….root.children[0]` (a `taji.view`'s node, of kind `pane`),\n`tools.t`, `alerts[0]`, `watchlist.columns[1]`, `customs.<name>`,\n`playbooks.<id>`.",
             "type": "string"
           },
           "sentence": {
