@@ -27,6 +27,19 @@ export function perOf(kept: Record<string, unknown>, place: string): number {
 /** `taji.dom` with `place`'s zoom at `per`, every other place's kept. */
 export const keptPer = (kept: Record<string, unknown>, place: string, per: number) => ({ ...kept, [place]: per });
 
+/** A wheel's travel not yet a whole row, and when it last turned (ms). */
+export type Rolled = { px: number; at: number };
+/** A wheel still for this long starts a new turn: a trackpad's own events come a frame apart. */
+const PAUSE_MS = 200;
+
+/** `deltaY` more travel at `at` ms: the whole `height` rows it moves, down positive, and the remainder kept for the
+ *  next turn, which a reversal or a pause drops. */
+export function rolled(was: Rolled, deltaY: number, at: number, height: number): Rolled & { rows: number } {
+  const kept = at - was.at > PAUSE_MS || was.px * deltaY < 0 ? 0 : was.px;
+  const rows = Math.trunc((kept + deltaY) / height);
+  return { px: kept + deltaY - rows * height, at, rows };
+}
+
 /** The price `k` ticks above zero, as `snap` keys it. */
 const priceAt = (k: number, tick: number) => snap(k * tick, tick);
 

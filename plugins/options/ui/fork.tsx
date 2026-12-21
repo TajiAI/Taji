@@ -21,6 +21,7 @@ import "./surface.css";
 const ID = "__ID__";
 const UNDERLYING = `plugin.${ID}.underlying`;
 const MODE = `plugin.${ID}.mode`;
+const LABEL = (act: "Buy" | "Sell", occ: string, px: number) => `${act} ${occ} at ${price(px)}: stage in your ticket`;
 const NONE = new Map<string, "Buy" | "Sell">();
 const MODES = [
   { id: "chain", name: "Chain" },
@@ -61,7 +62,7 @@ function Chain({ item, onPick }: { item: string; onPick: (item: string) => void 
       view={view}
       staged={NONE}
       held={null}
-      label={(act, occ, px) => `${act} ${occ} at ${price(px)}: stage in your ticket`}
+      label={LABEL}
       onQuote={(occ, side) => void quoted(occ, side)}
       onSearch={() => void pickSymbol().then((picked) => picked && onPick(picked))}
       stats={

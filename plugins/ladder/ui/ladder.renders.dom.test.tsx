@@ -1,5 +1,8 @@
-// What a print costs the ladder: never a rescan of the chart's history, and a render of only the rungs it changed.
+// What a print or a book costs the ladder: never a rescan of the chart's history, and a render of only the rungs it changed;
+// and what a wheel moves.
 import { afterAll, afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { registerDom, until } from "@taji/kit/test/dom";
 import { mockModule } from "@taji/kit/test/mockModule";
@@ -91,4 +94,39 @@ test("a print renders only the rungs it moved, and the new one draws the last at
   await prints("100.04", 1);
   expect(lastRow()?.dataset.price).toBe("100.04");
   expect(seen.edges).toBe(4);
+});
+
+/** A book of bids at `sizes` from 100.03 down, a cent apart. */
+const book = (sizes: string[]) =>
+  live().frame({ type: "rows", id: streamId("depth"), history: false }, ROW_ARROWS["get/depth"]({ rows: sizes.map((size, level) => ({ symbol: "BTC/USD", side: "bid", level, price: (100.03 - level * 0.01).toFixed(2), size, step: "0.01" })) }));
+const region = () => document.querySelector<HTMLElement>('[data-eid="ladder.rows"]')!;
+const run = (price: string) => document.querySelector<HTMLElement>(`[data-eid="ladder.bid"][data-price="${price}"] .dm-run`)!;
+
+test("a new largest size renders only its own rung: every bar's scale is one variable on the rows", async () => {
+  await mounted();
+  await act(async () => book(["5", "7", "9"]));
+  seen.edges = 0;
+  await act(async () => book(["5", "7", "90"]));
+  expect(seen.edges).toBe(2);
+  expect([region().style.getPropertyValue("--peak"), run("100.03").style.getPropertyValue("--n"), run("100.01").style.getPropertyValue("--n")]).toEqual(["90", "5", "90"]);
+});
+
+test("a bar moves by transform, with no ease a busy book would never let settle", () => {
+  const css = readFileSync(join(import.meta.dir, "ladder.css"), "utf8");
+  expect(css).toMatch(/\.dm-cell\.bid \.dm-run\{[^}]*translate:var\(--cut\)/);
+  expect(css).not.toMatch(/\.dm-(?:bar|run)[^{]*\{[^}]*transition/);
+});
+
+test("24 wheel turns of 1 px move the rows by one, and one of 120 px by five", async () => {
+  await mounted();
+  const top = () => document.querySelector<HTMLElement>('[data-eid="ladder.row"]')!.dataset.price;
+  const turn = (deltaY: number) => void region().dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true }));
+  expect(top()).toBe("100.12");
+  for (let i = 0; i < 24; i++) await act(async () => turn(1));
+  expect(top()).toBe("100.11");
+  await act(async () => turn(120));
+  expect(top()).toBe("100.06");
+  // Two turns before one render both count.
+  await act(async () => (turn(-24), turn(-24)));
+  expect(top()).toBe("100.08");
 });

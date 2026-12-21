@@ -5,7 +5,7 @@
 // Strike | Puts Bid Ask (on its side OI, Delta and IV beside), opened at the spot, under a head that stays: the underlying,
 // the expiry, the draft's line and Review, which opens the same ticket in the kit `PhoneSheet`. Only the rows scroll under the
 // head (a row under a sticky head would still be a target beside the head's); the pane scrolls the mode chips away.
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useCompact } from "@taji/kit/shell/compact";
 import { refusalLine } from "@taji/kit/trade/refusal";
 import type { DraftNode, SpreadLeg } from "@taji/kit/trade/ticket";
@@ -15,25 +15,79 @@ import { legTicketDrawn, useBookAccount } from "@taji/plugin/window";
 import { INDICATIVE } from "@taji/kit/options/surface";
 import Act from "@taji/kit/ui/Act";
 import DelayedChip from "@taji/kit/ui/DelayedChip";
-import { ChainTable, keyOf, useChainView } from "./chain";
+import { ChainTable, itmOf, keyOf, useChainView } from "./chain";
 import { byStrike, clicked, clickVerb, draftLegs, legLine, legsPost, structureName } from "./draft";
 import LegTicket from "./LegTicket";
 import { occOf, signedNet } from "./legs";
-import { count, DASH, greek, lines, liveOver, pct, price, shortDate, spotIndex, strikeText, type Figures, type Line } from "./model";
+import { count, DASH, greek, lines, pct, price, shortDate, spotIndex, strikeText, type Figures, type Line } from "./model";
 import { searchUnderlying, Underlying } from "./parts";
 import Stats from "./Stats";
+
+type Side = SpreadLeg["side"];
+const quoteLabel = (side: Side, occ: string, px: number) => `${side} ${occ} at ${price(px)}`;
+
+/** One strike on the phone, `land` on its side: memoised as the table's row is (`chain.tsx` `StrikeRow`). */
+const PhoneRow = memo(function PhoneRow({ strike, call, put, itm, callAct, putAct, land, loading, onQuote }: Line & { itm: "call" | "put" | undefined; callAct: Side | undefined; putAct: Side | undefined; land: boolean; loading: boolean; onQuote: (occ: string, side: Side) => void }) {
+  const more = (f: Figures | null, side: "call" | "put") => {
+    const cells = [count(f?.oi ?? null), greek(f?.delta ?? null), pct(f?.iv ?? null)].map((text, i) => (
+      <span key={i} className={`oxp-x num${itm === side ? " itm" : ""}`}>
+        {f ? text : DASH}
+      </span>
+    ));
+    return side === "call" ? cells : cells.reverse();
+  };
+  const cell = (f: Figures | null, side: "call" | "put", q: "bid" | "ask") => {
+    const px = f?.[q] ?? null;
+    const act: Side = q === "bid" ? "Sell" : "Buy";
+    const on = (side === "call" ? callAct : putAct) === act;
+    const shaded = itm === side ? " itm" : "";
+    return f === null || px === null ? (
+      <span className={`oxp-q oxp-none${shaded}`} data-eid={`options.cell.${side}.${q}`}>
+        {DASH}
+      </span>
+    ) : (
+      <button
+        type="button"
+        className={`oxp-q num${shaded}`}
+        data-eid={`options.${q}`}
+        data-occ={f.occ}
+        data-leg={on ? act : undefined}
+        aria-pressed={on}
+        // The visible price, then its side's tag, lead the name.
+        aria-label={`${price(px)} ${act} ${f.occ}`}
+        data-tip={loading ? STAGE_LOADING : undefined}
+        disabled={loading}
+        onClick={() => onQuote(f.occ, act)}
+      >
+        {price(px)}
+        {on && <small> {act}</small>}
+      </button>
+    );
+  };
+  return (
+    <div className="oxp-cr" data-eid="options.row" data-strike={String(strike)}>
+      {land && more(call, "call")}
+      {cell(call, "call", "bid")}
+      {cell(call, "call", "ask")}
+      <b className="oxp-k num">{strikeText(strike)}</b>
+      {cell(put, "put", "bid")}
+      {cell(put, "put", "ask")}
+      {land && more(put, "put")}
+    </div>
+  );
+});
 
 export default function ChainMode({ underlying: item, onUnderlying }: { underlying: string; onUnderlying: (item: string) => void }) {
   const compact = useCompact();
   const [picked, setPicked] = useState<string | null>(null);
   const view = useChainView(item, compact === null ? undefined : picked);
-  const { underlying, listing, expiries, readOf, live, spot, rowOf, day, indicative, delay } = view;
+  const { underlying, listing, expiries, readOf, ticksOf, spot, rowOf, day, indicative, delay } = view;
 
   const rule = useBookAccount();
   const stage = useStage();
   const draft = useNode<DraftNode | null>(rule ? `trading/${rule.id}/draft` : null).data;
-  const legs = draftLegs(draft);
-  const staged = new Map(legs.map((leg) => [occOf(leg), leg.side]));
+  const legs = useMemo(() => draftLegs(draft), [draft]);
+  const staged = useMemo(() => new Map(legs.map((leg) => [occOf(leg), leg.side])), [legs]);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
   const legTicket = Boolean(rule && stage && draft && legs.length > 0);
@@ -58,6 +112,16 @@ export default function ChainMode({ underlying: item, onUnderlying }: { underlyi
     setBusy(false);
     if (answer.status !== 200) setSaid(refusalLine(answer.status, answer.body));
   };
+
+  // The latest pick, read when a quote is pressed: a memoised row is handed the same function every render.
+  const picking = useRef(pick);
+  picking.current = pick;
+  const quoted = useCallback((occ: string, side: Side) => void picking.current(occ, side), []);
+  // The phone's one expiry, its rows kept while no contract of it moves.
+  const read = compact === null || day === null ? undefined : readOf.get(day);
+  const body = read?.data;
+  const ticks = body?.rows[0] && ticksOf.get(body.rows[0].expiry);
+  const drawn = useMemo(() => (body ? lines(body.rows, ticks) : []), [body, ticks]);
 
   // The phone's chain opens with the pane's chips scrolled away and its rows on the spot, once per expiry shown, centred
   // in their scroller.
@@ -90,9 +154,6 @@ export default function ChainMode({ underlying: item, onUnderlying }: { underlyi
     />
   );
   if (compact !== null) {
-    const read = day === null ? undefined : readOf.get(day);
-    const body = read?.data;
-    const drawn = body ? lines(liveOver(body.rows, live)) : [];
     const at = spotIndex(drawn, spot);
     const land = compact === "landscape";
     // The draft's line: the structure, its legs and the kernel's net (a lone contract's limit, a buy's a debit).
@@ -101,56 +162,6 @@ export default function ChainMode({ underlying: item, onUnderlying }: { underlyi
     const line = legTicket
       ? [structureName(byStrike(legs), draft!.net), `${legs.length} leg${legs.length > 1 ? "s" : ""}`, net === null || Number.isNaN(net) ? null : `${price(Math.abs(net))} ${net < 0 ? "credit" : "debit"}`].filter(Boolean)
       : null;
-    const more = (f: Figures | null, side: "call" | "put", itm: boolean) => {
-      const cells = [count(f?.oi ?? null), greek(f?.delta ?? null), pct(f?.iv ?? null)].map((text, i) => (
-        <span key={i} className={`oxp-x num${itm ? " itm" : ""}`}>
-          {f ? text : DASH}
-        </span>
-      ));
-      return side === "call" ? cells : cells.reverse();
-    };
-    const cell = (f: Figures | null, side: "call" | "put", q: "bid" | "ask", itm: boolean) => {
-      const px = f?.[q] ?? null;
-      const act: SpreadLeg["side"] = q === "bid" ? "Sell" : "Buy";
-      const on = f !== null && staged.get(f.occ) === act;
-      return f === null || px === null ? (
-        <span key={`${side}.${q}`} className={`oxp-q oxp-none${itm ? " itm" : ""}`} data-eid={`options.cell.${side}.${q}`}>
-          {DASH}
-        </span>
-      ) : (
-        <button
-          key={`${side}.${q}`}
-          type="button"
-          className={`oxp-q num${itm ? " itm" : ""}`}
-          data-eid={`options.${q}`}
-          data-occ={f.occ}
-          data-leg={on ? act : undefined}
-          aria-pressed={on}
-          // The visible price, then its side's tag, lead the name.
-          aria-label={`${price(px)} ${act} ${f.occ}`}
-          data-tip={stage === null ? STAGE_LOADING : undefined}
-          disabled={stage === null}
-          onClick={() => void pick(f.occ, act)}
-        >
-          {price(px)}
-          {on && <small> {act}</small>}
-        </button>
-      );
-    };
-    const phoneRow = (one: Line) => {
-      const [call, put] = spot === null ? [false, false] : [one.strike < spot, one.strike > spot];
-      return (
-        <div key={one.strike} className="oxp-cr" data-eid="options.row" data-strike={String(one.strike)}>
-          {land && more(one.call, "call", call)}
-          {cell(one.call, "call", "bid", call)}
-          {cell(one.call, "call", "ask", call)}
-          <b className="oxp-k num">{strikeText(one.strike)}</b>
-          {cell(one.put, "put", "bid", put)}
-          {cell(one.put, "put", "ask", put)}
-          {land && more(one.put, "put", put)}
-        </div>
-      );
-    };
     const phoneSpot = (key: string) => (
       <div key={key} className="oxp-spot" data-eid="options.spot">
         <span>
@@ -241,7 +252,19 @@ export default function ChainMode({ underlying: item, onUnderlying }: { underlyi
             <p className="ox-said">No strikes listed</p>
           ) : (
             <div className="oxp-rows">
-              {drawn.map((one, i) => [i === at && phoneSpot(`spot-${one.strike}`), phoneRow(one)])}
+              {drawn.map((one, i) => [
+                i === at && phoneSpot(`spot-${one.strike}`),
+                <PhoneRow
+                  key={one.strike}
+                  {...one}
+                  itm={itmOf(one.strike, spot)}
+                  callAct={one.call ? staged.get(one.call.occ) : undefined}
+                  putAct={one.put ? staged.get(one.put.occ) : undefined}
+                  land={land}
+                  loading={stage === null}
+                  onQuote={quoted}
+                />,
+              ])}
               {at === drawn.length && phoneSpot("spot-end")}
             </div>
           )}
@@ -257,8 +280,8 @@ export default function ChainMode({ underlying: item, onUnderlying }: { underlyi
         view={view}
         staged={staged}
         held={stage === null ? STAGE_LOADING : null}
-        label={(side, occ, px) => `${side} ${occ} at ${price(px)}`}
-        onQuote={(occ, side) => void pick(occ, side)}
+        label={quoteLabel}
+        onQuote={quoted}
         onSearch={() => searchUnderlying(onUnderlying)}
         stats={<Stats underlying={item} />}
       >

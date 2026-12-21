@@ -3,11 +3,12 @@
 // Size around Strike, Short / Long and a size per contract), Apply posting the whole leg set once; `adjust-dialog`
 // (Set prices sets the draft's net, Scale its combos, Shift its strikes along the listed ones). Each closes on Cancel
 // or ✕ unsent; nothing here posts but the Apply its parent hands it.
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { ChevronRight, Dialog, Dropdown, Float, spell, Table, Tabs, Trash2, X, type SpreadLeg } from "@taji/plugin/kit";
 import { occOf, optionItem, optionOf, priceOf, shiftedLeg, sized, sizesOf, type Option, type PayoffAnswer, type WhatIf } from "./legs";
-import type { ChainBody, ChainRow } from "@taji/plugin";
-import { greek as greekText, MONTHS, price, strikeText } from "./model";
+import { Refused, refusalLine, useChain, type ChainRow, type Expiry } from "@taji/plugin";
+import { keyOf } from "./chain";
+import { everyStrike, greek as greekText, MONTHS, price, shortDate, strikeText } from "./model";
 import "./strategy.css";
 
 function Shell({ eid, heading, className, onClose, children, foot }: { eid: string; heading: string; className: string; onClose: () => void; children: ReactNode; foot?: ReactNode }) {
@@ -88,19 +89,23 @@ type Held = { option: Option; side: "Buy" | "Sell"; size: number };
 const FULL = "A spread is 1 to 4 option legs";
 const occ = (o: Option) => spell({ Option: o });
 
-/** Add position: the leg set edited in place, Apply posting it once. A spread holds 1 to 4 legs (the kernel's). */
-export function AddPosition({ body, legs, qty, why, onApply, onClose }: { body: ChainBody | null; legs: SpreadLeg[]; qty: number; why: string | null; onApply: (legs: SpreadLeg[], qty: number) => void; onClose: () => void }) {
+/** Add position: the leg set edited in place over one expiry's strikes at a time, Apply posting it once. A spread holds 1
+ *  to 4 legs (the kernel's). */
+export function AddPosition({ item, expiries, spot, legs, qty, why, onApply, onClose }: { item: string; expiries: Expiry[]; spot: number | null; legs: SpreadLeg[]; qty: number; why: string | null; onApply: (legs: SpreadLeg[], qty: number) => void; onClose: () => void }) {
   const sizes = sizesOf(legs, qty);
   const [held, setHeld] = useState<Held[]>(() => legs.flatMap((leg, i) => (optionOf(leg) ? [{ option: optionOf(leg)!, side: leg.side, size: sizes[i]! }] : [])));
-  const expiries = body?.expiries ?? [];
-  const [expiry, setExpiry] = useState(() => (legs[0] && optionOf(legs[0])?.expiry) || expiries[0]?.expiry || "");
+  const [picked, setPicked] = useState<Pick<Expiry, "expiry" | "root"> | null>(() => legs.map(optionOf).find((o) => o !== null) ?? null);
   const [page, setPage] = useState(0);
-  // The chain may land after the dialog opens: its first expiry until one is picked.
-  const day = expiry || (expiries[0]?.expiry ?? "");
-  const rows = body?.rows ?? [];
-  const strikes = [...new Set(rows.filter((r) => r.expiry === day).map((r) => Number(r.strike)))].sort((a, b) => a - b);
-  const spot = body?.spot ?? null;
-  const rowOf = (strike: number, right: "Call" | "Put") => rows.find((r) => r.expiry === day && Number(r.strike) === strike && r.right === (right === "Call" ? "call" : "put"));
+  // The listing may land after the dialog opens: its first expiry until one is picked.
+  const day: Pick<Expiry, "expiry" | "root"> | null = picked ?? expiries[0] ?? null;
+  const read = useChain(day && item, day ? everyStrike(day) : undefined);
+  const rows = read.data?.rows;
+  /** Each strike's call and put, ascending. */
+  const strikes = useMemo(() => {
+    const by = new Map<number, { call?: ChainRow; put?: ChainRow }>();
+    for (const row of rows ?? []) by.set(Number(row.strike), { ...by.get(Number(row.strike)), [row.right]: row });
+    return [...by].sort(([a], [b]) => a - b);
+  }, [rows]);
   const at = (o: Option) => held.findIndex((h) => occ(h.option) === occ(o));
   const set = (o: Option, side: "Buy" | "Sell" | null, size?: number) =>
     setHeld((was) => {
@@ -121,12 +126,11 @@ export function AddPosition({ body, legs, qty, why, onApply, onClose }: { body: 
     else out.push({ month, dates: [e] });
     return out;
   }, []);
-  const count = (e: string) => held.filter((h) => h.option.expiry === e).length;
+  const count = (e: Expiry) => held.filter((h) => keyOf(h.option) === keyOf(e)).length;
 
-  const side = (strike: number, right: "Call" | "Put") => {
-    const row = rowOf(strike, right);
+  const side = (row: ChainRow | undefined, right: "Call" | "Put") => {
     if (!row) return <div className="ob-add-size" />;
-    const o: Option = { root: row.root, expiry: day, strike: row.strike, right };
+    const o: Option = { root: row.root, expiry: row.expiry, strike: row.strike, right };
     const i = at(o);
     const h = i === -1 ? null : held[i]!;
     return (
@@ -147,7 +151,7 @@ export function AddPosition({ body, legs, qty, why, onApply, onClose }: { body: 
     );
   };
   const fig = (row: ChainRow | undefined, key: "delta" | "theo") => (row?.[key] === undefined ? "—" : key === "delta" ? greekText(Number(row.delta)) : price(Number(row.theo)));
-  const atSpot = spot === null ? -1 : strikes.findIndex((k) => k >= spot);
+  const atSpot = spot === null ? -1 : strikes.findIndex(([k]) => k >= spot);
 
   return (
     <Shell
@@ -170,9 +174,9 @@ export function AddPosition({ body, legs, qty, why, onApply, onClose }: { body: 
             <span className="ob-month-t">{month}</span>
             <div className="ob-days">
               {dates.map((e) => (
-                <button key={e.expiry} type="button" className="ob-day" aria-pressed={e.expiry === day} data-expiry={e.expiry} onClick={() => setExpiry(e.expiry)}>
+                <button key={keyOf(e)} type="button" className="ob-day" aria-pressed={day !== null && keyOf(e) === keyOf(day)} data-expiry={e.expiry} onClick={() => setPicked(e)}>
                   {Number(e.expiry.slice(8, 10))}
-                  {count(e.expiry) > 0 && <i className="ob-badge">{count(e.expiry)}</i>}
+                  {count(e) > 0 && <i className="ob-badge">{count(e)}</i>}
                 </button>
               ))}
             </div>
@@ -198,8 +202,12 @@ export function AddPosition({ body, legs, qty, why, onApply, onClose }: { body: 
           <span>Theo price</span>
           <span>Delta</span>
         </div>
-        {strikes.map((k, i) => {
-          const [call, put] = [rowOf(k, "Call"), rowOf(k, "Put")];
+        {day !== null && !rows && (
+          <p className="ox-said" data-eid="edit-option-positions-dialog.reading">
+            {read.error ? (read.error instanceof Refused ? refusalLine(read.error.status, read.refusal) : read.error.message) : `Loading ${shortDate(day.expiry)} strikes`}
+          </p>
+        )}
+        {strikes.map(([k, { call, put }], i) => {
           return (
             <div key={k}>
               {i === atSpot && (
@@ -210,9 +218,9 @@ export function AddPosition({ body, legs, qty, why, onApply, onClose }: { body: 
               <div className="ob-add-row" data-strike={String(k)}>
                 <span className={spot !== null && k < spot ? "itm" : undefined}>{fig(call, "delta")}</span>
                 <span className={spot !== null && k < spot ? "itm" : undefined}>{fig(call, "theo")}</span>
-                {side(k, "Call")}
+                {side(call, "Call")}
                 <span className="ob-add-k">{strikeText(k)}</span>
-                {side(k, "Put")}
+                {side(put, "Put")}
                 <span className={spot !== null && k > spot ? "itm" : undefined}>{fig(put, "theo")}</span>
                 <span className={spot !== null && k > spot ? "itm" : undefined}>{fig(put, "delta")}</span>
               </div>

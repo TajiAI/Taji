@@ -5,11 +5,14 @@
 // lit, the spot a pill between the strikes around it. A quote's click is its container's (`onQuote`). Each shown
 // expiry's `chains` stream, asked the strikes drawn once the read has rows, moves its contracts' cells in place over the
 // read's snapshot, which shows alone while the stream is refused or lapsed (the head names a lapse); the head states when
-// the stalest read expiry stood, advancing with the newest streamed frame, and Refresh reads every one again.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
+// the stalest read expiry stood, advancing with the newest streamed frame, and Refresh reads every one again. The spot,
+// its pill and the shading follow the underlying's own quote stream. An expiry and a strike's row are memoised: a frame
+// renders only the rows whose contracts it moved.
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import {
   asOfIn,
   ChevronDown,
+  decimalNumber,
   DelayedChip,
   IconAct,
   INDICATIVE,
@@ -24,6 +27,7 @@ import {
   useChain,
   useChainEach,
   useDisplayTz,
+  useQuotes,
   useScrollRegion,
   useTicksEach,
   type ChainRow,
@@ -34,7 +38,7 @@ import { COLUMNS, DASH, dollars, FIRST_READ, lines, LISTING, liveOver, pct, pric
 type ChainRead = ReturnType<typeof useChain>;
 type Act = "Buy" | "Sell";
 
-export const keyOf = (e: Expiry) => `${e.expiry} ${e.root}`;
+export const keyOf = (e: Pick<Expiry, "expiry" | "root">) => `${e.expiry} ${e.root}`;
 const SIDES = { call: "Calls", put: "Puts" };
 const SIDE_W = COLUMNS.reduce((sum, one) => sum + one.width, 0);
 
@@ -43,15 +47,15 @@ export type ChainView = {
   underlying: string;
   listing: ChainRead;
   expiries: Expiry[];
-  reads: ChainRead[];
   readOf: Map<string, ChainRead>;
   opened: Set<string>;
   toggle(e: Expiry): void;
   day: string | null;
-  live: Map<string, ChainRow>;
+  /** Each streamed date's rows, one array until a frame moves one of them. */
+  ticksOf: Map<string, ChainRow[]>;
   lapsed: string | null;
+  /** The underlying's streamed last, else the chain's own. */
   spot: number | null;
-  rows: ChainRow[];
   rowOf(occ: string): ChainRow | undefined;
   asOf: number | null;
   indicative: boolean;
@@ -96,20 +100,25 @@ export function useChainView(item: string, day?: string | null): ChainView {
   }
   const streamed = [...bounds].map(([expiry, [strike_min, strike_max]]) => ({ expiry, strike_min, strike_max }));
   const ticks = useTicksEach("chains", item, streamed);
-  const live = new Map(ticks.flatMap((one) => one.rows as ChainRow[]).map((row) => [row.contract, row]));
+  const ticksOf = new Map(streamed.map(({ expiry }, i) => [expiry, ticks[i]!.rows as ChainRow[]]));
   const lapsed = ticks.find((one) => one.lapsed !== null)?.lapsed ?? null;
 
-  // The listing's spot, else an expiry read's (a listing without one: Schwab, IBKR, Yahoo).
-  const spot = listing.data?.spot ?? reads.find((read) => read.data?.spot != null)?.data?.spot ?? null;
-  const rows = reads.flatMap((read) => liveOver(read.data?.rows ?? [], live));
-  const rowOf = (occ: string) => rows.find((row) => row.contract === occ);
+  const rowOf = (occ: string) => {
+    const row = reads.flatMap((read) => read.data?.rows ?? []).find((one) => one.contract === occ);
+    return row && liveOver(row, ticksOf.get(row.expiry)?.find((one) => one.contract === occ));
+  };
   const snapshots = reads.flatMap((read) => (read.data?.snapshot == null ? [] : [read.data.snapshot]));
   // The stalest read stood at `snapshots`' least; a streamed cell is newer, so the head advances with the newest frame.
   const asOf = snapshots.length === 0 ? null : Math.max(Math.min(...snapshots), ...ticks.flatMap((one) => (one.at === undefined ? [] : [one.at])));
   const indicative = reads.some((read) => read.data?.feed === "indicative") || listing.data?.feed === "indicative";
   const late = [...reads.map((read) => read.data), listing.data].find((body) => body?.feed === "delayed");
   const delay = late ? { provider: late.provider ?? null, delay_s: late.delay_s ?? null } : null;
-  return { item, underlying, listing, expiries, reads, readOf, opened, toggle, day: shown, live, lapsed, spot, rows, rowOf, asOf, indicative, delay };
+  // No frame moves the chain's own spot: the listing's, else an expiry read's (a listing without one: Schwab, IBKR, Yahoo).
+  const stated = listing.data?.spot ?? reads.find((one) => one.data?.spot != null)?.data?.spot ?? null;
+  const quote = useQuotes(item === "" ? [] : [item])[0];
+  // A delayed quote is older than a live chain's own spot.
+  const spot = (quote?.delayed && delay === null ? null : decimalNumber(quote?.last)) ?? stated;
+  return { item, underlying, listing, expiries, readOf, opened, toggle, day: shown, ticksOf, lapsed, spot, rowOf, asOf, indicative, delay };
 }
 
 /** The underlying's button: its logo, its symbol and the chevrons of a select. */
@@ -135,8 +144,157 @@ export function Side({ side, label, take, order, children }: { side: "call" | "p
   );
 }
 
-/** The wide chain over `view`: `staged` lights a contract's side, `held` non-null disables every quote with it as their
- *  tip, `label` names a quote's act, `stats` stand under the head and `children` follow the table. */
+type Quoting = {
+  /** Non-null disables every quote, as their tip. */
+  held: string | null;
+  /** Names a quote's act. Module-scope, as every row reads it. */
+  label(side: Act, occ: string, px: number): string;
+  onQuote(occ: string, side: Act): void;
+};
+type Taking = { take(node: HTMLDivElement | null): void };
+
+/** The side in the money at `strike`, none with no spot. */
+export const itmOf = (strike: number, spot: number | null) => (spot === null ? undefined : strike < spot ? "call" : strike > spot ? "put" : undefined);
+
+/** One side's columns, or a dash each where the strike lists no contract. */
+function SideCells({ f, side, take }: { f: Figures | null; side: "call" | "put" } & Taking) {
+  return (
+    <div className={`ox-sx ${side}`} ref={take}>
+      <div className="ox-cols" style={{ width: SIDE_W }}>
+        {COLUMNS.map((one) => (
+          <span key={one.id} className="ox-c" style={{ width: one.width }} data-eid={`options.cell.${side}.${one.id}`}>
+            {f ? one.text(f) : DASH}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** One strike's row: rendered again only when its own contracts, its shading or its staged side move, so every prop is a
+ *  value or keeps its identity (`lines`). */
+const StrikeRow = memo(function StrikeRow({ strike, call, put, itm, callAct, putAct, held, label, onQuote, take }: Line & { itm: "call" | "put" | undefined; callAct: Act | undefined; putAct: Act | undefined } & Quoting & Taking) {
+  const quote = (f: Figures | null, side: "call" | "put", q: "bid" | "ask") => {
+    const px = f?.[q] ?? null;
+    const act: Act = q === "bid" ? "Sell" : "Buy";
+    return (
+      <div className={`ox-q ${side} ${q}`} data-eid={`options.cell.${side}.${q}`}>
+        {f === null || px === null ? (
+          <span className="ox-none">{DASH}</span>
+        ) : (
+          <button
+            type="button"
+            className={`ox-qb ${q}`}
+            data-eid={`options.${q}`}
+            data-occ={f.occ}
+            aria-pressed={(side === "call" ? callAct : putAct) === act}
+            aria-label={label(act, f.occ, px)}
+            data-tip={held ?? undefined}
+            disabled={held !== null}
+            onClick={() => onQuote(f.occ, act)}
+          >
+            {dollars(px)}
+          </button>
+        )}
+      </div>
+    );
+  };
+  return (
+    <div className="ox-row" data-eid="options.row" data-strike={String(strike)} data-itm={itm} data-lit={[callAct && "call", putAct && "put"].filter(Boolean).join(" ") || undefined}>
+      <SideCells f={call} side="call" take={take} />
+      <div className="ox-mid">
+        {quote(call, "call", "bid")}
+        {quote(call, "call", "ask")}
+        <span className="ox-k">{strikeText(strike)}</span>
+        {quote(put, "put", "bid")}
+        {quote(put, "put", "ask")}
+      </div>
+      <SideCells f={put} side="put" take={take} />
+    </div>
+  );
+});
+
+/** One expiry: its head, and its strikes while open. Rendered again only when what it shows moves: a closed one is given no
+ *  spot and no ticks. */
+const ExpiryGroup = memo(function ExpiryGroup({
+  e,
+  underlying,
+  body,
+  error,
+  refusal,
+  shown,
+  ticks,
+  spot,
+  staged,
+  onToggle,
+  ...quoting
+}: {
+  e: Expiry;
+  underlying: string;
+  body: ChainRead["data"];
+  error: Error | null;
+  refusal: unknown;
+  shown: boolean;
+  ticks: ChainRow[] | undefined;
+  spot: number | null;
+  staged: ReadonlyMap<string, Act>;
+  onToggle(e: Expiry): void;
+} & Quoting &
+  Taking) {
+  const drawn = useMemo(() => (shown && body ? lines(body.rows, ticks) : []), [shown, body, ticks]);
+  const at = spotIndex(drawn, spot);
+  // The kernel's at-the-money call states the move.
+  const atm = Number(body?.expiries.find((one) => one.expiry === e.expiry && one.root === e.root)?.atm_strike);
+  const call = body?.rows.find((one) => one.right === "call" && Number(one.strike) === atm);
+  const move = decimalNumber((ticks?.find((one) => one.contract === call?.contract) ?? call)?.std_dev ?? call?.std_dev);
+  const pill = (key: string) => (
+    <div key={key} className="ox-spot" data-eid="options.spot">
+      <span className="ox-pill num">{price(spot)}</span>
+    </div>
+  );
+  return (
+    <div className="ox-group" data-eid="options.expiry" data-expiry={e.expiry} data-root={e.root}>
+      <button type="button" className="ox-exp" aria-expanded={shown} onClick={() => onToggle(e)}>
+        <ChevronDown size={16} strokeWidth={1.75} className={shown ? undefined : "shut"} aria-hidden />
+        <span className="ox-dte">{e.dte}D</span>
+        <span>{weekday(e.expiry)}</span>
+        <span>{shortDate(e.expiry)}</span>
+        {e.root !== underlying && <span className="ox-dim">{e.root}</span>}
+        {move !== null && <span className="ox-dim" data-tip="The move implied by expiry, one standard deviation">{pct(move)}</span>}
+      </button>
+      {shown &&
+        (error ? (
+          <p className="ox-said" data-eid="options.expiry.refused">
+            {error instanceof Refused ? refusalLine(error.status, refusal) : error.message}
+          </p>
+        ) : !body ? (
+          <p className="ox-said" data-eid="options.expiry.loading">
+            Loading {shortDate(e.expiry)} strikes
+          </p>
+        ) : drawn.length === 0 ? (
+          <p className="ox-said">No strikes listed</p>
+        ) : (
+          <div className="ox-rows">
+            {drawn.map((line, i) => [
+              i === at && pill(`spot-${line.strike}`),
+              <StrikeRow
+                key={line.strike}
+                {...line}
+                {...quoting}
+                itm={itmOf(line.strike, spot)}
+                callAct={line.call ? staged.get(line.call.occ) : undefined}
+                putAct={line.put ? staged.get(line.put.occ) : undefined}
+              />,
+            ])}
+            {at === drawn.length && pill("spot-end")}
+          </div>
+        ))}
+    </div>
+  );
+});
+
+/** The wide chain over `view`: `staged` lights a contract's side, `stats` stand under the head and `children` follow the
+ *  table. */
 export function ChainTable({
   view,
   staged,
@@ -149,20 +307,22 @@ export function ChainTable({
 }: {
   view: ChainView;
   staged: ReadonlyMap<string, Act>;
-  held: string | null;
-  label(side: Act, occ: string, px: number): string;
-  onQuote(occ: string, side: Act): void;
   onSearch(): void;
   stats: ReactNode;
   children?: ReactNode;
-}): ReactElement {
-  const { item, underlying, listing, expiries, readOf, opened, toggle, live, lapsed, spot, asOf, indicative, delay } = view;
+} & Quoting): ReactElement {
+  const { item, underlying, listing, expiries, readOf, opened, toggle, ticksOf, lapsed, spot, asOf, indicative, delay } = view;
   const zone = useDisplayTz();
   // Every side scrolls with the one scrolled (a shared scrollLeft); a side drawn later takes the offset as it mounts. Only
   // the header's two sides are keyboard stops, so a horizontal swipe over a row scrolls the header's.
   /** Mounted while the listing shows. */
   const [table, setTable] = useState<HTMLDivElement | null>(null);
   const x = useRef(0);
+  // The latest acts, read when one is pressed: a memoised row is handed the same function every render.
+  const acts = useRef({ onQuote, toggle });
+  acts.current = { onQuote, toggle };
+  const quoted = useCallback((occ: string, side: Act) => acts.current.onQuote(occ, side), []);
+  const toggled = useCallback((e: Expiry) => acts.current.toggle(e), []);
   const take = useCallback((one: HTMLDivElement | null) => void (one && x.current && (one.scrollLeft = x.current)), []);
   useLayoutEffect(() => {
     const el = table;
@@ -207,103 +367,28 @@ export function ChainTable({
     if (under > 0) table!.scrollTop -= under;
   });
 
-  const quote = (f: Figures | null, side: "call" | "put", q: "bid" | "ask") => {
-    const px = f?.[q] ?? null;
-    const act: Act = q === "bid" ? "Sell" : "Buy";
-    const on = f !== null && staged.get(f.occ) === act;
-    return (
-      <div className={`ox-q ${side} ${q}`} data-eid={`options.cell.${side}.${q}`}>
-        {f === null || px === null ? (
-          <span className="ox-none">{DASH}</span>
-        ) : (
-          <button
-            type="button"
-            className={`ox-qb ${q}`}
-            data-eid={`options.${q}`}
-            data-occ={f.occ}
-            aria-pressed={on}
-            aria-label={label(act, f.occ, px)}
-            data-tip={held ?? undefined}
-            disabled={held !== null}
-            onClick={() => onQuote(f.occ, act)}
-          >
-            {dollars(px)}
-          </button>
-        )}
-      </div>
-    );
-  };
-  const sideCells = (f: Figures | null, side: "call" | "put") => (
-    <div className={`ox-sx ${side}`} ref={take}>
-      <div className="ox-cols" style={{ width: SIDE_W }}>
-        {COLUMNS.map((one) => (
-          <span key={one.id} className="ox-c" style={{ width: one.width }} data-eid={`options.cell.${side}.${one.id}`}>
-            {f ? one.text(f) : DASH}
-          </span>
-        ))}
-      </div>
-    </div>
-  );
-  const row = (line: Line) => {
-    const itm = spot === null ? undefined : line.strike < spot ? "call" : line.strike > spot ? "put" : undefined;
-    const lit = (["call", "put"] as const).filter((side) => line[side] && staged.has(line[side]!.occ)).join(" ");
-    return (
-      <div key={line.strike} className="ox-row" data-eid="options.row" data-strike={String(line.strike)} data-itm={itm} data-lit={lit || undefined}>
-        {sideCells(line.call, "call")}
-        <div className="ox-mid">
-          {quote(line.call, "call", "bid")}
-          {quote(line.call, "call", "ask")}
-          <span className="ox-k">{strikeText(line.strike)}</span>
-          {quote(line.put, "put", "bid")}
-          {quote(line.put, "put", "ask")}
-        </div>
-        {sideCells(line.put, "put")}
-      </div>
-    );
-  };
-  const spotRow = (key: string) => (
-    <div key={key} className="ox-spot" data-eid="options.spot">
-      <span className="ox-pill num">{price(spot)}</span>
-    </div>
-  );
-
   const block = (e: Expiry) => {
     const key = keyOf(e);
     const read = readOf.get(key);
     const shown = opened.has(key);
-    const body = read?.data;
-    const drawn = body ? lines(liveOver(body.rows, live)) : [];
-    const at = spotIndex(drawn, spot);
-    const atm = body?.expiries.find((one) => one.expiry === e.expiry && one.root === e.root)?.atm_strike;
-    const move = drawn.find((line) => line.strike === Number(atm))?.call?.std_dev ?? null;
     return (
-      <div key={key} className="ox-group" data-eid="options.expiry" data-expiry={e.expiry} data-root={e.root}>
-        <button type="button" className="ox-exp" aria-expanded={shown} onClick={() => toggle(e)}>
-          <ChevronDown size={16} strokeWidth={1.75} className={shown ? undefined : "shut"} aria-hidden />
-          <span className="ox-dte">{e.dte}D</span>
-          <span>{weekday(e.expiry)}</span>
-          <span>{shortDate(e.expiry)}</span>
-          {e.root !== underlying && <span className="ox-dim">{e.root}</span>}
-          {move !== null && <span className="ox-dim" data-tip="The move implied by expiry, one standard deviation">{pct(move)}</span>}
-        </button>
-        {shown &&
-          (read?.error ? (
-            <p className="ox-said" data-eid="options.expiry.refused">
-              {read.error instanceof Refused ? refusalLine(read.error.status, read.refusal) : read.error.message}
-            </p>
-          ) : !body ? (
-            <p className="ox-said" data-eid="options.expiry.loading">
-              Loading {shortDate(e.expiry)} strikes
-            </p>
-          ) : drawn.length === 0 ? (
-            <p className="ox-said">No strikes listed</p>
-          ) : (
-            <div className="ox-rows">
-              {drawn.map((line, i) => [i === at && spotRow(`spot-${line.strike}`), row(line)])}
-              {at === drawn.length && spotRow("spot-end")}
-            </div>
-          ))}
-      </div>
+      <ExpiryGroup
+        key={key}
+        e={e}
+        underlying={underlying}
+        body={read?.data}
+        error={read?.error ?? null}
+        refusal={read?.refusal}
+        shown={shown}
+        ticks={shown ? ticksOf.get(e.expiry) : undefined}
+        spot={shown ? spot : null}
+        staged={staged}
+        held={held}
+        label={label}
+        onQuote={quoted}
+        onToggle={toggled}
+        take={take}
+      />
     );
   };
 

@@ -1,9 +1,10 @@
 // The Option chain as data: its table over the kernel's two chain reads (an expiry listing,
 // then each expiry's strikes) and the pane's formats. A fork carries it, so it reads no draft (`draft.ts`).
-import { decimalNumber, type ChainQuery, type ChainRow } from "@taji/plugin";
+import { decimalNumber, type ChainQuery, type ChainRow, type Expiry } from "@taji/plugin";
 
-/** Every expiry listed (1-824 DTE) and every strike: the Strategy builder's read. */
-export const BUILDER_CHAIN: ChainQuery = { dte_from: 0, dte_to: 900, strikes: "all" };
+/** One expiry's every strike: the Strategy builder's read, an expiry at a time (a deep underlying's whole chain is
+ *  thousands of contracts, decoded in one task). */
+export const everyStrike = ({ expiry, root }: Pick<Expiry, "expiry" | "root">): ChainQuery => ({ expiry, root, strikes: "all" });
 /** The chain's listing: every expiry, no strikes. */
 export const LISTING: ChainQuery = { strikes: 0 };
 /** Expiries read as the listing lands; the rest on expand. */
@@ -44,20 +45,30 @@ export function figures(row: ChainRow): Figures {
   };
 }
 
-/** `rows` under each contract's streamed row: a streamed field wins, the snapshot fills what the stream states none of. */
-export function liveOver(rows: ChainRow[], live: Map<string, ChainRow>): ChainRow[] {
-  return live.size === 0 ? rows : rows.map((row) => ({ ...row, ...live.get(row.contract) }));
+/** A contract's snapshot `row` under its streamed one: a streamed field wins, the snapshot fills what the stream states none of. */
+export const liveOver = (row: ChainRow, tick: ChainRow | undefined): ChainRow => (tick ? { ...row, ...tick } : row);
+
+/** Each snapshot row's figures, kept while its streamed row stands: a drawn row renders only when its own contracts move. */
+const made = new WeakMap<ChainRow, { tick: ChainRow | undefined; figures: Figures }>();
+
+function figuresOver(row: ChainRow, tick: ChainRow | undefined): Figures {
+  const held = made.get(row);
+  if (held && held.tick === tick) return held.figures;
+  const now = figures(liveOver(row, tick));
+  made.set(row, { tick, figures: now });
+  return now;
 }
 
 export type Line = { strike: number; call: Figures | null; put: Figures | null };
 
-/** One expiry's rows as lines, strikes ascending, a call and a put on each. */
-export function lines(rows: ChainRow[]): Line[] {
+/** One expiry's rows under its streamed ones (`ticks`) as lines, strikes ascending, a call and a put on each. */
+export function lines(rows: ChainRow[], ticks: ChainRow[] = []): Line[] {
+  const live = new Map(ticks.map((tick) => [tick.contract, tick]));
   const by = new Map<number, Line>();
   for (const row of rows) {
     const strike = Number(row.strike);
     const line = by.get(strike) ?? by.set(strike, { strike, call: null, put: null }).get(strike)!;
-    line[row.right] = figures(row);
+    line[row.right] = figuresOver(row, live.get(row.contract));
   }
   return [...by.values()].sort((a, b) => a.strike - b.strike);
 }
@@ -123,7 +134,10 @@ export const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "A
 export const numberOf = (text: string): number | null => (text.trim() === "" || !Number.isFinite(Number(text)) ? null : Number(text));
 /** Text's minus typographic. */
 export const minus = (text: string) => text.replace("-", "−");
-const fixed = (n: number, d: number) => n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+/** A formatter a decimal count, each made once: making one costs some fifty times a format. */
+const FIXED: Intl.NumberFormat[] = [];
+const STRIKE = new Intl.NumberFormat("en-US", { maximumFractionDigits: 3 });
+const fixed = (n: number, d: number) => (FIXED[d] ??= new Intl.NumberFormat("en-US", { minimumFractionDigits: d, maximumFractionDigits: d })).format(n);
 export const price = (n: number | null) => (n === null ? DASH : fixed(n, 2));
 /** A signed figure's text, its minus typographic; one that rounds to zero carries none (`0.00`, never `−0.00`). */
 const signed = (text: string) => (/^-[0.,]*$/.test(text) ? text.slice(1) : text.replace("-", "−"));
@@ -134,4 +148,4 @@ export const dollars = (n: number | null) => (n === null ? DASH : `${n < 0 ? "�
 export const pct = (n: number | null) => (n === null ? DASH : `${signed(fixed(n * 100, 2))}%`);
 export const greek = (n: number | null, d = 2) => (n === null ? DASH : signed(fixed(n, d)));
 export const count = (n: number | null) => (n === null ? DASH : fixed(n, 0));
-export const strikeText = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 3 });
+export const strikeText = (n: number) => STRIKE.format(n);
