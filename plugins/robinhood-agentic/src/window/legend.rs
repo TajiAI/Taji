@@ -105,8 +105,9 @@ const SEARCH_FOCUSED: &str = "the symbol search focused";
 /// The chart toolbar's comparisons menu, its `Add symbol` entry, and a comparison's hover button (E8).
 const COMPARISONS_MENU: &str = "Comparisons Menu";
 const REMOVE_COMPARISON: &str = "Remove Comparison";
-/// A watchlist row's hover button that takes it off its list; unmeasured, so T17's live check confirms the name.
-const REMOVE_ROW: &str = "Remove from list";
+/// A watchlist row's hover menu button and its remove entry (measured live 2026-12-21).
+const MORE_ROW_ACTIONS: &str = "More row actions";
+const REMOVE_ROW: &str = "Remove";
 const FUTURES_WIDGET: &str = "the watchlist widget on Taji's futures list";
 const ROW_ADDED: &str = "the future's row in its widget";
 /// A comparison's entry on the chart, which a hover shows its Remove Comparison button for.
@@ -294,12 +295,14 @@ pub(crate) fn futures_scope(nodes: &[Node]) -> Option<&[String]> {
         })
 }
 
-/// The row of the future `root` (`/MNQ`) in Taji's futures widget: a button named for the root, alone or before its
-/// description, or for a contract of it (`/MNQH27`).
+/// The symbol cell of the future `root` (`/MNQ`) in Taji's futures widget: a `gridcell` named for the root, alone
+/// or before its description, or for a contract of it (`/MNQH27`).
 fn future_row<'n>(nodes: &'n [Node], root: &str) -> Option<&'n Node> {
     let scope = futures_scope(nodes)?;
     (nodes.iter()).find(|n| {
-        n.role == "button" && n.path.starts_with(scope) && (shows(&n.name, root) || names(n, root))
+        n.role == "gridcell"
+            && n.path.starts_with(scope)
+            && (shows(&n.name, root) || names(n, root))
     })
 }
 
@@ -580,7 +583,7 @@ fn clickable_with(n: &Node, nodes: &[Node], lists: &[String]) -> bool {
                     && in_chain(n, nodes))
                 || (n.name == DONE && strikes_open(nodes))
                 || (CLASSES.contains(&n.name.as_str()) && in_search(n, nodes))
-                || ((n.name == ADD_SYMBOL || n.name == REMOVE_ROW)
+                || ((n.name == ADD_SYMBOL || n.name == MORE_ROW_ACTIONS)
                     && futures_scope(nodes).is_some_and(|scope| n.path.starts_with(scope)))
         }
         // `Add symbol` as a menu entry; as a button, in Taji's futures widget alone (above): another watchlist
@@ -590,6 +593,7 @@ fn clickable_with(n: &Node, nodes: &[Node], lists: &[String]) -> bool {
                 || n.name == ADD_WATCHLIST
                 || n.name == ADD_CHAIN
                 || n.name == ADD_SYMBOL
+                || n.name == REMOVE_ROW
         }
         "menuitemradio" => NAMES.contains(&n.name.as_str()) || n.name == FUTURES_LIST,
         "menuitemcheckbox" => n.name == SHOW_IV,
@@ -1616,6 +1620,9 @@ impl Page<'_> {
             return Err(Miss::Dialog);
         }
         let scope = futures_scope(&ns).ok_or(Miss::NotThere(FUTURES_WIDGET))?;
+        if future_row(&ns, root).is_some() {
+            return Ok(());
+        }
         let add = (ns.iter())
             .find(|n| named("button", ADD_SYMBOL)(n) && n.path.starts_with(scope))
             .ok_or(Miss::NotThere(ADD_SYMBOL))?
@@ -1634,7 +1641,7 @@ impl Page<'_> {
     }
 
     /// Takes the future `root`'s row off Taji's futures list in its widget, as no tool removes a future: the row
-    /// hovered, then its [`REMOVE_ROW`] pressed; done once the row is gone.
+    /// hovered, its [`MORE_ROW_ACTIONS`] opened, and its [`REMOVE_ROW`] pressed; done once the row is gone.
     pub(crate) async fn remove_row(&self, root: &str) -> Result<(), Miss> {
         let ns = self.nodes().await?;
         if ns.iter().any(is_dialog) {
@@ -1652,13 +1659,27 @@ impl Page<'_> {
         .await?;
         let ns = self
             .until(
-                REMOVE_ROW,
-                |ns| remover(ns, &row, &widget, REMOVE_ROW).is_some(),
+                MORE_ROW_ACTIONS,
+                |ns| remover(ns, &row, &widget, MORE_ROW_ACTIONS).is_some(),
                 Duration::from_secs(3),
             )
             .await?;
-        let remove = remover(&ns, &row, &widget, REMOVE_ROW).ok_or(Miss::NotThere(REMOVE_ROW))?;
-        self.press(remove, &ns).await?;
+        let more = remover(&ns, &row, &widget, MORE_ROW_ACTIONS)
+            .ok_or(Miss::NotThere(MORE_ROW_ACTIONS))?
+            .clone();
+        self.or_escape(async {
+            let (remove, ns) = self
+                .press_to(
+                    &more,
+                    &ns,
+                    REMOVE_ROW,
+                    named("menuitem", REMOVE_ROW),
+                    Duration::from_secs(3),
+                )
+                .await?;
+            self.press(&remove, &ns).await
+        })
+        .await?;
         self.until(
             "the future's row removed",
             |ns| future_row(ns, root).is_none(),
@@ -1694,25 +1715,24 @@ fn compared<'n>(nodes: &'n [Node], chart: usize, sym: &str) -> Option<(&'n Node,
     Some((entry, widget))
 }
 
-/// The button named `name` (`Remove Comparison`) of `entry` in the widget `widget`: the smallest container holding
-/// both lies inside the widget and holds no other such button and no other row ([`row_named`]), so another entry's is
-/// never taken.
+/// The button named `name` (`Remove Comparison` or `More row actions`) of `entry` in the widget `widget`: the
+/// smallest container holding both lies inside the widget and holds no other such button and no other entry of
+/// `entry`'s role ([`row_named`]), so another entry's is never taken.
 fn remover<'n>(nodes: &'n [Node], entry: &Node, widget: &[String], name: &str) -> Option<&'n Node> {
     let b: Vec<&Node> = nodes.iter().filter(|n| n.role == "button").collect();
+    let entries: Vec<&Node> = nodes.iter().filter(|n| n.role == entry.role).collect();
     (b.iter().copied()).find(|r| {
         let shared = (entry.path.iter().zip(&r.path))
             .take_while(|(a, b)| a == b)
             .count();
         let scope = &entry.path[..shared];
-        let inside = |pick: &dyn Fn(&Node) -> bool| {
-            (b.iter())
-                .filter(|n| n.path.starts_with(scope) && pick(n))
-                .count()
-        };
-        r.name == name
-            && shared > widget.len()
-            && inside(&|n| n.name == name) == 1
-            && inside(&|n| row_named(&n.name)) == 1
+        let buttons = (b.iter())
+            .filter(|n| n.path.starts_with(scope) && n.name == name)
+            .count();
+        let rows = (entries.iter())
+            .filter(|n| n.path.starts_with(scope) && row_named(&n.name))
+            .count();
+        r.name == name && shared > widget.len() && buttons == 1 && rows == 1
     })
 }
 
@@ -3876,17 +3896,27 @@ pub(crate) mod tests {
                     node("button", ADD_SYMBOL, 61),
                 ],
             ));
-            let removed = pressed.contains(&71);
+            let removed = pressed.contains(&72);
             if pressed.contains(&80) && !removed {
                 ns.extend(within(
                     &["root", "wf", "rows", "mnq"],
-                    vec![node("button", "/MNQH27", 70)],
+                    vec![
+                        node("gridcell", "1", 69),
+                        node("gridcell", "/MNQH27", 70),
+                        node("gridcell", "21,000.00", 73),
+                    ],
                 ));
                 if sent.iter().any(|m| m["params"]["type"] == "mouseMoved") {
                     ns.extend(within(
                         &["root", "wf", "rows", "mnq"],
-                        vec![node("button", REMOVE_ROW, 71)],
+                        vec![
+                            node("button", "Trade", 74),
+                            node("button", "More row actions", 71),
+                        ],
                     ));
+                }
+                if pressed.contains(&71) {
+                    ns.push(node("menuitem", "Remove", 72));
                 }
             }
             if pressed.contains(&61) && !pressed.contains(&80) {
@@ -3905,10 +3935,19 @@ pub(crate) mod tests {
         })
     }
 
-    /// A future's row that reads its root and description is hovered and removed through its own remove.
+    /// A future's row (`gridcell`) that reads its root and description is hovered, its `More row actions` opened, and
+    /// `Remove` pressed.
     #[tokio::test(start_paused = true)]
     async fn a_futures_row_named_with_its_description_is_removed() {
         let look = Look::of(|sent| {
+            let pressed: Vec<i64> = (sent.iter().enumerate())
+                .filter(|(_, m)| m["params"]["type"] == "mousePressed")
+                .filter_map(|(i, _)| {
+                    (sent[..i].iter().rev())
+                        .find(|m| m["method"] == "DOM.getBoxModel")
+                        .and_then(|m| m["params"]["backendNodeId"].as_i64())
+                })
+                .collect();
             let mut ns = within(&["root", "chart"], chart(UNLINKED, "/MESH27"));
             ns.extend(within(
                 &["root", "wf", "head"],
@@ -3917,28 +3956,29 @@ pub(crate) mod tests {
                     node("button", ADD_SYMBOL, 61),
                 ],
             ));
-            if presses_in(sent) == 0 {
-                let mut row = vec![node("button", "/MNQ Micro E-mini Nasdaq-100", 70)];
+            if !pressed.contains(&73) {
+                let mut row = vec![node("gridcell", "/MNQ Micro E-mini Nasdaq-100", 70)];
                 if sent.iter().any(|m| m["params"]["type"] == "mouseMoved") {
-                    row.push(node("button", REMOVE_ROW, 71));
+                    row.push(node("button", "More row actions", 71));
                 }
                 ns.extend(within(&["root", "wf", "rows", "mnq"], row));
                 ns.extend(within(
                     &["root", "wf", "rows", "mes"],
-                    vec![node("button", "/MES Micro E-mini S&P 500", 72)],
+                    vec![node("gridcell", "/MES Micro E-mini S&P 500", 72)],
                 ));
+                if pressed.contains(&71) {
+                    ns.push(node("menuitem", "Remove", 73));
+                }
             }
             ns
         });
         let (cdp, log) = rig(look).await;
         page(&cdp).remove_row("/MNQ").await.unwrap();
-        assert_eq!(boxed(&log), [70, 71], "its row hovered, its remove pressed");
-    }
-
-    fn presses_in(sent: &[Value]) -> usize {
-        (sent.iter())
-            .filter(|m| m["params"]["type"] == "mousePressed")
-            .count()
+        assert_eq!(
+            boxed(&log),
+            [70, 71, 73],
+            "its row hovered, More row actions opened, Remove pressed"
+        );
     }
 
     fn boxed(log: &Log) -> Vec<i64> {
@@ -3948,8 +3988,8 @@ pub(crate) mod tests {
     }
 
     /// A future's row is added in Taji's futures widget alone: its own `Add symbol`, the root typed, Futures, then the
-    /// continuous row, never a contract month or another watchlist's `Add symbol`; then removed through its own hover
-    /// button.
+    /// continuous row, never a contract month or another watchlist's `Add symbol`; an already-drawn row takes no click;
+    /// removing hovers the gridcell, opens `More row actions`, and clicks `Remove`.
     #[tokio::test(start_paused = true)]
     async fn a_futures_row_is_added_and_removed_in_its_own_widget() {
         let (cdp, log) = rig(futures_page()).await;
@@ -3962,12 +4002,16 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(downs, "/mnq");
 
+        // Adding a row that is already drawn in the widget succeeds with no click.
+        page(&cdp).add_row("/MNQ", || true).await.unwrap();
+        assert_eq!(presses(&log), 3, "already drawn: no extra click");
+
         page(&cdp).remove_row("/MNQ").await.unwrap();
-        assert_eq!(presses(&log), 4);
+        assert_eq!(presses(&log), 5);
         assert_eq!(
             boxed(&log)[3..],
-            [70, 71],
-            "its row hovered, its remove pressed"
+            [70, 71, 72],
+            "its row hovered, More row actions opened, Remove pressed"
         );
 
         let (cdp, log) = rig(futures_page()).await;
@@ -3987,8 +4031,8 @@ pub(crate) mod tests {
         assert_eq!(presses(&log), 0);
     }
 
-    /// The futures widget's `Add symbol` and a row's remove are clickable in it alone, its list's chooser item is, and
-    /// its chooser is never taken as one a slot's widget fell to.
+    /// The futures widget's `Add symbol` and `More row actions` are clickable in it alone, its `Remove` menuitem and
+    /// list chooser item are clickable, and its chooser is never taken as one a slot's widget fell to.
     #[test]
     fn the_futures_widgets_controls_are_clickable_in_it_alone() {
         let mut ns = within(&["root", "chart"], chart(UNLINKED, "SPY"));
@@ -4001,7 +4045,7 @@ pub(crate) mod tests {
             vec![
                 node("button", FUTURES_LIST, 60),
                 node("button", ADD_SYMBOL, 61),
-                node("button", REMOVE_ROW, 71),
+                node("button", "More row actions", 71),
             ],
         ));
         let at = |b: i64| ns.iter().find(|n| n.backend == b).unwrap();
@@ -4009,9 +4053,10 @@ pub(crate) mod tests {
         assert!(clickable(at(71), &ns));
         assert!(!clickable(at(50), &ns), "a slot's Add symbol");
         assert!(
-            !clickable(&node("button", REMOVE_ROW, 72), &ns),
+            !clickable(&node("button", "More row actions", 72), &ns),
             "outside the widget"
         );
+        assert!(clickable(&node("menuitem", "Remove", 73), &ns));
         assert!(clickable(&node("menuitemradio", FUTURES_LIST, 62), &ns));
         let lists = ["Taji", "Taji 2", "foo", FUTURES_LIST].map(String::from);
         assert_eq!(fallen(&ns, "Taji", &lists).map(|n| n.backend), Some(49));
