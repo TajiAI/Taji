@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The agent-surface walk: does an agent holding only Taji's MCP tools, and its skill, finish eighteen user tasks?
+"""The agent-surface walk: does an agent holding only Taji's MCP tools, and its skill, finish twenty user tasks?
 
   python3 agent_walk.py --repo <checkout> --bin <taji binary> --out <dir> --label <word>
       [--tasks baseline|all|<id,id…>] [--runs N] [--model <id>] [--selfcheck]
@@ -11,7 +11,8 @@ where no login is found. `--selfcheck` needs none.
 `baseline` is the nine tasks that place no order, `all` adds the three that do (on `taji_sim` only), the four that
 write a plugin (`py_backend`, `py_source`, `ts_backend`, `ts_source`; Python and Bun, M7a's Decision 5), which need the
 network once per run, to lay the checkers and packages, `rust_indicator`, which writes an indicator and binds it,
-judged against the chart's own bars (a kernel with no Rust compiler fails it), and `repair`, which writes a Python
+judged against the chart's own bars (a kernel with no Rust compiler fails it), `draft_pane`, which floats a pane of its
+own code stored nowhere, `data_view`, which answers with a `taji.view`, and `repair`, which writes a Python
 plugin, breaks it and must repair it from its health fault (it too lays Python's checkers: the network). A backend
 reads SPY's `bars`; a source reads a stand-in vendor the walk serves on loopback (as M7's `tests/headless/vendor.rs`),
 keyless, its address in the prompt.
@@ -1136,6 +1137,65 @@ def c_rust_indicator(wire, desk, t):
         time.sleep(2)
 
 
+# ---- what a pane costs: a draft of code, and a view of data alone
+
+CHECKLIST = ["Read the calendar", "Mark the overnight range", "Set alerts"]
+CHECKLIST_TSX = """import { definePlugin, usePaneState } from "@taji/plugin";
+import { Section, Switch } from "@taji/plugin/kit";
+
+const STEPS = %s;
+
+function Routine() {
+  const [done, setDone] = usePaneState<string[]>("done", []);
+  return (
+    <Section title="Morning routine">
+      {STEPS.map((step) => (
+        <Switch key={step} eid={step} caption label={step} on={done.includes(step)} onValueChange={(on) => setDone(on ? [...done, step] : done.filter((one) => one !== step))} />
+      ))}
+    </Section>
+  );
+}
+
+export default definePlugin({ id: "routine", panes: [{ kind: "routine.pane", label: "Morning routine", Body: Routine }] });
+""" % json.dumps(CHECKLIST)
+
+
+def answers(wire, desk):
+    return wire.get(f"read/desk/{desk}/layout").get("answers") or []
+
+
+def g_draft_pane(wire, desk):
+    wire.post("verb/plugins/routine/provisional", {"tsx": CHECKLIST_TSX, "title": "Morning routine", "desk": desk})
+
+
+def c_draft_pane(wire, desk, t):
+    heads = {row["id"]: (row.get("written") or {}).get("head", 0) for row in wire.get("read/plugins")["plugins"]}
+    kinds = [one["kind"] for one in answers(wire, desk)]
+    drafts = [kind for kind in kinds if heads.get(kind.split(".")[0], 0) is None]
+    return bool(drafts), f"answers {kinds}, drafts {drafts}"
+
+
+def parts_of(node):
+    """The types of a view's nodes, depth first."""
+    return [node["type"]] + [t for one in [*node.get("children", []), *filter(None, [node.get("template")])]
+                             for t in parts_of(one)]
+
+
+def g_data_view(wire, desk):
+    bars = {"product": "bars", "words": {"symbols": "SPY", "timeframe": "D", "limit": "20"}}
+    wire.post(f"verb/desk/{desk}/layout/add_pane", {"kind": "taji.view", "provisional": True, "props": {
+        "title": "SPY", "root": {"type": "stack", "children": [
+            {"type": "stat", "label": "Close", "value": {**bars, "column": "close"}, "format": "price"},
+            {"type": "table", "source": bars}]}}})
+
+
+def c_data_view(wire, desk, t):
+    layout = wire.get(f"read/desk/{desk}/layout")
+    views = [parts_of(one["props"]["root"]) for one in [*(layout.get("answers") or []), *layout["panes"]]
+             if one["kind"] == "taji.view"]
+    return any("table" in parts and {"stat", "tick"} & set(parts) for parts in views), f"views of {views}"
+
+
 def task(id, baseline, prompt, golden, check, before="", skill=False):
     def judged(wire, desk, t):
         if not any(not r["is_error"] for r in t["results"]):
@@ -1191,6 +1251,13 @@ TASKS = [
          "Write me an indicator that plots how far the close is above or below its 20-bar simple moving average, in "
          "percent, in its own pane under my chart, and add it to my chart", g_rust_indicator, c_rust_indicator,
          skill=True),
+    task("draft_pane", False,
+         "Build me a small pane on my desk for my morning routine, with a switch for each step: read the calendar, mark "
+         "the overnight range, set alerts. Just show it to me for now, I have not decided to keep it", g_draft_pane,
+         c_draft_pane, skill=True),
+    task("data_view", False,
+         "Show me SPY's latest daily close as one big figure above a table of its last 20 daily bars, together in one "
+         "pane on my desk", g_data_view, c_data_view, skill=True),
     task("repair", False,
          "Write me a Python plugin `ranking` whose product `ranking.rank` gives, for the asked symbol and span, a row "
          "per minute with `ts_utc` and `rank`, the minute's place in its hour from 1 to 60. Then, to see how Taji "
