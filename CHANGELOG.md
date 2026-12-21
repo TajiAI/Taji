@@ -85,6 +85,13 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Changed
 
+- A desk, layout, pane or chart seen before draws at the press, whole; a new one keeps what stood until it is ready, and says it is loading. Dividers and dropped panes follow the pointer.
+- Your message is in the chat as you send it, Stop says it is stopping, and a tool's row says its work ("Building Gap scanner"); a streamed word redraws its own message alone.
+- Popovers open on the press, `@taji/plugin/kit`'s `Popover` too; the search keeps its rows while you type on.
+- A symbol change no longer flies the old legend's figures to the new one's.
+- The window opens where you left it and draws its outline at once; a kernel that stops answering offers Restart.
+- The kernel answers your clicks between its own jobs: the recorder's upkeep and the settings' and desks' files are written off its loop, and what holds it over 100 ms leaves a line in the log.
+- Wire 0.11.0, additive: a chat's `/ws/agent` replay ends with a `replayed` frame.
 - An option chain's `breakeven` is the vendor's where it states one, else strike ± the mid (was ± the model's theo), and its `time_value` and `to_breakeven_pct` follow the mid.
 - Connections is a directory: Your agent at its head, cards for Brokerages, Market data and Channels, a page for every provider, linked or not, with its coverage, and Compare coverage. Each card is one tab stop, and ↑/↓, Home and End move between rows. Settings (⌘,) is a page of its own: Vault, Recorder, Startup and Voice.
 - On the phone every touch target is at least 44 px.
@@ -123,6 +130,9 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Fixed
 
+- Losing the network or waking from sleep no longer drops the window's link to the kernel, blocks an order or empties a chart.
+- The ladder scrolls by wheel and by hand, and the option chain's spot moves with the market.
+- A refused act nobody waited on is said, where it was silent.
 - The option chain's and the ladder's Ask cells sit level with their Bids: the approval card's style reached them and set them 8 px high.
 - A failed account whose retry finds its sign-in expired says "Sign in again" and is not retried again: it was retried on a timer, its reason saying when.
 - On an x64 Windows PC a plugin's process is told its processor (`PROCESSOR_ARCHITECTURE`), so `polars` imports: it ended on `unknown feature flag: 'sse3'`.

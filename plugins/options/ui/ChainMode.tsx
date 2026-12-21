@@ -29,8 +29,9 @@ const quoteLabel = (side: Side, occ: string, px: number) => `${side} ${occ} at $
 /** One strike on the phone, `land` on its side: memoised as the table's row is (`chain.tsx` `StrikeRow`). */
 const PhoneRow = memo(function PhoneRow({ strike, call, put, itm, callAct, putAct, land, loading, onQuote }: Line & { itm: "call" | "put" | undefined; callAct: Side | undefined; putAct: Side | undefined; land: boolean; loading: boolean; onQuote: (occ: string, side: Side) => void }) {
   const more = (f: Figures | null, side: "call" | "put") => {
+    const shaded = itm === side ? " itm" : "";
     const cells = [count(f?.oi ?? null), greek(f?.delta ?? null), pct(f?.iv ?? null)].map((text, i) => (
-      <span key={i} className={`oxp-x num${itm === side ? " itm" : ""}`}>
+      <span key={i} className={`oxp-x num${shaded}`}>
         {f ? text : DASH}
       </span>
     ));

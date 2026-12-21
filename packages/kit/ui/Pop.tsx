@@ -2,7 +2,7 @@
 // fading in within `--dur-2` and never growing out of its trigger. Used inside that part's `Root`; inside an open sheet it
 // portals into the sheet's dialog, as the page outside it is inert. And `PopoverTrigger`, a popover's trigger.
 import { Menu } from "@base-ui/react/menu";
-import { Popover } from "@base-ui/react/popover";
+import { Popover as Parts } from "@base-ui/react/popover";
 import { PreviewCard } from "@base-ui/react/preview-card";
 import { Select } from "@base-ui/react/select";
 import { Check } from "lucide-react";
@@ -30,13 +30,13 @@ export function MenuPop({ side = "bottom", align = "start", anchor, collisionBou
 
 /** Every popover's trigger: it opens (or shuts) on the primary button's press, as Base UI's Menu and Select do, where its
  *  own waits for the click. A press that trades, deletes or confirms keeps `Popover.Trigger`, so it can be dragged off. */
-export function PopoverTrigger({ onMouseDown, onClick, ...trigger }: Popover.Trigger.Props) {
+export function PopoverTrigger({ onMouseDown, onClick, ...trigger }: Parts.Trigger.Props) {
   /** A press whose own click is still to come. */
   const pressed = useRef(false);
   /** The click the press sent, not the one that ends it. */
   const sent = useRef(false);
   return (
-    <Popover.Trigger
+    <Parts.Trigger
       {...trigger}
       // The mouse event, not the pointer's: a touch sends it once it is a tap, never a scroll.
       onMouseDown={(event) => {
@@ -66,13 +66,16 @@ export function PopoverTrigger({ onMouseDown, onClick, ...trigger }: Popover.Tri
   );
 }
 
-export function PopoverPop({ side = "bottom", align = "start", anchor, collisionBoundary, collisionAvoidance, className, ...popup }: Placement & Classed<Popover.Popup.Props>) {
+/** Base UI's parts, its trigger opening on the press: a plugin's popover (`@taji/plugin/kit`). */
+export const Popover = { ...Parts, Trigger: PopoverTrigger };
+
+export function PopoverPop({ side = "bottom", align = "start", anchor, collisionBoundary, collisionAvoidance, className, ...popup }: Placement & Classed<Parts.Popup.Props>) {
   return (
-    <Popover.Portal container={useLayer()}>
-      <Popover.Positioner className="presets-layer" side={side} align={align} anchor={anchor} collisionBoundary={collisionBoundary} collisionAvoidance={collisionAvoidance} sideOffset={4} collisionPadding={8}>
-        <Popover.Popup {...popup} className={classes(className)} render={(props) => <Float {...props} />} />
-      </Popover.Positioner>
-    </Popover.Portal>
+    <Parts.Portal container={useLayer()}>
+      <Parts.Positioner className="presets-layer" side={side} align={align} anchor={anchor} collisionBoundary={collisionBoundary} collisionAvoidance={collisionAvoidance} sideOffset={4} collisionPadding={8}>
+        <Parts.Popup {...popup} className={classes(className)} render={(props) => <Float {...props} />} />
+      </Parts.Positioner>
+    </Parts.Portal>
   );
 }
 

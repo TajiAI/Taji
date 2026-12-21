@@ -62,6 +62,6 @@ test("the small panes' bodies and previews, and the connections page, load when 
   expect(LATE.filter((file) => loaded.includes(file))).toEqual([]);
 });
 
-test("a body loaded on first use reads the opening query from openedQuery(), as boot() has dropped it from the address by then", () => {
+test("a body loaded on first use reads the opening query from openedQuery(), as open() has dropped it from the address by then", () => {
   expect(LATE.filter((file) => readFileSync(resolve(REPO, file), "utf8").includes("location.search"))).toEqual([]);
 });

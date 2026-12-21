@@ -119,14 +119,15 @@ test("a bar moves by transform, with no ease a busy book would never let settle"
 
 test("24 wheel turns of 1 px move the rows by one, and one of 120 px by five", async () => {
   await mounted();
-  const top = () => document.querySelector<HTMLElement>('[data-eid="ladder.row"]')!.dataset.price;
+  const top = () => Number(document.querySelector<HTMLElement>('[data-eid="ladder.row"]')!.dataset.price);
+  const opened = top();
+  const down = () => Math.round((opened - top()) * 100);
   const turn = (deltaY: number) => void region().dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true }));
-  expect(top()).toBe("100.12");
   for (let i = 0; i < 24; i++) await act(async () => turn(1));
-  expect(top()).toBe("100.11");
+  expect(down()).toBe(1);
   await act(async () => turn(120));
-  expect(top()).toBe("100.06");
+  expect(down()).toBe(6);
   // Two turns before one render both count.
   await act(async () => (turn(-24), turn(-24)));
-  expect(top()).toBe("100.08");
+  expect(down()).toBe(4);
 });

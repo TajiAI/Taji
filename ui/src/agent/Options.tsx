@@ -8,7 +8,7 @@ import { useId, useState } from "react";
 import Segmented from "@taji/kit/ui/Segmented";
 import { keyLabel, useKeymap } from "@taji/kit/shell/keymap";
 import { keep, setting } from "@taji/plugin";
-import { PopoverPop, SelectItem } from "@taji/kit/ui/Pop";
+import { PopoverPop, PopoverTrigger, SelectItem } from "@taji/kit/ui/Pop";
 import { usePicked } from "@taji/kit/ui/picked";
 import { Dropdown, Updown } from "@taji/kit/ui/Select";
 import Switch from "@taji/kit/ui/Switch";
@@ -115,7 +115,7 @@ export function ModelPicker({ config, onSet }: { config: Config; onSet: (sets: S
   const fast = configs.some((one) => one.id.startsWith("fast") && (one.currentValue === true || one.currentValue === "on"));
   return (
     <Popover.Root>
-      <Popover.Trigger ref={(trigger: HTMLElement | null) => setPanel(trigger?.closest(".agent") ?? null)} className="select cp-model" data-eid="agent.model" aria-labelledby={`${named}-word ${named}-shown`}>
+      <PopoverTrigger ref={(trigger: HTMLElement | null) => setPanel(trigger?.closest(".agent") ?? null)} className="select cp-model" data-eid="agent.model" aria-labelledby={`${named}-word ${named}-shown`}>
         {/* Named "Model" then the words shown, which a name must hold (WCAG 2.5.3). */}
         <span id={`${named}-word`} hidden>
           Model
@@ -126,7 +126,7 @@ export function ModelPicker({ config, onSet }: { config: Config; onSet: (sets: S
           {fast && " ↯"}
         </span>
         <Updown />
-      </Popover.Trigger>
+      </PopoverTrigger>
       <PopoverPop side="top" align="end" collisionBoundary={panel ?? "clipping-ancestors"} className="cp-models" data-eid="agent.model.pop">
             <div className="cp-models-sec">
               <span className="cp-models-k">{model.name}</span>

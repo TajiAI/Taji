@@ -1,6 +1,6 @@
 // The search between two answers: the last rows stay, dimmed, and Enter waits for the text as typed.
 import { holdWire, mountIn, press, registerDom, until } from "@taji/kit/test/dom";
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 
 registerDom("http://localhost/app/");
 globalThis.ResizeObserver ??= class {
@@ -45,8 +45,6 @@ async function searching() {
     });
   return { client, picks, answer, type };
 }
-
-afterEach(() => localStorage.clear());
 
 test("typing on keeps the last rows, dimmed, until the new text's answer: the list is never empty between them", async () => {
   const { answer, type } = await searching();

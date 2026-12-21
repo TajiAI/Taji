@@ -10,7 +10,7 @@ import { createContext, Fragment, memo, useCallback, useContext, useEffect, useM
 import { ComposerAttachments } from "@/components/assistant-ui/elements/attachment.aui";
 import { MessageQueue } from "@/components/assistant-ui/elements/message-queue";
 import Float from "@taji/kit/ui/Float";
-import { MenuPop } from "@taji/kit/ui/Pop";
+import { MenuPop, PopoverTrigger } from "@taji/kit/ui/Pop";
 import { useLayer } from "@taji/kit/ui/Sheet";
 import { symbolsWord, textOf } from "@taji/kit/state/item";
 import type { LayoutNode } from "@taji/kit/shell/layout";
@@ -394,12 +394,12 @@ function Ring({ usage }: { usage: Usage }) {
   const around = 2 * Math.PI * r;
   return (
     <Popover.Root>
-      <Popover.Trigger className="cp-ring" data-eid="agent.usage" data-near={share >= NEAR_FULL} aria-label={`Context ${pct} used`} openOnHover delay={150}>
+      <PopoverTrigger className="cp-ring" data-eid="agent.usage" data-near={share >= NEAR_FULL} aria-label={`Context ${pct} used`} openOnHover delay={150}>
         <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
           <circle className="cp-ring-track" cx="8" cy="8" r={r} />
           <circle className="cp-ring-fill" cx="8" cy="8" r={r} strokeDasharray={`${share * around} ${around}`} transform="rotate(-90 8 8)" />
         </svg>
-      </Popover.Trigger>
+      </PopoverTrigger>
       <Popover.Portal container={useLayer()}>
         <Popover.Positioner className="presets-layer" side="top" align="end" sideOffset={6}>
           <Popover.Popup className="cp-usage" render={(props) => <Float {...props} />} data-eid="agent.usage.card">

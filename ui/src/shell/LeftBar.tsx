@@ -22,7 +22,7 @@ import { refusalLine } from "@taji/kit/trade/refusal";
 import "@taji/kit/trade/confirm.css";
 import { walk } from "@taji/kit/ui/bar";
 import IconAct from "@taji/kit/ui/IconAct";
-import { MenuPop, PopoverPop } from "@taji/kit/ui/Pop";
+import { MenuPop, PopoverPop, PopoverTrigger } from "@taji/kit/ui/Pop";
 import Said, { useSaid, type SaidValue } from "@taji/kit/ui/Said";
 import { Updown } from "@taji/kit/ui/Select";
 import type { DeskRow } from "@taji/kit/shell/layout";
@@ -757,7 +757,7 @@ function Client({ client }: { client: ClientSession }) {
   const count = client.acts.length;
   return (
     <Popover.Root>
-      <Popover.Trigger className="sd-row sd-mcp" data-eid={eid} tabIndex={-1}>
+      <PopoverTrigger className="sd-row sd-mcp" data-eid={eid} tabIndex={-1}>
         {logo ? <img className="hand-mark" src={logo} alt="" /> : <i className="dot" />}
         <span className="sd-th-text">
           <span className="sd-tt">{label}</span>
@@ -765,7 +765,7 @@ function Client({ client }: { client: ClientSession }) {
             {count} {count === 1 ? "act" : "acts"} · {ago(client.last_at_utc * 1000, now)}
           </span>
         </span>
-      </Popover.Trigger>
+      </PopoverTrigger>
       <PopoverPop className="sd-mcp-pop" data-eid={`${eid}.acts`} aria-label={`${label} acts`}>
         <p className="sd-mcp-head">
           {label}

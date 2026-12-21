@@ -4,6 +4,7 @@ import { Popover } from "@base-ui/react/popover";
 import { useState, type ReactElement } from "react";
 import { useNode, type LinkNode } from "@taji/plugin";
 import Float from "@taji/kit/ui/Float";
+import { PopoverTrigger } from "@taji/kit/ui/Pop";
 import { useLayer } from "@taji/kit/ui/Sheet";
 import type { FormsNode } from "../link/forms";
 import { openLink } from "../link/Sheet";
@@ -49,7 +50,7 @@ export default function BrokeragePick({ trigger }: { trigger: ReactElement }) {
   const [open, setOpen] = useState(false);
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger render={trigger} />
+      <PopoverTrigger render={trigger} />
       <Popover.Portal container={useLayer()}>
         <Popover.Positioner className="presets-layer" side="top" align="start" sideOffset={6}>
           <Popover.Popup className="brokerage-pick" render={(props) => <Float {...props} corner="--r-glass-dialog" />} data-eid="brokerage.pick">

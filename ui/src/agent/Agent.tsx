@@ -46,7 +46,7 @@ import Corner, { fit, type Size } from "@taji/kit/ui/Corner";
 import { said, type Acts, type Artifact, type CardOrder, type FileDiff, type Mention, type Option, orderWords, type Output, type PlanApproval, type PlanEntry, type Steer, type Subagent, type SubagentState } from "./transcript";
 import { AttachActs, ComposerChips, ComposerEnd, ComposerOver, ComposerTriggers, drawnComposer, MentionChip, panelKeys } from "./composer";
 import Float, { grow } from "@taji/kit/ui/Float";
-import { PopoverPop } from "@taji/kit/ui/Pop";
+import { PopoverPop, PopoverTrigger } from "@taji/kit/ui/Pop";
 import PhoneSheet, { useLayer, type Height } from "@taji/kit/ui/Sheet";
 import { Updown } from "@taji/kit/ui/Select";
 import { grabbed } from "@taji/kit/ui/drag";
@@ -613,7 +613,7 @@ export function Switcher() {
   if (phase.at === "pick") return null;
   return (
     <Popover.Root open={history} onOpenChange={(open) => open !== history && showHistory()} modal={inSheet}>
-      <Popover.Trigger className="select cp-switch" data-eid="agent.switch" aria-labelledby={`${named}-word ${named}-shown`}>
+      <PopoverTrigger className="select cp-switch" data-eid="agent.switch" aria-labelledby={`${named}-word ${named}-shown`}>
         <span id={`${named}-word`} hidden>
           Chat
         </span>
@@ -621,7 +621,7 @@ export function Switcher() {
           {title}
         </span>
         <Updown />
-      </Popover.Trigger>
+      </PopoverTrigger>
       <PopoverPop className="cp-chats" data-eid="agent.history.list">
         <ThreadActions.Provider value={rowActions}>
           <ThreadList />

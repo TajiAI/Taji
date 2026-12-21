@@ -42,7 +42,7 @@ export { runs, surfacePath, type Atm, type SurfaceAnswer, type VolumeRow } from 
 export type { DraftNode, Net, SpreadLeg } from "@taji/kit/trade/ticket";
 export { Dialog } from "@base-ui/react/dialog";
 export { Menu } from "@base-ui/react/menu";
-export { Popover } from "@base-ui/react/popover";
+export { Popover } from "@taji/kit/ui/Pop";
 export { Tabs } from "@base-ui/react/tabs";
 export {
   ArrowDown,

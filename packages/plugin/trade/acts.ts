@@ -5,7 +5,8 @@
 import { act, type Patch } from "../state/act";
 import { rereadWhere } from "../state/store";
 import { kernelNow, verb, verbWithin } from "../state/wire";
-import { sayRefused } from "../ui/undo";
+import { say } from "../ui/host";
+import { words } from "@taji/kit/trade/refusal";
 
 type Answer = Awaited<ReturnType<typeof verb>>;
 
@@ -63,7 +64,7 @@ class Sent extends Promise<Answer> {
 }
 
 /** `post` by `orderPost` when it names an account, through `act` when it carries patches, else bare. A refusal its caller
- *  does not listen for is said on the focused pane's note. */
+ *  does not listen for is said on the host's note. */
 export function send(post: Post, answerMs = PLACE_BUDGET_MS): Promise<Answer> {
   const answer =
     post.account !== undefined
@@ -73,7 +74,7 @@ export function send(post: Post, answerMs = PLACE_BUDGET_MS): Promise<Answer> {
         : verb(post.path, post.body);
   const sent = new Sent((resolve, reject) => void answer.then(resolve, reject));
   void answer.then((got) => {
-    if (got.status !== 200 && !sent.heard) sayRefused(got.body);
+    if (got.status !== 200 && !sent.heard) say(words(got.body));
   });
   return sent;
 }

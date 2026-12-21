@@ -50,6 +50,7 @@ import ScriptTables from "./ScriptTables";
 import { panelCaption } from "./ScriptBars";
 import { dayLine } from "./sessions";
 import Float from "@taji/kit/ui/Float";
+import { PopoverTrigger } from "@taji/kit/ui/Pop";
 import Act from "@taji/kit/ui/Act";
 import { tipKeys } from "@taji/kit/shell/keymap";
 import { enter } from "@taji/kit/shell/keys";
@@ -773,9 +774,9 @@ function FaultKey({ fault, name, asOf, need = false, restart = null, base = null
   const heading = !custom ? kind : fault.kind === "compile" ? "Fault · did not compile" : kind ? `Fault · ${kind}` : "Fault";
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger className="lg-fault" aria-label={need ? `What ${name} needs` : `Error in ${name}`} data-tip={message} data-tip-side="top" onDoubleClick={(event) => event.stopPropagation()}>
+      <PopoverTrigger className="lg-fault" aria-label={need ? `What ${name} needs` : `Error in ${name}`} data-tip={message} data-tip-side="top" onDoubleClick={(event) => event.stopPropagation()}>
         !
-      </Popover.Trigger>
+      </PopoverTrigger>
       <Popover.Portal>
         <Popover.Positioner className="presets-layer" side="bottom" align="start" sideOffset={6}>
           <Popover.Popup className="lg-fault-card" render={(props) => <Float {...props} />} data-eid="pane.legend.fault" data-need={need || undefined}>

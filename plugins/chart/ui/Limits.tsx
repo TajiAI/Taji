@@ -10,6 +10,7 @@ import { named } from "@taji/kit/link/forms";
 import { useNode, type Candidate, type Draw, type Limit, type LimitsNode, type Login, type Segment } from "@taji/plugin";
 import { LIMITS, send } from "@taji/plugin/window";
 import Float from "@taji/kit/ui/Float";
+import { PopoverTrigger } from "@taji/kit/ui/Pop";
 import { Dropdown } from "@taji/kit/ui/Select";
 import { setProvider } from "./acts";
 
@@ -355,7 +356,7 @@ export default function Limits({ chart, source, liveness, segments, gaps, draws,
   return (
     <span className="lg-limits" data-eid="pane.legend.limits">
       <Popover.Root>
-        <Popover.Trigger className="rl-chip" data-eid="pane.legend.limits.chip" data-full={(chip?.share ?? 0) >= 1 || undefined} aria-label={label} data-tip={title} data-tip-side="bottom">
+        <PopoverTrigger className="rl-chip" data-eid="pane.legend.limits.chip" data-full={(chip?.share ?? 0) >= 1 || undefined} aria-label={label} data-tip={title} data-tip-side="bottom">
           {pin && <Pin className="rl-pin" size={12} strokeWidth={2} aria-hidden />}
           <span className="rl-name">{name}</span>
           {chip && chip.share !== null && <Meter share={chip.share} />}
@@ -371,7 +372,7 @@ export default function Limits({ chart, source, liveness, segments, gaps, draws,
               <span>{chip.basis}</span>
             </>
           )}
-        </Popover.Trigger>
+        </PopoverTrigger>
         <Popover.Portal>
           <Popover.Positioner className="presets-layer" side="bottom" align="start" sideOffset={7}>
             <Popover.Popup className="rl-card" render={(props) => <Float {...props} />} data-eid="pane.legend.limits.card">

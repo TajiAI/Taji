@@ -102,7 +102,7 @@ export default function Approvals({ answerMs }: { answerMs?: number }) {
   const compact = form !== null;
   const [shut, setShut] = useState(false);
   const close = () => setShut(true);
-  // The deep link's id, from the query `readOpening()` took before `boot()` dropped it: a reload does not open it again.
+  // The deep link's id, from the query `readOpening()` took before `open()` dropped it: a reload does not open it again.
   const linked = openedQuery().get("approve");
   const one = rows?.find((row) => row.id === linked);
   const shown = useAsked();

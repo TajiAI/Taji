@@ -5,7 +5,7 @@ import { onPhone } from "@taji/plugin/host";
 
 export type Unbooted = { page: "window" } | { page: "unlock" } | { page: "pair"; code: string | null };
 
-/** Read before `boot()` drops the hash. `code: null` is the typed code's page. */
+/** Read before `open()` drops the hash. `code: null` is the typed code's page. */
 export function unbooted(at: Pick<Location, "hostname" | "pathname" | "hash">): Unbooted {
   if (!onPhone(at)) return { page: "window" };
   const code = new URLSearchParams(at.hash.slice(1)).get("pair");

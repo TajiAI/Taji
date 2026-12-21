@@ -1,6 +1,6 @@
 // The app's own entry over the fake kernel. `?scene=<id>` picks the scene
-// (Connections by default); its `url` and a nonce become the query `boot()` reads.
-// `boot()` drops the whole query to a bare `/app/`; the replaceState below puts the scene
+// (Connections by default); its `url` and a nonce become the query `enter()` reads.
+// `open()` drops the whole query to a bare `/app/`; the replaceState below puts the scene
 // back, so the address bar names it and a reload keeps it.
 // The page's sheets first, in the app's entry's order (`src/sheets.ts`).
 import "../../src/sheets";
@@ -55,7 +55,7 @@ history.replaceState = (data, unused, url) => replace(data, unused, url === "/ap
 // A sheet scene (`url: "sheet/?form=…"`) is the sheet's page alone, drawn here in place of the app.
 const solo = scene.url.startsWith("sheet/");
 const query = new URLSearchParams(solo ? scene.url.slice("sheet/".length) : scene.url);
-// A phone's own page has no nonce: `boot()` answers false.
+// A phone's own page has no nonce: `enter()` answers false.
 if (!scene.phone || scene.phone.booted) query.set("n", "mock");
 if (gl) query.set("gl", "1");
 if (stall) query.set("stall", stall);

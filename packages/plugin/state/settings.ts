@@ -25,7 +25,7 @@ async function fetchAll(): Promise<void> {
   told();
 }
 
-/** Awaited once after `boot()`, before the first render; another client's change is read again as it is framed, until the returned stop. */
+/** Awaited once a token is held, before the first render; another client's change is read again as it is framed, until the returned stop. */
 export async function loadSettings(): Promise<() => void> {
   try {
     await fetchAll();

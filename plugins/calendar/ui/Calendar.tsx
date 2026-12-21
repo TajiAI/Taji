@@ -26,7 +26,7 @@ import "@taji/kit/ui/page.css";
 import "./calendar.css";
 import { addDays, dividendsOf, earningsOf, economicOf, economicText, inWeek, iposOf, mondayOf, nextRelease, splitRow, splitsOf, stampIn, type Earning, type Economic, type Ipo, type Payout, type Tab } from "@taji/kit/calendar/rows";
 import Float from "@taji/kit/ui/Float";
-import { MenuPop } from "@taji/kit/ui/Pop";
+import { MenuPop, PopoverTrigger } from "@taji/kit/ui/Pop";
 import { RowSwitch } from "@taji/kit/ui/bar";
 import IconAct from "@taji/kit/ui/IconAct";
 import { Big } from "@taji/kit/ui/Big";
@@ -363,9 +363,9 @@ function Week({ chart }: { chart: string | null }) {
             Today
           </Button>
           <Popover.Root open={picker} onOpenChange={setPicker}>
-            <Popover.Trigger render={<Button icon size="small" />} data-eid="calendar.pick" aria-label="Pick a date" data-tip="Pick a date">
+            <PopoverTrigger render={<Button icon size="small" />} data-eid="calendar.pick" aria-label="Pick a date" data-tip="Pick a date">
               <CalendarDays size={16} strokeWidth={1.75} />
-            </Popover.Trigger>
+            </PopoverTrigger>
             <Popover.Portal>
               <Popover.Positioner className="presets-layer" side="bottom" align="start" sideOffset={4}>
                 <Popover.Popup className="cal-pop" render={(props) => <Float {...props} />}>

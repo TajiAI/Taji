@@ -14,6 +14,7 @@ import { useNode, type DownProvider, type Segment } from "@taji/plugin";
 import Act from "@taji/kit/ui/Act";
 import { feedLines } from "@taji/kit/chart/feed";
 import Float from "@taji/kit/ui/Float";
+import { PopoverTrigger } from "@taji/kit/ui/Pop";
 import { named } from "@taji/kit/link/forms";
 import { lateLine } from "@taji/kit/ui/DelayedChip";
 import type { Delay } from "@taji/kit/state/quote";
@@ -254,14 +255,14 @@ export default function Status({ sections, words, shown = false }: { sections: S
   return (
     <span className="lg-status" data-eid="pane.legend.liveness">
       <Popover.Root>
-        <Popover.Trigger className="pill" data-eid="pane.legend.status" aria-label={name} data-tip={titles} data-tip-side="bottom">
+        <PopoverTrigger className="pill" data-eid="pane.legend.status" aria-label={name} data-tip={titles} data-tip-side="bottom">
           <span className="st-chips">
             {chips.map((chip) => (
               <Mark key={chip} chip={chip} />
             ))}
           </span>
           <span className="words" data-shown={shown || undefined}>{words}</span>
-        </Popover.Trigger>
+        </PopoverTrigger>
         <Popover.Portal>
           <Popover.Positioner className="presets-layer" side="bottom" align="start" sideOffset={7} alignOffset={-15}>
             <Popover.Popup className="st-card" render={(props) => <Float {...props} />} data-eid="pane.legend.card">

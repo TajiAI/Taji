@@ -1,4 +1,4 @@
-// A refused act is said on the focused pane's note unless whoever sent it hears the answer.
+// A refused act is said on the host's note unless whoever sent it hears the answer.
 import { beforeEach, expect, test } from "bun:test";
 import { mountIn, registerDom } from "@taji/kit/test/dom";
 import { turn } from "@taji/kit/test/until";
@@ -7,7 +7,10 @@ registerDom();
 let status = 409;
 globalThis.fetch = (async () => Response.json({ error: "held", reason: "The alert is gone" }, { status })) as unknown as typeof fetch;
 const { act } = await import("react");
-const { sayNote, useUndoNote } = await import("../ui/undo");
+const { sayNote, sayRefused, useUndoNote } = await import("../ui/undo");
+const { bindShell } = await import("../ui/shell");
+// As `Shell` binds it.
+bindShell({ say: (note) => sayRefused({ error: note }) });
 const { send } = await import("./acts");
 
 const Note = () => {

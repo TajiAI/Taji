@@ -195,6 +195,7 @@ test("every path the window reads or posts binds a catalog row", () => {
 
 /** Where the page reaches the kernel other than `packages/plugin/state/`, each with why. */
 const RAW: [string, string][] = [
+  ["ui/src/enter.ts", "the window's nonce buys its token beside the app's code, which holds `packages/plugin/state/` (`boot`, the link sheet's); `/app/token` is tokenless"],
   ["ui/src/remote/passkey.ts", "the phone's pair and unlock ask before it holds a token, so they send none (`remote/pair*`, `remote/challenge` and `/app/token` are tokenless)"],
   ["ui/src/agent/voice.ts", "`/ws/voice` is a billed provider session that ends with its socket, so it never reconnects, and its client `audio` is binary: `openSocket` does neither"],
 ];

@@ -33,6 +33,7 @@ import { toolNamed } from "./LeftStrip";
 import { TICK_REASON } from "./marks";
 import "./drawtools.css";
 import Float from "@taji/kit/ui/Float";
+import { PopoverTrigger } from "@taji/kit/ui/Pop";
 import { Updown } from "@taji/kit/ui/Select";
 import { enter } from "@taji/kit/shell/keys";
 import { tipKeys, useKeymap } from "@taji/kit/shell/keymap";
@@ -531,10 +532,10 @@ export default function Drawing({
 function Swatches({ eid, label, icon: Icon, style, onPick }: { eid: string; label: string; icon: typeof Pencil; style: Style; onPick: (patch: Partial<Style>) => void }) {
   return (
     <Popover.Root>
-      <Popover.Trigger className="fb-btn fb-colour" data-eid={eid} aria-label={label} data-tip={label} data-tip-side="bottom">
+      <PopoverTrigger className="fb-btn fb-colour" data-eid={eid} aria-label={label} data-tip={label} data-tip-side="bottom">
         <Icon size={16} strokeWidth={1.75} />
         <i style={{ background: style.color }} />
-      </Popover.Trigger>
+      </PopoverTrigger>
       <Popover.Portal>
         <Popover.Positioner className="presets-layer" side="bottom" align="start" sideOffset={2}>
           <Popover.Popup className="pk" render={(props) => <Float {...props} />} data-eid={`${eid}.menu`}>
@@ -1004,10 +1005,10 @@ function Form({ position, risk, onApply }: { position: Staged; risk: ReactNode; 
         setOpen(next);
       }}
     >
-      <Popover.Trigger className="gear" data-eid="pane.position.settings" data-tip="Position settings" data-tip-side="bottom">
+      <PopoverTrigger className="gear" data-eid="pane.position.settings" data-tip="Position settings" data-tip-side="bottom">
         <Settings size={14} strokeWidth={1.75} />
         Edit
-      </Popover.Trigger>
+      </PopoverTrigger>
       <Popover.Portal>
         <Popover.Positioner className="presets-layer" side="bottom" align="end" sideOffset={6}>
           <Popover.Popup className="pos-settings" render={(props) => <Float {...props} />}>

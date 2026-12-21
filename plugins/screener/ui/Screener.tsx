@@ -35,7 +35,7 @@ import "@taji/kit/ui/page.css";
 import "./screener.css";
 import { QUERY, readOf } from "./query";
 import Float from "@taji/kit/ui/Float";
-import { MenuPop } from "@taji/kit/ui/Pop";
+import { MenuPop, PopoverTrigger } from "@taji/kit/ui/Pop";
 import IconAct from "@taji/kit/ui/IconAct";
 import Act from "@taji/kit/ui/Act";
 
@@ -108,13 +108,13 @@ function Pill({ filter, rows, onChange, onClear }: { filter: Filter; rows: Row[]
           setOpen(next);
         }}
       >
-        <Popover.Trigger className="scr-pill-main">
+        <PopoverTrigger className="scr-pill-main">
           <span className={on ? "ink2" : undefined}>{field.head}</span>
           {on && filter.op === ">" && <ChevronRight size={16} strokeWidth={2} aria-label="above" />}
           {on && filter.op === "<" && <ChevronLeft size={16} strokeWidth={2} aria-label="below" />}
           {on && <span className="trunc">{said(field, filter.value)}</span>}
           <Updown />
-        </Popover.Trigger>
+        </PopoverTrigger>
         <Popover.Portal>
           <Popover.Positioner className="presets-layer" side="bottom" align="start" sideOffset={4}>
             <Popover.Popup className="scr-pop scr-test" render={(props) => <Float {...props} />} data-eid="screener.pill.popup">
@@ -190,9 +190,9 @@ function AddFilter({ onAdd }: { onAdd: (field: string) => void }) {
         setOpen(next);
       }}
     >
-      <Popover.Trigger render={<Button variant="clear" icon size="small" />} data-eid="screener.add" aria-label="Add filter" data-tip="Add filter">
+      <PopoverTrigger render={<Button variant="clear" icon size="small" />} data-eid="screener.add" aria-label="Add filter" data-tip="Add filter">
         <Plus size={16} strokeWidth={1.75} />
-      </Popover.Trigger>
+      </PopoverTrigger>
       <Popover.Portal>
         <Popover.Positioner className="presets-layer" side="bottom" align="start" sideOffset={4}>
           <Popover.Popup className="scr-pop scr-filters-pop" render={(props) => <Float {...props} />} data-eid="screener.add.dialog">

@@ -23,7 +23,7 @@ import { askPrompt } from "../agent/composer";
 import "./shell.css";
 import type { DeskRow } from "@taji/kit/shell/layout";
 
-/** Read at import: `boot()` drops the query from the address bar before the page renders. */
+/** Read at import: `open()` drops the query from the address bar before the page renders. */
 const OPENED = new URLSearchParams(location.search);
 
 export default function Shell() {
