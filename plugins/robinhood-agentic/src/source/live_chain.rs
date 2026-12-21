@@ -168,7 +168,14 @@ pub(super) fn fold(
             match pushed {
                 Pushed::Quote(book) => {
                     // The window's quote states no size (`bid_size` and `ask_size` are the MCP's): a side that
-                    // moved no longer has the size the poll stated for it.
+                    // moved no longer has the size the poll stated for it, and a moved quote
+                    // stales the poll's breakeven and chances of profit.
+                    if book.bid != row.bid || book.ask != row.ask {
+                        row.breakeven = None;
+                        if let Some(p) = &mut row.probability {
+                            (p.be_iv, p.be_short_iv) = (None, None);
+                        }
+                    }
                     if book.bid != row.bid {
                         row.bid_size = None;
                     }
@@ -505,6 +512,45 @@ mod tests {
         polled["ts_utc"] = (T + 5).into();
         let row = fold("ZZA", &mut line, Update::Polled(polled), T + 5).expect("a later poll row");
         assert_eq!(sizes(row), (Some(12), Some(7)));
+    }
+
+    /// The poll's breakeven and chances of profit survive a quote that moves nothing and clear on the first
+    /// that moves a side.
+    #[test]
+    fn a_moved_quote_clears_the_polls_breakeven_and_chances() {
+        use crate::window::dxlink::Book;
+
+        const T: i64 = 1_800_000_000;
+        let listing = json!({
+            "instrument_id": "call-10", "chain_symbol": "ZZA", "expiration_date": "2026-12-24",
+            "strike": "10.0000", "type": "call", "tradability": "tradable", "multiplier": "100",
+        });
+        let d = |s: &str| Some(s.parse::<rust_decimal::Decimal>().unwrap());
+        let mut line = Line::new(listing);
+        let mut polled = quote("call-10", "1.20");
+        polled["break_even"] = 11.5.into();
+        polled["chance_of_profit_long"] = 0.4.into();
+        polled["chance_of_profit_short"] = 0.6.into();
+        let kept = |row: ChainRow| {
+            let p = row.probability.unwrap();
+            (row.breakeven, p.be_iv, p.be_short_iv)
+        };
+        let row = fold("ZZA", &mut line, Update::Polled(polled), T).expect("the poll's row");
+        assert_eq!(kept(row), (d("11.5"), d("0.4"), d("0.6")));
+        let mut push = |bid: &str| {
+            let book = Book {
+                bid: d(bid),
+                ask: d("1.30"),
+                at_ms: Some(T * 1_000),
+            };
+            fold("ZZA", &mut line, Update::Pushed(Pushed::Quote(book)), T).expect("a pushed row")
+        };
+        assert_eq!(
+            kept(push("1.20")),
+            (d("11.5"), d("0.4"), d("0.6")),
+            "nothing moved"
+        );
+        assert_eq!(kept(push("1.25")), (None, None, None), "the bid moved");
     }
 
     /// A venue listing ZZA's one call, the 10 strike, on `expiry`.

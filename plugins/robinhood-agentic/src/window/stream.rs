@@ -220,8 +220,8 @@ struct Stated {
 /// A row as its statistics, named `key`, first seen at `now` (ns): an underlying's `Underlying` 30-day `iv`,
 /// `call_volume` and `put_volume` at its time; its `Series`' `expiry_iv`, its `ts_ref` the expiration's UTC midnight
 /// (dxFeed's day id); any symbol's `Summary` day `open`, `high` and `low`, and a future's or an option's
-/// `open_interest`, a quantity. None off `Configuration`: the `optstat` words wait on their meaning measurement (RH5
-/// X2). Its `dayClosePrice` is no `close` nor `settlement`, as Legend's `Summary` states no final-close flag (RH7 X6).
+/// `open_interest`, a quantity; an underlying's `Configuration` `optstat` words (a `NaN` or absent figure none; its
+/// per-delta volumes no word). Its `dayClosePrice` is no `close` nor `settlement`, as Legend's `Summary` states no final-close flag (RH7 X6).
 pub(crate) fn live_statistics(row: &Value, key: &str, now: i64) -> Vec<statistics::Row> {
     let ns = |ms: Option<i64>| ms.map_or(now, |ms| ms.saturating_mul(1_000_000));
     let mut figures: Vec<(Stat, Option<Decimal>, i64, Option<i64>)> = Vec::new();
@@ -232,6 +232,32 @@ pub(crate) fn live_statistics(row: &Value, key: &str, now: i64) -> Vec<statistic
             (Stat::CallVolume, u.call_volume, at, None),
             (Stat::PutVolume, u.put_volume, at, None),
         ]);
+    } else if let Some((_, o)) = dxlink::optstat(row) {
+        figures.extend(
+            [
+                (Stat::Iv, o.iv),
+                (Stat::Hv, o.hv),
+                (Stat::IvHigh52w, o.iv_high_52w),
+                (Stat::IvLow52w, o.iv_low_52w),
+                (Stat::HvHigh52w, o.hv_high_52w),
+                (Stat::HvLow52w, o.hv_low_52w),
+                (Stat::IvPercentile, o.iv_percentile),
+                (Stat::CallVolume, o.call_volume),
+                (Stat::PutVolume, o.put_volume),
+                (Stat::PutCallVolume, o.put_call_ratio),
+                (Stat::Vwap, o.vwap),
+                (Stat::CallAtBid, o.call_below_bid),
+                (Stat::CallAtMid, o.call_between),
+                (Stat::CallAtAsk, o.call_over_ask),
+                (Stat::PutAtBid, o.put_below_bid),
+                (Stat::PutAtMid, o.put_between),
+                (Stat::PutAtAsk, o.put_over_ask),
+                (Stat::OptionAtBid, o.total_below_bid),
+                (Stat::OptionAtMid, o.total_between),
+                (Stat::OptionAtAsk, o.total_over_ask),
+            ]
+            .map(|(stat, figure)| (stat, figure, now, None)),
+        );
     } else if let Some((_, e)) = dxlink::series(row) {
         let midnight = e.expiration.checked_mul(86_400 * 1_000_000_000);
         figures.push((Stat::ExpiryIv, Some(e.iv), now, midnight));
@@ -310,6 +336,7 @@ impl Deep {
 /// Whether `symbol`, as the page spells it, is the hold spelled `spelled`'s: that symbol, or, for a continuous
 /// (`front`), any dated contract of its root the page streams.
 fn of_root(spelled: &str, front: bool, symbol: &str) -> bool {
+    let symbol = symbol.split_once('{').map_or(symbol, |(root, _)| root);
     spelled == symbol
         || front
             && (symbol.strip_prefix('/'))
@@ -796,8 +823,10 @@ impl WindowStream {
         let now = ticks::now_ns();
         let mut stated = locked(&self.0.stated);
         for row in rows {
-            if let Some((kind @ (Kind::Summary | Kind::Underlying | Kind::Series), symbol)) =
-                dxlink::keyed(row)
+            if let Some((
+                kind @ (Kind::Summary | Kind::Configuration | Kind::Underlying | Kind::Series),
+                symbol,
+            )) = dxlink::keyed(row)
             {
                 let expiration = (kind == Kind::Series).then(|| row["expiration"].as_i64());
                 stated.insert(

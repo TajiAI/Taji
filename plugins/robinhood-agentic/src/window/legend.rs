@@ -25,6 +25,7 @@ use super::lists::NAMES;
 /// is told by its `tab`s.
 const ROLES: &[&str] = &[
     "button",
+    "StaticText",
     "gridcell",
     "tab",
     "menuitem",
@@ -105,7 +106,7 @@ const SEARCH: &str = "Search symbols";
 const SEARCH_FOCUSED: &str = "the symbol search focused";
 /// The chart toolbar's comparisons menu, its `Add symbol` entry, and a comparison's hover button (E8).
 const COMPARISONS_MENU: &str = "Comparisons Menu";
-const REMOVE_COMPARISON: &str = "Remove Comparison";
+const REMOVE_COMPARISON: &str = "Delete comparison";
 /// A watchlist row's hover menu button and its remove entry (measured live 2026-12-21).
 const MORE_ROW_ACTIONS: &str = "More row actions";
 const REMOVE_ROW: &str = "Remove";
@@ -565,6 +566,10 @@ fn never(n: &Node) -> bool {
 
 fn never_name(name: &str) -> bool {
     let lower = name.to_lowercase();
+    // A chart comparison's own remove: the one `delete` control Legend may press.
+    if lower == REMOVE_COMPARISON.to_lowercase() {
+        return false;
+    }
     NEVER.iter().any(|w| lower.contains(w))
 }
 
@@ -877,6 +882,37 @@ impl Page<'_> {
         self.clicks(at, &[1, 2]).await
     }
 
+    /// The centre of `n`'s border quad (without a hit test, for hovering a `StaticText` `#text` node whose
+    /// `DOM.getNodeForLocation` returns its enclosing element); a zoomed or scaled page is refused.
+    async fn box_center(&self, n: &Node) -> Result<(f64, f64), Miss> {
+        let model = match self
+            .call(Method::DomGetBoxModel, json!({"backendNodeId": n.backend}))
+            .await
+        {
+            Ok(model) => model,
+            // A control with no layout box (detached or collapsed) is a click miss, never window drift.
+            Err(Miss::Cdp(CdpError::Protocol { code: -32000, .. })) => {
+                return Err(Miss::NotThere("a box for the control"));
+            }
+            Err(e) => return Err(e),
+        };
+        let q: Vec<f64> = model["model"]["border"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_f64)
+            .collect();
+        if q.len() != 8 {
+            return Err(Miss::NotThere("a box for the control"));
+        }
+        let m = self.call(Method::PageGetLayoutMetrics, json!({})).await?;
+        let v = &m["cssVisualViewport"];
+        if v["scale"].as_f64() != Some(1.0) || v["zoom"].as_f64().is_some_and(|z| z != 1.0) {
+            return Err(Miss::Zoomed);
+        }
+        Ok(((q[0] + q[2]) / 2.0, (q[1] + q[3] + q[5] + q[7]) / 4.0))
+    }
+
     /// The centre of `n`'s border quad once a hit test there lands inside it; a zoomed or scaled page is refused, and
     /// a hit on or under a node a never word names. A hover tooltip over it is moved off once, by the mouse to the
     /// viewport's bottom-right corner.
@@ -925,7 +961,14 @@ impl Page<'_> {
                         "ignorePointerEventsNone": false,
                     }),
                 )
-                .await?;
+                .await
+                .map_err(|e| match e {
+                    // No node at the point (covered, scrolled off) is a click miss, never window drift.
+                    Miss::Cdp(CdpError::Protocol { code: -32000, .. }) => {
+                        Miss::NotThere("a hit target for the control")
+                    }
+                    e => e,
+                })?;
             let hit = hit["backendNodeId"].as_i64();
             if let Some(h) = hit.filter(|h| inside.contains_key(h)) {
                 if self.never_between(h, &inside).await? {
@@ -1599,14 +1642,16 @@ impl Page<'_> {
         self.or_escape(self.click(&row, true)).await
     }
 
-    /// Removes `sym` from chart `chart`'s comparisons: its entry hovered, then its `Remove Comparison` pressed; done
+    /// Removes `sym` from chart `chart`'s comparisons: its entry hovered, then its `Delete comparison` pressed; done
     /// once the entry is gone. The page sends no unsubscribe, so its rows stream on until a reload (E8).
     pub(crate) async fn uncompare(&self, chart: usize, sym: &str) -> Result<(), Miss> {
         let ns = self.nodes().await?;
         check(&ns, chart)?;
         let (entry, widget) = compared(&ns, chart, sym).ok_or(Miss::NotThere(COMPARED))?;
         let (entry, widget) = (entry.clone(), widget.to_vec());
-        let (x, y) = self.aim(&entry).await?;
+        // `entry` is a `StaticText` (`#text` node), so `DOM.getNodeForLocation` returns its enclosing element;
+        // hover by its layout box, then `self.press` runs the full hit test on `Delete comparison`.
+        let (x, y) = self.box_center(&entry).await?;
         self.call(
             Method::InputDispatchMouseEvent,
             json!({"type": "mouseMoved", "x": x, "y": y}),
@@ -1723,21 +1768,21 @@ fn row_of(searched: &str) -> impl Fn(&Node) -> bool + '_ {
     move |n| n.role == "menuitem" && names(n, searched)
 }
 
-/// `sym`'s comparison entry on chart `chart`: a button in the chart's widget ([`chart_widget`]), not its symbol
-/// button, named as Legend searches `sym` ([`names`]); with that widget.
+/// `sym`'s comparison entry on chart `chart`: a `StaticText` in the chart's widget ([`chart_widget`]), outside its symbol
+/// button's subtree, named as Legend searches `sym` ([`names`]); with that widget.
 fn compared<'n>(nodes: &'n [Node], chart: usize, sym: &str) -> Option<(&'n Node, &'n [String])> {
     let (_, symbol) = symbol_button(nodes, chart).ok()?;
     let widget = chart_widget(nodes, chart)?;
     let entry = (nodes.iter()).find(|n| {
-        n.role == "button"
-            && n.backend != symbol.backend
+        n.role == "StaticText"
+            && !n.path.contains(&symbol.id)
             && n.path.starts_with(widget)
             && names(n, searched(sym))
     })?;
     Some((entry, widget))
 }
 
-/// The button named `name` (`Remove Comparison` or `More row actions`) of `entry` in the widget `widget`: the
+/// The button named `name` (`Delete comparison` or `More row actions`) of `entry` in the widget `widget`: the
 /// smallest container holding both lies inside the widget and holds no other such button and no other entry of
 /// `entry`'s role ([`row_named`]), so another entry's is never taken.
 fn remover<'n>(nodes: &'n [Node], entry: &Node, widget: &[String], name: &str) -> Option<&'n Node> {
@@ -2680,7 +2725,7 @@ pub(crate) mod tests {
         assert_eq!(keys(&log).last().unwrap().1, "Escape");
     }
 
-    /// The chart comparing QQQ and BTC, each entry with its Remove Comparison; QQQ's shows once the mouse has
+    /// The chart comparing QQQ and BTC, each entry with its Delete comparison; QQQ's shows once the mouse has
     /// moved, and goes with its entry once pressed. A watchlist row named QQQ sits outside the chart.
     fn compared_page() -> Look {
         Look::of(|sent| {
@@ -2688,7 +2733,7 @@ pub(crate) mod tests {
             ns.extend(within(
                 &["w", "cmp", "b"],
                 vec![
-                    node("button", "BTC", 40),
+                    node("StaticText", "BTC", 40),
                     node("button", REMOVE_COMPARISON, 41),
                 ],
             ));
@@ -2699,7 +2744,10 @@ pub(crate) mod tests {
             let moved = sent.iter().any(|m| m["params"]["type"] == "mouseMoved");
             let pressed = sent.iter().any(|m| m["params"]["type"] == "mousePressed");
             if !pressed {
-                ns.extend(within(&["w", "cmp", "q"], vec![node("button", "QQQ", 30)]));
+                ns.extend(within(
+                    &["w", "cmp", "q"],
+                    vec![node("StaticText", "QQQ", 30)],
+                ));
                 if moved {
                     ns.extend(within(
                         &["w", "cmp", "q"],
@@ -2712,16 +2760,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_a_comparisons_own_delete_is_clickable_and_the_symbol_button_is_no_entry() {
+        let ns = chart(UNLINKED, "SPY");
+        for name in ["Delete widget", "Delete layout", "Delete", "Delete all"] {
+            assert!(never_name(name), "{name}");
+            assert!(!clickable(&node("button", name, 60), &ns), "{name}");
+        }
+        assert!(!never_name(REMOVE_COMPARISON));
+        let mut ns = chart(UNLINKED, "SPY");
+        let symbol = symbol_button(&ns, 0).unwrap().1.id.clone();
+        let mut inside = node("StaticText", "SPY", 61);
+        inside.path = vec![symbol];
+        ns.push(inside);
+        assert!(compared(&ns, 0, "SPY").is_none());
+    }
+
+    #[test]
     fn another_entrys_remove_is_never_taken_while_this_ones_is_not_drawn() {
         let mut ns = within(&["w", "hdr"], chart(UNLINKED, "/MESH27"));
         ns.extend(within(
             &["w", "cmp", "b"],
             vec![
-                node("button", "BTC", 40),
+                node("StaticText", "BTC", 40),
                 node("button", REMOVE_COMPARISON, 41),
             ],
         ));
-        ns.extend(within(&["w", "cmp", "q"], vec![node("button", "QQQ", 30)]));
+        ns.extend(within(
+            &["w", "cmp", "q"],
+            vec![node("StaticText", "QQQ", 30)],
+        ));
         let (entry, widget) = compared(&ns, 0, "QQQ").unwrap();
         assert_eq!(entry.backend, 30);
         assert!(remover(&ns, entry, widget, REMOVE_COMPARISON).is_none());
@@ -4137,5 +4204,66 @@ pub(crate) mod tests {
         let btn = node("button", ADD_WIDGETS, 99);
         let r = page(&cdp).press(&btn, std::slice::from_ref(&btn)).await;
         assert_eq!(r, Err(Miss::NotThere("a box for the control")));
+    }
+}
+
+#[cfg(test)]
+mod hit_tests {
+    use super::tests::*;
+    use super::*;
+    use tokio::sync::mpsc;
+
+    #[tokio::test(start_paused = true)]
+    async fn no_node_at_the_location_is_a_miss_not_drift() {
+        let look = Look::of(|_| Vec::new());
+        let (out, mut rx) = mpsc::channel::<String>(16);
+        let (tx, inp) = mpsc::channel(16);
+        let (cdp, _ev) = Cdp::new(out, inp);
+        tokio::spawn(async move {
+            let _ev = _ev;
+            while let Some(line) = rx.recv().await {
+                let m: Value = serde_json::from_str(&line).unwrap();
+                let method = m["method"].as_str().unwrap();
+                let reply = match method {
+                    "Target.createTarget" => json!({"id": m["id"], "result": {"targetId": "T1"}}),
+                    "Target.attachToTarget" => {
+                        json!({"id": m["id"], "result": {"sessionId": "S1"}})
+                    }
+                    "DOM.getNodeForLocation" => json!({
+                        "id": m["id"],
+                        "error": {"code": -32000, "message": "No node found at given location"}
+                    }),
+                    _ => {
+                        let r = look
+                            .answer(method, &m["params"], &[])
+                            .unwrap_or_else(|| json!({}));
+                        json!({"id": m["id"], "result": r})
+                    }
+                };
+                tx.send(reply.to_string()).await.unwrap();
+            }
+        });
+        cdp.call(
+            Method::TargetCreateTarget,
+            json!({"url": "about:blank"}),
+            None,
+        )
+        .await
+        .unwrap();
+        cdp.call(
+            Method::TargetAttachToTarget,
+            json!({"targetId": "T1"}),
+            None,
+        )
+        .await
+        .unwrap();
+        let btn = node("button", ADD_WIDGETS, 99);
+        let r = Page {
+            cdp: &cdp,
+            session: "S1",
+        }
+        .press(&btn, std::slice::from_ref(&btn))
+        .await;
+        assert_eq!(r, Err(Miss::NotThere("a hit target for the control")));
     }
 }

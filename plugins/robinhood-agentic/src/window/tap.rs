@@ -420,6 +420,7 @@ impl Tap {
                     | Kind::TradeEth
                     | Kind::Greeks
                     | Kind::Summary
+                    | Kind::Configuration
                     | Kind::Underlying
                     | Kind::Series
                     | Kind::Order
@@ -758,7 +759,7 @@ mod tests {
                 greeks.clone(),
                 series.clone(),
                 underlying.clone(),
-                optstat,
+                optstat.clone(),
                 eth.clone(),
             ],
         );
@@ -766,7 +767,7 @@ mod tests {
         assert_eq!(
             out.last(),
             Some(&Out::Ticks(vec![
-                quote, trade, summary, greeks, series, underlying, eth
+                quote, trade, summary, greeks, series, underlying, optstat, eth
             ]))
         );
     }

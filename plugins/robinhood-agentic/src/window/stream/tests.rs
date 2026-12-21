@@ -895,13 +895,20 @@ fn statistics_rows(symbol: &str) -> Vec<Value> {
         json!({"callVolume": 1000.0, "putVolume": 900.0, "volatility": 0.22, "time": 1_800_000_000_000_i64, "eventSymbol": symbol, "eventType": "Underlying"}),
         json!({"expiration": 20_450, "volatility": 0.27, "eventSymbol": symbol, "eventType": "Series"}),
         json!({"dayClosePrice": 101.0, "dayHighPrice": 102.0, "dayLowPrice": 99.0, "dayOpenPrice": 100.0, "prevDayClosePrice": 98.0, "prevDayVolume": 30.0, "openInterest": "NaN", "eventSymbol": symbol, "eventType": "Summary"}),
-        json!({"eventSymbol": format!("{symbol}{{type=optstat}}"), "eventType": "Configuration", "attachment": {"iv": 0.2, "hv": 0.18, "ivPercentile": 40.0, "52wIVHigh": 0.5, "52wIVLow": 0.1, "callVolume": 1000.0, "putVolume": 900.0, "putCallRatio": 0.9, "vwap": 100.5}}),
+        json!({"eventSymbol": format!("{symbol}{{type=optstat}}"), "eventType": "Configuration", "attachment": {
+            "iv": 0.2, "hv": 0.18, "ivPercentile": 40.0, "52wIVHigh": 0.5, "52wIVLow": 0.1,
+            "52wHVHigh": 0.45, "52wHVLow": 0.12,
+            "callVolume": 1000.0, "putVolume": 900.0, "putCallRatio": 0.9, "vwap": 100.5,
+            "callBelowBidFrac": 0.2, "callBetweenMarketFrac": 0.5, "callOverAskFrac": 0.3,
+            "putBelowBidFrac": 0.25, "putBetweenMarketFrac": 0.45, "putOverAskFrac": 0.3,
+            "totalBelowBidFrac": 0.22, "totalBetweenMarketFrac": 0.48, "totalOverAskFrac": 0.3
+        }}),
     ]
 }
 
 /// An underlying's live statistics: `iv`, `call_volume` and `put_volume` off `Underlying` at its time, `expiry_iv` off
-/// `Series` on its expiration's UTC midnight, the day's `open`, `high` and `low` off `Summary`; the `optstat` words
-/// (unmeasured) and a `close` (`Summary` names no final close) stay empty.
+/// `Series` on its expiration's UTC midnight, the day's `open`, `high` and `low` off `Summary`, the `optstat` row's
+/// figures at the moment seen; a `close` (`Summary` names no final close) stays empty.
 #[test]
 fn an_underlyings_live_statistics_are_its_measured_words_alone() {
     const NOW: i64 = 1_800_000_001_000_000_000;
@@ -932,6 +939,26 @@ fn an_underlyings_live_statistics_are_its_measured_words_alone() {
             ("open", d("100"), NOW, None),
             ("high", d("102"), NOW, None),
             ("low", d("99"), NOW, None),
+            ("iv", d("0.2"), NOW, None),
+            ("hv", d("0.18"), NOW, None),
+            ("iv_high_52w", d("0.5"), NOW, None),
+            ("iv_low_52w", d("0.1"), NOW, None),
+            ("hv_high_52w", d("0.45"), NOW, None),
+            ("hv_low_52w", d("0.12"), NOW, None),
+            ("iv_percentile", d("40"), NOW, None),
+            ("call_volume", d("1000"), NOW, None),
+            ("put_volume", d("900"), NOW, None),
+            ("put_call_volume", d("0.9"), NOW, None),
+            ("vwap", d("100.5"), NOW, None),
+            ("call_at_bid", d("0.2"), NOW, None),
+            ("call_at_mid", d("0.5"), NOW, None),
+            ("call_at_ask", d("0.3"), NOW, None),
+            ("put_at_bid", d("0.25"), NOW, None),
+            ("put_at_mid", d("0.45"), NOW, None),
+            ("put_at_ask", d("0.3"), NOW, None),
+            ("option_at_bid", d("0.22"), NOW, None),
+            ("option_at_mid", d("0.48"), NOW, None),
+            ("option_at_ask", d("0.3"), NOW, None),
         ]
     );
     assert!(rows.iter().all(|r| r.symbol == "SPY" && r.ts_init == NOW));
@@ -959,7 +986,7 @@ async fn a_statistics_hold_takes_its_underlyings_rows_alone_until_a_lapse() {
             other => panic!("{other:?}"),
         })
         .sum();
-    assert_eq!(rows, 7);
+    assert_eq!(rows, 27);
     stream.lapse();
     assert_eq!(spy.try_recv(), Err(broadcast::error::TryRecvError::Closed));
 }
@@ -1166,4 +1193,66 @@ fn continuous_future_row_ticks_route_to_their_widgets_front_contract() {
     })]);
     assert!(matches!(front.try_recv(), Ok(TickEvent::Quote(q)) if q.symbol == "MNQH27"));
     assert!(back.try_recv().is_err());
+}
+
+/// An `optstat` row states its twenty words, each a price; a `NaN` or absent figure is none, and the per-delta
+/// volumes are no word.
+#[test]
+fn an_optstat_row_is_its_twenty_words_and_no_more() {
+    const NOW: i64 = 1_800_000_001_000_000_000;
+    let figures = [
+        ("iv", "iv"),
+        ("hv", "hv"),
+        ("52wIVHigh", "iv_high_52w"),
+        ("52wIVLow", "iv_low_52w"),
+        ("52wHVHigh", "hv_high_52w"),
+        ("52wHVLow", "hv_low_52w"),
+        ("ivPercentile", "iv_percentile"),
+        ("callVolume", "call_volume"),
+        ("putVolume", "put_volume"),
+        ("putCallRatio", "put_call_volume"),
+        ("vwap", "vwap"),
+        ("callBelowBidFrac", "call_at_bid"),
+        ("callBetweenMarketFrac", "call_at_mid"),
+        ("callOverAskFrac", "call_at_ask"),
+        ("putBelowBidFrac", "put_at_bid"),
+        ("putBetweenMarketFrac", "put_at_mid"),
+        ("putOverAskFrac", "put_at_ask"),
+        ("totalBelowBidFrac", "option_at_bid"),
+        ("totalBetweenMarketFrac", "option_at_mid"),
+        ("totalOverAskFrac", "option_at_ask"),
+    ];
+    let row = |attachment: Value| json!({"eventSymbol": "SPY{type=optstat}", "eventType": "Configuration", "attachment": attachment});
+    let mut full = serde_json::Map::new();
+    for (i, (field, _)) in figures.iter().enumerate() {
+        full.insert((*field).into(), json!(i as f64 + 1.0));
+    }
+    full.insert("perDeltaCall".into(), json!([1.0, 2.0]));
+    full.insert("perDeltaPut".into(), json!([3.0, 4.0]));
+    let stated: Vec<_> = live_statistics(&row(full.clone().into()), "SPY", NOW)
+        .into_iter()
+        .map(|r| {
+            (
+                r.stat.unwrap().word(),
+                r.price.unwrap(),
+                r.quantity,
+                r.ts_event,
+            )
+        })
+        .collect();
+    let expected: Vec<_> = (figures.iter().enumerate())
+        .map(|(i, (_, word))| (*word, Decimal::from(i as i64 + 1), None, NOW))
+        .collect();
+    assert_eq!(stated, expected);
+
+    full.insert("iv".into(), json!("NaN"));
+    full.remove("vwap");
+    let words: Vec<_> = (live_statistics(&row(full.into()), "SPY", NOW).into_iter())
+        .map(|r| r.stat.unwrap().word())
+        .collect();
+    assert_eq!(words.len(), 18);
+    assert!(!words.contains(&"iv") && !words.contains(&"vwap"));
+
+    let deltas = row(json!({"perDeltaCall": [1.0], "perDeltaPut": [2.0]}));
+    assert!(live_statistics(&deltas, "SPY", NOW).is_empty());
 }

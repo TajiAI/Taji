@@ -185,7 +185,7 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - equity quotes: bid, ask, last, volume
 - equity screener: name, last, change, change_pct, volume
 - equity search: provider, name, class
-- equity statistics: iv, fee_rate, call_volume, put_volume, expiry_iv, open, high, low
+- equity statistics: iv, hv, iv_high_52w, iv_low_52w, hv_high_52w, hv_low_52w, iv_percentile, fee_rate, call_volume, put_volume, put_call_volume, vwap, call_at_bid, call_at_mid, call_at_ask, put_at_bid, put_at_mid, put_at_ask, option_at_bid, option_at_mid, option_at_ask, expiry_iv, open, high, low
 - equity status: is_short_restricted
 - index quotes: last
 - index search: provider, name, class
@@ -194,7 +194,7 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - future instrument: class, kind, exchange
 - future search: provider, name, class, kind, exchange, expiry_date
 - future statistics: open, high, low, open_interest
-- option chains: tradable, multiplier, ticks, settlement, bid, ask, last, volume, open_interest, bid_size, ask_size, iv, delta, gamma, theta, vega, rho
+- option chains: tradable, multiplier, ticks, settlement, bid, ask, last, volume, open_interest, bid_size, ask_size, breakeven, p_be_iv, p_be_short_iv, iv, delta, gamma, theta, vega, rho
 - option quotes: bid, ask, bid_size, ask_size
 - option statistics: open, high, low, open_interest
 - crypto bars: vwap, trade_count
