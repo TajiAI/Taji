@@ -1,7 +1,8 @@
 // A pane dragged by its head or a tab. Past `SLOP` px the grid captures the pointer and a ghost follows it; the target
 // zone comes from `dropAt` on the pointer's place in canvas lines, so no pane re-renders while it moves (`show` draws
 // the one `.drop`). Held `HOLD_MS` over a layout tab it calls `onHold` (the canvas redraws that layout under it); release
-// over a zone calls `onDrop`, over a layout tab `onTab`; Escape, a lost capture or a release off both calls nothing.
+// over a zone calls `onDrop`, `.drop` staying until what it returns settles, over a layout tab `onTab`; Escape, a lost
+// capture or a release off both calls nothing.
 import type { CSSProperties } from "react";
 import { addPane, dropAt, layoutAct, LINES, pinBefore, type Drop } from "./layout";
 import type { PaneKind, Rect, Tree } from "@taji/kit/shell/layout";
@@ -29,6 +30,9 @@ export function drawDrop(el: HTMLElement, at: { rect: Rect; tab: boolean } | nul
   if (!at) return el.removeAttribute("style");
   Object.assign(el.style, boxStyle(at.rect), at.tab && { height: `${HEAD_PX}px` });
 }
+
+/** Whose `.drop` is drawn, a drag or a drop still landing: one that ends later leaves a newer drag's alone. */
+let drawing: object | null = null;
 
 /** The ghost that follows a drag past its slop, `label` in it. */
 function ghostOf(label: string) {
@@ -67,7 +71,7 @@ export function dragPane({
   tree: () => Tree | null;
   pane: number;
   show(drop: Drop | null): void;
-  onDrop(drop: Drop): void;
+  onDrop(drop: Drop): Promise<unknown>;
   onHold(layout: number): void;
   onTab(layout: number): void;
 }) {
@@ -76,6 +80,7 @@ export function dragPane({
   let tab: HTMLElement | null = null;
   let over: HTMLElement | null = null;
   let hold: ReturnType<typeof setTimeout> | undefined;
+  const mine = {};
   const overTab = (next: HTMLElement | null) => {
     if (next === over) return;
     clearTimeout(hold);
@@ -99,26 +104,36 @@ export function dragPane({
     const box = grid.getBoundingClientRect();
     const line = box.height / LINES;
     hit = now && dropAt(now, { x: ((ev.clientX - box.left) / box.width) * LINES, y: (ev.clientY - box.top) / line }, HEAD_PX / line, pane);
+    drawing = mine;
     show(hit);
   };
-  const stop = () => {
+  const clear = () => {
+    if (drawing === mine) show(null);
+  };
+  const end = () => {
     grid.removeEventListener("pointermove", move);
     grid.removeEventListener("pointerup", up);
     grid.removeEventListener("pointercancel", stop);
     grid.removeEventListener("lostpointercapture", stop);
     document.removeEventListener("keydown", escape, true);
     overTab(null);
-    show(null);
     if (!ghost) return;
     ghost.remove();
     swallowClick();
     if (grid.hasPointerCapture(start.pointerId)) grid.releasePointerCapture(start.pointerId);
   };
+  const stop = () => {
+    end();
+    clear();
+  };
   const up = () => {
     const [drop, onto] = ghost ? [hit, tab] : [null, null];
+    if (drop) {
+      end();
+      return void onDrop(drop).finally(clear);
+    }
     stop();
     if (onto) onTab(layoutOf(onto));
-    else if (drop) onDrop(drop);
   };
   const escape = (ev: KeyboardEvent) => {
     if (ev.key !== "Escape") return;
@@ -155,13 +170,16 @@ export type KindDrop = { pin: PaneKind | null } | { drop: Drop } | { empty: true
  *  middle lies past it, else their end. */
 export const pinPlace = (apps: { kind: PaneKind; start: number; size: number }[], at: number): PaneKind | null => apps.find((app) => at < app.start + app.size / 2)?.kind ?? null;
 
+/** The post `landKind` made in the release now heard, whose preview stays until it settles. */
+let landing: Promise<unknown> | null = null;
+
 const inside = (box: DOMRect, ev: PointerEvent) => ev.clientX >= box.left && ev.clientX < box.right && ev.clientY >= box.top && ev.clientY < box.bottom;
 
 /**
  * A kind dragged from a dock app or a gallery card. The canvas's grid captures the pointer past `SLOP` (a card's gallery
  * closes then, by `onStart`, and the pointer is kept); over the dock, a line marks its place among the pins (`kind`'s
- * own left out; across a column, down a row); over the canvas, its drop zones, or the whole canvas when the layout is empty. Escape or a release off
- * both lands nothing.
+ * own left out; across a column, down a row); over the canvas, its drop zones, or the whole canvas when the layout is empty,
+ * drawn until what `onDrop` lands (`landKind`) settles. Escape or a release off both lands nothing.
  */
 export function dragKind({ start, kind, label, tree, onStart, onDrop }: { start: { clientX: number; clientY: number; pointerId: number }; kind: PaneKind; label: string; tree: Tree | null; onStart?: () => void; onDrop: (at: KindDrop) => void }) {
   const grid = document.querySelector<HTMLElement>('[data-eid="grid"]');
@@ -170,6 +188,7 @@ export function dragKind({ start, kind, label, tree, onStart, onDrop }: { start:
   let ghost: HTMLElement | null = null;
   let line: HTMLElement | null = null;
   let hit: KindDrop | null = null;
+  const mine = {};
 
   const pinsAt = (ev: PointerEvent): KindDrop | null => {
     const dock = document.querySelector<HTMLElement>('[data-eid="dock"]');
@@ -213,15 +232,18 @@ export function dragKind({ start, kind, label, tree, onStart, onDrop }: { start:
       line = null;
       hit = canvasAt(ev);
     }
+    drawing = mine;
     if (preview) drawDrop(preview, hit && "drop" in hit ? { rect: hit.drop.rect, tab: hit.drop.zone === "tab" } : hit && "empty" in hit ? { rect: { x: 0, y: 0, w: LINES, h: LINES }, tab: false } : null);
   };
-  const stop = () => {
+  const clear = () => {
+    if (preview && drawing === mine) drawDrop(preview, null);
+  };
+  const end = () => {
     removeEventListener("pointermove", move);
     removeEventListener("pointerup", up);
     grid.removeEventListener("pointercancel", stop);
     grid.removeEventListener("lostpointercapture", stop);
     document.removeEventListener("keydown", escape, true);
-    if (preview) drawDrop(preview, null);
     line?.remove();
     if (!ghost) return;
     ghost.remove();
@@ -229,10 +251,17 @@ export function dragKind({ start, kind, label, tree, onStart, onDrop }: { start:
     swallowClick();
     if (grid.hasPointerCapture(start.pointerId)) grid.releasePointerCapture(start.pointerId);
   };
+  const stop = () => {
+    end();
+    clear();
+  };
   const up = () => {
     const at = ghost ? hit : null;
-    stop();
+    end();
+    landing = null;
     if (at) onDrop(at);
+    if (landing) void (landing as Promise<unknown>).finally(clear);
+    else clear();
   };
   const escape = (ev: KeyboardEvent) => {
     if (ev.key !== "Escape") return;
@@ -253,5 +282,7 @@ export function landKind(deskId: string, kind: PaneKind, at: KindDrop): Promise<
     pinBefore(kind, at.pin);
     return Promise.resolve(null);
   }
-  return layoutAct(deskId, "empty" in at ? addPane(deskId, kind) : addPane(deskId, kind, at.drop.zone, at.drop.anchor));
+  const post = layoutAct(deskId, "empty" in at ? addPane(deskId, kind) : addPane(deskId, kind, at.drop.zone, at.drop.anchor));
+  landing = post;
+  return post;
 }

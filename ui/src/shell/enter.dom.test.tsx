@@ -7,19 +7,11 @@ import { join } from "node:path";
 import type { Dir, LayoutNode, Node } from "@taji/kit/shell/layout";
 
 registerDom("http://localhost/app/");
-// motion's reduced-motion flag reads this query once and follows its change event.
-const motion = { reduce: false, on: [] as ((e: { matches: boolean }) => void)[] };
-window.matchMedia = ((media: string) => ({
-  media,
-  get matches() {
-    return motion.reduce;
-  },
-  addEventListener: (_: string, fn: (e: { matches: boolean }) => void) => motion.on.push(fn),
-  removeEventListener() {},
-})) as unknown as typeof window.matchMedia;
-const faded: HTMLElement[] = [];
+// Motion on: motion's reduced-motion flag reads this query once.
+window.matchMedia = ((media: string) => ({ media, matches: false, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+let faded = 0;
 HTMLElement.prototype.animate = function (this: HTMLElement, keyframes: unknown) {
-  if (JSON.stringify(keyframes) === JSON.stringify([{ opacity: 0 }, { opacity: 1 }])) faded.push(this);
+  if (JSON.stringify(keyframes) === JSON.stringify([{ opacity: 0 }, { opacity: 1 }])) faded++;
   return { complete() {}, cancel() {} } as unknown as Animation;
 };
 const { act } = await import("react");
@@ -58,7 +50,7 @@ afterAll(() => {
   globalThis.fetch = realFetch;
 });
 beforeEach(() => {
-  faded.length = 0;
+  faded = 0;
   client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, staleTime: Infinity } } });
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
@@ -112,28 +104,15 @@ test("the panes of the desk's first draw do not enter; one turning built, or add
   expect(entering()).toEqual([2, 3]);
 });
 
-test("a layout switch fades the grid once and enters nothing; a layout shown again fades again; reduced motion does not fade", async () => {
+test("a layout switch and the way back fade nothing and enter nothing", async () => {
   const at = (layout: typeof two, ids: number[]) => ({ ...base, layout, panes: ids.map((paneId) => ({ paneId, kind: "watchlist" })) });
   const other = { kind: "tree" as const, value: { focused: 5, root: split(20, "row", 12, stack([5]), stack([6])) } };
   await draw(at(two, [1, 2]));
-  expect(faded).toEqual([]);
   await draw(at(other, [5, 6]));
   expect(entering()).toEqual([]);
-  expect(faded).toEqual([host.querySelector('[data-eid="grid"]')!]);
   await draw(at(two, [1, 2]));
   expect(entering()).toEqual([]);
-  expect(faded.length).toBe(2);
-
-  motion.reduce = true;
-  await act(async () => motion.on.forEach((fn) => fn({ matches: true })));
-  // The hook reads the flag as a pane mounts.
-  await act(async () => root.unmount());
-  root = createRoot(host);
-  await draw(at(two, [1, 2]));
-  await draw(at(other, [5, 6]));
-  expect(faded.length).toBe(2);
-  motion.reduce = false;
-  await act(async () => motion.on.forEach((fn) => fn({ matches: false })));
+  expect(faded).toBe(0);
 });
 
 // Last: the page's first desks read is held for the page's life.

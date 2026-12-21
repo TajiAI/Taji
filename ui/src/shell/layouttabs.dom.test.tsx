@@ -38,7 +38,7 @@ const { SHORTCUTS } = await import("@taji/kit/shell/shortcuts");
 let downloads = 0;
 register([{ id: "stub", commands: { "chart.downloadData@1": () => void downloads++ } }]);
 
-const row = (id: number, name: string, active = false): LayoutRow => ({ id, name, active, symbol: "AAPL", timeframe: "D" }) as LayoutRow;
+const row = (id: number, name: string, active = false): LayoutRow => ({ id, name, active, symbol: "AAPL", timeframe: "D", panes: [id] });
 const THREE = [row(1, "Stock trading"), row(2, "Options", true), row(3, "Futures")];
 
 let root: ReturnType<typeof createRoot> | null = null;
@@ -56,7 +56,7 @@ afterEach(async () => {
 });
 
 async function mount(rows: LayoutRow[]) {
-  reads = { "desk/d1/layout": { sync: { symbol: true, interval: false, crosshair: true, time: false, date_range: false } } };
+  reads = { "desk/d1/layout": { panes: [{ paneId: 2, kind: "chart" }], sync: { symbol: true, interval: false, crosshair: true, time: false, date_range: false } } };
   const host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
   await act(async () => root!.render(createElement(QueryClientProvider, { client: queryClient }, createElement(Toolbar.Root, null, createElement(LayoutTabs, { deskId: "d1", rows })))));

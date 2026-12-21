@@ -62,8 +62,8 @@ const BESIDE = {
 } as unknown as LayoutNode;
 
 const LAYOUTS = [
-  { id: 1, name: "Main", active: true, symbol: null, timeframe: null },
-  { id: 2, name: "Two", active: false, symbol: null, timeframe: null },
+  { id: 1, name: "Main", active: true, symbol: null, timeframe: null, panes: [1] },
+  { id: 2, name: "Two", active: false, symbol: null, timeframe: null, panes: [] },
 ];
 /** The agents `agent/adapters` lists. */
 let adapters = [{ id: "claude", name: "Claude Code", installed: true, why: null as string | null, last: true }];
