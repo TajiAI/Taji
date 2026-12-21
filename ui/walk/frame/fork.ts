@@ -152,6 +152,8 @@ try {
 
   const boxes = [await page.locator('.pane[data-kind="chain"] [data-eid="options.table"]').boundingBox(), await frame.locator('[data-eid="options.table"]').boundingBox()];
   if (!boxes[0] || !boxes[1]) throw new Error(`no table box: ${JSON.stringify(boxes)}`);
+  // The conversation's orb lies over the lower right table.
+  await page.evaluate(() => document.querySelector<HTMLElement>(".prompt-orb")?.style.setProperty("visibility", "hidden"));
   const picture = await compare(app, boxes as Rect[], STEP);
   const share = picture.differ / picture.of;
   const kept = share <= BOUND || !SHOTS ? "" : `, both kept under ${SHOTS}`;
