@@ -492,7 +492,7 @@ export default function Legend({
     <>
     <div className="pane-hud">
     <div className="legend" data-eid="pane.legend">
-      <div className="lg-morph-content">
+      <div className="lg-head">
       <div className="lg-id" data-eid="pane.legend.identity">
         {/* The titles: hovered, a card whose symbol and interval words open the search and the Change interval box. */}
         <span className="lg-t">

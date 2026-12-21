@@ -626,12 +626,10 @@ input.text-note{color:var(--ink);background:var(--ground);box-shadow:0 0 0 1px v
 .lg-ohlc i{font-style:normal;color:var(--ink);padding-right:1px}
 .lg-ind{display:flex;flex-direction:column;align-items:flex-start;text-align:left}
 /* Over a raster layer (a heatmap fills the plot), each legend row sits on the ground, since a halo alone is lost on the field. */
-.chart[data-raster] .legend :is(.lg-morph-content,.lg-ind .r,.lg-folded){width:fit-content;max-width:100%;border-radius:var(--r-card);
+.chart[data-raster] .legend :is(.lg-head,.lg-ind .r,.lg-folded){width:fit-content;max-width:100%;border-radius:var(--r-card);
   background:color-mix(in srgb,var(--ground) 90%,transparent)}
-/* the identity and OHLC, which a new symbol morphs as particles (packages/kit/ui/morph.ts useFlight) */
-.lg-morph{position:relative}
-.lg-morph-content{display:flex;flex-wrap:wrap;align-items:center;row-gap:3px;transition:opacity var(--dur-morph-fade)}
-.lg-morph .morph-gl{position:absolute;left:0;top:0;width:100%;pointer-events:none}
+/* the identity and OHLC */
+.lg-head{display:flex;flex-wrap:wrap;align-items:center;row-gap:3px}
 /* The study row: its titles (the name 3px in, its inputs in the second ink), then its values 4px on;
    hovered, the titles take the ground and Hide, Settings, Remove and More stand over the values */
 .lg-ind .r{display:flex;align-items:center;height:24px;font-size:var(--fs-body);white-space:nowrap;pointer-events:auto;margin-left:-2px}
@@ -887,7 +885,7 @@ button.sr-add:hover{background:var(--surface-2);color:var(--ink)}
   .legend .lg-fold,.lg-id .meta{display:none}
   .legend .lg-ohlc{order:2;flex-basis:100%;display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-left:0}
   .legend .lg-ohlc>span{margin-right:var(--sp-6)}
-  .lg-morph,.lg-morph-content{display:contents}
+  .lg-head{display:contents}
   /* the identity row flattens into the strip so the swatches come before the
      acts, which are the strip's last word */
   .lg-id{display:contents}

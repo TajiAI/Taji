@@ -24,7 +24,7 @@
 .ta-track i{display:block;height:100%;width:var(--share);border-radius:inherit;background:var(--c)}
 @media (forced-colors:active){.ta-note,.ta-sketch{outline:1px solid CanvasText}.ta-track i{background:CanvasText}}
 @media (prefers-reduced-motion:no-preference){
-  .ta-path{stroke-dasharray:1;animation:pt-draw var(--dur-morph-height) var(--dur-1) cubic-bezier(.45,0,.2,1) both}
-  .ta-track i{animation:ta-grow var(--dur-morph-height) var(--dur-1) var(--ease-out) both}
+  .ta-path{stroke-dasharray:1;animation:pt-draw var(--dur-draw) var(--dur-1) cubic-bezier(.45,0,.2,1) both}
+  .ta-track i{animation:ta-grow var(--dur-draw) var(--dur-1) var(--ease-out) both}
 }
 @keyframes ta-grow{from{width:0}}

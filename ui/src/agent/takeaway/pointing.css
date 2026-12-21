@@ -36,13 +36,13 @@
   /* A chip lights as its connector leaves it; the trail travels behind a spark, its head reaching the ring as the spark does. */
   .pt-chip{animation:pt-lit var(--dur-spin) var(--dur-1) var(--ease-out)}
   .pt-wire{transition:opacity var(--dur-dom) cubic-bezier(.4,0,1,1)}
-  .pt-wire .pt-trail{animation:calc(var(--dur-morph-height) * 2) var(--dur-1) linear both}
+  .pt-wire .pt-trail{animation:calc(var(--dur-draw) * 2) var(--dur-1) linear both}
   .pt-wire .pt-head{animation-name:pt-head}
   .pt-wire .pt-mid{animation-name:pt-mid}
   .pt-wire .pt-tail{animation-name:pt-tail}
-  .pt-spark{animation:pt-spark calc(var(--dur-morph-height) * 2) var(--dur-1) linear both}
+  .pt-spark{animation:pt-spark calc(var(--dur-draw) * 2) var(--dur-1) linear both}
   .pt-dot{transition:opacity var(--dur-tip) var(--ease-out) var(--dur-1)}
-  .pt-ring::after{animation:pt-pulse var(--dur-morph-height) calc(var(--dur-spin) + var(--i) * var(--dur-tip)) var(--ease-out) 2}
+  .pt-ring::after{animation:pt-pulse var(--dur-draw) calc(var(--dur-spin) + var(--i) * var(--dur-tip)) var(--ease-out) 2}
   @starting-style{.pt-dot{opacity:0}}
 }
 /* Grows by pixels, not by scale, so a pane's ring pulses as a tag's does. */

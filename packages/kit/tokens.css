@@ -288,7 +288,7 @@
   --dur-fast: 60ms;  --dur-slow: 350ms;  --dur-switch: 250ms;  /* a toolbar button's colour, a menu trigger's fill, a switch's thumb */
   --dur-tip: 150ms;  /* the tooltip's fade in from nothing shown and out on leave, linear */
   --dur-fill: 180ms;  /* a button's hover fill; its label turns in --dur-1, ahead of the fill, so it never crosses it */
-  --dur-morph-fade: 250ms;  --dur-morph-height: 750ms;  /* packages/kit/ui/morph.ts: the DOM shown without a flight, the box easing to the new height */
+  --dur-draw: 750ms;  /* a takeaway drawing itself on its pane (ui/src/agent/takeaway) */
   --dur-pulse: 2s;  --dur-blink: 1s;  --dur-spin: 900ms;  /* live dot, reconnecting dot, spinner */
   --dur-connecting: 1400ms;  --dur-typing: 1200ms;  /* a row's connecting dot (ui/src/connections/RowState.tsx), the agent's typing dots (ui/src/agent/Agent.tsx): their own tempos, not --dur-pulse */
   --dur-tick: 1s;  /* a countdown's step: a ring draining in time with its seconds (plugins/chart/ui/Limits.tsx) */

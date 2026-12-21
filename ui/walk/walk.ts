@@ -163,7 +163,7 @@ async function statusOf(chart: string): Promise<{ liveness: string | null; sessi
 
 /** Everything is read through one pane in the canvas's flat layer, which is the page's own unit. */
 const tile = (page: Page, pane = driven) => page.locator(`[data-eid="grid"] > [data-eid="pane"][data-pane-id="${pane}"]`);
-/** The pane's chart canvas: a symbol switch's particle morph mounts a second canvas (`.morph-gl`) beside it. */
+/** The pane's chart canvas. */
 const face = (page: Page, pane = driven) => tile(page, pane).locator("canvas[data-bars]");
 /** The book pane in the layout: the desk's own, else one a slice added. */
 let bookPane: number | undefined;

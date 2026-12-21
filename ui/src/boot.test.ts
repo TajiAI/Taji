@@ -45,7 +45,7 @@ function staticImports(entry: string): Map<string, string[]> {
   return imports;
 }
 
-test("the page's first load carries no three: the chart, the morph and the hero import it when they first draw", () => {
+test("the page's first load carries no three: the chart and the hero import it when they first draw", () => {
   const loaded = [...staticImports(resolve(import.meta.dir, "app.tsx"))];
   expect(loaded.flatMap(([file, specs]) => specs.filter((spec) => /^three(\/|$)/.test(spec)).map((spec) => `${relative(REPO, file)} imports ${spec}`))).toEqual([]);
 });
