@@ -72,7 +72,7 @@ import { DOCK_GAP, dockLeft, type Drawn, labeledDiscs, LayerLabels, layerTags, L
 import Drawing, { SaveTemplate, VISUAL, visualOrder, type Ask } from "./Drawing";
 import { applyChartPost, chartTemplateOf, droppedChart, useChartTemplates, writeChartTemplates } from "./chartTemplates";
 import { kept as keptTemplate } from "./templates";
-import { barSpan, follow, peerIndex, pointerNow, publish, publishSpan, subscribePointer, subscribeSpan } from "./sync";
+import { barSpan, follow, peerIndex, pointerNow, publish, publishSpan, subscribePointer, subscribeSpan, together } from "./sync";
 import { publishPrices } from "@taji/kit/chart/prices";
 import type { LayoutNode } from "@taji/kit/shell/layout";
 import { axisWheelZoom, editAct, erased, holdAlt, intervalWords, keyAct, locked, paced, magnet, noteKey, nudgeOf, pointerOf, pressAct, resting, scaleAbout, slop, snap45, squared, wheelAct, wheelZoom, ZOOM_STEP } from "./gesture";
@@ -539,6 +539,8 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   const syncing = useRef(crossSync);
   syncing.current = crossSync;
   /** Time and Date range: the layout's, applied by the window across its charts. */
+  const beside = useRef(arranged?.panes);
+  beside.current = arranged?.panes;
   const spanSync = useRef({ time: false, date_range: false });
   spanSync.current = { time: sync?.time ?? false, date_range: sync?.date_range ?? false };
 
@@ -1434,7 +1436,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     () =>
       subscribeSpan((span) => {
         const rows = drawnRows.current;
-        if (span.from === paneId || rows.length < 2) return;
+        if (span.from === paneId || rows.length < 2 || !together(beside.current, span.from, paneId)) return;
         const next = follow(rows, time.window(), span, spanSync.current, (t) => indexOf(rows, t));
         if (!next) return;
         stopGlide(false);

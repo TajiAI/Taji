@@ -76,6 +76,10 @@ export const subscribeSpan = (hear: (span: Span) => void) => {
   return () => void spans.delete(hear);
 };
 
+/** Whether the charts `a` and `b` stand in the layout `panes` lists: a chart kept mounted while another layout or desk
+ *  shows neither leads nor follows. */
+export const together = (panes: { paneId: number }[] | undefined, a: number, b: number): boolean => [a, b].every((id) => panes?.some((pane) => pane.paneId === id) ?? false);
+
 /**
  * The window a chart over `rows` showing `[i0, i1]` takes from another's
  * `span`, the layout sync: with Date range on, a zoom's same dates;

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { barSpan, follow, peerIndex } from "./sync";
+import { barSpan, follow, peerIndex, together } from "./sync";
 
 const DAY = 86_400;
 const OPEN = 13.5 * 3600;
@@ -54,4 +54,9 @@ test("a pane's last bar spans its timeframe's length, seconds and any count of m
   expect(barSpan(rows, 0, "5s")).toEqual([100, 105]);
   expect(barSpan(rows, 0, "3m")).toEqual([100, 280]);
   expect(barSpan(rows, 0, "D")).toEqual([100, 100 + DAY]);
+});
+
+test("a chart kept mounted while another layout or desk shows follows no span, and none follows it", () => {
+  const shown = [{ paneId: 1 }, { paneId: 2 }];
+  expect([together(shown, 1, 2), together(shown, 1, 3), together(shown, 3, 1), together(undefined, 1, 2)]).toEqual([true, false, false, false]);
 });
