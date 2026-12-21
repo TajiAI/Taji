@@ -1035,6 +1035,150 @@ fn written_wire(rig: &crate::install::tests::Rig) -> std::net::SocketAddr {
     )
 }
 
+/// A draft posted with a Desk opens there as an answer; `close_pane` on it
+/// dismisses it, nothing left; `keep` on it sends its files as a write
+/// first, and that write's refusal (offline: 503) is the keep's, the keep
+/// never reaching the app and the draft floating on.
+#[cfg(unix)]
+#[test]
+fn heavy_a_drafts_answer_opens_closes_and_keeps_through_the_connection() {
+    let rig = crate::install::tests::Rig::new();
+    let (registry, installed) = (rig.registry.clone(), rig.installed.clone());
+    let handle = rig.rt.handle().clone();
+    let root = Arc::new(app_root(None));
+    let heard = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let app = heard.clone();
+    let desk = "00000000-0000-0000-0000-000000000001";
+    let answered = move |request: Request| {
+        let body = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+        app.lock().unwrap().push((request.path.clone(), body));
+        let layout = format!("/read/desk/{desk}/layout");
+        if request.path == layout {
+            return Reply::json(
+                200,
+                &json!({ "answers": [{ "pane_id": 7, "kind": "mine.pane" }] }),
+            );
+        }
+        if request.path.ends_with("/layout/add_pane") {
+            return Reply::json(200, &json!({ "node": "desk/layout", "pane_ids": [7] }));
+        }
+        if request
+            .path
+            .starts_with(&format!("/verb/desk/{desk}/layout/"))
+        {
+            return Reply::json(200, &json!({ "node": "desk/layout" }));
+        }
+        let spawn = |work: Pin<Box<dyn Future<Output = ()> + Send>>| {
+            handle.spawn(work);
+        };
+        answer(
+            &*root,
+            &None::<&Tree>,
+            &|_| None,
+            &request,
+            &mut WireCtx {
+                plugins: &registry,
+                installed: &installed,
+                spawn: &spawn,
+                chart: &mut |_| panic!("no chart verb expected"),
+                layout: &mut |_, _| panic!("no layout verb expected"),
+                app: &mut judges_nothing,
+            },
+        )
+    };
+    let state = std::path::PathBuf::from("/nonexistent/taji-wire-tests");
+    let agents = Arc::new(super::agents::Agents::boot(&state));
+    let (changes, small) = (Stamper::booted(), Default::default());
+    let plugins = rig.registry.clone();
+    let addr = wire_with(state, agents, || false, answered, changes, small, plugins).0;
+    let mut ask = crate::written::provisional::heavy_tests::drafted("<p>one</p>");
+    ask.desk = Some(desk.into());
+    let draft = serde_json::to_value(TsxDraft(&ask)).unwrap().to_string();
+    let heard_of = |path: &str| -> Vec<Value> {
+        (heard.lock().unwrap().iter())
+            .filter(|(p, _)| p.ends_with(path))
+            .map(|(_, body)| body.clone())
+            .collect()
+    };
+
+    let (status, body) = post(addr, "/verb/plugins/mine/provisional", &draft);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        (&json(&body)["kind"], &json(&body)["pane_ids"]),
+        (&json!("mine.pane"), &json!([7]))
+    );
+    assert_eq!(
+        heard_of("/layout/add_pane"),
+        [json!({ "kind": "mine.pane", "provisional": true })]
+    );
+    let home = rig.state().join("plugins/mine");
+    assert!(home.exists());
+
+    let close = format!("/verb/desk/{desk}/layout/close_pane");
+    let (status, body) = post(addr, &close, r#"{"pane_id": 7}"#);
+    assert_eq!(status, 200, "{body}");
+    assert!(!home.exists(), "its dismiss leaves nothing");
+    assert!(rig.registry.ui("mine").is_none());
+
+    assert_eq!(post(addr, "/verb/plugins/mine/provisional", &draft).0, 200);
+    let keep = format!("/verb/desk/{desk}/layout/keep");
+    let (status, body) = post(addr, &keep, r#"{"pane": 7}"#);
+    assert_eq!(
+        (status, &json(&body)["error"]),
+        (503, &json!("network")),
+        "{body}"
+    );
+    assert!(
+        heard_of("/layout/keep").is_empty(),
+        "a refused write keeps nothing"
+    );
+    let written = heard_of("/verb/plugins/mine/write");
+    let paths: Vec<&Value> = written[0]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["path"])
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            &json!("taji-plugin.toml"),
+            &json!("ui/pane.css"),
+            &json!("ui/plugin.tsx")
+        ]
+    );
+    assert!(
+        crate::written::provisional::dir(&rig.registry, "mine").is_some(),
+        "the draft floats on"
+    );
+    let (status, body) = post(addr, "/verb/plugins/mine/dismiss", "{}");
+    assert_eq!(
+        (status, &json(&body)["node"]),
+        (200, &json!("plugins")),
+        "{body}"
+    );
+    assert!(!home.exists());
+    let (status, body) = post(addr, "/verb/plugins/mine/dismiss", "{}");
+    assert_eq!(
+        (status, &json(&body)["error"]),
+        (404, &json!("not_found")),
+        "{body}"
+    );
+}
+
+/// A draft's body as the wire carries it.
+#[cfg(unix)]
+struct TsxDraft<'a>(&'a crate::written::provisional::TsxPane);
+
+#[cfg(unix)]
+impl serde::Serialize for TsxDraft<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let a = self.0;
+        json!({ "tsx": a.tsx, "css": a.css, "title": a.title, "reads": a.reads, "packages": a.packages, "desk": a.desk })
+            .serialize(s)
+    }
+}
+
 /// `mine`'s files, its `about` reading `about`, as the wire carries them.
 #[cfg(unix)]
 fn written_files(about: &str) -> Value {

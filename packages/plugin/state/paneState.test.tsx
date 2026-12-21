@@ -37,6 +37,8 @@ function Counter({ k = "count" }: { k?: string }) {
   );
 }
 
+const Big = () => (usePaneState("big", "x".repeat(STATE_MAX)), null);
+
 const click = (host: HTMLElement) => act(async () => host.querySelector("button")!.click());
 
 test("unbound, it is useState and pushes nothing", async () => {
@@ -58,12 +60,26 @@ test("a set value is pushed once within STATE_MS, and a second bind with that te
   expect((await draw(<Counter />)).host.textContent).toBe("3");
 });
 
-test("a handed key no hook uses is absent from the next push", async () => {
+test("a handed key no hook has read yet is carried by the next push, and a hook mounted later still recovers it", async () => {
   const { sends, send } = recorder();
-  bindPaneState('{"state":{"old":1,"count":2},"scroll":{}}', send);
+  bindPaneState('{"state":{"lazy":7,"count":2},"scroll":{"Tab":[0,5]}}', send);
   expect((await draw(<Counter />)).host.textContent).toBe("2");
   await pushed();
-  expect(sends).toEqual(['{"state":{"count":2},"scroll":{}}']);
+  expect(sends).toEqual([]);
+  const lazy = await draw(<Counter k="lazy" />);
+  expect(lazy.host.textContent).toBe("7");
+  await click(lazy.host);
+  await pushed();
+  expect(sends).toEqual(['{"state":{"lazy":8,"count":2},"scroll":{"Tab":[0,5]}}']);
+});
+
+test("a handed key is gone once dropPaneState runs", async () => {
+  const { sends, send } = recorder();
+  bindPaneState('{"state":{"old":1},"scroll":{}}', send);
+  dropPaneState();
+  await draw(<Counter />);
+  await pushed();
+  expect(sends.at(-1)).toBe('{"state":{"count":0},"scroll":{}}');
 });
 
 test("unparseable held text is nothing", async () => {
@@ -93,13 +109,39 @@ test("a value JSON cannot hold is left out, with one warning", async () => {
   expect(warns).toHaveLength(1);
 });
 
-test("over STATE_MAX nothing is sent", async () => {
+test("over STATE_MAX the host's stale snapshot is cleared, with a warning, and a later fit is pushed and warns again if it grows", async () => {
+  const { sends, send } = recorder();
+  const warns: string[] = [];
+  const real = console.warn;
+  console.warn = (line: string) => void warns.push(line);
+  try {
+    bindPaneState('{"state":{"other":"old"},"scroll":{}}', send);
+    const Big = () => {
+      const [n, set] = usePaneState("big", "x".repeat(STATE_MAX));
+      return <button onClick={() => set(n.length > 10 ? "ok" : "x".repeat(STATE_MAX))} />;
+    };
+    const { host } = await draw(<Big />);
+    await pushed();
+    expect(sends).toEqual(['{"state":{},"scroll":{}}']);
+    expect(warns).toHaveLength(1);
+    await click(host);
+    await pushed();
+    expect(sends.at(-1)).toBe('{"state":{"other":"old","big":"ok"},"scroll":{}}');
+    await click(host);
+    await pushed();
+    expect(warns).toHaveLength(2);
+    expect(sends.at(-1)).toBe('{"state":{},"scroll":{}}');
+  } finally {
+    console.warn = real;
+  }
+});
+
+test("over STATE_MAX with nothing held sends nothing", async () => {
   const { sends, send } = recorder();
   const real = console.warn;
   console.warn = () => {};
   try {
     bindPaneState(null, send);
-    const Big = () => (usePaneState("big", "x".repeat(STATE_MAX)), null);
     await draw(<Big />);
     await pushed();
   } finally {

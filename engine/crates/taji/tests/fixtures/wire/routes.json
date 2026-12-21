@@ -9827,7 +9827,7 @@
       "summary": "`PaneClosing`"
     },
     {
-      "doc": "`PaneKeeping`; an answer docked in the active layout as `add_pane` places a pane, under its own id, kind and props, and focused; a `taji.card`'s study stamped `kept_utc` (once) and, as a `taji.table`'s table, `due`: `close` (absent) runs it again at each close of its bars, `pre_open` at 09:00 New York on each US equities session day, ready at the open; each layer of its lease bound on the lease's chart as `add_indicator` binds it, where that is a chart of the active layout, else released. Reads and writes no grant. 200 `Kept`, and `changed desk/<id>/layout`; 404 `pane` (no answer of the Desk), `desk`, `unknown_pane` (the anchor); 409 `not_active`, `no_room`",
+      "doc": "`PaneKeeping`; an answer docked in the active layout as `add_pane` places a pane, under its own id, kind and props, and focused; a `taji.card`'s study stamped `kept_utc` (once) and, as a `taji.table`'s table, `due`: `close` (absent) runs it again at each close of its bars, `pre_open` at 09:00 New York on each US equities session day, ready at the open; each layer of its lease bound on the lease's chart as `add_indicator` binds it, where that is a chart of the active layout, else released. Reads and writes no grant. 200 `Kept`, and `changed desk/<id>/layout`; 404 `pane` (no answer of the Desk), `desk`, `unknown_pane` (the anchor); 409 `not_active`, `no_room`. On a draft's answer (`plugins/<id>/provisional`), first its files written as `plugins/<id>/write {base: null}` writes them, whose refusal it answers, nothing docked: 422 `check`, 409 `busy` or `manifest`, 500 `checker`, 503 `network`",
       "effect": "write",
       "method": "POST",
       "refusals": [
@@ -9850,6 +9850,26 @@
         {
           "code": "no_room",
           "status": 409
+        },
+        {
+          "code": "check",
+          "status": 422
+        },
+        {
+          "code": "busy",
+          "status": 409
+        },
+        {
+          "code": "manifest",
+          "status": 409
+        },
+        {
+          "code": "checker",
+          "status": 500
+        },
+        {
+          "code": "network",
+          "status": 503
         }
       ],
       "route": "/verb/desk/<id>/layout/keep",
@@ -19736,6 +19756,119 @@
         "agent"
       ],
       "summary": "`PluginCheck`: `files` checked as `write` checks them on `<id>`'s head, in `<state dir>/plugins/<id>/check-<random>/`, removed after"
+    },
+    {
+      "doc": "`TsxPane`: a pane drafted in one call, floating until kept (I2; `written::provisional`). Its manifest is implied (`[[ui.panes]]` `<id>.pane` labelled `title`, `[grants] reads`, `package.json` for `packages`), its files laid in `<state dir>/plugins/<id>/check-<random>/` and bundled by Taji's Bun with no checker, `packages` resolved and laid first where any; seated with no record (its `GET /read/plugins` row `written.head` `null`), in place of one drafted under `<id>` before. With `desk`, the connection then opens it on that Desk as `add_pane {kind, provisional: true}` does, the answer's id in `pane_ids` (its refusal answered, the draft left seated). `layout/keep` on that answer first sends the draft's files as `plugins/<id>/write {base: null}`, checked in full and stored `@1`, which takes the draft's seat (its refusal answered, the answer left floating), then docks it; `layout/close_pane` or `remove_pane` on it dismisses the draft. 200 `ProvisionalPane`. `write`'s 400 `bad_args`, 409 `manifest` (also for a written plugin's id) and `busy`, 500 `checker` and 503 `network`; 422 `check {fix, report}` where the bundle failed, nothing left; 409 `claim`",
+      "effect": "write",
+      "method": "POST",
+      "refusals": [
+        {
+          "code": "bad_args",
+          "status": 400
+        },
+        {
+          "code": "manifest",
+          "status": 409
+        },
+        {
+          "code": "checker",
+          "status": 500
+        },
+        {
+          "code": "network",
+          "status": 503
+        },
+        {
+          "code": "check",
+          "status": 422
+        },
+        {
+          "code": "claim",
+          "status": 409
+        }
+      ],
+      "route": "/verb/plugins/<id>/provisional",
+      "schema": {
+        "additionalProperties": false,
+        "description": "`POST /verb/plugins/<id>/provisional`'s body: a pane's TSX and what its manifest implies.",
+        "properties": {
+          "css": {
+            "default": null,
+            "description": "`ui/pane.css`; absent, none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "desk": {
+            "default": null,
+            "description": "The Desk whose answer it opens as, floating, `add_pane {provisional}`; absent, none opens.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "packages": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "`package.json`'s `dependencies`, name to range; absent, none, and the bundle lays no package.",
+            "type": "object"
+          },
+          "reads": {
+            "default": [],
+            "description": "The products it reads, `[grants] reads`; absent, none.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "default": null,
+            "description": "The pane's label and the plugin's name; absent, `<id>`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tsx": {
+            "description": "`ui/plugin.tsx`, its default export `definePlugin(...)`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tsx"
+        ],
+        "type": "object"
+      },
+      "scopes": [
+        "local",
+        "agent"
+      ],
+      "summary": "`TsxPane`: a pane drafted in one call, floating until kept (I2; `written::provisional`)."
+    },
+    {
+      "doc": "`Nothing`: `<id>`'s draft (`provisional`) unseated and its directory removed, `<state dir>/plugins/<id>/` with it where nothing else is there; nothing recorded. 200 `Changed`, `node` `plugins`. 404 `not_found` where no draft floats under `<id>`",
+      "effect": "write",
+      "method": "POST",
+      "refusals": [
+        {
+          "code": "not_found",
+          "status": 404
+        }
+      ],
+      "route": "/verb/plugins/<id>/dismiss",
+      "schema": {
+        "additionalProperties": false,
+        "description": "The body of a verb that takes no member: `{}` or none.",
+        "type": "object"
+      },
+      "scopes": [
+        "local",
+        "agent"
+      ],
+      "summary": "`Nothing`: `<id>`'s draft (`provisional`) unseated and its directory removed, `<state dir>/plugins/<id>/` with it where nothing else is there"
     },
     {
       "doc": "`PluginSeat`, on the `page` token by hand alone (its gate refuses the plain one 403 `hand`; a framed plugin holds no token, and a plugin's in-page UI shares the window's): the written plugin's version `version` seated in place of the one serving, no stored row changed, its process started once while the plugin is enabled, and `follow` recorded: `false` pins it, a later write storing and answering `seated: null`. 200 `Plugin`, its `GET /read/plugins` row, framed `changed plugins`. 404 `version` for a version it does not hold; 409 `manifest` (its files not those its write stored, or a manifest a write refuses now), `claim`; 502 `start`; 500 `io`",

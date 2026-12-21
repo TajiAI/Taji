@@ -36072,6 +36072,34 @@
         ],
         "type": "object"
       },
+      "ProvisionalPane": {
+        "description": "`POST /verb/plugins/<id>/provisional`'s answer.",
+        "properties": {
+          "kind": {
+            "description": "Its pane's kind, `<id>.pane`, which `add_pane {provisional: true}` opens.",
+            "type": "string"
+          },
+          "pane_ids": {
+            "description": "The answer it opened as on `desk`; `[]` with no `desk`.",
+            "items": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "report": {
+            "$ref": "#/components/schemas/PluginReport",
+            "description": "`packages` where it declares any, then `pane`."
+          }
+        },
+        "required": [
+          "kind",
+          "report",
+          "pane_ids"
+        ],
+        "type": "object"
+      },
       "QuestionAction": {
         "description": "How a question is answered.",
         "oneOf": [
@@ -46136,6 +46164,60 @@
           "midpoint"
         ],
         "type": "string"
+      },
+      "TsxPane": {
+        "additionalProperties": false,
+        "description": "`POST /verb/plugins/<id>/provisional`'s body: a pane's TSX and what its manifest implies.",
+        "properties": {
+          "css": {
+            "default": null,
+            "description": "`ui/pane.css`; absent, none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "desk": {
+            "default": null,
+            "description": "The Desk whose answer it opens as, floating, `add_pane {provisional}`; absent, none opens.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "packages": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "`package.json`'s `dependencies`, name to range; absent, none, and the bundle lays no package.",
+            "type": "object"
+          },
+          "reads": {
+            "default": [],
+            "description": "The products it reads, `[grants] reads`; absent, none.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "default": null,
+            "description": "The pane's label and the plugin's name; absent, `<id>`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tsx": {
+            "description": "`ui/plugin.tsx`, its default export `definePlugin(...)`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tsx"
+        ],
+        "type": "object"
       },
       "TwapPricing": {
         "description": "The price a TWAP's slices take.",
@@ -77544,7 +77626,7 @@
     },
     "/verb/desk/{id}/layout/keep": {
       "post": {
-        "description": "`PaneKeeping`; an answer docked in the active layout as `add_pane` places a pane, under its own id, kind and props, and focused; a `taji.card`'s study stamped `kept_utc` (once) and, as a `taji.table`'s table, `due`: `close` (absent) runs it again at each close of its bars, `pre_open` at 09:00 New York on each US equities session day, ready at the open; each layer of its lease bound on the lease's chart as `add_indicator` binds it, where that is a chart of the active layout, else released. Reads and writes no grant. 200 `Kept`, and `changed desk/<id>/layout`; 404 `pane` (no answer of the Desk), `desk`, `unknown_pane` (the anchor); 409 `not_active`, `no_room`",
+        "description": "`PaneKeeping`; an answer docked in the active layout as `add_pane` places a pane, under its own id, kind and props, and focused; a `taji.card`'s study stamped `kept_utc` (once) and, as a `taji.table`'s table, `due`: `close` (absent) runs it again at each close of its bars, `pre_open` at 09:00 New York on each US equities session day, ready at the open; each layer of its lease bound on the lease's chart as `add_indicator` binds it, where that is a chart of the active layout, else released. Reads and writes no grant. 200 `Kept`, and `changed desk/<id>/layout`; 404 `pane` (no answer of the Desk), `desk`, `unknown_pane` (the anchor); 409 `not_active`, `no_room`. On a draft's answer (`plugins/<id>/provisional`), first its files written as `plugins/<id>/write {base: null}` writes them, whose refusal it answers, nothing docked: 422 `check`, 409 `busy` or `manifest`, 500 `checker`, 503 `network`",
         "operationId": "verb.desk.by_id.layout.keep",
         "parameters": [
           {
@@ -77594,7 +77676,37 @@
                 }
               }
             },
-            "description": "`not_active`, `no_room`"
+            "description": "`not_active`, `no_room`, `busy`, `manifest`"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`check`"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`checker`"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`network`"
           },
           "default": {
             "$ref": "#/components/responses/Refusal"
@@ -84362,6 +84474,68 @@
         }
       }
     },
+    "/verb/plugins/{id}/dismiss": {
+      "post": {
+        "description": "`Nothing`: `<id>`'s draft (`provisional`) unseated and its directory removed, `<state dir>/plugins/<id>/` with it where nothing else is there; nothing recorded. 200 `Changed`, `node` `plugins`. 404 `not_found` where no draft floats under `<id>`",
+        "operationId": "verb.plugins.by_id.dismiss",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Nothing"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Changed"
+                }
+              }
+            },
+            "description": "What a plain verb answers: the node it acted on."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`not_found`"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal"
+          }
+        },
+        "summary": "Dismiss a provisional pane",
+        "tags": [
+          "Plugins"
+        ],
+        "x-taji": {
+          "effect": "write",
+          "gate": "none",
+          "scopes": [
+            "agent",
+            "local"
+          ]
+        }
+      }
+    },
     "/verb/plugins/{id}/edit": {
       "post": {
         "description": "`PluginEdit`: `edits`, each `{file, old, new}`, applied in order to the files of the head `base` names, each `old` occurring exactly once in its file as the edits before it left it, then those files written as `write` writes them, on `base`: all or none. `write`'s answers, its 409 `busy` before any edit applies; 400 `edit {index, found}` for the first edit whose `old` does not occur exactly once, `found` 0 (also for a file the head does not hold) or 2 (two places or more), and 400 `bad_args` for a note past 1 KiB, or for the first edit that makes the files' text past 1 MiB, nothing written; 409 `base {head}` for a `base` that is not its head, `null` for none",
@@ -84478,6 +84652,108 @@
           }
         },
         "summary": "Edit a written plugin",
+        "tags": [
+          "Plugins"
+        ],
+        "x-taji": {
+          "effect": "write",
+          "gate": "none",
+          "scopes": [
+            "agent",
+            "local"
+          ]
+        }
+      }
+    },
+    "/verb/plugins/{id}/provisional": {
+      "post": {
+        "description": "`TsxPane`: a pane drafted in one call, floating until kept (I2; `written::provisional`). Its manifest is implied (`[[ui.panes]]` `<id>.pane` labelled `title`, `[grants] reads`, `package.json` for `packages`), its files laid in `<state dir>/plugins/<id>/check-<random>/` and bundled by Taji's Bun with no checker, `packages` resolved and laid first where any; seated with no record (its `GET /read/plugins` row `written.head` `null`), in place of one drafted under `<id>` before. With `desk`, the connection then opens it on that Desk as `add_pane {kind, provisional: true}` does, the answer's id in `pane_ids` (its refusal answered, the draft left seated). `layout/keep` on that answer first sends the draft's files as `plugins/<id>/write {base: null}`, checked in full and stored `@1`, which takes the draft's seat (its refusal answered, the answer left floating), then docks it; `layout/close_pane` or `remove_pane` on it dismisses the draft. 200 `ProvisionalPane`. `write`'s 400 `bad_args`, 409 `manifest` (also for a written plugin's id) and `busy`, 500 `checker` and 503 `network`; 422 `check {fix, report}` where the bundle failed, nothing left; 409 `claim`",
+        "operationId": "verb.plugins.by_id.provisional",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TsxPane"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProvisionalPane"
+                }
+              }
+            },
+            "description": "`POST /verb/plugins/<id>/provisional`'s answer."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`bad_args`"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`manifest`, `claim`"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`check`"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`checker`"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`network`"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal"
+          }
+        },
+        "summary": "Draft a pane from TSX in one call",
         "tags": [
           "Plugins"
         ],

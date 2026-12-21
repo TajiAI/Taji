@@ -40,7 +40,9 @@ function parsed(text: string | null): Snapshot {
   return { state: {}, scroll: {} };
 }
 
-const snapshot = () => JSON.stringify(kept);
+const EMPTY = JSON.stringify({ state: {}, scroll: {} });
+// Handed keys no hook has read yet ride along: a hook behind a tab mounts after boot and still finds its state.
+const snapshot = () => JSON.stringify({ state: { ...handed.state, ...kept.state }, scroll: { ...handed.scroll, ...kept.scroll } });
 
 function arm(): void {
   if (send && !stopped && timer === undefined) timer = setTimeout(push, STATE_MS);
@@ -50,10 +52,15 @@ function push(): void {
   timer = undefined;
   const text = snapshot();
   if (!send || text === lastSent) return;
-  if (text.length > STATE_MAX) return warnOnce("\0max", `This pane's state is over ${STATE_MAX} characters, so the next version of it starts without it.`);
-  lastSent = text;
-  send(text).catch((error: unknown) => {
-    if (lastSent === text) lastSent = null;
+  const over = text.length > STATE_MAX;
+  if (over) warnOnce("\0max", `This pane's state is over ${STATE_MAX} characters, so the next version of it starts without it.`);
+  else warned.delete("\0max");
+  // Over the cap the host's older snapshot is stale, so the pane's next version starts clean as the warning says.
+  const out = over ? EMPTY : text;
+  if (over && (lastSent === null || lastSent === EMPTY)) return;
+  lastSent = out;
+  send(out).catch((error: unknown) => {
+    if (lastSent === out) lastSent = null;
     if (error instanceof Refused && error.status === 429) return arm();
     stopped = true;
     warnOnce("\0send", `This pane's state is not kept: ${error instanceof Error ? error.message : String(error)}`);
@@ -109,6 +116,7 @@ export function usePaneState<T>(key: string, initial: T | (() => T)): [T, (next:
     } catch {}
     if (json === undefined) {
       delete kept.state[key];
+      delete handed.state[key];
       warnOnce(key, `usePaneState("${key}") holds a value JSON cannot, so the next version of this pane starts without it.`);
     } else kept.state[key] = value;
     arm();

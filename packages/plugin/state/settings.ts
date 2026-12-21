@@ -88,7 +88,8 @@ export function keep(key: string, value: unknown | null): void {
     .then((answer) => {
       if (answer.status === 200) return;
       putBack();
-      console.error(`settings: ${key} was not kept (${answer.status})`, answer.body);
+      const reason = (answer.body as { reason?: unknown } | null)?.reason;
+      console.error(`settings: ${key} was not kept (${answer.status})${typeof reason === "string" ? `: ${reason}` : ""}`, answer.body);
     })
     .catch((e) => {
       putBack();

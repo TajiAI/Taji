@@ -1,7 +1,7 @@
 // The host's head on every pane, 28px: its title (a stock pane's served title, else the kind's word; none on a chart alone in its layout), a
 // stored table's badge and the kernel's sentence of the hosts each written plugin it folds reaches, or of the written plugin whose
-// product the pane shows (a lone chart's too), or one tab per pane of its stack, led by a mark on a written plugin's pane (on a fork, the
-// Taji pane it was forked from, and once that pane changed an act asking the agent what changed), a slot for the kind's own tools, `⋮` and `✕`; on the phone Expand
+// product the pane shows (a lone chart's too), or one tab per pane of its stack, led by a mark on a written plugin's pane, whatever it reads,
+// saying Taji does not check what it draws (C1; on a fork, the Taji pane it was forked from, and once that pane changed an act asking the agent what changed), a slot for the kind's own tools, `⋮` and `✕`; on the phone Expand
 // before `⋮`, into the phone's theatre.
 import { Menu } from "@base-ui/react/menu";
 import { Tabs } from "@base-ui/react/tabs";
@@ -32,6 +32,26 @@ const MOVES: { dir: "left" | "right" | "up" | "down"; word: string; side: Side; 
   { dir: "up", word: "Move up", side: "above", key: "ArrowUp" },
   { dir: "down", word: "Move down", side: "below", key: "ArrowDown" },
 ];
+
+/** The mark on a written plugin's pane, on its head and its answer's: its id, that your agent wrote it, a fork's Taji pane, and that Taji
+ *  does not check the figures it draws (C1), keyed on its kind alone, never on what it reads. Nothing for any other pane. */
+export function WrittenMark({ kind }: { kind: string }) {
+  const writer = writtenBy(kind);
+  if (writer === null) return null;
+  const upstream = upstreamOf(writer);
+  const said = [
+    `${writer}, written by your agent${upstream ? `, forked from ${upstream.title}` : ""}.`,
+    upstream?.diverged && "Taji's has changed since.",
+    "Taji does not check the figures it draws.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return (
+    <span className="ph-written" data-eid="pane.written" role="img" aria-label={said} data-tip={said} data-tip-side="bottom" tabIndex={0}>
+      <PenLine size={16} strokeWidth={1.75} aria-hidden="true" />
+    </span>
+  );
+}
 
 /** A move's refusal as the kernel's sentence alone, as `gallery.said` says an add's. */
 export const told = (_: number, body: unknown) => sentence(body);
@@ -139,8 +159,6 @@ export default function PaneHead({
   const by = installedName(kind);
   const writer = writtenBy(kind);
   const upstream = writer === null ? null : upstreamOf(writer);
-  const forked = upstream ? `, forked from ${upstream.title}${upstream.diverged ? ". Taji's has changed since." : ""}` : "";
-  const written = writer === null ? undefined : `${writer}, written by your agent${forked}`;
   const trades = useNode<PluginRow[], boolean>("plugins", (rows) => rows.some((row) => row.enabled && row.ui?.trades && row.ui.panes.some((one) => one.kind === kind))).data === true;
   const stack = popup ? null : stackOf(node.layout, paneId);
   const tabs = stack && stack.panes.length > 1 ? stack : null;
@@ -168,11 +186,7 @@ export default function PaneHead({
 
   return (
     <div className="pane-head" data-eid="pane.head" data-drag="" onKeyDownCapture={onKey}>
-      {written && (
-        <span className="ph-written" data-eid="pane.written" role="img" aria-label={written} data-tip={written} data-tip-side="bottom" tabIndex={0}>
-          <PenLine size={16} strokeWidth={1.75} aria-hidden="true" />
-        </span>
-      )}
+      <WrittenMark kind={kind} />
       {trades && (
         <span className="ph-written" data-eid="pane.trades" role="img" aria-label="Trades" data-tip={TRADES} data-tip-side="bottom" tabIndex={0}>
           <ReceiptText size={16} strokeWidth={1.75} aria-hidden="true" />

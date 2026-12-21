@@ -5,7 +5,7 @@ import type { ForwardRefExoticComponent, HTMLAttributes, ReactElement, ReactNode
 export type Option<V> = { value: V; label: ReactNode; disabled?: boolean; tip?: string; eid?: string };
 export function Dropdown<V>(p: {
   value: V; options: Option<V>[]; onValueChange(value: V): void; eid?: string; listEid?: string; label?: string; tip?: string; disabled?: boolean;
-  className?: string; caption?: string; face?: ReactNode; children?: ReactNode;
+  className?: string; caption?: string; face?: ReactNode; tipSide?: "top" | "bottom" | "left" | "right"; onOpenChange?(open: boolean): void; children?: ReactNode;
 }): ReactElement;
 export function Float(p: HTMLAttributes<HTMLDivElement> & { ref?: Ref<HTMLDivElement>; corner?: "--r-glass" | "--r-glass-dialog"; drag?: boolean }): ReactElement;
 export type SaidValue = { text: string; n: number };
@@ -25,9 +25,11 @@ export type Meta = { width?: string; td?: string; n?: boolean; lead?: ReactNode;
 /** A column with an `accessorFn` sorts on what it returns. */
 export type Columns<T> = { id: string; header: string; cell(ctx: { row: { original: T } }): ReactNode; accessorFn?(row: T, index: number): number | string | null | undefined; meta?: Meta }[];
 export type Sort = { id: string; dir: 1 | -1 };
+type RowProps = HTMLAttributes<HTMLTableRowElement> & Record<`data-${string}`, string>;
 export function Table<Row>(p: {
-  columns: Columns<Row>; rows: Row[]; rowKey(row: Row, index: number): string; empty: ReactNode; dense?: boolean; label?: string;
-  selected?: string | null; onRow?(row: Row): void; sort?: Sort | null; onSort?(to: Sort | null): void;
+  columns: Columns<Row>; rows: Row[]; rowKey(row: Row, index: number): string; empty: ReactNode; dense?: boolean; label?: string; still?: boolean;
+  selected?: string | null; onRow?(row: Row): void; picks?(row: Row): boolean; rowProps?(row: Row): RowProps; before?(row: Row): ReactNode; after?(row: Row): ReactNode;
+  group?(row: Row): string | undefined; groupHead?(row: Row): ReactNode; sort?: Sort | null; onSort?(to: Sort | null): void;
 }): ReactElement;
 
 export function enter(event: { key: string; keyCode?: number; isComposing?: boolean; nativeEvent?: { isComposing: boolean } }): boolean;

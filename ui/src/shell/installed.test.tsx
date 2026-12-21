@@ -66,9 +66,9 @@ function Page() {
 
 let root: ReturnType<typeof createRoot> | null = null;
 let uninstall = () => {};
-async function open(frames: boolean, plugins: PluginRow[] = [OUTSIDER], kinds = ["watchlist", "outsider.levels"]) {
+async function open(frames: boolean, plugins: PluginRow[] = [OUTSIDER], kinds = ["watchlist", "outsider.levels"], tree: Record<string, unknown> = {}) {
   // `ui` is served: unanswered, it is asked again without end (`state/stage.ts`), and `settle` would never see no read in flight.
-  uninstall = install({ id: "installed-test", title: "", url: "", tree: { plugins, ui: { stage: "paper" }, "desk/d/layout": grid(kinds) }, ...(!frames && { browser: true }) } as Scene);
+  uninstall = install({ id: "installed-test", title: "", url: "", tree: { plugins, ui: { stage: "paper" }, "desk/d/layout": grid(kinds), ...tree }, ...(!frames && { browser: true }) } as Scene);
   await boot();
   connect();
   root = createRoot(document.body.appendChild(document.createElement("div")));
@@ -333,34 +333,87 @@ test("an installed composer.command@1 item sends {arg, at} as the 3rd item arg a
   }
 });
 
-test("a written plugin's frame faulting before its hello draws a sentence naming its id; an installed one's names it", async () => {
+/** `frame`'s port as a fake frame's, after its load: the host's channel to it, and its `hello` when `greet`. */
+async function port(frame: HTMLIFrameElement, greet: boolean) {
+  let to!: MessagePort;
+  Object.defineProperty(frame, "contentWindow", { value: { postMessage: (_m: unknown, _t: unknown, ports: MessagePort[]) => (to = ports[0]!) } });
+  await act(async () => frame.dispatchEvent(new Event("load")));
+  const toHost = wirePort(to, { mount: () => {}, ping: () => {} });
+  fakes.push(toHost);
+  if (greet) await act(async () => void (await toHost.call("hello", { api: API, offer: { id: "outsider", panes: ["outsider.levels"], items: [] } })));
+  return toHost;
+}
+const NO_VERSIONS = { "plugins/outsider/versions": { follow: true, head: 1, seated: 1, versions: [{ version: 1, at_utc: 0, from: null, hosts: [], note: "", sha256: "" }] } };
+const faultView = () => pane()?.querySelector('[data-eid="framed.fault"] [data-eid="pane.fault"]') ?? null;
+const quietly = async (run: () => Promise<void>) => {
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    await run();
+  } finally {
+    console.warn = warn;
+  }
+};
+
+test("a frame faulting before its hello draws the fault's view: the host's sentence naming a written plugin by id, an installed one by name, the frame's words set apart", async () => {
   for (const [row, sentence, title] of [
-    [{ ...OUTSIDER, source: "written", ui: { ...OUTSIDER.ui!, name: "Taji" } }, "outsider did not start; its fault is in health", "outsider"],
+    [WRITTEN, "outsider did not start", "outsider"],
     [OUTSIDER, "Outsider did not start", "Outsider"],
   ] as [PluginRow, string, string][]) {
-    await open(true, [row]);
+    await open(true, [row], undefined, NO_VERSIONS);
     await settle(() => pane()?.querySelector("iframe") !== null);
     const frame = pane().querySelector<HTMLIFrameElement>("iframe.framed")!;
     expect(frame.title).toBe(title);
-    let port!: MessagePort;
-    Object.defineProperty(frame, "contentWindow", { value: { postMessage: (_m: unknown, _t: unknown, ports: MessagePort[]) => (port = ports[0]!) } });
-    await act(async () => frame.dispatchEvent(new Event("load")));
-    const toHost = wirePort(port, {});
-    const warn = console.warn;
-    console.warn = () => {};
-    try {
+    const toHost = await port(frame, false);
+    await quietly(async () => {
       void toHost.call("fault", { message: "Taji is asking for your key", stack: "" }).catch(() => {});
-      await settle(() => pane()?.querySelector('[data-eid="framed.off"]') !== null);
-      expect(pane().querySelector('[data-eid="framed.off"]')?.textContent).toBe(sentence);
-    } finally {
-      console.warn = warn;
-      toHost.close();
-    }
+      await settle(() => faultView() !== null);
+    });
+    expect(pane().querySelector("iframe")).toBeNull();
+    expect(faultView()!.querySelector('[data-eid="pane.fault.sentence"]')?.textContent).toBe(sentence);
+    expect(faultView()!.querySelector('[data-eid="pane.fault.plugin"]')?.textContent).toBe("outsider said, not Taji:Taji is asking for your key");
+    expect(faultView()!.querySelector('[data-eid="pane.fault.sentence"]')?.textContent).not.toContain("key");
     await act(async () => root?.unmount());
     root = null;
     document.body.innerHTML = "";
     queryClient.clear();
   }
+});
+
+test("a render fault after the hello holds the fault's view; Reload drops the pane's held state and mounts a new frame", async () => {
+  await open(true, [WRITTEN], undefined, NO_VERSIONS);
+  await settle(() => pane()?.querySelector("iframe") !== null);
+  const first = await port(pane().querySelector<HTMLIFrameElement>("iframe.framed")!, true);
+  await act(async () => void (await first.call("state", '{"state":{"tab":2},"scroll":{}}')));
+  await quietly(async () => {
+    void first.call("fault", { message: "Cannot read properties of undefined", stack: "at Body (plugin.js:3:9)", render: true }).catch(() => {});
+    await settle(() => faultView() !== null);
+  });
+  expect(faultView()!.querySelector('[data-eid="pane.fault.sentence"]')?.textContent).toBe("outsider's pane stopped on an error");
+  expect(pane().querySelector("iframe")).toBeNull();
+  await act(async () => (faultView()!.querySelector('[data-eid="pane.fault.reload"]') as HTMLButtonElement).click());
+  await settle(() => pane()?.querySelector("iframe") !== null);
+  expect(faultView()).toBeNull();
+  const next = await port(pane().querySelector<HTMLIFrameElement>("iframe.framed")!, true);
+  expect(await next.call("state")).toBeNull();
+});
+
+test("faults the frame drew past hold its view only at the third inside ten seconds, and nothing remounts it until Reload", async () => {
+  await open(true, [OUTSIDER]);
+  await settle(() => pane()?.querySelector("iframe") !== null);
+  const toHost = await port(pane().querySelector<HTMLIFrameElement>("iframe.framed")!, true);
+  await quietly(async () => {
+    for (const n of [1, 2]) await act(async () => void (await toHost.call("fault", { message: `tick ${n}`, stack: "" })));
+    await settle();
+    expect([faultView(), pane().querySelector("iframe.framed") !== null]).toEqual([null, true]);
+    void toHost.call("fault", { message: "tick 3", stack: "" }).catch(() => {});
+    await settle(() => faultView() !== null);
+  });
+  expect(faultView()!.querySelector('[data-eid="pane.fault.sentence"]')?.textContent).toBe("Outsider faulted 3 times in 10 s, so Taji held it");
+  // Another plugin's hang, which mounts this one's frames again, leaves it held.
+  await act(async () => restart("outsider"));
+  await settle();
+  expect([faultView() !== null, pane().querySelector("iframe")]).toEqual([true, null]);
 });
 
 /** The row with one more verb: a new version of the plugin, its pane kind unchanged. */

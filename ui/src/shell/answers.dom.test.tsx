@@ -1,6 +1,6 @@
 // The window's answers in a DOM over a fake kernel: a chip per answer in the order they opened, the shown one's frame,
 // a recall posting `focus_pane`, Escape and the shown chip collapsing it with nothing posted, Keep posting `layout/keep`
-// and saying the layers it released, Dismiss `close_pane`, and a faulted answer's fault view.
+// and saying the layers it released, Dismiss `close_pane`, a faulted answer's fault view, and a written pane's mark (C1) on its head.
 import { answered, mountIn, press, registerDom, until } from "@taji/kit/test/dom";
 import { beforeEach, expect, test } from "bun:test";
 import type { Answer, LayoutNode } from "@taji/kit/shell/layout";
@@ -208,4 +208,23 @@ test("a shot hides the floats but keeps the answer's glass, which is the frame's
   const seen = await shooting(async () => ({ hat: hat.style.visibility, glass: document.querySelector<HTMLElement>(".ans-glass")!.style.visibility }));
   expect(seen).toEqual({ hat: "hidden", glass: "" });
   expect(hat.style.visibility).toBe("");
+});
+
+test("a written plugin's answer wears its mark on the head, saying Taji does not check what it draws, whether or not it reads a product; Taji's own wears none", async () => {
+  const { default: Installed } = await import("./installed");
+  const row = (id: string, reads: string[]) => ({ id, source: "written", enabled: true, claims: [], verbs: [], ui: { frame: `/plugin/${id}/frame`, name: "Taji", panes: [{ kind: `${id}.levels`, label: "Levels", icon: null }], items: [], reads, trades: false } });
+  queryClient.setQueryData(["read", "plugins"], [row("mine", []), row("reader", ["reader.levels"])]);
+  await mountIn(
+    <QueryClientProvider client={queryClient}>
+      <Installed />
+    </QueryClientProvider>,
+  );
+  for (const id of ["mine", "reader"]) {
+    await mount([{ ...ANSWERS[1]!, kind: `${id}.levels` }]);
+    const mark = find("answer")!.querySelector<HTMLElement>('[data-eid="pane.written"]');
+    expect(mark?.dataset.tip).toBe(`${id}, written by your agent. Taji does not check the figures it draws.`);
+    document.body.innerHTML = "";
+  }
+  await mount([ANSWERS[1]!]);
+  expect(find("answer")!.querySelector('[data-eid="pane.written"]')).toBeNull();
 });

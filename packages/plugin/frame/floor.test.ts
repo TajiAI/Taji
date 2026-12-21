@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DENIED_ROOTS, floorLive, floorRead, type At } from "./floor";
+import { DENIED_ROOTS, floor, floorLive, floorRead, type At } from "./floor";
 
 const ROUTES = Object.keys(JSON.parse(readFileSync(join(import.meta.dir, "../../../schema/wire.json"), "utf8")).paths as object)
   .filter((key) => key.startsWith("/read/"))
@@ -53,4 +53,12 @@ test("an account's awaiting orders read under trades alone, and their change cro
 test("each denied root is the root of a /read/ route", () => {
   const roots = new Set(ROUTES.map((path) => path.split("/")[0]));
   for (const root of DENIED_ROOTS) expect([root, roots.has(root)]).toEqual([root, true]);
+});
+
+test("a settings key outside plugin.<id>. is refused with a reason that names the prefix", () => {
+  const refused = floor("ui/settings/set", { key: "sort", value: 1 }, at(false));
+  expect(refused?.status).toBe(403);
+  expect(JSON.stringify(refused?.body)).toContain("plugin.p.");
+  expect(floor("ui/settings/set", { key: "plugin.p.sort", value: 1 }, at(false))).toBeNull();
+  expect(floor("ui/settings/set", { key: "plugin.pq.sort", value: 1 }, at(false))?.status).toBe(403);
 });

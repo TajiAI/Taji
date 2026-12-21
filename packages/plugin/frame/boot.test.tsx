@@ -1,6 +1,6 @@
 // `frame(loader)`: the port is connected before the loader runs, so a module that fails to load leaves a frame that
-// still answers the host, having said no `hello`, and the fault is reported instead. A body that throws, and an unhandled
-// rejection, are reported once per message too. The frame takes the pane's declared state at boot, and `mount` answers once drawn.
+// still answers the host, having said no `hello`, and the fault is reported instead, marked `render`. A body that throws, and an unhandled
+// rejection, are reported once per message too, the body's marked `render` once nothing of it is drawn. The frame takes the pane's declared state at boot, and `mount` answers once drawn.
 import { afterAll, expect, test } from "bun:test";
 import type { Plugin } from "../plugin";
 import { registerDom, until } from "@taji/kit/test/dom";
@@ -21,13 +21,13 @@ test("a loader that rejects sends no hello and leaves the port connected", async
   const failed = new Error("the pane's module failed to load");
   const { port1, port2 } = new MessageChannel();
   let hellos = 0;
-  const faults: { message: string }[] = [];
-  const host = connect(port2, { hello: () => void hellos++, fault: (f) => void faults.push(f as { message: string }) });
+  const faults: { message: string; render: boolean }[] = [];
+  const host = connect(port2, { hello: () => void hellos++, fault: (f) => void faults.push(f as { message: string; render: boolean }) });
   const started = frame(() => Promise.reject(failed));
   dispatchEvent(new MessageEvent("message", { source: window, ports: [port1] }));
   await started;
   expect(await host.call("closeTopmost")).toBe(false);
-  expect(faults.map((f) => f.message)).toEqual([failed.message]);
+  expect(faults.map((f) => [f.message, f.render])).toEqual([[failed.message, true]]);
   expect(hellos).toBe(0);
   host.close();
 });
@@ -43,7 +43,7 @@ async function mounted(host: { call(name: string, ...args: unknown[]): Promise<u
 async function up(plugin: Plugin, more: Record<string, (...args: any[]) => unknown> = {}) {
   document.body.replaceChildren(Object.assign(document.createElement("div"), { id: "root" }));
   const { port1, port2 } = new MessageChannel();
-  const faults: { message: string; stack: string }[] = [];
+  const faults: { message: string; stack: string; render: boolean }[] = [];
   const host = connect(port2, { hello: () => {}, read: () => ({}), fault: (f) => void faults.push(f as never), overlay: () => {}, ...more });
   const started = frame(plugin);
   dispatchEvent(new MessageEvent("message", { source: window, ports: [port1] }));
@@ -66,7 +66,7 @@ test("a data-tip in the frame's body shows one kit tip in the frame, across a re
   host.close();
 });
 
-test("a body that throws is reported once across renders and draws the sentence", async () => {
+test("a body that throws is reported once across renders, marked render, and draws nothing: the host draws its fault", async () => {
   const Bad = () => {
     throw new Error("the body threw");
   };
@@ -81,8 +81,8 @@ test("a body that throws is reported once across renders and draws the sentence"
   } finally {
     console.error = quiet;
   }
-  expect(faults.map((f) => f.message)).toEqual(["the body threw"]);
-  expect(document.querySelector(".framed-off")?.textContent).toBe("This pane failed.");
+  expect(faults.map((f) => [f.message, f.render])).toEqual([["the body threw", true]]);
+  expect(document.getElementById("root")!.textContent).toBe("");
   host.close();
 });
 
@@ -91,7 +91,7 @@ test("an unhandled rejection is reported", async () => {
   const reason = new Error("nobody caught this");
   dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason }));
   await until(() => faults.length > 0);
-  expect(faults.map((f) => f.message)).toEqual(["nobody caught this"]);
+  expect(faults.map((f) => [f.message, f.render])).toEqual([["nobody caught this", false]]);
   host.close();
 });
 
@@ -144,7 +144,7 @@ test("mount does not answer while a read is out, and does within RENDERED_WAIT_M
   host.close();
 });
 
-test("a body that throws on handed state is drawn again without it, with one fault", async () => {
+test("a body that throws on handed state is drawn again without it, with one fault the frame drew past", async () => {
   const Shaped = () => {
     const [v] = usePaneState<{ ok: boolean }>("v", { ok: true });
     if (!v.ok) throw new Error("the old shape");
@@ -160,8 +160,26 @@ test("a body that throws on handed state is drawn again without it, with one fau
   } finally {
     console.error = quiet;
   }
-  expect(faults.map((f) => f.message)).toEqual(["the old shape"]);
+  expect(faults.map((f) => [f.message, f.render])).toEqual([["the old shape", false]]);
   expect(document.getElementById("root")!.textContent).toBe("clean");
   expect(held.pushes.at(-1)).toBe('{"state":{"v":{"ok":true}},"scroll":{}}');
+  host.close();
+});
+
+test("a body that throws on handed state and again without it is reported twice, the second marked render", async () => {
+  const Bad = () => {
+    usePaneState("v", 0);
+    throw new Error("always");
+  };
+  const { host, faults } = await up({ id: "s5", panes: [{ kind: "bad", Body: Bad }] } as unknown as Plugin, holding('{"state":{"v":1},"scroll":{}}').serve);
+  const quiet = console.error;
+  console.error = () => {};
+  try {
+    await mounted(host, "bad");
+    await until(() => faults.length > 1);
+  } finally {
+    console.error = quiet;
+  }
+  expect(faults.map((f) => [f.message, f.render])).toEqual([["always", false], ["always", true]]);
   host.close();
 });

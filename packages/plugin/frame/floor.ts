@@ -41,6 +41,9 @@ export function floor(path: string, body: unknown, at: At): Refused | null {
   ) {
     return null;
   }
+  if (path === "ui/settings/set") {
+    return new Refused(path, 403, { error: "scope", reason: `A framed pane may keep only settings named plugin.${at.plugin}.<name>, as keep("plugin.${at.plugin}.<name>", value)` });
+  }
   const segments = path.split("/");
   const own = !path.includes("?") &&!stray(path) && !HOST_ROOTS.includes(segments[0]!) && at.grant.verbs.some((route) => binds(segments, route.split("/")));
   return own ? null : new Refused(path, 403, { error: "scope", reason: `A framed pane may not call ${path}` });

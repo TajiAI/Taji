@@ -101,7 +101,7 @@ test("every message on a frame's port, the asks its SDK sends on /ws/market and 
     ],
   };
   const offer = offerOf(plugin);
-  const seat: Seat = { plugin: "p", grant: { name: "P", verbs: ["p/go"], claims: ["p"], reads: ["p.rows"], offer, written: true, trades: false }, chart: () => null, linked: () => false, mount() {}, off() {}, focused: () => true, key() {}, overlay() {}, pointer() {}, picked: () => () => {}, kept: () => null, keep() {} };
+  const seat: Seat = { plugin: "p", grant: { name: "P", verbs: ["p/go"], claims: ["p"], reads: ["p.rows"], offer, written: true, trades: false }, chart: () => null, linked: () => false, mount() {}, off() {}, fault() {}, focused: () => true, key() {}, overlay() {}, pointer() {}, picked: () => () => {}, kept: () => null, keep() {} };
   const { port1, port2 } = new MessageChannel();
   const toFrame = connect(tapped(port1, "host"), serve(seat, new Set()));
   const toHost = connect(tapped(port2, "frame"), served(plugin, () => {}, Promise.resolve()));

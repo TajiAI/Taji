@@ -3,16 +3,19 @@
 // toggles the pane to the product's stored rows (`Canvas.tsx` draws them under the sentence), Revert seats the newest
 // older version that runs. The keys act on the focused written pane from `Frame.tsx`. Under them, on a written tool's pane,
 // a switch that lets the user's agent start on the tool's next fault unasked (`taji.agent.wakes`), outside the alert so
-// its turning is not announced as the fault.
+// its turning is not announced as the fault. A framed pane's fault (`FrameFault`) is the host's: its sentence naming the plugin,
+// the frame's words set apart as the plugin's, and Reload, Fix, Show as table over its own product, and Revert on a written one.
 import { useState, useSyncExternalStore } from "react";
 import { read, runsBefore, seatAt, seatSaid, useNode } from "@taji/plugin";
+import { panes } from "@taji/plugin/host";
 import { keyLabel, tipKeys, useKeymap } from "@taji/kit/shell/keymap";
 import type { LayoutNode } from "@taji/kit/shell/layout";
 import Act from "@taji/kit/ui/Act";
 import Switch from "@taji/kit/ui/Switch";
 import type { components } from "@taji/wire";
-import { askPrompt, paneMention, useMention } from "../agent/composer";
+import { askPrompt, faultMention, paneMention, stampOf, useMention } from "../agent/composer";
 import { useWakeOptIn } from "../agent/wakeOptIn";
+import { bindFrameFault, type FrameFaultProps } from "./installed";
 
 type Pane = LayoutNode["panes"][number];
 type Versions = components["schemas"]["PluginVersions"];
@@ -123,3 +126,66 @@ export default function Fault({ deskId, pane, word, here }: { deskId: string; pa
     </div>
   );
 }
+
+/** A framed pane held on its fault (`Framed`'s `fault`): `product` the plugin's own, which Show as table draws from the store. */
+export function FrameFault({ pane, kind, word, row, product, sentence, message, stack, reload }: FrameFaultProps) {
+  useTabled();
+  const mention = useMention();
+  const [line, setLine] = useState<string | null>(null);
+  const written = row.source === "written";
+  const back = useNode<Versions, number | null>(written ? versionsPath(row.id) : null, runsBefore).data ?? null;
+  // On no desk (a page), nothing to mention or toggle under.
+  const desk = pane.deskId;
+  const own = { paneId: pane.paneId, props: product ? { source: { product, words: {} } } : null };
+  const stored = desk !== null && tabled(desk, pane.paneId) ? storedTable(own) : null;
+  const Table = stored && panes().find((one) => one.kind === "taji.table")?.Body;
+  if (desk !== null && stored && Table)
+    return (
+      <>
+        <p className="pane-state" role="status" data-eid="pane.state">
+          <span>{sentence}</span>
+          <TableToggle deskId={desk} pane={own} here={false} />
+        </p>
+        <div className="pane-body">
+          <Table {...pane} props={stored} />
+        </div>
+      </>
+    );
+  const fix = (desk: string) => {
+    mention(faultMention(desk, { paneId: pane.paneId, kind }, word, row.id, stampOf(row.id, row), { message, stack }));
+    askPrompt();
+  };
+  return (
+    <div className="center pane-fault" data-eid="pane.fault">
+      <div className="pane-fault-said" role="alert">
+        <p data-eid="pane.fault.sentence">{sentence}</p>
+        {message && (
+          <figure data-eid="pane.fault.plugin">
+            <figcaption>{row.id} said, not Taji:</figcaption>
+            <blockquote>{message}</blockquote>
+          </figure>
+        )}
+        <div className="pane-fault-acts">
+          <Act eid="pane.fault.reload" onClick={reload}>
+            Reload
+          </Act>
+          {desk !== null && (
+            <>
+              <Act eid="pane.fault.fix" data-tip="Draft a question to your agent about this fault" onClick={() => fix(desk)}>
+                Fix
+              </Act>
+              <TableToggle deskId={desk} pane={own} here={false} />
+            </>
+          )}
+          {back !== null && (
+            <Act eid="pane.fault.revert" onClick={() => void seatAt(`plugins/${row.id}`, back).then(setLine)}>
+              Revert to @{back}
+            </Act>
+          )}
+        </div>
+        {line && <p role="status">{line}</p>}
+      </div>
+    </div>
+  );
+}
+bindFrameFault(FrameFault);

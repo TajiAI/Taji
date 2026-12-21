@@ -623,7 +623,15 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
         "POST /verb/plugins/{id}/check",
         "Check a plugin's files without storing them",
     ),
+    (
+        "POST /verb/plugins/{id}/dismiss",
+        "Dismiss a provisional pane",
+    ),
     ("POST /verb/plugins/{id}/edit", "Edit a written plugin"),
+    (
+        "POST /verb/plugins/{id}/provisional",
+        "Draft a pane from TSX in one call",
+    ),
     (
         "POST /verb/plugins/{id}/seat",
         "Seat a written plugin's version",

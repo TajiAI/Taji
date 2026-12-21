@@ -304,7 +304,7 @@ test("a written plugin's pane leads its head with a focusable mark naming its id
     const theirs = { paneId: 2, kind: "theirs.pane" as const };
     await draw({ ...base, layout: { kind: "tree", value: { focused: 1, root: split(10, "row", 12, stack([1]), stack([2])) } }, panes: [mine, theirs] });
     const mark = pane(1).querySelector('[data-eid="pane.written"]') as HTMLElement;
-    expect([mark.dataset.tip, mark.getAttribute("aria-label"), mark.tabIndex]).toEqual(["mine, written by your agent", "mine, written by your agent", 0]);
+    expect([mark.dataset.tip, mark.getAttribute("aria-label"), mark.tabIndex]).toEqual(["mine, written by your agent. Taji does not check the figures it draws.", "mine, written by your agent. Taji does not check the figures it draws.", 0]);
     expect(pane(1).querySelector('[data-eid="pane.kind"]')?.hasAttribute("data-tip")).toBe(false);
     expect(pane(2).querySelector('[data-eid="pane.written"]')).toBeNull();
     expect(pane(2).querySelector('[data-eid="pane.kind"]')?.getAttribute("data-tip")).toBe("Taji, an installed plugin");
@@ -385,11 +385,11 @@ test("a fork's mark says what it was forked from; once Taji's has changed it say
   try {
     await show(false);
     const mark = () => pane(1).querySelector('[data-eid="pane.written"]') as HTMLElement;
-    expect(mark().getAttribute("aria-label")).toBe("mychain, written by your agent, forked from Option chain");
+    expect(mark().getAttribute("aria-label")).toBe("mychain, written by your agent, forked from Option chain. Taji does not check the figures it draws.");
     expect(pane(1).querySelector('[data-eid="pane.upstream"]')).toBeNull();
 
     await show(true);
-    const said = "mychain, written by your agent, forked from Option chain. Taji's has changed since.";
+    const said = "mychain, written by your agent, forked from Option chain. Taji's has changed since. Taji does not check the figures it draws.";
     expect([mark().getAttribute("aria-label"), mark().dataset.tip]).toEqual([said, said]);
     await act(async () => (pane(1).querySelector('[data-eid="pane.upstream"]') as HTMLElement).click());
     expect(asked).toEqual([["taji", "What changed in Taji's option chain since I forked mychain, and should my fork take it?", null]]);

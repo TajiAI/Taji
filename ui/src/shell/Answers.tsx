@@ -1,8 +1,8 @@
 // The answers an agent's reply opened (the layout read's `answers`), in no layout until kept. On the window the shown one
-// (the kernel's `shown`, the one focused last) floats over the desk on the popup's glass, its head the title, a stored table's badge and the hosts each written plugin it folds reaches, or the written plugin it shows, under the strip of chips in the
+// (the kernel's `shown`, the one focused last) floats over the desk on the popup's glass, its head a written plugin's mark (C1, as a pane head's), the title, a stored table's badge and the hosts each written plugin it folds reaches, or the written plugin it shows, under the strip of chips in the
 // order they opened, so a chip never moves, from the frame's left edge and clear of a chart's price axis; a chip recalls its answer (`focus_pane`). Collapsing is the window's alone:
 // Escape and the shown chip hide the frame and post nothing, so a passing look costs nothing; Ask mentions it, as a pane head does; Dismiss ends the answer,
-// Keep docks it. A faulted answer over a written product draws the kept pane's fault view (`Fault.tsx`). The rectangle is
+// Keep docks it. A faulted answer over a written product draws the kept pane's fault view (`Fault.tsx`), a framed one's frame its own (`FrameFault`). The rectangle is
 // this component's, gone with a reload. On the phone the chips follow the pane strip's (`Phone.tsx`) and an answer opens
 // in a sheet carrying Keep and Dismiss.
 import { Minus, X } from "lucide-react";
@@ -23,7 +23,7 @@ import { Reloadable } from "../failed";
 import Fault, { storedTable, tabled, useTabled } from "./Fault";
 import PaneState, { hidesBody } from "./PaneState";
 import NotBuilt from "./NotBuilt";
-import { AskPane, Reach } from "./PaneHead";
+import { AskPane, Reach, WrittenMark } from "./PaneHead";
 import { boxPx, closePaneAct, focusPane, followedChartOf, intoView, keepAnswer, moveBox, popupBox, refusedLine, wordOf, type Box } from "./layout";
 import "./answers.css";
 
@@ -159,6 +159,7 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
           <Float ref={glass} className="ans-glass" corner="--r-glass-dialog" aria-hidden />
           <section className="pane ans-frame" ref={frame} id={`${deskId}-answer`} data-eid="answer" data-pane-id={shown.pane_id} data-kind={shown.kind} aria-label={word}>
             <div className="pane-head" data-drag="" onPointerDown={press}>
+              <WrittenMark kind={shown.kind} />
               <span className="ph-kind" data-eid="answer.title">
                 {word}
               </span>

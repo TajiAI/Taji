@@ -37,6 +37,7 @@ use std::sync::Arc;
 pub(crate) mod builtin;
 pub mod health;
 pub(crate) mod pane;
+pub mod provisional;
 pub(crate) mod served;
 
 use serde::{Deserialize, Serialize};
@@ -1964,6 +1965,7 @@ impl Installed {
             return Err(stale(id, base, head));
         }
         let hosts = hosts(&m);
+        let floating = provisional::dir(&self.registry, id).filter(|_| head.is_none());
         let (n, report) = self
             .stored_checked(id, head, &files, &m, note, from)
             .await?;
@@ -1978,6 +1980,7 @@ impl Installed {
             self.registry.moved();
         }
         let (serves, added) = placed?;
+        self.retire(floating, id, serves);
         Ok(PluginWritten {
             name: format!("{id}@{n}"),
             version: n,
@@ -3031,6 +3034,39 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             assert_eq!((error.as_str(), &body["head"]), ("base", &Value::Null));
             assert_eq!(versions(&rig, "mine")["head"], 1);
             assert!(rig.installed.versions("other").is_err());
+        }
+
+        /// Offline, each write fails its check's `packages` step after its runs started.
+        #[test]
+        fn a_failed_first_write_leaves_no_run_and_a_held_ids_keeps_its_own() {
+            let rig = Rig::new();
+            let home = rig.state().join("plugins/mine");
+            assert_eq!(
+                refused(write(&rig, "mine", None, sent("mine", "one"))).0,
+                503
+            );
+            assert!(!home.exists(), "a failed first write leaves nothing");
+            stored(&rig, "mine", sent("mine", "one"));
+            std::fs::create_dir_all(home.join("run")).unwrap();
+            std::fs::write(home.join("run/tsc.log"), "started pid 41\n").unwrap();
+            assert_eq!(
+                refused(write(&rig, "mine", Some(1), sent("mine", "two"))).0,
+                503
+            );
+            assert!(home.join("1").is_dir() && home.join("run/tsc.log").exists());
+        }
+
+        #[test]
+        #[ignore = "lays from a registry: needs the network"]
+        fn a_first_write_its_check_refuses_leaves_no_run() {
+            let rig = checked();
+            let broken = vec![
+                file("main.ts", "const n: number = \"one\";\n"),
+                file(MANIFEST, &manifest("mine", "")),
+            ];
+            let (status, error, _) = refused(write(&rig, "mine", None, broken));
+            assert_eq!((status, error.as_str()), (422, "check"));
+            assert!(!rig.state().join("plugins/mine").exists());
         }
 
         /// Offline, a write not held by `busy` reaches its check and answers 503.

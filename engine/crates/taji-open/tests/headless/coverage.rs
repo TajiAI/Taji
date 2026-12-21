@@ -148,6 +148,18 @@ pub const EXCLUDED: &[(&str, Why)] = &[
         ),
     ),
     (
+        "plugins/{id}/provisional",
+        Why::Elsewhere(
+            "taji --lib wire::tests::heavy_a_drafts_answer_opens_closes_and_keeps_through_the_connection",
+        ),
+    ),
+    (
+        "plugins/{id}/dismiss",
+        Why::Elsewhere(
+            "taji --lib wire::tests::heavy_a_drafts_answer_opens_closes_and_keeps_through_the_connection",
+        ),
+    ),
+    (
         "plugins/{id}/seat",
         Why::Elsewhere(
             "taji --lib wire::tests::heavy_a_written_plugins_routes_answer_as_their_types",

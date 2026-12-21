@@ -15,8 +15,8 @@
 //! the swap. A `seal` url's answer moves its fields into the login and reaches
 //! the plugin with their markers, and a `token` url's 400 or 401 is a refused
 //! refresh ([`Relay::refused`]). Any other answer is relayed as it arrives,
-//! chunked, its parts redacted (`Login::redact_part`), with no size cap or idle
-//! cut; the plugin's close drops it. A websocket pings its vendor every
+//! chunked, its parts redacted (`Login::redact_part`), cut without its last
+//! chunk past 64 MiB or after 60 s with no part; the plugin's close drops it. A websocket pings its vendor every
 //! [`Relay::ping`] ([`PING`] in the kernel) and is closed, both legs with 1001,
 //! when the vendor has sent no frame, a pong included, for three of them. Caps:
 //! 8 sockets, 1 MiB a message either way (a vendor's refused at its frame's
@@ -55,6 +55,8 @@ const SOCKETS: usize = 8;
 const SENDS: usize = 8;
 const MESSAGE_MAX: usize = 1 << 20;
 const BODY_MAX: usize = 8 << 20;
+const STREAM_MAX: usize = 64 << 20;
+const STREAM_IDLE: Duration = Duration::from_secs(60);
 const SEND_WAIT: Duration = Duration::from_secs(30);
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(10);
 /// The kernel's [`Relay::ping`].
@@ -587,7 +589,7 @@ async fn send(
     }
     // The cap is on answers awaited, not on answers arriving.
     drop(sending);
-    parts(&mut client, answer, login).await;
+    parts(&mut client, answer, login, STREAM_MAX, STREAM_IDLE).await;
 }
 
 /// One HTTP chunk of `data`.
@@ -601,16 +603,32 @@ fn chunk(data: &[u8]) -> Vec<u8> {
 /// The vendor's body as it arrives, each part redacted into one chunk, then
 /// the last chunk; a vendor error closes the plugin's connection without it,
 /// and the plugin's close, or any byte from it, drops the vendor's answer.
-async fn parts(client: &mut TcpStream, mut answer: reqwest::Response, login: &Login) {
+async fn parts(
+    client: &mut TcpStream,
+    mut answer: reqwest::Response,
+    login: &Login,
+    max: usize,
+    idle: Duration,
+) {
     let mut carry = Vec::new();
+    let mut sent = 0;
     let mut byte = [0u8; 1];
     loop {
         let part = tokio::select! {
-            part = answer.chunk() => part,
+            part = tokio::time::timeout(idle, answer.chunk()) => match part {
+                Ok(part) => part,
+                Err(_) => return,
+            },
             _ = client.read(&mut byte) => return,
         };
         let out = match part {
-            Ok(Some(part)) => login.redact_part(&mut carry, &part),
+            Ok(Some(part)) => {
+                sent += part.len();
+                if sent > max {
+                    return;
+                }
+                login.redact_part(&mut carry, &part)
+            }
             Ok(None) => {
                 let last = login.redact(&carry);
                 let mut end = if last.is_empty() {
@@ -949,6 +967,73 @@ mod tests {
     /// A name answered with this machine's loopback.
     fn loopback(_: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
         Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
+    }
+
+    /// The plugin's end of `parts` over a vendor that answers `chunks` of 1 KiB
+    /// with `gap` between them, then stays open: what the plugin read, and
+    /// whether `parts` returned within 5 s.
+    async fn streamed(chunks: usize, gap: Duration, max: usize, idle: Duration) -> (usize, bool) {
+        let vendor = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", vendor.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut s, _) = vendor.accept().await.unwrap();
+            let mut req = [0u8; 1024];
+            let _ = s.read(&mut req).await;
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n")
+                .await;
+            for _ in 0..chunks {
+                if s.write_all(&chunk(&[b'a'; 1024])).await.is_err() {
+                    return;
+                }
+                tokio::time::sleep(gap).await;
+            }
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        let answer = reqwest::get(url).await.unwrap();
+        let near = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(near.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut plugin, _) = near.accept().await.unwrap();
+        let (_, login) = fixed("p", &["key"], &[("key", "made-up-key")]);
+        let done = tokio::time::timeout(
+            Duration::from_secs(5),
+            parts(&mut client, answer, &login, max, idle),
+        )
+        .await
+        .is_ok();
+        drop(client);
+        let mut got = Vec::new();
+        let _ = plugin.read_to_end(&mut got).await;
+        (got.len(), done)
+    }
+
+    #[tokio::test]
+    async fn a_streamed_answer_past_the_byte_cap_is_cut_without_its_last_chunk() {
+        let (got, done) = streamed(64, Duration::ZERO, 8 << 10, Duration::from_secs(5)).await;
+        assert!(done);
+        assert!(got < 20 << 10, "{got} bytes relayed");
+        assert!(got > 0);
+    }
+
+    #[tokio::test]
+    async fn a_stalled_streamed_answer_is_cut_after_the_idle_wait() {
+        let (got, done) = streamed(2, Duration::ZERO, 1 << 20, Duration::from_millis(200)).await;
+        assert!(done, "a stalled answer held the relay");
+        assert!(got > 2 << 10);
+    }
+
+    #[tokio::test]
+    async fn a_slow_answer_inside_both_caps_is_relayed_whole() {
+        let (got, done) = streamed(
+            3,
+            Duration::from_millis(50),
+            1 << 20,
+            Duration::from_millis(500),
+        )
+        .await;
+        assert!(done && got >= 3 << 10);
     }
 
     #[test]

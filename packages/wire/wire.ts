@@ -332,7 +332,9 @@ export interface paths {
     "/verb/plugins/live": {};
     "/verb/plugins/uninstall": {};
     "/verb/plugins/{id}/check": {};
+    "/verb/plugins/{id}/dismiss": {};
     "/verb/plugins/{id}/edit": {};
+    "/verb/plugins/{id}/provisional": {};
     "/verb/plugins/{id}/seat": {};
     "/verb/plugins/{id}/write": {};
     "/verb/remote/forget": {};
@@ -11114,6 +11116,15 @@ export interface components {
             /** The id its manifest declares. */
             provider: string;
         };
+        /** `POST /verb/plugins/<id>/provisional`'s answer. */
+        ProvisionalPane: {
+            /** Its pane's kind, `<id>.pane`, which `add_pane {provisional: true}` opens. */
+            kind: string;
+            /** The answer it opened as on `desk`; `[]` with no `desk`. */
+            pane_ids: number[];
+            /** `packages` where it declares any, then `pane`. */
+            report: components["schemas"]["PluginReport"];
+        };
         /** How a question is answered. */
         QuestionAction: ("accept" | "decline" | "cancel");
         /** The answer a question was given. */
@@ -14313,6 +14324,21 @@ export interface components {
          * twice in a row, or the midpoint.
          */
         Trigger: ("double_bid_ask" | "last" | "double_last" | "bid_ask" | "last_or_bid_ask" | "midpoint");
+        /** `POST /verb/plugins/<id>/provisional`'s body: a pane's TSX and what its manifest implies. */
+        TsxPane: {
+            /** `ui/pane.css`; absent, none. */
+            css: (string | null);
+            /** The Desk whose answer it opens as, floating, `add_pane {provisional}`; absent, none opens. */
+            desk: (string | null);
+            /** `package.json`'s `dependencies`, name to range; absent, none, and the bundle lays no package. */
+            packages: { [key: string]: string };
+            /** The products it reads, `[grants] reads`; absent, none. */
+            reads: string[];
+            /** The pane's label and the plugin's name; absent, `<id>`. */
+            title: (string | null);
+            /** `ui/plugin.tsx`, its default export `definePlugin(...)`. */
+            tsx: string;
+        };
         /** The price a TWAP's slices take. */
         TwapPricing: ("marketable" | "matching_midpoint" | "matching_same_side" | "matching_last");
         /**

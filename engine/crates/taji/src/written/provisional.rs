@@ -1,0 +1,406 @@
+//! A pane the agent drafts in one call (I2): `POST /verb/plugins/<id>/provisional`
+//! takes `ui/plugin.tsx` and what it reads, implies its manifest (one
+//! `[[ui.panes]]` `<id>.pane`, `[grants] reads`, `package.json` for its
+//! packages), lays it in `<state dir>/plugins/<id>/check-<random>/` and
+//! bundles it ([`pane::transformed`]) with no checker; with packages, their
+//! lock resolved and laid first. It is seated with no record: nothing in
+//! `plugins.json`, no version. Its directory is the kernel's scratch, so a
+//! boot removes what a crash left. It floats until one of two ends:
+//! `plugins/<id>/dismiss` unseats it and removes its directory, and a write
+//! of `<id>` (what `layout/keep` on its answer sends) checks its files in
+//! full, stores `@1`, and seats it in the provisional's place, which is then
+//! removed.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use taji_host::registry::Runs;
+use taji_host::supervise::Log;
+use taji_plugin::Manifest;
+
+use super::{
+    Declared, File, Files, Halt, MANIFEST, Report, ReportDiagnostic, ReportState, Scratch, beside,
+    busy, packages, pane,
+};
+use crate::install::{Host, Installed};
+use crate::plugin::{Origin, PluginSource, PluginWrittenRow, Registry};
+use crate::wire::{Code, Reply};
+
+/// The word of the one pane a provisional plugin declares: its kind is `<id>.pane`.
+const PANE: &str = "pane";
+
+/// `POST /verb/plugins/<id>/provisional`'s body: a pane's TSX and what its manifest implies.
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TsxPane {
+    /// `ui/plugin.tsx`, its default export `definePlugin(...)`.
+    pub tsx: String,
+    /// `ui/pane.css`; absent, none.
+    #[serde(default)]
+    pub css: Option<String>,
+    /// The pane's label and the plugin's name; absent, `<id>`.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// The products it reads, `[grants] reads`; absent, none.
+    #[serde(default)]
+    pub reads: Vec<String>,
+    /// `package.json`'s `dependencies`, name to range; absent, none, and the bundle lays no package.
+    #[serde(default)]
+    pub packages: BTreeMap<String, String>,
+    /// The Desk whose answer it opens as, floating, `add_pane {provisional}`; absent, none opens.
+    #[serde(default)]
+    pub desk: Option<String>,
+}
+
+impl TsxPane {
+    /// The files a write of `id` would send for it.
+    fn files(&self, id: &str) -> Vec<File> {
+        let quoted = |s: &str| serde_json::to_string(s).expect("a string serializes");
+        let title = self.title.as_deref().unwrap_or(id);
+        let reads: Vec<String> = self.reads.iter().map(|r| quoted(r)).collect();
+        let manifest = format!(
+            "id = {}\nname = {}\nversion = \"0.1.0\"\ntaji = {}\n\n[grants]\nreads = [{}]\n\n[[ui.panes]]\nkind = {}\nlabel = {}\n",
+            quoted(id),
+            quoted(title),
+            quoted(&range()),
+            reads.join(", "),
+            quoted(&format!("{id}.{PANE}")),
+            quoted(title),
+        );
+        let mut files = vec![
+            File {
+                path: MANIFEST.into(),
+                text: manifest,
+            },
+            File {
+                path: "ui/plugin.tsx".into(),
+                text: self.tsx.clone(),
+            },
+        ];
+        if let Some(css) = &self.css {
+            files.push(File {
+                path: format!("ui/{}", pane::SHEET),
+                text: css.clone(),
+            });
+        }
+        if !self.packages.is_empty() {
+            files.push(File {
+                path: "package.json".into(),
+                text: json!({ "dependencies": self.packages }).to_string(),
+            });
+        }
+        files
+    }
+}
+
+/// The `taji` range of this kernel's API, its minor's: `>=0.4, <0.5`.
+fn range() -> String {
+    let mut parts = taji_plugin::API
+        .split('.')
+        .map(|p| p.parse::<u32>().unwrap_or(0));
+    let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    format!(">={major}.{minor}, <{major}.{}", minor + 1)
+}
+
+/// `POST /verb/plugins/<id>/provisional`'s answer.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct ProvisionalPane {
+    /// Its pane's kind, `<id>.pane`, which `add_pane {provisional: true}` opens.
+    pub kind: String,
+    /// `packages` where it declares any, then `pane`.
+    pub report: Report,
+    /// The answer it opened as on `desk`; `[]` with no `desk`.
+    pub pane_ids: Vec<u32>,
+}
+
+/// The directory of the provisional plugin `registry` seats under `id`:
+/// one seated off a kernel scratch, which no stored version is.
+pub fn dir(registry: &Registry, id: &str) -> Option<PathBuf> {
+    let (code, _) = registry.ui(id)?;
+    let name = code.file_name()?.to_str()?;
+    name.starts_with("check-").then_some(code)
+}
+
+/// Whether any provisional plugin floats in `registry`.
+#[must_use]
+pub fn floats(registry: &Registry) -> bool {
+    (registry.manifests().iter()).any(|m| dir(registry, &m.id).is_some())
+}
+
+/// The files of `id`'s provisional plugin as a write sends them.
+#[must_use]
+pub fn files(registry: &Registry, id: &str) -> Option<Vec<File>> {
+    let files = Files::read(&dir(registry, id)?).ok()?;
+    Some(
+        (files.0.into_iter())
+            .map(|(path, text)| File { path, text })
+            .collect(),
+    )
+}
+
+/// `m`'s pane in `dir` bundled and kept in its `.pane/` (module doc).
+/// Blocking.
+///
+/// # Errors
+/// [`Halt`] where a registry was not reached or Bun or a lay failed.
+fn built(host: &Host, m: &Manifest, dir: &Path, laid: bool) -> Result<Report, Halt> {
+    let mut report = Report {
+        lines: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    let work = beside(dir, "work").map_err(Halt::Checker)?;
+    let runs = Runs::new(
+        Arc::new(Log::new(work.path().join("log"))),
+        host.state.join("plugins").join(&m.id).join("run"),
+    );
+    let mut own = None;
+    if laid {
+        let Some(envs) = packages(host, m, dir, None, work.path(), &runs, &mut report)? else {
+            return Ok(report);
+        };
+        own = (envs.into_iter())
+            .find(|e| matches!(e.declared, Declared::Npm(_)))
+            .and_then(|e| e.own);
+    }
+    let (bundle, errors) = pane::transformed(dir, own.as_deref(), &(host.gate)(false), &runs)
+        .map_err(Halt::Checker)?;
+    match (&bundle, errors.first()) {
+        (Some(bundle), None) => {
+            pane::keep(dir, bundle).map_err(Halt::Checker)?;
+            report.said("pane", ReportState::Ok, "");
+        }
+        (_, d) => {
+            let line = d.map_or_else(String::new, |d| {
+                format!(
+                    "{}:{}:{} {}: {}",
+                    d.file, d.line, d.column, d.rule, d.message
+                )
+            });
+            report.said("pane", ReportState::Fail, line);
+        }
+    }
+    report.diagnostics = (errors.into_iter())
+        .map(|d| ReportDiagnostic {
+            file: d.file,
+            line: d.line,
+            column: d.column,
+            rule: d.rule,
+            message: d.message,
+        })
+        .collect();
+    Ok(report)
+}
+
+impl Installed {
+    /// `POST /verb/plugins/<id>/provisional` (module doc): seated in place of
+    /// `id`'s provisional plugin, where one floats, which is then removed.
+    ///
+    /// # Errors
+    /// 400 `bad_args` ([`Files::parse`]); 409 `manifest` for what [`super::admit`]
+    /// refuses, an installed plugin's id or a written one's; 409 `busy`; 422
+    /// `check {fix, report}` where the bundle failed, nothing left; 503
+    /// `network`; 500 `checker`; 409 `claim` where the registry refused its seat.
+    pub async fn provisional(&self, id: &str, ask: TsxPane) -> Result<ProvisionalPane, Reply> {
+        let laid = !ask.packages.is_empty();
+        let (files, m) = self.parsed(id, ask.files(id))?;
+        let Some(_busy) = self.try_busy(id) else {
+            return Err(busy(id));
+        };
+        self.writable(id)?;
+        if self.written(id).is_some() {
+            return Err(Reply::refusal(
+                Code::Manifest,
+                format!(
+                    "`id` `{id}` is a written plugin's: write on its head, or draft under an id of its own"
+                ),
+            ));
+        }
+        let scratch = self.scratch(id, &files)?;
+        let (host, at, held) = (self.host.clone(), scratch.path().to_path_buf(), m.clone());
+        let report = tokio::task::spawn_blocking(move || built(&host, &held, &at, laid))
+            .await
+            .unwrap_or_else(|join| std::panic::resume_unwind(join.into_panic()))
+            .map_err(Halt::reply)?;
+        if let Some((why, fix)) = report.failed() {
+            return Err(Reply::refusal_with(
+                Code::Check,
+                why,
+                json!({ "fix": fix, "report": report }),
+            ));
+        }
+        let kind = format!("{id}.{PANE}");
+        let before = dir(&self.registry, id);
+        let made = self.made(scratch.path(), m, taji_host::Kind::Written { version: 0 })?;
+        let row = Origin {
+            source: PluginSource::Written,
+            publisher: None,
+            sandbox: None,
+            written: Some(PluginWrittenRow {
+                head: None,
+                seated: None,
+                follow: true,
+                hosts: Vec::new(),
+                added: Vec::new(),
+                upstream: None,
+            }),
+        };
+        (self.registry.seat(made.0, None, Some(scratch.path()), row))
+            .map_err(|why| Reply::refusal(Code::Claim, why))?;
+        scratch.keep();
+        drop(before.map(|dir| Scratch(Some(dir))));
+        Ok(ProvisionalPane {
+            kind,
+            report,
+            pane_ids: Vec::new(),
+        })
+    }
+
+    /// `POST /verb/plugins/<id>/dismiss`: `id`'s provisional plugin unseated
+    /// and its directory removed, its home with it where nothing else is there.
+    ///
+    /// # Errors
+    /// 404 `not_found` where none floats under `id`.
+    pub fn dismiss(&self, id: &str) -> Result<(), Reply> {
+        let Some(at) = dir(&self.registry, id).filter(|_| self.written(id).is_none()) else {
+            return Err(Reply::refusal(
+                Code::NotFound,
+                format!("no provisional plugin floats under `{id}`"),
+            ));
+        };
+        self.registry.unseat(id);
+        drop(Scratch(Some(at)));
+        Ok(())
+    }
+
+    /// Where a write of `id` stored and placed its version, the provisional
+    /// plugin it replaces retired: unseated where the version does not serve, and removed.
+    pub(super) fn retire(&self, at: Option<PathBuf>, id: &str, serves: bool) {
+        let Some(at) = at else {
+            return;
+        };
+        if !serves {
+            self.registry.unseat(id);
+        }
+        drop(Scratch(Some(at)));
+    }
+}
+
+#[cfg(all(test, unix))]
+pub(crate) mod heavy_tests {
+    use super::TsxPane;
+    use crate::install::lock;
+    use crate::install::tests::Rig;
+    use crate::wire::Reply;
+
+    /// A pane drawing `body`, its entry's JSX.
+    pub(crate) fn drafted(body: &str) -> TsxPane {
+        TsxPane {
+            tsx: format!(
+                "import {{ definePlugin, type PaneProps }} from \"@taji/plugin\";\n\nfunction Board(_p: PaneProps) {{\n  return {body};\n}}\n\nexport default definePlugin({{ id: \"mine\", panes: [{{ kind: \"mine.pane\", label: \"Mine\", Body: Board }}] }});\n"
+            ),
+            css: Some("p { color: red; }\n".into()),
+            title: Some("Mine".into()),
+            reads: vec!["quotes".into()],
+            packages: Default::default(),
+            desk: None,
+        }
+    }
+
+    fn draft(rig: &Rig, ask: TsxPane) -> Result<super::ProvisionalPane, Reply> {
+        rig.rt.block_on(rig.installed.provisional("mine", ask))
+    }
+
+    /// `<state>/plugins/mine/`'s entries but its runs' logs.
+    fn left(rig: &Rig) -> Vec<String> {
+        let home = rig.state().join("plugins/mine");
+        let mut names: Vec<String> = (std::fs::read_dir(home).into_iter().flatten().flatten())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "run")
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_draft_floats_with_no_record_and_its_dismiss_leaves_nothing() {
+        let rig = Rig::new();
+        let one = draft(&rig, drafted("<p>one</p>")).unwrap_or_else(|r| {
+            panic!("{}", String::from_utf8_lossy(&r.body));
+        });
+        assert_eq!(one.kind, "mine.pane");
+        assert!(one.pane_ids.is_empty());
+        let (code, m) = rig.registry.ui("mine").expect("seated");
+        assert!(rig.registry.pane_kind("mine.pane"));
+        assert_eq!(m.grants.reads, ["quotes"]);
+        assert!(code.join(".pane/plugin.js").is_file());
+        assert!(code.join(".pane/pane.css").is_file());
+        assert!(lock(&rig.installed.records).get("mine").is_none());
+        assert!(!rig.state().join("plugins.json").exists());
+
+        let first = left(&rig);
+        draft(&rig, drafted("<p>two</p>")).expect("drafted again");
+        let again = left(&rig);
+        assert_eq!(again.len(), 1, "{again:?}");
+        assert_ne!(first, again, "a draft takes the last one's place");
+
+        rig.installed.dismiss("mine").expect("dismissed");
+        assert!(rig.registry.ui("mine").is_none());
+        assert!(!rig.state().join("plugins/mine").exists());
+        assert_eq!(rig.installed.dismiss("mine").unwrap_err().status, 404);
+    }
+
+    #[test]
+    fn a_draft_that_does_not_bundle_is_422_and_leaves_nothing() {
+        let rig = Rig::new();
+        let refused = draft(&rig, drafted("<p>one</q>")).expect_err("refused");
+        let body: serde_json::Value = serde_json::from_slice(&refused.body).unwrap();
+        assert_eq!(
+            (refused.status, &body["error"]),
+            (422, &"check".into()),
+            "{body}"
+        );
+        assert_eq!(body["report"]["diagnostics"][0]["file"], "ui/plugin.tsx");
+        assert!(rig.registry.ui("mine").is_none());
+        assert!(!rig.state().join("plugins/mine").exists());
+    }
+
+    #[test]
+    fn a_written_plugins_id_takes_no_draft() {
+        let rig = Rig::new();
+        let files = crate::written::tests::heavy_routes::plugin("mine", "");
+        crate::written::tests::heavy_routes::stored(&rig, "mine", files);
+        let refused = draft(&rig, drafted("<p>one</p>")).expect_err("refused");
+        assert_eq!(refused.status, 409);
+        assert!(left(&rig).iter().all(|name| !name.starts_with("check-")));
+    }
+
+    /// Keep's write: the draft's files checked whole and stored `@1`, which
+    /// takes the draft's seat; a write its check refuses leaves the draft.
+    #[test]
+    #[ignore = "lays from a registry: needs the network"]
+    fn a_kept_draft_is_checked_whole_and_stored_as_its_first_version() {
+        let rig = crate::written::pane::heavy_tests::rig();
+        draft(&rig, drafted("<p>{1 + \"x\" * 2}</p>")).expect("a bundle checks no type");
+        let files = super::files(&rig.registry, "mine").expect("its files");
+        let write = rig.installed.write("mine", None, files, "kept", None);
+        assert_eq!(rig.rt.block_on(write).unwrap_err().status, 422);
+        assert!(
+            super::dir(&rig.registry, "mine").is_some(),
+            "the draft floats on"
+        );
+
+        draft(&rig, drafted("<p>one</p>")).expect("drafted");
+        let files = super::files(&rig.registry, "mine").expect("its files");
+        let written = (rig.rt)
+            .block_on(rig.installed.write("mine", None, files, "kept", None))
+            .unwrap_or_else(|r| panic!("{}", String::from_utf8_lossy(&r.body)));
+        assert_eq!((written.version, written.seated), (1, Some(1)));
+        let (code, _) = rig.registry.ui("mine").expect("seated");
+        assert_eq!(code, rig.state().join("plugins/mine/1"));
+        assert_eq!(left(&rig), ["1"]);
+        assert_eq!(rig.installed.dismiss("mine").unwrap_err().status, 404);
+    }
+}

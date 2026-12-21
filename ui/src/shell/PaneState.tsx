@@ -1,9 +1,10 @@
 // The line a pane states its one condition on, under its head: `no_data`'s sentence (a chart's with what it needs, any
 // other's with the providers that would serve it), a written product's `checking`, `waiting` (its plugin as the provider)
-// and `stale` sentence, or a faulted product's sentence over its stored rows (Show as table). The canvas and an answer
-// draw it alike; `hidesBody` is whether the pane draws no body under it.
+// and `stale` sentence (`checking` under its phase's label), or a faulted product's sentence over its stored rows (Show as
+// table). The canvas and an answer draw it alike; `hidesBody` is whether the pane draws no body under it.
 import Needs, { Providers } from "../link/Needs";
 import { pluginOf, TableToggle } from "./Fault";
+import { PhaseLabel } from "./NotBuilt";
 import type { LayoutNode } from "@taji/kit/shell/layout";
 
 type Pane = LayoutNode["panes"][number];
@@ -33,9 +34,12 @@ export default function PaneState({ deskId, pane, kind, bare, stored, here }: { 
   if (!pane || !(SAID.has(pane.state ?? "") || stored) || !pane.sentence || bare) return null;
   const plugin = pluginOf(pane);
   return (
-    <p className="pane-state" role="status" data-eid="pane.state">
-      {pane.state === "waiting" ? <Providers would={plugin ? [plugin] : undefined} sentence={pane.sentence} /> : <span>{pane.sentence}</span>}
-      {stored && <TableToggle deskId={deskId} pane={pane} here={here} />}
-    </p>
+    <>
+      {pane.state === "checking" && <PhaseLabel phase="checking" />}
+      <p className="pane-state" role="status" data-eid="pane.state">
+        {pane.state === "waiting" ? <Providers would={plugin ? [plugin] : undefined} sentence={pane.sentence} /> : <span>{pane.sentence}</span>}
+        {stored && <TableToggle deskId={deskId} pane={pane} here={here} />}
+      </p>
+    </>
   );
 }

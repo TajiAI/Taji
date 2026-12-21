@@ -69,7 +69,7 @@ function noting(wire: Wire, heard?: Set<string>): Wire {
     read: (path) => note(wire.read(path)),
     get: (route) => note(wire.get(route)),
     verb: (node, verb, body) => note(wire.verb(node, verb, body)),
-    post: (route, body) => note(wire.post(route, body)),
+    post: (route, body, signal) => note(wire.post(route, body, signal)),
   };
 }
 
@@ -174,6 +174,36 @@ export type TajiTools = {
  * request fails. `onGone` hears that Taji went away for good. A failed frame is
  * written to stderr, the stdio host's log.
  */
+/** How often a long call says it is still working. */
+export const PROGRESS_MS = 2_000;
+
+/** What a call of tool `name` with `args` is doing, as its progress says it; `undefined` for a call that answers at once. */
+export function phase(name: string, args: Record<string, unknown>): string | undefined {
+  if (name !== "call" && name !== "commit") return undefined;
+  const route = typeof args.route === "string" ? args.route.split("?")[0] ?? "" : "";
+  if (/plugins\/[^/]+\/provisional$/.test(route)) {
+    const packages = (args.body as { packages?: Record<string, unknown> } | undefined)?.packages;
+    return packages && Object.keys(packages).length > 0 ? "Installing packages, then bundling" : "Bundling";
+  }
+  if (/plugins\/[^/]+\/(write|edit|check)$|layout\/keep$/.test(route)) return "Checking";
+  if (/studies\/run$|playbooks\/[^/]+\/run$/.test(route)) return "Reading data";
+  return undefined;
+}
+
+/** MCP's `notifications/progress` for `token`: one now, then one each `everyMs` until the answer stops them. */
+export function progressing(
+  notify: (notification: { method: "notifications/progress"; params: Record<string, unknown> }) => Promise<void>,
+  token: string | number,
+  message: string,
+  everyMs = PROGRESS_MS,
+): () => void {
+  let progress = 0;
+  const tell = () => void notify({ method: "notifications/progress", params: { progressToken: token, progress: progress++, message } }).catch(() => undefined);
+  tell();
+  const timer = setInterval(tell, everyMs);
+  return () => clearInterval(timer);
+}
+
 export function tajiTools(opts: {
   port: number | (() => number);
   token: string;
@@ -209,7 +239,7 @@ export function tajiTools(opts: {
     read: (path) => authorized(() => taji.read(path)),
     get: (route) => authorized(() => taji.get(route)),
     verb: (node, verb, body) => authorized(() => taji.verb(node, verb, body)),
-    post: (route, body) => authorized(() => taji.post(route, body)),
+    post: (route, body, signal) => authorized(() => taji.post(route, body, signal)),
     changes: (...args) => taji.changes(...args),
   };
 

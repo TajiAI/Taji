@@ -279,11 +279,12 @@ fn undeclared(plugin: &str, host: &str, port: u16) -> String {
     format!("plugin {plugin}: add \"{line}\" to net.hosts under [grants] in taji-plugin.toml")
 }
 
-/// Global unicast: not loopback, RFC 1918, link-local, CGNAT, ULA,
-/// v4-mapped, multicast, unspecified, documentation, benchmarking
-/// (198.18.0.0/15), IETF protocol assignments (192.0.0.0/24) or reserved. NAT64
-/// (`64:ff9b::/96`) is judged by the IPv4 it embeds; local-use NAT64
-/// (`64:ff9b:1::/48`) is not public.
+/// Global unicast: IPv4 not loopback, RFC 1918, link-local, CGNAT, multicast,
+/// unspecified, documentation, benchmarking (198.18.0.0/15), IETF protocol
+/// assignments (192.0.0.0/24) or reserved. IPv6 is an allowlist, `2000::/3`
+/// less `2001::/23` (Teredo, benchmarking, ORCHID, protocol assignments),
+/// `2001:db8::/32` and `3fff::/20` (documentation); NAT64 (`64:ff9b::/96`) and
+/// 6to4 (`2002::/16`) are judged by the IPv4 they embed.
 fn public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -303,20 +304,25 @@ fn public(ip: IpAddr) -> bool {
         }
         IpAddr::V6(v6) => {
             let s = v6.segments();
+            let o = v6.octets();
+            let embedded = |at: usize| {
+                public(IpAddr::V4(Ipv4Addr::new(
+                    o[at],
+                    o[at + 1],
+                    o[at + 2],
+                    o[at + 3],
+                )))
+            };
             if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-                let [.., a, b, c, d] = v6.octets();
-                return public(IpAddr::V4(Ipv4Addr::new(a, b, c, d)));
+                return embedded(12);
             }
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (s[0] & 0xffc0) == 0xfe80
-                || (s[0] & 0xffc0) == 0xfec0
-                || (s[0] & 0xfe00) == 0xfc00
-                || (s[0] == 0x2001 && s[1] == 0x0db8)
-                || v6.to_ipv4_mapped().is_some()
-                || s[..6] == [0; 6]
-                || s[..3] == [0x64, 0xff9b, 1])
+            if s[0] == 0x2002 {
+                return embedded(2);
+            }
+            (s[0] & 0xe000) == 0x2000
+                && (s[0] != 0x2001 || s[1] >= 0x0200)
+                && !(s[0] == 0x2001 && s[1] == 0x0db8)
+                && (s[0] & 0xfff0) != 0x3ff0
         }
     }
 }
@@ -1116,6 +1122,18 @@ pub(crate) mod tests {
             "64:ff9b::7f00:1",
             "64:ff9b::a9fe:a9fe",
             "64:ff9b:1::101:101",
+            "::ffff:127.0.0.1",
+            "2002:7f00:1::1",
+            "2002:0a00:1::1",
+            "2002:a9fe:a9fe::1",
+            "2002:6440:1::1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+            "2001:2::1",
+            "2001:20::1",
+            "2001:10::1",
+            "100::1",
+            "5f00::1",
+            "3fff::1",
         ] {
             assert!(!public(ip.parse().unwrap()), "{ip}");
         }
@@ -1125,6 +1143,9 @@ pub(crate) mod tests {
             "192.0.1.1",
             "2606:4700::1111",
             "64:ff9b::101:101",
+            "2002:0101:0101::1",
+            "2606:4700:4700::1111",
+            "2a00:1450:4001::200e",
         ] {
             assert!(public(ip.parse().unwrap()), "{ip}");
         }

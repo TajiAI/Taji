@@ -6,8 +6,10 @@
 .skel>*{grid-area:1/1;min-height:0;overflow:hidden}
 .skel-art{display:flex;flex-direction:column}
 .skel-art>*{flex:1;min-height:0}
-.skel>p:empty{display:none}
-.skel>p{place-self:center;margin:0;padding:var(--sp-6) var(--sp-12);border-radius:var(--r-card);background:var(--surface-1);color:var(--ink-2)}
+.skel-msg{place-self:center;display:flex;flex-direction:column;align-items:center;gap:var(--sp-4)}
+.skel-msg>p:empty{display:none}
+.skel-msg>p{margin:0;padding:var(--sp-6) var(--sp-12);border-radius:var(--r-card);background:var(--surface-1);color:var(--ink-2)}
+.pane-phase{display:inline-flex;align-items:center;gap:var(--sp-4);margin:0;padding:var(--sp-4) var(--sp-8);font-size:var(--t-xs);color:var(--ink-3)}
 .skel i{display:block;border-radius:var(--r-card);background:var(--surface-3);opacity:.7}
 .skel-row{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:var(--sp-12);align-items:center;height:28px}
 .skel-row i{height:10px}

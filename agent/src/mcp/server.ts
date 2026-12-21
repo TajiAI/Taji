@@ -16,7 +16,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { serveStdio, type StdioServerHandle } from "@modelcontextprotocol/server/stdio";
 import type { Link } from "./link";
-import { said, tajiTools } from "./tools";
+import { phase, progressing, said, tajiTools } from "./tools";
 import { VERSION } from "./wire";
 
 /**
@@ -269,7 +269,17 @@ export function createTajiServer(opts: Options): Server {
         return said(String(err instanceof Error ? err.message : err), true);
       }
     }
-    return catalog.call(request.params.name, request.params.arguments ?? {}, ctx.mcpReq.signal);
+    const args = request.params.arguments ?? {};
+    // A long call says it is working while it runs, where the client asked with a `progressToken`.
+    const meta = (request.params as { _meta?: { progressToken?: string | number } })._meta;
+    const token = meta?.progressToken ?? (ctx.mcpReq.envelope as { progressToken?: string | number } | undefined)?.progressToken;
+    const doing = token === undefined ? undefined : phase(request.params.name, args);
+    const stop = doing === undefined || token === undefined ? undefined : progressing((n) => ctx.mcpReq.notify(n), token, doing);
+    try {
+      return await catalog.call(request.params.name, args, ctx.mcpReq.signal);
+    } finally {
+      stop?.();
+    }
   });
 
   server.onclose = () => catalog.close();

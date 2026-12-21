@@ -8,12 +8,23 @@ import type * as DK from "./kit.d.ts";
 
 type Is<Real extends Declared, Declared> = Real;
 type None<K extends never> = K;
+type Every<T extends Record<keyof T, true>> = T;
+/** Per declared value: whether the real export of that name is assignable to it, so a value added to a declaration is checked without a line here. */
+type Assignable<Real, Declared, Skip extends PropertyKey = never> = { [K in Exclude<keyof Declared, Skip>]: K extends keyof Real ? (Real[K] extends Declared[K] ? true : false) : false };
 
 // Every declared value is a real export, the five held by name included.
 type Named = [None<Exclude<keyof typeof D, keyof typeof R>>, None<Exclude<keyof typeof DC, keyof typeof RC>>, None<Exclude<keyof typeof DK, keyof typeof RK>>];
 
 // Held by name alone: the declared signature differs from the real one on purpose.
 type ByName = [typeof R.definePlugin, typeof R.useProduct, typeof R.useRows, typeof R.useNode, typeof R.read];
+type ByNameKeys = { definePlugin: 0; useProduct: 0; useRows: 0; useNode: 0; read: 0 };
+
+type Values = [
+  Every<Assignable<typeof R, typeof D, keyof ByNameKeys>>,
+  Every<Assignable<typeof RC, typeof DC>>,
+  // `Table` is generic over its row: held by instantiation in `KitEntry`.
+  Every<Assignable<typeof RK, typeof DK, "Table">>,
+];
 
 type Plugin = [
   Is<R.PaneProps, D.PaneProps>,
@@ -77,6 +88,7 @@ type Kit = [
   Is<typeof R.compactNumber, typeof D.compactNumber>,
   Is<typeof R.providerName, typeof D.providerName>,
   Is<typeof R.INDICATIVE, typeof D.INDICATIVE>,
+  Is<typeof R.DelayedChip, typeof D.DelayedChip>,
 ];
 
 type Chart = [
@@ -149,4 +161,4 @@ type KitEntry = [
   Is<typeof RK.X, typeof DK.X>,
 ];
 
-export type Held = [Named, ByName, Plugin, Kit, Chart, KitEntry];
+export type Held = [Named, ByName, Values, Plugin, Kit, Chart, KitEntry];

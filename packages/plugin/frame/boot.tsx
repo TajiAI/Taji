@@ -3,6 +3,7 @@
 // held for this pane (`state/paneState.ts`), and renders the contribution the host mounts inside `Realm` (`home` none, where the plugin's items run). A chord (⌘, Ctrl or ⌥) goes to the host's keymap whatever the pane does
 // with it; a bare key only when the pane left it and no field of the frame holds it, Esc first closing the frame's own
 // topmost overlay. A pointer pressed anywhere in the frame is the host's to hear too. A `data-tip` draws its tip in the frame.
+// A fault goes to the host, marked `render` where the module or the body threw and nothing of the pane is left drawn.
 import { useEffect, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import { forwards } from "@taji/kit/shell/keys";
@@ -134,11 +135,12 @@ async function start(source: Plugin | Loader, port: MessagePort): Promise<void> 
   let settled!: () => void;
   const ready = new Promise<void>((done) => (settled = done));
   const reported = new Set<string>();
-  const report = (error: unknown) => {
+  // `render`: nothing of the pane is drawn now, so the host shows the fault in its place.
+  const report = (error: unknown, render: boolean) => {
     const { message, stack = "" } = error instanceof Error ? error : { message: String(error) };
-    if (reported.has(message)) return;
-    reported.add(message);
-    void channel.call("fault", { message, stack });
+    if (reported.has(`${render}:${message}`)) return;
+    reported.add(`${render}:${message}`);
+    void channel.call("fault", { message, stack, render });
   };
   let shown: Body | null = null;
   let last: Record<string, unknown> = {};
@@ -150,8 +152,9 @@ async function start(source: Plugin | Loader, port: MessagePort): Promise<void> 
   };
   // A body that throws in a frame handed state is drawn once more without it: the state may be another version's shape.
   const contained = (error: Error) => {
-    report(error);
-    if (shown && dropPaneState()) {
+    const again = shown !== null && dropPaneState();
+    report(error, !again);
+    if (again) {
       mounts += 1;
       void draw(shown, last);
     }
@@ -165,7 +168,7 @@ async function start(source: Plugin | Loader, port: MessagePort): Promise<void> 
     root.render(
       <Realm>
         <Tip />
-        <Contained key={mounts} report={contained} fallback={() => <div className="framed-off">This pane failed.</div>}>
+        <Contained key={mounts} report={contained}>
           <Shown {...props} />
         </Contained>
         <Committed done={committed} />
@@ -204,13 +207,13 @@ async function start(source: Plugin | Loader, port: MessagePort): Promise<void> 
       return () => void following.then((stop) => stop());
     },
   });
-  window.addEventListener("error", (event) => report(event.error ?? event.message));
-  window.addEventListener("unhandledrejection", (event) => report(event.reason));
+  window.addEventListener("error", (event) => report(event.error ?? event.message, false));
+  window.addEventListener("unhandledrejection", (event) => report(event.reason, false));
   let plugin: Plugin;
   try {
     plugin = typeof source === "function" ? (await source()).default : source;
   } catch (error) {
-    report(error);
+    report(error, true);
     return;
   }
   loaded.resolve(plugin);

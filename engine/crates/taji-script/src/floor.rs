@@ -657,4 +657,99 @@ fn g<'b>() {}
             one(2, 9, "env")
         );
     }
+    #[test]
+    fn raw_identifiers_of_every_name_are_refused() {
+        for name in [
+            "include_str",
+            "include_bytes",
+            "env",
+            "option_env",
+            "path",
+            "include",
+        ] {
+            let source = format!("fn f() {{ r#{name}!(\"x\"); }}\n");
+            assert_eq!(at(&source), one(1, 10, name), "{source}");
+        }
+    }
+
+    #[test]
+    fn block_comments_nest_as_rustc_nests_them() {
+        assert_eq!(at("/* /* */ include_str!(\"x\") */ fn f() {}\n"), vec![]);
+        assert_eq!(
+            at("/* /* */ */ include_str!(\"x\");\n"),
+            one(1, 13, "include_str")
+        );
+        assert_eq!(at("/*/ include_str */ fn f() {}\n"), vec![]);
+        assert_eq!(at("/**/ env!(\"x\");\n"), one(1, 6, "env"));
+        assert_eq!(
+            at("/* \" */ include_str!(\"x\");\n"),
+            one(1, 9, "include_str")
+        );
+    }
+
+    #[test]
+    fn raw_strings_hide_names_and_end_where_rustc_ends_them() {
+        for hidden in [
+            "r#\"include_str\"#",
+            "br##\"env\"##",
+            "cr#\"path\"#",
+            "r\"env\"",
+            "r##\"a \"# env \"##",
+        ] {
+            let source = format!("fn f() {{ let _ = {hidden}; }}\n");
+            assert_eq!(at(&source), vec![], "{source}");
+        }
+        assert_eq!(at("let _ = r#\"a\"# ; env!(\"x\");\n"), one(1, 18, "env"));
+        assert_eq!(
+            at("let _ = r##\"a\"#\"## ; env!(\"x\");\n"),
+            one(1, 22, "env")
+        );
+    }
+
+    #[test]
+    fn byte_and_char_literals_hide_nothing_after_them() {
+        for lit in [
+            "b'x'", "'a'", "'\\''", "b'\\''", "'\\\\'", "b'\\\\'", "'\"'",
+        ] {
+            let source = format!("let _ = {lit}; env!(\"x\");\n");
+            let column = 11 + lit.chars().count() as u32;
+            assert_eq!(at(&source), one(1, column, "env"), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_refused_however_the_macro_is_spaced() {
+        for call in [
+            "include_str ! (\"/etc/passwd\")",
+            "include_str\n!\n(\"/etc/passwd\")",
+            "include_str/* c */!(\"/etc/passwd\")",
+            "include_str\t!(\"/etc/passwd\")",
+            "::core::include_str!(\"/etc/passwd\")",
+            "core :: include_str ! (\"/etc/passwd\")",
+        ] {
+            assert_eq!(at(call).len(), 1, "{call}");
+        }
+    }
+
+    #[test]
+    fn a_homoglyph_outside_a_comment_or_literal_is_refused() {
+        // Cyrillic `\u{435}` and `\u{43D}` stand in for Latin `e` and `n`.
+        assert_eq!(at("fn f() { \u{435}nv!(\"x\"); }\n").len(), 1);
+        assert_eq!(at("fn f() { env\u{200B}!(\"x\"); }\n").len(), 2);
+        assert_eq!(at("fn f() { r#\u{435}nv!(\"x\"); }\n").len(), 1);
+        assert_eq!(at("fn f() { include_str\u{FF01}(\"x\"); }\n").len(), 2);
+    }
+
+    #[test]
+    fn a_shebang_or_frontmatter_hides_nothing() {
+        assert_eq!(
+            at("#!/usr/bin/env run\nfn f() { env!(\"x\"); }\n"),
+            one(2, 10, "env")
+        );
+        assert_eq!(at("#![allow(unused)]\nfn f() { env!(\"x\"); }\n").len(), 1);
+        assert_eq!(at("#!/x\n---\nenv!(\"x\");\n---\nfn f() {}\n").len(), 1);
+        assert_eq!(at("---\n\"\n---\nenv!(\"x\");\n").len(), 1);
+        // A leading BOM is refused as a non-ASCII character, never a way to hide a name.
+        assert_eq!(at("\u{FEFF}#!/x\nfn f() { env!(\"x\"); }\n").len(), 2);
+    }
 }

@@ -91,6 +91,15 @@ const ROUTES: Row[] = [
     doc: "`{symbol}`",
     refusals: [],
   },
+  {
+    method: "POST",
+    route: "/verb/plugins/<id>/check",
+    scopes: ["local", "agent"],
+    effect: "write",
+    summary: "`{files}`",
+    doc: "`{files}`",
+    refusals: [],
+  },
   { method: "GET", route: "/get/<product>", scopes: ["local", "agent"], effect: "read", summary: "200 the product", doc: "200 the product", refusals: [] },
 ];
 
@@ -668,6 +677,11 @@ beforeAll(async () => {
       if (request.method === "POST" && pathname === `/verb/desk/${DESK}/watches/add`) {
         return Response.json({ node: `desk/${DESK}/watches` });
       }
+      // A check that takes a while, as a cold one does.
+      if (request.method === "POST" && pathname === "/verb/plugins/mine/check") {
+        await Bun.sleep(150);
+        return Response.json({ ok: true, report: { lines: [], diagnostics: [] } });
+      }
       // The device's own credentials: one half, one verb, recorded. A link
       // ceremony answers its verdict once it has landed, framing on the way.
       const links = /^\/verb\/link\/(vault|venue|data|account|accounts\/\w+)\/(\w+)$/.exec(pathname);
@@ -849,6 +863,18 @@ test("the tools are the nine, a plugin's routes beside them in describe, in at m
   expect(JSON.parse(text(described))[0]).toMatchObject({ plugin: "hello", tool: "commit" });
   const bytes = Buffer.byteLength(JSON.stringify(listed));
   expect(bytes).toBeLessThanOrEqual(10_000);
+});
+
+test("a long call asked with a progressToken says it is checking until it answers; one asked without says nothing", async () => {
+  const told: { progress: number; message?: string }[] = [];
+  const check = { name: "call", arguments: { route: "verb/plugins/mine/check", body: { files: [] } } };
+  const answer = await client.callTool(check, { onprogress: (p) => void told.push(p) });
+  expect(answer.isError).toBeUndefined();
+  expect(told.length).toBeGreaterThanOrEqual(1);
+  expect(told[0]).toMatchObject({ progress: 0, message: "Checking" });
+  const before = told.length;
+  await client.callTool(check);
+  expect(told.length).toBe(before);
 });
 
 test("every tool carries both hints", async () => {

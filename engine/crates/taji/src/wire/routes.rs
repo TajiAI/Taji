@@ -500,6 +500,8 @@ pub const CORE: &[Row] = &[
     row("plugins/{id}/write", &[Local, Agent]),
     row("plugins/{id}/edit", &[Local, Agent]),
     row("plugins/{id}/check", &[Local, Agent]),
+    row("plugins/{id}/provisional", &[Local, Agent]),
+    row("plugins/{id}/dismiss", &[Local, Agent]),
     // The window's Revert seats by hand; a page's plain token never does.
     Row {
         gate: Gate::Plain,

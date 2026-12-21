@@ -605,6 +605,39 @@ export const useMention = () => useContext(Mentions).mention;
 /** A chip that carries its own `text`: a stock pane's, a table row's and a chart selection's paths are no routes (M3 decision 11), so Send inlines this and reads nothing. */
 export const chipOf = (path: string, name: string, text: string): Chip => ({ uri: `taji://${path}`, path, name, text });
 
+/** A plugin as the host names it on what it drafts (A3): a written one's seated `<id>@N`, an installed one's `<id>@<version>`, its bare id without a row. */
+export const stampOf = (id: string, row: Pick<PluginRow, "source" | "version" | "written"> | undefined): string => {
+  const version = row?.source === "written" ? row.written?.seated : row?.version;
+  return version === undefined || version === null ? id : `${id}@${version}`;
+};
+/** Words a plugin wrote, as A5 stamps them: never Taji's. */
+export const untrusted = (id: string) => `plugin; source=${id}`;
+
+/** What an ask chip carries, typed for its face: a plugin's is stamped by the host (`{provenance, from, rows}`), Taji's own panes' is the rows alone. */
+export function askKind(chip: Pick<Chip, "path" | "text">): string | undefined {
+  const plugin = /^plugin\/([^/]+)\/ask\/\d+$/.exec(chip.path)?.[1];
+  if (!plugin) return undefined;
+  let rows: unknown;
+  try {
+    const held = JSON.parse(chip.text ?? "null") as unknown;
+    rows = plugin === "taji" ? held : (held as { rows?: unknown } | null)?.rows;
+  } catch {
+    return undefined;
+  }
+  return Array.isArray(rows) ? `${rows.length} ${rows.length === 1 ? "row" : "rows"}` : rows !== null && typeof rows === "object" ? "row" : "value";
+}
+
+/** Fix on a framed pane's fault: the pane and the plugin as the host stamps them (A3), and the frame's words stamped as its plugin's (A5), its health
+ *  holding where in its source the kernel placed them. A chip on the draft alone: the trader sends it. */
+export function faultMention(desk: string, pane: { paneId: number; kind: string }, word: string, plugin: string, stamp: string, said: { message: string; stack: string }): Chip {
+  const stack = said.stack.split("\n").slice(0, 4).join("\n").slice(0, 1024);
+  return chipOf(
+    `desk/${desk}/layout/panes/${pane.paneId}`,
+    `${word} · ${stamp}`,
+    JSON.stringify({ kind: pane.kind, plugin: stamp, health: `plugins/${plugin}/health`, fault: { provenance: untrusted(plugin), message: said.message, stack } }),
+  );
+}
+
 /** What a pane head's Ask mentions of `pane`: a chart its view, a stock pane (`taji.*`) its kind, title and props, any other the layout;
  *  each with the written plugin version it shows (`<id>@N`), and a faulted one's sentence, so Fix needs no more words. */
 export function paneMention(desk: string, pane: Pick<LayoutNode["panes"][number], "paneId" | "kind" | "symbol" | "timeframe" | "props" | "title" | "origin" | "state" | "sentence">, word: string): Chip {
@@ -670,7 +703,7 @@ export function ComposerChips() {
         <div className="cp-mention-chips">
           <ComposerAttachments />
           {chips.map((chip) => (
-            <MentionChip key={chip.uri} name={chip.name} onRemove={() => remove(chip.uri)} />
+            <MentionChip key={chip.uri} name={chip.name} kind={askKind(chip)} onRemove={() => remove(chip.uri)} />
           ))}
         </div>
       )}
@@ -750,22 +783,25 @@ export function ComposerLayer({ chat: state, agentPage, children }: PropsWithChi
 
   // `@taji/plugin`'s `mention` and `ask`: a pane that brings its own words puts them on this draft, the composer shown as Ask shows it.
   // An ask's text is the draft only when the draft is empty: never over what the trader typed; its chip is numbered after the draft's own,
-  // so a second ask's rows are a second chip. Over the mention cap or total it adds nothing and answers full.
-  const mentioned = useRef({ mention, runtime, chips });
-  mentioned.current = { mention, runtime, chips };
+  // so a second ask's rows are a second chip. Over the mention cap or total it adds nothing and answers full. A plugin's chip is named and
+  // stamped here off its row, whatever the frame sent: `<id>@N` (A3) and `plugin; source=<id>` (A5) around its rows.
+  const plugins = useNode<PluginRow[]>("plugins").data;
+  const mentioned = useRef({ mention, runtime, chips, plugins });
+  mentioned.current = { mention, runtime, chips, plugins };
   useEffect(
     () =>
       bindShell({
         mention: (path, name, text) => (mentioned.current.mention(chipOf(path, name, text)), askPrompt()),
         ask(id, text, rows) {
-          const { mention, runtime, chips } = mentioned.current;
+          const { mention, runtime, chips, plugins } = mentioned.current;
           const base = `plugin/${id}/ask/`;
           const held = chips.reduce((most, chip) => (chip.path.startsWith(base) ? Math.max(most, Number(chip.path.slice(base.length)) || 0) : most), 0);
           if (rows !== null) {
-            const chip = chipOf(`${base}${held + 1}`, `${id} · ask`, rows);
+            const stamp = id === "taji" ? id : stampOf(id, plugins?.find((row) => row.id === id));
+            const chip = chipOf(`${base}${held + 1}`, `${stamp} · ask`, id === "taji" ? rows : `{"provenance":${JSON.stringify(untrusted(id))},"from":${JSON.stringify(stamp)},"rows":${rows}}`);
             const bytes = (words: string) => new TextEncoder().encode(words).length;
             if (chips.length >= MENTIONS_MAX) return mention(chip), "full";
-            if (chips.reduce((sum, one) => sum + bytes(one.text ?? ""), bytes(rows)) > MENTIONS_TOTAL) return say("The mentions are over 64 KiB together"), "full";
+            if (chips.reduce((sum, one) => sum + bytes(one.text ?? ""), bytes(chip.text!)) > MENTIONS_TOTAL) return say("The mentions are over 64 KiB together"), "full";
             mention(chip);
           }
           const composer = runtime.thread.composer;
@@ -779,7 +815,6 @@ export function ComposerLayer({ chat: state, agentPage, children }: PropsWithChi
   );
 
   // A pane the `/open` and `/split` rows complete over is the gallery's: the registry, and each plugin row's name.
-  const plugins = useNode<PluginRow[]>("plugins").data;
   useRegistry();
   const latest = useRef({ choose, unqueue, setOptions });
   latest.current = { choose, unqueue, setOptions };

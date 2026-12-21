@@ -1,21 +1,43 @@
 import { afterAll, expect, test } from "bun:test";
-import { Mismatched, wire } from "./wire";
+import { ANSWER_MS, answerMs, Interrupted, LONG_MS, Mismatched, wire } from "./wire";
 
 const heard: string[] = [];
 const kernel = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
-  fetch: (request) => {
-    heard.push(`${request.method} ${new URL(request.url).pathname}`);
+  fetch: async (request) => {
+    const path = new URL(request.url).pathname;
+    heard.push(`${request.method} ${path}`);
+    if (path === "/read/slow") await Bun.sleep(1000);
     return Response.json({}, { headers: { "x-taji-version": "0.0.0" } });
   },
 });
 afterAll(() => void kernel.stop(true));
 
 test("a kernel of another version refuses every call but `ui/quit`, which reaches it: the window must be able to stop it", async () => {
+  heard.length = 0;
   const taji = wire(kernel.port!, () => "token");
   expect(await taji.read("busy").catch((err) => err)).toBeInstanceOf(Mismatched);
   expect(heard).toEqual(["GET /read/busy"]);
   expect((await taji.verb("ui", "quit", {})).status).toBe(200);
   expect(heard).toEqual(["GET /read/busy", "POST /verb/ui/quit"]);
+});
+
+test("a write, check or draft is bound long, a link's ceremony and a capture not at all, any other answer short", () => {
+  for (const long of ["/verb/plugins/mine/write", "/verb/plugins/mine/provisional", "/verb/desk/d/studies/run", "/get/bars?from=0"]) {
+    expect(answerMs(long)).toBe(LONG_MS);
+  }
+  for (const none of ["/verb/link/venue/start", "/read/ui/capture?id=1"]) expect(answerMs(none)).toBeUndefined();
+  for (const short of ["/read/desks", "/verb/desk/d/layout/keep", "/verb/plugins/mine/writer"]) expect(answerMs(short)).toBe(ANSWER_MS);
+});
+
+test("an answer past its bound is an interruption, its outcome unknown, and so is the caller's hang-up", async () => {
+  const taji = wire(kernel.port!, () => "token", undefined, undefined, () => 50);
+  const late = await taji.read("slow").catch((err) => err);
+  expect(late).toBeInstanceOf(Interrupted);
+  expect(String(late.message)).toContain("did not answer GET /read/slow within 0.05 s");
+  const hangUp = new AbortController();
+  hangUp.abort();
+  const unbounded = wire(kernel.port!, () => "token", undefined, undefined, () => undefined);
+  expect(await unbounded.post("/read/slow", {}, hangUp.signal).catch((err) => err)).toBeInstanceOf(Interrupted);
 });
