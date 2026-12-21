@@ -84667,7 +84667,7 @@
     },
     "/verb/plugins/{id}/provisional": {
       "post": {
-        "description": "`TsxPane`: a pane drafted in one call, floating until kept (I2; `written::provisional`). Its manifest is implied (`[[ui.panes]]` `<id>.pane` labelled `title`, `[grants] reads`, `package.json` for `packages`), its files laid in `<state dir>/plugins/<id>/check-<random>/` and bundled by Taji's Bun with no checker, `packages` resolved and laid first where any; seated with no record (its `GET /read/plugins` row `written.head` `null`), in place of one drafted under `<id>` before. With `desk`, the connection then opens it on that Desk as `add_pane {kind, provisional: true}` does, the answer's id in `pane_ids` (its refusal answered, the draft left seated); an answer there already showing the draft is focused instead, and its frame seats the new bundle with its declared state. `layout/keep` on that answer first sends the draft's files as `plugins/<id>/write {base: null}`, checked in full and stored `@1`, which takes the draft's seat (its refusal answered, the answer left floating), then docks it; the last answer showing a draft ending, closed, swept, past the eighth or with its Desk, dismisses it. 200 `ProvisionalPane`. `write`'s 400 `bad_args`, 409 `manifest` (also for a written plugin's id) and `busy`, 500 `checker` and 503 `network`; 422 `check {fix, report}` where the bundle failed, nothing left; 409 `claim`",
+        "description": "`TsxPane`, on the `page` token by hand alone (a view's Eject; the plain one 403 `hand`): a pane drafted in one call, floating until kept (I2; `written::provisional`). Its manifest is implied (`[[ui.panes]]` `<id>.pane` labelled `title`, `[grants] reads`, `package.json` for `packages`), its files laid in `<state dir>/plugins/<id>/check-<random>/` and bundled by Taji's Bun with no checker, `packages` resolved and laid first where any; seated with no record (its `GET /read/plugins` row `written.head` `null`), in place of one drafted under `<id>` before. With `desk`, the connection then opens it on that Desk as `add_pane {kind, provisional: true}` does, the answer's id in `pane_ids` (its refusal answered, the draft left seated); an answer there already showing the draft is focused instead, and its frame seats the new bundle with its declared state. `layout/keep` on that answer first sends the draft's files as `plugins/<id>/write {base: null}`, checked in full and stored `@1`, which takes the draft's seat (its refusal answered, the answer left floating), then docks it; the last answer showing a draft ending, closed, swept, past the eighth or with its Desk, dismisses it. 200 `ProvisionalPane`. `write`'s 400 `bad_args`, 409 `manifest` (also for a written plugin's id) and `busy`, 500 `checker` and 503 `network`; 422 `check {fix, report}` where the bundle failed, nothing left; 409 `claim`",
         "operationId": "verb.plugins.by_id.provisional",
         "parameters": [
           {
@@ -84708,6 +84708,16 @@
               }
             },
             "description": "`bad_args`"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`hand`"
           },
           "409": {
             "content": {
@@ -84759,10 +84769,11 @@
         ],
         "x-taji": {
           "effect": "write",
-          "gate": "none",
+          "gate": "plain",
           "scopes": [
             "agent",
-            "local"
+            "local",
+            "page"
           ]
         }
       }

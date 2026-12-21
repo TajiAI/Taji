@@ -1356,10 +1356,11 @@ fn heavy_a_written_plugins_routes_answer_as_their_types() {
     );
 }
 
-/// The seat's gate refuses the plain page token 403 `hand` before the app
-/// hears it; `local`, the agent and the by-hand page pass.
+/// The seat's and the draft's gate refuses the plain page token 403 `hand`
+/// before the app hears it; `local`, the agent and the by-hand page (the
+/// window's Revert, a view's Eject) pass.
 #[test]
-fn the_seat_gate_refuses_the_plain_page_alone() {
+fn the_seat_and_draft_gates_refuse_the_plain_page_alone() {
     let heard = Arc::new(Mutex::new(0usize));
     let app = heard.clone();
     let addr = wire(
@@ -1369,19 +1370,25 @@ fn the_seat_gate_refuses_the_plain_page_alone() {
         },
         Stamper::booted(),
     );
-    let seat = r#"{"version": 1}"#;
-    let (status, body) = post_as(addr, "test-page", "/verb/plugins/mine/seat", seat);
-    assert_eq!(
-        (status, &json(&body)["error"]),
-        (403, &json!("hand")),
-        "{body}"
-    );
-    assert_eq!(*heard.lock().unwrap(), 0, "the app heard nothing");
-    for token in [TOKEN, AGENT, HAND] {
-        let (status, body) = post_as(addr, token, "/verb/plugins/mine/seat", seat);
-        assert_eq!(status, 200, "{token}: {body}");
+    for (route, ask) in [
+        ("seat", r#"{"version": 1}"#),
+        ("provisional", r#"{"tsx": ""}"#),
+    ] {
+        *heard.lock().unwrap() = 0;
+        let route = format!("/verb/plugins/mine/{route}");
+        let (status, body) = post_as(addr, "test-page", &route, ask);
+        assert_eq!(
+            (status, &json(&body)["error"]),
+            (403, &json!("hand")),
+            "{route}: {body}"
+        );
+        assert_eq!(*heard.lock().unwrap(), 0, "the app heard nothing");
+        for token in [TOKEN, AGENT, HAND] {
+            let (status, body) = post_as(addr, token, &route, ask);
+            assert_eq!(status, 200, "{route} {token}: {body}");
+        }
+        assert_eq!(*heard.lock().unwrap(), 3);
     }
-    assert_eq!(*heard.lock().unwrap(), 3);
 }
 
 /// M8 Decision 1: the window's Revert seats on the by-hand page token; the
