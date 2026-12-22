@@ -39,7 +39,7 @@ env:
 
 jobs:
   # Every macOS test on one machine: the workspace, clippy for the macOS-only code, and the gates that need Seatbelt, a
-  # person's agent configs or the window server. The other gates run in gates-linux.
+  # person's agent configs, WebGPU or the window server. The other gates run in gates-linux.
   test-macos:
     if: ${{ !inputs.windows-checks-only }}
     # The macOS floor is 27 (README, .cargo/config.toml).
@@ -115,6 +115,9 @@ jobs:
         run: bash engine/crates/taji/scripts/desk_gate.sh
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash engine/crates/taji/scripts/register_gate.sh
+      # Here, not in gates-linux: `taji plugin check` draws a shaded layer on WebGPU, which Chrome gives no Linux runner.
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: bash engine/crates/taji/scripts/outsider_gate.sh
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash engine/crates/taji/scripts/frame_gate.sh
       # The gates' logs and `taji plugin check`'s shots, to read a failure rather than rerun it; not their state dirs,
@@ -167,8 +170,6 @@ jobs:
       # Each gate runs whatever an earlier one said: one run names every failure. plugin_gate.sh runs process_gate.sh.
       - if: ${{ !cancelled() && steps.built.outcome == 'success' }}
         run: bash engine/crates/taji/scripts/plugin_gate.sh
-      - if: ${{ !cancelled() && steps.built.outcome == 'success' }}
-        run: bash engine/crates/taji/scripts/outsider_gate.sh
       - if: ${{ !cancelled() && steps.built.outcome == 'success' }}
         run: bash engine/crates/taji/scripts/plugin_install_gate.sh
       - if: ${{ !cancelled() && steps.built.outcome == 'success' }}

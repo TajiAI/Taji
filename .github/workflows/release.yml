@@ -77,12 +77,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          # main's own runs alone, newest first.
+          # main's own runs alone, newest first. Not a push's: ci.yml only builds on one.
           passed() {
             gh api "repos/$REPO/actions/workflows/$1/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" --jq \
-              '[.workflow_runs[] | select(.head_repository.full_name == env.REPO and (.event | IN("schedule", "workflow_dispatch", "push", "merge_group")))][0].id // empty'
+              '[.workflow_runs[] | select(.head_repository.full_name == env.REPO and (.event | IN("schedule", "workflow_dispatch", "merge_group")))][0].id // empty'
           }
-          [ -n "$(passed ci.yml)" ] || { echo "::error::no ci.yml run on $GITHUB_SHA passed"; exit 1; }
+          [ -n "$(passed ci.yml)" ] || { echo "::error::no ci.yml run with its tests passed on $GITHUB_SHA: gh workflow run ci.yml --ref main"; exit 1; }
           run="$(passed platforms.yml)"
           [ -n "$run" ] || { echo "::error::no platforms.yml run on $GITHUB_SHA passed: gh workflow run platforms.yml --ref main"; exit 1; }
           echo "run=$run" >> "$GITHUB_OUTPUT"

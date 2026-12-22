@@ -98,8 +98,8 @@ flowchart LR
 
 GitHub's macOS runners are scarce, so macOS takes two jobs, the tests and the package, and whatever Linux can decide runs there:
 
-- `test-macos` runs the root workspace's nextest suite (`unit`, then `heavy`), clippy for the macOS-only code, `substrate/`'s nextest suite and doc tests, `make test`, then the gates that need Seatbelt, a person's agent configs or the window server: `python_gate.sh`, `desk_gate.sh`, `register_gate.sh` and `frame_gate.sh`. Each step runs whatever an earlier one said, so one run names every failure.
-- `gates-linux` runs `plugin_gate.sh` (which runs `process_gate.sh`), `outsider_gate.sh`, `plugin_install_gate.sh` and `ui_gate.sh` against a built kernel.
+- `test-macos` runs the root workspace's nextest suite (`unit`, then `heavy`), clippy for the macOS-only code, `substrate/`'s nextest suite and doc tests, `make test`, then the gates that need Seatbelt, a person's agent configs, WebGPU or the window server: `python_gate.sh`, `desk_gate.sh`, `register_gate.sh`, `outsider_gate.sh` and `frame_gate.sh`. Each step runs whatever an earlier one said, so one run names every failure.
+- `gates-linux` runs `plugin_gate.sh` (which runs `process_gate.sh`), `plugin_install_gate.sh` and `ui_gate.sh` against a built kernel.
 - `scenes` runs a sample of the window's scenes in Chrome, then every scene in WebKit, the phone's engine; `eiddump`, in six shards, plays and settles every scene in the production build.
 - `package-macos`, `package-linux` and `package-windows` (cross-built on Linux with cargo-xwin and LLVM 21's clang-cl) run `package.sh <os> build` and upload the unsigned package, kept 7 days, which `release.yml` signs. They restore no toolchain cache and hold no secret, so a poisoned cache cannot reach a release. `package-macos` and `package-linux` then run `rust_gate.sh`, `written_gate.sh` and `package_gate.sh` on that package's kernel, with none of the tools they write with on `PATH`, and with `WRITTEN_GATE_SANDBOX=required` and `PACKAGE_GATE_SANDBOX=required`, so a kernel whose sandbox gate refuses the writes or the network plugins fails. `written_gate.sh` lays its backends' packages from PyPI and npm, so an outage of either fails it, and fails if any write laid the checkers, which the package carries.
 - `gates-windows` runs the same three gates on `package-windows`' package on `windows-latest`, which lacks the process security environment, so the kernel's sandbox gate refuses each write and every network plugin: the job sets `WRITTEN_GATE_SANDBOX=refused` and `PACKAGE_GATE_SANDBOX=refused`, and the gates run their `refused` legs. Their confined legs run on no Windows runner: `written_gate.sh`'s, which holds the container's refusal of a TypeScript backend, is run by hand on a PC that has that environment.
@@ -129,7 +129,7 @@ flowchart LR
 - the commit is an ancestor of `origin/main`;
 - for a tag, its signature verifies against `.github/allowed_signers` as `main` holds it, so a tag cannot bring its own signers, and the version in the root `Cargo.toml`, in `package.json` and in a `## [<version>] - ` section of `CHANGELOG.md` equals the tag's;
 - the Electron pin is its line's latest release;
-- a `ci.yml` run and a `platforms.yml` run of this repository passed on the same SHA.
+- a `ci.yml` run and a `platforms.yml` run of this repository passed on the same SHA, neither a push's: a push to `main` runs no test, so a commit merged past the queue needs `gh workflow run ci.yml --ref main`.
 
 No job here builds or tests again: each sign job downloads the package that `platforms.yml` run built and gated, by the run's id. The package jobs run the toolchains and every dependency's build scripts, and hold no secret, environment or token; the sign jobs hold the keys and run no toolchain (`package.sh`'s `build` and `sign` steps). Packages expire after 7 days: for an older commit, dispatch `platforms.yml` again.
 
