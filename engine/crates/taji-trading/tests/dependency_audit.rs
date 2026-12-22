@@ -167,7 +167,7 @@ const UPWARD_SURFACE: &[&str] = &[
     "pub use model::{Size, SymbolView, TradingModel};",
     "pub use model::{ArmWord, arm_word, clip, describe_trading_node, direction_of};",
     "pub use model::{buying_power_of, default_pair, exit_by, funds_pct};",
-    "pub use model::{distance, infer_order_type, lot, unescape};",
+    "pub use model::{distance, infer_order_type, lot, position_symbol, unescape};",
     "pub use model::{next_pair_qty, reward_risk, spread_sizes, trail_line};",
     "pub use model::{EXTENDED_BRACKET, default_targets, ladder, stop_distance};",
     "pub use model::{TifChip, default_tif, market_kind, next_open_words, open_risk, session};",
