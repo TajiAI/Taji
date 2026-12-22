@@ -51,6 +51,10 @@ The conversation floats: **Place as pane** puts it in the canvas, **Pop out** in
 
 An answer that is clearer drawn than written comes as a view: figures, tables, sliders and charts floating over the canvas. Claude's views draw while it writes them, part by part, each figure reading its data as it lands, and a slider you move meanwhile stays where you put it; another agent's appear once written. **Keep** puts a view on the desk, and `✕` lets it go.
 
+Ask for a change to a view ("start the slider at 10%", "add a column for volume") and your agent changes that part alone; what you moved stays where you put it.
+
+Under an answer that changed your desks is a line, `Changed 5 things`. Click it to see each one. **Undo 3** takes back the three nothing has touched since, and **Redo** puts them back. The rest is listed under **Stays**, each with why: you changed it after your agent did, or it is an alert. Orders are never undone here: cancel them in [Trade](trading.md).
+
 A chat opens in Auto: the client asks nothing, and only Taji's own holds apply ([below](#bound-your-agent)). In a mode that asks, such as Claude Code's Manual, you allow each call. An order asks once, in Taji's approval card.
 
 Each chat starts in an empty directory, without your settings, MCP servers or plugins. The agent chip in the toolbar shows each chat's state and can stop it.
