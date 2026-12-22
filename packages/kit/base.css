@@ -143,9 +143,10 @@ kbd{font-family:var(--mono);font-size:var(--fs-micro);color:var(--ink-2);
 .select.split>button:last-child{flex:none;padding:0 var(--sp-4)}
 
 /* A press answers at once: a step over the hover fill (a wash, so it steps up on glass and on a pane alike) with no fade
-   in; let go, it eases out over the control's own transition. The one rule for every control that takes a press; a row
-   whose own button is pressed stays, and the phone's chip draws its own (.ch-chips). */
-:where(.dock-app,.tk-side,.ix-row),:where(.wl-row)::after{transition:background-color var(--dur-1)}
+   in; let go, it eases out over the control's own transition, but a scrolling list's row, which has none
+   (ui/src/scrollrows.test.ts). The one rule for every control that takes a press; a row whose own button is pressed
+   stays, and the phone's chip draws its own (.ch-chips). */
+:where(.dock-app,.tk-side){transition:background-color var(--dur-1)}
 :is(.act:not(.act--prominent,.ghost),.select:not(.ch-chips *),.dock-app,.tk-side):active:not(:disabled,[data-disabled],:has(>:disabled)),
 .ix-row:active:not([aria-disabled="true"],:has(button:active)),
 .wl-row:active:not(:has(button:active))::after{background-color:rgb(from var(--wash) r g b/16%);transition-duration:0s}
