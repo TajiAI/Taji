@@ -58,6 +58,7 @@ What a pane or the Connections row says, and what happens next. A refused symbol
 | "Robinhood Legend does not list /ZN" | Legend's search has no such symbol | searched again after 5 minutes |
 | "Robinhood Legend's chart is showing /MES for another pane" | the first chart gives one symbol at a time its book, quotes and trades | free once that pane closes |
 | "Robinhood Legend's charts all hold live 1m bars" | history at another interval needs a chart with no live bars | free once enough bars panes close |
+| "Robinhood Legend's chart is reading 1h history" | history is read at one interval at a time, 1 minute aside | free once that read is answered, 30 s at most |
 | "Robinhood Legend is hidden and cannot switch symbols" | Chrome slowed the page | what is held streams on; a new symbol is refused until it is back |
 | "Robinhood Legend changed: …" | a switch missed three times in a row, a chart did not take its interval, or a control Taji may not press was in the way | Taji restarts the window after 5 s, 15 s, 60 s, then every 300 s |
 | "Robinhood Legend's market data went silent" | no row or keepalive for 120 s, and 60 s more after a reload | the same |
