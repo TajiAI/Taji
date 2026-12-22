@@ -3,7 +3,7 @@
 // a colour per curve, spot dashed, a hover at a strike. ATM IV term structure: the kernel's tenors 1W to 1Y, a line over
 // its gradient, a tenor the kernel cannot interpolate (`iv: null`) a gap. Drawn in SVG as the builder's payoff is.
 import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from "react";
-import { DelayedChip, INDICATIVE, Refused, refusalLine, textOf, useNode } from "@taji/plugin";
+import { INDICATIVE, Refused, refusalLine, SourceMark, textOf, useNode } from "@taji/plugin";
 import { runs, surfacePath, X, type SurfaceAnswer } from "@taji/plugin/kit";
 import { Filter, Title } from "./Filters";
 import { shortDate, strikeText, today } from "./model";
@@ -24,15 +24,20 @@ export function useSurface(underlying: string, path: string): { answer: SurfaceA
   return { answer: read.data ?? (read.error ? undefined : kept), error: read.error };
 }
 
-/** The feed's line when indicative, its D when delayed (the surface is off a late chain), else the route's refusal. */
-export function Said({ answer, error }: { answer: SurfaceAnswer | undefined; error: Error | null }) {
+/** Who served the chain the surface is off and whether late, the feed's line when indicative, else the route's refusal. */
+export function Said({ item, answer, error }: { item?: string; answer: SurfaceAnswer | undefined; error: Error | null }) {
   if (error) return <p className="ox-said">{error instanceof Refused ? refusalLine(error.status, error.body) : error.message}</p>;
-  if (answer?.feed === "delayed") return <DelayedChip eid="options.delayed" delay={{ provider: answer.provider, delay_s: null }} />;
-  return answer?.feed === "indicative" ? (
-    <p className="ox-note" data-eid="options.indicative">
-      {INDICATIVE}
-    </p>
-  ) : null;
+  if (!answer) return null;
+  return (
+    <>
+      <SourceMark eid="options.source" product="chains" item={item} by={[answer.provider]} delay={answer.feed === "delayed" ? { provider: answer.provider, delay_s: null } : null} />
+      {answer.feed === "indicative" && (
+        <p className="ox-note" data-eid="options.indicative">
+          {INDICATIVE}
+        </p>
+      )}
+    </>
+  );
 }
 
 /** An element's content box, followed. */
@@ -313,7 +318,7 @@ export default function Volatility({ underlying: item, onUnderlying }: { underly
         <Underlying underlying={item} onUnderlying={(picked) => (setPicked(null), onUnderlying(picked))} />
         {answer && <ExpiryPicker dates={datesOf(answer.atm)} picked={shown} fixed={picked === null} onPick={setPicked} onReset={() => setPicked(null)} />}
       </div>
-      <Said answer={answer} error={error} />
+      <Said item={item} answer={answer} error={error} />
       {!answer && !error && (
         <p className="pending-line" role="status" data-eid="options.vol.pending">
           Reading the volatility of {textOf(item)}…

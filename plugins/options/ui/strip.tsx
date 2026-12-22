@@ -1,5 +1,5 @@
 // The head's option statistics for the underlying, in Barchart's order: IV, IV Rank, IV Pctl, HV, P/C Vol, P/C OI, Opt Vol
-// and OI, then the providers and stamp once at the end, each row naming its provider. Before a read, the kernel's sentence
+// and OI, then the providers (and Taji, where it worked one out) and stamp once at the end, each row naming its provider. Before a read, the kernel's sentence
 // for `statistics` with its Link. Each figure's tip defines it and says which provider stated it or whose statements the
 // kernel derived it from; a figure missing is `—`, its tip naming who serves it. A fork carries it, so it imports `@taji/plugin` alone.
 import { Act, asOfIn, clockIn, compactNumber, providerName } from "@taji/plugin";
@@ -39,10 +39,10 @@ const and = new Intl.ListFormat("en", { type: "conjunction" });
 /** How the kernel came by a derived figure off `who`'s statements, in words. */
 function derivedFrom(stat: string, who: string, has: (stat: string) => boolean): string {
   const whose = who.endsWith("s") ? `${who}'` : `${who}'s`;
-  if (stat === "iv_rank") return has("iv_high_52w") && has("iv_low_52w") ? `From ${whose} stated 52-week range` : `From ${whose} daily IV over 252 sessions`;
-  if (stat === "iv_percentile") return `From ${whose} daily IV over 252 sessions`;
-  if (stat === "put_call_volume") return `From ${whose} call and put volume`;
-  return `From ${whose} call and put open interest`;
+  if (stat === "iv_rank") return has("iv_high_52w") && has("iv_low_52w") ? `Worked out by Taji from ${whose} stated 52-week range` : `Worked out by Taji from ${whose} daily IV over 252 sessions`;
+  if (stat === "iv_percentile") return `Worked out by Taji from ${whose} daily IV over 252 sessions`;
+  if (stat === "put_call_volume") return `Worked out by Taji from ${whose} call and put volume`;
+  return `Worked out by Taji from ${whose} call and put open interest`;
 }
 
 /** The strip over the kernel's `read` (null before it is read), its `ready` on the class (null before it is read) and each provider's `sources` row on the class; a Link only with `onLink`. */
@@ -104,7 +104,7 @@ export function Strip({ read, ready, sources, zone, now, onLink }: { read: StatR
         );
       })}
       <span className="oxs-via" data-eid="options.stats.via">
-        via {and.format([...providers].map(providerName).sort())} · {stamp}
+        {and.format([...[...providers].map(providerName).sort(), ...(shown.some((row) => row.computed.includes("price")) ? ["Taji"] : [])])} · {stamp}
       </span>
     </div>
   );

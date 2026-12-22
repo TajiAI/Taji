@@ -13,7 +13,6 @@ import {
   asOfIn,
   ChevronDown,
   decimalNumber,
-  DelayedChip,
   IconAct,
   INDICATIVE,
   Logo,
@@ -21,6 +20,8 @@ import {
   Refused,
   refusalLine,
   rereadChain,
+  SourceMark,
+  TAJI,
   textOf,
   Unserved,
   Updown,
@@ -33,7 +34,7 @@ import {
   type ChainRow,
   type Expiry,
 } from "@taji/plugin";
-import { COLUMNS, DASH, dollars, FIRST_READ, lines, LISTING, liveOver, pct, price, shortDate, sideFit, spotIndex, strikeText, weekday, type Figures, type Line } from "./model";
+import { anyWorkedOut, COLUMN_FIELDS, COLUMNS, DASH, dollars, FIRST_READ, lines, LISTING, liveOver, pct, price, shortDate, sideFit, spotIndex, strikeText, weekday, WORKED_OUT, workedOut, type Figures, type Line } from "./model";
 
 type ChainRead = ReturnType<typeof useChain>;
 type Act = "Buy" | "Sell";
@@ -41,6 +42,13 @@ type Act = "Buy" | "Sell";
 export const keyOf = (e: Pick<Expiry, "expiry" | "root">) => `${e.expiry} ${e.root}`;
 const SIDES = { call: "Calls", put: "Puts" };
 const SIDE_W = COLUMNS.reduce((sum, one) => sum + one.width, 0);
+
+type Late = { provider: string | null; delay_s: number | null } | null;
+/** Who serves the first of `bodies` off a delayed feed, and how late; null where every one is live. */
+export function lateOf(bodies: ChainRead["data"][]): Late {
+  const late = bodies.find((body) => body?.feed === "delayed");
+  return late ? { provider: late.provider ?? null, delay_s: late.delay_s ?? null } : null;
+}
 
 export type ChainView = {
   item: string;
@@ -61,7 +69,9 @@ export type ChainView = {
   indicative: boolean;
   /** Who serves the chain where its feed is delayed (Yahoo's), and how late, else null: every row, and every figure off
    *  them, is late. */
-  delay: { provider: string | null; delay_s: number | null } | null;
+  delay: Late;
+  /** Who served its reads. */
+  by: (string | null | undefined)[];
 };
 
 /** `item`'s chain: its listing, the expiries read and open, their streams and the figures over them. `day` given (the
@@ -111,14 +121,15 @@ export function useChainView(item: string, day?: string | null): ChainView {
   // The stalest read stood at `snapshots`' least; a streamed cell is newer, so the head advances with the newest frame.
   const asOf = snapshots.length === 0 ? null : Math.max(Math.min(...snapshots), ...ticks.flatMap((one) => (one.at === undefined ? [] : [one.at])));
   const indicative = reads.some((read) => read.data?.feed === "indicative") || listing.data?.feed === "indicative";
-  const late = [...reads.map((read) => read.data), listing.data].find((body) => body?.feed === "delayed");
-  const delay = late ? { provider: late.provider ?? null, delay_s: late.delay_s ?? null } : null;
+  const bodies = [...reads.map((read) => read.data), listing.data];
+  const delay = lateOf(bodies);
+  const by = bodies.map((body) => body?.provider);
   // No frame moves the chain's own spot: the listing's, else an expiry read's (a listing without one: Schwab, IBKR, Yahoo).
   const stated = listing.data?.spot ?? reads.find((one) => one.data?.spot != null)?.data?.spot ?? null;
   const quote = useQuotes(item === "" ? [] : [item])[0];
   // A delayed quote is older than a live chain's own spot, and a lapsed one moves no more.
   const spot = (quote?.lapsed !== undefined || (quote?.delayed && delay === null) ? null : decimalNumber(quote?.last)) ?? stated;
-  return { item, underlying, listing, expiries, readOf, opened, toggle, day: shown, ticksOf, lapsed, spot, rowOf, asOf, indicative, delay };
+  return { item, underlying, listing, expiries, readOf, opened, toggle, day: shown, ticksOf, lapsed, spot, rowOf, asOf, indicative, delay, by };
 }
 
 /** The underlying's button: its logo, its symbol and the chevrons of a select. */
@@ -162,7 +173,7 @@ function SideCells({ f, side, take }: { f: Figures | null; side: "call" | "put" 
     <div className={`ox-sx ${side}`} ref={take}>
       <div className="ox-cols" style={{ width: SIDE_W }}>
         {COLUMNS.map((one) => (
-          <span key={one.id} className="ox-c" style={{ width: one.width }} data-eid={`options.cell.${side}.${one.id}`}>
+          <span key={one.id} className="ox-c" style={{ width: one.width }} data-eid={`options.cell.${side}.${one.id}`} {...(workedOut(f ?? undefined, [one.id]) && { "data-tip": WORKED_OUT, "data-tip-tap": true })}>
             {f ? one.text(f) : DASH}
           </span>
         ))}
@@ -246,7 +257,8 @@ const ExpiryGroup = memo(function ExpiryGroup({
   // The kernel's at-the-money call states the move.
   const atm = Number(body?.expiries.find((one) => one.expiry === e.expiry && one.root === e.root)?.atm_strike);
   const call = body?.rows.find((one) => one.right === "call" && Number(one.strike) === atm);
-  const move = decimalNumber((ticks?.find((one) => one.contract === call?.contract) ?? call)?.std_dev ?? call?.std_dev);
+  const live = call && liveOver(call, ticks?.find((one) => one.contract === call.contract));
+  const move = decimalNumber(live?.std_dev);
   const pill = (key: string) => (
     <div key={key} className="ox-spot" data-eid="options.spot">
       <span className="ox-pill num">{price(spot)}</span>
@@ -260,7 +272,7 @@ const ExpiryGroup = memo(function ExpiryGroup({
         <span>{weekday(e.expiry)}</span>
         <span>{shortDate(e.expiry)}</span>
         {e.root !== underlying && <span className="ox-dim">{e.root}</span>}
-        {move !== null && <span className="ox-dim" data-tip="The move implied by expiry, one standard deviation">{pct(move)}</span>}
+        {move !== null && <span className="ox-dim" data-tip={`The move implied by expiry, one standard deviation${workedOut(live, ["std_dev"]) ? `\n${WORKED_OUT}` : ""}`}>{pct(move)}</span>}
       </button>
       {shown &&
         (error ? (
@@ -311,7 +323,7 @@ export function ChainTable({
   stats: ReactNode;
   children?: ReactNode;
 } & Quoting): ReactElement {
-  const { item, underlying, listing, expiries, readOf, opened, toggle, ticksOf, lapsed, spot, asOf, indicative, delay } = view;
+  const { item, underlying, listing, expiries, readOf, opened, toggle, ticksOf, lapsed, spot, asOf, indicative, delay, by } = view;
   const zone = useDisplayTz();
   // Every side scrolls with the one scrolled (a shared scrollLeft); a side drawn later takes the offset as it mounts. Only
   // the header's two sides are keyboard stops, so a horizontal swipe over a row scrolls the header's.
@@ -392,18 +404,22 @@ export function ChainTable({
     );
   };
 
+  const taji = expiries.some((e) => opened.has(keyOf(e)) && anyWorkedOut(readOf.get(keyOf(e))?.data?.rows ?? [], ticksOf.get(e.expiry), COLUMN_FIELDS));
+
   return (
     <div className="ox-chain" data-eid="options.chain" style={{ "--ox-fit": `${fit}px` } as CSSProperties}>
       <div className="ox-filters">
         <UnderlyingButton underlying={underlying} onClick={onSearch} />
         {spot !== null && <span className="ox-quote num">{price(spot)}</span>}
-        {delay !== null && <DelayedChip eid="options.delayed" delay={delay} />}
-        {asOf !== null && (
-          <span className="ox-asof num" data-eid="options.asof">
-            As of {asOfIn(zone)(asOf / 1000)}
-            {lapsed !== null && ` · Live prices lapsed (${lapsed})`}
-          </span>
-        )}
+        <span className="ox-from">
+          <SourceMark eid="options.source" product="chains" item={item} by={taji ? [...by, TAJI] : by} delay={delay} />
+          {asOf !== null && (
+            <span className="ox-asof num" data-eid="options.asof">
+              As of {asOfIn(zone)(asOf / 1000)}
+              {lapsed !== null && ` · Live prices lapsed (${lapsed})`}
+            </span>
+          )}
+        </span>
         <IconAct label="Refresh chain" eid="options.refresh" icon={RefreshCw} onClick={() => void rereadChain(item)} />
       </div>
       {stats}

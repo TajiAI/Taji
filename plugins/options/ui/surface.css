@@ -4,6 +4,8 @@
 .vx-head{margin:0;padding:12px 0 0;font-size:var(--fs-figure);line-height:32px;font-weight:600}
 .vx-page .vx-tools{padding:12px 0 0}
 .vx-page .ox-note,.vx-page .ox-said{padding-left:0;padding-right:0}
+.vx-page>.source-mark{display:flex;padding:8px 0 0}
+.vx-volume>.source-mark{flex:none;padding:8px 20px 0}
 .vx-chart{padding:12px 0 8px}
 .vx-exp{position:relative;display:inline-flex;align-items:center;gap:var(--sp-6)}
 .vx-count{position:absolute;left:96px;top:5px;display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;border-radius:var(--r-pill);
