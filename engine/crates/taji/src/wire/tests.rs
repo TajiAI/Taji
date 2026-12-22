@@ -25813,7 +25813,7 @@ fn a_metered_bars_miss_keeps_its_reason_and_spares_a_held_symbol() {
     assert_eq!(symbols, [&json!("equity:MSFT")], "{body}");
 }
 
-/// A plane over `store` whose second vendor read is rate limited.
+/// A plane over `store` whose second read is rate limited.
 struct Flaky {
     store: Store,
     calls: std::sync::atomic::AtomicUsize,
@@ -25828,15 +25828,6 @@ impl HistoryPlane for Flaky {
         now: i64,
     ) -> Result<Result<taji_brokerage::Answer, taji_brokerage::Miss>, taji_brokerage::ReadError>
     {
-        taji_trading::hub::answer(self, &self.store, g, policy, now).await
-    }
-
-    async fn fetch(
-        &self,
-        ask: &taji_brokerage::Get,
-        policy: &taji_brokerage::Policy,
-        _paid: &Paid,
-    ) -> Result<taji_brokerage::Answer, taji_brokerage::ReadError> {
         if self
             .calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -25849,7 +25840,7 @@ impl HistoryPlane for Flaky {
                 reason: "rate limited".into(),
             });
         }
-        taji_trading::hub::held_bars(&self.store, ask, policy, false)
+        taji_trading::hub::answer(self, &self.store, g, policy, now).await
     }
 }
 
