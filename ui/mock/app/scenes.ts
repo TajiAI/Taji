@@ -12036,7 +12036,7 @@ SCENES.push(
     click: { at: MOVER("TSLA") },
   }),
   screenerScene("screener-sets", "The column set menu switched to Profitability", { press: ["Custom", "Profitability"] }),
-  screenerScene("screener-sorted", "Sorted by ADR %, its arrow in the head", { press: ["ADR %"] }),
+  screenerScene("screener-sorted", "Sorted by volume, its arrow in the head", { press: ["Vol"] }),
   screenerScene("screener-settings", "Screener settings: General, Table, Charts, Heatmap", { press: ["Screener settings"] }),
   {
     id: "screener-two",

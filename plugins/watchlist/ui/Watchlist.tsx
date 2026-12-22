@@ -1649,18 +1649,19 @@ function Held({ error }: { error: Error | null }) {
       <div className="wl-grid" role="grid" aria-label="Watchlist" ref={measured}>
         <Heads columns={COLUMNS.filter((col) => fit.includes(col.id))} flagged sort={null} disabled />
         <div className="wl-list" data-eid="watchlist.list">
-          {!error && (
-            <div role="row">
-              <div role="gridcell">
+          <div role="row">
+            <div role="gridcell">
+              {error ? (
+                <Unserved label="This watchlist" error={error} eid="watchlist.refused" />
+              ) : (
                 <p className="pending-line" role="status" data-eid="watchlist.loading">
                   Loading the watchlist
                 </p>
-              </div>
+              )}
             </div>
-          )}
+          </div>
         </div>
       </div>
-      {error && <Unserved label="This watchlist" error={error} eid="watchlist.refused" />}
     </div>
   );
 }

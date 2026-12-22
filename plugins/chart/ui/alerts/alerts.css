@@ -8,11 +8,9 @@
 .ot-tab[aria-selected="true"]{background:var(--line-strong);color:var(--ink-white)}
 .ot-tab:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
 .ap{height:100%}
-.ap-logtab{position:relative}
-/* the pill covers all of the word but its L */
-.ap-logtab:has(.ap-badge) .ap-logword{clip-path:inset(0 calc(100% - 8px) 0 0)}
-/* the Log tab's unread count over its word */
-.ap-badge{position:absolute;top:7px;left:calc(50% + 8px);min-width:14px;height:14px;padding:0 3px;box-sizing:border-box;border-radius:var(--r-pill);
+.ap-logtab{display:flex;align-items:center;justify-content:center;gap:var(--sp-4)}
+/* the Log tab's unread count, after its word */
+.ap-badge{min-width:14px;height:14px;padding:0 3px;box-sizing:border-box;border-radius:var(--r-pill);
   background:var(--danger);color:var(--ink-white);font-size:var(--fs-section);font-weight:400;line-height:14px}
 .ap-sub{display:flex;align-items:center;flex:none;height:39px;padding:0 var(--sp-8);box-sizing:border-box;border-bottom:1px solid var(--line-strong)}
 .ap-fill{flex:1}
@@ -75,6 +73,7 @@
 .ap-empty-go{margin-top:var(--sp-8)}
 
 /* the menus: Sort's and More's 260 wide, right edge on the button's */
+.ap-menu.float{display:block}
 .ap-menu[data-wide]{width:260px}
 .ap-menu .ctx.ap-pick[data-checked]{background:var(--ink-on);color:var(--ground)}
 .ap-scroll{max-height:calc(100dvh - 140px);overflow-y:auto}
@@ -90,4 +89,4 @@
 .ap-box[data-on]{background:var(--ink-on)}
 .ap-radio{border-radius:50%}
 .ap-radio[data-on]{border-width:5px;background:var(--ground)}
-.ctxmenu .ap-box svg{width:14px;height:14px;padding:0}
+.ctxmenu .ic .ap-box svg{width:14px;height:14px;padding:0}

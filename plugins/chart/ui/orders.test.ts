@@ -161,7 +161,7 @@ test("planLine draws a suspended held leg disabled with its reason", () => {
   expect(planLine({ ...leg, suspended: why })).toEqual({
     ...held,
     word: "Stop · suspended",
-    suspended: `Suspended: ${why}. Move it to watch it again; still past the market, it sends at market on the next bar.`,
+    suspended: `Suspended: ${why}. Move it to watch it again; still past the market, it sends at market on the next trade or quote.`,
   });
   expect(planLine({ ...leg, suspended: null })).toEqual({ ...held, word: "Stop · Taji holds" });
 });

@@ -227,7 +227,7 @@ export function planLine(leg: Leg): Line {
     word: `${cls === "tp" ? "Take" : "Stop"}${suspended ? " · suspended" : held ? " · Taji holds" : ""}`,
     fixed: false,
   };
-  if (suspended) line.suspended = `Suspended: ${suspended}. Move it to watch it again; still past the market, it sends at market on the next bar.`;
+  if (suspended) line.suspended = `Suspended: ${suspended}. Move it to watch it again; still past the market, it sends at market on the next trade or quote.`;
   return line;
 }
 

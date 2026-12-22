@@ -10,8 +10,8 @@ import { quitSaid, type Busy } from "../../ui/src/shell/running";
 /** A `trading/exits` row, as far as a suspension is told. */
 export type ExitsRow = {
   symbol: string;
-  owners?: { legs?: { leg: string; level: string; suspended?: string | null }[] }[];
-  activations?: { suspended?: string | null }[];
+  owners?: { account?: string; legs?: { leg: string; level: string; suspended?: string | null }[] }[];
+  activations?: { account?: string; suspended?: string | null }[];
 };
 
 /** What `busy` reads; null when the wire would not say. */
@@ -31,15 +31,22 @@ export function quitAsk(busy: Busy | null): string | null {
   return busy.running.length + busy.held.length === 0 ? null : quitSaid(busy.running, busy.held);
 }
 
-/** Each level and held order the kernel suspended (a cross while Taji was closed among them) not in `told`, which it joins: `<symbol> <leg> <level>: <why>`. */
+/**
+ * Each level and held order the kernel suspended (a cross while Taji was closed among them) not in `told`, which then
+ * holds what is suspended now, by account: one watched again and suspended again is told again. `<symbol> <leg> <level>: <why>`.
+ */
 export function suspensions(rows: ExitsRow[], told: Set<string>): string[] {
   const said = rows.flatMap((row) => [
-    ...(row.owners ?? []).flatMap((owner) => (owner.legs ?? []).flatMap((leg) => (leg.suspended ? [`${row.symbol} ${leg.leg} ${leg.level}: ${leg.suspended}`] : []))),
-    ...(row.activations ?? []).flatMap((held) => (held.suspended ? [`${row.symbol} held order: ${held.suspended}`] : [])),
+    ...(row.owners ?? []).flatMap((owner) =>
+      (owner.legs ?? []).flatMap((leg) => (leg.suspended ? [{ account: owner.account, line: `${row.symbol} ${leg.leg} ${leg.level}: ${leg.suspended}` }] : [])),
+    ),
+    ...(row.activations ?? []).flatMap((held) => (held.suspended ? [{ account: held.account, line: `${row.symbol} held order: ${held.suspended}` }] : [])),
   ]);
-  const fresh = said.filter((line) => !told.has(line));
-  for (const line of fresh) told.add(line);
-  return fresh;
+  const key = (one: (typeof said)[number]) => `${one.account} ${one.line}`;
+  const fresh = said.filter((one) => !told.has(key(one)));
+  told.clear();
+  for (const one of said) told.add(key(one));
+  return fresh.map((one) => one.line);
 }
 
 /** The log's last exit line (`pid=N: panic` or `pid=N exiting: ...`) and whether it is a `ui/quit` (the page's Quit, the agent's, `taji quit`), not a signal, a panic or nothing. */

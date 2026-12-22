@@ -306,7 +306,7 @@ export default function ProviderPage({
     return answer.status === 200;
   };
   const redoOf = (form: string) => forms.find((one) => one.form === form)?.redo ?? "Link again";
-  const relink = forms.find((one) => one.plugin === key)?.relink ?? "Sign-in";
+  const relink = forms.find((one) => one.plugin === key)?.relink ?? "Sign-in is due";
   const when = (utc: number) =>
     new Date(utc * 1000).toLocaleString("en-US", { timeZone: zone, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 
@@ -411,7 +411,7 @@ export default function ProviderPage({
           )}
           {tier && <span data-eid="prov.page.summary.plan">{tier}</span>}
           {venue?.relink && typeof venue.refresh_by_utc === "number" && (
-            <span className="stale" data-eid="prov.page.summary.signin">{`${relink} due ${when(venue.refresh_by_utc)}: sign in again`}</span>
+            <span className="stale" data-eid="prov.page.summary.signin">{`${relink} by ${when(venue.refresh_by_utc)}: sign in again`}</span>
           )}
         </div>
         {env && <span className="ppage-cap">Set in the environment; Taji cannot change it here</span>}
@@ -834,7 +834,7 @@ function Accounts({ rows, held }: { rows: AccountRow[]; held?: string }) {
       columns={columns}
       rows={rows}
       rowKey={(row) => row.id}
-      empty="No account yet: a link mints one."
+      empty="No account yet: link one to see it here."
       rowProps={(row) => ({ "data-eid": `prov.page.account.${row.id}` })}
       after={(row) => (
         <>

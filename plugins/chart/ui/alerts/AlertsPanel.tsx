@@ -129,7 +129,7 @@ export default function AlertsPanel({ deskId, chart }: DockProps) {
             Alerts
           </Tabs.Tab>
           <Tabs.Tab value="log" className="ot-tab ap-logtab" data-eid="alertspanel.tab.log">
-            <span className="ap-logword">Log</span>
+            Log
             {fires > 0 && (
               <span className="ap-badge" data-eid="alertspanel.tab.badge" aria-hidden="true">
                 {badge(fires)}
