@@ -3,7 +3,7 @@
 // Undone, it reads "Took back 4" with Redo, and what stays is always in view. The kernel compares and counts; no row of
 // it (a request it no longer holds, a chat the agent replayed) draws nothing. The request's toast (`shell/Notices.tsx`)
 // reads the same row in the same words, and its button is this press.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { invalidate, useNode, verb } from "@taji/plugin";
 import type { LayoutRow } from "@taji/kit/shell/layout";
@@ -68,6 +68,8 @@ export default function Changed({ request, deskId }: { request: string; deskId: 
 
 function Held({ row, deskId }: { row: Request; deskId: string | null }) {
   const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const reveal = () => requestAnimationFrame(() => box.current?.scrollIntoView({ block: "nearest" }));
   const { sent, refusal, say, press } = useTakeBack(row.id);
   const layouts = useNode<LayoutRow[]>(deskId === null ? null : `desk/${deskId}/layouts`).data;
   const show = async (desk: string, pane: number) => {
@@ -117,9 +119,12 @@ function Held({ row, deskId }: { row: Request; deskId: string | null }) {
   const folded = undone ? only("back") : only("ours", "back");
   const kept = undone ? [...only("ours"), ...staying] : staying;
   return (
-    <div className="cp-changed" data-eid="agent.changed">
+    <div ref={box} className="cp-changed" data-eid="agent.changed">
       <div className="cp-changed-head">
-        <button type="button" className="cp-changed-line" data-eid="agent.changed.open" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <button type="button" className="cp-changed-line" data-eid="agent.changed.open" aria-expanded={open} onClick={() => {
+            setOpen(!open);
+            if (!open) reveal();
+          }}>
           {requestLine(row)}
           <ChevronRight size={16} strokeWidth={1.75} aria-hidden />
         </button>
@@ -129,7 +134,11 @@ function Held({ row, deskId }: { row: Request; deskId: string | null }) {
             variant="outline"
             data-eid={redoes ? "agent.changed.redo" : "agent.changed.undo"}
             aria-disabled={sent !== null}
-            onClick={() => void press(redoes).then((done) => done && setOpen(false))}
+            onClick={() => void press(redoes).then((done) => {
+              if (!done) return;
+              setOpen(false);
+              reveal();
+            })}
           >
             {sent === "undo" ? "Undoing…" : sent === "redo" ? "Redoing…" : redoes ? "Redo" : `Undo ${row.undo}`}
           </Button>

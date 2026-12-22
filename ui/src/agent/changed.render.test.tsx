@@ -110,6 +110,27 @@ test("done: the count of what changed, Undo with its own, and the rows on a pres
   expect(lines()).toEqual([]);
 });
 
+test("opened or undone, the row comes into view; its row moving by itself scrolls nothing", async () => {
+  const seen: unknown[] = [];
+  const scroll = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (this: Element, how) {
+    seen.push([this.getAttribute("data-eid"), how]);
+  };
+  try {
+    const into = ["agent.changed", { block: "nearest" }];
+    await draw(DONE);
+    await press(at(".open")!);
+    await until(() => seen.length === 1);
+    await framed(MOVED);
+    then = [TAKEN];
+    await press(at(".undo")!);
+    await until(() => seen.length === 2);
+    expect(seen).toEqual([into, into]);
+  } finally {
+    Element.prototype.scrollIntoView = scroll;
+  }
+});
+
 test("one thing is one thing; a request that only set an alert has no button", async () => {
   await draw({ ...DONE, undo: 0, changed: [] });
   expect(at(".open")!.textContent).toBe("Changed 1 thing");
