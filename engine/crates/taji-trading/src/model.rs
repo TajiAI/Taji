@@ -14897,14 +14897,16 @@ fn held_pairs(
     }
     let venue = crate::accounts::Brokerage::of_handle(account)
         .map_or("the venue", crate::accounts::Brokerage::name);
-    let them = if on_fill.len() == plan.split.supervised.len() {
-        "them".to_string()
-    } else {
-        on_fill.join(", ")
+    let all = on_fill.len() == plan.split.supervised.len();
+    let takes = match on_fill.as_slice() {
+        [_] if all => "it".to_string(),
+        [one] => one.clone(),
+        _ if all => "them as an OCO".to_string(),
+        some => format!("{} as an OCO", some.join(", ")),
     };
     supervised_exits(
         &plan,
-        &format!("; once the entry is done, {venue} takes {them} as an OCO"),
+        &format!("; once the entry is done, {venue} takes {takes}"),
         PLACE_REMEDY,
     )
 }
@@ -22037,6 +22039,19 @@ mod tests {
             )
         );
         assert_eq!(remedy, "place with held: true to accept");
+
+        bracket.pairs[0].take = None;
+        let Err(TradingError::HeldExits { detail, .. }) = model.placing_check(&bracket, false)
+        else {
+            panic!("a stop alone is Taji's until the entry is done");
+        };
+        assert_eq!(
+            detail,
+            format!(
+                "Taji would hold SL1: it works only while Taji runs with a live feed; \
+                 once the entry is done, {venue} takes it"
+            )
+        );
     }
 
     /// `plan`'s seats: each tranche and its shares.
