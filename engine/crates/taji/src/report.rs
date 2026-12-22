@@ -258,7 +258,11 @@ fn fill(
     fs::write(dir.join("report.json"), pretty(report))?;
     for log in LOGS {
         if let Some(text) = tail(&state.join(log), TAIL_LINES) {
-            fs::write(dir.join(log), text)?;
+            // A log an earlier release wrote may hold a full number.
+            fs::write(
+                dir.join(log),
+                taji_brokerage::number::masked(&text).as_ref(),
+            )?;
             files.push(log.to_string());
         }
     }
@@ -364,7 +368,9 @@ fn send(state: &Path, body: &[u8], var: impl Fn(&str) -> Option<String>) -> Repl
     };
     let read = |file: &str| fs::read_to_string(state.join(file)).unwrap_or_default();
     let (local, agent) = (read("wire-token"), read("agent-token"));
-    let held = [("wire_token", local.trim()), ("agent_token", agent.trim())];
+    let numbers = taji_brokerage::number::known();
+    let mut held = vec![("wire_token", local.trim()), ("agent_token", agent.trim())];
+    held.extend(numbers.iter().map(|n| ("account_number", n.as_str())));
     match scan(&dir, &files, &held) {
         Ok(None) => {}
         Ok(Some(found)) => return found.answer(),
@@ -521,8 +527,9 @@ impl Found {
 
 /// The send's refusal rule, over every file in order: `vault` or
 /// `account_record` for a file that is one by name; each of `held`'s rules
-/// (`wire_token` and `agent_token` this run's `local` and `agent` tokens) for
-/// its value anywhere in a file; in a `.json` or `.jsonl` file,
+/// (`wire_token` and `agent_token` this run's `local` and `agent` tokens,
+/// `account_number` each account number this run's venues listed) for its
+/// value anywhere in a file; in a `.json` or `.jsonl` file,
 /// `secret_field` for a text field named like a secret holding a value of
 /// [`SECRET_FLOOR`] characters or more, and `account_number` for an account
 /// field holding five digits in a row, which only a venue's own number does
@@ -1206,6 +1213,22 @@ mod tests {
     }
 
     #[test]
+    fn a_report_of_an_older_log_names_an_account_by_its_last_four() {
+        let state = booted();
+        taji_brokerage::number::know("OLDLOG1234567");
+        fs::write(
+            state.path().join("taji.log.1"),
+            "/accounts/OLDLOG1234567/orders\n",
+        )
+        .unwrap();
+        let dir = state.path().join("reports").join(written(state.path()));
+        assert_eq!(
+            fs::read_to_string(dir.join("taji.log.1")).unwrap(),
+            "/accounts/****4567/orders\n"
+        );
+    }
+
+    #[test]
     fn a_log_past_2000_lines_is_cut_to_its_last_2000() {
         let state = booted();
         let log: String = (1..=5_000).map(|n| format!("line {n}\n")).collect();
@@ -1784,6 +1807,10 @@ mod tests {
         .unwrap();
         refused("tree/extra.json", "account_number", Some("AccountID"));
         fs::remove_file(dir.join("tree/extra.json")).unwrap();
+        taji_brokerage::number::know("REPORT1234567");
+        fs::write(dir.join("older.log"), "/accounts/REPORT1234567/orders\n").unwrap();
+        refused("older.log", "account_number", None);
+        fs::remove_file(dir.join("older.log")).unwrap();
 
         fs::create_dir_all(dir.join("secrets")).unwrap();
         fs::write(dir.join("secrets/vault.taji"), "sealed").unwrap();

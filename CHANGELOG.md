@@ -122,6 +122,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - On Windows a first start could open a window that never loaded until Taji was restarted: the check of the plugin sandbox waited on a pipe the window held open.
 - On macOS a plugin process started at low priority always runs there: one start in about twelve ran at normal priority, where the renice landed while its shell was starting.
 - A pane closed as the picked account changes raises no error in the window.
+- On the phone the chart's source chip no longer overlaps a layer's error marks.
 - A failed account whose retry finds its sign-in expired says "Sign in again" and is not retried again: it was retried on a timer, its reason saying when.
 - On an x64 Windows PC a plugin's process is told its processor (`PROCESSOR_ARCHITECTURE`), so `polars` imports: it ended on `unknown feature flag: 'sse3'`.
 - The kernel no longer hangs at boot on Windows where reused process ids form a parent cycle: the compiler watch walked each process's parents upward, forever, at the first compile.
@@ -160,7 +161,9 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 - A sign-in on any venue with a live record asks your device (Touch ID or Windows Hello) first: TradeStation's one sign-in lists funded and simulated accounts, so its funded accounts linked with no check.
 - A plugin that replaces its data directory with a link can no longer grant a child write access outside it: the child's spawn is refused, `500 spawn`.
+- A brokerage's full account number no longer reaches `taji.log`, an account's `reason`, the journal's refusals or a problem report: a TradeStation, Interactive Brokers, Schwab, Tradovate, Alpaca or Robinhood error that named one names its last four digits.
 - Electron 45.8.2, its line's latest Chromium security fixes.
+- edgartools 6.7.0, which no longer brings in `orjson` and its four open advisories.
 
 ### Known limits
 

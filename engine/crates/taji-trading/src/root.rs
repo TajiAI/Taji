@@ -2420,9 +2420,9 @@ async fn build_brokers(config: &TradingConfig, hub: &Arc<Hub>) -> Result<BrokerS
 /// How long a probe waits on its arm and its two reads before it fails.
 const PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Why `venue`'s arm would not bind, as `unbound` says it after `bind: `.
+/// Why `venue`'s arm would not bind, as `unbound` says it after `bind: `, naming an account by its last four alone.
 fn bind_reason(venue: taji_types::Venue, e: VendorError) -> String {
-    match e {
+    let why = match e {
         VendorError::Config(why) => why,
         VendorError::SignIn(why) => {
             log::warn!("{} refused the stored sign-in: {why}", venue.wire());
@@ -2430,7 +2430,8 @@ fn bind_reason(venue: taji_types::Venue, e: VendorError) -> String {
                 .replace("{title}", crate::venues::facts(venue).name)
         }
         e => e.to_string(),
-    }
+    };
+    taji_brokerage::number::masked(&why).into_owned()
 }
 
 /// The cadence while an order works and the venue pushes nothing.

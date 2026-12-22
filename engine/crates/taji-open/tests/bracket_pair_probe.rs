@@ -147,7 +147,7 @@ async fn a_multibracket_is_one_intent_over_three_brackets() {
     let dir = tempfile::tempdir().expect("a tempdir state dir");
     link_operator_credential(dir.path());
     read_paper_account(dir.path()).await;
-    let account = paper_account();
+    let account = taji_trading::accounts::tail(paper_account());
     let venue = Arc::new(Venue::open(dir.path()));
     let ledger = Arc::new(Mutex::new(Ledger::default()));
     let swept = sweep_open_orders(&venue).await;

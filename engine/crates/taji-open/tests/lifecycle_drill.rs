@@ -695,7 +695,8 @@ async fn step_4_kill_and_relaunch(
     assert_eq!(
         after.lifecycle.state,
         OrderState::Acked,
-        "STOP: the relaunched order is not working: {after:?}"
+        "STOP: the relaunched order is not working: {}",
+        taji_brokerage::number::masked(&format!("{after:?}"))
     );
     assert_eq!(
         after.lifecycle.order_id(),

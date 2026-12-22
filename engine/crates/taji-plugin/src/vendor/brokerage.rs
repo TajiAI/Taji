@@ -112,6 +112,11 @@ pub mod intent {
     };
 }
 
+/// As `taji_brokerage::number`.
+pub mod number {
+    pub use taji_brokerage::number::know;
+}
+
 /// As `taji_brokerage::order`.
 pub mod order {
     pub use taji_brokerage::order::Leg;
