@@ -1,7 +1,7 @@
 // Each symbol's quote as the kernel streams it on `/ws/market` (`product: "quotes"`): Arrow rows on `get/quotes`'
 // columns, one stream per item (`equity:AAPL`), however many surfaces read it. Every figure is the kernel's decimal text
 // (change, session change, the next session), never computed here. A new stream is seeded by a `get` on the socket,
-// whose answer is shown as a row.
+// whose answer is shown as a row. A lapsed or refused stream is asked again under a fresh id (`retry.ts`).
 // A row is read twice: its day (`DayQuote`) and its book and last print (`Quote`), each stating `delayed` where the
 // row's `delayed` column or the stream's `status` liveness does; the book also `stale` on that liveness and its own time. A frame writes its stream at once and wakes only that
 // item's readers, in the next animation frame (`frame.ts`'s quote lane), so a reader of another symbol never renders for it.
@@ -11,6 +11,7 @@ import { decimalString, num } from "@taji/kit/state/arrow";
 import { keyedReaders, useKeyed } from "./keyed";
 import { symbolsWord } from "@taji/kit/state/item";
 import { market } from "./market";
+import { retry, type Retry } from "./retry";
 import type { MarketEvent } from "./socket";
 import type { DayQuote, Delay } from "@taji/kit/state/quote";
 
@@ -72,6 +73,7 @@ type Stream = {
   seeded: boolean;
   /** `streamed` when the open reread was sent: its answer is shown only if no streamed row came after it. */
   rereadAt: number | null;
+  retry: Retry;
   /** The day's, stamped from one counter at each change, so a stream unsubscribed and asked again never repeats a version. */
   version: number;
 };
@@ -152,6 +154,8 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
   const one = byId.get(header.id);
   if (!one) return;
   const rereading = header.id !== one.id;
+  // Its lapse and its last day stand until a row: a retry's opening status or refusal is no news.
+  const lapsing = one.retry.lapsing();
   // A refused stream shows nothing rather than an old streamed day, but a day that only the seed stated stays, and a seed
   // still out is still answered, in either order. A refused reread is no longer waited for and leaves the stream's.
   if (header.type === "error") {
@@ -159,6 +163,8 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
       one.rereadAt = null;
       return;
     }
+    one.retry.refused();
+    if (lapsing) return;
     one.off = refusalOf(header);
     if (one.streamed > 0) one.day = one.book = undefined;
   } else if (header.type === "status") {
@@ -171,13 +177,15 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
     const dead = header.liveness === "disconnected" || failed;
     const said = typeof header.error === "string" ? header.error : null;
     const code = typeof header.code === "string" ? { refused_code: header.code } : {};
-    const off: Off = failed ? { refused: said ?? "failed", ...code } : dead ? { lapsed: said ?? "disconnected" } : null;
+    if (failed) one.retry.refused();
+    else if (dead) one.retry.lapsed();
+    const off: Off = lapsing && (failed || !dead) ? one.off : failed ? { refused: said ?? "failed", ...code } : dead ? { lapsed: said ?? "disconnected" } : null;
     if (JSON.stringify(late) === JSON.stringify(one.late) && stale === one.stale && JSON.stringify(off) === JSON.stringify(one.off) && !(dead && one.book)) return;
     one.late = late;
     one.stale = stale;
     one.off = off;
     if (dead) one.book = undefined;
-    if (failed) one.day = undefined;
+    if (failed && !lapsing) one.day = undefined;
   } else if (header.type === "rows" && arrow) {
     // The socket answers a reread later, while the stream keeps framing: a row streamed since it was sent is newer.
     if (rereading) {
@@ -187,6 +195,7 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
     } else {
       one.streamed++;
       one.off = null;
+      one.retry.framed();
     }
     const table = tableFromIPC(arrow);
     const day = dayFromArrow(table, one.item);
@@ -209,10 +218,32 @@ function down(): void {
 
 function opened(): void {
   for (const one of streams.values()) {
+    one.retry.stop();
     ask(one);
     if (one.rereadAt === null && one.seeded) one.rereadAt = one.streamed;
     if (one.rereadAt !== null) reread(one);
   }
+}
+
+function heard(one: Stream): void {
+  byId.set(one.id, one);
+  byId.set(`${one.id}.get`, one);
+}
+
+function unheard(one: Stream): void {
+  byId.delete(one.id);
+  byId.delete(`${one.id}.get`);
+  send?.({ type: "unsubscribe", id: one.id });
+}
+
+/** Asks `one` again under a fresh id, as its last stream ended in the kernel, and its seed while it holds no day. */
+function again(one: Stream): void {
+  unheard(one);
+  one.id = `q${++ids}`;
+  heard(one);
+  ask(one);
+  one.rereadAt = one.seeded && !one.day ? one.streamed : null;
+  if (one.rereadAt !== null) reread(one);
 }
 
 /** Streams `item`'s day until the returned stop is called. `seed`: until the stream has framed, a
@@ -221,10 +252,10 @@ export function watchQuote(item: string, seed = false): () => void {
   const key = item;
   let one = streams.get(key);
   if (!one) {
-    one = { id: `q${++ids}`, item, readers: 0, day: undefined, book: undefined, late: null, stale: false, off: null, shown: undefined, quote: undefined, streamed: 0, seeded: false, rereadAt: null, version: ++stamps };
+    const made: Stream = { id: `q${++ids}`, item, readers: 0, day: undefined, book: undefined, late: null, stale: false, off: null, shown: undefined, quote: undefined, streamed: 0, seeded: false, rereadAt: null, retry: retry(() => again(made)), version: ++stamps };
+    one = made;
     streams.set(key, one);
-    byId.set(one.id, one);
-    byId.set(`${one.id}.get`, one);
+    heard(one);
     send ??= market({ frame, opened, down });
     ask(one);
   }
@@ -241,9 +272,8 @@ export function watchQuote(item: string, seed = false): () => void {
     queueMicrotask(() => {
       if (held.readers > 0 || streams.get(key) !== held) return;
       streams.delete(key);
-      byId.delete(held.id);
-      byId.delete(`${held.id}.get`);
-      send?.({ type: "unsubscribe", id: held.id });
+      held.retry.stop();
+      unheard(held);
     });
   };
 }
