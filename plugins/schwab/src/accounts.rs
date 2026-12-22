@@ -15,6 +15,7 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 use taji_plugin::vendor::brokerage::capabilities::CapabilityMatrix;
 use taji_plugin::vendor::brokerage::intent::{PositionIntentEffect, Side, Tif};
+use taji_plugin::vendor::brokerage::number;
 use taji_plugin::vendor::brokerage::traits::{ExecutionOps, Margin, Money, VenueClock, VenueReads};
 use taji_plugin::vendor::brokerage::{
     Asked, BrokerageError, Execution, InstrumentPosition, LegRole, LegState, OrderIntent,
@@ -59,10 +60,10 @@ pub async fn account_numbers(client: &SchwabClient) -> Result<Vec<(String, Strin
         .ok_or_else(|| SchwabError::Decode("accountNumbers is not a list".into()))?
         .iter()
         .map(|row| {
-            Some((
-                row["accountNumber"].as_str()?.to_string(),
-                row["hashValue"].as_str()?.to_string(),
-            ))
+            // A path carries the hash as others carry the number, so an error or a log line may name it.
+            let hash = row["hashValue"].as_str()?;
+            number::know(hash);
+            Some((row["accountNumber"].as_str()?.to_string(), hash.to_string()))
         })
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| SchwabError::Decode("an accountNumbers row lacks a field".into()))

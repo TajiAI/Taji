@@ -94,6 +94,29 @@ impl BrokerageError {
     pub fn unsent(venue: &str, shape: &str) -> Self {
         Self::Unsupported(format!("{venue} does not send {shape}"))
     }
+
+    /// Itself, its words [`crate::number::masked`].
+    #[must_use]
+    pub fn masked(self) -> Self {
+        let cut = |words: String| crate::number::masked(&words).into_owned();
+        match self {
+            Self::Auth(words) => Self::Auth(cut(words)),
+            Self::NotFound(words) => Self::NotFound(cut(words)),
+            Self::OrderRejected(words) => Self::OrderRejected(cut(words)),
+            Self::Refused { status, body } => Self::Refused {
+                status,
+                body: cut(body),
+            },
+            Self::NotSent(words) => Self::NotSent(cut(words)),
+            Self::AckedUnconfirmed(words) => Self::AckedUnconfirmed(cut(words)),
+            Self::NotInPlace(words) => Self::NotInPlace(cut(words)),
+            Self::Network(words) => Self::Network(cut(words)),
+            Self::Provider(words) => Self::Provider(cut(words)),
+            Self::Unsupported(words) => Self::Unsupported(cut(words)),
+            Self::NoContinuous(words) => Self::NoContinuous(cut(words)),
+            Self::RateLimited { .. } | Self::RateLimitedPart { .. } | Self::NotConnected => self,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -791,8 +791,7 @@ pub fn spawn_window(
             .stdin(stdin.map_or_else(std::process::Stdio::null, Into::into))
             .stdout(std::process::Stdio::null())
             .stderr(log);
-        let mut child = command
-            .spawn()
+        let mut child = taji_host::sandbox::start(&mut command)
             .map_err(|e| format!("cannot start the window: {e}"))?;
         std::thread::spawn(move || child.wait());
         Ok(())

@@ -530,7 +530,7 @@ impl AccountRef {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-')
         {
-            return Err(format!("{number:?} is not an account number"));
+            return Err(format!("{} is not an account number", masked(number)));
         }
         Ok(Self(number.to_string()))
     }
@@ -539,6 +539,12 @@ impl AccountRef {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// An account number as an error, a log line or a kept request names it: its last four characters.
+pub(crate) fn masked(number: &str) -> String {
+    let skip = number.chars().count().saturating_sub(4);
+    format!("****{}", number.chars().skip(skip).collect::<String>())
 }
 
 /// Every bar granularity the vendor spells, off its own schema.
@@ -881,7 +887,8 @@ impl OrderCall {
 
     /// The intent ref this call stakes, which an unanswered send is reconciled
     /// by: a PLACE (and an exercise) carries one, and everything else is either
-    /// idempotent (a cancel) or moves no book (a review, a preview).
+    /// idempotent (a cancel) or moves no book (a review, a preview). Exhaustive, as a
+    /// call with none is resent once after a forgotten session.
     pub(crate) fn ref_id(&self) -> Option<Uuid> {
         match self {
             OrderCall::PlaceEquity(order) => Some(order.ref_id()),
@@ -889,7 +896,16 @@ impl OrderCall {
             OrderCall::ExerciseOption(exercise) => Some(exercise.ref_id()),
             OrderCall::PlaceCrypto(order) => Some(order.ref_id()),
             OrderCall::PlaceAdvanced(order) => Some(order.ref_id()),
-            _ => None,
+            OrderCall::CancelEquity { .. }
+            | OrderCall::ReviewEquity(_)
+            | OrderCall::ReviewOption(_)
+            | OrderCall::CancelOption(_)
+            | OrderCall::CancelOptionExercise(_)
+            | OrderCall::PreviewCrypto(_)
+            | OrderCall::CancelCrypto(_)
+            | OrderCall::ReviewAdvanced(_)
+            | OrderCall::CancelAdvanced(_)
+            | OrderCall::DeclineTradeApproval { .. } => None,
         }
     }
 }
@@ -1803,7 +1819,10 @@ mod tests {
             .is_err()
         );
         assert!(AccountRef::new("").is_err());
-        assert!(AccountRef::new("RH1 EXAMPLE").is_err());
+        assert_eq!(
+            AccountRef::new("RH1 EXAMPLE").unwrap_err(),
+            "****MPLE is not an account number"
+        );
     }
 
     /// The REQUEST side of the wire: this pins what we send.

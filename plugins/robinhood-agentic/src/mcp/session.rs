@@ -23,12 +23,13 @@ use tokio::time::Instant;
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::egress::{Login, LoginId, SendError};
 use taji_plugin::vendor::brokerage::queue::{self, Budget, Charge, Kind, Spend};
+use taji_plugin::vendor::read;
 
 use super::calls::{
     AccountRef, AgentCall, AgenticAccount, DataCall, HistoricalsRequest, McpError, OrderAck,
     OrderCall, Portfolio, QuoteRequest, RATE_LIMIT_HOLD, RawHistoricals, RawOrder, RawPosition,
     SymbolsRequest, decode_accounts, decode_ack, decode_historicals, decode_orders,
-    decode_portfolio, decode_positions, decode_quote_rows, decode_quotes, tool_error,
+    decode_portfolio, decode_positions, decode_quote_rows, decode_quotes, masked, tool_error,
 };
 use super::{
     ACCESS_TOKEN, AGENT_TOOLS, ALLOWED_TOOLS, CLIENT_ID, CLIENT_NAME, MCP_URL, ORDER_TOOLS,
@@ -439,6 +440,12 @@ impl McpSession {
     pub(crate) fn ordering(&self) -> Ordering<'_> {
         self.lane().orders += 1;
         Ordering(self)
+    }
+
+    /// When the last order's hold on the lane ended.
+    #[cfg(test)]
+    pub(crate) fn last_order_end(&self) -> Option<Instant> {
+        self.lane().last_order_end
     }
 
     fn lane(&self) -> MutexGuard<'_, LaneState> {
@@ -1039,7 +1046,7 @@ impl McpSession {
             return Ok((status.as_u16(), Value::Null));
         }
         let value = parse_rpc_body(&content_type, &text).map_err(McpError::Transport)?;
-        Ok((status.as_u16(), value))
+        Ok((status.as_u16(), refusal_masked(value, body)))
     }
 
     /// One POST to the MCP endpoint, its bearer the login's access-token
@@ -1211,6 +1218,20 @@ fn unsent(e: SendError, what: &str, sent: fn(String) -> McpError) -> McpError {
         SendError::Wire(wire) if wire.is_connect() => McpError::NotSent(format!("{what}: {e}")),
         _ => sent(format!("{what}: {e}")),
     }
+}
+
+/// `answer` to `body`: a refusal with the account number sent in `body` [`masked`], as its text becomes an error
+/// and a log line; a result as it came.
+fn refusal_masked(answer: Value, body: &Value) -> Value {
+    if tool_error(&answer, &[]).is_none() {
+        return answer;
+    }
+    ["account_number", "rhs_account_number"]
+        .into_iter()
+        .filter_map(|key| body.pointer("/params/arguments")?.get(key)?.as_str())
+        .fold(answer, |answer, number| {
+            read::mask(answer, number, &masked(number))
+        })
 }
 
 /// A POST's value, or a 400 or 404 as the transport error naming it.
@@ -1799,6 +1820,46 @@ pub(crate) mod tests {
         OrderCall::CancelEquity {
             account: AccountRef::new("RH1EXAMPLE01").expect("a fake number"),
             order_id: "ord-1".to_string(),
+        }
+    }
+
+    /// A refusal that repeats the account number it was sent names its last four alone, whichever envelope
+    /// carries it: its text reaches the log, and a problem report the log.
+    #[tokio::test]
+    async fn a_refusal_never_repeats_the_account_number_sent() {
+        use crate::mcp::calls::{CancelCryptoOrder, RhsAccount};
+
+        let equity = AccountRef::new("RH1EXAMPLE01").expect("a fake number");
+        let crypto = RhsAccount::new("999000006").expect("a fake number");
+        for (number, last) in [("RH1EXAMPLE01", "****LE01"), ("999000006", "****0006")] {
+            let text = format!("API error 500: account {number} is busy");
+            for answer in [
+                json!({"jsonrpc": "2.0", "id": 2, "result": {"isError": true, "content": [
+                    {"type": "text", "text": text}]}}),
+                json!({"jsonrpc": "2.0", "id": 2, "error": {"code": -32603, "message": text}}),
+            ] {
+                let server = wiremock::MockServer::start().await;
+                mount_calls(
+                    &server,
+                    wiremock::ResponseTemplate::new(200).set_body_json(answer),
+                )
+                .await;
+                let session = session_primed(server.uri(), std::time::Duration::from_secs(5));
+                let mut said = Vec::new();
+                if number == "999000006" {
+                    let cancel = CancelCryptoOrder::new(crypto.clone(), "ord-1");
+                    let answer = session.order(OrderCall::CancelCrypto(cancel)).await;
+                    said.push(answer.expect_err("refused").to_string());
+                } else {
+                    let placed = session.order(a_place(Uuid::from_u128(7))).await;
+                    said.push(placed.expect_err("refused").to_string());
+                    let read = session.portfolio(&equity).await;
+                    said.push(read.expect_err("refused").to_string());
+                }
+                for said in said {
+                    assert!(!said.contains(number) && said.contains(last), "{said}");
+                }
+            }
         }
     }
 

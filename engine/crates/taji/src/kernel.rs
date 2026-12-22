@@ -474,7 +474,7 @@ pub(crate) fn open_append_capped(
 }
 
 /// An append-only log file that rotates to `<path>.1` when writes would cross
-/// `cap` (and optionally on open).
+/// `cap` (and optionally on open), naming an account by its last four alone.
 pub(crate) struct CappedLog {
     path: std::path::PathBuf,
     cap: u64,
@@ -532,10 +532,12 @@ impl std::io::Write for CappedLog {
         if needs_rotate || self.file.is_none() {
             self.rotate()?;
         }
+        let line = String::from_utf8_lossy(buf);
         self.file
             .as_mut()
             .expect("rotate populates file")
-            .write(buf)
+            .write_all(taji_brokerage::number::masked(&line).as_bytes())?;
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -1627,8 +1629,10 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
         .set_watch_products(std::sync::Arc::new(move |item, product, words| {
             crate::indicators::watch_product(item, product, words, watches.as_ref())
         }));
+    app.loop_watch.enter("start", None, Instant::now());
     app.start();
     app.dev_unlock_at_boot();
+    app.loop_watch.leave();
     let reason = loop {
         if let Some(reason) = app.pass(&events) {
             break reason;
@@ -21757,6 +21761,21 @@ mod commit_bench {
         }
         telemetry::set_timing(None);
         vault::lock_session();
+    }
+
+    #[test]
+    fn the_log_names_an_account_by_its_last_four() {
+        use std::io::Write as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("taji.log");
+        taji_brokerage::number::know("LOG1234567");
+        let mut log = CappedLog::open(path.clone(), 1024, false).unwrap();
+        writeln!(log, "http transport: /accounts/LOG1234567/orders").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "http transport: /accounts/****4567/orders\n"
+        );
     }
 
     #[test]

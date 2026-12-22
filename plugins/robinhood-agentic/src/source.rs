@@ -2210,7 +2210,7 @@ fn shut_in(class: InstrumentClass, product: DataProduct, windows: Windows) -> Op
     let (open, hours) = match class {
         InstrumentClass::Crypto | InstrumentClass::Future => return None,
         InstrumentClass::Equity => (windows.h24, "Sun 20:00 to Fri 20:00 ET"),
-        _ => (windows.regular, "09:30 to 16:00 ET on trading days"),
+        _ => (windows.regular, "09:30 to 16:15 ET on trading days"),
     };
     let what = if product == DataProduct::Depth {
         "books"
@@ -3587,10 +3587,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// A history ask the chart does not load within 15 s is refused with the chart's cause and its need lapses; one
+    /// A history ask the chart does not load in time is refused with the chart's cause and its need lapses; one
     /// past the class's capacity is refused at once.
     #[tokio::test(start_paused = true)]
-    async fn a_history_ask_unanswered_in_15_s_is_refused_with_the_charts_cause() {
+    async fn a_history_ask_unanswered_in_time_is_refused_with_the_charts_cause() {
         use std::time::Duration;
 
         use taji_plugin::vendor::types::Timeframe;
@@ -3638,7 +3638,7 @@ pub(crate) mod tests {
             matches!(&refused, VendorError::NoSource(why) if why == cause),
             "{refused:?}"
         );
-        assert_eq!(asked.elapsed(), Duration::from_secs(15));
+        assert_eq!(asked.elapsed(), crate::window::stream::HISTORY_WAIT);
         assert!(window.chart_holds().bars.is_empty(), "its need lapses");
 
         let mnq = "continuous:@MNQ".parse().unwrap();

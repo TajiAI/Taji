@@ -1,5 +1,5 @@
 # taji-edgar's edgartools calls for a filing's standardized statements, answered as plain dicts of str, float, list and
-# None, each naming its accession. Line cites are edgartools 6.5.0, the lock's pin. Its environment is its worker's (filings.py says which).
+# None, each naming its accession. Line cites are edgartools 6.7.0, the lock's pin. Its environment is its worker's (filings.py says which).
 import math
 import numbers
 import os
@@ -48,7 +48,7 @@ def confidence(index, concept, industry):
 
 
 def statements(accession):
-    # The three face statements' non-abstract, non-dimensional rows (xbrl/xbrl.py:2033 get_statement), each with the
+    # The three face statements' non-abstract, non-dimensional rows (xbrl/xbrl.py:2026 get_statement), each with the
     # standard edgartools maps it to (xbrl/standardization/core.py:1037), none where it maps none, and each period's raw
     # USD value keyed as edgartools keys periods; and the cover's share count; the acceptance is the SGML header's, New York time (sgml/sgml_header.py:453).
     # No items where the filing has no XBRL.

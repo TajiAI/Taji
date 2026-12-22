@@ -1,5 +1,5 @@
 # taji-edgar's edgartools calls for Forms 3, 4 and 5, answered as JSON text of str, bool, list and None. Line cites are
-# edgartools 6.5.0, the lock's pin; its environment is its worker's (filings.py says which).
+# edgartools 6.7.0, the lock's pin; its environment is its worker's (filings.py says which).
 import json
 import math
 import numbers

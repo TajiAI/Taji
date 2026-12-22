@@ -54,7 +54,7 @@ resolver = "3"
 # Minimum Supported Rust Version — pinned alongside `rust-toolchain.toml`.
 # Lift in a dedicated commit after re-running `cargo clippy -D warnings`.
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 rust-version = "1.100"
 
 # Lint policy: each crate inherits it via `[lints] workspace = true`. No

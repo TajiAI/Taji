@@ -24,6 +24,7 @@
 use crate::Word;
 use std::path::{Path, PathBuf};
 
+use taji_brokerage::number;
 use taji_secrets::UnlockedVault;
 use taji_types::Venue;
 
@@ -352,8 +353,9 @@ pub const ALIAS_MAX: usize = 64;
 /// A row's hash of the venue's own `number`: HMAC-SHA256 under a key `vault`
 /// derives, so a search over the numbers that share a tail needs the open
 /// vault. No number has none, and no open vault makes one: that row binds
-/// nothing.
+/// nothing. Every number a venue lists comes here or to [`owns`], so [`number::know`] hears it.
 pub(crate) fn hash_number(vault: Option<&UnlockedVault>, number: &str) -> String {
+    number::know(number);
     let keyed = vault.filter(|_| !number.is_empty());
     (keyed.and_then(|v| v.mac(NUMBER_LABEL, number.as_bytes()).ok())).unwrap_or_default()
 }
@@ -361,6 +363,7 @@ pub(crate) fn hash_number(vault: Option<&UnlockedVault>, number: &str) -> String
 /// Whether `number`, a venue's own, is the account a row's `hash` names under
 /// `vault`'s key, compared in constant time. No open vault owns any.
 pub(crate) fn owns(vault: Option<&UnlockedVault>, hash: &str, number: &str) -> bool {
+    number::know(number);
     !hash.is_empty() && vault.is_some_and(|v| v.verifies(NUMBER_LABEL, number.as_bytes(), hash))
 }
 
@@ -912,6 +915,11 @@ mod tests {
 
         assert!(owns(Some(&v), &row.hash, PAPER_NUMBER));
         assert!(!owns(Some(&v), &row.hash, "PA1EXAMPLE02"));
+        assert_eq!(
+            number::masked(&format!("{PAPER_NUMBER}, PA1EXAMPLE02")),
+            format!("****{}, ****LE02", tail(PAPER_NUMBER)),
+            "a venue's numbers are known once listed"
+        );
         assert!(!owns(None, &row.hash, PAPER_NUMBER));
         let elsewhere = tempfile::tempdir().unwrap();
         assert!(!owns(

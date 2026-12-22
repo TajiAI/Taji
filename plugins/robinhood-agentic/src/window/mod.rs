@@ -2024,11 +2024,12 @@ async fn flow(
     let mounted = watchlists(shared, life, &p, held, rows).await?;
     let nodes = p.nodes().await?;
     let add = !listed.is_some_and(|l| l.count(CHAIN) > 0) && legend::chain_scope(&nodes).is_none();
-    if add || legend::chain_linked(&nodes) {
+    let unset = |ns: &[_]| legend::chain_linked(ns) || !legend::shows_iv(ns);
+    if add || legend::chain_scope(&nodes).is_some() && unset(&nodes) {
         life.visible().await?;
         let done = match add {
             true => p.add_chain().await,
-            false => p.chain_unlinked(nodes).await.map(drop),
+            false => p.set_chain(nodes).await,
         };
         built("option chain", add, done)?;
     }
@@ -2084,12 +2085,18 @@ async fn flow(
     // Escape was sent for a dialog last tick.
     let mut escaped = false;
     let mut view = ChainView::default();
+    // A chart took a new step last tick: the next waits the steer gap alone, a steer-back the whole tick.
+    let mut stepped = false;
     loop {
+        let tick = match std::mem::take(&mut stepped) {
+            true => Duration::ZERO,
+            false => READY_TICK,
+        };
         tokio::select! {
             biased;
             Some(ask) = asks.recv(), if asked.is_none() => asked = Some(ask),
             _ = orders.recv() => {}
-            () = sleep(READY_TICK) => {}
+            () = sleep(tick) => {}
         }
         // An ask given up behind the chart's steers frees its place for the next.
         asked = asked.take().filter(|ask| !ask.closed());
@@ -2240,10 +2247,7 @@ async fn flow(
         // A chart's steer first, then its interval, then an asset insights ask, then the chain's.
         let Some((on, step)) = step else {
             let reading = stream.as_ref().and_then(|s| s.reading());
-            let due = (0..built.min(CHARTS)).find_map(|i| {
-                let (want, main) = (charts.wanted(i, reading)?, charts.main(i)?);
-                (Some(want) != intervals[i]).then(|| (i, main.to_string(), want))
-            });
+            let due = charts.due(reading, &intervals, |i| !legend::unsupported(&nodes, i));
             let mcp = locked(&shared.legend).upgrade();
             if let (Some((i, main, want)), Some(mcp), None) = (due, mcp, blocked) {
                 let page = Reload {
@@ -2303,10 +2307,16 @@ async fn flow(
             }
             Err(hidden) => Err(hidden),
         };
+        log::debug!(
+            "robinhood: chart {} {step:?} took {} ms: {steered:?}",
+            on + 1,
+            last.map_or(0, |at| at.elapsed().as_millis())
+        );
         match steered {
             Ok(true) => {
+                stepped = true;
                 if let Steer::Main(want) = &step {
-                    confirmed[on] = Some(want.clone());
+                    stepped = confirmed[on].replace(want.clone()).as_ref() != Some(want);
                 }
                 misses = (None, 0);
                 continue;
@@ -5048,8 +5058,9 @@ pub(crate) mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_asset_insights_widget_that_is_not_added_still_reaches_ready() {
-        let look =
-            legend::tests::Look::of(|_| legend::tests::chained(true, UNLINKED, "3D Mon Dec 21"));
+        let look = legend::tests::Look::of(|_| {
+            legend::tests::chained(true, UNLINKED, legend::tests::EXPIRY_IV)
+        });
         let (shared, pressed) = built_on(&[CHAIN], look).await;
         assert!(shared.ready(), "{:?}", shared.down());
         assert_eq!(

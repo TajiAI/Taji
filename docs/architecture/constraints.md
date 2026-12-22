@@ -85,6 +85,15 @@ A process plugin that signs in gets a marker (`taji-ref-<32 hex>`) for each fiel
 - **Held by.** `the_hello_never_carries_access_token`, `a_written_keyed_plugins_hello_holds_a_marker_and_no_value` and `a_written_keyed_plugins_upgrade_holding_its_marker_is_refused` in `engine/crates/taji-host/tests/process.rs`; `a_marker_toward_an_undeclared_host_sends_nothing`, `a_marker_in_a_post_off_the_rule_sends_nothing`, `without_streams_an_upgrade_holding_a_marker_sends_nothing`, `without_streams_a_message_holding_a_marker_sends_nothing` and `an_echoed_value_reaches_the_plugin_as_its_marker` in `engine/crates/taji-host/tests/relay.rs`; `sign_in_posts_is_refused` in `engine/crates/taji/src/written.rs`; `a_refused_key_is_never_sealed` in `engine/crates/taji/src/entitlements/data_key.rs`; `source_keyed` and `ts_source` in `engine/crates/taji-open/tests/headless/generative.rs`, where a stand-in vendor records every request and receives the key on the source's `GET`s alone, and `a_written_source_streams_a_keyed_http_answer` there, where a keyed `GET`'s chunked answer reaches the source as it arrives.
 - **Decision.** [0005](../decisions/0005-no-key-reaches-a-client.md).
 
+### K5. An account shows its number's last four, never the whole
+
+A venue's account number is read off its listing at link and at bind and never written down. In an error, a log line, a journal row or a problem report it is `****` and its last four, whatever the venue's own words or URL said.
+
+- **Why.** A vendor's error quotes the request that failed, so its text can hold a number you would then paste into an issue.
+- **Enforced by.** `taji_brokerage::number`: `know`, called wherever a listed number is hashed or matched, and `masked`, which `Queued` and `Masked` put on every error of a bound venue, and `CappedLog` on every line of `taji.log`.
+- **Held by.** `a_bound_arms_error_names_an_account_by_its_last_four` in `engine/crates/taji-trading/src/arms.rs`; `the_log_names_an_account_by_its_last_four` in `engine/crates/taji/src/kernel.rs`; `a_report_of_an_older_log_names_an_account_by_its_last_four` in `engine/crates/taji/src/report.rs`.
+- **Known gap.** A broker a process plugin signs in to is no venue, so Taji never learns its numbers.
+
 ## Which rules protect your orders and money?
 
 ### O1. Every order takes one path through the kernel

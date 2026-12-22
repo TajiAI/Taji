@@ -110,6 +110,8 @@ fn a_quote_row_is_its_bid_and_ask_at_the_later_side_time() {
             Book {
                 bid: Some(d("190.1")),
                 ask: Some(d("190.12")),
+                bid_size: Some(d("200")),
+                ask_size: Some(d("300")),
                 at_ms: Some(1_800_000_001_000),
             }
         ))
@@ -122,6 +124,8 @@ fn a_quote_row_is_its_bid_and_ask_at_the_later_side_time() {
             Book {
                 bid: Some(d("5.5")),
                 ask: None,
+                bid_size: None,
+                ask_size: None,
                 at_ms: None
             }
         ))

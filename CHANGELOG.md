@@ -2,7 +2,7 @@
 
 Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. Each release is a signed tag, and its GitHub release carries the same text. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-21
 
 ### Added
 
@@ -119,6 +119,10 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Fixed
 
+- On Windows a first start could open a window that never loaded until Taji was restarted: the check of the plugin sandbox waited on a pipe the window held open.
+- On macOS a plugin process started at low priority always runs there: one start in about twelve ran at normal priority, where the renice landed while its shell was starting.
+- A pane closed as the picked account changes raises no error in the window.
+- On the phone the chart's source chip no longer overlaps a layer's error marks.
 - A failed account whose retry finds its sign-in expired says "Sign in again" and is not retried again: it was retried on a timer, its reason saying when.
 - On an x64 Windows PC a plugin's process is told its processor (`PROCESSOR_ARCHITECTURE`), so `polars` imports: it ended on `unknown feature flag: 'sse3'`.
 - The kernel no longer hangs at boot on Windows where reused process ids form a parent cycle: the compiler watch walked each process's parents upward, forever, at the first compile.
@@ -157,12 +161,15 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 - A sign-in on any venue with a live record asks your device (Touch ID or Windows Hello) first: TradeStation's one sign-in lists funded and simulated accounts, so its funded accounts linked with no check.
 - A plugin that replaces its data directory with a link can no longer grant a child write access outside it: the child's spawn is refused, `500 spawn`.
-- Electron 45.8.1, its line's latest Chromium security fixes.
+- A brokerage's full account number no longer reaches `taji.log`, an account's `reason`, the journal's refusals or a problem report: a TradeStation, Interactive Brokers, Schwab, Tradovate, Alpaca or Robinhood error that named one names its last four digits.
+- Electron 45.8.2, its line's latest Chromium security fixes.
+- edgartools 6.7.0, which no longer brings in `orjson` and its four open advisories.
 
 ### Known limits
 
 - On Windows a plugin your agent writes has a Python backend and a pane without npm packages: `[process.bun]`, a `runtime = "bun"` sidecar of a process plugin and `package.json` `dependencies` are refused with a sentence saying so, since Windows' sandbox refuses Bun's reads of a read-only directory ([oven-sh/bun#48581](https://github.com/oven-sh/bun/issues/48581)).
 - If you linked Robinhood Web before, it is gone: its sign-in leaves the vault at the next unlock, and Robinhood's data comes through the Robinhood card (its MCP), its Legend window the card's Robinhood Legend switch. Taji's removal of the sign-in does not end that session at Robinhood: Robinhood's own device list does.
+- With the Legend window on, opening more than about five futures or crypto charts at once that Legend has not charted before can leave some without live bars until reopened: Taji adds one about every 5 s and each waits 30 s. Legend remembers them, so the next open is usually immediate. A pair Legend does not chart (ETC, for one) is refused after the same wait.
 - Robinhood Legend's Chrome listens for DevTools on a fixed loopback port with no authentication (a pipe would set `navigator.webdriver`, and Chrome offers no token), so another user account on the same Mac could drive the signed-in Robinhood page; Taji's own client is held to its closed method list.
 - A fresh chart's order-flow history walks Coinbase's trades five minutes at a time, one piece after another at 4 to 12 s each: the newest minutes draw first, the last hour fills in about 3 minutes and a day in about 15. A span already recorded reads in seconds. A session study over it (Cumulative delta from the session start) shows no value until its whole span has landed.
 - A written indicator reading `taji-orderflow.delta` draws on a fresh chart only once that history has filled to its first bar, about 11 minutes for BTC-USD.
@@ -397,6 +404,7 @@ _Initial release: a signed macOS installer, a signed Windows installer, and Linu
 - On Ubuntu 24.04 CI runs the workspace tests, but no installed build has been walked there, and the Windows installer has not been run on a Windows machine.
 - A source build needs six toolchains and about 10 GB, with no preflight check.
 
+[0.5.0]: https://github.com/TajiAI/Taji/releases/tag/v0.5.0
 [0.4.0]: https://github.com/TajiAI/Taji/releases/tag/v0.4.0
 [0.3.0]: https://github.com/TajiAI/Taji/releases/tag/v0.3.0
 [0.2.0]: https://github.com/TajiAI/Taji/releases/tag/v0.2.0

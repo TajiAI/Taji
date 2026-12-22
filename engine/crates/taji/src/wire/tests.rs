@@ -32633,15 +32633,17 @@ pub(crate) mod remote {
         let first = first.join().unwrap();
         let said: Value = serde_json::from_slice(&first.body).unwrap();
         assert_eq!(refused((first.status, said)), (409, json!("superseded")));
+        // Checked at once: another program may be given the port later.
+        let superseded = arm.to.lock().unwrap()[0];
+        assert!(
+            TcpStream::connect(superseded).is_err(),
+            "the superseded link's port is free"
+        );
         until("the second links", || arm.to.lock().unwrap().len() == 2);
         arm.go.as_ref().unwrap().add_permits(1);
         linked(&second.join().unwrap());
         let to = arm.to.lock().unwrap().clone();
         assert_eq!(remote_node(local)["state"], "on");
-        assert!(
-            TcpStream::connect(to[0]).is_err(),
-            "the superseded link's port is free"
-        );
         assert_eq!(
             ask(to[1], "GET", "/read/desks", None, ""),
             (404, String::new())

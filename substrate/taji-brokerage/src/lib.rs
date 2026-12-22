@@ -30,6 +30,7 @@ pub mod groups;
 #[cfg(feature = "kernel")]
 pub mod http;
 pub mod intent;
+pub mod number;
 #[cfg(feature = "schema")]
 pub(crate) mod jiff_schema {
     //! Local schema adapters matching `schemars` `jiff02` output until `schemars` supports `jiff` 1.
