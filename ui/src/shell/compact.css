@@ -25,6 +25,9 @@
 /* the price sits in the symbol's 44px target, under its name */
 .cf-px{display:flex;gap:8px;margin-top:-18px;padding:0 8px;font-size:var(--fs-body);color:var(--ink);pointer-events:none}
 .cf-px [data-sign="up"]{color:var(--up)} .cf-px [data-sign="down"]{color:var(--down)}
+/* the mark takes the room the figures leave: its provider's name cut, how late kept */
+.cf-px{min-width:0} .cf-px>*{flex:none}
+.cf-px>.source-mark{flex:0 1 auto;flex-direction:row-reverse;justify-content:flex-end;overflow:hidden}
 .cf-age{font-family:var(--sans);color:var(--ink-2)}
 /* the link down or its last frame 15 s old (`Frame.tsx` data-stale, the window's too): the figures read off the kernel go grey, as the skeleton's */
 .frame[data-stale] :is(.cf-px *,.lg-ohlc *,.tp-pnl,.tp-pnl *,.bk-l2 *,.tk-figs dd){color:var(--ink-2)}

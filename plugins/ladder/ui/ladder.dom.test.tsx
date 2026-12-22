@@ -89,13 +89,13 @@ async function mounted() {
   };
 }
 
-test("the head marks a delayed quote with its D, named by the kernel's provider and delay; a live quote none", async () => {
+test("the head names who serves a delayed quote and how late; a live quote none", async () => {
   await mounted();
-  const head = () => document.querySelector<HTMLElement>('[data-eid="ladder.head"] [data-eid="ladder.delayed"]');
+  const head = () => document.querySelector<HTMLElement>('[data-eid="ladder.head"] [data-eid="ladder.source"]');
   await act(async () => quote("95.00"));
   expect(head()).toBeNull();
   await act(async () => delayed());
-  expect([head()?.textContent, head()?.getAttribute("aria-label")]).toEqual(["D", "Delayed data: massive is 15 min delayed"]);
+  expect([head()?.textContent, head()?.querySelector(".chip")?.getAttribute("data-tip")]).toEqual(["massiveD· Delayed 15m", "Delayed data: massive is 15 min delayed"]);
   await act(async () => live().frame({ type: "status", id: streamId("quotes"), symbol: "AAPL", provider: "massive", liveness: "live", delay_s: null }));
   expect(head()).toBeNull();
 });
@@ -142,7 +142,7 @@ test("a delayed print is no live last: its rung and the head carry the prints' D
   await act(async () => (close(97), late(), print("100.00")));
   expect(lastRow()?.dataset.price).toBe("100.00");
   expect(lastRow()?.querySelector('[data-eid="ladder.last_delayed"]')?.getAttribute("aria-label")).toMatch(/is 10 min delayed$/);
-  expect(document.querySelector('[data-eid="ladder.head"] [data-eid="ladder.delayed"]')).not.toBeNull();
+  expect(document.querySelector('[data-eid="ladder.head"] [data-eid="ladder.source"]')?.textContent).toBe("yahooD· Delayed 10m");
   await act(async () => document.querySelector<HTMLButtonElement>('[data-eid="ladder.bid"]')!.click());
   expect(posted).toEqual([]);
   expect(document.querySelector(".dm-said")?.textContent).toBe("No live last price");
@@ -150,7 +150,13 @@ test("a delayed print is no live last: its rung and the head carry the prints' D
   await act(async () => (live().frame({ type: "status", id: streamId("trades"), symbol: "AAPL", provider: "yahoo", liveness: "live", delay_s: null }), print("101.00")));
   expect(lastRow()?.dataset.price).toBe("101.00");
   expect(lastRow()?.querySelector(".chip")).toBeNull();
-  expect(document.querySelector('[data-eid="ladder.head"] [data-eid="ladder.delayed"]')).toBeNull();
+  expect(document.querySelector('[data-eid="ladder.head"] [data-eid="ladder.source"]')).toBeNull();
+});
+
+test("the head names a late book's own provider beside the late quote's", async () => {
+  await mounted();
+  await act(async () => (quote("95.00"), delayed(), live().frame({ type: "status", id: streamId("depth"), symbol: "AAPL", provider: "deep", liveness: "delayed", delay_s: 900 })));
+  expect(document.querySelector('[data-eid="ladder.source"]')?.textContent).toBe("deep and massiveD· Delayed 15m");
 });
 
 test("a stale quote is not a live last: the ladder sits on the bar's close, dims the price, and a one-click bar sends nothing", async () => {

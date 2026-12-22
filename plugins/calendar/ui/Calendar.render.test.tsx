@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, expect, setSystemTime, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
+import { setProviders } from "@taji/kit/link/forms";
 import { Refused } from "@taji/plugin";
 import { install } from "@taji/plugin/test";
 import Calendar from "./Calendar";
+import { servedBy } from "./served";
 
 // Wednesday 2026-10-14 noon in New York: the week of 2026-10-12.
 beforeAll(() => setSystemTime(new Date("2026-10-14T16:00:00Z")));
@@ -11,11 +13,12 @@ afterAll(() => setSystemTime());
 
 const event = (title: string, date: string, time_utc: number) => ({ event: title, title, country: "US", date, time_utc, actual: "1", estimate: "2", prior: "3", unit: null, decimals: null, headline: true });
 
-function shown(rows: ReturnType<typeof event>[] | null = [event("CPI", "2026-10-14", Date.parse("2026-10-14T12:30:00Z") / 1000), event("PPI", "2026-10-14", Date.parse("2026-10-14T12:45:00Z") / 1000)], zone = "America/New_York") {
+function shown(rows: ReturnType<typeof event>[] | null = [event("CPI", "2026-10-14", Date.parse("2026-10-14T12:30:00Z") / 1000), event("PPI", "2026-10-14", Date.parse("2026-10-14T12:45:00Z") / 1000)], zone = "America/New_York", providers = ["yahoo"], values?: string) {
   install();
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
   client.setQueryData(["read", "ui"], { display_tz: zone });
-  if (rows) client.setQueryData(["read", `get/economic?from=2026-10-11&to=2026-10-19&countries=US`], { rows, providers: ["yahoo"] });
+  if (rows) client.setQueryData(["read", `get/economic?from=2026-10-11&to=2026-10-19&countries=US`], { rows, providers });
+  if (values) client.setQueryData(["read", "data/coverage"], { economic: { provider: values } });
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <Calendar chart={null} />
@@ -72,6 +75,39 @@ test("the economic read starts a day early, so a zone east of New York keeps its
   expect(monday).toContain("Tokyo CPI");
 });
 
+const source = (html: string, eid = "calendar.source") => new RegExp(`data-eid="${eid}">([^<]*)<`).exec(html)?.[1];
+const NOTICE = "This product uses the FRED® API but is not endorsed or certified by the Federal Reserve Bank of St. Louis.";
+
+test("the foot names whoever served the tab, one the window has no name for by its id", () => {
+  setProviders([{ id: "one", name: "One Data" }]);
+  try {
+    expect(source(shown([], undefined, ["one", "newcomer"]))).toBe("One Data and newcomer");
+  } finally {
+    setProviders([]);
+  }
+});
+
+test("FRED's required notice shows word for word where the answer names FRED, and nowhere else", () => {
+  expect(shown([], undefined, ["yahoo", "fred"])).toContain(NOTICE);
+  expect(shown([], undefined, ["yahoo"])).not.toContain(NOTICE);
+});
+
+test("the strip offers to link the values source the kernel names, until it serves the week", () => {
+  setProviders([{ id: "values", name: "Values Bank", free: true }]);
+  try {
+    expect(shown([], undefined, ["one"], "values")).toContain("Link Values Bank (Free) for US history and point-in-time values");
+    expect(shown([], undefined, ["one", "values"], "values")).not.toContain("calendar.values");
+    expect(shown([], undefined, ["one"])).not.toContain("calendar.values");
+  } finally {
+    setProviders([]);
+  }
+});
+
+test("a joined answer's providers are each named, its text by item read", () => {
+  expect(servedBy({ provider: '{"":["one","two"]}' })).toEqual(["one", "two"]);
+  expect(servedBy({ provider: "one" })).toEqual(["one"]);
+});
+
 // Today view: Wednesday 2026-10-14 noon in New York.
 const at = (hhmm: string) => Date.parse(`2026-10-14T${hhmm}:00Z`) / 1000;
 function today(now: string, economic: Record<string, unknown>[] | Error, earnings: Record<string, unknown>[] | Error, regime?: { product: string; value: string }) {
@@ -84,7 +120,7 @@ function today(now: string, economic: Record<string, unknown>[] | Error, earning
     else client.setQueryData(["read", path], body);
   };
   answer("get/economic?from=2026-10-13&to=2026-10-15&countries=US", economic instanceof Error ? economic : { rows: economic, providers: ["yahoo"] });
-  answer("get/earnings?class=equity&from=2026-10-13&to=2026-10-15", earnings instanceof Error ? earnings : { rows: earnings });
+  answer("get/earnings?class=equity&from=2026-10-13&to=2026-10-15", earnings instanceof Error ? earnings : { rows: earnings, provider: "reports" });
   if (regime) client.setQueryData(["read", `get/${regime.product}?symbols=future%3ANQZ26`], { rows: [{ ts_utc: 1, net: "-1" }, { ts_utc: 2, net: regime.value }] });
   const html = renderToStaticMarkup(
     <QueryClientProvider client={client}>
@@ -132,6 +168,11 @@ test("today: one read refused still draws the other's tape and the countdown, an
   expect(html).toContain("The earnings calendar is not served by your linked providers");
   expect(html).not.toContain("calendar.unserved.today");
   expect(today("2026-10-14T16:00:00Z", refused, [nvda])).toContain("The economic calendar is not served by your linked providers");
+});
+
+test("today: the foot names each read's provider, a refused read's left out", () => {
+  expect(source(today("2026-10-14T16:00:00Z", [cpi], [nvda]), "calendar.tape.source")).toBe("yahoo and reports");
+  expect(source(today("2026-10-14T16:00:00Z", [cpi], refused), "calendar.tape.source")).toBe("yahoo");
 });
 
 test("today: every read refused is the whole pane unserved", () => {

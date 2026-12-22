@@ -310,7 +310,7 @@ test("a flipped stop limit posts only its side, so the kernel mirrors its limit 
   }
 });
 
-test("the ticket's side prices tip the time the vendor dated the quote, and dim on the stream's own word that it is not live; delayed, its D after the symbol says who and how late", async () => {
+test("the ticket's side prices tip the time the vendor dated the quote, and dim on the stream's own word that it is not live; delayed, the mark after the symbol says who and how late", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, staleTime: Infinity } } });
   for (const [path, answer] of Object.entries(drafted(SCHWAB, {}))) client.setQueryData(["read", path], answer);
   const host = document.body.appendChild(document.createElement("div"));
@@ -333,10 +333,10 @@ test("the ticket's side prices tip the time the vendor dated the quote, and dim 
     const clock = new Intl.DateTimeFormat("en-GB", { timeZone: DEFAULT_ZONE, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(1_790_000_042_000);
     expect(sell()?.getAttribute("data-tip")).toBe(`Quote at ${clock}`);
     expect(sell()?.hasAttribute("data-off")).toBe(false);
-    const mark = () => host.querySelector<HTMLElement>('[data-eid="tk.delayed"]');
+    const mark = () => host.querySelector<HTMLElement>('[data-eid="tk.source"]');
     expect(mark()).toBeNull();
     await act(async () => socket().frame({ type: "status", id: streamId(), symbol: "AAPL", provider: "massive", liveness: "delayed", delay_s: 900 }));
-    expect([mark()?.textContent, mark()?.getAttribute("data-tip"), sell()?.hasAttribute("data-off")]).toEqual(["D· Delayed 15m", "Delayed data: massive is 15 min delayed", true]);
+    expect([mark()?.textContent, mark()?.querySelector(".chip")?.getAttribute("data-tip"), sell()?.hasAttribute("data-off")]).toEqual(["massiveD· Delayed 15m", "Delayed data: massive is 15 min delayed", true]);
     // In the head, the symbol's next word, where its tip is reached: not laid over the Sell and Buy halves.
     expect(mark()?.parentElement?.dataset.eid).toBe("tk.head");
     expect(mark()?.previousElementSibling?.getAttribute("data-eid")).toBe("tk.symbol");

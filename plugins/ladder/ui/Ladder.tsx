@@ -8,7 +8,7 @@ import { ListX, Lock, LockOpen, Minus, Plus, Search, X } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type RefObject, type WheelEvent } from "react";
 import { cents, hue, price, qty as qtyText, size, sum, TODAY_TIP } from "@taji/kit/book/rows";
 import { movable, order as orderOf, orderList, type Order } from "@taji/kit/book/trades";
-import { type DockProps, invalidate, keep, markNote, onFrame, read, Refused, setting, STAGE_LOADING, useBarsPick, useDayQuote, useDisplayTz, useNode, usePositions, useQuote, useStage, useTicks, useTradingSettings, type Quote } from "@taji/plugin";
+import { type DockProps, invalidate, keep, markNote, onFrame, read, Refused, setting, SourceMark, STAGE_LOADING, useBarsPick, useDayQuote, useDisplayTz, useNode, usePositions, useQuote, useStage, useTicks, useTradingSettings, type Quote } from "@taji/plugin";
 import { cancelOrder, closePosition, PLACE_BUDGET_MS, reversePosition, SymbolSearch, stageBook, useBookAccount, trade, type Post, send } from "@taji/plugin/window";
 import { fmtPrice, precision, specOf, type Spec } from "@taji/kit/chart/instrument";
 import { textOf } from "@taji/kit/state/item";
@@ -420,7 +420,6 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
           <span className="dm-lastpx num" data-eid="ladder.last" data-off={quoteOff(quote) || undefined} data-tip={quoteAt(quote, zone)}>
             {last === null ? "—" : fmt(last)}
           </span>
-          {late !== null && <DelayedChip eid="ladder.delayed" delay={late} short />}
           <span className={`dm-change num ${hue(moved?.change ?? null) ?? ""}`} data-eid="ladder.change">
             {moved?.change == null ? "—" : `${cents(moved.change, true)} (${cents(moved.pct, true)}%)`}
           </span>
@@ -429,6 +428,9 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
               1 venue · {venue}
             </span>
           )}
+        </div>
+        <div className="dm-source">
+          <SourceMark eid="ladder.source" product="depth" item={item} by={[depth.delay?.provider]} delay={late ?? depth.delay} />
         </div>
         <div className="dm-status">
           <dl className="dm-pnl">

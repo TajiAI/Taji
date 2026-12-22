@@ -37,7 +37,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { DASH, percent } from "@taji/kit/book/rows";
-import { setSymbol, setView, type DockProps, type LinkNode, act as actOn, getProduct, getRows, keep, onSettings, QUOTED, Refused, setting, useDayQuote, useDisplayTz, useNode, useProductEach, useQuotes, type DayQuote, type DetailsRow } from "@taji/plugin";
+import { setSymbol, setView, type DockProps, type LinkNode, act as actOn, getProduct, getRows, keep, onSettings, QUOTED, providerName, Refused, setting, SourceMark, TAJI, useDayQuote, useDisplayTz, useNode, useProductEach, useQuotes, type DayQuote, type DetailsRow } from "@taji/plugin";
 import { queryClient, SymbolSearch, send } from "@taji/plugin/window";
 import {
   fmtPrice,
@@ -59,6 +59,7 @@ import { classOf, symbolsWord, textOf } from "@taji/kit/state/item";
 import { refusalLine } from "@taji/kit/trade/refusal";
 import DelayedChip, { OffChip } from "@taji/kit/ui/DelayedChip";
 import { feedLines } from "@taji/kit/chart/feed";
+import { useProviders } from "@taji/kit/link/forms";
 import Act from "@taji/kit/ui/Act";
 import Logo from "@taji/kit/ui/Logo";
 import Tick from "@taji/kit/ui/Tick";
@@ -354,7 +355,7 @@ function addedDrawn(column: Added, at: number, asOf: (t: number) => string): Dra
     cell: (row) => {
       const cell = row.added[at] ?? null;
       const refused = cell ? null : (row.added_refused?.[at] ?? null);
-      const stamps = cell ? [cell.provider ? `From ${cell.provider}` : "Computed by Taji", `Known at ${asOf(cell.at_utc)}`] : [refused];
+      const stamps = cell ? [cell.provider && cell.provider !== TAJI ? `From ${providerName(cell.provider)}` : "Worked out by Taji", `Known at ${asOf(cell.at_utc)}`] : [refused];
       const tip = [label, table, ...stamps].filter(Boolean).join("\n");
       return refused ? { text: "Unavailable", hue: "refused", tip } : { text: cell ? ADDED.format(cell.value) : "", tip };
     },
@@ -1543,6 +1544,7 @@ export default function Watchlist({
           )}
         </div>
       </div>
+      <Foot product={hot ? "screener" : "quotes"} by={hot ? [hotList && hotRead.data?.provider] : list.rows.map((row) => (isSection(row) ? null : row.source))} />
       <Menu.Root
         open={menu !== null}
         onOpenChange={(open) => !open && setMenu(null)}
@@ -1629,6 +1631,18 @@ export default function Watchlist({
           onClose={() => setOpening(false)}
         />
       )}
+    </div>
+  );
+}
+
+/** Under the list, each provider `by` names; its names whole in a tip where the pane cuts them. */
+function Foot({ product, by }: { product: string; by: (string | null | undefined)[] }) {
+  useProviders();
+  const names = [...new Set(by.flatMap((one) => (one ? [providerName(one)] : [])))];
+  if (names.length === 0) return null;
+  return (
+    <div className="wl-foot" data-eid="watchlist.foot" data-tip={names.join(", ")} data-tip-cut>
+      <SourceMark eid="watchlist.source" product={product} by={by} />
     </div>
   );
 }
@@ -1787,6 +1801,7 @@ const SymbolRow = memo(function SymbolRow({
   columns: Drawn[];
   acts: RowActs;
 }) {
+  useProviders();
   const day = useDayQuote(live && QUOTED.has(plain.class) ? plain.symbol : null);
   const row = useMemo(() => (live ? withDay(plain, day) : plain), [plain, live, day]);
   const chip =
@@ -1795,7 +1810,7 @@ const SymbolRow = memo(function SymbolRow({
     ) : row.delayed ? (
       <DelayedChip eid="watchlist.delayed" delay={row.delay} short />
     ) : (
-      row.source && <i className="wl-live" data-tip={`Live from ${row.source}`} role="img" aria-label={`Live from ${row.source}`} />
+      row.source && <i className="wl-live" data-tip={`Live from ${providerName(row.source)}`} role="img" aria-label={`Live from ${providerName(row.source)}`} />
     );
   if (compact) {
     const last = figure("last").cell(row);

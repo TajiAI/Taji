@@ -62,11 +62,13 @@
 .cal-status::first-letter{text-transform:uppercase}
 .cal-soon{padding:0 6px;border-radius:var(--r-pill);background:var(--down);color:var(--ink-on-mark);line-height:20px}
 .cal-coming{font-weight:600;color:var(--down)}
-.cal-fred-logo{flex:none;height:14px;opacity:.45}
-.cal-fredbar{flex:none;display:flex;align-items:center;gap:var(--sp-8);margin:0 20px var(--sp-8);padding:var(--sp-8) var(--sp-12);border-radius:var(--r-field);background:var(--surface-2);font-size:var(--fs-table-3);color:var(--ink-2)}
-.cal-fredbar-text{flex:1;min-width:0}
+.cal-values-logo{flex:none;height:14px;opacity:.45}
+.cal-values{flex:none;display:flex;align-items:center;gap:var(--sp-8);margin:0 20px var(--sp-8);padding:var(--sp-8) var(--sp-12);border-radius:var(--r-field);background:var(--surface-2);font-size:var(--fs-table-3);color:var(--ink-2)}
+.cal-values-text{flex:1;min-width:0}
 .cal-foot{margin:0;padding:var(--sp-16) 14px;font-size:var(--fs-table-3);line-height:var(--lh-dense);color:var(--ink-2)}
 .cal-foot a{color:inherit;text-decoration:underline}
+.cal-source{flex:none;display:flex;overflow:hidden;padding:0 20px var(--sp-12)}
+.cal-source:empty{display:none}
 
 /* the settings menu */
 .cal-menu{width:260px}

@@ -1,9 +1,10 @@
 // The calendar's today view (`CalendarProps` `view: "today"`): a countdown to the New York day's next US release, the
 // day's released headline rows and the named symbols' earnings newest first, and the regime a served column's sign states.
 import { useMemo } from "react";
-import { Unserved, unservedWords, useDisplayTz, useProduct, useRows, type Product } from "@taji/plugin";
+import { SourceMark, Unserved, unservedWords, useDisplayTz, useProduct, useRows, type Product } from "@taji/plugin";
 import { useNow } from "@taji/kit/state/time";
 import { addDays, earningsOf, economicOf, economicText, nextRelease, stampIn, type Economic } from "@taji/kit/calendar/rows";
+import { servedBy } from "./served";
 import "./calendar.css";
 
 export type CalendarProps = {
@@ -105,6 +106,7 @@ export default function Today({ symbols = [], title, regime }: CalendarProps) {
         </>
       )}
       {regime && <Regime regime={regime} />}
+      <SourceMark eid="calendar.tape.source" product="economic" by={[economicRead, earningsRead].flatMap((read) => (read.error ? [] : servedBy(read.data)))} />
     </section>
   );
 }

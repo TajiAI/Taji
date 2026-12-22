@@ -39,9 +39,11 @@
 .ticket .tk-body{overflow:auto}
 .tk-head{flex:none;display:flex;align-items:center;gap:var(--sp-8);height:48px;padding:0 var(--sp-12) 0 var(--sp-16)}
 .tk-sym{flex:1;min-width:0;font-size:var(--fs-ui);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* a delayed quote's mark is the symbol's next word, the head's acts kept right */
-.tk-head:has(> .chip.delayed) .tk-sym{flex:0 1 auto}
-.tk-head > .chip.delayed{flex:none;margin-right:auto}
+/* the quote's mark is the symbol's next word, the head's acts kept right; narrow, it gives way before the symbol, its
+   provider's name cut and how late kept */
+.tk-head:has(> .source-mark) .tk-sym,.ks-head:has(> .source-mark) .ks-title{flex:0 1 auto}
+.tk-head > .source-mark,.ks-head > .source-mark{flex:0 999 auto;flex-direction:row-reverse;justify-content:flex-end;overflow:hidden;margin-right:auto}
+.tk-head > .source-mark:has(.chip),.ks-head > .source-mark:has(.chip){min-width:96px}
 .tk-ic{flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:var(--r-control);color:var(--ink)}
 .tk-ic:hover{background:var(--surface-2)}
 .tk-body{display:flex;flex-direction:column;gap:var(--sp-12);padding:var(--sp-8) var(--sp-16) 0}

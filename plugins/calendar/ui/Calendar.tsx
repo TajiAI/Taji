@@ -1,16 +1,18 @@
 // The Calendar pane: the week's day strip, the Economic, Earnings, Dividends and IPO tabs, each a day-grouped list. A row with a symbol sets
 // the focused chart's. Each tab reads its kernel product (`rows.ts`): Earnings and IPO the market's week, Dividends the
 // focused symbol's dividends beside the market's splits; a refused read shows the empty state (`Unserved.tsx`).
-// Economic is Yahoo's calendar, US or every country; without a FRED key a strip offers FRED's US history and values.
+// Economic is US or every country; while the values source the kernel names (`data/coverage`) serves none of it, a strip
+// offers to link it. The foot names whoever served the tab.
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { Tabs } from "@base-ui/react/tabs";
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock, List, Moon, Settings, Sun } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { setSymbol, Unserved, useDisplayTz, useNode, useRows } from "@taji/plugin";
+import { setSymbol, SourceMark, Unserved, useDisplayTz, useNode, useRows } from "@taji/plugin";
 import { compact } from "@taji/kit/desk/figures";
 import { rowAct } from "@taji/kit/shell/keys";
 import { useMarks } from "@taji/kit/book/AccountFace";
+import { named, provider, useProviders } from "@taji/kit/link/forms";
 import { openLink, send } from "@taji/plugin/window";
 import { Button } from "@taji/kit/liquikit/button";
 import { classOf, symbolsWord } from "@taji/kit/state/item";
@@ -31,6 +33,7 @@ import { RowSwitch } from "@taji/kit/ui/bar";
 import IconAct from "@taji/kit/ui/IconAct";
 import { Big } from "@taji/kit/ui/Big";
 import Act from "@taji/kit/ui/Act";
+import { servedBy } from "./served";
 import Today, { type CalendarProps } from "./Today";
 
 const TABS: [Tab, string][] = [
@@ -72,7 +75,20 @@ function Surprise({ pct }: { pct: number | null }) {
   return <span className={pct > 0 ? "up" : pct < 0 ? "down" : undefined}>{`${pct > 0 ? "+" : ""}${pct.toFixed(2)}%`}</span>;
 }
 
-const FredLogo = () => <img className="cal-fred-logo" src={useMarks()("fred")?.src} alt="" />;
+/** The strip that links `source`, the provider of history and values. */
+function LinkValues({ source }: { source: string }) {
+  useProviders();
+  const mark = useMarks()(source);
+  return (
+    <div className="cal-values" data-eid="calendar.values">
+      {mark && <img className="cal-values-logo" src={mark.src} alt="" />}
+      <span className="cal-values-text">{`Link ${named(source)}${provider(source)?.free ? " (Free)" : ""} for US history and point-in-time values`}</span>
+      <Act variant="safe" onClick={() => openLink(source)}>
+        Link {named(source)}
+      </Act>
+    </div>
+  );
+}
 const COUNTRIES = [
   { value: "us", label: "US" },
   { value: "all", label: "All countries" },
@@ -164,7 +180,9 @@ function Week({ chart }: { chart: string | null }) {
   const timeOf = (row: Economic) => (row.timeUtc === null ? null : stampIn(row.timeUtc * 1000, zone));
   const economic = inWeek(economicRead.pending ? [] : (economicOf(economicRead.data)?.map((row) => ({ ...row, date: timeOf(row)?.slice(0, 10) ?? row.date })) ?? null), monday);
   const providers = economicRead.data?.providers ?? [];
-  const keyless = economicRead.data !== undefined && economicRead.data !== null && !providers.includes("fred");
+  const values = useNode(economicRead.data ? "data/coverage" : null, (one) => one.economic?.provider).data;
+  const reads = { economic: [economicRead], earnings: [earningsRead], dividends: [dividendsRead, splitsRead], ipo: [iposRead] }[tab];
+  const by = reads.some((one) => one.error) ? [] : reads.flatMap((one) => servedBy(one.data));
   const next = nextRelease(economic, now);
 
   const go = (date: string) => {
@@ -432,15 +450,7 @@ function Week({ chart }: { chart: string | null }) {
           </span>
         )}
       </div>
-      {tab === "economic" && keyless && !economicRead.error && (
-        <div className="cal-fredbar" data-eid="calendar.fred">
-          <FredLogo />
-          <span className="cal-fredbar-text">Link FRED (Free) for US history and point-in-time values</span>
-          <Act variant="safe" onClick={() => openLink("fred")}>
-            Link FRED
-          </Act>
-        </div>
-      )}
+      {tab === "economic" && values !== undefined && !providers.includes(values) && !economicRead.error && <LinkValues source={values} />}
       <div className="cal-list" ref={region} data-tab={tab} {...scrolls}>
         <div className="cal-sheet" key={`${tab} ${monday} ${loading}`} ref={toDay}>
           {tab === "economic" ? (
@@ -449,17 +459,15 @@ function Week({ chart }: { chart: string | null }) {
             ) : (
               <>
                 {grouped(economicView, economic)}
-                <p className="cal-foot">
-                  {providers.includes("yahoo") && "Calendar: Yahoo Finance. "}
-                  {providers.includes("fred") && (
-                    <>
-                      US headline values: FRED®. This product uses the FRED® API but is not endorsed or certified by the Federal Reserve Bank of St. Louis.{" "}
-                      <a href="https://fred.stlouisfed.org/docs/api/terms_of_use.html" target="_blank" rel="noreferrer">
-                        Terms of Use
-                      </a>
-                    </>
-                  )}
-                </p>
+                {/* The one id written here: the wire states no provider's required notice. */}
+                {providers.includes("fred") && (
+                  <p className="cal-foot">
+                    US headline values: FRED®. This product uses the FRED® API but is not endorsed or certified by the Federal Reserve Bank of St. Louis.{" "}
+                    <a href="https://fred.stlouisfed.org/docs/api/terms_of_use.html" target="_blank" rel="noreferrer">
+                      Terms of Use
+                    </a>
+                  </p>
+                )}
               </>
             )
           ) : tab === "earnings" && !earningsRead.error ? (
@@ -472,6 +480,9 @@ function Week({ chart }: { chart: string | null }) {
             <Unserved {...UNREAD[tab]} error={tab === "earnings" ? earningsRead.error : tab === "dividends" ? (dividendsRead.error ?? splitsRead.error) : iposRead.error} eid={`calendar.unserved.${tab}`} />
           )}
         </div>
+      </div>
+      <div className="cal-source">
+        <SourceMark eid="calendar.source" product={tab === "economic" ? tab : UNREAD[tab].product} item={tab === "dividends" ? asked : null} by={by} />
       </div>
     </section>
   );

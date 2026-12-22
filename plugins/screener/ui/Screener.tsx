@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { act, keepPane, keepPaneOwn, onSettings, paneSetting, setSymbol, invalidate, Unserved, useNode, useRows } from "@taji/plugin";
+import { act, keepPane, keepPaneOwn, onSettings, paneSetting, setSymbol, SourceMark, invalidate, Unserved, useNode, useRows } from "@taji/plugin";
 import { Check, Section, SettingsShell } from "@taji/kit/chart/Sheet";
 import { rowAct } from "@taji/kit/shell/keys";
 import { Button } from "@taji/kit/liquikit/button";
@@ -388,6 +388,7 @@ export default function Screener({ chart, place = "" }: { chart: string | null; 
       <Said className="said-unseen" said={sortSaid} />
       <Card className="scr-card">
         <div className="scr-head">
+          <SourceMark eid="screener.source" product="screener" by={read.error ? [] : [read.data?.provider]} />
           <span className="scr-fill" />
           <SettingsDialog settings={settings} onChange={setSettings} />
         </div>

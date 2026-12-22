@@ -8,7 +8,7 @@ import { Toolbar } from "@base-ui/react/toolbar";
 import { ChartCandlestick, ChevronRight, List, Lock, Menu as MenuGlyph, MessageSquare, Plus, Shrink } from "lucide-react";
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { invalidate, switchDesk, useDayQuote, useDisplayTz, useNode, type LinkNode, type ToolbarProps, type View } from "@taji/plugin";
+import { invalidate, SourceMark, switchDesk, useDayQuote, useDisplayTz, useNode, type LinkNode, type ToolbarProps, type View } from "@taji/plugin";
 import { panes } from "@taji/plugin/host";
 import { Reloadable } from "../failed";
 import { refuse, Slot, unlockAgain } from "@taji/plugin/window";
@@ -18,7 +18,6 @@ import { textOf } from "@taji/kit/state/item";
 import { priceOf } from "@taji/kit/state/quote";
 import { clockIn, useNow } from "@taji/kit/state/time";
 import { words } from "@taji/kit/trade/refusal";
-import DelayedChip from "@taji/kit/ui/DelayedChip";
 import { MenuPop } from "@taji/kit/ui/Pop";
 import { Updown } from "@taji/kit/ui/Select";
 import { LINK, useLink } from "@taji/kit/state/link";
@@ -66,7 +65,7 @@ export const holdsScreen = (deskShown: boolean, node: LayoutNode | undefined, fr
 /** The front chart's symbol. */
 const useSymbol = (chart: string | null) => useNode<{ symbol?: string | null }>(chart && `${chart}/view`).data?.symbol ?? null;
 
-/** The symbol's price beside its day's change (`priceOf`), and its D where the kernel says it is delayed; while the link is
+/** The symbol's price beside its day's change (`priceOf`), and whose it is and how late where the kernel says it is delayed; while the link is
  *  down, the figures stale or its feed lapsed, the last and the time it was seen. */
 function Last({ symbol }: { symbol: string | null }) {
   const day = useDayQuote(symbol);
@@ -78,8 +77,8 @@ function Last({ symbol }: { symbol: string | null }) {
   return (
     <span className="cf-px num">
       <span>{old ? day.last : priceOf(day)}</span>
-      {day.delayed && <DelayedChip eid="ph.header.delayed" delay={day.delay} short />}
       {old ? at && <span className="cf-age">as of {at}</span> : day.change_pct !== null && <span data-sign={day.change_pct.startsWith("-") ? "down" : "up"}>{percent(Number(day.change_pct))}</span>}
+      <SourceMark eid="ph.header.source" product="quotes" item={symbol} by={[]} delay={day.delayed ? (day.delay ?? { provider: null, delay_s: null }) : null} />
     </span>
   );
 }
