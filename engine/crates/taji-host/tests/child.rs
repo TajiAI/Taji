@@ -26,6 +26,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use taji_host::{Asks, Ceiling, Gate, Hosted, Kind, Process, Told};
 use taji_plugin::Manifest;
+use taji_types::clock;
 use taji_types::testing::until_async;
 
 #[path = "common/alive.rs"]
@@ -354,9 +355,18 @@ fn write(files: &[String]) -> ! {
 #[cfg(unix)]
 fn serve() -> ! {
     let listener = std::os::unix::net::UnixListener::bind("s").unwrap();
-    let (mut stream, _) = listener.accept().unwrap();
-    stream.write_all(b"hello").unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    hello(stream);
     std::process::exit(0)
+}
+
+/// `hello`, then held until its reader has it and closes: the relay checks who
+/// answered (`child/mirror.rs`), and a process gone by then is refused.
+#[cfg(unix)]
+fn hello(mut stream: std::os::unix::net::UnixStream) {
+    let _ = stream.write_all(b"hello");
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let _ = std::io::copy(&mut stream, &mut std::io::sink());
 }
 
 /// A socket `s` bound in its working directory by a grandchild, which hands
@@ -380,8 +390,8 @@ fn fork_serve(relisten: bool) -> ! {
             let go = made_go();
             std::fs::write("held", "").unwrap();
             go();
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.write_all(b"hello");
+            let (stream, _) = listener.accept().unwrap();
+            hello(stream);
         }
         std::process::exit(0);
     }
@@ -1373,6 +1383,8 @@ fn a_child_is_handed_no_token_and_no_state_path() {
                 *name != "SHELL" || cfg!(target_os = "linux") || env[*name] != json!("/bin/sh")
             })
             .filter(|name| *name != "__CF_USER_TEXT_ENCODING" || !cfg!(target_os = "macos"))
+            // A debug kernel hands its clock on.
+            .filter(|name| *name != "TAJI_CLOCK" || env[*name] != json!(clock::start()))
             .collect();
         names.sort_unstable();
         assert_eq!(

@@ -38,12 +38,7 @@ const ACCOUNT: &str = "ACCT-DECL";
 const SOURCE: &str = "seat:alpha";
 
 fn halt_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ownership_decl_{tag}_{}",
-        taji_brokerage::ids::mint("test")
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
+    tempfile::tempdir().unwrap().keep()
 }
 
 fn bindings() -> AccountBindings {

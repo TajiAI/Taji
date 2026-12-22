@@ -1557,10 +1557,7 @@ mod tests {
 
     /// An empty halt directory of this test's own.
     fn fresh(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "stadium_halt_{tag}_{}",
-            taji_brokerage::ids::mint("test")
-        ));
+        let dir = tempfile::tempdir().unwrap().keep();
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

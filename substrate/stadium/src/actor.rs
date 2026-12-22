@@ -2978,10 +2978,7 @@ mod intent_before_wire_unit {
         let broker = Arc::new(AssertCommittedBroker {
             inner: SimBroker::new(),
         });
-        let halt_dir = std::env::temp_dir().join(format!(
-            "stadium_actor_intent_before_wire_halt_{}",
-            taji_brokerage::ids::mint("test")
-        ));
+        let halt_dir = tempfile::tempdir().unwrap().keep();
         let halt = Arc::new(HaltController::new(
             journal.clone(),
             halt_dir.clone(),
@@ -3133,10 +3130,7 @@ mod attribution_contradiction_halt {
         journal.append_money(&seed).await.unwrap();
 
         let ops: Arc<dyn ExecutionOps> = Arc::new(SimBroker::new());
-        let halt_dir = std::env::temp_dir().join(format!(
-            "stadium_actor_attrib_halt_{}",
-            taji_brokerage::ids::mint("test")
-        ));
+        let halt_dir = tempfile::tempdir().unwrap().keep();
         let halt = Arc::new(HaltController::new(
             journal.clone(),
             halt_dir.clone(),
@@ -3359,10 +3353,7 @@ mod actor_task_died_supervisor {
         let ops: Arc<dyn ExecutionOps> = Arc::new(PanicOnPlaceOrderBroker {
             inner: SimBroker::new(),
         });
-        let halt_dir = std::env::temp_dir().join(format!(
-            "stadium_actor_task_died_halt_{}",
-            taji_brokerage::ids::mint("test")
-        ));
+        let halt_dir = tempfile::tempdir().unwrap().keep();
         let halt = Arc::new(HaltController::new(
             journal.clone(),
             halt_dir.clone(),
@@ -3423,10 +3414,7 @@ mod actor_task_died_supervisor {
     #[tokio::test]
     async fn a_dead_task_never_sent_only_an_order_it_never_had() {
         let journal = Arc::new(MemJournal::new());
-        let halt_dir = std::env::temp_dir().join(format!(
-            "stadium_dead_task_order_{}",
-            taji_brokerage::ids::mint("test")
-        ));
+        let halt_dir = tempfile::tempdir().unwrap().keep();
         let halt = Arc::new(HaltController::new(
             journal.clone(),
             halt_dir.clone(),
@@ -3481,10 +3469,7 @@ mod actor_task_died_supervisor {
     async fn supervisor_does_not_fire_on_clean_actor_shutdown() {
         let journal = Arc::new(MemJournal::new());
         let ops: Arc<dyn ExecutionOps> = Arc::new(SimBroker::new());
-        let halt_dir = std::env::temp_dir().join(format!(
-            "stadium_actor_task_died_clean_shutdown_{}",
-            taji_brokerage::ids::mint("test")
-        ));
+        let halt_dir = tempfile::tempdir().unwrap().keep();
         let halt = Arc::new(HaltController::new(
             journal.clone(),
             halt_dir.clone(),
@@ -3654,14 +3639,8 @@ mod halt_checks {
             .unwrap();
     }
 
-    fn temp_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "stadium_halt_checks_{tag}_{}_{}",
-            std::process::id(),
-            taji_brokerage::ids::mint("test").simple()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    fn temp_dir() -> std::path::PathBuf {
+        tempfile::tempdir().unwrap().keep()
     }
 
     /// Every scope a finding on `A` latches holds the seat alone: the human and the agent are
@@ -3671,7 +3650,7 @@ mod halt_checks {
         let sources = crate::boot::AccountSources::from_pairs(
             ["human", "agent:taji-agent", ALPHA].map(|s| (ACCOUNT.to_string(), s.to_string())),
         );
-        let dir = temp_dir("account");
+        let dir = temp_dir();
         let journal = Arc::new(MemJournal::new());
         let halt = Arc::new(HaltController::new(
             journal.clone(),
@@ -3722,7 +3701,7 @@ mod halt_checks {
     /// committed-but-never-POSTed intent that check has always left.
     #[tokio::test]
     async fn a_halt_latching_before_dispatch_rejects_there() {
-        let dir = temp_dir("predispatch");
+        let dir = temp_dir();
         let journal = Arc::new(MemJournal::new());
         let halt = Arc::new(HaltController::new(
             journal.clone(),
@@ -3789,7 +3768,7 @@ mod halt_checks {
     #[tokio::test]
     async fn a_hold_latched_after_admission_refuses_before_dispatch() {
         use futures_util::FutureExt;
-        let dir = temp_dir("predispatch_hold");
+        let dir = temp_dir();
         let journal = Arc::new(MemJournal::new());
         let halt = Arc::new(HaltController::new(
             journal.clone(),
@@ -3949,10 +3928,7 @@ mod halt_checks {
     async fn answers_past_a_full_disk() {
         let unlogged = Arc::new(AtomicUsize::new(0));
         let _logger = tracing::subscriber::set_default(Stderr(unlogged.clone()));
-        let dir = std::env::temp_dir().join(format!(
-            "stadium_full_disk_{}",
-            taji_brokerage::ids::mint("test")
-        ));
+        let dir = tempfile::tempdir().unwrap().keep();
         let journal = Arc::new(FullDisk {
             inner: MemJournal::new(),
             full: AtomicBool::new(true),
@@ -4171,11 +4147,7 @@ mod instrument_pending {
         journal: &Arc<MemJournal>,
         ops: Arc<dyn ExecutionOps>,
     ) -> (StadiumHandle, Arc<HaltController<MemJournal>>) {
-        let dir = std::env::temp_dir().join(format!(
-            "stadium_instrument_pending_{}_{}",
-            std::process::id(),
-            taji_brokerage::ids::mint("test").simple()
-        ));
+        let dir = tempfile::tempdir().unwrap().keep();
         let halt = Arc::new(HaltController::new(journal.clone(), dir, Clock::Wall));
         let handle = AccountActor::spawn(
             ACCOUNT,
@@ -5060,11 +5032,7 @@ mod batch_command {
         max_per_minute: u32,
         clock: Clock,
     ) -> (StadiumHandle, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!(
-            "stadium_batch_{}_{}",
-            std::process::id(),
-            taji_brokerage::ids::mint("test").simple()
-        ));
+        let dir = tempfile::tempdir().unwrap().keep();
         let halt = Arc::new(HaltController::new(
             journal.clone(),
             dir.clone(),
@@ -5164,10 +5132,7 @@ mod batch_command {
             .map(|k| NewEvent::new(ACCOUNT, Clock::Wall.now(), k))
             .collect();
         journal.append_money(&rows).await.unwrap();
-        let dir = std::env::temp_dir().join(format!(
-            "stadium_filled_entry_{}",
-            taji_brokerage::ids::mint("test").simple()
-        ));
+        let dir = tempfile::tempdir().unwrap().keep();
         let halt = Arc::new(HaltController::new(journal.clone(), dir, Clock::Wall));
         let handle = AccountActor::spawn(
             ACCOUNT,
@@ -5439,10 +5404,7 @@ mod batch_command {
         let broker = ParkingBroker::new();
         let halt = Arc::new(HaltController::new(
             journal.clone(),
-            std::env::temp_dir().join(format!(
-                "stadium_batch_halt_{}",
-                taji_brokerage::ids::mint("test")
-            )),
+            tempfile::tempdir().unwrap().keep(),
             Clock::Wall,
         ));
         let handle = AccountActor::spawn(
@@ -5800,10 +5762,7 @@ mod batch_command {
             ])
             .await
             .unwrap();
-        let dir = std::env::temp_dir().join(format!(
-            "stadium_working_order_{}",
-            taji_brokerage::ids::mint("test").simple()
-        ));
+        let dir = tempfile::tempdir().unwrap().keep();
         let halt = Arc::new(HaltController::new(journal.clone(), dir, Clock::Wall));
         let handle = AccountActor::spawn(
             ACCOUNT,
@@ -5886,10 +5845,7 @@ mod batch_command {
     fn queued_on(slot: Arc<WriteSlot>) -> (Arc<MemJournal>, Arc<ParkingBroker>, StadiumHandle) {
         let journal = Arc::new(MemJournal::new());
         let broker = ParkingBroker::new();
-        let dir = std::env::temp_dir().join(format!(
-            "stadium_queued_{}",
-            taji_brokerage::ids::mint("test").simple()
-        ));
+        let dir = tempfile::tempdir().unwrap().keep();
         let halt = Arc::new(HaltController::new(journal.clone(), dir, Clock::Wall));
         let handle = AccountActor::spawn(
             ACCOUNT,

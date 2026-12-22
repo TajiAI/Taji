@@ -44,12 +44,7 @@ const SOURCE_A: &str = "seat:alpha";
 const SOURCE_B: &str = "seat:beta";
 
 fn halt_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "boot_halt_scope_{tag}_{}",
-        taji_brokerage::ids::mint("test")
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
+    tempfile::tempdir().unwrap().keep()
 }
 
 /// One boot over `journal`; returns `account`'s label.

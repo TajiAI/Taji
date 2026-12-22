@@ -72,10 +72,7 @@ fn gate_cfg() -> GateConfig {
 /// A fresh halt-plane directory per test: the controller writes its latch history there and the
 /// tests read the latches back through the controller, so the path only has to be unshared.
 fn halt_dir(tag: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!(
-        "co_tenancy_{tag}_{}",
-        taji_brokerage::ids::mint("test")
-    ))
+    tempfile::tempdir().unwrap().keep()
 }
 
 fn equity_intent(seat: &str, symbol: &str, side: Side, qty: i64) -> OrderIntent {

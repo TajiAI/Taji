@@ -129,10 +129,7 @@ fn gate_cfg() -> GateConfig {
 /// journal the actor writes to. `AccountActor::spawn` requires
 /// this on every call site.
 fn test_halt(journal: Arc<MemJournal>) -> Arc<HaltController<MemJournal>> {
-    let dir = std::env::temp_dir().join(format!(
-        "stadium_actor_e2e_halt_{}",
-        taji_brokerage::ids::mint("test")
-    ));
+    let dir = tempfile::tempdir().unwrap().keep();
     Arc::new(HaltController::new(journal, dir, Clock::Wall))
 }
 
@@ -1140,10 +1137,7 @@ async fn retention_then_reconcile_adopts(fail: PlaceFail) {
         orders: vec![live_order],
     });
     let ops: Arc<dyn ExecutionOps> = broker.clone();
-    let dir = std::env::temp_dir().join(format!(
-        "stadium_m5d_fc_retain_{}",
-        taji_brokerage::ids::mint("test")
-    ));
+    let dir = tempfile::tempdir().unwrap().keep();
     let halt = Arc::new(HaltController::new(journal.clone(), dir, clock.clone()));
     // No pass loop: the test runs the one pass itself, after the retention check.
     let handle = AccountActor::spawn(
@@ -1282,10 +1276,7 @@ async fn place_rejected_error_journals_terminal_no_halt_no_retention() {
         orders: vec![live_order_matching_terminated_intent],
     });
     let ops: Arc<dyn ExecutionOps> = broker.clone();
-    let dir = std::env::temp_dir().join(format!(
-        "stadium_m5d_fc_reject_{}",
-        taji_brokerage::ids::mint("test")
-    ));
+    let dir = tempfile::tempdir().unwrap().keep();
     let halt = Arc::new(HaltController::new(journal.clone(), dir, clock.clone()));
     let handle = support::spawn_with_passes(
         account,
@@ -1387,10 +1378,7 @@ async fn place_not_sent_is_rejected_never_ambiguous() {
         fail: PlaceFail::NotSent,
         orders: vec![],
     });
-    let dir = std::env::temp_dir().join(format!(
-        "stadium_not_sent_{}",
-        taji_brokerage::ids::mint("test")
-    ));
+    let dir = tempfile::tempdir().unwrap().keep();
     let halt = Arc::new(HaltController::new(journal.clone(), dir, clock.clone()));
     let handle = support::spawn_with_passes(
         account,
@@ -4783,10 +4771,7 @@ async fn restored_halt(
     journal: Arc<MemJournal>,
     scope: HaltScope,
 ) -> Arc<HaltController<MemJournal>> {
-    let dir = std::env::temp_dir().join(format!(
-        "stadium_actor_e2e_halt_{}",
-        taji_brokerage::ids::mint("test")
-    ));
+    let dir = tempfile::tempdir().unwrap().keep();
     HaltController::new(Arc::new(MemJournal::new()), dir.clone(), Clock::Wall)
         .halt(scope, HaltTaxonomy::JournalUnavailable, "stop it")
         .await;
