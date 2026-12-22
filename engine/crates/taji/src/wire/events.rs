@@ -61,6 +61,10 @@ pub struct Event {
     /// The ACP `toolCallId` of the tool call that made the act, on an `acted` event with `agent`:
     /// the one open call of that chat whose input is the act's route and body, else `null`.
     pub call: Option<String>,
+    /// The id of the request the act is part of, on an `acted` event with `agent`: the one its chat was
+    /// answering as the act arrived, else its last, as that question's `prompt` frame names it; `null`
+    /// for a chat asked nothing since Taji started.
+    pub request: Option<uuid::Uuid>,
     /// The node the act answered, on an `acted` event; the plugin's node, on a `plugin` event.
     pub node: Option<String>,
     /// Where to undo the act, on an `acted` event whose answer's `seq` is a `desk/<id>/undo` frame's.
@@ -680,7 +684,7 @@ impl Events {
 
     /// An agent's desk write that answered 2xx ([`acts`]): an `acted` row titled
     /// by [`act_title`], `agent` the chat [`crate::agent::Agent::tagged`] named,
-    /// `call` its tool call [`crate::agent::Agent::call_of`] named, `client` the outside client, `node` the answer's, `undo` `{desk, seq}` when
+    /// `call` its tool call [`crate::agent::Agent::call_of`] named, `request` the chat's ([`super::Asked`]), `client` the outside client, `node` the answer's, `undo` `{desk, seq}` when
     /// the answer's `seq` is a `desk/<desk>/undo` frame's: an act that moved no
     /// undo answer offers none. A client's act on a desk frames `agent/clients/<desk>`.
     pub fn acted(
@@ -689,6 +693,7 @@ impl Events {
         answer: &Value,
         agent: Option<ChatRef>,
         call: Option<String>,
+        request: Option<uuid::Uuid>,
         client: Option<ClientRef>,
     ) {
         let mut ev = row((self.now)(), EventKind::Acted);
@@ -696,6 +701,7 @@ impl Events {
         ev.deed.who = Some("agent".into());
         ev.agent = agent;
         ev.call = call;
+        ev.request = request;
         ev.node = answer["node"].as_str().map(str::to_string);
         // A desk's id as its frames spell it, whichever spelling the target used.
         let written = (target.strip_prefix("desk/"))
@@ -805,6 +811,7 @@ fn row(at_utc: i64, kind: EventKind) -> Event {
         venue: None,
         agent: None,
         call: None,
+        request: None,
         node: None,
         undo: None,
         desk: None,
@@ -1667,6 +1674,7 @@ mod tests {
             Some(chat.clone()),
             None,
             None,
+            None,
         );
         rig.events.acted(
             "desk/d1/chart/2/set_visible_range",
@@ -1674,9 +1682,10 @@ mod tests {
             Some(chat.clone()),
             None,
             None,
+            None,
         );
         rig.events
-            .acted("desk/d1/watches/add", &json!({}), None, None, None);
+            .acted("desk/d1/watches/add", &json!({}), None, None, None, None);
         let rows = rig.rows();
         assert_eq!(rows.len(), 3);
         let line = &rows[0];
@@ -1720,6 +1729,7 @@ mod tests {
             &json!({}),
             None,
             Some("c1".into()),
+            None,
             None,
         );
         rig.set(
@@ -1812,6 +1822,80 @@ mod tests {
                 &Value::Null,
                 &json!("desk/d1/watches")
             )
+        );
+    }
+
+    /// Over the wire: a chat's act is the request the chat was answering as the act arrived, on
+    /// `Request.asked` and on its row, though the next turn began while it was answered; a chat asked
+    /// nothing yet and an outside client name none.
+    #[test]
+    fn request_id_on_an_act_is_the_chats_as_the_act_arrived() {
+        use super::super::tests::{AGENT, TOKEN, http, wire_with};
+        use super::super::{Asked, Wire, agents::Agents};
+        const ADD: &str = "/verb/desk/d1/watches/add";
+        let [first, second] = [1, 2].map(uuid::Uuid::from_u128);
+        let served: Arc<OnceLock<Arc<Wire>>> = Arc::default();
+        let heard: Arc<Mutex<Vec<Option<Asked>>>> = Arc::default();
+        let (serving, hearing) = (served.clone(), heard.clone());
+        let state = std::path::PathBuf::from("/nonexistent/taji-wire-tests");
+        let (addr, wire) = wire_with(
+            state.clone(),
+            Arc::new(Agents::boot(&state)),
+            || false,
+            move |req: Request| {
+                if req.path == ADD {
+                    hearing.lock().unwrap().push(req.asked);
+                    // The chat's next turn starts while this act is answered.
+                    if let Some(wire) = serving.get() {
+                        wire.agent.answering_request("c1", second);
+                    }
+                }
+                Reply::json(200, &json!({ "node": "desk/d1/watches" }))
+            },
+            Stamper::booted(),
+            Default::default(),
+            Arc::default(),
+        );
+        wire.agent.hold_tagged("t1", "c1");
+        let add = |headers: &str| {
+            let (status, body) = http(
+                addr,
+                &format!(
+                    "POST {ADD} HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {AGENT}\r\n{headers}Content-Length: 2\r\n\r\n{{}}"
+                ),
+            );
+            assert_eq!(status, 200, "{body}");
+        };
+        add("x-taji-chat: t1\r\n");
+        wire.agent.answering_request("c1", first);
+        assert!(served.set(wire.clone()).is_ok());
+        add("x-taji-chat: t1\r\n");
+        add("x-taji-chat: t1\r\n");
+        add("");
+        let asked = |request| {
+            Some(Asked {
+                session: "c1".into(),
+                request,
+            })
+        };
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [None, asked(first), asked(second), None]
+        );
+        let (status, log) = http(
+            addr,
+            &format!(
+                "GET /read/events HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\r\n"
+            ),
+        );
+        assert_eq!(status, 200, "{log}");
+        let log: Value = serde_json::from_str(&log).unwrap();
+        let requests: Vec<&Value> = (log["rows"].as_array().expect("rows").iter())
+            .map(|row| &row["request"])
+            .collect();
+        assert_eq!(
+            requests,
+            [&Value::Null, &json!(first), &json!(second), &Value::Null]
         );
     }
 

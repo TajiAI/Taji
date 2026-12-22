@@ -538,6 +538,7 @@ mod tests {
                 chat: None,
                 client: None,
                 by: None,
+                asked: None,
                 pane: None,
             };
             let reply = crate::wire::data::intercept(&request, &store, &hub, now, &|_| None)

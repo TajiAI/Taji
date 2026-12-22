@@ -796,6 +796,7 @@ mod tests {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         };
         let reply = intercept(&request, &ChainPlane, CHAIN_AT).expect("a route");
@@ -947,6 +948,7 @@ mod tests {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         };
         let reply = intercept(&request, plane, CHAIN_AT).expect("a route");

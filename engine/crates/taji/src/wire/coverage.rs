@@ -3116,6 +3116,7 @@ mod tests {
                 chat: None,
                 client: None,
                 by: None,
+                asked: None,
                 pane: None,
             };
             super::super::data::intercept(&request, &store, &plane, AT + 3_600, &|_| None)

@@ -9303,7 +9303,12 @@ impl App {
                 let setup = self.setup(desk)?;
                 Err(self.studies.start(setup, *spec))
             }
-            AppVerb::PlaybookRun { desk, run, chat } => {
+            AppVerb::PlaybookRun {
+                desk,
+                run,
+                chat,
+                asked,
+            } => {
                 let setup = self.setup(desk)?;
                 let wake = self.wake.clone();
                 let opens = crate::playbooks::Opens {
@@ -9313,10 +9318,10 @@ impl App {
                     add: Box::new(move |body| {
                         let path = format!("/verb/desk/{desk}/layout/add_pane");
                         let body = body.to_string().into_bytes();
-                        let mut asked =
+                        let mut sent =
                             crate::wire::in_process("POST", path, body, taji_plugin::Scope::Local);
-                        asked.chat = chat;
-                        let added = ask_loop(&wake, asked);
+                        (sent.chat, sent.asked) = (chat, asked);
+                        let added = ask_loop(&wake, sent);
                         let answer: serde_json::Value =
                             serde_json::from_slice(&added.settled().body).unwrap_or_default();
                         answer["pane_ids"][0]
@@ -13493,6 +13498,7 @@ pub(crate) mod app_fixture {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         }
     }
@@ -13659,6 +13665,7 @@ mod lane_tests {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         }
     }
@@ -15481,6 +15488,7 @@ mod lane_tests {
                 chat: None,
                 client: None,
                 by: None,
+                asked: None,
                 pane: None,
             };
             let reply = crate::wire::settings::intercept(
@@ -15868,6 +15876,7 @@ mod lane_tests {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         }
     }
@@ -18515,10 +18524,12 @@ schema = { type = "object" }
             None,
             None,
             None,
+            None,
         );
         events.acted(
             &format!("desk/{id}/chart/{first}/set_visible_range"),
             &panned,
+            None,
             None,
             None,
             None,
@@ -20036,6 +20047,7 @@ mod turn_timing_tests {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         };
         // A zero budget: the read is over it however fast this box is.
@@ -20074,6 +20086,7 @@ mod turn_timing_tests {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         };
         let (_, untimed) = rig.app.answer_wire_timed(&request, false);
@@ -20110,6 +20123,7 @@ mod turn_timing_tests {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         };
         let (_, untimed) = rig.app.answer_wire_timed(&request, false);
@@ -21122,6 +21136,7 @@ mod vault_derive_tests {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         }
     }

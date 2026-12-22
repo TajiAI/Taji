@@ -660,6 +660,8 @@ struct Held {
     editing: AtomicBool,
     /// The running (or last) turn is a channel's [`Agent::ask`].
     channel: AtomicBool,
+    /// The running (or last) turn's id, minted as it starts ([`Chat::run`]): what its acts are filed under.
+    request: Mutex<Option<uuid::Uuid>>,
     /// The last turn's error, its sentence, until the next turn starts.
     failed: Mutex<Option<String>>,
     /// The running turn's newest tool call in [`doing`]'s words, and when (Unix seconds).
@@ -2373,6 +2375,13 @@ impl Agent {
         self.tag(tag.to_string(), session);
     }
 
+    /// The held chat `session` answering `request`, as [`Chat::run`] leaves it.
+    #[cfg(test)]
+    pub(crate) fn answering_request(&self, session: &str, request: uuid::Uuid) {
+        let held = self.held.lock().expect("held lock");
+        *(held[session].held.request.lock()).expect("request lock") = Some(request);
+    }
+
     /// The chat whose MCP bridge sends `x-taji-chat: <tag>`, or `None` for a tag no chat opened
     /// with. A status, never a grant.
     #[must_use]
@@ -2387,6 +2396,15 @@ impl Agent {
             agent: adapter.id.to_string(),
             name: adapter.name.to_string(),
         })
+    }
+
+    /// The request chat `session` is answering, or its last once that turn has ended; `None`
+    /// before its first question since launch.
+    #[must_use]
+    pub fn request_of(&self, session: &str) -> Option<uuid::Uuid> {
+        let held = self.held.lock().expect("held lock");
+        let chat = held.get(session)?;
+        *chat.held.request.lock().expect("request lock")
     }
 
     /// The tool call of chat `session` that made a 2xx `POST /verb/<target>` with `body`, claimed so
@@ -5997,7 +6015,11 @@ impl Chat {
             .store(question.origin.is_some(), Ordering::SeqCst);
         *self.held.failed.lock().expect("failed lock") = None;
         *self.held.last.lock().expect("last lock") = None;
-        self.frames.send("prompt", &question.framed());
+        let id = uuid::Uuid::new_v4();
+        *self.held.request.lock().expect("request lock") = Some(id);
+        let mut framed = question.framed();
+        framed["request"] = json!(id);
+        self.frames.send("prompt", &framed);
         self.request(rpc, &question);
     }
 
@@ -13520,6 +13542,61 @@ esac; done"#,
         turn(&agent, &s1, "end");
         assert_eq!(prompted(&log, "session/prompt"), ["hold", "refuse me"]);
         assert_eq!(kept_of(&agent, &s1, "queue"), [json!({ "queue": [] })]);
+    }
+
+    /// A steer is the running request's, its own frame naming none; a queued message, asked so or a
+    /// refused steer, is a request of its own once its turn starts.
+    #[cfg(unix)]
+    #[test]
+    fn request_id_stays_through_a_steer_and_a_queued_message_gets_its_own() {
+        let (agent, _) = answering();
+        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
+        hold(&agent, &s1, "hold");
+        let first = agent.request_of(&s1).expect("a turn runs");
+        for (text, when) in [("also this", "now"), ("refuse me", "now"), ("one", "next")] {
+            agent.prompt(asked!({ "session": s1, "text": text, "when": when }));
+            assert_eq!(agent.request_of(&s1), Some(first), "{text}");
+        }
+        turn(&agent, &s1, "end");
+        let framed: Vec<(Value, Value)> = kept_of(&agent, &s1, "prompt")
+            .into_iter()
+            .map(|prompt| (prompt["text"].clone(), prompt["request"].clone()))
+            .collect();
+        let id = |text: &str| {
+            let (_, id) = framed.iter().find(|(one, _)| one == text).expect("framed");
+            id.clone()
+        };
+        assert_eq!(id("hold"), json!(first));
+        assert_eq!(
+            (id("also this"), id("end")),
+            (Value::Null, Value::Null),
+            "a steer's frame"
+        );
+        let last = agent.request_of(&s1).expect("a turn ran");
+        assert_eq!(id("one"), json!(last));
+        let own: HashSet<String> = ["hold", "refuse me", "one"]
+            .iter()
+            .map(|text| id(text).as_str().expect("an id").to_string())
+            .collect();
+        assert_eq!(own.len(), 3, "{framed:?}");
+    }
+
+    /// An act that lands once its turn has ended, or was stopped, is still that turn's.
+    #[cfg(unix)]
+    #[test]
+    fn request_id_of_a_late_act_is_the_last_turns() {
+        let (agent, _) = answering();
+        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
+        assert_eq!(agent.request_of(&s1), None, "nothing asked yet");
+        assert_eq!(agent.request_of("nope"), None);
+        let framed = |at: usize| kept_of(&agent, &s1, "prompt")[at]["request"].clone();
+        turn(&agent, &s1, "hi");
+        assert_eq!(json!(agent.request_of(&s1)), framed(0));
+        hold(&agent, &s1, "hold");
+        assert_eq!(agent.cancel(asked!({ "session": s1 })).status, 200);
+        idle(&agent, &s1);
+        assert_eq!(json!(agent.request_of(&s1)), framed(1));
+        assert_ne!(framed(0), framed(1));
     }
 
     /// A turn's end waits on no answer of the adapter's to a steer: one never answered holds no `done`.

@@ -812,6 +812,7 @@ pub(super) fn options_read(tail: &str) -> Value {
         chat: None,
         client: None,
         by: None,
+        asked: None,
         pane: None,
     };
     let reply =
@@ -902,6 +903,7 @@ fn get_reply(
         chat: None,
         client: None,
         by: None,
+        asked: None,
         pane: None,
     };
     let hub: std::sync::Arc<dyn taji_trading::hub::HistoryPlane> = std::sync::Arc::new(hub);
@@ -2170,6 +2172,7 @@ fn the_four_tick_products_answer_two_symbols() {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         };
         let store = Store::new(cache.path().to_path_buf());

@@ -634,6 +634,7 @@ mod tests {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         }
     }
@@ -654,6 +655,7 @@ mod tests {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         }
     }
