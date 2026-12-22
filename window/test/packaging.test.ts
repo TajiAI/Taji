@@ -35,7 +35,7 @@ test("Electron downloads verify against the lockfile-pinned electron/checksums.j
   expect(download?.checksums?.[`electron-v${ver}-darwin-arm64.zip`]).toMatch(/^[0-9a-f]{64}$/);
 });
 
-test("release build inputs are pinned across mise, stage.sh, package.sh, release.yml, windows-package.yml and app.md", () => {
+test("release build inputs are pinned across mise, stage.sh, package.sh, platforms.yml and app.md", () => {
   const mise = readFileSync(join(ROOT, ".mise.toml"), "utf8");
   expect(mise).toMatch(/^node = "\d+\.\d+\.\d+"/m);
   expect(mise).toMatch(/^go = "\d+\.\d+\.\d+"/m);
@@ -57,12 +57,10 @@ test("release build inputs are pinned across mise, stage.sh, package.sh, release
   const pkgScript = readFileSync(join(ROOT, "engine/crates/taji/scripts/package.sh"), "utf8");
   expect(pkgScript).toContain("SOURCE_DATE_EPOCH");
 
-  const release = readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8");
-  expect(release).toContain("install_args: --locked");
-  const windows = readFileSync(join(ROOT, ".github/workflows/windows-package.yml"), "utf8");
-  expect(windows).toContain("install_args: --locked");
-  expect(windows).toContain("XWIN_SDK_VERSION:");
-  expect(windows).toContain("XWIN_CRT_VERSION:");
+  const platforms = readFileSync(join(ROOT, ".github/workflows/platforms.yml"), "utf8");
+  expect(platforms).toContain("install_args: --locked");
+  expect(platforms).toContain("XWIN_SDK_VERSION:");
+  expect(platforms).toContain("XWIN_CRT_VERSION:");
 
   const appDoc = readFileSync(join(ROOT, "docs/guide/app.md"), "utf8");
   expect(appDoc).toMatch(/attested.+reproducible/i);

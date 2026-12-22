@@ -12,8 +12,10 @@ The first setup ran the whole suite on every pull request and took 37 to 60 minu
 - **Pull requests** run on Linux and test what the change can break: `.github/scripts/changes.py` picks the crates and their dependents (nextest's `rdeps()`), the TypeScript tests that import a changed file (`--changed`), and one shard when narrowed. This is Zed's pattern. A break the narrowing misses, such as one under the whole workspace's feature unification, surfaces in the merge queue, not on `main`. A newer push to a pull request cancels its run; no run on `main` is cancelled.
 - **The merge queue** runs everything on the squash commit `main` would become, and merges it only on `ci-pass`, as Zed, Biome and Bun do: `main` is green by construction, never by a pull request's luck. It was added on 2026-12-09, after a pull request whose narrowed run passed turned `main` red (a test reading files, not imports, that `bun --changed` could not select).
 - **`main`** builds each commit without testing it again, as the queue just did, and is the only writer of the Actions build cache. Testing it again made three runs of every merge, and the queue's waited 10 to 12 minutes for a runner.
-- **macOS and Windows** are not on pull requests. `platforms.yml` runs them nightly and at release, each built once per OS and tested in three shards.
-- **A release reruns no test that `main` and the nightly proved on that commit**, as Codex, uv and VS Code do (Zed, opencode and Deno rerun). `release.yml` requires a green `ci.yml` run on the same SHA, skips `platforms` when that workflow already passed on it, and adds what nothing else covers: a launch of each signed installer's kernel on macOS and Windows.
+- **macOS and Windows** are not on pull requests. `platforms.yml` runs them nightly and before a release: macOS in one test job, since GitHub's macOS runners are scarce (on 2026-12-22, 25 of 40 macOS jobs got none), Windows in three shards of one build.
+- **A release reruns no test that `main` and the nightly proved on that commit**, as Codex, uv and VS Code do (Zed, opencode and Deno rerun). `release.yml` requires a green `ci.yml` run and a green `platforms.yml` run on the same SHA, signs the packages that run built and gated, and adds what nothing else covers: a launch of each signed installer's kernel.
+- **No timing.** No workflow passes or fails on a speed: a shared runner's timings are noise. They are measured by hand.
+- **Retries.** `retry.yml` reruns a job GitHub gave no runner, never a failed test.
 - **Test rules.** A test that runs past 90 seconds is killed. Each test gets one retry, and one that passes only on its retry fails the run as flaky: a flaky test is fixed at its cause. No test touches the network: an egress block enforces it on Linux, in `test-linux`, `test-extras`, `test-ts`, `scenes` and `docs`; macOS and Windows have no such block.
 - **Caches.** sccache on an S3 bucket at Railway is shared by `main`, dispatches and pull requests from this repository, as Zed does, so the C and C++ dependencies (DuckDB through `bundled`, aws-lc) compile once per OS and rustc version, not on every run. A run without the key, a fork's or Dependabot's pull request, compiles uncached on its runner.
 - **Contributors.** Outside pull requests are accepted. A first-time contributor's run waits for a maintainer's approval.
@@ -31,7 +33,7 @@ The first setup ran the whole suite on every pull request and took 37 to 60 minu
 - A pull request can pass and fail in the queue: a break its narrowed run missed stops it there, before `main`. A macOS or Windows break still shows up only in the nightly or at release.
 - Each merge waits for one full Linux run.
 - A maintainer reads a red nightly as a platform break before a release finds it.
-- A release is blocked by a red `ci.yml` run on its commit, and does not wait for a platforms run that already passed.
+- A release is blocked until `ci.yml` and `platforms.yml` have passed on its commit, and builds nothing itself.
 
 ## Held by
 

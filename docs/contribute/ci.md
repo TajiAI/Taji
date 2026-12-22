@@ -1,6 +1,6 @@
 # How Taji is built, tested and released
 
-Five events start Taji's CI, and each runs a different slice of the suite: a pull request runs what its change can break, the merge queue runs everything, Windows clippy and TypeScript included, a push to `main` builds to save the caches, a nightly run tests macOS and Windows, and a version tag builds, signs and drafts a release. You will know which one runs your change, what it can miss, and how to rerun a job on your machine. Source of truth: the files in `.github/workflows/`, `.github/scripts/changes.py` and `.config/nextest.toml`; why the shape is this one: [0011](../decisions/0011-ci-tests-what-a-change-can-break.md).
+Five events start Taji's CI, and each runs a different slice of the suite: a pull request runs what its change can break, the merge queue runs everything, Windows clippy and TypeScript included, a push to `main` builds to save the caches, a nightly run tests macOS and Windows and builds the packages, and a version tag signs those packages and drafts a release. You will know which one runs your change, what it can miss, and how to rerun a job on your machine. Source of truth: the files in `.github/workflows/`, `.github/scripts/changes.py` and `.config/nextest.toml`; why the shape is this one: [0011](../decisions/0011-ci-tests-what-a-change-can-break.md).
 
 ```mermaid
 flowchart LR
@@ -8,14 +8,14 @@ flowchart LR
     queue[Merge queue] --> ciQueue[ci.yml: everything, on the commit main would become]
     push[Push to main] --> warm[ci.yml: build, save the caches]
     queue --> winq[platforms.yml: Windows clippy and TypeScript]
-    cron[Nightly] --> plat[platforms.yml: macOS and Windows]
+    cron[Nightly] --> plat[platforms.yml: macOS, Windows, the packages]
     tag[Tag v*] --> rel[release.yml]
     rel -->|requires green on the same commit| ciQueue
-    rel -->|unless already green| plat
+    rel -->|signs the same commit's packages| plat
     rel --> draft[Draft release]
 ```
 
-A pull request, the merge queue and a push to `main` run `ci.yml` on Linux. `platforms.yml` runs on its own schedule, when `release.yml` calls it, and in the merge queue (`windows` job: `clippy-windows` and `ts-windows` alone). `release.yml` builds nothing until a `ci.yml` run on the same commit has passed.
+A pull request, the merge queue and a push to `main` run `ci.yml` on Linux. `platforms.yml` runs on its own schedule, on dispatch, and in the merge queue (`windows` job: `clippy-windows` and `ts-windows` alone). `release.yml` builds nothing: it signs the packages of a passed `platforms.yml` run on the same commit, once `ci.yml` passed there too.
 
 ## What runs on a pull request?
 
@@ -80,30 +80,37 @@ The same jobs, with two differences. A first-time contributor's workflows wait u
 
 ## What runs on the nightly?
 
-`platforms.yml` tests macOS (`macos-latest`) and Windows (`windows-latest`), and the packaged write and walk on Linux, at 07:23 UTC, on dispatch, and when `release.yml` calls it. It exists so a platform break shows before a release finds it.
+`platforms.yml` tests macOS (`macos-latest`) and Windows (`windows-latest`), runs the plugin gates and the window's scenes on Linux, and builds and gates each OS's package, at 07:23 UTC and on dispatch. It exists so a break shows before a release finds it, and so a release has a tested package to sign.
 
 ```mermaid
 flowchart LR
-    build[build-OS: nextest archive] --> shards[test-OS: 2 macOS / 3 Windows shards]
-    clippy[clippy-OS]
-    gates[gates-macos]
-    stagemac[stage-macos]
+    testmac[test-macos]
+    gates[gates-linux]
+    scenes[scenes, eiddump]
+    pmac[package-macos]
+    plin[package-linux]
+    pwin[package-windows] --> gwin[gates-windows]
+    build[build-windows: nextest archive] --> shards[test-windows: 3 shards]
+    clippy[clippy-windows]
     ts[ts-windows]
     sandbox[sandbox-windows: arm64]
-    stagelinux[stage-linux]
-    stagewinbuild[stage-windows-build] --> stagewin[stage-windows]
 ```
 
-Per OS, one job builds the root workspace into a nextest archive and uploads it; two jobs on macOS (staying within the 4-runner macOS cap) and three on Windows download it and run a hash-assigned shard each. Clippy, the TypeScript suite and, on macOS, the gates and the staged package's run beside them, not after:
+GitHub's macOS runners are scarce, so macOS takes two jobs, the tests and the package, and whatever Linux can decide runs there:
 
-- `clippy-macos` and `clippy-windows` lint the platform's own code, then run `substrate/`'s nextest suite and doc tests, which the root archive does not hold; `clippy-macos` also runs `make test` and `make type-check` so macOS stays within 4 concurrent runners.
-- `gates-macos` runs `python_gate.sh`, `desk_gate.sh`, `register_gate.sh`, `plugin_gate.sh` (which runs `process_gate.sh`), `outsider_gate.sh`, `plugin_install_gate.sh`, `frame_gate.sh` and `ui_gate.sh` against a built kernel. `stage-macos` stages the package (`stage.sh mac`) and runs `rust_gate.sh`, `written_gate.sh` and `package_gate.sh` on its kernel; `written_gate.sh` writes a Python and a TypeScript backend with none of their tools on `PATH`. `written_gate.sh` lays its backends' packages from PyPI and npm, so an outage of either fails it, and fails if any write laid the checkers, which the package carries.
+- `test-macos` runs the root workspace's nextest suite (`unit`, then `heavy`), clippy for the macOS-only code, `substrate/`'s nextest suite and doc tests, `make test`, then the gates that need Seatbelt, a person's agent configs or the window server: `python_gate.sh`, `desk_gate.sh`, `register_gate.sh` and `frame_gate.sh`. Each step runs whatever an earlier one said, so one run names every failure.
+- `gates-linux` runs `plugin_gate.sh` (which runs `process_gate.sh`), `outsider_gate.sh`, `plugin_install_gate.sh` and `ui_gate.sh` against a built kernel.
+- `scenes` runs a sample of the window's scenes in Chrome, then every scene in WebKit, the phone's engine; `eiddump`, in six shards, plays and settles every scene in the production build.
+- `package-macos`, `package-linux` and `package-windows` (cross-built on Linux with cargo-xwin and LLVM 21's clang-cl) run `package.sh <os> build` and upload the unsigned package, kept 7 days, which `release.yml` signs. They restore no toolchain cache and hold no secret, so a poisoned cache cannot reach a release. `package-macos` and `package-linux` then run `rust_gate.sh`, `written_gate.sh` and `package_gate.sh` on that package's kernel, with none of the tools they write with on `PATH`, and with `WRITTEN_GATE_SANDBOX=required` and `PACKAGE_GATE_SANDBOX=required`, so a kernel whose sandbox gate refuses the writes or the network plugins fails. `written_gate.sh` lays its backends' packages from PyPI and npm, so an outage of either fails it, and fails if any write laid the checkers, which the package carries.
+- `gates-windows` runs the same three gates on `package-windows`' package on `windows-latest`, which lacks the process security environment, so the kernel's sandbox gate refuses each write and every network plugin: the job sets `WRITTEN_GATE_SANDBOX=refused` and `PACKAGE_GATE_SANDBOX=refused`, and the gates run their `refused` legs. Their confined legs run on no Windows runner: `written_gate.sh`'s, which holds the container's refusal of a TypeScript backend, is run by hand on a PC that has that environment.
+- `build-windows` builds the root workspace into a nextest archive, and three `test-windows` jobs run a hash-assigned shard each. `clippy-windows` lints the platform's own code, then runs `substrate/`'s nextest suite and doc tests, which the archive does not hold.
 - `ts-windows` runs `make test` and `make type-check`; `ts-windows` and `build-windows` then check the tree is clean.
 - `test-windows` leaves out `taji-host`'s sandbox, Python and Bun suites: Windows Server lacks the process security environment they confine with; `plugin_check`'s two runs of a Bun plugin are not compiled on Windows, whose container starts none; it runs the supervise, sidecar and child suites on that shut gate. `sandbox-windows` runs the supervise and sidecar suites confined, with the sandbox suite, on `windows-11-arm`, first requiring that environment, so there they fail and never skip. Its step `bun refused` runs the Bun suite, which on Windows holds only the refusals: the process container starts no `[process.bun]` plugin and lays nothing from npm, so CI proves no Bun plugin confined there. It runs the child suite too, which on Windows holds only its refusal (503 `sandbox`): no child starts on Windows until its sandbox is probed, so CI proves no child confined there. Beside them it lays `.python` and runs the tests that lay from PyPI (the Python suite's `network::`), and, as the step `registry and pane build`, the lib's `registry::`, `npm::` and `pane::heavy_transform::`, which reach no registry: `registry::` runs Python against a faked resolver, `npm::` holds the `node_modules` junction, and `pane::heavy_transform::` bundles a pane's files, the one run of Bun under the process container. With the Python suite's `network::` go its two other environment tests, which reach no registry either: the checkers' lay ending `Unreached` on a faked resolver, and a start whose lay the network gate refuses.
-- `stage-linux` stages the Linux package (`stage.sh linux`) and runs `rust_gate.sh` on its kernel, then `written_gate.sh` and `package_gate.sh` under bubblewrap. It and `stage-macos` set `WRITTEN_GATE_SANDBOX=required` and `PACKAGE_GATE_SANDBOX=required`, so a kernel whose sandbox gate refuses the writes or the network plugins fails the gate rather than passing on the refusal. `written_gate.sh` lays from PyPI and npm, so an outage of either fails it.
-- `stage-windows-build` calls `windows-package.yml`, which cross-builds the unsigned Windows package on Linux once. `stage-windows` downloads it on `windows-latest` and runs `rust_gate.sh`, `written_gate.sh` and `package_gate.sh` on its kernel. `windows-latest` lacks the process security environment, so the kernel's sandbox gate refuses each write and every network plugin: the job sets `WRITTEN_GATE_SANDBOX=refused` and `PACKAGE_GATE_SANDBOX=refused`, and the gates run their `refused` legs. Their confined legs run on no Windows runner: `written_gate.sh`'s, which holds the container's refusal of a TypeScript backend, is run by hand on a PC that has that environment.
+`test-macos` and `build-windows` save their rust-cache entry on `main` (the nightly runs there); the other jobs only read it.
 
-The build jobs save their rust-cache entry on `main` (the nightly runs there); the other jobs only read it.
+No workflow measures time: a shared runner's timings are noise. `frame_gate.sh` times pan, typing and the ticket only under `GATE_TIMING=1`, by hand on a machine with a GPU.
+
+GitHub cancels a job no runner took within 15 minutes. `retry.yml` reruns those jobs of `platforms.yml` and `release.yml` once their run ends, up to 12 attempts. It never retries a run with a failed job, nor one a person cancelled.
 
 ## What happens when I tag a release?
 
@@ -111,30 +118,27 @@ A tag `v*` on `main` runs `release.yml`; a dispatch of it signs and notarizes fo
 
 ```mermaid
 flowchart LR
-    check --> platforms
-    check --> scenes[scenes, eiddump]
-    check --> macb[mac-build] --> macs[mac-sign] --> macm[mac-smoke]
-    check --> winb[windows-build] --> wins[windows-sign] --> winm[windows-smoke]
-    platforms --> wins
-    check --> linb[linux-build] --> lina[linux-attest] --> linm[linux-smoke]
-    platforms & scenes & macm & winm & linm --> draft
+    check --> macs[mac-sign] --> macm[mac-smoke]
+    check --> wins[windows-sign] --> winm[windows-smoke]
+    check --> lina[linux-attest] --> linm[linux-smoke]
+    macm & winm & linm --> draft
 ```
 
 `check` runs first and refuses the whole release unless:
 
 - the commit is an ancestor of `origin/main`;
 - for a tag, its signature verifies against `.github/allowed_signers` as `main` holds it, so a tag cannot bring its own signers, and the version in the root `Cargo.toml`, in `package.json` and in a `## [<version>] - ` section of `CHANGELOG.md` equals the tag's;
-- a `ci.yml` run on the same SHA passed.
+- the Electron pin is its line's latest release;
+- a `ci.yml` run and a `platforms.yml` run of this repository passed on the same SHA.
 
-`platforms` is the call to `platforms.yml`; it is skipped when a run there already passed on the same SHA (the nightly's, usually), so a tag on the nightly's commit reruns none of its tests; a tag on a later commit runs them again. Beside it, macOS builds, and Windows where `platforms` is skipped (else `platforms` builds it, below); each signs in a separate job. A build job runs the toolchains and every dependency's build scripts, and holds no secret, environment or token; it hands an unsigned package to a sign job, which holds the keys and runs no toolchain (`package.sh`'s `build` and `sign` steps). No toolchain cache is restored or saved, so a poisoned cache cannot reach the build.
+No job here builds or tests again: each sign job downloads the package that `platforms.yml` run built and gated, by the run's id. The package jobs run the toolchains and every dependency's build scripts, and hold no secret, environment or token; the sign jobs hold the keys and run no toolchain (`package.sh`'s `build` and `sign` steps). Packages expire after 7 days: for an older commit, dispatch `platforms.yml` again.
 
-- **macOS.** `mac-build` checks that `window/package.json` pins its Electron line's latest release, builds `Taji.app` and tars it. `mac-sign`, in the `release` environment, imports the Developer ID certificate into a temporary keychain, signs, notarizes (an App Store Connect API key) and staples, verifies with `codesign`, `stapler` and `spctl`, and deletes the keychain. The disk image is `Taji-macos-arm64.dmg`.
-- **Windows.** `windows-package.yml` cross-builds the unsigned package on Linux with cargo-xwin and LLVM 21's clang-cl, once: called by `platforms.yml`'s `stage-windows-build` where `platforms` runs, whose `stage-windows` gates that same package, else by `windows-build`. `windows-sign`, in the `release` environment, signs every PE file and the NSIS installer through Azure Trusted Signing (jsign, after an Azure login by federated identity), then checks the Authenticode signature with osslsigncode against Microsoft's identity root, whose digest the job pins. The installer is `Taji-windows-x64-setup.exe`.
-- **Linux.** `linux-build` builds `Taji-linux-x64.deb` on `ubuntu-latest` (`package.sh linux`). Nothing signs it: `linux-attest`, which runs no build code, fails unless its maintainer scripts and AppArmor profile, which run as root on install, are byte-equal to `window/linux/`'s.
+- **macOS.** `mac-sign`, in the `release` environment, imports the Developer ID certificate into a temporary keychain, signs, notarizes (an App Store Connect API key) and staples, verifies with `codesign`, `stapler` and `spctl`, and deletes the keychain. The disk image is `Taji-macos-arm64.dmg`.
+- **Windows.** `windows-sign`, in the `release` environment, signs every PE file and the NSIS installer through Azure Trusted Signing (jsign, after an Azure login by federated identity), then checks the Authenticode signature with osslsigncode against Microsoft's identity root, whose digest the job pins. The installer is `Taji-windows-x64-setup.exe`.
+- **Linux.** Nothing signs `Taji-linux-x64.deb`: `linux-attest`, which runs no build code, fails unless its maintainer scripts and AppArmor profile, which run as root on install, are byte-equal to `window/linux/`'s.
 - **Provenance.** On a tag push, each installer gets a build-provenance attestation. `gh attestation verify` checks it ([Install Taji](../guide/app.md)).
 - **Smoke.** `mac-smoke` mounts the signed disk image and `windows-smoke` runs the installer silently; each boots the installed kernel headless, then quits it. `windows-smoke` then runs `written_gate.sh` on the installed package with `WRITTEN_GATE_SANDBOX=refused`: Windows Server lacks the process security environment, so the kernel's sandbox gate refuses each write, and the gate holds that refusal. `linux-smoke` installs the `.deb` with `apt` on a stock runner (the user-namespace restriction on), boots its kernel and checks that `taji-gex` runs under `bwrap`, then opens the window under Xvfb with Chromium's sandbox on, its kernel under the window's profile and a Python data worker, a network process, under Ubuntu's `unpriv_bwrap`. They hold no secret.
-- **Scenes.** `scenes` runs a sample of the window's scenes in Chrome, then every scene in WebKit, the phone's engine; `eiddump`, in six shards, plays and settles every scene in the production build. Both are too heavy for every pull request, so a release runs them.
-- **Draft.** `draft` runs only on a tag push, when the three smokes, `scenes` and `eiddump` passed and `platforms` passed or was skipped for a pass already on record. It uploads the three installers to the tag's release, creating it as a draft first if none exists. It never publishes.
+- **Draft.** `draft` runs only on a tag push, when the three smokes passed. It uploads the three installers to the tag's release, creating it as a draft first if none exists. It never publishes.
 
 By hand, a maintainer: runs `engine/crates/taji/scripts/tag.sh <version> <out dir>` on a clean checkout of `origin/main` once `platforms.yml` has passed on that commit (the script refuses otherwise), which signs the tag locally and writes the notes and a signed source tarball but pushes nothing; pushes the tag; waits for the run; downloads and verifies the installers against their attestations; signs `SHA256SUMS` over the tarball and installers; uploads those, with the notes, to the draft; checks it holds seven assets; and publishes it. Publishing makes the release immutable, so the script's closing lines are the steps to follow, not these. [`CONTRIBUTING.md`](../../CONTRIBUTING.md#releases) holds how a bad release is replaced and how the signing key rotates.
 
@@ -148,21 +152,21 @@ Rust tests run under [cargo-nextest](https://nexte.st) in `.config/nextest.toml`
 - TypeScript tests are killed at 90 seconds too: every package's `test` script passes `--timeout 90000`, since bunfig has no such key. Bun has no slow notice and no retry that fails as flaky.
 - The profile does not stop at the first failure and prints each failure as it happens and again at the end.
 - Each test runs in its own process. A test leaning on another test's setup in the same process fails, and a `harness = false` binary runs through `taji_plugin::harness::run` so nextest can list it.
-- On Linux, `test-linux` slices the tests four ways, `--partition slice:N/4` (one slice when narrowed). On macOS and Windows the archive is built once and each shard extracts it into the checkout (`--extract-to`, `D:/` on Windows, where the tests hold `target/` paths) and runs `--partition hash:N/2` on macOS, `hash:N/3` on Windows.
+- On Linux, `test-linux` slices the tests four ways, `--partition slice:N/4` (one slice when narrowed). On Windows the archive is built once and each shard extracts it to `D:/`, where the tests hold `target/` paths, and runs `--partition hash:N/3`.
 - The tests that run Python (`taji-host`'s `python` binary and the ignored lib tests of `taji-edgar` and `taji-yahoo`) run in the Linux shards as a second pass, so `python_gate.sh` skips its cargo legs there (`GATE_CARGO_TESTS=0`).
 - The tests that run `[process.bun]` plugins under bubblewrap (`taji-host`'s `heavy_bun` binary) run whole in the first Linux shard, as the step `bun`, and not in the slices' `heavy` stage. The tests that lay from PyPI and npm (the `heavy_bun` binary's ignored tests, the `python` binary's `network::`, and `taji`'s writes through them in `written::tests::heavy_routes::` and `wire::tests::a_written_plugins_write_answers_plugin_written`) run after it in that shard, as the step `registry`.
 - A test that rewrites a tracked file fails the job: Linux jobs and `ts-windows` end with `git diff --exit-code`.
 
 ## Why do no tests use the network?
 
-A test that dials out is a test that fails when a vendor or a runner's network does. The test steps of `test-linux`, `test-extras`, `test-ts` and `docs`, and `release.yml`'s `scenes` and `eiddump`, run through `offline`, a command that runs its arguments in a group whose egress `iptables` and `ip6tables` refuse, loopback aside; the runner's own connections and the caches' saves, outside the group, stay up. A test that dials out fails.
+A test that dials out is a test that fails when a vendor or a runner's network does. The test steps of `test-linux`, `test-extras`, `test-ts` and `docs`, and `platforms.yml`'s `scenes` and `eiddump`, run through `offline`, a command that runs its arguments in a group whose egress `iptables` and `ip6tables` refuse, loopback aside; the runner's own connections and the caches' saves, outside the group, stay up. A test that dials out fails.
 
 Two steps are the exception: `test-linux`'s `registry`, and `platforms.yml`'s `sandbox-windows` step `python environments`, which run outside `offline`. They run `taji-host`'s tests that lay a written plugin's packages and the checkers (the `heavy_bun` binary's ignored tests, on Linux alone, and the `python` binary's `network::`), each from PyPI or npm behind a proxy admitting that one registry, so an outage of either fails them; `registry` also runs `taji`'s tests of a written plugin's write (in `written.rs` and `wire/tests.rs`), on Linux alone. Those tests are ignored by default (`lays from a registry: needs the network`). The same reason marks the generative rows `ts_backend`, `ts_refused` and `ts_source`, which `generative_gate.sh m7` runs and no CI step does.
 
 So that tests read offline, what they need is fetched before the group starts:
 
 - Crates and the build itself: the `--no-run` build step compiles every test binary, and for `substrate/` and the wasm crate too, before any test runs. A workspace of its own that a test builds is fetched with `cargo fetch --locked` in its directory, or built where the test builds into that directory's own target, so its build is a no-op inside the test's timeout: `test-linux` builds `plugins/taji-gex` and `plugins/taji-orderflow` (`make build-plugin-workspaces`) and fetches the strategy example, `test-extras` fetches the doc tests' crates, `substrate/taji-sdk` (taji-script's build script builds it for wasm) and the sidecars example.
-- Browsers: `make setup` installs Electron, the headless Chromium and WebKit. `ci.yml`'s jobs run `make deps`, which skips them; `test-ts`, whose tests drive headless Chromium alone, fetches it with its system libraries, and `release.yml`'s `scenes` WebKit's, the one job that runs it.
+- Browsers: `make setup` installs Electron, the headless Chromium and WebKit. `ci.yml`'s jobs run `make deps`, which skips them; `test-ts`, whose tests drive headless Chromium alone, fetches it with its system libraries, and `platforms.yml`'s `scenes` WebKit's, the one job that runs it.
 - Pillow, for the clip tests: `make deps` runs `uv run --with pillow`, and `test-ts` sets `UV_OFFLINE=1` so uv reads that copy and never the index.
 - The Python runtime, Node packages and `rustup` targets: `make deps` too, which `make setup` runs first.
 
@@ -177,7 +181,7 @@ Two caches serve builds, and the second is the shared one.
 
 A cold run, with neither cache, spends 13 to 15 minutes of each Rust job compiling DuckDB's bundled C++ (`libduckdb-sys` at `opt-level = 3`); the first runs after a toolchain bump, which changes the key prefix, pay it again. The organisation's free plan runs at most 20 jobs at once and a full `ci.yml` run takes 14, so a push to `main` and a pull request at the same time queue.
 
-sccache's store is an S3-compatible bucket on Railway, under the key prefix `<OS>-<rustc version>`. The workflows' sccache-server step names the bucket only when the key secret is set, and only the sccache server holds the key, since it starts before any cargo call. Runs with the key read and write the bucket: pushes to `main`, a dispatch, pull requests from a branch of this repository, and `platforms.yml`'s nightly, dispatches and `release.yml`'s call (which passes that key alone). Runs without it cache on their runner alone: a fork's pull request, and a Dependabot pull request (its run sees only Dependabot secrets). They do not fall back to the Actions cache: past its upload rate it refused most of a Dependabot run's writes, and its 10 GB is rust-cache's.
+sccache's store is an S3-compatible bucket on Railway, under the key prefix `<OS>-<rustc version>`. The workflows' sccache-server step names the bucket only when the key secret is set, and only the sccache server holds the key, since it starts before any cargo call. Runs with the key read and write the bucket: pushes to `main`, a dispatch, pull requests from a branch of this repository, and `platforms.yml`'s nightly and dispatches. Runs without it cache on their runner alone: a fork's pull request, and a Dependabot pull request (its run sees only Dependabot secrets). They do not fall back to the Actions cache: past its upload rate it refused most of a Dependabot run's writes, and its 10 GB is rust-cache's.
 
 ## What do the workflows read?
 
@@ -205,7 +209,7 @@ cargo nextest run --locked --profile unit --workspace --partition slice:1/4 --no
 cargo nextest run --locked --profile heavy --workspace --partition slice:1/4 --no-tests=warn
 ```
 
-To rerun a macOS or Windows shard from an archive, on that OS:
+To rerun a Windows shard from an archive, on Windows:
 
 ```sh
 cargo nextest archive --locked --profile ci --workspace --archive-file nextest.tar.zst
