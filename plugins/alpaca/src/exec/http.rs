@@ -513,7 +513,8 @@ impl AlpacaHttpClient {
     /// are not changed`) and is [`BrokerageError::Refused`]: placed anew they
     /// would be refused too. Neither is a fabricated ack. No pre-flight state
     /// check is made against that list: the venue's answer is the measurement,
-    /// and a local guess about it would only be able to be wrong.
+    /// and a local guess about it would only be able to be wrong. A 408 or a 5xx
+    /// is `Provider`: the venue may have moved the order.
     ///
     /// **`held` is NOT on that list, and 2026-09-01 measured what that silence
     /// means.** A bracket child in status `held` — the parent entry unfilled —
@@ -551,7 +552,7 @@ impl AlpacaHttpClient {
             let body = resp.text().await.unwrap_or_default();
             return Err(if status == StatusCode::UNAUTHORIZED {
                 BrokerageError::Auth(format!("{context} failed: {status} -- {body}"))
-            } else if status.is_client_error() {
+            } else if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT {
                 if NOT_REPLACEABLE_IN_STATUS
                     .iter()
                     .any(|words| body.to_lowercase().contains(words))
@@ -825,7 +826,8 @@ impl AlpacaHttpClient {
     /// `POST /v2/positions/{contract}/exercise` or `/do-not-exercise` (`path`),
     /// no body, 200 with none. Single-shot: an exercise is not idempotent. A 4xx
     /// is the venue's refusal verbatim (`no available position for the
-    /// specified contract`, `cannot exercise short position`).
+    /// specified contract`, `cannot exercise short position`), but a 408, which
+    /// does not say whether the venue took it.
     ///
     /// # Errors
     /// Transport failure, or a non-success status (body included).
@@ -847,7 +849,7 @@ impl AlpacaHttpClient {
         let body = resp.text().await.unwrap_or_default();
         Err(if status == StatusCode::UNAUTHORIZED {
             BrokerageError::Auth(format!("{context} failed: {status} -- {body}"))
-        } else if status.is_client_error() {
+        } else if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT {
             BrokerageError::Refused {
                 status: status.as_u16(),
                 body,
@@ -1433,6 +1435,10 @@ mod tests {
             ))
             .mount(&server)
             .await;
+        Mock::given(matchers::path("/v2/positions/C3/exercise"))
+            .respond_with(ResponseTemplate::new(408))
+            .mount(&server)
+            .await;
         let http = http_client(&server);
         let replace = AlpacaReplaceRequest {
             client_order_id: "taji-r-o1".into(),
@@ -1454,6 +1460,11 @@ mod tests {
         assert!(
             matches!(refused, Err(BrokerageError::Refused { status: 403, .. })),
             "{refused:?}"
+        );
+        let unanswered = http.position_instruction("C3", "exercise").await;
+        assert!(
+            matches!(unanswered, Err(BrokerageError::Provider(_))),
+            "{unanswered:?}"
         );
     }
 

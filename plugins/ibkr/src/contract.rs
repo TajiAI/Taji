@@ -32,9 +32,9 @@ use crate::{IbkrError, Tws};
 /// whatever the session.
 ///
 /// # Errors
-/// `Unsupported` for an option in `24h`, a continuous future past the front,
-/// a crypto pair quoted off USD, a parent, a spread or a series; `Invalid`
-/// for a currency pair that is no `BASE/QUOTE`.
+/// `Unsupported` for a holding off USD (`SHOP.CAD`), an option in `24h`, a
+/// continuous future past the front, a crypto pair quoted off USD, a parent, a
+/// spread or a series; `Invalid` for a currency pair that is no `BASE/QUOTE`.
 pub fn contract_of(item: &Subject, session: EquitySession) -> Result<Contract, IbkrError> {
     let exchange = match session {
         EquitySession::H24 => "OVERNIGHT",
@@ -44,6 +44,11 @@ pub fn contract_of(item: &Subject, session: EquitySession) -> Result<Contract, I
         | EquitySession::Post => "SMART",
     };
     match item {
+        Subject::Instrument(Instrument::Equity { symbol }) if off_usd(symbol) => {
+            Err(IbkrError::Unsupported(format!(
+                "{symbol} is held off USD; Taji trades USD listings on ibkr"
+            )))
+        }
         Subject::Instrument(Instrument::Equity { symbol }) => {
             Ok(Contract::stock(symbol).on_exchange(exchange).build())
         }
@@ -236,16 +241,30 @@ pub fn spell(contract: &Contract) -> String {
 }
 
 /// Taji's symbol for a contract [`contract_of`] maps by its fields: a crypto
-/// or currency pair `<base>/<currency>`, an index `$<symbol>`, else its symbol.
+/// or currency pair `<base>/<currency>`, an index `$<symbol>`, a stock or option
+/// off USD `<symbol or OCC>.<currency>` (that alone names the US listing), else
+/// its symbol.
 #[must_use]
 pub fn taji_symbol(contract: &Contract) -> String {
     match contract.security_type {
+        Some(SecurityType::Stock | SecurityType::Option) if contract.currency.as_str() != "USD" => {
+            let words = occ_words(contract).unwrap_or_else(|| contract.symbol.to_string());
+            format!("{words}.{}", contract.currency)
+        }
         Some(SecurityType::Crypto | SecurityType::ForexPair) => {
             format!("{}/{}", contract.symbol, contract.currency)
         }
         Some(SecurityType::Index) => format!("${}", contract.symbol),
         _ => contract.symbol.to_string(),
     }
+}
+
+/// `symbol` is [`taji_symbol`]'s name for a stock or option off USD. IB spells a US
+/// class with a space (`BRK B`), so no USD listing ends in `.` and three letters.
+fn off_usd(symbol: &str) -> bool {
+    symbol
+        .rsplit_once('.')
+        .is_some_and(|(_, c)| c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase()))
 }
 
 /// A future option's Taji spelling off IB's own row for it, never the
@@ -435,10 +454,18 @@ pub fn occ_symbol(
     format!("{root}{}{right}{milli:08}", expiry.strftime("%y%m%d"))
 }
 
-/// An OPT contract as OCC: IB's own local symbol with its padding dropped,
-/// else built from the fields; `None` off any other type.
+/// An OPT contract as OCC ([`occ_words`]); `None` off any other type and off
+/// USD, where the same OCC names the US listing.
 #[must_use]
 pub fn occ_of(contract: &Contract) -> Option<String> {
+    if contract.currency.as_str() != "USD" {
+        return None;
+    }
+    occ_words(contract)
+}
+
+/// IB's own local symbol with its padding dropped, else built from the fields.
+fn occ_words(contract: &Contract) -> Option<String> {
     if contract.security_type != Some(SecurityType::Option) {
         return None;
     }

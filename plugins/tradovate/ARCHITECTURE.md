@@ -224,6 +224,7 @@ A call over budget is refused `Budget` and never sent.
 
 - A 401 on a write drops the token, but the write is not retried (`a_401_on_a_place_is_sent_once`).
 - A 429 on a place reads `AckedUnconfirmed`, because the venue never says whether a 429'd place was handled.
+- A 408 on any write reads `AckedUnconfirmed`, as a 5xx does: neither says whether the venue took it.
 - A transport error after send is also `AckedUnconfirmed`; only a connect refusal is `NotSent`.
 - `clOrdId` is not unique at the venue (measured 2026-11-02: identical bodies sent twice make two orders), so a resend would duplicate the order.
 
@@ -234,6 +235,8 @@ A call over budget is refused `Budget` and never sent.
 - `user/syncrequest` names the account and those types in `entityTypes` (`ENTITY_TYPES`). Because the venue still sends user- and account-level events such as `userSessionStats`, `wake.rs` also wakes only on a `props` event whose `entityType` is in that list.
 - Each redial re-sends `user/syncrequest`, which is capped at 300 an hour per /24. After any socket that synced, redials start at `SYNC_FLOOR` (12 s).
 - If no frame arrives in 30 s, including the server's `h` heartbeat, the socket is redialled.
+
+**A row Taji cannot read is an error, never a trading fact.** An order or strategy whose `action` is neither `Buy` nor `Sell`, or a fill without its `price`, `qty` or `timestamp` (each required by the spec), fails the read. `Completed`, which the vendor does not define, reads `unknown` until the fills reach the quantity.
 
 **Groups are found by `clOrdId` suffix.**
 
@@ -276,6 +279,7 @@ A call over budget is refused `Budget` and never sent.
   - trailing stops by percent or ticks, and `trailing_stop_limit`;
   - `moc`, `moo`, `loo`, `loc`, `lit`, `mtl`, `auction` and `vol`;
   - GTD on a date (only an instant is sent);
+  - IOC or FOK on an order with exits;
   - an order with `constraints`, or a stop with `adjust`;
   - a group entry that is not `Market` or `Limit`;
   - a multibracket entry that is not `Limit`, or one with a stop-limit or a tranche with no take;

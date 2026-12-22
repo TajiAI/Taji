@@ -99,7 +99,8 @@ Web API `tif` enum (spec).
 - 2026-09-30 paper, AAPL SMART limit: min qty 10256, not held 10297, sweep to fill 10267 (last two OPT too; all three FUT 2026-10-01); IBKRATS PEG BEST/MID refuse min trade qty (10302); PEG MKT and PASSV REL 387; block needs 50 (117); display size a lot multiple (201), at most the order's (10020); active window a scale or AD order (201); ArrivalPx and ClosePx need `maxPctVol` (441); VOL what-if's stock range 453 on delayed data.
 - 2026-10-01 paper (`plugins/ibkr/tests/live.rs`): AAPL and its calls took every word bar the refusals above; MOC acked 15:40 ET. FUT and FOP rested activate*, adjust, route; FUT also inactive, randomize, rules, show-only, trigger, MIT, nine algos on UTC times (Eastern 10314). Refused: FUT AON 10257, trail stop limit 321; FOP AON 10257; MNQ calendar `BAG` 110.
 - 2026-10-08 paper, Gateway :4002: MNQZ26 and NQZ26 C43000 market round trips filled. No option market-data tier: no ask.
-- Modify, every class (TWS API, Modifying Orders): `placeOrder` on an open order's `orderId` with its fields but the changed one; the docs name no class exception.
+- Modify, every class (TWS API, Modifying Orders): `placeOrder` on an open order's `orderId` with its fields but the changed one; the docs name no class exception. An open order IB lists with another type, size, price or TIF (edited in TWS, or cut by an OCA sibling's fill) reads as IB holds it, and a re-price keeps the change.
+- A `TRAIL`'s stop alone never moves: IB answers 10067, "Stop price must be changed together with the trailing amount" (S: `ibapi` 6.2.0 `docs/wire-facts/orders.md`, paper EUR.USD by amount), and Taji's re-price carries no trailing amount, so it is refused unsent. No source says the same of a `TRAIL LIMIT` (`equity_trailing_stop_limit` moves one by percent): it is sent, and a 10067 refuses the re-price.
 - Shorting: paper shorted MNQZ26 2026-09-30, AAPL 2026-10-01; crypto never (P: IB form 4249 §11, fetched 2026-09-30).
 
 ### Symbology and gotchas
@@ -111,12 +112,14 @@ Web API `tif` enum (spec).
 
 Taji refuses:
 
+- An order on a stock or option you hold in another currency. Its row reads `<symbol>.<currency>` (`SHOP.CAD`) with no cost, because `SHOP` is the US listing and Taji's figures are dollars; close it in TWS.
 - `auto_open_orders` binds client 0 only; other clients' rows list as `perm:`.
 - No live news product; article bodies past 10 s answer `content: null`.
 - No IB flag for shorting enabled, `add_liquidity`/`book_only`; strict `Gt`/`Lt`: IB's `is_more` is at-or-beyond; SSHORT is institutional only.
 
 ## Open
 
+- Whether a future's stop triggers outside regular hours. Taji sends it without `outsideRth`; IBKR's futures stop page (`interactivebrokers.com/en/trading/us-futures-stop-order.php`, 403 to an automated read, seen as a search result 2026-12-22) says its simulated stops in US futures trigger in regular hours alone unless told otherwise. Unmeasured: do not count on one overnight.
 - >20 active orders/contract/side/account breach answer.
 - Forming-day extended volume; `outsideRth`/`includeOvernight` (futures, FOP, crypto); option, future, FOP sizing; `BAG` FOP.
 - Modify after partial fill; shorting (options, FOP, forex).

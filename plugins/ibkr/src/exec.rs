@@ -517,7 +517,13 @@ impl IbkrBroker {
                 None if p.contract.security_type == Some(SecurityType::Future) => {
                     (spell(&p.contract), per_unit())
                 }
-                None => (taji_symbol(&p.contract), Decimal::from_f64(p.average_cost)),
+                // A cost off USD would read as dollars.
+                None => (
+                    taji_symbol(&p.contract),
+                    (p.contract.currency.as_str() == "USD")
+                        .then(|| Decimal::from_f64(p.average_cost))
+                        .flatten(),
+                ),
             };
             held.push((
                 InstrumentPosition {
@@ -655,8 +661,12 @@ impl IbkrBroker {
             match type_code(&order.order_type) {
                 // A touched order's trigger rides in `aux_price`.
                 "STP" | "STP LMT" | "MIT" | "LIT" => order.aux_price = px.to_f64(),
-                // A TRAIL's `aux_price` is its trailing amount, never its stop.
-                "TRAIL" | "TRAIL LIMIT" => order.trail_stop_price = px.to_f64(),
+                // IB refuses it alone (10067), and a replace carries no
+                // trailing amount.
+                "TRAIL" => {
+                    return Err(unsent("a stop price on TRAIL without its trailing amount"));
+                }
+                "TRAIL LIMIT" => order.trail_stop_price = px.to_f64(),
                 other => return Err(unsent(&format!("a stop price on {other}"))),
             }
         }
@@ -736,9 +746,10 @@ impl IbkrBroker {
 
     /// IB's exercise, or lapse, of a held contract, `force` its override, the
     /// whole holding when no quantity is named. IB's first answer decides: an
-    /// error notice, an error or a cancelled or inactive status is its
-    /// refusal, an order row or a live status is taken, a warning keeps
-    /// waiting, and nothing within [`EXERCISE_WAIT`] is an error, never a taken.
+    /// error notice or a cancelled or inactive order is its refusal, a live
+    /// one is taken, a warning keeps waiting, a stream that breaks is
+    /// unconfirmed, and nothing within [`EXERCISE_WAIT`] is an error, never a
+    /// taken.
     async fn exercise(&self, req: &ExerciseRequest) -> Result<(), BrokerageError> {
         self.serving()?;
         if !taji_plugin::vendor::brokerage::data_request::is_occ(&req.contract)
@@ -797,27 +808,26 @@ impl IbkrBroker {
         loop {
             match tokio::time::timeout_at(deadline, frames.recv()).await {
                 Ok(Some(Ok(SubscriptionItem::Data(frame)))) => {
-                    let id = match &frame {
-                        PlaceOrder::OpenOrder(data) => data.order.order_id,
+                    let (id, status) = match &frame {
+                        PlaceOrder::OpenOrder(data) => {
+                            (data.order.order_id, &data.order_state.status)
+                        }
                         // The exercise's fills land on the order stream too.
                         PlaceOrder::ExecutionData(_) | PlaceOrder::CommissionAndFeesReport(_) => {
                             continue;
                         }
-                        PlaceOrder::OrderStatus(s) => {
-                            if matches!(
-                                s.status,
-                                OrderStatusKind::Cancelled
-                                    | OrderStatusKind::ApiCancelled
-                                    | OrderStatusKind::Inactive
-                            ) {
-                                return Err(BrokerageError::OrderRejected(format!(
-                                    "ibkr: the exercise reads {:?}",
-                                    s.status
-                                )));
-                            }
-                            s.order_id
-                        }
+                        PlaceOrder::OrderStatus(s) => (s.order_id, &s.status),
                     };
+                    if matches!(
+                        status,
+                        OrderStatusKind::Cancelled
+                            | OrderStatusKind::ApiCancelled
+                            | OrderStatusKind::Inactive
+                    ) {
+                        return Err(BrokerageError::OrderRejected(format!(
+                            "ibkr: the exercise reads {status:?}"
+                        )));
+                    }
                     lock(&self.book)
                         .refs
                         .insert(id, format!("{EXERCISE}{}", req.contract));
@@ -838,12 +848,14 @@ impl IbkrBroker {
                 Ok(Some(Ok(SubscriptionItem::Notice(n)))) => {
                     return Err(BrokerageError::OrderRejected(format!("ibkr: {n}")));
                 }
-                Ok(Some(Ok(SubscriptionItem::Gap(gap)))) => {
-                    return Err(BrokerageError::OrderRejected(format!("ibkr: {gap:?}")));
-                }
-                Ok(Some(Err(e))) => {
+                // IB's own codes are positive; Taji's for a gap are not.
+                Ok(Some(Err(e @ IbkrError::Notice { code: 1.., .. }))) => {
                     return Err(BrokerageError::OrderRejected(format!("ibkr: {e}")));
                 }
+                Ok(Some(Ok(SubscriptionItem::Gap(gap)))) => {
+                    return Err(unanswered(&format!("{gap:?}")));
+                }
+                Ok(Some(Err(e))) => return Err(unanswered(&e.to_string())),
                 Ok(None) | Err(_) => {
                     return Err(BrokerageError::Provider(
                         "ibkr: no answer to the exercise in 10 s; read the position".into(),
@@ -852,6 +864,13 @@ impl IbkrBroker {
             }
         }
     }
+}
+
+/// An exercise sent whose answer was lost: IB may hold it.
+fn unanswered(why: &str) -> BrokerageError {
+    BrokerageError::AckedUnconfirmed(format!(
+        "ibkr: the exercise's answer was lost ({why}); read the position before sending it again"
+    ))
 }
 
 /// A place or re-send that failed: nothing left when ibapi or the message
@@ -1148,6 +1167,12 @@ impl Book {
         if order.perm_id != 0 {
             t.perm_id = order.perm_id;
         }
+        // While a replace is in flight the row may be either side of it.
+        if !done && t.replacing.is_none() && !t.status.is_terminal() && terms_moved(&t.sent, order)
+        {
+            t.asked = asked_of(&t.asked.symbol, &t.contract, order);
+            t.sent = order.clone();
+        }
         advance(t, &fresh.status, fresh.filled, wait);
         if fresh.why.is_some() {
             t.why.clone_from(&fresh.why);
@@ -1306,18 +1331,27 @@ impl Book {
 
     /// An order-bound notice: 202 confirms a cancel, an order rejection or a
     /// request error (200–399 but 202, 317 and 399 warnings) ends it with IB's
-    /// words; neither moves an order IB is already done with. An error on an
+    /// words; neither moves an order IB is already done with. A refused change
+    /// (104, 105, 10067, 10241, 10242) refuses the modify alone. An error on an
     /// order IB never acked keeps IB's words for the lists to decide. Anything
     /// else (10148 after a fill, a 399 warning: "will not be placed at the
     /// exchange until …", an order IB holds for the open) is logged and
     /// changes nothing.
     fn notice(&mut self, n: &ibapi::notices::Notice) {
         let wait = self.wait;
-        let Some(t) = n
-            .request_id
-            .and_then(|id| self.key_of(id))
-            .and_then(|k| self.orders.get_mut(&k))
-        else {
+        let key = match n.request_id {
+            // IB refuses a modify's size under order id 0 (10242, 355): it is
+            // the one modify in flight's.
+            Some(0) => {
+                let mut modified = self.orders.iter().filter(|(_, t)| t.replacing.is_some());
+                match (modified.next(), modified.next()) {
+                    (Some((key, _)), None) => Some(key.clone()),
+                    _ => None,
+                }
+            }
+            id => id.and_then(|id| self.key_of(id)),
+        };
+        let Some(t) = key.and_then(|k| self.orders.get_mut(&k)) else {
             return;
         };
         use ibapi::notices::NoticeCategory as C;
@@ -1326,16 +1360,21 @@ impl Book {
         let lists_decide = n.code == 10311;
         let rejection =
             !lists_decide && matches!(n.category(), C::OrderRejection | C::RequestError);
-        let refusal = rejection || lists_decide || n.category() == C::Error;
+        // 10147 and 10148 refuse a cancel, never a modify.
+        let change = n.category() == C::OrderChangeRejection && !matches!(n.code, 10147 | 10148);
+        let refusal = rejection || change || lists_decide || n.category() == C::Error;
         t.erred |= refusal;
         if n.is_cancellation() {
             advance(t, &OrderStatusKind::Cancelled, t.filled, wait);
         } else if refusal && let Some((prior, words)) = t.replacing.as_mut() {
-            // A refused modify leaves the order resting as it was.
+            // A refused modify leaves the order resting as it was, unless it
+            // ended first.
             log::warn!("ibkr order {:?} modify refused: {n}", n.request_id);
             words.get_or_insert_with(|| n.to_string());
-            t.status = prior.clone();
-        } else if rejection
+            if !t.status.is_terminal() || t.status == OrderStatusKind::Inactive {
+                t.status = prior.clone();
+            }
+        } else if (rejection || change)
             && let Some((_, was)) = t.modified.take_if(|(at, _)| at.elapsed() < MODIFY_WINDOW)
         {
             // The replace answered before IB refused it: the order rests as
@@ -1365,6 +1404,20 @@ impl Book {
             log::info!("ibkr order {:?}: {n}", n.request_id);
         }
     }
+}
+
+/// Whether IB's open row holds other terms than `sent`: an edit in TWS, or an
+/// OCA sibling's fill that cut it. A price `sent` left unset is IB's own to fill in.
+fn terms_moved(sent: &Order, row: &Order) -> bool {
+    let priced =
+        |sent: Option<f64>, row: Option<f64>| sent.is_some() && row.is_some() && sent != row;
+    type_code(&sent.order_type) != type_code(&row.order_type)
+        || sent.tif != row.tif
+        || (sent.cash_qty.is_none()
+            && row.total_quantity > 0.0
+            && sent.total_quantity != row.total_quantity)
+        || priced(sent.limit_price, row.limit_price)
+        || priced(sent.aux_price, row.aux_price)
 }
 
 /// IB has not yet said a word of its own on the order.
@@ -5256,8 +5309,7 @@ mod tests {
     }
 
     /// A replace re-sends the held order on its own id, transmitted, with the
-    /// new price where the type keeps it: a trail's stop in
-    /// `trail_stop_price`, never its trailing amount.
+    /// new price where the type keeps it; a trail's stop is refused unsent.
     #[tokio::test]
     async fn a_replace_re_sends_on_the_same_id() {
         let (fake, broker) = broker().await;
@@ -5320,7 +5372,8 @@ mod tests {
         let trail = intent(Exec::TrailingStop(Trail::Amount(px(5))), Tif::Day);
         broker.place_order("", &trail).await.unwrap();
         let trail_id = fake.placed.lock().unwrap().last().unwrap().0;
-        broker
+        let sent = fake.placed.lock().unwrap().len();
+        let err = broker
             .replace_order(
                 "",
                 &trail.intent_id.to_string(),
@@ -5332,12 +5385,12 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
-        let (id, _, order) = fake.placed.lock().unwrap().last().cloned().unwrap();
-        assert_eq!(
-            (id, order.aux_price, order.trail_stop_price),
-            (trail_id, Some(5.0), Some(190.0))
+            .unwrap_err();
+        assert!(
+            matches!(&err, BrokerageError::Unsupported(why) if why.contains("a stop price on TRAIL")),
+            "{err:?}"
         );
+        assert_eq!(fake.placed.lock().unwrap().len(), sent);
 
         fake.push(status(trail_id, OrderStatusKind::Cancelled, 0.0));
         settle().await;
@@ -5629,6 +5682,64 @@ mod tests {
         assert_eq!(book.len(), 1);
         assert_eq!(book[0].instrument_id, "AAPL");
         assert_eq!(book[0].side_quantity, px(3));
+    }
+
+    /// A stock or an option held in another currency is named with it, so it is
+    /// never the USD listing's row, its cost is no dollar figure, and no order on
+    /// the name reaches IB, lone or grouped.
+    #[tokio::test]
+    async fn a_holding_off_usd_never_reads_or_closes_as_the_us_listing() {
+        let (fake, broker) = broker().await;
+        let held = |currency: &str, position, average_cost| Position {
+            account: ACCOUNT.into(),
+            contract: Contract::stock("SHOP").in_currency(currency).build(),
+            position,
+            average_cost,
+        };
+        let mut call = held("CAD", 2.0, 900.0);
+        call.contract = crate::contract::contract_of(
+            &"option:SHOP270115C00100000".parse().unwrap(),
+            EquitySession::Regular,
+        )
+        .unwrap();
+        call.contract.currency = "CAD".into();
+        *fake.positions.lock().unwrap() = Some(Ok(vec![
+            held("CAD", 100.0, 140.0),
+            held("USD", 7.0, 101.0),
+            call,
+        ]));
+        let book = broker.positions("", "").await.unwrap();
+        let rows: Vec<_> = book
+            .iter()
+            .map(|p| (p.instrument_id.as_str(), p.side_quantity, p.avg_entry_price))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("SHOP.CAD", px(100), None),
+                ("SHOP", px(7), Some(px(101))),
+                ("SHOP270115C00100000.CAD", px(2), None),
+            ]
+        );
+        let on_the_name = |mut asked: OrderIntent, name: &str| {
+            if let OrderKind::Order { instrument, .. } = &mut asked.kind {
+                *instrument = Instrument::Equity {
+                    symbol: name.into(),
+                };
+            }
+            asked
+        };
+        for name in ["SHOP.CAD", "SHOP270115C00100000.CAD"] {
+            for asked in [intent(Exec::Market, Tif::Day), bracket()] {
+                let asked = on_the_name(asked, name);
+                let err = broker.place_order("", &asked).await.unwrap_err();
+                assert!(
+                    matches!(&err, BrokerageError::Unsupported(why) if why.contains(name)),
+                    "{err:?}"
+                );
+            }
+        }
+        assert!(fake.placed.lock().unwrap().is_empty());
     }
 
     fn crypto(
@@ -6657,6 +6768,58 @@ mod tests {
         let row = broker.order_status("", &placed.order_id).await.unwrap();
         assert_eq!((row.state.as_str(), row.cancelable), ("submitted", true));
         assert_eq!(row.asked.unwrap().limit, Some(px(100)));
+    }
+
+    /// An order whose terms changed at IB (edited in TWS, or an OCA sibling's
+    /// fill cut it) reads as IB holds it, and a reprice keeps the change.
+    #[tokio::test]
+    async fn an_order_edited_in_tws_reprices_on_the_terms_ib_holds() {
+        let (fake, broker) = broker().await;
+        let mut asked = intent(Exec::Limit(px(100)), Tif::Day);
+        if let OrderKind::Order { qty, .. } = &mut asked.kind {
+            *qty = px(10);
+        }
+        let placed = broker.place_order("", &asked).await.unwrap();
+        let (id, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
+        order.order_id = id;
+        order.client_id = crate::fake::CLIENT;
+        order.total_quantity = 4.0;
+        order.limit_price = Some(99.0);
+        order.tif = IbTimeInForce::GoodTillCanceled;
+        let mut data = OrderData {
+            contract,
+            order,
+            ..OrderData::default()
+        };
+        data.order_state.status = OrderStatusKind::Submitted;
+        fake.push(OrderEvent::Update(Box::new(OrderUpdate::OpenOrder(data))));
+        settle().await;
+        let terms = lock(&broker.book)
+            .view(&placed.order_id)
+            .and_then(|o| o.asked)
+            .unwrap();
+        assert_eq!(
+            (terms.symbol.as_str(), terms.qty, terms.limit, terms.tif),
+            ("AAPL", px(4), Some(px(99)), Some(Tif::Gtc))
+        );
+        broker
+            .replace_order(
+                "",
+                &placed.order_id,
+                &ReplaceRequest {
+                    leg: None,
+                    tranche: None,
+                    limit_price: Some(px(101)),
+                    stop_price: None,
+                },
+            )
+            .await
+            .unwrap();
+        let (again, _, sent) = fake.placed.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(
+            (again, sent.total_quantity, sent.limit_price, sent.tif),
+            (id, 4.0, Some(101.0), IbTimeInForce::GoodTillCanceled)
+        );
     }
 
     /// An order read as refused off a notice alone, never off IB's status,
@@ -8635,6 +8798,91 @@ mod tests {
         assert_eq!(fake.exercised.lock().unwrap().len(), sent_before);
     }
 
+    /// An exercise's order row says its state: a dead one is IB's refusal, a
+    /// live one is taken.
+    #[tokio::test]
+    async fn an_exercises_order_row_is_taken_only_when_it_lives() {
+        let (fake, broker) = option_broker().await;
+        for (state, taken) in [
+            (OrderStatusKind::Inactive, false),
+            (OrderStatusKind::Cancelled, false),
+            (OrderStatusKind::ApiCancelled, false),
+            (OrderStatusKind::PreSubmitted, true),
+        ] {
+            let mut row = OrderData::default();
+            row.order.order_id = 152;
+            row.order_state.status = state.clone();
+            fake.exercise_frames
+                .lock()
+                .unwrap()
+                .push(Ok(SubscriptionItem::Data(PlaceOrder::OpenOrder(row))));
+            let answer = broker
+                .exercise(&exercise_of(
+                    Some(px(1)),
+                    ExerciseAction::DoNotExercise,
+                    false,
+                ))
+                .await;
+            match answer {
+                Ok(()) => assert!(taken, "{state:?}"),
+                Err(BrokerageError::OrderRejected(why)) => {
+                    assert!(!taken && why.contains(&format!("{state:?}")), "{why}");
+                }
+                other => panic!("{state:?}: {other:?}"),
+            }
+        }
+    }
+
+    /// The exercise left before its stream broke, so IB may hold it: never a
+    /// refusal, which would be sent again. IB's own error notice still is one.
+    #[tokio::test]
+    async fn an_exercise_whose_stream_breaks_is_unconfirmed() {
+        let (fake, broker) = option_broker().await;
+        let lost = |code| {
+            let n = crate::tws::synthesized(code);
+            Err(IbkrError::Notice {
+                code: n.code,
+                message: n.message,
+            })
+        };
+        for (frame, refused) in [
+            (
+                Ok(SubscriptionItem::Gap(ibapi::subscriptions::Gap::Lagged {
+                    skipped: 3,
+                })),
+                false,
+            ),
+            (
+                Err(IbkrError::Unreachable("connection reset".into())),
+                false,
+            ),
+            (Err(IbkrError::Api("parse error".into())), false),
+            (lost(crate::tws::RECONNECT_CODE), false),
+            (
+                Err(IbkrError::Notice {
+                    code: 322,
+                    message: "no unlapsed position".into(),
+                }),
+                true,
+            ),
+        ] {
+            let told = format!("{frame:?}");
+            fake.exercise_frames.lock().unwrap().push(frame);
+            let err = broker
+                .exercise(&exercise_of(Some(px(1)), ExerciseAction::Exercise, false))
+                .await
+                .unwrap_err();
+            assert!(
+                match &err {
+                    BrokerageError::OrderRejected(_) => refused,
+                    BrokerageError::AckedUnconfirmed(_) => !refused,
+                    _ => false,
+                },
+                "{told}: {err:?}"
+            );
+        }
+    }
+
     /// `MNQZ26` listed on the fake as CME's FUT under conid 100_050.
     async fn future_broker() -> (Arc<FakeTws>, IbkrBroker) {
         let (fake, broker) = broker().await;
@@ -10150,10 +10398,97 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_refused_modify_leaves_the_order_working() {
         let (fake, broker) = option_broker().await;
-        refused_modify(fake, broker, single(Exec::Limit(px(2)), None), 2).await;
+        refused_modify(fake, broker, single(Exec::Limit(px(2)), None), 2, 110).await;
         let (fake, broker) = future_broker().await;
         let asked = future(Exec::Limit(px(21_000)), Tif::Day, None);
-        refused_modify(fake, broker, asked, 21_000).await;
+        refused_modify(fake, broker, asked, 21_000, 110).await;
+    }
+
+    /// The codes IB refuses a change with, 10242 naming order id 0 and never
+    /// the order's.
+    #[tokio::test(start_paused = true)]
+    async fn a_change_ib_refuses_by_its_own_codes_never_reads_as_moved() {
+        for code in [104, 105, 10067, 10241, 10242] {
+            let (fake, broker) = broker().await;
+            let asked = intent(Exec::Limit(px(100)), Tif::Day);
+            refused_modify(fake, broker, asked, 100, code).await;
+        }
+    }
+
+    /// The same refusal after the replace's answer wait; a cancel's own
+    /// refusal (10148) undoes no modify.
+    #[tokio::test]
+    async fn a_change_refused_after_the_wait_leaves_the_old_price() {
+        for (code, limit) in [(105, 100), (10067, 100), (10148, 101)] {
+            let (fake, broker) = broker().await;
+            let placed = broker
+                .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
+                .await
+                .unwrap();
+            let id = fake.placed.lock().unwrap()[0].0;
+            fake.push(status(id, OrderStatusKind::Submitted, 0.0));
+            settle().await;
+            let reprice = ReplaceRequest {
+                leg: None,
+                tranche: None,
+                limit_price: Some(px(101)),
+                stop_price: None,
+            };
+            broker
+                .replace_order("", &placed.order_id, &reprice)
+                .await
+                .unwrap();
+            fake.push(notice(id, code, "refused"));
+            settle().await;
+            let row = broker.order_status("", &placed.order_id).await.unwrap();
+            assert_eq!(
+                (row.state.as_str(), row.asked.unwrap().limit),
+                ("submitted", Some(px(limit))),
+                "{code}"
+            );
+        }
+    }
+
+    /// An order IB finished while its change was in flight stays finished: IB
+    /// answers the change 104, or 201, after the fill.
+    #[tokio::test(start_paused = true)]
+    async fn a_change_overtaken_by_the_orders_end_never_reopens_it() {
+        for (code, end, filled) in [
+            (201, OrderStatusKind::Filled, 1.0),
+            (104, OrderStatusKind::Filled, 1.0),
+            (104, OrderStatusKind::Cancelled, 0.0),
+        ] {
+            let (fake, mut broker) = broker().await;
+            broker.answer_wait = std::time::Duration::from_millis(500);
+            let placed = broker
+                .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
+                .await
+                .unwrap();
+            let id = fake.placed.lock().unwrap()[0].0;
+            fake.push(status(id, OrderStatusKind::Submitted, 0.0));
+            settle().await;
+            let reprice = ReplaceRequest {
+                leg: None,
+                tranche: None,
+                limit_price: Some(px(101)),
+                stop_price: None,
+            };
+            let overtaken = async {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                fake.push(status(id, end.clone(), filled));
+                fake.push(notice(id, code, "Cannot modify a filled order."));
+            };
+            let answer = broker.replace_order("", &placed.order_id, &reprice);
+            match tokio::join!(answer, overtaken).0 {
+                Err(BrokerageError::OrderRejected(_)) => {}
+                other => panic!("{code}: {other:?}"),
+            }
+            assert_eq!(
+                lock(&broker.book).orders[&placed.order_id].status,
+                end,
+                "{code}"
+            );
+        }
     }
 
     async fn refused_modify(
@@ -10161,6 +10496,7 @@ mod tests {
         mut broker: IbkrBroker,
         asked: OrderIntent,
         was: i64,
+        code: i32,
     ) {
         broker.answer_wait = std::time::Duration::from_millis(500);
         let placed = broker.place_order("", &asked).await.unwrap();
@@ -10169,11 +10505,8 @@ mod tests {
         settle().await;
         let refuse = async {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            fake.push(notice(
-                id,
-                110,
-                "The price does not conform to the minimum price variation for this contract.",
-            ));
+            let named = if code == 10242 { 0 } else { id };
+            fake.push(notice(named, code, "the change is refused"));
         };
         let reprice = broker.replace_order(
             "",
@@ -10186,8 +10519,10 @@ mod tests {
             },
         );
         match tokio::join!(reprice, refuse).0 {
-            Err(BrokerageError::OrderRejected(why)) => assert!(why.contains("[110]"), "{why}"),
-            other => panic!("{other:?}"),
+            Err(BrokerageError::OrderRejected(why)) => {
+                assert!(why.contains(&format!("[{code}]")), "{why}");
+            }
+            other => panic!("{code}: {other:?}"),
         }
         let row = broker.order_status("", &placed.order_id).await.unwrap();
         assert_eq!((row.state.as_str(), row.why), ("submitted", None));

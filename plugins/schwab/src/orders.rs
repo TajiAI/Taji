@@ -676,6 +676,23 @@ fn constrained(
     })
 }
 
+/// A bracket, OTO or OCO writes no constraint word, so any asked is refused.
+fn unconstrained(constraints: Option<&Constraints>) -> Result<(), BrokerageError> {
+    let words: Vec<&str> = constraints
+        .map(Constraints::words)
+        .unwrap_or_default()
+        .into_iter()
+        .map(taji_plugin::vendor::brokerage::ConstraintWord::wire)
+        .collect();
+    if words.is_empty() {
+        return Ok(());
+    }
+    Err(unsent(&format!(
+        "constraint {} on a bracket, OTO or OCO",
+        words.join(", ")
+    )))
+}
+
 /// The constraint words [`constrained`] sends.
 pub const SENT: [taji_plugin::vendor::brokerage::ConstraintWord; 10] = [
     taji_plugin::vendor::brokerage::ConstraintWord::AllOrNone,
@@ -1060,6 +1077,9 @@ pub fn order_body(intent: &OrderIntent) -> Result<Value, BrokerageError> {
             ..
         } => {
             let effect = intent.kind.option_effect();
+            if !exits.is_empty() {
+                unconstrained(constraints.as_ref())?;
+            }
             match (entry, exits.first()) {
                 (Some(exec), None) => {
                     let mut extra = Map::new();
@@ -1141,6 +1161,9 @@ pub fn order_body(intent: &OrderIntent) -> Result<Value, BrokerageError> {
             chase: _,
         } => {
             let symbol = equity_symbol(instrument)?;
+            if !exits.is_empty() {
+                unconstrained(constraints.as_ref())?;
+            }
             match (entry, exits.first()) {
                 (Some(exec), None) => {
                     let mut extra = Map::new();

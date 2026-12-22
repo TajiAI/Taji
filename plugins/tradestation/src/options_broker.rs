@@ -1052,7 +1052,7 @@ impl TsOptionsBroker {
                     ),
                 });
             }
-            // A 5xx or 429 is not the venue saying no; it is the venue
+            // A 5xx, 408 or 429 is not the venue saying no; it is the venue
             // not saying anything, so it reaches `place_resolve`, the read-back this
             // module's own doc calls the only in-adapter recovery for
             // `expected_ref() == None`. See
