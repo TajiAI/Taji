@@ -78,7 +78,7 @@ pub(crate) const DEEP_ROWS: usize = 8_000;
 /// 2026-12-21); at another interval its write, a reload (about 4 s) and the first row (2.1-5.6 s after it).
 pub(crate) const HISTORY_WAIT: Duration = Duration::from_secs(30);
 
-/// How long a history need stays held after its answer.
+/// How long a 1m history need, and the chart of a read at another interval, stay held after the answer.
 pub(crate) const HISTORY_KEPT: Duration = Duration::from_secs(60);
 
 type BoxFut<'a, T> =
@@ -1211,8 +1211,8 @@ impl WindowStream {
 
     /// `item`'s carried bars at `interval` as [`WindowStream::history`] answers them, awaited until `by`, its need
     /// then ended; where a live 1m hold may follow, a future's or a pair's (an equity's is its implied volatility read
-    /// alone), a 1m need is kept [`HISTORY_KEPT`], and another's chart is ([`ChartHolds::kept`]); `None` once `by` passes first, its need is taken
-    /// ([`WindowStream::lapse_unlisted`]) or the window goes down.
+    /// alone), a 1m need is kept [`HISTORY_KEPT`], and another's chart is ([`ChartHolds::kept`]); `None` once `by`
+    /// passes first, its need is taken ([`WindowStream::lapse_unlisted`]) or the window goes down.
     pub(crate) async fn history_by(
         &self,
         item: &Subject,

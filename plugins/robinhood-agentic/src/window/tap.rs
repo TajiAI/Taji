@@ -20,8 +20,8 @@ const DEEP: i64 = 10_000_000_000;
 const POLLS: usize = 16;
 const POLL_SPAN_MS: u64 = 30_000;
 /// The page polls 5.0 s after an answer while visible (5.2 s at most over 22 polls); hidden, its timer waits for the next
-/// whole second, 5.8 s after an answer that took 0.2 s.
-const VISIBLE_UNDER_MS: u64 = 5_500;
+/// whole second, 5.8 s after an answer that took 0.2 s and 5.3 s after one that took 0.7 s.
+const VISIBLE_UNDER_MS: u64 = 5_300;
 
 /// A kept body's age past which no reader takes it: twice the 5 minutes most ask, and a CME trading day for a roll
 /// or a session row.
@@ -1165,6 +1165,8 @@ mod tests {
     fn a_visible_page_whose_polls_are_answered_slowly_is_visible() {
         let (tap, now) = polled(5, 5_000, 1_200);
         assert_eq!(tap.visible(now), Some(true));
+        let (tap, now) = polled(5, 5_300, 700);
+        assert_eq!(tap.visible(now), Some(false), "hidden");
     }
 
     #[test]

@@ -14,7 +14,7 @@ use tokio::sync::broadcast;
 use tokio::time::{Instant, sleep};
 
 use super::refusals;
-use super::stream::{HISTORY_WAIT, WindowStream, locked};
+use super::stream::{HISTORY_KEPT, HISTORY_WAIT, WindowStream, locked};
 use super::tests::{
     Chrome, LAYOUT, Legend, clicks, faked, keep_layout, md_add, md_open, md_row, poll, start,
     tajis, to_ready, window,
@@ -195,6 +195,22 @@ async fn a_free_chart_is_set_to_the_hour_reloaded_once_and_answered_from_its_row
         "carried: no second write or reload"
     );
     assert_eq!(reloads(&r.chrome), 2);
+}
+
+/// An answered read at the hour holds its symbol no more, its chart alone kept a minute for the live hold that follows
+/// to ride another.
+#[tokio::test(start_paused = true)]
+async fn an_answered_hour_keeps_its_chart_a_minute_and_not_its_symbol() {
+    let r = rig().await;
+    let (_, ()) = tokio::join!(asked(&r.rh, MES, "1h"), async {
+        until_reloads(&r.chrome, 2).await;
+        assert!(r.stream.chart_holds().reads.contains("/MES"));
+        serve(&r.chrome, MES_H, &[1]);
+    });
+    let holds = r.stream.chart_holds();
+    assert!(holds.reads.is_empty() && holds.kept, "{holds:?}");
+    sleep(HISTORY_KEPT).await;
+    assert!(!r.stream.chart_holds().kept);
 }
 
 /// A reload leaves the page before it in Chrome's memory until a collection, so each page load gets one, once ready.

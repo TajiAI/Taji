@@ -169,11 +169,6 @@ impl Chart {
         self.main.as_deref() == Some(symbol) || self.comparisons.iter().any(|c| c.symbol == symbol)
     }
 
-    /// Whether a live hold of `held` rides it: its main or a comparison.
-    pub(crate) fn ridden(&self, held: &BTreeSet<String>) -> bool {
-        held.iter().any(|symbol| self.carries(symbol))
-    }
-
     /// The bars symbols it takes with no eviction: its main while nothing holds it, and each comparison not yet added.
     pub(crate) fn free(&self) -> usize {
         usize::from(!self.held) + MAX_COMPARISONS - self.comparisons.len()

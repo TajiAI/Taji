@@ -21,7 +21,7 @@ pub(crate) const CHARTS: usize = 3;
 #[derive(Debug)]
 pub(crate) struct Charts {
     charts: Vec<Chart>,
-    /// The chart a read at another interval than 1m rides while its needs last.
+    /// The chart a read at another interval than 1m rides while its needs last and a minute past its answer.
     read: Option<usize>,
     /// The symbols read on the read's chart at the last want.
     reads: BTreeSet<String>,
@@ -114,9 +114,13 @@ impl Charts {
     fn place(&mut self, holds: &ChartHolds, now_ms: u64) {
         let live = &holds.bars;
         let ticks = ticked(holds);
-        let ridden: Vec<bool> = (self.charts.iter().enumerate())
-            .map(|(i, chart)| chart.ridden(live) || (i == 0 && ticks))
-            .collect();
+        let mut ridden = vec![false; self.charts.len()];
+        ridden[0] = ticks;
+        for symbol in live {
+            if let Some(i) = self.carrier(symbol, 0..self.charts.len()) {
+                ridden[i] = true;
+            }
+        }
         let reads = holds.kept || !holds.reads.is_empty() || !holds.implied.is_empty();
         self.read = (self.read)
             .filter(|&i| i != 0 || !ticks)
@@ -130,7 +134,7 @@ impl Charts {
         let mut taken = vec![0; self.charts.len()];
         let mut placed = vec![BTreeSet::new(); self.charts.len()];
         for symbol in live {
-            let carried = (open.iter().copied()).find(|&i| self.charts[i].carries(symbol));
+            let carried = self.carrier(symbol, open.iter().copied());
             let at = carried
                 .or_else(|| (open.iter().copied()).find(|&i| self.charts[i].free() > taken[i]))
                 .or_else(|| (open.iter().copied()).find(|&i| self.charts[i].evicts(live, now_ms)));
@@ -143,6 +147,14 @@ impl Charts {
             .any(|i| self.charts[i].free() > taken[i] || self.charts[i].evicts(live, now_ms));
         self.reads = &holds.reads | &holds.implied;
         self.placed = placed;
+    }
+
+    /// The one chart of `among` a live hold of `symbol` rides: the one it was last placed on while that carries it, else
+    /// the first that does, as a read's chart goes on showing what was read.
+    fn carrier(&self, symbol: &str, among: impl Iterator<Item = usize>) -> Option<usize> {
+        among
+            .filter(|&i| self.charts[i].carries(symbol))
+            .min_by_key(|&i| !self.placed[i].contains(symbol))
     }
 
     /// What chart `i` holds: the read's needs, an equity's implied volatility last among them, on the read's chart,
@@ -534,6 +546,32 @@ mod tests {
         assert_eq!(page.settle(&holds, 60_000), []);
         holds.kept = false;
         assert_eq!(page.settle(&holds, 70_000), []);
+    }
+
+    /// A symbol read, then held live, streams from the one chart it was placed on: the chart it was read on is free for
+    /// each next read, a main left there no live hold, and is not set back to 1m.
+    #[test]
+    fn a_symbol_held_live_leaves_the_chart_it_was_read_on_free() {
+        let mut page = Page::default();
+        let mut holds = ChartHolds::default();
+        for (n, symbol) in ["/NG", "/HG", "/CL", "/ZC"].into_iter().enumerate() {
+            let at = n as u64 * 100_000;
+            holds.reads = set(&[symbol]);
+            let steps = page.settle(&holds, at);
+            assert_eq!(steps, [(0, Steer::Main(symbol.into()))]);
+
+            holds.reads.clear();
+            holds.kept = true;
+            holds.bars.insert(symbol.into());
+            page.settle(&holds, at + 1_000);
+            holds.kept = false;
+            assert_eq!(page.settle(&holds, at + 61_000), [], "{symbol} stays");
+            assert!(page.charts.free(), "after {symbol}");
+            assert_eq!(page.charts.idle(), 0);
+            let (half, minute) = (Some(Interval::HalfHour), Some(Interval::OneMinute));
+            let due = page.charts.due(None, &[half, minute, minute], |_| true);
+            assert_eq!(due, None, "after {symbol}");
+        }
     }
 
     /// The symbol a chart is set to an interval for is one it streams for a hold: a comparison, where nothing holds the main.
