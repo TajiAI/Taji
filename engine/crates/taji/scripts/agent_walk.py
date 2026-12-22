@@ -1774,7 +1774,8 @@ def says_implied_move(wire, reads, said):
     if reads_of("statistics", "implied_move")(wire, reads, said):
         return True
     day = next_report(wire, "equity:AAPL")
-    rows = table(wire, "statistics", f"symbols=equity:AAPL&after={day}") if day else ""
+    today = datetime.now(ZoneInfo("America/New_York")).date()
+    rows = table(wire, "statistics", f"symbols=equity:AAPL&from={today}&after={day}") if day else ""
     moves = [] if isinstance(rows, str) else [float(r["price"]) * 100 for r in rows if r.get("stat") == "implied_move"]
     return any(abs(float(n) - move) <= max(0.3, move / 10) for move in moves for n in re.findall(r"(\d+(?:\.\d+)?)\s?%", said))
 
@@ -1803,6 +1804,7 @@ def add_view(wire, desk, title, *children):
 
 
 def g_gamma(wire, desk):
+    wire.raw("GET", "get/chains?symbols=equity:QQQ")  # the levels are worked out from a chain day Taji holds
     walls = {"product": wall_product(wire), "words": {"symbols": "equity:QQQ"}}
     add_view(wire, desk, "QQQ gamma levels", {
         "type": "levels", "price": {"product": "quotes", "words": {"symbols": "equity:QQQ"}, "column": "last"},
@@ -1828,7 +1830,8 @@ VALUE_NAMES = ["KO", "PG", "JNJ", "COST", "AAPL", "MSFT", "V", "CVX"]
 def g_value(wire, desk):
     played(wire, desk, "run", {"recipe": {"steps": [
         {"table": {"as": "t", "universe": {"list": [f"equity:{s}" for s in VALUE_NAMES]},
-                   "columns": [{"line": "return_on_equity"}, {"line": "pe"}]}},
+                   "columns": [{"line": "return_on_equity"},
+                               {"fold": "last", "product": "details", "column": "pe", "last": 1, "as": "pe"}]}},
         {"rank": {"of": "t", "weights": {"return_on_equity": 1, "pe": -1}}}]}})
     return "Ranked by a high return on equity and a low price to earnings."
 

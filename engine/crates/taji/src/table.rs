@@ -15,7 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use taji_brokerage::read::Tried;
-use taji_brokerage::reference::{Line, Period, Stat, TAJI};
+use taji_brokerage::reference::{FundamentalKind, Line, Period, Stat, TAJI};
 use taji_brokerage::{DataProduct, Get, InstrumentClass, ProviderId, Subject};
 use taji_chart_objects::DeskId;
 use taji_indicators::stream::Bar;
@@ -225,7 +225,8 @@ pub struct FoldColumn {
     /// The numeric column folded; `count` reads none.
     #[serde(default)]
     pub column: Option<String>,
-    /// `fundamentals`: its rows of this line alone, before `last` is taken.
+    /// `fundamentals`, which needs it: its rows of this line alone, before
+    /// `last` is taken.
     #[serde(default)]
     pub line: Option<String>,
     /// `fundamentals`: its rows of this period alone (`annual`, `quarterly`,
@@ -630,8 +631,12 @@ fn fold_column(c: &FoldColumn) -> Result<(String, Option<String>, String), Strin
     if c.last == 0 {
         return Err(format!("fold over {}: last is one row or more", c.product));
     }
-    if let Some(line) = &c.line {
-        Line::of_word(line).ok_or_else(|| format!("no line {line}"))?;
+    match &c.line {
+        Some(line) => drop(Line::of_word(line).ok_or_else(|| format!("no line {line}"))?),
+        None if c.product == DataProduct::Fundamentals.wire() => {
+            return Err("a fold over fundamentals names the line it reads".into());
+        }
+        None => {}
     }
     if let Some(period) = &c.period {
         Period::of_word(period)
@@ -671,6 +676,11 @@ fn fold_column(c: &FoldColumn) -> Result<(String, Option<String>, String), Strin
         Some(column) => format!("{fold}_{column}"),
     });
     Ok((name, unit, how))
+}
+
+/// The words of a `fundamentals` read of `kind`.
+fn kind_words(kind: FundamentalKind) -> BTreeMap<String, String> {
+    BTreeMap::from([("kind".to_owned(), kind.word().to_owned())])
 }
 
 /// A serde word's text: `median_abs`.
@@ -813,7 +823,7 @@ pub fn table(
             study,
             bars: None,
             statistics: None,
-            fundamentals: None,
+            fundamentals: BTreeMap::new(),
             gaps: Vec::new(),
         };
         let cells: Vec<Option<TableCell>> = (spec.columns.iter().zip(&mut not_pit))
@@ -1300,7 +1310,8 @@ struct One<'a> {
     study: &'a run::Context<'a>,
     bars: Option<Option<Closed>>,
     statistics: Option<Option<Vec<Rec>>>,
-    fundamentals: Option<Option<Vec<Rec>>>,
+    /// Each kind read, its rows; `None` where refused.
+    fundamentals: BTreeMap<&'static str, Option<Vec<Rec>>>,
     gaps: Vec<Gap>,
 }
 
@@ -1405,10 +1416,11 @@ impl One<'_> {
         self.statistics.as_ref().and_then(|rows| rows.as_deref())
     }
 
-    fn fundamentals(&mut self) -> Option<&[Rec]> {
-        if self.fundamentals.is_none() {
+    fn fundamentals(&mut self, kind: FundamentalKind) -> Option<&[Rec]> {
+        if !self.fundamentals.contains_key(kind.word()) {
             let g = Get {
                 at: Some(self.at),
+                words: kind_words(kind),
                 ..Get::new(
                     DataProduct::Fundamentals,
                     vec![self.symbol.clone()],
@@ -1416,9 +1428,9 @@ impl One<'_> {
                 )
             };
             let rows = self.rows(DataProduct::Fundamentals, g, &["line", "value"]);
-            self.fundamentals = Some(rows);
+            self.fundamentals.insert(kind.word(), rows);
         }
-        self.fundamentals.as_ref().and_then(|rows| rows.as_deref())
+        self.fundamentals.get(kind.word())?.as_deref()
     }
 
     /// The day of this symbol's coming report, `YYYY-MM-DD`: the latest
@@ -1487,7 +1499,8 @@ impl One<'_> {
                 self.missing(found, DataProduct::Statistics, &c.statistic)
             }
             Column::Line(c) => {
-                let found = (self.fundamentals()?.iter().rev())
+                let kind = Line::of_word(&c.line)?.kind();
+                let found = (self.fundamentals(kind)?.iter().rev())
                     .filter(|rec| rec.text("line") == Some(c.line.as_str()))
                     .find_map(|rec| Some((rec.num("value")?, rec)))
                     .map(|(value, rec)| TableCell {
@@ -1496,7 +1509,7 @@ impl One<'_> {
                         at_utc: rec.at,
                     });
                 if let Some(cell) = &found {
-                    let read = sources(self.fundamentals().unwrap_or_default());
+                    let read = sources(self.fundamentals(kind).unwrap_or_default());
                     note_not_pit(not_pit, [&cell.provider], &read);
                 }
                 self.missing(found, DataProduct::Fundamentals, &c.line)
@@ -1584,6 +1597,9 @@ impl One<'_> {
             from: takes.contains(&"from").then_some(0),
             limit: takes.contains(&"limit").then_some(MAX_LIMIT),
             at: Some(self.at),
+            words: (c.line.as_deref().and_then(Line::of_word))
+                .map(|line| kind_words(line.kind()))
+                .unwrap_or_default(),
             ..Get::new(product, vec![self.symbol.clone()], self.at)
         };
         let mut names: Vec<&str> = c.filter.keys().map(String::as_str).collect();
@@ -1945,8 +1961,7 @@ mod tests {
     use serde_json::json;
     use taji_brokerage::read::{BarsMeta, bars_part_batch};
     use taji_brokerage::reference::{
-        FundamentalKind, Period, Unit, constituents, details, earnings, fundamentals, screener,
-        statistics,
+        Unit, constituents, details, earnings, fundamentals, screener, statistics,
     };
     use taji_brokerage::{Answer, Miss, Part, Policy, ProviderId, ReadError, Rows, Source};
     use taji_indicators::defs;
@@ -2056,6 +2071,7 @@ mod tests {
             _: i64,
         ) -> Result<Result<Answer, Miss>, ReadError> {
             self.asked.lock().unwrap().push(g.clone());
+            taji_trading::hub::products::fundamental_kind(g)?;
             let keys: Vec<Option<Subject>> = match g.symbols.as_slice() {
                 [] => vec![None],
                 symbols => symbols.iter().cloned().map(Some).collect(),

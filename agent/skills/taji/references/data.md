@@ -32,7 +32,7 @@ Each example is its route and query as one URL. `read {route: "read/catalog", qu
 | corporate_actions | splits, dividends and the like | `get/corporate_actions?symbols=equity:AAPL&from=2026-01-01` |
 | news | news stories, by symbol or the market's | `get/news?symbols=equity:AAPL&from=2026-12-01` |
 | screener | a class's movers, lists and scans | `get/screener?class=equity&scan=gainers&limit=10` |
-| fundamentals | one `kind` of table: `income`, `balance`, `cash_flow`, `ratios`, `analyst`, `short_interest`, `short_volume`, `float` | `get/fundamentals?symbols=equity:AAPL&kind=income` |
+| fundamentals | one `kind` of table: `income`, `balance`, `cash_flow`, `ratios`, `analyst`, `short_interest`, `short_volume`, `float`. `ratios` holds `pe`, `pb` and the other price multiples only where a provider serves unadjusted closes, which a free install has not: read `details`' own `pe`, in a table `{fold: "last", product: "details", column: "pe", last: 1}` | `get/fundamentals?symbols=equity:AAPL&kind=income` |
 | earnings | earnings dates, estimates and results | `get/earnings?symbols=equity:AAPL&from=2026-01-01` |
 | filings | a filer's SEC filings, one row per accession | `get/filings?symbols=equity:AAPL&forms=10-K,10-Q` |
 | filing_sections | one filing's sections and what changed from the prior one | `get/filing_sections?accession=<accession>&section=<section>` |

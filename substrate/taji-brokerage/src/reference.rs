@@ -359,6 +359,122 @@ impl Line {
         }
     }
 
+    /// The `fundamentals` kind whose rows state the line: a `fundamentals` read names one kind.
+    #[must_use]
+    pub const fn kind(self) -> FundamentalKind {
+        match self {
+            Self::Revenue
+            | Self::CostOfRevenue
+            | Self::GrossProfit
+            | Self::TotalOperatingExpenses
+            | Self::OperatingIncome
+            | Self::TotalOtherIncomeExpense
+            | Self::IncomeBeforeIncomeTaxes
+            | Self::EquityInAffiliates
+            | Self::IncomeTaxes
+            | Self::NoncontrollingInterest
+            | Self::DiscontinuedOperations
+            | Self::NetIncome
+            | Self::NetIncomeCommon
+            | Self::PreferredDividends
+            | Self::NetMargin => FundamentalKind::Income,
+            Self::CashAndEquivalents
+            | Self::TotalCurrentAssets
+            | Self::TotalAssets
+            | Self::TotalCurrentLiabilities
+            | Self::DebtCurrent
+            | Self::LongTermDebt
+            | Self::TotalLiabilities
+            | Self::TotalEquity
+            | Self::TotalLiabilitiesAndEquity
+            | Self::TotalDebt
+            | Self::NetDebt
+            | Self::ShortTermInvestments
+            | Self::AccountsReceivable
+            | Self::OtherReceivables
+            | Self::Inventories
+            | Self::OtherCurrentAssets
+            | Self::TotalNonCurrentAssets
+            | Self::LongTermInvestments
+            | Self::PropertyPlantEquipmentNet
+            | Self::DeferredTaxAssets
+            | Self::Goodwill
+            | Self::IntangibleAssetsNet
+            | Self::OtherNonCurrentAssets
+            | Self::CurrentPortionOfLongTermDebt
+            | Self::ShortTermBorrowings
+            | Self::AccountsPayable
+            | Self::IncomeTaxPayable
+            | Self::AccruedPayroll
+            | Self::DeferredRevenueCurrent
+            | Self::OtherCurrentLiabilities
+            | Self::TotalNonCurrentLiabilities
+            | Self::OperatingLeaseLiabilities
+            | Self::DeferredTaxLiabilities
+            | Self::OtherNonCurrentLiabilities
+            | Self::ShareholdersEquity
+            | Self::RetainedEarnings
+            | Self::CommonStock
+            | Self::AdditionalPaidInCapital
+            | Self::TreasuryStock
+            | Self::AccumulatedOtherComprehensiveIncome
+            | Self::PreferredStock
+            | Self::MinorityInterest => FundamentalKind::Balance,
+            Self::OperatingCashFlow
+            | Self::InvestingCashFlow
+            | Self::FinancingCashFlow
+            | Self::Capex
+            | Self::FreeCashFlow
+            | Self::CashFlowNetIncome
+            | Self::DepreciationAndAmortization
+            | Self::DeferredIncomeTaxes
+            | Self::ChangeInAccountsReceivable
+            | Self::ChangeInTaxesPayable
+            | Self::ChangeInAccountsPayable
+            | Self::ChangeInAccruedExpenses
+            | Self::ChangeInInventories
+            | Self::SaleOfFixedAssets
+            | Self::PurchaseOfBusiness
+            | Self::OtherInvestingActivities
+            | Self::SaleOfStock
+            | Self::RepurchaseOfStock
+            | Self::IssuanceOfLongTermDebt
+            | Self::DividendsPaid
+            | Self::CommonDividendsPaid => FundamentalKind::CashFlow,
+            Self::MarketCap
+            | Self::Pe
+            | Self::Pb
+            | Self::Ps
+            | Self::Pfcf
+            | Self::EnterpriseValue
+            | Self::SharesOutstanding
+            | Self::High52w
+            | Self::Low52w
+            | Self::AvgVolume10d
+            | Self::AvgVolume30d
+            | Self::DividendYield
+            | Self::DividendPerShare
+            | Self::EpsTtm
+            | Self::Beta
+            | Self::GrossMargin
+            | Self::OperatingMargin
+            | Self::ReturnOnEquity
+            | Self::ReturnOnAssets
+            | Self::CurrentRatio
+            | Self::DebtToEquity => FundamentalKind::Ratios,
+            Self::ShortInterest | Self::DaysToCover => FundamentalKind::ShortInterest,
+            Self::ShortVolume => FundamentalKind::ShortVolume,
+            Self::Float => FundamentalKind::Float,
+            Self::TargetPrice
+            | Self::TargetHigh
+            | Self::TargetLow
+            | Self::TargetUpside
+            | Self::AnalystBuy
+            | Self::AnalystHold
+            | Self::AnalystSell => FundamentalKind::Analyst,
+        }
+    }
+
     /// The line's unit, a money line's in US dollars ([`Line::unit_in`]).
     #[must_use]
     pub const fn unit(self) -> Unit {

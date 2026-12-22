@@ -1101,6 +1101,13 @@ mod tests {
             .and_then(|r| r.value)
     }
 
+    #[test]
+    fn a_line_is_of_the_statement_its_kind_names() {
+        for (kind, ids, line) in LINES {
+            assert_eq!(line.kind(), *kind, "{line:?} of {ids:?}");
+        }
+    }
+
     /// One serves; of several the strictly most confident, a none below any
     /// number; a tie at the top serves the value its rows all state, else the
     /// listed concept's, else nothing.

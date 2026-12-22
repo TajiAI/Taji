@@ -20480,7 +20480,7 @@
           },
           "line": {
             "default": null,
-            "description": "`fundamentals`: its rows of this line alone, before `last` is taken.",
+            "description": "`fundamentals`, which needs it: its rows of this line alone, before\n`last` is taken.",
             "type": [
               "string",
               "null"

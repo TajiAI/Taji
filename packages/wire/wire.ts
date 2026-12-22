@@ -6183,7 +6183,10 @@ export interface components {
             fold: components["schemas"]["TableFold"];
             /** How many of the latest rows are folded. */
             last: number;
-            /** `fundamentals`: its rows of this line alone, before `last` is taken. */
+            /**
+             * `fundamentals`, which needs it: its rows of this line alone, before
+             * `last` is taken.
+             */
             line: (string | null);
             /**
              * `fundamentals`: its rows of this period alone (`annual`, `quarterly`,
