@@ -1,5 +1,5 @@
-//! Coinbase (`coinbase`): a pair's live `depth`, its whole book, and `trades`, live off
-//! the socket and history off the REST prints ([`crate::rest`]), keyless.
+//! Coinbase (`coinbase`): a pair's live `depth`, its book's best levels, and `trades`, live
+//! off the socket and history off the REST prints ([`crate::rest`]), keyless.
 
 use serde_json::{Value, json};
 use taji_plugin::Cx;
@@ -51,11 +51,10 @@ pub static FACTS: Facts = Facts {
             &["size", "delayed", "aggressor"],
         ),
     ],
-    // `level2` is the whole book: its docs name no level count (fetched 2026-12-10).
     book: &[(
         InstrumentClass::Crypto,
         BookScope {
-            levels: None,
+            levels: Some(crate::LEVELS as u16),
             venues: None,
         },
     )],

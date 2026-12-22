@@ -50507,11 +50507,7 @@
       "kind": "pane",
       "needs": [
         {
-          "product": "depth",
-          "span": "live"
-        },
-        {
-          "product": "trades",
+          "product": "quotes",
           "span": "live"
         }
       ],
@@ -50519,78 +50515,62 @@
       "readiness": [
         {
           "class": "equity",
-          "missing": [
-            {
-              "product": "depth",
-              "providers": [
-                "ibkr",
-                "robinhood-agentic",
-                "schwab",
-                "tradestation"
-              ],
-              "span": "live"
-            }
-          ],
-          "sentence": "Needs order book on equities: link Interactive Brokers, Robinhood, Schwab or TradeStation",
-          "short": "Needs a source · Interactive Brokers, Robinhood +2"
+          "missing": [],
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
-          "missing": [
-            {
-              "product": "depth",
-              "providers": [],
-              "span": "live"
-            }
-          ],
-          "sentence": "Needs order book on indexes: no provider serves it",
-          "short": "Not available"
+          "missing": [],
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future",
-          "missing": [
-            {
-              "product": "depth",
-              "providers": [
-                "ibkr",
-                "robinhood-agentic",
-                "tradestation"
-              ],
-              "span": "live"
-            }
-          ],
-          "sentence": "Needs order book on futures: link Interactive Brokers, Robinhood or TradeStation",
-          "short": "Needs a source · Interactive Brokers, Robinhood +1"
+          "missing": [],
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "option",
           "missing": [
             {
-              "product": "depth",
+              "product": "quotes",
               "providers": [
+                "alpaca",
+                "ibkr",
+                "massive",
+                "robinhood-agentic",
                 "schwab",
                 "tradestation"
               ],
               "span": "live"
-            },
-            {
-              "product": "trades",
-              "providers": [
-                "alpaca",
-                "massive",
-                "robinhood-agentic"
-              ],
-              "span": "live"
             }
           ],
-          "sentence": "Needs order book on options: link Schwab or TradeStation; Needs trades on options: link Alpaca, Massive or Robinhood",
-          "short": "Needs a source · Schwab, TradeStation +3"
+          "sentence": "Needs quotes on options: link Alpaca, Interactive Brokers, Massive, Robinhood, Schwab or TradeStation",
+          "short": "Needs a source · Alpaca, Interactive Brokers +4"
         },
         {
           "class": "crypto",
           "missing": [],
-          "sentence": "Ready: order book from Bitstamp, Coinbase or Kraken; trades from Bitstamp, Coinbase, Kraken or Yahoo Finance",
-          "short": "Ready · Bitstamp, Coinbase +2"
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
+        },
+        {
+          "class": "future_option",
+          "missing": [
+            {
+              "product": "quotes",
+              "providers": [
+                "ibkr",
+                "schwab",
+                "tradestation"
+              ],
+              "span": "live"
+            }
+          ],
+          "sentence": "Needs quotes on future options: link Interactive Brokers, Schwab or TradeStation",
+          "short": "Needs a source · Interactive Brokers, Schwab +1"
         }
       ],
       "title": "Ladder",
@@ -50600,8 +50580,12 @@
           "span": "history"
         },
         {
-          "product": "quotes",
-          "span": "now"
+          "product": "depth",
+          "span": "live"
+        },
+        {
+          "product": "trades",
+          "span": "live"
         }
       ]
     },
@@ -60184,7 +60168,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "Coinbase's public market data, with no account: a coin's whole order book and its trades, live off Coinbase Advanced Trade.",
+      "about": "Coinbase's public market data, with no account: a coin's order book and its trades, live off Coinbase Advanced Trade.",
       "id": "coinbase",
       "kind": "plugin",
       "needs": [],

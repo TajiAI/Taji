@@ -1,6 +1,6 @@
 //! One socket's messages decoded (docs.cdp.coinbase.com/api-reference/advanced-trade-api/websocket/level2
-//! and /market-trades, fetched 2026-12-10): `l2_data` folds into a [`PriceBook`] sent whole by
-//! [`Feed::flush`], `market_trades` updates are prints. Every message carries the connection's
+//! and /market-trades, fetched 2026-12-10): `l2_data` folds into the whole [`PriceBook`], whose
+//! best [`crate::LEVELS`] a side [`Feed::flush`] sends, `market_trades` updates are prints. Every message carries the connection's
 //! `sequence_num`; a gap on the book drops it until a resubscribe's snapshot.
 
 use serde_json::{Value, json};
@@ -114,7 +114,7 @@ impl Feed {
         self.synced
     }
 
-    /// The book as folded so far.
+    /// The whole book as folded so far.
     #[must_use]
     pub fn book(&self) -> &PriceBook {
         &self.book
@@ -203,16 +203,22 @@ impl Feed {
         }
     }
 
-    /// The whole book as one `depth` frame at the last message's time, taken
-    /// at `now` (ns); `None` while it is unchanged or awaits a snapshot.
+    /// The best [`crate::LEVELS`] of each side as one `depth` frame at the last
+    /// message's time, taken at `now` (ns); `None` while it is unchanged or awaits a snapshot.
     pub fn flush(&mut self, now: i64) -> Option<TickEvent> {
         if !(self.synced && self.changed) {
             return None;
         }
         self.changed = false;
+        let mut best = PriceBook::default();
+        for side in [BookSide::Bid, BookSide::Ask] {
+            for (price, size) in self.book.top(side, crate::LEVELS) {
+                best.set(side, price, size);
+            }
+        }
         ticks::batched(
             "coinbase book",
-            reference::depth::to_batch(&self.book.rows(&self.symbol, self.ts_event, now)),
+            reference::depth::to_batch(&best.rows(&self.symbol, self.ts_event, now)),
         )
     }
 
@@ -303,7 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn the_snapshot_and_its_updates_are_the_whole_book_once_per_change() {
+    fn the_snapshot_and_its_updates_are_one_book_once_per_change() {
         let mut feed = Feed::new(Channel::Level2, "BTC/USD");
         let snapshot = l2(
             1,
@@ -339,6 +345,32 @@ mod tests {
             1_796_904_001_000_000_001
         );
         assert_eq!(batch.num_rows(), 3);
+    }
+
+    #[test]
+    fn a_deep_book_sends_its_best_levels_and_the_next_one_as_a_better_goes() {
+        let deep: Vec<(&str, String)> = (0..20_000)
+            .flat_map(|n| {
+                [
+                    ("bid", (100_000 - n).to_string()),
+                    ("offer", (100_001 + n).to_string()),
+                ]
+            })
+            .collect();
+        let updates: Vec<_> = (deep.iter())
+            .map(|(side, price)| (*side, price.as_str(), "1"))
+            .collect();
+        let mut feed = Feed::new(Channel::Level2, "BTC/USD");
+        feed.take(&l2(1, "snapshot", &updates), 7);
+        let sent = levels(feed.flush(8));
+        assert_eq!(sent.len(), 2 * crate::LEVELS);
+        let (bids, asks) = sent.split_at(crate::LEVELS);
+        assert_eq!((&*bids[0], &*bids[999]), ("bid 100000 1", "bid 99001 1"));
+        assert_eq!((&*asks[0], &*asks[999]), ("ask 100001 1", "ask 101000 1"));
+        feed.take(&l2(2, "update", &[("bid", "99500", "0")]), 9);
+        let sent = levels(feed.flush(10));
+        assert_eq!(sent.len(), 2 * crate::LEVELS);
+        assert_eq!(sent[999], "bid 99000 1");
     }
 
     #[test]

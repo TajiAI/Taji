@@ -4,7 +4,7 @@
 //! the Desk's flag per symbol across every list.
 //! Prices ride the watches' quote hold ([`crate::watches::ask`]); the change
 //! and the extended-hours change are against the kernel's quote day
-//! ([`taji_trading::quotes::day`]), the volume the session's minutes so far
+//! ([`taji_trading::quotes::day`]), the volume the session's so far
 //! ([`taji_trading::quotes::session_volume`]).
 
 use crate::wire::Code;
@@ -854,9 +854,9 @@ impl DailyReader {
             d != date || was != open || (open && at - read >= VOLUME_REREAD_S)
         });
         if due {
-            let minutes = crate::block_on(taji_trading::quotes::session_volume(hub, item, instant));
-            held.read = minutes.is_ok().then_some((date, open, at));
-            held.volume = minutes
+            let volume = crate::block_on(taji_trading::quotes::session_volume(hub, item, instant));
+            held.read = volume.is_ok().then_some((date, open, at));
+            held.volume = volume
                 .ok()
                 .flatten()
                 .or_else(|| bars_volume(item, hub, now));
@@ -867,7 +867,7 @@ impl DailyReader {
 }
 
 /// The latest daily bar's volume through `get/bars` (never `fetch`, so nothing
-/// is bought), for a session with no minutes served.
+/// is bought), for a session with no volume served.
 fn bars_volume(item: &Subject, hub: &dyn HistoryPlane, now: DateTime<Utc>) -> Option<Decimal> {
     let at = now.timestamp();
     // Ten days span two sessions across any weekend and holiday.
@@ -1810,14 +1810,14 @@ pub(crate) mod tests {
     }
 
     /// Tuesday 2026-10-20 11:00 EDT, the regular session open: each row's day
-    /// is one daily read and its volume one minutes read a minute, however
-    /// often the host polls.
+    /// is one daily read and its volume, no daily bar of the day served, one more
+    /// and one minutes read a minute, however often the host polls.
     #[test]
     fn an_open_sessions_rows_read_their_day_once_and_their_volume_a_minute() {
         let (plane, mut reader) = (Vendor::new(), DailyReader::default());
-        // Seven polls 20 s apart: at 0, 60 and 120 s the minutes are due.
+        // Seven polls 20 s apart: at 0, 60 and 120 s the volume is due.
         polled(&mut reader, &plane, "2026-10-20T15:00:00Z", (20, 7));
-        assert_eq!(plane.reads(taji_types::Timeframe::Daily), 3);
+        assert_eq!(plane.reads(taji_types::Timeframe::Daily), 3 + 3 * 3);
         assert_eq!(plane.reads(taji_types::Timeframe::OneMinute), 3 * 3);
     }
 
@@ -1831,7 +1831,7 @@ pub(crate) mod tests {
             plane.reads(taji_types::Timeframe::Daily),
             plane.reads(taji_types::Timeframe::OneMinute),
         );
-        assert_eq!(first.0, 3);
+        assert_eq!(first.0, 3 + 3);
         polled(&mut reader, &plane, "2026-10-20T21:01:00Z", (60, 10));
         let then = (
             plane.reads(taji_types::Timeframe::Daily),

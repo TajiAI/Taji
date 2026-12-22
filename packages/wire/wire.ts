@@ -4097,13 +4097,13 @@ export interface components {
             fills: number;
             /** `pnl` over the equity the day started on (the venue's equity less `pnl`); `null` until the venue answers its equity. */
             pct: (string | null);
-            /** `closed`, `unrealized` and `fees` together; `null` with no fill, fee or open row. */
+            /** `closed`, `unrealized` and `fees` together; `null` with no fill, fee or open row, and while an open row has no mark. */
             pnl: (string | null);
             /** What the executions booked against the average cost each met, Taji's fills and the venue's own folded in time order by one rule, gross of money fees (a buy's fee in kind is in the cost). */
             realized: string;
             /** Midnight America/New_York. */
             since_utc: number;
-            /** How many of today's executions closed a lot whose basis Taji cannot state (opened outside Taji before today, or added to since midnight), which book no `realized`, or closed a part held into the day with no prior close, which adds nothing to `closed`; plus how many open rows hold a part into the day with no prior close, which adds no `unrealized`. */
+            /** How many of today's executions closed a lot whose basis Taji cannot state (opened outside Taji before today, or added to since midnight), which book no `realized`, or closed a part held into the day with no prior close, which adds nothing to `closed`; plus how many open rows have no mark, or hold a part into the day with no prior close, which add no `unrealized`. */
             unpriced: number;
             /** What the open rows made today by the same rule: the part held into the day from its prior close, the rest from today's entry. `null` where no row has one. */
             unrealized: (string | null);
@@ -10537,7 +10537,7 @@ export interface components {
         };
         /** One row of the book: a symbol held, its cost and what it is worth. */
         Position: {
-            /** When `mark` is as of, an ISO 8601 UTC time: a closed bar's end, a forming bar's start, the store's newest bar with no live feed, or the venue read or quote that priced it. `null` with no mark. */
+            /** When `mark` is as of, an ISO 8601 UTC time: a closed bar's end, a forming bar's start, the store's newest bar with no live feed, or the print, venue read or quote that priced it. `null` with no mark. */
             as_of: (string | null);
             /** What the open position cost; `null` on a lot whose basis Taji cannot state (see `day.unpriced`). */
             basis: (string | null);
@@ -10549,7 +10549,7 @@ export interface components {
             item: string;
             /** `delayed` off a feed that states a lag, the venue's position read or the refresh pass's quote; `stale` five minutes past a feed's lag or off the store; else `live`. */
             liveness: (components["schemas"]["MarkState"] | null);
-            /** A held non-option symbol's newest 1m close off the hub whether or not a pane shows it, or a held option's mid off the newest uncrossed tick of its contract's `quotes` stream (the one side quoted, else), while it is not `stale`; else the venue's current price off its last position read; else a held option's mid off the refresh pass's quote; else that stale close. Never a fill's price; `null` where nothing priced it. */
+            /** A held non-option symbol's newest 1m close off the hub whether or not a pane shows it (on the simulator its last print where that is newer), or a held option's mid off the newest uncrossed tick of its contract's `quotes` stream (the one side quoted, else), while it is not `stale`; else the venue's current price off its last position read; else a held option's mid off the refresh pass's quote; else that stale close. Never a fill's price; `null` where nothing priced it. */
             mark: (string | null);
             /** Signed, long positive. */
             net: string;

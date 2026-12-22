@@ -1,6 +1,6 @@
 //! Coinbase's public Advanced Trade socket and Exchange REST prints
-//! (`plugins/coinbase/README.md`), no key: [`source::Coinbase`] streams a pair's whole
-//! `level2` book as `depth` and its `market_trades` as `trades`, one socket per stream
+//! (`plugins/coinbase/README.md`), no key: [`source::Coinbase`] streams a pair's
+//! `level2` book, its best [`LEVELS`] a side, as `depth` and its `market_trades` as `trades`, one socket per stream
 //! ([`stream`]), decoded by [`feed::Feed`], and reads its `trades` history off [`rest`].
 
 #![forbid(unsafe_code)]
@@ -34,6 +34,9 @@ pub const ID: &str = "coinbase";
 pub fn provider() -> taji_plugin::vendor::brokerage::ProviderId {
     taji_plugin::vendor::brokerage::ProviderId::register(ID).expect("a provider id")
 }
+
+/// The levels a side of the book sent, the best ones: as deep as Kraken's book.
+pub const LEVELS: usize = 1000;
 
 pub const HOST: &str = "advanced-trade-ws.coinbase.com";
 

@@ -1005,7 +1005,7 @@ pub fn core_pane(kind: &PaneKindRecord) -> Option<CorePane> {
             "Ladder",
             "The order book by price, with prints and orders at each level.",
             &[],
-            &["depth", "trades"],
+            &["quotes"],
         ),
         K::Book => (
             "Positions and orders",
@@ -1085,7 +1085,7 @@ pub fn core_pane(kind: &PaneKindRecord) -> Option<CorePane> {
             &["quotes"],
         ),
         K::Chain => (&["statistics"], &[]),
-        K::Ladder => (&["bars", "quotes"], &[]),
+        K::Ladder => (&["bars"], &["depth", "trades"]),
         K::Details => (&["quotes"], &[]),
         K::Ticket => (&["bars"], &["depth"]),
         _ => (&[], &[]),
@@ -1594,6 +1594,45 @@ mod tests {
             "{missing}"
         );
         assert_eq!(missing.as_array().unwrap().len(), 1, "{missing}");
+    }
+
+    /// The ladder draws a quote's best bid and ask sizes where no book is served.
+    #[test]
+    fn a_ladder_with_only_quotes_served_is_ready_and_names_the_book_a_use() {
+        use taji_brokerage::{DataProduct::Quotes, InstrumentClass::Equity};
+        let registry = registry();
+        let world = crate::plugin::readiness::World {
+            shipped: Vec::new(),
+            servers: vec![crate::plugin::readiness::Server {
+                id: "toy",
+                name: "Toy".into(),
+                reads: &[(Equity, Quotes, taji_plugin::vendor::Span::Live)],
+                fills: &[],
+                unclassed: &[],
+                metered: false,
+                linked: true,
+                on: true,
+            }],
+            plugins: Vec::new(),
+            written: Vec::new(),
+        };
+        let parts = Parts {
+            host: &registry.1,
+            registry: &registry.0,
+            world,
+        };
+        let ladder = parts.one(Kind::Pane, "ladder").unwrap();
+        for product in ["depth", "trades"] {
+            assert!(
+                (ladder.uses.iter()).any(|need| need.product == product && need.span == "live"),
+                "{product}: {:?}",
+                ladder.uses
+            );
+        }
+        let equity = (ladder.readiness.iter())
+            .find(|r| r.class == "equity")
+            .expect("an equity row");
+        assert!(equity.missing.is_empty(), "{}", equity.sentence);
     }
 
     /// The chain pane is judged on the class a chart is, but reads option chains.

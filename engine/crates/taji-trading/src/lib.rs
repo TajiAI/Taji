@@ -86,7 +86,7 @@ pub use model::{Refusal, RepriceAnswer, Reseat};
 pub use model::{Size, SymbolView, TradingModel};
 pub use model::{TifChip, default_tif, market_kind, next_open_words, open_risk, session};
 pub use model::{buying_power_of, default_pair, exit_by, funds_pct};
-pub use model::{distance, infer_order_type, lot, unescape};
+pub use model::{distance, infer_order_type, lot, position_symbol, unescape};
 pub use model::{next_pair_qty, reward_risk, spread_sizes, trail_line};
 pub use model::{side_word, size_draft};
 pub use read_model::{AccountView, BookRow, BreakKind, BreakRow, Breaks, HaltView};

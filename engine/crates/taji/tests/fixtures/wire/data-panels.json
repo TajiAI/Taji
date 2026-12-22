@@ -53,7 +53,7 @@
       "provider": "ssga"
     },
     {
-      "about": "Coinbase's public market data, with no account: a coin's whole order book and its trades, live off Coinbase Advanced Trade.",
+      "about": "Coinbase's public market data, with no account: a coin's order book and its trades, live off Coinbase Advanced Trade.",
       "provider": "coinbase"
     },
     {

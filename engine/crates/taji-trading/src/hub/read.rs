@@ -562,7 +562,8 @@ impl Hub {
     /// future's unexpired `contracts`, then what the store holds
     /// ([`products::held_first`]), naming the linked providers that chart
     /// its class (`served_by`), a vendor asked unless a listed (not delisted)
-    /// row or an unexpired contract is the exact symbol. `exact` keeps the
+    /// row or an unexpired contract is the exact symbol, a pair's separator
+    /// aside. `exact` keeps the
     /// rows whose symbol is the search and asks no vendor.
     async fn search_body(
         &self,
@@ -595,8 +596,12 @@ impl Hub {
             listed.retain(is);
             contracts.retain(is);
         }
-        let exact = listed.iter().any(|row| row["delisted"] == false && is(row))
-            || contracts.iter().any(is);
+        let named = |row: &Value| {
+            (row["symbol"].as_str())
+                .is_some_and(|symbol| super::listings::closeness(symbol, search) == 0)
+        };
+        let exact = (listed.iter()).any(|row| row["delisted"] == false && named(row))
+            || contracts.iter().any(named);
         let answered = if only_exact {
             Ok(products::stamped(json!({}), ask, None))
         } else if exact {

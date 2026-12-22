@@ -271,7 +271,7 @@ The book and the prints also go into the flow store, `flow.db` in the store root
 
 A read names the tape with `tape=1s` on `get/quotes`, `get/depth` or `get/trades` and is answered off the store alone, never a vendor. `get/depth` also takes `tape=<width>` from `100ms` to `1d` in multiples of 100 ms, with `levels`, `ticks` and a `peak` per level, and `get/trades` takes `tape=ticks`; each answer's `spans` name the runs it read. [Order flow's heatmap](../../plugins/taji-orderflow/README.md) reads its history from it. A quote tail whose `to` is a recorded second is answered off it unbilled. `GET /read/recorder` lists each tape stream's holder, or why it is refused, `tape_bytes`, the tape's row text, and `flow_bytes`, the flow store's recorded segments. Measured, one symbol's 1 s tape is about 5.6 MB of quotes, 15 MB of book and 2.7 MB of prints a 6.5 h session, before compression. A footprint is kept only while a pane shows it.
 
-The flow store's limits are targets, measured on a release build on Coinbase `crypto:BTC/USD` (the whole book, about 38.5k levels, the worst case) with a warm file cache; `engine/crates/taji/scripts/flow_measure.sh` measures them. Measured 2026-12-15, 06:47 to 07:47 UTC:
+The flow store's limits are targets, measured on a release build on Coinbase `crypto:BTC/USD` (its whole book, about 38.5k levels, when the source sent all of it; it now sends the best 1,000 a side) with a warm file cache; `engine/crates/taji/scripts/flow_measure.sh` measures them. Measured 2026-12-15, 06:47 to 07:47 UTC:
 
 | Limit | Target | Measured |
 |---|---|---|

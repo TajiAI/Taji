@@ -4634,8 +4634,8 @@ pub(crate) fn one_bar(dir: &Path, symbol: &str, bar: OHLCV) -> Store {
 
 /// The `taji_sim` row's prices: the newest stored 1m bar of a symbol, a
 /// watched symbol's live closed bars and its minute forming, its last print
-/// off those or its quote stream, and the hub's live quote of an equity or a
-/// spread's leg where a linked provider streams one.
+/// off those or its quote stream, and the hub's live quote of an equity, a coin
+/// or a spread's leg where a provider streams one.
 #[derive(Debug)]
 pub struct HubMarks {
     hub: Arc<Hub>,
@@ -5046,12 +5046,13 @@ impl stadium::sim::Marks for HubMarks {
             .collect()
     }
 
-    /// Opens `symbol`'s 1m upstream, and an equity's quotes, or keeps the
-    /// ones held; a hold detaches once neither this nor a read has asked for
+    /// Opens `symbol`'s 1m upstream, and an equity's or a coin's quotes, or keeps
+    /// the ones held; a hold detaches once neither this nor a read has asked for
     /// `QUOTE_IDLE`.
     fn watch(&self, symbol: &str) {
-        if InstrumentClass::of_symbol(symbol) == InstrumentClass::Equity {
-            self.hold_quote(InstrumentClass::Equity, symbol);
+        let class = InstrumentClass::of_symbol(symbol);
+        if matches!(class, InstrumentClass::Equity | InstrumentClass::Crypto) {
+            self.hold_quote(class, symbol);
         }
         let now = std::time::Instant::now();
         let mut live = lock(&self.live);
@@ -5149,7 +5150,7 @@ fn quote_of(tick: &QuoteTick) -> Option<stadium::sim::Quote> {
 
 /// A print at the vendor's time, else when Taji took it; a delayed print
 /// without its own time is none, as in [`quote_of`].
-fn print_of(tick: &TradeTick) -> Option<stadium::sim::Print> {
+pub(crate) fn print_of(tick: &TradeTick) -> Option<stadium::sim::Print> {
     if tick.delayed == Some(true) && tick.ts_event.is_none() {
         return None;
     }

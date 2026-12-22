@@ -12934,7 +12934,7 @@
             ]
           },
           "pnl": {
-            "description": "`closed`, `unrealized` and `fees` together; `null` with no fill, fee or open row.",
+            "description": "`closed`, `unrealized` and `fees` together; `null` with no fill, fee or open row, and while an open row has no mark.",
             "pattern": "^-?\\d+(\\.\\d+)?$",
             "type": [
               "string",
@@ -12952,7 +12952,7 @@
             "type": "integer"
           },
           "unpriced": {
-            "description": "How many of today's executions closed a lot whose basis Taji cannot state (opened outside Taji before today, or added to since midnight), which book no `realized`, or closed a part held into the day with no prior close, which adds nothing to `closed`; plus how many open rows hold a part into the day with no prior close, which adds no `unrealized`.",
+            "description": "How many of today's executions closed a lot whose basis Taji cannot state (opened outside Taji before today, or added to since midnight), which book no `realized`, or closed a part held into the day with no prior close, which adds nothing to `closed`; plus how many open rows have no mark, or hold a part into the day with no prior close, which add no `unrealized`.",
             "format": "uint",
             "minimum": 0,
             "type": "integer"
@@ -34329,7 +34329,7 @@
         "description": "One row of the book: a symbol held, its cost and what it is worth.",
         "properties": {
           "as_of": {
-            "description": "When `mark` is as of, an ISO 8601 UTC time: a closed bar's end, a forming bar's start, the store's newest bar with no live feed, or the venue read or quote that priced it. `null` with no mark.",
+            "description": "When `mark` is as of, an ISO 8601 UTC time: a closed bar's end, a forming bar's start, the store's newest bar with no live feed, or the print, venue read or quote that priced it. `null` with no mark.",
             "type": [
               "string",
               "null"
@@ -34374,7 +34374,7 @@
             "description": "`delayed` off a feed that states a lag, the venue's position read or the refresh pass's quote; `stale` five minutes past a feed's lag or off the store; else `live`."
           },
           "mark": {
-            "description": "A held non-option symbol's newest 1m close off the hub whether or not a pane shows it, or a held option's mid off the newest uncrossed tick of its contract's `quotes` stream (the one side quoted, else), while it is not `stale`; else the venue's current price off its last position read; else a held option's mid off the refresh pass's quote; else that stale close. Never a fill's price; `null` where nothing priced it.",
+            "description": "A held non-option symbol's newest 1m close off the hub whether or not a pane shows it (on the simulator its last print where that is newer), or a held option's mid off the newest uncrossed tick of its contract's `quotes` stream (the one side quoted, else), while it is not `stale`; else the venue's current price off its last position read; else a held option's mid off the refresh pass's quote; else that stale close. Never a fill's price; `null` where nothing priced it.",
             "pattern": "^-?\\d+(\\.\\d+)?$",
             "type": [
               "string",
@@ -86136,7 +86136,7 @@
     },
     "/verb/trading/{acct}/account/market": {
       "post": {
-        "description": "`MarketOrder` (`symbol` an item as `draft/stage` takes it): the account sends `qty` of `symbol` at market now, opening, adding to or reducing a position. `intent_id`, a UUIDv7 the sender mints (another version 400 `bad_ask` `intent_id is a UUIDv7 the sender mints`), is the id the order goes out under, the kernel minting one where it is omitted: a repeat whose order Taji has recorded on an account, refused there or not, answers 200 `IntentSent` `{node: trading/<acct>/orders/<id>, intent_id}` and places nothing; one naming another account's order, another sender's, or another instrument or side 422 `intent_id_reused`; one while a place under it is under way 409 `in_flight` `an order under <id> is being placed; send it again once that answers`. An id is kept as long as Taji keeps the order's record: no expiry. 202 `IntentSent` once the order is recorded, or its place has ended (a refusal before the order is recorded frames `failed` as before), so it may wait for commands already running on that account; one refused after the 202 (a symbol nothing prices, a quantity the gate refuses, an order on the side of a close in flight) reads at `orders/<intent_id>` and in `orders` `Rejected`, its reason in `why`; on `taji_sim` an equity fills at the ask (a buy) or bid of the quote streaming when it arrives, else at the order's `ref_price` (the last price Taji read), its `why` naming which, the quote's provider and instant, and `delayed` where that tick says so; 409 `settling`/`not_bound` (as any `trading/<acct>/…` verb's), 409 `live_intent`/`not_live`; 409 `one_click_off`",
+        "description": "`MarketOrder` (`symbol` an item as `draft/stage` takes it): the account sends `qty` of `symbol` at market now, opening, adding to or reducing a position. `intent_id`, a UUIDv7 the sender mints (another version 400 `bad_ask` `intent_id is a UUIDv7 the sender mints`), is the id the order goes out under, the kernel minting one where it is omitted: a repeat whose order Taji has recorded on an account, refused there or not, answers 200 `IntentSent` `{node: trading/<acct>/orders/<id>, intent_id}` and places nothing; one naming another account's order, another sender's, or another instrument or side 422 `intent_id_reused`; one while a place under it is under way 409 `in_flight` `an order under <id> is being placed; send it again once that answers`. An id is kept as long as Taji keeps the order's record: no expiry. 202 `IntentSent` once the order is recorded, or its place has ended (a refusal before the order is recorded frames `failed` as before), so it may wait for commands already running on that account; one refused after the 202 (a symbol nothing prices, a quantity the gate refuses, an order on the side of a close in flight) reads at `orders/<intent_id>` and in `orders` `Rejected`, its reason in `why`; on `taji_sim` an equity or a coin fills at the ask (a buy) or bid of the quote streaming when it arrives, else at the newest print after it, its `why` naming which, the quote's provider and instant, and `delayed` where that tick says so; 409 `settling`/`not_bound` (as any `trading/<acct>/…` verb's), 409 `live_intent`/`not_live`; 409 `one_click_off`",
         "operationId": "verb.trading.by_acct.account.market",
         "parameters": [
           {
@@ -87745,7 +87745,7 @@
     },
     "/verb/trading/{acct}/positions/{symbol}/close": {
       "post": {
-        "description": "`PositionAct`; 202 `IntentSent` once the close's market order is recorded, `intent_id` that order's, so it may wait for commands already running on that account; a close that sends none is 409 `declined`, in the words it frames `failed account`, where no code below names why — this app's own shares in `<symbol>` closed in one act, nothing Taji holds on the symbol firing from its start and an exit already sent there, or an order on the closing side already asked of Taji, answered first (one unanswered in 40 s refuses the close, `close <symbol>: nothing sent: an exit or order sent on <symbol> has not answered in 40 s`), every other order on that side refused `a close of <symbol> is in flight; nothing sent` until the close ends, a venue-held position adopted into the book first (at the venue's net and basis; 409 `no_basis` framed `failed account` when the venue reports none): every order of ours the venue still works there withdrawn first, a filled bracket's or OTO's exits included whether a plan holds them or not (a resting sell holds the shares), then the net left once the venue lists every one ended at market on the opposing side (an exit that filled meanwhile is in it; none left sends nothing, `flat`; a cancel the venue did not confirm, or an end it did not list in 10 s, aborts the close, as does an order working on the closing side that the close did not withdraw, `close <symbol>: nothing sent: <n> held by your <queued|working> <line>; cancel it first`, `<line>` an order's `SELL MKT 1 NIO`, and an outside one `<n> held by working order <ids>`); the outcome frames on `/ws/live` as `account/market`'s does, and a market order sent outside the regular session is titled `Queued for the open (Mon 09:30 ET): SELL MKT 1 NIO` (the next open from the US equities calendar), its order's `answer` `QUEUED SELL MKT · Mon 09:30 ET`. The agent's close parked for approval with no `expect` is parked with the net as it reads then, so a position that changed before the approval is 409 `moved`. The agent's close over a working order on `<symbol>` that Taji adopted (`adopted` on its row) parks always, `withdraws <n> orders placed outside Taji (<ids>)`. A close that does not flatten puts back what it withdrew: the plan armed again as a refused close's is, a pair whose level the last mark has passed held in Taji, never at the venue, and every pair once the venue refuses a seat (`failed plans/<item>` `Taji holds every pair of <item> instead: <why>`); where Taji cannot hold a leg (no live feed), the venue seats every pair it will and each leg left bare goes out of the plan, framed `failed plans/<item>` `<item>: <leg> <price> left unprotected: <why>`; with nothing seated or held, the plan is released, `the refused close left <item> unprotected: <why>`, which the 409 says too; the exits no plan held (a bracket's, an OTO's, a plain order's on the closing side) held in Taji at the levels the venue held, under the closer. A close whose answer was lost, or that the venue takes and then rejects, keeps what Taji holds there unfired, and further closes `closing`, until the venue's orders say: filled, it is released; ended unfilled, or never listed by a venue whose listing carries every placed ref (not placed), it is put back; lost (never listed by any other venue, so it may have filled), it stays withdrawn, `failed account` `close <symbol>: the venue never listed the close order; the exits it withdrew stay withdrawn; check the position, then close again`. 409 `live_intent`/`not_live` (the live-intent rule), `not_bound` (as any `trading/<acct>/…` verb's), `flat` (when neither this app nor the venue holds any), `closing` (while a close of the symbol is in flight), `moved` (`<symbol> on <acct> is now <net>, not <expect> as shown; nothing was sent` when the net is not the body's `expect` as the close is sent after any approval, nothing withdrawn), `expired` (as `draft/place`'s), `venue_closed` (for an option while the account's clock reads closed; an option market is regular hours only; a limit, `DAY` or `GTC`, through `orders/option/place`, and a future or future option outside its own Globex session), `unsupported` (the account sends no market order of the class, as `taji_sim` of an option: place a limit; nothing withdrawn); an equity closed is sent anyway, its day market queued by the venue to the open; a crypto pair is never refused; 409 `one_click_off`/`settling`",
+        "description": "`PositionAct`, `<symbol>` the position's item (`equity:SPY`) or its bare symbol; 202 `IntentSent` once the close's market order is recorded, `intent_id` that order's, so it may wait for commands already running on that account; a close that sends none is 409 `declined`, in the words it frames `failed account`, where no code below names why — this app's own shares in `<symbol>` closed in one act, nothing Taji holds on the symbol firing from its start and an exit already sent there, or an order on the closing side already asked of Taji, answered first (one unanswered in 40 s refuses the close, `close <symbol>: nothing sent: an exit or order sent on <symbol> has not answered in 40 s`), every other order on that side refused `a close of <symbol> is in flight; nothing sent` until the close ends, a venue-held position adopted into the book first (at the venue's net and basis; 409 `no_basis` framed `failed account` when the venue reports none): every order of ours the venue still works there withdrawn first, a filled bracket's or OTO's exits included whether a plan holds them or not (a resting sell holds the shares), then the net left once the venue lists every one ended at market on the opposing side (an exit that filled meanwhile is in it; none left sends nothing, `flat`; a cancel the venue did not confirm, or an end it did not list in 10 s, aborts the close, as does an order working on the closing side that the close did not withdraw, `close <symbol>: nothing sent: <n> held by your <queued|working> <line>; cancel it first`, `<line>` an order's `SELL MKT 1 NIO`, and an outside one `<n> held by working order <ids>`); the outcome frames on `/ws/live` as `account/market`'s does, and a market order sent outside the regular session is titled `Queued for the open (Mon 09:30 ET): SELL MKT 1 NIO` (the next open from the US equities calendar), its order's `answer` `QUEUED SELL MKT · Mon 09:30 ET`. The agent's close parked for approval with no `expect` is parked with the net as it reads then, so a position that changed before the approval is 409 `moved`. The agent's close over a working order on `<symbol>` that Taji adopted (`adopted` on its row) parks always, `withdraws <n> orders placed outside Taji (<ids>)`. A close that does not flatten puts back what it withdrew: the plan armed again as a refused close's is, a pair whose level the last mark has passed held in Taji, never at the venue, and every pair once the venue refuses a seat (`failed plans/<item>` `Taji holds every pair of <item> instead: <why>`); where Taji cannot hold a leg (no live feed), the venue seats every pair it will and each leg left bare goes out of the plan, framed `failed plans/<item>` `<item>: <leg> <price> left unprotected: <why>`; with nothing seated or held, the plan is released, `the refused close left <item> unprotected: <why>`, which the 409 says too; the exits no plan held (a bracket's, an OTO's, a plain order's on the closing side) held in Taji at the levels the venue held, under the closer. A close whose answer was lost, or that the venue takes and then rejects, keeps what Taji holds there unfired, and further closes `closing`, until the venue's orders say: filled, it is released; ended unfilled, or never listed by a venue whose listing carries every placed ref (not placed), it is put back; lost (never listed by any other venue, so it may have filled), it stays withdrawn, `failed account` `close <symbol>: the venue never listed the close order; the exits it withdrew stay withdrawn; check the position, then close again`. 409 `live_intent`/`not_live` (the live-intent rule), `not_bound` (as any `trading/<acct>/…` verb's), `flat` (when neither this app nor the venue holds any), `closing` (while a close of the symbol is in flight), `moved` (`<symbol> on <acct> is now <net>, not <expect> as shown; nothing was sent` when the net is not the body's `expect` as the close is sent after any approval, nothing withdrawn), `expired` (as `draft/place`'s), `venue_closed` (for an option while the account's clock reads closed; an option market is regular hours only; a limit, `DAY` or `GTC`, through `orders/option/place`, and a future or future option outside its own Globex session), `unsupported` (the account sends no market order of the class, as `taji_sim` of an option: place a limit; nothing withdrawn); an equity closed is sent anyway, its day market queued by the venue to the open; a crypto pair is never refused; 404 `unknown` where `<symbol>` names no instrument; 409 `one_click_off`/`settling`",
         "operationId": "verb.trading.by_acct.positions.by_symbol.close",
         "parameters": [
           {
@@ -87785,6 +87785,16 @@
             },
             "description": "A verb that may wait for approval: its own answer when sent, else the\nparked act awaiting the user."
           },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`unknown`"
+          },
           "409": {
             "content": {
               "application/json": {
@@ -87816,7 +87826,7 @@
     },
     "/verb/trading/{acct}/positions/{symbol}/reverse": {
       "post": {
-        "description": "`PositionAct`; 202 `IntentSent` as `close`'s, `intent_id` the closing order's, or the opening one's where another order had closed the position first — `close`, then once the symbol reads flat the net it closed sent the other way at market (long 10 becomes short 10), the second order framed on `/ws/live` as the first; a close that leaves shares behind sends nothing more and frames `failed account`. The same 409s as `close`: 409 `declined`, `no_basis`, `flat`, `closing`, `moved`, `expired`, `venue_closed`, `unsupported`, `live_intent`/`not_live` — a second reverse naming the net the first was sent on is `moved`. Parked for the agent, a reverse with no `expect` is parked with the net as it reads then, and parks always over an adopted order, as `close`'s does; 409 `one_click_off`/`settling`/`not_bound`",
+        "description": "`PositionAct`, `<symbol>` as `close`'s; 202 `IntentSent` as `close`'s, `intent_id` the closing order's, or the opening one's where another order had closed the position first — `close`, then once the symbol reads flat the net it closed sent the other way at market (long 10 becomes short 10), the second order framed on `/ws/live` as the first; a close that leaves shares behind sends nothing more and frames `failed account`. The same refusals as `close`: 404 `unknown`, 409 `declined`, `no_basis`, `flat`, `closing`, `moved`, `expired`, `venue_closed`, `unsupported`, `live_intent`/`not_live` — a second reverse naming the net the first was sent on is `moved`. Parked for the agent, a reverse with no `expect` is parked with the net as it reads then, and parks always over an adopted order, as `close`'s does; 409 `one_click_off`/`settling`/`not_bound`",
         "operationId": "verb.trading.by_acct.positions.by_symbol.reverse",
         "parameters": [
           {
@@ -87855,6 +87865,16 @@
               }
             },
             "description": "A verb that may wait for approval: its own answer when sent, else the\nparked act awaiting the user."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`unknown`"
           },
           "409": {
             "content": {

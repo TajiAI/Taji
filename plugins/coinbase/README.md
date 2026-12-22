@@ -1,10 +1,10 @@
 # Coinbase
 
-Coinbase's public market data, with no account: a coin's whole order book and its trades, live off Coinbase Advanced Trade.
+Coinbase's public market data, with no account: a coin's order book and its trades, live off Coinbase Advanced Trade.
 
 ## What you get
 
-A crypto pair's live `depth`, the whole book, and its `trades`, live and over a past span, each print stating its aggressor, through the keyless source `coinbase`. What it serves, cell by cell: [Coinbase coverage](../../docs/reference/coverage/coinbase.md).
+A crypto pair's live `depth`, the best 1,000 levels a side, and its `trades`, live and over a past span, each print stating its aggressor, through the keyless source `coinbase`. What it serves, cell by cell: [Coinbase coverage](../../docs/reference/coverage/coinbase.md).
 
 ## Behaviour and limits
 
@@ -14,7 +14,7 @@ Measured 2026-12-10 (M) by `tests/live.rs` against `wss://advanced-trade-ws.coin
 
 - **No auth.** Public channels take no JWT (P, websocket-endpoints).
 - **Limits.** "WebSocket connections and unauthenticated messages are each limited to 8 per second per IP" (P, websocket-rate-limits). Taji opens one socket per streamed pair and product and sends two messages on it (its channel, `heartbeats`), plus two on each book resubscribe.
-- **Book.** `level2` sent BTC-USD's whole book: 38,830 levels in the last frame of a 10 s run (M). The source sends it as one `depth` frame at most every 100 ms, only when it changed: 85 frames in 10 s (M).
+- **Book.** `level2` sent BTC-USD's whole book: 38,830 levels in the last frame of a 10 s run (M). The source keeps the whole book and sends its best 1,000 levels a side as one `depth` frame at most every 100 ms, only when the book changed: 85 frames in 10 s (M).
 - **Prints.** `market_trades` sent 101 BTC-USD prints in 10 s (M). Its `snapshot` event, the prints before the subscribe, is not streamed.
 - **Sequence.** `sequence_num` counted one per message across `level2`, `market_trades` and `heartbeats` on one socket: no skip in three 60 s runs (M), so it is the connection's, as the schema says, not per product, as the overview's prose says (P).
 

@@ -10180,14 +10180,11 @@ async fn a_sim_crypto_market_fills_off_the_coins_own_quote() {
         },
     };
     let placed = sim.place_order("tok", &market).await.expect("placed");
-    sim.order_status("tok", &placed.order_id)
-        .await
-        .expect("status");
     assert!(
         lock(&marks.held)
             .get(COIN)
             .is_some_and(|held| held.pump.is_some()),
-        "the coin's own quote stream is held"
+        "the coin's own quote stream is held from its placing"
     );
     let tx = opened(&slot).await;
     let at = open + jiff::SignedDuration::from_secs(1);
@@ -10218,6 +10215,86 @@ async fn a_sim_crypto_market_fills_off_the_coins_own_quote() {
         .expect("status");
     assert_eq!(snap.state, "filled", "{snap:?}");
     assert_eq!(snap.legs[0].executions[0].price, Decimal::new(3100, 0));
+}
+
+/// With no provider streaming a coin's bars, a coin bought at market on a
+/// kernel's own simulator fills off the keyless provider's quotes, at the ask.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_coin_bought_at_market_fills_off_the_keyless_quotes_alone() {
+    const ACCOUNT: &str = "taji_sim";
+    const COIN: &str = "BTC/USD";
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, slot) = hub_serving_ticks(taji_yahoo::provider());
+    let marks = Arc::new(HubMarks::new(hub));
+    let wake = marks.wakes();
+    let clock = open_clock();
+    let venue = stadium::clock::Clock::Virtual(clock.clone());
+    let sim: Arc<dyn taji_brokerage::traits::ExecutionOps> = Arc::new(
+        stadium::sim::SimBroker::with_marks(venue.clone(), marks.clone()),
+    );
+    let root = crate::TradingRoot::boot_clocked(
+        &TradingConfig {
+            carry: None,
+            state_dir: dir.path().to_path_buf(),
+            vault: None,
+            egress: taji_brokerage::egress::Egress::new(),
+            accounts: vec![crate::AccountConfig {
+                account: ACCOUNT.into(),
+                arm: Arm::Sim,
+                hash: String::new(),
+                tail: String::new(),
+            }],
+            reconcile_cadence: Duration::from_secs(3600),
+            seat_gates: Vec::new(),
+            signed_holds: Vec::new(),
+        },
+        BTreeMap::from([(ACCOUNT.to_string(), sim)]),
+        BTreeMap::new(),
+        BTreeMap::from([(ACCOUNT.to_string(), wake)]),
+        Arc::new(crate::journal::NotifyingJournal::in_memory()),
+        venue,
+    )
+    .await
+    .expect("a root over the sim");
+    let model = crate::TradingModel::boot(&root, ACCOUNT);
+    model.mark(COIN, Decimal::new(100_000, 0), clock.now());
+    let mut appends = root.subscribe();
+    let buying = {
+        let model = model.clone();
+        let coin = it("crypto:BTC/USD");
+        tokio::spawn(async move {
+            let side = taji_brokerage::intent::Side::Buy;
+            (model.place_at_market(&coin, side, Decimal::ONE, false)).await
+        })
+    };
+    let tx = opened(&slot).await;
+    tx.send(TickEvent::Quote(taji_brokerage::QuoteTick {
+        volume: None,
+        symbol: COIN.into(),
+        class: InstrumentClass::Crypto,
+        provider: taji_yahoo::provider(),
+        bid_price: Some(Decimal::new(99_990, 0)),
+        ask_price: Some(Decimal::new(100_010, 0)),
+        bid_size: None,
+        ask_size: None,
+        ts_event: Some(i64::try_from(clock.now().as_nanosecond()).unwrap()),
+        ts_init: 0,
+        delayed: Some(false),
+        halted: None,
+        session: None,
+    }))
+    .expect("the upstream holds");
+    buying.await.expect("no panic").expect("the order is taken");
+    let read_model = root.read_model();
+    while read_model.refolded(ACCOUNT).await.is_none() || read_model.fills(ACCOUNT).is_empty() {
+        let appended = tokio::time::timeout(fake::HANG, appends.recv()).await;
+        assert!(appended.is_ok(), "no fill off the quote");
+    }
+    let fill = read_model.fills(ACCOUNT).remove(0);
+    assert_eq!(
+        (fill.instrument.id().as_str(), fill.qty, fill.price),
+        (COIN, Decimal::ONE, Decimal::new(100_010, 0))
+    );
 }
 
 /// An equity's resting limit on the sim fills off the hub's live quote with
