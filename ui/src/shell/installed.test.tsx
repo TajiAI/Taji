@@ -544,9 +544,9 @@ test("an installed page pane is a left bar page whose tip names its plugin by id
 const loadingOf = (at: Element) => at.querySelector('[data-eid="framed.loading"]');
 
 test("until its first frame has drawn a pane shows a skeleton, after a second the step it is at, and both go in the commit that shows the frame", async () => {
+  const began = Date.now();
   await open(true);
   await settle(() => pane()?.querySelector("iframe") !== null);
-  const began = Date.now();
   const frame = pane().querySelector<HTMLIFrameElement>("iframe.framed")!;
   const seen = () => [loadingOf(pane()) !== null, frame.classList.contains("framed-next"), frame.hasAttribute("inert")];
   expect(seen()).toEqual([true, true, true]);
