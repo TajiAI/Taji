@@ -81,8 +81,12 @@ try {
   line(mapAdded.startsWith("200 ") && stated !== null && stated.rects >= 3, `add_pane solo.chart ${mapAdded.slice(0, 4)}, its Chart states ${JSON.stringify(stated)}`);
 
   // A rect's tooltip shows under the pointer; Enter on a focused rect picks its row, which the pane writes under the chart.
-  await tiles?.first().hover();
-  const tipText = (await mapFrame?.waitForFunction(() => document.querySelector(".chart-tip")?.textContent || null, null, { timeout: WAIT }).then((text) => text.jsonValue(), () => "")) ?? "";
+  // Hovered again, a pixel on, until it shows: a redraw under a pointer at rest takes it down.
+  let tipText = "";
+  for (const end = Date.now() + WAIT, at = { x: 8, y: 8 }; mapFrame && tiles && !tipText && Date.now() < end; at.x = at.x === 8 ? 9 : 8) {
+    await tiles.first().hover({ position: at });
+    tipText = await mapFrame.waitForFunction(() => document.querySelector(".chart-tip")?.textContent || null, null, { timeout: 500 }).then((text) => text.jsonValue().then(String), () => "");
+  }
   line(/\$[\d.,]+[KMBT]?|\d%/.test(tipText), `hovering a rect shows its tooltip: ${JSON.stringify(tipText)}`);
   await tiles?.first().focus();
   await page.keyboard.press("Enter");
