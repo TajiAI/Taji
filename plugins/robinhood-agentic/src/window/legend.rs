@@ -353,49 +353,31 @@ pub(crate) fn future_fronts(nodes: &[Node]) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The containers of the symbol search's popup: the smallest subtree holding its one `Search symbols` textbox and one
-/// `All` button, so its class buttons are inside and a layout tab or list chooser of a class's name is not.
-fn search_scope(nodes: &[Node]) -> Option<&[String]> {
-    let field = lone_field(nodes)?;
-    let alls = |scope: &[String]| {
-        (nodes.iter())
-            .filter(|n| named("button", ALL)(n) && n.path.starts_with(scope))
-            .count()
-    };
-    (0..=field.path.len())
-        .rev()
-        .map(|len| &field.path[..len])
-        .find(|scope| alls(scope) > 0)
-        .filter(|scope| alls(scope) == 1)
+/// The symbol search's popup: the one `tooltip` holding an `All` button, so its class buttons are inside and a layout
+/// tab or list chooser of a class's name is not. Its rows are inside too; its textbox is in a chart's own search, and
+/// elsewhere on the page in a comparison's (measured live 2026-12-22).
+fn search_popup(nodes: &[Node]) -> Option<&Node> {
+    let mut popups = (nodes.iter()).filter(|t| {
+        t.role == "tooltip"
+            && (nodes.iter()).any(|n| named("button", ALL)(n) && n.path.contains(&t.id))
+    });
+    popups.next().filter(|_| popups.next().is_none())
 }
 
-/// The one `Search symbols` textbox.
-fn lone_field(nodes: &[Node]) -> Option<&Node> {
-    let mut fields = nodes.iter().filter(|n| named("textbox", SEARCH)(n));
-    fields.next().filter(|_| fields.next().is_none())
-}
-
-/// Whether `n` is in the symbol search's popup, the `tooltip` its textbox is in: its rows are beside the header
-/// [`search_scope`] finds (measured live 2026-12-22).
 fn in_popup(n: &Node, nodes: &[Node]) -> bool {
-    lone_field(nodes).is_some_and(|field| {
-        (nodes.iter())
-            .any(|t| t.role == "tooltip" && field.path.contains(&t.id) && n.path.contains(&t.id))
-    })
+    search_popup(nodes).is_some_and(|popup| n.path.contains(&popup.id))
 }
 
-fn in_search(n: &Node, nodes: &[Node]) -> bool {
-    search_scope(nodes).is_some_and(|scope| n.path.starts_with(scope))
-}
-
-/// The search popup's `Search symbols` textbox.
+/// The page's one `Search symbols` textbox, while the search popup is open.
 fn search_field(nodes: &[Node]) -> Option<&Node> {
-    (nodes.iter()).find(|n| named("textbox", SEARCH)(n) && in_search(n, nodes))
+    let mut fields = nodes.iter().filter(|n| named("textbox", SEARCH)(n));
+    let field = fields.next().filter(|_| fields.next().is_none())?;
+    search_popup(nodes).map(|_| field)
 }
 
 /// The search popup's class button `class`.
 fn class_button<'n>(nodes: &'n [Node], class: &str) -> Option<&'n Node> {
-    (nodes.iter()).find(|n| named("button", class)(n) && in_search(n, nodes))
+    (nodes.iter()).find(|n| named("button", class)(n) && in_popup(n, nodes))
 }
 
 fn is_link(n: &Node) -> bool {
@@ -662,7 +644,7 @@ fn clickable_with(n: &Node, nodes: &[Node], lists: &[String]) -> bool {
                         .any(|c| c.backend == n.backend))
                     && in_chain(n, nodes))
                 || (n.name == DONE && strikes_open(nodes))
-                || (CLASSES.contains(&n.name.as_str()) && in_search(n, nodes))
+                || (CLASSES.contains(&n.name.as_str()) && in_popup(n, nodes))
                 || ((n.name == ADD_SYMBOL || n.name == MORE_ROW_ACTIONS)
                     && futures_scope(nodes).is_some_and(|scope| n.path.starts_with(scope)))
         }
@@ -679,7 +661,7 @@ fn clickable_with(n: &Node, nodes: &[Node], lists: &[String]) -> bool {
         "menuitemcheckbox" => n.name == SHOW_IV,
         "radio" => n.name == ALL && in_strikes(n, nodes),
         // Pressed for its focus alone.
-        "textbox" => n.name == SEARCH && in_search(n, nodes),
+        "textbox" => search_field(nodes).is_some_and(|f| f.backend == n.backend),
         _ => false,
     }
 }
@@ -787,7 +769,7 @@ fn class_of(sym: &str) -> &'static str {
 }
 
 impl Page<'_> {
-    /// With the search typed, presses `sym`'s class button in the search popup ([`search_scope`]), then waits for
+    /// With the search typed, presses `sym`'s class button in the search popup ([`search_popup`]), then waits for
     /// exactly one row named `searched`, the same twice running, as refined results replace the first ones' row: a miss
     /// when none or several list, as a ticker can name an ETF and a pair.
     async fn lone_row(&self, sym: &str, searched: &str) -> Result<Node, Miss> {
@@ -2009,7 +1991,7 @@ pub(crate) mod tests {
     /// A hover tooltip, and the node inside it a hit test answers when it covers a control.
     const TIP: i64 = 20;
     /// The search popup's node in [`listing`].
-    const POPUP: i64 = 90;
+    const POPUP: i64 = 900;
     const TIP_INNER: i64 = 2000;
 
     pub(crate) fn node(role: &str, name: &str, backend: i64) -> Node {
@@ -2031,6 +2013,13 @@ pub(crate) mod tests {
             focused: true,
             ..node("textbox", SEARCH, backend)
         }
+    }
+
+    /// `nodes` in the symbol search's popup, the `tooltip` Legend draws it in ([`search_popup`]).
+    pub(crate) fn popped(nodes: Vec<Node>) -> Vec<Node> {
+        let mut ns = vec![node("tooltip", "", POPUP)];
+        ns.extend(within(&["900"], nodes));
+        ns
     }
 
     /// `nodes` under the containers `path`, root first.
@@ -2617,11 +2606,11 @@ pub(crate) mod tests {
                 ns.extend(within(&["root"], vec![node("tooltip", "", POPUP)]));
                 let mut head = vec![search_box(40)];
                 head.extend(classes());
-                ns.extend(within(&["root", "90", "head"], head));
+                ns.extend(within(&["root", "900", "head"], head));
             }
             if let (true, Some(row)) = (typed, row) {
                 ns.extend(within(
-                    &["root", "90", "rows"],
+                    &["root", "900", "rows"],
                     vec![node("menuitem", row, 41)],
                 ));
             }
@@ -2687,7 +2676,7 @@ pub(crate) mod tests {
             if aimed_at_row(sent) {
                 ns.retain(|n| n.backend != 41);
                 ns.extend(within(
-                    &["root", "90", "rows"],
+                    &["root", "900", "rows"],
                     vec![node("menuitem", "Sell AAPL", 41)],
                 ));
             }
@@ -2776,7 +2765,7 @@ pub(crate) mod tests {
             let mut ns = chart(UNLINKED, "SPY");
             if sent.iter().any(|m| m["params"]["type"] == "mousePressed") {
                 ns.push(search_box(40));
-                ns.extend(classes());
+                ns.extend(popped(classes()));
             }
             if sent.iter().any(|m| m["params"]["type"] == "keyDown") {
                 ns.push(node("menuitem", "FA Fabrinet", 60));
@@ -2916,19 +2905,18 @@ pub(crate) mod tests {
         for c in [EQUITIES, FUTURES, CRYPTO] {
             assert!(!clickable(&node("button", c, 43), &ns), "{c}");
         }
+        let class = |c: &str| popped(vec![node("button", c, 43)]).remove(1);
         ns.push(search_box(40));
         for c in [EQUITIES, FUTURES, CRYPTO] {
-            assert!(
-                !clickable(&node("button", c, 43), &ns),
-                "{c}: no All, no popup"
-            );
+            assert!(!clickable(&class(c), &ns), "{c}: no All, no popup");
         }
-        ns.extend(classes());
+        ns.extend(popped(classes()));
         for c in [EQUITIES, FUTURES, CRYPTO] {
-            assert!(clickable(&node("button", c, 43), &ns), "{c}");
+            assert!(clickable(&class(c), &ns), "{c}");
+            assert!(!clickable(&node("button", c, 43), &ns), "{c}, elsewhere");
         }
         for c in ["All", "Indexes"] {
-            assert!(!clickable(&node("button", c, 42), &ns), "{c}");
+            assert!(!clickable(&class(c), &ns), "{c}");
         }
     }
 
@@ -2949,12 +2937,13 @@ pub(crate) mod tests {
                 focused: focused(sent),
                 ..node("textbox", SEARCH, 40)
             };
-            ns.extend(within(&["root", "popup", "head"], vec![field]));
+            ns.extend(within(&["root"], vec![node("tooltip", "", POPUP)]));
+            ns.extend(within(&["root", "900", "head"], vec![field]));
             let classes = classes().into_iter().filter(|c| all || c.name != ALL);
-            ns.extend(within(&["root", "popup", "classes"], classes.collect()));
+            ns.extend(within(&["root", "900", "classes"], classes.collect()));
             if sent.iter().any(|m| m["params"]["type"] == "keyDown") {
                 ns.extend(within(
-                    &["root", "popup", "rows"],
+                    &["root", "900", "rows"],
                     vec![node("menuitem", "/MES Micro E-mini S&P 500", 41)],
                 ));
             }
@@ -3023,17 +3012,30 @@ pub(crate) mod tests {
             .count()
     }
 
-    /// The chart with its comparisons menu, a watchlist's own `Add symbol` beside it; `Add symbol` once the menu is
-    /// pressed, the search once that is, and `row` once a character is typed.
+    /// The chart with its comparisons menu, a watchlist's own `Add symbol` and a layout tab named `Futures` beside it;
+    /// `Add symbol` once the menu is pressed, the search once that is, and `row` once a character is typed. Its popup
+    /// holds the class buttons and the row, its textbox elsewhere on the page (measured live 2026-12-22).
     fn comparing(row: Option<&'static str>) -> Look {
         Look::of(move |sent| {
             let mut ns = comparing_chart(sent);
             let typed = sent.iter().any(|m| m["params"]["type"] == "keyDown");
             if let (true, Some(row)) = (typed, row) {
-                ns.push(node("menuitem", row, 41));
+                ns.extend(within(&["900"], vec![node("menuitem", row, 41)]));
             }
             ns
         })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_future_whose_name_has_a_never_word_is_compared() {
+        let row = "/RTY E-mini Russell 2000 Index Futures";
+        let (cdp, log) = rig(comparing(Some(row))).await;
+        page(&cdp).compare(0, "/RTY", || true).await.unwrap();
+        assert_eq!(
+            pressed(&log),
+            [30, 31, 44, 41],
+            "the menu, Add symbol, the popup's Futures and never the layout tab, the row"
+        );
     }
 
     /// A comparisons menu that closes before its `Add symbol` is pressed is opened again, three times at most.
@@ -3092,6 +3094,7 @@ pub(crate) mod tests {
         let mut ns = within(&["w"], chart(UNLINKED, "/MESH27"));
         ns.push(within(&["w"], vec![node("button", COMPARISONS_MENU, 30)]).remove(0));
         ns.push(within(&["wl"], vec![node("button", ADD_SYMBOL, 50)]).remove(0));
+        ns.push(within(&["tabs"], vec![node("button", FUTURES, 7)]).remove(0));
         let pressed = (sent.iter())
             .filter(|m| m["params"]["type"] == "mousePressed")
             .count();
@@ -3100,7 +3103,7 @@ pub(crate) mod tests {
         }
         if pressed >= 2 {
             ns.push(search_box(40));
-            ns.extend(classes());
+            ns.extend(popped(classes()));
         }
         ns
     }
@@ -3958,7 +3961,11 @@ pub(crate) mod tests {
         }
         if search {
             ns.push(search_box(90));
-            ns.extend((classes().iter()).map(|c| node("button", &c.name, c.backend + 50)));
+            ns.extend(popped(
+                (classes().iter())
+                    .map(|c| node("button", &c.name, c.backend + 50))
+                    .collect(),
+            ));
             if !typed.is_empty() {
                 let row = format!("{} Example", typed.to_ascii_uppercase());
                 ns.push(node("menuitem", &row, 98));
@@ -4500,11 +4507,11 @@ pub(crate) mod tests {
             }
             if presses > unlinking {
                 ns.push(search_box(90));
-                ns.extend(
-                    classes()
-                        .iter()
-                        .map(|c| node("button", &c.name, c.backend + 50)),
-                );
+                ns.extend(popped(
+                    (classes().iter())
+                        .map(|c| node("button", &c.name, c.backend + 50))
+                        .collect(),
+                ));
             }
             if !sent.iter().any(|m| m["params"]["type"] == "keyDown") {
                 return ns;
@@ -4615,7 +4622,7 @@ pub(crate) mod tests {
             }
             if pressed.contains(&61) && !pressed.contains(&80) {
                 ns.push(search_box(40));
-                ns.extend(classes());
+                ns.extend(popped(classes()));
                 if pressed.contains(&44) {
                     ns.push(node("menuitem", "/MNQ Micro E-mini Nasdaq-100", 80));
                     ns.push(node(

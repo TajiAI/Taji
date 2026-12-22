@@ -113,7 +113,7 @@ const MISSES: u32 = 3;
 const LEVEL_TWO_CONFIRM: Duration = Duration::from_secs(30);
 /// A busy lane, a chart not listed yet or an `Order` not yet subscribed is looked at again after this.
 const LEVEL_TWO_POLL: Duration = Duration::from_secs(1);
-/// A chart interval's write and reload read back within this, its main's `Candle` at it subscribed (spec Safety).
+/// A chart interval's write and reload read back within this, a held symbol's `Candle` at it subscribed (spec Safety).
 const INTERVAL_CONFIRM: Duration = Duration::from_secs(10);
 /// Legend's built-in order-book indicator.
 const LEVEL_TWO: &str = "Level 2";
@@ -3709,10 +3709,15 @@ pub(crate) mod tests {
             ]);
             let field = nodes.len() - 2;
             nodes[field]["properties"] = json!([{"name": "focused", "value": {"type": "booleanOrUndefined", "value": true}}]);
+            nodes.push(of(16_000, "tooltip", ""));
             nodes.extend(
                 (17..)
                     .zip(["All", "Equities", "Futures", "Crypto"])
-                    .map(|(i, c)| node(i, c)),
+                    .map(|(i, c)| {
+                        let mut n = node(i, c);
+                        n["parentId"] = "16000".into();
+                        n
+                    }),
             );
         }
         if dialog {
@@ -6450,7 +6455,7 @@ pub(crate) mod tests {
     /// 81) opens the search, its classes and, once typed, every [`LISTED`] row; a row's click puts the chart on it when
     /// the chart's search is open, and closes the search, as Escape does. When `fickle`, someone puts the chart back on `SPY` after one tree read past the row's press.
     fn insights_page(fickle: bool) -> legend::tests::Look {
-        use legend::tests::{node, search_box, snapshotted};
+        use legend::tests::{node, popped, search_box, snapshotted};
         legend::tests::Look::of(move |sent| {
             let (mut chart, mut open, mut typed) = ("SPY".to_string(), None, String::new());
             let (mut reads, mut row) = (0, false);
@@ -6484,7 +6489,11 @@ pub(crate) mod tests {
             if open.is_some() {
                 ns.push(search_box(90));
                 let classes = ["All", "Equities", "Futures", "Crypto", "Indexes"];
-                ns.extend((classes.iter().zip(92..)).map(|(c, b)| node("button", c, b)));
+                ns.extend(popped(
+                    (classes.iter().zip(92..))
+                        .map(|(c, b)| node("button", c, b))
+                        .collect(),
+                ));
                 if !typed.is_empty() {
                     let rows = LISTED.iter().zip(ROW0..);
                     ns.extend(rows.map(|(s, b)| node("menuitem", &format!("{s} Example"), b)));
