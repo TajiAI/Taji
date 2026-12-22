@@ -8740,11 +8740,19 @@ impl TradingModel {
             let (_lane, last) = self.close(id).await;
             self.unexpired(symbol, *expires)?;
             let cancelled = self.cancel_closed(last).await;
-            if !matches!(cancelled, Ok(CancelOutcome::AlreadyTerminal(_))) {
-                *expires = None;
+            // One filled in part may have ended by this cancel, the rest of it an exit lost.
+            if let Ok(CancelOutcome::AlreadyTerminal(state)) = cancelled
+                && state != TerminalState::PartiallyFilled
+            {
+                continue;
             }
+            *expires = None;
+            let unsure = if levels.is_empty() {
+                ""
+            } else {
+                "; its exits may be gone: check them at your brokerage"
+            };
             let why = match cancelled {
-                Ok(CancelOutcome::AlreadyTerminal(_)) => continue,
                 Ok(CancelOutcome::Unresolved { reason } | CancelOutcome::Refused { reason }) => {
                     reason
                 }
@@ -8758,7 +8766,9 @@ impl TradingModel {
                 Err(err) => err.to_string(),
             };
             latch.unconfirmed(id);
-            let err = format!("close {symbol}: {id} not confirmed cancelled ({why}); nothing sent");
+            let err = format!(
+                "close {symbol}: {id} not confirmed cancelled ({why}); nothing sent{unsure}"
+            );
             self.failed("account", &err);
             let left = (self.restore_withdrawn(&mut latch, withdrawn, bare, live, by)).await;
             return Err(unprotected(TradingError::Refused(err), left));
@@ -26474,6 +26484,7 @@ mod tests {
                 e,
                 ModelEvent::Failed { path: p, err } if *p == path
                     && err.contains("not confirmed cancelled")
+                    && err.contains("its exits may be gone")
             )),
             "{frames:?}"
         );
@@ -34552,19 +34563,20 @@ mod tests {
 
     /// `expires` passing while a close or a reverse waits for an order going
     /// out ends it `expired`, nothing sent and nothing cancelled; past the
-    /// first cancel it goes through.
+    /// first cancel it goes through, one the venue calls filled in part too.
     #[tokio::test]
     async fn an_act_past_its_expiry_goes_through_only_once_it_has_cancelled() {
-        for reverse in [false, true] {
+        for (reverse, in_part) in [(false, false), (true, false), (false, true)] {
             let dir = tempfile::tempdir().unwrap();
             let clock = crate::hub::tests::open_clock();
             let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::HeldCancel);
+            let journal = Arc::new(crate::journal::NotifyingJournal::in_memory());
             let root = TradingRoot::boot_clocked(
                 &config(dir.path()),
                 BTreeMap::from([(ACCOUNT.to_string(), ops)]),
                 BTreeMap::new(),
                 BTreeMap::new(),
-                Arc::new(crate::journal::NotifyingJournal::in_memory()),
+                journal.clone(),
                 Clock::Virtual(clock.clone()),
             )
             .await
@@ -34609,6 +34621,22 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             clock.advance(16);
             mark();
+            if in_part {
+                use stadium::event::{EventKind, NewEvent, TerminalSource};
+                use stadium::journal::Journal as _;
+                let ended = EventKind::OrderTerminated {
+                    intent_id: rest,
+                    order_id: "sim-ord-2".to_string(),
+                    state: TerminalState::PartiallyFilled,
+                    terminal_source: TerminalSource::BrokerWire,
+                    broker: "sim".to_string(),
+                    why: None,
+                };
+                (journal
+                    .append_money(&[NewEvent::new(ACCOUNT, clock.now(), ended)])
+                    .await)
+                    .expect("booked");
+            }
             gate.open.add_permits(1);
             (cancelling.await.expect("it ran")).expect("it goes through");
             assert!(!model.is_working(rest));

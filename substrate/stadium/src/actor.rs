@@ -54,6 +54,10 @@ use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 const PLACE_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 /// How long [`StadiumHandle::cancel_and_resolve`] waits for the cancelled order's terminal.
 const CANCEL_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+/// How long [`StadiumHandle::pause`] waits: past the longest command, a write's wait for its
+/// turn and the venue's for it, and the append of its answer.
+const PAUSE_WAIT: std::time::Duration = std::time::Duration::from_secs(22);
+const _: () = assert!(2 * VENUE_CALL_WAIT.as_millis() < PAUSE_WAIT.as_millis());
 
 /// `call`, or past `ops`' [`ExecutionOps::write_wait`] the error a sent-but-unconfirmed write
 /// gets: the actor runs one command at a time, so a venue that never answers would otherwise
@@ -602,9 +606,9 @@ impl StadiumHandle {
 
     /// Wait out the command the actor is running, then hold the actor before
     /// its next one until the guard drops; `None` when that command outlasts
-    /// [`VENUE_CALL_WAIT`].
+    /// [`PAUSE_WAIT`].
     pub async fn pause(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
-        tokio::time::timeout(VENUE_CALL_WAIT, self.running.clone().lock_owned())
+        tokio::time::timeout(PAUSE_WAIT, self.running.clone().lock_owned())
             .await
             .ok()
     }
@@ -5920,6 +5924,29 @@ mod batch_command {
             matches!(placed, Ok(SubmitOutcome::Accepted { .. })),
             "{placed:?}"
         );
+    }
+
+    /// The same write is waited out by a pause, so its ack is journaled before what the pause
+    /// guards: a root closing its journal, a read of what a stopped seat has working.
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_outlasts_a_queued_write() {
+        let slot = Arc::new(WriteSlot::new());
+        let (journal, broker, handle) = queued_on(slot.clone());
+        broker.hold.store(true, Ordering::SeqCst);
+        let other = slot.take().await;
+        let placing = tokio::spawn({
+            let handle = handle.clone();
+            async move { handle.submit_working(equity_intent("QQQ")).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let pausing = tokio::spawn(async move { handle.pause().await.is_some() });
+        tokio::time::sleep(std::time::Duration::from_secs(9)).await;
+        drop(other);
+        tokio::time::sleep(std::time::Duration::from_secs(9)).await;
+        broker.release.add_permits(1);
+        assert!(pausing.await.unwrap(), "it gave up on the write");
+        assert!(kinds(&journal).await.contains(&"OrderAcked"));
+        placing.await.unwrap().expect("placed");
     }
 
     /// A write whose turn never comes left nothing at the venue, so it reads not sent, never
