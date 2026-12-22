@@ -1,0 +1,26 @@
+/* What a request changed, under its answer (Changed.tsx): the line and its button, then the things as rows; a row with
+   a pane is a button that says Show on hover and focus, always where nothing hovers */
+.cp-changed{margin:var(--sp-8) 0;color:var(--ink);font-size:var(--fs-ui)}
+.cp-changed-head{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-8)}
+.cp-changed-line{display:flex;align-items:center;gap:var(--sp-4);min-width:0;padding:var(--sp-4) 0;color:var(--ink-2);text-align:start}
+.cp-changed-line:hover{color:var(--ink)}
+.cp-changed-line svg{flex:none;transition:rotate var(--dur-1)}
+.cp-changed-line[aria-expanded="true"] svg{rotate:90deg}
+.cp-changed-head>[aria-disabled="true"]{opacity:.4;cursor:default}
+.cp-changed-said{margin:var(--sp-4) 0;color:var(--down)}
+.cp-changed-rows{margin:0;padding:0;list-style:none}
+.cp-changed-row{display:flex;align-items:baseline;gap:var(--sp-8);width:100%;padding:var(--sp-6) var(--sp-8);border-radius:var(--r-field);text-align:start}
+button.cp-changed-row:is(:hover,:focus-visible){background:var(--surface-2)}
+.cp-changed-text{flex:1;min-width:0;overflow-wrap:anywhere}
+.cp-changed-now,.cp-changed-show{flex:none;color:var(--ink-2)}
+.cp-changed-show{opacity:0}
+.cp-changed-row:is(:hover,:focus-visible) .cp-changed-show{opacity:1}
+.cp-changed-rows+.cp-changed-stays{margin-top:var(--sp-8);padding-top:var(--sp-8);border-top:1px solid var(--hair-glass)}
+.cp-changed-cap{margin:0;padding:var(--sp-4) var(--sp-8);color:var(--ink-2);font-size:var(--fs-dense)}
+@media (hover:none){.cp-changed-show{opacity:1}}
+@media (pointer:coarse){
+  .cp-changed-line,.cp-changed-head>[data-slot="button"]{min-height:44px}
+  .cp-changed-head>[data-slot="button"]{min-width:44px}
+  .cp-changed-rows{display:flex;flex-direction:column;gap:var(--sp-8)}
+  button.cp-changed-row{align-items:center;min-height:44px}
+}

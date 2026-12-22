@@ -984,3 +984,28 @@ test("the desk's drawing is the running turn's first provisional view not answer
   expect(drawn([written("t1"), moved("completed", '{"pane_ids":[10]}')])).toBeNull();
   expect(drawn([written("t1"), moved("completed", "Refused")], "t1")).toBeNull();
 });
+
+test("an ended answer closes with its question's request, stopped and failed ones too; a running or a reopened one has none", () => {
+  const words: [string, unknown] = ["update", update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Marked." } })];
+  const requests = (at: Transcript) =>
+    messages(at, "claude").map((message) => (message.content as { type: string; data?: unknown }[]).flatMap((part, n, all) => (part.type === "data-request" ? [[part.data, n === all.length - 1]] : [])));
+  const running = run([["prompt", { text: "Mark the levels", request: "r1" }], words], EMPTY);
+  expect(running.items[0]).toEqual({ kind: "user", text: "Mark the levels", request: "r1" });
+  expect(requests(running)).toEqual([[], []]);
+  // Drawn while it ran, then ended: the answer is made again with its request last.
+  const own = [[{ request: "r1" }, true]];
+  expect(requests(fold(running, "done", { stopReason: "end_turn" }))).toEqual([[], own]);
+  expect(requests(fold(running, "done", { stopReason: "cancelled" }))).toEqual([[], own]);
+  expect(requests(fold(running, "done", { stopReason: "refusal" }))).toEqual([[], own]);
+  expect(requests(fold(running, "error", { error: "The agent exited" }))).toEqual([[], own]);
+  // A question sent into the turn is part of it: the answer keeps the request the turn began under.
+  const steered = run([["prompt", { text: "And the high", steer: true, request: "r2" }], words, ["done", { stopReason: "end_turn" }]], running);
+  expect(requests(steered)).toEqual([[], own]);
+  // The next turn runs: the answer before keeps its own, the running one has none until it ends.
+  const next = run([["prompt", { text: "Now QQQ", request: "r3" }], words], steered);
+  expect(requests(next)).toEqual([[], own, [], []]);
+  expect(requests(fold(next, "done", { stopReason: "end_turn" }))).toEqual([[], own, [], [[{ request: "r3" }, true]]]);
+  // A reopened chat's history carries no request.
+  const reopened = run([["update", update({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "Mark the levels" } })], words, ["done", { stopReason: "end_turn" }]], EMPTY);
+  expect(requests(reopened)).toEqual([[], []]);
+});

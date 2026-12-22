@@ -39,6 +39,7 @@ import type { RemoteDevice, RemoteNode } from "../../src/connections/Remote";
 import type { Flow, FlowAt, FlowStep, FlowsNode } from "../../src/link/flows";
 import type { Coverage } from "../../src/data/model";
 import type { Ended, Role, Status } from "../../src/agent/voiceState";
+import type { Request } from "../../src/agent/Changed";
 import type { CardOrder } from "../../src/agent/transcript";
 import type { Freshness } from "@taji/kit/connections/fresh";
 import { COVERAGE, FRESHNESS } from "../fixtures";
@@ -1993,6 +1994,16 @@ function actedScene(): { tree: Tree; frames: NonNullable<Scene["frames"]> } {
     actedRow(5, "add alert", claude, null),
     actedRow(6, "add to watchlist", null, null),
   ]);
+}
+
+/** One question's three acts, one toast of what the kernel holds them to have changed. */
+function requestScene(): { tree: Tree; frames: NonNullable<Scene["frames"]> } {
+  const claude = { session: "s1", agent: "claude", name: "Claude Code" };
+  const scene = eventsFrame(["add annotation", "add annotation", "add alert"].map((title, n) => ({ ...actedRow(n + 2, title, claude, null), request: "r1" })));
+  const changed = ["Level at 151.00", "Level at 138.50"].map((text) => ({ text, state: "ours" as const, desk: DESK, pane: 1 }));
+  const row: Request = { id: "r1", session: "s1", undo: 2, redo: 0, changed, stays: [{ text: "Alert at 142.30" }] };
+  scene.tree["agent/requests"] = { rows: [row] };
+  return scene;
 }
 
 /** Thirty Alpaca trade ticks over the last minute ending at `last`, a tick either way, on the kernel's trades columns, each with `conditions`. */
@@ -7923,6 +7934,7 @@ export const SCENES: Scene[] = [
   { id: "notices", title: "Order notices: one of each kind, the agent's draft placed and a Taji-held leg dragged among them, expanded", url: "?view=desk", ...noticesScene(), book: PAPER, press: ["Show more 4"] },
   { id: "notices-plugin", title: "A plugin's notice: taji-gex · plugin: Gamma flip on SPY, the plugin mark after its id and its words under it; its next row, inside 30 s, toasts nothing", url: "?view=desk", ...pluginNoticeScene(), book: PAPER },
   { id: "agent-acted", title: "The agent's acts as toasts: Claude Code's line with Undo, its three alerts folded as ×3, the user's own agent app's watchlist add as Your agent", url: "?view=desk", ...actedScene(), book: PAPER },
+  { id: "agent-acted-request", title: "One question's three acts as one toast: Claude Code · Changed 3 things, Undo 2", url: "?view=desk", ...requestScene(), book: PAPER },
   { id: "notices-many", title: "Order notices: seven of the agent's rungs, three shown and Show more 4", url: "?view=desk", ...noticesManyScene(), book: PAPER },
   { id: "shell-glass", title: "The frame over a futures desk: opaque chrome, the chart area in its gutter", url: "?view=desk", get tree() { return futuresScene(); }, book: PAPER },
   { id: "menu-zones-open", title: "The clock's zone menu open over the bars", url: "?view=desk", get tree() { return deskScene("paper", 0); }, book: PAPER, press: ["Timezone"] },
@@ -11609,6 +11621,59 @@ SCENES.push(
     answers: { "agent/start": started("claude", { mode: "default" }) },
     recorded: "frames/claude-done.jsonl",
   },
+);
+
+// What a request changed, under its answer and in its toast (`ui/src/agent/Changed.tsx`), off the kernel's `agent/requests`.
+const REQUEST = "r1";
+/** One question that added a view, drew three levels, set the interval and set an alert: five things Undo takes back, and the alert. */
+const CHANGED: Request = {
+  id: REQUEST,
+  session: AGENT_SESSION,
+  undo: 5,
+  redo: 0,
+  changed: ["View: Gap days", "Level at 151.00", "Level at 138.50", "Level at 132.20", "Chart to 5m"].map((text) => ({ text, state: "ours", desk: DESK, pane: 1 })),
+  stays: [{ text: "Alert at 142.30" }],
+};
+/** The trader dragged the 151.00 level since. */
+const CHANGED_MOVED: Request = { ...CHANGED, undo: 4, changed: CHANGED.changed.map((one) => (one.text === "Level at 151.00" ? { ...one, state: "stays", why: "changed", now: "151.60" } : one)) };
+/** Undo pressed after that. */
+const CHANGED_BACK: Request = { ...CHANGED_MOVED, undo: 0, redo: 4, changed: CHANGED_MOVED.changed.map((one) => (one.state === "ours" ? { ...one, state: "back" } : one)) };
+/** The trader took each part back by hand: nothing left for Undo. */
+const CHANGED_NONE: Request = { ...CHANGED, undo: 0, changed: CHANGED.changed.map((one) => ({ ...one, state: "back" })) };
+const CHANGED_ASK = "Mark the gap days and the levels on the 5m chart, and tell me if it falls back to 142.30.";
+/** The chat that asked for it, answered; the kernel holds `row` of it. */
+const changedChat = (row: Request) => ({
+  tree: { ...axisScene(TICKER), "agent/adapters": AGENTS, "agent/requests": { rows: [row] } } as Tree,
+  chats: {
+    [DESK]: {
+      session: AGENT_SESSION,
+      frames: [
+        ["prompt", { text: CHANGED_ASK, mentions: [], images: [], request: REQUEST }],
+        ...READ,
+        chunk("agent_message_chunk", "Marked the gap days in a view beside the chart, with the three levels that held. An alert is set at 142.30."),
+        ["done", { stopReason: "end_turn" }],
+      ] as [string, unknown][],
+    },
+  },
+});
+const CHANGED_OPEN = { click: { at: '[data-eid="agent.changed.open"]' } };
+const PHONE_CHANGED: Partial<Scene> = { ...CHANGED_OPEN, drag: ['[data-eid="ph.sheet.grabber"]', [0, -300]], drop: true };
+SCENES.push(
+  { id: "agent-changed", title: "Under the answer, Changed 6 things and Undo 5, opened: what Undo takes back, then the alert under Stays", ...modelled(), ...changedChat(CHANGED), ...CHANGED_OPEN },
+  { id: "agent-changed-moved", title: "A level dragged since: Undo 4, the level under Stays, changed since, Now 151.60", ...modelled(), ...changedChat(CHANGED_MOVED), ...CHANGED_OPEN },
+  { id: "agent-changed-back", title: "Undone: Took back 4 and Redo, the level and the alert that stay in view unopened", ...modelled(), ...changedChat(CHANGED_BACK) },
+  { id: "agent-changed-none", title: "Each thing taken back by hand: no button, each row Taken back", ...modelled(), ...changedChat(CHANGED_NONE), ...CHANGED_OPEN },
+  {
+    id: "agent-changed-refused",
+    title: "Undo refused: the kernel's words under the line, Undo 5 still there",
+    ...modelled(),
+    ...changedChat(CHANGED),
+    answers: { "agent/start": started("claude"), "agent/undo": { status: 404, body: { error: "not_found", reason: "Taji no longer holds that request" } } },
+    click: { at: '[data-eid="agent.changed.undo"]' },
+  },
+  phoneAgent("phone-agent-changed", "The conversation at full height, its answer's row opened: every row 44px, Show in view with nothing to hover", { ...changedChat(CHANGED), ...PHONE_CHANGED }),
+  phoneAgent("phone-agent-changed-moved", "The phone's row with a level dragged since: Undo 4 and Now 151.60", { ...changedChat(CHANGED_MOVED), ...PHONE_CHANGED }),
+  phoneAgent("phone-agent-changed-back", "The phone's row undone: Took back 4, Redo, what stays in view", changedChat(CHANGED_BACK)),
 );
 
 // Voice (`ui/src/agent/VoiceLayer.tsx`) over the scripted session: the call bar above the composer, the picker, Settings' Voice mode.
