@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { scaleLinear, scaleUtc } from "d3-scale";
-import { AxisHold, axisWidth, boldTicks, heldAxisWidth, columns, edgeClose, hiLo, lightFill, slotsAfter, stackTags, tagSpan, clearOfTags, priceFormat, priceTicks, stampOf, textWidth, thirtySecondsStep, thirtySecondsTicks, timeTicks } from "./axes";
+import { AxisHold, axisWidth, boldTicks, heldAxisWidth, columns, edgeClose, hiLo, isDaily, lightFill, slotsAfter, stackTags, tagSpan, clearOfTags, priceFormat, priceTicks, stampOf, textWidth, thirtySecondsStep, thirtySecondsTicks, timeTicks } from "./axes";
 import { priceStep } from "@taji/kit/chart/steps";
 import type { Row } from "@taji/plugin";
 import { TimeScale } from "./timescale";
@@ -525,4 +525,16 @@ test("a label measured in a fallback while its font loads is measured again once
   } finally {
     Object.assign(globals, was);
   }
+});
+
+test("a yearly series and a multiple of days, weeks, months or years take the daily axis, never the clock's, past the last bar too", () => {
+  const utc = (y: number, m = 0, d = 1) => Date.UTC(y, m, d) / 1000;
+  const labels = (at: number[], timeframe: string, past = 0) => timeTicks(at.map((t) => ({ t }) as Row), 0, at.length - 1 + past, 1271, timeframe, (i) => 20 + i * 80).map((tick) => tick.label);
+  const years = [2021, 2022, 2023, 2024, 2025].map((y) => utc(y));
+  expect(labels(years, "Y", 2)).toEqual(["2021", "2022", "2023", "2024", "2025", "2026", "2027"]);
+  expect(labels(years.filter((_, i) => i % 2 === 0), "2Y", 1)).toEqual(["2021", "2023", "2025", "2027"]);
+  expect(labels([0, 3, 6, 9].map((m) => utc(2025, m)), "3M", 2)).toEqual(["2025", "Apr", "Jul", "Oct", "2026", "Apr"]);
+  // Monday 5 January 2026 on, every second session, then the weekdays after the last.
+  expect(labels([5, 7, 9, 13].map((d) => utc(2026, 0, d)), "2D", 2)).toEqual(["2026", "7", "9", "13", "15", "19"]);
+  for (const one of ["1m", "4h", "30s", null]) expect(isDaily(one)).toBe(false);
 });

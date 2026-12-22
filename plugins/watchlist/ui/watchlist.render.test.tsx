@@ -148,14 +148,14 @@ test("every child of a list's row, a section's included, is a cell: a button sit
   for (const roles of rows) expect(roles.filter((role) => !["gridcell", "columnheader"].includes(role))).toEqual([]);
 });
 
-test("a row at night shows the regular session's Chg and Chg% and its overnight move under Ext; a row with no extended move leaves Ext blank", () => {
+test("a row at night shows the regular session's close beside its Chg and Chg%, and its overnight move under Ext; a row with no extended move leaves Ext blank", () => {
   const [night] = fixture.rows as Record<string, unknown>[];
   const still = { ...night, symbol: "equity:MSFT", instrument: { ...(night!.instrument as object), item: "equity:MSFT" }, ext_change: null, ext_change_pct: null };
   const markup = render(client({ node: { ...fixture, columns: ["last", "change", "change_pct", "ext"], rows: [night, still] } }));
   const cells = (symbol: string) =>
     Object.fromEntries([...(markup.split(`data-symbol="${symbol}"`)[1]!.split('data-eid="watchlist.row"')[0]!.matchAll(/data-col="(\w+)"[^>]*><span class="wl-v[^"]*">(?:<span class="tick">)?([^<]*)</g))].map(([, col, text]) => [col, text]));
-  expect(cells("equity:AAPL")).toEqual({ last: "231.50", change: "2.50", change_pct: "1.10%", ext: "0.33%" });
-  expect(cells("equity:MSFT")).toEqual({ last: "231.50", change: "2.50", change_pct: "1.10%", ext: "—" });
+  expect(cells("equity:AAPL")).toEqual({ last: "230.75", change: "2.50", change_pct: "1.10%", ext: "0.33%" });
+  expect(cells("equity:MSFT")).toEqual({ last: "230.75", change: "2.50", change_pct: "1.10%", ext: "—" });
 });
 
 const realRect = Element.prototype.getBoundingClientRect;

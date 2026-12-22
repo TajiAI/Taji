@@ -19,7 +19,12 @@ setProviders([
 ]);
 const fundamentals = fixture<Fixture & { rows: number }>("wire/data-fundamentals.json");
 
-const client = (page: ReactNode) => renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>{page}</QueryClientProvider>);
+/** `page` over a kernel that names AAPL a stock; every other read pending. */
+const client = (page: ReactNode) => {
+  const seeded = new QueryClient();
+  seeded.setQueryData(["read", `get/details?symbols=${encodeURIComponent("equity:AAPL")}`], { name: "Apple Inc.", kind: "stock" });
+  return renderToStaticMarkup(<QueryClientProvider client={seeded}>{page}</QueryClientProvider>);
+};
 const read = (answer: unknown, error: Error | null = null): Read => ({ ...financialsOf(answer), pending: false, error });
 const answered = (data: unknown, error: Error | null = null, pending = false): Answer => ({ data, pending, error });
 const incomeOf = (answer: unknown) => statementOf(answer, "income");

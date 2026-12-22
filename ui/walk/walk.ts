@@ -851,12 +851,12 @@ const main = async () => {
     : fail("12 set_layout refuses verbatim", "a body naming would_close_user_panes", `${shrink.status} ${JSON.stringify(shrink.body)}`);
   is("12 the refusal shrank nothing", 4, (await read(`desk/${desk}/layout`) as { panes: unknown[] }).panes.length);
 
-  // ── 8. a reload is the dead end that names ui_open ─────────────────────────
+  // ── 8. a reload is the dead end that says how to open Taji again ─────────────────────────
   await page.reload({ waitUntil: "domcontentloaded" });
   const dead = (await page.locator(".empty").textContent()) ?? "";
-  dead.includes("ui_open")
-    ? pass("8 a reload names ui_open", dead)
-    : fail("8 a reload names ui_open", "text naming ui_open", dead || "no .empty text");
+  dead.includes("taji ui")
+    ? pass("8 a reload says how to open Taji again", dead)
+    : fail("8 a reload says how to open Taji again", "text naming taji ui", dead || "no .empty text");
   await shoot(page, "reloaded");
   await page.close();
 
@@ -2631,8 +2631,8 @@ async function sliceConnections(browser: Browser) {
   await page.close();
 }
 
-/** The kernel's minted password (`taji-secrets` `mint_passphrase`): eight groups of four over `[a-z2-9]` minus `i l o`. */
-const GROUPS = /^([a-hjkmnp-z2-9]{4}-){7}[a-hjkmnp-z2-9]{4}$/;
+/** The backup password the sheet makes (`ui/src/sheet/vault.ts` `generatePassword`): four groups of five over `[A-Z2-9]` minus `I O`. */
+const GROUPS = /^([A-HJ-NP-Z2-9]{5}-){3}[A-HJ-NP-Z2-9]{5}$/;
 
 /**
  * `act` on `one`, then `one`'s `link/vault/<verb>` answer it causes: each is an argon2 derive, as slow as the build and
@@ -2646,41 +2646,36 @@ async function derived<T>(one: Page, verb: string, act: () => Promise<T>): Promi
 }
 
 /**
- * The seal by the backup password alone, from the vault's seal step: where a device would ask, nobody is here to
- * answer its prompt, so the first mint answers `device_unavailable` and the act it leaves, "Seal vault", posts
- * `device: false`. Returns the password the kernel minted.
+ * The seal by the backup password alone, from the vault's seal step: the password shown once, its shape, its copy line and
+ * Copy, then "I saved it", which seals. Where a device would ask, nobody is here to answer its prompt, so the first post
+ * answers `device_unavailable`, said over the password still shown, and "I saved it" again posts `device: false`. Returns
+ * the password.
  */
 async function sealBare(one: Page, tag: string): Promise<string> {
-  const act = one.locator('[data-eid="link.sheet.submit"]');
+  await one.locator('[data-eid="link.sheet.submit"]').click();
+  const at = (part: string) => one.locator(`[data-eid="link.sheet.saved.${part}"]`);
+  await at("password").waitFor({ timeout: 30_000 });
+  const password = ((await at("password").textContent()) ?? "").trim();
+  GROUPS.test(password)
+    ? pass(`${tag} the seal shows four groups of five`, "matches")
+    : fail(`${tag} the seal shows four groups of five`, "XXXXX-XXXXX-XXXXX-XXXXX", password);
+  is(`${tag} it says it shows once`, 1, await one.getByText(/^Shown once\. It opens your vault /).count());
+  is(`${tag} nothing is sealed while it shows`, "unsealed", ((await read("link")) as { vault: { state: string } }).vault.state);
+  await one.context().grantPermissions(["clipboard-write"]);
+  await at("copy").click();
+  const copied = await until(async () => (((await at("copy").textContent()) ?? "").trim() === "Copied" ? true : null), 5_000);
+  is(`${tag} Copy reads Copied`, true, copied ?? false);
   if (await device()) {
     const refusal = JSON.stringify({ error: "device_unavailable", reason: "device unavailable" });
     await one.route("**/verb/link/vault/mint", (route) => route.fulfill({ status: 409, contentType: "application/json", body: refusal }), { times: 1 });
-    await act.click();
-    const bare = await until(async () => (((await act.textContent()) ?? "").trim() === "Seal vault" ? true : null), 5_000);
-    is(`${tag} a device that cannot ask leaves Seal vault`, true, bare ?? false);
+    await at("saved").click();
+    const bare = await until(async () => (((await at("said").textContent()) ?? "").includes("isn't available now") ? true : null), 5_000);
+    is(`${tag} a device that cannot ask says so over the same password`, true, (bare ?? false) && ((await at("password").textContent()) ?? "").trim() === password);
   }
   return derived(one, "mint", async () => {
-    await act.click();
-    return savedOnce(one, tag, "link.sheet.saved");
+    await at("saved").click();
+    return password;
   });
-}
-
-/** The backup password a seal shows once at `eid`: its shape, its copy line, Copy, then "I saved it". Returns the password. */
-async function savedOnce(one: Page, tag: string, eid: string): Promise<string> {
-  const shown = one.locator(`[data-eid="${eid}.password"]`);
-  await shown.waitFor({ timeout: 30_000 });
-  const password = ((await shown.textContent()) ?? "").trim();
-  GROUPS.test(password)
-    ? pass(`${tag} the seal shows eight groups of four`, "matches")
-    : fail(`${tag} the seal shows eight groups of four`, "xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xxxx", password);
-  is(`${tag} it says it shows once`, 1, await one.getByText(/^Shown once\. It opens your vault /).count());
-  is(`${tag} no close while it shows`, 0, await one.locator('[data-eid="link.sheet.close"]').count());
-  await one.context().grantPermissions(["clipboard-write"]);
-  await one.locator(`[data-eid="${eid}.copy"]`).click();
-  const copied = await until(async () => ((((await one.locator(`[data-eid="${eid}.copy"]`).textContent()) ?? "").trim() === "Copied") ? true : null), 5_000);
-  is(`${tag} Copy reads Copied`, true, copied ?? false);
-  await one.locator(`[data-eid="${eid}.saved"]`).click();
-  return password;
 }
 
 /**

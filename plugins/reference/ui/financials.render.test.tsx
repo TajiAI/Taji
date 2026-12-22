@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Refused } from "@taji/plugin";
 import Executives from "./Executives";
-import { Body, FinTable, type Answer } from "./Financials";
+import Financials, { Body, FinTable, type Answer } from "./Financials";
 import type { Tab, Table } from "@taji/kit/financials/rows";
 
 const ITEM = "equity:SPY";
@@ -22,7 +22,10 @@ function shown(page: ReactNode, answers: Record<string, unknown> = {}) {
   return renderToStaticMarkup(<QueryClientProvider client={client}>{page}</QueryClientProvider>);
 }
 
-const body = (tab: Tab, answer: Answer) => shown(<Body item={ITEM} answer={answer} tab={tab} statement="income" onStatement={() => {}} onTab={() => {}} />);
+const ABOUT = `get/details?symbols=${encodeURIComponent(ITEM)}`;
+/** A stock, by the kernel's details. */
+const STOCK = { [ABOUT]: { name: "Apple Inc.", kind: "stock" } };
+const body = (tab: Tab, answer: Answer) => shown(<Body item={ITEM} answer={answer} tab={tab} statement="income" onStatement={() => {}} onTab={() => {}} />, STOCK);
 const PENDING: Answer = { data: undefined, pending: true, error: null };
 
 test("while get/fundamentals is unanswered the Overview draws its section and both cards, empty, and no empty state", () => {
@@ -52,6 +55,21 @@ test("refused, the Overview and Statistics say so in place of the frame", () => 
   }
 });
 
+test("a fund's tabs say it files no statements, and nothing of what each provider answered; one still being named says neither", () => {
+  const read = (kind: string) => `get/fundamentals?symbols=${encodeURIComponent(ITEM)}&kind=${kind}`;
+  const refused = { [read("income")]: REFUSED, [read("ratios")]: REFUSED, [COMP]: REFUSED };
+  for (const tab of ["Overview", "Statements", "Statistics", "Earnings", "Segments", "Executives"] as const) {
+    const page = <Financials item={ITEM} tab={tab} onTab={() => {}} />;
+    const html = shown(page, { ...refused, [ABOUT]: { name: "SPDR S&P 500 ETF Trust", kind: "etf" } });
+    expect(html).toContain("SPY is a fund. Funds file no financial statements.");
+    expect(html).not.toContain("alpaca");
+    expect(html).not.toContain("not served");
+  }
+  const unnamed = shown(<Financials item={ITEM} tab="Overview" onTab={() => {}} />, refused);
+  expect(unnamed).not.toContain("not served");
+  expect(unnamed).not.toContain("alpaca");
+});
+
 test("while get/executive_comp is unanswered Executives draws its table's head over an empty row", () => {
   const html = shown(<Executives item={ITEM} />);
   for (const head of ["Executive", "Salary", "Stock awards", "Total"]) expect(html).toContain(`>${head}</th>`);
@@ -60,7 +78,7 @@ test("while get/executive_comp is unanswered Executives draws its table's head o
 });
 
 test("Executives refused says so; answered, its rows draw", () => {
-  expect(shown(<Executives item={ITEM} />, { [COMP]: REFUSED })).toContain("Executives is not served by your linked providers");
+  expect(shown(<Executives item={ITEM} />, { ...STOCK, [COMP]: REFUSED })).toContain("Executives is not served by your linked providers");
   const row = { accession: "a", symbol: "SPY", knowable_utc: 1, filed: null, year: 2025, name: "Pat Doe", title: null, salary: "1000", bonus: null, stock_awards: null, option_awards: null, non_equity: null, other: null, total: "1000" };
   const html = shown(<Executives item={ITEM} />, { [COMP]: { rows: [row] } });
   expect(html).toContain("Pat Doe");

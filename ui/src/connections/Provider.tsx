@@ -566,20 +566,22 @@ export default function ProviderPage({
   );
 }
 
-/** An unlinked provider's door: a Link per served stage in its form's words, or the agent's pill while a flow is handed. */
+/** An unlinked provider's door: a Link per served stage in its form's words, with its stage where two forms say the same, or the agent's pill while a flow is handed. */
 function LinkActs({ row, forms, flows }: { row: ProviderRow; forms: FormsNode["forms"]; flows: FlowsNode | undefined }) {
   const staged = stagesOf(undefined, row.key, forms);
   const doors = staged.length ? staged.map(({ env }) => formFor(row.key, env, forms)) : row.form ? [row.form] : [];
   if (doors.length === 0) return null;
+  const acts = doors.map((form) => forms.find((one) => one.form === form)?.act ?? "Link");
+  const alike = new Set(acts).size < acts.length;
   return (
     <div className="ppage-link" data-eid="prov.page.link">
-      {doors.map((form) => {
+      {doors.map((form, n) => {
         const flow = flows?.[form];
         return flow?.hand ? (
           <HandRow key={form} flow={flow} />
         ) : (
           <Button key={form} variant="prominent" size="small" data-eid={`prov.page.link.${form}`} data-form={form} disabled={row.unseated !== null} onClick={() => openLink(form)}>
-            {forms.find((one) => one.form === form)?.act ?? "Link"}
+            {alike ? `${acts[n]} to ${staged[n]!.env}` : acts[n]}
           </Button>
         );
       })}

@@ -162,9 +162,10 @@ export function heldLegs(accounts: string[], held: ({ rows: PositionRow[] } | un
 
 /**
  * One line per order, `id` `entry:` and its key, `node` its order node on its own row: an intent of
- * ours, or a venue-held order by the venue's id, which its first reprice or cancel adopts.
+ * ours, or a venue-held order by the venue's id, which its first reprice or cancel adopts. One with no
+ * price of its own (a market order) sits at `spot`.
  */
-export function workingLines(mine: (OrderWire & { acct: string })[]): (Line & { node: string })[] {
+export function workingLines(mine: (OrderWire & { acct: string })[], spot = 0): (Line & { node: string })[] {
   return mine.map((one) => {
     const row = orderRow(one);
     const filled = Number(one.filled_qty ?? 0);
@@ -173,7 +174,7 @@ export function workingLines(mine: (OrderWire & { acct: string })[]): (Line & { 
       id: `entry:${row.key}`,
       node: `trading/${one.acct}/orders/${row.key}`,
       cls: STOPS.has(row.type) ? "sl" : "entry",
-      px: Number(one.price_now ?? one.price ?? 0),
+      px: Number(one.price_now ?? one.price ?? spot),
       qty: String(Number(one.resting_qty ?? one.qty)),
       state: one.line_state === "PENDING" ? "sending" : filled > 0 ? "partial" : "working",
       word: `${row.side === "BUY" ? "Buy" : "Sell"} ${EXEC[row.type] ?? row.type.toLowerCase()}${tranches > 1 ? ` · ${tranches} tranches` : ""}${filled > 0 ? ` · ${filled} filled` : ""}`,
@@ -509,7 +510,7 @@ export default function Orders({
   const long = stagedHere ? draft.side.toLowerCase() === "buy" : (plan?.side ?? "Buy").toLowerCase() === "buy";
   const mine = orders.filter((row) => orderRow(row).symbol === symbol);
   const drawn = unseated(mine, plan?.legs ?? []);
-  const working = workingLines(drawn);
+  const working = workingLines(drawn, last());
   const replacing = draft?.replaces ? `entry:${draft.replaces}` : null;
   const seeds = seedLines(drawn, spec.class === "crypto", plan, posAccount, replacing);
   const lines: Line[] = [];

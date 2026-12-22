@@ -29,3 +29,10 @@ export type DayQuote = {
   /** The stream's upstream lapsed (`liveness: "disconnected"`): its words. */
   lapsed?: string;
 };
+
+/** The price `change` is of, beside it on every surface: the session's regular close once it ended, else the last. */
+export const priceOf = <T extends string | number>(quote: { session_close: T | null; last: T | null }): T | null => quote.session_close ?? quote.last;
+
+/** The last's own move, beside a live last: since the session's close once it ended, else the regular session's. */
+export const lastMove = (day: Pick<DayQuote, "change" | "change_pct" | "session_change" | "session_change_pct">): { change: string | null; pct: string | null } =>
+  day.session_change === null ? { change: day.change, pct: day.change_pct } : { change: day.session_change, pct: day.session_change_pct };

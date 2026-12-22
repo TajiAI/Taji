@@ -348,6 +348,14 @@ test("a working order's entry pill reads Working", () => {
   expect(markup).toMatch(/<span class="w-n">Buy LMT<\/span>/);
 });
 
+test("a working market order has no price of its own: its pill and cancel sit at the last price, inside the plot", () => {
+  const working = { intent_id: "01a1d1b3-aa55-76d7-a9a4-000000000005", line_state: "WORKING", filled_qty: "0", resting_qty: "10", price_now: null, limit_now: null, intent: { kind: { Place: { side: "Buy", tif: "DAY", entry: "Market", instrument: { Equity: { symbol: "AAPL" } } } } } };
+  const markup = html({ [`trading/${ACCOUNT}/ticket`]: { staged: false }, [`trading/${ACCOUNT}/draft`]: null, [`trading/${ACCOUNT}/orders?working=1`]: { rows: [working] } });
+  // `y` is 400 less the price: at 185.22, 215 px down; priced 0 it would draw at the plot's foot.
+  expect(markup.match(/<div class="ol o-entry working mkt"[^>]*style="([^"]*)"/)?.[1]).toContain("top:215px");
+  expect(markup).toContain('aria-label="Cancel this order"');
+});
+
 /** An order an approval holds on AAPL: a buy limit at 184.00 with one stop and take, unless `o` says otherwise. */
 const AWAITING = (o: Partial<Awaiting> = {}): Awaiting => ({ approval: "ap1", draft_rev: null, order_type: "limit", price: "184.00", qty: "10", side: "buy", stops: ["182.10"], takes: ["188.00"], symbol: "equity:AAPL", ...o });
 const awaitingLines = (markup: string) => [...markup.matchAll(/<div class="ol [^"]*awaiting[^"]*"[^>]*>/g)].map((one) => one[0]);

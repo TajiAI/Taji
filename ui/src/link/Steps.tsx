@@ -45,7 +45,7 @@ export function Steps({ steps, stand, status, said, lane, agent, last, onStand, 
         <button type="button" className="ls-fold" aria-expanded={open} aria-controls={list} data-eid="link.steps.fold" onClick={() => setOpen(!open)}>
           {open ? <ChevronDown size={16} strokeWidth={1.75} aria-hidden="true" /> : <ChevronRight size={16} strokeWidth={1.75} aria-hidden="true" />}
           <span className="num">
-            {last ? `All ${steps.length} steps done` : `Step ${at} of ${steps.length}`}
+            {last ? (steps.length === 2 ? "Both steps done" : steps.length === 1 ? "Step done" : `All ${steps.length} steps done`) : `Step ${at} of ${steps.length}`}
           </span>
         </button>
         <span className="ls-segs" aria-hidden="true" data-eid="link.steps.progress">

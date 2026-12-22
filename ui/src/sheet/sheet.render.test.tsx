@@ -537,7 +537,7 @@ test("on the agent's step the body is the step's title and the strip: no say, fi
   expect(find("hand")).not.toBeNull();
 });
 
-test("a flow turning done while open on a sheet that opened undone shows link.sheet.done and All N steps done; one that opened done does not jump", async () => {
+test("a flow turning done while open on a sheet that opened undone shows link.sheet.done and Both steps done; one that opened done does not jump", async () => {
   const twoSteps = titled("Massive", flowOf("massive", [{ ...STEP, id: "account", title: "Open an account", say: "Sign up.", done: true }, KEY], stands("type")));
   const client = await mounted("massive", twoSteps);
   expect(find("link.sheet.done")).toBeNull();
@@ -551,7 +551,7 @@ test("a flow turning done while open on a sheet that opened undone shows link.sh
   });
   expect(find("link.sheet.done")!.textContent).toBe("Massive is linked.");
   expect(find("link.sheet.hint")!.textContent).toBe("Ask your agent for a quote.");
-  expect(find(FOLD)!.textContent).toContain("All 2 steps done");
+  expect(find(FOLD)!.textContent).toContain("Both steps done");
 
   await act(async () => root!.unmount());
   await mounted("massive", { massive: { ...twoSteps.massive!, done: true } });

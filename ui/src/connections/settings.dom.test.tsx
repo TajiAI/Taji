@@ -1,4 +1,4 @@
-// Settings: the vault's and the Recorder's rows, each its section's h2, open their pages in place; Back and Escape return focus to the row.
+// Settings: the vault's and the Recorder's rows, each its section's h2, open their pages in place; Back and Escape return focus to the row's button.
 import { afterEach, expect, test } from "bun:test";
 import { registerDom } from "@taji/kit/test/dom";
 import linked from "../../../engine/crates/taji/tests/fixtures/wire/link-linked.json";
@@ -74,22 +74,21 @@ test("the page is Settings' card, its sections in order, each under its h2, Star
 });
 
 for (const eid of ["vault", "recorder"] as const) {
-  test(`picking ${eid} shows its page in place of the sections; Back and Escape return focus to the row`, async () => {
+  test(`picking ${eid} shows its page in place of the sections; Back and Escape return focus to the row's own button`, async () => {
     await mount();
-    find(`${eid}.row`)!.focus();
     await act(async () => find(`${eid}.row`)!.click());
     expect(find(`${eid}.page`)).not.toBeNull();
     expect(find("settings.vault")).toBeNull();
     await act(async () => find(`${eid}.page.back`)!.click());
     expect(find(`${eid}.page`)).toBeNull();
-    expect(document.activeElement === find(`${eid}.row`)).toBe(true);
+    expect(document.activeElement === find(`${eid}.row`)!.querySelector("button.row-go")).toBe(true);
 
     await act(async () => find(`${eid}.row`)!.click());
     const escape = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
     await act(async () => window.dispatchEvent(escape));
     expect(escape.defaultPrevented).toBe(true);
     expect(find(`${eid}.page`)).toBeNull();
-    expect(document.activeElement === find(`${eid}.row`)).toBe(true);
+    expect(document.activeElement === find(`${eid}.row`)!.querySelector("button.row-go")).toBe(true);
   });
 }
 
@@ -108,9 +107,12 @@ test("the recorder's row list is no scroll region, however its box measures", as
   }
 });
 
-test("the tape's field adds an entry on Enter and Esc clears it, a chip's remove drops one, each sending the whole list; days clamp at 1, an emptied field sends none", async () => {
+test("the tape's Add takes the app's symbol search, its pick kept as the item, none dismissed or twice; a chip's remove drops one, each sending the whole list; days clamp at 1, an emptied field sends none", async () => {
   const { RecorderPage } = await import("./Recorder");
   const { hold } = await import("@taji/plugin/state/settings");
+  const { bindShell } = await import("@taji/plugin/host");
+  let picks: string | null = null;
+  const unbind = bindShell({ openLink: () => {}, unlockAgain: () => {}, pickSymbol: async () => picks, say: () => {} });
   const sent: { key: string; value: unknown }[] = [];
   const real = globalThis.fetch;
   const node = { ...HELD, tape_bytes: 0, tape_days: 30 };
@@ -140,17 +142,17 @@ test("the tape's field adds an entry on Enter and Esc clears it, a chip's remove
         field.dispatchEvent(new Event("input", { bubbles: true }));
       });
     const key = async (field: HTMLElement, name: string) => act(async () => void field.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true })));
-    const add = find<HTMLInputElement>("recorder.tape.add");
+    const add = async (item: string | null) => {
+      picks = item;
+      await act(async () => find("recorder.tape.add").click());
+    };
 
-    await type(add, " equity:QQQ ");
-    await key(add, "Enter");
+    await add("equity:QQQ");
     expect(sent).toEqual([{ key: "recorder_tape", value: ["equity:SPY", "SPY?", "equity:QQQ"] }]);
-    expect(add.value).toBe("");
     expect([...host.querySelectorAll(".rec-chip-name")].map((one) => one.textContent)).toEqual(["equity:SPY", "SPY?", "equity:QQQ"]);
 
-    await type(add, "equity:IWM");
-    await key(add, "Escape");
-    expect(add.value).toBe("");
+    await add(null);
+    await add("equity:SPY");
     expect(sent).toHaveLength(1);
 
     await act(async () => host!.querySelectorAll<HTMLElement>('[data-eid="recorder.tape.remove"]')[1]!.click());
@@ -170,6 +172,7 @@ test("the tape's field adds an entry on Enter and Esc clears it, a chip's remove
     expect(days.value).toBe("30");
   } finally {
     globalThis.fetch = real;
+    unbind?.();
     await act(async () => {
       hold("recorder_tape", null);
       hold("recorder_tape_days", null);
