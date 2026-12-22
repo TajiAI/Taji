@@ -18,7 +18,6 @@ use taji_script::Report;
 
 use crate::customs::Scratch;
 use taji_types::DeskId;
-use taji_types::OHLCV;
 
 use taji_types::Timeframe;
 use taji_types::Venue;
@@ -114,6 +113,35 @@ impl<'a> CommitStages<'a> {
 /// A `link` verb's refusal word as its reply, in its code's status.
 fn link_refusal(code: Code) -> crate::wire::Reply {
     crate::wire::Reply::refusal(code, code.as_str().replace('_', " "))
+}
+
+/// A vault derive's refusal: its word, or what to do about a file gone or
+/// damaged. `not_sealed` is the verb's word for no vault.
+fn vault_refusal(
+    err: crate::entitlements::vault::UnlockError,
+    not_sealed: Code,
+) -> crate::wire::Reply {
+    use crate::entitlements::vault::UnlockError;
+    let lost = |how: &str| {
+        let file = vault::VAULT_FILE;
+        crate::wire::Reply::refusal(
+            Code::Vault,
+            format!(
+                "the vault file {file} is {how}: restore it from a backup, or use Forget \
+                 everything and link again"
+            ),
+        )
+    };
+    link_refusal(match err {
+        UnlockError::Missing => return lost("missing"),
+        UnlockError::Damaged => return lost("damaged"),
+        UnlockError::WrongPassword => Code::WrongPassword,
+        UnlockError::NotSealed => not_sealed,
+        UnlockError::Locked => Code::Locked,
+        UnlockError::NoDevice => Code::NoDevice,
+        UnlockError::Device(word) => word,
+        UnlockError::Vault => Code::Vault,
+    })
 }
 
 /// Reopens a loaded tail whose period still runs: `set_data` marks it
@@ -571,6 +599,14 @@ fn init_log(file: Option<std::path::PathBuf>, rotate: bool) {
     log.init();
 }
 
+/// Why a boot ends where `path`, its `what`, was not written.
+fn unwritten(what: &str, path: &std::path::Path, e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::StorageFull => taji_trading::hub::store::disk_full(path),
+        _ => format!("taji: {what} {}: {e}", path.display()),
+    }
+}
+
 /// Why a boot must not go on over `lock`, with its exit code: 0 where another
 /// Taji owns the state dir, 1 where the lock itself errored, which leaves no
 /// single-instance protection to boot on.
@@ -581,10 +617,7 @@ fn lock_refusal<L>(
     match lock {
         Ok(Some(_)) => None,
         Ok(None) => Some((0, format!("another Taji owns {}", state_dir.display()))),
-        Err(e) => Some((
-            1,
-            format!("taji: state dir lock {}: {e}", state_dir.display()),
-        )),
+        Err(e) => Some((1, unwritten("state dir lock", state_dir, e))),
     }
 }
 
@@ -629,6 +662,13 @@ fn package_refusal(package: Option<&str>) -> Option<String> {
 /// build cannot drop newer desk fields or hide desks; a patch rolls back.
 fn state_version_gate(state_dir: &std::path::Path, own: &str) -> Result<(), String> {
     let path = state_dir.join("version");
+    let unreadable = || {
+        format!(
+            "taji: {} does not read as a version, so Taji {own} won't start on this folder: delete \
+             that file if this is the newest Taji that has used the folder",
+            path.display()
+        )
+    };
     match std::fs::read_to_string(&path) {
         Ok(raw) => {
             let recorded = raw.trim();
@@ -644,20 +684,18 @@ fn state_version_gate(state_dir: &std::path::Path, own: &str) -> Result<(), Stri
                 }
                 (Some(_), Some(_)) => {}
                 _ => {
-                    return Err(format!(
-                        "taji: state dir {} has unreadable version {recorded:?}; refusing to boot Taji {own} over it",
-                        state_dir.display()
-                    ));
+                    return Err(unreadable());
                 }
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Err(unreadable()),
         Err(e) => {
             return Err(format!("taji: state dir version {}: {e}", path.display()));
         }
     }
     taji_persist::write_owner_only(&path, format!("{own}\n").as_bytes())
-        .map_err(|e| format!("taji: state dir version {}: {e}", path.display()))
+        .map_err(|e| unwritten("state dir version", &path, &e))
 }
 
 /// `x.y.z`, a prerelease's `-rc.1` aside, as its major and minor; `None` for
@@ -929,7 +967,7 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
         |(listener, port)| match crate::wire::mint_tokens(&state_dir, port) {
             Ok(tokens) => (tokens, listener),
             Err(e) => {
-                eprintln!("taji: wire tokens: {e}");
+                eprintln!("{}", unwritten("wire tokens", &state_dir, &e));
                 std::process::exit(1)
             }
         },
@@ -1156,21 +1194,6 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
         );
     }
 
-    // Derive the pre-loop primary subscription from the restored ACTIVE
-    // desk's chart pane when desks were loaded, so the blocking first-`DataMessage`
-    // pre-load below matches the pane that will take the parked bars (the
-    // cold-boot Pending-install / `atomic_load_received` invariant). Fresh
-    // boot keeps the env/default values.
-    let (restored_symbol, restored_timeframe) = restore_plan
-        .initial_subscription(&loaded_desks)
-        .map(|(sym, tf)| (Some(sym), Some(tf)))
-        .unwrap_or((None, None));
-    let restored = restored_symbol.is_some();
-
-    let (default_symbol, default_timeframe) = default_symbol_timeframe_from_env();
-    let symbol = restored_symbol.unwrap_or(default_symbol);
-    let timeframe = restored_timeframe.unwrap_or(default_timeframe);
-
     // The eager re-lock: the TTL ends the vault session
     // whether or not anything touches the vault. First, the device probe
     // (it may wait on the helper): `link` says the device once it lands.
@@ -1232,82 +1255,6 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
     native.seat_plane(trading.plane());
 
     let pipeline = data::spawn_data_pipeline(trading.plane(), Some(proxy.clone()));
-    // Only a restored pane pre-loads (`crate::boot::subscribes_at_boot`): else
-    // there is no parked handle, no witness id to park it under, and nothing
-    // to wait for below.
-    let subscribes = crate::boot::subscribes_at_boot(snapshot_dir.as_deref(), restored);
-    let active_sub_handle = subscribes.then(|| pipeline.subscribe(&symbol, timeframe));
-    let active_request_id = active_sub_handle
-        .as_ref()
-        .map_or(0, data::SubscriptionHandle::request_id);
-
-    // Wait for initial data before launching the UI.
-    // Collects store history AND waits for the first live BarUpdate
-    // envelope, so the first read carries the latest data — no stale-then-snap.
-    let (bars, boot_loaded, boot_refused) = {
-        if subscribes {
-            log::debug!("waiting for data\u{2026}");
-        }
-        let mut boot_loaded = false;
-        let mut boot_refused = None;
-        let mut collected_bars: Vec<OHLCV> = Vec::new();
-        let mut first_updates: Vec<taji_types::BarSnapshot> = Vec::new();
-
-        // A snapshot boot never subscribed, so nothing is coming: the loop is
-        // not entered and no bars are collected.
-        while subscribes && let Some(msg) = pipeline.recv_blocking() {
-            match msg {
-                DataMessage::AtomicLoad {
-                    bars, request_id, ..
-                } if request_id == active_request_id => {
-                    log::debug!("historical ready ({} bars)", bars.len());
-                    collected_bars = bars;
-                    boot_loaded = true;
-                    // In static mode there's no streaming — break now.
-                    // In live mode, streaming bars arrive via turn.
-                    break;
-                }
-                DataMessage::DeepHistory { .. } => {
-                    // Deep history fetches cannot arrive during startup (no
-                    // LoadDeepHistory has been sent yet). Ignore defensively.
-                }
-                DataMessage::BarUpdate {
-                    snapshots,
-                    request_id,
-                    ..
-                } if request_id == active_request_id => {
-                    log::debug!("live stream connected \u{2014} launching UI");
-                    first_updates.extend(snapshots);
-                    break;
-                }
-                DataMessage::Error {
-                    error, request_id, ..
-                } if request_id == active_request_id => {
-                    let why = taji_trading::hub::reason(&error);
-                    log::warn!("data error: {why}");
-                    boot_refused = Some(why.to_string());
-                    break;
-                }
-                _ => {} // Ignore messages for other request_ids
-            }
-        }
-
-        for snapshot in first_updates {
-            if snapshot.is_closed {
-                if let Some(last) = collected_bars.last()
-                    && snapshot.bar.time > last.time
-                {
-                    collected_bars.push(snapshot.bar);
-                }
-            } else if let Some(last) = collected_bars.last_mut()
-                && snapshot.bar.time >= last.time
-            {
-                *last = snapshot.bar;
-            }
-        }
-
-        (collected_bars, boot_loaded, boot_refused)
-    };
 
     // No desk until the user or the wire makes one; `start` restores any
     // the desks directory holds.
@@ -1559,30 +1506,17 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
         point: crate::wire::Pointer::default(),
         takeaways: crate::wire::Takeaways::default(),
         sources: crate::wire::ToolSources::default(),
-        bars,
-        boot_loaded,
         pipeline,
         users,
         asked,
         backlog: VecDeque::new(),
         persist_pending: VecDeque::new(),
         last_reconcile: Instant::now(),
-        pending_initial_subscription: active_sub_handle,
-        initial_symbol: symbol,
-        initial_timeframe: timeframe,
-        // Per-pane `atomic_load_received` lives on `ChartPane`
-        // (Cell<bool>); the startup pre-load path sets it true on the
-        // freshly-constructed primary pane in `App::start`, alongside
-        // the `pending_initial_subscription` transfer. Before `start` there
-        // is no pane to write to, so initialization happens later.
         deep_history_in_flight: None,
         panned: HashSet::new(),
         deep_history_exhausted: HashSet::new(),
         deep_history_refused: HashMap::new(),
-        load_refused: boot_refused
-            .map(|why| (active_request_id, why))
-            .into_iter()
-            .collect(),
+        load_refused: HashMap::new(),
         frozen_refused: HashMap::new(),
         pending_wire_range: None,
         previews: crate::preview_lease::Leases::default(),
@@ -2038,11 +1972,6 @@ struct App {
     takeaways: crate::wire::Takeaways,
     /// `ui/sources`, the tools the agent last said it read; never persisted.
     sources: crate::wire::ToolSources,
-    bars: Vec<OHLCV>,
-    /// Whether the boot wait consumed the restored pane's `AtomicLoad`, empty
-    /// or not: the pipeline sends it once, so a pane restored over it takes
-    /// the flag from here, never from `bars` being non-empty.
-    boot_loaded: bool,
     pipeline: data::PipelineHandle,
     /// The user lane ([`data::Lanes::users`]): served before the background
     /// events and between the pipeline's messages.
@@ -2055,28 +1984,6 @@ struct App {
     persist_pending: VecDeque<DeskId>,
     /// When the reconcilers last ran.
     last_reconcile: Instant,
-    /// **Transfer slot only.** The cold-startup `pipeline.subscribe(...)` at
-    /// `main()` line ~347 is minted BEFORE `App::start` creates the
-    /// `ChartPane` (so the first AtomicLoad is in hand before the loop
-    /// starts). The handle is parked here at App-construction
-    /// (line ~470), then [`App::start`] takes it and transfers ownership
-    /// to the freshly-created `ChartPane` via
-    /// [`taji_chart::ChartPane::set_pipeline_subscription`]. After
-    /// `start` runs, this field is permanently `None` — all subsequent
-    /// pipeline subscriptions live on their owning `ChartPane`.
-    ///
-    /// The pane owns its subscription via
-    /// type-erased `Box<dyn Any + Send>`, so Drop fires automatically when
-    /// `PaneLayout::close_pane` removes the pane — no App-side coordination
-    /// required.
-    pending_initial_subscription: Option<data::SubscriptionHandle>,
-    /// CLI-arg startup binding consumed exactly once
-    /// by `start()` to construct the initial `ChartPane.binding`. Never
-    /// read again after `start`; the chart pane's binding (written by
-    /// `set_binding` inside `apply_switch`) is the single source of truth
-    /// for its symbol and timeframe.
-    initial_symbol: Subject,
-    initial_timeframe: Timeframe,
     /// The subscription a `LoadDeepHistory` was sent on, by its request id,
     /// until its last `DeepHistory` (no `more`) arrives; in flight only while
     /// a pane still holds it ([`Self::scrolling`]). At most one ask is
@@ -3016,7 +2923,7 @@ impl App {
     /// An unlock a lock overtook stays locked: its vault is zeroized and
     /// dropped, its caller 409 `locked`, as an enrol's is.
     fn vault_landed(&mut self, derived: vault::Derived, token: u64) {
-        use crate::entitlements::vault::{Derived, UnlockError};
+        use crate::entitlements::vault::Derived;
         let Some(mut held) = self.vaulting.settle(token) else {
             log::debug!("vault derive token={token} not in flight — dropped");
             return;
@@ -3037,16 +2944,18 @@ impl App {
         let answered = match derived {
             // The mint holds the password too, so everything a fresh unlock
             // unblocks is unblocked here.
-            Derived::Minted(minted) => minted.and_then(|(opened, password)| {
-                vault::seat_sealed(&held.dir, opened)?;
-                self.vault_opened(&held.dir);
-                Ok(crate::wire::to_wire(link::VaultMinted {
-                    password: password.to_string(),
-                }))
-            }),
+            Derived::Minted(minted) => minted
+                .and_then(|(opened, password)| {
+                    vault::seat_sealed(&held.dir, opened)?;
+                    self.vault_opened(&held.dir);
+                    Ok(crate::wire::to_wire(link::VaultMinted {
+                        password: password.to_string(),
+                    }))
+                })
+                .map_err(link_refusal),
             Derived::Unlocked(Ok(opened)) if held.locked => {
                 opened.lock();
-                Err(Code::Locked)
+                Err(link_refusal(Code::Locked))
             }
             Derived::Unlocked(unlocked) => unlocked
                 .map(|opened| {
@@ -3056,38 +2965,25 @@ impl App {
                         state: VaultState::Unlocked,
                     })
                 })
-                .map_err(|err| match err {
-                    UnlockError::WrongPassword => Code::WrongPassword,
-                    UnlockError::NotSealed => Code::NotSealed,
-                    UnlockError::NoDevice => Code::NoDevice,
-                    UnlockError::Device(word) => word,
-                    // A locked vault is what an unlock is FOR: only a rekey
-                    // can be refused for it.
-                    UnlockError::Locked | UnlockError::Vault => Code::Vault,
-                }),
-            Derived::Enrolled(_) if held.locked => Err(Code::Locked),
-            Derived::Enrolled(enrolled) => enrolled.map(|()| standing()),
-            Derived::Proven(_) if held.locked => Err(Code::Locked),
-            Derived::DeviceProven(_) => unreachable!("a link's proof lands on link_proven"),
-            Derived::Rekeyed(done) | Derived::Proven(done) => {
-                done.map(|()| standing()).map_err(|err| match err {
-                    UnlockError::NotSealed => Code::Unsealed,
-                    UnlockError::Locked => Code::Locked,
-                    UnlockError::WrongPassword => Code::WrongPassword,
-                    UnlockError::Vault | UnlockError::NoDevice | UnlockError::Device(_) => {
-                        Code::Vault
-                    }
-                })
+                .map_err(|err| vault_refusal(err, Code::NotSealed)),
+            Derived::Enrolled(_) | Derived::Proven(_) if held.locked => {
+                Err(link_refusal(Code::Locked))
             }
+            Derived::Enrolled(enrolled) => enrolled.map(|()| standing()).map_err(link_refusal),
+            Derived::DeviceProven(_) => unreachable!("a link's proof lands on link_proven"),
+            Derived::Rekeyed(done) | Derived::Proven(done) => done
+                .map(|()| standing())
+                .map_err(|err| vault_refusal(err, Code::Unsealed)),
         };
         if answered.is_ok() && !proof {
             self.changed("link");
         }
         let verb = held.verb;
         let locks = std::mem::take(&mut held.locks);
-        held.answer(
-            answered.map_or_else(link_refusal, |body| crate::wire::Reply::json(200, &body)),
-        );
+        held.answer(answered.map_or_else(
+            |refused| refused,
+            |body| crate::wire::Reply::json(200, &body),
+        ));
         for lock in locks {
             let locked = self
                 .link_verb(LinkVerb::Lock)
@@ -4267,18 +4163,6 @@ impl App {
             .map(|p| p.binding())
     }
 
-    /// Defensive read returning the chart pane's
-    /// binding, or the CLI-arg startup values when no pane exists yet.
-    /// Used by sites that may be invoked before `start` (telemetry, dump
-    /// companion, FPS title) where panicking would mask the real issue.
-    /// Returns `(symbol, timeframe)` to avoid lifetime gymnastics — the
-    /// `&Subject` borrows from either `pane.binding()` or `self.initial_symbol`.
-    fn binding_or_initial(&self) -> (&Subject, Timeframe) {
-        self.binding()
-            .map(|b| (&b.symbol, b.timeframe))
-            .unwrap_or((&self.initial_symbol, self.initial_timeframe))
-    }
-
     /// Build a `make_pane` closure for a runtime [`Desks::add_pane`].
     ///
     /// Resolves a binding via [`Desk::resolve_extra_pane_binding`] (3-tier
@@ -4594,9 +4478,9 @@ impl App {
                 //    double-write. Fresh subscription + `should_reveal:
                 //    false` (`AwaitingFirstAtomicLoad`, skeleton-wait —
                 //    every runtime pane creation's posture); this is
-                //    deliberately NOT an instant-reveal +
-                //    frozen-`self.bars` seed (that would violate the no-stale-reveal invariant on an
-                //    unnamed-slot birth). Binding slot 0 here — its FINAL
+                //    deliberately NOT an instant reveal (that would violate
+                //    the no-stale-reveal invariant on an unnamed-slot birth).
+                //    Binding slot 0 here — its FINAL
                 //    resolved symbol/timeframe — means the per-slot rebind
                 //    loop below finds no mismatch for slot 0 and never
                 //    double-subscribes it; panes 1..N−1 still take the
@@ -5799,8 +5683,8 @@ impl App {
         if !has_bars {
             log::warn!(
                 target: "crate::switch",
-                "reveal_chart suppressed: no bars for {} and no authoritative data arriving — holding skeleton",
-                self.binding_or_initial().0,
+                "reveal_chart suppressed: no bars for {:?} and no authoritative data arriving — holding skeleton",
+                self.binding().map(|b| b.symbol.to_string()),
             );
             return;
         }
@@ -5816,11 +5700,10 @@ impl App {
         if let Some(span) = self.time_to_drawable_pending.take() {
             let elapsed = span.finish(&telemetry::TIME_TO_DRAWABLE_LATENCY);
             let session = self.reveal_context;
-            let (sym, tf) = self.binding_or_initial();
             log::info!(
                 target: "crate::switch",
-                "time_to_drawable {}/{} in {}ms (session={:?})",
-                sym, tf,
+                "time_to_drawable {:?} in {}ms (session={:?})",
+                self.binding().map(|b| format!("{}/{}", b.symbol, b.timeframe)),
                 elapsed.as_millis(),
                 session,
             );
@@ -6470,12 +6353,9 @@ impl App {
         // `Desks` from the persisted records (`from_record` family —
         // mints nothing, stamps nothing), wires per-pane Fresh subscriptions
         // through the SAME reveal gating the fresh path uses, and re-loads
-        // frozen evidence panes via the frozen range-load path. The restored
-        // active pane that matches the pre-loaded `(symbol, tf)` takes the
-        // parked `Pending` subscription + `atomic_load_received(true)` (the
-        // cold-boot Pending-install invariant). Else a fresh boot lays the one
-        // desk a new install opens on (a plain `desks/new`, the env default),
-        // and `main()` parked no subscription for it; a failed snapshot lays none.
+        // frozen evidence panes via the frozen range-load path. Else a fresh
+        // boot lays the one desk a new install opens on (a plain `desks/new`,
+        // the env default); a failed snapshot lays none.
         if !self.loaded_desks.is_empty() {
             let active_id = self.restore_plan.take().and_then(|plan| plan.active_id());
             let desks = std::mem::take(&mut self.loaded_desks);
@@ -6486,7 +6366,26 @@ impl App {
             let why = String::from_utf8_lossy(&e.body);
             log::warn!("boot: the first desk was not laid ({}: {why})", e.status);
         }
+        self.note_unread_desks();
         self.persist_kv();
+    }
+
+    /// A note on the active Desk for each Desk the boot could not read
+    /// ([`crate::desks_dir::unread`]), unless a Desk's note already says so.
+    fn note_unread_desks(&mut self) {
+        let unread = self.desks_root.as_deref().map(crate::desks_dir::unread);
+        for text in unread.unwrap_or_default() {
+            let told = (self.desks.all().iter())
+                .any(|desk| desk.notes.iter().any(|note| note.text == text));
+            if let Some(desk) = self.desks.active_mut().filter(|_| !told) {
+                desk.notes.push(taji_pane_layout::Note {
+                    at_utc: now_utc_secs(),
+                    author: "desks".into(),
+                    text,
+                });
+                crate::desks_dir::cap_notes(&mut desk.notes);
+            }
+        }
     }
 
     /// One pass of the loop: the events that woke it, then a turn; the
@@ -7788,13 +7687,9 @@ impl App {
     /// 3. **Swap the stack** via
     ///    [`Desks::from_records`](taji_pane_layout::Desks) BEFORE any
     ///    subscription mints — `next_pane_id` is recomputed from the data.
-    /// 4. **Wire data + reveal per pane.** The restored ACTIVE pane that matches
-    ///    the pre-loaded `(symbol, tf)` (live, windowless) takes the parked
-    ///    `Pending` subscription, is seeded with `self.bars`, anchored via
-    ///    `zoom_to_latest_day`, and gets the reveal-matrix bootstrap +
-    ///    `atomic_load_received(true)` (the cold-boot Pending-install
-    ///    invariant). Every OTHER live pane gets a `Fresh` subscription
-    ///    and stays in skeleton until its own pipeline `AtomicLoad`. Frozen
+    /// 4. **Wire data + reveal per pane.** Each live pane of the active Desk
+    ///    gets a `Fresh` subscription and stays in skeleton, `loading`, until
+    ///    its own pipeline `AtomicLoad`. Frozen
     ///    evidence panes get no live subscription — a one-shot
     ///    `crate::frozen::load` off the hub store posts back
     ///    `FrozenWindowLoaded` (the frozen range-load path), revealing at the exhibit anchor
@@ -7939,63 +7834,7 @@ impl App {
         }
 
         // ── Data + subscription + reveal pass (post-swap) ───────────────────
-        // The active-match pane is the one in the ACTIVE desk whose live
-        // binding equals the pre-loaded `(initial_symbol, initial_timeframe)`.
-        // It alone takes the parked Pending subscription + the pre-loaded bars;
-        // everything else subscribes Fresh (live) or range-loads (frozen).
         let active_id = self.desks.active_id();
-        let mut pending_active_match: Option<PaneId> = None;
-        if let Some(active_chart_pane) = self
-            .desks
-            .active()
-            .and_then(|desk| desk.primary_chart_pane_id)
-        {
-            // Prefer the active desk's designated chart pane when it matches.
-            if let Some(intent) = intents.iter().find(|i| {
-                Some(i.desk_id) == active_id
-                    && i.pane_id == active_chart_pane
-                    && i.window.is_none()
-                    && i.symbol == self.initial_symbol
-                    && i.timeframe == self.initial_timeframe
-                    && adopts_preload(&self.desks, i.desk_id, i.pane_id, &i.symbol, i.timeframe)
-            }) {
-                pending_active_match = Some(intent.pane_id);
-            }
-        }
-        // Fallback: the first live pane in the active desk matching the
-        // pre-load (covers a dangling/cleared chart_pane_id).
-        if pending_active_match.is_none() {
-            pending_active_match = intents
-                .iter()
-                .find(|i| {
-                    Some(i.desk_id) == active_id
-                        && i.window.is_none()
-                        && i.symbol == self.initial_symbol
-                        && i.timeframe == self.initial_timeframe
-                        && adopts_preload(&self.desks, i.desk_id, i.pane_id, &i.symbol, i.timeframe)
-                })
-                .map(|i| i.pane_id);
-        }
-
-        // If no active-desk live pane matched the pre-loaded subscription
-        // (e.g. the active desk's chart pane is frozen, or its live panes all
-        // bind a different symbol than the pre-load derived), the parked
-        // `pending_initial_subscription` would never be consumed. Drop it
-        // explicitly: leaving the `#[must_use]` handle alive keeps the pipeline
-        // delivering for an orphaned subscription, which wakes the loop forever.
-        // Every live pane in the restored stack gets its own Fresh subscription
-        // below, so nothing is lost (the pre-loaded `self.bars` go unused — a
-        // rare, harmless waste).
-        if pending_active_match.is_none() && self.pending_initial_subscription.is_some() {
-            drop(self.pending_initial_subscription.take());
-            log::warn!(
-                "persist boot: no active-desk pane matched the pre-loaded subscription \
-                 ({}/{}) — dropping the parked handle (every restored pane subscribes Fresh)",
-                self.initial_symbol,
-                self.initial_timeframe
-            );
-        }
-
         let mut live_subs = 0usize;
         let mut frozen_loads = 0usize;
         for intent in &intents {
@@ -8013,61 +7852,11 @@ impl App {
                 continue;
             }
 
-            let is_active_match =
-                Some(intent.pane_id) == pending_active_match && Some(intent.desk_id) == active_id;
-
-            if is_active_match {
-                // Cold-boot Pending-install equivalent: seed the pre-loaded
-                // bars, anchor, set the reveal-matrix bootstrap, mark the
-                // AtomicLoad-equivalent received, and take the parked Pending
-                // subscription, so the parked bars are not later clobbered.
-                // The parked bars are the anchor; nothing is coming to
-                // supersede them, so the resumed pane reveals.
-                let should_reveal = true;
-                let bars = self.bars.clone();
-                if let Some(pane) = self
-                    .desks
-                    .active_mut()
-                    .and_then(|desk| desk.layout.as_grid_mut())
-                    .and_then(|g| g.chart_pane_mut(intent.pane_id))
-                {
-                    {
-                        let mut engine = pane.engine_mut(taji_chart::DirtyReasons::DATA);
-                        engine.set_data(bars);
-                        engine.zoom_to_latest_day();
-                    }
-                    pane.set_bootstrap_state(if should_reveal {
-                        taji_chart::PaneBootstrapState::Ready
-                    } else {
-                        taji_chart::PaneBootstrapState::AwaitingFirstAtomicLoad
-                    });
-                    // AtomicLoad-equivalent: the pipeline's AtomicLoad for the
-                    // primary was drained in `main()` when `boot_loaded`; it is
-                    // sent once, empty or not.
-                    pane.set_atomic_load_received(self.boot_loaded);
-                    if let Some(handle) = self.pending_initial_subscription.take() {
-                        pane.set_pipeline_subscription(Box::new(handle));
-                    }
-                } else {
-                    // Loud invariant: the active-match intent was
-                    // built from the just-installed `from_records` stack, so the
-                    // pane MUST exist. If a future refactor breaks that, the
-                    // parked `Pending` subscription is silently dropped (the
-                    // active pane never goes live). Make it loud so the
-                    // regression surfaces in logs instead of as a mysteriously
-                    // dead chart.
-                    log::error!(
-                        "invariant violated: active-match pane {} missing post-from_records — \
-                         parked subscription dropped (the active chart will not go live)",
-                        intent.pane_id
-                    );
-                }
-                live_subs += 1;
-            } else if Some(intent.desk_id) == active_id {
-                // Every other live pane of the active Desk: Fresh subscription,
-                // empty engine + skeleton until its own pipeline AtomicLoad
-                // reveals it. Another Desk's panes hold none until a switch
-                // reaches it: only the active Desk's messages are applied.
+            if Some(intent.desk_id) == active_id {
+                // A live pane of the active Desk: Fresh subscription, empty
+                // engine + skeleton until its own pipeline AtomicLoad reveals
+                // it. Another Desk's panes hold none until a switch reaches
+                // it: only the active Desk's messages are applied.
                 let key = self.pane_key(
                     Some(intent.desk_id),
                     intent.pane_id,
@@ -10334,7 +10123,10 @@ impl App {
             .iter()
             .find(|row| row.id == desk)
             .and_then(|row| row.layout.as_grid()?.chart_pane(row.primary_chart_pane_id?))
-            .map_or(self.initial_timeframe, |pane| pane.binding().timeframe)
+            .map_or_else(
+                || default_symbol_timeframe_from_env().1,
+                |pane| pane.binding().timeframe,
+            )
     }
 
     /// The session `trigger`'s chart reads: the primary chart pane's pick when
@@ -11404,19 +11196,6 @@ fn pick_session(
     data::SubscriptionKey::for_pane(symbol, tf, Some(view)).session != was
 }
 
-/// Whether `pane` takes the boot's pre-loaded subscription, which holds the
-/// defaults: only a pane whose own key is that key.
-fn adopts_preload(
-    desks: &Desks,
-    desk: DeskId,
-    pane: PaneId,
-    symbol: &Subject,
-    tf: Timeframe,
-) -> bool {
-    pane_key_in(desks, Some(desk), pane, symbol, tf)
-        == data::SubscriptionKey::new(symbol.clone(), tf)
-}
-
 #[cfg(test)]
 mod pane_key_tests {
     use super::*;
@@ -11429,20 +11208,11 @@ mod pane_key_tests {
         (desks, desk, pane)
     }
 
-    /// A relaunch with an `extended` session pick: the boot's pre-loaded
-    /// subscription holds the defaults (regular), so the pane takes its own
-    /// key, extended, rather than adopting the pre-load.
+    /// A pane's key takes its view's session pick, and its class's own without one.
     #[test]
-    fn a_session_pick_keeps_a_pane_off_the_boots_default_subscription() {
+    fn a_panes_key_takes_its_session_pick() {
         let (mut desks, desk, pane) = desks();
         let five = Timeframe::FiveMinute;
-        assert!(adopts_preload(
-            &desks,
-            desk,
-            pane,
-            &crate::it("equity:AAPL"),
-            five
-        ));
         assert_eq!(
             pane_key_in(&desks, Some(desk), pane, &crate::it("equity:AAPL"), five).session,
             Regular
@@ -11472,39 +11242,6 @@ mod pane_key_tests {
             pane_key_in(&desks, Some(desk), pane, &crate::it("equity:AAPL"), five).session,
             Extended
         );
-        assert!(!adopts_preload(
-            &desks,
-            desk,
-            pane,
-            &crate::it("equity:AAPL"),
-            five
-        ));
-
-        desks
-            .get_mut(desk)
-            .unwrap()
-            .pane_views
-            .entry(pane)
-            .or_default()
-            .session = Some(Regular);
-        assert!(
-            adopts_preload(&desks, desk, pane, &crate::it("equity:AAPL"), five),
-            "the class's own session is the default"
-        );
-        desks
-            .get_mut(desk)
-            .unwrap()
-            .pane_views
-            .entry(pane)
-            .or_default()
-            .adjust_dividends = true;
-        assert!(!adopts_preload(
-            &desks,
-            desk,
-            pane,
-            &crate::it("equity:AAPL"),
-            five
-        ));
     }
 }
 
@@ -11577,7 +11314,7 @@ mod recipients_tests {
             data::SubscriptionKey::new(b.symbol.clone(), b.timeframe)
                 .session(taji_brokerage::EquitySession::Extended)
         };
-        let load = |layout: &mut PaneLayout, id, bars: &[OHLCV]| {
+        let load = |layout: &mut PaneLayout, id, bars: &[taji_types::OHLCV]| {
             let pane = layout.chart_pane_mut(id).expect("a chart pane");
             pane.engine_mut(taji_chart::DirtyReasons::DATA)
                 .set_data(bars.to_vec());
@@ -13275,8 +13012,8 @@ mod new_desk_tests {
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod app_fixture {
     use super::{
-        App, DailyPass, DeskId, Desks, HashMap, HashSet, Instant, Timeframe, UserEvent, VecDeque,
-        data, default_tz, event_kind, mpsc,
+        App, DailyPass, DeskId, Desks, HashMap, HashSet, Instant, UserEvent, VecDeque, data,
+        default_tz, event_kind, mpsc,
     };
     use serde_json::Value;
 
@@ -13356,17 +13093,12 @@ pub(crate) mod app_fixture {
             point: crate::wire::Pointer::default(),
             takeaways: crate::wire::Takeaways::default(),
             sources: crate::wire::ToolSources::default(),
-            bars: Vec::new(),
-            boot_loaded: false,
             pipeline,
             users: lanes.users,
             asked: lanes.asked,
             backlog: VecDeque::new(),
             persist_pending: VecDeque::new(),
             last_reconcile: Instant::now(),
-            pending_initial_subscription: None,
-            initial_symbol: crate::it("equity:AAPL"),
-            initial_timeframe: Timeframe::FiveMinute,
             deep_history_in_flight: None,
             panned: HashSet::new(),
             deep_history_exhausted: HashSet::new(),
@@ -14137,57 +13869,44 @@ mod lane_tests {
         }
     }
 
-    /// The Desks `persisting` kept, restored into a fresh app as a boot does,
-    /// the boot wait having taken the active Desk's `AAPL` 5m load (empty)
-    /// when `consumed`; the active Desk's chart pane.
-    fn restoring(consumed: bool) -> (app_fixture::Rig, taji_chart::PaneId, tempfile::TempDir) {
-        let (mut kept, root, due) = persisting();
-        assert!(kept.app.persist_step(due));
-        assert_eq!(crate::desks_dir::load(root.path()).len(), 3);
-        let mut rig = app_fixture::app(Desks::empty());
-        rig.app.initial_symbol = crate::it("equity:AAPL");
-        rig.app.initial_timeframe = Timeframe::FiveMinute;
-        rig.app.boot_loaded = consumed;
-        let handle = rig
-            .app
-            .pipeline
-            .subscribe(&rig.app.initial_symbol, rig.app.initial_timeframe);
-        rig.app.pending_initial_subscription = Some(handle);
-        rig.app.restore_desks(
-            crate::desks_dir::load(root.path()),
-            Some(kept.app.desks.all()[0].id),
-            800.0,
-            600.0,
-        );
-        let pane = (rig.app.desks.active())
-            .and_then(|desk| desk.layout.as_grid())
-            .and_then(|grid| grid.panes_iter().map(|(id, _)| id).next())
-            .expect("the active Desk's chart");
-        (rig, pane, root)
-    }
-
-    fn restored_chart(rig: &app_fixture::Rig, pane: taji_chart::PaneId) -> &taji_chart::ChartPane {
-        (rig.app.desks.active())
-            .and_then(|desk| desk.layout.as_grid())
-            .and_then(|grid| grid.chart_pane(pane))
-            .expect("the chart pane")
-    }
-
-    /// A restored chart whose first load answered with no bars has still had
-    /// its `AtomicLoad`: the pipeline sends it once, so the live bars that
-    /// follow draw rather than wait in `pending_bars` for one never resent.
+    /// A restored chart is `loading` until its first load answers, and one
+    /// that answers with no bars leaves it drawing the live bars that follow.
     #[test]
-    fn a_restored_chart_over_an_empty_first_load_takes_live_bars() {
-        let (rig, pane, _root) = restoring(true);
-        assert!(restored_chart(&rig, pane).atomic_load_received());
-    }
-
-    /// A first load the boot wait did not take leaves the flag down for the
-    /// `AtomicLoad` still to come.
-    #[test]
-    fn a_restored_chart_whose_first_load_is_still_coming_waits_for_it() {
-        let (rig, pane, _root) = restoring(false);
-        assert!(!restored_chart(&rig, pane).atomic_load_received());
+    fn a_restored_chart_is_loading_until_its_first_load_answers() {
+        let (mut rig, [desk, _], _root) = restored_pair();
+        let loading = |rig: &app_fixture::Rig| {
+            let tree = rig.app.tree_of(desk).expect("a tree");
+            tree.read(&format!("desk/{desk}/chart/view"))
+                .expect("the view")["loading"]
+                .clone()
+        };
+        let chart = |rig: &app_fixture::Rig| {
+            let grid = rig.app.desks.active().and_then(|d| d.layout.as_grid());
+            let chart = grid.and_then(|g| g.panes_iter().find_map(|(id, _)| g.chart_pane(id)));
+            let chart = chart.expect("the chart");
+            (chart.pipeline_request_id(), chart.engine_ref().bars().len())
+        };
+        assert_eq!(loading(&rig), true, "its first load asked");
+        let request_id = chart(&rig).0.expect("subscribed");
+        rig.app.apply_message(DataMessage::AtomicLoad {
+            bars: Vec::new(),
+            source: data::BarSource::Store,
+            request_id,
+            key: key(),
+        });
+        assert_eq!(loading(&rig), false, "answered");
+        rig.app.apply_message(DataMessage::BarUpdate {
+            snapshots: vec![taji_types::BarSnapshot {
+                symbol: "AAPL".into(),
+                timeframe: Timeframe::FiveMinute,
+                bar: bar(1),
+                is_closed: true,
+            }],
+            request_id,
+            key: key(),
+            provider: taji_alpaca::provider(),
+        });
+        assert_eq!(chart(&rig).1, 1, "the live bar drew");
     }
 
     /// A chart pane on `symbol` added to `desk`'s grid.
@@ -14208,8 +13927,7 @@ mod lane_tests {
     }
 
     /// An AAPL Desk and an MSFT one kept and restored as a boot does, the
-    /// first active and holding the boot's parked subscription: the rig and
-    /// the two Desks' ids.
+    /// first active: the rig and the two Desks' ids.
     fn restored_pair() -> (app_fixture::Rig, [DeskId; 2], tempfile::TempDir) {
         let (mut desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
         let first = desks.active_id().expect("a Desk");
@@ -14225,14 +13943,6 @@ mod lane_tests {
                 .persist_step(kept.app.last_persist + crate::persist_capture::PERSIST_INTERVAL)
         );
         let mut rig = app_fixture::app(Desks::empty());
-        rig.app.initial_symbol = crate::it("equity:AAPL");
-        rig.app.initial_timeframe = Timeframe::FiveMinute;
-        rig.app.boot_loaded = true;
-        let handle = rig
-            .app
-            .pipeline
-            .subscribe(&rig.app.initial_symbol, rig.app.initial_timeframe);
-        rig.app.pending_initial_subscription = Some(handle);
         rig.app.restore_desks(
             crate::desks_dir::load(root.path()),
             Some(first),
@@ -14310,6 +14020,11 @@ mod lane_tests {
         let (code, why) = lock_refusal::<()>(&Err(broken), dir).expect("an error");
         assert_eq!(code, 1);
         assert!(why.contains("locks unsupported"), "{why}");
+        let full = std::io::ErrorKind::StorageFull.into();
+        assert_eq!(
+            lock_refusal::<()>(&Err(full), dir),
+            Some((1, taji_trading::hub::store::disk_full(dir)))
+        );
     }
 
     /// A kernel with a package identity would keep its state in the package's
@@ -14394,14 +14109,47 @@ mod lane_tests {
             );
         }
 
-        // Unreadable version stamp is refused without overwriting it.
-        std::fs::write(&version_file, "corrupt\n").unwrap();
-        let why = state_version_gate(dir.path(), "0.1.0").expect_err("unreadable stamp refused");
-        assert!(why.contains("corrupt"), "{why}");
-        assert_eq!(
-            std::fs::read_to_string(&version_file).unwrap().trim(),
-            "corrupt"
-        );
+        // An unreadable stamp is refused without overwriting it, saying when it can go.
+        for unread in [&b"corrupt\n"[..], b"", b"\xff\xfe"] {
+            std::fs::write(&version_file, unread).unwrap();
+            let why =
+                state_version_gate(dir.path(), "0.1.0").expect_err("unreadable stamp refused");
+            assert_eq!(
+                why,
+                format!(
+                    "taji: {} does not read as a version, so Taji 0.1.0 won't start on this \
+                     folder: delete that file if this is the newest Taji that has used the folder",
+                    version_file.display()
+                )
+            );
+            assert_eq!(std::fs::read(&version_file).unwrap(), unread);
+        }
+    }
+
+    /// A Desk whose `desk.json` does not read stays on disk as it is, and a
+    /// note on the Desk that opens names the file, once however many starts.
+    #[test]
+    fn a_desk_that_does_not_read_is_left_and_a_note_names_it() {
+        let (mut kept, root, due) = persisting();
+        assert!(kept.app.persist_step(due));
+        let loaded = crate::desks_dir::load(root.path());
+        let unread = loaded[2].0.join(crate::desks_dir::DESK_JSON);
+        std::fs::write(&unread, "{\"id\":").unwrap();
+        for _ in 0..2 {
+            let mut rig = app_fixture::app(Desks::empty());
+            rig.app.desks_root = Some(root.path().to_path_buf());
+            rig.app.loaded_desks = crate::desks_dir::load(root.path());
+            assert_eq!(rig.app.loaded_desks.len(), 2);
+            rig.app.start();
+            let told: Vec<_> = (rig.app.desks.all().iter())
+                .flat_map(|desk| &desk.notes)
+                .filter(|note| note.text.contains(&unread.display().to_string()))
+                .collect();
+            assert_eq!(told.len(), 1, "{told:?}");
+            rig.app
+                .persist_step(rig.app.last_persist + crate::persist_capture::PERSIST_INTERVAL);
+        }
+        assert_eq!(std::fs::read_to_string(&unread).unwrap(), "{\"id\":");
     }
 
     /// A closed pane's undo history and a deleted Desk's go with them.
@@ -19781,7 +19529,7 @@ mod wire_range_tests {
             .set_pipeline_subscription(Box::new(Seated(7)));
         let mut rig = app_fixture::app(desks);
         let key = data::SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FiveMinute);
-        let bars = |from: i64, n: i64| -> Vec<OHLCV> {
+        let bars = |from: i64, n: i64| -> Vec<taji_types::OHLCV> {
             (0..n)
                 .map(|i| taji_types::OHLCV {
                     time: from + i * 300,
@@ -19794,7 +19542,7 @@ mod wire_range_tests {
                 })
                 .collect()
         };
-        let reach = |bars: Vec<OHLCV>| DataMessage::DeepHistory {
+        let reach = |bars: Vec<taji_types::OHLCV>| DataMessage::DeepHistory {
             bars,
             exhausted: false,
             refused: None,
@@ -21046,6 +20794,49 @@ mod vault_derive_tests {
         assert_eq!(answers[0].1["error"], json!(Code::WrongPassword));
         assert_eq!(vault::state_at(sealed.dir.path()), VaultState::Locked);
         assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
+    }
+
+    /// A vault whose file is gone or damaged refuses every way in with what to
+    /// do and makes no vault: the file put back opens under its own password.
+    #[test]
+    fn a_lost_vault_file_is_refused_with_what_to_do() {
+        let sealed = Sealed::new();
+        let file = sealed.dir.path().join("secrets/vault.taji");
+        let whole = std::fs::read(&file).expect("the vault file");
+        let mut rig = rig();
+        let mut post = |path: &str, body: Value| {
+            let asker = post_all(&rig.app.wake, vec![ask("POST", path, &body.to_string())]);
+            let (status, body, _) = drive(&mut rig, asker).remove(0);
+            (status, body)
+        };
+        for (bytes, how) in [
+            (None, "missing"),
+            (Some(&b"torn"[..]), "damaged"),
+            (Some(&whole[..whole.len() / 2]), "damaged"),
+        ] {
+            match bytes {
+                Some(bytes) => std::fs::write(&file, bytes).unwrap(),
+                None => std::fs::remove_file(&file).unwrap(),
+            }
+            for (path, body) in [
+                ("/verb/link/vault/unlock", json!({ "password": "any" })),
+                ("/verb/link/vault/unlock_device", json!({})),
+            ] {
+                let refused = json!({
+                    "error": "vault",
+                    "reason": format!("the vault file secrets/vault.taji is {how}: restore it \
+                        from a backup, or use Forget everything and link again"),
+                });
+                assert_eq!(post(path, body), (409, refused), "{path} {how}");
+                assert_eq!(std::fs::read(&file).ok().as_deref(), bytes, "{path} {how}");
+                assert_eq!(vault::state_at(sealed.dir.path()), VaultState::Locked);
+            }
+        }
+        std::fs::write(&file, &whole).unwrap();
+        assert_eq!(
+            post("/verb/link/vault/unlock", json!({ "password": PASSWORD })),
+            (200, json!({ "state": "unlocked" }))
+        );
     }
 
     /// A derive that panics answers its caller `vault` and frees the slot:

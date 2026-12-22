@@ -12,8 +12,9 @@
 //! ([`gap_bars`]) and its `fake.levels` ([`levels`]), and two of
 //! [`SYMBOL`]'s; the planted
 //! breakouts', volatility's and VIX stand-in's bars ([`scheduled`]), the volatility's `iv` each
-//! session; and [`drift::SLOW`]'s, [`SLOW_BY`] late. [`chains`] lists the
-//! same chain on every planted symbol.
+//! session; and [`drift::SLOW`]'s, [`SLOW_BY`] late, and
+//! [`drift::SILENT`]'s, never. [`chains`] lists the same chain on every
+//! planted symbol.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -778,10 +779,14 @@ impl HistoricalData for Bars {
         end: i64,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<OHLCV>, BrokerageError>> + Send + '_>> {
         let slow = item.key() == drift::SLOW;
+        let silent = item.key() == drift::SILENT;
         let bars = bars(item, timeframe, start, end);
         Box::pin(async move {
             if slow {
                 tokio::time::sleep(SLOW_BY).await;
+            }
+            if silent {
+                std::future::pending::<()>().await;
             }
             bars
         })

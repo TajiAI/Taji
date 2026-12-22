@@ -67,7 +67,7 @@ use arrow::array::{
     Array, ArrayRef, Date32Array, Decimal128Array, Int64Array, RecordBatch, StringArray,
 };
 pub use chain::{StampedRow, read_chain, read_chain_feeds};
-pub use db::{FILE, Open};
+pub use db::{FILE, Open, disk_full};
 pub use dump::Refused;
 pub use layout::{chain_day, chain_id, find_chain, find_id, root};
 pub use ledger::{Available, Custom, Fetch, Kind, Origin, Provenance, covered};
@@ -2703,32 +2703,39 @@ impl Store {
     /// The bytes of row text the tape holds, uncompressed.
     #[must_use]
     pub fn tape_bytes(&self) -> u64 {
-        let sized = self.tape_datasets().and_then(|datasets| {
+        let bytes = self.over_tape("CAST(sum(strlen(\"row\")) AS BIGINT)");
+        u64::try_from(bytes.unwrap_or_default()).unwrap_or_default()
+    }
+
+    /// The tape's newest row (UTC s).
+    #[must_use]
+    pub fn newest_tape(&self) -> Option<i64> {
+        self.over_tape("max(ts_utc)")
+    }
+
+    /// The aggregate `sql` over the tape's rows; `None` where it holds none,
+    /// or the read failed (logged).
+    fn over_tape(&self, sql: &'static str) -> Option<i64> {
+        let answer = self.tape_datasets().and_then(|datasets| {
             if datasets.is_empty() {
-                return Ok(0);
+                return Ok(None);
             }
             let within = (datasets.iter().map(i64::to_string))
                 .collect::<Vec<_>>()
                 .join(", ");
             db::read(&self.root, move |c| {
                 c.query_row(
-                    &format!(
-                        "SELECT coalesce(sum(strlen(\"row\")), 0) FROM products \
-                         WHERE dataset IN ({within})"
-                    ),
+                    &format!("SELECT {sql} FROM products WHERE dataset IN ({within})"),
                     [],
-                    |r| r.get::<_, i128>(0),
+                    |r| r.get(0),
                 )
                 .map_err(|e| e.to_string())
             })
         });
-        sized.map_or_else(
-            |why| {
-                log::warn!("store: the tape's size ({why})");
-                0
-            },
-            |bytes| u64::try_from(bytes).unwrap_or_default(),
-        )
+        answer.unwrap_or_else(|why| {
+            log::warn!("store: the tape's {sql} ({why})");
+            None
+        })
     }
 
     fn tape_datasets(&self) -> Result<Vec<i64>, String> {
@@ -4892,6 +4899,109 @@ mod tests {
             .query_row("SELECT max(schema) FROM meta", [], |r| r.get(0))
             .expect("a stamp");
         assert_eq!(held, db::SCHEMA);
+    }
+
+    /// What a damaged file holds in place of its bytes.
+    fn damaged(file: &Path) -> [(&'static str, Vec<u8>); 3] {
+        let whole = fs::read(file).expect("the file");
+        [
+            ("junk", b"not a database\n".repeat(1_000)),
+            ("halved", whole[..whole.len() / 2].to_vec()),
+            ("empty", Vec::new()),
+        ]
+    }
+
+    fn unlogged(root: &Path, file: &str) {
+        for suffix in [".wal", "-wal", "-shm"] {
+            let _ = fs::remove_file(root.join(format!("{file}{suffix}")));
+        }
+    }
+
+    /// The rows' file or the catalog's, damaged, is set aside once and rebuilt
+    /// from the log: the series reads to the bit and the spend stands.
+    #[test]
+    fn a_damaged_rows_or_catalog_file_is_set_aside_and_rebuilt() {
+        for file in [FILE, catalog::FILE] {
+            let (_tmp, store) = store();
+            let root = store.root.clone();
+            let table = Table {
+                columns: vec!["a".into()],
+                rows: vec![
+                    (JAN_2_2024, vec![0.1 + 0.2]),
+                    (JAN_2_2024 + DAY, vec![-0.0]),
+                ],
+            };
+            let at_close = Available::LocalTime {
+                local_time: "20:00".into(),
+                zone: "UTC".into(),
+            };
+            let series = registered("vix1d", 1, at_close);
+            write_table(&root, &series, &table).expect("the table");
+            let piece = (JAN_2_2024, JAN_2_2024 + 2 * DAY);
+            answered_pull(&store, &named("AAPL"), piece, 0);
+            store.settled().expect("landed");
+            store.checkpoint().expect("folded");
+            let spent = store.spend();
+            assert_eq!(spent, Decimal::new(1, 2));
+            drop(store);
+
+            for (how, bytes) in damaged(&root.join(file)) {
+                unlogged(&root, file);
+                fs::write(root.join(file), &bytes).expect("damaged");
+                let again = Store::new(root.clone());
+                again
+                    .settled()
+                    .unwrap_or_else(|e| panic!("{how} {file}: {e}"));
+                assert_eq!(
+                    read_table(&root, &series.id).as_ref(),
+                    Ok(&table),
+                    "{how} {file}"
+                );
+                assert_eq!(again.spend(), spent, "{how} {file}");
+                again.checkpoint().expect("folded");
+                drop(again);
+                if !bytes.is_empty() {
+                    let aside = fs::read(root.join(format!("{file}.bad")));
+                    assert_eq!(aside.ok(), Some(bytes), "{how} {file}");
+                }
+            }
+        }
+    }
+
+    /// A damaged log is the person's to replace: the open names it, says what
+    /// happened and what to do, and leaves all three files as they were.
+    #[test]
+    fn a_damaged_log_is_named_and_left() {
+        let (_tmp, store) = store();
+        let root = store.root.clone();
+        let piece = (JAN_2_2024, JAN_2_2024 + 2 * DAY);
+        answered_pull(&store, &named("AAPL"), piece, 0);
+        store.settled().expect("landed");
+        store.checkpoint().expect("folded");
+        drop(store);
+        let log = root.join(pulls::FILE);
+        for (how, bytes) in damaged(&log).into_iter().filter(|(_, b)| !b.is_empty()) {
+            unlogged(&root, pulls::FILE);
+            fs::write(&log, &bytes).expect("damaged");
+            let Err(Open::Failed(why)) = Store::new(root.clone()).connect() else {
+                panic!("{how}: opened");
+            };
+            assert_eq!(
+                why,
+                format!(
+                    "{} is damaged, and it is the only record of the data you paid for: restore \
+                     it from a backup, or rename it and any pulls.db-wal beside it to start a new \
+                     one",
+                    log.display()
+                ),
+                "{how}"
+            );
+            assert_eq!(fs::read(&log).ok(), Some(bytes), "{how}");
+            for file in [FILE, catalog::FILE] {
+                assert!(root.join(file).exists(), "{how}: {file}");
+                assert!(!root.join(format!("{file}.bad")).exists(), "{how}: {file}");
+            }
+        }
     }
 
     /// `flow.db` is outside the rebuild: a store of an older schema reopens with every segment read.
@@ -7293,7 +7403,8 @@ mod tests {
             .expect("a child")
     }
 
-    /// Another process's `connect` on a held store is [`Open::Held`].
+    /// Another process's `connect` on a held store is [`Open::Held`], and sets
+    /// no file aside.
     #[test]
     fn a_held_store_refuses_a_second_process() {
         let (_tmp, store) = store();
@@ -7308,6 +7419,10 @@ mod tests {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+        for file in [db::FILE, catalog::FILE, pulls::FILE] {
+            assert!(store.root.join(file).exists(), "{file}");
+            assert!(!store.root.join(format!("{file}.bad")).exists(), "{file}");
+        }
     }
 
     #[test]

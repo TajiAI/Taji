@@ -60,6 +60,24 @@ pub(super) fn connect(root: &Path, memory: bool) -> Result<Connection, String> {
     Ok(c)
 }
 
+/// Whether `root`'s catalog does not read as one.
+pub(super) fn damaged(root: &Path) -> bool {
+    root.join(FILE).exists()
+        && connect(root, false)
+            .and_then(|c| applied(&c))
+            .is_err_and(|words| super::db::is_damage(&words))
+}
+
+/// The pulls `c` has taken in.
+fn applied(c: &Connection) -> Result<HashSet<i64>, String> {
+    c.prepare("SELECT pull_id FROM applied")
+        .map_err(words)?
+        .query_map([], |r| r.get(0))
+        .map_err(words)?
+        .collect::<Result<_, _>>()
+        .map_err(words)
+}
+
 /// `root`'s catalog files gone, for the replay to rebuild from the log.
 pub(super) fn remove(root: &Path) -> std::io::Result<()> {
     for suffix in ["", "-wal", "-shm"] {
@@ -1481,14 +1499,9 @@ pub(super) fn replay(
     pulls: &Pulls,
     dumped: &HashMap<i64, i64>,
 ) -> Result<(), String> {
-    let applied: HashSet<i64> = c
-        .prepare("SELECT pull_id FROM applied")
-        .map_err(words)?
-        .query_map([], |r| r.get(0))
-        .map_err(words)?
-        .collect::<Result<_, _>>()
-        .map_err(words)?;
-    let waiting = pulls.unapplied(&applied)?;
+    let waiting = pulls
+        .unapplied(&applied(c)?)
+        .map_err(|e| format!("{}: {e}", super::pulls::FILE))?;
     for (n, chunk) in waiting.chunks(REPLAY_CHUNK).enumerate() {
         let tx = c.transaction().map_err(words)?;
         for pull in chunk {

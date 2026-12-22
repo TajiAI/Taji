@@ -192,6 +192,30 @@ pub fn set_aside_unread(dir: &Path) {
     }
 }
 
+/// Each Desk under `dir` that [`load`] skips over a file that does not read,
+/// in a sentence naming the file; nothing of it is touched.
+#[must_use]
+pub fn unread(dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    (entries.filter_map(Result::ok).map(|entry| entry.path()))
+        .filter(|path| path.join(DESK_JSON).is_file())
+        .filter_map(|path| {
+            let (file, why) = match read_meta(&path).map(|_| read_layout(&path)) {
+                Err(why) => (DESK_JSON, why),
+                Ok(Err(why)) => (LAYOUT_JSON, why),
+                Ok(Ok(_)) => return None,
+            };
+            Some(format!(
+                "A desk did not open because {} did not read ({why}); its files are left as they \
+                 are, so restore that one from a backup and start Taji again",
+                path.join(file).display()
+            ))
+        })
+        .collect()
+}
+
 /// Each flat `playbooks/<id>.md` (a Desk saved before playbook versions, or
 /// restored from a copy of one) into `playbooks/<id>/`: renamed to `1.md`,
 /// keeping its mtime, where that holds no version (absent, or left empty by an

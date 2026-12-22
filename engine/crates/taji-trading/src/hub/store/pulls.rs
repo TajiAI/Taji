@@ -110,7 +110,7 @@ impl Pulls {
             [],
         )
         .map_err(words)?;
-        let spent = spend_in(&c)?;
+        let spent = spend_in(&c).map_err(|e| format!("{FILE}: {e}"))?;
         Ok(Self {
             conn: Mutex::new(c),
             file,

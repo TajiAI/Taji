@@ -11,7 +11,9 @@
 //! ([`Touches`], [`Writes`]), and the writer raises `ended` past it once it has
 //! ended: a [`super::Window`] tells a read whether a write raced it. The last
 //! [`super::Store`] at a root waits out the writes queued at it as it drops; the
-//! root's connections, workers and writer close with their last hold.
+//! root's connections, workers and writer close with their last hold. An open
+//! that finds the rows' file or the catalog damaged sets it aside ([`set_aside`])
+//! and rebuilds both from the log; a damaged log is refused and left ([`failed`]).
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -789,10 +791,99 @@ pub(super) fn held(root: &Path) -> Result<Arc<Held>, Open> {
     Ok(held)
 }
 
+/// Whether `words`, SQLite's or DuckDB's, are of a disk with no room left.
+fn is_full(words: &str) -> bool {
+    [
+        "No space left",
+        "not enough space",
+        "database or disk is full",
+    ]
+    .iter()
+    .any(|full| words.contains(full))
+}
+
+/// Whether `words`, SQLite's or DuckDB's, are of a file that is no database or
+/// a damaged one. DuckDB's of a file a newer DuckDB wrote are not, nor any of a
+/// full disk, which fails the replay of a sound WAL.
+pub(super) fn is_damage(words: &str) -> bool {
+    let damaged = [
+        "file is not a database",
+        "malformed",
+        "not a valid DuckDB database file",
+        "Corrupt database file",
+        "Could not read",
+        "could not read",
+        "replaying WAL",
+    ]
+    .iter()
+    .any(|damage| words.contains(damage));
+    damaged && !is_full(words)
+}
+
+/// What a start ends with where `path`'s disk is full.
+#[must_use]
+pub fn disk_full(path: &Path) -> String {
+    format!(
+        "{} could not be written because the disk is full: free some space and start Taji again",
+        path.display()
+    )
+}
+
+/// The refusal to open `root`'s store over `words`, SQLite's or DuckDB's: one
+/// sentence naming the file and what to do where its disk is full, it will not
+/// open, or it is the log and damaged.
+fn failed(root: &Path, words: &dyn std::fmt::Display) -> Open {
+    let words = words.to_string();
+    let file = [super::pulls::FILE, catalog_db::FILE, FILE]
+        .into_iter()
+        .find(|file| words.contains(file));
+    let path = file.map_or_else(|| root.to_path_buf(), |file| root.join(file));
+    let says = |any: &[&str]| any.iter().any(|said| words.contains(said));
+    Open::Failed(if is_full(&words) {
+        disk_full(&path)
+    } else if says(&["unable to open database file", "disk I/O error"]) {
+        // SQLite's only words where the disk has no room for a file it must make.
+        format!(
+            "{} could not be opened: check that its disk has room and that you may write to \
+                 its folder, then start Taji again",
+            path.display()
+        )
+    } else if file == Some(super::pulls::FILE) && is_damage(&words) {
+        format!(
+            "{} is damaged, and it is the only record of the data you paid for: restore it \
+                 from a backup, or rename it and any pulls.db-wal beside it to start a new one",
+            path.display()
+        )
+    } else {
+        format!("{}: {words}", root.display())
+    })
+}
+
+/// `root`'s `file` and its logs renamed to `<file>.bad`, over the last set aside.
+fn set_aside(root: &Path, file: &str) -> std::io::Result<()> {
+    for suffix in ["", ".wal", "-wal", "-shm"] {
+        let aside = root.join(format!("{file}.bad{suffix}"));
+        for moved in [
+            std::fs::remove_file(&aside),
+            std::fs::rename(root.join(format!("{file}{suffix}")), &aside),
+        ] {
+            match moved {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+    }
+    log::warn!(
+        "store: {} is damaged; it is kept as {file}.bad and rebuilt from pulls.db",
+        root.join(file).display()
+    );
+    Ok(())
+}
+
 /// The [`Held`] of `root`'s files, the open one where there is one, else
 /// opened once the last open's threads are gone.
 fn open_shared(root: &Path) -> Result<Arc<Held>, Open> {
-    let failed = |e: &dyn std::fmt::Display| Open::Failed(format!("{}: {e}", root.display()));
+    let failed = |e: &dyn std::fmt::Display| failed(root, e);
     let memory = in_memory(root);
     let key = if memory {
         root.to_path_buf()
@@ -814,10 +905,13 @@ fn open_shared(root: &Path) -> Result<Arc<Held>, Open> {
             .unwrap_or_else(PoisonError::into_inner)
             .0;
     }
+    // First: its lock is what says no other Taji writes the log below.
     let conn = open(&key, memory)?;
     let pulls = Pulls::open(&key, memory).map_err(|e| failed(&e))?;
     let mut writing = catalog_db::connect(&key, memory).map_err(|e| failed(&e))?;
-    let dumped = pulls.dumped().map_err(|e| failed(&e))?;
+    let dumped = pulls
+        .dumped()
+        .map_err(|e| failed(&format!("{}: {e}", super::pulls::FILE)))?;
     dump::redo(&conn, &mut writing, &dumped).map_err(|e| failed(&e))?;
     let mut replaying = clone(&conn).map_err(|e| failed(&e))?;
     catalog_db::replay(&mut writing, &mut replaying, &pulls, &dumped).map_err(|e| failed(&e))?;
@@ -865,7 +959,7 @@ pub(super) fn opened(root: &Path) -> bool {
 }
 
 fn open(root: &Path, memory: bool) -> Result<Connection, Open> {
-    let failed = |e: &dyn std::fmt::Display| Open::Failed(format!("{}: {e}", root.display()));
+    let failed = |e: &dyn std::fmt::Display| failed(root, e);
     let config = Config::default()
         .with("autoinstall_known_extensions", "false")
         .and_then(|c| c.with("autoload_known_extensions", "false"));
@@ -881,19 +975,22 @@ fn open(root: &Path, memory: bool) -> Result<Connection, Open> {
     } else {
         root.join(FILE).display().to_string().replace('\'', "''")
     };
-    c.execute_batch(&format!(
+    if let Err(e) = c.execute_batch(&format!(
         "ATTACH '{file}' AS {CATALOG} (ROW_GROUP_SIZE {ROW_GROUP_SIZE}); USE {CATALOG}"
-    ))
-    .map_err(|e| {
+    )) {
         let words = e.to_string();
         // DuckDB's words for a file another process holds: POSIX's lock, Windows' sharing refusal.
         if words.contains("Could not set lock on file") || words.contains("File is already open in")
         {
-            Open::Held(words)
-        } else {
-            failed(&words)
+            return Err(Open::Held(words));
         }
-    })?;
+        if !memory && is_damage(&words) {
+            drop(c);
+            set_aside(root, FILE).map_err(|e| failed(&e))?;
+            return open(root, memory);
+        }
+        return Err(failed(&words));
+    }
     c.execute_batch("CREATE TABLE IF NOT EXISTS meta(schema BIGINT NOT NULL)")
         .map_err(|e| failed(&e))?;
     let held: Option<i64> = c
@@ -906,7 +1003,11 @@ fn open(root: &Path, memory: bool) -> Result<Connection, Open> {
             root.join(FILE).display()
         )));
     }
-    if held.is_some_and(|held| held < SCHEMA) {
+    let uncatalogued = !memory && catalog_db::damaged(root);
+    if uncatalogued {
+        set_aside(root, catalog_db::FILE).map_err(|e| failed(&e))?;
+    }
+    if uncatalogued || held.is_some_and(|held| held < SCHEMA) {
         // Derived from the log: reopened as a new file, which the replay refills.
         drop(c);
         for suffix in ["", ".wal"] {
@@ -983,6 +1084,45 @@ mod tests {
         std::fs::set_permissions(&found, std::fs::Permissions::from_mode(0o755)).unwrap();
         let _found = open_shared(&found).expect("opened");
         assert_eq!(mode(&found), 0o700);
+    }
+
+    /// A full disk, in either database's words, and a file SQLite cannot open,
+    /// its only words where the disk has no room to make one, each end a start
+    /// in one sentence naming the file.
+    #[test]
+    fn a_file_the_disk_will_not_take_is_named_with_what_to_do() {
+        let root = Path::new("/store");
+        for (words, file) in [
+            (
+                "IO Error: Could not write file \"/store/taji.duckdb\": No space left on device",
+                "taji.duckdb",
+            ),
+            ("/store/pulls.db: database or disk is full", "pulls.db"),
+        ] {
+            assert_eq!(
+                failed(root, &words),
+                Open::Failed(format!(
+                    "/store/{file} could not be written because the disk is full: free some \
+                     space and start Taji again"
+                ))
+            );
+        }
+        let replaying = "Failure while replaying WAL file \"/store/taji.duckdb.wal\"";
+        assert!(is_damage(replaying));
+        assert!(!is_damage(&format!(
+            "{replaying}: Could not write file: No space left on device"
+        )));
+        let tmp = tempfile::tempdir().expect("a temp dir");
+        let log = tmp.path().join(super::super::pulls::FILE);
+        std::fs::create_dir(&log).expect("a dir in the log's place");
+        assert_eq!(
+            open_shared(tmp.path()).err(),
+            Some(Open::Failed(format!(
+                "{} could not be opened: check that its disk has room and that you may write to \
+                 its folder, then start Taji again",
+                log.display()
+            )))
+        );
     }
 
     /// A writer that died ends the wait of a read on a write it never ran.

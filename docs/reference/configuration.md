@@ -332,7 +332,7 @@ os.environ["TAJI_SITE"]
 
 `<state dir>/settings.json` is one JSON object, read with `GET /read/ui/settings` and written with `POST /verb/ui/settings/set {"key", "value"}`; `null` removes a key. Each snippet is the key as the file holds it.
 
-A key is 1 to 128 of `a-z 0-9 . _ -`; a value is at most 256 KiB, the file 4 MiB. An unparsable file moves to `settings.json.bad` and the kernel starts empty. The window keeps its own memory (panel sizes, favourites, templates) under other `taji.` and `voice.` keys. A set whose value is not what a key below takes, or whose key is neither below nor under `taji.`, `voice.` or `plugin.`, is refused 400 `bad_ask`, naming the key.
+A key is 1 to 128 of `a-z 0-9 . _ -`; a value is at most 256 KiB, the file 4 MiB. A file that does not read or parse moves to `settings.json.bad` and the kernel starts empty. The window keeps its own memory (panel sizes, favourites, templates) under other `taji.` and `voice.` keys. A set whose value is not what a key below takes, or whose key is neither below nor under `taji.`, `voice.` or `plugin.`, is refused 400 `bad_ask`, naming the key.
 
 ### `data.<id>`
 
@@ -383,7 +383,7 @@ Default: unset, so nothing is taped.
 
 ### `recorder_tape_days`
 
-The days of tape kept, a positive integer; older rows and recorded flow-store days are pruned at the recorder's first pass and at each session close.
+The days of tape kept, a positive integer; older rows and recorded flow-store days are pruned at the recorder's first pass and at each session close. A row's age is counted from the newest row recorded where the clock is past it, so a clock set ahead deletes nothing.
 
 Default: unset, so 30; any value that is no positive integer reads as 30.
 
@@ -542,7 +542,7 @@ The state dir holds:
 - `secrets/vault.taji`, `accounts/`, `journal/<account>.jsonl`, `sim/` (the `taji_sim` book), `halt/`, `exits.json`, `reports/`, `draft/<account>.json`, `groups/<account>.json`, `plans/<account>/`
 - `strategies/<desk>/<id>/<name>/` (each strategy's row, its proposal's snapshot and its state)
 - `channels.json`, `flows.json`, `voice.json`, `agent-wakes.json`, `prefer.json` (what you set for each), `indicators/cache/` (compiled indicators), `bun/envs/` (locked npm environments), `run/` (the process ids of Taji's helpers)
-- `desks/<slug>/`: `desk.json`, `layout.json` (one that did not read is kept as `layout.json.unread-<ms>`, the desk opens empty and a note on it says so), `notes.jsonl`, `DESK.md`, `documents/`, `indicators/`, `playbooks/` (the playbooks saved on the desk), `studies/` (each study run), `tables/` (each table computed)
+- `desks/<slug>/`: `desk.json`, `layout.json` (one that did not read is kept as `layout.json.unread-<ms>`, the desk opens empty and a note on it says so; a desk whose `desk.json` does not read stays closed with its files as they are, and a note on the open desk names it), `notes.jsonl`, `DESK.md`, `documents/`, `indicators/`, `playbooks/` (the playbooks saved on the desk), `studies/` (each study run), `tables/` (each table computed)
 - `electron/`, the window's profile; `electron/starting/`, the profile of the page a packaged Taji opened the normal way shows while its kernel boots, its newest step read off `taji.log`
 - `remote.json` (the paired phones' passkeys), `tailscale/` (the node session), `install-id`, `loopback-cert.pem` and `loopback-key.pem` (the sign-in callback's certificate), `taji.log.1` (the last run's log), `window.log`, `vault.create.lock`
 - `reports/<id>/`: a problem report's `report.json`, and `sent.json` once it is sent
