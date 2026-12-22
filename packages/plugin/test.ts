@@ -14,6 +14,7 @@ export { closeTopmost } from "./ui/overlays";
 export { bindShell } from "./ui/shell";
 export { opensTicket } from "./trade/float";
 export { undo } from "./ui/acts";
+export { PaneShown } from "./ui/shown";
 export * from "./test/data";
 export * from "./test/rows";
 export { fixture } from "./test/fixture";

@@ -14,8 +14,7 @@ registerDom();
 const { act } = await import("react");
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { useNode } = await import("@taji/plugin");
-const { bindShell, dayQuotesArrow, fixture, install, live, queryClient, sent } = await import("@taji/plugin/test");
-const { PaneShown } = await import("@taji/plugin/host");
+const { bindShell, dayQuotesArrow, fixture, install, live, PaneShown, queryClient, sent } = await import("@taji/plugin/test");
 const { default: View, ViewTools } = await import("./View");
 
 globalThis.ResizeObserver = class {

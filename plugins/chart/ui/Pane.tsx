@@ -4426,6 +4426,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
           digits={digits}
           spec={spec}
           last={lastC}
+          kept={kept}
           camera={camera}
           onGesture={(active) => setOrdering(active ? hovered() : false)}
           buttonsTop={alive && stack.length > 1 && buttonsOn !== null ? paneBands[buttonsOn]!.top + BUTTONS_INSET : null}
