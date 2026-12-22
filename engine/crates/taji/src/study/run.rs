@@ -659,6 +659,11 @@ pub fn run(spec: Spec, cx: &Context) -> Result<Study, String> {
 /// As [`run`]'s.
 pub fn run_as(spec: Spec, carried: &Carried, cx: &Context) -> Result<Study, String> {
     let mut plan = plan(&spec, cx.now)?;
+    for operand in spec.triggers().flat_map(Trigger::operands) {
+        if let Operand::Indicator { indicator } = operand {
+            crate::watches::pin(&mut indicator.clone(), cx.host, cx.desk)?;
+        }
+    }
     plan.assumed.splice(0..0, cx.assumed.iter().cloned());
     let ranked = match &spec.events {
         Events::Rank(ranked) => {

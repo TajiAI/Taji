@@ -3835,8 +3835,11 @@ export interface components {
             /** `Bid`, `Mid`, `Ask` posting `bid`, `mid`, `ask` as `track`, `on` the one the price follows, never disabled; `[]` on a draft that is neither a limit nor a spread. */
             track: components["schemas"]["Chip"][];
         };
-        /** What a provider's bars cost to ask. */
-        Cost: ("free" | "metered");
+        /**
+         * What a provider charges to be asked: `free` nothing, `plan` a paid subscription and then nothing a read,
+         * `metered` each read.
+         */
+        Cost: ("free" | "plan" | "metered");
         /** Where each source serves and where each venue trades, linked or not. */
         Coverage: {
             /** Every instrument class, in order: `equity`, `index`, `future`, `option`, `crypto`, `future_option`, `forex`. */
@@ -8869,7 +8872,7 @@ export interface components {
             instrument: (components["schemas"]["InstrumentSpec"] | null);
             /** The order `draft/place` sends, which the window's live Confirm previews at `trading/orders/<class>/preview`. */
             kind: components["schemas"]["OrderKind"];
-            /** The bracket row, and what the click actually sends; a spread's `+1 <contract> · −1 <contract>`. */
+            /** The bracket row, and what the click actually sends, or where the venue does not take every leg with the entry the words `draft/place` is refused `held_exits` with; a spread's `+1 <contract> · −1 <contract>`. */
             legs: string;
             /** A stop limit's limit the same way; `null` off a stop limit. */
             limit_against: (string | null);
@@ -8893,7 +8896,7 @@ export interface components {
             spread: (string | null);
             /** `true`. */
             staged: boolean;
-            /** Every figure with the basis it was derived from: `Quantity`; `Risk to stop` Σ qtyᵢ·|anchor − stopᵢ| (a spread's Σ qtyᵢ·|stopᵢ − net|·multiplier in dollars, none without a multiplier); `Reward to take`; `R multiple`; `Cost` qty × price × point value (none without a point value; a future's is `Notional`, no margin guessed; a pair's names its dollars); `Breakeven` a single leg's strike ± premium; `Tick` dollars per tick at the anchor's rung, per contract or share; `Notional` an equity's at the price seen. A pair's units print as the draft carries them. */
+            /** Every figure with the basis it was derived from: `Quantity`; `Risk to stop` Σ qtyᵢ·|anchor − stopᵢ| (a spread's Σ qtyᵢ·|stopᵢ − net|·multiplier in dollars, none without a multiplier); `Reward to take`; `R multiple`; `Cost` qty × price × point value (none without a point value; a future's is `Notional`, no margin guessed; a pair's names its dollars); `Breakeven` a single leg's strike ± premium; `Tick` dollars per tick at the anchor's rung, per contract or share; `Notional` an equity's at its limit, else its stop, else the price seen. A pair's units print as the draft carries them. */
             stats: components["schemas"]["Stat"][];
             /** The ladder the price, a spread's net, moves on: what the row's venue states for the contract once its read answers, Taji's table until then; `null` where neither knows one. */
             ticks: (components["schemas"]["Ticks"] | null);
@@ -12919,7 +12922,7 @@ export interface components {
             header: string;
             /** The order `draft/place` sends, which the window's live Confirm previews at `trading/orders/<class>/preview`. */
             kind: components["schemas"]["OrderKind"];
-            /** The bracket row, and what the click actually sends; a spread's `+1 <contract> · −1 <contract>`. */
+            /** The bracket row, and what the click actually sends, or where the venue does not take every leg with the entry the words `draft/place` is refused `held_exits` with; a spread's `+1 <contract> · −1 <contract>`. */
             legs: string;
             /** While the clock is outside the regular session, `<open>` the next regular open as `Mon 09:30 ET` (the date beside the weekday when it is more than six days away, `Mon Dec 28 09:30 ET`): for an extended-hours entry carrying pairs, which goes in the regular session, `<venue> can't attach take-profit/stop-loss to extended-hours orders. This bracket goes live at the open, <open>.`; for a stop or a stop limit on an equity or an option sent in the regular session, `<venue> holds this stop until the open, <open>; it can't trigger before then.`; for a limit, a market or a spread sent there, `<venue> takes this order in the regular session only. It queues for the open, <open>.`, or `It queues for the open, <open>.` alone where the draft chose the regular session. Then, while Taji's record of the account and its venue disagree on the drafted instrument (an open break, a crypto fee's excepted), after a space, `Taji shows <expected> <symbol>, <venue> shows <actual>. Your order still goes to <venue>; the position and P&L shown here may be off until they agree.` (an order break's: `Taji's book and <venue> disagree on <symbol>. Your order still goes to <venue>; ...`). Else `null`. A spread's is the session one, then, with exits, after a space, `Taji holds this spread's exits itself, at every venue, and only while Taji runs; <venue> rests the entry only.` */
             notice: (string | null);
@@ -12936,7 +12939,7 @@ export interface components {
             send: string;
             /** `true`. */
             staged: boolean;
-            /** Every figure with the basis it was derived from: `Quantity`; `Risk to stop` Σ qtyᵢ·|anchor − stopᵢ| (a spread's Σ qtyᵢ·|stopᵢ − net|·multiplier in dollars, none without a multiplier); `Reward to take`; `R multiple`; `Cost` qty × price × point value (none without a point value; a future's is `Notional`, no margin guessed; a pair's names its dollars); `Breakeven` a single leg's strike ± premium; `Tick` dollars per tick at the anchor's rung, per contract or share; `Notional` an equity's at the price seen. A pair's units print as the draft carries them. */
+            /** Every figure with the basis it was derived from: `Quantity`; `Risk to stop` Σ qtyᵢ·|anchor − stopᵢ| (a spread's Σ qtyᵢ·|stopᵢ − net|·multiplier in dollars, none without a multiplier); `Reward to take`; `R multiple`; `Cost` qty × price × point value (none without a point value; a future's is `Notional`, no margin guessed; a pair's names its dollars); `Breakeven` a single leg's strike ± premium; `Tick` dollars per tick at the anchor's rung, per contract or share; `Notional` an equity's at its limit, else its stop, else the price seen. A pair's units print as the draft carries them. */
             stats: components["schemas"]["Stat"][];
             /** The ladder the price, a spread's net, moves on: what the row's venue states for the contract once its read answers, Taji's table until then; `null` where neither knows one. */
             ticks: (components["schemas"]["Ticks"] | null);

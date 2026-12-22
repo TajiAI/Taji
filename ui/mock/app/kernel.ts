@@ -123,7 +123,7 @@ function splitTree(
   }
   const dir: Dir = position === "left" || position === "right" ? "row" : "col";
   const [start, extent] = dir === "row" ? [rect.x, rect.w] : [rect.y, rect.h];
-  if (extent < 2 * MIN) return { ok: false, status: 409, body: { error: "no_room", reason: "a pane there would sit under its least size" } };
+  if (extent < 2 * MIN) return { ok: false, status: 409, body: { error: "no_room", reason: "a pane there would be too small to use" } };
   const newFirst = position === "left" || position === "above";
   const at = start + Math.floor(extent / 2);
   const root = mapStack(tree.root, anchor, (stack) => {
@@ -3034,7 +3034,7 @@ export function install(scene: Scene): () => void {
       const renamed = /^desk\/([^/]+)\/rename$/.exec(at);
       const named = (body as { name?: string } | null)?.name?.trim();
       if (desks && renamed) {
-        if (!named) return json(400, { error: "bad_ask", reason: "a name is not empty" });
+        if (!named) return json(400, { error: "bad_ask", reason: "type a name for the desk" });
         scene.tree.desks = desks.map((row) => (row.id === renamed[1] ? { ...row, name: named } : row));
         return json(200, { desk: renamed[1] });
       }

@@ -37,6 +37,7 @@ use uuid::Uuid;
 
 use crate::study::compare::IdeaCompare;
 use crate::trading::config;
+use crate::trading::stakes::sized_at;
 use crate::wire::{OrderType, TicketRoute};
 
 /// The verbatim line under an agent draft, the mock's `trade.agent.verbatim`.
@@ -502,22 +503,34 @@ fn refaced(
     ticket.requoted(kind, net)
 }
 
+/// Why a draft's pairs do not all go to the venue with its entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unsent {
+    /// The words why the row cannot send them.
+    Dropped(String),
+    /// The words the place is refused `held_exits` with: Taji holds them.
+    Held(String),
+}
+
 /// [`taji_trading::route::drops`] for `staged` on `account`'s row, then
 /// `held`: over shares the row already holds a plan anchors on them, so the
 /// model's place refuses the bracket. No row sends a pair's crypto bracket.
-/// A draft with no pairs drops nothing.
+/// A draft with no pairs drops nothing. Then the legs the row leaves Taji to
+/// hold ([`Draft::held_pairs`]).
 #[must_use]
 pub fn drops(
     staged: &Draft,
     cap: &ProtectionCapability,
     account: &str,
     held: bool,
-) -> Option<String> {
+) -> Option<Unsent> {
     if staged.pairs.is_empty() {
         return None;
     }
     if staged.symbol.class() == Some(InstrumentClass::Crypto) {
-        return Some(format!("{account} does not send a crypto bracket"));
+        return Some(Unsent::Dropped(format!(
+            "{account} does not send a crypto bracket"
+        )));
     }
     taji_trading::route::drops(
         account,
@@ -527,6 +540,8 @@ pub fn drops(
         !staged.entry_session().is_regular(),
     )
     .or_else(|| held.then(|| format!("a bracket rides an entry on a flat {}", staged.symbol)))
+    .map(Unsent::Dropped)
+    .or_else(|| staged.held_pairs(account, cap).map(Unsent::Held))
 }
 
 /// What `trading/<acct>/ticket` reads: the staged draft's face, what the
@@ -676,12 +691,12 @@ pub struct TicketFace {
     /// An agent's proposal; `null` on the hand's.
     pub actor: Option<Proposal>,
     pub controls: Controls,
-    /// Every figure with the basis it was derived from: `Quantity`; `Risk to stop` Σ qtyᵢ·|anchor − stopᵢ| (a spread's Σ qtyᵢ·|stopᵢ − net|·multiplier in dollars, none without a multiplier); `Reward to take`; `R multiple`; `Cost` qty × price × point value (none without a point value; a future's is `Notional`, no margin guessed; a pair's names its dollars); `Breakeven` a single leg's strike ± premium; `Tick` dollars per tick at the anchor's rung, per contract or share; `Notional` an equity's at the price seen. A pair's units print as the draft carries them.
+    /// Every figure with the basis it was derived from: `Quantity`; `Risk to stop` Σ qtyᵢ·|anchor − stopᵢ| (a spread's Σ qtyᵢ·|stopᵢ − net|·multiplier in dollars, none without a multiplier); `Reward to take`; `R multiple`; `Cost` qty × price × point value (none without a point value; a future's is `Notional`, no margin guessed; a pair's names its dollars); `Breakeven` a single leg's strike ± premium; `Tick` dollars per tick at the anchor's rung, per contract or share; `Notional` an equity's at its limit, else its stop, else the price seen. A pair's units print as the draft carries them.
     pub stats: Vec<Stat>,
     /// The rows the risk gate answered: `[label, value, the row's key or ""]`; a spread's a row per tranche `exits` `<n> combo[s] · stop <stop> <word> · take <take> <word>` (no take, no ` · take`); under a `notice` its `session` row `regular — bracket works from <open>` (`notice`'s `<open>`).
     pub gate: Vec<(&'static str, String, &'static str)>,
     pub disposition: Disposition,
-    /// The bracket row, and what the click actually sends; a spread's `+1 <contract> · −1 <contract>`.
+    /// The bracket row, and what the click actually sends, or where the venue does not take every leg with the entry the words `draft/place` is refused `held_exits` with; a spread's `+1 <contract> · −1 <contract>`.
     pub legs: String,
     /// While the clock is outside the regular session, `<open>` the next regular open as `Mon 09:30 ET` (the date beside the weekday when it is more than six days away, `Mon Dec 28 09:30 ET`): for an extended-hours entry carrying pairs, which goes in the regular session, `<venue> can't attach take-profit/stop-loss to extended-hours orders. This bracket goes live at the open, <open>.`; for a stop or a stop limit on an equity or an option sent in the regular session, `<venue> holds this stop until the open, <open>; it can't trigger before then.`; for a limit, a market or a spread sent there, `<venue> takes this order in the regular session only. It queues for the open, <open>.`, or `It queues for the open, <open>.` alone where the draft chose the regular session. Then, while Taji's record of the account and its venue disagree on the drafted instrument (an open break, a crypto fee's excepted), after a space, `Taji shows <expected> <symbol>, <venue> shows <actual>. Your order still goes to <venue>; the position and P&L shown here may be off until they agree.` (an order break's: `Taji's book and <venue> disagree on <symbol>. Your order still goes to <venue>; ...`). Else `null`. A spread's is the session one, then, with exits, after a space, `Taji holds this spread's exits itself, at every venue, and only while Taji runs; <venue> rests the entry only.`
     pub notice: Option<String>,
@@ -924,7 +939,7 @@ pub fn payload(
     size: Size,
     verdict: Option<&Result<Verdict, String>>,
     route: TicketRoute,
-    drops: Option<String>,
+    drops: Option<Unsent>,
     funds: &Funds,
     now: jiff::Timestamp,
     preview: Option<&Result<Preview, String>>,
@@ -951,6 +966,11 @@ pub fn payload(
         ..
     } = face;
     let (instrument, item) = (instrument.as_str(), &staged.symbol);
+    let (drops, held) = match drops {
+        Some(Unsent::Dropped(words)) => (Some(words), None),
+        Some(Unsent::Held(words)) => (None, Some(words)),
+        None => (None, None),
+    };
     let whole = drops.is_none();
     let waits = (staged.waits_for_open(clock) && whole).then_some(open.as_str());
     let trail = match staged.inferred.exec {
@@ -1005,7 +1025,7 @@ pub fn payload(
             controls: controls(staged, clock),
             stats: stats(&order.kind, staged, size, qty, order.ref_price, per_point),
             gate: gate_rows(order, staged, waits),
-            legs: legs(staged, drops.as_deref()),
+            legs: legs(staged, drops.as_deref(), held.as_deref()),
             notice: {
                 let session = if waits.is_some() {
                     Some(format!(
@@ -1813,17 +1833,18 @@ fn stats(
         ));
     }
     // qty × price is dollars only for a share.
+    let own = kind.entry().and_then(sized_at);
     if class == Some(InstrumentClass::Equity)
-        && let Some(notional) = product(&[qty, ref_price])
+        && let Some(notional) = product(&[qty, own.unwrap_or(ref_price)])
     {
+        let at = own.map_or_else(
+            || format!("the {:.2} you saw", ref_price.to_f64().unwrap_or(0.0)),
+            |own| px(item, own),
+        );
         rows.push(stat(
             StatLabel::Notional,
             usd(notional.round_dp(2)),
-            format!(
-                "{} × the {:.2} you saw",
-                shares(qty),
-                ref_price.to_f64().unwrap_or(0.0)
-            ),
+            format!("{} × {at}", shares(qty)),
         ));
     }
     rows
@@ -1899,8 +1920,9 @@ fn disposition(
     Disposition { chip, tone, note }
 }
 
-/// The bracket row, and what the click actually sends.
-fn legs(staged: &Draft, drops: Option<&str>) -> String {
+/// The bracket row, and what the click actually sends: the pairs with the
+/// entry, or why not, `drops` or `held` ([`Unsent`]).
+fn legs(staged: &Draft, drops: Option<&str>, held: Option<&str>) -> String {
     if staged.pairs.is_empty() {
         return "none — naked entry".to_string();
     }
@@ -1922,6 +1944,9 @@ fn legs(staged: &Draft, drops: Option<&str>) -> String {
         })
         .collect::<Vec<_>>()
         .join("; ");
+    if let Some(words) = held {
+        return format!("{rows} — {words}");
+    }
     let brackets = staged.pairs.iter().filter(|p| p.take.is_some()).count();
     let oto = staged.pairs.len() > brackets;
     let sends = match (brackets, oto) {
@@ -1986,7 +2011,8 @@ fn gate_rows(
         ("account", order.account.clone(), ""),
     ]);
     if item.class() == Some(InstrumentClass::Equity)
-        && let Some(notional) = product(&[qty, order.ref_price])
+        && let at = (order.kind.entry().and_then(sized_at)).unwrap_or(order.ref_price)
+        && let Some(notional) = product(&[qty, at])
     {
         rows.push(("notional", usd(notional.round_dp(2)), ""));
     }
@@ -2063,7 +2089,7 @@ pub(crate) mod tests {
                 size,
                 verdict,
                 route,
-                drops,
+                drops.map(Unsent::Dropped),
                 funds,
                 at(clock),
                 None,
@@ -2074,6 +2100,19 @@ pub(crate) mod tests {
             )
             .expect("a draft has an entry"),
         )
+    }
+
+    /// Why [`super::drops`]'s row cannot send the pairs.
+    fn drops(
+        staged: &Draft,
+        cap: &ProtectionCapability,
+        account: &str,
+        held: bool,
+    ) -> Option<String> {
+        match super::drops(staged, cap, account, held)? {
+            Unsent::Dropped(words) => Some(words),
+            Unsent::Held(_) => None,
+        }
     }
 
     /// An instant the US equities clock reads `clock` at: Tuesday 2026-11-17
@@ -2364,6 +2403,39 @@ pub(crate) mod tests {
         assert_eq!(
             v["legs"],
             "take 0.5123 · stop 0.4012 × 1,000 — sent with the entry as one venue bracket"
+        );
+    }
+
+    /// A limit away from the last price is worth its own price, in the figures
+    /// and the gate's rows alike; a market order the last price seen.
+    #[test]
+    fn a_limits_notional_is_at_its_own_price() {
+        let (limit, spot) = (d(10_000, 2), d(14_318, 2));
+        let mut draft = Draft::human("equity:SPY".parse().unwrap(), limit, spot, Side::Buy);
+        draft.qty = d(10, 0);
+        let (staged, size) = seated(draft);
+        let notional = |staged: &Draft| {
+            let v = built(staged, size, None);
+            let gate = (v["gate"].as_array().expect("gate").iter())
+                .find(|row| row[0] == "notional")
+                .map(|row| row[1].clone());
+            (stat(&v, "Notional"), gate)
+        };
+        assert_eq!(
+            notional(&staged),
+            (
+                json!({"label": "Notional", "value": "$1,000.00", "basis": "10 × 100.00"}),
+                Some(json!("$1,000.00"))
+            )
+        );
+        let mut market = staged;
+        market.inferred.exec = Exec::Mkt;
+        assert_eq!(
+            notional(&market),
+            (
+                json!({"label": "Notional", "value": "$1,431.80", "basis": "10 × the 143.18 you saw"}),
+                Some(json!("$1,431.80"))
+            )
         );
     }
 
@@ -3083,6 +3155,48 @@ pub(crate) mod tests {
             None,
             "no pairs, nothing dropped"
         );
+    }
+
+    /// The sim seats a pair only once the entry is done, so Taji holds it until
+    /// then: the legs row says it in the words the place is refused with, and
+    /// Send stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_legs_row_says_which_exits_taji_holds() {
+        let (_dir, model) = crate::tree::tests::sim_model().await;
+        let account = crate::tree::tests::ACCOUNT;
+        let spot = d(1260, 2);
+        model.mark("RKLB", spot, taji_types::clock::now());
+        let mut draft = Draft::human("equity:RKLB".parse().unwrap(), d(1250, 2), spot, Side::Buy);
+        draft.session = Some(EquitySession::Regular);
+        draft.pairs = vec![pair(d(1350, 2), d(1200, 2))];
+        model.stage(draft).expect("the draft stages");
+        let staged = model.draft().expect("a draft");
+        let Err(taji_trading::TradingError::HeldExits { detail, .. }) =
+            model.placing_check(&staged, false)
+        else {
+            panic!("the sim leaves the pair to Taji until the entry is done");
+        };
+        let order = staged.order(account);
+        let face = super::payload(
+            &order,
+            &staged,
+            size_draft(&staged, Some(Decimal::ONE)).expect("a size"),
+            None,
+            routed(),
+            super::drops(&staged, &model.protection("RKLB"), account, false),
+            &Funds::default(),
+            at(EquitySession::Regular),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let v = crate::wire::to_wire(face.expect("a draft has an entry"));
+        let legs = v["legs"].as_str().expect("legs");
+        assert!(legs.starts_with("take 13.50 · stop 12.00 × "), "{legs}");
+        assert!(legs.ends_with(&format!(" — {detail}")), "{legs}");
+        assert_eq!((&v["drops"], &v["can_send"]), (&Value::Null, &json!(true)));
     }
 
     /// Each case the legs row once promised a bracket Send refuses, staged on
@@ -4125,7 +4239,7 @@ pub(crate) mod tests {
             on: None,
         });
         assert!(
-            super::legs(&runner, None)
+            super::legs(&runner, None, None)
                 .ends_with("sent with the entry as one venue bracket and an OTO"),
             "a stop-only pair is the OTO"
         );

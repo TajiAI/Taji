@@ -6925,6 +6925,30 @@ async fn a_venue_id_of_ours_answers_as_its_intent() {
     .await;
 }
 
+/// A stage naming no price is told which field is missing and what a market
+/// order, which rests at none, sends there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stage_with_no_price_says_what_to_send() {
+    let (_dir, model) = sim_model().await;
+    let id = desk_id();
+    let addr = trading_wire(
+        Some((id, Tree::new(id))),
+        live(&model),
+        &Stamper::booted(),
+        spawner(),
+    );
+    let (status, answer) = post(
+        addr,
+        &format!("/verb/trading/{ACCOUNT}/draft/stage"),
+        r#"{"symbol":"equity:RKLB","spot":"12.60","side":"buy","order_type":"market"}"#,
+    );
+    assert_eq!(status, 400, "{answer}");
+    assert_eq!(
+        json(&answer)["reason"],
+        "price is missing: send a limit or stop order's own price, or the last price (`spot`) for a market order"
+    );
+}
+
 /// `draft/stage {replaces}` names a working order the place will cancel
 /// first; an id that is not one answers 409 `not_working`, a word 400.
 #[tokio::test(flavor = "multi_thread")]
@@ -13862,11 +13886,9 @@ fn a_rename_over_the_wire_lands_on_the_row() {
     let desks = json(&get(addr, "/read/desks").1);
     assert_eq!(desks[0]["name"], "afternoon fade", "{desks}");
 
-    assert_eq!(
-        post(addr, &format!("/verb/desk/{id}/rename"), r#"{"name":"  "}"#).0,
-        400,
-        "a name is not empty",
-    );
+    let (status, body) = post(addr, &format!("/verb/desk/{id}/rename"), r#"{"name":"  "}"#);
+    assert_eq!(status, 400);
+    assert_eq!(json(&body)["reason"], "type a name for the desk");
 }
 
 // ── custom indicators on a Desk ──────────────────────────────────────────

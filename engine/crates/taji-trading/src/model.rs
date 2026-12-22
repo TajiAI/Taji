@@ -756,6 +756,29 @@ impl Draft {
         }
     }
 
+    /// What a plan over this entry is written over ([`TradingModel::plan_anchor`]);
+    /// `None` for one that is neither a limit nor a market, or has no size.
+    fn plan_anchor(&self) -> Option<(PlanAnchor, Side, Decimal)> {
+        (matches!(self.inferred.exec, Exec::Lmt | Exec::Mkt) && !self.qty.is_zero()).then(|| {
+            (
+                PlanAnchor::Order { qty: self.qty },
+                self.inferred.side,
+                self.anchor(),
+            )
+        })
+    }
+
+    /// The words [`TradingModel::placing_check`] refuses this draft's pairs
+    /// with on `account`, flat in the symbol: the legs its row, of `cap`,
+    /// leaves Taji to hold. `None` where the venue takes every leg.
+    #[must_use]
+    pub fn held_pairs(&self, account: &str, cap: &ProtectionCapability) -> Option<String> {
+        match held_pairs(self, self.plan_anchor()?, account, cap) {
+            Err(TradingError::HeldExits { detail, .. }) => Some(detail),
+            _ => None,
+        }
+    }
+
     /// Each pair's share of the size, in pair order: even, the remainder on the
     /// first.
     #[must_use]
@@ -9053,7 +9076,6 @@ impl TradingModel {
     /// # Errors
     /// [`TradingError::HeldExits`].
     pub fn placing_check(&self, draft: &Draft, held: bool) -> Result<(), TradingError> {
-        const REMEDY: &str = "place with held: true to accept";
         if held {
             return Ok(());
         }
@@ -9064,51 +9086,16 @@ impl TradingModel {
                     (pair.take.map(|_| format!("TP{n}")).into_iter()).chain([format!("SL{n}")])
                 })
                 .collect();
-            return Err(held_words(legs, "spread exits", REMEDY));
+            return Err(held_words(legs, "spread exits", PLACE_REMEDY));
         }
         if draft.pairs.is_empty() {
             return Ok(());
         }
-        // A draft that opens no plan leaves no leg; its place refuses it in its own words.
         let symbol = draft.symbol.key();
-        let Some((anchor, side, basis)) = self.plan_anchor_over(&symbol, Some(draft)) else {
-            return Ok(());
-        };
-        let legs = drawn(&draft.pairs);
-        let Ok(plan) = Plan::of_legs(
-            &draft.symbol,
-            anchor,
-            side,
-            basis,
-            &legs,
-            &self.cap(&symbol),
-        ) else {
-            return Ok(());
-        };
-        let on_fill: Vec<String> = (plan.legs().into_iter())
-            .filter(|leg| {
-                (plan.split.supervised.iter()).any(|s| {
-                    s.tranche_id == leg.tranche
-                        && s.leg == leg.leg
-                        && s.cause == residency::SupervisionCause::SeatOnFill
-                })
-            })
-            .map(|leg| leg.label)
-            .collect();
-        if on_fill.is_empty() {
-            return supervised_exits(&plan, REMEDY);
+        match self.plan_anchor_over(&symbol, Some(draft)) {
+            Some(over) => held_pairs(draft, over, &self.account, &self.cap(&symbol)),
+            None => Ok(()),
         }
-        let venue = crate::accounts::Brokerage::of_handle(&self.account)
-            .map_or("the venue", crate::accounts::Brokerage::name);
-        let them = if on_fill.len() == plan.split.supervised.len() {
-            "them".to_string()
-        } else {
-            on_fill.join(", ")
-        };
-        supervised_exits(
-            &plan,
-            &format!("{venue} holds {them} as an OCO once the entry is done; {REMEDY}"),
-        )
     }
 
     /// The feed a position plan's Taji-held legs read, checked before the arm
@@ -10890,16 +10877,7 @@ impl TradingModel {
                 basis,
             ));
         }
-        let draft = entry.filter(|d| {
-            d.symbol.key() == symbol
-                && matches!(d.inferred.exec, Exec::Lmt | Exec::Mkt)
-                && !d.qty.is_zero()
-        })?;
-        Some((
-            PlanAnchor::Order { qty: draft.qty },
-            draft.inferred.side,
-            draft.anchor(),
-        ))
+        entry.filter(|d| d.symbol.key() == symbol)?.plan_anchor()
     }
 
     /// One line about the node at `path`, or `None` for a path this tree has no
@@ -14600,6 +14578,48 @@ fn supervised_exits(plan: &Plan, remedy: &str) -> Result<(), TradingError> {
         .map(|leg| format!("{:?}", leg.cause))
         .unwrap_or_default();
     Err(held_words(legs, &cause, remedy))
+}
+
+/// What accepts, at a place, the legs only Taji would hold.
+const PLACE_REMEDY: &str = "place with held: true to accept";
+
+/// `HeldExits` naming the legs of `draft`'s pairs, planned over `(anchor, side,
+/// basis)`, that `account`'s row, of `cap`, would not seat on the entry. A
+/// draft that opens no plan leaves none; its place refuses it in its own words.
+fn held_pairs(
+    draft: &Draft,
+    (anchor, side, basis): (PlanAnchor, Side, Decimal),
+    account: &str,
+    cap: &ProtectionCapability,
+) -> Result<(), TradingError> {
+    let legs = drawn(&draft.pairs);
+    let Ok(plan) = Plan::of_legs(&draft.symbol, anchor, side, basis, &legs, cap) else {
+        return Ok(());
+    };
+    let on_fill: Vec<String> = (plan.legs().into_iter())
+        .filter(|leg| {
+            (plan.split.supervised.iter()).any(|s| {
+                s.tranche_id == leg.tranche
+                    && s.leg == leg.leg
+                    && s.cause == residency::SupervisionCause::SeatOnFill
+            })
+        })
+        .map(|leg| leg.label)
+        .collect();
+    if on_fill.is_empty() {
+        return supervised_exits(&plan, PLACE_REMEDY);
+    }
+    let venue = crate::accounts::Brokerage::of_handle(account)
+        .map_or("the venue", crate::accounts::Brokerage::name);
+    let them = if on_fill.len() == plan.split.supervised.len() {
+        "them".to_string()
+    } else {
+        on_fill.join(", ")
+    };
+    supervised_exits(
+        &plan,
+        &format!("{venue} holds {them} as an OCO once the entry is done; {PLACE_REMEDY}"),
+    )
 }
 
 /// `HeldExits` naming `legs`, held for `cause`; `remedy` closes the words.

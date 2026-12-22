@@ -11,12 +11,11 @@ HOUR = 3_600
 SPAN = 7 * 86_400
 
 
-async def bars(item, first=None):
+async def bars(item, first=0):
     """Every 1h bar of `item` from `first`, walked back one answer at a time; read whole, as no `to` clips an hour."""
     frames, floor, until = [], None, ""
-    since = "" if first is None else f"&from={first}"
     while True:
-        answer = await p.get("bars", f"symbols={item}&timeframe=1h{since}{until}")
+        answer = await p.get("bars", f"symbols={item}&timeframe=1h&from={first}{until}")
         frame = pl.read_ipc_stream(io.BytesIO(base64.b64decode(answer["body_b64"])))
         if frame.height == 0:
             return frames

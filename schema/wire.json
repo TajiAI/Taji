@@ -12032,9 +12032,10 @@
         "type": "object"
       },
       "Cost": {
-        "description": "What a provider's bars cost to ask.",
+        "description": "What a provider charges to be asked: `free` nothing, `plan` a paid subscription and then nothing a read,\n`metered` each read.",
         "enum": [
           "free",
+          "plan",
           "metered"
         ],
         "type": "string"
@@ -29020,7 +29021,7 @@
             "description": "The order `draft/place` sends, which the window's live Confirm previews at `trading/orders/<class>/preview`."
           },
           "legs": {
-            "description": "The bracket row, and what the click actually sends; a spread's `+1 <contract> · −1 <contract>`.",
+            "description": "The bracket row, and what the click actually sends, or where the venue does not take every leg with the entry the words `draft/place` is refused `held_exits` with; a spread's `+1 <contract> · −1 <contract>`.",
             "type": "string"
           },
           "limit_against": {
@@ -29089,7 +29090,7 @@
             "type": "boolean"
           },
           "stats": {
-            "description": "Every figure with the basis it was derived from: `Quantity`; `Risk to stop` Σ qtyᵢ·|anchor − stopᵢ| (a spread's Σ qtyᵢ·|stopᵢ − net|·multiplier in dollars, none without a multiplier); `Reward to take`; `R multiple`; `Cost` qty × price × point value (none without a point value; a future's is `Notional`, no margin guessed; a pair's names its dollars); `Breakeven` a single leg's strike ± premium; `Tick` dollars per tick at the anchor's rung, per contract or share; `Notional` an equity's at the price seen. A pair's units print as the draft carries them.",
+            "description": "Every figure with the basis it was derived from: `Quantity`; `Risk to stop` Σ qtyᵢ·|anchor − stopᵢ| (a spread's Σ qtyᵢ·|stopᵢ − net|·multiplier in dollars, none without a multiplier); `Reward to take`; `R multiple`; `Cost` qty × price × point value (none without a point value; a future's is `Notional`, no margin guessed; a pair's names its dollars); `Breakeven` a single leg's strike ± premium; `Tick` dollars per tick at the anchor's rung, per contract or share; `Notional` an equity's at its limit, else its stop, else the price seen. A pair's units print as the draft carries them.",
             "items": {
               "$ref": "#/components/schemas/Stat"
             },
@@ -41419,7 +41420,7 @@
             "description": "The order `draft/place` sends, which the window's live Confirm previews at `trading/orders/<class>/preview`."
           },
           "legs": {
-            "description": "The bracket row, and what the click actually sends; a spread's `+1 <contract> · −1 <contract>`.",
+            "description": "The bracket row, and what the click actually sends, or where the venue does not take every leg with the entry the words `draft/place` is refused `held_exits` with; a spread's `+1 <contract> · −1 <contract>`.",
             "type": "string"
           },
           "notice": {
@@ -41465,7 +41466,7 @@
             "type": "boolean"
           },
           "stats": {
-            "description": "Every figure with the basis it was derived from: `Quantity`; `Risk to stop` Σ qtyᵢ·|anchor − stopᵢ| (a spread's Σ qtyᵢ·|stopᵢ − net|·multiplier in dollars, none without a multiplier); `Reward to take`; `R multiple`; `Cost` qty × price × point value (none without a point value; a future's is `Notional`, no margin guessed; a pair's names its dollars); `Breakeven` a single leg's strike ± premium; `Tick` dollars per tick at the anchor's rung, per contract or share; `Notional` an equity's at the price seen. A pair's units print as the draft carries them.",
+            "description": "Every figure with the basis it was derived from: `Quantity`; `Risk to stop` Σ qtyᵢ·|anchor − stopᵢ| (a spread's Σ qtyᵢ·|stopᵢ − net|·multiplier in dollars, none without a multiplier); `Reward to take`; `R multiple`; `Cost` qty × price × point value (none without a point value; a future's is `Notional`, no margin guessed; a pair's names its dollars); `Breakeven` a single leg's strike ± premium; `Tick` dollars per tick at the anchor's rung, per contract or share; `Notional` an equity's at its limit, else its stop, else the price seen. A pair's units print as the draft carries them.",
             "items": {
               "$ref": "#/components/schemas/Stat"
             },
@@ -74072,7 +74073,7 @@
     },
     "/verb/channels/link": {
       "post": {
-        "description": "`ChannelLink` — the row's `fields` beside `channel`, each a non-empty string, and any of its form's optional `on` fields (a text field a step asks aside: handed to the arm's `link`, never sealed, a blank one none), and no other key, proved by the arm against its platform, sealed and the channel linked, a link before it replaced; none given (or each empty) pairs again off the sealed record, 400 `fields` with none sealed; an out-only channel is `linked` at once, one whose account is the owner's own is too, any other inbound one answers `pair`, eight letters of `[a-km-z]`, void after ten minutes: the first message on it whose whole text is the code (any case) binds its sender as the owner, is answered \"Linked to Taji.\", and the code is spent; a linked channel never binds again without an unlink. 200 `ChannelLinked`; 404 `no_channel` for a word no arm has, 400 `fields`, 409 `vault_locked` for a channel with fields while the vault is not open, 409 `superseded` when another `channels/link` or `channels/unlink` ends a pending link, 502 `channel` the arm's sentence. Only the owner's message is heard (any other is dropped unanswered): one seen before is dropped, one older than 120 s answered \"Not run: Taji heard this late.\", `y`, `yes`, `n`, `no` or `always` and a card's token answers that card (`allow_once`, `reject_once`, `allow_always`) or is told \"No such request.\", and any other is asked on the attached desk's Agent chat, each card of its turn sent as its title, 600 characters of detail and the replies its token takes (\"Open Taji to answer.\" for one with other picks), then its last message, in runs of the channel's text limit",
+        "description": "`ChannelLink` — the row's `fields` beside `channel`, each a non-empty string, and any of its form's optional `on` fields (a text field a step asks aside: handed to the arm's `link`, never sealed, a blank one none), and no other key, proved by the arm against its platform, sealed and the channel linked, a link before it replaced; none given (or each empty) pairs again off the sealed record, 400 `fields` with none sealed; an out-only channel is `linked` at once, one whose account is the owner's own is too, any other inbound one answers `pair`, eight letters of `[a-km-z]`, void after ten minutes: the first message on it whose whole text is the code (any case) binds its sender as the owner, is answered \"Linked to Taji.\", and the code is spent; a linked channel never binds again without an unlink. 200 `ChannelLinked`; 404 `no_channel` for a word no arm has, 400 `fields` (each field still needed by its label, `field` the first one's name; or the key the form does not hold), 409 `vault_locked` for a channel with fields while the vault is not open, 409 `superseded` when another `channels/link` or `channels/unlink` ends a pending link, 502 `channel` the arm's sentence. Only the owner's message is heard (any other is dropped unanswered): one seen before is dropped, one older than 120 s answered \"Not run: Taji heard this late.\", `y`, `yes`, `n`, `no` or `always` and a card's token answers that card (`allow_once`, `reject_once`, `allow_always`) or is told \"No such request.\", and any other is asked on the attached desk's Agent chat, each card of its turn sent as its title, 600 characters of detail and the replies its token takes (\"Open Taji to answer.\" for one with other picks), then its last message, in runs of the channel's text limit",
         "operationId": "verb.channels.link",
         "parameters": [],
         "requestBody": {
@@ -79320,7 +79321,7 @@
     },
     "/verb/desk/{id}/studies/run": {
       "post": {
-        "description": "`Spec`: a study, run on a thread and a script lane of its own, one symbol at a time, each symbol's closed bars read on the bulk lane as of `to_utc` (C4). 200 `StudyRun` once it ends, stored as it ended at `<desk>/studies/<id>.json`, else 2 s after the request `running` with its progress, which `GET /read/desk/<id>/studies/<study>` reads on. A symbol whose bars do not read or measure is a `gaps` row, `tried` naming each provider asked and why it answered no bars; a `benchmark` that does not read ends it `failed`, its `reason` saying so. 400 a spec it cannot run (`exceeds needs a threshold`, `C4: …` for a split on a figure read now, `revises <id>: no such study on this desk`, `carried` beside `revises`); a study's `carried` counts that many variants of its lineage run elsewhere into its variant and its bar's divisor, and each revision takes its root's; 404 `desk`",
+        "description": "`Spec`: a study, run on a thread and a script lane of its own, one symbol at a time, each symbol's closed bars read on the bulk lane as of `to_utc` (C4). 200 `StudyRun` once it ends, stored as it ended at `<desk>/studies/<id>.json`, else 2 s after the request `running` with its progress, which `GET /read/desk/<id>/studies/<study>` reads on. A symbol whose bars do not read or measure is a `gaps` row, `tried` naming each provider asked and why it answered no bars; a `benchmark` that does not read ends it `failed`, its `reason` saying so. 400 a spec it cannot run (`exceeds needs a threshold`, `C4: …` for a split on a figure read now, `revises <id>: no such study on this desk`, `carried` beside `revises`, an indicator, parameter or plot an alert would refuse, `sma params: unknown field …, expected one of …`); a study's `carried` counts that many variants of its lineage run elsewhere into its variant and its bar's divisor, and each revision takes its root's; 404 `desk`",
         "operationId": "verb.desk.by_id.studies.run",
         "parameters": [
           {
@@ -88890,7 +88891,7 @@
     },
     "/verb/voice/link": {
       "post": {
-        "description": "`VoiceLink` — the row's `fields` beside `provider`, each a non-empty string, and no other key, proved by the arm against its provider, sealed under vault record `voice_<id>` and the provider linked, a link before it replaced; 200 `VoiceLinked`; 404 `provider` for a word no arm has, 400 `fields`, 409 `vault_locked` for a provider with fields while the vault is not open, 502 `voice` the arm's sentence",
+        "description": "`VoiceLink` — the row's `fields` beside `provider`, each a non-empty string, and no other key, proved by the arm against its provider, sealed under vault record `voice_<id>` and the provider linked, a link before it replaced; 200 `VoiceLinked`; 404 `provider` for a word no arm has, 400 `fields` as `channels/link`'s, 409 `vault_locked` for a provider with fields while the vault is not open, 502 `voice` the arm's sentence",
         "operationId": "verb.voice.link",
         "parameters": [],
         "requestBody": {

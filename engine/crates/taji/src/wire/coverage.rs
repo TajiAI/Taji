@@ -188,11 +188,13 @@ pub enum BarsDepth {
     },
 }
 
-/// What a provider's bars cost to ask.
+/// What a provider charges to be asked: `free` nothing, `plan` a paid subscription and then nothing a read,
+/// `metered` each read.
 #[derive(Clone, Copy, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Cost {
     Free,
+    Plan,
     Metered,
 }
 
@@ -679,6 +681,7 @@ impl Cost {
     fn of(cost: CostClass) -> Self {
         match cost {
             CostClass::Free => Self::Free,
+            CostClass::Plan => Self::Plan,
             CostClass::Metered => Self::Metered,
         }
     }

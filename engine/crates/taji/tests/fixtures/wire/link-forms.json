@@ -893,10 +893,10 @@
           "fails": [],
           "id": "pick",
           "open": "https://trader.tradovate.com",
-          "say": "In the user's browser, press Open Account in Tradovate Trader.\nAsk the user in chat which type they want: Individual, Joint, IRA, Corporate, LLC, Partnership or Trust.\nSelect it and press Save and Continue.",
+          "say": "In Tradovate Trader, press Open Account.\nChoose the type you want: Individual, Joint, IRA, Corporate, LLC, Partnership or Trust.\nPress Save and Continue.",
           "title": "Pick the account type",
           "wait_s": null,
-          "yours": false
+          "yours": true
         },
         {
           "fails": [
@@ -1045,10 +1045,10 @@
           "fails": [],
           "id": "pick",
           "open": "https://trader.tradovate.com",
-          "say": "In the user's browser, press Open Account in Tradovate Trader.\nAsk the user in chat which type they want: Individual, Joint, IRA, Corporate, LLC, Partnership or Trust.\nSelect it and press Save and Continue.",
+          "say": "In Tradovate Trader, press Open Account.\nChoose the type you want: Individual, Joint, IRA, Corporate, LLC, Partnership or Trust.\nPress Save and Continue.",
           "title": "Pick the account type",
           "wait_s": null,
-          "yours": false
+          "yours": true
         },
         {
           "fails": [
@@ -1400,10 +1400,10 @@
           "fails": [],
           "id": "context",
           "open": null,
-          "say": "In the user's browser, the New Account Created modal asks In what context do you use FRED?\nAsk the user in chat, pick their answer and press Okay.",
+          "say": "Once your account is made, FRED asks In what context do you use FRED?\nPick your answer and press Okay.",
           "title": "Answer FRED's question",
           "wait_s": null,
-          "yours": false
+          "yours": true
         },
         {
           "fails": [],
@@ -1741,7 +1741,7 @@
           ],
           "id": "chat",
           "open": "app:messages",
-          "say": "Taji talks to the user in their chat with themselves. Ask the user in chat for the number or Apple ID email they use with iMessage, then in their shell send it one text: osascript -e 'tell application \"Messages\" to send \"Hi\" to participant \"<address>\" of (1st account whose service type = iMessage)'. If macOS asks to let the shell control Messages, that Allow is the user's.",
+          "say": "Taji talks with you in your iMessage chat with yourself.\nIn Messages, start a new message to the phone number or Apple ID email you use with iMessage, and send any text.",
           "title": "Text yourself once",
           "wait_s": null,
           "yours": false

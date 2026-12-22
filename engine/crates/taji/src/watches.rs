@@ -1250,7 +1250,7 @@ fn condition_of(body: &AlertCondition) -> Result<Condition, String> {
         Some(Operand::Value(price)) if price.is_finite() && *price > 0.0 => Some(*price),
         _ => None,
     };
-    let price = positive(&price).ok_or("price")?;
+    let price = positive(&price).ok_or("price is missing: send the level as a number above 0")?;
     let upper = if when.channel() {
         Some(
             positive(&upper)
@@ -1523,7 +1523,7 @@ fn bind_plots(condition: &mut Condition, host: &IndicatorHost, desk: DeskId) -> 
 /// # Errors
 /// No such indicator, its plugin disabled, its parameters refused, or no
 /// such plot.
-fn pin(plot: &mut Plot, host: &IndicatorHost, desk: DeskId) -> Result<(), String> {
+pub(crate) fn pin(plot: &mut Plot, host: &IndicatorHost, desk: DeskId) -> Result<(), String> {
     let (pinned, plots) = plotted(&plot.name, &plot.params, host, desk)?;
     if !plots.contains(&plot.plot) {
         return Err(format!("plot is one of {}", plots.join(", ")));
@@ -3765,6 +3765,11 @@ mod tests {
             body[key] = bad.clone();
             assert!(adding(&body, 10).is_err(), "{key}: {bad}");
         }
+        let unpriced = json!({"symbol": "equity:AAPL", "when": "above"});
+        assert_eq!(
+            adding(&unpriced, 10).unwrap_err(),
+            "price is missing: send the level as a number above 0"
+        );
         let every_instant =
             json!({"fire": {"kind": "et_wall", "hour": 9, "minute": 35}, "trigger": "every"});
         assert!(adding(&every_instant, 10).is_err());

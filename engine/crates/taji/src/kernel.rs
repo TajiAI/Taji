@@ -5688,6 +5688,10 @@ impl App {
                     self.reset_view(desk_id, pane_id, &symbol);
                     self.apply_switch(pane_id, symbol, timeframe);
                 }
+                // The layout read names each chart's item and interval.
+                if !already_bound || !peers.is_empty() {
+                    self.changed(&format!("desk/{desk_id}/layout"));
+                }
                 // The caller frames the target's `view`; each synced peer's
                 // is framed here, on the same path.
                 for peer in peers {
@@ -18439,6 +18443,74 @@ schema = { type = "object" }
         let unknown = format!("/verb/desk/{}/layout/set_link", DeskId(uuid::Uuid::nil()));
         let body = json!({ "pane_id": watch });
         assert_eq!(hit(&mut rig, "POST", &unknown, body).0, 404);
+    }
+
+    /// The layout read names each chart's item and interval, so a switch of
+    /// either, on the chart asked or on one linked to it, frames
+    /// `desk/<id>/layout` once; a switch to what the chart shows frames none.
+    #[test]
+    fn a_charts_symbol_and_interval_frame_the_layout_that_names_them() {
+        let (desks, first, second, _) = two_charts_and_a_watchlist();
+        let id = desks.active_id().expect("a Desk");
+        let mut rig = app_fixture::app(desks);
+        let mut heard = rig.app.changes.subscribe();
+        let layout = format!("desk/{id}/layout");
+        let mut hit = |rig: &mut app_fixture::Rig, method: &str, path: &str, body: Value| {
+            while heard.try_recv().is_ok() {}
+            let reply = rig.app.answer_wire(&ask(method, path, &body));
+            let answer: Value = serde_json::from_slice(&reply.body).expect("a JSON body");
+            assert_eq!(reply.status, 200, "{path}: {answer}");
+            let framed = std::iter::from_fn(|| heard.try_recv().ok())
+                .filter(|crate::wire::ws::Stamped(_, event)| {
+                    matches!(event, taji_trading::ModelEvent::Changed { path } if *path == layout)
+                })
+                .count();
+            (answer, framed)
+        };
+        for pane in [first, second] {
+            let body = json!({ "pane_id": pane, "link": "leaf" });
+            hit(&mut rig, "POST", &format!("/verb/{layout}/set_link"), body);
+        }
+        for (verb, body, framed, reads) in [
+            (
+                "set_symbol",
+                json!({ "symbol": "equity:NVDA" }),
+                1,
+                ["equity:NVDA", "equity:NVDA"],
+            ),
+            (
+                "set_symbol",
+                json!({ "symbol": "equity:NVDA" }),
+                0,
+                ["equity:NVDA", "equity:NVDA"],
+            ),
+            (
+                "set_timeframe",
+                json!({ "timeframe": "1h" }),
+                1,
+                ["1h", "1h"],
+            ),
+        ] {
+            let path = format!("/verb/desk/{id}/chart/{first}/{verb}");
+            assert_eq!(
+                hit(&mut rig, "POST", &path, body.clone()).1,
+                framed,
+                "{verb} {body}"
+            );
+            let (read, _) = hit(&mut rig, "GET", &format!("/read/{layout}"), Value::Null);
+            let key = if verb == "set_symbol" {
+                "symbol"
+            } else {
+                "timeframe"
+            };
+            let named = [first, second].map(|pane| {
+                (read["panes"].as_array().expect("panes").iter())
+                    .find(|p| p["paneId"] == pane)
+                    .expect("the pane")[key]
+                    .clone()
+            });
+            assert_eq!(named, reads.map(|word| json!(word)), "{verb}");
+        }
     }
 
     /// A chart's `origin` in the layout read is its layers': adding a written

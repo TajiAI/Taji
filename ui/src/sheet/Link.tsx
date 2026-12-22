@@ -51,6 +51,8 @@ import { enroll, forget, forgotten, generatePassword, prove, rekey, unlock, unlo
 /** A non-negative decimal the kernel's `data_budget` takes as a string. */
 const DOLLARS = /^\d+(\.\d+)?$/;
 const UNDOLLARED = "Type the data budget in dollars";
+/** The budget field's name, as `link/data/budget` takes it. */
+const BUDGET = "data_budget";
 
 /** The provider row whose brief this view has shown, so a Paper/Live switch does not show it twice. */
 let briefed: string | null = null;
@@ -237,6 +239,8 @@ function Body({
   const left: Step[] = again ? ["unlock"] : steps(form, vault);
   const [phase, setPhase] = useState<Phase>("idle");
   const [said, say] = useSaid();
+  // The field a refusal names, which says it; null for none, said on the first.
+  const [blamed, blame] = useState<string | null>(null);
   // What the vault form finished, so a mint does not turn into a rekey once the vault opens.
   const [finished, setFinished] = useState<Exclude<Step, "provider"> | null>(null);
   const [password, setPassword] = useState("");
@@ -406,9 +410,10 @@ function Body({
     refuse(null);
   }, [link, phase, provider, step]);
 
-  const refuse = (words: string | null, noted = false) => {
+  const refuse = (words: string | null, noted = false, field: string | null = null) => {
     say(words);
     setNote(noted);
+    blame(field);
     setPhase("refused");
   };
 
@@ -453,9 +458,9 @@ function Body({
 
   const linkIt = async (provider: LinkForm, again = false) => {
     if (asksBudget) {
-      if (!DOLLARS.test(budget.trim())) return refuse(UNDOLLARED);
+      if (!DOLLARS.test(budget.trim())) return refuse(UNDOLLARED, false, BUDGET);
       const set = await verb("link/data/budget", { data_budget: budget.trim() });
-      if (set.status !== 200) return refuse(refusal(set.status, set.body));
+      if (set.status !== 200) return refuse(refusal(set.status, set.body), false, BUDGET);
     }
     const { route, body } = again ? linkPost(provider, typed, true) : posted(provider, typed, sealed || pairing, carried);
     setTyped(kept(provider, typed));
@@ -475,7 +480,7 @@ function Body({
     }
     if (answer.status === 200) return setPhase("done");
     const proof = proves && !stopped.current && answer.status === 409 ? deviceRefused(answer.body, device!) : null;
-    refuse(proof ?? linkFailed(answer.status, answer.body));
+    refuse(proof ?? linkFailed(answer.status, answer.body), false, (answer.body as { field?: string } | null)?.field ?? null);
   };
 
   const submit = (event: FormEvent) => {
@@ -562,6 +567,8 @@ function Body({
       </>
     );
   }
+  // `blamed` where a field on screen can say it, else the first field does.
+  const onField = (asksBudget && blamed === BUDGET) || own.some(({ name }) => name === blamed && !carried.includes(name)) ? blamed : null;
   // The key's fields; a callback is no secret: it shows.
   if (!done && !vaultStep && provider && !signing && !pairing)
     fields = (
@@ -574,9 +581,9 @@ function Body({
             <FieldRow
               key={name}
               label={label}
-              error={n === 0 && !live ? error : null}
+              error={(onField === null ? n === 0 : name === onField) && !live ? error : null}
               note={help ?? undefined}
-              invalid={(phase === "refused" && !live) || (refusedAt !== null && name === typedFirst)}
+              invalid={(phase === "refused" && !live && (onField === null || name === onField)) || (refusedAt !== null && name === typedFirst)}
             >
               <Input
                 className={kind === "secret" ? "key" : undefined}
@@ -604,7 +611,7 @@ function Body({
           ),
         )}
         {asksBudget && (
-          <FieldRow label="Data budget, dollars" error={null} note="Every fetch is held to it.">
+          <FieldRow label="Data budget, dollars" error={onField === BUDGET ? error : null} note="Every fetch is held to it." invalid={phase === "refused" && onField === BUDGET}>
             <Input
               inputMode="decimal"
               autoComplete="off"

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use taji_brokerage::ProviderId;
+use taji_brokerage::data_request::CostClass;
 use taji_brokerage::egress::Egress;
 use taji_plugin::vendor::Plan;
 use taji_secrets::{SecretBytes, VaultHandle};
@@ -49,6 +50,36 @@ fn every_provider_has_a_source_in_opens_kernel() {
     assert_eq!(held, want, "the composed sources");
     let capped: Vec<&str> = capped().into_iter().map(|(p, _)| p.wire()).collect();
     assert_eq!(capped, CAPPED, "the bars rows");
+}
+
+/// A vendor whose card asks money states it in its bars row, by the class it bills in; every other row is free. A
+/// card's `Funded account` and `Free tier or plan` are no charge for data.
+#[test]
+fn a_vendor_that_charges_says_so_in_its_bars_row() {
+    let state = tempfile::tempdir().expect("a state dir");
+    let _vendors = composed::vendors(state.path());
+    let cards: std::collections::HashMap<String, Option<String>> = taji_open::kernel()
+        .plugins()
+        .iter()
+        .map(|plugin| plugin.manifest())
+        .map(|m| (m.id, m.card.and_then(|card| card.cost)))
+        .collect();
+    let charged: Vec<_> = (capped().into_iter())
+        .filter(|(_, cap)| cap.cost != CostClass::Free)
+        .map(|(p, cap)| (p.wire(), cards[p.wire()].as_deref(), cap.cost))
+        .collect();
+    assert_eq!(
+        charged,
+        [
+            (
+                "databento",
+                Some("$125 credit, then per use"),
+                CostClass::Metered
+            ),
+            ("unusual-whales", Some("Paid API plan"), CostClass::Plan),
+            ("tradovate", Some("API add-on"), CostClass::Plan),
+        ]
+    );
 }
 
 /// Every provider has a source, so a booted hub reads each through its gate.

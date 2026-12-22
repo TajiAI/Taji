@@ -644,6 +644,28 @@ test("a channel that answers no code is linked at once: <title> is linked. then 
   expect(find("link.sheet.hint")!.textContent).toBe(imessage.imessage.after);
 });
 
+test("a refusal that names a field is said on that field, the data budget's on its own", async () => {
+  const labels = () => [...document.querySelectorAll(".ls-field")].filter((row) => row.querySelector('[data-eid="link.sheet.error"]')?.textContent).map((row) => row.querySelector("label")!.textContent);
+  const invalid = () => [...document.querySelectorAll(".ls-field[data-invalid]")].map((row) => row.querySelector("label")!.textContent);
+  const SLACK: LinkForm = { ...DISCORD, form: "slack", title: "Slack", fields: [["app_token", "App-level token"], ["bot_token", "Bot token"]].map(([name, label]) => ({ ...DISCORD.fields[0]!, name: name!, label: label! })), post: { route: "channels/link", body: { channel: "slack" } } };
+  STATUS["/verb/channels/link"] = 400;
+  ANSWERS["/verb/channels/link"] = { error: "fields", reason: "Slack needs a bot token", field: "bot_token" };
+  await mounted("slack", {}, linked, { forms: [SLACK] });
+  await press(find("link.sheet.submit")!);
+  expect([labels(), invalid()]).toEqual([["Bot token"], ["Bot token"]]);
+  expect(find("link.sheet.error")!.textContent).toBe("Slack needs a bot token");
+  // One the form does not show is said all the same.
+  ANSWERS["/verb/channels/link"] = { error: "fields", reason: "Slack takes no `x`", field: "x" };
+  await press(find("link.sheet.submit")!);
+  expect(labels()).toEqual(["App-level token"]);
+  await act(async () => root!.unmount());
+  document.body.innerHTML = "";
+  await mounted("databento", {}, { ...linked, data_budget: null, metered: ["databento"] });
+  await press(find("link.sheet.submit")!);
+  expect([labels(), invalid()]).toEqual([["Data budget, dollars"], ["Data budget, dollars"]]);
+  expect(find("link.sheet.error")!.textContent).toBe("Type the data budget in dollars");
+});
+
 test("a key's form reads <title> is linked. then `after` when its flow has one", async () => {
   await mounted("fred", withAfter(flowOf("fred", [KEY]), "fred", "FRED is ready for your agent."));
   await press(find("link.sheet.submit")!);

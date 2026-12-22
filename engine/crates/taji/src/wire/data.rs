@@ -2044,6 +2044,17 @@ fn product(
     screen.answer(reply)
 }
 
+/// What [`product`] refuses `query` 400 for its words, `None` where the hub
+/// would read it: asked of a hub that links nothing, on a thread of its own, as
+/// a read blocks its thread and this is called on a runtime's.
+pub(super) fn refusal(asked: DataProduct, query: &str, now: i64) -> Option<Reply> {
+    struct Unlinked;
+    impl HistoryPlane for Unlinked {}
+    let read = || product(asked, query, &Unlinked, now, None).settled();
+    let reply = std::thread::scope(|scope| scope.spawn(read).join()).expect("a read answers");
+    (reply.status == 400).then_some(reply)
+}
+
 /// [`product`]'s answer, a plugin product's not yet screened.
 fn unscreened(
     product: DataProduct,

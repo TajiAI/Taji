@@ -22629,6 +22629,48 @@ fn a_cursor_page_stays_on_its_first_pages_provider() {
     );
 }
 
+/// A read that asks no adjustment pages on the basis its first page was
+/// answered on: off Yahoo alone, which states split and no other, the pages
+/// join with no refusal and no bar twice.
+#[test]
+fn an_unasked_basis_holds_across_pages() {
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let (_tmp, store) = store();
+    let hub = stored_hub(&runtime, &store);
+    hold_daily(
+        &store,
+        SYMBOL,
+        taji_yahoo::provider(),
+        Adjustment::Split,
+        (D0, D0 + 12 * DAY),
+    );
+    hub.seat(taji_yahoo::provider(), Arc::new(FakeHistory::new()));
+    *lock(&hub.wanted) = vec![taji_yahoo::provider()];
+    let unasked = Get {
+        adjustment: None,
+        limit: Some(5),
+        ..bars_get(&[daily_ask(D0, D0 + 12 * DAY)])
+    };
+    let now = D0 + 30 * DAY;
+    let (parts, pages) = paged_whole(&*hub, &unasked, &Policy::default(), now);
+    assert!(pages > 1, "{pages} page");
+    let days: Vec<i64> = (parts.iter().flat_map(bars_of))
+        .map(|bar| bar.time)
+        .collect();
+    assert!(days.windows(2).all(|two| two[0] < two[1]), "{days:?}");
+    let whole = Get {
+        limit: None,
+        ..unasked
+    };
+    let whole = (hub.get(&whole, &Policy::default(), now).block())
+        .expect("an answer")
+        .expect("rows");
+    let whole = sole_part(Ok(whole)).expect("one part");
+    let expected: Vec<i64> = bars_of(&whole).iter().map(|bar| bar.time).collect();
+    assert_eq!(days, expected);
+    assert!(parts.iter().all(|part| stated(part).1 == Some("split")));
+}
+
 const NS: i64 = 1_000_000_000;
 
 /// Every page of `g` off `plane` at `now`, each cursor followed: the parts in
