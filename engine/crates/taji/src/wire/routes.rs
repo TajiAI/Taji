@@ -868,7 +868,7 @@ pub const LEAVES: &[(&str, Leaves)] = &[
             (deed.price().map(|price| format!("Alert at {price}")))
                 .or_else(|| deed.named("Alert", "name"))
                 .or_else(|| deed.on_symbol("Alert on"))
-                .or_else(|| Some("Added an alert".to_string()))
+                .or_else(|| Some("Alert on a drawing or indicator".to_string()))
         }),
     ),
     (

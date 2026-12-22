@@ -310,7 +310,7 @@ test("a spread's ticket names who quoted its legs, live or late, and Taji for a 
       </QueryClientProvider>,
     );
   };
-  expect(drawn("opra", ["breakeven"])).toContain('data-eid="options.ticket.source">one</span>');
-  expect(drawn("opra", ["delta"])).toContain('data-eid="options.ticket.source">one and Taji</span>');
+  expect(drawn("opra", ["breakeven"])).toMatch(/data-eid="options\.ticket\.source"[^>]*>one<\/span>/);
+  expect(drawn("opra", ["delta"])).toMatch(/data-eid="options\.ticket\.source"[^>]*>one and Taji<\/span>/);
   expect(drawn("delayed", [])).toContain('data-tip="Delayed data from one"');
 });

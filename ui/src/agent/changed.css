@@ -1,6 +1,7 @@
 /* What a request changed, under its answer (Changed.tsx): the line and its button, then the things as rows; a row with
    a pane is a button that says Show on hover and focus, always where nothing hovers */
-.cp-changed{margin:var(--sp-8) 0;color:var(--ink);font-size:var(--fs-ui)}
+/* Scrolled to, it stops above the composer, which covers the thread's foot by `--cp-need` (Agent.tsx). */
+.cp-changed{margin:var(--sp-8) 0;scroll-margin-bottom:var(--cp-need,0px);color:var(--ink);font-size:var(--fs-ui)}
 .cp-changed-head{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-8)}
 .cp-changed-line{display:flex;align-items:center;gap:var(--sp-4);min-width:0;padding:var(--sp-4) 0;color:var(--ink-2);text-align:start}
 .cp-changed-line:hover{color:var(--ink)}

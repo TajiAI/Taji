@@ -68,8 +68,8 @@ test("the builder names who quoted its legs, once with the chain it reads: delay
   const late = drawn({ ...answer, provider: "yahoo", feed: "delayed", delayed: true, delay_s: 900 });
   expect(late).toContain("Delayed 15m");
   const live = { ...answer, provider: "tradestation", delayed: false, delay_s: null };
-  expect(drawn(live, ["breakeven"])).toContain('data-eid="options.builder.source">tradestation</span>');
-  expect(drawn(live, ["delta"])).toContain('data-eid="options.builder.source">tradestation and Taji</span>');
+  expect(drawn(live, ["breakeven"])).toMatch(/data-eid="options\.builder\.source"[^>]*>tradestation<\/span>/);
+  expect(drawn(live, ["delta"])).toMatch(/data-eid="options\.builder\.source"[^>]*>tradestation and Taji<\/span>/);
 });
 
 test("the builder's hover reads the underlying to the cent", async () => {

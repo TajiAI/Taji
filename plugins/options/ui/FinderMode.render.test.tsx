@@ -139,7 +139,7 @@ test("the Theo price column says whose theo it is: the vendor's where it states 
 });
 
 test("the finder names the provider its live results are off; delayed, that they are late too", () => {
-  const source = (found: Found) => /data-eid="options.source">(.*?)<\/span>/.exec(shown(found))?.[1];
+  const source = (found: Found) => /data-eid="options\.source"[^>]*>(.*?)<\/span>/.exec(shown(found))?.[1];
   expect(source(FOUND)).toBe("alpaca");
   expect(shown({ ...FOUND, feed: "delayed" })).toContain('data-tip="Delayed data from alpaca"');
 });

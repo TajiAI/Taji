@@ -1589,7 +1589,7 @@ pub struct ViewPane {
 }
 
 /// One chart pane's view picks, set by `set_view` and drawn by the window;
-/// on any other kind, only `link`.
+/// on any other kind, only `link` and `provider`.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PaneView {
     pub scale: Scale,

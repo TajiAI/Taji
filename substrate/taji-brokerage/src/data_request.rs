@@ -925,11 +925,12 @@ pub struct Ties {
     )],
     /// After every other provider in every read but bars.
     pub last: &'static [&'static str],
-    /// Ahead of every other provider in a live rank, the user's list too, and
+    /// Ahead of every other provider in a live rank but the user's list, and
     /// first in the linked order whenever it is linked.
     pub live_first: &'static [&'static str],
     /// `get/details`: per class and column group word, who states the group
-    /// best, best first. A provider no row names for a class is not asked.
+    /// best, best first. A provider no row names for a class is asked only
+    /// where the user's list names it.
     pub details: &'static [(InstrumentClass, &'static str, &'static [&'static str])],
     /// Each joined product's field groups, each in its own order, best first.
     pub groups: &'static [(DataProduct, &'static str, &'static [&'static str])],

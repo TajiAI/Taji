@@ -343,7 +343,7 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
     ),
     (
         "POST /verb/desk/{id}/chart/set_provider",
-        "Set the chart data provider",
+        "Set who answers a pane",
     ),
     (
         "POST /verb/desk/{id}/chart/set_symbol",
@@ -393,7 +393,7 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
     ),
     (
         "POST /verb/desk/{id}/chart/{pane}/set_provider",
-        "Set a chart pane's data provider",
+        "Set who answers one pane",
     ),
     (
         "POST /verb/desk/{id}/chart/{pane}/set_symbol",

@@ -4361,6 +4361,7 @@ pub(crate) mod tests {
             ) -> bool {
                 let quote = QuoteTick {
                     volume: None,
+                    day: None,
                     symbol: LEGS[leg].into(),
                     class: InstrumentClass::Option,
                     provider: taji_alpaca::provider(),

@@ -3263,8 +3263,11 @@ async fn pump(
     }
     let (mut quoted, mut days) = (Quoted::default(), Days::default());
     let provider = feed.provider();
-    let row_prev = |update: &Update, days: &Days| match update {
-        Update::Batch { symbol, .. } => said(&pending, request_id, symbol, days.prev_close(symbol)),
+    let row_prev = |update: &Update| match update {
+        Update::Batch { symbol, batch, .. } => {
+            let close = read::QuoteRow::of(batch, 0).and_then(|row| row.prev_close);
+            said(&pending, request_id, symbol, close)
+        }
         _ => false,
     };
     let mut held = false;
@@ -3277,7 +3280,7 @@ async fn pump(
             provider,
         )
         .await;
-        held |= row_prev(&update, &days);
+        held |= row_prev(&update);
         held |= tick(&pending, request_id, update, &spelled, &|s| {
             (feed.delay_of(s), feed.native(s))
         });
@@ -3296,7 +3299,7 @@ async fn pump(
                 provider,
             )
             .await;
-            moved |= row_prev(&update, &days);
+            moved |= row_prev(&update);
             moved |= tick(&pending, request_id, update, &spelled, &|s| {
                 (feed.delay_of(s), feed.native(s))
             });
@@ -10489,6 +10492,7 @@ mod tests {
                     n += 1;
                     let book = taji_brokerage::QuoteTick {
                         volume: None,
+                        day: None,
                         symbol: "AAPL".into(),
                         class: InstrumentClass::Equity,
                         provider: taji_tradestation::provider(),
@@ -10698,6 +10702,7 @@ mod tests {
         );
         aapl.send(TickEvent::Quote(taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: "AAPL".into(),
             class: InstrumentClass::Equity,
             provider: taji_tradestation::provider(),
@@ -10725,6 +10730,7 @@ mod tests {
         let d = rust_decimal::Decimal::new;
         let book = |symbol: &str, class| taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: symbol.into(),
             class,
             provider: taji_tradestation::provider(),

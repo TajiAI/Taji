@@ -83,7 +83,7 @@ function storedGrid(table: StoredTable, wanted: TableProps["columns"], asOf: (t:
     cells: columns.map(({ column, at }): Cell => {
       const cell = row.cells[at];
       if (!cell) return null;
-      const tip = tipOf([cell.provider ? `From ${cell.provider}` : "Computed by Taji", `Known at ${asOf(cell.at_utc)}`, column.how, column.origin?.said ?? null]);
+      const tip = tipOf([cell.provider ? `From ${cell.provider}` : "Worked out by Taji", `Known at ${asOf(cell.at_utc)}`, column.how, column.origin?.said ?? null]);
       return { value: cell.value, text: typeof cell.value === "string" ? cell.value : (printed(cell.value, column.format, zone) ?? ""), tip };
     }),
   }));

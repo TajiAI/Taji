@@ -3077,6 +3077,7 @@ mod tests {
             .map(|s| {
                 let tick = QuoteTick {
                     volume: None,
+                    day: None,
                     symbol: "SPY".into(),
                     class: InstrumentClass::Equity,
                     provider: alpaca,

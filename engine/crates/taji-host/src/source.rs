@@ -1902,7 +1902,7 @@ fn typed(product: DataProduct, raw: &Value, seen_ns: i64) -> Result<Rows, String
 }
 
 /// The columns the kernel fills on an earnings row (`hub/reference.rs`,
-/// `join.rs`, `derived::surprise`): a process row states none of them.
+/// `join.rs`): a process row states none of them.
 const EARNINGS_KERNEL: &[&str] = &[
     "item",
     "name",
@@ -1910,10 +1910,6 @@ const EARNINGS_KERNEL: &[&str] = &[
     "provider",
     "revenue_estimate_provider",
     "revenue_actual_provider",
-    "eps_surprise",
-    "eps_surprise_pct",
-    "revenue_surprise",
-    "revenue_surprise_pct",
 ];
 
 /// `rows`, a process answer's rows of a reference product, as the SDK's
@@ -2102,6 +2098,7 @@ impl QuoteRow {
     ) -> QuoteTick {
         QuoteTick {
             volume: None,
+            day: None,
             symbol: symbol.to_string(),
             class,
             provider,
@@ -4162,7 +4159,7 @@ pub(crate) mod tests {
             "knowable_utc": 1_706_216_700, "timing": "amc", "fiscal_year": 2023,
             "fiscal_period": "Q4", "eps_estimate": "2.00", "eps_actual": "2.10",
             "revenue_estimate": "2150000000", "revenue_actual": 2_210_000_000_i64,
-            "verified": true });
+            "verified": true, "eps_surprise_pct": "5" });
         let Rows::Earnings(got) =
             typed(DataProduct::Earnings, &json!({ "rows": [full] }), 0).unwrap()
         else {
@@ -4184,6 +4181,7 @@ pub(crate) mod tests {
                 revenue_estimate: dec("2150000000"),
                 revenue_actual: dec("2210000000"),
                 verified: Some(true),
+                eps_surprise_pct: dec("5"),
                 ..Default::default()
             }]
         );
@@ -4200,8 +4198,8 @@ pub(crate) mod tests {
         };
         for (row, why) in [
             (
-                with("eps_surprise", json!("0.10")),
-                "eps_surprise is the kernel's",
+                with("revenue_actual_provider", json!("toy")),
+                "revenue_actual_provider is the kernel's",
             ),
             (with("item", json!("equity:TOY")), "item is the kernel's"),
             (

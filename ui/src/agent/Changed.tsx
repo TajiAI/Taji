@@ -46,7 +46,7 @@ function Held({ row, deskId }: { row: Request; deskId: string | null }) {
   const item = (one: Thing, n: number) => {
     const stays = one.state === "stays";
     const why = one.why && WHY[one.why];
-    const text = stays ? `${one.text}${undone ? " stays" : ""}${why ? `: ${why}` : ""}` : one.text;
+    const text = stays && why ? `${one.text}: ${why}` : one.text;
     const now = stays ? one.now && `Now ${one.now}` : one.state === "back" && !undone && "Taken back";
     const { desk, pane } = one;
     const words = (
@@ -74,7 +74,7 @@ function Held({ row, deskId }: { row: Request; deskId: string | null }) {
     ...row.stays.map(({ text }, n) => (
       <li key={`stays.${n}`}>
         <div className="cp-changed-row">
-          <span className="cp-changed-text">{undone ? `${text} stays` : text}</span>
+          <span className="cp-changed-text">{text}</span>
         </div>
       </li>
     )),
@@ -111,7 +111,7 @@ function Held({ row, deskId }: { row: Request; deskId: string | null }) {
       {open && folded.length > 0 && <ul className="cp-changed-rows">{folded}</ul>}
       {(open || undone) && kept.length > 0 && (
         <div className="cp-changed-stays">
-          {!undone && <p className="cp-changed-cap">Stays</p>}
+          <p className="cp-changed-cap">Stays</p>
           <ul className="cp-changed-rows">{kept}</ul>
         </div>
       )}

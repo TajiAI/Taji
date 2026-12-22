@@ -125,6 +125,8 @@ Frames import `packages/plugin/index.ts`. `packages/plugin/entries.test.ts` list
 | `useStage`, `STAGE_LOADING` | `() => "paper" \| "live" \| null`, the window's stage, `null` until `ui` answers; `STAGE_LOADING`, the sentence to show while it is `null` |
 | `usePaneShown`, `useOverlay` | `() => boolean`, false while a page hides the pane; `(close: () => void, on = true)` takes Esc for `close` |
 | `usePaneState`, `useScrollRegion` | `<T>(key: string, initial: T \| (() => T)) => [T, set]`, a `useState` whose JSON value the pane's next frame starts from; `(label?: string)`, the props of a focusable scroll region, whose offset a `label` keeps for the next frame. Outside a frame, `useState` and the kit's region |
+| `SourceMark`, `TAJI` | `({eid, product, item?, by, delay?, plain?}) => ReactElement \| null`: who served a pane's figures, `by` the providers its answers name and `TAJI` what the kernel worked out. In Taji's own panes a press lists who could answer; in a frame it is words alone |
+| `PaneSource`, `SourceRefused` | The pane's pin as a React context, `{deskId, paneId, product, provider, tell}`, `null` outside one; `({error}) => ReactElement \| null`, the line over a pane whose pinned provider refused, with the way back to Auto. Set by the window, `null` in a frame |
 | `useBars`, `useQuote`, `useRows`, `useChain`, `useBook`, `usePositions`, `useQuotes`, … | Taji's own data hooks, with `*Each` forms. In a frame each reads through the floor, so one whose product or path the manifest does not grant is refused |
 
 Three more entries are a frame's: `@taji/plugin/chart` (`Chart`, `treemap`, `stepped`, `Units`, `PlotTokens`: [Draw with `Chart`](#draw-with-chart); [a chart with no backend](pane.md#draw-a-chart-with-no-backend)), `@taji/plugin/kit` and `@taji/plugin/layer` (`defineLayer`, `columnsOf` and the layer contract's types: [a chart layer](layer.md)). `packages/plugin/entries.test.ts` holds the chart entry's names and that it reaches no window module.
@@ -170,7 +172,7 @@ A `Chart` states what it drew in `data-chart-shapes` as `{"rects", "labels"}`, w
 
 ### `panes`
 
-`Pane` is `{kind, label, Icon, Body, Preview?, size?, Tools?, link?, bare?, keep?}`.
+`Pane` is `{kind, label, Icon, Body, Preview?, size?, Tools?, link?, bare?, keep?, source?}`.
 
 | Field | Meaning |
 |---|---|
@@ -182,6 +184,7 @@ A `Chart` states what it drew in `data-chart-shapes` as `{"rects", "labels"}`, w
 | `link?` | `true`: the body follows `chart`, and the host's head leads with the link key |
 | `bare?` | `true`: the host draws no `.pane-body`, and on a phone no head |
 | `keep?` | `true`: the body stays mounted under a page, hidden and inert (`usePaneShown` false); any other renders nothing there |
+| `source?` | The one product the kind is about: the provider pinned to the pane answers the body's reads of it (`PaneSource`) |
 
 An installed pane's entry in the window is `kind`, `label`, `Icon` and `Body` (`ui/src/shell/installed.tsx`); the other fields apply to a compiled-in pane's.
 

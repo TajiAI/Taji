@@ -173,7 +173,8 @@ test("Undo posts the request once, takes no second press while it waits, then re
   expect(button.textContent).toBe("Redo");
   expect(at(".open")!.textContent).toBe("Took back 3");
   expect(at(".open")!.getAttribute("aria-expanded")).toBe("false");
-  expect(lines()).toEqual(["Level at 151.00 stays: changed since | Now 151.60 | Show", "Alert at 142.30 stays"]);
+  expect(mount.querySelector(".cp-changed-cap")!.textContent).toBe("Stays");
+  expect(lines()).toEqual(["Level at 151.00: changed since | Now 151.60 | Show", "Alert at 142.30"]);
   await press(at(".open")!);
   expect(lines().slice(0, 3)).toEqual(["Level at 138.50", "Chart to 5m", "View: Gap days"]);
 });
@@ -192,7 +193,7 @@ test("Redo posts the request with redo and the row reads as before Undo", async 
 test("a part ⌘Z brought back after Undo is Undo 1, in view among what stays", async () => {
   await draw({ ...TAKEN, undo: 1, redo: 2, changed: [TAKEN.changed[0]!, { ...TAKEN.changed[1]!, state: "ours" }, ...TAKEN.changed.slice(2)] });
   expect(at(".undo")!.textContent).toBe("Undo 1");
-  expect(lines()).toEqual(["Level at 138.50 | Show", "Level at 151.00 stays: changed since | Now 151.60 | Show", "Alert at 142.30 stays"]);
+  expect(lines()).toEqual(["Level at 138.50 | Show", "Level at 151.00: changed since | Now 151.60 | Show", "Alert at 142.30"]);
 });
 
 test("nothing left to take back: no button, and what the trader took back by hand says so", async () => {

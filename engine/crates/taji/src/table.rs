@@ -8,14 +8,14 @@
 //! [`crate::study::runs::Runs`] alone, as a study is, so a kept table
 //! recomputes and a rank study replays its spec as of past instants.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use taji_brokerage::read::Tried;
-use taji_brokerage::reference::{Line, Period, Stat};
+use taji_brokerage::reference::{Line, Period, Stat, TAJI};
 use taji_brokerage::{DataProduct, Get, InstrumentClass, ProviderId, Subject};
 use taji_chart_objects::DeskId;
 use taji_indicators::stream::Bar;
@@ -1495,10 +1495,10 @@ impl One<'_> {
                         provider: rec.provider.clone(),
                         at_utc: rec.at,
                     });
-                note_not_pit(
-                    not_pit,
-                    found.iter().filter_map(|cell| cell.provider.as_ref()),
-                );
+                if let Some(cell) = &found {
+                    let read = sources(self.fundamentals().unwrap_or_default());
+                    note_not_pit(not_pit, [&cell.provider], &read);
+                }
                 self.missing(found, DataProduct::Fundamentals, &c.line)
             }
             Column::Plot(c) => {
@@ -1593,6 +1593,7 @@ impl One<'_> {
         names.sort_unstable();
         names.dedup();
         let mut rows = self.rows(product, g, &names)?;
+        let read = sources(&rows);
         if let Some(line) = &c.line {
             rows.retain(|rec| rec.text("line") == Some(line.as_str()));
         }
@@ -1604,7 +1605,7 @@ impl One<'_> {
         };
         let last = rows.split_off(rows.len().saturating_sub(c.last));
         if product == DataProduct::Fundamentals {
-            note_not_pit(not_pit, last.iter().filter_map(|rec| rec.provider.as_ref()));
+            note_not_pit(not_pit, last.iter().map(|rec| &rec.provider), &read);
         }
         let passing = events::passing(last, &c.filter, |rec, name| {
             rec.cells.get(name).cloned().flatten()
@@ -1657,11 +1658,28 @@ impl One<'_> {
     }
 }
 
-/// Each of `providers` other than EDGAR, added once to `not_pit`.
-fn note_not_pit<'a>(not_pit: &mut Vec<String>, providers: impl Iterator<Item = &'a String>) {
-    for provider in providers {
-        if provider != POINT_IN_TIME && !not_pit.contains(provider) {
+/// Every provider named on `rows`.
+fn sources(rows: &[Rec]) -> BTreeSet<String> {
+    rows.iter().filter_map(|rec| rec.provider.clone()).collect()
+}
+
+/// Each provider of the figures `used` other than EDGAR, added once to
+/// `not_pit`: for one Taji worked out, every provider of the rows it `read`.
+fn note_not_pit<'a>(
+    not_pit: &mut Vec<String>,
+    used: impl IntoIterator<Item = &'a Option<String>>,
+    read: &BTreeSet<String>,
+) {
+    let mut add = |provider: &String| {
+        if provider != POINT_IN_TIME && provider != TAJI && !not_pit.contains(provider) {
             not_pit.push(provider.clone());
+        }
+    };
+    for provider in used.into_iter().flatten() {
+        if provider == TAJI {
+            read.iter().for_each(&mut add);
+        } else {
+            add(provider);
         }
     }
 }

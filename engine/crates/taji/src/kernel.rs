@@ -1735,6 +1735,8 @@ struct WatchFeed {
     spot: Option<rust_decimal::Decimal>,
     /// The newest trade time `spot` took ([`crate::watches::latest_spot`]).
     spot_at: i64,
+    /// The day's volume the newest quote states.
+    volume: Option<rust_decimal::Decimal>,
     /// `None` until first asked.
     asked: Option<Instant>,
     /// A watchlist row's previous close, volume and session close
@@ -1822,15 +1824,23 @@ impl DailyPass {
 }
 
 impl WatchFeed {
-    /// Takes the newest spot the upstream sent; a lapse drops the hold.
+    /// Takes the newest spot and day's volume the upstream sent; a lapse drops
+    /// the hold.
     fn drain(&mut self) {
-        if let Ok(ticks) = &mut self.held {
-            match crate::watches::latest_spot(ticks, &mut self.spot_at) {
-                Ok(Some(spot)) => self.spot = Some(spot),
-                Ok(None) => {}
+        let Ok(ticks) = &mut self.held else {
+            return;
+        };
+        let (mut last, mut mid) = (None, None);
+        for update in ticks.drain() {
+            if let taji_brokerage::Update::Quote(quote) = &update {
+                self.volume = quote.volume;
+            }
+            match crate::watches::take_spot(&update, &mut self.spot_at, &mut last, &mut mid) {
+                Ok(spot) => self.spot = spot.or(self.spot),
                 Err(why) => {
                     self.held = Err(why);
                     self.asked = Some(Instant::now());
+                    return;
                 }
             }
         }
@@ -1845,6 +1855,7 @@ impl WatchFeed {
             last: self.spot,
             last_at: (self.spot_at != i64::MIN).then_some(self.spot_at / 1_000_000_000),
             prev_close: self.daily.prev_close,
+            stated_volume: self.volume,
             volume: self.daily.volume,
             session_close: self.daily.session_close,
             extended_from: self.daily.extended_from,
@@ -3317,6 +3328,7 @@ impl App {
                 held: Err(String::new()),
                 spot: None,
                 spot_at: i64::MIN,
+                volume: None,
                 asked: None,
                 daily: crate::watchlist::Daily::default(),
                 windows: HashMap::new(),
@@ -13630,12 +13642,14 @@ mod watch_feed_tests {
             held: Ok(ticks),
             spot: None,
             spot_at: i64::MIN,
+            volume: None,
             asked: Some(Instant::now()),
             daily: crate::watchlist::Daily::default(),
             windows: HashMap::new(),
         };
         tx.send(TickEvent::Quote(QuoteTick {
             volume: None,
+            day: None,
             symbol: "AAPL".into(),
             class: taji_brokerage::InstrumentClass::Equity,
             provider: taji_alpaca::provider(),
@@ -13656,6 +13670,48 @@ mod watch_feed_tests {
             serde_json::json!(crate::watchlist::figures(&feed.quote()))["last"],
             serde_json::json!("0.15")
         );
+    }
+
+    /// The newest quote's volume is the row's, and a quote that states none
+    /// leaves it to Taji's bars.
+    #[test]
+    fn a_watchlist_volume_is_the_newest_quotes() {
+        let (tx, ticks) = taji_trading::hub::Feed::fed(
+            DataProduct::Quotes,
+            &crate::it("equity:AAPL"),
+            taji_brokerage::EquitySession::H24,
+            taji_alpaca::provider(),
+        );
+        let mut feed = WatchFeed {
+            held: Ok(ticks),
+            spot: None,
+            spot_at: i64::MIN,
+            volume: None,
+            asked: Some(Instant::now()),
+            daily: crate::watchlist::Daily::default(),
+            windows: HashMap::new(),
+        };
+        for volume in [Some(rust_decimal::Decimal::from(1_000)), None] {
+            tx.send(TickEvent::Quote(QuoteTick {
+                volume,
+                day: None,
+                symbol: "AAPL".into(),
+                class: taji_brokerage::InstrumentClass::Equity,
+                provider: taji_alpaca::provider(),
+                bid_price: Some(rust_decimal::Decimal::ONE),
+                ask_price: Some(rust_decimal::Decimal::TWO),
+                bid_size: None,
+                ask_size: None,
+                ts_event: None,
+                ts_init: 0,
+                delayed: Some(false),
+                halted: None,
+                session: None,
+            }))
+            .expect("held");
+            feed.drain();
+            assert_eq!(feed.quote().stated_volume, volume);
+        }
     }
 }
 

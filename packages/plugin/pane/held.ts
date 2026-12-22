@@ -92,6 +92,8 @@ type Kit = [
   Is<typeof R.providerName, typeof D.providerName>,
   Is<typeof R.INDICATIVE, typeof D.INDICATIVE>,
   Is<typeof R.DelayedChip, typeof D.DelayedChip>,
+  Is<typeof R.TAJI, typeof D.TAJI>,
+  Is<typeof R.SourceMark, typeof D.SourceMark>,
 ];
 
 type Chart = [

@@ -2681,6 +2681,41 @@
             ],
             "type": "string"
           },
+          "day": {
+            "default": null,
+            "description": "The day's figures the vendor states beside it; null where it states none.",
+            "properties": {
+              "change": {
+                "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                "type": [
+                  "string",
+                  "number",
+                  "null"
+                ]
+              },
+              "change_pct": {
+                "description": "`change` in percent of `prev_close`.",
+                "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                "type": [
+                  "string",
+                  "number",
+                  "null"
+                ]
+              },
+              "prev_close": {
+                "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                "type": [
+                  "string",
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "delayed": {
             "description": "Whether the vendor says the tick is delayed; null where it does not say.",
             "type": [

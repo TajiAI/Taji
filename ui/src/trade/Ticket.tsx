@@ -753,7 +753,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
   };
 
   // The mark follows the symbol in the head (on the phone, beside the sheet's title), its tip reached there.
-  const source = <SourceMark eid="tk.source" product="quotes" item={draft.symbol} by={[]} delay={quote.delayed ? (quote.delay ?? { provider: null, delay_s: null }) : null} />;
+  const source = <SourceMark eid="tk.source" product="quotes" item={draft.symbol} by={[quote.provider]} delay={quote.delayed ? (quote.delay ?? { provider: null, delay_s: null }) : null} />;
   const body = (
     <>
       {!sheet && <div className="tk-head" data-eid="tk.head" data-drag={inPane ? undefined : ""}>

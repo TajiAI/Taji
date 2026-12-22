@@ -503,6 +503,7 @@ mod tests {
         hub.answer_quotes(
             Some(QuoteTick {
                 volume: None,
+                day: None,
                 symbol: "AAPL".into(),
                 class: InstrumentClass::Equity,
                 provider: quoter,

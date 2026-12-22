@@ -19608,6 +19608,7 @@ mod tests {
     fn option_quote(bid: Option<i64>, ask: Option<i64>) -> taji_brokerage::QuoteTick {
         taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: HELD_OPTION.into(),
             class: InstrumentClass::Option,
             provider: taji_alpaca::provider(),
@@ -35535,6 +35536,7 @@ mod tests {
         let ns = |s: Option<i64>| s.map(|s| s * 1_000_000_000);
         let quote = book.map(|(bid, ask, at)| taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: String::new(),
             class: InstrumentClass::Equity,
             provider,
@@ -37395,6 +37397,7 @@ mod tests {
         let now = i64::try_from(taji_types::clock::now().as_nanosecond()).expect("ns in i64");
         let row = taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: key.0.key(),
             class: InstrumentClass::Option,
             provider: taji_alpaca::provider(),

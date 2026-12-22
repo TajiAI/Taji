@@ -78,7 +78,7 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - equity bars: vwap, trade_count
 - equity corporate_actions: announce_date, ex_date, record_date, pay_date, effective_date, amount, currency, ratio_from, ratio_to
 - equity details: name, kind, exchange, currency, country, industry, description, headquarters, employees, homepage, cik, figi, logo_url, list_date, tradable, market_cap, shares_outstanding
-- equity earnings: report_date, timing, fiscal_year, fiscal_period, eps_estimate, eps_actual, revenue_estimate, revenue_actual, verified
+- equity earnings: report_date, timing, fiscal_year, fiscal_period, eps_estimate, eps_actual, eps_surprise, eps_surprise_pct, revenue_estimate, revenue_actual, revenue_surprise, revenue_surprise_pct, verified
 - equity fundamentals: period_end_date, fiscal_year, fiscal_quarter, value
 - equity imbalance: indicative_price, paired_qty, imbalance_qty, auction
 - equity instrument: class, kind, exchange, currency, tradable, listed_date, delisted_date
@@ -91,7 +91,7 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - equity trades: size, conditions, delayed, last_eligible, off_exchange
 - index details: name, kind, tradable
 - index instrument: class, kind, tradable
-- index quotes: last, delayed
+- index quotes: last, delayed, prev_close, change, change_pct
 - index screener: name, last, change, change_pct
 - index search: provider, name, class, kind, active
 - future bars: trade_count
@@ -108,16 +108,16 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - option details: kind, exchange, expiry_date, underlying, strike, right
 - option instrument: class, kind, exchange, multiplier, expiry_date, underlying, strike, right, style
 - option option_flow: size, bid, ask, multiplier, conditions
-- option quotes: bid, ask, bid_size, ask_size, delayed, last
+- option quotes: bid, ask, bid_size, ask_size, delayed, last, prev_close, change, change_pct
 - option search: provider, class, kind, exchange, underlying, expiry_date
 - option statistics: open_interest
 - option trades: size, conditions, delayed
 - crypto bars: vwap, trade_count
 - crypto details: name, kind, tradable
 - crypto instrument: class, kind, tradable
-- crypto quotes: bid, ask, bid_size, ask_size, delayed, last
+- crypto quotes: bid, ask, bid_size, ask_size, delayed, last, prev_close, change, change_pct
 - crypto screener: last, change, change_pct, volume
 - crypto search: provider, name, class, kind, active
 - crypto trades: size, conditions, delayed
 - forex bars: vwap, trade_count
-- forex quotes: bid, ask, bid_size, ask_size, delayed, last
+- forex quotes: bid, ask, bid_size, ask_size, delayed, last, prev_close, change, change_pct

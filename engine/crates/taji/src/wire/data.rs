@@ -1253,11 +1253,6 @@ impl Days {
         self.0.remove(item);
     }
 
-    /// The previous close of `item`'s held day, nothing read.
-    pub(super) fn prev_close(&self, item: &Subject) -> Option<rust_decimal::Decimal> {
-        self.0.get(item)?.0.prev_close
-    }
-
     /// The earliest UTC second a held day is read again.
     pub(super) fn due(&self) -> Option<i64> {
         self.0.values().filter_map(|(_, next, _)| *next).min()

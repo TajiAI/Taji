@@ -84,3 +84,5 @@ export function compactNumber(n: number | null): string | null;
 export function providerName(row: string): string;
 export const INDICATIVE: string;
 export function DelayedChip(p: { eid: string; delay?: { provider: string | null; delay_s: number | null }; short?: boolean }): ReactElement;
+export const TAJI: "taji";
+export function SourceMark(p: { eid: string; product: string; item?: string | null; by: readonly (string | null | undefined)[]; delay?: { provider: string | null; delay_s: number | null } | null; plain?: true }): ReactElement | null;

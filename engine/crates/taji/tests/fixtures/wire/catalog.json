@@ -54274,6 +54274,12 @@
           "nullable": true,
           "type": "Timestamp(µs, \"UTC\")",
           "watch": true
+        },
+        {
+          "name": "computed",
+          "nullable": false,
+          "type": "List(Utf8)",
+          "watch": false
         }
       ],
       "id": "quotes",

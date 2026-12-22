@@ -2096,6 +2096,7 @@ mod tests {
     fn a_quotes_span_at_a_past_instant_cuts_a_quote_received_after_it() {
         let quote = |recv: i64| taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: "X".into(),
             class: InstrumentClass::Equity,
             provider: taji_alpaca::provider(),

@@ -1172,7 +1172,7 @@ async fn a_future_opens_on_tradestation_alone() {
 
 /// A live upstream opens in this order: Databento on a plan, Robinhood,
 /// TradeStation, Alpaca on `atp`, and Alpaca on any other tier never; the
-/// class's `link.prefer.data` beats all but Databento.
+/// class's `link.prefer.data` beats them all.
 #[tokio::test]
 async fn a_live_upstream_opens_in_the_ruled_order() {
     let dir = tempfile::tempdir().expect("a state dir");
@@ -1201,8 +1201,9 @@ async fn a_live_upstream_opens_in_the_ruled_order() {
         .expect("prefer");
     };
 
-    prefer(taji_tradestation::provider());
     assert_eq!(opened("AAA"), Some(taji_databento::provider()));
+    prefer(taji_tradestation::provider());
+    assert_eq!(opened("AAB"), Some(taji_tradestation::provider()));
     std::fs::remove_file(dir.path().join(PREFER_FILE)).expect("unpreferred");
     databento_plan(&hub, Access::History);
     assert_eq!(
@@ -1594,6 +1595,7 @@ async fn a_basic_alpaca_alone_rests_a_sim_limit_on_its_late_quotes() {
         let at = open + jiff::SignedDuration::from_secs(secs);
         tx.send(TickEvent::Quote(taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: SYMBOL.into(),
             class: InstrumentClass::Equity,
             provider: taji_alpaca::provider(),
@@ -9995,6 +9997,7 @@ fn robinhood_quotes_an_index_and_a_stock() {
 fn a_quote_tick_is_a_sim_quote() {
     let tick = |bid, ask, ts_event: Option<i64>| taji_brokerage::QuoteTick {
         volume: None,
+        day: None,
         symbol: "AMD".into(),
         class: InstrumentClass::Equity,
         provider: taji_alpaca::provider(),
@@ -10211,6 +10214,7 @@ async fn a_sim_crypto_market_fills_off_the_coins_own_quote() {
     let at = open + jiff::SignedDuration::from_secs(1);
     tx.send(TickEvent::Quote(taji_brokerage::QuoteTick {
         volume: None,
+        day: None,
         symbol: COIN.into(),
         class: InstrumentClass::Crypto,
         provider: taji_alpaca::provider(),
@@ -10291,6 +10295,7 @@ async fn a_coin_bought_at_market_fills_off_the_keyless_quotes_alone() {
     let tx = opened(&slot).await;
     tx.send(TickEvent::Quote(taji_brokerage::QuoteTick {
         volume: None,
+        day: None,
         symbol: COIN.into(),
         class: InstrumentClass::Crypto,
         provider: taji_yahoo::provider(),
@@ -10369,6 +10374,7 @@ async fn a_sim_equity_limit_fills_off_a_live_quote() {
         let at = open + jiff::SignedDuration::from_secs(secs);
         tx.send(TickEvent::Quote(taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: "SPY".into(),
             class: InstrumentClass::Equity,
             provider: taji_alpaca::provider(),
@@ -10510,6 +10516,7 @@ fn sided_at(secs: i64) -> i64 {
 async fn sided_quote(hub: &Hub, senders: &ProductSenders, secs: i64, [bid, ask]: [i64; 2]) {
     let quote = taji_brokerage::QuoteTick {
         volume: None,
+        day: None,
         symbol: "SPY".into(),
         class: InstrumentClass::Equity,
         provider: taji_tradestation::provider(),
@@ -21214,8 +21221,14 @@ fn a_data_preference_names_a_provider() {
             json!({"data": {"equity": equity}}).to_string(),
         )
         .expect("prefer");
-        assert_eq!(preferred(dir.path(), InstrumentClass::Equity), listed);
-        assert_eq!(preferred(dir.path(), InstrumentClass::Index), vec![]);
+        assert_eq!(
+            preferred(dir.path(), DataProduct::Bars, InstrumentClass::Equity),
+            listed
+        );
+        assert_eq!(
+            preferred(dir.path(), DataProduct::Bars, InstrumentClass::Index),
+            vec![]
+        );
     }
 }
 

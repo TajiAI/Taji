@@ -18,6 +18,8 @@ export type DayQuote = {
   session_change: string | null;
   session_change_pct: string | null;
   next: { session: string; at: number } | null;
+  /** Who serves it, live or late, where the kernel says. */
+  provider?: string;
   delayed?: true;
   /** With `delayed`: who and how late. */
   delay?: Delay;

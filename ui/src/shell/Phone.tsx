@@ -65,7 +65,7 @@ export const holdsScreen = (deskShown: boolean, node: LayoutNode | undefined, fr
 /** The front chart's symbol. */
 const useSymbol = (chart: string | null) => useNode<{ symbol?: string | null }>(chart && `${chart}/view`).data?.symbol ?? null;
 
-/** The symbol's price beside its day's change (`priceOf`), and whose it is and how late where the kernel says it is delayed; while the link is
+/** The symbol's price beside its day's change (`priceOf`), whose it is, and how late where the kernel says it is delayed; while the link is
  *  down, the figures stale or its feed lapsed, the last and the time it was seen. */
 function Last({ symbol }: { symbol: string | null }) {
   const day = useDayQuote(symbol);
@@ -78,7 +78,7 @@ function Last({ symbol }: { symbol: string | null }) {
     <span className="cf-px num">
       <span>{old ? day.last : priceOf(day)}</span>
       {old ? at && <span className="cf-age">as of {at}</span> : day.change_pct !== null && <span data-sign={day.change_pct.startsWith("-") ? "down" : "up"}>{percent(Number(day.change_pct))}</span>}
-      <SourceMark eid="ph.header.source" product="quotes" item={symbol} by={[]} delay={day.delayed ? (day.delay ?? { provider: null, delay_s: null }) : null} />
+      <SourceMark plain eid="ph.header.source" product="quotes" item={symbol} by={[day.provider]} delay={day.delayed ? (day.delay ?? { provider: null, delay_s: null }) : null} />
     </span>
   );
 }

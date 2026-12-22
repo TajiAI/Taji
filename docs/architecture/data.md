@@ -45,14 +45,14 @@ A pin (`Policy::provider`) restricts the read to that one provider. It fails `no
 | Live `24h` equity bars | A live feed before a delayed one, and overnight, one that is live overnight |
 | Hotlist rank | For a hotlist ask, the provider's own rank of it |
 | `Policy::prefer` | The provider the read prefers |
+| `link.prefer` | Your own list for the product (`products`), then your list for the class (`data`), each in its order |
 | `Ties::live_first`, streams only | The providers Taji's `Ties` (`engine/crates/taji-open/ties/src/lib.rs`) streams first |
-| `link.prefer.data` | Your own list for the class, in its order |
 | `Ties` names it | A provider Taji's build names, before one it does not |
 | Rank | Your access tier, then `Ties`' order; for streams, a whole pushed tape, then a sampled one (`Facts::sampled`), then a polled one |
 
-An unpinned crypto `trades` history read then keeps the order its pair's live trades stream in, after `Policy::prefer`, so history and live name one venue, each venue being its own tape; a provider that does not stream them comes last. An equity print is the one consolidated tape whichever provider serves it, so its history keeps its own order.
+An unpinned crypto `trades` history read then keeps the order its pair's live trades stream in, after `Policy::prefer` and your list, so history and live name one venue, each venue being its own tape; a provider that does not stream them comes last. An equity print is the one consolidated tape whichever provider serves it, so its history keeps its own order.
 
-The window and your agent read at the current instant. A chart's first load names the provider the class streams on, so history and live are one vendor's prints, unless your `link.prefer.data` names one (`first_named` in `engine/crates/taji/src/data/mod.rs`).
+The window and your agent read at the current instant. A chart's first load names the provider the class streams on, so history and live are one vendor's prints, unless your list for bars or for the class names one (`first_named` in `engine/crates/taji/src/data/mod.rs`).
 
 ## Why does one answer carry one basis?
 

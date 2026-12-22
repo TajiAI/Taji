@@ -331,6 +331,7 @@ fn the_watchlist_reads_its_rows() {
             "ext_change_pct",
             "source",
             "refused",
+            "computed",
             "added",
             "added_refused",
         ])

@@ -259,7 +259,7 @@ export default function Volume({ underlying: item, onUnderlying }: { underlying:
           <Maximize2 size={16} strokeWidth={1.75} />
         </button>
       </div>
-      <Said answer={answer} error={error} />
+      <Said item={item} answer={answer} error={error} />
       {answer && !error && (series.length === 0 ? (
         <p className="ox-said">No volume for {underlying} today</p>
       ) : view === "heatmap" ? (

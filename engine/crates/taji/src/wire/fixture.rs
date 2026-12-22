@@ -1653,6 +1653,7 @@ fn watchlist(id: taji_types::DeskId) -> Value {
                 last: Some(d(231.5)),
                 last_at: Some(1_800_000_001),
                 prev_close: Some(d(228.25)),
+                stated_volume: None,
                 volume: Some(d(41_250_118.0)),
                 session_close: Some(d(230.75)),
                 extended_from: Some(1_800_000_000),
@@ -1859,6 +1860,7 @@ fn read_examples() -> Vec<(&'static str, &'static str, Value)> {
     };
     let quote = |symbol: &str, provider, last: i64, ts_init: i64| QuoteTick {
         volume: None,
+        day: None,
         symbol: symbol.into(),
         class: Equity,
         provider,

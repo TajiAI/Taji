@@ -6994,6 +6994,7 @@ mod tests {
     fn spy_quote(bid: i64, ask: i64, at: i64) -> crate::hub::TickEvent {
         crate::hub::TickEvent::Quote(taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: "SPY".into(),
             class: InstrumentClass::Equity,
             provider: taji_alpaca::provider(),
@@ -8143,6 +8144,7 @@ mod tests {
         let now = i64::try_from(taji_types::clock::now().as_nanosecond()).expect("ns in i64");
         let quote = taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: contract.into(),
             class: InstrumentClass::Option,
             provider: taji_alpaca::provider(),
@@ -12590,6 +12592,7 @@ mod tests {
     fn spx_quote(bid: i64, ask: i64, at: i64) -> crate::hub::TickEvent {
         crate::hub::TickEvent::Quote(taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: "SPX".into(),
             class: taji_brokerage::InstrumentClass::Index,
             provider: taji_tradestation::provider(),
@@ -13027,6 +13030,7 @@ mod tests {
     ) -> crate::hub::TickEvent {
         crate::hub::TickEvent::Quote(taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: symbol.into(),
             class,
             provider: taji_tradestation::provider(),

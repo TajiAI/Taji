@@ -68,7 +68,7 @@ export function Sourced({ deskId, paneId, source, provider, children }: { deskId
 }
 
 /** The provider a pane's row pins; null on Auto. */
-export const pinOf = (row: object | undefined): string | null => (row as { provider?: string | null } | undefined)?.provider ?? null;
+export const pinOf = (row: { provider?: string | null } | undefined): string | null => row?.provider ?? null;
 
 type DeskPane = PaneProps & { deskId: string };
 

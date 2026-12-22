@@ -170,7 +170,7 @@ test("a cell takes focus and carries who served it, when it was known and how th
   first!.focus();
   expect(document.activeElement).toBe(first!);
   expect(first!.getAttribute("data-tip")).toBe(["From yahoo", `Known at ${asOf(NOW - 60)}`, "bars' last close knowable by computed_utc."].join("\n"));
-  expect(second!.getAttribute("data-tip")?.split("\n")[0]).toBe("Computed by Taji");
+  expect(second!.getAttribute("data-tip")?.split("\n")[0]).toBe("Worked out by Taji");
 });
 
 test("a row's Ask mentions the row under its pane's path with its cells and stamps as text, and sets no symbol", async () => {
@@ -188,7 +188,7 @@ test("a row's Ask mentions the row under its pane's path with its cells and stam
   expect(name).toBe("ZLM · table row");
   expect(JSON.parse(text)).toEqual({
     symbol: "equity:ZLM",
-    cells: [{ column: "Last", value: "9.50", stamps: ["Computed by Taji", `Known at ${asOfIn("America/New_York")(NOW - 120)}`, "bars' last close knowable by computed_utc."] }],
+    cells: [{ column: "Last", value: "9.50", stamps: ["Worked out by Taji", `Known at ${asOfIn("America/New_York")(NOW - 120)}`, "bars' last close knowable by computed_utc."] }],
   });
   expect(posts).toEqual([]);
 });

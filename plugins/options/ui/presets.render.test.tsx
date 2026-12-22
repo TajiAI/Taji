@@ -39,6 +39,6 @@ test("the presets name the provider of the live chain they are laid on; delayed,
         />
       </QueryClientProvider>,
     );
-  expect(drawn("opra")).toContain('data-eid="options.builder.source">one</span>');
+  expect(drawn("opra")).toMatch(/data-eid="options\.builder\.source"[^>]*>one<\/span>/);
   expect(drawn("delayed")).toContain('data-tip="Delayed data from one"');
 });

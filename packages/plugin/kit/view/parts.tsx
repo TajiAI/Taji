@@ -319,8 +319,8 @@ function streamed(quote: ReturnType<typeof useQuotes>[number], column: string) {
   const value = (quote as Row | undefined)?.[column] ?? null;
   const delay = quote?.delayed ? (quote.delay ?? { provider: null, delay_s: null }) : null;
   const at = quote?.as_of ?? null;
-  // A quote names its provider only where it is late.
-  const by = delay?.provider ? providerName(delay.provider) : at === null ? null : "Quote";
+  const who = delay?.provider ?? quote?.provider;
+  const by = who ? providerName(who) : at === null ? null : "Quote";
   const lapsed = quote?.lapsed ?? null;
   return { value, error: value === null && quote?.refused ? new Error(quote.refused) : null, pending: !quote, whose: { by, at, delay, lapsed, streamed: true } as Whose, lapsed, unit: undefined, held: false, day: column === "last" ? quote : undefined };
 }

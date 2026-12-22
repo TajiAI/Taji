@@ -53,7 +53,7 @@ pub struct Approval {
     id: Uuid,
     /// The held verb's target.
     route: String,
-    /// What the verb is sent with, any verb's body: a `link` verb's only its `venue`, `provider`, `env`, `live`, `hours` and `approved`, `link/prefer`'s its `kind`, `class` and `value`, `link/account/alias`'s its `id` and `alias`, a strategy's `arm` its `digest` and its `resume` `{}`, every other field being sent on approval but never read back.
+    /// What the verb is sent with, any verb's body: a `link` verb's only its `venue`, `provider`, `env`, `live`, `hours` and `approved`, `link/prefer`'s its `kind`, `class`, `product` and `value`, `link/account/alias`'s its `id` and `alias`, a strategy's `arm` its `digest` and its `resume` `{}`, every other field being sent on approval but never read back.
     body: Value,
     #[serde(skip)]
     sent: Value,
@@ -553,7 +553,7 @@ const SHOWN: &[&str] = &["venue", "provider", "env", "live", "hours", "approved"
 /// fields are a plugin's to name, so these two acts' fields are named per route.
 fn shown_fields(route: &str) -> &'static [&'static str] {
     match route {
-        "link/prefer" => &["kind", "class", "value"],
+        "link/prefer" => &["kind", "class", "product", "value"],
         "link/account/alias" => &["id", "alias"],
         _ => SHOWN,
     }
@@ -764,8 +764,8 @@ mod tests {
     }
 
     /// Each of the five link acts the agent parks is read by its route and
-    /// the fields that name what it does: a preference's kind, class and
-    /// value, an alias's account and new name; the others carry none.
+    /// the fields that name what it does: a preference's kind, class or
+    /// product, and value, an alias's account and new name; the others carry none.
     #[test]
     fn a_parked_prefer_alias_lock_cancel_and_redetect_show_what_they_do() {
         let approvals = Approvals::new(Stamper::booted());
@@ -775,6 +775,11 @@ mod tests {
                 "link/prefer",
                 json!({ "kind": "orders", "class": "equity", "value": "acme_paper_1234" }),
                 json!({ "kind": "orders", "class": "equity", "value": "acme_paper_1234" }),
+            ),
+            (
+                "link/prefer",
+                json!({ "kind": "data", "product": "news", "value": ["edgar"] }),
+                json!({ "kind": "data", "product": "news", "value": ["edgar"] }),
             ),
             (
                 "link/account/alias",

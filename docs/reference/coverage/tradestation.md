@@ -177,21 +177,21 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - equity depth: side, price, size, count
 - equity details: name, kind, exchange, currency, country, price_decimals, high_52w, low_52w, high_52w_date, low_52w_date
 - equity instrument: class, kind, exchange, currency, tick_size, multiplier, quantity_step, min_quantity
-- equity quotes: bid, ask, bid_size, ask_size, delayed, halted, last
+- equity quotes: bid, ask, bid_size, ask_size, delayed, halted, last, prev_close
 - equity search: provider, name, class, exchange
 - equity statistics: high_52w, low_52w
 - equity trades: size
 - index bars: trade_count, up_volume, down_volume
 - index details: name, kind, exchange, currency, country, price_decimals, high_52w, low_52w, high_52w_date, low_52w_date
 - index instrument: class, kind, exchange, currency, tick_size, multiplier
-- index quotes: bid, ask, bid_size, ask_size, delayed, halted, last
+- index quotes: bid, ask, bid_size, ask_size, delayed, halted, last, prev_close, change
 - index search: provider, name, class, kind, exchange
 - index statistics: high_52w, low_52w
 - future bars: trade_count, up_volume, down_volume
 - future depth: side, price, size, count
 - future details: name, kind, exchange, currency, country, price_decimals, price_fraction, expiry_date, underlying, high_52w, low_52w, high_52w_date, low_52w_date
 - future instrument: class, kind, exchange, currency, tick_size, multiplier, quantity_step, min_quantity, expiry_date, underlying
-- future quotes: bid, ask, bid_size, ask_size, delayed, halted, last
+- future quotes: bid, ask, bid_size, ask_size, delayed, halted, last, prev_close, change
 - future search: provider, class, kind
 - future statistics: high_52w, low_52w, open_interest
 - future trades: size
@@ -200,16 +200,16 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - option depth: side, price, size, count
 - option details: kind, exchange, currency, price_decimals, expiry_date, underlying, strike, right
 - option instrument: class, kind, exchange, currency, tick_size, multiplier, quantity_step, min_quantity, expiry_date, underlying, strike, right
-- option quotes: bid, ask, bid_size, ask_size, delayed, halted, last
+- option quotes: bid, ask, bid_size, ask_size, delayed, halted, last, prev_close, change
 - crypto bars: trade_count, up_volume, down_volume
 - crypto details: kind, exchange, currency, price_decimals
 - crypto instrument: class, kind, exchange, currency, tick_size
-- crypto quotes: delayed, last
+- crypto quotes: delayed, last, prev_close, change
 - crypto search: provider, class, kind
 - future_option bars: trade_count, up_volume, down_volume
 - future_option chains: multiplier
 - future_option details: kind, underlying
 - future_option instrument: class, kind, tick_size, multiplier, underlying
-- future_option quotes: bid, ask, bid_size, ask_size, delayed, halted, last
+- future_option quotes: bid, ask, bid_size, ask_size, delayed, halted, last, prev_close, change
 - future_option search: provider, class, kind, expiry_date
 - forex bars: trade_count, up_volume, down_volume

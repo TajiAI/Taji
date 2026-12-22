@@ -201,7 +201,7 @@ fn an_earnings_read_and_its_rows_validate() {
     let reported = json!({ "symbol": "TOY", "ts_utc": 1_706_140_800, "report_date": "2024-01-25",
         "knowable_utc": 1_706_216_700, "timing": "amc", "fiscal_year": 2023, "fiscal_period": "Q4",
         "eps_estimate": "2.00", "eps_actual": "2.10", "revenue_estimate": "2150000000",
-        "revenue_actual": "2210000000", "verified": true });
+        "revenue_actual": "2210000000", "verified": true, "eps_surprise_pct": "5" });
     let scheduled = json!({ "symbol": "TOY", "ts_utc": 1_714_003_200, "report_date": "2024-04-25",
         "knowable_utc": 1_706_216_700, "eps_actual": null });
     let row = of("EarningsRow");
@@ -221,7 +221,7 @@ fn an_earnings_read_and_its_rows_validate() {
         one
     };
     for (bad, why) in [
-        (with("eps_surprise", json!("0.10")), "a kernel column"),
+        (with("provider", json!("toy")), "a kernel column"),
         (with("eps_actual", json!(2.1)), "a decimal as a JSON number"),
         (without("ts_utc"), "no ts_utc"),
         (without("report_date"), "no report_date"),

@@ -312,6 +312,7 @@ mod tests {
     fn quote_at(ts_init: i64, bid: i64, provider: ProviderId) -> QuoteTick {
         QuoteTick {
             volume: None,
+            day: None,
             symbol: "SPY".into(),
             class: InstrumentClass::Equity,
             provider,

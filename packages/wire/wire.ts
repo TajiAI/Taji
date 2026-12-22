@@ -1444,7 +1444,7 @@ export interface components {
             act: string;
             /** The chat that parked it, else `null`; `null` for a pane's. */
             agent: (components["schemas"]["ChatRef"] | null);
-            /** What the verb is sent with, any verb's body: a `link` verb's only its `venue`, `provider`, `env`, `live`, `hours` and `approved`, `link/prefer`'s its `kind`, `class` and `value`, `link/account/alias`'s its `id` and `alias`, a strategy's `arm` its `digest` and its `resume` `{}`, every other field being sent on approval but never read back. */
+            /** What the verb is sent with, any verb's body: a `link` verb's only its `venue`, `provider`, `env`, `live`, `hours` and `approved`, `link/prefer`'s its `kind`, `class`, `product` and `value`, `link/account/alias`'s its `id` and `alias`, a strategy's `arm` its `digest` and its `resume` `{}`, every other field being sent on approval but never read back. */
             body: unknown;
             /** The scope that approved or declined it. */
             by: (components["schemas"]["Scope"] | null);
@@ -1531,6 +1531,8 @@ export interface components {
             pane_id: number;
             /** Held to its kind's schema; `null` none. */
             props: unknown;
+            /** The provider it is pinned to, as a pane's `provider`; absent with none. */
+            provider?: (string | null);
             /** The fault's or the wait's words, as a pane's `sentence`; `null` while `live` and as `state` is. */
             sentence: (string | null);
             /** For a `taji.table` or `taji.card` over a written plugin's product, as a pane's `state` says it (`live`, `fault`, `checking`, `waiting`, `stale`; `ready` for a disabled plugin's); `null` for any other, and where the tree embeds the layout (`GET /`). */
@@ -1571,6 +1573,8 @@ export interface components {
             paneId: number;
             /** The pane's props, as its kind defines them; absent for a kind with none. */
             props?: unknown;
+            /** The provider the pane is pinned to, on any kind (`chart/<pane>/set_provider`), by its wire word, linked still or not: the window's reads for the pane name it; absent with none. */
+            provider?: (string | null);
             /** The `GET` routes the pane draws, as its plugin's `[[ui.panes]]` names them, `[]` for a core pane or a kind no plugin declares; absent where the tree embeds the layout (`GET /`), which holds no plugin. */
             reads?: (string[] | null);
             /** That item's sentence, `Needs order book on equities: link Schwab`; a written plugin's pane's the fault's or the wait's words (`mine@3 threw at main.py:12: ZeroDivisionError: division by zero`), `null` while `live`; `null` as `state` is. */
@@ -9472,11 +9476,11 @@ export interface components {
         };
         /** The image types both agents read. */
         PictureType: ("image/png" | "image/jpeg" | "image/gif" | "image/webp");
-        /** A chart pane's bars pinned to one provider, kept with the pane's view (`view`'s `pin`); the pane loads again on it. */
+        /** A pane of any kind, or an answer, pinned to one provider, which `desk/<id>/layout` serves as its `provider`; a chart's bars load again on it (`view`'s `pin`). */
         Pinning: {
-            /** The chart pane's id, the path's where it names one; absent, the path's, else the Desk's chart pane. */
+            /** The pane's id, the path's where it names one: a pane of the active layout, the popup included, of any kind, or an answer; absent, the path's, else the Desk's chart pane. */
             pane_id: (number | null);
-            /** A provider or an account handle, linked and on; `null` returns to the hub's ranking. */
+            /** A provider or an account handle, linked and on; `null` returns to the hub's ranking. Kept until then or the pane's end, the provider since unlinked or switched off included. */
             provider: (string | null);
         };
         /** The legs one owner placed. */
@@ -10791,10 +10795,12 @@ export interface components {
         Predicate: ("Lt" | "Lte" | "Gt" | "Gte");
         /** The standing answer to "which account, which provider", as `link/prefer` writes it. */
         Prefer: {
-            /** Each data class (`equity`, `option`, `future`, `index`) and the user's order of sources, each a provider's word or a handle; `[]` leaves it to the hub's rule. */
+            /** Every instrument class and the user's order of sources for its data, each a provider's word or a handle; `[]` leaves it to the hub's rule. */
             data: { [key: string]: string[] };
             /** Each orderable class and its account: `intelligent` (the router's rule) or a handle off `link.accounts`. */
             orders: { [key: string]: string };
+            /** Each data product (`news`, `bars`) the user ordered sources for, in every class, ahead of `data`'s list for the class; one with no list is absent, and the field with none. */
+            products?: { [key: string]: string[] };
             routing: components["schemas"]["Routing"];
         };
         /**
@@ -10802,11 +10808,13 @@ export interface components {
          * whether the router may choose at all.
          */
         Preference: {
-            /** A class word, that half's (`orders` has no `index`); read for every `kind` but `routing`. */
+            /** A class word, that half's (`orders` has no `index`); read for every `kind` but `routing`. `data` takes this or `product`, exactly one. */
             class: (string | null);
             /** `orders`, `data` or `routing`; any other is 409 `kind`. */
             kind: string;
-            /** What the class, or the router, is set to. */
+            /** For `data` alone: a data product's word (`news`, `bars`), the list then its order in every class, ahead of the class's. */
+            product: (string | null);
+            /** What the class, the product or the router is set to. */
             value: components["schemas"]["PreferenceValue"];
         };
         /**
@@ -15741,6 +15749,8 @@ export interface components {
             change_pct: (string | null);
             /** The symbol's class word, `null` for an item with none. */
             class: (string | null);
+            /** The figures above Taji worked out, by name: every one but `last` and a `volume` the quote states. */
+            computed: string[];
             /** `last - session_close` where the symbol trades past that close (an equity or option: an index has one session). */
             ext_change: (string | null);
             /** `ext_change` in percent. */
@@ -15749,7 +15759,7 @@ export interface components {
             instrument: components["schemas"]["InstrumentSpec"];
             /** The newest price off the hub's quote upstream on the symbol (the watches' one). */
             last: (string | null);
-            /** The quote day's previous close, as `get/quotes` serves it: the trading day before's daily bar. */
+            /** The quote day's previous close, Taji's: the trading day before's daily bar. */
             prev_close: (string | null);
             /** Why no provider streams it, `null` while one does. */
             refused: (string | null);
@@ -15759,7 +15769,7 @@ export interface components {
             source: (string | null);
             /** The item, `kind:key`. */
             symbol: string;
-            /** The session's minutes' so far, else the latest daily bar's through `get/bars`, none bought. */
+            /** The day's so far as the quote states it, else the session's minutes', else the latest daily bar's through `get/bars`, none bought. */
             volume: (string | null);
         };
         /**

@@ -159,7 +159,7 @@ test("UC1: a gamma desk's figure, streamed price, levels high to low and profile
   const host = await mount(GAMMA);
   await quote("$SPX", "6000.25");
   expect(stat(host, "Net GEX")).toBe("+$1.84B");
-  expect(whose(host)).toEqual(["Quote · 10:13 AM, Yahoo Finance"]);
+  expect(whose(host)).toEqual(["alpaca · 10:13 AM, Yahoo Finance"]);
   expect(host.querySelector(".tick")!.textContent).toBe("6,000.25");
   expect([...host.querySelectorAll('[data-eid="stock.levels.row"]')].map((row) => [...row.children].map((cell) => cell.textContent))).toEqual([
     ["Call wall", "+99.75", "6,100.00"],
@@ -483,7 +483,7 @@ test("a card of two streamed prices is dated by the older", async () => {
   const at = async (item: string, as_of: number) => tick(await streamOf(item), item, "10.25", { as_of } as never);
   await at("equity:QRV", NOW);
   await at("equity:ZLM", NOW - 7200);
-  expect(whose(host)).toEqual(["Quote · 11:00 AM"]);
+  expect(whose(host)).toEqual(["alpaca · 11:00 AM"]);
 });
 
 test("a table of bars is read again as its price moves, and one of a span that ended is not", async () => {

@@ -176,13 +176,13 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - equity depth: side, price, size
 - equity details: name, kind, exchange, cusip, pe, pb, eps_ttm, beta, high_52w, low_52w, avg_volume_10d, avg_volume_3m, dividend_yield, dividend_per_share, ex_dividend_date
 - equity instrument: class, kind, exchange, shortable, easy_to_borrow
-- equity quotes: bid, ask, bid_size, ask_size, delayed, halted, last
+- equity quotes: bid, ask, bid_size, ask_size, delayed, halted, last, prev_close, change, change_pct
 - equity screener: name, last, change_pct, volume, list
 - equity search: provider, name, class, kind, exchange
-- index quotes: delayed, last
+- index quotes: delayed, last, prev_close, change, change_pct
 - future instrument: class, kind
-- future quotes: bid, ask, bid_size, ask_size, delayed, halted, last
+- future quotes: bid, ask, bid_size, ask_size, delayed, halted, last, prev_close, change
 - option chains: multiplier, settlement, expiry_type, bid, ask, last, volume, open_interest, iv, delta, gamma, theta, vega, rho
 - option depth: side, price, size
-- option quotes: bid, ask, bid_size, ask_size, delayed, halted, last
-- future_option quotes: bid, ask, bid_size, ask_size, delayed, halted, last
+- option quotes: bid, ask, bid_size, ask_size, delayed, halted, last, prev_close, change, change_pct
+- future_option quotes: bid, ask, bid_size, ask_size, delayed, halted, last, prev_close, change

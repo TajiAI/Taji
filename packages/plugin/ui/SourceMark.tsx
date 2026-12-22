@@ -7,7 +7,7 @@ import { Menu } from "@base-ui/react/menu";
 import { Check, Pin } from "lucide-react";
 import { useContext, type ReactNode } from "react";
 import type { components } from "@taji/wire";
-import { linkForm, turnedOff } from "@taji/kit/connections/readiness";
+import { linkForm, productWord, turnedOff } from "@taji/kit/connections/readiness";
 import { named, useProviders } from "@taji/kit/link/forms";
 import { classOf } from "@taji/kit/state/item";
 import type { Delay } from "@taji/kit/state/quote";
@@ -158,7 +158,7 @@ function Sources({ eid, product, item, now, at }: { eid: string; product: string
         <>
           <Menu.Separator className="tb-sep" />
           <Menu.Item className="tb-item" data-eid={`${eid}.all`} onClick={() => void first(at.provider!)}>
-            Use {named(at.provider)} for all {product.replaceAll("_", " ")}
+            Use {named(at.provider)} for {productWord(product)} everywhere
           </Menu.Item>
         </>
       )}
@@ -175,9 +175,11 @@ export type SourceMarkProps = {
   /** Each provider the kernel says served it, and `TAJI`. */
   by: readonly (string | null | undefined)[];
   delay?: Delay | null;
+  /** Words alone, where it sits inside another control's target. */
+  plain?: true;
 };
 
-export default function SourceMark({ eid, product, item = null, by, delay }: SourceMarkProps) {
+export default function SourceMark({ eid, product, item = null, by, delay, plain }: SourceMarkProps) {
   useProviders();
   const placed = useContext(PaneSource);
   const at = placed?.product === product ? placed : null;
@@ -191,7 +193,7 @@ export default function SourceMark({ eid, product, item = null, by, delay }: Sou
       {delay && <DelayedChip eid={`${eid}.delay`} delay={delay} />}
     </>
   );
-  if (via || (!at && product === UNRANKED))
+  if (via || plain || (!at && product === UNRANKED))
     return (
       <span className="source-mark" data-eid={eid}>
         {drawn}

@@ -7633,6 +7633,7 @@ style = [{ name = "opacity", type = "float", default = 0.8, min = 0, max = 1 }]
             let p = taji_brokerage::ProviderId::from_wire(self.0.id).expect("a registered id");
             let tick = taji_brokerage::QuoteTick {
                 volume: None,
+                day: None,
                 symbol: item.key().to_string(),
                 class: taji_brokerage::InstrumentClass::Equity,
                 provider: p,

@@ -4394,6 +4394,7 @@ const THROUGH: &str = "Selected price isn't valid for this order type";
 fn rklb_book() -> taji_brokerage::QuoteTick {
     taji_brokerage::QuoteTick {
         volume: None,
+        day: None,
         symbol: "RKLB".into(),
         class: taji_brokerage::InstrumentClass::Equity,
         provider: taji_tradestation::provider(),

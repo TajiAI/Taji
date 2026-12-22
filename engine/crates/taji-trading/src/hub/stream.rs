@@ -1998,6 +1998,7 @@ mod tests {
         let mut first = open(&hub, &ask(), None).expect("served");
         let quote = QuoteTick {
             volume: None,
+            day: None,
             symbol: "AAPL".into(),
             class: InstrumentClass::Equity,
             provider: taji_tradestation::provider(),
@@ -2648,6 +2649,7 @@ mod tests {
         let quote = |delayed| {
             TickEvent::Quote(QuoteTick {
                 volume: None,
+                day: None,
                 symbol: "AAPL".into(),
                 class: InstrumentClass::Equity,
                 provider: taji_tradestation::provider(),

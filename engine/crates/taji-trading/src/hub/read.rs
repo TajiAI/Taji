@@ -3512,6 +3512,7 @@ mod tests {
                     let (_, trade) = row(s, class, provider, NOW);
                     let quote = taji_brokerage::QuoteTick {
                         volume: None,
+                        day: None,
                         symbol: s.clone(),
                         class,
                         provider,
@@ -4411,6 +4412,7 @@ mod tests {
                 .map(|second| {
                     let tick = QuoteTick {
                         volume: None,
+                        day: None,
                         symbol: "AAPL".into(),
                         class: Equity,
                         provider,
@@ -4530,6 +4532,7 @@ mod tests {
                 let at = received(second);
                 let tick = QuoteTick {
                     volume: None,
+                    day: None,
                     symbol: "AAPL".into(),
                     class: Equity,
                     provider,

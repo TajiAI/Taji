@@ -2760,13 +2760,20 @@ export function install(scene: Scene): () => void {
           return commit({ ...was, ...kept, popup: newId, panes: [...was.panes, newPane] }, [newId]);
         }
       }
-      // `chart/set_provider` keeps the pin (null clears it) on the pane's view and frames it, as the kernel does; the window
-      // streams the pinned pair.
-      const pinned = /^desk\/([^/]+)\/chart\/set_provider$/.exec(at);
+      // `chart/set_provider` keeps the pin (null clears it) on a chart's view and frames it, as the kernel does; the window
+      // streams the pinned pair. Any other pane's is on its layout row.
+      const pinned = /^desk\/([^/]+)\/chart(?:\/\d+)?\/set_provider$/.exec(at);
       const pinning = body as { pane_id?: number; provider?: string | null } | null;
       if (pinned && pinning?.pane_id !== undefined) {
         const path = `desk/${pinned[1]!}/chart/${pinning.pane_id}/view`;
         const was = scene.tree[path] as ViewPicks | undefined;
+        const layoutAt = `desk/${pinned[1]!}/layout`;
+        const held = scene.tree[layoutAt] as LayoutNode | undefined;
+        if (!was && held?.panes.some((pane) => pane.paneId === pinning.pane_id)) {
+          scene.tree[layoutAt] = { ...held, panes: held.panes.map((pane) => (pane.paneId === pinning.pane_id ? { ...pane, provider: pinning.provider ?? undefined } : pane)) };
+          mock.__push("changed", { path: layoutAt });
+          return json(200, { node: layoutAt });
+        }
         if (!was) return json(404, { error: "not_found", reason: `no pane ${pinning.pane_id}` });
         scene.tree[path] = { ...was, pin: pinning.provider ?? null };
         return chartSent(path);

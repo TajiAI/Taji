@@ -509,9 +509,19 @@ pub fn of_act(target: &str, body: &Value, side: Option<StakeSide>, words: &str) 
             }
         },
         ["link", "prefer"] => {
-            details.push(row("Applies to", text("class")));
-            details.push(row("Sends to", text("value")));
-            "Change which account orders go to".into()
+            details.push(row("Applies to", text("class") + &text("product")));
+            if text("kind") == "data" {
+                let listed = (body["value"].as_array().into_iter().flatten())
+                    .filter_map(Value::as_str)
+                    .map(named)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                details.push(row("Asks first", listed));
+                "Change which data sources are asked first".into()
+            } else {
+                details.push(row("Sends to", text("value")));
+                "Change which account orders go to".into()
+            }
         }
         ["link", "account", "alias"] => {
             details.push(row("New name", text("alias")));

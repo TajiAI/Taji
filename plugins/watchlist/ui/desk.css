@@ -195,6 +195,7 @@
 /* One line at the narrowest pane: how late leads, so a long list of names is what the edge clips. */
 .dt-source{display:flex;align-items:center;height:18px;overflow:hidden}
 .dt-source .chip{order:-1}
+@media (pointer:coarse){.dt-source{height:auto;overflow:visible} .wl-foot .source-mark{display:inline-flex}}
 .dt-session{display:flex;align-items:center;gap:4px;font-size:var(--fs-body);line-height:18px;color:var(--accent)}
 .dt-sec{margin-top:24px}
 /* The frame before the list answers holds the price and receipt lines' heights, blank. */

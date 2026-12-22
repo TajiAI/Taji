@@ -2976,7 +2976,7 @@
       "additionalProperties": false
     },
     "EarningsRow": {
-      "description": "An earnings row: one report of the asked equity, as the vendor states it. The kernel adds item, name, primary, provider, revenue_estimate_provider, revenue_actual_provider, eps_surprise, eps_surprise_pct, revenue_surprise and revenue_surprise_pct; a row stating any of them is refused.",
+      "description": "An earnings row: one report of the asked equity, as the vendor states it. The kernel adds item, name, primary, provider, revenue_estimate_provider and revenue_actual_provider; a row stating any of them is refused. It works out each surprise a row leaves out.",
       "type": "object",
       "properties": {
         "symbol": {
@@ -3056,6 +3056,38 @@
         },
         "revenue_actual": {
           "description": "A decimal string, in whole US dollars: the reported revenue; null until reported.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "eps_surprise": {
+          "description": "A decimal string: actual less estimate EPS; absent or null where the vendor states none, and the kernel works it out.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "eps_surprise_pct": {
+          "description": "A decimal string: that over the estimate's magnitude, in percent (`5` is 5%); absent or null where the vendor states none, and the kernel works it out.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "revenue_surprise": {
+          "description": "A decimal string: actual less estimate revenue, in US dollars; absent or null where the vendor states none, and the kernel works it out.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "revenue_surprise_pct": {
+          "description": "A decimal string: that over the estimate's magnitude, in percent; absent or null where the vendor states none, and the kernel works it out.",
           "type": [
             "string",
             "null"

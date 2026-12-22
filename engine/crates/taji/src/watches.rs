@@ -5561,6 +5561,7 @@ mod tests {
     fn quote(bid: i64, ask: i64) -> taji_brokerage::QuoteTick {
         taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: "AAPL".into(),
             class: taji_brokerage::InstrumentClass::Equity,
             provider: taji_alpaca::provider(),

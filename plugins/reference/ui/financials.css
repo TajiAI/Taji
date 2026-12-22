@@ -156,6 +156,7 @@
 .dx-src{display:flex;align-items:center;height:18px;overflow:hidden}
 .dx-src:empty{display:none}
 .dx-src .chip{order:-1}
+@media (pointer:coarse){.dx-src{height:auto;overflow:visible}}
 .dx-said{margin:0;font-size:var(--fs-body);line-height:18px;color:var(--ink-2)}
 @container pane (width < 600px){
   .fn-tabs{padding:0 var(--sp-12)}

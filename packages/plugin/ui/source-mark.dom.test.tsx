@@ -142,7 +142,7 @@ test("a pinned mark names its pin though nothing was served, shows the pin, and 
 test("Use for all puts the pinned provider first and keeps the rest of the ranking", async () => {
   reads.link = link(["one", "opened", "two"]);
   await open(inPane("two"));
-  expect($("x.all")!.textContent).toBe("Use Two Data for all chains");
+  expect($("x.all")!.textContent).toBe("Use Two Data for chains everywhere");
   await press($("x.all")!);
   await until(() => posts.length > 0);
   expect(posts).toEqual([{ path: "link/prefer", body: { kind: "data", product: "chains", value: ["two", "one", "opened"] } }]);

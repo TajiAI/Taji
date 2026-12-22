@@ -27,8 +27,11 @@
   ],
   "prefer": {
     "data": {
+      "crypto": [],
       "equity": [],
+      "forex": [],
       "future": [],
+      "future_option": [],
       "index": [],
       "option": []
     },

@@ -705,7 +705,8 @@
           "ask_size",
           "delayed",
           "halted",
-          "last"
+          "last",
+          "prev_close"
         ],
         "search": [
           "provider",
@@ -832,7 +833,9 @@
           "ask_size",
           "delayed",
           "halted",
-          "last"
+          "last",
+          "prev_close",
+          "change"
         ],
         "search": [
           "provider",
@@ -962,7 +965,9 @@
           "ask_size",
           "delayed",
           "halted",
-          "last"
+          "last",
+          "prev_close",
+          "change"
         ],
         "search": [
           "provider",
@@ -1116,7 +1121,9 @@
           "ask_size",
           "delayed",
           "halted",
-          "last"
+          "last",
+          "prev_close",
+          "change"
         ]
       },
       "grant": null,
@@ -1218,7 +1225,9 @@
         ],
         "quotes": [
           "delayed",
-          "last"
+          "last",
+          "prev_close",
+          "change"
         ],
         "search": [
           "provider",
@@ -1322,7 +1331,9 @@
           "ask_size",
           "delayed",
           "halted",
-          "last"
+          "last",
+          "prev_close",
+          "change"
         ],
         "search": [
           "provider",
@@ -2174,7 +2185,8 @@
           "bid",
           "ask",
           "last",
-          "volume"
+          "volume",
+          "prev_close"
         ],
         "screener": [
           "name",
@@ -2568,7 +2580,8 @@
           "bid",
           "ask",
           "bid_size",
-          "ask_size"
+          "ask_size",
+          "prev_close"
         ],
         "statistics": [
           "open",
@@ -2914,8 +2927,12 @@
           "fiscal_period",
           "eps_estimate",
           "eps_actual",
+          "eps_surprise",
+          "eps_surprise_pct",
           "revenue_estimate",
           "revenue_actual",
+          "revenue_surprise",
+          "revenue_surprise_pct",
           "verified"
         ],
         "fundamentals": [
@@ -3120,7 +3137,10 @@
         ],
         "quotes": [
           "last",
-          "delayed"
+          "delayed",
+          "prev_close",
+          "change",
+          "change_pct"
         ],
         "screener": [
           "name",
@@ -3406,7 +3426,10 @@
           "bid_size",
           "ask_size",
           "delayed",
-          "last"
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
         ],
         "search": [
           "provider",
@@ -3529,7 +3552,10 @@
           "bid_size",
           "ask_size",
           "delayed",
-          "last"
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
         ],
         "screener": [
           "last",
@@ -3682,7 +3708,10 @@
           "bid_size",
           "ask_size",
           "delayed",
-          "last"
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
         ]
       },
       "grant": null,
@@ -5010,7 +5039,10 @@
           "ask_size",
           "delayed",
           "halted",
-          "last"
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
         ],
         "screener": [
           "name",
@@ -5120,7 +5152,10 @@
       "fills": {
         "quotes": [
           "delayed",
-          "last"
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
         ]
       },
       "grant": null,
@@ -5210,7 +5245,9 @@
           "ask_size",
           "delayed",
           "halted",
-          "last"
+          "last",
+          "prev_close",
+          "change"
         ]
       },
       "grant": null,
@@ -5321,7 +5358,10 @@
           "ask_size",
           "delayed",
           "halted",
-          "last"
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
         ]
       },
       "grant": null,
@@ -5430,7 +5470,9 @@
           "ask_size",
           "delayed",
           "halted",
-          "last"
+          "last",
+          "prev_close",
+          "change"
         ]
       },
       "grant": null,
@@ -6250,6 +6292,7 @@
           "timing",
           "eps_estimate",
           "eps_actual",
+          "eps_surprise_pct",
           "revenue_estimate"
         ],
         "fundamentals": [
@@ -6273,7 +6316,10 @@
           "bid",
           "ask",
           "delayed",
-          "last"
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
         ],
         "screener": [
           "name",
@@ -6400,6 +6446,13 @@
           "low_52w",
           "avg_volume_10d",
           "avg_volume_3m"
+        ],
+        "quotes": [
+          "delayed",
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
         ],
         "search": [
           "provider",
@@ -6670,7 +6723,10 @@
         ],
         "quotes": [
           "delayed",
-          "last"
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
         ],
         "trades": [
           "delayed"
