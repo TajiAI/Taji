@@ -268,22 +268,56 @@ fn next_utc_day(now: jiff::Timestamp) -> Option<Next> {
     })
 }
 
+/// When a daily read the vendor failed is asked again: 60 s on, doubling per
+/// consecutive failure to 15 min.
+#[derive(Debug, Default)]
+pub struct Backoff {
+    failures: u32,
+    until: i64,
+}
+
+impl Backoff {
+    /// Whether a failed read is due again at `now` (UTC s).
+    #[must_use]
+    pub fn due(&self, now: i64) -> bool {
+        self.failures > 0 && now >= self.until
+    }
+
+    fn failed(&mut self, now: i64) {
+        self.until = now + (60_i64 << self.failures.min(4)).min(15 * 60);
+        self.failures += 1;
+    }
+}
+
 /// The volume of `item`'s session `S` at `now` (as [`Day::of`] names it): its
 /// daily bar's, running or closed, as the vendor states it. Where none is
-/// served, its minutes' volumes summed, an equity's or index's regular minutes,
-/// a future's its trade date's, a coin's its UTC day's; `None` where no minute
-/// is served either.
+/// served, or its read failed and `daily` holds it back, its minutes' volumes
+/// summed, an equity's or index's regular minutes, a future's its trade date's,
+/// a coin's its UTC day's; `None` where no minute is served either.
 ///
 /// # Errors
-/// A read the vendor failed, not one no source serves.
+/// A minutes' read the vendor failed, not one no source serves.
 pub async fn session_volume(
     plane: &dyn HistoryPlane,
     item: &Subject,
     now: jiff::Timestamp,
+    daily: &mut Backoff,
 ) -> Result<Option<Decimal>, ReadError> {
     let day = Day::of(item, now);
-    if let Some(volume) = daily_volume(plane, item, day.session_date, now).await? {
-        return Ok(Some(volume));
+    if daily.failures == 0 || daily.due(now.as_second()) {
+        match daily_volume(plane, item, day.session_date, now).await {
+            Ok(volume) => {
+                *daily = Backoff::default();
+                if volume.is_some() {
+                    return Ok(volume);
+                }
+            }
+            Err(failed) => {
+                let why = crate::hub::reason(&failed);
+                log::warn!("quotes: no daily volume for {item}: {why}");
+                daily.failed(now.as_second());
+            }
+        }
     }
     let span = match (day.class, day.cal) {
         (InstrumentClass::Future, Some(cal)) => calendar::hours(cal, day.session_date),
@@ -1219,6 +1253,7 @@ mod tests {
             &plane,
             &it("index:$SPX"),
             at("2026-10-21T20:20:00Z"),
+            &mut Backoff::default(),
         ))
         .expect("a sync plane")
         .expect("a read");
@@ -1290,6 +1325,7 @@ mod tests {
                 &plane,
                 &it("equity:AAPL"),
                 at(now),
+                &mut Backoff::default(),
             ))
             .expect("a sync plane")
             .expect("a read")
@@ -1325,12 +1361,60 @@ mod tests {
                 &plane,
                 &it("equity:AAPL"),
                 at(now),
+                &mut Backoff::default(),
             ))
             .expect("a sync plane")
             .expect("a read")
         };
         assert_eq!(read("2026-10-21T15:00:00Z"), Some(d("1250")));
         assert_eq!(read("2026-10-21T12:00:00Z"), Some(d("900")), "pre-market");
+    }
+
+    /// Its first plane's bars, the running day's refused.
+    struct Refusing(Barred);
+
+    #[async_trait::async_trait]
+    impl HistoryPlane for Refusing {
+        async fn fetch(
+            &self,
+            ask: &taji_brokerage::Get,
+            policy: &Policy,
+            paid: &crate::hub::store::Paid,
+        ) -> Result<taji_brokerage::Answer, ReadError> {
+            if ask.timeframe == Some(Timeframe::Daily) {
+                return Err(ReadError::Vendor {
+                    provider: taji_alpaca::provider(),
+                    reason: "HTTP 500".into(),
+                    tried: Vec::new(),
+                });
+            }
+            self.0.fetch(ask, policy, paid).await
+        }
+    }
+
+    /// A daily bar the vendor fails to serve leaves the minutes' sum.
+    #[test]
+    fn a_failed_daily_read_leaves_the_minutes_volume() {
+        let minute = |time: &str, volume: &str| {
+            let volume = d(volume);
+            let bar = taji_types::OHLCV {
+                volume,
+                ..bar(time, "100")
+            };
+            (Timeframe::OneMinute, bar)
+        };
+        let plane = Refusing(Barred(vec![
+            minute("2026-10-21T13:30:00Z", "1000"),
+            minute("2026-10-21T14:59:00Z", "250"),
+        ]));
+        let read = futures_util::FutureExt::now_or_never(session_volume(
+            &plane,
+            &it("equity:AAPL"),
+            at("2026-10-21T15:00:00Z"),
+            &mut Backoff::default(),
+        ))
+        .expect("a sync plane");
+        assert_eq!(read.ok().flatten(), Some(d("1250")));
     }
 
     /// ES's Tuesday settled at 5000.25, as Databento's statistics answer shapes it.

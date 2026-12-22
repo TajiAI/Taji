@@ -21,7 +21,7 @@ use taji_pane_layout::{
     Flag, Listed, SECTION, ShelvedList, SymbolDisplay, WatchColumn, Watchlists,
 };
 use taji_trading::hub::HistoryPlane;
-use taji_trading::quotes::Day;
+use taji_trading::quotes::{Backoff, Day};
 use taji_types::OHLCV;
 
 use crate::wire::Reply;
@@ -807,7 +807,8 @@ const VOLUME_REREAD_S: i64 = 60;
 
 /// The listed rows' [`Daily`], read through one [`Days`]: a row's day is read
 /// once its session turns (or its previous close lacks), its volume every
-/// [`VOLUME_REREAD_S`] while the session is open and once more at each turn.
+/// [`VOLUME_REREAD_S`] while the session is open, once more at each turn, and
+/// when a failed daily read is due again.
 #[derive(Default)]
 pub struct DailyReader {
     days: Days,
@@ -821,6 +822,7 @@ struct Held {
     /// The session's date, whether it was open, and the second the volume
     /// was read at; `None` until a read succeeded.
     read: Option<(jiff::civil::Date, bool, i64)>,
+    backoff: Backoff,
 }
 
 impl DailyReader {
@@ -841,10 +843,12 @@ impl DailyReader {
             source: source.clone(),
             volume: None,
             read: None,
+            backoff: Backoff::default(),
         });
         if held.source != source {
             held.source = source;
             held.read = None;
+            held.backoff = Backoff::default();
             self.days.forget(item);
         }
         let day = crate::block_on(self.days.held_day(item, hub, instant));
@@ -852,9 +856,14 @@ impl DailyReader {
         let (date, mut daily) = (day.session_date, Daily::from(day));
         let due = held.read.is_none_or(|(d, was, read)| {
             d != date || was != open || (open && at - read >= VOLUME_REREAD_S)
-        });
+        }) || held.backoff.due(at);
         if due {
-            let volume = crate::block_on(taji_trading::quotes::session_volume(hub, item, instant));
+            let volume = crate::block_on(taji_trading::quotes::session_volume(
+                hub,
+                item,
+                instant,
+                &mut held.backoff,
+            ));
             held.read = volume.is_ok().then_some((date, open, at));
             held.volume = volume
                 .ok()
@@ -1819,6 +1828,54 @@ pub(crate) mod tests {
         polled(&mut reader, &plane, "2026-10-20T15:00:00Z", (20, 7));
         assert_eq!(plane.reads(taji_types::Timeframe::Daily), 3 + 3 * 3);
         assert_eq!(plane.reads(taji_types::Timeframe::OneMinute), 3 * 3);
+    }
+
+    /// [`Vendor`], the running day's daily bar refused and each ask of it counted.
+    struct Refusing(std::sync::atomic::AtomicUsize, Vendor);
+
+    #[async_trait::async_trait]
+    impl HistoryPlane for Refusing {
+        async fn fetch(
+            &self,
+            ask: &taji_brokerage::Get,
+            policy: &taji_brokerage::Policy,
+            paid: &taji_trading::hub::store::Paid,
+        ) -> Result<taji_brokerage::Answer, taji_brokerage::ReadError> {
+            if ask.timeframe == Some(taji_types::Timeframe::Daily) && ask.at.is_none() {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return Err(taji_brokerage::ReadError::Vendor {
+                    provider: taji_alpaca::provider(),
+                    reason: "HTTP 500".into(),
+                    tried: Vec::new(),
+                });
+            }
+            self.1.fetch(ask, policy, paid).await
+        }
+    }
+
+    /// Ten polls a minute apart on a daily bar the vendor fails to serve, the
+    /// session open or closed: it is asked at 0, 1, 3 and 7 minutes, and the
+    /// volume is the minutes'.
+    #[test]
+    fn a_failed_daily_read_is_not_asked_again_on_every_poll() {
+        for at in ["2026-10-20T15:00:00Z", "2026-10-20T21:00:00Z"] {
+            let (plane, mut reader) = (
+                Refusing(Default::default(), Vendor::new()),
+                DailyReader::default(),
+            );
+            let start: DateTime<Utc> = at.parse().unwrap();
+            for poll in 0..10 {
+                let now = start + chrono::Duration::minutes(poll);
+                let daily = reader.read(&crate::it("equity:AAPL"), None, &plane, now);
+                let volume = daily.and_then(|daily| daily.volume);
+                assert!(
+                    volume.is_some_and(|v| v >= d(90.0)),
+                    "{at} {poll}: {volume:?}"
+                );
+            }
+            let asked = plane.0.load(std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(asked, 4, "{at}");
+        }
     }
 
     /// The same Tuesday from 17:00 EDT, the session closed: a row's close and

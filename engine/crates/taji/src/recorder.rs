@@ -18,10 +18,9 @@
 //!   folded into a row a second in the store ([`tape`]); its book and its
 //!   prints recorded into `flow.db` by the minute ([`book`]), whose hour and
 //!   day tiers are rolled on the first pass and each minute after. On the
-//!   first pass and at each close, rows and recorded days older than
-//!   `recorder_tape_days`, counted back from the newest of them where the
-//!   clock is past it, are pruned, then `flow.db`'s oldest recorded days
-//!   until it fits `recorder_tape_gb`.
+//!   first pass and at each close, rows older than the `recorder_tape_days`
+//!   recorded before the newest day are pruned, then `flow.db`'s oldest
+//!   recorded days until it fits `recorder_tape_gb`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -370,14 +369,13 @@ impl Recorder {
         if !ask.off && (closed || !self.pruned) {
             self.pruned = true;
             let flow = store.flow();
-            let newest = [
-                store.newest_tape(),
-                flow.as_ref().ok().and_then(|flow| flow.newest_recorded()),
-            ];
-            // A clock set ahead of every row held ages none of them.
-            let aged_at = (newest.into_iter().flatten().max())
-                .map_or(now.as_second(), |newest| newest.min(now.as_second()));
-            let before = aged_at - i64::from(ask.tape.days) * 86_400;
+            let mut days = store.tape_days();
+            days.extend(flow.iter().flat_map(|flow| flow.recorded_days()));
+            // Counted in days recorded, not off a clock that may be wrong: a day
+            // under a wrong date is one day, not the age of every other.
+            let before = (days.range(..=now.as_second().div_euclid(86_400)).rev())
+                .nth(ask.tape.days as usize)
+                .map_or(0, |day| day * 86_400);
             if let Err(why) = store.prune_tape(before) {
                 log::warn!("recorder: the tape not pruned: {why}");
             }
@@ -1661,7 +1659,8 @@ mod tests {
         );
     }
 
-    /// The first pass prunes tape rows older than the days kept.
+    /// The first pass prunes the tape to the newest day and the days kept before
+    /// it, counted as recorded.
     #[test]
     fn the_first_pass_prunes_the_tape() {
         let rt = runtime();
@@ -1672,6 +1671,8 @@ mod tests {
             .expect("a key");
         let day = 86_400;
         let rows = [
+            (CLOSE - 9 * day, "{}".to_string()),
+            (CLOSE - 6 * day, "{}".to_string()),
             (CLOSE - 3 * day, "{}".to_string()),
             (CLOSE - 100, "{}".to_string()),
         ];
@@ -1688,7 +1689,7 @@ mod tests {
             .into_iter()
             .map(|(at, _)| at)
             .collect();
-        assert_eq!(held, [CLOSE - 100]);
+        assert_eq!(held, [CLOSE - 6 * day, CLOSE - 3 * day, CLOSE - 100]);
     }
 
     /// A minute of recorded depth from `from_ms`.
@@ -1712,8 +1713,8 @@ mod tests {
         }
     }
 
-    /// One start on a clock set far ahead prunes nothing: the days kept are
-    /// counted back from the newest row recorded.
+    /// A clock set far ahead prunes nothing, on its first start or on a later
+    /// one, once rows were recorded under its date.
     #[test]
     fn a_clock_set_ahead_prunes_nothing() {
         let rt = runtime();
@@ -1745,6 +1746,22 @@ mod tests {
         store.settled().expect("landed");
         assert_eq!(store.load(&key, 0, i64::MAX).as_deref(), Ok(&rows[..]));
         assert_eq!(flow.covered(ds, 0, i64::MAX).map(|runs| runs.len()), Ok(1));
+
+        let misdated = [(ahead, "{}".to_string())];
+        store.keep(&key, &misdated, ahead).expect("queued");
+        flow.seal(ds, &run, &[minute(ahead.div_euclid(60) * 60_000)])
+            .expect("sealed");
+        store.settled().expect("landed");
+        let later = ahead + 120;
+        let mut recorder = Recorder::new(at(later - 10), Listing::default(), Stamper::booted());
+        tape_poll(&mut recorder, later, false, &tape, &plane, &store, &rt);
+        store.settled().expect("landed");
+        assert_eq!(
+            store.load(&key, 0, i64::MAX),
+            Ok([rows, misdated].concat()),
+            "the tape"
+        );
+        assert_eq!(flow.covered(ds, 0, i64::MAX).map(|runs| runs.len()), Ok(2));
     }
 
     /// The first pass prunes the flow store's recorded days older than the

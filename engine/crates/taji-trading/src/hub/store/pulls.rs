@@ -750,6 +750,13 @@ impl Pulls {
             .map_err(|e| e.to_string())
     }
 
+    /// The newest pull's id, 0 in a log of none.
+    pub(super) fn newest(&self) -> Result<i64, String> {
+        self.conn()
+            .query_row("SELECT coalesce(max(id), 0) FROM pulls", [], |r| r.get(0))
+            .map_err(|e| format!("{FILE}: {e}"))
+    }
+
     /// The newest pull each dumped dataset's dumps cover.
     pub(super) fn dumped(&self) -> Result<std::collections::HashMap<i64, i64>, String> {
         #[cfg(test)]
@@ -779,7 +786,8 @@ impl Pulls {
         let mut rows = c
             .prepare(
                 "SELECT id, status, provider, product, dataset, at_utc, json(ask), format, \
-                 body IS NOT NULL OR ask ->> 'body' IS NOT NULL, done_utc FROM pulls ORDER BY id",
+                 body IS NOT NULL OR ask ->> 'body' IS NOT NULL, done_utc, coalesce(rows, 0) \
+                 FROM pulls ORDER BY id",
             )
             .map_err(|e| e.to_string())?;
         let rows = rows
@@ -795,12 +803,13 @@ impl Pulls {
                     r.get::<_, Option<String>>(7)?,
                     r.get::<_, bool>(8)?,
                     r.get::<_, Option<i64>>(9)?,
+                    r.get::<_, i64>(10)?,
                 ))
             })
             .map_err(|e| e.to_string())?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, status, provider, product, dataset, at_utc, ask, format, bodied, done) =
+            let (id, status, provider, product, dataset, at_utc, ask, format, bodied, done, rows) =
                 row.map_err(|e| e.to_string())?;
             if !applied.contains(&id) {
                 out.push(Logged {
@@ -813,6 +822,7 @@ impl Pulls {
                     done_utc: done.unwrap_or(at_utc),
                     ask: serde_json::from_str(&ask).unwrap_or(Value::Null),
                     format: format.filter(|_| bodied),
+                    rows,
                 });
             }
         }
@@ -1037,6 +1047,7 @@ pub(super) struct Logged {
     pub ask: Value,
     /// The parser of its answer, where it holds one.
     pub format: Option<String>,
+    pub rows: i64,
 }
 
 /// A kept answer no parser has read ([`Pulls::unparsed`]).

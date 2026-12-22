@@ -306,6 +306,9 @@ struct Tables {
     workers: Vec<JoinHandle<()>>,
     /// Plugins refused at boot, each a row `enabled: false` of its source.
     refused: Vec<(Manifest, String, PluginSource)>,
+    /// Each `TAJI_PLUGINS` directory whose manifest does not parse, and why: a
+    /// refused row under its folder's name, which holds no id ([`Registry::boots`]).
+    unread: Vec<(Manifest, String)>,
     /// Each bundled plugin whose grant is widened, by its id: seated once
     /// you consent to it, a row `reason: "consent"` while not.
     consents: BTreeMap<String, Bundled>,
@@ -2117,7 +2120,14 @@ impl Registry {
                         .unwrap_or(why);
                     (*manifest, why)
                 }
-                Err((Err(dir), why)) => (unread(dir), why),
+                Err((Err(dir), why)) => {
+                    log::warn!("plugin {dir}: refused: {why}");
+                    (self.tables.get_mut())
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .unread
+                        .push((unread(dir), why));
+                    continue;
+                }
             };
             log::warn!("plugin {}: refused: {why}", manifest.id);
             self.refuse(manifest, why, PluginSource::Dev);
@@ -2390,7 +2400,10 @@ impl Registry {
     #[must_use]
     pub fn any(&self) -> bool {
         let t = read(&self.tables);
-        !t.plugins.is_empty() || !t.refused.is_empty() || !t.consents.is_empty()
+        !t.plugins.is_empty()
+            || !t.refused.is_empty()
+            || !t.unread.is_empty()
+            || !t.consents.is_empty()
     }
 
     /// The manifest of the bundled plugin `id` names whose grant is widened,
@@ -3163,7 +3176,9 @@ impl Registry {
             });
         // A refused or left plugin runs nothing, so it lists no helper.
         let refused = (t.refused.iter())
-            .map(|(m, reason, source)| (m, reason.clone(), *source, None, Vec::new(), None));
+            .map(|(m, reason, source)| (m, reason, *source))
+            .chain((t.unread.iter()).map(|(m, reason)| (m, reason, PluginSource::Dev)))
+            .map(|(m, reason, source)| (m, reason.clone(), source, None, Vec::new(), None));
         // A left plugin lists what its manifest declares, as declared: none of it is seated.
         let left = (t.left.values()).map(|l| {
             let (m, source) = (&l.manifest, PluginSource::Build);
@@ -3237,7 +3252,7 @@ impl Registry {
                 .count();
             (
                 plugins,
-                t.refused.len() + t.left.len() + waiting,
+                t.refused.len() + t.unread.len() + t.left.len() + waiting,
                 t.verbs.len(),
             )
         };
@@ -4369,6 +4384,29 @@ description = "the last text"
             (&json!("torn"), &json!("dev"), &json!(false), &json!([]))
         );
         assert_eq!(row["reason"], format!("{}: {why}", toml.display()));
+    }
+
+    /// A `TAJI_PLUGINS` directory whose manifest does not parse holds no id: the
+    /// bundled plugin its folder is named for loads, and the folder is a refused row.
+    #[test]
+    fn a_manifest_that_does_not_parse_holds_no_id() {
+        let empty = tempfile::tempdir().unwrap();
+        let (plugins, bundled) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::create_dir(plugins.path().join("sect")).unwrap();
+        std::fs::write(plugins.path().join("sect/taji-plugin.toml"), "id = \n").unwrap();
+        let files = ["ui/index.js", "ui/levels.svg"];
+        package(bundled.path(), "sect", &windowed("sect", ""), &files);
+        let rows = rows_booted(empty.path(), plugins.path(), bundled.path());
+        let said: Vec<[&Value; 3]> = (rows.iter())
+            .map(|[id, source, enabled, _]| [id, source, enabled])
+            .collect();
+        assert_eq!(
+            said,
+            [
+                [&json!("sect"), &json!("build"), &json!(true)],
+                [&json!("sect"), &json!("dev"), &json!(false)],
+            ]
+        );
     }
 
     /// `taji-plugin/tests/fixtures/served.toml` hosted from `TAJI_PLUGINS`
