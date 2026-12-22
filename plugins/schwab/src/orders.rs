@@ -1100,21 +1100,22 @@ pub fn order_body(intent: &OrderIntent) -> Result<Value, BrokerageError> {
                     if effect != PositionIntentEffect::Open {
                         return Err(unsent("an option group entry that does not open, ratio 1"));
                     }
+                    let session = session(*asked, false)?;
                     let (open, close, fields) = option_group(instrument, *side, *qty, entry)?;
-                    let entry = single(fields, "NORMAL", *tif, vec![open])?;
+                    let entry = single(fields, session, *tif, vec![open])?;
                     let child = match exit_.take {
                         Some(take) => pair(
                             take,
                             &exit_.stop,
                             exit_.oca.is_cancel(),
                             flip(*side),
-                            "NORMAL",
+                            session,
                             *tif,
                             &close,
                         )?,
                         None => single(
                             exit(Some(&exit_.stop), None, flip(*side))?,
-                            "NORMAL",
+                            session,
                             *tif,
                             vec![close],
                         )?,
@@ -1139,7 +1140,7 @@ pub fn order_body(intent: &OrderIntent) -> Result<Value, BrokerageError> {
                         &exit_.stop,
                         exit_.oca.is_cancel(),
                         *side,
-                        "NORMAL",
+                        session(*asked, false)?,
                         *tif,
                         &close,
                     )
@@ -1235,7 +1236,7 @@ pub fn order_body(intent: &OrderIntent) -> Result<Value, BrokerageError> {
                         &exit_.stop,
                         exit_.oca.is_cancel(),
                         *side,
-                        "NORMAL",
+                        session(*asked, false)?,
                         *tif,
                         &close,
                     )
