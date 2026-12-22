@@ -94,7 +94,7 @@ use list_rows::{FutureList, RowPage, Ticking};
 use lists::{Applied, Lists};
 use live_set::{Item, LiveSet, Widget, Write};
 use refusals::{Blocked, ChainTarget, Refusals};
-use stream::{Control, WindowEnd, WindowStream, locked, series_key};
+use stream::{Control, WindowEnd, WindowStream, locked};
 use tap::{At, Out, Subscribed, Tap, at};
 
 const LEGEND: &str = "https://robinhood.com/legend";
@@ -1407,8 +1407,6 @@ struct Life {
     gone: watch::Sender<bool>,
     /// The tap is on: each child session attached is enabled too.
     net: AtomicBool,
-    /// The deep adds seen while a steer awaits its confirmation.
-    steering: Mutex<Option<Vec<(String, String)>>>,
     /// The left and top Chrome reported right after the last park; `None` while not parked.
     parked_at: Mutex<Option<(i64, i64)>>,
 }
@@ -1434,7 +1432,6 @@ impl Life {
             detached: watch::Sender::new(false),
             gone: watch::Sender::new(false),
             net: AtomicBool::new(false),
-            steering: Mutex::default(),
             parked_at: Mutex::default(),
         });
         let mut tasks = JoinSet::new();
@@ -1831,11 +1828,6 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                         stream.feed_book(&rows, shared.ready());
                     }
                 }
-                Out::Added { symbol, period } => {
-                    if let Some(seen) = locked(&life.steering).as_mut() {
-                        seen.push((symbol, period));
-                    }
-                }
                 Out::WantBody {
                     request_id,
                     session,
@@ -1931,7 +1923,6 @@ async fn flow(
     rows: &mut Rows,
 ) -> Result<Infallible, Health> {
     *locked(&life.tap) = Tap::default();
-    *locked(&life.steering) = None;
     let ids = life.ensure_page().await?;
     life.bounds(&ids, PARKED).await?;
     let session = Some(ids.session.as_str());
@@ -3200,35 +3191,14 @@ async fn build(
     Ok(id)
 }
 
-/// Whether the tap saw a deep add of `want` since chart `chart`'s steering began: drift on another period than its
-/// `interval`, any where it is not known; `None` before.
-fn added(
-    life: &Life,
-    chart: usize,
-    want: &str,
-    interval: Option<Interval>,
-) -> Option<Result<(), Health>> {
-    let steering = locked(&life.steering);
-    let (_, period) = steering
-        .iter()
-        .flatten()
-        .find(|(symbol, _)| symbol == want)?;
-    Some(match interval {
-        Some(i) if series_key(i).strip_prefix('=') != Some(period.as_str()) => {
-            Err(off_interval(chart, want, i))
-        }
-        _ => Ok(()),
-    })
-}
-
-/// The drift of chart `chart`'s deep add of `symbol` on another period than its `interval`.
+/// The drift of chart `chart` showing `symbol` while the page streams it at other intervals than its `interval` alone.
 fn off_interval(chart: usize, symbol: &str, interval: Interval) -> Health {
     let on = match interval {
         Interval::OneMinute => "1 minute",
         other => other.wire(),
     };
     Health::Drift(format!(
-        "Taji's chart {} is not on {on}: the page added {symbol} at another",
+        "Taji's chart {} is not on {on}: the page streams {symbol} at another",
         chart + 1
     ))
 }
@@ -3243,8 +3213,37 @@ enum Outcome {
     Unlisted,
 }
 
-/// One steer of chart `chart` to `want`: landed once Legend confirmed it within 6 s. No row drawn for a symbol its
-/// search does not answer without, a covered control or no confirmation is a miss; a deep add of `want` on another period than the chart's `interval`, where known, is drift.
+/// How a step on chart `chart` to `symbol` ended, read each 500 ms for up to [`CONFIRM`]: landed once the chart shows
+/// it, as `shown` reads the tree, and the page streams it at the chart's `interval`, any where not known. Read off the
+/// page's state, never off an add: the page adds each chart's series anew for a second or so after a reload, and an
+/// add does not say which chart it is for. A chart showing a symbol the page still streams at other intervals alone is drift.
+async fn confirmed(
+    life: &Life,
+    p: &Page<'_>,
+    (chart, symbol): (usize, &str),
+    interval: Option<Interval>,
+    shown: impl Fn(&[legend::Node], Option<bool>) -> bool,
+) -> Result<Outcome, Health> {
+    let end = Instant::now() + CONFIRM;
+    loop {
+        let nodes = p.nodes().await?;
+        let streams = locked(&life.tap).streams(symbol, interval);
+        let shown = shown(&nodes, streams);
+        if shown && streams != Some(false) {
+            return Ok(Outcome::Landed);
+        }
+        if Instant::now() >= end {
+            return match (shown, interval) {
+                (true, Some(interval)) => Err(off_interval(chart, symbol, interval)),
+                _ => Ok(Outcome::Missed),
+            };
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// One steer of chart `chart` to `want`: landed once its symbol button shows it ([`confirmed`]). No row drawn for a
+/// symbol its search does not answer without, a covered control or no confirmation is a miss.
 async fn steer(
     life: &Life,
     p: &Page<'_>,
@@ -3252,41 +3251,25 @@ async fn steer(
     want: &str,
     interval: Option<Interval>,
 ) -> Result<Outcome, Health> {
-    *locked(&life.steering) = Some(Vec::new());
-    let steered = async {
-        match p.steer(chart, want, || life.visible_now()).await {
-            Ok(()) => {}
-            Err(Miss::NotThere(legend::ROW)) if life.unlists(want) => {
-                return Ok(Outcome::Unlisted);
-            }
-            Err(Miss::NotThere(legend::ROW) | Miss::Covered(_)) => return Ok(Outcome::Missed),
-            Err(m) => return Err(m.into()),
-        }
-        let end = Instant::now() + CONFIRM;
-        loop {
-            if let Some(added) = added(life, chart, want, interval) {
-                return added.map(|()| Outcome::Landed);
-            }
-            let nodes = p.nodes().await?;
-            if legend::symbol_button(&nodes, chart).is_ok_and(|(_, b)| legend::shows(&b.name, want))
-            {
-                return Ok(Outcome::Landed);
-            }
-            if Instant::now() >= end {
-                p.escape().await?;
-                return Ok(Outcome::Missed);
-            }
-            sleep(Duration::from_millis(500)).await;
-        }
+    match p.steer(chart, want, || life.visible_now()).await {
+        Ok(()) => {}
+        Err(Miss::NotThere(legend::ROW)) if life.unlists(want) => return Ok(Outcome::Unlisted),
+        Err(Miss::NotThere(legend::ROW) | Miss::Covered(_)) => return Ok(Outcome::Missed),
+        Err(m) => return Err(m.into()),
+    }
+    // Legend streams nothing for a symbol it cannot chart, which its button shows all the same.
+    let shown = |nodes: &[legend::Node], _: Option<bool>| {
+        legend::symbol_button(nodes, chart).is_ok_and(|(_, b)| legend::shows(&b.name, want))
     };
-    let r = steered.await;
-    *locked(&life.steering) = None;
-    r
+    let steered = confirmed(life, p, (chart, want), interval, shown).await?;
+    if steered == Outcome::Missed {
+        p.escape().await?;
+    }
+    Ok(steered)
 }
 
-/// `symbol` added to chart `chart`'s comparisons: landed once the tap saw its add at the chart's `interval`, or the chart
-/// lists it while the page streams it, within 6 s.
-/// A control or row not there or covered, or no add, is a miss; an add on another period than a known `interval` is drift.
+/// `symbol` added to chart `chart`'s comparisons: landed once the chart lists it and the page streams it
+/// ([`confirmed`]). A control or row not there or covered, or no such confirmation, is a miss.
 async fn compare(
     life: &Life,
     p: &Page<'_>,
@@ -3294,37 +3277,20 @@ async fn compare(
     symbol: &str,
     interval: Option<Interval>,
 ) -> Result<Outcome, Health> {
-    *locked(&life.steering) = Some(Vec::new());
-    let compared = async {
-        match p.compare(chart, symbol, || life.visible_now()).await {
-            Ok(()) => {}
-            Err(Miss::NotThere(legend::ROW)) if life.unlists(symbol) => {
-                return Ok(Outcome::Unlisted);
-            }
-            Err(m) => return missed(chart, symbol, m),
-        }
-        let end = Instant::now() + CONFIRM;
-        loop {
-            if let Some(added) = added(life, chart, symbol, interval) {
-                return added.map(|()| Outcome::Landed);
-            }
-            // The page adds nothing for a symbol it still streams: another chart's, or one compared before.
-            let streams = BTreeSet::from([symbol.to_string()]);
-            if locked(&life.tap).carried().contains(symbol)
-                && !legend::comparisons(&p.nodes().await?, chart, &streams).is_empty()
-            {
-                return Ok(Outcome::Landed);
-            }
-            if Instant::now() >= end {
-                log::info!("robinhood: chart {} never listed {symbol}", chart + 1);
-                return Ok(Outcome::Missed);
-            }
-            sleep(Duration::from_millis(500)).await;
-        }
+    match p.compare(chart, symbol, || life.visible_now()).await {
+        Ok(()) => {}
+        Err(Miss::NotThere(legend::ROW)) if life.unlists(symbol) => return Ok(Outcome::Unlisted),
+        Err(m) => return missed(chart, symbol, m),
+    }
+    let only = BTreeSet::from([symbol.to_string()]);
+    let shown = |nodes: &[legend::Node], streams: Option<bool>| {
+        streams.is_some() && !legend::comparisons(nodes, chart, &only).is_empty()
     };
-    let r = compared.await;
-    *locked(&life.steering) = None;
-    r
+    let compared = confirmed(life, p, (chart, symbol), interval, shown).await?;
+    if compared == Outcome::Missed {
+        log::info!("robinhood: chart {} never listed {symbol}", chart + 1);
+    }
+    Ok(compared)
 }
 
 /// `symbol` removed from chart `chart`'s comparisons: landed once its entry left the chart. A control not there
@@ -3685,8 +3651,15 @@ pub(crate) mod tests {
     const LAYOUT_ID: &str = "0f6e1c2a-7b3d-4e5f-8a9b-0c1d2e3f4a5b";
 
     /// Legend's tree with one unlinked chart on `symbol`, each of `more` another (its nodes from 30 + 10 × its number,
-    /// each chart in a container of its own), and a dialog when `dialog`; no tree for an empty one.
-    fn ax(symbol: &str, more: &[String], dialog: bool, row: Option<&str>) -> Value {
+    /// each chart in a container of its own), chart 1 listing `compared`, and a dialog when `dialog`; no tree for an
+    /// empty one.
+    fn ax(
+        symbol: &str,
+        more: &[String],
+        compared: &[String],
+        dialog: bool,
+        row: Option<&str>,
+    ) -> Value {
         let of = |id: i64, role: &str, name: &str| {
             json!({"nodeId": id.to_string(), "ignored": false, "backendDOMNodeId": id,
                 "role": {"type": "role", "value": role}, "name": {"type": "computedString", "value": name}})
@@ -3707,6 +3680,11 @@ pub(crate) mod tests {
             ns
         };
         let mut nodes = header(10, symbol);
+        nodes.extend(
+            (200..)
+                .zip(compared)
+                .map(|(id, name)| of(id, "StaticText", name)),
+        );
         if !more.is_empty() {
             let inside = |parent: &str, ns: Vec<Value>| -> Vec<Value> {
                 (ns.into_iter())
@@ -3774,6 +3752,8 @@ pub(crate) mod tests {
         pub(crate) symbol: Arc<Mutex<String>>,
         /// The symbol buttons of the page's further charts, each unlinked.
         pub(crate) more: Arc<Mutex<Vec<String>>>,
+        /// The comparisons chart 1 lists.
+        pub(crate) compared: Arc<Mutex<Vec<String>>>,
         /// The search row its comparisons menu lists, open at once; none, no menu.
         pub(crate) row: Arc<Mutex<Option<String>>>,
         /// Programs whose stdin or stdout closed.
@@ -3819,6 +3799,7 @@ pub(crate) mod tests {
             let state = self.state.clone();
             let symbol = self.symbol.clone();
             let more = self.more.clone();
+            let compared = self.compared.clone();
             let row = self.row.clone();
             let ended = self.ended.clone();
             let dialog = self.dialog.clone();
@@ -3910,6 +3891,7 @@ pub(crate) mod tests {
                                 "Accessibility.getFullAXTree" => ax(
                                     &symbol.lock().unwrap(),
                                     &more.lock().unwrap(),
+                                    &compared.lock().unwrap(),
                                     dialog.is_some(),
                                     row.lock().unwrap().as_deref(),
                                 ),
@@ -4749,7 +4731,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_second_bars_symbol_rides_a_comparison_confirmed_by_its_1m_add() {
+    async fn a_second_bars_symbol_rides_a_comparison_the_chart_lists_and_streams_at_1m() {
         use taji_plugin::vendor::brokerage::DataProduct;
 
         let chrome = Chrome::at(LAYOUT);
@@ -4784,6 +4766,10 @@ pub(crate) mod tests {
             4,
             "Comparisons Menu, Add symbol, the class, the search row"
         );
+        // Another chart's own series, added anew just after a reload, says nothing of this chart.
+        md_add(&chrome, "BTC/USD:CXBITS{=5m,a=m}");
+        chrome.compared.lock().unwrap().push("BTC".into());
+        sleep(Duration::from_secs(1)).await;
         md_add(&chrome, "BTC/USD:CXBITS{=m,a=m}");
         poll(&chrome, 7).await;
         poll(&chrome, 8).await;
@@ -4797,6 +4783,44 @@ pub(crate) mod tests {
             why("BTC/USD:CXBITS"),
             None,
             "a comparison streams on hidden"
+        );
+    }
+
+    /// A chart that lists a comparison the page streams at another interval alone is not on the interval it was read on.
+    #[tokio::test(start_paused = true)]
+    async fn a_comparison_streamed_at_another_interval_alone_is_drift() {
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "/MESH27".into();
+        *chrome.row.lock().unwrap() = Some("BTC Bitcoin".into());
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        let stream = Arc::new(WindowStream::window(shared.end()));
+        shared.seat(&stream);
+        md_open(&chrome);
+        let mut held = Vec::new();
+        for (n, text) in (5..).zip(["continuous:@MES", "crypto:BTC/USD"]) {
+            let item: Subject = text.parse().unwrap();
+            held.push(
+                (stream
+                    .subscribe_bars(&item, Timeframe::OneMinute, None)
+                    .await)
+                    .unwrap(),
+            );
+            poll(&chrome, n).await;
+        }
+        md_add(&chrome, "BTC/USD:CXBITS{=5m,a=m}");
+        chrome.compared.lock().unwrap().push("BTC".into());
+        let mut n = 7;
+        while reason(&shared).is_none() && n < 12 {
+            poll(&chrome, n).await;
+            n += 1;
+        }
+        assert_eq!(
+            reason(&shared).as_deref(),
+            Some(
+                "Robinhood Legend changed: Taji's chart 1 is not on 1 minute: the page streams BTC/USD:CXBITS at another"
+            )
         );
     }
 
@@ -6847,7 +6871,6 @@ pub(crate) mod tests {
             detached: watch::Sender::new(false),
             gone: watch::Sender::new(false),
             net: AtomicBool::new(false),
-            steering: Mutex::default(),
             parked_at: Mutex::default(),
         });
         let tapped = life.clone();

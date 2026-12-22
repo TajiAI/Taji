@@ -708,7 +708,7 @@ mod tests {
             match n {
                 0 => *r.chrome.symbol.lock().unwrap() = format!("/{root}H27"),
                 10 => r.chrome.more.lock().unwrap()[0] = format!("/{root}H27"),
-                _ => {}
+                _ => (r.chrome.compared.lock().unwrap()).push(format!("/{root}")),
             }
             sleep(Duration::from_secs(8)).await;
             assert!(r.shared.ready(), "{root}: {:?}", r.shared.down());

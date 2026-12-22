@@ -54,8 +54,6 @@ pub(crate) enum Out {
     Ticks(Vec<Value>),
     /// One frame's `Order` rows.
     Book(Vec<Value>),
-    /// A deep `Candle` add: the bare symbol and its period.
-    Added { symbol: String, period: String },
     /// One frame's deep snapshot rows at a hub interval, each begin, bar and end marker, as the page sent them.
     Deep(Vec<Value>),
     /// Deep series at a hub interval the page no longer holds, by bare symbol.
@@ -241,8 +239,19 @@ impl Tap {
     /// The bare symbols of the deep series held.
     pub(crate) fn carried(&self) -> BTreeSet<String> {
         (self.deep.keys())
-            .map(|(_, _, s)| keyed(s.split_once('{').map_or(s, |(bare, _)| bare)).to_string())
+            .map(|(_, _, s)| bare(s).to_string())
             .collect()
+    }
+
+    /// Whether a deep series of the bare `symbol` is held at `interval`, any where that is `None`; `None` while none
+    /// is held.
+    pub(crate) fn streams(&self, symbol: &str, interval: Option<Interval>) -> Option<bool> {
+        let mut held = (self.deep.keys())
+            .map(|(_, _, s)| s)
+            .filter(|s| bare(s) == symbol)
+            .peekable();
+        held.peek()?;
+        Some(interval.is_none() || held.any(|s| interval_of(s) == interval))
     }
 
     /// Forgets each deep series `gone` names; the bare symbols of those at a hub interval no channel holds now.
@@ -397,14 +406,6 @@ impl Tap {
                         (rid.to_string(), channel, symbol.to_string()),
                         Phase::Snapshot,
                     );
-                    out.push(Out::Added {
-                        symbol: keyed(symbol.split_once('{').map_or(symbol, |(bare, _)| bare))
-                            .into(),
-                        period: attributes(symbol)
-                            .find_map(|a| a.strip_prefix('='))
-                            .unwrap_or_default()
-                            .into(),
-                    });
                 }
             }
             _ => {}
@@ -517,6 +518,11 @@ pub(crate) fn keyed(bare: &str) -> &str {
         Some((root, _)) if root.starts_with('/') => root,
         _ => bare,
     }
+}
+
+/// A series' bare symbol (`/MES:XCME{=m}`: `/MES`) as the window keys it.
+fn bare(series: &str) -> &str {
+    keyed(series.split_once('{').map_or(series, |(bare, _)| bare))
 }
 
 /// Each entry of a subscription list of a kind the page receives, with its symbol.
@@ -827,13 +833,7 @@ mod tests {
     #[test]
     fn a_deep_snapshot_is_history_and_its_later_rows_are_live() {
         let mut tap = opened();
-        assert_eq!(
-            sent(&mut tap, add(AAPL_M, DEEP)),
-            vec![Out::Added {
-                symbol: "AAPL".into(),
-                period: "m".into()
-            }]
-        );
+        assert!(sent(&mut tap, add(AAPL_M, DEEP)).is_empty());
         let snapshot = received(
             &mut tap,
             vec![
@@ -876,24 +876,24 @@ mod tests {
     const BTC_M: &str = "BTC/USD:CXBITS{=m,a=m}";
     const MES_M: &str = "/MES:XCME{=m,tho=false,a=m,cfmc=category}";
 
+    /// A deep series is streamed under its window key, a future's its root, at its own interval alone.
     #[test]
-    fn a_crypto_and_a_future_deep_add_confirm_their_window_keys() {
+    fn a_deep_series_streams_its_window_key_at_its_interval() {
         let mut tap = opened();
-        assert_eq!(
-            sent(&mut tap, add(BTC_M, DEEP)),
-            vec![Out::Added {
-                symbol: "BTC/USD:CXBITS".into(),
-                period: "m".into()
-            }]
-        );
-        assert_eq!(
-            sent(&mut tap, add(MES_M, DEEP)),
-            vec![Out::Added {
-                symbol: "/MES".into(),
-                period: "m".into()
-            }],
-            "a future is keyed by its root, as the window spells it"
-        );
+        for symbol in [BTC_M, "BTC/USD:CXBITS{=h,a=m}", MES_M] {
+            sent(&mut tap, add(symbol, DEEP));
+        }
+        let (minute, hour) = (Some(Interval::OneMinute), Some(Interval::Hour));
+        for (symbol, interval, streams) in [
+            ("BTC/USD:CXBITS", minute, Some(true)),
+            ("BTC/USD:CXBITS", hour, Some(true)),
+            ("/MES", minute, Some(true)),
+            ("/MES", hour, Some(false)),
+            ("/MES", None, Some(true)),
+            ("/NQ", None, None),
+        ] {
+            assert_eq!(tap.streams(symbol, interval), streams, "{symbol}");
+        }
     }
 
     #[tokio::test]
@@ -929,13 +929,7 @@ mod tests {
     fn a_five_minute_deep_series_is_carried_and_a_two_minute_one_is_not() {
         let five = "AAPL{=5m,tho=false,a=m}";
         let mut tap = opened();
-        assert_eq!(
-            sent(&mut tap, add(five, DEEP)),
-            vec![Out::Added {
-                symbol: "AAPL".into(),
-                period: "5m".into()
-            }]
-        );
+        assert!(sent(&mut tap, add(five, DEEP)).is_empty());
         assert_eq!(
             deep(&received(&mut tap, vec![candle(five, 0, BEGIN | END)])),
             [0]
