@@ -1325,16 +1325,18 @@ UP=$?
 check $UP "taji plugin dev --headless on the copy writes dev.json with no error within 120 s: $DEVSAID"
 # Each check a `<0|1>|<what>` line; the first loop to start 15 s or more after dev.json (the trades sub is open by then) is read 12 s after the next one starts.
 if [ "$UP" = 0 ]; then
-  "$PY" - "$DEV" "$CRYPTO/fixtures/trades.jsonl" > "$OUT/crypto.out" 2> "$OUT/crypto.err" <<'PY'
-import decimal, json, math, os, sys, time
-dev, trades = sys.argv[1:]
+  "$PY" - "$ROOT/packages/taji-py/src" "$DEV" "$CRYPTO/fixtures/trades.jsonl" > "$OUT/crypto.out" 2> "$OUT/crypto.err" <<'PY'
+import decimal, json, math, sys, time
+sdk, dev, trades = sys.argv[1:]
+sys.path.insert(0, sdk)
+import taji
 def said(ok, what): print(f"{0 if ok else 1}|{what}", flush=True)
 live = json.load(open(f"{dev}/dev.json"))["live"]
 said(live == {"anchor": 1796050800, "period": 60, "fixtures": ["trades"]}, f"dev.json's live: {live}")
 anchor, period = live["anchor"], live["period"]
-start = anchor + math.ceil((os.stat(f"{dev}/dev.json").st_mtime + 15 - anchor) / period) * period
+start = anchor + math.ceil((taji.now() + 15 - anchor) / period) * period
 end = start + period
-time.sleep(max(0, end + 12 - time.time()))
+time.sleep(max(0, end + 12 - taji.now()))
 D = lambda v: decimal.Decimal(str(v))
 size = sum(D(t["size"]) for l in open(trades) for t in json.loads(l).get("rows", []))
 tape = json.load(open(f"{dev}/rows.json"))["toy.tape"]
