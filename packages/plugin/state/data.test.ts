@@ -273,6 +273,14 @@ test("a partly served answer is its rows, `missing` only the symbols with none; 
   expect(await readStatistics(partly([], ["equity:AMD"])).catch((error) => error.status)).toBe(501);
 });
 
+test("rowsBodyOf keeps a chain's feed and how late it runs by underlying, and neither where the page states none", () => {
+  const meta = { ...chains.metadata, feed: JSON.stringify({ "equity:SPY": "delayed" }), delay_s: JSON.stringify({ "equity:SPY": 900 }) };
+  const of = (said: Record<string, string>) => rowsBodyOf(new Table(new Schema([new Field("contract", new Utf8())], new Map(Object.entries(said)))));
+  expect(of(meta)).toMatchObject({ feed: { "equity:SPY": "delayed" }, delay_s: { "equity:SPY": 900 } });
+  expect(Object.keys(of({}))).not.toContain("feed");
+  expect(Object.keys(of({}))).not.toContain("delay_s");
+});
+
 test("rowsBodyOf keeps what each column counts and means, and names no column that states neither", () => {
   const fields = [new Field("gap_pct", new Utf8(), true, new Map([["unit", "percent"], ["doc", "The open over the prior close, less one."]])), new Field("net", new Utf8(), true, new Map([["unit", "usd"]])), new Field("note", new Utf8())];
   expect(rowsBodyOf(new Table(new Schema(fields))).fields).toEqual({ gap_pct: { unit: "percent", doc: "The open over the prior close, less one." }, net: { unit: "usd" } });

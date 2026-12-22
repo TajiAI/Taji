@@ -8,8 +8,15 @@ export type ArrowRow = Record<string, unknown>;
  *  `""` a symbol-less part's); null and 0 where unnamed. A plugin's own product also names the plugin that computed it
  *  (`computed_by`) and, for an estimate, the `model` that says how; each row's `knowable_utc` is a column of `rows`.
  *  `missing` is each symbol asked that no row is of, with why; `fields` what a column counts (the manifest's unit word) and
- *  means. Each is absent where there is none. */
-export type RowsBody = { rows: ArrowRow[]; provider: string | null; lapsed: string | null; lost: number; providers?: string[]; summary?: Record<string, Record<string, unknown>>; computed_by?: { plugin: string; version: string }; model?: string; missing?: { symbol: string; reason: string }[]; fields?: Record<string, { unit?: string; doc?: string }> };
+ *  means; `feed` and `delay_s` a chain's, by its underlying: the provider's feed that quoted it and how many seconds late a
+ *  delayed one runs. Each is absent where there is none. */
+export type RowsBody = { rows: ArrowRow[]; provider: string | null; lapsed: string | null; lost: number; providers?: string[]; summary?: Record<string, Record<string, unknown>>; computed_by?: { plugin: string; version: string }; model?: string; missing?: { symbol: string; reason: string }[]; fields?: Record<string, { unit?: string; doc?: string }>; feed?: Record<string, string>; delay_s?: Record<string, number> };
+
+/** The reads whose answer moves with a symbol's price, a plugin's own beside them; any other stands for the day. */
+const MOVING: ReadonlySet<string> = new Set(["bars", "chains", "quotes", "statistics", "trades"]);
+
+/** Whether a price moves `product`'s answer to `words`: a span that ends at an instant is past. */
+export const moves = ({ product, words }: { product?: string | null; words?: Record<string, string> | null }): boolean => product != null && (MOVING.has(product) || product.includes(".")) && !words?.to && !words?.at;
 
 /** `get/details`'s one flat row, composed per column off the linked sources; decimals exact text, dates `YYYY-MM-DD`,
  *  null where no source states it. `sources` is each stated column and its provider, in column order. */

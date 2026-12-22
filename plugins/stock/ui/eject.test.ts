@@ -80,9 +80,16 @@ test("its id is a manifest's, its label at most 40 characters, its reads each pr
   expect([viewId(GAMMA), viewId(EARNINGS), viewId({ ...GAMMA, title: "Größe & the very long title of a view of mine" })]).toEqual(["view-spx-gamma", "view", "view-gr-e-the-very-long-title-of"]);
   expect([labelOf(EARNINGS), labelOf({ ...GAMMA, title: "x".repeat(60) }).length]).toEqual(["View", 40]);
   expect(readsOf(GAMMA)).toEqual(["quotes", "taji-gex.levels", "taji-gex.strikes"]);
-  expect(readsOf(CONDOR)).toEqual([]);
+  expect(readsOf(CONDOR)).toEqual(["quotes"]);
   expect([tradesOf(GAMMA), tradesOf({ root: { type: "stack", children: [{ type: "card", children: [], action: { type: "stage_draft", symbol: "equity:ZLM", side: "buy" } }] } })]).toEqual([false, true]);
   expect(readsOf(LIKE_THIS)).toEqual(["acme.flow", "movers", "quotes", "taji.sessions"]);
+});
+
+test("a part that follows a symbol's price asks for its quote, and one that follows none does not", () => {
+  const table = (product: string, words?: Record<string, string>) => readsOf({ root: { type: "table", source: { product, words } } });
+  const SPY = { symbols: "equity:SPY" };
+  expect([table("bars", SPY), table("a.b", SPY), table("chains", { symbols: "$pick" })]).toEqual([["bars", "quotes"], ["a.b", "quotes"], ["chains", "quotes"]]);
+  expect([table("bars", { ...SPY, to: "2026-09-18" }), table("news", SPY), table("a.b")]).toEqual([["bars"], ["news"], ["a.b"]]);
 });
 
 test("words in a view stay words in its code: none runs, and none makes an element", () => {

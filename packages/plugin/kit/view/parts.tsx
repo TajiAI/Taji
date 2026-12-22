@@ -4,8 +4,9 @@ import { createContext, Fragment, useCallback, useContext, useEffect, useId, use
 import { useProviders } from "@taji/kit/link/forms";
 import type { SurfaceAnswer } from "@taji/kit/options/surface";
 import { extendedWords, type Delay } from "@taji/kit/state/quote";
-import type { DetailsRow } from "@taji/kit/state/rows";
+import { moves, type DetailsRow } from "@taji/kit/state/rows";
 import { clockIn, useNow } from "@taji/kit/state/time";
+import { said } from "@taji/kit/trade/refusal";
 import { delayedWords, OffChip } from "@taji/kit/ui/DelayedChip";
 import Segmented from "@taji/kit/ui/Segmented";
 import Tick from "@taji/kit/ui/Tick";
@@ -26,9 +27,17 @@ const NOTE: CSSProperties = { margin: 0, fontSize: "var(--fs-dense)", lineHeight
 
 type Read<T> = { data: T | undefined; error: Error | null; pending: boolean };
 
+/** Why a read's answer is only the last known, in the kernel's words: its reread failed. Null where it did not, or no answer stands. */
+function lapseOf({ data, error }: Read<unknown>): string | null {
+  if (data === undefined || !error) return null;
+  if (!(error instanceof Refused)) return error.message;
+  const body = error.body as { missing?: { error: unknown }[] } | null;
+  return said(body?.missing?.[0]?.error ?? body);
+}
+
 /** `read`, or while `of`'s new words are unanswered the last answer it had for the same symbols: `held` says it is that one. An answer stands
- *  over a reread that failed: its own time says how old it is. */
-function useHeld<T>(of: Source | null, { data, error, pending }: Read<T>): Read<T> & { held: boolean } {
+ *  over a reread that failed, `lapsed` the reason. */
+function useHeld<T>(of: Source | null, { data, error, pending }: Read<T>): Read<T> & { held: boolean; lapsed: string | null } {
   // A provider's name may arrive after its figures.
   useProviders();
   const name = `${of?.product}?${of?.words?.symbols ?? ""}`;
@@ -36,38 +45,48 @@ function useHeld<T>(of: Source | null, { data, error, pending }: Read<T>): Read<
   if (data !== undefined) last.current = { name, data };
   else if (error) last.current = null;
   const kept = pending && last.current?.name === name ? last.current.data : undefined;
-  return { data: data ?? kept, error: data === undefined ? error : null, pending: pending && kept === undefined, held: kept !== undefined };
+  return { data: data ?? kept, error: data === undefined ? error : null, pending: pending && kept === undefined, held: kept !== undefined, lapsed: lapseOf({ data, error, pending }) };
 }
-
-/** The reads whose answer moves with a symbol's price, a plugin's own beside them; any other stands for the day. */
-const MOVING: ReadonlySet<string> = new Set(["chains", "quotes", "statistics", "trades"]);
 
 /** How long after a price moves its figures are read again; off a late feed, whose chain is no newer for being asked sooner. */
 const REREAD_MS = 15_000;
 const LATE_REREAD_MS = 60_000;
+/** The list of expiries a surface picks from, which changes by the day. */
+const LIST_REREAD_MS = 300_000;
 
-/** The paths whose reread is due or out: parts that draw one answer reread it once. */
-const due = new Set<string>();
+type Reread = { at: number; timer: ReturnType<typeof setTimeout> };
 
-/** While shown, reads `path` again as a quote of `items` moves; a still market asks nothing. */
-function useFollow(path: string | null, items: string[], late: boolean): void {
+/** Each path's reread that is due (`at`, ms) or out (0): parts that draw one answer reread it once, when the soonest of them asks. */
+const due = new Map<string, Reread>();
+
+/** While shown, reads `path` again `every` ms at most, as a quote of `items` moves; a still market asks nothing. */
+function useFollow(path: string | null, items: string[], every: number): void {
   const shown = usePaneShown();
   const on = shown ? path : null;
   const quotes = useQuotes(on === null ? [] : items.filter((item) => item.startsWith("spread:") || QUOTED.has(classOf(item))));
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const mine = useRef<Reread | undefined>(undefined);
   useEffect(() => {
-    if (on === null || due.has(on) || !quotes.some(Boolean)) return;
-    due.add(on);
-    timer.current = setTimeout(() => {
-      timer.current = undefined;
-      void rereadWhere((read) => read === on).finally(() => due.delete(on));
-    }, late ? LATE_REREAD_MS : REREAD_MS);
-  }, [on, quotes, late]);
+    if (on === null || !quotes.some(Boolean)) return;
+    const [was, at] = [due.get(on), Date.now() + every];
+    if (was && was.at <= at) return;
+    clearTimeout(was?.timer);
+    const one: Reread = {
+      at,
+      timer: setTimeout(() => {
+        one.at = 0;
+        mine.current = undefined;
+        void rereadWhere((read) => read === on).finally(() => due.delete(on));
+      }, every),
+    };
+    due.set(on, one);
+    mine.current = one;
+  }, [on, quotes, every]);
   useEffect(
     () => () => {
-      if (on === null || timer.current === undefined) return;
-      clearTimeout(timer.current);
-      timer.current = undefined;
+      // A part that asked for it sooner has it now.
+      if (on === null || !mine.current || due.get(on) !== mine.current) return;
+      clearTimeout(mine.current.timer);
+      mine.current = undefined;
       due.delete(on);
     },
     [on],
@@ -83,10 +102,10 @@ export function useSource(of: Source | null) {
   const query = new URLSearchParams(words).toString();
   const { data, error, pending } = useRows(product as Parameters<typeof useRows>[0], of && query);
   const body = useMemo(() => (data === undefined ? undefined : bodyOf(data)), [data]);
-  // A span that ends at an instant is past: no price moves it.
-  const moves = (MOVING.has(product) || product.includes(".")) && !words.to && !words.at;
-  useFollow(moves ? `get/${product}${query && `?${query}`}` : null, words.symbols?.split(",") ?? [], body?.rows.some((row) => row.delayed === true) ?? false);
-  return useHeld(of, { data: body, error, pending });
+  const late = useMemo(() => body !== undefined && delayOf(body) !== null, [body]);
+  useFollow(of && moves(of) ? `get/${product}${query && `?${query}`}` : null, words.symbols?.split(",") ?? [], late ? LATE_REREAD_MS : REREAD_MS);
+  const { data: shown, lapsed, ...read } = useHeld(of, { data: body, error, pending });
+  return { ...read, data: useMemo(() => (shown && lapsed !== null ? { ...shown, lapsed } : shown), [shown, lapsed]) };
 }
 
 /** The figures of a day's quote, streamed; any other column of `quotes` is read once. */
@@ -100,37 +119,52 @@ function providersOf({ provider, rows }: RowsBody): string[] {
   return [...new Set(named.filter((one) => typeof one === "string"))];
 }
 
+/** The provider's feeds that quoted `body`: a chain's by its underlying, a spread's legs' on their rows. */
+const feedsOf = ({ feed = {}, rows }: RowsBody) => [...Object.values(feed), ...rows.map((row) => row.feed)];
+
+/** `by`, and that an indicative feed's prices are not the market's. */
+const quotedBy = (by: string | null, feeds: unknown[]) => [by, feeds.includes("indicative") && INDICATIVE].filter(Boolean).join(" · ") || null;
+
 /** Who served `body`: its providers, else the plugin that computed it. */
-const servedBy = (body: RowsBody) => providersOf(body).map(providerName).join(", ") || (body.computed_by?.plugin ?? null);
+const servedBy = (body: RowsBody) => quotedBy(providersOf(body).map(providerName).join(", ") || (body.computed_by?.plugin ?? null), feedsOf(body));
 
 /** When a row is from, UTC seconds: when it was known, else its own time. */
 const timeOf = (row: Row): number | null => {
-  const at = [row.knowable_utc, row.knowable, row.snapshot_dt, row.ts_utc].map(decimalNumber).find((one) => one !== null);
+  const at = [row.knowable_utc, row.knowable, row.snapshot_dt, row.ts_utc, row.ts, row.net_ts].map(decimalNumber).find((one) => one !== null);
   const event = decimalNumber(row.ts_event);
   return at ?? (event === null ? null : event / 1e9);
 };
 
 const lateOf = (row: Row, provider: string | null): Delay | null => (row.delayed === true ? { provider: typeof row.provider === "string" ? row.provider : provider, delay_s: decimalNumber(row.delay_s) } : null);
 
-/** Whose a part's figures are: who served them, when the newest is from, how late the latest is, and the symbols nobody served; `pending` while that is still read. */
-type Whose = { by: string | null; at: number | null; delay: Delay | null; missing?: RowsBody["missing"]; pending?: boolean };
+/** Whose a part's figures are: who served them, when the newest is from, how late the latest is, and the symbols nobody served; `pending` while that is still read,
+ *  `lapsed` why they are only the last known, `streamed` a price's own quote. */
+type Whose = { by: string | null; at: number | null; delay: Delay | null; missing?: RowsBody["missing"]; pending?: boolean; lapsed?: string | null; streamed?: true };
 
 const PENDING: Whose = { by: null, at: null, delay: null, pending: true };
 
 const latest = (times: number[]) => (times.length ? times.reduce((a, b) => Math.max(a, b)) : null);
+const oldest = (times: number[]) => (times.length ? times.reduce((a, b) => Math.min(a, b)) : null);
 const latestDelay = (delays: (Delay | null)[]) => delays.reduce((a, b) => (a && (!b || (a.delay_s ?? 0) >= (b.delay_s ?? 0)) ? a : b), null);
 
-export function whoseOf(body: RowsBody): Whose {
+/** How late `body` runs, by its rows' `delayed` or its feed; null where neither says so. */
+function delayOf(body: RowsBody): Delay | null {
   const providers = providersOf(body);
   const one = providers.length === 1 ? providers[0]! : null;
+  const fed = feedsOf(body).includes("delayed") ? { provider: one, delay_s: latest(Object.values(body.delay_s ?? {})) } : null;
+  return latestDelay([fed, ...body.rows.map((row) => lateOf(row, one))]);
+}
+
+export function whoseOf(body: RowsBody): Whose {
   const times = body.rows.map(timeOf).filter((at) => at !== null);
   const now = Date.now() / 1000;
   return {
     by: servedBy(body),
     // A bar still forming is known at its close, which is to come.
     at: latest(times.filter((at) => at <= now)) ?? latest(times),
-    delay: latestDelay(body.rows.map((row) => lateOf(row, one))),
+    delay: delayOf(body),
     missing: body.missing,
+    lapsed: body.lapsed,
   };
 }
 
@@ -150,14 +184,18 @@ function useFoot(whose: Whose | null): boolean {
   return hand !== null;
 }
 
-/** A card's parts' `Whose`s, a provider once, the newest first. */
+/** A card's parts' `Whose`s, a provider once, the newest first. A provider's time is its newest part's, but never one that would pass an
+ *  old price for a new one: its oldest part's where any is only the last known, else its oldest streamed price's. */
 function joined(all: Whose[]): Whose[] {
-  const by = new Map<string | null, Whose>();
-  for (const one of all) {
-    const was = by.get(one.by);
-    by.set(one.by, was ? { by: one.by, at: latest([was.at, one.at].filter((at) => at !== null)), delay: latestDelay([was.delay, one.delay]) } : one);
-  }
-  return [...by.values()].filter((one) => !saysNothing({ ...one, pending: false })).sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+  const timesOf = (parts: Whose[]) => parts.map((one) => one.at).filter((at) => at !== null);
+  return [...Map.groupBy(all, (one) => one.by)]
+    .map(([by, parts]): Whose => {
+      const times = timesOf(parts);
+      const at = parts.some((one) => one.lapsed != null) ? oldest(times) : (oldest(timesOf(parts.filter((one) => one.streamed))) ?? latest(times));
+      return { by, at, delay: latestDelay(parts.map((one) => one.delay)) };
+    })
+    .filter((one) => !saysNothing(one))
+    .sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
 }
 
 const lateText = ({ delay_s }: Delay) => (delay_s ? `${Math.round(delay_s / 60)} min late` : "delayed");
@@ -190,17 +228,23 @@ function WhoseWords({ of }: { of: Whose[] }) {
   });
 }
 
-/** The line under a chart or a table: whose it is, or in a card, whose foot says that, only what nobody served. */
+/** The line under a chart or a table: whose it is, or in a card, whose foot says that, only that it is the last known and what nobody served. */
 export function Served(whose: Whose) {
   const carded = useFoot(whose);
-  const { missing = [] } = whose;
-  if (carded && missing.length === 0) return null;
+  const { missing = [], lapsed = null } = whose;
+  if (carded && missing.length === 0 && lapsed === null) return null;
   return (
     <p className="vw-by" data-eid="view.by">
-      {!carded && <WhoseWords of={[whose]} />}
+      {lapsed !== null && <OffChip eid="view.off" lapsed why={lapsed} />}
+      {!carded && (
+        <>
+          {lapsed !== null && " "}
+          <WhoseWords of={[whose]} />
+        </>
+      )}
       {missing.length > 0 && (
         <>
-          {!carded && " "}
+          {(!carded || lapsed !== null) && " "}
           <span data-tip={missing.map(({ symbol, reason }) => `${textOf(symbol)}: ${reason}`).join("\n")} data-tip-tap>
             Not served: {missing.map(({ symbol }) => textOf(symbol)).join(", ")}
           </span>
@@ -257,11 +301,12 @@ const figureRow = (rows: Row[], { product, words }: Binding) => (product === "st
 /** Whether the rows a part stands on are an `Each`'s, whose own line says how late they are. */
 const Told = createContext(false);
 
-/** `binding`'s value as served, with who served it and when, handed to the card it is in (`carded`); `lapsed` why a streamed one is only the last known. */
+/** `binding`'s value as served, with who served it and when, handed to the card it is in (`carded`); `lapsed` why it is only the last known. */
 export function useFigure(binding: Binding) {
   const { product = "", words = {}, row, column } = binding;
   const symbol = words.symbols ?? "";
-  const live = !row && product === "quotes" && STREAMED.includes(column) && symbol !== "" && !symbol.includes(",");
+  // Any other word (`at`, `provider`) asks for a quote that is not the stream's.
+  const live = !row && product === "quotes" && STREAMED.includes(column) && symbol !== "" && !symbol.includes(",") && Object.keys(words).length === 1;
   const quote = useQuotes(live ? [symbol] : [])[0];
   const read = useSource(row || live ? null : { product, words });
   const told = useContext(Told);
@@ -276,16 +321,18 @@ function streamed(quote: ReturnType<typeof useQuotes>[number], column: string) {
   const at = quote?.as_of ?? null;
   // A quote names its provider only where it is late.
   const by = delay?.provider ? providerName(delay.provider) : at === null ? null : "Quote";
-  return { value, error: value === null && quote?.refused ? new Error(quote.refused) : null, pending: !quote, whose: { by, at, delay } as Whose, lapsed: quote?.lapsed ?? null, unit: undefined, held: false, day: column === "last" ? quote : undefined };
+  const lapsed = quote?.lapsed ?? null;
+  return { value, error: value === null && quote?.refused ? new Error(quote.refused) : null, pending: !quote, whose: { by, at, delay, lapsed, streamed: true } as Whose, lapsed, unit: undefined, held: false, day: column === "last" ? quote : undefined };
 }
 
 function served({ data, error, pending, held }: ReturnType<typeof useSource>, binding: Binding, told: boolean) {
   const { row, column } = binding;
   const from = row ?? (data && figureRow(data.rows, binding));
-  const all = from && whoseOf({ ...(data ?? { provider: null, lapsed: null, lost: 0 }), rows: [from] });
+  const body = from && { ...(data ?? { provider: null, lapsed: null, lost: 0 }), rows: [from] };
+  const all = body && whoseOf(body);
   const own = (from?.sources as DetailsRow["sources"] | undefined)?.find((one) => one.column === column)?.provider ?? from?.provider;
-  const whose: Whose | null = !all ? null : row ? { by: null, at: null, delay: told ? null : all.delay } : { ...all, by: typeof own === "string" ? providerName(own) : all.by };
-  return { value: from?.[column] ?? null, error, pending, whose, lapsed: null, unit: data?.fields?.[column]?.unit, held, day: undefined };
+  const whose: Whose | null = !all ? null : row ? { by: null, at: null, delay: told ? null : all.delay } : { ...all, by: typeof own === "string" ? quotedBy(providerName(own), feedsOf(body)) : all.by };
+  return { value: from?.[column] ?? null, error, pending, whose, lapsed: data?.lapsed ?? null, unit: data?.fields?.[column]?.unit, held, day: undefined };
 }
 
 /** A figure with its change, and outside a card who served it and when. A day's last trading past its session is that session's
@@ -296,6 +343,8 @@ export function Figure({ label, value, format, delta, deltaFormat }: { label: st
   const change = useFigure(delta ?? NOTHING);
   if (figure.error) return <Unserved label={label} product={value.product} error={figure.error} />;
   const day = figure.day?.session_close != null && figure.day.session_change !== null ? figure.day : null;
+  const lapsed = figure.lapsed ?? change.lapsed;
+  const own = !figure.carded && figure.whose && !saysNothing(figure.whose) ? figure.whose : null;
   return (
     <Stat
       label={label}
@@ -303,7 +352,19 @@ export function Figure({ label, value, format, delta, deltaFormat }: { label: st
       // A symbol's details are sizes: a market cap has no direction for a plus to say.
       value={figure.pending ? "…" : viewText(day ? day.session_close : figure.value, format, zone, figure.unit, format === "fraction" || value.product === "details")}
       delta={printed(change.value, deltaFormat, zone, change.unit)}
-      source={figure.lapsed !== null ? <OffChip eid="view.off" lapsed why={figure.lapsed} /> : !figure.carded && figure.whose && !saysNothing(figure.whose) ? <span data-eid="view.by"><WhoseWords of={[figure.whose]} /></span> : null}
+      source={
+        (lapsed !== null || own) && (
+          <>
+            {lapsed !== null && <OffChip eid="view.off" lapsed why={lapsed} />}
+            {lapsed !== null && own && " "}
+            {own && (
+              <span data-eid="view.by">
+                <WhoseWords of={[own]} />
+              </span>
+            )}
+          </>
+        )
+      }
       extended={day && { session: extendedWords(day.session), price: viewText(day.last, format, zone), move: printed(day.session_change_pct, "percent", zone) }}
     />
   );
@@ -325,10 +386,12 @@ export function Live({ value, format }: { value: Binding; format?: Format }) {
 /** `of`'s figures handed to `children` in its order, each read by a hook of its own. */
 export function Figures({ of: [first, ...rest], read = [], children }: { of: Binding[]; read?: ReturnType<typeof useFigure>[]; children: (figures: ReturnType<typeof useFigure>[]) => ReactNode }): ReactNode {
   const figure = useFigure(first ?? NOTHING);
+  const lapsed = read.find((one) => one.lapsed !== null)?.lapsed ?? null;
   if (!first)
     return (
       <div className={read.some((one) => one.held) ? "vw-held" : undefined} style={{ width: "100%" }}>
         {children(read)}
+        {lapsed !== null && <OffChip eid="view.off" lapsed why={lapsed} />}
       </div>
     );
   return (
@@ -604,15 +667,20 @@ type Feed = { provider: string | null; feed: string | null; delayed?: boolean; d
 
 const isLate = ({ feed, delayed }: Feed) => delayed ?? feed === "delayed";
 
-/** `whoseOf` an options answer whose figures stood at `at`, RFC 3339. */
-const feedOf = (of: Feed, at: string | null | undefined): Whose => ({
-  by: [of.provider && providerName(of.provider), of.feed === "indicative" && INDICATIVE].filter(Boolean).join(" · "),
+const paceOf = (of: Feed | undefined) => (of && isLate(of) ? LATE_REREAD_MS : REREAD_MS);
+
+/** `whoseOf` an options answer whose figures stood at `at`, RFC 3339; `lapsed` as `useHeld`'s. */
+const feedOf = (of: Feed, at: string | null | undefined, lapsed: string | null): Whose => ({
+  lapsed,
+  by: quotedBy(of.provider && providerName(of.provider), [of.feed]),
   at: at ? Date.parse(at) / 1000 : null,
   delay: isLate(of) ? { provider: of.provider, delay_s: of.delay_s ?? null } : null,
 });
 
 type PayoffAnswer = Feed & {
-  legs?: { instrument?: { Option?: { root: string } }; row?: { ts?: string | null } | null }[];
+  /** The item its legs are on. */
+  underlying: string;
+  legs?: { row?: { ts?: string | null } | null }[];
   payoff: { vertices: [string, string][]; current: [string, string][]; what_ifs: { days: number; iv_shift_pct: string | number; curve: [string, string][] }[]; breakevens: string[]; max_gain: string | null; max_loss: string | null };
 };
 
@@ -633,11 +701,10 @@ const Bounds = ({ gain, loss, even }: { gain: string; loss: string; even: string
 /** An option position's profit by price: at expiry, today and under each what-if. */
 export function Payoff({ of }: { of: Source }) {
   const path = `${of.product}?${new URLSearchParams(of.words)}`;
-  const { data, error, pending, held } = useHeld(of, useNode<PayoffAnswer>(path));
+  const { data, error, pending, held, lapsed } = useHeld(of, useNode<PayoffAnswer>(path));
   const payoff = data?.payoff;
-  // Its legs' own net where a linked source streams it, and the stock they are on.
-  const root = data?.legs?.[0]?.instrument?.Option?.root;
-  useFollow(path, [of.words?.symbols ?? "", ...(root ? [`equity:${root}`] : [])], data ? isLate(data) : false);
+  // Its legs' own net where a linked source streams it, and what they are on.
+  useFollow(path, [of.words?.symbols ?? "", data?.underlying ?? ""], paceOf(data));
   const curves = useMemo(
     () =>
       payoff && [
@@ -658,7 +725,7 @@ export function Payoff({ of }: { of: Source }) {
   if (payoff.vertices.length === 0) return <p style={NOTE}>{empty}</p>;
   const newest = (data.legs ?? []).map((leg) => leg.row?.ts).filter((ts) => typeof ts === "string").sort().at(-1);
   return (
-    <Drawn held={held} whose={feedOf(data, newest)}>
+    <Drawn held={held} whose={feedOf(data, newest, lapsed)}>
       <Curves label="Profit and loss by price" curves={curves} xText={plain} yText={dollarText} empty={empty} zero />
       <Bounds
         gain={payoff.max_gain === null ? "Unlimited" : dollarText(Number(payoff.max_gain))}
@@ -683,9 +750,12 @@ export function Smile({ of, tenors = false }: { of: Source; tenors?: boolean }) 
   // Asked for no expiry, the kernel serves one smile: a surface asks again for the nearest it listed.
   const expiries = tenors && !of.words?.expiries && one ? [...new Set(one.atm.map((at) => at.expiry))].slice(0, SERIES.length).join(",") : "";
   const second = useNode<SurfaceAnswer>(expiries ? asked({ expiries }) : null);
-  const { data: whole, held } = useHeld(of, expiries ? second : first);
+  const { data: whole, held, lapsed } = useHeld(of, expiries ? second : first);
   const data = whole ?? one;
-  useFollow(asked(expiries ? { expiries } : undefined), of.words?.symbols?.split(",") ?? [], data ? isLate(data) : false);
+  const items = of.words?.symbols?.split(",") ?? [];
+  useFollow(asked(expiries ? { expiries } : undefined), items, paceOf(data));
+  // An expiry passes and the next is listed.
+  useFollow(expiries ? asked() : null, items, LIST_REREAD_MS);
   const smiles = useMemo(
     () =>
       data?.smiles.map(({ expiry, dte, root, points }) => {
@@ -700,7 +770,7 @@ export function Smile({ of, tenors = false }: { of: Source; tenors?: boolean }) 
   const empty = emptyOf(of, "implied volatility");
   const spot = decimalNumber(data.spot);
   return (
-    <Drawn held={held} whose={feedOf(data, data.as_of)}>
+    <Drawn held={held} whose={feedOf(data, data.as_of, lapsed ?? lapseOf(first))}>
       <p style={NOTE}>Implied volatility by strike{smiles.length === 1 && `, ${smiles[0]!.label}`}</p>
       <Curves label="Implied volatility by strike" curves={smiles} xText={plain} yText={ivText} empty={empty} mark={spot === null ? undefined : { at: spot, label: `Spot ${printed(spot, "price", "UTC")}` }} />
       {tenors && <p style={NOTE}>At the money, by days to expiry</p>}

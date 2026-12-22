@@ -20,7 +20,8 @@ use taji_brokerage::presets::{Group, Outlook, Preset};
 use taji_brokerage::spread::{self, Greek, NetLeg, NetQuote, Payoff, WHAT_IFS, WhatIf};
 use taji_brokerage::surface::{Atm, Smile, Tenor, Volume};
 use taji_brokerage::{
-    DataProduct, Get, InstrumentClass, Policy, ProviderId, ReadError, finder, presets, surface,
+    DataProduct, Get, InstrumentClass, Policy, ProviderId, ReadError, Subject, finder, presets,
+    surface,
 };
 use taji_trading::hub::HistoryPlane;
 use taji_trading::hub::store::chain::{PERIODS, period};
@@ -61,6 +62,8 @@ pub struct PricedSpread {
     /// How many seconds late, as a quote row's `delay_s`; `null` live or where the provider
     /// states none.
     pub delay_s: Option<i64>,
+    /// The item the legs are on, `<kind>:<text>` (`index:$SPX` for an `SPXW` leg).
+    pub underlying: String,
     /// The underlying's last trade the legs were modelled at; `null` where
     /// nothing printed one.
     pub spot: Option<Decimal>,
@@ -423,7 +426,7 @@ fn payoff(words: &Words, hub: &dyn HistoryPlane, now: jiff::Timestamp) -> Result
     let items = taji_brokerage::parse_symbols(words.field("symbols").unwrap_or_default())
         .map_err(bad_ask)?;
     let legs = match items.as_slice() {
-        [taji_brokerage::Subject::Spread(legs)] => legs.clone(),
+        [Subject::Spread(legs)] => legs.clone(),
         _ => {
             return Err(bad_ask(format!(
                 "read/options/payoff takes one spread: item, not {}",
@@ -494,7 +497,10 @@ fn payoff(words: &Words, hub: &dyn HistoryPlane, now: jiff::Timestamp) -> Result
                 .and_then(|l| Facts::table(&l.instrument).multiplier)
         })
         .ok_or_else(|| Reply::refusal(Code::NoMultiplier, "the legs state no multiplier"))?;
-    let mut payoff = spread::payoff(&legs, qty, &net, multiplier)
+    let underlying =
+        (legs.first()).and_then(|leg| Subject::Instrument(leg.instrument.clone()).underlying());
+    let (mut payoff, underlying) = spread::payoff(&legs, qty, &net, multiplier)
+        .zip(underlying)
         .ok_or_else(|| bad_ask("a payoff takes option legs of one expiry"))?;
     if let Some(spot) = quoted.spot {
         payoff.model(&legs, qty, &net, multiplier, &rows, spot, now, &what_ifs);
@@ -525,6 +531,7 @@ fn payoff(words: &Words, hub: &dyn HistoryPlane, now: jiff::Timestamp) -> Result
             feed: quoted.feed,
             delayed,
             delay_s,
+            underlying: underlying.to_string(),
             spot: quoted.spot,
             quote,
             net: signed,
@@ -908,7 +915,7 @@ mod tests {
         assert_eq!(status("payoff?sideways=1").0, 400);
     }
 
-    /// [`ChainPlane`]'s answers as `.0` serves them off its feed `.1`.
+    /// [`ChainPlane`]'s SPY vertical, whatever legs are asked, as `.0` serves it off its feed `.1`.
     struct Fed(ProviderId, &'static str);
 
     #[async_trait::async_trait]
@@ -919,7 +926,11 @@ mod tests {
             policy: &Policy,
             paid: &taji_trading::hub::store::Paid,
         ) -> Result<taji_brokerage::Answer, ReadError> {
-            let mut answer = ChainPlane.fetch(ask, policy, paid).await?;
+            let ask = Get {
+                symbols: Vec::new(),
+                ..ask.clone()
+            };
+            let mut answer = ChainPlane.fetch(&ask, policy, paid).await?;
             for part in &mut answer.parts {
                 part.provider = Some(self.0);
                 if let taji_brokerage::Rows::Legs(net) = &mut part.rows {
@@ -971,6 +982,17 @@ mod tests {
             (&late["provider"], &late["delayed"], &late["delay_s"]),
             (&json!("yahoo"), &json!(true), &json!(900))
         );
+    }
+
+    /// A payoff names the item its legs are on, an index's weekly root its index.
+    #[test]
+    fn a_payoff_names_what_its_legs_are_on() {
+        let plane = Fed(taji_tradestation::provider(), "opra");
+        for (root, item) in [("SPY", "equity:SPY"), ("SPXW", "index:$SPX")] {
+            let legs = SPY_PUT_VERTICAL.replace("SPY", root);
+            let body = fed(&plane, &format!("payoff?symbols=spread:{legs}"));
+            assert_eq!(body["underlying"], item, "{body}");
+        }
     }
 
     #[test]
