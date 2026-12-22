@@ -203,7 +203,7 @@ The refusal is the furthest any candidate got. What gets sealed is `{key: "host:
 - **Delayed data asked once at connect.** IB serves live data where you subscribe and delayed where you do not (`connect`). The probe then learns each class's grant from one snapshot (AAPL, BTC, SPX, ES's front contract and its first option), so the hub ranks a delayed class behind real-time providers (`probe.rs`, ties `stream`).
 - **`order_ref` is the order's key; the perm id is the native id.** IB's order id is unique per client id only, and a completed order lists it as -1. The perm id is global and permanent, and `order_ref` is echoed on every list and execution (`//!` of `plugins/ibkr/src/exec.rs`).
 - **A group goes in one batch under one lock.** `reqIds` answers the same id until an order uses it, so no other order may take an id between members (`IbkrBroker::place`, `FakeTws`'s header). If the batch fails midway, every member is cancelled so none rests untracked, and the place answers `AckedUnconfirmed`.
-- **`NotSent` only when nothing left.** A send that `ibapi` refused, or that failed on a down socket, is `NotSent`. Any other failure may have reached IB, so it is `AckedUnconfirmed` (`sent_err`), which reconcile resolves.
+- **`NotSent` only when nothing left.** A send that `ibapi` refused, or that failed on a down socket, is `NotSent`. Any other failure may have reached IB, so it is `AckedUnconfirmed` (`sent_err`), which reconcile resolves. An exercise whose answer stream breaks is `AckedUnconfirmed` too (`unanswered`); IB's own error notice on it is a refusal.
 - **Pacing refuses, never waits.** `Pacer` and `Metered` refuse a request unsent and name the real release time. An error 100 holds the message budget for 1 s, since IB names no wait. A 162 pacing answer carries a 10-minute bound, IB's rolling window (`From<ibapi::Error>`).
 - **50 messages a second, fixed.** Market-data lines are not readable over the API, so the budget sits at the 100-line floor (`MSGS_PER_SECOND`).
 - **A 30 s latch on a Gateway that failed.** A dial that found nothing is not retried until `REDIAL` has passed, so reads do not each wait out the 5 s connect timeout (`Ibkr` in `plugins/ibkr/src/source.rs`). A warm ping every 60 s re-dials a Gateway that came back (`WARM_EVERY`).
@@ -237,6 +237,8 @@ The measured numbers are owned by the README's [Transport and limits](README.md#
   - a currency pair is CASH on IDEALPRO;
   - an index is IND.
   
+  A stock or option held off USD is named with its currency (`SHOP.CAD`, `taji_symbol`), which `contract_of` refuses, so it never resolves to the US listing.
+
   `Resolver` resolves each symbol to one USD conid and holds it for the process. A symbol listed on several USD exchanges is `Ambiguous`. A continuous future streams nothing live (`NO_CONTINUOUS`).
 - **Refusals before the wire.** `offer.rs` and `ibkr_capabilities` declare what each class takes. A word IB has no field for is refused unsent (`unsent`), for example `add_liquidity`, `book_only`, fractional shares and `cashQty` outside crypto.
 
