@@ -6819,6 +6819,7 @@ mod tests {
                     tranche: None,
                     limit_price: Some(px(101)),
                     stop_price: None,
+                    source: None,
                 },
             )
             .await
@@ -10443,6 +10444,7 @@ mod tests {
                 tranche: None,
                 limit_price: Some(px(101)),
                 stop_price: None,
+                source: None,
             };
             broker
                 .replace_order("", &placed.order_id, &reprice)
@@ -10482,6 +10484,7 @@ mod tests {
                 tranche: None,
                 limit_price: Some(px(101)),
                 stop_price: None,
+                source: None,
             };
             let overtaken = async {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
