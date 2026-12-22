@@ -115,7 +115,7 @@ function Sources({ eid, product, item, now, at }: { eid: string; product: string
   const all = coverage.data ? servers(coverage.data, link, product, item && classOf(item)) : [];
   const linked = all.filter((one) => one.linked);
   const unlinked = all.filter((one) => !one.linked);
-  const ranked = (link?.prefer as (Schemas["Prefer"] & { products?: Record<string, string[]> }) | undefined)?.products?.[product] ?? [];
+  const ranked = link?.prefer.products?.[product] ?? [];
   // A ranking may name an account's handle for its brokerage.
   const lead = link?.accounts.find((row) => row.id === ranked[0])?.brokerage ?? ranked[0] ?? null;
   const picked = at ? at.provider : lead;
