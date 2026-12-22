@@ -183,6 +183,9 @@ Versions 0.1 to 0.4 were private. What follows is every change since 0.4.0; in e
 - An armed bracket whose entry fills at a venue that rests no pair on it (options and crypto at Alpaca and Robinhood, futures at Alpaca) now has Taji hold its exits over the filled shares, and at a venue that brackets the entry Taji holds the legs the venue does not rest; before, nothing held them.
 - A daily, weekly, monthly or yearly chart holds every day once: after a switch of symbol or timeframe it could hold about a thousand days twice, and it missed the day its first year starts in, which cut that week's, month's and year's bar short.
 - The watchlist's Last and Chg% are one session's: outside regular hours an overnight price stood beside the regular session's change. The extended price keeps its own column.
+- A watchlist Taji cannot read says so under its column heads, not at the foot of the pane.
+- The Alerts pane's Log tab keeps its word beside its unread count; its menus' rows fill the menu and their ticks fit their boxes.
+- An exit suspended, watched again and suspended again is told again, and one level suspended on two accounts is told for each.
 - The backup password is shown before the vault is sealed, and only "I saved it" seals it: a window reloaded while it was on screen lost it for good.
 - On Schwab and TradeStation a bracket, OTO or OCO that asks for a condition, all-or-none or a hidden size is refused before anything is sent: it went out without it, at once.
 - On Alpaca and TradeStation, undoing a bracket the venue refused in part leaves the exits of an entry that already filled: it cancelled them.
