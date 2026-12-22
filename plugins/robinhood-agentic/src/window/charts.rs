@@ -2,9 +2,8 @@
 //! one socket. Pure: [`Charts::want`] places each held bars symbol on the chart that carries it, else the
 //! first with a free slot, else the first that evicts a comparison, and gives a history read at another interval than
 //! 1m, an equity's daily implied volatility among them, a chart no live hold rides, kept while its needs last and
-//! a minute past its answer. A
-//! future's quotes, trades and book and a book's main ride chart 1 alone, the chart Level 2 is on. One steer a tick:
-//! the first chart's, in order, that has one.
+//! a minute past its answer. A future's quotes, trades and book and a book's main ride chart 1 alone, the chart Level 2
+//! is on. One steer a tick: the first chart's, in order, that has one.
 
 use std::collections::BTreeSet;
 

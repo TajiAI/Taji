@@ -1,6 +1,6 @@
 //! What the page's own traffic says, read off the client's events: the md socket's deep `Candle` series and
-//! their live rows, its `Quote`, `Trade` and `TradeETH` rows, its `Order` rows, every row the page subscribes ([`Subscribed`]), when a frame was last heard on it, the groups poll's spacing (whether the page is visible),
-//! the robinhood.com scripts the page loaded (Legend's build), and the newest body of each asset-insights or symbol-load
+//! their live rows, its `Quote`, `Trade` and `TradeETH` rows, its `Order` rows, every row the page subscribes ([`Subscribed`]), when a frame was last heard on it, how long the page waits between its groups polls (whether
+//! it is visible), the robinhood.com scripts the page loaded (Legend's build), and the newest body of each asset-insights or symbol-load
 //! read it keeps.
 //! No I/O and no clock: the caller passes the time.
 

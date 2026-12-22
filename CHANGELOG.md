@@ -7,6 +7,9 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 ### Fixed
 
 - Asking Robinhood Legend for a symbol it does not list, /ZN for one, no longer restarts its window: that symbol alone is refused, saying so, and every other pane streams on.
+- A Robinhood Legend chart changed just after another chart's interval no longer restarts the window: Taji took the other chart's bars for the changed chart's.
+- Reading history from Robinhood Legend takes fewer chart steps, so fewer reads run past their 30 s: a read already answered no longer moves a chart, and a symbol a chart already streams stays where it is.
+- On a slow connection the Robinhood Legend window is no longer taken for hidden, which kept it from switching symbols.
 
 ## [0.5.0] - 2026-12-22
 

@@ -36,10 +36,11 @@
 //! Its deep store ([`WindowStream::load`], [`WindowStream::extend`]) keeps each series the page carries at a hub
 //! interval, held or not: the snapshot a reload sends and the live rows after it, [`DEEP_ROWS`] at most, which
 //! [`WindowStream::history`] answers a range of once the snapshot is whole. A history ask the store cannot answer yet
-//! is a bars need ([`WindowStream::need`]) a chart carries like a bars hold, a future's or a pair's kept
-//! [`HISTORY_KEPT`] past its answer so the live stream that follows finds it carried, and a read at its interval ([`WindowStream::read`]): a chart
-//! has one interval, so a read at another than 1m takes a chart no live hold rides, refused while none is
-//! ([`WindowStream::free`]) and while a read at another such interval runs.
+//! is a bars need ([`WindowStream::need`]) a chart carries like a bars hold, a future's or a pair's at 1m kept
+//! [`HISTORY_KEPT`] past its answer so the live stream that follows finds it carried, and a read at its interval
+//! ([`WindowStream::read`]): a chart has one interval, so a read at another than 1m takes a chart no live hold rides,
+//! kept as long for the next such read ([`ChartHolds::kept`]), refused while none is ([`WindowStream::free`]) and
+//! while a read at another such interval runs.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, Weak};
