@@ -27,6 +27,10 @@
 //! tip, its last bar's end: the minute that just closed may not have been out
 //! yet. That stretch is filled, with `refresh`, at the first span's first
 //! close, by when every minute in it has closed.
+//!
+//! Where no provider streams the bars, no close comes: the history past the
+//! tip is read each minute its provider holds more of, and its whole bars are
+//! the closes ([`Series::tailed`]). A metered provider's never is.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
@@ -76,6 +80,12 @@ const DAY_READ: Duration = Duration::from_secs(5);
 const ASKS: u32 = 6;
 const BACKOFF_S: i64 = 60;
 const BACKOFF_CAP_S: i64 = 900;
+
+/// An unstreamed series' tail is read once a minute ([`Series::tailed`]), this
+/// long after the provider first holds one: a vendor publishes its bar seconds
+/// after the close.
+const POLL_S: i64 = 60;
+const POLL_AFTER_S: i64 = 3;
 
 pub use taji_plugin::vendor::Day;
 
@@ -166,6 +176,11 @@ pub struct Series {
     due: Option<i64>,
     /// No fill asks before this wall second: a vendor's latest `rest_after`.
     rest: i64,
+    /// While no hold ever opened: the wall second the tail is read next
+    /// ([`Self::tailed`]).
+    poll: Option<i64>,
+    /// Where the last tail answered ended.
+    polled: Option<i64>,
     sent: Vec<(i64, i64)>,
     /// The bar starts sent at the top level's timeframe: its history's and,
     /// on a base tier, each close.
@@ -253,6 +268,8 @@ impl Hub {
             refused: (Vec::new(), Vec::new()),
             due: None,
             rest: i64::MIN,
+            poll: None,
+            polled: None,
             sent: Vec::new(),
             shown: BTreeSet::new(),
             suspects: Vec::new(),
@@ -290,14 +307,16 @@ impl Series {
                 self.load().await;
                 continue;
             }
-            let due = (self.due).map(|at| tokio::time::Instant::now() + self.hub.until(at));
+            let at = |at| tokio::time::Instant::now() + self.hub.until(at);
+            let (due, poll) = (self.due.map(at), self.poll.map(at));
             let Some(events) = self.events.as_mut() else {
-                if self.retry.is_none() && due.is_none() {
+                if self.retry.is_none() && due.is_none() && poll.is_none() {
                     return Err(other.await);
                 }
                 tokio::select! {
                     () = sleep_to(self.retry) => self.retried().await,
                     () = sleep_to(due) => self.ripened().await,
+                    () = sleep_to(poll) => self.tailed().await,
                     out = &mut other => return Err(out),
                 }
                 continue;
@@ -826,8 +845,129 @@ impl Series {
             if class.is_some_and(|class| !self.hub.down(class).is_empty()) {
                 self.wait();
             }
+            self.unstreamed();
             self.out.push_back(SeriesEvent::Refused(e));
         }
+    }
+
+    /// The history just sent has no stream after it: its tail is read on a
+    /// deadline ([`Self::tailed`]) from the start of its last minute, which may
+    /// have been forming; an intraday tier's minutes start there already.
+    fn unstreamed(&mut self) {
+        if self.upper.is_none() || !self.ask.timeframe.is_intraday() {
+            let (width, from) = (self.base().seconds(), self.minutes.from);
+            self.minutes.tip = (self.minutes.tip).map(|tip| (tip - width).max(from));
+        }
+        self.poll = self.next_poll();
+    }
+
+    /// The providers the history past the minute level's tip is read off.
+    fn tail_providers(&self) -> Vec<ProviderId> {
+        let end = self.minutes.tip.unwrap_or(i64::MAX);
+        self.minutes.providers((end - 1, end))
+    }
+
+    /// The first wall second after now a provider's history holds another
+    /// whole [`POLL_S`] of the base bars; `None` off a metered provider.
+    fn next_poll(&self) -> Option<i64> {
+        let (class, now) = (self.ask.symbol.class()?, self.hub.wall());
+        let providers = self.tail_providers();
+        if providers.iter().copied().any(products::metered) {
+            return None;
+        }
+        let (interval, grants) = (
+            Interval::of_item(self.base(), &self.ask.symbol),
+            self.hub.grants(),
+        );
+        let late = (providers.into_iter())
+            .map(|provider| super::held_from(provider, class, interval, &grants, 0))
+            .max()
+            .unwrap_or(0)
+            + POLL_AFTER_S;
+        Some((now + POLL_S - (now - late).rem_euclid(POLL_S)).max(self.rest))
+    }
+
+    /// [`Self::poll`] has come: the history past the minute level's tip is
+    /// read, its whole bars sent as closes and the one still forming as it
+    /// stands; in a shut market until one answer ends past the close. A series
+    /// showing the store's bars, its vendor having refused, asks it again while
+    /// its market trades.
+    async fn tailed(&mut self) {
+        let (Some(class), now) = (self.ask.symbol.class(), self.hub.wall()) else {
+            return;
+        };
+        let key = self.ask.symbol.key();
+        match self.minutes.tip {
+            Some(tip) => {
+                let on = (key.as_str(), class, self.minute_session());
+                let interval = Interval::of_item(self.base(), &self.ask.symbol);
+                let grants = self.hub.grants();
+                let whole = (self.tail_providers().into_iter())
+                    .map(|p| super::held_through(p, on, interval, &grants, now))
+                    .min()
+                    .unwrap_or(now);
+                let traded = |end: i64| {
+                    let (symbol, class, session) = on;
+                    super::chart_session(symbol, class, session, end - POLL_S).is_some()
+                };
+                if whole > tip && (traded(whole) || self.polled.is_none_or(traded)) {
+                    self.caught_up(tip, whole, now).await;
+                }
+            }
+            None if super::trade_live(&key, class, now) => self.reread().await,
+            None => {}
+        }
+        self.poll = self.next_poll();
+    }
+
+    /// The base bars from `tip`, whole through `whole`, read and sent.
+    async fn caught_up(&mut self, tip: i64, whole: i64, now: i64) {
+        let policy = Policy {
+            provider: self.minutes.pin().or(self.policy.provider),
+            refresh: true,
+            joins: Some((tip, now)),
+            ..self.policy
+        };
+        let got = self.read(self.base(), tip, now, &policy).await;
+        self.rested(&got);
+        let read = match got {
+            Ok(read) => read,
+            Err(e) => {
+                // Nothing traded since the tip: an answer.
+                if matches!(e, ReadError::NotListed { .. }) {
+                    self.polled = Some(whole);
+                }
+                return log::info!("series {}: tail unread: {e:?}", self.ask.symbol);
+            }
+        };
+        self.polled = Some(whole);
+        for bar in read.bars.into_iter().filter(|bar| bar.time >= tip) {
+            if !self.kept(&bar) {
+                continue;
+            }
+            let end = bar.time + self.base().seconds();
+            if end > whole {
+                self.out.push_back(SeriesEvent::Forming(bar));
+                continue;
+            }
+            self.minutes.tip = Some(end);
+            if self.upper.is_none() {
+                self.shown.insert(bar.time);
+            }
+            self.out.push_back(SeriesEvent::Closed(bar));
+        }
+        let (symbol, session) = (self.ask.symbol.clone(), self.ask.session);
+        self.minutes.dataset = self.minutes.dataset.take().or(read.dataset);
+        (self.minutes)
+            .refresh(&self.landing, &symbol, session, now)
+            .await;
+        let level = self.upper.as_mut().unwrap_or(&mut self.minutes);
+        if self.ask.timeframe.is_intraday() && !level.segments.is_empty() {
+            level.segments = joined(&level.segments, &read.segments);
+            self.out.push_back(SeriesEvent::Segments(self.segments()));
+        }
+        self.recompute();
+        self.refresh_day().await;
     }
 
     /// The history from the ask's `from` to now at its timeframe, set as its
@@ -1286,6 +1426,9 @@ impl Series {
             level.refresh(&self.landing, &symbol, session, now).await;
         }
         self.publish(bars).await;
+        if self.stream.is_none() {
+            self.unstreamed();
+        }
     }
 
     /// A re-dial the upstream landed since last seen breaks the span there.
@@ -1329,6 +1472,11 @@ impl Series {
         if self.ask.timeframe.is_intraday() {
             self.out.push_back(SeriesEvent::Segments(self.segments()));
         }
+        self.refresh_day().await;
+    }
+
+    /// The forming day read again, [`DAY_EVERY_S`] after the last.
+    async fn refresh_day(&mut self) {
         let now = self.hub.wall();
         if self.day_at.is_none_or(|at| now - at >= DAY_EVERY_S)
             && let Some(Ok(day)) = self.day().await
@@ -4088,6 +4236,102 @@ mod tests {
                 ask.product.wire().into(),
             ))
         }
+    }
+
+    /// A hub no provider of which streams bars, its clock running from `now`
+    /// and Yahoo's history the `bars`, each out `late` seconds after it closed,
+    /// at -60 the one forming too.
+    fn unstreamed_hub(
+        now: i64,
+        late: i64,
+        bars: Vec<i64>,
+    ) -> (Arc<Hub>, tempfile::TempDir, Arc<Tape>) {
+        let (tmp, store) = store();
+        let hub = Hub::sourced(
+            Vec::new(),
+            super::super::Vendors::builtin().seat().0,
+            tokio::runtime::Handle::current(),
+            store,
+        );
+        let tape = Tape::with_days(bars, [bar_start(T0, Timeframe::Daily) - DAY]);
+        let _ = tape.late.set((Arc::downgrade(&hub), late));
+        hub.seat(taji_yahoo::provider(), tape.clone());
+        super::super::lock(&hub.wanted).push(taji_yahoo::provider());
+        hub.clock_at(now);
+        (hub, tmp, tape)
+    }
+
+    fn btc(timeframe: Timeframe) -> SeriesAsk {
+        SeriesAsk {
+            symbol: "crypto:BTC/USD".parse().expect("an item"),
+            timeframe,
+            adjustment: None,
+            session: EquitySession::Regular,
+            from: T0
+                - if timeframe.is_intraday() {
+                    3_600
+                } else {
+                    3 * DAY
+                },
+        }
+    }
+
+    /// With no key nothing streams a pair's bars: its chart gets each minute
+    /// from the history as it closes, one read a minute, on every timeframe.
+    #[tokio::test(start_paused = true)]
+    async fn a_series_nothing_streams_gets_each_minute_as_it_closes() {
+        for timeframe in [
+            Timeframe::OneMinute,
+            Timeframe::FiveMinute,
+            Timeframe::Daily,
+        ] {
+            let (hub, _tmp, tape) = unstreamed_hub(T0 + 20, 0, minutes(T0 - 3_600, T0 + 600));
+            let mut series = hub.series(&btc(timeframe), &Policy::default());
+            let loaded = events_to(&hub, &mut series, T0 + 40).await;
+            assert!(
+                (loaded.iter()).any(|e| matches!(e, SeriesEvent::Refused(_))),
+                "{timeframe:?}: no live side: {loaded:?}"
+            );
+            let reads = super::super::lock(&tape.spans).len();
+            let seen = events_to(&hub, &mut series, T0 + 185).await;
+            let new: Vec<i64> = (closes(&seen).into_iter()).filter(|t| *t >= T0).collect();
+            assert_eq!(new, minutes(T0, T0 + 180), "{timeframe:?}");
+            assert_eq!(super::super::lock(&tape.spans).len() - reads, 3);
+        }
+    }
+
+    /// The minute a chart opened inside is sent whole once it closes, not left
+    /// as it stood at the load, and the one after it as it stands.
+    #[tokio::test(start_paused = true)]
+    async fn the_minute_an_unstreamed_series_opened_inside_is_closed() {
+        let (hub, _tmp, _tape) = unstreamed_hub(T0 + 20, -60, minutes(T0 - 3_600, T0 + 600));
+        let mut series = hub.series(&btc(Timeframe::OneMinute), &Policy::default());
+        events_to(&hub, &mut series, T0 + 40).await;
+        let seen = events_to(&hub, &mut series, T0 + 65).await;
+        assert_eq!(closes(&seen).last(), Some(&T0));
+        assert!(
+            (seen.iter()).any(|e| matches!(e, SeriesEvent::Forming(bar) if bar.time == T0 + 60)),
+            "{seen:?}"
+        );
+    }
+
+    /// A shut market's chart reads its tail until one answer ends past the
+    /// close, though the session's last minutes traded nothing, then asks for
+    /// nothing.
+    #[tokio::test(start_paused = true)]
+    async fn an_unstreamed_series_reads_nothing_more_while_its_market_is_shut() {
+        let (friday, saturday) = (T0 + 3 * DAY, T0 + 4 * DAY);
+        let (hub, _tmp, tape) = unstreamed_hub(saturday, 0, minutes(friday, friday + 600));
+        let ask = SeriesAsk {
+            from: friday,
+            ..aapl_minutes()
+        };
+        let mut series = hub.series(&ask, &Policy::default());
+        events_to(&hub, &mut series, saturday + 65).await;
+        let reads = super::super::lock(&tape.spans).len();
+        let seen = events_to(&hub, &mut series, saturday + 1_200).await;
+        let spans = super::super::lock(&tape.spans);
+        assert_eq!(spans.len(), reads, "{:?} {seen:?}", &spans[reads..]);
     }
 
     /// Every event through the half second after the hub's clock reads `at`.

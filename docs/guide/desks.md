@@ -159,7 +159,7 @@ The other layout verbs are `move_pane` (a drag; with `layout` it lands in anothe
 ## If it fails
 
 - **A layout has no Remove.** It is the desk's last layout; over the wire, `layouts/remove` answers 409 `last_layout`.
-- **A chart's chip reads Delayed, Not live or Disconnected.** The kernel marks a quote **Delayed**; a refused stream shows **Not live** and a lapsed one **Disconnected**. Keyless data is delayed: [Yahoo Finance](../../plugins/yahoo/README.md) serves delayed bars and quotes but streams no bars, so a keyless chart reads **Not live**. Linking an account lists each class as **Real-time**, **History** or **Delayed**; `GET /read/data/freshness` gives how late each linked source can be and `GET /read/data/liveness` what flows now.
+- **A chart's chip reads Delayed, Not live or Disconnected.** The kernel marks a quote **Delayed**; a refused stream shows **Not live** and a lapsed one **Disconnected**. Keyless data is delayed: [Yahoo Finance](../../plugins/yahoo/README.md) serves delayed bars and quotes but streams no bars, so a keyless chart reads **Not live** and gets each minute's bar as it closes. Linking an account lists each class as **Real-time**, **History** or **Delayed**; `GET /read/data/freshness` gives how late each linked source can be and `GET /read/data/liveness` what flows now.
 
 ## Next
 
