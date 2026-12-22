@@ -74,7 +74,7 @@ pub(crate) struct Chart {
     held: bool,
     comparisons: Vec<Comparison>,
     refused: Vec<(DataProduct, String, Cause)>,
-    /// The comparison the last `Uncompare` took, put back if that step missed.
+    /// The comparison the last `Uncompare` took, to become the main where it is that; put back if that step missed.
     uncompared: Option<Comparison>,
 }
 
@@ -91,15 +91,23 @@ impl Chart {
         if !self.held
             && let Some(target) = self.pick_main(holds)
         {
-            if let Some(pos) = self.comparisons.iter().position(|c| c.symbol == target) {
-                self.uncompared = Some(self.comparisons.remove(pos));
-                self.refused = self.compute_refused(holds, now_ms);
-                return Some(Steer::Uncompare(target));
-            }
+            // Chosen before its comparison is off, so the chart carries it throughout.
             self.main = Some(target.clone());
             self.held = true;
+            self.uncompared = (self.comparisons.iter())
+                .position(|c| c.symbol == target)
+                .map(|pos| self.comparisons.remove(pos));
             self.refused = self.compute_refused(holds, now_ms);
-            return Some(Steer::Main(target));
+            return Some(match self.uncompared {
+                Some(_) => Steer::Uncompare(target),
+                None => Steer::Main(target),
+            });
+        }
+        if let Some(main) = self.main().map(str::to_string)
+            && (self.uncompared.take_if(|c| c.symbol == main)).is_some()
+        {
+            self.refused = self.compute_refused(holds, now_ms);
+            return Some(Steer::Main(main));
         }
 
         if let Some(new_bar) = holds
@@ -147,6 +155,7 @@ impl Chart {
             Steer::Uncompare(symbol) => {
                 if let Some(c) = self.uncompared.take().filter(|c| c.symbol == *symbol) {
                     self.comparisons.push(c);
+                    self.main.take_if(|main| main == symbol);
                 }
             }
         }

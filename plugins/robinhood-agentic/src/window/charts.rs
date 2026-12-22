@@ -574,6 +574,33 @@ mod tests {
         }
     }
 
+    /// A comparison becoming its chart's main, uncompared first, belongs to that chart throughout, not to the one it was
+    /// read on, which would be set to 1m for it.
+    #[test]
+    fn a_comparison_becoming_the_main_stays_on_its_chart() {
+        let mut page = Page::default();
+        let btc = "BTC/USD:CXBITS";
+        let mut holds = bars(&["/MES".into()]);
+        page.settle(&holds, 0);
+        holds.reads = set(&[btc]);
+        assert_eq!(page.settle(&holds, 0), [(1, Steer::Main(btc.into()))]);
+        holds.reads.clear();
+        holds.kept = true;
+        holds.bars.insert(btc.into());
+        assert_eq!(page.settle(&holds, 0), [(0, Steer::Compare(btc.into()))]);
+
+        holds.kept = false;
+        holds.bars.remove("/MES");
+        holds.crypto_depth = set(&[btc]);
+        let steps = page.settle(&holds, 70_000);
+        let main = [Steer::Uncompare(btc.into()), Steer::Main(btc.into())];
+        assert_eq!(steps, main.map(|step| (0, step)));
+        let (hour, minute) = (Some(Interval::Hour), Some(Interval::OneMinute));
+        let due = page.charts.due(None, &[minute, hour, minute], |_| true);
+        assert_eq!(due, None);
+        assert!(page.charts.free());
+    }
+
     /// The symbol a chart is set to an interval for is one it streams for a hold: a comparison, where nothing holds the main.
     #[test]
     fn a_chart_is_set_to_1m_for_a_comparison_a_live_hold_rides() {
