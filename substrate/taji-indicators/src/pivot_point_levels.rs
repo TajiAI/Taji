@@ -1,4 +1,4 @@
-//! Pivot Points Standard: each period's levels from the immediately prior period's open, high, low and close, by type. Daily-based (the default) reads the prior period's daily bars when the kernel hands them ([`Stream::daily`]), else its regular-hours bars, and switches levels at the period's first regular-hours bar; off, it folds every chart bar of the period, extended hours included, and switches at the period's first bar. The first period serves as a prior only when whole: the origin bar at or before its first regular-hours bar on the period's first weekday, or, with daily bars, a daily period after the first one fed; the daily history before the chart serves the chart's first period from its first bar. Daily+ bars are NaN. Its drawings, per period a line per level from its first bar to the next period's, labelled at either end with its price at the symbol's tick, the newest `back` periods, then the next period's levels from the current period so far, into the future.
+//! Pivot Points Standard: each period's levels from the immediately prior period's open, high, low and close, by type. Daily-based (the default) reads the prior period's daily bars when the kernel hands them ([`Stream::daily`]), else its regular-hours bars, and switches levels at the period's first regular-hours bar; off, it folds every chart bar of the period, extended hours included, and switches at the period's first bar. The first period serves as a prior only when whole: the origin bar at or before its first regular-hours bar on the period's first weekday, or, with daily bars, a daily period after the first one fed; the daily history before the chart serves the chart's first period from its first bar. A bar longer than a day can straddle a period's edge, so it is never folded: its levels are the daily bars' alone, NaN for a period shorter than it. Its drawings, per period a line per level from its first bar to the next period's, labelled at either end with its price at the symbol's tick, the newest `back` periods, then the next period's levels from the current period so far, into the future.
 
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use crate::primitives::civil;
 use crate::stream::{self, Bar, Stream, clone_fields};
 use crate::ta::Session;
 
-/// One day, in seconds: the intraday-only guard.
+/// One day, in seconds.
 const DAILY_PERIOD_SECS: i64 = 86_400;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -123,7 +123,8 @@ enum Type {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Anchor {
-    /// Daily on bars up to 15 minutes, weekly above.
+    /// Daily on bars up to 15 minutes, weekly on longer intraday ones, monthly
+    /// from a day.
     Auto,
     Daily,
     Weekly,
@@ -152,7 +153,8 @@ impl Anchor {
     fn resolved(self, span: i64) -> Self {
         match self {
             Self::Auto if span <= 900 => Self::Daily,
-            Self::Auto => Self::Weekly,
+            Self::Auto if span < DAILY_PERIOD_SECS => Self::Weekly,
+            Self::Auto => Self::Monthly,
             a => a,
         }
     }
@@ -218,8 +220,9 @@ pub struct State {
     in_period: bool,
     key: f64,
     periods: usize,
-    /// The current period's folded bars are whole: every phase finite, and
-    /// the first period's origin at or before its first regular-hours bar.
+    /// The current period's folded bars are whole: every phase finite, none
+    /// longer than a day, and the first period's origin at or before its first
+    /// regular-hours bar.
     clean: bool,
     /// The current period's bars folded so far: regular-hours ones when
     /// daily-based, else all.
@@ -355,9 +358,6 @@ impl Stream for State {
 
     fn next(&mut self, bar: &Bar, _src: f64, out: &mut [f64]) {
         out.fill(f64::NAN);
-        if bar.span >= DAILY_PERIOD_SECS {
-            return;
-        }
         self.anchor = self.anchor.resolved(bar.span);
         self.times = [self.times[1], bar.time];
         for i in 0..self.handed.len() {
@@ -381,7 +381,7 @@ impl Stream for State {
             return;
         }
         self.count += 1;
-        self.clean &= bar.phase.is_finite();
+        self.clean &= bar.phase.is_finite() && bar.span <= DAILY_PERIOD_SECS;
         if !self.daily_based || bar.phase == 1.0 {
             if let Some(prior) = self.pending.take() {
                 let levels = prior.map(|p| levels_for(self.kind, p, bar.open));
@@ -533,6 +533,15 @@ impl State {
         self.fed_date = date;
     }
 
+    /// The daily bars of the period `key`, whole: the newest fed, or the one
+    /// before, as a bar of a day or longer is handed its own days too.
+    fn fed_in(&self, key: f64) -> Option<Fed> {
+        [self.fed, self.fed_before]
+            .into_iter()
+            .flatten()
+            .find(|f| self.daily_based && f.whole && f.key == key)
+    }
+
     /// The period starting `key` opens on `bar`: its prior is the period
     /// just ended, the daily bars' when daily-based and they are whole
     /// through its last session, else its folded bars when clean. The first
@@ -560,7 +569,8 @@ impl State {
                 _ => None,
             }
         } else {
-            fed.filter(|f| f.key == self.key && f.through == self.date)
+            self.fed_in(self.key)
+                .filter(|f| f.through >= self.date)
                 .map(|f| f.ohlc)
                 .or(if self.clean { self.acc } else { None })
         };
@@ -604,7 +614,7 @@ impl State {
         if !self.daily_based || !self.fed_date.is_finite() {
             return acc;
         }
-        match self.fed.filter(|f| f.key == self.key && f.whole) {
+        match self.fed_in(self.key) {
             Some(f) if f.through >= self.date => Some(f.ohlc),
             Some(f) => Some(self.today.map_or(f.ohlc, |t| merge(Some(f.ohlc), t))),
             None => acc,
@@ -1002,6 +1012,113 @@ mod tests {
         let mut s = state(serde_json::json!({"anchor": "weekly"}));
         let got = run(&mut s, &bars, &daily);
         assert!(same(&got[9..], &[pivot([90.0, 10.0, 16.0]); 3]), "{got:?}");
+    }
+
+    /// Weekday daily bars of 2024's `months`, each its own prices.
+    fn weekdays(months: std::ops::RangeInclusive<u32>) -> Vec<[f64; 7]> {
+        months
+            .flat_map(|m| (1..=31).map(move |d| f64::from(20_240_000 + m * 100 + d)))
+            .filter(|&date| civil::weekday(date).is_some_and(|w| w < 5))
+            .map(|date| {
+                let k = (date * 37.0) % 101.0;
+                daily_row(date, 300.0 + k, 100.0 - k, 200.0 + k)
+            })
+            .collect()
+    }
+
+    /// The period a date falls in.
+    type Key = fn(f64) -> Option<f64>;
+
+    /// `rows` as bars `span` seconds long, one per `key` and dated by it, and
+    /// the daily bars each closes, as the kernel hands them.
+    fn coarse(rows: &[[f64; 7]], span: i64, key: Key) -> (Vec<Bar>, Vec<Vec<[f64; 7]>>) {
+        rows.chunk_by(|a, b| key(a[6]) == key(b[6]))
+            .map(|rows| {
+                let date = key(rows[0][6]).unwrap();
+                let [open, high, low, close] = ohlc(rows).unwrap();
+                let bar = Bar {
+                    time: civil::days(date).unwrap() * 86_400,
+                    open,
+                    high,
+                    low,
+                    close,
+                    span,
+                    date,
+                    phase: 1.0,
+                    regular_open: NA,
+                    ..Bar::default()
+                };
+                (bar, rows.to_vec())
+            })
+            .unzip()
+    }
+
+    fn ohlc<'a>(rows: impl IntoIterator<Item = &'a [f64; 7]>) -> Option<Ohlc> {
+        rows.into_iter()
+            .fold(None, |a, r| Some(merge(a, [r[1], r[2], r[3], r[4]])))
+    }
+
+    const COARSE: [(&str, i64, Key); 3] = [
+        ("D", 86_400, Some),
+        ("W", 604_800, civil::week_anchor),
+        ("M", 2_592_000, civil::month_anchor),
+    ];
+
+    /// On bars of a day and longer `auto` is monthly, each month's levels the
+    /// calendar month's before off the daily bars, though a week straddles the
+    /// two: on a closed bar and on one still forming, and from the first bar
+    /// where the daily history starts before the chart.
+    #[test]
+    fn auto_is_monthly_on_daily_and_longer_bars() {
+        let rows = weekdays(1..=5);
+        // The pivot of the month before `date`'s, NaN where no bar is in it.
+        let before = |date: f64| {
+            let month = (date / 100.0).floor() - 1.0;
+            let ohlc = ohlc(rows.iter().filter(|r| (r[6] / 100.0).floor() == month));
+            ohlc.map_or(NA, |[_, h, l, c]| pivot([h, l, c]))
+        };
+        let auto = || state(serde_json::json!({}));
+        for (tf, span, key) in COARSE {
+            let (bars, mut daily) = coarse(&rows, span, key);
+            let want: Vec<f64> = bars.iter().map(|b| before(b.date)).collect();
+            let got = run(&mut auto(), &bars, &daily);
+            assert!(same(&got, &want), "{tf}: {got:?}");
+            assert!(got.last().unwrap().is_finite(), "{tf}");
+
+            let may = bars.iter().position(|b| b.date >= 20_240_501.0).unwrap();
+            let mut forming = daily[..=may].to_vec();
+            forming[may].clear();
+            let got = run(&mut auto(), &bars[..=may], &forming);
+            assert!(same(&got, &want[..=may]), "{tf}: {got:?}");
+
+            let march = bars.iter().position(|b| b.date >= 20_240_301.0).unwrap();
+            let history = daily.drain(..=march).flatten().collect();
+            daily.insert(0, history);
+            let got = run(&mut auto(), &bars[march..], &daily);
+            assert!(same(&got, &want[march..]), "{tf}: {got:?}");
+        }
+    }
+
+    /// With no daily bars a daily chart folds its own, exact by month. A
+    /// longer bar can straddle a period's edge, so none is folded; and a
+    /// period shorter than the bar has no prior: both draw nothing.
+    #[test]
+    fn a_longer_bar_is_never_folded_into_a_period() {
+        let rows = weekdays(1..=4);
+        for (tf, span, key) in COARSE {
+            let (bars, daily) = coarse(&rows, span, key);
+            let got = pivots("monthly", &bars);
+            let april = bars.iter().position(|b| b.date >= 20_240_401.0).unwrap();
+            assert!(
+                got[april..].iter().all(|p| p.is_nan() == (tf != "D")),
+                "{tf}"
+            );
+            for (anchor, shortest) in [("daily", 86_400), ("weekly", 604_800)] {
+                let mut s = state(serde_json::json!({ "anchor": anchor }));
+                let last = *run(&mut s, &bars, &daily).last().unwrap();
+                assert_eq!(last.is_nan(), span > shortest, "{tf} {anchor}");
+            }
+        }
     }
 
     /// The levels from 2026-10-23's daily bar; the types' formulas.

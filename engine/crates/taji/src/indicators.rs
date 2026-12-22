@@ -14527,6 +14527,76 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
         assert_eq!(p[monday], week(17, 21), "{p:?}");
     }
 
+    /// On a daily and a weekly chart Pivot Points at their defaults draw the
+    /// calendar month's before, off the symbol's daily bars, though a week
+    /// straddles two months; the first month, begun part way in, serves none.
+    #[test]
+    fn default_pivots_on_daily_and_weekly_charts_are_the_month_before() {
+        let utc = |date: jiff::civil::Date| {
+            let at = date.to_zoned_datetime(jiff::tz::TimeZone::UTC).unwrap();
+            at.timestamp().as_second()
+        };
+        // Weekdays from Monday 2025-08-18 through Friday 2025-11-14.
+        let dates: Vec<jiff::civil::Date> = jiff::civil::date(2025, 8, 18)
+            .series(jiff::Span::new().days(1))
+            .take(89)
+            .filter(|d| d.weekday().to_monday_zero_offset() < 5)
+            .collect();
+        let daily: Vec<OHLCV> = (dates.iter().zip(ohlcv(dates.len())))
+            .map(|(&date, o)| OHLCV {
+                time: utc(date),
+                ..o
+            })
+            .collect();
+        let weekly: Vec<OHLCV> = daily
+            .chunks(5)
+            .map(|week| OHLCV {
+                high: week.iter().map(|o| o.high).max().unwrap(),
+                low: week.iter().map(|o| o.low).min().unwrap(),
+                close: week[4].close,
+                ..week[0]
+            })
+            .collect();
+        let pivot = |month: i8| {
+            let days = || (dates.iter().zip(&daily)).filter(|(d, _)| d.month() == month);
+            let h = days()
+                .map(|(_, o)| px::to_f64(o.high))
+                .fold(f64::MIN, f64::max);
+            let l = days()
+                .map(|(_, o)| px::to_f64(o.low))
+                .fold(f64::MAX, f64::min);
+            (h + l + px::to_f64(days().next_back().unwrap().1.close)) / 3.0
+        };
+        let days = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::Daily);
+        for (tf, bars) in [(Timeframe::Daily, &daily), (Timeframe::Weekly, &weekly)] {
+            let series = SubscriptionKey::new(crate::it("equity:SPY"), tf);
+            let (engine, ids) = engine(bars, &[("pivot_point_levels", "{}")]);
+            let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+            store.set_subscriber(crate::data::Subscriber::none());
+            pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+            if let Some(id) = store.held_request(&days) {
+                assert!(store.hear(&loaded_on(&days, id, &daily)));
+                pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+            }
+            let read = store.read(ids[0]).unwrap();
+            assert_eq!(read.fault, None, "{tf}");
+            for (o, p) in bars.iter().zip(read.columns[0]) {
+                let date = dates[daily.iter().position(|d| d.time == o.time).unwrap()];
+                let want = match date.month() {
+                    8 | 9 => f64::NAN,
+                    month => pivot(month - 1),
+                };
+                assert!(
+                    p.to_bits() == want.to_bits(),
+                    "{tf} {date}: {p}, not {want}"
+                );
+            }
+            let drawn = read.drawings.as_deref().expect("drawings");
+            let october = format!("P ({:.2})", pivot(10));
+            assert!(drawn.contains(&october), "{tf}: {drawn}");
+        }
+    }
+
     /// Prior Day Levels over `bars` on `series`, its daily holder fed
     /// `daily` (`(day, high, low, close)` at 2025-11-`day`'s UTC midnight):
     /// its pdh, pdl and pdc columns.
