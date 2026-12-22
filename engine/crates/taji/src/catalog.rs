@@ -1308,7 +1308,7 @@ mod tests {
         }
     }
 
-    /// M12 D10: a core pane's row says whether a write can fork it; a plugin's never.
+    /// A core pane's row says whether a write can fork it; a plugin's never.
     #[test]
     fn a_core_panes_row_says_whether_it_forks() {
         let registry = registry();

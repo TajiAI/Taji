@@ -184,7 +184,7 @@ jobs:
         env:
           PYTHON_TESTS: (binary_id(taji-host::python) & !test(/^network::/)) | (package(taji-host) & kind(lib) & test(/^registry::/)) | (package(taji) & kind(lib) & test(/^plugin_check::/)) | (package(taji) & kind(lib) & test(/^written::tests::heavy_routes::with_no_checkers_laid_and_no_network_a_python_write/)) | (package(taji-edgar) & kind(lib)) | (package(taji-yahoo) & kind(lib))
         run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile ci "${scope[@]}" --partition "$PARTITION" --no-tests=warn --run-ignored only -E "($PYTHON_TESTS)${FILTER:+ & ($FILTER)}"
-      # `[process.bun]` plugins on .mise.toml's Bun under bubblewrap (T22), in one shard so one log holds the suite; it runs
+      # `[process.bun]` plugins on .mise.toml's Bun under bubblewrap, in one shard so one log holds the suite; it runs
       # whatever the shards said.
       - name: bun
         if: ${{ !cancelled() && needs.changes.outputs.warm != 'true' && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}

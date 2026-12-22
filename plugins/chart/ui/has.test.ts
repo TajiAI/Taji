@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
-/** A `:has()` whose subject is a `.pane`, `.chart` or `.plot`: Chromium re-checks it on every insertion anywhere under the chart (OF15 D6a). */
+/** A `:has()` whose subject is a `.pane`, `.chart` or `.plot`: Chromium re-checks it on every insertion anywhere under the chart. */
 const ROOT_HAS = /\.(?:pane|chart|plot)(?![\w-])(?:[^\s,>+~{}()]|\([^()]*\))*:has\(/;
 
 test("no chart.css rule anchors a :has() on the chart's roots: a flag on .chart carries the state", () => {

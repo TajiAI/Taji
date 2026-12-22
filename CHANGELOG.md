@@ -1,6 +1,6 @@
 # Changelog
 
-Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. Each release is a signed tag, and its GitHub release carries the same text. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
+Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. From 0.5.0, each release is a signed tag, and its GitHub release carries the same text; the versions before it predate this repository and have no public tag. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
 
 ## [0.5.0] - 2026-12-21
 
@@ -174,7 +174,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - A fresh chart's order-flow history walks Coinbase's trades five minutes at a time, one piece after another at 4 to 12 s each: the newest minutes draw first, the last hour fills in about 3 minutes and a day in about 15. A span already recorded reads in seconds. A session study over it (Cumulative delta from the session start) shows no value until its whole span has landed.
 - A written indicator reading `taji-orderflow.delta` draws on a fresh chart only once that history has filled to its first bar, about 11 minutes for BTC-USD.
 
-## [0.4.0] - 2026-12-14
+## 0.4.0 - 2026-12-14
 
 ### Added
 
@@ -197,7 +197,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - On Linux Taji's kernel can no longer be read or attached to by other programs running as you (`/proc/<pid>/mem`, `ptrace`, `pidfd_getfd`), which keeps an unlocked vault's keys out of their reach; root still can. It writes no core dump. macOS and Windows are unchanged.
 - An automation's bars from the store are never a plugin's process's: the door's stored read skips a series only a process plugin holds, as its stream already did, and a span only one holds is `missing` to it.
 
-## [0.3.0] - 2026-12-14
+## 0.3.0 - 2026-12-14
 
 ### Added
 
@@ -329,7 +329,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - Plugins and data: no source sells a past chain day, so GEX's backfill stops 502 `not_landed` at its first buy, paid at its quote, with no day bought. A budget of $0 still admits a $0 buy. The budgets hold a buy's gated quote; a later quote or a vendor's bill can pass them. A process `get` of a span Taji lacks on a metered source still asks the vendor's price on your key outside any call, and its reads of `quotes`, `trades` and `news` reach the vendor outside any call. A plugin's spend is kept by its id, a previous publisher's included. Scan frames and `held` rows name no dataset version. A plugin's root fields, event rows, notices, search `found` and products carry no label, and an order your agent stages after reading only those names no plugin. The Python and TypeScript SDKs serve none of the desk, history or purchase surface, and the Rust SDK has no `document` ask.
 - An indicator your agent writes, or a plugin brings, compiles on the Linux package alone: the macOS and Windows packages ship no Rust compiler yet. There a write answers `no Rust compiler at …`, and a plugin's indicator is held with that sentence where it is bound; the plugin itself runs.
 
-## [0.2.0] - 2026-12-10
+## 0.2.0 - 2026-12-10
 
 ### Added
 
@@ -358,7 +358,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 - On stock Ubuntu, a kernel started from a terminal rather than the app menu refuses Yahoo, EDGAR and any plugin that declares hosts: AppArmor denies it the network namespace a sandboxed plugin needs.
 
-## [0.1.2] - 2026-12-09
+## 0.1.2 - 2026-12-09
 
 _Initial release: a signed macOS installer, a signed Windows installer, and Linux builds from source. Wire 0.5.0, plugin contract 0.1.0._
 
@@ -405,7 +405,3 @@ _Initial release: a signed macOS installer, a signed Windows installer, and Linu
 - A source build needs six toolchains and about 10 GB, with no preflight check.
 
 [0.5.0]: https://github.com/TajiAI/Taji/releases/tag/v0.5.0
-[0.4.0]: https://github.com/TajiAI/Taji/releases/tag/v0.4.0
-[0.3.0]: https://github.com/TajiAI/Taji/releases/tag/v0.3.0
-[0.2.0]: https://github.com/TajiAI/Taji/releases/tag/v0.2.0
-[0.1.2]: https://github.com/TajiAI/Taji/releases/tag/v0.1.2

@@ -2411,7 +2411,7 @@ impl App {
     /// the verdict. A refusal before the ceremony is the answer at once. A
     /// live `venue/{link,oauth,start}` on a vault with a device slot asks the
     /// device before the ceremony begins ([`Self::link_proven`]), so no port is
-    /// bound and no certificate trusted ahead of the prompt (I-274), and every
+    /// bound and no certificate trusted ahead of the prompt, and every
     /// caller, the window, an approved agent and `taji link`, meets the same proof.
     fn link_ceremony(&mut self, verb: LinkVerb) -> crate::wire::Reply {
         // One sign-in can list live accounts beside paper ones under one
@@ -12548,7 +12548,7 @@ mod link_venue_tests {
 
     /// A dismissed ask answers 409 `cancelled`: no ceremony ran, so nothing
     /// was dialed, and nothing is sealed. The slot's key still answers, as
-    /// Windows Hello's signed with no prompt shown (I-223): the prompt proves.
+    /// Windows Hello's signed with no prompt shown: the prompt proves.
     #[test]
     fn a_live_venue_link_the_device_cancels_dials_and_seals_nothing() {
         let _vault = Open::with_device();
@@ -12701,7 +12701,7 @@ mod link_venue_tests {
         an_oauth_sign_in_the_device_cancels("toy-both", &TOY_BOTH);
     }
 
-    /// The device proves before the sign-in begins (I-274): on a callback port
+    /// The device proves before the sign-in begins: on a callback port
     /// already held, a refused proof answers `cancelled`, not `port`, so no
     /// listener was bound and no certificate trusted ahead of the prompt.
     #[test]

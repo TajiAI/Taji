@@ -27,7 +27,7 @@ const PLUGIN = /^\/plugin\/([a-z0-9_-]+)\//;
 const pluginOf = (url: string) => URL.parse(url)?.pathname.match(PLUGIN)?.[1];
 
 /**
- * A hung plugin's frames stopped (M11 D3): kills, by `kill`, each process holding a frame of `plugin` among `frames`,
+ * A hung plugin's frames stopped: kills, by `kill`, each process holding a frame of `plugin` among `frames`,
  * never `page`'s own; answers the plugins whose frames those processes held, for the page to tell. Electron raises no
  * event for the kill, so the page, which asked, owns what follows.
  */

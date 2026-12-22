@@ -123,7 +123,7 @@ fn cboe_daily_links_in_the_keyless_tail() {
 }
 
 /// A compiled-in source's `permits` is 2 to 64, as a process source's: the
-/// gate's bulk lanes hold half, so SSGA's one left them none (OF10).
+/// gate's bulk lanes hold half, so SSGA's one left them none.
 #[test]
 fn ssga_registers_with_permits_its_bulk_lane_shares() {
     let ssga = || Arc::new(ssga::source::Ssga::default()) as _;

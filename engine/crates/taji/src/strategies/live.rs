@@ -12,7 +12,7 @@
 //! token; 409 `not_installed` for a plugin not running as one installed from
 //! Taji's registry (a bundled, dev or written one proposes nothing); 409
 //! `refused` for one declaring no `[orders]`; 409 `live_closed` while this
-//! system's lane gate has not passed ([`refusals`]: W6's decision, so no LIVE
+//! system's lane gate has not passed ([`refusals`], so no LIVE
 //! mark shows for what no system can arm); 409 `unsealed` or `locked`; 409
 //! `consent {lines, digest}` for a form read before the plugin changed. A
 //! clear takes any token its route admits: it holds each of the plugin's live

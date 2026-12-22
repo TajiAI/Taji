@@ -11,7 +11,7 @@ Under a licence stated in the tree (each is also in a binary's `THIRD_PARTY_NOTI
 - `packages/kit/liquikit/`: MIT, `LICENSE` beside it.
 - `ui/src/components/assistant-ui/` and `ui/src/hooks/use-copy-to-clipboard.ts`: assistant-ui's registry, MIT, `LICENSE` in `ui/src/components/assistant-ui/`.
 - `ui/src/components/ui/`: shadcn/ui, MIT, `LICENSE` beside it.
-- `engine/crates/taji-trading/assets/listings.parquet`: MIT, `listings.LICENSE` beside it.
+- `engine/crates/taji-trading/assets/listings.parquet`: FinanceDatabase's compilation, MIT, `listings.LICENSE` beside it; the data it collected (company summaries, CUSIPs and the other fields) belongs to its owners and is not covered by that licence.
 - `packages/kit/ui/flags/*.svg` (71): circle-flags 2.8.3, MIT, `THIRD-PARTY.md` beside them.
 - `substrate/taji-python/licenses/`: the licence texts and source offers of the libraries inside the Python runtime's wheels, and CPython's incorporated-software notices, each under its own licence; `python.sh` copies them to a release's `python/licenses/`.
 - `plugins/imessage/src/lib.rs`: in part ported from Anthropic's `claude-plugins-official` (`external_plugins/imessage/server.ts`), Apache-2.0, its notice in the file's header.
