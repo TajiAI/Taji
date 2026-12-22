@@ -1,12 +1,12 @@
 # Build and run Taji from source
 
-You finish with Taji's kernel built from this checkout, running windowed or headless. You need macOS 27 or later on Apple Silicon, Linux (builds on Debian 13, where the sandbox suite passes; CI runs the workspace tests on Ubuntu 24.04, but no installed build has been walked there), or Windows 11 24H2, build 26100.9278 or later (x64); a network, since the build downloads dependencies and keyless data sources read the internet; and disk and time: a cold build takes minutes and `target/` passes 10 GB. To use the app instead, [install it](app.md). Run every command at the repository root, in Git Bash on Windows.
+You finish with Taji's kernel built from this checkout, running windowed or headless. You need macOS 27 or later on Apple Silicon, Linux (builds on Debian 13, where the sandbox suite passes; CI runs the workspace tests on Ubuntu 24.04, but no installed build has been walked there), or Windows 11 24H2, build 26100.9278 or later (x64); a network, since the build downloads dependencies and keyless data sources read the internet; and disk and time: a cold build takes minutes and `target/` passes 10 GB, and 45 GB once you run the tests. To use the app instead, [install it](app.md). Run every command at the repository root, in Git Bash on Windows.
 
 ## Prerequisites
 
 On Windows, do [Windows](#windows) first.
 
-1. Install your platform's build tools, then `rustup`, `mise` and `uv`. `rustup` and `mise` fetch the pinned toolchain in step 3; `uv` lays Taji's Python in [Build](#build). Each installer's script asks you to follow its on-screen instructions.
+1. Install your platform's build tools, then `rustup`, `mise` and `uv`. `mise` and `rustup` fetch the pinned toolchain; `uv` lays Taji's Python in [Build](#build). Each installer's script asks you to follow its on-screen instructions.
 
    ```sh tab={"label":"macOS"}
    # macOS: the Command Line Tools, since `make dev` compiles the Touch ID helper with `xcrun swiftc`
@@ -19,6 +19,8 @@ On Windows, do [Windows](#windows) first.
    ```sh tab={"label":"Linux"}
    # Linux (Debian, Ubuntu)
    sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential bubblewrap slirp4netns iptables iproute2 ca-certificates curl git python3 xz-utils unzip
+   # The window's libraries
+   sudo apt-get install -y --no-install-recommends xdg-utils libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 libxtst6 libnotify4 libsecret-1-0 libdrm2 libatspi2.0-0t64 libuuid1
    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
    curl -fsSL https://mise.run | sh
    curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -52,7 +54,7 @@ On Windows, do [Windows](#windows) first.
    cd Taji
    ```
 
-3. Install the toolchain `.mise.toml` pins (Rust, Node, Go for the Tailscale sidecar, Bun and pnpm). Without mise, install Rust, Go 1.27, Node 22.13 or later, pnpm 12 and Bun 1.4 yourself.
+3. Install the toolchain `.mise.toml` pins (Node, Go for the Tailscale sidecar, Bun and pnpm); `rustup` fetches the Rust `rust-toolchain.toml` pins at the first build. Without mise, install Rust, Go 1.27, Node 22.18 or later, pnpm 12 and Bun 1.4 yourself.
 
    ```sh tab={"label":"macOS"}
    # macOS (zsh)
@@ -121,9 +123,9 @@ On Windows, do [Windows](#windows) first.
    make dev
    ```
 
-   `FRESH=1 make dev` starts empty, with state, store and home under `target/fresh` on port 7790, and never attaches to a kernel on 7780.
+   `FRESH=1 make dev` starts empty, with state, store and home under `target/fresh` on port 7790, and never attaches to a kernel on 7780. Stop that one with `TAJI_STATE_DIR=$PWD/target/fresh/state TAJI_WIRE=7790 target/debug/taji quit`: a bare `taji quit` stops the Taji on 7780.
 
-2. **Headless**, the wire the only client. `TAJI_WIRE=0` takes a free port, which the kernel writes to `wire-port` in its state dir, after its token:
+2. **Headless**, the wire the only client. `TAJI_WIRE=0` takes a free port, which the kernel writes to `wire-port` in its state dir, just before its token:
 
    ```sh
    export TAJI_STATE_DIR=$(mktemp -d) TAJI_STORE_DIR=$(mktemp -d) TAJI_HOME=$(mktemp -d) TAJI_WIRE=0
@@ -186,13 +188,14 @@ You do not need NASM, CMake or Developer Mode. Build and run as above. The kerne
 ## Linux
 
 - Process plugins and the Python sources (Yahoo, EDGAR) run only in the sandbox. [Security](../architecture/security.md) holds the sandbox suite's results.
-- On Ubuntu, plugins and sources with network access (Yahoo, EDGAR) start only once unprivileged user namespaces are allowed for unprofiled programs: `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. This widens what every program on the machine may do; the `.deb` does not set it.
+- On Ubuntu, plugins and sources with network access (Yahoo, EDGAR), and a source build's window, start only once unprivileged user namespaces are allowed for unprofiled programs: `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. This widens what every program on the machine may do; the `.deb` does not set it, and brings an AppArmor profile for its own window.
 - The vault opens by backup password alone.
 - Closing the window leaves Taji running. GNOME shows its tray item only with the AppIndicator extension; without it, `taji ui` reopens Taji and `taji quit` stops it. The installed app can also [start at login](app.md#open-at-login), with no window; a source build cannot.
 - To run plugins you wrote unconfined, use a debug build with `TAJI_UNSANDBOXED=1`.
 
 ## If it fails
 
+- **`command not found: bun`, `pnpm` or `go`, or `ERR_UNKNOWN_FILE_EXTENSION`.** This terminal has not run `mise activate`, or its Node is older than 22.18: run [Prerequisites](#prerequisites) step 3's first line in it.
 - **`another Taji owns <dir>`, exit 0.** A kernel holds that state dir or store. Run `target/debug/taji quit` or `make down`, or give the second its own `TAJI_STATE_DIR` and `TAJI_STORE_DIR`.
 - **`no sandbox: …` on every process plugin and Python source (Linux).** Bubblewrap, unprivileged user namespaces, `slirp4netns`, `iptables` or `ip` is missing or off, the message naming which. Nothing runs unconfined: fix the cause under [Linux](#linux).
 - **`no sandbox: needs Windows' process isolation, …: run Windows Update` on every process plugin and Python source; the chart shows it for Yahoo's bars (Windows).** The build is below the floor or KB5120998's rollout has not reached it; nothing runs unconfined.
