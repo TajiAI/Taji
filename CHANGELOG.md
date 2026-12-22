@@ -25,6 +25,8 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - The window draws its outline at once, before its page; a kernel that stops answering offers Restart.
 - The kernel answers your clicks between its own jobs: the recorder's upkeep and the settings' and desks' files are written off its loop, and what holds it over 100 ms leaves a line in the log.
 - Wire 0.12.0, additive: a chat's `/ws/agent` replay ends with a `replayed` frame, and `GET /read/options/payoff` answers `underlying`, the item the legs are on (`index:$SPX`).
+- A study over several symbols compares each case with its own names: where NVDA and AMD fired together, the usual rate is how often the two, averaged, did it on any bar they both have, and the card says "the same names on any five days". Each symbol's bars were counted one at a time, so a basket's "moves over 2%" often read as different from usual when it was not. One symbol's figures and words stay as they were, and a stored card keeps its old rate until it runs again.
+- Wire 0.12.0, additive: a chat's `/ws/agent` replay ends with a `replayed` frame.
 
 ### Fixed
 
