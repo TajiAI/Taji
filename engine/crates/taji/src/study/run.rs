@@ -1857,7 +1857,7 @@ pub fn fires<'a>(
     let operands: Vec<_> = (columns.iter())
         .map(|(one, column)| (*one, column.as_slice()))
         .collect();
-    let fired = crate::watches::replay(trigger, &operands, bars, cx.host)?;
+    let fired = crate::watches::replay(trigger, &operands, bars, cx.host, cx.desk)?;
     Ok((fired, columns))
 }
 

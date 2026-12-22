@@ -133,7 +133,7 @@ The newest ten rows, from a daily SPY chart:
 | The settings dialog | The kernel turns the inputs into a JSON Schema whose `x-order`, `x-group`, `x-inline`, `x-active` and `x-tooltip` keys the window draws as rows. Nobody writes the dialog. |
 | The agent's schema | The same schema is the catalog row your agent reads, so the agent and the dialog offer the same choices within the same bounds. |
 
-`new` receives each resolved value as its declaration's return, typed by kind: `i64` from `d.int`, `usize` from `d.length`, `f64`, `bool`, `&'static str` from `d.choice`, `String`, `Color`, and `Option<i64>` and `Option<f64>` from `d.time` and `d.price`, `None` while unset. Keep what `next` needs in a field. A `time` input is UTC milliseconds, while `bar.time` is UTC seconds, so compare it with `bar.time * 1000`.
+`new` receives each resolved value as its declaration's return, typed by kind: `i64` from `d.int`, `usize` from `d.length`, `f64`, `bool`, `&'static str` from `d.choice`, `String`, `Color`, and `Option<i64>` and `Option<f64>` from `d.time` and `d.price`, `None` while unset. Keep what `next` needs in a field. A `time` input is UTC seconds, as `bar.time` is, so the two compare as they are; the binding's `params` hold it as UTC milliseconds.
 
 The setters `d.input_title`, `d.group`, `d.inline`, `d.tooltip` and `d.active`, each acting on the input declared last, only shape the dialog's rows. `d.confirm()`, on a `time` or `price` input, has the window ask the person to click the chart for it as the indicator is added. Your agent sets the same input in `add_indicator`'s `params`. Every kind and setter is listed in the reference's [Declaring](../../agent/skills/taji/references/indicators.md#declaring-in-new).
 
@@ -196,7 +196,7 @@ The refusals at write: `chains` and `depth` are snapshots, many rows an instant,
 | `bar.open`, `high`, `low`, `close`, `volume` | The bar's prices and volume |
 | `bar.hl2()`, `hlc3()`, `ohlc4()` | The derived prices |
 | `bar.time` | UTC seconds of the bar's open, an `i64` |
-| `bar.date`, `bar.phase` | `date`, the trading day as `yyyymmdd`, and `phase`: 0 premarket, 1 regular, 2 postmarket |
+| `bar.date`, `bar.phase` | `date`, the trading day as `yyyymmdd`, and `phase`: 0 premarket, 1 regular, 2 postmarket, -1 where it is unknown, as on a bar that spans two phases |
 | `ctx.index`, `ctx.first` | The bar's position from 0, and whether it is the first |
 | `ctx.closed` | False on a tick of the forming bar |
 | `ctx.live` | False while history is computed |

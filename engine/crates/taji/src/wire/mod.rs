@@ -187,7 +187,7 @@
 //! | `POST /verb/desks/new` | `Founding`; 200 `DeskFounded`. With neither `recipe` nor `playbook`, the Trading layout on the active Desk's focused chart's symbol and timeframe (`TAJI_SYMBOL`'s with no Desk): the chart with Volume, the book under it, the watchlist, alerts and notes beside it. With a `recipe`, or a `playbook` `{id, desk?, params?}` (its `## Desk`, the Desk `desk`'s saved playbook first, else a shipped one, the params given or defaulted substituted through the block; its studies keep its question and params), the recipe is checked whole, then built: each tool stored as a run not yet begun and all computed in order on one thread, its customs, saved playbooks and `DESK.md` written. Every Desk built lands below the active one and becomes active. `recipe` answers the canonical recipe as built, `items` the requirements sheet (`ready`, `no_data` or `not_built`, each with its `sentence`) and `text` the sheet in words; `dry` builds nothing and answers `desk` and `path` `null`; a plain one answers `recipe` and `text` `null` and no `items`. The directory and every file are written before the answer (`path` is `null` under `TAJI_STATELESS=1`, and `instructions` then go nowhere). Frames `changed desks`, `changed ui/active` and `changed desk/<id>/meta`; `dry` and a refusal frame nothing and leave the active Desk. 400 a blank `name`, `instructions` that are not text or past 64 KiB, both `recipe` and `playbook`, `dry` with neither, a `playbook.desk` that is no id, a playbook with no `## Desk` or params its run refuses; 400 `bad_recipe` listing every failing item as `<path>: <why>`, at a build a `not_built` one among them, a pane excepted: it is built, and the layout read gives it `not_built`; 404 `desk` for a `playbook.desk` the list does not hold, 404 `not_found` for no playbook of that id; 409 `stateless` for a `recipe` or `playbook` under `TAJI_STATELESS=1`, where `dry` still answers; 500 `io` for a failed write, the directory removed and no Desk left |
 //! | `POST /verb/desks/order` | `DeskOrdering`, every Desk's id once, in the new order: `GET /read/desks` lists in it, and a relaunch keeps it (the settings key `desks.order`); 200 `Changed`, `node` `desks`, framed `changed desks`. 400 `bad_ask` an `ids` that is not each Desk once (nothing moves) |
 //! | `POST /verb/desk/<id>/write` | `DeskFile`; 200 `DeskWritten` and `changed desk/<id>/instructions` or `changed desk/<id>/documents`. 400 any other `file`, 400 a file past the cap, 409 `stateless` for a Desk with no directory, 404 a Desk the list does not hold |
-//! | `POST /verb/desk/<id>/indicators/write` | `CustomIndicator` — a Rust indicator (one file, `use taji::*;`), compiled on this machine by the `rustc` Taji bundles and checked on the wasm lane at the manifest's defaults over a fixed 15-minute fixture, then stored as the Desk's next version, `indicators/<name>/<N>.rs` in its directory, never rewritten, `N` above every version there (a stored AssemblyScript `<N>.ts` among them, held and never run), its `note` beside it as `<N>.note`. A binding's bare `name` follows the seated version, the newest unless a seat moved it back, and `name@N` pins; a write, or a source identical to the newest, seats the newest. The indicator pass runs before the answer, so the next `get/indicators` reads the new version; framed `changed desk/<id>/indicators/<name>/versions`. 200 `{"definition": "<name>@<N>", "report": {bars, ms, plots, logs, invariants, fault, drawings}}` (`drawings` `{lines, labels, boxes, polylines, tables, cards, bar_categories}`, the counts the fixture run holds at its end (`bar_categories` the `bars` panel's categories, 0 with none); each invariant compares the final drawings too); a `source` identical to the latest version's answer it and store nothing. 400 `name` (`[a-z][a-z0-9_]`, 64 at most, no registered indicator's), 400 `source` past 256 KiB, 400 `bad_ask` a `note` past 1 KiB, 422 `{"error": "compile", "errors": [{line, column, message}]}` (rustc's first 20 errors, each at its line and column in `indicator.rs`), 422 `{"error": "check", "fix", "report"}` for a fault or a failed invariant, 409 `stateless`, 404 `desk` for a Desk the list does not hold. The compile and check run off the kernel's turn, one compile at a time in the process, the check bounded by the lane's fuel: four fixture runs, each history on 25,000 fuel a bar |
+//! | `POST /verb/desk/<id>/indicators/write` | `CustomIndicator` — a Rust indicator (one file, `use taji::*;`), compiled on this machine by the `rustc` Taji bundles and checked on the wasm lane at the manifest's defaults over a fixed 15-minute fixture, then stored as the Desk's next version, `indicators/<name>/<N>.rs` in its directory, never rewritten, `N` above every version there (a stored AssemblyScript `<N>.ts` among them, held and never run), its `note` beside it as `<N>.note`. A binding's bare `name` follows the seated version, the newest unless a seat moved it back, and `name@N` pins; a write, or a source identical to the newest, seats the newest. The indicator pass runs before the answer, so the next `get/indicators` reads the new version; framed `changed desk/<id>/indicators/<name>/versions`. 200 `{"definition": "<name>@<N>", "report": {bars, ms, plots, logs, invariants, fault, drawings}}` (`drawings` `{lines, labels, boxes, polylines, tables, cards, bar_categories}`, the counts the fixture run holds at its end (`bar_categories` the `bars` panel's categories, 0 with none); each invariant compares the final drawings too); a `source` identical to the latest version's answer it and store nothing. 400 `name` (`[a-z][a-z0-9_]`, 64 at most, no registered indicator's but one the Desk already holds), 400 `source` past 256 KiB, 400 `bad_ask` a `note` past 1 KiB, 422 `{"error": "compile", "errors": [{line, column, message}]}` (rustc's first 20 errors, each at its line and column in `indicator.rs`), 422 `{"error": "check", "fix", "report"}` for a fault or a failed invariant, 409 `stateless`, 404 `desk` for a Desk the list does not hold. The compile and check run off the kernel's turn, one compile at a time in the process, the check bounded by the lane's fuel: four fixture runs, each history on 25,000 fuel a bar |
 //! | `POST /verb/desk/<id>/indicators/check` | `IndicatorCheck` — `write`'s compile and check, nothing stored: 200 `IndicatorChecked`; 400 `source` as `write`, 404 `desk` (a Desk the list does not hold). Runs off the kernel's turn as `write`'s does |
 //! | `POST /verb/link/prefer` | `Preference`: the listed `data` sources lead every unpinned read and stream of the class in that order, each skipped while it is off or not seated and kept in the list, the rest after them by the hub's rule. 200 `Preferred` and `changed link`; 400 `kind`/`value` for a missing one or a `class` that is not a class word, `value` for a `data` value that is no list of words or names one twice, an `orders` value that is no word, or a routing word that is neither; 409 `unlinked` for a handle this device has no row for or a provider it holds no credential for (a `data` word already in the class's list is let stay), 409 `incapable` for a row whose venue does not trade the class or a provider whose facts read the class in no product, 400 `kind`/`class` for a pairing that half has not got. A preference is a preference: one `orders` value per class serves both sides, and a paper handle is simply ignored for a `live: true` order — the route's `why` says so. Unlinking a data provider (`link/data/unlink`) or the last record of a venue drops its word from every `data` list |
 //! | `live` on every acting trading verb | `draft/{stage,edit,place}`, `account/market`, `trading/orders/<class>/{route,preview,place}`, `positions/<symbol>/{close,exercise}`, `plans/{draft,open,arm}` and `orders/<id>/reprice` each take `live?: bool`, default false — the live-intent rule, which is per ORDER and never a process mode. A live book without `live: true` answers 409 `{"error": "live_intent", "reason"}` and `live: true` on a paper or sim book answers 409 `not_live`; the guard is `TradingModel::live_intent`, inside each operation, so no client routes around it. `cancel`, `orders/cancel_all` and `plans/disarm` are exempt: none sends a new order. A staged draft carries its `live` on the `draft` node, and `place` states it again |
@@ -2473,11 +2473,11 @@ fn desk_playbooks(
 
 /// `catalog` and `desk/<id>/catalog`, each `?kind=&q=` ([`Asked`]), or one
 /// row, `catalog/<kind>/<id>` and `desk/<id>/catalog/<kind>/<part>`. A Desk's
-/// adds its customs at their seated version, then its saved playbooks,
-/// `yours`, after the rest, and badges each indicator and layer row off one scan of the studies stored
+/// adds its customs at their seated version, each in place of a registered
+/// row of its name, then its saved playbooks, `yours`, after the rest, and badges each indicator and layer row off one scan of the studies stored
 /// under its directory, `tree`'s (none held with no `tree`); its one row
-/// resolves an indicator as `add_indicator` does, a registered one first,
-/// else a custom by `name` (its seated version) or `name@<N>`, which also carries its
+/// resolves an indicator as `add_indicator` does, the Desk's custom first, by
+/// `name` (its seated version) or `name@<N>`, which also carries its
 /// `source` and `test`, a saved playbook's its file text and `null`. 404 for a Desk the list does not hold and for a row
 /// none holds, 400 for a `kind` word that is none; `None` for any other path.
 fn catalog_node(
@@ -2539,9 +2539,12 @@ fn catalog_node(
         };
         let mut rows = parts.rows(&asked.kinds);
         if let Some(desk) = desk {
-            rows.extend(
-                (host.customs.current_all(Some(desk)).iter()).filter_map(|v| custom_row(v, MINE)),
-            );
+            let own = host.customs.current_all(Some(desk));
+            rows.retain(|row| {
+                let name = row.indicator.as_ref().map(|face| face.name.as_str());
+                !own.iter().any(|v| Some(v.name.as_str()) == name)
+            });
+            rows.extend(own.iter().filter_map(|v| custom_row(v, MINE)));
             if let (Some(dir), true) = (dir, asked.kinds.contains(&Kind::Playbook)) {
                 rows.extend(saved_playbooks(dir, &parts.world));
             }
@@ -2554,21 +2557,20 @@ fn catalog_node(
     let row = (one.split_once('/'))
         .and_then(|(kind, id)| Some((Kind::of(kind)?, id)))
         .and_then(|(kind, id)| {
+            let own = desk.filter(|_| kind == Kind::Indicator);
+            if let Some(version) = own.and_then(|desk| host.customs.resolve(Some(desk), id)) {
+                let row = CatalogRow {
+                    authored: Some(Authored {
+                        source: version.source.to_string(),
+                    }),
+                    ..custom_row(&version, MINE)?
+                };
+                return Some((row, Some(version.definition())));
+            }
             let mine = dir.filter(|_| kind == Kind::Playbook);
             mine.and_then(|dir| saved_playbook(dir, id, &parts.world))
                 .or_else(|| parts.one(kind, id))
                 .map(|row| (row, None))
-                .or_else(|| {
-                    let desk = desk.filter(|_| kind == Kind::Indicator)?;
-                    let version = host.customs.resolve(Some(desk), id)?;
-                    let row = CatalogRow {
-                        authored: Some(Authored {
-                            source: version.source.to_string(),
-                        }),
-                        ..custom_row(&version, MINE)?
-                    };
-                    Some((row, Some(version.definition())))
-                })
         });
     Some(
         row.map(|(row, pin)| CatalogNode::One(Box::new(badged(row, pin))))
@@ -8138,7 +8140,7 @@ pub struct VenueUnlink {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CustomIndicator {
-    /// `[a-z][a-z0-9_]`, 64 at most, and no registered indicator's.
+    /// `[a-z][a-z0-9_]`, 64 at most, and no registered indicator's, but one the Desk already holds.
     pub name: String,
     /// A Rust indicator: one file, `use taji::*;`, compiled on this machine to wasm, 256 KiB at most.
     pub source: String,
@@ -8172,7 +8174,7 @@ fn indicating(
     Ok(match verb {
         "write" => {
             let CustomIndicator { name, source, note } = answers::ask(body)?;
-            crate::customs::named(host, &name).map_err(bad_ask)?;
+            crate::customs::named(host, desk, &name).map_err(bad_ask)?;
             check_script(&source, "source")?;
             AppVerb::IndicatorWrite {
                 desk,

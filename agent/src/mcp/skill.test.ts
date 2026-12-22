@@ -173,6 +173,17 @@ test("references/indicators.md documents every public name of the SDK's lib.rs",
   expect(missing).toEqual([]);
 });
 
+test("references/indicators.md declares no input by a name the SDK reserves", () => {
+  const declare = readFileSync(join(import.meta.dir, "../../../substrate/taji-sdk/src/declare.rs"), "utf8");
+  const reserved = [.../^const RESERVED: [^=]*= \[([^\]]*)\];/m.exec(declare)![1]!.matchAll(/"(\w+)"/g)].map((m) => m[1]!);
+  expect(reserved).toContain("offset");
+  const doc = readFileSync(join(SKILL_DIR, "references/indicators.md"), "utf8");
+  const inputs = /\bd\.(?:length|int|float|bool|choice|text|session|interval|symbol|color_input|time|price|source|anchor)\("(\w+)"/g;
+  const taught = [...doc.matchAll(inputs)].map((m) => m[1]!);
+  expect(taught).toContain("length");
+  expect(taught.filter((name) => reserved.includes(name))).toEqual([]);
+});
+
 // The Python SDK's protocol plumbing, which `worker.py` imports and no plugin calls.
 const INTERNAL_PY_NAMES = new Set(["send", "answer", "unknown_kind", "read_hello"]);
 

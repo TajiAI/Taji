@@ -23,7 +23,7 @@ Only when the user asks. The result is a Rust indicator in the desk, written as 
 | `input.string` with `options` | `d.choice(name, "sma", &["sma", "ema"])` |
 | `input.string` without `options`, `input.timeframe`, `input.color`, `input.session`, `input.symbol` | `d.text`, `d.interval`, `d.color_input`, `d.session`, `d.symbol` |
 | `input.source(close)` | `let src = d.source("src", "close");`, then `ctx.source(self.src)` in `next` |
-| `input.time(defval, confirm=…)`, `input.price(defval, confirm=…)` | `d.time(name, None)`, `d.price(name, None)` then `d.confirm()`; `time` is UTC ms (compare `bar.time * 1000`); a `time` and `price` sharing `inline` are picked as one point |
+| `input.time(defval, confirm=…)`, `input.price(defval, confirm=…)` | `d.time(name, None)`, `d.price(name, None)` then `d.confirm()`; `time` is UTC seconds, as `bar.time` is; a `time` and `price` sharing `inline` are picked as one point |
 | `confirm=true` on any other `input.*` | refused: Taji asks on the chart for `time` and `price` only |
 | anchoring at an `input.time` (`time >= t`, Anchored VWAP) | `d.anchor("anchor", "time")` then `d.at("<time input>")`: `ctx.starts(a)` is true on the first bar opening at or after it |
 | `timeframe.change("D")`, a session or period start | `d.anchor("anchor", "session")` (`week`, `month`, …) and `ctx.starts(a)` |

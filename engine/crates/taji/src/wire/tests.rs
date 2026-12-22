@@ -14095,6 +14095,44 @@ fn a_customs_catalog_row_serves_every_kind_a_glyph_a_shape_and_a_computed_colour
     assert_eq!(json(&body)["indicator"]["plots"], json!(want));
 }
 
+/// A Desk holding its own `ema` is offered and served that one, never the
+/// built-in its binding would not reach; the built-in keeps the plain catalog.
+#[test]
+fn a_desks_catalog_offers_its_own_custom_over_the_built_in_of_its_name() {
+    let changes = Stamper::booted();
+    let desk = desk_id();
+    let (addr, app) = app_wire(&changes, Some(desk));
+    app.lock().expect("the app").indicators.customs.insert(
+        Some(desk),
+        taji_indicators_host::customs::Version {
+            name: "ema".into(),
+            n: 1,
+            source: "mine".into(),
+            manifest: Some(crate::customs::tests::manifest()),
+            held: None,
+        },
+    );
+    let emas = |node: &str| -> Vec<(Value, Value)> {
+        let read = json(&get(addr, node).1);
+        (read["rows"].as_array().expect("rows").iter())
+            .filter(|row| row["indicator"]["name"] == "ema")
+            .map(|row| (row["id"].clone(), row["origin"].clone()))
+            .collect()
+    };
+    let catalog = format!("/read/desk/{desk}/catalog");
+    assert_eq!(emas(&catalog), [(json!("ema"), json!("yours"))]);
+    assert_eq!(emas("/read/catalog"), [(json!("ema@1"), json!("plugin"))]);
+    for id in ["ema", "ema@1"] {
+        let row = json(&get(addr, &format!("{catalog}/indicator/{id}")).1);
+        assert_eq!(row["source"], "mine", "{id}");
+    }
+    for id in ["ema@2", "ema@01", "rsi@2", "rsi@01"] {
+        let (status, _) = get(addr, &format!("{catalog}/indicator/{id}"));
+        assert_eq!(status, 404, "{id}");
+    }
+    assert_eq!(get(addr, "/read/catalog/indicator/ema@1").0, 200);
+}
+
 #[test]
 fn the_catalog_lists_an_enabled_plugins_layer_under_plugins() {
     let changes = Stamper::booted();

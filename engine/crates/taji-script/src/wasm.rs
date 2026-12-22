@@ -1209,7 +1209,11 @@ impl Running {
             bar.close,
             bar.volume,
             bar.date,
-            bar.phase as i32,
+            if bar.phase.is_nan() {
+                -1
+            } else {
+                bar.phase as i32
+            },
             flags,
         );
         let g = &mut self.guest;
@@ -2291,6 +2295,29 @@ taji::export!(Forming);
         for b in &bars[3..] {
             assert_eq!(sibling.step(b, &[], true).unwrap().values, [b.close]);
         }
+    }
+
+    /// A bar whose phase the kernel does not know reads -1, in a history and on a live step.
+    #[test]
+    fn an_unknown_phase_reads_minus_one_in_a_history_and_on_a_step() {
+        let source = script(
+            "out: Plot,",
+            "S { out: d.plot(\"out\", Kind::Line) }",
+            "out.set(self.out, f64::from(bar.phase));",
+        );
+        let mut i = instance(&source);
+        let mut bars = fixture()[..3].to_vec();
+        bars[1].phase = f64::NAN;
+        bars[2].phase = 0.0;
+        let first = bars[0].phase;
+        let batch = i.history(&bars, &[], false).unwrap();
+        assert_eq!(batch.values, [[first, -1.0, 0.0]]);
+        let unknown = Bar {
+            phase: f64::NAN,
+            ..bars[2]
+        };
+        assert_eq!(i.step(&unknown, &[], true).unwrap().values, [-1.0]);
+        assert_eq!(i.step(&bars[2], &[], true).unwrap().values, [0.0]);
     }
 
     /// A panic drops the instance's store: every call answers its fault until a history, which runs from

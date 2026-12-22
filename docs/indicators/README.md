@@ -89,7 +89,7 @@ Two kinds exist, and they behave the same once bound to a chart.
 
 | Kind | Where it lives | Versions |
 |---|---|---|
-| Built-in | 110 definitions compiled into the kernel in Rust (`substrate/taji-indicators/src/defs.rs`): moving averages, momentum, volatility, trend, volume and session indicators | One. Any `@N` binds it |
+| Built-in | 110 definitions compiled into the kernel in Rust (`substrate/taji-indicators/src/defs.rs`): moving averages, momentum, volatility, trend, volume and session indicators | One, `@1` |
 | Custom | A Rust file your agent writes into a desk; it belongs to that desk | Each passing write is a new, immutable `name@N` |
 
 Computation past an indicator's budget, or that needs a crate or the network, goes in a [feature plugin](../plugins/feature.md), which serves a product an indicator reads and draws. A plugin can register indicators of its own ([Your first plugin](../plugins/first-plugin.md#3-add-the-indicator)).

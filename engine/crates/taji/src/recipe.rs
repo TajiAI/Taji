@@ -439,7 +439,7 @@ impl Checking<'_> {
                 self.refuse(path, "a second custom of this name".into());
                 continue;
             }
-            if let Err(why) = crate::customs::named(&self.host, &custom.name) {
+            if let Err(why) = crate::customs::named(&self.host, self.desk, &custom.name) {
                 self.refuse(path, why);
                 continue;
             }

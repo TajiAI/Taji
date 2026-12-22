@@ -190,6 +190,21 @@ fn set_up<T>(live: &mut Option<Live<T>>) -> &mut Live<T> {
     }
 }
 
+/// The bar the host lays as time, open, high, low, close, volume, date,
+/// phase, NaN where unknown.
+pub fn bar_of(b: &[f64; 8]) -> Bar {
+    Bar {
+        time: b[0] as i64,
+        open: b[1],
+        high: b[2],
+        low: b[3],
+        close: b[4],
+        volume: b[5],
+        date: b[6],
+        phase: if b[7].is_nan() { -1 } else { b[7] as i32 },
+    }
+}
+
 /// The `len` bytes at `from` of the scratch the host wrote names and values
 /// to, as text.
 pub fn scratch_text(scratch: &[u8], from: usize, len: usize) -> &str {
@@ -347,7 +362,7 @@ impl<T: Indicator> Run<T> {
         &mut self.pool
     }
 
-    /// `n` bars of 8 values: time, open, high, low, close, volume, date, phase.
+    /// `n` bars of 8 values, as [`bar_of`] reads each.
     pub fn bars(&mut self, n: usize) -> &mut [f64] {
         if n > CHUNK {
             panic!("a chunk of {n} bars: at most {CHUNK}");
@@ -422,16 +437,7 @@ impl<T: Indicator> Run<T> {
         };
         for (i, b) in bars.as_chunks::<8>().0.iter().take(n).enumerate() {
             feed.row = &rows[i * fw..(i + 1) * fw];
-            let bar = Bar {
-                time: b[0] as i64,
-                open: b[1],
-                high: b[2],
-                low: b[3],
-                close: b[4],
-                volume: b[5],
-                date: b[6],
-                phase: b[7] as i32,
-            };
+            let bar = bar_of(b);
             let last = if ends && i + 1 == n { LAST } else { 0 };
             if last != 0 && tail == ENDS_FORMING {
                 l.commit();
@@ -1025,6 +1031,59 @@ pub(crate) mod tests {
             let line = line_of(include_str!("rt.rs"), mark);
             assert_eq!(caught(|| run.setup()), (message.to_string(), line));
         }
+    }
+
+    #[derive(Clone)]
+    struct Phases(Plot, Option<i64>, Option<i64>);
+
+    impl Indicator for Phases {
+        const NAME: &'static str = "Phases";
+        const PANE: Pane = Pane::Own;
+        fn new(d: &mut Declare) -> Self {
+            let start = d.time("start", None);
+            d.confirm();
+            let since = d.time("since", Some(1_700_000_000));
+            Phases(d.plot("phase", Kind::Line), start, since)
+        }
+        fn next(&mut self, bar: &Bar, _: &Ctx, out: &mut Out<'_>) {
+            out.set(self.0, f64::from(bar.phase));
+        }
+    }
+
+    #[test]
+    fn a_bar_of_unknown_phase_reads_minus_one_and_never_premarket() {
+        let mut run = Run::<Phases>::default();
+        run.slot("phase", 0, -1);
+        run.setup();
+        let bars = run.bars(4);
+        for (i, phase) in [f64::NAN, 0.0, 1.0, 2.0].into_iter().enumerate() {
+            bars[i * 8 + 7] = phase;
+        }
+        run.history(4, ENDS_CLOSED);
+        assert_eq!(run.results(), [-1.0, 0.0, 1.0, 2.0]);
+    }
+
+    /// A time input is bound, and declared to the kernel, in milliseconds; a
+    /// script reads it, and gives its default, in the seconds `bar.time` is.
+    #[test]
+    fn a_time_input_is_seconds_in_the_script_and_milliseconds_in_the_manifest() {
+        let mut run = Run::<Phases>::default();
+        let manifest: serde_json::Value = serde_json::from_str(run.manifest()).expect("a manifest");
+        assert_eq!(
+            manifest["inputs"][1][1]["default"], 1_700_000_000_000_i64,
+            "{manifest}"
+        );
+        run.setup();
+        let read = |run: &Run<Phases>| {
+            let author = &run.live.as_ref().expect("live").working.author;
+            (author.1, author.2)
+        };
+        assert_eq!(read(&run), (None, Some(1_700_000_000)));
+        let mut run = Run::<Phases>::default();
+        run.bind_num("start", 1_705_654_800_000.0);
+        run.bind_num("since", -1_500.0);
+        run.setup();
+        assert_eq!(read(&run), (Some(1_705_654_800), Some(-2)));
     }
 
     #[derive(Clone)]

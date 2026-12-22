@@ -985,7 +985,7 @@ pub fn digest(lines: &[String], sha256: &str) -> String {
 pub struct Desk {
     pub named: String,
     pub watches: Vec<Watch>,
-    pub customs: Vec<(String, u32)>,
+    pub customs: Vec<String>,
 }
 
 /// Every Desk the list holds, as an offer reads it.
@@ -997,7 +997,7 @@ pub fn desks(listings: &[crate::wire::DeskListing], host: &IndicatorHost) -> Vec
                 .map_or_else(|| format!("the Desk {}", l.meta.id), quoted),
             watches: l.meta.watches.clone(),
             customs: (host.customs.current_all(Some(l.meta.id)).iter())
-                .map(|v| (v.name.clone(), v.n))
+                .map(|v| v.name.clone())
                 .collect(),
         })
         .collect()
@@ -1012,8 +1012,8 @@ fn scripts_of(m: &Manifest) -> impl Iterator<Item = &str> {
 
 /// What installing `m` over `record`, its seated manifest `old`, does to
 /// `desks`: each live alert pinned to a script of `old` at the version it
-/// leaves, which `resolve` refuses once `m` is seated; each Desk whose own
-/// script a script `m` adds now shadows.
+/// leaves, which `resolve` refuses once `m` is seated; each Desk that holds
+/// its own of a script `m` adds, which stays the one its name reads there.
 fn notices(
     m: &Manifest,
     record: Option<&Record>,
@@ -1051,10 +1051,11 @@ fn notices(
     }
     for script in scripts_of(m).filter(|s| !held.contains(s)) {
         for desk in desks {
-            if let Some((_, n)) = desk.customs.iter().find(|(name, _)| name == script) {
+            if desk.customs.iter().any(|name| name == script) {
                 out.push(format!(
-                    "On {}, charts and alerts naming {script} will run this plugin's {script}; yours stays as {script}@{n}.",
-                    desk.named
+                    "On {}, {script} stays the desk's own; this plugin's is {script}@{} there.",
+                    desk.named,
+                    said(&m.version)
                 ));
             }
         }
@@ -5684,15 +5685,16 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
             Desk {
                 named: "“Swing”".into(),
                 watches: Vec::new(),
-                customs: vec![("tiny_rsi".into(), 3), ("other".into(), 1)],
+                customs: vec!["tiny_rsi".into(), "other".into()],
             },
             Desk {
                 named: "the Desk 7".into(),
                 watches: Vec::new(),
-                customs: vec![("other".into(), 2)],
+                customs: vec!["other".into()],
             },
         ]);
-        let over = "On “Swing”, charts and alerts naming tiny_rsi will run this plugin's tiny_rsi; yours stays as tiny_rsi@3.";
+        let over =
+            "On “Swing”, tiny_rsi stays the desk's own; this plugin's is tiny_rsi@0.1.0 there.";
         let lines = strings(&rig.offer_at("tiny", "0.1.0")["lines"]);
         assert_eq!(
             lines
