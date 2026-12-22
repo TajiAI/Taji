@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Color, InstancedBufferAttribute, Line2NodeMaterial, InstancedInterleavedBuffer, InstancedMesh, InterleavedBufferAttribute, Matrix4, MeshBasicNodeMaterial, PlaneGeometry, Quaternion, Vector3, Vector4 } from "three/webgpu";
 import { uniform } from "three/tsl";
+// @ts-expect-error -- @types/three types no renderer internals
 import WebGLAttributeUtils from "three/src/renderers/webgl-fallback/utils/WebGLAttributeUtils.js";
 import { attachShadeAttributes, buildShadeMaterial, emptyLine, circleInstances, sphereShade, planLayerPasses, rasterColumns, rasterEntry, rasterInstances, passMs, rectMesh, sendPart, sendWhole, runShaderPass } from "./render";
 import type { LayerDraw, LayerShader } from "./draw";
