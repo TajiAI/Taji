@@ -1,4 +1,4 @@
-//! RH7 T2: a history ask at another interval than 1m, over the fake page and the fake Legend MCP on a paused clock,
+//! A history ask at another interval than 1m, over the fake page and the fake Legend MCP on a paused clock,
 //! entered as the hub asks it: the client `Source::history` hands it, `get_bars_session_raw` then `get_bars_session`.
 
 use std::sync::Arc;
@@ -428,7 +428,7 @@ async fn mid_read_reads_are_passed_over_and_the_hour_stays_until_a_1m_hold_needs
     );
 }
 
-/// Each hub interval is written as Legend's `{amount, unit}` (RH7 X1) and read back off `get_legend_charts` under
+/// Each hub interval is written as Legend's `{amount, unit}` and read back off `get_legend_charts` under
 /// Taji's chart alone; an interval no hub one is, or a chart not listed, reads as none.
 #[test]
 fn each_interval_is_written_and_read_back_as_legends_amount_and_unit() {

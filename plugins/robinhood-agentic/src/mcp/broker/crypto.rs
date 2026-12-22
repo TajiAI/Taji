@@ -12,7 +12,7 @@ use taji_plugin::vendor::brokerage::{
 };
 
 use super::{
-    BROKER_ID, WORKING_STATES, cumulative, decimal, equity_side, field, order_failure,
+    BROKER_ID, WORKING_STATES, book_word, cumulative, decimal, equity_side, field, order_failure,
     read_failure, side_of, stated,
 };
 use crate::mcp::calls::crypto::{CryptoKind, CryptoOrder, CryptoSize, RhsAccount};
@@ -244,7 +244,7 @@ fn snapshot(row: &Value) -> Result<OrderSnapshot, BrokerageError> {
         native_id: Some(order_id.clone()),
         order_id,
         ref_id: None,
-        state,
+        state: book_word(&state, !filled.is_zero()).to_string(),
         legs: vec![LegState {
             instrument_id,
             side,
@@ -356,7 +356,7 @@ mod tests {
     use rust_decimal::Decimal;
     use taji_plugin::vendor::brokerage::{EquitySession, OrderSource, Side};
 
-    /// A crypto row's leg states its `cumulative_quantity`, at 0 too.
+    /// A crypto row's leg states its `cumulative_quantity`, at 0 too, and a `failed` row reads as finished.
     #[test]
     fn a_crypto_leg_states_its_cumulative() {
         let row = |filled: &str| {
@@ -372,6 +372,13 @@ mod tests {
         let leg = snapshot(&row("0.002")).expect("decodes").legs[0].clone();
         assert_eq!(leg.filled, Some(Decimal::new(2, 3)));
         assert_eq!(leg.executions.len(), 1);
+        let failed = |filled: &str| {
+            let mut row = row(filled);
+            row["state"] = "failed".into();
+            snapshot(&row).expect("decodes").state
+        };
+        assert_eq!(failed("0"), "rejected");
+        assert_eq!(failed("0.001"), "cancelled");
     }
 
     /// The 2026-11-19 walk: 50.123456789 DOGE previewed as 50.12 with
