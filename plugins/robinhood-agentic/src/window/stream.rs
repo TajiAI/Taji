@@ -1050,6 +1050,19 @@ impl WindowStream {
         locked(&self.0.depth).retain(|_, d| d.source == "NTV" || shown(&d.spelled));
     }
 
+    /// Each hold and history need of `symbols`, which no widget can show, ends: a consumer's one `Lapsed`, a read
+    /// awaiting the store its refusal. An equity's book is the poll's meanwhile.
+    pub(crate) fn lapse_unlisted(&self, symbols: &BTreeSet<String>) {
+        if symbols.is_empty() {
+            return;
+        }
+        locked(&self.0.subs).retain(|symbol, _| !symbols.contains(symbol));
+        locked(&self.0.stats).retain(|symbol, _| !symbols.contains(symbol));
+        locked(&self.0.depth).retain(|_, d| d.source == "NTV" || !symbols.contains(&d.spelled));
+        locked(&self.0.needs).retain(|(symbol, _), _| !symbols.contains(symbol));
+        self.0.loaded.notify_waiters();
+    }
+
     /// The quote and trades holds of the futures `spelled` (`/MNQH27`) end, as a future's quote has no poll behind it.
     pub(crate) fn lapse_futures(&self, spelled: &BTreeSet<String>) {
         for ticked in (locked(&self.0.ticks).values_mut())
@@ -1182,7 +1195,8 @@ impl WindowStream {
 
     /// `item`'s carried bars at `interval` as [`WindowStream::history`] answers them, awaited until `by`, its need
     /// then kept [`HISTORY_KEPT`] where a live 1m hold may follow, a future's or a pair's, else ended: an equity's is
-    /// its implied volatility read alone; `None` once `by` passes first or the window goes down.
+    /// its implied volatility read alone; `None` once `by` passes first, its need is taken
+    /// ([`WindowStream::lapse_unlisted`]) or the window goes down.
     pub(crate) async fn history_by(
         &self,
         item: &Subject,
@@ -1205,7 +1219,9 @@ impl WindowStream {
                 }
                 return Some(bars);
             }
-            if self.ended(item).is_some() {
+            let needed = (spell(item).ok())
+                .is_some_and(|symbol| locked(&self.0.needs).contains_key(&(symbol, interval)));
+            if !needed || self.ended(item).is_some() {
                 return None;
             }
             tokio::time::timeout_at(by, loaded).await.ok()?;

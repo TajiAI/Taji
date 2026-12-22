@@ -50,11 +50,12 @@ pub(super) fn listing() -> Value {
             json!({"display_symbol": "", "simple_name": "no symbol"}),
         ]),
         result("instruments", vec![json!({"display_symbol": "MES", "simple_name": "not a future"})]),
+        result("currency_pairs", vec![json!({"display_symbol": "BTC-USD"})]),
     ]})
 }
 
 /// [`listing`] of what starts with `query`, as the page's search answers it.
-fn answer(query: &str) -> String {
+pub(super) fn answer(query: &str) -> String {
     let query = query.trim_start_matches('/');
     let mut body = listing();
     for result in body["results"].as_array_mut().unwrap() {
@@ -115,7 +116,7 @@ fn typing(chrome: &Chrome) -> (usize, String) {
 }
 
 /// Each character typed answered, as the page's search calls `bonfire` per keystroke.
-fn loads(chrome: &Arc<Chrome>, shared: &Arc<Shared>) {
+pub(super) fn loads(chrome: &Arc<Chrome>, shared: &Arc<Shared>) {
     let (chrome, shared) = (chrome.clone(), shared.clone());
     tokio::spawn(async move {
         let mut done = (0, 0);

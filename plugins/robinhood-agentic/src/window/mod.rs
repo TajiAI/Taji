@@ -15,7 +15,7 @@
 //! ready, it streams on and refuses only asks for a symbol it does not hold. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
 //! the page again, or a new Chrome; ten steer-backs within 30 minutes wait for Reopen alone, a sign-out waits in the
 //! shown window, and Reopen while signed out brings it to the front. An md socket silent 120 s while ready reloads the
-//! page once, and 60 s more is not ready. Steers past 20 a minute or 1000 a day are refused,
+//! page once, and 60 s more is not ready. A symbol Legend's search answers without is refused alone for 5 minutes. Steers past 20 a minute or 1000 a day are refused,
 //! as hidden is, until the first counted ages out; the Level 2 reload waits it out, the starting window saying when
 //! it resumes. A futures search ask ([`Shared::futures_search`]) answers from a
 //! `bonfire` search body received within 10 s, else types its query into the search of the chart no live hold rides,
@@ -58,6 +58,8 @@ mod futures_search;
 mod live_tests;
 #[cfg(test)]
 mod ready_tests;
+#[cfg(test)]
+mod unlisted;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -1489,6 +1491,15 @@ impl Life {
         (at >= since && now.saturating_sub(at) < within).then(|| (body.to_string(), at))
     }
 
+    /// Whether what Legend's search answered for `symbol` within [`LOADED_MS`] does not list it; `false` where it
+    /// answered nothing, or in another shape.
+    fn unlists(&self, symbol: &str) -> bool {
+        let answer = (legend::typed(symbol).ok())
+            .and_then(|query| self.loaded(tap::SEARCH, &query, 0))
+            .and_then(|(body, _)| bodies::lists(&body, symbol));
+        answer == Some(false)
+    }
+
     fn visible_now(&self) -> bool {
         locked(&self.tap).visible(self.now_ms()) == Some(true)
     }
@@ -2177,7 +2188,9 @@ async fn flow(
         }
         escaped = false;
         let mut noted = Vec::new();
+        let unlisted = shared.refusals.unlisted();
         if let Some(stream) = &stream {
+            stream.lapse_unlisted(&unlisted);
             let mut shown = lists::NAMES.map(|list| legend::shows_list(&nodes, list));
             let subs = locked(&life.tap).subscribed();
             stream.serve_books(ordered(&subs));
@@ -2199,7 +2212,9 @@ async fn flow(
                 .filter(|(class, _)| *class == InstrumentClass::Option)
                 .map(|(_, spelled)| spelled)
                 .collect();
-            let lapse = view.tick(&shared.wants(), &contracts, &subs, now);
+            let mut wants = shared.wants();
+            wants.retain(|want| !unlisted.contains(want.underlying()));
+            let lapse = view.tick(&wants, &contracts, &subs, now);
             // Refused before lapsed, so the re-ask a lapse brings is routed elsewhere.
             shared.refusals.chain(
                 view.target.clone(),
@@ -2218,7 +2233,8 @@ async fn flow(
             let holds = ChartHolds {
                 front_contract: button.clone().filter(|b| dated(b)),
                 ..stream.chart_holds()
-            };
+            }
+            .without(&unlisted);
             let carried = locked(&life.tap).carried();
             for i in 0..charts.len() {
                 charts.adopt(i, legend::comparisons(&nodes, i, &carried), now);
@@ -2337,7 +2353,7 @@ async fn flow(
             last.map_or(0, |at| at.elapsed().as_millis())
         );
         match steered {
-            Ok(true) => {
+            Ok(Outcome::Landed) => {
                 stepped = true;
                 if let Steer::Main(want) = &step {
                     stepped = confirmed[on].replace(want.clone()).as_ref() != Some(want);
@@ -2345,7 +2361,15 @@ async fn flow(
                 misses = (None, 0);
                 continue;
             }
-            Ok(false) => charts.missed(on, &step),
+            Ok(Outcome::Missed) => charts.missed(on, &step),
+            Ok(Outcome::Unlisted(symbol)) => {
+                log::info!("robinhood: Legend's search does not list {symbol}");
+                shared.refusals.unlist(symbol);
+                charts.missed(on, &step);
+                stepped = true;
+                misses = (None, 0);
+                continue;
+            }
             Err(Health::Hidden) => {
                 shared.refusals.block(Some(Blocked::Hidden));
                 charts.missed(on, &step);
@@ -2518,6 +2542,14 @@ async fn search(
 enum Want {
     Chain(String, NaiveDate),
     Statistics(String),
+}
+
+impl Want {
+    fn underlying(&self) -> &str {
+        match self {
+            Want::Chain(underlying, _) | Want::Statistics(underlying) => underlying,
+        }
+    }
 }
 
 /// The wants held, in the order held, each by its id.
@@ -2739,7 +2771,8 @@ impl ChainView {
 
 /// One option chain steer to `target`, the page's other steers idle (`last` its last steer's time): after the steer gap,
 /// on a visible page, spent from the chart's budget; whether the tap confirmed it within [`CONFIRM`]
-/// ([`chain_confirmed`]), or the refusal naming the chain of what blocked it. Never a steer-back: the chain is Taji's
+/// ([`chain_confirmed`]), or the refusal of what blocked it, naming the chain, or of an underlying Legend's search does
+/// not list. Never a steer-back: the chain is Taji's
 /// alone.
 async fn chain(
     shared: &Shared,
@@ -2772,6 +2805,11 @@ async fn chain(
         Ok(steered) => steered,
         Err(Miss::NotThere(legend::VISIBLE)) => return blocked(Blocked::Hidden),
         Err(Miss::Cdp(e)) => return Err(e.into()),
+        Err(Miss::NotThere(legend::ROW)) if life.unlists(underlying) => {
+            log::info!("robinhood: Legend's search does not list {underlying}");
+            shared.refusals.unlist(underlying.clone());
+            return Ok(Err(refusals::unlisted(underlying)));
+        }
         Err(m) => {
             log::warn!(
                 "robinhood: the option chain did not switch to {underlying} {expiry:?}: {m:?}"
@@ -3190,35 +3228,48 @@ fn off_interval(chart: usize, symbol: &str, interval: Interval) -> Health {
     ))
 }
 
-/// One steer of chart `chart` to `want`: whether Legend confirmed it within 6 s. No row listed, a covered control or no
-/// confirmation is a miss; a deep add of `want` on another period than the chart's `interval`, where known, is drift.
+/// How a chart step ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Outcome {
+    Landed,
+    /// Tried again; [`MISSES`] in a row is drift.
+    Missed,
+    /// Legend's search answered without this symbol.
+    Unlisted(String),
+}
+
+/// One steer of chart `chart` to `want`: landed once Legend confirmed it within 6 s. No row drawn for a symbol its
+/// search does not answer without, a covered control or no confirmation is a miss; a deep add of `want` on another period than the chart's `interval`, where known, is drift.
 async fn steer(
     life: &Life,
     p: &Page<'_>,
     chart: usize,
     want: &str,
     interval: Option<Interval>,
-) -> Result<bool, Health> {
+) -> Result<Outcome, Health> {
     *locked(&life.steering) = Some(Vec::new());
     let steered = async {
         match p.steer(chart, want, || life.visible_now()).await {
             Ok(()) => {}
-            Err(Miss::NotThere(legend::ROW) | Miss::Covered(_)) => return Ok(false),
+            Err(Miss::NotThere(legend::ROW)) if life.unlists(want) => {
+                return Ok(Outcome::Unlisted(want.to_string()));
+            }
+            Err(Miss::NotThere(legend::ROW) | Miss::Covered(_)) => return Ok(Outcome::Missed),
             Err(m) => return Err(m.into()),
         }
         let end = Instant::now() + CONFIRM;
         loop {
             if let Some(added) = added(life, chart, want, interval) {
-                return added.map(|()| true);
+                return added.map(|()| Outcome::Landed);
             }
             let nodes = p.nodes().await?;
             if legend::symbol_button(&nodes, chart).is_ok_and(|(_, b)| legend::shows(&b.name, want))
             {
-                return Ok(true);
+                return Ok(Outcome::Landed);
             }
             if Instant::now() >= end {
                 p.escape().await?;
-                return Ok(false);
+                return Ok(Outcome::Missed);
             }
             sleep(Duration::from_millis(500)).await;
         }
@@ -3228,7 +3279,7 @@ async fn steer(
     r
 }
 
-/// `symbol` added to chart `chart`'s comparisons: whether the tap saw its add at the chart's `interval`, or the chart
+/// `symbol` added to chart `chart`'s comparisons: landed once the tap saw its add at the chart's `interval`, or the chart
 /// lists it while the page streams it, within 6 s.
 /// A control or row not there or covered, or no add, is a miss; an add on another period than a known `interval` is drift.
 async fn compare(
@@ -3237,27 +3288,31 @@ async fn compare(
     chart: usize,
     symbol: &str,
     interval: Option<Interval>,
-) -> Result<bool, Health> {
+) -> Result<Outcome, Health> {
     *locked(&life.steering) = Some(Vec::new());
     let compared = async {
-        if let Err(m) = p.compare(chart, symbol, || life.visible_now()).await {
-            return missed(chart, symbol, m);
+        match p.compare(chart, symbol, || life.visible_now()).await {
+            Ok(()) => {}
+            Err(Miss::NotThere(legend::ROW)) if life.unlists(symbol) => {
+                return Ok(Outcome::Unlisted(symbol.to_string()));
+            }
+            Err(m) => return missed(chart, symbol, m),
         }
         let end = Instant::now() + CONFIRM;
         loop {
             if let Some(added) = added(life, chart, symbol, interval) {
-                return added.map(|()| true);
+                return added.map(|()| Outcome::Landed);
             }
             // The page adds nothing for a symbol it still streams: another chart's, or one compared before.
             let streams = BTreeSet::from([symbol.to_string()]);
             if locked(&life.tap).carried().contains(symbol)
                 && !legend::comparisons(&p.nodes().await?, chart, &streams).is_empty()
             {
-                return Ok(true);
+                return Ok(Outcome::Landed);
             }
             if Instant::now() >= end {
                 log::info!("robinhood: chart {} never listed {symbol}", chart + 1);
-                return Ok(false);
+                return Ok(Outcome::Missed);
             }
             sleep(Duration::from_millis(500)).await;
         }
@@ -3267,22 +3322,22 @@ async fn compare(
     r
 }
 
-/// `symbol` removed from chart `chart`'s comparisons: whether its entry left the chart. A control not there
+/// `symbol` removed from chart `chart`'s comparisons: landed once its entry left the chart. A control not there
 /// or covered is a miss.
-async fn uncompare(p: &Page<'_>, chart: usize, symbol: &str) -> Result<bool, Health> {
+async fn uncompare(p: &Page<'_>, chart: usize, symbol: &str) -> Result<Outcome, Health> {
     match p.uncompare(chart, symbol).await {
-        Ok(()) => Ok(true),
+        Ok(()) => Ok(Outcome::Landed),
         Err(m) => missed(chart, symbol, m),
     }
 }
 
 /// A comparison step's `m`: tried again, unless the page is hidden or the miss is no control's.
-fn missed(chart: usize, symbol: &str, m: Miss) -> Result<bool, Health> {
+fn missed(chart: usize, symbol: &str, m: Miss) -> Result<Outcome, Health> {
     match m {
         Miss::NotThere(legend::VISIBLE) => Err(Health::Hidden),
         Miss::NotThere(_) | Miss::Covered(_) => {
             log::info!("robinhood: chart {} missed {symbol}: {m:?}", chart + 1);
-            Ok(false)
+            Ok(Outcome::Missed)
         }
         m => Err(m.into()),
     }
@@ -5444,7 +5499,7 @@ pub(crate) mod tests {
         let (cdp, _log) = legend::tests::rig(look).await;
         assert_eq!(
             uncompare(&legend::tests::page(&cdp), 0, "QQQ").await,
-            Ok(false)
+            Ok(Outcome::Missed)
         );
     }
 
@@ -6936,6 +6991,40 @@ pub(crate) mod tests {
             .map(|(_, b)| *b)
             .collect();
         assert_eq!(ids, [48]);
+    }
+
+    /// An underlying Legend's search answers without is refused, no miss; one it never answered for is a miss.
+    #[tokio::test(start_paused = true)]
+    async fn a_chain_steer_to_an_unlisted_underlying_is_refused_naming_it() {
+        // The fake search draws a row for whatever is typed: here, none.
+        let mut look = legend::tests::chain_steer("AAPL", None);
+        let drawn = look.tree;
+        look.tree = Box::new(move |sent: &[Value]| {
+            let mut ns = drawn(sent);
+            ns.retain(|n| n.backend != 98);
+            ns
+        });
+        let (cdp, _log) = legend::tests::rig(look).await;
+        let life = chain_life(cdp, true);
+        let (shared, _dir) = window(&Arc::default());
+        sleep(Duration::from_secs(16)).await;
+        let p = Page {
+            cdp: &life.cdp,
+            session: "S1",
+        };
+        let zzzz = target("ZZZZ", Some(dec24())).unwrap();
+        let r = chain(&shared, &life, &p, &zzzz, &mut None).await;
+        assert_eq!(r, Ok(Ok(false)), "no answer");
+        let answer = futures_search::answer("zzzz");
+        let now = life.now_ms();
+        locked(&life.tap).body(tap::SEARCH, "zzzz".into(), 0, answer, now);
+        let refused = "Robinhood Legend does not list ZZZZ";
+        let r = chain(&shared, &life, &p, &zzzz, &mut None).await;
+        assert_eq!(r, Ok(Err(refused.into())));
+        assert_eq!(
+            (shared.refusals.why(DataProduct::Statistics, "ZZZZ")).as_deref(),
+            Some(refused)
+        );
     }
 
     #[tokio::test(start_paused = true)]

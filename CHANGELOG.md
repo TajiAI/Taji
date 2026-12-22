@@ -2,6 +2,12 @@
 
 Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. From 0.5.0, each release is a signed tag, and its GitHub release carries the same text; the versions before it predate this repository and have no public tag. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
 
+## [Unreleased]
+
+### Fixed
+
+- Asking Robinhood Legend for a symbol it does not list, /ZN for one, no longer restarts its window: that symbol alone is refused, saying so, and every other pane streams on.
+
 ## [0.5.0] - 2026-12-22
 
 The first public release of Taji: a trading terminal that runs on your machine, with two equal clients, you in its window and your AI agent over MCP. It installs on macOS 27 or later (Apple Silicon), Windows 11 24H2 or later (x64), and Debian 13 or Ubuntu 26.04 or later (x64).

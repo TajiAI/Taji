@@ -758,7 +758,7 @@ fn searched(sym: &str) -> &str {
 
 /// What is typed into Legend's search for `sym`: [`searched`] in lower case, refused if any character needs a key
 /// Taji does not send.
-fn typed(sym: &str) -> Result<String, Miss> {
+pub(crate) fn typed(sym: &str) -> Result<String, Miss> {
     let typed = searched(sym).to_ascii_lowercase();
     if typed.is_empty() || !typed.chars().all(|c| key_for(c).is_some()) {
         return Err(Miss::Refused);
@@ -2165,7 +2165,7 @@ pub(crate) mod tests {
 
     /// What the page answers, given every message sent so far: the tree, and the node under the pointer.
     pub(crate) struct Look {
-        tree: Box<Tree>,
+        pub(crate) tree: Box<Tree>,
         pub(crate) hit: Box<Hit>,
         boxed: Box<Boxed>,
         /// A backend node's top, given every message sent so far.

@@ -38,6 +38,25 @@ pub(crate) struct ChartHolds {
     pub(crate) front_contract: Option<String>,
 }
 
+impl ChartHolds {
+    /// These but the holds of `symbols`.
+    pub(crate) fn without(mut self, symbols: &BTreeSet<String>) -> Self {
+        for held in [
+            &mut self.future_quotes,
+            &mut self.future_trades,
+            &mut self.future_depth,
+            &mut self.bars,
+            &mut self.crypto_depth,
+            &mut self.equity_depth,
+            &mut self.reads,
+            &mut self.implied,
+        ] {
+            held.retain(|symbol| !symbols.contains(symbol));
+        }
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Comparison {
     symbol: String,
