@@ -7000,7 +7000,7 @@ export interface components {
         });
         /** What `draft/place`, `account/market` and a position's `close` and `reverse` answer, and an order door's repeat of an `intent_id`: the node, and the id the order goes out under. */
         IntentSent: {
-            /** The id the order goes out under, whatever comes of it: one refused after the 202 reads at `orders/<intent_id>`, and a close that sends nothing frames `failed` there. A modify the venue replaces keeps the replaced order's, and a reverse's is its closing order's. */
+            /** The id the order goes out under, whatever comes of it: one refused after the 202 reads at `orders/<intent_id>`. A modify the venue replaces keeps the replaced order's, and a reverse's is its closing order's, or its opening one's where another order had closed the position first. */
             intent_id: string;
             /** The path of the node the verb acted on. */
             node: string;
@@ -8644,8 +8644,10 @@ export interface components {
                 chase?: (components["schemas"]["Chase"] | null);
                 constraints?: (components["schemas"]["Constraints"] | null);
                 /**
-                 * `None` = the venue infers it; `Open` on a `Sell` is a short, `Close`
-                 * on a `Buy` a cover.
+                 * Left out on an option, `Close` where the account holds the contract
+                 * on the other side, else `Open`, refused while what it holds is
+                 * unknown; on any other instrument, the venue's plain buy or sell.
+                 * `Open` on a `Sell` is a short, `Close` on a `Buy` a cover.
                  */
                 effect?: (components["schemas"]["PositionIntentEffect"] | null);
                 /** `None`: an exit pair over a held position (an OCO). */
@@ -8703,8 +8705,10 @@ export interface components {
                 chase?: (components["schemas"]["ChaseAsk"] | null);
                 constraints?: (components["schemas"]["ConstraintsAsk"] | null);
                 /**
-                 * `None` = the venue infers it; `Open` on a `Sell` is a short, `Close`
-                 * on a `Buy` a cover.
+                 * Left out on an option, `Close` where the account holds the contract
+                 * on the other side, else `Open`, refused while what it holds is
+                 * unknown; on any other instrument, the venue's plain buy or sell.
+                 * `Open` on a `Sell` is a short, `Close` on a `Buy` a cover.
                  */
                 effect?: (components["schemas"]["PositionIntentEffect"] | null);
                 /** `None`: an exit pair over a held position (an OCO). */
@@ -8806,7 +8810,7 @@ export interface components {
         OrderRouted: {
             /** The handle of the row the route chose. */
             account: string;
-            /** The id the order goes out under, whatever comes of it: one refused after the 202 reads at `orders/<intent_id>`, and a close that sends nothing frames `failed` there. A modify the venue replaces keeps the replaced order's, and a reverse's is its closing order's. */
+            /** The id the order goes out under, whatever comes of it: one refused after the 202 reads at `orders/<intent_id>`. A modify the venue replaces keeps the replaced order's, and a reverse's is its closing order's, or its opening one's where another order had closed the position first. */
             intent_id: string;
             /** The path of the node the verb acted on. */
             node: string;

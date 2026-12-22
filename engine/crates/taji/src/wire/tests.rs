@@ -7632,6 +7632,61 @@ async fn reverse_turns_long_ten_into_short_ten() {
     );
 }
 
+/// A close or a reverse that sends nothing says why, whether it is refused past
+/// its first checks (a break open, shares held at no known basis) or at them
+/// (the sim takes no option market order): it answered 202 with the id of an
+/// order that never was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_close_that_sends_nothing_never_answers_202() {
+    use taji_brokerage::intent::Instrument;
+    const CALL: &str = "SPY301220C00500000";
+    let (_dir, root, model) = crate::tree::tests::sim_root().await;
+    // The sim's own pass seats an empty listing: seated before the test's.
+    model.sighted().await;
+    let broken = model.seed_break("AMD", Decimal::TEN, Decimal::ZERO).await;
+    let on = |id: &str| Instrument::of_symbol(id).expect("an instrument");
+    root.read_model().seed_held(
+        ACCOUNT,
+        vec![
+            (on("MSFT"), Decimal::TEN, None, None),
+            (on(CALL), Decimal::TWO, Some(Decimal::ONE), None),
+        ],
+    );
+    let id = desk_id();
+    let addr = linked_wire(
+        Some(sim_link()),
+        Some((id, Tree::new(id))),
+        live(&model),
+        &Stamper::booted(),
+        spawner(),
+    );
+    let answers = ["AMD", "MSFT", CALL].map(|symbol| {
+        ["close", "reverse"].map(|verb| {
+            let path = format!("/verb/trading/{ACCOUNT}/positions/{symbol}/{verb}");
+            let (status, body) = post(addr, &path, "");
+            (status, json(&body))
+        })
+    });
+    let refusals = [
+        (
+            "declined",
+            format!("refused: close AMD: nothing sent: break {broken} is open"),
+        ),
+        (
+            "no_basis",
+            format!("the venue reports no average entry price for MSFT on {ACCOUNT}"),
+        ),
+        (
+            "unsupported",
+            format!(
+                "a close goes at market, and {ACCOUNT} does not send option market; place a limit to close {CALL}"
+            ),
+        ),
+    ]
+    .map(|(error, reason)| (409, json!({ "error": error, "reason": reason })));
+    assert_eq!(answers, refusals.map(|refusal| [refusal.clone(), refusal]));
+}
+
 /// The sim wire over [`ACCOUNT`] long 10 AMD, AMD marked, and the count of
 /// what it spawned not yet done ([`counted_spawner`]).
 async fn long_ten_amd() -> (

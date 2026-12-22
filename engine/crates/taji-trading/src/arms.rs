@@ -1710,6 +1710,9 @@ pub(crate) enum Refuses {
     NotInPlaceAndPairAt(rust_decimal::Decimal),
     /// Nothing refused; the venue's order words lack `oco` in every class.
     NoOco,
+    /// The venue declares an option market order, which the sim under it still
+    /// refuses.
+    OptionMarket,
     /// The PATCH lost on the network: the venue's outcome is unknown
     /// (`Unresolved`).
     LostReplace,
@@ -2027,6 +2030,9 @@ impl ExecutionOps for Refusing {
                     .kinds
                     .retain(|kind| *kind != taji_brokerage::intent::OrderWord::Oco);
             }
+        }
+        if self.1 == Refuses::OptionMarket {
+            (matrix.option.orders.kinds).push(taji_brokerage::intent::OrderWord::Market);
         }
         matrix
     }

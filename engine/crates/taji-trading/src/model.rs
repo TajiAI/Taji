@@ -23,7 +23,7 @@ use rust_decimal::prelude::ToPrimitive;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use stadium::actor::{CancelOutcome, ReplaceOutcome, SubmitOutcome};
+use stadium::actor::{CancelOutcome, Filed, ReplaceOutcome, SubmitOutcome, order_legs};
 use stadium::event::TerminalState;
 use stadium::lifecycle::OrderLifecycle;
 use taji_brokerage::capabilities::{
@@ -855,8 +855,10 @@ impl Draft {
             constraints: None,
             chase: None,
         });
-        if let OrderKind::Order { chase, .. } = &mut kind {
+        if let OrderKind::Order { chase, effect, .. } = &mut kind {
             chase.clone_from(&self.chase);
+            // The place names it by what the account then holds.
+            *effect = None;
         }
         HumanOrder {
             hedge_ref: None,
@@ -2049,10 +2051,14 @@ fn hold(queue: &mut Vec<(Asked, Decimal)>, asked: Asked, price: Decimal) {
     queue.push((asked, price));
 }
 
-/// How long a close waits on an exit already sent on its symbol: past a
-/// submit's own wait, stadium's 12 s.
+/// How long a close waits on an exit or order already sent on its symbol:
+/// past a submit's own wait, stadium's 12 s.
 const EXIT_WAIT: std::time::Duration =
     std::time::Duration::from_secs(if cfg!(test) { 2 } else { 40 });
+
+/// How long a close waits for the venue to list ended what it withdrew: its
+/// answer stays inside the 15 s a window waits.
+const END_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Why an ask on an order is not sent while its last reprice's outcome is
 /// unknown: a second wire action would race the first's.
@@ -3692,8 +3698,12 @@ struct State {
     /// Each exit the venue no longer holds, as `(order, tranche, leg)`, once
     /// said: [`TradingModel::say_lost_legs`] says each as it goes.
     lost: BTreeSet<(Uuid, usize, &'static str)>,
-    /// Symbols a `close_position` is in flight on: one close per symbol.
-    closing: BTreeSet<String>,
+    /// Each symbol a `close_position` is in flight on, and the side it trades:
+    /// one close per symbol.
+    closing: BTreeMap<String, Side>,
+    /// The legs of each order a door is sending, from its ask until it lands:
+    /// a close waits until the book reads the ones that trade its side.
+    outgoing: BTreeMap<Uuid, Vec<(String, Side)>>,
     /// The venue's last word per intent — what the receipt at the crosshair
     /// says, readable rather than pushed.
     answers: BTreeMap<Uuid, String>,
@@ -4863,27 +4873,29 @@ impl TradingModel {
         self.root.claim(id, &by.source(), account, legs).await
     }
 
-    /// Run `place`, the place of `id`, until this account's journal holds `id`
-    /// or the place ends; what is left of it runs on in its own task. A door
-    /// answers after this, so its answer means the order survives a crash.
-    pub async fn launch(
+    /// Run `place`, the place of `id`, until this account's journal holds the
+    /// order `id` or the place ends, `Some` its answer; what is left of it runs
+    /// on in its own task. A door answers after this, so its answer means the
+    /// order survives a crash.
+    pub async fn launch<T: Send + 'static>(
         &self,
         id: Uuid,
-        mut place: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>,
-    ) {
+        mut place: std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'static>>,
+    ) -> Option<T> {
         let Some(handle) = self.root.handle(&self.account) else {
-            return place.await;
+            return Some(place.await);
         };
         tokio::select! {
             biased;
-            () = &mut place => {}
-            Ok(()) = handle.await_filed(id) => {
+            ended = &mut place => Some(ended),
+            Ok(Filed::Received(_)) = handle.await_filed(id) => {
                 let launched = self.launched.clone();
                 launched.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 tokio::spawn(async move {
                     place.await;
                     launched.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                 });
+                None
             }
         }
     }
@@ -5004,11 +5016,15 @@ impl TradingModel {
         if let Some(why) = draft.replaces.and_then(|id| self.unmodifiable(id, &draft)) {
             return Err(TradingError::Refused(format!("{why}; nothing placed")));
         }
+        let mut kind = draft.order(&self.account).kind;
+        let _outgoing = match self.outgoing(minted, &kind) {
+            Ok(outgoing) => outgoing,
+            Err(err) => return self.unsent(minted, kind, err).await,
+        };
         if !draft.pairs.is_empty() {
             return self.place_bracket(&draft, live, &actor, minted).await;
         }
         if !draft.legs.is_empty() {
-            let kind = draft.order(&self.account).kind;
             self.chaseable(&kind)?;
             self.net_sign_of(&kind).await?;
             self.chase_tick(&kind).await?;
@@ -5039,9 +5055,11 @@ impl TradingModel {
                 }
             };
         }
-        let kind = draft.order(&self.account).kind;
         self.stop_through(&kind)?;
         if let Err(err) = self.sim_priced(&kind).await {
+            return self.unsent(minted, kind, err).await;
+        }
+        if let Err(err) = self.name_closes(&mut kind).await {
             return self.unsent(minted, kind, err).await;
         }
         // The kernel's own price and its instant, never the sender's spot, which
@@ -5056,6 +5074,7 @@ impl TradingModel {
         draft.replaces = None;
         let intent = actor.compose(
             HumanOrder {
+                kind,
                 ref_price,
                 ref_price_asof,
                 ..draft.order(&self.account)
@@ -5196,9 +5215,14 @@ impl TradingModel {
             }
             _ => return Err(TradingError::Refused(format!("{item} is not orderable"))),
         };
-        let sent = self
-            .send_at_market(instrument.clone(), side, qty, live, None, by, minted)
-            .await;
+        let kind = market_kind(instrument.clone(), side, qty, None);
+        let sent = match self.outgoing(minted, &kind) {
+            Ok(_outgoing) => {
+                self.send_at_market(instrument.clone(), side, qty, live, None, by, minted)
+                    .await
+            }
+            Err(err) => self.unsent(minted, kind, err).await,
+        };
         self.seed_sent(&instrument.id(), &sent);
         sent
     }
@@ -5226,7 +5250,8 @@ impl TradingModel {
         self.open_seeded_plans();
     }
 
-    /// [`Self::place_at_market`] with an option's open or close named.
+    /// [`Self::place_at_market`] with an option's open or close named, by
+    /// [`Self::name_closes`] where `effect` is not.
     #[allow(clippy::too_many_arguments)] // the order's terms, its sender and its id
     async fn send_at_market(
         &self,
@@ -5242,7 +5267,10 @@ impl TradingModel {
         let symbol = &instrument.id();
         let future_option = matches!(instrument, Instrument::FutureOption { .. });
         let class = instrument.class();
-        let order = self.market_order(instrument, side, qty, Decimal::ZERO, effect)?;
+        let mut order = self.market_order(instrument, side, qty, Decimal::ZERO, effect)?;
+        if let Err(err) = self.name_closes(&mut order.kind).await {
+            return self.unsent(minted, order.kind, err).await;
+        }
         let word = market_answer(class, side, taji_types::clock::now());
         if word.starts_with(QUEUED) {
             // The kernel's own fact, known before the venue answers: a fold
@@ -5310,6 +5338,10 @@ impl TradingModel {
     ) -> Result<Uuid, TradingError> {
         self.live_intent(live)?;
         self.record_sent(minted, &actor, None);
+        let _outgoing = match self.outgoing(minted, &kind) {
+            Ok(outgoing) => outgoing,
+            Err(err) => return self.unsent(minted, kind, err).await,
+        };
         // The router skips a row by it; a named row answers here, before the
         // stadium actor's guard would.
         let held = self.root.holder(&self.account, &kind);
@@ -5359,19 +5391,20 @@ impl TradingModel {
         self.landed(intent_id, kind, placed, word).await
     }
 
-    /// The order [`Self::place_order`] would send, composed and priced: `ref_price`
-    /// the caller's, else the premium a one-contract option names, else the
-    /// contract's own quote, a future option's mid × its point value, else the
-    /// symbol's spot or quote; a hedged option also carries its underlying's
-    /// quote. A typed price is dated now, the spot or a read one at its own
-    /// instant.
+    /// The order [`Self::place_order`] would send, its options' effects named
+    /// ([`Self::name_closes`]), composed and priced: `ref_price` the caller's,
+    /// else the premium a one-contract option names, else the contract's own
+    /// quote, a future option's mid × its point value, else the symbol's spot
+    /// or quote; a hedged option also carries its underlying's quote. A typed
+    /// price is dated now, the spot or a read one at its own instant.
     async fn intent_of(
         &self,
-        kind: OrderKind,
+        mut kind: OrderKind,
         ref_price: Option<Decimal>,
         actor: &Actor,
         intent_id: Uuid,
     ) -> Result<HumanIntent, TradingError> {
+        self.name_closes(&mut kind).await?;
         let (ref_price, quoted_at) = match ref_price.or_else(|| named_premium(&kind)) {
             Some(price) => (price, None),
             None => match (&kind, kind.instrument()) {
@@ -5410,6 +5443,44 @@ impl TradingModel {
             },
             intent_id,
         ))
+    }
+
+    /// [`OrderKind::name_closes`] by what the account holds, a pass run first
+    /// where that is unknown: a boot's own may still be out.
+    ///
+    /// # Errors
+    /// [`Self::held_net`]'s.
+    async fn name_closes(&self, kind: &mut OrderKind) -> Result<(), TradingError> {
+        if (kind.name_closes(|on| self.held_net(&on.id()))).is_err() {
+            self.pass().await;
+            kind.name_closes(|on| self.held_net(&on.id()))?;
+        }
+        Ok(())
+    }
+
+    /// The signed net the account holds of the option `symbol`: Taji's own,
+    /// else what the venue holds outside it.
+    ///
+    /// # Errors
+    /// `Refused` while that is unknown: a break is open on it, or no pass has
+    /// listed the venue.
+    fn held_net(&self, symbol: &str) -> Result<Decimal, TradingError> {
+        let read = self.root.read_model();
+        let own = self.own_net(symbol);
+        let why = match (read.breaks(&self.account).iter())
+            .find(|open| crate::read_model::listed_id(&open.instrument) == symbol)
+        {
+            Some(open) => format!("break {} is open on it", open.break_id),
+            None if !own.is_zero() => return Ok(own),
+            None if read.venue_held().seated(&self.account).is_some() => {
+                return Ok(self.venue_net(symbol));
+            }
+            None => "the venue has not listed its positions yet".to_string(),
+        };
+        Err(TradingError::Refused(format!(
+            "what {} holds of {symbol} is unknown ({why}); place it with its effect named, Open or Close",
+            self.account
+        )))
     }
 
     /// On the sim a price only the caller states would be the fill itself, so
@@ -8302,10 +8373,11 @@ impl TradingModel {
     /// `Config("flat")` with nothing of ours held; `Config("venue closed")`
     /// for an option while the account's clock reads closed, or a future or
     /// future option outside its session. Closed, an equity's market queues to
-    /// the open. A book with no clock (the sim) proceeds.
+    /// the open. A book with no clock (the sim) proceeds. `Unsupported` where
+    /// the account's adapter sends no market order of the class.
     pub fn closing(&self, symbol: &str, live: bool) -> Result<Decimal, TradingError> {
         self.live_intent(live)?;
-        if self.read_state().closing.contains(symbol) {
+        if self.read_state().closing.contains_key(symbol) {
             return Err(TradingError::Config("closing".into()));
         }
         let net = match self.own_net(symbol) {
@@ -8319,18 +8391,64 @@ impl TradingModel {
         if closed_now(symbol, clock.as_ref(), taji_types::clock::now()) {
             return Err(TradingError::Config("venue closed".into()));
         }
+        let class = InstrumentClass::of_symbol(symbol);
+        if (self.root.capabilities(&self.account))
+            .is_some_and(|matrix| !matrix.get(class).orders.kinds.contains(&OrderWord::Market))
+        {
+            return Err(TradingError::Unsupported(format!(
+                "a close goes at market, and {} does not send {} market; place a limit to close {symbol}",
+                self.account,
+                class.wire()
+            )));
+        }
         Ok(net)
     }
 
-    /// Seats or clears `symbol`'s in-flight close, for a test across the crate edge.
+    /// Seats or clears `symbol`'s in-flight close, a long's, for a test across
+    /// the crate edge.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_closing(&self, symbol: &str, on: bool) {
         let mut state = self.write();
         if on {
-            state.closing.insert(symbol.to_string());
+            state.closing.insert(symbol.to_string(), Side::Sell);
         } else {
             state.closing.remove(symbol);
         }
+    }
+
+    /// Seats the order `id` in [`State::outgoing`] until its place lands. A
+    /// door takes it before it reads a price: a close could begin and end
+    /// within that read.
+    ///
+    /// # Errors
+    /// `Refused` while a close of one of its symbols is in flight on its side:
+    /// both would trade the same shares.
+    fn outgoing(&self, id: Uuid, kind: &OrderKind) -> Result<Outgoing, TradingError> {
+        let legs: Vec<(String, Side)> = (order_legs(kind).into_iter())
+            .map(|(on, side)| (on.id(), side))
+            .collect();
+        let mut state = self.write();
+        let closing = (legs.iter()).find(|(on, side)| state.closing.get(on) == Some(side));
+        if let Some((symbol, _)) = closing {
+            return Err(TradingError::Refused(format!(
+                "a close of {symbol} is in flight; nothing sent"
+            )));
+        }
+        state.outgoing.insert(id, legs);
+        Ok(Outgoing {
+            model: self.clone(),
+            id,
+        })
+    }
+
+    /// Whether an order a door is sending trades `symbol` on `side` and is not
+    /// in the book yet.
+    fn awaits_outgoing(&self, symbol: &str, side: Side) -> bool {
+        let out: Vec<Uuid> = (self.read_state().outgoing.iter())
+            .filter(|(_, legs)| legs.iter().any(|(on, s)| on == symbol && *s == side))
+            .map(|(id, _)| *id)
+            .collect();
+        out.into_iter().any(|id| self.order_view(id).is_none())
     }
 
     /// This app's own signed net on `symbol`, adopted shares included and
@@ -8346,23 +8464,26 @@ impl TradingModel {
 
     /// Close this app's position in `symbol` in one act, a venue-held one
     /// adopted first: every level Taji holds there is parked, an exit already
-    /// decided answers first (refused past [`EXIT_WAIT`]), and every order of
-    /// ours the venue still works there — a filled bracket's or OTO's exits
-    /// included, plan or not — is withdrawn, since a resting sell holds the
-    /// shares at the venue (`held_for_orders`); then the net left
-    /// once every cancel is confirmed goes at market on the opposing side,
+    /// decided, or an order on its side already at a door, answers first
+    /// (refused past [`EXIT_WAIT`]), and every order of ours the venue still
+    /// works there — a filled bracket's or OTO's exits included, plan or not —
+    /// is withdrawn, since a resting sell holds the shares at the venue
+    /// (`held_for_orders`); then the net left once the book reads each one
+    /// ended (refused past [`END_WAIT`]) goes at market on the opposing side,
     /// refused where an order still working covers part of it
     /// ([`Exits::room`]), so the close never flips the position nor leaves a
-    /// part bare. The levels stay parked, and another close is refused, until
-    /// the fold says where the close ended ([`Self::after_close`]); what it
-    /// withdrew is put back unless it flattened ([`Self::restore_withdrawn`])
-    /// or was lost. The market order goes out as `intent_id`, and a close that
-    /// sends nothing frames there as well ([`Self::close_refused`]).
+    /// part bare. The levels stay parked, and another close or an order on its
+    /// side is refused, until the fold says where the close ended
+    /// ([`Self::after_close`]); what it withdrew is put back unless it
+    /// flattened ([`Self::restore_withdrawn`]) or was lost. The market order
+    /// goes out as `intent_id`; `Ok` with none under it where another order
+    /// had closed the position first.
     ///
     /// # Errors
-    /// [`Self::closing`]'s refusals, framed on `account`; `Refused` when the
-    /// venue did not confirm a cancel, or an exit or a working order stands
-    /// in the way (nothing is sent); then the market's.
+    /// [`Self::closing`]'s refusals, or `Refused` when the venue did not
+    /// confirm a cancel, or an exit or a working order stands in the way, each
+    /// framed on `account`, nothing sent; then the market's. Each says so where
+    /// the shares are left unprotected.
     pub async fn close_position(
         &self,
         symbol: &str,
@@ -8370,40 +8491,40 @@ impl TradingModel {
         by: &Actor,
         intent_id: Uuid,
     ) -> Result<(), TradingError> {
-        self.closing(symbol, live).inspect_err(|err| {
-            self.close_refused(intent_id, &err.to_string());
-        })?;
-        let Some(latch) = ClosingLatch::take(self, symbol) else {
+        let net = self
+            .closing(symbol, live)
+            .inspect_err(|err| self.failed("account", &err.to_string()))?;
+        let side = if net.is_sign_positive() {
+            Side::Sell
+        } else {
+            Side::Buy
+        };
+        let Some(latch) = ClosingLatch::take(self, symbol, side) else {
             let err = TradingError::Config("closing".into());
-            self.close_refused(intent_id, &err.to_string());
+            self.failed("account", &err.to_string());
             return Err(err);
         };
         let exits = self.root.exits();
         let parked = exits.park(&self.account, symbol);
         let answered = tokio::time::timeout(EXIT_WAIT, async {
-            while exits.in_flight(&self.account, symbol) {
+            while exits.in_flight(&self.account, symbol) || self.awaits_outgoing(symbol, side) {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         })
         .await;
         if answered.is_err() {
             let err = format!(
-                "close {symbol}: nothing sent: an exit sent on {symbol} has not answered in {} s",
+                "close {symbol}: nothing sent: an exit or order sent on {symbol} has not answered in {} s",
                 EXIT_WAIT.as_secs()
             );
-            self.close_refused(intent_id, &err);
+            self.failed("account", &err);
             return Err(TradingError::Refused(err));
         }
         self.adopt_held(symbol, by)
             .await
-            .inspect_err(|err| self.close_refused(intent_id, &err.to_string()))?;
+            .inspect_err(|err| self.failed("account", &err.to_string()))?;
         let withdrawn = self.withdraw_exits(symbol, parked);
         let net = self.own_net(symbol);
-        let side = if net.is_sign_positive() {
-            Side::Sell
-        } else {
-            Side::Buy
-        };
         // A plan's orders are reprotect's to put back.
         let planned = if withdrawn.is_some() {
             self.orders_of(symbol)
@@ -8424,43 +8545,64 @@ impl TradingModel {
             .collect();
         // The exits no plan holds that the venue confirmed withdrawn.
         let mut bare = Vec::new();
+        // The orders whose end a pass may have yet to book.
+        let mut ending = Vec::new();
         for (id, levels) in live_there
             .into_iter()
             .filter(|(id, _)| self.venue_live(*id))
         {
             let why = match self.cancel_outcome(id).await {
-                Ok(CancelOutcome::Canceled | CancelOutcome::ExitsWithdrawn) => {
-                    bare.extend(levels);
-                    continue;
-                }
+                Ok(CancelOutcome::AlreadyTerminal(_)) => continue,
                 Ok(CancelOutcome::Unresolved { reason } | CancelOutcome::Refused { reason }) => {
                     reason
                 }
-                Ok(_) => continue,
+                Ok(outcome) => {
+                    if outcome != CancelOutcome::FilledInstead {
+                        bare.extend(levels);
+                    }
+                    ending.push(self.successor(id).unwrap_or(id));
+                    continue;
+                }
                 Err(err) => err.to_string(),
             };
             let err = format!("close {symbol}: {id} not confirmed cancelled ({why}); nothing sent");
-            self.close_refused(intent_id, &err);
-            self.restore_withdrawn(symbol, withdrawn, bare, live, by)
+            self.failed("account", &err);
+            let left = self
+                .restore_withdrawn(symbol, withdrawn, bare, live, by)
                 .await;
-            return Err(TradingError::Refused(err));
+            return Err(unprotected(TradingError::Refused(err), left));
+        }
+        if let Some(id) = self.unended(&ending).await {
+            let err = format!(
+                "close {symbol}: {id} not confirmed cancelled (the venue has not listed it ended in {} s); nothing sent",
+                END_WAIT.as_secs()
+            );
+            self.failed("account", &err);
+            let left = self
+                .restore_withdrawn(symbol, withdrawn, bare, live, by)
+                .await;
+            return Err(unprotected(TradingError::Refused(err), left));
         }
         self.settle().await;
-        let net = self.own_net(symbol);
-        if net.is_zero() {
+        // Another order on this side may have taken the net past flat.
+        let qty = match side {
+            Side::Sell => self.own_net(symbol),
+            Side::Buy => -self.own_net(symbol),
+        };
+        if qty <= Decimal::ZERO {
             if withdrawn.is_some() {
                 self.release_held(symbol);
             }
-            self.close_refused(
-                intent_id,
-                &format!("{symbol} closed by its own exit before the market order; nothing sent"),
+            self.failed(
+                "account",
+                &format!("{symbol} closed by another order before the market order; nothing sent"),
             );
             self.changed("account");
             return Ok(());
         }
         if let Some(view) = self.root.read_model().refolded(&self.account).await {
             let room = exits.room(&self.account, &view, Uuid::nil(), symbol, side);
-            let short = net.abs() - room.free();
+            let short = qty - room.free();
             if short > Decimal::ZERO {
                 let by_whom = match held_by(&view, &room) {
                     Some(held) => format!("{short} {held}"),
@@ -8468,42 +8610,58 @@ impl TradingModel {
                     None => format!("{short} held by working order {}", room.orders.join(", ")),
                 };
                 let err = format!("close {symbol}: nothing sent: {by_whom}");
-                self.close_refused(intent_id, &err);
-                self.restore_withdrawn(symbol, withdrawn, bare, live, by)
+                self.failed("account", &err);
+                let left = self
+                    .restore_withdrawn(symbol, withdrawn, bare, live, by)
                     .await;
-                return Err(TradingError::Refused(err));
+                return Err(unprotected(TradingError::Refused(err), left));
             }
         }
         let closed = self
             .send_at_market(
                 held_instrument(symbol),
                 side,
-                net.abs(),
+                qty,
                 live,
                 Some(intent::PositionIntentEffect::Close),
                 by,
                 intent_id,
             )
             .await;
-        match &closed {
+        let left = match &closed {
             Ok(id) | Err(TradingError::AmbiguousSubmit { intent_id: id, .. }) => {
                 self.after_close(latch, *id, withdrawn, bare, live, by)
-                    .await
+                    .await;
+                None
             }
             // Every other error is one no venue holds (`landed`).
             Err(_) => {
                 self.restore_withdrawn(symbol, withdrawn, bare, live, by)
                     .await
             }
-        }
-        closed.map(|_| ())
+        };
+        closed.map(|_| ()).map_err(|err| unprotected(err, left))
     }
 
-    /// A close that sent nothing, framed on `account` and on the order its
-    /// 202 named, where a client waits.
-    fn close_refused(&self, intent_id: Uuid, err: &str) {
-        self.failed("account", err);
-        self.framed(&format!("orders/{intent_id}"), err);
+    /// The first of `ids` the book does not read ended, off a pass run at once
+    /// and each half second for [`END_WAIT`]: a cancelled group's end is
+    /// booked by the pass that lists it.
+    async fn unended(&self, ids: &[Uuid]) -> Option<Uuid> {
+        let out = || {
+            ids.iter()
+                .copied()
+                .find(|id| (self.order_view(*id)).is_some_and(|view| !view.lifecycle.is_terminal()))
+        };
+        let _ = tokio::time::timeout(END_WAIT, async {
+            while out().is_some() {
+                self.pass().await;
+                if out().is_some() {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+            }
+        })
+        .await;
+        out()
     }
 
     /// The close `id` went out: what the close parked stays parked, and
@@ -8552,7 +8710,7 @@ impl TradingModel {
     /// What a close that did not flatten withdrew, put back: the plan armed
     /// again ([`Self::reprotect`]), and the venue exits no plan held, `bare`,
     /// held in Taji at the levels the venue held them, under the closer and
-    /// beside what it holds there.
+    /// beside what it holds there. Answers, and frames, what it could not.
     async fn restore_withdrawn(
         &self,
         symbol: &str,
@@ -8560,12 +8718,13 @@ impl TradingModel {
         bare: Vec<SupervisedLevel>,
         live: bool,
         by: &Actor,
-    ) {
-        if let Some(withdrawn) = withdrawn {
-            self.reprotect(withdrawn, live, by).await;
-        }
+    ) -> Option<String> {
+        let left = match withdrawn {
+            Some(withdrawn) => self.reprotect(withdrawn, live, by).await,
+            None => None,
+        };
         if bare.is_empty() {
-            return;
+            return left;
         }
         let exits = self.root.exits();
         let owner = by.source();
@@ -8574,18 +8733,22 @@ impl TradingModel {
             .flat_map(|(_, levels)| levels)
             .collect();
         levels.extend(bare);
-        if let Err(err) = exits.hold(&self.account, symbol, levels, Bind::Fresh(owner)) {
-            self.failed(
-                "account",
-                &format!("close {symbol}: the exits it withdrew are not held again ({err}); the shares are unprotected"),
-            );
-        }
+        let Err(err) = exits.hold(&self.account, symbol, levels, Bind::Fresh(owner)) else {
+            return left;
+        };
+        let words =
+            format!("the exits it withdrew are not held again ({err}); the shares are unprotected");
+        self.failed("account", &format!("close {symbol}: {words}"));
+        Some(match left {
+            Some(left) => format!("{left}; {words}"),
+            None => words,
+        })
     }
 
     /// Reverse this app's position in `symbol`: [`Self::close_position`] as
     /// `intent_id`, then once flat the same quantity the other way at market
-    /// under an id of its own. A close that
-    /// leaves shares behind sends nothing more.
+    /// under an id of its own, `intent_id` where the close had nothing left to
+    /// send. A close that leaves shares behind sends nothing more.
     ///
     /// # Errors
     /// [`Self::close_position`]'s; `Refused` when the close did not leave the
@@ -8597,9 +8760,9 @@ impl TradingModel {
         by: &Actor,
         intent_id: Uuid,
     ) -> Result<(), TradingError> {
-        let net = self.closing(symbol, live).inspect_err(|err| {
-            self.close_refused(intent_id, &err.to_string());
-        })?;
+        let net = self
+            .closing(symbol, live)
+            .inspect_err(|err| self.failed("account", &err.to_string()))?;
         self.close_position(symbol, live, by, intent_id).await?;
         let left = self.own_net(symbol);
         if !left.is_zero() {
@@ -8619,7 +8782,7 @@ impl TradingModel {
             live,
             Some(intent::PositionIntentEffect::Open),
             by,
-            taji_types::ids::mint("intent"),
+            (self.order_view(intent_id)).map_or(intent_id, |_| taji_types::ids::mint("intent")),
         )
         .await
         .map(|_| ())
@@ -8658,8 +8821,8 @@ impl TradingModel {
     /// `held` ([`Self::arm_again`]); a re-arm that seats and holds nothing
     /// releases the parked levels. The plan is anchored on the shares alone,
     /// never on a draft staged meanwhile: over a position gone flat it opens
-    /// nothing, the refusal framed.
-    async fn reprotect(&self, withdrawn: Withdrawn, live: bool, by: &Actor) {
+    /// nothing, the refusal framed and answered.
+    async fn reprotect(&self, withdrawn: Withdrawn, live: bool, by: &Actor) -> Option<String> {
         let Withdrawn {
             item,
             legs,
@@ -8668,7 +8831,7 @@ impl TradingModel {
         } = withdrawn;
         if legs.is_empty() {
             self.release_held(&item.key());
-            return;
+            return None;
         }
         let symbol = item.key();
         self.write().plans.remove(&symbol);
@@ -8692,13 +8855,13 @@ impl TradingModel {
                     exits.release(&self.account, other, &symbol);
                 }
                 exits.close_refused(&self.account, &symbol);
+                None
             }
             Err(err) => {
                 self.release_held(&symbol);
-                self.failed(
-                    &Plan::tail(&item),
-                    &format!("the refused close left {item} unprotected: {err}"),
-                );
+                let words = format!("the refused close left {item} unprotected: {err}");
+                self.failed(&Plan::tail(&item), &words);
+                Some(words)
             }
         }
     }
@@ -14525,15 +14688,16 @@ struct ClosingLatch {
 }
 
 impl ClosingLatch {
-    fn take(model: &TradingModel, symbol: &str) -> Option<Self> {
-        model
-            .write()
-            .closing
-            .insert(symbol.to_string())
-            .then(|| Self {
-                model: model.clone(),
-                symbol: symbol.to_string(),
-            })
+    /// The close of `symbol` going out on `side`; `None` while another is out.
+    fn take(model: &TradingModel, symbol: &str, side: Side) -> Option<Self> {
+        match model.write().closing.entry(symbol.to_string()) {
+            Entry::Vacant(seat) => seat.insert(side),
+            Entry::Occupied(_) => return None,
+        };
+        Some(Self {
+            model: model.clone(),
+            symbol: symbol.to_string(),
+        })
     }
 }
 
@@ -14541,6 +14705,27 @@ impl Drop for ClosingLatch {
     fn drop(&mut self) {
         self.model.write().closing.remove(&self.symbol);
         (self.model.root.exits()).unpark(&self.model.account, &self.symbol);
+    }
+}
+
+/// `id`'s seat in `State::outgoing`, released on every exit, a panic included.
+struct Outgoing {
+    model: TradingModel,
+    id: Uuid,
+}
+
+impl Drop for Outgoing {
+    fn drop(&mut self) {
+        self.model.write().outgoing.remove(&self.id);
+    }
+}
+
+/// `err`, saying what the close behind it `left` unprotected.
+fn unprotected(err: TradingError, left: Option<String>) -> TradingError {
+    match (err, left) {
+        (err, None) => err,
+        (TradingError::Refused(why), Some(left)) => TradingError::Refused(format!("{why}; {left}")),
+        (err, Some(left)) => TradingError::Refused(format!("{err}; {left}")),
     }
 }
 
@@ -17547,7 +17732,7 @@ mod tests {
     async fn close_position_closes_an_option_as_the_option() {
         use taji_brokerage::intent::PositionIntentEffect;
         let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
+        let model = model_over(dir.path(), crate::arms::Refuses::OptionMarket).await;
         let occ = "AMD261218C00100000";
         let contract = Instrument::of_symbol(occ).expect("an OCC id");
         model.mark(occ, d(250, 2), taji_types::clock::now());
@@ -25722,31 +25907,10 @@ mod tests {
         );
     }
 
-    /// A client waits on the id the close's 202 named: a close that sends
-    /// nothing frames its refusal there too, and one that sends places under it.
-    #[tokio::test(start_paused = true)]
+    /// A client waits on the id the close's 202 named: the close is placed
+    /// under it.
+    #[tokio::test]
     async fn close_position_answers_on_its_own_order() {
-        let dir = tempfile::tempdir().unwrap();
-        let refused = held_with_exit(crate::arms::Refuses::CancelUnresolved, dir.path()).await;
-        let mut heard = refused.subscribe();
-        let id = taji_types::ids::mint("intent");
-
-        refused
-            .close_position("AMD", false, &Actor::Human, id)
-            .await
-            .expect_err("the cancel is unconfirmed");
-
-        let path = format!("trading/{ACCOUNT}/orders/{id}");
-        let frames: Vec<ModelEvent> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
-        assert!(
-            frames.iter().any(|e| matches!(
-                e,
-                ModelEvent::Failed { path: p, err } if *p == path
-                    && err.contains("not confirmed cancelled")
-            )),
-            "{frames:?}"
-        );
-
         let dir = tempfile::tempdir().unwrap();
         let model = model(dir.path()).await;
         model
@@ -25846,7 +26010,7 @@ mod tests {
         model.settle().await;
         let closing = |r: Result<_, TradingError>| matches!(r, Err(TradingError::Config(w)) if w == "closing");
 
-        model.write().closing.insert("AMD".to_string());
+        model.set_closing("AMD", true);
         assert!(closing(model.closing("AMD", false).map(|_| ())));
         assert!(closing(
             model
@@ -25854,7 +26018,7 @@ mod tests {
                 .await
         ));
         assert_eq!(model.held("AMD"), d(10, 0), "nothing was sent");
-        model.write().closing.remove("AMD");
+        model.set_closing("AMD", false);
         assert!(model.closing("AMD", false).is_ok());
     }
 
@@ -33018,6 +33182,491 @@ mod tests {
         assert_eq!(model.held("AMD"), Decimal::ZERO, "flat");
     }
 
+    /// Three AMD bought at market in a bracket whose take and stop now work at
+    /// the gated venue, no plan over them; its id. Without `feed` Taji has no
+    /// quotes to hold an exit on.
+    async fn bracketed(
+        dir: &std::path::Path,
+        feed: bool,
+    ) -> (TradingModel, Arc<crate::arms::Gate>, Uuid) {
+        let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::Nothing);
+        let config = TradingConfig {
+            carry: feed.then(|| {
+                crate::config::Carry::hub(crate::hub::tests::hub_over(
+                    crate::hub::tests::FakeStream::new(),
+                ))
+            }),
+            ..config(dir)
+        };
+        let (model, _) = launch_on(&ops, config).await;
+        let mut kind = bracket_intent(Uuid::nil(), d(3, 0)).kind;
+        if let OrderKind::Order { entry, .. } = &mut kind {
+            *entry = Some(intent::Exec::Market);
+        }
+        let minted = taji_types::ids::mint("intent");
+        let id = model
+            .place_order(kind, None, Actor::Human, false, None, minted)
+            .await
+            .expect("the bracket is placed");
+        model.pass().await;
+        model.settle().await;
+        assert_eq!(model.held("AMD"), d(3, 0), "the entry filled");
+        assert!(model.venue_live(id), "its exits work");
+        (model, gate, id)
+    }
+
+    /// The venue's end of a filled bracket's exits is journaled by the next
+    /// pass, so a close that sized itself before it counted them as working and
+    /// refused itself: the exits gone, the position open.
+    #[tokio::test(start_paused = true)]
+    async fn a_close_never_counts_the_exits_it_withdrew_as_still_working() {
+        let dir = tempfile::tempdir().unwrap();
+        let (model, gate, id) = bracketed(dir.path(), true).await;
+        let passes = gate.passes.write().await;
+        let intent_id = taji_types::ids::mint("intent");
+        let mut close = Box::pin(model.close_position("AMD", false, &Actor::Human, intent_id));
+        let early = tokio::time::timeout(std::time::Duration::from_secs(1), &mut close).await;
+        assert!(early.is_err(), "it answered before the pass: {early:?}");
+        assert_eq!(model.answer(id).as_deref(), Some("EXITS WITHDRAWN"));
+        assert_eq!(market_sells(&model), [], "nothing beside exits not ended");
+
+        drop(passes);
+        close.await.expect("it closes");
+        model.settle().await;
+        assert_eq!(market_sells(&model), [d(3, 0)]);
+        assert_eq!(model.held("AMD"), Decimal::ZERO, "flat");
+    }
+
+    /// [`a_close_never_counts_the_exits_it_withdrew_as_still_working`], for the
+    /// close a reverse sends first.
+    #[tokio::test(start_paused = true)]
+    async fn a_reverse_never_counts_the_exits_it_withdrew_as_still_working() {
+        let dir = tempfile::tempdir().unwrap();
+        let (model, gate, _) = bracketed(dir.path(), true).await;
+        let passes = gate.passes.write().await;
+        let intent_id = taji_types::ids::mint("intent");
+        let mut reverse = Box::pin(model.reverse_position("AMD", false, &Actor::Human, intent_id));
+        let early = tokio::time::timeout(std::time::Duration::from_secs(1), &mut reverse).await;
+        assert!(early.is_err(), "it answered before the pass: {early:?}");
+
+        drop(passes);
+        reverse.await.expect("it reverses");
+        model.settle().await;
+        assert_eq!(market_sells(&model), [d(3, 0), d(3, 0)]);
+        assert_eq!(model.held("AMD"), d(-3, 0), "long three to short three");
+    }
+
+    /// With no pass to read the venue, whether the exits a close withdrew ended
+    /// is unknown: nothing is sent beside them, and Taji holds them again or,
+    /// with no feed to hold them on, the refusal says the shares are bare.
+    #[tokio::test(start_paused = true)]
+    async fn a_close_that_sends_nothing_never_leaves_the_shares_bare_unsaid() {
+        for feed in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (model, gate, _) = bracketed(dir.path(), feed).await;
+            gate.reads_fail
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let refused = model
+                .close_position("AMD", false, &Actor::Human, taji_types::ids::mint("intent"))
+                .await
+                .expect_err("no pass read the venue")
+                .to_string();
+            assert!(refused.contains("nothing sent"), "{refused}");
+            assert_eq!(market_sells(&model), []);
+            let held = !model.root.exits().held(ACCOUNT, "AMD").is_empty();
+            assert_eq!(
+                (held, refused.contains("unprotected")),
+                (feed, !feed),
+                "{refused}"
+            );
+        }
+    }
+
+    /// Trading halted, the journal holds a close's refusal and no order while
+    /// the exits it withdrew are put back: a door that read that record as an
+    /// order sent would answer 202.
+    #[tokio::test(start_paused = true)]
+    async fn a_close_refused_at_admission_never_answers_as_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let (model, _gate, _) = bracketed(dir.path(), true).await;
+        (model.root.halts())
+            .halt(
+                stadium::halt::HaltScope::Global,
+                stadium::halt::HaltTaxonomy::VenueRelayStopped,
+                "a test's",
+            )
+            .await;
+        let id = taji_types::ids::mint("intent");
+        let closing = model.clone();
+        let close = async move {
+            let closed = (closing.close_position("AMD", false, &Actor::Human, id)).await;
+            // A venue's answer to an exit put back takes as long.
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            closed
+        };
+        let refused = (model.launch(id, Box::pin(close)).await)
+            .expect("no order was recorded")
+            .expect_err("trading is halted")
+            .to_string();
+        assert!(refused.contains("trading is halted"), "{refused}");
+        assert!(!model.order_is_ours(id), "{refused}");
+        assert_eq!(model.held("AMD"), d(3, 0));
+        assert!(!model.root.exits().held(ACCOUNT, "AMD").is_empty());
+    }
+
+    /// Long ten AMD at a venue that answers each POST once the gate opens, the
+    /// buy's answered.
+    async fn long_ten_gated(dir: &std::path::Path) -> (TradingModel, Arc<crate::arms::Gate>) {
+        let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::HeldPlace);
+        let model = launch(dir, &ops).await;
+        model.mark("SPY", d(65_000, 2), taji_types::clock::now());
+        gate.open.add_permits(1);
+        model
+            .place_at_market(&item("equity:AMD"), Side::Buy, d(10, 0), false)
+            .await
+            .expect("the sim fills at market");
+        model.settle().await;
+        assert_eq!(model.held("AMD"), d(10, 0));
+        (model, gate)
+    }
+
+    /// Opens `gate` to every POST once whatever runs beside it waits.
+    async fn gate_opens(gate: &crate::arms::Gate) {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        gate.open.add_permits(16);
+    }
+
+    /// A market sell the account's actor has not reached is in no journal row,
+    /// so a close beside it sold the same ten again: long ten to short ten. A
+    /// sell of fifteen leaves the short five it asked for, the close adding none.
+    #[tokio::test(start_paused = true)]
+    async fn a_close_beside_a_market_sell_never_flips_the_position() {
+        for (qty, left) in [(10, 0), (15, -5)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (model, gate) = long_ten_gated(dir.path()).await;
+            // The actor runs one command at a time: this POST keeps it from the sell.
+            let ahead = tokio::spawn({
+                let model = model.clone();
+                async move {
+                    model
+                        .place_at_market(&item("equity:SPY"), Side::Buy, d(1, 0), false)
+                        .await
+                }
+            });
+            until_async("the SPY buy is at the venue", || {
+                gate.sent.lock().unwrap().len() == 2
+            })
+            .await;
+
+            let amd = item("equity:AMD");
+            let (sold, closed, ()) = tokio::join!(
+                model.place_at_market(&amd, Side::Sell, d(qty, 0), false),
+                model.close_position("AMD", false, &Actor::Human, taji_types::ids::mint("intent")),
+                gate_opens(&gate),
+            );
+            ahead.await.expect("the task").expect("the SPY buy fills");
+            model.pass().await;
+            model.settle().await;
+            assert_eq!(
+                model.held("AMD"),
+                d(left, 0),
+                "sell {sold:?}, close {closed:?}"
+            );
+        }
+    }
+
+    /// A market sell reads its price before it is sent: a close that began and
+    /// ended within that read left it to open a short.
+    #[tokio::test(start_paused = true)]
+    async fn a_close_during_a_sells_price_read_never_flips_the_position() {
+        /// [`Quoting`], once told.
+        struct Late(Arc<Quoting>, tokio::sync::Notify);
+
+        #[async_trait::async_trait]
+        impl crate::hub::HistoryPlane for Late {
+            async fn fetch(
+                &self,
+                ask: &taji_brokerage::Get,
+                policy: &taji_brokerage::Policy,
+                paid: &crate::hub::store::Paid,
+            ) -> Result<taji_brokerage::Answer, taji_brokerage::ReadError> {
+                self.1.notified().await;
+                self.0.fetch(ask, policy, paid).await
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model(dir.path()).await;
+        let amd = item("equity:AMD");
+        model
+            .place_at_market(&amd, Side::Buy, d(10, 0), false)
+            .await
+            .expect("the sim fills at market");
+        model.settle().await;
+        let late = Arc::new(Late(Quoting::alpaca(d(19_000, 2)), Default::default()));
+        model.quotes = late.clone();
+        model.write().spots.clear();
+
+        let (sold, closed, ()) = tokio::join!(
+            model.place_at_market(&amd, Side::Sell, d(10, 0), false),
+            async {
+                // The sell is at its read; the close has a price.
+                model.mark("AMD", d(19_000, 2), taji_types::clock::now());
+                let id = taji_types::ids::mint("intent");
+                model.close_position("AMD", false, &Actor::Human, id).await
+            },
+            async {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                late.1.notify_one();
+            },
+        );
+        model.pass().await;
+        model.settle().await;
+        assert_eq!(
+            model.held("AMD"),
+            Decimal::ZERO,
+            "sell {sold:?}, close {closed:?}"
+        );
+    }
+
+    /// A sell sent while a close is out would sell again what the close sells,
+    /// so every door refuses it; a buy beside it still goes.
+    #[tokio::test(start_paused = true)]
+    async fn a_sell_sent_during_a_close_never_flips_the_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let (model, gate) = long_ten_gated(dir.path()).await;
+        let close = tokio::spawn({
+            let model = model.clone();
+            async move {
+                let id = taji_types::ids::mint("intent");
+                model.close_position("AMD", false, &Actor::Human, id).await
+            }
+        });
+        until_async("the close is at the venue", || {
+            gate.sent.lock().unwrap().len() == 2
+        })
+        .await;
+
+        let amd = item("equity:AMD");
+        let mut sell = Draft::human(amd.clone(), d(23_000, 2), SPOT, Side::Sell);
+        sell.qty = d(10, 0);
+        model.stage(sell).expect("a staged sell");
+        let (market, order, ticket, bought, ()) = tokio::join!(
+            model.place_at_market(&amd, Side::Sell, d(10, 0), false),
+            model.place_order(
+                limit("AMD", Side::Sell, 10, d(23_000, 2)),
+                None,
+                Actor::Human,
+                false,
+                None,
+                taji_types::ids::mint("intent"),
+            ),
+            model.place(false),
+            model.place_at_market(&amd, Side::Buy, d(1, 0), false),
+            gate_opens(&gate),
+        );
+        close.await.expect("the task").expect("it closes");
+        bought.expect("a buy beside a close goes");
+        model.pass().await;
+        model.settle().await;
+        assert_eq!(model.held("AMD"), d(1, 0), "the ten sold once, and the buy");
+        for sold in [market, order, ticket] {
+            let said = sold.expect_err("a sell beside the close").to_string();
+            assert!(said.contains("a close of AMD is in flight"), "{said}");
+        }
+    }
+
+    const CALL: &str = "AMD301220C00100000";
+
+    /// One order of `qty` [`CALL`], its effect as given.
+    fn call_order(
+        side: Side,
+        qty: i64,
+        exec: intent::Exec,
+        effect: Option<intent::PositionIntentEffect>,
+    ) -> OrderKind {
+        let mut kind = market_kind(
+            Instrument::of_symbol(CALL).expect("an option"),
+            side,
+            d(qty, 0),
+            effect,
+        );
+        if let OrderKind::Order { entry, .. } = &mut kind {
+            *entry = Some(exec);
+        }
+        kind
+    }
+
+    /// Two [`CALL`]s held at the sim and marked at 2.50, bought through Taji
+    /// where `ours`, else outside it.
+    async fn long_two_calls(model: &TradingModel, ours: bool) {
+        model.mark(CALL, d(250, 2), taji_types::clock::now());
+        (model.root.sim(ACCOUNT).expect("a sim-armed account")).set_positions(
+            ACCOUNT,
+            vec![taji_brokerage::execution::InstrumentPosition {
+                instrument_id: CALL.into(),
+                side_quantity: d(2, 0),
+                avg_entry_price: Some(d(250, 2)),
+                current_price: Some(d(250, 2)),
+            }],
+        );
+        if ours {
+            let id = taji_types::ids::mint("intent");
+            model
+                .seed_fill(id, CALL, d(2, 0), d(250, 2), "x-open")
+                .await;
+        }
+        model.pass().await;
+        model.settle().await;
+        let two = |held: bool| if held { d(2, 0) } else { Decimal::ZERO };
+        assert_eq!(
+            (model.own_net(CALL), model.venue_net(CALL)),
+            (two(ours), two(!ours))
+        );
+    }
+
+    /// A venue that takes no option market order takes no close of one, and
+    /// the close withdrew the resting exit before it was told.
+    #[tokio::test]
+    async fn a_close_the_venue_takes_no_market_for_never_cancels_the_resting_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model(dir.path()).await;
+        long_two_calls(&model, true).await;
+        let close = Some(intent::PositionIntentEffect::Close);
+        let exit = model
+            .place_order(
+                call_order(Side::Sell, 2, intent::Exec::Limit(d(500, 2)), close),
+                None,
+                Actor::Human,
+                false,
+                None,
+                taji_types::ids::mint("intent"),
+            )
+            .await
+            .expect("the limit rests");
+        for reverse in [false, true] {
+            let id = taji_types::ids::mint("intent");
+            let refused = if reverse {
+                (model.reverse_position(CALL, false, &Actor::Human, id)).await
+            } else {
+                (model.close_position(CALL, false, &Actor::Human, id)).await
+            }
+            .expect_err("the sim takes no option market")
+            .to_string();
+            assert!(model.is_working(exit), "reverse {reverse}: {refused}");
+            assert!(refused.contains("place a limit"), "{refused}");
+        }
+    }
+
+    /// The effect each door sends [`CALL`]'s order with, `None` where it
+    /// journaled none: at market, as written, off the ticket, and as a
+    /// spread's leg.
+    async fn call_effects(
+        model: &TradingModel,
+        side: Side,
+    ) -> [Result<Option<intent::PositionIntentEffect>, String>; 4] {
+        let mint = || taji_types::ids::mint("intent");
+        let sent = |id: Uuid, placed: Result<Uuid, TradingError>| match model.order_view(id) {
+            Some(view) => Ok(match view.intent.kind {
+                OrderKind::Order { effect, .. } => effect,
+                OrderKind::Spread { legs, .. } => legs[0].effect,
+            }),
+            None => Err(placed.expect_err("no order of it").to_string()),
+        };
+        let one = item(&format!("option:{CALL}"));
+        let id = mint();
+        // The sim refuses an option market once it is journaled.
+        let placed = model
+            .place_at_market_by(&one, side, d(1, 0), false, &Actor::Human, id)
+            .await;
+        let market = sent(id, placed);
+
+        let place = |kind: OrderKind| {
+            let id = mint();
+            let placed = model.place_order(kind, None, Actor::Human, false, None, id);
+            async move { (id, placed.await) }
+        };
+        let far = match side {
+            Side::Buy => d(1, 2),
+            Side::Sell => d(900, 2),
+        };
+        let (id, placed) = place(call_order(side, 1, intent::Exec::Limit(far), None)).await;
+        let order = sent(id, placed);
+
+        let mut ticket = Draft::human(one, far, d(250, 2), side);
+        ticket.qty = d(1, 0);
+        model.stage(ticket).expect("a staged option");
+        let staged = model.draft().expect("the staged option");
+        let id = mint();
+        let placed = model.place_staged(staged, false, Actor::Human, id).await;
+        let ticket = sent(id, placed);
+
+        let other = match side {
+            Side::Buy => Side::Sell,
+            Side::Sell => Side::Buy,
+        };
+        let legs = vec![call_leg(CALL, side), call_leg("AMD301220C00110000", other)];
+        let (id, placed) = place(combo(legs, NetPrice::Debit(d(100, 2)))).await;
+        let spread = sent(id, placed);
+        [market, order, ticket, spread]
+    }
+
+    /// Every adapter reads a missing effect as `Open`, so a sell that named
+    /// none asked the venue for a short beside the calls it was to sell,
+    /// bought through Taji or outside it. A buy of them still adds.
+    #[tokio::test]
+    async fn an_option_sell_naming_no_effect_never_opens_a_short_beside_the_long() {
+        use intent::PositionIntentEffect::Close;
+        for ours in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let model = model(dir.path()).await;
+            long_two_calls(&model, ours).await;
+            assert_eq!(
+                call_effects(&model, Side::Sell).await,
+                [const { Ok(Some(Close)) }; 4],
+                "ours: {ours}"
+            );
+            assert_eq!(
+                call_effects(&model, Side::Buy).await,
+                [const { Ok(None) }; 4],
+                "ours: {ours}"
+            );
+        }
+    }
+
+    /// With a break open on the contract, or no listing of the venue's, what
+    /// the account holds is unknown: an order naming no effect is refused
+    /// rather than sent as an open. Over the break, one that names it goes.
+    #[tokio::test(start_paused = true)]
+    async fn an_option_order_never_guesses_its_effect_from_an_unknown_holding() {
+        for broken in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::Nothing);
+            if !broken {
+                gate.reads_fail
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            let model = launch(dir.path(), &ops).await;
+            model.mark(CALL, d(250, 2), taji_types::clock::now());
+            if broken {
+                model.seed_break(CALL, d(2, 0), Decimal::ZERO).await;
+            }
+            for said in call_effects(&model, Side::Sell).await {
+                let said = said.expect_err("nothing sent");
+                assert!(said.contains("Open or Close"), "broken {broken}: {said}");
+            }
+            if broken {
+                let named = Some(intent::PositionIntentEffect::Close);
+                let kind = call_order(Side::Sell, 1, intent::Exec::Limit(d(900, 2)), named);
+                let id = taji_types::ids::mint("intent");
+                model
+                    .place_order(kind, None, Actor::Human, false, None, id)
+                    .await
+                    .expect("a named effect goes");
+            }
+        }
+    }
+
     /// A close the venue refuses, or whose connection failed before it was
     /// written, leaves the shares held, so the exits it withdrew are armed
     /// again and the close answers in its own words. Over the held shares the
@@ -37304,7 +37953,7 @@ mod tests {
     /// Until a close of AMD has taken its latch: parked, and waiting on what it must.
     async fn until_closing(model: &TradingModel) {
         crate::hub::tests::settle("the close began", || {
-            model.read_state().closing.contains("AMD")
+            model.read_state().closing.contains_key("AMD")
         })
         .await;
     }
