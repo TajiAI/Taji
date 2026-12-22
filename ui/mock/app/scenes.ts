@@ -51,7 +51,7 @@ import { holdingsScenes } from "./holdings";
 import { ownershipScenes } from "./ownership";
 import { VIEW_LATE, VIEW_READS, VIEWS } from "./views";
 import { secDepthScenes } from "./secdepth";
-import { APPS_OFFERS, APPS_ROWS, APPS_STATES, featureSheet, OFFERS, PLUGIN_ROWS, pluginScenes, writtenRow } from "./plugins";
+import { APPS_MANY, APPS_OFFERS, APPS_ROWS, APPS_STATES, featureSheet, OFFERS, PLUGIN_ROWS, pluginScenes, writtenRow } from "./plugins";
 import { featureCatalog, featureRows, SSGA_OFF_READINESS } from "./readiness";
 import { SPY_SMILE, statsHistory, statsPanes, statsStrip } from "./optstats";
 import { heatBars, heatDepth, heatPrints, HEAT_PLUGIN, type HeatSpec } from "./heat";
@@ -9207,12 +9207,20 @@ const gexBuys = <T extends { id: string }>(row: T) => ({
   data_budget: "25",
   spent_usd: "3.2",
 });
-/** The Plugins dialog's reads with GEX's backfill an agent tool, as its detail opens on them. */
-const gexDetail = () => ({
+/** The Plugins sheet's reads over the left bar's desk: `plugins` beside the build's connections (Alpaca linked, Discord and a
+ *  phone reaching you, OpenAI heard, Claude Code connected), and three offers. */
+const appsScene = (plugins: unknown[] = APPS_ROWS): Tree => ({
   ...barScene(),
-  plugins: APPS_ROWS.map((row) => (row.id === "taji-gex" ? { ...gexBuys(row), verbs: gexBuys(row).verbs.map((verb) => ({ ...verb, name: "gex_backfill" })) } : row)),
+  ...remoteTree({ state: "on", host: "taji.example.ts.net" }),
+  channels: CHANNELS_LINKED.channels,
+  "data/coverage": coverageLinked(),
+  voice: VOICE_ROWS,
+  plugins: [...plugins, { ...pluginRow("tailscale"), source: "build" }],
   "plugins/index": APPS_OFFERS,
 });
+/** `appsScene` with GEX's backfill an agent tool, as its detail opens on it. */
+const gexDetail = () =>
+  appsScene(APPS_ROWS.map((row) => (row.id === "taji-gex" ? { ...gexBuys(row), verbs: gexBuys(row).verbs.map((verb) => ({ ...verb, name: "gex_backfill" })) } : row)));
 const BUDGET_ROWS = APPS_ROWS.map((row) => (row.id === "taji-gex" ? gexBuys(row) : row));
 
 // The frame
@@ -9705,56 +9713,125 @@ SCENES.push(
     ] as [string, Pick<Scene, "width" | "height" | "press">][]
   ).map(([id, size]): Scene => ({
     id,
-    title: `The Plugins dialog over the dimmed frame${size.width ? ` at ${size.width} × ${size.height}` : ""}: Plugins over its say line; Brief under Installed with its pane, Hello under Development; under Built in the Taji card with its panes and chart layers, GEX, Order flow, Dark pool and Sector heatmap with their marks, and Robinhood, its helper running with your access; Tide, Ping and Solo under Available, each card a mark tile, a by-line where one says something, its description and one line of what it adds`,
+    title: `The Plugins sheet over the dimmed frame${size.width ? ` at ${size.width} × ${size.height}` : ""}: its head, Discover and Yours, the search and Close, over the categories; four tools by their screenshots with All 9 beside, then the brokers and the market data as Connections' rows, the keyless sources on one line, the agent apps, what reaches you and the voices`,
     url: "?view=desk",
-    get tree() { return { ...barScene(), plugins: APPS_ROWS, "plugins/index": APPS_OFFERS }; },
+    get tree() { return appsScene(); },
     book: PAPER,
     press: ["Plugins"],
     ...size,
   })),
   {
-    id: "apps-empty",
-    title: "The Plugins dialog with nothing installed and no plugin registry set up: no Installed or Available section, no alert, the foot line asking your agent to write a plugin",
+    id: "apps-phone",
+    title: "The Plugins sheet on the phone: the search on its own row, the categories running off the edge, two tools to a row, the rows in one column",
     url: "?view=desk",
-    get tree() { return { ...barScene(), plugins: APPS_ROWS.filter((row) => row.source === "build") }; },
+    get tree() { return appsScene(); },
+    book: PAPER,
+    width: 390,
+    height: 844,
+    touch: true,
+    press: ["More", "Plugins"],
+  },
+  {
+    id: "apps-tools",
+    title: "The Plugins sheet's Tools: all nine, the five with no screenshot by their marks on the same tile",
+    url: "?view=desk",
+    get tree() { return appsScene(); },
+    book: PAPER,
+    press: ["Plugins"],
+    click: { at: '[data-eid="apps.tools.all"]' },
+  },
+  {
+    id: "apps-search",
+    title: "The Plugins sheet searched for flow: Order flow by its name first, then Unusual Whales by its line, and the ask of the agent last",
+    url: "?view=desk",
+    get tree() { return appsScene(); },
+    book: PAPER,
+    press: ["Plugins"],
+    click: { at: '[data-eid="apps.search"]' },
+    enter: { selector: '[data-eid="apps.search"]', text: "flow" },
+  },
+  {
+    id: "apps-none",
+    title: "The Plugins sheet searched for what no plugin does: Ask your agent to make it alone, the words under it, its button gold beside Return",
+    url: "?view=desk",
+    get tree() { return appsScene(); },
+    book: PAPER,
+    press: ["Plugins"],
+    click: { at: '[data-eid="apps.search"]' },
+    enter: { selector: '[data-eid="apps.search"]', text: "alert me when IV rank crosses 50" },
+  },
+  {
+    id: "apps-yours",
+    title: "The Plugins sheet's Yours: Levels, written by your agent, with its host; Connected; Brief under Installed; Hello under Development; and what ships with Taji, each with its state and its switch",
+    url: "?view=desk",
+    get tree() { return appsScene([...APPS_ROWS, writtenRow(1, ["a.example.com"])]); },
+    book: PAPER,
+    press: ["Plugins"],
+    click: { at: '[data-eid="apps.tab.yours"]' },
+  },
+  {
+    id: "apps-many",
+    title: "The Plugins sheet's Tools with sixty plugins installed: a 40-character name cut, one with no line, none with a mark or a screenshot",
+    url: "?view=desk",
+    get tree() { return appsScene(APPS_MANY); },
+    book: PAPER,
+    press: ["Plugins"],
+    click: { at: '[data-eid="apps.tools.all"]' },
+  },
+  {
+    id: "apps-empty",
+    title: "The Plugins sheet's Tools with nothing installed and no plugin registry set up: the four shipped, no alert, the line asking your agent to write a plugin",
+    url: "?view=desk",
+    get tree() { return appsScene(APPS_ROWS.filter((row) => row.source === "build")); },
     unread: { "plugins/index": { status: 503, body: { error: "no_registry", reason: "the setting taji.plugins.registry names no registry" } } },
     book: PAPER,
     press: ["Plugins"],
+    click: { at: '[data-eid="apps.cat.tools"]' },
   },
-  { id: "apps-opaque", title: "The Plugins dialog under reduced transparency: the same cards on solid glass", url: "?view=desk", get tree() { return { ...barScene(), plugins: APPS_ROWS, "plugins/index": APPS_OFFERS }; }, book: PAPER, press: ["Plugins"] },
   {
-    id: "apps-shipped",
-    title: "The Plugins dialog with Overnight scan shipped to run from boot: under Built in it reads Off, Waits for your consent, its helper program and Turn on; Robinhood's helper outside Taji's sandbox, with your access",
+    id: "apps-reading",
+    title: "The Plugins sheet while its reads are out: the tiles' and the rows' places, empty",
     url: "?view=desk",
-    get tree() { return { ...barScene(), plugins: [...APPS_ROWS, scanRow(false)], "plugins/index": APPS_OFFERS }; },
+    get tree() { return appsScene(); },
+    stall: { plugins: Infinity, "data/coverage": Infinity },
     book: PAPER,
     press: ["Plugins"],
+  },
+  {
+    id: "apps-refused",
+    title: "The Plugins sheet over a refused plugin list and a refused index: the kernel's sentence for each under Tools",
+    url: "?view=desk",
+    get tree() { return appsScene(); },
+    unread: { plugins: { status: 500, body: { error: "io", reason: "the plugin list could not be read" } }, "plugins/index": { status: 502, body: { error: "signature", reason: "index.json.sig does not verify index.json under this build's registry key" } } },
+    book: PAPER,
+    press: ["Plugins"],
+  },
+  { id: "apps-opaque", title: "The Plugins sheet under reduced transparency: the same tiles and rows on solid glass", url: "?view=desk", get tree() { return appsScene(); }, book: PAPER, press: ["Plugins"] },
+  {
+    id: "apps-shipped",
+    title: "The Plugins sheet opened on Overnight scan, shipped to run from boot: Off, Waits for your consent, Turn on, and what it may do as its consent says",
+    url: "?view=desk",
+    get tree() { return appsScene([...APPS_ROWS, scanRow(false)]); },
+    book: PAPER,
+    press: ["Plugins"],
+    click: { at: '[data-eid="apps.tab.yours"]' },
+    after: ["Open Overnight scan"],
   },
   {
     id: "apps-switched",
-    title: "The Plugins dialog after two switches: GEX, a bundled package, Off at once with Turn on; Robinhood, compiled in, still On with Off after relaunch",
+    title: "The Plugins sheet's Yours after two switches: GEX, a bundled package, Off at once with Turn on; Robinhood, compiled in, still On with Off after relaunch",
     url: "?view=desk",
     get tree() {
-      const plugins = APPS_ROWS.map((row) =>
-        row.id === "taji-gex" ? { ...row, enabled: false, reason: "disabled" } : row.id === "robinhood-agentic" ? { ...row, relaunch: false } : row,
-      );
-      return { ...barScene(), plugins, "plugins/index": APPS_OFFERS };
+      return appsScene(APPS_ROWS.map((row) => (row.id === "taji-gex" ? { ...row, enabled: false, reason: "disabled" } : row.id === "robinhood-agentic" ? { ...row, relaunch: false } : row)));
     },
     book: PAPER,
     press: ["Plugins"],
-  },
-  {
-    id: "apps-budget",
-    title: "The Plugins dialog with GEX able to buy data while its backfill runs: under Built in its data budget, $25.00, $3.20 spent, and Set budget at its card's foot",
-    url: "?view=desk",
-    get tree() { return { ...barScene(), plugins: BUDGET_ROWS, "plugins/index": APPS_OFFERS }; },
-    book: PAPER,
-    press: ["Plugins"],
+    click: { at: '[data-eid="apps.tab.yours"]' },
   },
   {
     id: "apps-detail",
     title:
-      "The Plugins dialog opened on GEX: Back, its mark, name and On, Turn off and Set budget in its head; its screenshot strip, its About in three paragraphs, its chart layers, its agent tool, what it may do and its facts",
+      "The Plugins sheet opened on GEX: its screenshot beside its mark, name, line and On, Turn off and Set budget; its three chart layers, each with Add; its About, its agent tool, what it may do with its data budget, $25.00, $3.20 spent, its facts, and three more tools",
     url: "?view=desk",
     get tree() { return gexDetail(); },
     book: PAPER,
@@ -9762,8 +9839,18 @@ SCENES.push(
     click: { at: '[data-eid="apps.taji-gex.open"]' },
   },
   {
+    id: "apps-offer",
+    title: "The Plugins sheet opened on Solo, offered by the registry with no line and no screenshot: Install, its two panes, what installing it lets it do and its facts",
+    url: "?view=desk",
+    get tree() { return appsScene(); },
+    book: PAPER,
+    press: ["Plugins"],
+    click: { at: '[data-eid="apps.tools.all"]' },
+    after: ["Solo"],
+  },
+  {
     id: "plugins-gex-shot",
-    title: "The Plugins dialog opened on GEX, its screenshot pressed: the shot at its natural size over the dialog, fitted to the window, its caption and Close under it",
+    title: "The Plugins sheet opened on GEX, its screenshot pressed: the shot at its natural size over the sheet, fitted to the window, its caption and Close under it",
     url: "?view=desk",
     get tree() { return gexDetail(); },
     book: PAPER,
@@ -9773,11 +9860,13 @@ SCENES.push(
   },
   {
     id: "apps-states",
-    title: "The Plugins dialog's states: Brief On, LIVE beside its name, its Trades line, Turn off and Remove; Echo installed and Off, its pane, Turn on and Remove",
+    title: "The Plugins sheet opened on Brief, installed and opted in to trade live: LIVE beside its name, On, Turn off and Remove, its pane with Open and its Trades line",
     url: "?view=desk",
-    get tree() { return { ...barScene(), plugins: APPS_STATES, "plugins/index": APPS_OFFERS }; },
+    get tree() { return appsScene(APPS_STATES); },
     book: PAPER,
     press: ["Plugins"],
+    click: { at: '[data-eid="apps.tab.yours"]' },
+    after: ["Open Brief"],
   },
   {
     id: "sheet-plugin-budget",
@@ -16663,19 +16752,22 @@ SCENES.push(
   },
   {
     id: "written-source-apps",
-    title: "The Plugins dialog with Levels under Yours, written by your agent: levels@1, On, its Levels chart layer, the one host a.example.com and Turn off, no Remove",
+    title: "The Plugins sheet opened on Levels, written by your agent: On, Turn off and no Remove, its Levels chart layer, the one host it reaches and levels@1",
     url: "?view=desk",
-    get tree() { return { ...barScene(), plugins: [...APPS_ROWS, writtenRow(1, ["a.example.com"])], "plugins/index": APPS_OFFERS }; },
+    get tree() { return appsScene([...APPS_ROWS, writtenRow(1, ["a.example.com"])]); },
     book: PAPER,
     press: ["Plugins"],
+    click: { at: '[data-eid="apps.tab.yours"]' },
+    after: ["Open Levels"],
   },
   {
     id: "written-source-added-apps",
-    title: "The Plugins dialog after Levels' second version added a host: levels@2, On, a.example.com and b.example.com, Turn off",
+    title: "The Plugins sheet's Yours after Levels' second version added a host: On, reaching a.example.com and b.example.com, Turn off",
     url: "?view=desk",
-    get tree() { return { ...barScene(), plugins: [...APPS_ROWS, writtenRow(2, ["a.example.com", "b.example.com"], ["b.example.com"])], "plugins/index": APPS_OFFERS }; },
+    get tree() { return appsScene([...APPS_ROWS, writtenRow(2, ["a.example.com", "b.example.com"], ["b.example.com"])]); },
     book: PAPER,
     press: ["Plugins"],
+    click: { at: '[data-eid="apps.tab.yours"]' },
   },
 );
 

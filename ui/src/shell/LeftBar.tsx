@@ -36,7 +36,7 @@ import { said as agentSaid } from "../agent/transcript";
 import Plan from "../catalog/Plan";
 import { AGENT_LOGOS, type AgentRow } from "../link/Ask";
 import { STATE_LABEL } from "../link/flows";
-import { openApps } from "./Apps";
+import { openApps } from "./apps/store";
 import { pageTip } from "./installed";
 import { useQuit } from "./Quit";
 import { orderDesks, stepped, useReorder } from "./reorder";

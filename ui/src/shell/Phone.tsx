@@ -28,7 +28,7 @@ import { STATE_LABEL, type Hand } from "../link/flows";
 import type { AgentRow } from "../link/Ask";
 import { PhoneAnswers } from "./Answers";
 import { askApprovals } from "./Approvals";
-import { openApps } from "./Apps";
+import { openApps } from "./apps/store";
 import { pickLayout } from "./LayoutTabs";
 import { followedChartOf, intoView, panesOf, tabWord } from "./layout";
 import NotBuilt from "./NotBuilt";

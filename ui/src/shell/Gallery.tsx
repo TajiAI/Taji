@@ -10,7 +10,7 @@ import { panes } from "@taji/plugin/host";
 import type { LayoutNode } from "@taji/kit/shell/layout";
 import { MenuPop, PopoverPop } from "@taji/kit/ui/Pop";
 import Said, { useSaid } from "@taji/kit/ui/Said";
-import { openApps } from "./Apps";
+import { openApps } from "./apps/store";
 import type { PluginRow } from "./installed";
 import { dragKind, landKind } from "./dragPane";
 import { addKind, KINDS, openKind, panesOf, pin, pins } from "./layout";

@@ -125,7 +125,9 @@ function Rows({ data, some }: { data: CardsData; some: ProviderRow[] }) {
   );
 }
 
-function ProviderLine({ row, data }: { row: ProviderRow; data: CardsData }) {
+/** A provider's row. `joined` (the Plugins sheet) says its sealed stages with its state, "Linked, paper", in place of their
+ *  chips, and leaves what linking needs, its feed and where its key is set to its page. */
+export function ProviderLine({ row, data, joined }: { row: ProviderRow; data: CardsData; joined?: boolean }) {
   const { link, forms, plugins, panels, fresh, delays } = data;
   const flows = useNode<FlowsNode>("flows").data;
   const [said, say] = useSaid();
@@ -146,9 +148,9 @@ function ProviderLine({ row, data }: { row: ProviderRow; data: CardsData }) {
   const about = row.unseated ?? (card?.value ?? (panels ? aboutOf(panels, row.key) : ""));
   const sealed = stages.filter((stage) => stage.sealed).map((stage) => (stage.env === "paper" ? "Paper" : "Live"));
   // One line a row: an unlinked row's cost is its chip; what linking needs and the feed join the sub line.
-  const words = row.linked ? sealed : [card?.cost].filter((one): one is string => !!one);
-  const moved = row.linked ? [] : [card?.needs, card?.feed].filter((one): one is string => !!one);
-  const sub = [about, env && "Set in the environment", ...moved].filter(Boolean).join(" · ");
+  const words = row.linked ? (joined ? [] : sealed) : [card?.cost].filter((one): one is string => !!one);
+  const moved = row.linked || joined ? [] : [card?.needs, card?.feed].filter((one): one is string => !!one);
+  const sub = [about, env && !joined && "Set in the environment", ...moved].filter(Boolean).join(" · ");
   const chips =
     words.length || delay ? (
       <>
@@ -205,7 +207,14 @@ function ProviderLine({ row, data }: { row: ProviderRow; data: CardsData }) {
   ) : row.linked && row.form && !row.on ? (
     <span className="cx-off">Data off</span>
   ) : row.linked && row.form ? (
-    <RowState state="bound" />
+    joined && sealed.length > 0 ? (
+      <span className="linked">
+        <span className="dot" />
+        Linked, {sealed.join(" and ").toLowerCase()}
+      </span>
+    ) : (
+      <RowState state="bound" />
+    )
   ) : form ? (
     <Button
       variant="glass"
@@ -295,14 +304,20 @@ export function Brokerages({ data, onAgent, wide }: { data: CardsData; onAgent: 
   );
 }
 
-export function MarketData({ data, onCompare }: { data: CardsData; onCompare: () => void }) {
-  const [shown, setShown] = useState(false);
-  const all = data.rows ?? [];
+/** Market data's rows: `some` each a row, and `free`, the keyless sources, on one line. */
+export function marketRows(all: ProviderRow[]): { some: ProviderRow[]; free: ProviderRow[] } {
   // A keyless source that wants you, off (Turn on) or down, is a row of its own, not the free line's.
   const wants = (row: ProviderRow) => row.form === null && (!row.on || row.down !== null);
-  const some = all.filter((row) => (row.kind === "data" && row.form !== null) || wants(row));
-  // Venues with no form (Coinbase, Kraken) serve free market data too.
-  const free = all.filter((row) => row.form === null && !wants(row));
+  return {
+    some: all.filter((row) => (row.kind === "data" && row.form !== null) || wants(row)),
+    // Venues with no form (Coinbase, Kraken) serve free market data too.
+    free: all.filter((row) => row.form === null && !wants(row)),
+  };
+}
+
+export function MarketData({ data, onCompare }: { data: CardsData; onCompare: () => void }) {
+  const [shown, setShown] = useState(false);
+  const { some, free } = marketRows(data.rows ?? []);
   const on = free.filter((row) => row.linked && row.on).map((row) => row.label);
   const more = on.length - NAMED;
   return (
