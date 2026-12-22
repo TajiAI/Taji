@@ -85,8 +85,9 @@ afterEach(async () => {
   sent.length = 0;
 });
 
-const day = (change: string | null, session: string, symbol = "equity:AAPL"): DayJson => ({
+const day = (change: string | null, session: string, symbol = "equity:AAPL"): DayJson & { provider: string } => ({
   symbol,
+  provider: "alpaca",
   last: "254.63",
   as_of: 1_790_000_000,
   prev_close: "250.3",
@@ -158,6 +159,21 @@ test("a seed answered after a fresher streamed row is dropped: the newer row sta
   rows(ask.id, { ...day("3", "regular", "equity:MSFT"), last: "260" });
   live().frame({ type: "rows", id: get.id, cursor: null }, dayQuotesArrow([{ ...day("2", "regular", "equity:MSFT"), last: "258" }]));
   expect([quoteOf("equity:MSFT")!.last, quoteOf("equity:MSFT")!.change]).toEqual(["260", "3"]);
+});
+
+test("a streamed book that states no price keeps the last one stated, whichever came first; the next price replaces it", async () => {
+  stops.push(...["AAPL", "MSFT"].map((ticker) => watchQuote(`equity:${ticker}`, true)));
+  await turn();
+  const [aapl, msft] = sent.filter((one) => one.type === "stream").map((one) => one.id!);
+  const booked = (ticker: string): DayJson => ({ ...day0(ticker), last: null, as_of: null, change: null, change_pct: null, session: "post" });
+  rows(`${aapl}.get`, day0("AAPL"));
+  rows(aapl!, booked("AAPL"));
+  rows(msft!, booked("MSFT"));
+  expect(quoteOf("equity:MSFT")).toMatchObject({ last: null });
+  rows(`${msft}.get`, day0("MSFT"));
+  for (const ticker of ["AAPL", "MSFT"]) expect(quoteOf(`equity:${ticker}`)).toMatchObject({ last: "254.63", as_of: 1_790_000_000, change: "4.33", session: "post" });
+  rows(aapl!, { ...day0("AAPL"), last: "255.00" });
+  expect(quoteOf("equity:AAPL")).toMatchObject({ last: "255", session: "regular" });
 });
 
 test("the watchlist's path seeds each symbol with a get, so a quiet or refused one still shows its last close", async () => {
