@@ -1463,7 +1463,7 @@ pub fn measure(
         let mut lacks = false;
         for (base, &h) in base.iter_mut().zip(&plan.horizons) {
             match outcome(e, start(plan, e, None), h, None) {
-                Ok(o) => base.count(&o, &judged, plan.bins),
+                Ok(o) => base.count(starts[e], &o, &judged, plan.bins),
                 Err(Unmeasured::Unbenched) => lacks = true,
                 Err(Unmeasured::Unfit) => {}
             }
@@ -2289,7 +2289,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_studys_base_holds_counts_per_horizon_not_its_bars() {
+    fn a_studys_base_holds_one_figure_a_bar_not_its_outcomes() {
         let bars = walk(5_000, None);
         let spec = listed(&[bars[100].time]);
         let plan = plan(&spec, bars[4_999].time + 86_400).expect("plans");
@@ -2317,8 +2317,12 @@ pub(crate) mod tests {
             let (classified, ends) = crate::indicators::classified_on(&key, &bars);
             let measured =
                 measure(&spec, &plan, &key, &classified, &ends, None, &[], &cx).expect("measures");
-            let held = std::mem::size_of_val(&*measured.base);
-            assert!(held < 1_000, "{held} bytes for 5,000 bars");
+            let figures: usize = (measured.base.iter())
+                .map(|base| std::mem::size_of_val(&*base.bars))
+                .sum();
+            let held = std::mem::size_of_val(&*measured.base) + figures;
+            // A start and a figure, 16 bytes, per bar and horizon.
+            assert!(held < 2 * 5_000 * 16 + 1_000, "{held} bytes for 5,000 bars");
         }
     }
 
@@ -3225,6 +3229,254 @@ pub(crate) mod tests {
         };
         assert_eq!(base, 1.0, "{}", study.card.text());
         assert_eq!(verdict(row), Some(Verdict::Usual));
+    }
+
+    /// `spec` planned and measured over each symbol's bars.
+    fn measured_each(spec: &Spec, each: &[(String, Vec<OHLCV>)]) -> (Plan, Vec<Measured>) {
+        let last = each[0].1.last().expect("bars").time;
+        let plan = plan(spec, last + 86_400).expect("plans");
+        let host = IndicatorHost::of(defs::DEFS);
+        let read = |_: &SubscriptionKey, _: i64, _: i64| Ok(Vec::new().into());
+        let rows = |_: &Get| Ok(Vec::new());
+        let dir = tempfile::tempdir().unwrap();
+        let cx = Context {
+            desk: DeskId::new(),
+            dir: dir.path(),
+            host: &host,
+            lane: Lane::shared(),
+            bars: &read,
+            hold: &alone,
+            progress: &|_, _, _| true,
+            rows: &rows,
+            assumed: &[],
+            world: &World::default(),
+            store: None,
+            implied: None,
+            now: 0,
+        };
+        let measured = (each.iter())
+            .map(|(symbol, bars)| {
+                let key = plan.key(crate::it(symbol));
+                let (classified, ends) = crate::indicators::classified_on(&key, bars);
+                measure(spec, &plan, &key, &classified, &ends, None, &[], &cx).expect("measures")
+            })
+            .collect();
+        (plan, measured)
+    }
+
+    /// 400 seeded days of four quiet names, which never move 2%, and four wild
+    /// ones on one market. An idea that fires on days picked at random is worth
+    /// nothing, so "moves over 2%" is called different at most one time in
+    /// twenty, whether every name fires at once or each on its own days. The
+    /// first kind is what each name's days counted one at a time gets wrong:
+    /// eight names' mean moves less than a name. The seed is fixed and the
+    /// draws are integers, so the counts are the same on every machine.
+    #[test]
+    fn a_basket_is_judged_against_its_own_names() {
+        const NAMES: usize = 8;
+        const DAYS: usize = 400;
+        const IDEAS: usize = 100;
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        // In [0, 1].
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 32) as f64 / f64::from(u32::MAX)
+        };
+        let market: Vec<f64> = (0..=DAYS).map(|_| 2.0 * next() - 1.0).collect();
+        let d = |v: f64| px::from_f64(v).unwrap();
+        let each: Vec<(String, Vec<OHLCV>)> = (0..NAMES)
+            .map(|k| {
+                let most = if k < NAMES / 2 { 0.01 } else { 0.1 };
+                let mut close = 100.0;
+                let bars = (market.iter().enumerate())
+                    .map(|(i, market)| {
+                        close *= 1.0 + most * (market + 2.0 * (2.0 * next() - 1.0)) / 3.0;
+                        OHLCV {
+                            time: MONDAY + ((i / 5) * 7 + i % 5) as i64 * 86_400,
+                            open: d(close),
+                            high: d(close),
+                            low: d(close),
+                            close: d(close),
+                            volume: d(1_000.0),
+                            ..OHLCV::default()
+                        }
+                    })
+                    .collect();
+                (format!("equity:SIM{k}"), bars)
+            })
+            .collect();
+        // An event on every day of every name, from which each idea takes its own.
+        let list: Vec<_> = (each.iter())
+            .flat_map(|(symbol, bars)| {
+                (bars[..DAYS].iter()).map(move |bar| json!({"symbol": symbol, "at_utc": bar.time}))
+            })
+            .collect();
+        let spec: Spec = serde_json::from_value(json!({
+            "events": {"list": list},
+            "horizons": [1], "hit": "exceeds", "threshold": 0.02,
+        }))
+        .unwrap();
+        let (plan, measured) = measured_each(&spec, &each);
+        assert!(measured.iter().all(|m| m.events.len() == DAYS));
+        let base: Vec<&[stat::Base]> = measured.iter().map(|m| m.base.as_slice()).collect();
+        let frame = stat::Frame {
+            hit: plan.judged(),
+            benchmark: None,
+            bar: "day",
+            horizons: &plan.horizons,
+            calendar: &measured[0].starts,
+            sessions: &measured[0].sessions,
+            variants: 1,
+            multiplier: None,
+        };
+        let one_at_a_time = {
+            let hits: usize = base.iter().map(|base| base[0].hits).sum();
+            hits as f64 / (NAMES * DAYS) as f64
+        };
+        // Of the ideas, how many the study calls different, and how many the
+        // names' days counted one at a time would.
+        let called = |fires: &mut dyn FnMut() -> [bool; NAMES]| {
+            let (mut own, mut old) = (0, 0);
+            for _ in 0..IDEAS {
+                let days: Vec<[bool; NAMES]> = (0..DAYS).map(|_| fires()).collect();
+                let (mut events, mut symbols) = (Vec::new(), Vec::new());
+                for (k, m) in measured.iter().enumerate() {
+                    for (day, event) in days.iter().zip(&m.events) {
+                        if day[k] {
+                            events.push(event.clone());
+                            symbols.push(k);
+                        }
+                    }
+                }
+                let all = stat::score(&events, &symbols, &base, &frame)[0].all;
+                let test = all.test.expect("over the floor");
+                own += usize::from(test.verdict != Verdict::Usual);
+                old += usize::from(stat::binomial(all.hits, all.n, one_at_a_time) < stat::ALPHA);
+            }
+            (own, old)
+        };
+        let (together, old) = called(&mut || [next() < 0.5; NAMES]);
+        assert!(old >= 95, "the old rate errs on these prices: {old}");
+        assert!(together <= IDEAS / 20, "every name at once: {together}");
+        let (apart, _) = called(&mut || std::array::from_fn(|_| next() < 1.0 / 16.0));
+        assert!(apart <= IDEAS / 20, "each name on its own days: {apart}");
+    }
+
+    /// The whole card: two names that fire together are set against the two on
+    /// any day, in those words; each split side and each symbol's own rows are
+    /// set against the names they hold.
+    #[test]
+    fn a_basket_card_says_the_same_names_and_counts_them_together() {
+        // A moves 3% every bar and B 1%: their mean never passes 2%.
+        let (a, b) = (compounding(50, 1.03), compounding(50, 0.99));
+        let list: Vec<_> = (1..=40)
+            .flat_map(|i| {
+                ["equity:SIMA", "equity:SIMB"]
+                    .map(|symbol| json!({"symbol": symbol, "at_utc": a[i].time}))
+            })
+            .collect();
+        let spec = serde_json::from_value(json!({
+            "events": {"list": list},
+            "horizons": [1], "hit": "exceeds", "threshold": 0.02,
+            "splits": [{"of": {"trend": 1}, "above": 0}],
+        }))
+        .unwrap();
+        let bars_of = |symbol: &Subject| {
+            if *symbol == crate::it("equity:SIMA") {
+                a.clone()
+            } else {
+                b.clone()
+            }
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let card = run_each(spec, &bars_of, a[49].time, dir.path())
+            .expect("runs")
+            .card;
+        let words = |scored: &stat::Scored| (scored.lead.clone(), scored.verdict.clone());
+        let said = |lead: &str| (lead.to_owned(), "no different from usual".to_owned());
+        assert_eq!(
+            words(&card.rows[0].scored),
+            said("beyond the threshold 0 of 40 times; the same names on any day, 0 of 40")
+        );
+        // A alone is above, B alone below.
+        assert_eq!(
+            card.splits[0]
+                .rows
+                .iter()
+                .map(|row| words(&row.scored))
+                .collect::<Vec<_>>(),
+            [
+                said("beyond the threshold 40 of 40 times; the same names on any day, 40 of 40"),
+                said("beyond the threshold 0 of 40 times; the same names on any day, 0 of 40"),
+            ]
+        );
+        assert_eq!(
+            (card.by_symbol.iter())
+                .map(|one| words(&one.rows[0].scored))
+                .collect::<Vec<_>>(),
+            [
+                said("beyond the threshold 40 of 40 times; any day, 40 of 40"),
+                said("beyond the threshold 0 of 40 times; any day, 0 of 40"),
+            ]
+        );
+    }
+
+    /// One symbol's usual rate is its bars that hit of its bars counted, to
+    /// the last digit, in every tally and in the words it always had; and the
+    /// wire fixture's card reads as it was stored.
+    #[test]
+    fn one_symbols_usual_rate_and_words_stay_as_they_were() {
+        let drifting = walk(500, Some(0.01));
+        for change in [
+            json!({}),
+            json!({"measure": "excursion"}),
+            json!({"hit": "exceeds", "threshold": 0.01}),
+        ] {
+            let mut body = serde_json::to_value(spike()).expect("serializes");
+            (body.as_object_mut().unwrap()).extend(change.as_object().unwrap().clone());
+            let spec: Spec = serde_json::from_value(body).expect("a spec");
+            let each = [("equity:AAPL".to_owned(), drifting.clone())];
+            let (plan, measured) = measured_each(&spec, &each);
+            let card = card::card(&plan, &measured, Vec::new(), 1, 0, None);
+            for ((row, base), span) in
+                (card.rows.iter().zip(&measured[0].base)).zip(["day", "five days"])
+            {
+                let scored = &row.scored;
+                let rate = base.hits as f64 / base.of as f64;
+                let Finding::Rate { base, .. } = scored.finding else {
+                    panic!("over the floor: {change}")
+                };
+                assert_eq!(base, rate, "{change}");
+                for tally in [&scored.all, &scored.rest] {
+                    let test = tally.test.expect("over the floor");
+                    assert_eq!(test.base_hits, (rate * tally.n as f64).round() as usize);
+                    assert_eq!(test.p, stat::binomial(tally.hits, tally.n, rate));
+                }
+                let (n, usual) = (scored.all.n, scored.all.test.unwrap().base_hits);
+                let want = format!(" of {n} times; any {span}, {usual} of {n}");
+                assert!(scored.lead.ends_with(&want), "{}", scored.lead);
+            }
+        }
+        let (bars, at) = sessions_5m();
+        let dir = tempfile::tempdir().unwrap();
+        let card = run_on(near_spec(&at, &bars), &bars, dir.path())
+            .expect("runs")
+            .card;
+        let run: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/wire/desk-study.json"))
+                .unwrap();
+        let stored: card::Card = serde_json::from_value(run["card"].clone()).unwrap();
+        let read = |card: &card::Card| -> Vec<_> {
+            (card.rows.iter().map(|row| &row.scored))
+                .chain(card.splits[0].rows.iter().map(|row| &row.scored))
+                .map(|s| {
+                    let counts = [&s.all, &s.recent, &s.rest]
+                        .map(|t| (t.n, t.hits, t.test.map(|test| test.base_hits)));
+                    (s.lead.clone(), s.verdict.clone(), counts)
+                })
+                .collect()
+        };
+        assert_eq!(read(&card), read(&stored));
     }
 
     /// A many-symbol card carries each symbol's rows as the study of that

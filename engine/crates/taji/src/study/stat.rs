@@ -1,11 +1,11 @@
 //! The statistic of technical.md §4 as M1's red-team amendments pin it, pure:
 //! entry and the return formulas, separate periods, the floor, the base rate
-//! on the same denominator, the exact binomial verdict at 0.05 over the
-//! variant count, the recent fifth, the distribution summaries, `today`'s
-//! percentile, `like_latest`, and the sentences the kernel writes for the
-//! card. The agent quotes these; it never words them (Guide8).
+//! of each period's own symbols on the same denominator, the exact binomial
+//! verdict at 0.05 over the variant count, the recent fifth, the distribution
+//! summaries, `today`'s percentile, `like_latest`, and the sentences the kernel
+//! writes for the card. The agent quotes these; it never words them (Guide8).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -317,7 +317,9 @@ pub enum Finding {
     EachEvent { cases: Vec<Period> },
     /// At or over the floor: the base rate and the periods' distribution.
     Rate {
-        /// The share of eligible bars that hit.
+        /// The share of eligible bars that hit; over several symbols, the
+        /// periods' mean share, each of the bars all its own symbols have on
+        /// which their mean hit.
         base: f64,
         /// Of the periods' returns.
         mean: f64,
@@ -363,8 +365,8 @@ impl std::fmt::Display for AssumedValue {
     }
 }
 
-/// The base rate's bars at one horizon, every symbol's, each judged alone as
-/// it was measured: counts, never the bars.
+/// The base rate's bars at one horizon of one symbol, each judged alone as it
+/// was measured: counts, and one figure a bar.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Base {
     /// Eligible bars with an outcome at this horizon.
@@ -381,13 +383,18 @@ pub struct Base {
     /// Under a distribution, bars per [`bin`] of their move in its
     /// [`Unit`]; `None` otherwise.
     pub bins: Option<BTreeMap<i64, usize>>,
+    /// Each bar's start, ascending, and its [`figure`], for a period of
+    /// several symbols to average ([`usual`]).
+    pub bars: Vec<(i64, f64)>,
 }
 
 impl Base {
-    /// Counts `o`, judged by `hit` at its own threshold, or keeps its size
-    /// or its reach; with `bins` and kept bins, bins its move too.
-    pub fn count(&mut self, o: &Outcome, hit: &Hit, bins: Option<(Unit, f64)>) {
+    /// Counts `o`, of the bar starting at `at`, judged by `hit` at its own
+    /// threshold, or keeps its size or its reach; with `bins` and kept bins,
+    /// bins its move too.
+    pub fn count(&mut self, at: i64, o: &Outcome, hit: &Hit, bins: Option<(Unit, f64)>) {
         self.of += 1;
+        self.bars.push((at, figure(hit, o)));
         match (&mut self.sizes, &mut self.reaches) {
             (Some(sizes), _) => sizes.push(o.ret.abs()),
             (_, Some(reaches)) => reaches.push(o.reach),
@@ -398,16 +405,9 @@ impl Base {
         }
     }
 
-    /// `other`'s bars counted in with these.
+    /// `other`'s binned bars counted in with these, for a [`distribution`].
     pub fn add(&mut self, other: &Self) {
         self.of += other.of;
-        self.hits += other.hits;
-        if let Some(sizes) = &other.sizes {
-            self.sizes.get_or_insert_default().extend(sizes);
-        }
-        if let Some(reaches) = &other.reaches {
-            self.reaches.get_or_insert_default().extend(reaches);
-        }
         if let Some(bins) = &other.bins {
             let into = self.bins.get_or_insert_default();
             for (&bin, &bars) in bins {
@@ -428,6 +428,14 @@ impl Base {
         };
         hits as f64 / self.of as f64
     }
+
+    /// Bar `k`'s [`figure`], a kept reach's judged against `level`.
+    fn figure(&self, k: usize, hit: &Hit, level: f64) -> f64 {
+        match &self.reaches {
+            Some(reaches) => f64::from(touched(hit, reaches[k], level)),
+            None => self.bars[k].1,
+        }
+    }
 }
 
 /// Whether a `touches` hit holds on `reach` at `level`: price traded through
@@ -447,16 +455,92 @@ pub fn touched(hit: &Hit, reach: [f64; 2], level: f64) -> bool {
     }
 }
 
-/// Each of `frame.horizons` scored: `events` against `base`, one per
+/// The usual rate of each of `periods` at horizon `at`: of one symbol, the
+/// share of its bars that hit; of several, that of the bars they all have, the
+/// symbols averaged as its events are ([`together`]). `events`, `symbols` and
+/// `base` are [`score`]'s.
+fn usual(
+    periods: &[Period],
+    events: &[Event],
+    symbols: &[usize],
+    base: &[&[Base]],
+    at: usize,
+    hit: &Hit,
+) -> Vec<f64> {
+    let mut sums = vec![(0_usize, 0.0_f64, 0.0_f64); base.len()];
+    let mut names: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    for (event, &symbol) in events.iter().zip(symbols) {
+        if let Some(o) = event.outcomes[at] {
+            let (count, threshold, level) = &mut sums[symbol];
+            *count += 1;
+            *threshold += o.threshold;
+            *level += o.level;
+            names.entry(event.at).or_default().push(symbol);
+        }
+    }
+    let marks: Vec<[f64; 2]> = (sums.into_iter())
+        .map(|(count, threshold, level)| [threshold / count as f64, level / count as f64])
+        .collect();
+    let mut known: HashMap<&[usize], f64> = HashMap::new();
+    (periods.iter())
+        .map(|period| {
+            let names = names[&period.at].as_slice();
+            *(known.entry(names)).or_insert_with(|| together(names, base, at, &marks, hit))
+        })
+        .collect()
+}
+
+/// The share of the bars all of `names` have on which their mean [`figure`]
+/// hits, one named twice weighing twice. A bar is judged at `marks`, each
+/// symbol's events' mean threshold and level.
+fn together(names: &[usize], base: &[&[Base]], at: usize, marks: &[[f64; 2]], hit: &Hit) -> f64 {
+    let bases: Vec<(&Base, [f64; 2])> = (names.iter())
+        .map(|&name| (&base[name][at], marks[name]))
+        .collect();
+    let alone = |&(base, [threshold, level]): &(&Base, [f64; 2])| base.rate(hit, threshold, level);
+    if names.iter().all(|&name| name == names[0]) {
+        return alone(&bases[0]);
+    }
+    let mean = |sum: f64| sum / names.len() as f64;
+    let threshold = mean(bases.iter().map(|(_, [threshold, _])| threshold).sum());
+    let mut next = vec![0_usize; names.len()];
+    let (mut of, mut hits) = (0_usize, 0_usize);
+    for &(start, _) in &bases[0].0.bars {
+        let sum = (bases.iter().zip(&mut next)).try_fold(0.0, |sum, (&(base, [_, level]), k)| {
+            *k += (base.bars[*k..].iter())
+                .take_while(|bar| bar.0 < start)
+                .count();
+            (base.bars.get(*k)?.0 == start).then(|| sum + base.figure(*k, hit, level))
+        });
+        if let Some(sum) = sum {
+            of += 1;
+            hits += usize::from(judged(hit, mean(sum), threshold));
+        }
+    }
+    // A stock and a future never open a session on one bar: each on its own then.
+    if of == 0 {
+        return mean(bases.iter().map(alone).sum());
+    }
+    hits as f64 / of as f64
+}
+
+/// The mean of `rates`, at least one, taken about the first: equal rates keep
+/// their exact figure.
+fn mean_rate(rates: &[f64]) -> f64 {
+    rates[0] + rates.iter().map(|rate| rate - rates[0]).sum::<f64>() / rates.len() as f64
+}
+
+/// Each of `frame.horizons` scored: `events`, each of the symbol `symbols`
+/// names by its place in `base`, against that symbol's bars, one [`Base`] per
 /// horizon, unthinned.
 #[must_use]
-pub fn score(events: &[Event], base: &[Base], frame: &Frame) -> Vec<Scored> {
+pub fn score(events: &[Event], symbols: &[usize], base: &[&[Base]], frame: &Frame) -> Vec<Scored> {
     frame
         .horizons
         .iter()
         .enumerate()
         .map(|(at, &horizon)| {
-            let counted: Vec<Outcome> = events.iter().filter_map(|e| e.outcomes[at]).collect();
+            let counted = (events.iter()).filter(|e| e.outcomes[at].is_some()).count();
             let days = (events.iter().filter(|e| e.outcomes[at].is_some()))
                 .map(|e| match frame.sessions.partition_point(|&s| s <= e.at) {
                     0 => (false, e.at.div_euclid(86_400)),
@@ -464,15 +548,15 @@ pub fn score(events: &[Event], base: &[Base], frame: &Frame) -> Vec<Scored> {
                 })
                 .collect::<BTreeSet<_>>()
                 .len();
-            let mean = |of: fn(&Outcome) -> f64| {
-                counted.iter().map(of).sum::<f64>() / counted.len() as f64
-            };
-            let rate = base[at].rate(&frame.hit, mean(|o| o.threshold), mean(|o| o.level));
             let periods = thin(periods(events, at, &frame.hit), horizon, frame);
+            let rates = usual(&periods, events, symbols, base, at, &frame.hit);
             let n = periods.len();
-            let tally = |periods: &[Period]| self::tally(periods, rate, frame.variants);
-            let all = tally(&periods);
+            let tally = |from: usize, to: usize| {
+                self::tally(&periods[from..to], &rates[from..to], frame.variants)
+            };
+            let all = tally(0, n);
             let split = n - n.div_ceil(5);
+            let (recent, rest) = (tally(split, n), tally(0, split));
             let word = hit_word(&frame.hit, frame.benchmark);
             let (lead, verdict) = match all.test {
                 None => (
@@ -481,8 +565,13 @@ pub fn score(events: &[Event], base: &[Base], frame: &Frame) -> Vec<Scored> {
                 ),
                 Some(test) => (
                     format!(
-                        "{word} {} of {n} times; any {}, {} of {n}",
+                        "{word} {} of {n} times; {}any {}, {} of {n}",
                         all.hits,
+                        if base.len() > 1 {
+                            "the same names on "
+                        } else {
+                            ""
+                        },
                         span(horizon, frame.bar),
                         test.base_hits
                     ),
@@ -492,17 +581,17 @@ pub fn score(events: &[Event], base: &[Base], frame: &Frame) -> Vec<Scored> {
             let edge = edge(&periods, frame);
             Scored {
                 horizon,
-                events: counted.len(),
+                events: counted,
                 days,
                 all,
-                recent: tally(&periods[split..]),
-                rest: tally(&periods[..split]),
+                recent,
+                rest,
                 finding: if all.test.is_none() {
                     Finding::Insufficient { cases: periods }
                 } else {
                     let rets: Vec<f64> = periods.iter().map(|p| p.ret).collect();
                     Finding::Rate {
-                        base: rate,
+                        base: mean_rate(&rates),
                         mean: rets.iter().sum::<f64>() / n as f64,
                         quantiles: quantiles(&rets),
                         median_abs: median_abs(&rets),
@@ -551,10 +640,12 @@ pub fn since_kept(events: &[Event], kept: i64, frame: &Frame) -> SinceKept {
     }
 }
 
-fn tally(periods: &[Period], rate: f64, variants: u32) -> Tally {
+/// `periods` counted, and tested at the mean of `rates`, each one's usual rate.
+fn tally(periods: &[Period], rates: &[f64], variants: u32) -> Tally {
     let n = periods.len();
     let hits = periods.iter().filter(|p| p.hit).count();
     let test = (n >= FLOOR).then(|| {
+        let rate = mean_rate(rates);
         let p = binomial(hits, n, rate);
         let bar = ALPHA / f64::from(variants);
         Test {
@@ -677,15 +768,29 @@ fn pooled(
         .collect()
 }
 
-/// Whether `o` hits: its return's sign or size against `threshold`, its
-/// runs, or its touch.
+/// Whether `o` hits.
 fn hits(hit: &Hit, o: &Outcome, threshold: f64) -> bool {
+    judged(hit, figure(hit, o), threshold)
+}
+
+/// What `hit` judges `o` on, one figure that symbols on one bar average: its
+/// return, its run in favour less its run against, or 1 where it touched.
+fn figure(hit: &Hit, o: &Outcome) -> f64 {
     match hit {
-        Hit::Up => o.ret > 0.0,
-        Hit::Down => o.ret < 0.0,
-        Hit::Exceeds => o.ret.abs() > threshold,
-        Hit::Excursion => o.favour > o.against,
-        Hit::Touches { .. } => o.touched,
+        Hit::Up | Hit::Down | Hit::Exceeds => o.ret,
+        Hit::Excursion => o.favour - o.against,
+        Hit::Touches { .. } => f64::from(o.touched),
+    }
+}
+
+/// Whether a [`figure`], or the mean of several, hits: a return's size against
+/// `threshold`, a touch by most of them.
+fn judged(hit: &Hit, figure: f64, threshold: f64) -> bool {
+    match hit {
+        Hit::Up | Hit::Excursion => figure > 0.0,
+        Hit::Down => figure < 0.0,
+        Hit::Exceeds => figure.abs() > threshold,
+        Hit::Touches { .. } => figure > 0.5,
     }
 }
 
@@ -1054,9 +1159,7 @@ mod tests {
         [Base {
             of,
             hits,
-            sizes: None,
-            reaches: None,
-            bins: None,
+            ..Base::default()
         }]
     }
 
@@ -1086,6 +1189,7 @@ mod tests {
             };
             for &p in points {
                 base.count(
+                    0,
                     &Outcome {
                         points: p,
                         ..outcome(0.0)
@@ -1232,7 +1336,7 @@ mod tests {
     }
 
     fn one(events: &[Event], base: &[Base], frame: &Frame) -> Scored {
-        let [scored] = &score(events, base, frame)[..] else {
+        let [scored] = &score(events, &vec![0; events.len()], &[base], frame)[..] else {
             panic!("one horizon")
         };
         scored.clone()
@@ -1406,7 +1510,12 @@ mod tests {
                 implied: None,
             })
             .to_vec();
-        let scored = score(&events, &[Base::default(), Base::default()], &frame);
+        let scored = score(
+            &events,
+            &[0; 6],
+            &[&[Base::default(), Base::default()]],
+            &frame,
+        );
         let kept = |at: usize| match &scored[at].finding {
             Finding::Insufficient { cases } => cases.iter().map(|p| p.at).collect::<Vec<_>>(),
             _ => panic!("under the floor"),
@@ -1523,8 +1632,7 @@ mod tests {
             of: 4,
             hits: 0,
             sizes: Some(vec![2.5, 1.5, 1.0, 0.5]),
-            reaches: None,
-            bins: None,
+            ..Base::default()
         }];
         let calendar = calendar(30);
         let frame = Frame {
@@ -1567,14 +1675,13 @@ mod tests {
         let bars = [Base {
             of: 4,
             hits: 0,
-            sizes: None,
             reaches: Some(vec![
                 [100.5, 101.5],
                 [99.0, 101.0],
                 [101.0, 103.0],
                 [99.0, 100.9],
             ]),
-            bins: None,
+            ..Base::default()
         }];
         let calendar = calendar(30);
         let frame = Frame {
@@ -1592,6 +1699,139 @@ mod tests {
                 .starts_with("traded through its row's prior_close 10 of 30 times"),
             "{}",
             scored.lead
+        );
+    }
+
+    /// Each symbol's bars from bar 0, `None` where it has none, at `figure`s.
+    fn figures(bars: &[Option<f64>]) -> [Base; 1] {
+        let bars: Vec<(i64, f64)> = (0..)
+            .zip(bars)
+            .filter_map(|(at, bar)| Some((at, (*bar)?)))
+            .collect();
+        [Base {
+            of: bars.len(),
+            hits: bars.iter().filter(|(_, figure)| *figure > 0.0).count(),
+            bars,
+            ..Base::default()
+        }]
+    }
+
+    /// The usual rate of one period of `symbols`' events, each at its
+    /// `threshold` and `level`.
+    fn usual_of(events: &[(usize, f64, f64)], base: &[&[Base]], hit: &Hit) -> f64 {
+        let symbols: Vec<usize> = events.iter().map(|&(symbol, ..)| symbol).collect();
+        let events: Vec<Event> = (events.iter())
+            .map(|&(_, threshold, level)| Event {
+                outcomes: vec![Some(Outcome {
+                    threshold,
+                    level,
+                    ..outcome(0.0)
+                })],
+                ..event(0, 0.0)
+            })
+            .collect();
+        let [rate] = &usual(&periods(&events, 0, hit), &events, &symbols, base, 0, hit)[..] else {
+            panic!("one period")
+        };
+        *rate
+    }
+
+    /// Two symbols that fire together are averaged on each bar both have; one
+    /// that fires alone keeps its own bars, the one before the other's first
+    /// included.
+    #[test]
+    fn a_case_of_several_names_counts_the_bars_they_all_have() {
+        let a = figures(&[Some(1.0), Some(3.0), Some(-1.0), Some(2.0), Some(1.0)]);
+        // First listed on bar 1, and with no bar 3.
+        let b = figures(&[None, Some(-1.0), Some(-1.0), None, Some(-2.0)]);
+        let base: [&[Base]; 2] = [&a, &b];
+        let of = |symbols: &[usize]| {
+            let events: Vec<_> = symbols.iter().map(|&s| (s, 0.0, 0.0)).collect();
+            usual_of(&events, &base, &Hit::Up)
+        };
+        assert_eq!(of(&[0]), 4.0 / 5.0);
+        assert_eq!(of(&[1]), 0.0);
+        // Bars 1, 2 and 4: means of 1, -1 and -0.5.
+        assert_eq!(of(&[0, 1]), 1.0 / 3.0);
+        // Two of A's events weigh twice: 5/3, -1 and 0.
+        assert_eq!(of(&[0, 0, 1]), 1.0 / 3.0);
+        assert_eq!(of(&[0, 0]), 4.0 / 5.0);
+    }
+
+    /// A row's threshold and level are each symbol's own events' mean, never
+    /// a quiet symbol's bars judged at a wild one's.
+    #[test]
+    fn each_names_bars_are_judged_at_its_own_events_threshold_and_level() {
+        let sized = |sizes: &[f64]| {
+            [Base {
+                sizes: Some(sizes.to_vec()),
+                ..figures(&sizes.iter().map(|&size| Some(size)).collect::<Vec<_>>())[0].clone()
+            }]
+        };
+        // Both pass their own threshold on half their bars.
+        let (quiet, wild) = (sized(&[0.02, 0.0]), sized(&[0.2, 0.0]));
+        let base: [&[Base]; 2] = [&quiet, &wild];
+        let of = |events: &[(usize, f64, f64)]| usual_of(events, &base, &Hit::Exceeds);
+        assert_eq!(of(&[(0, 0.01, 0.0)]), 0.5);
+        assert_eq!(of(&[(1, 0.1, 0.0)]), 0.5);
+        // Together: a mean move of 0.11 on bar 0 against a mean threshold of 0.055.
+        assert_eq!(of(&[(0, 0.01, 0.0), (1, 0.1, 0.0)]), 0.5);
+
+        let hit = Hit::Touches {
+            level: Level::Column {
+                column: "prior_close".into(),
+            },
+            closes: None,
+        };
+        let reached = |reaches: &[[f64; 2]]| {
+            [Base {
+                of: reaches.len(),
+                reaches: Some(reaches.to_vec()),
+                bars: (0..).zip(reaches).map(|(at, _)| (at, 0.0)).collect(),
+                ..Base::default()
+            }]
+        };
+        let a = reached(&[[9.0, 11.0], [9.0, 11.0], [11.0, 12.0]]);
+        let b = reached(&[[90.0, 110.0], [101.0, 110.0], [90.0, 110.0]]);
+        let base: [&[Base]; 2] = [&a, &b];
+        // Each at its own level, both reached it on bar 0 alone: half is not most.
+        let rate = usual_of(&[(0, 0.0, 10.0), (1, 0.0, 100.0)], &base, &hit);
+        assert_eq!(rate, 1.0 / 3.0);
+    }
+
+    /// Symbols whose base bars never start together, a stock's and a future's
+    /// session opens, still have a usual rate: the mean of their own.
+    #[test]
+    fn names_that_share_no_bar_take_the_mean_of_their_own_rates() {
+        let a = figures(&[Some(1.0), None, Some(1.0)]);
+        let b = figures(&[None, Some(-1.0), None, Some(1.0)]);
+        let events = [(0, 0.0, 0.0), (1, 0.0, 0.0)];
+        assert_eq!(usual_of(&events, &[&a, &b], &Hit::Up), 0.75);
+    }
+
+    /// The recent fifth is judged against its own periods' names, not the
+    /// whole's.
+    #[test]
+    fn each_tally_takes_its_own_periods_usual_rate() {
+        let calendar = calendar(1000);
+        let frame = Frame {
+            calendar: &calendar,
+            ..UP
+        };
+        let (never, always) = (base(0, 4), base(4, 4));
+        // The last 30 of 150 periods are the second symbol's.
+        let symbols: Vec<usize> = (0..150).map(|i| usize::from(i >= 120)).collect();
+        let [scored] = &score(&spaced(150, 30, 5), &symbols, &[&never, &always], &frame)[..] else {
+            panic!("one horizon")
+        };
+        let usual = |tally: &Tally| tally.test.expect("over the floor").base_hits;
+        assert_eq!(
+            [&scored.all, &scored.recent, &scored.rest].map(usual),
+            [30, 30, 0]
+        );
+        assert_eq!(
+            scored.lead,
+            "up 30 of 150 times; the same names on any five days, 30 of 150"
         );
     }
 
