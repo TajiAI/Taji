@@ -7,4 +7,4 @@ import { lucide } from "@taji/kit/ui/lucide";
 const Calendar = late(() => import("./Calendar"));
 const Preview = late(() => import("./Preview"));
 
-export default definePlugin({ id: "calendar", panes: [{ kind: "calendar", label: "Calendar", Icon: lucide(CalendarDays), Preview, Body: Calendar }] });
+export default definePlugin({ id: "calendar", panes: [{ kind: "calendar", label: "Calendar", Icon: lucide(CalendarDays), Preview, source: "economic", Body: Calendar }] });

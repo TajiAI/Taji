@@ -16,9 +16,9 @@ const [FilingsPreview, FinancialsPreview, NewsPreview] = [preview("FilingsPrevie
 export default definePlugin({
   id: "reference",
   panes: [
-    { kind: "news", label: "News", Icon: lucide(Newspaper), Preview: NewsPreview, size: { w: 960, h: 600 }, link: true, Body: NewsPane },
-    { kind: "financials", label: "Financials", Icon: lucide(ChartColumn), Preview: FinancialsPreview, size: { w: 960, h: 600 }, link: true, Body: FinancialsPane },
-    { kind: "filings", label: "Filings", Icon: lucide(FileText), Preview: FilingsPreview, size: { w: 960, h: 600 }, link: true, Body: FilingsPane },
+    { kind: "news", label: "News", Icon: lucide(Newspaper), Preview: NewsPreview, size: { w: 960, h: 600 }, link: true, source: "news", Body: NewsPane },
+    { kind: "financials", label: "Financials", Icon: lucide(ChartColumn), Preview: FinancialsPreview, size: { w: 960, h: 600 }, link: true, source: "fundamentals", Body: FinancialsPane },
+    { kind: "filings", label: "Filings", Icon: lucide(FileText), Preview: FilingsPreview, size: { w: 960, h: 600 }, link: true, source: "filings", Body: FilingsPane },
   ],
   fills: [
     { slot: "details.sections@1", order: 10, Body: DetailsSections },

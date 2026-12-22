@@ -25,7 +25,7 @@ import { callOf, useDrawing } from "../agent/drawing";
 import { publishAnswerEdge } from "../agent/place";
 import { Reloadable } from "../failed";
 import Fault, { storedTable, tabled, useTabled } from "./Fault";
-import PaneState, { hidesBody } from "./PaneState";
+import PaneState, { hidesBody, pinOf, Sourced } from "./PaneState";
 import NotBuilt from "./NotBuilt";
 import { AskPane, Reach, WrittenMark } from "./PaneHead";
 import { installedName, writtenBy } from "./installed";
@@ -87,27 +87,31 @@ const Body = memo(function Body({ deskId, node, answer, shown, inert = false }: 
   return (
     <>
       <PaneState deskId={deskId} pane={pane} kind={kind} bare={false} stored={!!stored} here />
-      {!hidesBody(pane, kind, false) && <div className="pane-body" inert={inert} data-writing={inert || undefined}>
-        {!one ? (
-          <NotBuilt kind={kind} />
-        ) : (
-          <PaneShown value={shown}>
-            <Reloadable key={kind}>
-              <one.Body
-                deskId={deskId}
-                chart={chart === null ? null : `desk/${deskId}/chart/${chart}`}
-                linked={false}
-                place={`${deskId}/${answer.pane_id}`}
-                paneId={answer.pane_id}
-                props={stored ?? answer.props}
-                active={false}
-                maximized={false}
-                onMaximize={null}
-              />
-            </Reloadable>
-          </PaneShown>
-        )}
-      </div>}
+      {!hidesBody(pane, kind, false) && (
+        <Sourced deskId={deskId} paneId={answer.pane_id} source={one?.source} provider={pinOf(answer)}>
+          <div className="pane-body" inert={inert} data-writing={inert || undefined}>
+            {!one ? (
+              <NotBuilt kind={kind} />
+            ) : (
+              <PaneShown value={shown}>
+                <Reloadable key={kind}>
+                  <one.Body
+                    deskId={deskId}
+                    chart={chart === null ? null : `desk/${deskId}/chart/${chart}`}
+                    linked={false}
+                    place={`${deskId}/${answer.pane_id}`}
+                    paneId={answer.pane_id}
+                    props={stored ?? answer.props}
+                    active={false}
+                    maximized={false}
+                    onMaximize={null}
+                  />
+                </Reloadable>
+              </PaneShown>
+            )}
+          </div>
+        </Sourced>
+      )}
     </>
   );
 });

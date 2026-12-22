@@ -18,4 +18,4 @@ function Tools() {
   return <IconAct label="Fork with your agent" eid="options.fork" icon={GitFork} onClick={() => void fork()} />;
 }
 
-export default definePlugin({ id: "options", panes: [{ kind: "chain", label: "Option chain", Icon: lucide(ChartNoAxesCombined), Preview, size: { min: { w: 480, h: 200 } }, link: true, Body: Options, Tools }] });
+export default definePlugin({ id: "options", panes: [{ kind: "chain", label: "Option chain", Icon: lucide(ChartNoAxesCombined), Preview, size: { min: { w: 480, h: 200 } }, link: true, source: "chains", Body: Options, Tools }] });

@@ -2,8 +2,10 @@
 // other's with the providers that would serve it), a written product's `checking`, `waiting` (its plugin as the provider)
 // and `stale` sentence, or a faulted product's sentence over its stored rows (Show as table). The canvas and an answer draw it
 // alike; `hidesBody` is whether the pane draws no body under it. `PaneUnder` is a pane under its head, that line then its body,
-// as the canvas and a mini-monitor (`Monitor.tsx`) draw it; `propsOf` what a body is handed.
-import type { PaneProps } from "@taji/plugin";
+// as the canvas and a mini-monitor (`Monitor.tsx`) draw it; `propsOf` what a body is handed; `Sourced` a body with its pane's pick
+// (`PaneSource`), set over every body the window mounts.
+import { useMemo, useReducer, type ReactNode } from "react";
+import { PaneSource, SourceRefused, type PaneProps } from "@taji/plugin";
 import { panes } from "@taji/plugin/host";
 import { Reloadable } from "../failed";
 import Needs, { Providers } from "../link/Needs";
@@ -45,6 +47,28 @@ export default function PaneState({ deskId, pane, kind, bare, stored, here }: { 
     </p>
   );
 }
+
+/** `children`, a pane's body, reading `source` (its kind's product) from the provider `provider` pins, null on Auto. Under a pin a read
+ *  of it was refused, the line that says so with the way back to Auto is drawn before the body. */
+export function Sourced({ deskId, paneId, source, provider, children }: { deskId: string; paneId: number; source: string | undefined; provider: string | null; children: ReactNode }) {
+  const [refusals, tell] = useReducer((held: ReadonlyMap<string, Error>, { read, refusal }: { read: string; refusal: Error | null }) => {
+    const next = new Map(held);
+    if (refusal) next.set(read, refusal);
+    else next.delete(read);
+    return next;
+  }, new Map());
+  const at = useMemo(() => ({ deskId, paneId, product: source ?? null, provider, tell }), [deskId, paneId, source, provider]);
+  const [refusal] = refusals.values();
+  return (
+    <PaneSource value={at}>
+      {refusal && <SourceRefused error={refusal} />}
+      {children}
+    </PaneSource>
+  );
+}
+
+/** The provider a pane's row pins; null on Auto. */
+export const pinOf = (row: object | undefined): string | null => (row as { provider?: string | null } | undefined)?.provider ?? null;
 
 type DeskPane = PaneProps & { deskId: string };
 
@@ -92,7 +116,11 @@ export function PaneUnder({ node, props, headless = false }: { node: LayoutNode;
     <>
       <PaneState deskId={deskId} pane={record} kind={kind} bare={bare} stored={!!(stored && table)} here={active} />
       {/* Keyed by `built`, so a body built in place is a fresh element and enters. */}
-      {hidesBody(record, kind, bare) ? null : one?.bare && built ? body : <div className="pane-body" key={String(built)}>{body}</div>}
+      {hidesBody(record, kind, bare) ? null : (
+        <Sourced deskId={deskId} paneId={paneId} source={one?.source} provider={pinOf(record)}>
+          {one?.bare && built ? body : <div className="pane-body" key={String(built)}>{body}</div>}
+        </Sourced>
+      )}
     </>
   );
 }

@@ -9,6 +9,7 @@ import type { SettingsTab } from "@taji/kit/chart/view";
 import type { Shown } from "@taji/kit/filings/rows";
 import type { Tab } from "@taji/kit/financials/rows";
 import type { LinkNode } from "./state/account";
+import type { Product } from "./state/data";
 import { via } from "./state/transport";
 import { Refused } from "./state/wire";
 
@@ -21,7 +22,8 @@ export type View = "desk" | "connections" | "settings" | "accounts" | "catalog" 
 /** `place` is `<desk>/<pane>`: a body keys per-pane settings by it, so two panes of one kind keep each its own. `props` is a stock pane's whole props value off its layout row; absent where it has none. */
 export type PaneProps = DockProps & { place: string; paneId: number; props?: unknown; active: boolean; maximized: boolean; onMaximize: (() => void) | null; /** The pane is in a link group with a chart on this layout: a body's `chart` is then that group's, not the focused one; a chart pane is a member and keeps the focused chart. */ linked: boolean };
 /** `bare`: the host draws no `.pane-body`, and on the phone no head; the body's elements are `.pane`'s children. `keep`: under a page the
- *  body stays mounted, hidden and inert (`usePaneShown` false), so the return costs no rebuild; any other renders nothing there. */
+ *  body stays mounted, hidden and inert (`usePaneShown` false), so the return costs no rebuild; any other renders nothing there.
+ *  `source`: the one product the kind is about, whose reads the pane's pinned provider answers (`PaneSource`). */
 export type Pane = {
   kind: string; label: string;
   Icon: () => ReactElement;                 // the dock's and the gallery's glyph
@@ -31,6 +33,7 @@ export type Pane = {
   Tools?: ComponentType<PaneProps>;         // drawn in the host's head, after the title
   link?: true;                              // the body follows `chart`: the host's head leads with the link key
   bare?: true; keep?: true;
+  source?: Product | "chains";
 };
 /** A left bar entry, `side.page.<id>`; `id` is `[a-z0-9_]`, never one of the shell's own views. `pane` is a kind of the same plugin's `panes`: a click opens it on
  *  the active desk as a dock click does, and the entry is off while no desk is open. */

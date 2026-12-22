@@ -262,3 +262,16 @@ test("a framed answer folded, or behind another, keeps its iframe, inert and no 
     delete (window as { taji?: unknown }).taji;
   }
 });
+
+test("an answer's body reads its kind's product from the provider its row pins", async () => {
+  const { PaneSource } = await import("@taji/plugin");
+  const { useContext } = await import("react");
+  const Body = () => {
+    const at = useContext(PaneSource);
+    return <p data-eid="answer.pick">{[at?.deskId, at?.paneId, at?.product, at?.provider].join(" ")}</p>;
+  };
+  register([{ id: "answers-pick", panes: [{ kind: "taji.about", label: "About", Icon: () => <i />, source: "filings", Body }] }]);
+  await mount(ANSWERS.map((one) => (one.pane_id === 12 ? { ...one, kind: "taji.about", provider: "one" } : one)));
+  await until(() => find("answer.pick") !== null);
+  expect(find("answer.pick")!.textContent).toBe("d1 12 filings one");
+});
