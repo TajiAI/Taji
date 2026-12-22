@@ -495,6 +495,12 @@ pub struct Quote {
     /// `quoteSourceName` (`Nasdaq Real Time Price`, `Delayed Quote`).
     pub source: Option<String>,
     pub price_hint: Option<i64>,
+    /// `regularMarketPreviousClose`, `regularMarketChange` and
+    /// `regularMarketChangePercent` (in percent): the regular session's, apart
+    /// from `preMarketChange` and `postMarketChange`.
+    pub prev_close: Option<f64>,
+    pub change: Option<f64>,
+    pub change_pct: Option<f64>,
     /// The regular session's `regularMarketOpen`, `regularMarketDayHigh`,
     /// `regularMarketDayLow`, `regularMarketPrice` and `regularMarketVolume`,
     /// of the session `time` falls in (yesterday's before the open).

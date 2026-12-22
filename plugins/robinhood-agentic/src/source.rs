@@ -184,7 +184,7 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
     (
         InstrumentClass::Equity,
         DataProduct::Quotes,
-        &["bid", "ask", "last", "volume"],
+        &["bid", "ask", "last", "volume", "prev_close"],
     ),
     // A side of zero is no side; `open_price` is the pair's `statistics`, and `mark_price` is dropped: the mid is
     // the kernel's, off the bid and ask.
@@ -242,7 +242,7 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
     (
         InstrumentClass::Option,
         DataProduct::Quotes,
-        &["bid", "ask", "bid_size", "ask_size"],
+        &["bid", "ask", "bid_size", "ask_size", "prev_close"],
     ),
     // An index value is a print: it states no book.
     (InstrumentClass::Index, DataProduct::Quotes, &["last"]),
@@ -2793,6 +2793,11 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(book.ts_event, Some(1_789_480_801_000_000_000));
+        let day = book.day.expect("its day");
+        assert_eq!(
+            (day.prev_close, day.change, day.change_pct),
+            (Some(rust_decimal::Decimal::new(985, 1)), None, None)
+        );
 
         let pair = market::crypto_quote_row(&json!({
             "symbol": "BTCUSD", "id": "x",
@@ -2812,6 +2817,36 @@ pub(crate) mod tests {
         assert_eq!(trade, None);
         let book = book.expect("a book");
         assert_eq!(book.ts_event, Some(1_789_480_801_000_000_000));
+    }
+
+    /// An option's previous close is its official one before the quote's own,
+    /// and none where Robinhood interpolated it.
+    #[test]
+    fn an_options_previous_close_is_a_settled_one() {
+        let of = (
+            "SPY261218P00500000",
+            InstrumentClass::Option,
+            crate::provider(),
+        );
+        let prev_close = |close: Value| {
+            let frame = json!({"results": [{"quote": {
+                "instrument_id": "i-1", "updated_at": "2026-11-19T18:36:22Z",
+                "bid_price": "4.10", "ask_price": "4.25", "previous_close_price": "4.00"},
+                "close": close}]});
+            let rows = market::decode_option_quotes(&frame).expect("a row");
+            let quote = point_row(of, &rows[0], 7).0.expect("a book");
+            quote.day.and_then(|day| day.prev_close)
+        };
+        let cents = |cents| Some(rust_decimal::Decimal::new(cents, 2));
+        assert_eq!(prev_close(Value::Null), cents(400));
+        assert_eq!(
+            prev_close(json!({"price": "4.05", "date": "2026-11-18", "interpolated": false})),
+            cents(405)
+        );
+        assert_eq!(
+            prev_close(json!({"price": "4.05", "date": "2026-11-18", "interpolated": true})),
+            None
+        );
     }
 
     /// A pair's `statistics` is its `open_price`, named as Taji names the pair, stamped `updated_at`; a pair the tool
@@ -3969,6 +4004,7 @@ pub(crate) mod tests {
             "symbol": "AAPL", "last_trade_price": "190", "venue_last_trade_time": "2026-09-15T14:00:00Z",
             "bid_price": "189.9", "venue_bid_time": "2026-09-15T14:00:01Z",
             "ask_price": "190.1", "venue_ask_time": "2026-09-15T14:00:00Z",
+            "previous_close": "188",
         }))
         .expect("a row");
         let polled = quote_row(
@@ -4237,7 +4273,7 @@ pub(crate) mod tests {
             "chance_of_profit_long": "0.38", "chance_of_profit_short": "0.62",
             "implied_volatility": "0.1820", "delta": "-0.3100",
             "gamma": "0.0100", "theta": "-0.0500", "vega": "0.2000", "rho": "-0.0400",
-            "open_interest": 900, "volume": 30}}]}))
+            "previous_close_price": "4.00", "open_interest": 900, "volume": 30}}]}))
         .unwrap();
         let of = |symbol, class| (symbol, class, crate::provider());
         let pair = point_row(of("SPY261218P00500000", option), &quotes[0], 7);

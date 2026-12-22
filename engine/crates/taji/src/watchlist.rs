@@ -4,7 +4,8 @@
 //! the Desk's flag per symbol across every list.
 //! Prices ride the watches' quote hold ([`crate::watches::ask`]); the change
 //! and the extended-hours change are against the kernel's quote day
-//! ([`taji_trading::quotes::day`]), the volume the session's so far
+//! ([`taji_trading::quotes::day`]), the volume the quote's own where its
+//! provider states one, else the session's so far
 //! ([`taji_trading::quotes::session_volume`]).
 
 use crate::wire::Code;
@@ -35,7 +36,10 @@ pub struct Quote {
     /// When `last` traded, UTC seconds; `None` where no trade dates it.
     pub last_at: Option<i64>,
     pub prev_close: Option<Decimal>,
-    /// The session's volume so far.
+    /// The day's volume so far as the newest quote states it
+    /// ([`taji_brokerage::QuoteTick::volume`]).
+    pub stated_volume: Option<Decimal>,
+    /// The session's volume so far off Taji's bars.
     pub volume: Option<Decimal>,
     /// Today's regular close once the session has ended, which an
     /// extended-hours change is against.
@@ -674,13 +678,13 @@ pub fn node(lists: &Watchlists, active: &[Listed], rows: Vec<WatchlistRow>) -> V
 pub struct Figures {
     /// The newest price off the hub's quote upstream on the symbol (the watches' one).
     pub last: Option<Decimal>,
-    /// The quote day's previous close, as `get/quotes` serves it: the trading day before's daily bar.
+    /// The quote day's previous close, Taji's: the trading day before's daily bar.
     pub prev_close: Option<Decimal>,
     /// `session_close` (else `last`) less `prev_close`.
     pub change: Option<Decimal>,
     /// `change` in percent.
     pub change_pct: Option<Decimal>,
-    /// The session's minutes' so far, else the latest daily bar's through `get/bars`, none bought.
+    /// The day's so far as the quote states it, else the session's minutes', else the latest daily bar's through `get/bars`, none bought.
     pub volume: Option<Decimal>,
     /// The session's regular close once it ended, an equity's, option's or index's alone.
     pub session_close: Option<Decimal>,
@@ -692,6 +696,8 @@ pub struct Figures {
     pub source: Option<String>,
     /// Why no provider streams it, `null` while one does.
     pub refused: Option<String>,
+    /// The figures above Taji worked out, by name: every one but `last` and a `volume` the quote states.
+    pub computed: Vec<&'static str>,
 }
 
 /// A symbol row's figures off `quote`, each `null` when a side is missing, as
@@ -719,17 +725,31 @@ pub fn figures(quote: &Quote) -> Figures {
         .zip(quote.extended_from)
         .is_some_and(|(at, close)| at > close);
     let (ext_change, ext_change_pct) = against(quote.last, quote.session_close.filter(|_| past));
+    let bars_volume = quote.volume.filter(|_| quote.stated_volume.is_none());
+    let computed = [
+        ("prev_close", quote.prev_close),
+        ("change", change),
+        ("change_pct", change_pct),
+        ("volume", bars_volume),
+        ("session_close", quote.session_close),
+        ("ext_change", ext_change),
+        ("ext_change_pct", ext_change_pct),
+    ]
+    .into_iter()
+    .filter_map(|(name, figure)| figure.map(|_| name))
+    .collect();
     Figures {
         last: quote.last,
         prev_close: quote.prev_close,
         change,
         change_pct,
-        volume: quote.volume,
+        volume: quote.stated_volume.or(quote.volume),
         session_close: quote.session_close,
         ext_change,
         ext_change_pct,
         source: quote.source.clone(),
         refused: quote.refused.clone(),
+        computed,
     }
 }
 
@@ -1581,6 +1601,33 @@ pub(crate) mod tests {
             (&json!("1"), &Value::Null),
             "in session there is none"
         );
+    }
+
+    /// A volume the quote states is the row's over Taji's bars', a zero
+    /// included, and unnamed; unstated, the bars' is served and named.
+    #[test]
+    fn a_stated_volume_wins_and_tajis_is_named() {
+        let bars = Quote {
+            last: Some(d(101.0)),
+            prev_close: Some(d(100.0)),
+            volume: Some(d(900.0)),
+            ..Quote::default()
+        };
+        let row = figures(&bars);
+        assert_eq!(row.volume, Some(d(900.0)));
+        assert_eq!(
+            row.computed,
+            ["prev_close", "change", "change_pct", "volume"]
+        );
+        for stated in [d(1_000.0), d(0.0)] {
+            let row = figures(&Quote {
+                stated_volume: Some(stated),
+                ..bars.clone()
+            });
+            assert_eq!(row.volume, Some(stated));
+            assert_eq!(row.computed, ["prev_close", "change", "change_pct"]);
+        }
+        assert!(figures(&Quote::default()).computed.is_empty());
     }
 
     fn bar(time: i64, close: f64, volume: f64) -> OHLCV {

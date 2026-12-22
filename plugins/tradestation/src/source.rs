@@ -198,7 +198,27 @@ const BAR: &[&str] = &["trade_count", "up_volume", "down_volume"];
 /// One `Quote` schema serves every class (api.tradestation.com/docs/specification `Quote`,
 /// fetched 2026-12-04).
 const QUOTE: &[&str] = &[
-    "bid", "ask", "bid_size", "ask_size", "delayed", "halted", "last",
+    "bid",
+    "ask",
+    "bid_size",
+    "ask_size",
+    "delayed",
+    "halted",
+    "last",
+    "prev_close",
+    "change",
+];
+
+/// [`QUOTE`] less `change`: an equity's `NetChange` moves after hours ([`quote_ticks`]).
+const EQUITY_QUOTE: &[&str] = &[
+    "bid",
+    "ask",
+    "bid_size",
+    "ask_size",
+    "delayed",
+    "halted",
+    "last",
+    "prev_close",
 ];
 
 const DEPTH: &[&str] = &["side", "price", "size", "count"];
@@ -215,7 +235,7 @@ pub(crate) const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
     (InstrumentClass::Future, DataProduct::Bars, BAR),
     (InstrumentClass::Index, DataProduct::Bars, BAR),
     (InstrumentClass::Option, DataProduct::Bars, BAR),
-    (InstrumentClass::Equity, DataProduct::Quotes, QUOTE),
+    (InstrumentClass::Equity, DataProduct::Quotes, EQUITY_QUOTE),
     (InstrumentClass::Index, DataProduct::Quotes, QUOTE),
     (InstrumentClass::Future, DataProduct::Quotes, QUOTE),
     (InstrumentClass::Option, DataProduct::Quotes, QUOTE),
@@ -224,7 +244,7 @@ pub(crate) const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
     (
         InstrumentClass::Crypto,
         DataProduct::Quotes,
-        &["delayed", "last"],
+        &["delayed", "last", "prev_close", "change"],
     ),
     // The tick-bar stream states a print's price and volume alone.
     (InstrumentClass::Equity, DataProduct::Trades, &["size"]),
@@ -2493,14 +2513,18 @@ fn probability(frame: &Value) -> Option<Probability> {
 /// numbers are decimal text, taken exactly; one that does not parse is `None`,
 /// and so is a bid or ask of `"0"`, which a crypto pair answers for an empty
 /// book. The object stamps the last print alone (`TradeTime`), so the quote's
-/// `ts_event` is `None`; `halted` is `MarketFlags.IsHalted`. Its session
-/// figures leave the pair.
+/// `ts_event` is `None`; `halted` is `MarketFlags.IsHalted`. Its day is
+/// `PreviousClose` and `NetChange`, but an equity's change: it is the last
+/// price's, after hours too. `NetChangePct` leaves the pair, a percentage on a
+/// snapshot (`"3.5"`) and a fraction on the stream (`"0.035"`), the
+/// specification says.
 pub fn quote_ticks(symbol: &str, class: InstrumentClass, q: &Value, ts_init: i64) -> Pair {
     let num = |key: &str| px::from_json(&q[key]);
     let side = |key: &str| num(key).filter(|px| *px > rust_decimal::Decimal::ZERO);
     let (provider, delayed) = (crate::provider(), q["MarketFlags"]["IsDelayed"] == true);
     let quote = QuoteTick {
         volume: None,
+        day: None,
         symbol: symbol.to_string(),
         class,
         provider,
@@ -2543,7 +2567,17 @@ pub fn quote_ticks(symbol: &str, class: InstrumentClass, q: &Value, ts_init: i64
             side: None,
         })
     });
-    (held.then_some(quote).and_then(ticks::whole_quote), trade)
+    let day = [
+        num("PreviousClose").filter(|px| !px.is_zero()),
+        num("NetChange").filter(|_| class != InstrumentClass::Equity),
+        None,
+    ];
+    let book = held.then_some(quote).and_then(ticks::whole_quote);
+    let of = (symbol, class, provider);
+    (
+        QuoteTick::with_day(book, of, day, ts_init, Some(delayed)),
+        trade,
+    )
 }
 
 /// `part`'s calls after `raw`'s.
@@ -4597,6 +4631,48 @@ pub(crate) mod tests {
         assert_eq!(book, None::<QuoteTick>);
     }
 
+    /// The day a quote states: its previous close for every class, its change
+    /// but for an equity, whose `NetChange` follows the after-hours last; the
+    /// percent, whose unit differs on the stream, for none. A pair with an
+    /// empty book still states it.
+    #[test]
+    fn a_quotes_day_is_its_regular_sessions() {
+        let px = |n, scale| Some(rust_decimal::Decimal::new(n, scale));
+        let day = |class, quote: &Value| {
+            let day = quote_ticks("X", class, quote, 0).0?.day?;
+            Some((day.prev_close, day.change, day.change_pct))
+        };
+        let mut late = aapl_quote();
+        late["Last"] = "103".into();
+        late["NetChange"] = "3".into();
+        late["NetChangePct"] = "3".into();
+        assert_eq!(
+            day(InstrumentClass::Equity, &late),
+            Some((px(100, 0), None, None))
+        );
+        assert_eq!(
+            day(InstrumentClass::Index, &spx_quote()),
+            Some((px(50_005, 1), px(5, 0), None))
+        );
+        assert_eq!(
+            day(InstrumentClass::Option, &option_quote()),
+            Some((px(24, 1), px(1, 1), None))
+        );
+        let mut pair = json!({"Last": "50000.5", "Bid": "0", "Ask": "0",
+            "PreviousClose": "50000", "NetChange": "0.5"});
+        assert_eq!(
+            day(InstrumentClass::Crypto, &pair),
+            Some((px(50_000, 0), px(5, 1), None))
+        );
+        pair["PreviousClose"] = "0".into();
+        pair["NetChange"] = Value::Null;
+        assert_eq!(
+            day(InstrumentClass::Crypto, &pair),
+            None,
+            "no close is none"
+        );
+    }
+
     #[test]
     fn a_chain_is_the_windows_expirations_and_their_strikes() {
         let day = jiff::civil::date;
@@ -4785,6 +4861,7 @@ pub(crate) mod tests {
         let now = 1_800_000_000;
         let mut aapl = aapl_quote();
         aapl["MarketFlags"]["IsHalted"] = false.into();
+        aapl["NetChange"] = "0.5".into();
         // A future's and a future option's quote answered on SIM (README); none is recorded whole.
         for (class, quote) in [
             (Equity, aapl.clone()),
@@ -4800,7 +4877,8 @@ pub(crate) mod tests {
             );
         }
         // BTCUSD shaped as SIM's 2026-09-24 answer: an empty book.
-        let btc = json!({"Last": "50000.5", "Bid": "0", "Ask": "0"});
+        let btc = json!({"Last": "50000.5", "Bid": "0", "Ask": "0",
+            "PreviousClose": "50000", "NetChange": "0.5"});
         holds(
             Crypto,
             DataProduct::Quotes,

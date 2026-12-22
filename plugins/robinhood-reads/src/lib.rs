@@ -16,7 +16,9 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::reference;
-use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass, ProviderId, Subject};
+use taji_plugin::vendor::brokerage::{
+    DataProduct, InstrumentClass, ProviderId, QuoteTick, Subject,
+};
 use taji_plugin::vendor::ticks as stream;
 use taji_plugin::vendor::types::px;
 use taji_plugin::vendor::{Pair, VendorError};
@@ -39,8 +41,9 @@ pub fn spell(item: &Subject) -> Option<String> {
 
 /// One point or polled quote row (`market::*_quote`, the poll's) as `symbol`'s
 /// pair off `provider` taken at `now`: a stock's or a pair's a [`quote_row`]; an option's book, no print,
-/// at its `ts_utc` (`updated_at`), a `0` side no side; an index's `value` its
-/// print at its `ts_utc` (`venue_timestamp`), no book.
+/// at its `ts_utc` (`updated_at`), a `0` side no side, with its previous close
+/// but an interpolated one, which no trade set; an index's `value` its print at
+/// its `ts_utc` (`venue_timestamp`), no book.
 pub fn point_row(
     (symbol, class, provider): (&str, InstrumentClass, ProviderId),
     row: &Value,
@@ -54,7 +57,12 @@ pub fn point_row(
             let side = |key| num(key).filter(|p| !p.is_zero());
             let book = [side("bid"), side("ask"), num("bid_size"), num("ask_size")];
             let quote = stream::quote_tick(of, book, times, None)
-                .filter(|q| q.bid_price.is_some() || q.ask_price.is_some());
+                .filter(|q| q.bid_price.is_some() || q.ask_price.is_some())
+                .and_then(|quote| {
+                    let close = num("previous_close")
+                        .filter(|_| row["previous_close_interpolated"] != true);
+                    QuoteTick::with_day(Some(quote), of, [close, None, None], now, None)
+                });
             (quote, None)
         }
         InstrumentClass::Index => {
@@ -69,7 +77,7 @@ pub fn point_row(
 /// One polled quote row (`market::equity_quote_row`, `crypto_quote_row`) as
 /// `symbol`'s pair off `provider` taken at `now`: the last trade at its venue time (the
 /// regular or the extended last, whichever is newer), the book at the later of
-/// its bid and ask times; the previous close leaves it.
+/// its bid and ask times, with its previous close.
 pub fn quote_row(
     (symbol, class, provider): (&str, InstrumentClass, ProviderId),
     row: &Value,
@@ -80,7 +88,9 @@ pub fn quote_row(
     let of = (symbol, class, provider);
     let quoted = row["bid_at_utc"].as_i64().max(row["ask_at_utc"].as_i64());
     let book = [num("bid"), num("ask"), None, None];
+    let day = [num("previous_close"), None, None];
     let quote = stream::quote_tick(of, book, (ns(quoted), now), None);
+    let quote = QuoteTick::with_day(quote, of, day, now, None);
     let (regular, extended) = (
         (num("last_trade_price"), row["last_trade_at_utc"].as_i64()),
         (
