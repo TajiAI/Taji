@@ -3059,5 +3059,6 @@
     "theo": null,
     "ts": "2026-10-08T14:30:00Z"
   },
-  "spot": "501.25"
+  "spot": "501.25",
+  "underlying": "equity:SPY"
 }

@@ -11030,6 +11030,8 @@ export interface components {
              * nothing printed one.
              */
             spot: (string | null);
+            /** The item the legs are on, `<kind>:<text>` (`index:$SPX` for an `SPXW` leg). */
+            underlying: string;
         };
         /**
          * A contract's vendor probabilities of finishing in the money, out of it and
@@ -13670,7 +13672,11 @@ export interface components {
             cases: components["schemas"]["Period"][];
             state: "each_event";
         } | {
-            /** The share of eligible bars that hit. */
+            /**
+             * The share of eligible bars that hit; over several symbols, the
+             * periods' mean share, each of the bars all its own symbols have on
+             * which their mean hit.
+             */
             base: number;
             /** Of the periods' returns. */
             mean: number;
