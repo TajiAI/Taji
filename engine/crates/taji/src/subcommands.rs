@@ -151,12 +151,12 @@ pub fn run(verb: &str, args: &[String]) -> i32 {
         ("plugin", [dev, dir, flags @ ..])
             if dev == "dev" && (flags.is_empty() || flags == ["--headless"]) =>
         {
-            // Every line dev says is its own, `dev: ` first.
-            let Err(why) = crate::plugin_dev::dev(Path::new(dir), !flags.is_empty()) else {
-                return 0;
-            };
-            crate::exit_trace::exiting("taji plugin dev", &why);
-            return 1;
+            // Every line dev says is its own, `dev: ` first, why it failed too.
+            let failed = crate::plugin_dev::dev(Path::new(dir), !flags.is_empty()).is_err();
+            if failed {
+                crate::exit_trace::exiting("taji plugin dev", "exit 1");
+            }
+            return i32::from(failed);
         }
         ("plugin", args) => plugin(args),
         _ => Err(USAGE.into()),

@@ -77,21 +77,50 @@ fn a_taken_port_ends_the_boot_with_no_token() {
     );
 }
 
+/// `taji <args>` on state under `root`: its exit code, stdout and stderr.
+fn ran(root: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let out = command(KERNEL.as_ref(), root)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    (out.status.code(), text(out.stdout), text(out.stderr))
+}
+
+/// A one-shot command that fails says why once, whichever stream it says it on.
+#[test]
+fn heavy_a_failed_one_shot_command_says_why_once() {
+    let root = tempfile::tempdir().unwrap();
+    let bare = root.path().join("bare");
+    std::fs::create_dir(&bare).unwrap();
+    let bare = bare.to_str().unwrap();
+    for (args, why) in [
+        (
+            &["plugin", "dev", bare, "--headless"][..],
+            "taji-plugin.toml",
+        ),
+        (&["plugin", "check", bare], "taji-plugin.toml"),
+        (
+            &["plugin", "new", "Bad Id", "--pane", "--dir", bare],
+            "Bad Id",
+        ),
+        (&["registry", "keygen", bare], bare),
+    ] {
+        let (code, said, erred) = ran(root.path(), args);
+        assert!(code != Some(0), "{args:?}");
+        let told = said.matches(why).count() + erred.matches(why).count();
+        assert_eq!(told, 1, "{args:?}: {said}{erred}");
+    }
+}
+
 /// `--help` and `--version` answer on stdout and exit 0, whatever state dir
 /// is there; a usage error is told once, on stderr.
 #[test]
 fn heavy_help_and_version_answer_on_stdout_and_a_usage_error_is_told_once() {
     let root = tempfile::tempdir().unwrap();
-    let ran = |word: &str| {
-        let out = command(KERNEL.as_ref(), root.path())
-            .arg(word)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .unwrap();
-        let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
-        (out.status.code(), text(out.stdout), text(out.stderr))
-    };
+    let ran = |word: &str| ran(root.path(), &[word]);
     for word in ["--help", "-h", "help"] {
         let (code, said, erred) = ran(word);
         assert_eq!((code, erred.as_str()), (Some(0), ""), "{word}");

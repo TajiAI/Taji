@@ -936,10 +936,15 @@ impl Tables {
         (self.plugins.iter().enumerate()).filter_map(|(i, p)| Some((i, p.as_ref()?)))
     }
 
-    /// `register`'s checks of `manifest` against every plugin but the one
-    /// `seat` put under its id, which a `seated` one replaces: that one's
-    /// index.
-    fn admits(&self, manifest: &Manifest, seated: bool) -> Result<Option<usize>, String> {
+    /// `register`'s checks of `manifest`, whose package directory is `code`,
+    /// against every plugin but the one `seat` put under its id, which a
+    /// `seated` one replaces: that one's index.
+    fn admits(
+        &self,
+        manifest: &Manifest,
+        code: Option<&Path>,
+        seated: bool,
+    ) -> Result<Option<usize>, String> {
         // A core row wins any overlap in `admits`, so such a verb could
         // never be called; refused first, before any claim is weighed.
         for verb in &manifest.verbs {
@@ -952,7 +957,13 @@ impl Tables {
         }
         let replaced = match self.added().find(|(_, p)| p.manifest.id == manifest.id) {
             Some((i, p)) if seated && p.seated => Some(i),
-            Some(_) => return Err(format!("plugin {}: added twice", manifest.id)),
+            Some(_) => {
+                let held = self.processes.get(&manifest.id).map(|held| held.code());
+                let by = held.zip(code).map_or(String::new(), |(held, code)| {
+                    format!(", by {} and {}", held.display(), code.display())
+                });
+                return Err(format!("plugin {}: added twice{by}", manifest.id));
+            }
             None => None,
         };
         let others = || {
@@ -1260,6 +1271,7 @@ fn register(
     entry: Entry<'_>,
 ) -> Result<Option<taji_host::Process>, String> {
     let ui = framed(&manifest, code)?;
+    let package = code;
     let code = (manifest.ui.is_some() || manifest.details.is_some())
         .then_some(code)
         .flatten()
@@ -1269,7 +1281,7 @@ fn register(
         Entry::Seat(process, vendors) => (None, None, Some(vendors), process, None),
     };
     let seated = boot_vendors.is_none();
-    let weigh = |t: &Tables| t.admits(&manifest, seated);
+    let weigh = |t: &Tables| t.admits(&manifest, package, seated);
     weigh(&read(tables))?;
     // Its own slot from here, which no later plugin takes: the `Post` below
     // may outlive a refusal.
@@ -1709,7 +1721,8 @@ impl Registry {
     /// without the plugin it replaces; then, under one write lock, the old
     /// plugin's rows, sources and process leave and the new one's enter.
     /// `Err` leaves the registry and vendors as they were. Refused: an id
-    /// `add`, `admit` or `host` put there ("plugin <id>: added twice"), and a
+    /// `add`, `admit` or `host` put there ("plugin <id>: added twice", and by
+    /// which directories where both are process plugins'), and a
     /// `Build` holding a venue arm ("plugin <id>: a venue arm seats at boot").
     /// `process` is a `Hosted`'s, `None` for a manifest-only plugin; `code`
     /// its package directory, which a `[ui]` manifest needs. Answers
@@ -1803,7 +1816,7 @@ impl Registry {
     /// # Errors
     /// The sentence of the rule it breaks.
     pub fn beside(&self, m: &Manifest) -> Result<(), String> {
-        read(&self.tables).admits(m, true).map(drop)
+        read(&self.tables).admits(m, None, true).map(drop)
     }
 
     /// Removes the plugin `seat` put under `id`, whole; its sources and
@@ -5853,6 +5866,45 @@ fields = [{{ name = "key", label = "API key", kind = "secret" }}]
         assert_eq!(
             call(&registry, "hello/wave", b"{}").expect("hello").status,
             200
+        );
+    }
+
+    /// Two directories holding one id: the second's row names both.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_plugin_added_twice_names_both_directories() {
+        let (plugins, state) = (plugins_dir(), tempfile::tempdir().unwrap());
+        let root = plugins.path().canonicalize().unwrap();
+        let (first, again) = (root.join("echo"), root.join("echo_again"));
+        std::fs::create_dir(&again).unwrap();
+        for file in ["taji-plugin.toml", "bin"] {
+            std::fs::copy(first.join(file), again.join(file)).unwrap();
+        }
+        let (wake, _) = crate::data::wake_lanes();
+        let mut registry = Registry::default();
+        registry.host(
+            plugins.path(),
+            state.path(),
+            &Err(String::new()),
+            &wake,
+            |_| Ok(taji_host::Backend::Unsandboxed),
+            crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
+        );
+        let rows = rows_of(&registry);
+        let reasons: Vec<&Value> = (rows.as_array().unwrap().iter())
+            .filter(|row| row["id"] == "echo")
+            .map(|row| &row["reason"])
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                &Value::Null,
+                &json!(format!(
+                    "plugin echo: added twice, by {} and {}",
+                    first.display(),
+                    again.display()
+                ))
+            ]
         );
     }
 

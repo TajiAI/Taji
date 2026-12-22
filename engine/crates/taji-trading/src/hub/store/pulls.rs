@@ -688,8 +688,9 @@ impl Pulls {
 
     /// Logs the dump of `dataset`, through the newest pull today: the pull id a
     /// replay hides its rows up to. `None` where a pull of it, or of `range`
-    /// whose fetch writes it, is `pending`. A registration's body no pull left
-    /// outside a dump names goes in the same step.
+    /// whose fetch writes it, is `pending`. The spans it was answered with rows
+    /// ([`Self::added`]) and a registration's body no pull left outside a dump
+    /// names go in the same step.
     pub(super) fn dump(&self, dataset: i64, range: Option<i64>) -> Result<Option<i64>, String> {
         let words = |e: rusqlite::Error| e.to_string();
         let mut c = self.conn();
@@ -710,6 +711,8 @@ impl Pulls {
                 |r| r.get(0),
             )
             .map_err(words)?;
+        tx.execute("DELETE FROM added WHERE dataset = ?", [dataset])
+            .map_err(words)?;
         tx.execute(
             "DELETE FROM bodies WHERE hash IN \
              (SELECT ask ->> 'body' FROM pulls WHERE dataset = ?1 AND id <= ?2) \
@@ -721,6 +724,30 @@ impl Pulls {
         .map_err(words)?;
         tx.commit().map_err(words)?;
         Ok(Some(through))
+    }
+
+    /// The version of its plugin `provider`'s source was last seated at.
+    pub(super) fn seated(&self, provider: &str) -> Result<Option<String>, String> {
+        self.conn()
+            .prepare_cached("SELECT version FROM seated WHERE provider = ?")
+            .and_then(|mut seated| seated.query_row([provider], |r| r.get(0)).optional())
+            .map_err(|e| e.to_string())
+    }
+
+    pub(super) fn seat(&self, provider: &str, version: &str) -> Result<(), String> {
+        self.conn()
+            .prepare_cached("INSERT OR REPLACE INTO seated VALUES (?, ?)")
+            .and_then(|mut seat| seat.execute([provider, version]))
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Whether a pull of `dataset` cost money.
+    pub(super) fn paid(&self, dataset: i64) -> Result<bool, String> {
+        self.conn()
+            .prepare_cached("SELECT 1 FROM pulls WHERE dataset = ? AND CAST(cost_usd AS REAL) > 0")
+            .and_then(|mut paid| paid.exists([dataset]))
+            .map_err(|e| e.to_string())
     }
 
     /// The newest pull each dumped dataset's dumps cover.

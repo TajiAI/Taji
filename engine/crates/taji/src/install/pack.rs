@@ -69,8 +69,9 @@ pub fn pack(
     let mut said = Vec::new();
     for dir in dirs {
         let named = |e: String| format!("{}: {e}", dir.display());
+        let path = dir.join(MANIFEST);
         let manifest =
-            std::fs::read_to_string(dir.join(MANIFEST)).map_err(|e| named(e.to_string()))?;
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let m = Manifest::try_parse(&manifest).map_err(named)?;
         let texts: BTreeMap<String, String> = (shown(&m).into_iter())
             .map(|file| {

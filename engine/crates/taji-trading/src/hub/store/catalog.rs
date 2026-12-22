@@ -839,6 +839,17 @@ pub(super) fn exists(c: &Connection, id: i64) -> Result<bool, String> {
         .map_err(words)
 }
 
+/// Each dataset held of `provider`, by its product.
+pub(super) fn datasets_of(c: &Connection, provider: &str) -> Result<Vec<(i64, String)>, String> {
+    let mut held = c
+        .prepare_cached("SELECT id, product FROM datasets WHERE provider = ?")
+        .map_err(words)?;
+    let held = held
+        .query_map([provider], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(words)?;
+    held.collect::<Result<_, _>>().map_err(words)
+}
+
 /// The range whose fetch writes the tail `id` ([`super::Store::write_with_tail`]),
 /// where `id` is one: a tail's key is its range's with the ask `tail=1`
 /// ([`super::product_id`]).

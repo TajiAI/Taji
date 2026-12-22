@@ -1,5 +1,5 @@
 [
-  {"name": "ma_cross", "method": "POST", "route": "/verb/desk/{desk}/indicators/check", "body": {"source": {"$file": "ma_cross.rs"}}},
+  {"name": "simple_ma_cross", "method": "POST", "route": "/verb/desk/{desk}/indicators/check", "body": {"source": {"$file": "simple_ma_cross.rs"}}},
   {"name": "bars_counted", "method": "POST", "route": "/verb/desk/{desk}/indicators/check", "body": {"source": {"$file": "bars_counted.rs"}}},
   {"name": "highest_high", "method": "POST", "route": "/verb/desk/{desk}/indicators/check", "body": {"source": {"$file": "highest_high.rs"}}},
   {"name": "last_cross", "method": "POST", "route": "/verb/desk/{desk}/indicators/check", "body": {"source": {"$file": "last_cross.rs"}}},

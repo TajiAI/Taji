@@ -113,7 +113,7 @@ impl Budget {
                 grouped(STEP_FUEL)
             ),
             Budget::History(n) | Budget::Fixture(n) => format!(
-                "ran past its budget ({} fuel a bar over {} bars): heavier per-bar work is a Python plugin with a layer",
+                "ran past its budget ({} fuel a bar over {} bars). Heavier per-bar work is a Python plugin with a layer",
                 grouped(BAR_FUEL),
                 grouped(n as u64)
             ),
@@ -2273,9 +2273,16 @@ taji::export!(Forming);
             (f.kind, f.message.as_str(), f.at, f.line),
             (
                 FaultKind::Budget,
-                "ran past its budget (25,000 fuel a bar over 10 bars): heavier per-bar work is a Python plugin with a layer",
+                "ran past its budget (25,000 fuel a bar over 10 bars). Heavier per-bar work is a Python plugin with a layer",
                 Some(bars[3].time),
                 None
+            )
+        );
+        assert_eq!(
+            f.to_string(),
+            format!(
+                "ran past its budget (25,000 fuel a bar over 10 bars) at {}. Heavier per-bar work is a Python plugin with a layer",
+                crate::lane::utc(bars[3].time)
             )
         );
 

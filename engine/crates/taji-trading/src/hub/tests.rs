@@ -12467,6 +12467,149 @@ async fn a_source_swapped_in_serves_a_running_hub() {
     );
 }
 
+/// A plugin's daily bars, each closing at `close`, its asks counted in `asked`.
+#[derive(Clone)]
+struct Closing {
+    facts: &'static plugin::Facts,
+    close: f64,
+    asked: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl HistoricalData for Closing {
+    fn get_bars(
+        &self,
+        _: &Subject,
+        _: Timeframe,
+        start: i64,
+        _: i64,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Vec<OHLCV>, BrokerageError>> + Send + '_>,
+    > {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move { Ok(vec![daily(start, self.close)]) })
+    }
+}
+
+#[async_trait::async_trait]
+impl plugin::Source for Closing {
+    fn facts(&self) -> &'static plugin::Facts {
+        self.facts
+    }
+
+    fn seat(&self, _: &plugin::Cx) -> Option<plugin::Seated> {
+        Some(plugin::Seated {
+            history: Some(Arc::new(self.clone())),
+            live: None,
+            kept: true,
+        })
+    }
+
+    async fn probe(&self, _: &plugin::Cx) -> Option<plugin::Plan> {
+        None
+    }
+
+    async fn read(&self, _: &plugin::Cx, _: &Unit) -> Result<Value, VendorError> {
+        Err(VendorError::NoSource("bars alone".into()))
+    }
+}
+
+/// `id`'s facts at `version` of its plugin, reading daily bars at history.
+const fn versioned(id: &'static str, version: Option<&'static str>) -> plugin::Facts {
+    plugin::Facts {
+        id,
+        reads: &[(
+            InstrumentClass::Equity,
+            DataProduct::Bars,
+            products::Span::History,
+        )],
+        permits: 2,
+        process: true,
+        version,
+        ..plugin::Facts::NONE
+    }
+}
+
+/// The closes a daily read pinned to `facts`' source answers, on the hub `seat`
+/// makes over it closing at `close`, and how often the source was asked.
+async fn closes(
+    seat: impl FnOnce(plugin::Make) -> Arc<Hub>,
+    facts: &'static plugin::Facts,
+    close: f64,
+) -> (Vec<Decimal>, usize) {
+    let asked: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+    let source = Closing {
+        facts,
+        close,
+        asked: asked.clone(),
+    };
+    let hub = seat(Arc::new(move || Arc::new(source.clone())));
+    let p = ProviderId::from_wire(facts.id).expect("registered");
+    let unit = products::Unit {
+        product: DataProduct::Bars,
+        class: InstrumentClass::Equity,
+        asked: Some(item(SYMBOL)),
+        from: Some(D0),
+        to: Some(D0 + DAY),
+        limit: None,
+        words: BTreeMap::from([("timeframe".into(), "D".into())]),
+        refresh: false,
+    };
+    let part = wire_bars(&*hub, &unit, Some(p)).await.expect("read");
+    let closes = bars_of(&part).iter().map(|bar| bar.close).collect();
+    (closes, asked.load(Ordering::SeqCst))
+}
+
+/// A process source's held bars outlive a seat at the version of its plugin
+/// they were read at, unasked; a seat at another, by a swap or by the next
+/// boot, asks the plugin again and serves what it answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_source_seated_at_a_new_version_is_asked_again() {
+    const ID: &str = "toy-reread";
+    static FIRST: plugin::Facts = versioned(ID, Some("0.1.0"));
+    static SECOND: plugin::Facts = versioned(ID, Some("0.2.0"));
+    static THIRD: plugin::Facts = versioned(ID, Some("0.3.0"));
+    let dir = tempfile::tempdir().expect("a state dir");
+    let config = config_on(dir.path(), None, &[], Egress::new());
+    let vendors = Vendors::default();
+    let hub = Hub::boot(&config, tokio::runtime::Handle::current(), &vendors);
+    let swap = |make| {
+        assert_eq!(vendors.swap(&[ID], vec![make]), Ok(()));
+        hub.clone()
+    };
+    assert_eq!(closes(swap, &FIRST, 10.0).await, (vec![d(10.0)], 1));
+    assert_eq!(closes(swap, &FIRST, 1.0).await, (vec![d(10.0)], 0));
+    assert_eq!(closes(swap, &SECOND, 1.0).await, (vec![d(1.0)], 1));
+    assert_eq!(closes(swap, &SECOND, 2.0).await, (vec![d(1.0)], 0));
+    assert_eq!(vendors.swap(&[ID], Vec::new()), Ok(()));
+    let boot = |make| {
+        let mut vendors = Vendors::default();
+        vendors
+            .add(vec![make], Vec::new(), Vec::new())
+            .expect("a fresh id");
+        Hub::boot(&config, tokio::runtime::Handle::current(), &vendors)
+    };
+    assert_eq!(closes(boot, &THIRD, 3.0).await, (vec![d(3.0)], 1));
+}
+
+/// A source of no stated version, one that ships with Taji, keeps its held
+/// bars whatever is seated.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_that_ships_with_taji_keeps_its_held_bars() {
+    const ID: &str = "toy-kept";
+    static FIRST: plugin::Facts = versioned(ID, None);
+    static SECOND: plugin::Facts = versioned(ID, None);
+    let dir = tempfile::tempdir().expect("a state dir");
+    let config = config_on(dir.path(), None, &[], Egress::new());
+    let vendors = Vendors::default();
+    let hub = Hub::boot(&config, tokio::runtime::Handle::current(), &vendors);
+    let swap = |make| {
+        assert_eq!(vendors.swap(&[ID], vec![make]), Ok(()));
+        hub.clone()
+    };
+    assert_eq!(closes(swap, &FIRST, 10.0).await, (vec![d(10.0)], 1));
+    assert_eq!(closes(swap, &SECOND, 1.0).await, (vec![d(10.0)], 0));
+}
+
 /// A live 15 s future folds off a 1 s wire: a source preferred over another that streams 1m
 /// bars alone is passed over for the one that streams the 1 s base.
 #[tokio::test(start_paused = true)]

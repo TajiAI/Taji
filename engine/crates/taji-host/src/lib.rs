@@ -1359,8 +1359,9 @@ pub fn load(
             "its taji-plugin.toml has no [process] table: under TAJI_PLUGINS a plugin runs as a process".into(),
         ));
     };
+    let version = (kind != Kind::Bundled).then_some(manifest.version.as_str());
     let sources: Vec<_> = match (manifest.sources.iter())
-        .map(|decl| source::facts(&manifest, decl))
+        .map(|decl| source::facts(&manifest, decl, version))
         .collect()
     {
         Ok(sources) => sources,
@@ -2225,6 +2226,22 @@ mod tests {
         };
         assert_eq!(version(Kind::Written { version: 3 }), "3");
         assert_eq!(version(Kind::Installed), "2.1.0");
+    }
+
+    /// The version the hub rereads a source's rows at is its package's, a
+    /// written one's the kernel's; one shipped with this build states none.
+    #[test]
+    fn a_sources_facts_state_its_plugins_version_unless_it_is_bundled() {
+        let (code, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for (kind, version) in [
+            (Kind::Dev, Some("2.1.0")),
+            (Kind::Installed, Some("2.1.0")),
+            (Kind::Written { version: 3 }, Some("3")),
+            (Kind::Bundled, None),
+        ] {
+            let hosted = loaded(code.path(), state.path(), kind);
+            assert_eq!(hosted.sources[0].0.version, version, "{kind:?}");
+        }
     }
 
     /// A keyed source declaring `net` in `net.hosts` and `signed` in

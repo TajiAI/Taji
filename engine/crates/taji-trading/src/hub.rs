@@ -3263,19 +3263,44 @@ impl Hub {
         held.hubs.retain(|hub| hub.strong_count() > 0);
         held.hubs.push(Arc::downgrade(&hub));
         drop(held);
+        for source in hub.sources() {
+            hub.reread(source.facts());
+        }
         hub.probe_seated(|_| true, &seating);
         drop(seating);
         hub
     }
 
-    /// `source` registered on this running hub, behind a gate of its own,
-    /// then checked locked and probed as boot does ([`Hub::probe_seated`]),
-    /// its facts admitted and any old source of its id unseated already
-    /// ([`Vendors::swap`]).
+    /// What the store holds of `facts`' source that a `history` read can ask
+    /// it for again, dumped where it is seated at another version of its plugin
+    /// ([`Store::reread`]): not its chain snapshots, nor what its plugin records.
+    fn reread(&self, facts: &plugin::Facts) {
+        let Some(version) = facts.version else { return };
+        let products: Vec<&str> = (facts.reads.iter())
+            .filter(|(_, product, span)| {
+                *span == products::Span::History
+                    && *product != DataProduct::Chains
+                    && product.own().is_none()
+            })
+            .map(|(_, product, _)| product.wire())
+            .collect();
+        if let Err(why) = self.store.reread(facts.id, version, &products) {
+            log::warn!(
+                "hub: {} keeps rows read at another version of its plugin until it is next seated: {why}",
+                facts.id
+            );
+        }
+    }
+
+    /// `source` registered on this running hub, behind a gate of its own, its
+    /// rows of another version dropped ([`Hub::reread`]), then checked locked
+    /// and probed as boot does ([`Hub::probe_seated`]), its facts admitted and
+    /// any old source of its id unseated already ([`Vendors::swap`]).
     fn seat_source(&self, source: Arc<dyn plugin::Source>) {
         let facts = source.facts();
         let p = ProviderId::from_wire(facts.id).expect("a swap registers its sources' ids");
         let seating = lock(&self.seating);
+        self.reread(facts);
         (self.sources.write())
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(source);

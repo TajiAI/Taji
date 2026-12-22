@@ -4411,6 +4411,17 @@ mod tests {
 
     /// A pull of `series` over `piece` answered `rows` rows, as the serve's.
     fn answered_pull(store: &Store, series: &Series, piece: (i64, i64), rows: usize) {
+        costed_pull(store, series, piece, rows, Decimal::new(1, 2));
+    }
+
+    /// [`answered_pull`] at `cost_usd`.
+    fn costed_pull(
+        store: &Store,
+        series: &Series,
+        piece: (i64, i64),
+        rows: usize,
+        cost_usd: Decimal,
+    ) {
         let id = series_id(series);
         store
             .pull(&PullAsk {
@@ -4427,7 +4438,7 @@ mod tests {
                     "from": piece.0,
                     "to": piece.1,
                 }),
-                cost_usd: Decimal::new(1, 2),
+                cost_usd,
             })
             .expect("begun")
             .answered(rows);
@@ -5171,9 +5182,11 @@ mod tests {
         held_aapl(&store, piece);
         assert!(find_id(&store.root, &id).is_some());
         assert_eq!(aapl_rows(&store), 1);
+        assert_eq!(store.added(&id), [piece]);
         let spent = store.spend();
         store.dump(dataset).expect("dumped");
         assert!(find_id(&store.root, &id).is_none(), "no coverage");
+        assert_eq!(store.added(&id), [], "no span answered with rows");
         assert_eq!(aapl_rows(&store), 0, "no rows");
         assert_eq!(applied_errors(&store, &id), [Some(DUMPED.to_string())]);
         assert_eq!(
@@ -5191,6 +5204,49 @@ mod tests {
             "the new pull alone clean"
         );
         assert_eq!((store.spend(), logged(&store)), (spent * Decimal::TWO, 2));
+    }
+
+    /// A source seated at another version of its plugin loses the free rows held
+    /// of the products named, and keeps a paid answer; another provider's stand.
+    /// The first version seen drops none, and a dataset a fetch holds is dropped
+    /// at the next seat.
+    #[test]
+    fn a_new_version_of_a_source_drops_its_free_rows_and_keeps_a_paid_answer() {
+        let (_tmp, store) = store();
+        let piece = (JAN_2_2024, JAN_2_2024 + 2 * DAY);
+        let free = named("FREE");
+        let other = Series {
+            provider: taji_schwab::provider(),
+            ..free.clone()
+        };
+        let hold = |series: &Series, cost: Decimal| {
+            costed_pull(&store, series, piece, 1, cost);
+            extended(&store, series, &[bar(piece.0)], piece, piece.1);
+        };
+        hold(&free, Decimal::ZERO);
+        hold(&other, Decimal::ZERO);
+        hold(&named("PAID"), Decimal::new(1, 2));
+        let held = || {
+            [&free, &named("PAID"), &other]
+                .map(|series| find_id(&store.root, &series_id(series)).is_some())
+        };
+        let seat = |version: &str, products: &[&str]| {
+            store.reread(free.provider.wire(), version, products)
+        };
+        for _ in 0..2 {
+            assert_eq!(seat("0.1.0", &["bars"]), Ok(()));
+            assert_eq!(held(), [true; 3]);
+        }
+        let claim = store.fetching(&free).claim(&[piece]).expect("free");
+        assert!(seat("0.2.0", &["bars"]).is_err());
+        assert_eq!(held(), [true; 3]);
+        drop(claim);
+        assert_eq!(seat("0.2.0", &["bars"]), Ok(()));
+        assert_eq!(held(), [false, true, true]);
+        hold(&free, Decimal::ZERO);
+        assert_eq!(seat("0.2.0", &["bars"]), Ok(()));
+        assert_eq!(seat("0.3.0", &["earnings"]), Ok(()));
+        assert_eq!(held(), [true; 3]);
     }
 
     /// A claim or a `pending` pull on the dataset refuses its dump.

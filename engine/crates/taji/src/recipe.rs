@@ -2049,14 +2049,18 @@ pub(crate) mod tests {
 
     #[test]
     fn a_customs_name_is_one_path_segment_and_no_registered_indicators() {
-        for name in ["../../x", "sma", "con"] {
+        let shape = "name is [a-z][a-z0-9_]*, 64 at most, and no Windows device name";
+        for (name, why) in [
+            ("../../x", shape),
+            ("con", shape),
+            ("sma", "sma is a built-in indicator's name: choose another"),
+        ] {
             let mut recipe = desk();
             recipe["customs"] = json!([{"name": name, "source": MA_SRC}]);
+            let refused = refused(recipe);
             assert!(
-                refused(recipe).contains(&format!(
-                    "customs.{name}: name is [a-z][a-z0-9_], 64 at most, and no registered indicator's"
-                )),
-                "{name}"
+                refused.contains(&format!("customs.{name}: {why}")),
+                "{refused:?}"
             );
         }
     }
