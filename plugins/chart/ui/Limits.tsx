@@ -1,18 +1,17 @@
 // The legend's rate-limit chip: the provider answering the chart now and the usage of its tightest rate limit this
 // series spends (`draws` joined to `link/rate_limits`), a pin glyph while the pane is pinned. Pressed, its card: who
 // served the chart (its `segments` and `gaps` as a strip), each login it spends with every one of that login's scopes
-// (trading included), and the pane's source switch, Auto or one of the hub's candidates. The kernel counts; this draws.
+// (trading included), and who the chart's bars are from, the shared list (`SourceMark`). The kernel counts; this draws.
 import { Popover } from "@base-ui/react/popover";
 import { ArrowLeftRight, Briefcase, ChartCandlestick, ChartPie, ClipboardList, Clock, FileText, Landmark, Layers, ListTree, Lock, Newspaper, Pin, Tag, Wallet, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { sentence } from "@taji/kit/book/rows";
 import { named } from "@taji/kit/link/forms";
-import { useNode, type Candidate, type Draw, type Limit, type LimitsNode, type Login, type Segment } from "@taji/plugin";
-import { LIMITS, send } from "@taji/plugin/window";
+import { PaneSource, SourceMark, useNode, type Draw, type Limit, type LimitsNode, type Login, type Segment } from "@taji/plugin";
+import { LIMITS } from "@taji/plugin/window";
 import Float from "@taji/kit/ui/Float";
 import { PopoverTrigger } from "@taji/kit/ui/Pop";
-import { Dropdown } from "@taji/kit/ui/Select";
-import { setProvider } from "./acts";
+import { barsSource } from "./acts";
 
 const SCOPES: Record<string, string> = { history_10m: "History, 10 min" };
 const BASIS: Record<Limit["basis"], string> = {
@@ -22,7 +21,6 @@ const BASIS: Record<Limit["basis"], string> = {
   unbounded: "no known limit",
   failed_only: "counts refusals",
 };
-const AUTO = "auto";
 
 /** Used over quota, 0 to 1, a held scope full; null with no quota. */
 export function usage(limit: Limit): number | null {
@@ -296,51 +294,22 @@ function Scope({ limit, basis, now }: { limit: Limit; basis: string | null; now:
   );
 }
 
-/** The pane's source: Auto clears the pin; a candidate that cannot serve is disabled with the hub's reason. */
-function Switch({ chart, pin, providers }: { chart: string; pin: string | null; providers: Candidate[] }) {
-  const options = [
-    { value: AUTO, label: <span className="rl-opt">Auto</span> },
-    ...providers.map((one) => ({
-      value: one.provider,
-      disabled: !one.serves,
-      tip: one.serves ? undefined : sentence(one.reason ?? "not_served"),
-      label: (
-        <span className="rl-opt">
-          {named(one.provider)}
-          {!one.serves && <span className="rl-why">{sentence(one.reason ?? "not_served")}</span>}
-        </span>
-      ),
-    })),
-  ];
-  return (
-    <Dropdown
-      value={pin ?? AUTO}
-      options={options}
-      eid="pane.legend.limits.source"
-      listEid="pane.legend.limits.sources"
-      label="Source"
-      className="rl-pick"
-      face={pin ? named(pin) : "Auto"}
-      onValueChange={(value) => void send(setProvider(chart, value === AUTO ? null : value))}
-    />
-  );
-}
-
 type LimitsProps = {
   chart: string;
+  /** The pane's item, for the class its source list is of. */
+  item: string | null;
   /** The status's `provider`: who answers the chart now. */
   source: string | null;
   liveness: string | null;
   segments: Segment[];
   gaps: [number, number][];
   draws: Draw[];
-  providers: Candidate[];
   pin: string | null;
   /** The display zone, for the strip's stamps. */
   zone: string;
 };
 
-export default function Limits({ chart, source, liveness, segments, gaps, draws, providers, pin, zone }: LimitsProps) {
+export default function Limits({ chart, item, source, liveness, segments, gaps, draws, pin, zone }: LimitsProps) {
   const node = useNode<LimitsNode>(draws.length > 0 ? LIMITS : null).data;
   const logins = drawnLogins(draws, node);
   const ticking = logins.some((login) => login.limits.some((one) => one.held_until_utc !== null || one.clears_utc !== null));
@@ -349,7 +318,7 @@ export default function Limits({ chart, source, liveness, segments, gaps, draws,
   if (!source) return null;
   const chip = limit ? chipWords(limit, now) : null;
   const name = named(source);
-  // A source with no rate limit keeps its chip: the card holds the Source switch that unpins the chart.
+  // A source with no rate limit keeps its chip: the card holds the source list that unpins the chart.
   const title = chip ? `Rate limit · ${name}${pin ? ", pinned" : ""} · ${chip.words}${chip.basis ? ` · ${chip.basis}` : ""}` : `Source · ${name}${pin ? ", pinned" : ""}`;
   // The name starts with the words the chip shows, in their order.
   const label = `${[name, chip?.words, chip?.basis].filter(Boolean).join(" ")}, ${chip ? "rate limit" : "source"}${pin ? ", pinned" : ""}`;
@@ -396,9 +365,11 @@ export default function Limits({ chart, source, liveness, segments, gaps, draws,
                   </section>
                 );
               })}
-              <section className="rl-sec rl-switch">
+              <section className="rl-sec">
                 <div className="rl-head">Source</div>
-                <Switch chart={chart} pin={pin} providers={providers} />
+                <PaneSource value={barsSource(chart, pin)}>
+                  <SourceMark eid="pane.legend.limits.source" product="bars" item={item} by={[source]} />
+                </PaneSource>
               </section>
             </Popover.Popup>
           </Popover.Positioner>

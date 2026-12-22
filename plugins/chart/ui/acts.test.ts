@@ -102,12 +102,6 @@ test("a ray extends past its second click, on that click's side", () => {
   expect(flags(acts.addTrendline(CHART, b, a, STYLE, true))).toMatchObject({ extend_left: true, extend_right: false });
 });
 
-// The agent's `set_provider` is not yet a tool: the chip calls its route.
-test("the chip's switch pins and clears the pane's provider on chart/set_provider", () => {
-  expect(wire(acts.setProvider(CHART, "databento"))).toEqual({ path: `desk/${DESK}/chart/set_provider`, body: { pane_id: 1, provider: "databento" } });
-  expect(wire(acts.setProvider(`desk/${DESK}/chart/3`, null))).toEqual({ path: `desk/${DESK}/chart/set_provider`, body: { pane_id: 3, provider: null } });
-});
-
 test("a schedule's zone is named by its offset, in the display timezone", () => {
   const october = Date.UTC(2026, 9, 14, 12);
   expect(acts.zoneWord("America/New_York", october)).toBe("UTC-4");
@@ -224,14 +218,13 @@ async function sentOver(key: string, node: unknown, post: () => Post): Promise<u
 
 test("a view act shows on the pane before the kernel answers; a 200 keeps it and a refusal restores the field", async () => {
   const VIEW = `${CHART}/view`;
-  const view = { symbol: "equity:SPY", timeframe: "5m", instrument: { class: "equity" }, settings: { countdown: true, grid_v: false }, pin: null };
+  const view = { symbol: "equity:SPY", timeframe: "5m", instrument: { class: "equity" }, settings: { countdown: true, grid_v: false } };
   const field = (seen: unknown[], key: string) => seen.map((one) => (one as Record<string, unknown>)[key]);
   // The instrument is the kernel's to resolve: the old one stays until its frame.
   const symbol = await sentOver(VIEW, view, () => setSymbol(CHART, "equity:AAPL"));
   expect(field(symbol, "symbol")).toEqual(["equity:AAPL", "equity:AAPL", "equity:AAPL", "equity:SPY"]);
   expect(field(symbol, "instrument")).toEqual(Array(4).fill(view.instrument));
   expect(field(await sentOver(VIEW, view, () => acts.setTimeframe(CHART, "1h")), "timeframe")).toEqual(["1h", "1h", "1h", "5m"]);
-  expect(field(await sentOver(VIEW, view, () => acts.setProvider(CHART, "databento")), "pin")).toEqual(["databento", "databento", "databento", null]);
   const set = await sentOver(VIEW, view, () => setView(CHART, { style: "line", settings: { countdown: false } }));
   expect(field(set, "style")).toEqual(["line", "line", "line", undefined]);
   // Settings merge one level: a key the act leaves out keeps its value.

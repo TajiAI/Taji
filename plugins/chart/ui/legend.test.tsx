@@ -74,7 +74,6 @@ function legend(
         segments={[]}
         gaps={[]}
         draws={[]}
-        providers={[]}
         pin={null}
         rows={[{ ...(o.bar ?? { t: TICK - 300 }), o: 254.1, h: 254.6, l: 253.9, c: 254.38, v: 1000 }]}
         ha={null}
@@ -235,7 +234,7 @@ test("pre-market's card says when the session opens fully", () => {
 test("a source with no rate limit still shows its chip, so a pinned chart can be unpinned", () => {
   const html = renderToStaticMarkup(
     <QueryClientProvider client={new QueryClient()}>
-      <Limits chart="desk/d/chart/1" source="yahoo" liveness="delayed" segments={[]} gaps={[]} draws={[]} providers={[{ provider: "yahoo", serves: true, tier: "delayed", basis: "split" }]} pin="yahoo" zone="America/New_York" />
+      <Limits chart="desk/d/chart/1" item="equity:AAPL" source="yahoo" liveness="delayed" segments={[]} gaps={[]} draws={[]} pin="yahoo" zone="America/New_York" />
     </QueryClientProvider>,
   );
   expect(html).toContain('data-eid="pane.legend.limits.chip"');

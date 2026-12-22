@@ -75,7 +75,9 @@ function took(answer: { status: number; body: unknown }): boolean {
 /** Pins the pane to `provider`; null is Auto. */
 async function pinTo({ deskId, paneId }: PaneSource, provider: string | null): Promise<void> {
   const row = fieldPatch(`desk/${deskId}/layout`, "panes", (was) => (was as { paneId: number }[]).map((pane) => (pane.paneId === paneId ? { ...pane, provider: provider ?? undefined } : pane)));
-  took(await act(`desk/${deskId}/chart/${paneId}/set_provider`, { pane_id: paneId, provider }, [row]));
+  // A chart reads its pin off its view.
+  const view = fieldPatch(`desk/${deskId}/chart/${paneId}/view`, "pin", () => provider);
+  took(await act(`desk/${deskId}/chart/${paneId}/set_provider`, { pane_id: paneId, provider }, [row, view]));
 }
 
 /** Sets the order `product`'s unpinned reads try, in every class; empty is the kernel's own. */
