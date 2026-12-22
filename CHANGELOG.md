@@ -155,6 +155,7 @@ Versions 0.1 to 0.4 were private. What follows is every change since 0.4.0; in e
 - A live Robinhood Legend option chain opens any expiry you pick, near or far, and keeps the one already open; before, asking again closed it and another could restart the Legend window.
 - Changing a Robinhood Legend chart's interval no longer restarts the Legend window when the page is still drawing its charts.
 - The Robinhood Legend window no longer has Chrome pile up memory: the page's accessibility tree with every later change queued to it, copies of up to 200 MB of its responses, and the page before each reload.
+- Asking Robinhood Legend for a symbol whose name holds a word Taji never clicks, such as Best Buy (BBY), The Trade Desk (TTD) or the Russell 2000 future (/RTY), no longer restarts the Legend window.
 - A crypto pair's 1-second bars from Robinhood load; each read was refused.
 - A live quote whose feed ended comes back by itself, its last figure staying up marked until then: it was never asked again, so a future's quote stayed Disconnected after the Robinhood Legend window restarted.
 - A Robinhood order that ends `failed` shows as finished, and one whose row states no fill count no longer reads as 0 filled, which could reverse fills already booked.

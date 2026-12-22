@@ -23,7 +23,7 @@ use super::lists::NAMES;
 
 /// A watchlist widget's list chooser lists each list as a `menuitemradio`; the chain's strikes are `radio`s in a
 /// `radiogroup`, its IV toggle a `menuitemcheckbox`, an open expiry's row cells `gridcell`s; the asset insights widget
-/// is told by its `tab`s.
+/// is told by its `tab`s; the symbol search's popup is a `tooltip`.
 const ROLES: &[&str] = &[
     "button",
     "StaticText",
@@ -37,6 +37,7 @@ const ROLES: &[&str] = &[
     "textbox",
     "dialog",
     "alertdialog",
+    "tooltip",
 ];
 /// The roles of a list's or grid's rows and cells, whose buttons are never a widget's list chooser.
 const ROW_ROLES: &[&str] = &["row", "gridcell", "cell", "listitem"];
@@ -355,8 +356,7 @@ pub(crate) fn future_fronts(nodes: &[Node]) -> BTreeMap<String, String> {
 /// The containers of the symbol search's popup: the smallest subtree holding its one `Search symbols` textbox and one
 /// `All` button, so its class buttons are inside and a layout tab or list chooser of a class's name is not.
 fn search_scope(nodes: &[Node]) -> Option<&[String]> {
-    let mut fields = nodes.iter().filter(|n| named("textbox", SEARCH)(n));
-    let field = fields.next().filter(|_| fields.next().is_none())?;
+    let field = lone_field(nodes)?;
     let alls = |scope: &[String]| {
         (nodes.iter())
             .filter(|n| named("button", ALL)(n) && n.path.starts_with(scope))
@@ -367,6 +367,21 @@ fn search_scope(nodes: &[Node]) -> Option<&[String]> {
         .map(|len| &field.path[..len])
         .find(|scope| alls(scope) > 0)
         .filter(|scope| alls(scope) == 1)
+}
+
+/// The one `Search symbols` textbox.
+fn lone_field(nodes: &[Node]) -> Option<&Node> {
+    let mut fields = nodes.iter().filter(|n| named("textbox", SEARCH)(n));
+    fields.next().filter(|_| fields.next().is_none())
+}
+
+/// Whether `n` is in the symbol search's popup, the `tooltip` its textbox is in: its rows are beside the header
+/// [`search_scope`] finds (measured live 2026-12-22).
+fn in_popup(n: &Node, nodes: &[Node]) -> bool {
+    lone_field(nodes).is_some_and(|field| {
+        (nodes.iter())
+            .any(|t| t.role == "tooltip" && field.path.contains(&t.id) && n.path.contains(&t.id))
+    })
 }
 
 fn in_search(n: &Node, nodes: &[Node]) -> bool {
@@ -785,9 +800,16 @@ impl Page<'_> {
             one.is_some() && last.replace(one) == one
         };
         let ns = self.until(ROW, settled, Duration::from_secs(3)).await?;
-        (ns.into_iter())
+        let row = (ns.iter())
             .find(|n| row_of(searched)(n))
-            .ok_or(Miss::NotThere(ROW))
+            .ok_or(Miss::NotThere(ROW))?;
+        // Its company may hold a never word (`BBY Best Buy`); its symbol may not be one, nor may another menu's item
+        // that starts with the symbol (`AAPL Buy`) hold one.
+        let symbol = searched.to_ascii_lowercase();
+        if never(row) && (!in_popup(row, &ns) || NEVER.contains(&symbol.as_str())) {
+            return Err(Miss::Refused);
+        }
+        Ok(row.clone())
     }
 
     async fn call(&self, m: Method, params: Value) -> Result<Value, Miss> {
@@ -862,10 +884,14 @@ impl Page<'_> {
 
     /// Whether the node `hit`, or one between it and the top of `inside` ([`Page::subtree`]), is named by a never word.
     /// Never an ancestor's name: Legend wraps a chart in a `button` named by all its text, `Auto-send` included.
+    ///
+    /// `row` is a symbol's own row, whose name may hold a never word while it still reads as it did when matched; none
+    /// of its text may be one.
     async fn never_between(
         &self,
         hit: i64,
         inside: &HashMap<i64, Option<i64>>,
+        row: Option<&Node>,
     ) -> Result<bool, Miss> {
         let mut chain = HashSet::new();
         let mut at = Some(hit);
@@ -876,9 +902,20 @@ impl Page<'_> {
         let t = self
             .call(Method::AccessibilityGetFullAxTree, json!({}))
             .await?;
-        Ok((t["nodes"].as_array().into_iter().flatten())
-            .filter(|n| (n["backendDOMNodeId"].as_i64()).is_some_and(|b| chain.contains(&b)))
-            .any(|n| never_name(n["name"]["value"].as_str().unwrap_or_default())))
+        Ok((t["nodes"].as_array().into_iter().flatten()).any(|n| {
+            let Some(id) = n["backendDOMNodeId"].as_i64() else {
+                return false;
+            };
+            let name = n["name"]["value"].as_str().unwrap_or_default();
+            let role = &n["role"]["value"];
+            match row {
+                Some(r) if id == r.backend && *role == r.role && name == r.name => false,
+                Some(_) if role == "StaticText" || role == "InlineTextBox" => {
+                    inside.contains_key(&id) && NEVER.contains(&name.trim().to_lowercase().as_str())
+                }
+                _ => chain.contains(&id) && never_name(name),
+            }
+        }))
     }
 
     /// Whether `hit` is inside a node of the tree whose role is `tooltip`.
@@ -913,7 +950,13 @@ impl Page<'_> {
         if !allowed || never(n) {
             return Err(Miss::Refused);
         }
-        let at = self.aim(n).await?;
+        let at = self.aim(n, false).await?;
+        self.clicks(at, &[1]).await
+    }
+
+    /// Clicks `row`, a search's one row for its symbol ([`Page::lone_row`]).
+    async fn click_row(&self, row: &Node) -> Result<(), Miss> {
+        let at = self.aim(row, true).await?;
         self.clicks(at, &[1]).await
     }
 
@@ -929,7 +972,7 @@ impl Page<'_> {
         {
             return Err(Miss::Refused);
         }
-        let at = self.aim(n).await?;
+        let at = self.aim(n, false).await?;
         self.clicks(at, &[1, 2]).await
     }
 
@@ -1019,9 +1062,9 @@ impl Page<'_> {
     }
 
     /// The centre of `n`'s border quad once a hit test there lands inside it; a zoomed or scaled page is refused, and
-    /// a hit on or under a node a never word names. A hover tooltip over it is moved off once, by the mouse to the
-    /// viewport's bottom-right corner.
-    async fn aim(&self, n: &Node) -> Result<(f64, f64), Miss> {
+    /// a hit on or under a node a never word names, `row` as in [`Page::never_between`]. A hover tooltip over it is
+    /// moved off once, by the mouse to the viewport's bottom-right corner.
+    async fn aim(&self, n: &Node, row: bool) -> Result<(f64, f64), Miss> {
         let mut at = None;
         let mut moved = false;
         for i in 0..HIT_TRIES {
@@ -1032,7 +1075,8 @@ impl Page<'_> {
             let inside = self.subtree(n.backend).await?;
             let hit = self.node_at((x, y), &v).await?;
             if let Some(h) = hit.filter(|h| inside.contains_key(h)) {
-                if self.never_between(h, &inside).await? {
+                let row = row.then_some(n);
+                if self.never_between(h, &inside, row).await? {
                     return Err(Miss::Refused);
                 }
                 at = Some((x, y));
@@ -1567,7 +1611,7 @@ impl Page<'_> {
         self.press(button, &ns).await?;
         let row = self.searched_row(sym, &typed, visible).await?;
         // A search row for `sym` alone, which no closed name can list.
-        self.or_escape(self.click(&row, true)).await
+        self.or_escape(self.click_row(&row)).await
     }
 
     /// Types the futures search `word` into the unlinked chart `chart`'s symbol search: its symbol button, the
@@ -1618,7 +1662,7 @@ impl Page<'_> {
         self.press(button, &ns).await?;
         let row = self.searched_row(sym, &typed, visible).await?;
         // A search row for `sym` alone, which no closed name can list.
-        self.or_escape(self.click(&row, true)).await
+        self.or_escape(self.click_row(&row)).await
     }
 
     /// Switches the one option chain to `underlying`'s `expiry`, `None` for any open one else the nearest: unlinked
@@ -1644,7 +1688,7 @@ impl Page<'_> {
             self.press(button, &ns).await?;
             let row = self.searched_row(underlying, &typed, &visible).await?;
             // A search row for `underlying` alone, which no closed name can list.
-            self.or_escape(self.click(&row, true)).await?;
+            self.or_escape(self.click_row(&row)).await?;
             let on = |ns: &[Node]| chain_symbol(ns).is_some_and(|b| shows(&b.name, underlying));
             self.until(CHAIN_ON, on, Duration::from_secs(5)).await?;
             steered = true;
@@ -1770,7 +1814,7 @@ impl Page<'_> {
         }
         let row = self.searched_row(sym, &typed, visible).await?;
         // A search row for `sym` alone, which no closed name can list.
-        self.or_escape(self.click(&row, true)).await
+        self.or_escape(self.click_row(&row)).await
     }
 
     /// Removes `sym` from chart `chart`'s comparisons: its entry hovered, then its `Delete comparison` pressed; done
@@ -1828,7 +1872,7 @@ impl Page<'_> {
         self.press(&add, &ns).await?;
         let row = self.searched_row(root, &typed, visible).await?;
         // A search row for `root` alone, which no closed name can list.
-        self.or_escape(self.click(&row, true)).await?;
+        self.or_escape(self.click_row(&row)).await?;
         self.until(
             ROW_ADDED,
             |ns| future_row(ns, root).is_some(),
@@ -1849,7 +1893,7 @@ impl Page<'_> {
             .ok_or(Miss::NotThere(FUTURES_WIDGET))?
             .to_vec();
         let row = future_row(&ns, root).ok_or(Miss::NotThere(ROW))?.clone();
-        let (x, y) = self.aim(&row).await?;
+        let (x, y) = self.aim(&row, true).await?;
         self.call(
             Method::InputDispatchMouseEvent,
             json!({"type": "mouseMoved", "x": x, "y": y}),
@@ -1964,6 +2008,8 @@ pub(crate) mod tests {
     pub(crate) const INNER: i64 = 1000;
     /// A hover tooltip, and the node inside it a hit test answers when it covers a control.
     const TIP: i64 = 20;
+    /// The search popup's node in [`listing`].
+    const POPUP: i64 = 90;
     const TIP_INNER: i64 = 2000;
 
     pub(crate) fn node(role: &str, name: &str, backend: i64) -> Node {
@@ -2561,18 +2607,119 @@ pub(crate) mod tests {
         listing(row.then_some("AAPL Apple"))
     }
 
-    /// As [`search`], listing `row` once a character is typed.
+    /// As [`search`], listing `row` once a character is typed: in the popup, beside its header, as Legend draws it.
     fn listing(row: Option<&'static str>) -> Look {
         Look::of(move |sent| {
             let mut ns = chart(UNLINKED, "SPY");
             let pressed = sent.iter().any(|m| m["params"]["type"] == "mousePressed");
             let typed = sent.iter().any(|m| m["params"]["type"] == "keyDown");
             if pressed {
-                ns.push(search_box(40));
-                ns.extend(classes());
+                ns.extend(within(&["root"], vec![node("tooltip", "", POPUP)]));
+                let mut head = vec![search_box(40)];
+                head.extend(classes());
+                ns.extend(within(&["root", "90", "head"], head));
             }
             if let (true, Some(row)) = (typed, row) {
-                ns.push(node("menuitem", row, 41));
+                ns.extend(within(
+                    &["root", "90", "rows"],
+                    vec![node("menuitem", row, 41)],
+                ));
+            }
+            ns
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_search_row_whose_company_has_a_never_word_is_clicked() {
+        for (sym, row) in [
+            ("BBY", "BBY Best Buy"),
+            ("TTD", "TTD The Trade Desk"),
+            ("/RTY", "/RTY E-mini Russell 2000 Index"),
+        ] {
+            let mut look = listing(Some(row));
+            look.tree = listed_with(
+                look.tree,
+                node("StaticText", &row[row.find(' ').unwrap() + 1..], INNER),
+            );
+            let (cdp, log) = rig(look).await;
+            assert_eq!(page(&cdp).steer(0, sym, || true).await, Ok(()), "{row}");
+            assert!(row_clicked(&log), "{row}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_never_control_inside_a_search_row_is_not_clicked() {
+        for role in ["button", "link", "menuitem", "StaticText"] {
+            let mut look = listing(Some("AAPL Apple"));
+            look.tree = listed_with(look.tree, node(role, "Buy", INNER));
+            let (cdp, log) = rig(look).await;
+            let r = page(&cdp).steer(0, "AAPL", || true).await;
+            assert_eq!(r, Err(Miss::Refused), "{role}");
+            assert!(!row_clicked(&log), "{role}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_never_word_is_refused_outside_the_search_as_the_symbol_and_once_the_row_changes() {
+        let refused = async |sym: &str, look: Look| {
+            let (cdp, log) = rig(look).await;
+            let r = page(&cdp).steer(0, sym, || true).await;
+            assert_eq!(r, Err(Miss::Refused), "{sym}");
+            assert!(!row_clicked(&log), "{sym}");
+        };
+        // Another menu's item, open beside the search.
+        let mut look = listing(Some("AAPL Buy"));
+        let tree = look.tree;
+        look.tree = Box::new(move |sent| {
+            let mut ns = tree(sent);
+            if let Some(n) = ns.iter_mut().find(|n| n.backend == 41) {
+                n.path = vec!["root".into(), "menu".into()];
+            }
+            ns
+        });
+        refused("AAPL", look).await;
+        refused("BUY", listing(Some("BUY Example"))).await;
+        // The row's node reads as an order control by the time it is aimed at.
+        let mut look = listing(Some("AAPL Apple"));
+        let tree = look.tree;
+        look.tree = Box::new(move |sent| {
+            let mut ns = tree(sent);
+            if aimed_at_row(sent) {
+                ns.retain(|n| n.backend != 41);
+                ns.extend(within(
+                    &["root", "90", "rows"],
+                    vec![node("menuitem", "Sell AAPL", 41)],
+                ));
+            }
+            ns
+        });
+        refused("AAPL", look).await;
+    }
+
+    /// Whether the search's row was the last control aimed at, and pressed.
+    fn row_clicked(log: &Log) -> bool {
+        let sent: Vec<Value> = (log.lock().unwrap().iter())
+            .map(|(_, m)| m.clone())
+            .collect();
+        aimed_at_row(&sent)
+            && (sent.iter().rev())
+                .take_while(|m| m["method"] != "DOM.getBoxModel")
+                .any(|m| m["params"]["type"] == "mousePressed")
+    }
+
+    /// Whether the last control aimed at is the search's row (41).
+    fn aimed_at_row(sent: &[Value]) -> bool {
+        (sent.iter().rev())
+            .find(|m| m["method"] == "DOM.getBoxModel")
+            .is_some_and(|m| m["params"]["backendNodeId"] == 41)
+    }
+
+    /// `tree`, with `n` inside the search's row while that is aimed at.
+    fn listed_with(tree: Box<Tree>, n: Node) -> Box<Tree> {
+        Box::new(move |sent| {
+            let mut ns = tree(sent);
+            if aimed_at_row(sent) {
+                ns.push(n.clone());
             }
             ns
         })
@@ -4504,11 +4651,11 @@ pub(crate) mod tests {
                 ],
             ));
             if !pressed.contains(&73) {
-                let mut row = vec![node("gridcell", "/MNQ Micro E-mini Nasdaq-100", 70)];
+                let mut row = vec![node("gridcell", "/RTY E-mini Russell 2000 Index", 70)];
                 if sent.iter().any(|m| m["params"]["type"] == "mouseMoved") {
                     row.push(node("button", "More row actions", 71));
                 }
-                ns.extend(within(&["root", "wf", "rows", "mnq"], row));
+                ns.extend(within(&["root", "wf", "rows", "rty"], row));
                 ns.extend(within(
                     &["root", "wf", "rows", "mes"],
                     vec![node("gridcell", "/MES Micro E-mini S&P 500", 72)],
@@ -4520,7 +4667,7 @@ pub(crate) mod tests {
             ns
         });
         let (cdp, log) = rig(look).await;
-        page(&cdp).remove_row("/MNQ").await.unwrap();
+        page(&cdp).remove_row("/RTY").await.unwrap();
         assert_eq!(
             boxed(&log),
             [70, 71, 73],
