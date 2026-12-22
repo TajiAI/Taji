@@ -956,6 +956,94 @@ fn what_schwab_does_not_take_is_refused_before_any_http() {
     assert!(refused(opening).contains("all_shares"));
 }
 
+/// A bracket, an OTO and an OCO write no constraint word, so each word a plain
+/// order sends is refused on one, by name; a constraint with none set is not.
+#[test]
+fn a_group_with_a_constraint_is_refused() {
+    use taji_plugin::vendor::brokerage::intent::{LinkBasis, LinkUnit, PriceLink, TaxLot};
+    let asked = |set: fn(&mut Constraints)| {
+        let mut c = Constraints::default();
+        set(&mut c);
+        c
+    };
+    let words = [
+        asked(|c| c.all_or_none = true),
+        asked(|c| c.do_not_reduce = true),
+        asked(|c| c.trigger = Some(Trigger::Last)),
+        asked(|c| c.route = Some("NASDAQ".into())),
+        asked(|c| c.activate_at = Some("2027-06-18T14:00:00Z".parse().unwrap())),
+        asked(|c| c.tax_lot = Some(TaxLot::Fifo)),
+        asked(|c| c.activation_price = Some(d("10"))),
+        asked(|c| c.stop_link = Some(LinkBasis::Last)),
+        asked(|c| {
+            c.limit_link = Some(PriceLink {
+                basis: LinkBasis::Last,
+                unit: LinkUnit::Value,
+            });
+        }),
+        asked(|c| c.all_shares = true),
+    ];
+    for word in SENT {
+        assert!(
+            words.iter().any(|c| c.words() == [word]),
+            "{word:?} untried"
+        );
+    }
+    let option = contract(
+        "50",
+        OptionRight::Call,
+        Side::Buy,
+        PositionIntentEffect::Open,
+    )
+    .instrument;
+    let stock = Instrument::Equity {
+        symbol: "XYZ".into(),
+    };
+    for instrument in [stock, option] {
+        for (shape, entry, take) in [
+            ("bracket", Some(Exec::Limit(d("14.97"))), Some(d("15.27"))),
+            ("oto", Some(Exec::Limit(d("14.97"))), None),
+            ("oco", None, Some(d("15.27"))),
+        ] {
+            let group = |constraints| OrderKind::Order {
+                instrument: instrument.clone(),
+                side: if entry.is_some() {
+                    Side::Buy
+                } else {
+                    Side::Sell
+                },
+                qty: Decimal::ONE,
+                entry: entry.clone(),
+                exits: vec![Tranche { take, ..pair() }],
+                tif: Tif::Day,
+                session: EquitySession::Regular,
+                notional: None,
+                effect: Some(if entry.is_some() {
+                    PositionIntentEffect::Open
+                } else {
+                    PositionIntentEffect::Close
+                }),
+                constraints,
+                chase: None,
+            };
+            assert_eq!(
+                body(group(Some(Constraints::default()))),
+                body(group(None)),
+                "{shape}"
+            );
+            for c in &words {
+                let word = c.words()[0].wire();
+                match order_body(&intent(group(Some(c.clone())))) {
+                    Err(BrokerageError::Unsupported(why)) => {
+                        assert!(why.contains(word), "{shape} {word}: {why}");
+                    }
+                    other => panic!("{shape} with {word}: {other:?}"),
+                }
+            }
+        }
+    }
+}
+
 /// The plain market exit every class has (a supervised level reached, a
 /// ticket's flatten): an equity and an option each go as Schwab's MARKET,
 /// the option closing.
