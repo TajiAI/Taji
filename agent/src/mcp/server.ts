@@ -251,15 +251,9 @@ export function createTajiServer(opts: Options): Server {
   // A fixed list: a plugin's routes reach the agent through `describe` and `call`, never as tools.
   server.setRequestHandler("tools/list", async () => ({
     tools: [
-      ...catalog.list().map(({ name, description, inputSchema, annotations }) => ({
-        name,
-        description,
-        inputSchema: inputSchema as { type: "object" },
-        annotations,
-        ...(opts.loaded ? { _meta: { "anthropic/alwaysLoad": true } } : {}),
-      })),
+      ...catalog.list().map(({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema: inputSchema as { type: "object" }, annotations })),
       ...(opts.picker ? [LINK_CHOOSE] : []),
-    ],
+    ].map((tool) => (opts.loaded ? { ...tool, _meta: { "anthropic/alwaysLoad": true } } : tool)),
   }));
 
   server.setRequestHandler("tools/call", async (request, ctx) => {

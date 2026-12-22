@@ -1697,7 +1697,7 @@ test("the bridge's instructions name the active desk and send setup to link_choo
 test("the tools ask to be loaded from the start in a chat inside Taji, and nowhere else", async () => {
   for (const loaded of [true, false]) {
     const [near, far] = InMemoryTransport.createLinkedPair();
-    serveTaji({ port: Number(fake.port), token, loaded }, far);
+    serveTaji({ port: Number(fake.port), token, loaded, picker: true }, far);
     const agent = new Client({ name: "agent", version: "0" }, MODERN);
     await agent.connect(near);
     try {

@@ -14,10 +14,10 @@ call {route: "verb/desk/<id>/layout/add_pane", body: {kind: "taji.view", provisi
 - Layout: `stack {dir?, children}` (`dir` `row` or `column`), `grid {columns?, children}`, `card {title?, children, action?}`, `section {title, children}`. Side by side is a `grid` with a `card` each, titled with the name a trader says (`NVDA`).
 - Figures: `stat {label, value, format?, delta?, delta_format?, action?}` (a price's `delta` is its day's change, so give that no figure of its own), `tick {value, format?, action?}`, `levels {price, levels: [{label, tone, value}]}` (`tone` `up`, `down`, `accent`, `blue` or `muted`).
 - Rows: `table {source, columns: [{column, label?, format?}], sort?}`, `paths {source, columns: [{column, label?, format?}]}` (a line a column), `histogram {source, column}`, `profile {source, columns: ["<name>"], marks?, line?}`, `repeat {source, template}` (a node a row, whose `value` is `{column}`).
-- Options: `payoff {source}`, `smile {source}`, `surface {source}`.
+- Options, each `{source}`: `payoff` draws `options/payoff` alone, its `symbols` one `spread:buy:1:<OCC>,sell:1:<OCC>` of 1 to 4 legs; `smile` and `surface` draw `options/surface`, its `symbols` the underlying. Read either yourself at `read/<product>`, not `get/`.
 - Controls: `slider`, `number_input`, `segmented` and `switch`, each `{param, label?}`, set a `params` entry, which a word spells `$<name>`: `read/catalog/pane/taji.view`'s `schema` has `params`, `marks` and `line`.
 
-A `value` is `{product, words, column}`, the latest row's column; a `source` is `{product, words}`, every row. `words` are strings. `format` is `price`, `percent` (`7.14` is 7.14%), `fraction` (`0.0714` is 7.14%), `ratio`, `int`, `date`, `time`, `dollars` or `text`. An `action` is `{type: "set_symbol", symbol: "equity:SPY"}`, which moves the chart, `ask_draft {text}` or `stage_draft {symbol, side, qty?, price?}`, which the user sends.
+A `value` is `{product, words, column}`, the latest row's column; a `source` is `{product, words}`, every row. `words` are strings. `format` is `price`, `percent` (`7.14` is 7.14%), `fraction` (`0.0714` is 7.14%), `ratio`, `int`, `date`, `time`, `dollars` or `text`. An `action` is `{type: "set_symbol", symbol: "equity:SPY"}`, which moves the chart, `set_param {param, value}`, `ask_draft {text}` or `stage_draft {symbol, side, qty?, price?}`, which the user sends.
 
 A symbol is an item: `equity:AAPL`, `index:$SPX`, `future:ESZ26`, `crypto:BTC/USD`, `option:<OCC>`.
 

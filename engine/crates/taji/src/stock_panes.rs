@@ -1602,13 +1602,27 @@ mod tests {
         assert_eq!(body["kind"], VIEW);
         assert!(check(VIEW, &body["props"]).is_ok(), "{body}");
         let schema = serde_json::to_value(schemars::schema_for!(ViewProps)).unwrap();
-        let nodes = schema["$defs"]["ViewNode"]["oneOf"].as_array().unwrap();
-        for node in nodes {
-            let name = node["properties"]["type"]["const"].as_str().unwrap();
+        let named = |def: &str| -> Vec<String> {
+            (schema["$defs"][def]["oneOf"].as_array().unwrap().iter())
+                .map(|one| {
+                    one["properties"]["type"]["const"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect()
+        };
+        for name in named("ViewNode") {
             assert!(
                 guide.contains(&format!("`{name}")),
                 "{name} is not in {path}"
             );
+        }
+        // A node that draws one route alone is refused any other, so the guide says which.
+        for name in (named("ViewAction").into_iter())
+            .chain(["options/payoff", "options/surface"].map(str::to_owned))
+        {
+            assert!(guide.contains(&name), "{name} is not in {path}");
         }
     }
 
