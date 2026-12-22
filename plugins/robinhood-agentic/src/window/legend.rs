@@ -132,6 +132,12 @@ const MENU_TRIES: usize = 3;
 const HIT_TRIES: usize = 20;
 const HIT_GAP: Duration = Duration::from_millis(150);
 const REREAD: Duration = Duration::from_millis(300);
+/// The turns of the wheel an expiry is looked for in: SPY's 32 take six at most (read live 2026-12-22).
+const SCROLLS: usize = 12;
+/// How long a page has to draw its charts.
+const DRAWN: Duration = Duration::from_secs(20);
+/// Pixels past any chain's expiry list.
+const LIST_END: f64 = 100_000.0;
 /// The deepest a control's ancestors are walked.
 const DEPTH: usize = 256;
 
@@ -179,6 +185,21 @@ pub(crate) enum Key {
 pub(crate) struct Page<'a> {
     pub cdp: &'a Cdp,
     pub session: &'a str,
+}
+
+/// `all`, a tree Chrome lists level by level, each node followed by what is under it, as the page reads.
+fn in_tree_order(all: &[Value]) -> Vec<&Value> {
+    let mut under: HashMap<Option<&str>, Vec<&Value>> = HashMap::new();
+    for n in all.iter().rev() {
+        under.entry(n["parentId"].as_str()).or_default().push(n);
+    }
+    let mut next = under.remove(&None).unwrap_or_default();
+    let mut order = Vec::with_capacity(all.len());
+    while let Some(n) = next.pop() {
+        order.push(n);
+        next.extend(under.remove(&n["nodeId"].as_str()).unwrap_or_default());
+    }
+    order
 }
 
 pub(crate) fn is_dialog(n: &Node) -> bool {
@@ -434,14 +455,14 @@ fn open_expiry(nodes: &[Node]) -> Option<&Node> {
         .map(|w| w[0])
 }
 
-/// The chain's accordion for `date`, `None` for its first, the nearest.
-fn expiry_button(nodes: &[Node], date: Option<NaiveDate>) -> Option<&Node> {
-    let scope = chain_scope(nodes)?;
-    (nodes.iter()).find(|n| {
-        n.role == "button"
-            && n.path.starts_with(scope)
-            && date.map_or_else(|| expiry(&n.name), |date| expiry_on(&n.name, date))
-    })
+/// The chain's expiry accordions the page draws, in tree order.
+fn expiries(nodes: &[Node]) -> Vec<&Node> {
+    let Some(scope) = chain_scope(nodes) else {
+        return Vec::new();
+    };
+    (nodes.iter())
+        .filter(|n| n.role == "button" && n.path.starts_with(scope) && expiry(&n.name))
+        .collect()
 }
 
 /// The one link button inside `scope`.
@@ -773,7 +794,8 @@ impl Page<'_> {
         Ok(self.cdp.call(m, params, Some(self.session)).await?)
     }
 
-    /// The tree's controls: nodes with a DOM node and one of the roles steering reads, each with its ancestors.
+    /// The tree's controls: nodes with a DOM node and one of the roles steering reads, each with its ancestors, in tree
+    /// order ([`in_tree_order`]).
     pub(crate) async fn nodes(&self) -> Result<Vec<Node>, Miss> {
         let t = self
             .call(Method::AccessibilityGetFullAxTree, json!({}))
@@ -796,8 +818,7 @@ impl Page<'_> {
             up.reverse();
             up
         };
-        Ok(all
-            .iter()
+        Ok((in_tree_order(all).into_iter())
             .filter(|n| n["ignored"] != true)
             .filter_map(|n| {
                 let role = n["role"]["value"].as_str().filter(|r| ROLES.contains(r))?;
@@ -913,8 +934,9 @@ impl Page<'_> {
     }
 
     /// The centre of `n`'s border quad (without a hit test, for hovering a `StaticText` `#text` node whose
-    /// `DOM.getNodeForLocation` returns its enclosing element); a zoomed or scaled page is refused.
-    async fn box_center(&self, n: &Node) -> Result<(f64, f64), Miss> {
+    /// `DOM.getNodeForLocation` returns its enclosing element) and the page's visual viewport; a zoomed or scaled page
+    /// is refused.
+    async fn box_center(&self, n: &Node) -> Result<((f64, f64), Value), Miss> {
         let model = match self
             .call(Method::DomGetBoxModel, json!({"backendNodeId": n.backend}))
             .await
@@ -922,6 +944,7 @@ impl Page<'_> {
             Ok(model) => model,
             // A control with no layout box (detached or collapsed) is a click miss, never window drift.
             Err(Miss::Cdp(CdpError::Protocol { code: -32000, .. })) => {
+                log::debug!("robinhood: the {} {} has no box", n.role, n.name);
                 return Err(Miss::NotThere(NO_BOX));
             }
             Err(e) => return Err(e),
@@ -935,12 +958,64 @@ impl Page<'_> {
         if q.len() != 8 {
             return Err(Miss::NotThere(NO_BOX));
         }
-        let m = self.call(Method::PageGetLayoutMetrics, json!({})).await?;
-        let v = &m["cssVisualViewport"];
+        let mut m = self.call(Method::PageGetLayoutMetrics, json!({})).await?;
+        let v = m["cssVisualViewport"].take();
         if v["scale"].as_f64() != Some(1.0) || v["zoom"].as_f64().is_some_and(|z| z != 1.0) {
             return Err(Miss::Zoomed);
         }
-        Ok(((q[0] + q[2]) / 2.0, (q[1] + q[3] + q[5] + q[7]) / 4.0))
+        Ok((((q[0] + q[2]) / 2.0, (q[1] + q[3] + q[5] + q[7]) / 4.0), v))
+    }
+
+    /// The DOM node at `(x, y)` of the visual viewport `v`.
+    async fn node_at(&self, (x, y): (f64, f64), v: &Value) -> Result<Option<i64>, Miss> {
+        let hit = self
+            .call(
+                Method::DomGetNodeForLocation,
+                json!({
+                    "x": (x + v["pageX"].as_f64().unwrap_or(0.0)).round() as i64,
+                    "y": (y + v["pageY"].as_f64().unwrap_or(0.0)).round() as i64,
+                    "includeUserAgentShadowDOM": false,
+                    "ignorePointerEventsNone": false,
+                }),
+            )
+            .await
+            .map_err(|e| match e {
+                // No node at the point (covered, scrolled off) is a click miss, never window drift.
+                Miss::Cdp(CdpError::Protocol { code: -32000, .. }) => {
+                    Miss::NotThere("a hit target for the control")
+                }
+                e => e,
+            })?;
+        Ok(hit["backendNodeId"].as_i64())
+    }
+
+    /// The centre of the first of `rows` a click would land on.
+    async fn first_reached(&self, rows: &[&Node]) -> Result<(f64, f64), Miss> {
+        for n in rows {
+            let hit = async {
+                let (at, v) = self.box_center(n).await?;
+                Ok((at, self.node_at(at, &v).await?))
+            };
+            match hit.await {
+                Ok((at, Some(hit))) if self.subtree(n.backend).await?.contains_key(&hit) => {
+                    return Ok(at);
+                }
+                Ok(_) | Err(Miss::NotThere(_)) => {}
+                Err(m) => return Err(m),
+            }
+        }
+        Err(Miss::NotThere(EXPIRY))
+    }
+
+    /// The mouse wheel turned `by` pixels at `at`, then the time the page takes to draw what came into view.
+    async fn wheel(&self, (x, y): (f64, f64), by: f64) -> Result<(), Miss> {
+        self.call(
+            Method::InputDispatchMouseEvent,
+            json!({"type": "mouseWheel", "x": x, "y": y, "deltaX": 0, "deltaY": by}),
+        )
+        .await?;
+        sleep(REREAD).await;
+        Ok(())
     }
 
     /// The centre of `n`'s border quad once a hit test there lands inside it; a zoomed or scaled page is refused, and
@@ -953,54 +1028,9 @@ impl Page<'_> {
             if i > 0 {
                 sleep(HIT_GAP).await;
             }
-            let model = match self
-                .call(Method::DomGetBoxModel, json!({"backendNodeId": n.backend}))
-                .await
-            {
-                Ok(model) => model,
-                // A control with no layout box (detached or collapsed) is a click miss, never window drift.
-                Err(Miss::Cdp(CdpError::Protocol { code: -32000, .. })) => {
-                    log::debug!("robinhood: the {} {} has no box", n.role, n.name);
-                    return Err(Miss::NotThere(NO_BOX));
-                }
-                Err(e) => return Err(e),
-            };
-            let q: Vec<f64> = model["model"]["border"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_f64)
-                .collect();
-            if q.len() != 8 {
-                return Err(Miss::NotThere(NO_BOX));
-            }
-            let m = self.call(Method::PageGetLayoutMetrics, json!({})).await?;
-            let v = &m["cssVisualViewport"];
-            if v["scale"].as_f64() != Some(1.0) || v["zoom"].as_f64().is_some_and(|z| z != 1.0) {
-                return Err(Miss::Zoomed);
-            }
+            let ((x, y), v) = self.box_center(n).await?;
             let inside = self.subtree(n.backend).await?;
-            let x = (q[0] + q[2]) / 2.0;
-            let y = (q[1] + q[3] + q[5] + q[7]) / 4.0;
-            let hit = self
-                .call(
-                    Method::DomGetNodeForLocation,
-                    json!({
-                        "x": (x + v["pageX"].as_f64().unwrap_or(0.0)).round() as i64,
-                        "y": (y + v["pageY"].as_f64().unwrap_or(0.0)).round() as i64,
-                        "includeUserAgentShadowDOM": false,
-                        "ignorePointerEventsNone": false,
-                    }),
-                )
-                .await
-                .map_err(|e| match e {
-                    // No node at the point (covered, scrolled off) is a click miss, never window drift.
-                    Miss::Cdp(CdpError::Protocol { code: -32000, .. }) => {
-                        Miss::NotThere("a hit target for the control")
-                    }
-                    e => e,
-                })?;
-            let hit = hit["backendNodeId"].as_i64();
+            let hit = self.node_at((x, y), &v).await?;
             if let Some(h) = hit.filter(|h| inside.contains_key(h)) {
                 if self.never_between(h, &inside).await? {
                     return Err(Miss::Refused);
@@ -1230,18 +1260,16 @@ impl Page<'_> {
         self.until(
             "a chart or Add chart",
             |ns| !symbol_buttons(ns).is_empty() || ns.iter().any(&add),
-            Duration::from_secs(20),
+            DRAWN,
         )
         .await
     }
 
-    /// The tree once each of Taji's charts is unlinked: a new chart can come up in a link colour (an
-    /// added one joins `Green`).
-    pub(crate) async fn unlinked(&self) -> Result<Vec<Node>, Miss> {
-        let mut ns = self.nodes().await?;
-        if symbol_buttons(&ns).is_empty() {
-            return Err(Miss::NotThere(A_CHART));
-        }
+    /// The tree once Taji's chart `chart` is drawn and each chart there is unlinked: a reload draws none for a moment
+    /// while its candles already stream, and a new chart can come up in a link colour (an added one joins `Green`).
+    pub(crate) async fn unlinked(&self, chart: usize) -> Result<Vec<Node>, Miss> {
+        let drawn = |ns: &[Node]| symbol_button(ns, chart).is_ok();
+        let mut ns = self.until(A_CHART, drawn, DRAWN).await?;
         for chart in 0..symbol_buttons(&ns).len() {
             let link = |ns: &[Node]| chart_link(ns, chart).cloned();
             ns = self.unlink(ns, &link, A_CHART, "an unlinked chart").await?;
@@ -1533,7 +1561,7 @@ impl Page<'_> {
         visible: impl Fn() -> bool,
     ) -> Result<(), Miss> {
         let typed = typed(sym)?;
-        let ns = self.unlinked().await?;
+        let ns = self.unlinked(chart).await?;
         check(&ns, chart)?;
         let (_, button) = symbol_button(&ns, chart)?;
         self.press(button, &ns).await?;
@@ -1595,8 +1623,7 @@ impl Page<'_> {
 
     /// Switches the one option chain to `underlying`'s `expiry`, `None` for any open one else the nearest: unlinked
     /// first; unless its own symbol button shows `underlying`, that button, its search and `underlying`'s row, done
-    /// once the button reads it; then the open expiry closed unless it is `expiry`'s, as an open one hides the others,
-    /// and `expiry`'s opened once `visible()` holds. Returns `true` when it changed the symbol or expiry and
+    /// once the button reads it; then [`Page::open_only`] `expiry`, once `visible()` holds. Returns `true` when it changed the symbol or expiry and
     /// `false` when the widget already showed both. Otherwise Escape after a search and a miss. The caller confirms
     /// the switch through the tap.
     pub(crate) async fn steer_chain(
@@ -1607,7 +1634,7 @@ impl Page<'_> {
     ) -> Result<bool, Miss> {
         let typed = typed(underlying)?;
         let ns = self.nodes().await?;
-        let mut ns = self.chain_unlinked(ns).await?;
+        let ns = self.chain_unlinked(ns).await?;
         if ns.iter().any(is_dialog) {
             return Err(Miss::Dialog);
         }
@@ -1619,23 +1646,67 @@ impl Page<'_> {
             // A search row for `underlying` alone, which no closed name can list.
             self.or_escape(self.click(&row, true)).await?;
             let on = |ns: &[Node]| chain_symbol(ns).is_some_and(|b| shows(&b.name, underlying));
-            ns = self.until(CHAIN_ON, on, Duration::from_secs(5)).await?;
+            self.until(CHAIN_ON, on, Duration::from_secs(5)).await?;
             steered = true;
         }
-        if let Some(open) = open_expiry(&ns) {
-            if expiry.is_none_or(|e| expiry_on(&open.name, e)) {
-                return Ok(steered);
+        Ok(self.open_only(expiry, visible).await? || steered)
+    }
+
+    /// Leaves `date`'s expiry open in the chain, `None` for any open one else the nearest, each other open one drawn
+    /// closed first; whether it pressed one. Legend draws only the rows near its view, some of them under the columns'
+    /// heads or past the widget's edge: the wheel, over a row a click reaches, brings the one to press there, looked
+    /// for from the top down where it is not drawn.
+    async fn open_only(
+        &self,
+        date: Option<NaiveDate>,
+        visible: impl Fn() -> bool,
+    ) -> Result<bool, Miss> {
+        let (mut from_top, mut pressed) = (false, false);
+        for _ in 0..SCROLLS {
+            let drawn = |ns: &[Node]| !expiries(ns).is_empty();
+            let ns = (self.until(EXPIRY, drawn, Duration::from_secs(3))).await?;
+            let (rows, open) = (expiries(&ns), open_expiry(&ns));
+            let asked = |n: &Node| date.is_none_or(|date| expiry_on(&n.name, date));
+            if open.is_some_and(asked) {
+                return Ok(pressed);
             }
-            self.press(open, &ns).await?;
+            let first = |n: &&Node| asked(n) && (date.is_some() || from_top);
+            let target = open.or_else(|| rows.iter().copied().find(first));
+            if let Some(target) = target
+                && self.first_reached(&[target]).await.is_ok()
+            {
+                if !visible() {
+                    return Err(Miss::NotThere(VISIBLE));
+                }
+                self.press(target, &ns).await?;
+                if open.is_none() {
+                    return Ok(true);
+                }
+                pressed = true;
+                let closed = |ns: &[Node]| open_expiry(ns).is_none_or(|n| n.name != target.name);
+                self.until(EXPIRY, closed, Duration::from_secs(3)).await?;
+                continue;
+            }
+            let to = target.or(rows.last().copied().filter(|_| from_top));
+            let turn = async {
+                let at = self.first_reached(&rows).await?;
+                let by = match to {
+                    Some(row) => self.box_center(row).await?.0.1 - at.1,
+                    None => -LIST_END,
+                };
+                Ok((at, by))
+            };
+            match turn.await {
+                // Drawn again since the tree was read.
+                Err(Miss::NotThere(_)) => sleep(REREAD).await,
+                turn => {
+                    let (at, by) = turn?;
+                    from_top |= to.is_none();
+                    self.wheel(at, by).await?;
+                }
+            }
         }
-        let shown = |ns: &[Node]| open_expiry(ns).is_none() && expiry_button(ns, expiry).is_some();
-        let ns = self.until(EXPIRY, shown, Duration::from_secs(3)).await?;
-        if !visible() {
-            return Err(Miss::NotThere(VISIBLE));
-        }
-        let target = expiry_button(&ns, expiry).ok_or(Miss::NotThere(EXPIRY))?;
-        self.press(target, &ns).await?;
-        Ok(true)
+        Err(Miss::NotThere(EXPIRY))
     }
 
     /// With a search just opened: `typed` put in over its last query, then `sym`'s one row ([`Page::lone_row`]) once
@@ -1661,7 +1732,7 @@ impl Page<'_> {
 
     /// `Add symbol` pressed in the unlinked chart `chart`'s own `Comparisons Menu`; otherwise Escape and a miss.
     async fn press_add_symbol(&self, chart: usize) -> Result<(), Miss> {
-        let ns = self.unlinked().await?;
+        let ns = self.unlinked(chart).await?;
         check(&ns, chart)?;
         let widget = chart_widget(&ns, chart).ok_or(Miss::NotThere(A_CHART))?;
         let menu = (ns.iter())
@@ -1711,7 +1782,7 @@ impl Page<'_> {
         let (entry, widget) = (entry.clone(), widget.to_vec());
         // `entry` is a `StaticText` (`#text` node), so `DOM.getNodeForLocation` returns its enclosing element;
         // hover by its layout box, then `self.press` runs the full hit test on `Delete comparison`.
-        let (x, y) = self.box_center(&entry).await?;
+        let ((x, y), _) = self.box_center(&entry).await?;
         self.call(
             Method::InputDispatchMouseEvent,
             json!({"type": "mouseMoved", "x": x, "y": y}),
@@ -2006,19 +2077,21 @@ pub(crate) mod tests {
         assert_eq!([0, 1].map(|i| unsupported(&ns, i)), [false, true]);
     }
 
-    /// The tree of `nodes`, each path's containers once, as generic nodes with no DOM node.
+    /// The tree of `nodes`, each path's containers once, as generic nodes with no DOM node: listed level by level, as
+    /// Chrome lists it (read live 2026-12-22).
     fn tree(nodes: &[Node]) -> Value {
-        let mut out = Vec::new();
+        let mut out: Vec<(usize, Value)> = Vec::new();
         let mut seen = HashSet::new();
         for n in nodes {
             for (i, id) in n.path.iter().enumerate() {
                 if seen.insert(id.clone()) {
-                    out.push(json!({"nodeId": id, "ignored": false, "role": {"type": "role", "value": "generic"},
-                        "parentId": i.checked_sub(1).map(|j| &n.path[j])}));
+                    let container = json!({"nodeId": id, "ignored": false, "role": {"type": "role", "value": "generic"},
+                        "parentId": i.checked_sub(1).map(|j| &n.path[j])});
+                    out.push((i, container));
                 }
             }
             seen.insert(n.id.clone());
-            out.push(json!({
+            let control = json!({
                 "nodeId": n.id, "ignored": false, "backendDOMNodeId": n.backend,
                 "parentId": n.path.last(),
                 "role": {"type": "role", "value": n.role}, "name": {"type": "computedString", "value": n.name},
@@ -2026,9 +2099,11 @@ pub(crate) mod tests {
                     {"name": "focused", "value": {"type": "booleanOrUndefined", "value": n.focused}},
                     {"name": "checked", "value": {"type": "tristate", "value": n.checked.to_string()}},
                 ],
-            }));
+            });
+            out.push((n.path.len(), control));
         }
-        json!({"nodes": out})
+        out.sort_by_key(|(depth, _)| *depth);
+        json!({"nodes": out.into_iter().map(|(_, n)| n).collect::<Vec<_>>()})
     }
 
     /// The tree the page shows, given every message sent so far.
@@ -2040,11 +2115,15 @@ pub(crate) mod tests {
     /// Whether a backend node has a layout box, given every message sent so far, the ask for it last.
     type Boxed = dyn Fn(&[Value], i64) -> bool + Send;
 
+    type Top = dyn Fn(&[Value], i64) -> i64 + Send;
+
     /// What the page answers, given every message sent so far: the tree, and the node under the pointer.
     pub(crate) struct Look {
         tree: Box<Tree>,
         pub(crate) hit: Box<Hit>,
         boxed: Box<Boxed>,
+        /// A backend node's top, given every message sent so far.
+        top: Box<Top>,
         viewport: Value,
     }
 
@@ -2054,6 +2133,7 @@ pub(crate) mod tests {
                 tree: Box::new(tree),
                 hit: Box::new(|_| INNER),
                 boxed: Box::new(|_, _| true),
+                top: Box::new(|_, _| 20),
                 viewport: json!({"pageX": 0, "pageY": 5, "scale": 1, "clientWidth": 800, "clientHeight": 600}),
             }
         }
@@ -2065,11 +2145,11 @@ pub(crate) mod tests {
             Some(match method {
                 "Accessibility.getFullAXTree" => tree(&(self.tree)(sent)),
                 "DOM.getBoxModel" => {
-                    let boxed = (self.boxed)(sent, p["backendNodeId"].as_i64()?);
-                    let border: &[i64] = if boxed {
-                        &[10, 20, 30, 20, 30, 40, 10, 40]
-                    } else {
-                        &[]
+                    let node = p["backendNodeId"].as_i64()?;
+                    let (y, to) = ((self.top)(sent, node), (self.top)(sent, node) + 20);
+                    let border = match (self.boxed)(sent, node) {
+                        true => vec![10, y, 30, y, 30, to, 10, to],
+                        false => Vec::new(),
                     };
                     json!({"model": {"border": border}})
                 }
@@ -3024,6 +3104,33 @@ pub(crate) mod tests {
         assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
     }
 
+    /// Legend's own reload, or Taji's once its page answers, leaves a moment with no chart drawn, or not each of them.
+    #[tokio::test(start_paused = true)]
+    async fn a_steer_waits_for_its_chart_to_be_drawn_again() {
+        let (cdp, log) = rig(Look::of(|sent| {
+            let reads = (sent.iter())
+                .filter(|m| m["method"] == "Accessibility.getFullAXTree")
+                .count();
+            let mut ns = Vec::new();
+            if reads > 2 {
+                ns = within(&["root", "a"], chart(UNLINKED, "SPY"));
+            }
+            if reads > 4 {
+                let second = vec![
+                    node("button", UNLINKED, 20),
+                    node("button", "QQQ", 21),
+                    node("button", SELECT_INTERVAL, 22),
+                ];
+                ns.extend(within(&["root", "b"], second));
+            }
+            ns
+        }))
+        .await;
+        // No search opens on this page, so the steer ends at the one its second chart's button should have.
+        let steered = page(&cdp).steer(1, "AAPL", || true).await;
+        assert_eq!(pressed(&log), [21], "{steered:?}");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_linked_chart_is_unlinked_before_a_steer() {
         let (cdp, log) = rig(Look::of(|sent| {
@@ -3042,7 +3149,7 @@ pub(crate) mod tests {
             }
         }))
         .await;
-        let ns = page(&cdp).unlinked().await.unwrap();
+        let ns = page(&cdp).unlinked(0).await.unwrap();
         assert_eq!(check(&ns, 0), Ok(()));
         assert_eq!(of(&log, "Input.dispatchMouseEvent").len(), 6);
     }
@@ -3663,8 +3770,8 @@ pub(crate) mod tests {
     ];
 
     /// Taji's page with its unlinked chain on `symbol`: with the expiry `open` (by backend), the expiries up to it, then
-    /// its row's price cells (`gridcell`s 45 and 47) around its Bid and Ask buttons (46, 53), pushing the later expiries
-    /// out of the list; else every expiry. The search, its classes (92 to 96) and, once `typed`, its row (98) when
+    /// its row's price cells (`gridcell`s 45 and 47) around its Bid and Ask buttons (46, 53), a level below, pushing the
+    /// later expiries out of the list; else every expiry. The search, its classes (92 to 96) and, once `typed`, its row (98) when
     /// `search`. A watchlist row and the chart read like a chain's symbol.
     fn chain_view(symbol: &str, open: Option<i64>, search: bool, typed: &str) -> Vec<Node> {
         let mut ns = within(&["root", "chart"], chart(UNLINKED, "SPY"));
@@ -3688,19 +3795,20 @@ pub(crate) mod tests {
             Some(i) => &EXPIRIES[..=i],
             None => &EXPIRIES[..],
         };
-        let mut body: Vec<Node> = (shown.iter())
+        let body: Vec<Node> = (shown.iter())
             .flat_map(|(name, b)| [node("button", name, *b), node("StaticText", name, *b + 100)])
             .collect();
+        ns.extend(within(&["root", "chain", "body"], body));
         if open.is_some() {
-            body.extend([
+            let cells = vec![
                 node("StaticText", "Bid", 144),
                 node("gridcell", "$9.99", 45),
                 node("button", "$1.23", 46),
                 node("button", "$1.25", 53),
                 node("gridcell", "+$0.05", 47),
-            ]);
+            ];
+            ns.extend(within(&["root", "chain", "body", "rows"], cells));
         }
-        ns.extend(within(&["root", "chain", "body"], body));
         if search {
             ns.push(search_box(90));
             ns.extend((classes().iter()).map(|c| node("button", &c.name, c.backend + 50)));
@@ -3712,33 +3820,75 @@ pub(crate) mod tests {
         ns
     }
 
+    /// The chain's expiry list: a row's height, and the top of its one row in view.
+    const ROW_H: i64 = 40;
+    const LIST_TOP: i64 = 1000;
+
     /// [`chain_view`] by what was sent, from the chain on `symbol` with `open` open: its symbol button's press opens
     /// the search, the row's click puts the chain on what was typed with every expiry closed, Escape closes the
-    /// search, an expiry's press opens it or closes it if open.
+    /// search, an expiry's press opens it or closes it if open. As on Legend's page (read live 2026-12-22), closing one
+    /// leaves the list scrolled to where it was, the wheel moves the list, and a row out of view is drawn one beyond
+    /// it, under something else.
     pub(crate) fn chain_steer(symbol: &'static str, open: Option<i64>) -> Look {
-        Look::of(move |sent| {
+        chain_scrolled(symbol, open, open.and_then(expiry_row).unwrap_or(0))
+    }
+
+    fn expiry_row(b: i64) -> Option<i64> {
+        EXPIRIES.iter().position(|(_, e)| *e == b).map(|i| i as i64)
+    }
+
+    /// [`chain_steer`] with its list scrolled to the row `at`.
+    fn chain_scrolled(symbol: &'static str, open: Option<i64>, at: i64) -> Look {
+        let row = expiry_row;
+        let state = move |sent: &[Value]| {
             let (mut symbol, mut open) = (symbol.to_string(), open);
             let (mut search, mut typed) = (false, String::new());
+            let mut scrolled = at * ROW_H;
+            let mut boxed = None;
             for m in sent {
                 let p = &m["params"];
                 match (m["method"].as_str(), p["type"].as_str(), p["key"].as_str()) {
-                    (Some("DOM.getBoxModel"), ..) => match p["backendNodeId"].as_i64() {
+                    (Some("DOM.getBoxModel"), ..) => boxed = p["backendNodeId"].as_i64(),
+                    (_, Some("mousePressed"), _) => match boxed {
                         Some(41) => (search, typed) = (true, String::new()),
                         Some(98) => {
                             (symbol, open, search) = (typed.to_ascii_uppercase(), None, false)
                         }
-                        Some(b) if EXPIRIES.iter().any(|(_, e)| *e == b) => {
+                        Some(b) if row(b).is_some() => {
                             open = (open != Some(b)).then_some(b);
+                            scrolled = row(b).unwrap_or(0) * ROW_H;
                         }
                         _ => {}
                     },
+                    (_, Some("mouseWheel"), _) => {
+                        let by = p["deltaY"].as_f64().unwrap() as i64;
+                        scrolled = (scrolled + by).clamp(0, (EXPIRIES.len() as i64 - 1) * ROW_H);
+                    }
                     (_, Some("rawKeyDown"), Some("Escape")) => search = false,
                     (_, Some("keyDown"), Some(key)) => typed.push_str(key),
                     _ => {}
                 }
             }
-            chain_view(&symbol, open, search, &typed)
-        })
+            (symbol, open, search, typed, scrolled)
+        };
+        let look = Look::of(move |sent| {
+            let (symbol, open, search, typed, scrolled) = state(sent);
+            let drawn = |b: i64| row(b).is_none_or(|i| (i * ROW_H - scrolled).abs() <= ROW_H);
+            let mut ns = chain_view(&symbol, open, search, &typed);
+            ns.retain(|n| drawn(n.backend) && drawn(n.backend - 100));
+            ns
+        });
+        Look {
+            top: Box::new(move |sent, b| {
+                row(b).map_or(20, |i| LIST_TOP + i * ROW_H - state(sent).4)
+            }),
+            // Past the list's one row in view, what is beside the list.
+            hit: Box::new(|sent| match sent.last().unwrap()["params"]["y"].as_i64() {
+                Some(y) if y > 500 && !(LIST_TOP..LIST_TOP + ROW_H).contains(&y) => 1,
+                _ => INNER,
+            }),
+            ..look
+        }
     }
 
     fn dec24() -> NaiveDate {
@@ -3790,7 +3940,31 @@ pub(crate) mod tests {
                 .unwrap(),
             "steered returns true"
         );
-        assert_eq!(pressed(&log), [49]);
+        assert_eq!(pressed(&log), [49], "scrolled to, past the rows drawn");
+
+        let (cdp, log) = rig(chain_steer("SPY", Some(49))).await;
+        let dec21 = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        for date in [Some(dec21), None] {
+            page(&cdp).steer_chain("SPY", date, || true).await.unwrap();
+        }
+        assert_eq!(pressed(&log), [49, 44], "back up to Dec 21, then kept");
+
+        let (cdp, log) = rig(chain_scrolled("SPY", Some(49), 1)).await;
+        let steered = page(&cdp).steer_chain("SPY", Some(dec21), || true).await;
+        assert_eq!(steered, Ok(true));
+        assert_eq!(pressed(&log), [49, 44], "Jan 15 closed from below the view");
+
+        // Drawn again between the tree's read and its rows' boxes.
+        let boxes =
+            |sent: &[Value]| (sent.iter().filter(|m| m["method"] == "DOM.getBoxModel")).count();
+        let (cdp, log) = rig(Look {
+            boxed: Box::new(move |sent, _| boxes(sent) > 3),
+            ..chain_steer("SPY", None)
+        })
+        .await;
+        let steered = page(&cdp).steer_chain("SPY", Some(dec24()), || true).await;
+        assert_eq!(steered, Ok(true));
+        assert_eq!(pressed(&log), [48]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -3819,7 +3993,7 @@ pub(crate) mod tests {
             page(&cdp).steer_chain("SPY", Some(dec24()), || false).await,
             Err(Miss::NotThere(VISIBLE))
         );
-        assert_eq!(pressed(&log), [44], "closed, the asked one not opened");
+        assert!(pressed(&log).is_empty(), "the open one kept");
 
         let (cdp, log) = rig(chain_steer("SPY", None)).await;
         let dec25 = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
@@ -4112,10 +4286,23 @@ pub(crate) mod tests {
         assert!(!clickable(at(80), &two) && !clickable(at(81), &two));
     }
 
+    /// The node each mouse press landed on, the last whose box was read, and when.
+    pub(crate) fn presses_on(log: &Log) -> Vec<(Instant, i64)> {
+        let mut boxed = 0;
+        let mut on = Vec::new();
+        for (at, m) in log.lock().unwrap().iter() {
+            if m["method"] == "DOM.getBoxModel" {
+                boxed = m["params"]["backendNodeId"].as_i64().unwrap();
+            }
+            if m["params"]["type"] == "mousePressed" {
+                on.push((*at, boxed));
+            }
+        }
+        on
+    }
+
     fn pressed(log: &Log) -> Vec<i64> {
-        (of(log, "DOM.getBoxModel").iter())
-            .map(|p| p["backendNodeId"].as_i64().unwrap())
-            .collect()
+        presses_on(log).into_iter().map(|(_, b)| b).collect()
     }
 
     /// The page through a snapshot's add, by presses: Add Widgets, its asset insights entry, the widget's `Green` link

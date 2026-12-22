@@ -1979,7 +1979,7 @@ async fn flow(
     }
     if !legend::unlinked(&nodes) {
         life.visible().await?;
-        p.unlinked().await?;
+        p.unlinked(0).await?;
     }
     // Read once a chart has drawn, so the reloaded page's scripts are in.
     let version = life
@@ -2052,7 +2052,7 @@ async fn flow(
     for _ in listed.map_or(0, |l| l.charts().len()).max(shown)..CHARTS {
         life.visible().await?;
         let done = match p.add_another_chart().await {
-            Ok(()) => p.unlinked().await.map(drop),
+            Ok(()) => p.unlinked(0).await.map(drop),
             missed => missed,
         };
         let missed = done.is_err();
@@ -6815,8 +6815,8 @@ pub(crate) mod tests {
             let mut fed = 0;
             loop {
                 sleep(Duration::from_millis(100)).await;
-                let opened = (legend::tests::of(&log, "DOM.getBoxModel").iter())
-                    .filter(|p| p["backendNodeId"] == 48)
+                let opened = (legend::tests::presses_on(&log).iter())
+                    .filter(|(_, b)| *b == 48)
                     .count();
                 for underlying in &underlyings[fed..opened] {
                     chain_subscribed(&life, underlying);
@@ -6824,14 +6824,6 @@ pub(crate) mod tests {
                 fed = opened;
             }
         });
-    }
-
-    /// Each press's backend and when it was sent.
-    fn chain_presses(log: &legend::tests::Log) -> Vec<(Instant, i64)> {
-        (log.lock().unwrap().iter())
-            .filter(|(_, m)| m["method"] == "DOM.getBoxModel")
-            .map(|(at, m)| (*at, m["params"]["backendNodeId"].as_i64().unwrap()))
-            .collect()
     }
 
     fn dec24() -> NaiveDate {
@@ -6852,7 +6844,7 @@ pub(crate) mod tests {
         let mut last = None;
         let spy = chain(&shared, &life, &p, &spy_dec24(), &mut last).await;
         assert_eq!(spy, Ok(Ok(true)));
-        let (spent, first) = (last.unwrap(), chain_presses(&log).len());
+        let (spent, first) = (last.unwrap(), legend::tests::presses_on(&log).len());
         let qqq = chain(
             &shared,
             &life,
@@ -6862,7 +6854,7 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(qqq, Ok(Ok(true)));
-        let presses = chain_presses(&log);
+        let presses = legend::tests::presses_on(&log);
         let ids: Vec<i64> = presses.iter().map(|(_, b)| *b).collect();
         // Each: the chain's symbol button, Equities, the row, Dec 24.
         assert_eq!(ids, [41, 93, 98, 48, 41, 93, 98, 48]);
@@ -6895,7 +6887,10 @@ pub(crate) mod tests {
         let r = chain(&shared, &life, &p, &spy_dec24(), &mut None).await;
         assert_eq!(r, Ok(Ok(false)));
         assert!(started.elapsed() >= CONFIRM);
-        let ids: Vec<i64> = chain_presses(&log).iter().map(|(_, b)| *b).collect();
+        let ids: Vec<i64> = legend::tests::presses_on(&log)
+            .iter()
+            .map(|(_, b)| *b)
+            .collect();
         assert_eq!(ids, [48]);
     }
 
@@ -6920,7 +6915,7 @@ pub(crate) mod tests {
             ),
             "{refused}"
         );
-        assert!(chain_presses(&log).is_empty());
+        assert!(legend::tests::presses_on(&log).is_empty());
 
         let (cdp, log) = legend::tests::rig(legend::tests::chain_steer("AAPL", None)).await;
         let life = chain_life(cdp, false);
@@ -6936,7 +6931,7 @@ pub(crate) mod tests {
                 "Robinhood Legend is hidden and cannot switch symbols".into()
             ))
         );
-        assert!(chain_presses(&log).is_empty());
+        assert!(legend::tests::presses_on(&log).is_empty());
     }
 
     #[test]

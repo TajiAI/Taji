@@ -124,6 +124,9 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - A pane closed as the picked account changes raises no error in the window.
 - Robinhood's curated lists read as rows (`GET /get/screener?list=robinhood-agentic:<slug>`): each was refused, "does not take list". The wire's screener `list` names `robinhood-agentic` among its providers, additive.
 - A Robinhood Legend order book asked before its chart settled on another market is refused, or served by the next provider, instead of staying live and empty.
+- A live Robinhood Legend option chain opens any expiry you pick, near or far, and keeps the one already open; before, asking again closed it and another could restart the Legend window.
+- Changing a Robinhood Legend chart's interval no longer restarts the Legend window when the page is still drawing its charts.
+- A crypto pair's 1-second bars from Robinhood load; each read was refused.
 - A Robinhood order that ends `failed` shows as finished, and one whose row states no fill count no longer reads as 0 filled, which could reverse fills already booked.
 - A Robinhood sell whose holdings could not be read says it was not sent, not that it may have landed, and an equity order refused in words Taji does not know is checked against Robinhood's order list before it counts as refused.
 - On the phone the chart's source chip no longer overlaps a layer's error marks.
