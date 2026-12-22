@@ -190,6 +190,7 @@
 //! | `POST /verb/desk/<id>/write` | `DeskFile`; 200 `DeskWritten` and `changed desk/<id>/instructions` or `changed desk/<id>/documents`. 400 any other `file`, 400 a file past the cap, 409 `stateless` for a Desk with no directory, 404 a Desk the list does not hold |
 //! | `POST /verb/desk/<id>/indicators/write` | `CustomIndicator` — a Rust indicator (one file, `use taji::*;`), compiled on this machine by the `rustc` Taji bundles and checked on the wasm lane at the manifest's defaults over a fixed 15-minute fixture, then stored as the Desk's next version, `indicators/<name>/<N>.rs` in its directory, never rewritten, `N` above every version there (a stored AssemblyScript `<N>.ts` among them, held and never run), its `note` beside it as `<N>.note`. A binding's bare `name` follows the seated version, the newest unless a seat moved it back, and `name@N` pins; a write, or a source identical to the newest, seats the newest. The indicator pass runs before the answer, so the next `get/indicators` reads the new version; framed `changed desk/<id>/indicators/<name>/versions`. 200 `{"definition": "<name>@<N>", "report": {bars, ms, plots, logs, invariants, fault, drawings}}` (`drawings` `{lines, labels, boxes, polylines, tables, cards, bar_categories}`, the counts the fixture run holds at its end (`bar_categories` the `bars` panel's categories, 0 with none); each invariant compares the final drawings too); a `source` identical to the latest version's answer it and store nothing. 400 `name` (`[a-z][a-z0-9_]`, 64 at most, no registered indicator's but one the Desk already holds), 400 `source` past 256 KiB, 400 `bad_ask` a `note` past 1 KiB, 422 `{"error": "compile", "errors": [{line, column, message}]}` (rustc's first 20 errors, each at its line and column in `indicator.rs`), 422 `{"error": "check", "fix", "report"}` for a fault or a failed invariant, 409 `stateless`, 404 `desk` for a Desk the list does not hold. The compile and check run off the kernel's turn, one compile at a time in the process, the check bounded by the lane's fuel: four fixture runs, each history on 25,000 fuel a bar |
 //! | `POST /verb/desk/<id>/indicators/check` | `IndicatorCheck` — `write`'s compile and check, nothing stored: 200 `IndicatorChecked`; 400 `source` as `write`, 404 `desk` (a Desk the list does not hold). Runs off the kernel's turn as `write`'s does |
+//! | `POST /verb/desk/<id>/indicators/compare` | `IndicatorCompare`: on which of `symbol`'s closed `timeframe` bars two sets of values agree, each side one plot of an indicator, computed off those bars alone as a study's trigger computes it, or values given, each matched to the bar opening at its `at`, a daily or longer one to the bar of its date. Nothing is stored or changed, and it runs off the kernel's turn as `check` does. 200 `IndicatorCompared`. 400 `bad_ask` (a timeframe, span or `tol` it cannot read, an indicator, parameter or plot an alert would refuse, no `plot` where the definition draws several, the reason naming them, two values on one bar, more than 50,000 values given), 404 `desk` (a Desk the list does not hold), 409 `not_comparable` (the side named reads more than its own bars: another plot, a data product, an event or time anchor, daily bars, a `calc` timeframe or an `origin`), 409 `nothing_to_compare` (no bar has a value on both sides, or no bar was read, and why), 422 `fault` (the side named did not compute, and why) |
 //! | `POST /verb/link/prefer` | `Preference`: the listed `data` sources lead every unpinned read and stream of the class in that order, each skipped while it is off or not seated and kept in the list, the rest after them by the hub's rule. 200 `Preferred` and `changed link`; 400 `kind`/`value` for a missing one or a `class` that is not a class word, `value` for a `data` value that is no list of words or names one twice, an `orders` value that is no word, or a routing word that is neither; 409 `unlinked` for a handle this device has no row for or a provider it holds no credential for (a `data` word already in the class's list is let stay), 409 `incapable` for a row whose venue does not trade the class or a provider whose facts read the class in no product, 400 `kind`/`class` for a pairing that half has not got. A preference is a preference: one `orders` value per class serves both sides, and a paper handle is simply ignored for a `live: true` order — the route's `why` says so. Unlinking a data provider (`link/data/unlink`) or the last record of a venue drops its word from every `data` list |
 //! | `live` on every acting trading verb | `draft/{stage,edit,place}`, `account/market`, `trading/orders/<class>/{route,preview,place}`, `positions/<symbol>/{close,exercise}`, `plans/{draft,open,arm}` and `orders/<id>/reprice` each take `live?: bool`, default false — the live-intent rule, which is per ORDER and never a process mode. A live book without `live: true` answers 409 `{"error": "live_intent", "reason"}` and `live: true` on a paper or sim book answers 409 `not_live`; the guard is `TradingModel::live_intent`, inside each operation, so no client routes around it. `cancel`, `orders/cancel_all` and `plans/disarm` are exempt: none sends a new order. A staged draft carries its `live` on the `draft` node, and `place` states it again |
 //! | `one_click` on a trading verb | Any value but `false` under `one_click` in a `trading/**` verb's body says the user was shown no confirmation: 409 `{"error": "one_click_off", "reason"}` before the app hears it, unless the setting `taji.trading` is an object whose `one_click` is `true`. Absent or `false`, the send is a confirmed one. The window's one-click acts send it; its confirms and the ticket's Send do not |
@@ -923,6 +924,11 @@ pub enum AppVerb {
     IndicatorCheck {
         desk: DeskId,
         source: String,
+    },
+    /// Two sets of values compared ([`crate::indicators::compare::answer`]).
+    IndicatorCompare {
+        desk: DeskId,
+        ask: Box<crate::indicators::compare::IndicatorCompare>,
     },
     /// Draw a registered `series:<name>` column on a pane, as an indicator.
     SeriesAdd {
@@ -7678,7 +7684,7 @@ fn app_verb(
                 Err(_) => return Some(no_node(node)),
             }
         }
-        (["desk", id, "indicators"], "write" | "check") => match Uuid::parse_str(id) {
+        (["desk", id, "indicators"], "write" | "check" | "compare") => match Uuid::parse_str(id) {
             Ok(uuid) => indicating(root.indicators(), DeskId(uuid), verb, body),
             Err(_) => return Some(no_node(node)),
         },
@@ -8284,6 +8290,10 @@ fn indicating(
                 note: note.unwrap_or_default(),
             }
         }
+        "compare" => AppVerb::IndicatorCompare {
+            desk,
+            ask: Box::new(answers::ask(body)?),
+        },
         _ => {
             let IndicatorCheck { source } = answers::ask(body)?;
             check_script(&source, "source")?;

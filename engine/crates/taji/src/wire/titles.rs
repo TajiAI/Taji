@@ -427,6 +427,10 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
         "Check a custom indicator",
     ),
     (
+        "POST /verb/desk/{id}/indicators/compare",
+        "Compare two sets of indicator values",
+    ),
+    (
         "POST /verb/desk/{id}/indicators/write",
         "Write a custom indicator",
     ),

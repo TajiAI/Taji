@@ -9195,6 +9195,22 @@ impl App {
                 });
                 Err(Reply::later(pending))
             }
+            AppVerb::IndicatorCompare { desk, ask } => {
+                self.seated(desk)?;
+                let (plane, host) = (self.trading.plane(), self.indicator_host.clone());
+                let (answer, pending) = mpsc::sync_channel(1);
+                self.tokio_handle.spawn_blocking(move || {
+                    let now = taji_types::clock::now().as_second();
+                    let _ = answer.send(crate::indicators::compare::answer(
+                        &ask,
+                        &host,
+                        desk,
+                        plane.as_ref(),
+                        now,
+                    ));
+                });
+                Err(Reply::later(pending))
+            }
             AppVerb::Switch { desk } => {
                 self.seated(desk)?;
                 self.release_subscriptions();

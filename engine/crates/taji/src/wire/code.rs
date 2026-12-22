@@ -233,6 +233,7 @@ codes! {
         NotAdoptable = "not_adoptable",
         NotBound = "not_bound",
         NotByHand = "not_by_hand",
+        NotComparable = "not_comparable",
         NotConfirmed = "not_confirmed",
         NotHalted = "not_halted",
         NotInstalled = "not_installed",
@@ -247,6 +248,7 @@ codes! {
         Parked = "parked",
         PartlyFilled = "partly_filled",
         NothingStaged = "nothing_staged",
+        NothingToCompare = "nothing_to_compare",
         OneClickOff = "one_click_off",
         Penalized = "penalized",
         PopupOpen = "popup_open",
@@ -304,6 +306,7 @@ codes! {
     422 => {
         Check = "check",
         Compile = "compile",
+        Fault = "fault",
         IntentIdReused = "intent_id_reused",
         NoReplay = "no_replay",
         NotLinked = "not_linked",

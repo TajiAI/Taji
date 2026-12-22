@@ -10590,6 +10590,7 @@
           "not_adoptable",
           "not_bound",
           "not_by_hand",
+          "not_comparable",
           "not_confirmed",
           "not_halted",
           "not_installed",
@@ -10604,6 +10605,7 @@
           "parked",
           "partly_filled",
           "nothing_staged",
+          "nothing_to_compare",
           "one_click_off",
           "penalized",
           "popup_open",
@@ -10651,6 +10653,7 @@
           "host",
           "check",
           "compile",
+          "fault",
           "intent_id_reused",
           "no_replay",
           "not_linked",
@@ -10888,6 +10891,62 @@
             "description": "Within `within` of the latest row's value's size, of its sign: the\nlatest of the rows the other tests pass,\nthe symbol's own unless the rows name none."
           }
         },
+        "type": "object"
+      },
+      "ComparedPlot": {
+        "additionalProperties": false,
+        "description": "One plot of an indicator of the Desk.",
+        "properties": {
+          "definition": {
+            "description": "As `add_indicator`'s: a built-in, a Desk custom's `name` or `name@N`, or a plugin's script.",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "default": {},
+            "description": "Each param by name; the rest take their defaults.",
+            "type": "object"
+          },
+          "plot": {
+            "default": null,
+            "description": "The definition's only plot when unset.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "definition"
+        ],
+        "type": "object"
+      },
+      "ComparedSide": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ComparedValues"
+          },
+          {
+            "$ref": "#/components/schemas/ComparedPlot"
+          }
+        ],
+        "description": "An indicator's plot, or values given."
+      },
+      "ComparedValues": {
+        "additionalProperties": false,
+        "description": "Values worked out elsewhere: a trader's readings, or an old tool's.",
+        "properties": {
+          "values": {
+            "description": "One a bar at most; 50,000 at most over both sides.",
+            "items": {
+              "$ref": "#/components/schemas/GivenValue"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "values"
+        ],
         "type": "object"
       },
       "ComputedDrawing": {
@@ -13598,6 +13657,32 @@
           "line",
           "column",
           "message"
+        ],
+        "type": "object"
+      },
+      "DifferingBar": {
+        "description": "A bar the two sides do not agree on.",
+        "properties": {
+          "a": {
+            "description": "`a`'s value on it.",
+            "format": "double",
+            "type": "number"
+          },
+          "at": {
+            "description": "The bar's open, UTC seconds; a daily one's date, midnight UTC.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "b": {
+            "description": "`b`'s value on it.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "at",
+          "a",
+          "b"
         ],
         "type": "object"
       },
@@ -20657,6 +20742,30 @@
         ],
         "type": "object"
       },
+      "GivenValue": {
+        "additionalProperties": false,
+        "description": "One bar's given value.",
+        "properties": {
+          "at": {
+            "description": "The bar's open, UTC seconds; for a daily or longer bar, any time on its date, UTC.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "value": {
+            "description": "The finest last digit on its side sets `tol` where that is unset: `31.4` beside `31.42` is held to 0.005. A JSON number drops trailing zeros, so where every value ends in one, send strings (`\"31.40\"`).",
+            "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+            "type": [
+              "string",
+              "number"
+            ]
+          }
+        },
+        "required": [
+          "at",
+          "value"
+        ],
+        "type": "object"
+      },
       "Glyph": {
         "description": "How an order executes as a chart line's label prints it.",
         "enum": [
@@ -22514,6 +22623,111 @@
         "required": [
           "errors",
           "report"
+        ],
+        "type": "object"
+      },
+      "IndicatorCompare": {
+        "additionalProperties": false,
+        "description": "Two sets of values to compare over one symbol's closed bars.",
+        "properties": {
+          "a": {
+            "$ref": "#/components/schemas/ComparedSide"
+          },
+          "b": {
+            "$ref": "#/components/schemas/ComparedSide"
+          },
+          "from": {
+            "description": "The span's start, UTC seconds. An indicator computes from the first bar read, so its warm-up is inside the span.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "symbol": {
+            "description": "The item, `kind:key`.",
+            "type": "string"
+          },
+          "timeframe": {
+            "description": "The bars' interval word (`D`, `1h`).",
+            "type": "string"
+          },
+          "to": {
+            "description": "The span's end, UTC seconds; a bar still forming now is not read.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "tol": {
+            "default": null,
+            "description": "The most two agreeing values differ by. Unset: 1e-9 of the larger, or where more, half a unit of the finest last digit among a given side's values, the coarser side's where both are given.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "symbol",
+          "timeframe",
+          "from",
+          "to",
+          "a",
+          "b"
+        ],
+        "type": "object"
+      },
+      "IndicatorCompared": {
+        "description": "On which bars the two sides agree.",
+        "properties": {
+          "compared": {
+            "description": "The bars both sides have a value on: `same` and `differing`.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "differ": {
+            "description": "The newest 50 of `differing`, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/DifferingBar"
+            },
+            "type": "array"
+          },
+          "differing": {
+            "description": "Those on which they do not agree.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "from": {
+            "description": "The first bar read, UTC seconds: later than the ask's `from` where no earlier bar is held.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "only_a": {
+            "description": "The bars only `a` has a value on, and its given values on no bar read.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "only_b": {
+            "description": "The bars only `b` has a value on, and its given values on no bar read.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "same": {
+            "description": "Those on which they agree within `tol`.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "compared",
+          "same",
+          "differ",
+          "differing",
+          "only_a",
+          "only_b",
+          "from"
         ],
         "type": "object"
       },
@@ -77098,6 +77312,120 @@
           }
         },
         "summary": "Check a custom indicator",
+        "tags": [
+          "Desks and charts"
+        ],
+        "x-taji": {
+          "effect": "write",
+          "gate": "none",
+          "scopes": [
+            "agent",
+            "local",
+            "page"
+          ]
+        }
+      }
+    },
+    "/verb/desk/{id}/indicators/compare": {
+      "post": {
+        "description": "`IndicatorCompare`: on which of `symbol`'s closed `timeframe` bars two sets of values agree, each side one plot of an indicator, computed off those bars alone as a study's trigger computes it, or values given, each matched to the bar opening at its `at`, a daily or longer one to the bar of its date. Nothing is stored or changed, and it runs off the kernel's turn as `check` does. 200 `IndicatorCompared`. 400 `bad_ask` (a timeframe, span or `tol` it cannot read, an indicator, parameter or plot an alert would refuse, no `plot` where the definition draws several, the reason naming them, two values on one bar, more than 50,000 values given), 404 `desk` (a Desk the list does not hold), 409 `not_comparable` (the side named reads more than its own bars: another plot, a data product, an event or time anchor, daily bars, a `calc` timeframe or an `origin`), 409 `nothing_to_compare` (no bar has a value on both sides, or no bar was read, and why), 422 `fault` (the side named did not compute, and why)",
+        "operationId": "verb.desk.by_id.indicators.compare",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "a": {
+                  "definition": "sma",
+                  "params": {
+                    "period": 20
+                  },
+                  "plot": "sma"
+                },
+                "b": {
+                  "values": [
+                    {
+                      "at": 1796342400,
+                      "value": "684.30"
+                    }
+                  ]
+                },
+                "from": 1767225600,
+                "symbol": "equity:SPY",
+                "timeframe": "D",
+                "to": 1796400000
+              },
+              "schema": {
+                "$ref": "#/components/schemas/IndicatorCompare"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IndicatorCompared"
+                }
+              }
+            },
+            "description": "On which bars the two sides agree."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`bad_ask`"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`desk`"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`not_comparable`, `nothing_to_compare`"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`fault`"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal"
+          }
+        },
+        "summary": "Compare two sets of indicator values",
         "tags": [
           "Desks and charts"
         ],

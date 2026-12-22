@@ -425,6 +425,7 @@ pub const CORE: &[Row] = &[
     row("desk/{desk}/write", OPEN),
     row("desk/{desk}/indicators/write", OPEN),
     row("desk/{desk}/indicators/check", OPEN),
+    row("desk/{desk}/indicators/compare", OPEN),
     row("desk/{desk}/indicators/{name}/seat", OPEN),
     gated("link/prefer", LINK, Gate::Always),
     row("desk/{desk}/series/add", OPEN),

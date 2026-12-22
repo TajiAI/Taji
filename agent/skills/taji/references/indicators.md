@@ -4,6 +4,8 @@ One Rust file, `no_std`, starting `use taji::*;`. Taji compiles it on this machi
 
 The loop is `call verb/desk/<id>/indicators/write {name, source, note?}` (`source` is the file's text; `note` is an optional one-line note up to 1 KiB), then `call verb/desk/<id>/chart/<pane>/add_indicator {definition: "<name>", params: {}}` (`params` is required; `{}` takes the defaults), then read it back (`read get/indicators`). Each route's body is `describe {route}`'s `schema`, its codes `refusals`. `indicators/check` runs the same compile and checks and stores nothing.
 
+Those checks hold a tool to itself, not to what the user meant. To compare two builds, two versions (`name@2`, `name@3`), or a tool and the user's own readings, `call verb/desk/<id>/indicators/compare`: it counts the bars that agree and lists the newest that differ. Send readings that all end in a zero as strings (`"31.40"`), start `from` well before the days that matter so averages warm up, and say "agree", never "right": two builds can share one mistake.
+
 - `name` is the indicator's id: `[a-z][a-z0-9_]*`, at most 64 characters, no built-in's. `NAME` in the source is what the legend shows, 1 to 64 characters of any kind.
 - A 422 `compile` answers `errors`, rustc's first 20, each `{line, column, message}` in `indicator.rs`, your file as written. Fix at that line and write again.
 - Accepted, it answers `{definition: "<name>@<N>", report}`: per plot `na` (na bars), `first` (the time of its first value), `min`, `max`, `last`; `logs`; `invariants`; `drawings`. Check the report against what you meant before you stop: `first` is your warm-up, a plot all na is a bug.

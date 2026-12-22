@@ -12,6 +12,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - **Pop out** in a pane's head opens that pane alone in a small window that stays on top.
 - Plugin SDK, unversioned while 0.x: `@taji/plugin/kit` carries the layout and trading parts a view is drawn with (`Stack`, `Grid`, `Card`, `Section`, `Stat`, `Slider`, `Listing`, `Payoff`, `Smile` and the rest of `agent/skills/taji/references/view-kit.md`), and `@taji/plugin/chart`'s `Chart` draws lines, areas, bands and scatter.
 - The Plugins sheet is two tabs under one search: Discover, by category, each tool with a page of its own, and Yours, what you have; **Add** puts a tool's layer on the focused chart.
+- Taji compares two sets of values over the same bars and lists the bars that differ: two indicators, two versions of one, or an indicator and readings of yours. Wire 0.12.0, additive: `POST /verb/desk/<id>/indicators/compare` (`IndicatorCompare`, `IndicatorCompared`).
 
 ### Changed
 

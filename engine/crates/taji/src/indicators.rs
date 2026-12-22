@@ -109,6 +109,8 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::data::{DataMessage, SubscriptionHandle, SubscriptionKey};
 
+pub mod compare;
+
 /// An instance no binding has read for this long is dropped.
 pub const GRACE: Duration = Duration::from_secs(60);
 

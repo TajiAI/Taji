@@ -2245,6 +2245,19 @@ fn heavy_desk_indicators_check_refuses_an_unknown_member() {
 }
 
 #[test]
+fn desk_indicators_compare_refuses_an_unknown_member() {
+    let (addr, _app) = app_wire(&Stamper::booted(), Some(desk_id()));
+    let desk = desk_with_dir(addr, "IndCompare");
+    let sma = json!({ "definition": "sma", "plot": "sma" });
+    refuses_an_unknown_member(
+        addr,
+        &format!("/verb/desk/{desk}/indicators/compare"),
+        &json!({ "symbol": "equity:SPY", "timeframe": "D", "from": 0, "to": 1, "a": sma, "b": sma })
+            .to_string(),
+    );
+}
+
+#[test]
 fn heavy_desk_indicators_write_refuses_an_unknown_member() {
     let (addr, _app) = app_wire(&Stamper::booted(), Some(desk_id()));
     let desk = desk_with_dir(addr, "IndWrite");
@@ -12040,6 +12053,10 @@ impl TestApp {
             AppVerb::IndicatorCheck { desk, source } => {
                 self.row(desk)?;
                 Ok(super::to_wire(crate::customs::check(&source)))
+            }
+            AppVerb::IndicatorCompare { desk, .. } => {
+                self.row(desk)?;
+                Err(Reply::refusal(Code::Internal, "the double reads no bars"))
             }
             AppVerb::DeskOrder { ids } => {
                 self.desks

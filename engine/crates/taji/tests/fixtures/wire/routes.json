@@ -12385,6 +12385,88 @@
       "summary": "`IndicatorCheck`"
     },
     {
+      "doc": "`IndicatorCompare`: on which of `symbol`'s closed `timeframe` bars two sets of values agree, each side one plot of an indicator, computed off those bars alone as a study's trigger computes it, or values given, each matched to the bar opening at its `at`, a daily or longer one to the bar of its date. Nothing is stored or changed, and it runs off the kernel's turn as `check` does. 200 `IndicatorCompared`. 400 `bad_ask` (a timeframe, span or `tol` it cannot read, an indicator, parameter or plot an alert would refuse, no `plot` where the definition draws several, the reason naming them, two values on one bar, more than 50,000 values given), 404 `desk` (a Desk the list does not hold), 409 `not_comparable` (the side named reads more than its own bars: another plot, a data product, an event or time anchor, daily bars, a `calc` timeframe or an `origin`), 409 `nothing_to_compare` (no bar has a value on both sides, or no bar was read, and why), 422 `fault` (the side named did not compute, and why)",
+      "effect": "write",
+      "method": "POST",
+      "refusals": [
+        {
+          "code": "bad_ask",
+          "status": 400
+        },
+        {
+          "code": "desk",
+          "status": 404
+        },
+        {
+          "code": "not_comparable",
+          "status": 409
+        },
+        {
+          "code": "nothing_to_compare",
+          "status": 409
+        },
+        {
+          "code": "fault",
+          "status": 422
+        }
+      ],
+      "route": "/verb/desk/<id>/indicators/compare",
+      "schema": {
+        "additionalProperties": false,
+        "description": "Two sets of values to compare over one symbol's closed bars.",
+        "properties": {
+          "a": {
+            "$ref": "#/components/schemas/ComparedSide"
+          },
+          "b": {
+            "$ref": "#/components/schemas/ComparedSide"
+          },
+          "from": {
+            "description": "The span's start, UTC seconds. An indicator computes from the first bar read, so its warm-up is inside the span.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "symbol": {
+            "description": "The item, `kind:key`.",
+            "type": "string"
+          },
+          "timeframe": {
+            "description": "The bars' interval word (`D`, `1h`).",
+            "type": "string"
+          },
+          "to": {
+            "description": "The span's end, UTC seconds; a bar still forming now is not read.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "tol": {
+            "default": null,
+            "description": "The most two agreeing values differ by. Unset: 1e-9 of the larger, or where more, half a unit of the finest last digit among a given side's values, the coarser side's where both are given.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "symbol",
+          "timeframe",
+          "from",
+          "to",
+          "a",
+          "b"
+        ],
+        "type": "object"
+      },
+      "scopes": [
+        "local",
+        "agent",
+        "page"
+      ],
+      "summary": "`IndicatorCompare`: on which of `symbol`'s closed `timeframe` bars two sets of values agree, each side one plot of an indicator, computed off those bars alone …"
+    },
+    {
       "doc": "`Preference`: the listed `data` sources lead every unpinned read and stream of the class in that order, each skipped while it is off or not seated and kept in the list, the rest after them by the hub's rule. 200 `Preferred` and `changed link`; 400 `kind`/`value` for a missing one or a `class` that is not a class word, `value` for a `data` value that is no list of words or names one twice, an `orders` value that is no word, or a routing word that is neither; 409 `unlinked` for a handle this device has no row for or a provider it holds no credential for (a `data` word already in the class's list is let stay), 409 `incapable` for a row whose venue does not trade the class or a provider whose facts read the class in no product, 400 `kind`/`class` for a pairing that half has not got. A preference is a preference: one `orders` value per class serves both sides, and a paper handle is simply ignored for a `live: true` order — the route's `why` says so. Unlinking a data provider (`link/data/unlink`) or the last record of a venue drops its word from every `data` list",
       "effect": "asks",
       "method": "POST",

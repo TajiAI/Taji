@@ -37,6 +37,10 @@ pub const REQUESTS: &[(&str, &str)] = &[
     ),
     ("POST /verb/desks/new", r#"{"name": "Open Drive"}"#),
     (
+        "POST /verb/desk/<id>/indicators/compare",
+        r#"{"symbol": "equity:SPY", "timeframe": "D", "from": 1767225600, "to": 1796400000, "a": {"definition": "sma", "params": {"period": 20}, "plot": "sma"}, "b": {"values": [{"at": 1796342400, "value": "684.30"}]}}"#,
+    ),
+    (
         "POST /verb/desk/<id>/studies/run",
         r#"{"events": {"list": [{"symbol": "equity:SPY", "at_utc": 1796400000}], "timeframe": "D"}, "measure": "forward", "horizons": [1, 5, 20]}"#,
     ),

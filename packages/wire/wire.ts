@@ -234,6 +234,7 @@ export interface paths {
     "/verb/desk/{id}/chart/{pane}/update_indicator": {};
     "/verb/desk/{id}/delete": {};
     "/verb/desk/{id}/indicators/check": {};
+    "/verb/desk/{id}/indicators/compare": {};
     "/verb/desk/{id}/indicators/write": {};
     "/verb/desk/{id}/indicators/{name}/seat": {};
     "/verb/desk/{id}/instruments/compare": {};
@@ -3391,7 +3392,7 @@ export interface components {
         /** The side a `touches` close is judged on. */
         Closes: ("below" | "above");
         /** A refusal's code: one condition, answered with one status. */
-        Code: ("action" | "alias" | "approved" | "at_utc" | "bad_agent" | "bad_args" | "bad_ask" | "bad_column" | "bad_config" | "bad_desk" | "bad_device" | "bad_props" | "bad_recipe" | "bad_session" | "class" | "content" | "continuous" | "current" | "data_budget" | "edit" | "env" | "fields" | "hours" | "id" | "ids" | "images" | "kind" | "lookahead" | "mentions" | "name" | "no_props" | "on" | "option" | "password" | "q" | "reads" | "source" | "target_from" | "text" | "title" | "too_many" | "upgrade" | "url" | "value" | "venue" | "wrong_class" | "code" | "login" | "passkey" | "token" | "unauthorized" | "budget" | "hand" | "not_forkable" | "origin" | "plugin_disabled" | "reports_off" | "scope" | "secret" | "state_dir" | "account" | "chat" | "desk" | "device" | "field" | "flow" | "layout" | "list" | "no_approval" | "no_binding" | "no_capture" | "no_channel" | "no_code" | "no_dataset" | "no_expiry" | "no_group" | "no_node" | "no_pane" | "no_plan" | "no_product" | "no_verb" | "not_found" | "not_listed" | "note" | "pane" | "proposal" | "provider" | "queued" | "report" | "request" | "series" | "session" | "sound" | "step" | "symbol" | "task" | "unknown" | "unknown_pane" | "unknown_route" | "unknown_split" | "version" | "wake" | "watch" | "not_a_proxy" | "account_required" | "already_sealed" | "ambiguous" | "arming" | "base" | "bounds" | "budget_unset" | "busy" | "callback" | "cancelled" | "captcha" | "claim" | "class_required" | "class_unsupported" | "client_id" | "closing" | "consent" | "declined" | "denied" | "device_invalid" | "device_unavailable" | "duplicate" | "editing" | "env_mismatch" | "exchange" | "expired" | "extended_bracket" | "fetch_first" | "fetching" | "flat" | "full" | "gateway" | "halted" | "held" | "held_exits" | "history_loading" | "holds_exits" | "holds_secret" | "idle" | "in_flight" | "incapable" | "installed" | "invalid_key" | "journal" | "key" | "last_layout" | "linking" | "list_full" | "list_shown" | "live_closed" | "live_grant" | "live_intent" | "locked" | "manifest" | "many_agentic" | "method" | "move_first" | "moved" | "no_accounts" | "no_agent" | "no_agentic" | "no_basis" | "no_desk" | "no_device" | "no_feed" | "no_images" | "no_multiplier" | "no_room" | "no_route" | "no_sessions" | "no_source" | "no_spot" | "no_window" | "node" | "not_active" | "not_adoptable" | "not_bound" | "not_by_hand" | "not_confirmed" | "not_halted" | "not_installed" | "not_live" | "not_open" | "not_reopenable" | "not_running" | "not_sealed" | "not_sighted" | "not_signed_in" | "not_working" | "parked" | "partly_filled" | "nothing_staged" | "one_click_off" | "penalized" | "popup_open" | "port" | "queue" | "reach" | "reason_required" | "record" | "redirect" | "refused" | "register_refused" | "rejected" | "report_url" | "rev" | "seam" | "sent" | "settling" | "stale_draft" | "starting" | "state" | "stateless" | "still_halted" | "stopped" | "storage_failed" | "stored_older" | "superseded" | "through_market" | "unlinked" | "unsealed" | "unsupported" | "vault" | "vault_busy" | "vault_locked" | "venue_closed" | "write" | "wrong_agent" | "wrong_password" | "agent_quit" | "cursor_expired" | "lapsed" | "image" | "mention" | "too_large" | "not_text" | "host" | "check" | "compile" | "intent_id_reused" | "no_replay" | "not_linked" | "not_macos" | "too_many_rows" | "approvals_full" | "rate_limited" | "head_too_large" | "checker" | "internal" | "io" | "no_window_build" | "panicked" | "registration" | "restore" | "rows" | "spawn" | "store" | "unknowable" | "unsaved" | "no_bundle" | "no_register" | "not_served" | "agent" | "artifact" | "channel" | "config" | "mode" | "no_chain" | "register" | "registry" | "remote" | "send_failed" | "signature" | "start" | "unreachable" | "vendor" | "voice" | "app_gone" | "network" | "no_answer" | "no_registry" | "not_ready" | "capture" | "start_timeout" | "timeout");
+        Code: ("action" | "alias" | "approved" | "at_utc" | "bad_agent" | "bad_args" | "bad_ask" | "bad_column" | "bad_config" | "bad_desk" | "bad_device" | "bad_props" | "bad_recipe" | "bad_session" | "class" | "content" | "continuous" | "current" | "data_budget" | "edit" | "env" | "fields" | "hours" | "id" | "ids" | "images" | "kind" | "lookahead" | "mentions" | "name" | "no_props" | "on" | "option" | "password" | "q" | "reads" | "source" | "target_from" | "text" | "title" | "too_many" | "upgrade" | "url" | "value" | "venue" | "wrong_class" | "code" | "login" | "passkey" | "token" | "unauthorized" | "budget" | "hand" | "not_forkable" | "origin" | "plugin_disabled" | "reports_off" | "scope" | "secret" | "state_dir" | "account" | "chat" | "desk" | "device" | "field" | "flow" | "layout" | "list" | "no_approval" | "no_binding" | "no_capture" | "no_channel" | "no_code" | "no_dataset" | "no_expiry" | "no_group" | "no_node" | "no_pane" | "no_plan" | "no_product" | "no_verb" | "not_found" | "not_listed" | "note" | "pane" | "proposal" | "provider" | "queued" | "report" | "request" | "series" | "session" | "sound" | "step" | "symbol" | "task" | "unknown" | "unknown_pane" | "unknown_route" | "unknown_split" | "version" | "wake" | "watch" | "not_a_proxy" | "account_required" | "already_sealed" | "ambiguous" | "arming" | "base" | "bounds" | "budget_unset" | "busy" | "callback" | "cancelled" | "captcha" | "claim" | "class_required" | "class_unsupported" | "client_id" | "closing" | "consent" | "declined" | "denied" | "device_invalid" | "device_unavailable" | "duplicate" | "editing" | "env_mismatch" | "exchange" | "expired" | "extended_bracket" | "fetch_first" | "fetching" | "flat" | "full" | "gateway" | "halted" | "held" | "held_exits" | "history_loading" | "holds_exits" | "holds_secret" | "idle" | "in_flight" | "incapable" | "installed" | "invalid_key" | "journal" | "key" | "last_layout" | "linking" | "list_full" | "list_shown" | "live_closed" | "live_grant" | "live_intent" | "locked" | "manifest" | "many_agentic" | "method" | "move_first" | "moved" | "no_accounts" | "no_agent" | "no_agentic" | "no_basis" | "no_desk" | "no_device" | "no_feed" | "no_images" | "no_multiplier" | "no_room" | "no_route" | "no_sessions" | "no_source" | "no_spot" | "no_window" | "node" | "not_active" | "not_adoptable" | "not_bound" | "not_by_hand" | "not_comparable" | "not_confirmed" | "not_halted" | "not_installed" | "not_live" | "not_open" | "not_reopenable" | "not_running" | "not_sealed" | "not_sighted" | "not_signed_in" | "not_working" | "parked" | "partly_filled" | "nothing_staged" | "nothing_to_compare" | "one_click_off" | "penalized" | "popup_open" | "port" | "queue" | "reach" | "reason_required" | "record" | "redirect" | "refused" | "register_refused" | "rejected" | "report_url" | "rev" | "seam" | "sent" | "settling" | "stale_draft" | "starting" | "state" | "stateless" | "still_halted" | "stopped" | "storage_failed" | "stored_older" | "superseded" | "through_market" | "unlinked" | "unsealed" | "unsupported" | "vault" | "vault_busy" | "vault_locked" | "venue_closed" | "write" | "wrong_agent" | "wrong_password" | "agent_quit" | "cursor_expired" | "lapsed" | "image" | "mention" | "too_large" | "not_text" | "host" | "check" | "compile" | "fault" | "intent_id_reused" | "no_replay" | "not_linked" | "not_macos" | "too_many_rows" | "approvals_full" | "rate_limited" | "head_too_large" | "checker" | "internal" | "io" | "no_window_build" | "panicked" | "registration" | "restore" | "rows" | "spawn" | "store" | "unknowable" | "unsaved" | "no_bundle" | "no_register" | "not_served" | "agent" | "artifact" | "channel" | "config" | "mode" | "no_chain" | "register" | "registry" | "remote" | "send_failed" | "signature" | "start" | "unreachable" | "vendor" | "voice" | "app_gone" | "network" | "no_answer" | "no_registry" | "not_ready" | "capture" | "start_timeout" | "timeout");
         /** One key of a product's row objects. */
         ColumnDecl: {
             /** One sentence on what the column holds. */
@@ -3460,6 +3461,22 @@ export interface components {
              * the symbol's own unless the rows name none.
              */
             like_latest: (components["schemas"]["LikeLatestAsk"] | null);
+        };
+        /** One plot of an indicator of the Desk. */
+        ComparedPlot: {
+            /** As `add_indicator`'s: a built-in, a Desk custom's `name` or `name@N`, or a plugin's script. */
+            definition: string;
+            /** Each param by name; the rest take their defaults. */
+            params: { [key: string]: unknown };
+            /** The definition's only plot when unset. */
+            plot: (string | null);
+        };
+        /** An indicator's plot, or values given. */
+        ComparedSide: (components["schemas"]["ComparedValues"] | components["schemas"]["ComparedPlot"]);
+        /** Values worked out elsewhere: a trader's readings, or an old tool's. */
+        ComparedValues: {
+            /** One a bar at most; 50,000 at most over both sides. */
+            values: components["schemas"]["GivenValue"][];
         };
         /** One computed drawing over its span of the pane's bars. */
         ComputedDrawing: ({
@@ -4319,6 +4336,15 @@ export interface components {
             line: number;
             /** What the compiler found wrong. */
             message: string;
+        };
+        /** A bar the two sides do not agree on. */
+        DifferingBar: {
+            /** `a`'s value on it. */
+            a: number;
+            /** The bar's open, UTC seconds; a daily one's date, midnight UTC. */
+            at: number;
+            /** `b`'s value on it. */
+            b: number;
         };
         /** `Row`: `a` left of `b`. `Col`: `a` above `b`. */
         Dir: ("row" | "col");
@@ -6228,6 +6254,13 @@ export interface components {
             /** `get`. */
             type: "get";
         };
+        /** One bar's given value. */
+        GivenValue: {
+            /** The bar's open, UTC seconds; for a daily or longer bar, any time on its date, UTC. */
+            at: number;
+            /** The finest last digit on its side sets `tol` where that is unset: `31.4` beside `31.42` is held to 0.005. A JSON number drops trailing zeros, so where every value ends in one, send strings (`"31.40"`). */
+            value: (string | number);
+        };
         /** How an order executes as a chart line's label prints it. */
         Glyph: ("LMT" | "STP" | "STP LMT" | "MKT" | "TRAIL" | "MOO" | "MOC" | "LOO" | "LOC");
         /** YYYY-MM-DD (through that date's close) or a datetime with an offset */
@@ -6790,6 +6823,38 @@ export interface components {
             errors: components["schemas"]["Diagnostic"][];
             /** The check's report; `null` when `errors` is not empty. */
             report: (components["schemas"]["CheckReport"] | null);
+        };
+        /** Two sets of values to compare over one symbol's closed bars. */
+        IndicatorCompare: {
+            a: components["schemas"]["ComparedSide"];
+            b: components["schemas"]["ComparedSide"];
+            /** The span's start, UTC seconds. An indicator computes from the first bar read, so its warm-up is inside the span. */
+            from: number;
+            /** The item, `kind:key`. */
+            symbol: string;
+            /** The bars' interval word (`D`, `1h`). */
+            timeframe: string;
+            /** The span's end, UTC seconds; a bar still forming now is not read. */
+            to: number;
+            /** The most two agreeing values differ by. Unset: 1e-9 of the larger, or where more, half a unit of the finest last digit among a given side's values, the coarser side's where both are given. */
+            tol: (number | null);
+        };
+        /** On which bars the two sides agree. */
+        IndicatorCompared: {
+            /** The bars both sides have a value on: `same` and `differing`. */
+            compared: number;
+            /** The newest 50 of `differing`, newest first. */
+            differ: components["schemas"]["DifferingBar"][];
+            /** Those on which they do not agree. */
+            differing: number;
+            /** The first bar read, UTC seconds: later than the ask's `from` where no earlier bar is held. */
+            from: number;
+            /** The bars only `a` has a value on, and its given values on no bar read. */
+            only_a: number;
+            /** The bars only `b` has a value on, and its given values on no bar read. */
+            only_b: number;
+            /** Those on which they agree within `tol`. */
+            same: number;
         };
         /** An indicator's params changed, beside the window's own members. */
         IndicatorEdit: {

@@ -408,6 +408,10 @@ pub const TYPED: &[Typed] = &[
     typed::<super::UndoStep>("POST /verb/desk/<id>/chart/undo", 200),
     typed::<super::DeskRef>("POST /verb/desk/<id>/delete", 200),
     typed::<crate::customs::IndicatorChecked>("POST /verb/desk/<id>/indicators/check", 200),
+    typed::<crate::indicators::compare::IndicatorCompared>(
+        "POST /verb/desk/<id>/indicators/compare",
+        200,
+    ),
     typed::<crate::customs::IndicatorWritten>("POST /verb/desk/<id>/indicators/write", 200),
     typed::<super::DeskVersions>("POST /verb/desk/<id>/indicators/<name>/seat", 200),
     typed::<super::DeskRef>("POST /verb/desk/<id>/rename", 200),
@@ -592,6 +596,7 @@ pub const ASKS: &[Ask] = &[
     asks::<super::IndicatorEdit>("POST /verb/desk/<id>/chart/update_indicator"),
     asks::<Nothing>("POST /verb/desk/<id>/delete"),
     asks::<super::IndicatorCheck>("POST /verb/desk/<id>/indicators/check"),
+    asks::<crate::indicators::compare::IndicatorCompare>("POST /verb/desk/<id>/indicators/compare"),
     asks::<super::CustomIndicator>("POST /verb/desk/<id>/indicators/write"),
     asks::<super::DeskSeat>("POST /verb/desk/<id>/indicators/<name>/seat"),
     asks::<super::NewPane>("POST /verb/desk/<id>/layout/add_pane"),
@@ -2146,6 +2151,10 @@ mod tests {
         (
             "wire.json PlaybookParams.params",
             "each playbook param's value, any value a step member it fills takes",
+        ),
+        (
+            "wire.json ComparedPlot.params",
+            "one side's params: the indicator's own parameter map",
         ),
         (
             "wire.json FoundingPlaybook.params",
