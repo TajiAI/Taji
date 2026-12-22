@@ -1363,6 +1363,11 @@ pub(crate) async fn run(shared: Arc<Shared>) {
                 tries = 0;
             }
             shared.set(health.clone());
+            // A window left open, hours for the person perhaps, keeps no tree either; one gone has none.
+            let left = locked(&life.page).clone();
+            if let Some(ids) = left {
+                let _ = life.let_go(&ids.session).await;
+            }
             // Closed while it waits for the person, it stays closed until Reopen.
             let watch = !matches!(
                 health,
@@ -1407,6 +1412,12 @@ struct Life {
 }
 
 impl Life {
+    /// Lets go of the accessibility tree a read leaves in the page, to which Chrome queues every later change undrained.
+    async fn let_go(&self, session: &str) -> Result<Value, Health> {
+        self.call(Method::AccessibilityDisable, json!({}), Some(session))
+            .await
+    }
+
     /// The client over `run`: one task writes its lines to stdin, then feeds stdout's to the client and, at their
     /// end, reads the exit; another pumps the client's events. Both end with the returned set.
     fn begin(shared: &Arc<Shared>, run: Run, helper: Helper) -> (Arc<Life>, JoinSet<()>) {
@@ -1739,6 +1750,11 @@ fn handed_over(answer: &Value) -> &'static str {
     }
 }
 
+/// `Network.enable`'s params. Without the total, Chrome keeps up to 200 MB of each session's response bodies.
+fn tapped() -> Value {
+    json!({"maxPostDataSize": 1, "maxTotalBufferSize": 32 << 20})
+}
+
 /// Each event through the tap: live rows and keepalives to the seated stream while ready, a child session enabled
 /// once the tap is on, the page's detach or crash noted.
 async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<Event>) {
@@ -1761,9 +1777,8 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                 if let Some(child) = session.map(str::to_string) {
                     let life = life.clone();
                     tokio::spawn(async move {
-                        let enable = json!({"maxPostDataSize": 1});
                         let _ = (life.cdp)
-                            .call(Method::NetworkEnable, enable, Some(&child))
+                            .call(Method::NetworkEnable, tapped(), Some(&child))
                             .await;
                     });
                 }
@@ -1932,12 +1947,7 @@ async fn flow(
     }
 
     // The tap from the first frame of a reloaded page.
-    life.call(
-        Method::NetworkEnable,
-        json!({"maxPostDataSize": 1}),
-        session,
-    )
-    .await?;
+    life.call(Method::NetworkEnable, tapped(), session).await?;
     life.net.store(true, Ordering::SeqCst);
     life.call(Method::PageReload, json!({}), session).await?;
     if life.layout(&ids, SIGN_IN, |_| true).await?.is_none() {
@@ -2088,7 +2098,10 @@ async fn flow(
     let mut view = ChainView::default();
     // A chart took a new step last tick: the next waits the steer gap alone, a steer-back the whole tick.
     let mut stepped = false;
+    // The page load Chrome last collected after.
+    let mut collected: Option<u64> = None;
     loop {
+        life.let_go(&ids.session).await?;
         let tick = match std::mem::take(&mut stepped) {
             true => Duration::ZERO,
             false => READY_TICK,
@@ -2105,6 +2118,13 @@ async fn flow(
         let stream = shared.stream();
         if let Some(stream) = &stream {
             stream.sweep();
+        }
+        // Until its next full collection Chrome keeps the page before a reload in memory, about 300 MB towards the 4 GiB
+        // at which the window is ended.
+        if collected != rows.reloaded {
+            life.call(Method::HeapProfilerCollectGarbage, json!({}), session)
+                .await?;
+            collected = rows.reloaded;
         }
         let (now, heard) = (life.now_ms(), locked(&life.tap).heard());
         let since = |t: u64| Duration::from_millis(now.saturating_sub(t));
@@ -3884,6 +3904,13 @@ pub(crate) mod tests {
                 .collect()
         }
 
+        /// Whether the page's last tree read was not let go of.
+        pub(crate) fn keeps_tree(&self) -> bool {
+            let methods = self.methods();
+            let last = |m: &str| methods.iter().rposition(|x| x == m);
+            last("Accessibility.getFullAXTree") > last("Accessibility.disable")
+        }
+
         fn methods(&self) -> Vec<String> {
             (self.sent.lock().unwrap().iter())
                 .map(|m| m["method"].as_str().unwrap().to_string())
@@ -4291,7 +4318,10 @@ pub(crate) mod tests {
         assert_eq!(chrome.sent.lock().unwrap()[park]["params"], bounds(PARKED));
         assert_eq!(
             chrome.of("Network.enable"),
-            [(json!({"maxPostDataSize": 1}), json!("S1"))]
+            [(
+                json!({"maxPostDataSize": 1, "maxTotalBufferSize": 32 << 20}),
+                json!("S1")
+            )]
         );
         assert_eq!(chrome.of("Page.reload")[0].1, json!("S1"));
         assert!(
@@ -4306,7 +4336,10 @@ pub(crate) mod tests {
         sleep(Duration::from_secs(1)).await;
         assert_eq!(
             chrome.of("Network.enable").last(),
-            Some(&(json!({"maxPostDataSize": 1}), json!("S2"))),
+            Some(&(
+                json!({"maxPostDataSize": 1, "maxTotalBufferSize": 32 << 20}),
+                json!("S2")
+            )),
             "a child attached once the tap is on is enabled too"
         );
         assert_eq!(
@@ -5589,6 +5622,12 @@ pub(crate) mod tests {
         assert_eq!(chrome.of("Page.reload").len(), 2);
         assert_eq!(chrome.of("Page.reload")[1], (json!({}), json!("S1")));
         assert!(shared.ready(), "{:?}", shared.down());
+        let collected = chrome.of("HeapProfiler.collectGarbage").len();
+        sleep(2 * READY_TICK).await;
+        assert_eq!(
+            chrome.of("HeapProfiler.collectGarbage").len(),
+            collected + 1
+        );
         let at = quiet + SILENCE + SILENCE_AFTER_RELOAD;
         sleep_until(at - Duration::from_secs(1)).await;
         assert!(shared.ready(), "not before 60 s more: {:?}", shared.down());
@@ -5698,6 +5737,7 @@ pub(crate) mod tests {
         sleep(READY_TICK * 3).await;
         assert_eq!(escapes(&chrome), 1);
         assert!(shared.ready(), "gone after Escape: {:?}", shared.down());
+        assert!(!chrome.keeps_tree(), "while ready");
         assert_eq!(fronted(), 0);
 
         *chrome.dialog.lock().unwrap() = Some(true);
@@ -5708,6 +5748,7 @@ pub(crate) mod tests {
         assert_eq!(fronted(), 1);
         let set = chrome.of("Browser.setWindowBounds");
         assert_eq!(set.last().map(|s| &s.0), Some(&bounds(SHOWN)));
+        assert!(!chrome.keeps_tree(), "while it needs you");
         let navigated = chrome.of("Page.navigate").len();
         sleep(Duration::from_secs(600)).await;
         assert_eq!(fronted(), 1, "brought to the front once");

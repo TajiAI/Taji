@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::data_request::Interval;
 use taji_plugin::vendor::brokerage::traits::LiveStream;
 use taji_plugin::vendor::brokerage::{BarEvent, DataProduct, EquitySession, Get, Subject};
@@ -19,7 +19,7 @@ use super::tests::{
     Chrome, LAYOUT, Legend, clicks, faked, keep_layout, md_add, md_open, md_row, poll, start,
     tajis, to_ready, window,
 };
-use super::{Shared, TAJI};
+use super::{READY_TICK, Shared, TAJI};
 use crate::source::RobinhoodAgentic;
 use crate::source::tests::bars_client;
 
@@ -195,6 +195,37 @@ async fn a_free_chart_is_set_to_the_hour_reloaded_once_and_answered_from_its_row
         "carried: no second write or reload"
     );
     assert_eq!(reloads(&r.chrome), 2);
+}
+
+/// A reload leaves the page before it in Chrome's memory until a collection, so each page load gets one, once ready.
+#[tokio::test(start_paused = true)]
+async fn each_page_load_is_followed_by_one_collection() {
+    let r = rig().await;
+    let collected = || r.chrome.of("HeapProfiler.collectGarbage");
+    sleep(4 * READY_TICK).await;
+    assert_eq!(collected(), [(json!({}), json!("S1"))], "the flow's reload");
+    let (_, ()) = tokio::join!(asked(&r.rh, MES, "1h"), async {
+        until_reloads(&r.chrome, 2).await;
+        serve(&r.chrome, MES_H, &[1]);
+    });
+    sleep(4 * READY_TICK).await;
+    assert_eq!(collected().len(), 2, "the hour's reload");
+    assert!(r.shared.ready(), "{:?}", r.shared.down());
+}
+
+/// No accessibility tree is left in the page between ticks, a steer's reads included.
+#[tokio::test(start_paused = true)]
+async fn each_tick_leaves_no_accessibility_tree() {
+    let r = rig().await;
+    let (_, ()) = tokio::join!(asked(&r.rh, MES, "1h"), async {
+        until_reloads(&r.chrome, 2).await;
+        serve(&r.chrome, MES_H, &[1]);
+    });
+    sleep(4 * READY_TICK).await;
+    assert!(!r.chrome.keeps_tree());
+    let released = r.chrome.of("Accessibility.disable").len();
+    sleep(4 * READY_TICK).await;
+    assert!(r.chrome.of("Accessibility.disable").len() >= released + 3);
 }
 
 /// Each interval reload spends one steer: counted, and at the minute's cap none is made and the ask is refused at
