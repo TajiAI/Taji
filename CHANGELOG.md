@@ -213,7 +213,8 @@ Versions 0.1 to 0.4 were private. What follows is every change since 0.4.0; in e
 - Chart data downloads as a CSV of plain numbers with ISO 8601 times, each column once, and "as of" is what the last bar covers, not when it was read.
 - A trailing stop shows its trail on the chart, in the order lists and in the Close and Reverse dialogs.
 - The ticket names a cost and frees Buy only for a size and price it holds: an edit not yet taken, or refused, holds the button and says why beside the field. A price off the tick is shown rounded before Buy frees, and a stop limit's button names both prices.
-- An account whose trading Taji has halted says so, and why, on its card, its menu and its ticket, with a notice that stays until closed.
+- An account whose trading Taji has halted says so, and why, on its card, its menu and its ticket, with a notice that stays until you close it or trading resumes; after a restart too.
+- You resume halted trading in Taji's window with **Resume trading…**, once Taji can record orders again. A halt could only be lifted by editing a file while Taji was closed.
 - Every Close, Reverse and Flatten dialog names the orders it cancels.
 - The ladder says how long the book has had no update, though its feed reads live.
 - An order's rejection is one notice with its reason, and no notice covers a Buy or Sell button.

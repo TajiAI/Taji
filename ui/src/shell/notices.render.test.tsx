@@ -227,6 +227,31 @@ test("a halt that stood before the page is one notice of its reason, whatever th
   expect(document.querySelectorAll(".toast")).toHaveLength(0);
 });
 
+test("a halt's notice, an event's or one that stood before the page, goes once trading is resumed", async () => {
+  const resumed = async () => {
+    halts = { a: null };
+    await act(async () => heard("changed", { type: "changed", paths: [{ path: "trading/a/account" }] }));
+    await quiet(() => String(document.querySelectorAll(".toast").length));
+    return document.querySelectorAll(".toast").length;
+  };
+  halts = { a: "the disk is full" };
+  expect(await toasted([])).toHaveLength(1);
+  expect(await resumed()).toBe(0);
+
+  await act(async () => root!.unmount());
+  queryClient.clear();
+  rows = baselineRows = [];
+  halts = { a: null };
+  await toasted([]);
+  halts = { a: "the disk is full" };
+  await act(async () => heard("changed", { type: "changed", paths: [{ path: "trading/a/account" }] }));
+  rows = [{ ...rejected(2), kind: "trading_halted", title: "Trading halted", words: "the disk is full" }];
+  await act(async () => heard("changed", { type: "changed", paths: [{ path: "events" }] }));
+  await settle();
+  expect(document.querySelectorAll(".toast")).toHaveLength(1);
+  expect(await resumed()).toBe(0);
+});
+
 test("a lagged frame rereads the events past the cursor", async () => {
   const toasts = await toasted([rejected(2)], () => heard("lagged", {}));
   expect(toasts).toHaveLength(1);

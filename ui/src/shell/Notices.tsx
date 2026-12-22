@@ -1,7 +1,7 @@
 // The window's one toast stack, Base UI toasts on `Float` at the chart's top right, newest on top: the order notices
 // here and the alert fires (`chart/toasts.tsx`). One notice per order row of the kernel's `events` node, whoever acted:
 // each `changed events` frame, and a `lagged` one, reads the rows after the last one read, one read at a time, and the row's own title,
-// side, quantity and prices are the toast's words; an order's second rejected row, the one with the reason, takes its first's place. Nothing toasts for what stood before the first read (the baseline), but a halt still on (`StandingHalt`); when that read failed, the first to answer toasts the rows from this page's start on.
+// side, quantity and prices are the toast's words; an order's second rejected row, the one with the reason, takes its first's place. Nothing toasts for what stood before the first read (the baseline), but a halt still on (`HaltReason`); when that read failed, the first to answer toasts the rows from this page's start on.
 // Rejected, a page act's refusal, trading halted and a phone's new Remote Control session (with Sign out) stay until ✕; the rest leave on
 // their own. Trading settings' Show only rejection
 // notifications keeps only those, and Sounds' Who filter hides a notice by who acted. Each row plays its sound cue,
@@ -169,14 +169,15 @@ const pluginNotice = (row: Row) => ({
   description: row.words && <span className="nt-words">{row.words}</span>,
 });
 
-/** The first account to answer says, once, why trading is halted (null while it is not): no event of this page's does, since the halt stood before it. */
-function StandingHalt({ onRead }: { onRead: (reason: string | null) => void }) {
+/** Why trading is halted, by the first account to answer (null while it is not), each time that changes. */
+function HaltReason({ onRead }: { onRead: (reason: string | null) => void }) {
   const bound = useNode<LinkNode>("link").data?.accounts.filter((row) => row.bound) ?? [];
   const first = useNodes<components["schemas"]["AccountBook"]>(bound.map((row) => `trading/${row.id}/account`)).find((node) => node.data)?.data;
+  const reason = first && (first.halt_reason ?? null);
   const say = useEffectEvent(onRead);
   useEffect(() => {
-    if (first) say(first.halt_reason ?? null);
-  }, [first]);
+    if (reason !== undefined) say(reason);
+  }, [reason]);
   return null;
 }
 
@@ -299,9 +300,11 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
     if (n > 1) manager.current.update(id, toast);
     else manager.current.add({ id, type: "notice", data: { eid: "notice" }, timeout: 0, onClose: () => signIns.current.delete(id), ...toast });
   };
+  /** The halt notices added, by id, closed once trading is resumed. */
+  const halted = useRef<string[]>([]);
   const add = (notice: Notice, id?: string) => {
     const stays = REJECTIONS.includes(notice.kind) || ALWAYS.includes(notice.kind);
-    manager.current.add({
+    const added = manager.current.add({
       id,
       type: "notice",
       data: { eid: "notice" },
@@ -328,6 +331,7 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
         </>
       ),
     });
+    if (notice.kind === "trading_halted") halted.current.push(added);
   };
 
   useEffect(() => {
@@ -405,10 +409,13 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
       }),
     [],
   );
-  const [stood, setStood] = useState(false);
+  /** Whether the halt that stood before this page was read: only it is told here, one begun since by its event. */
+  const stood = useRef(false);
   const standing = (words: string | null) => {
-    setStood(true);
-    if (words !== null) add({ kind: "trading_halted", title: "Trading halted", chip: null, at: null, account: "", by: null, words });
+    const first = !stood.current;
+    stood.current = true;
+    if (words === null) halted.current.splice(0).forEach((id) => manager.current.close(id));
+    else if (first) add({ kind: "trading_halted", title: "Trading halted", chip: null, at: null, account: "", by: null, words });
   };
   const live = toast.toasts.filter((one) => one.transitionStatus !== "ending");
   const more = live.filter((one) => one.limited).length;
@@ -418,7 +425,7 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
 
   return (
     <div ref={setStack} className="notices" data-eid="notices">
-      {!stood && <StandingHalt onRead={standing} />}
+      <HaltReason onRead={standing} />
       <div ref={setContainer} className="nt-stack" />
       {container && <ToastStack container={container} />}
       {live.length > 1 && (
