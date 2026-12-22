@@ -49,6 +49,8 @@ You can also talk to your agent inside Taji's window.
 
 The conversation floats: **Place as pane** puts it in the canvas, **Pop out** in a window, and `✕` hides it while its turn runs on.
 
+An answer that is clearer drawn than written comes as a view: figures, tables, sliders and charts floating over the canvas. Claude's views draw while it writes them, part by part, each figure reading its data as it lands; another agent's appear once written. **Keep** puts a view on the desk, and `✕` lets it go.
+
 A chat opens in Auto: the client asks nothing, and only Taji's own holds apply ([below](#bound-your-agent)). In a mode that asks, such as Claude Code's Manual, you allow each call. An order asks once, in Taji's approval card.
 
 Each chat starts in an empty directory, without your settings, MCP servers or plugins. The agent chip in the toolbar shows each chat's state and can stop it.

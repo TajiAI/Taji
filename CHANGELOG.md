@@ -80,6 +80,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - A Robinhood equity tape is sized and ranks after every whole tape as a sample (`Facts.sampled`); the recorder leaves a sampled second's volume null.
 - Your agent can put a new pane in front of you before anything is stored: a draft floats over the desk from one call, takes each revision in place with the state you left in it, and is checked and stored only when you press Keep. Wire 0.11.0, additive: `POST /verb/plugins/<id>/provisional` (`TsxPane`, `ProvisionalPane`) and `POST /verb/plugins/<id>/dismiss`.
 - A view: your agent lays out figures, tables, sliders and Taji's own charts from data alone, with no code, as a pane, an answer or a card in the chat (`taji.view`). A slider you move reads again at the new value, and **Eject to TSX** opens the same view as code of yours.
+- A view draws while Claude writes it: each part lands as it is written and reads its data at once, in the same frame the finished answer takes over; another agent's view appears once written.
 - **Pop out** in a pane's head opens that pane alone in a small window that stays on top.
 - Plugin SDK, unversioned while 0.x: `@taji/plugin/kit` carries the layout and trading parts a view is drawn with (`Stack`, `Grid`, `Card`, `Section`, `Stat`, `Slider`, `Listing`, `Payoff`, `Smile` and the rest of `agent/skills/taji/references/view-kit.md`), and `@taji/plugin/chart`'s `Chart` draws lines, areas, bands and scatter.
 
