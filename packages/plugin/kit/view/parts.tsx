@@ -1,6 +1,6 @@
 // The trading parts of `@taji/plugin/kit`: each reads the product its `of` or `value` names and draws it. The window's `taji.view`
 // and a pane in a frame run this one copy: what differs between them (a read, a draft, a question) differs under `@taji/plugin`.
-import { createContext, Fragment, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useProviders } from "@taji/kit/link/forms";
 import type { SurfaceAnswer } from "@taji/kit/options/surface";
 import { extendedWords, type Delay } from "@taji/kit/state/quote";
@@ -11,7 +11,7 @@ import Segmented from "@taji/kit/ui/Segmented";
 import Tick from "@taji/kit/ui/Tick";
 import { Card as KitCard, Grid, Stack, Stat, TakeawayRow, type CardProps } from "@taji/kit/ui/view/index";
 import { Chart } from "../../chart/index";
-import { Act, ask, classOf, decimalNumber, DelayedChip, draft, INDICATIVE, providerName, Refused, refusalLine, say, setChartSymbol, STAGE_LOADING, textOf, trackTerms, Unserved, useDisplayTz, useNode, usePickedAccount, useQuotes, useRows, useStage, type RowsBody } from "../../index";
+import { Act, ask, classOf, decimalNumber, DelayedChip, draft, INDICATIVE, providerName, QUOTED, Refused, refusalLine, rereadWhere, say, setChartSymbol, STAGE_LOADING, textOf, trackTerms, Unserved, useDisplayTz, useNode, usePaneShown, usePickedAccount, useQuotes, useRows, useStage, type RowsBody } from "../../index";
 import { axisText, axisTicks, dayText, dayZone, plain, printed, roundStep, roundText, ticksBy, viewText, whenText, wordsOf, type Format } from "./figures";
 
 export type Row = Record<string, unknown>;
@@ -26,7 +26,8 @@ const NOTE: CSSProperties = { margin: 0, fontSize: "var(--fs-dense)", lineHeight
 
 type Read<T> = { data: T | undefined; error: Error | null; pending: boolean };
 
-/** `read`, or while `of`'s new words are unanswered the last answer it had for the same symbols: `held` says it is that one. */
+/** `read`, or while `of`'s new words are unanswered the last answer it had for the same symbols: `held` says it is that one. An answer stands
+ *  over a reread that failed: its own time says how old it is. */
 function useHeld<T>(of: Source | null, { data, error, pending }: Read<T>): Read<T> & { held: boolean } {
   // A provider's name may arrive after its figures.
   useProviders();
@@ -35,7 +36,42 @@ function useHeld<T>(of: Source | null, { data, error, pending }: Read<T>): Read<
   if (data !== undefined) last.current = { name, data };
   else if (error) last.current = null;
   const kept = pending && last.current?.name === name ? last.current.data : undefined;
-  return { data: data ?? kept, error, pending: pending && kept === undefined, held: kept !== undefined };
+  return { data: data ?? kept, error: data === undefined ? error : null, pending: pending && kept === undefined, held: kept !== undefined };
+}
+
+/** The reads whose answer moves with a symbol's price, a plugin's own beside them; any other stands for the day. */
+const MOVING: ReadonlySet<string> = new Set(["chains", "quotes", "statistics", "trades"]);
+
+/** How long after a price moves its figures are read again; off a late feed, whose chain is no newer for being asked sooner. */
+const REREAD_MS = 15_000;
+const LATE_REREAD_MS = 60_000;
+
+/** The paths whose reread is due or out: parts that draw one answer reread it once. */
+const due = new Set<string>();
+
+/** While shown, reads `path` again as a quote of `items` moves; a still market asks nothing. */
+function useFollow(path: string | null, items: string[], late: boolean): void {
+  const shown = usePaneShown();
+  const on = shown ? path : null;
+  const quotes = useQuotes(on === null ? [] : items.filter((item) => item.startsWith("spread:") || QUOTED.has(classOf(item))));
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    if (on === null || due.has(on) || !quotes.some(Boolean)) return;
+    due.add(on);
+    timer.current = setTimeout(() => {
+      timer.current = undefined;
+      void rereadWhere((read) => read === on).finally(() => due.delete(on));
+    }, late ? LATE_REREAD_MS : REREAD_MS);
+  }, [on, quotes, late]);
+  useEffect(
+    () => () => {
+      if (on === null || timer.current === undefined) return;
+      clearTimeout(timer.current);
+      timer.current = undefined;
+      due.delete(on);
+    },
+    [on],
+  );
 }
 
 /** `details` answers its one row flat, each column's provider in its `sources`. */
@@ -43,8 +79,13 @@ const bodyOf = (data: RowsBody | DetailsRow | null): RowsBody =>
   data && "rows" in data ? data : { rows: data ? [data] : [], provider: data?.sources ? JSON.stringify(Object.fromEntries(data.sources.map(({ column, provider }) => [column, provider]))) : null, lapsed: null, lost: 0 };
 
 export function useSource(of: Source | null) {
-  const { data, error, pending } = useRows((of?.product ?? "") as Parameters<typeof useRows>[0], of && new URLSearchParams(of.words).toString());
+  const { product = "", words = {} } = of ?? {};
+  const query = new URLSearchParams(words).toString();
+  const { data, error, pending } = useRows(product as Parameters<typeof useRows>[0], of && query);
   const body = useMemo(() => (data === undefined ? undefined : bodyOf(data)), [data]);
+  // A span that ends at an instant is past: no price moves it.
+  const moves = (MOVING.has(product) || product.includes(".")) && !words.to && !words.at;
+  useFollow(moves ? `get/${product}${query && `?${query}`}` : null, words.symbols?.split(",") ?? [], body?.rows.some((row) => row.delayed === true) ?? false);
   return useHeld(of, { data: body, error, pending });
 }
 
@@ -561,15 +602,17 @@ export function Histogram({ of, column }: { of: Source; column: string }) {
 /** Who serves an options answer, and how far it is from the market. */
 type Feed = { provider: string | null; feed: string | null; delayed?: boolean; delay_s?: number | null };
 
+const isLate = ({ feed, delayed }: Feed) => delayed ?? feed === "delayed";
+
 /** `whoseOf` an options answer whose figures stood at `at`, RFC 3339. */
-const feedOf = ({ provider, feed, delayed = feed === "delayed", delay_s = null }: Feed, at: string | null | undefined): Whose => ({
-  by: [provider && providerName(provider), feed === "indicative" && INDICATIVE].filter(Boolean).join(" · "),
+const feedOf = (of: Feed, at: string | null | undefined): Whose => ({
+  by: [of.provider && providerName(of.provider), of.feed === "indicative" && INDICATIVE].filter(Boolean).join(" · "),
   at: at ? Date.parse(at) / 1000 : null,
-  delay: delayed ? { provider, delay_s } : null,
+  delay: isLate(of) ? { provider: of.provider, delay_s: of.delay_s ?? null } : null,
 });
 
 type PayoffAnswer = Feed & {
-  legs?: { row?: { ts?: string | null } | null }[];
+  legs?: { instrument?: { Option?: { root: string } }; row?: { ts?: string | null } | null }[];
   payoff: { vertices: [string, string][]; current: [string, string][]; what_ifs: { days: number; iv_shift_pct: string | number; curve: [string, string][] }[]; breakevens: string[]; max_gain: string | null; max_loss: string | null };
 };
 
@@ -589,8 +632,12 @@ const Bounds = ({ gain, loss, even }: { gain: string; loss: string; even: string
 
 /** An option position's profit by price: at expiry, today and under each what-if. */
 export function Payoff({ of }: { of: Source }) {
-  const { data, error, pending, held } = useHeld(of, useNode<PayoffAnswer>(`${of.product}?${new URLSearchParams(of.words)}`));
+  const path = `${of.product}?${new URLSearchParams(of.words)}`;
+  const { data, error, pending, held } = useHeld(of, useNode<PayoffAnswer>(path));
   const payoff = data?.payoff;
+  // Its legs' own net where a linked source streams it, and the stock they are on.
+  const root = data?.legs?.[0]?.instrument?.Option?.root;
+  useFollow(path, [of.words?.symbols ?? "", ...(root ? [`equity:${root}`] : [])], data ? isLate(data) : false);
   const curves = useMemo(
     () =>
       payoff && [
@@ -638,6 +685,7 @@ export function Smile({ of, tenors = false }: { of: Source; tenors?: boolean }) 
   const second = useNode<SurfaceAnswer>(expiries ? asked({ expiries }) : null);
   const { data: whole, held } = useHeld(of, expiries ? second : first);
   const data = whole ?? one;
+  useFollow(asked(expiries ? { expiries } : undefined), of.words?.symbols?.split(",") ?? [], data ? isLate(data) : false);
   const smiles = useMemo(
     () =>
       data?.smiles.map(({ expiry, dte, root, points }) => {

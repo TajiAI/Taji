@@ -45,7 +45,7 @@ One set of parts draws both a `taji.view` and a pane you write. Take the lowest 
 
 ## The trading parts
 
-Same import. Each reads its product itself (`of={{ product, words }}`, or a `value` binding with a `column`) and says so where nothing serves it: grant the product in `[grants] reads`. A `taji.view` ejected to TSX is these parts.
+Same import. Each reads its product itself (`of={{ product, words }}`, or a `value` binding with a `column`) and says so where nothing serves it: grant the product in `[grants] reads`. A `taji.view` ejected to TSX is these parts. While shown, a figure that moves with a symbol's price is read again as it moves, so write no timer: at most every 15 s, a minute off a delayed feed.
 
 | Part | Reads |
 |---|---|

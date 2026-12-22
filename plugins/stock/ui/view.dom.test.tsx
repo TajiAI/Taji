@@ -1,7 +1,7 @@
 // The view pane over the kernel's reference specs: every part drawn off the reads its words name, a param set by posting the
 // pane's whole props and put back, with the kernel's words, where it refuses, the four actions and no order placed, and
 // Eject's post.
-import { afterAll, beforeAll, beforeEach, expect, setSystemTime, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, jest, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setProviders } from "@taji/kit/link/forms";
@@ -15,6 +15,7 @@ const { act } = await import("react");
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { useNode } = await import("@taji/plugin");
 const { bindShell, dayQuotesArrow, fixture, install, live, queryClient, sent } = await import("@taji/plugin/test");
+const { PaneShown } = await import("@taji/plugin/host");
 const { default: View, ViewTools } = await import("./View");
 
 globalThis.ResizeObserver = class {
@@ -81,8 +82,8 @@ const serve = (product: string, words: Record<string, string>, rows: Record<stri
   const query = new URLSearchParams(words).toString();
   node(`get/${product}${query && `?${query}`}`, { rows, provider: "yahoo", lapsed: null, lost: 0, ...more });
 };
-/** The refusal of the read last asked on the socket. */
-const refuse = (reason: string) => act(async () => live().frame({ type: "error", id: sent.findLast((one) => one.type === "get")!.id, status: 422, error: { error: "bad_ask", reason } }));
+/** The refusal of the read last asked on the socket, but the quote a followed symbol's stream opens with. */
+const refuse = (reason: string) => act(async () => live().frame({ type: "error", id: sent.findLast((one) => one.type === "get" && one.product !== "quotes")!.id, status: 422, error: { error: "bad_ask", reason } }));
 const GAP = { fields: { gap_pct: { unit: "percent", doc: "The open over the prior close, less one." } } };
 /** An implied move as the kernel derives it off a late chain, after the symbol's own settlement. */
 const implied = (symbol: string, price: string) => [
@@ -96,11 +97,13 @@ function Host({ Body, answer }: { Body: typeof View; answer: boolean }) {
   return <Body deskId="d" chart={CHART} place="d/7" paneId={7} props={props} active maximized={false} onMaximize={null} linked={false} />;
 }
 /** The view drawn and its reads answered; `unread`, some never are. */
-async function mount(props: ViewProps, { Body = View as typeof View, answer = false, unread = false } = {}) {
+async function mount(props: ViewProps, { Body = View as typeof View, answer = false, unread = false, shown = true } = {}) {
   node(LAYOUT, answer ? { panes: [], answers: [{ pane_id: 7, kind: "taji.view", props }] } : { panes: [{ paneId: 7, kind: "taji.view", props }], answers: [] });
   const host = await mountIn(
     <QueryClientProvider client={queryClient}>
-      <Host Body={Body} answer={answer} />
+      <PaneShown value={shown}>
+        <Host Body={Body} answer={answer} />
+      </PaneShown>
     </QueryClientProvider>,
   );
   if (!unread) await answered(queryClient);
@@ -123,8 +126,23 @@ async function set(input: HTMLInputElement, to: number) {
 /** The day's quote of the one symbol streamed. */
 async function quote(symbol: string, last: string, own: Record<string, string> = {}) {
   await until(() => sent.some((one) => one.type === "stream"));
+  await tick(sent.findLast((one) => one.type === "stream")!.id, symbol, last, own);
+}
+async function tick(id: string, symbol: string, last: string, own: Record<string, string> = {}) {
   const day = { symbol, last, as_of: 1_790_000_000, prev_close: null, change: null, change_pct: null, session: "regular", session_change: null, session_change_pct: null, next: null, bid: null, ask: null, bid_size: null, ask_size: null, ...own } as const;
-  await act(async () => live().frame({ type: "rows", id: sent.findLast((one) => one.type === "stream")!.id, history: false }, dayQuotesArrow([day as never])));
+  await act(async () => live().frame({ type: "rows", id, history: false }, dayQuotesArrow([day as never])));
+}
+/** `body` on the tests' own clock, moved by `later`; what it left waiting there runs before the real one is back. */
+async function clocked(body: (later: (ms: number) => Promise<void>) => Promise<void>) {
+  const later = (ms: number) => act(async () => void jest.advanceTimersByTime(ms));
+  jest.useFakeTimers({ now: NOW * 1000 });
+  try {
+    await body(later);
+  } finally {
+    await later(1);
+    jest.useRealTimers();
+    setSystemTime(NOW * 1000);
+  }
 }
 
 test("UC1: a gamma desk's figure, streamed price, levels high to low and profile, each off its own read", async () => {
@@ -317,6 +335,64 @@ test("one line under every chart and table says who served it, from when, how la
 test("an options answer's line carries its own time: the surface's as_of, the payoff's newest leg", async () => {
   const host = await mount(root({ type: "stack", children: [{ type: "smile", source: { product: "options/surface", words: SPY } }, { type: "payoff", source: { product: "options/payoff", words: SPY } }] }));
   expect(whose(host)).toEqual(["TradeStation · Indicative prices, not the market · Oct 8", "TradeStation · Indicative prices, not the market · Oct 8 · delayed"]);
+});
+
+test("a payoff and a smile are read again as their price moves, 15 s after or a minute off a late feed, once for the parts that share one, and never in a still market", async () => {
+  const leg = { symbols: "spread:buy:1:SPY261016P00500000" };
+  const smile: ViewNode = { type: "smile", source: { product: "options/surface", words: SPY } };
+  const host = await mount(root({ type: "stack", children: [{ type: "payoff", source: { product: "options/payoff", words: leg } }, smile, smile] }));
+  const streamed = () => sent.findLast((one) => one.type === "stream" && one.symbols!.includes("equity:SPY"));
+  await until(() => streamed() !== undefined);
+  const { id } = streamed()!;
+  const asked = () => ["options/payoff", "options/surface"].map((route) => reads.filter((path) => path.startsWith(route)).length);
+  await clocked(async (later) => {
+    await later(600_000);
+    expect(asked()).toEqual([1, 1]);
+    await tick(id, "equity:SPY", "500.10");
+    await later(14_999);
+    await tick(id, "equity:SPY", "500.20");
+    expect(asked()).toEqual([1, 1]);
+    await later(1);
+    expect(asked()).toEqual([1, 2]);
+    await later(45_000);
+    expect(asked()).toEqual([2, 2]);
+    // A read that fails leaves the last answer up, under its own time.
+    routes.delete("options/payoff");
+    await tick(id, "equity:SPY", "500.30");
+    await later(60_000);
+    expect(asked()).toEqual([3, 3]);
+    expect(curves(host)).toContain("At expiry");
+    await later(600_000);
+    expect(asked()).toEqual([3, 3]);
+  });
+});
+
+test("a figure of a moving product keeps its value when a reread is refused", async () => {
+  const words = { symbols: "equity:NVDA", ...REPORT };
+  serve("statistics", words, implied("NVDA", "0.075"));
+  const [first] = (EARNINGS.root as { children: { children: ViewNode[] }[] }).children;
+  const host = await mount(root(first!.children[0]!));
+  await until(() => sent.some((one) => one.type === "stream"));
+  const { id } = sent.findLast((one) => one.type === "stream")!;
+  await clocked(async (later) => {
+    await tick(id, "equity:NVDA", "181.5");
+    await later(60_000);
+    expect(sent.filter((one) => one.type === "get" && one.product === "statistics")).toHaveLength(1);
+    await refuse("the vendor is out");
+    expect(stat(host, "Implied move")).toBe("7.50%");
+  });
+});
+
+test("a hidden view follows no price", async () => {
+  await mount(root({ type: "smile", source: { product: "options/surface", words: SPY } }), { shown: false });
+  expect(sent.filter((one) => one.type === "stream")).toEqual([]);
+});
+
+test("a span that has ended follows no price", async () => {
+  const past = { symbols: "equity:NVDA", ...REPORT, to: "2026-09-18" };
+  serve("statistics", past, implied("NVDA", "0.075"));
+  await mount(root({ type: "stat", label: "Then", value: { product: "statistics", words: past, column: "price" } } as ViewNode));
+  expect(sent.filter((one) => one.type === "stream")).toEqual([]);
 });
 
 test("a figure off a late row says who and how late, and an implied move nobody could state is no other statistic", async () => {
