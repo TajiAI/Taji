@@ -22,7 +22,7 @@ import { focusedPaneOf, refusedLine, wordOf } from "../shell/layout";
 import { productOf } from "../shell/Fault";
 import { keepPick, keptConfig, type Config, type Sets } from "./Options";
 import { AGENT_KEY, chatsOf, chosenAgent, useChats, type ChatAsk } from "./chats";
-import { draftOf, keepDraft, onDrafts, useDraftText } from "./drafts";
+import { draftOf, keepDraft, leaveBack, onDrafts, takeBack, useDraftText, type Back } from "./drafts";
 import type { components } from "@taji/wire";
 
 export type Agent = {
@@ -441,36 +441,53 @@ export function Chat({
     held.current = asked;
     return void ensure();
   };
-  // A question back in the composer as it was typed, before what was typed since: its words, quote, images and chips.
-  const putBack = async (words: string, files: File[]) => {
+  /** The desk shown now, which an answer may find moved on from the one it was asked on, and whether its chat is starting. */
+  const here = useRef({ deskId, starting: false });
+  here.current = { deskId, starting: phase.at === "starting" };
+  /** `desk`, where it is not the one shown: what comes back to it waits there (`leaveBack`), never in the composer in view. */
+  const elsewhere = (desk: string | null) => (desk === here.current.deskId ? null : desk);
+  /** `line` in the composer's line of `desk`. */
+  const sayAt = (desk: string | null, line: string) => {
+    const away = elsewhere(desk);
+    if (away !== null) return leaveBack(away, { line });
+    sayLine(line);
+    setCommandRefusal(line);
+  };
+  const attach = async ({ quote, files = [] }: Back) => {
+    const composer = runtime.thread.composer;
+    if (quote) composer.setQuote(quote);
+    for (const file of files) await composer.addAttachment(file);
+  };
+  // A question back in the composer of the desk it was asked on, as it was typed, before what was typed since: its words, quote, images and chips.
+  const putBack = async (desk: string | null, words: string, back: Back) => {
+    const away = elsewhere(desk);
+    if (away !== null) return leaveBack(away, { ...back, text: words });
     const composer = runtime.thread.composer;
     const now = composer.getState().text;
     composer.setText(now ? `${words}\n${now}` : words);
-    for (const file of files) await composer.addAttachment(file);
+    // The chat a start opens has a composer of its own, which the draft gives the words alone.
+    if (desk !== null && here.current.starting) return leaveBack(desk, back);
+    await attach(back);
   };
   const chipsBack = ({ chips, deskId }: Asked) => {
     if (deskId === null || !chips.length) return;
     const since = draftOf(deskId).chips.filter((one) => !chips.some((was) => was.uri === one.uri));
     keepDraft(deskId, { chips: [...chips, ...since].slice(0, MENTIONS_MAX) });
   };
-  const unsent = async (message: AppendMessage) => {
-    const quote = (message.metadata?.custom as { quote?: QuoteInfo } | undefined)?.quote;
-    if (quote) runtime.thread.composer.setQuote(quote);
-    await putBack(
-      message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
-      (message.attachments ?? []).flatMap((one) => (one.file ? [one.file] : [])),
-    );
-  };
+  const unsent = (desk: string | null, message: AppendMessage) =>
+    putBack(desk, message.content.map((part) => (part.type === "text" ? part.text : "")).join(""), {
+      quote: (message.metadata?.custom as { quote?: QuoteInfo } | undefined)?.quote,
+      files: (message.attachments ?? []).flatMap((one) => (one.file ? [one.file] : [])),
+    });
   const giveBack = async (asked: Asked) => {
     setChat((at) => unpend(at, asked.id));
     if (!asked.message) return;
     chipsBack(asked);
-    await unsent(asked.message);
+    await unsent(asked.deskId, asked.message);
   };
   // The kernel's words in the composer's line. A post left unanswered (`status` 0) whose question was framed was heard: it is in the chat, not handed back.
   const refuse = async (asked: Asked, line: string, status: number) => {
-    sayLine(line);
-    setCommandRefusal(line);
+    sayAt(asked.deskId, line);
     if (status !== 0 || pends(now.current, asked.id)) await giveBack(asked);
   };
   // Stop empties the kernel's queue and hands its messages back, as Claude Code's CLI does: their words and images
@@ -480,11 +497,10 @@ export function Chat({
     const { status, body } = await verb("agent/cancel", { session });
     if (status !== 200) {
       setStopping(false);
-      sayLine(said(body, status));
-      return setCommandRefusal(said(body, status));
+      return sayAt(deskId, said(body, status));
     }
     const queued = (body as { queued?: Queued[] } | null)?.queued ?? [];
-    if (queued.length) await putBack(queued.map((one) => one.text).join("\n"), queued.flatMap((one) => (one.images ?? []).map(toFile)));
+    if (queued.length) await putBack(deskId, queued.map((one) => one.text).join("\n"), { files: queued.flatMap((one) => (one.images ?? []).map(toFile)) });
   };
   // A past question asked again: the kernel forks the chat before it (the first question is a new chat), and the panel
   // follows the new session, the old one left in the history.
@@ -634,6 +650,15 @@ export function Chat({
     if (open && waiting.deskId === deskId) void send(waiting);
     else void giveBack(waiting);
   }, [open, phase.at]);
+  // What came back to this desk while another was shown, or its chat was starting: into the composer its start ended in.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: never keyed on the desk, since the commit that shows another still holds the composer of the one left
+  useEffect(() => {
+    if (deskId === null || (phase.at !== "live" && phase.at !== "failed")) return;
+    const back = takeBack(deskId);
+    if (!back) return;
+    if (back.line) sayAt(deskId, back.line);
+    void attach(back);
+  }, [session, phase.at]);
   const noImages = phase.at === "live" && !phase.images ? `${name(phase.agent)} takes no images` : null;
   // The composer notifies on every adapter set, each render: setting an unchanged refusal still schedules a render while
   // another update waits (a segmented pick's transition), whose adapter set notifies again, without end.
@@ -662,9 +687,12 @@ export function Chat({
   const runCommand = async (command: Run, sent?: AppendMessage) => {
     picked.current = null;
     const refused = await perform(command, { deskId, chart, layout, show: () => onSend?.() }).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
-    sayLine(refused);
-    setCommandRefusal(refused);
-    if (refused !== null) return void (sent && (await unsent(sent)));
+    if (refused !== null) {
+      sayAt(deskId, refused);
+      return void (sent && (await unsent(deskId, sent)));
+    }
+    sayLine(null);
+    setCommandRefusal(null);
     if (!sent) runtime.thread.composer.setText("");
   };
   const mention = (chip: Chip) => {
