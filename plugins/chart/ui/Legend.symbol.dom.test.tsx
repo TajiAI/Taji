@@ -32,7 +32,7 @@ test("the focused pane's legend names the new symbol and its close at once", () 
           { client },
           h(Legend, {
             chart: CHART, item: `equity:${symbol}`, symbol, timeframe: "5m", listing: { description: null, exchange: null }, liveness: "live", delay: null, source: "alpaca", lastTick: null,
-            error: null, code: null, segments: NONE, gaps: NONE, draws: NONE, providers: NONE, pin: null, rows: [{ t: 1_790_709_900, o: 1, h: 900, l: 1, c, v: 1 }], ha: null, style: "candles", boxSize: null, boxMethod: "ATR(14)",
+            error: null, code: null, segments: NONE, gaps: NONE, draws: NONE, pin: null, rows: [{ t: 1_790_709_900, o: 1, h: 900, l: 1, c, v: 1 }], ha: null, style: "candles", boxSize: null, boxMethod: "ATR(14)",
             onBox: () => {}, hover: () => null, cursor, indicators: NONE, colours: NONE, digits: 2, spec: EQUITY, strips: NONE, bands: NONE,
             compares: NONE, legs: NONE, zeroAt: 0, onUncompare: () => {}, hidden: new Set(), onHide: () => {}, moves: () => [], quoted: null, onTitle: () => {}, layers: NONE,
           } as never),

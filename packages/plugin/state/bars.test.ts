@@ -148,7 +148,6 @@ test("a stream naming no session sends the kernel's default for every class but 
 // A pane's rows (`state/chart.ts`).
 
 const { joinPair, joinView } = await import("./chart");
-const { unpinned } = await import("../../../plugins/chart/ui/acts");
 
 /** Joins the pair and answers the id its stream went out under. */
 async function joined(symbol: string, timeframe: string) {
@@ -292,7 +291,7 @@ test("a status frame fills the load's facts, and alone shows a pane with no rows
   expect([pair.node()?.source, pair.node()?.error, pair.node()?.code]).toEqual(["failed", "No data for NVDA", "not_listed"]);
 });
 
-test("a pinned pair asks its provider, and the stream's refusal (422 not_linked) is its status: a pane clears its pin once on it", async () => {
+test("a pinned pair asks its provider, and the stream's refusal (422 not_linked) is its status", async () => {
   const pair = joinPair("SPY", "5m", undefined, undefined, "massive", () => {});
   stops.push(pair.leave);
   await turn();
@@ -300,10 +299,6 @@ test("a pinned pair asks its provider, and the stream's refusal (422 not_linked)
   expect(ask).toMatchObject({ product: "bars", timeframe: "5m", provider: "massive" });
   live().frame({ type: "error", id: ask.id, status: 422, error: { error: "not_linked", reason: "massive is not linked" } });
   expect([pair.node()?.code, pair.node()?.error, pair.node()?.rows]).toEqual(["not_linked", "massive is not linked", []]);
-  const chart = "desk/d1/chart/1";
-  const { path, body } = unpinned(chart, "massive", pair.node()?.code)!;
-  expect({ path, body }).toEqual({ path: "desk/d1/chart/set_provider", body: { pane_id: 1, provider: null } });
-  expect([unpinned(chart, null, "not_linked"), unpinned(chart, "massive", "not_served")]).toEqual([null, null]);
 });
 
 test("a load's rows are whole only once its status frame follows its history frames", async () => {

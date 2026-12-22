@@ -6,7 +6,7 @@
 import type { Session } from "@taji/kit/state/item";
 import { FIB_LEVELS, takesLevels, type DrawingTool } from "./drawings";
 import { WIDTHS } from "./objects";
-import { fieldPatch, setting, type Node, type Patch } from "@taji/plugin";
+import { fieldPatch, setting, type Node, type PaneSource, type Patch } from "@taji/plugin";
 import type { Post } from "@taji/plugin/window";
 import { type Kind, type Notify, type When, channel, isTool, moving } from "@taji/kit/chart/alerts";
 
@@ -378,14 +378,11 @@ export const setTimeframe = (chart: string, timeframe: string): Post => ({
   patches: [fieldPatch(`${chart}/view`, "timeframe", () => timeframe)],
 });
 
-/** Pins the pane's bars to `provider`, null back to the hub's ranking (Auto); the kernel re-subscribes the pane. */
-export const setProvider = (chart: string, provider: string | null): Post => {
-  const at = chart.lastIndexOf("/");
-  return { path: `${chart.slice(0, at)}/set_provider`, body: { pane_id: Number(chart.slice(at + 1)), provider }, patches: [fieldPatch(`${chart}/view`, "pin", () => provider)] };
+/** The chart as the shared source list and line take a pane: about its bars, pinned to `provider`, null on Auto. */
+export const barsSource = (chart: string, provider: string | null): PaneSource => {
+  const [, deskId, , paneId] = chart.split("/");
+  return { deskId: deskId!, paneId: Number(paneId), product: "bars", provider };
 };
-
-/** The post clearing a pane's `pin` once its stream answers `not_linked` (the provider unlinked since), else null. */
-export const unpinned = (chart: string, pin: string | null, code: string | null | undefined): Post | null => (pin !== null && code === "not_linked" ? setProvider(chart, null) : null);
 
 /** UTC seconds; a start behind the loaded bars loads history first (202). */
 export const setVisibleRange = (chart: string, from: number, to: number): Post => ({

@@ -33,7 +33,7 @@ async function shown(restart: (() => void) | null) {
         { client },
         h(Legend, {
           chart: CHART, item: "equity:AAPL", symbol: "AAPL", timeframe: "5m", listing: { description: null, exchange: null }, liveness: "live", delay: null, source: "alpaca", lastTick: 1_790_710_200,
-          error: null, code: null, segments: [], gaps: [], draws: [], providers: [], pin: null, rows: [{ t: 1_790_709_900, o: 1, h: 1, l: 1, c: 1, v: 1 }], ha: null, style: "candles", boxSize: null, boxMethod: "ATR(14)",
+          error: null, code: null, segments: [], gaps: [], draws: [], pin: null, rows: [{ t: 1_790_709_900, o: 1, h: 1, l: 1, c: 1, v: 1 }], ha: null, style: "candles", boxSize: null, boxMethod: "ATR(14)",
           onBox: () => {}, hover: () => null, cursor: signal(), indicators: [binding], colours: ["#2962ff"], digits: 2, spec: { ...EQUITY, trades_as: { Equity: { symbol: "AAPL" } } }, strips: [-1], bands: [],
           compares: [], legs: [], zeroAt: 0, onUncompare: () => {}, hidden: new Set(), onHide: () => {}, moves: () => [], quoted: null, onTitle: () => {}, layers: [layer],
         } as never),

@@ -14,7 +14,7 @@ import type { FreshRow } from "@taji/kit/connections/fresh";
 import { named as providerName } from "@taji/kit/link/forms";
 import { asOfIn } from "@taji/kit/state/time";
 import { textOf } from "@taji/kit/state/item";
-import { mention, runsBefore, say, seatSaid, useDisplayTz, useNode, verb, Versions, type Candidate, type DayQuote, type DownProvider, type Draw, type Segment, type Row, setView } from "@taji/plugin";
+import { mention, runsBefore, say, seatSaid, useDisplayTz, useNode, verb, Versions, type DayQuote, type DownProvider, type Draw, type Segment, type Row, setView } from "@taji/plugin";
 import { openView, sayLine, send } from "@taji/plugin/window";
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
@@ -83,9 +83,8 @@ type LegendProps = {
   /** Its status's `segments` and `gaps`: who supplied each stretch, and the spans no source vouches for. */
   segments: Segment[];
   gaps: [number, number][];
-  /** Its status's `draws`, `providers` and `pin`: the rate limits the series spends, its candidates, the pane's pin. */
+  /** Its status's `draws` and `pin`: the rate limits the series spends, the pane's pin. */
   draws: Draw[];
-  providers: Candidate[];
   pin: string | null;
   /** Its status's `down`: each provider whose feed is down, and whether it reopens. */
   down?: DownProvider[];
@@ -148,7 +147,6 @@ export default function Legend({
   segments,
   gaps,
   draws,
-  providers,
   pin,
   down = [],
   rows,
@@ -530,7 +528,7 @@ export default function Legend({
         )}
       </div>
       <Status sections={sections} words={words} shown={notLive || late !== null} />
-      <Limits chart={chart} source={source} liveness={liveness} segments={segments} gaps={gaps} draws={draws} providers={providers} pin={pin} zone={zone} />
+      <Limits chart={chart} item={item} source={source} liveness={liveness} segments={segments} gaps={gaps} draws={draws} pin={pin} zone={zone} />
       {rows.length > 0 && (look.ohlc || look.bar_change || look.volume || dayChange) && (
         <div className="lg-ohlc" data-eid="pane.legend.ohlc" ref={paints((el, at) => (el.dataset.dir = drawnAt(at).c < drawnAt(at).o ? "down" : "up"))}>
           {bricks && (

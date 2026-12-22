@@ -478,7 +478,7 @@ input.text-note{color:var(--ink);background:var(--ground);box-shadow:0 0 0 1px v
    its used share; full, the share in the problem's red. Its card, 340 wide: who served the chart (a strip of its
    segments and gaps, the providers' dots under it), a section per login it spends (each scope a row: name, what it
    serves as icons, pills, the clear ring and count; under it the meter or a small cap's slots and the share), then the
-   source switch */
+   source list */
 .lg-limits{display:flex;align-items:center;height:24px;padding:0 var(--sp-4);pointer-events:auto}
 .rl-chip{display:inline-flex;align-items:center;gap:var(--sp-6);height:18px;padding:0 var(--sp-8);border:0;border-radius:9px;
   background:var(--st-closed-bg);color:var(--ink-2);font:inherit;font-size:var(--fs-dense);line-height:1;text-shadow:none;cursor:default}
@@ -542,9 +542,6 @@ input.text-note{color:var(--ink);background:var(--ground);box-shadow:0 0 0 1px v
 .rl-row[data-level="full"] :is(.rl-meter>i,.rl-slots i[data-on]){background:var(--st-problem)}
 .rl-row[data-level="warn"] .rl-pct{color:var(--st-delay)}
 .rl-row[data-level="full"] .rl-pct{color:var(--st-problem)}
-.rl-switch .rl-pick{width:100%}
-.rl-opt{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-12);width:100%}
-.rl-why{font-size:var(--fs-dense);color:var(--ink-2)}
 @media (prefers-reduced-motion:reduce){.rl-strip i,.rl-dot{animation:none!important}}
 /* its card: 344 wide, a section per chip (the icon, then the title in its colour over 14px words), ruled
    between */
@@ -916,6 +913,10 @@ button.sr-add:hover{background:var(--surface-2);color:var(--ink)}
 .pane-dead{position:absolute;left:12px;bottom:12px;z-index:5;
   max-width:min(360px,calc(100cqw - var(--axis-price) - 24px));
   padding:8px 10px;display:flex;flex-direction:column;gap:3px}
+/* under it, a refused pin's line and its acts, which elsewhere sit under a pane's head */
+.pane-dead>.source-refused{position:static;padding:0;border:0;background:none}
+/* theatre hides the line under a head; this one is the chart's own */
+html[data-theatre] .chart[data-compact] .pane-dead>.source-refused{display:flex}
 
 /* An indicator's confirm inputs being picked: one line centred at the plot's foot, clear of the legend */
 .pane-pick{position:absolute;left:calc((100% - var(--axis-price)) / 2);bottom:calc(var(--main-below,0px) + var(--axis-time) + 12px);transform:translateX(-50%);z-index:6;

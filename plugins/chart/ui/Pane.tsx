@@ -7,11 +7,11 @@ import { Menu } from "@base-ui/react/menu";
 import { ArrowDown, ArrowUp, Check, ChevronsDownUp, ChevronsRight, ChevronsUpDown, Copy as CloneIcon, Ellipsis, Layers as LayersIcon } from "lucide-react";
 import { AnimatePresence, useMotionValue } from "motion/react";
 import { Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties } from "react";
-import { items, useTradingSettings, setView, type ViewPatch, DIVIDENDS, invalidate, onFrame, QUOTED, read, Refused, rereadWhere, subscribeBars, useBarsEach, useChartBars, useDisplayTz, useStyledBars, useNode, useQuote, useQuotes, verb, wantsWebGL, usePaneShown, type BarFrame, type BarRow, type Row, run, act as actOn } from "@taji/plugin";
+import { items, useTradingSettings, setView, type ViewPatch, DIVIDENDS, invalidate, onFrame, QUOTED, read, Refused, rereadWhere, subscribeBars, PaneSource, SourceRefused, useBarsEach, useChartBars, useDisplayTz, useStyledBars, useNode, useQuote, useQuotes, verb, wantsWebGL, usePaneShown, type BarFrame, type BarRow, type Row, run, act as actOn } from "@taji/plugin";
 import { setDisplayTz, useBookAccount, useUndoNote, openPane, send, type Post, queryClient } from "@taji/plugin/window";
 import { itemOf, type Session, textOf } from "@taji/kit/state/item";
 import { useNow } from "@taji/kit/state/time";
-import { addDrawing, addFib, addHorizontal, addPosition, addRectangle, addText, addTrendline, deleteObject, eraseRuns, pauseAlert, regroup, removeAlert, linkStep, removeIndicator, updateIndicator, repricePosition, restartAlert, setAnchors, setCursor, setTimeframe, unpinned, type Anchors, type Extra, type Style, type TimePrice } from "./acts";
+import { addDrawing, addFib, addHorizontal, addPosition, addRectangle, addText, addTrendline, deleteObject, eraseRuns, pauseAlert, regroup, removeAlert, linkStep, removeIndicator, updateIndicator, repricePosition, restartAlert, setAnchors, setCursor, setTimeframe, barsSource, type Anchors, type Extra, type Style, type TimePrice } from "./acts";
 import type { Plot } from "@taji/kit/chart/alerts";
 import { useIndicatorValues } from "./indicators";
 import { Alert as AlertGlyph, Gear, type Style as ChartStyle } from "@taji/kit/shell/tbglyphs";
@@ -176,7 +176,9 @@ const POS_RISK = 0.05;
 /** A cursor held still this long on the plot shows the bar's values (a long press). */
 const LONG_PRESS = 500;
 /** The pane's own controls over the plot: a press there is theirs. */
-const CHROME = ".jump-live, .axis-foot, .axis-unit, .pane-nav";
+const CHROME = ".jump-live, .axis-foot, .axis-unit, .pane-nav, .source-refused";
+/** A refusal's tags for a provider the kernel holds no session on. */
+const UNREACHED = new Set(["not_linked", "vault_locked"]);
 /** What neither pans nor zooms the chart under it. */
 const UNZOOMED = `.pane-hud, .pane-btns, .pane-sep, .orders .ol, .orders .add, .axcross, .orderline, .alertline, .handle, .text-note, ${CHROME}`;
 /** At this plot width and under, the pane buttons fold into one Manage panes menu. */
@@ -1938,10 +1940,6 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   useEffect(() => {
     if (item && timeframe) void unstrand(chart, item, cls, timeframe, bars.data?.source);
   }, [chart, item, cls, timeframe, bars.data?.source]);
-  useEffect(() => {
-    const post = unpinned(chart, pin ?? null, bars.data?.code);
-    if (post) void verb(post.path, post.body);
-  }, [chart, pin, bars.data?.code]);
 
   // ── the pointer: a drag on a level, else the crosshair ───────────────────
   /** The pane of the stack under the pointer, whose buttons show; a render only when it changes. */
@@ -2705,12 +2703,15 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   const adjusted = bars.data?.adjusted ?? null;
   // A view never answered reads no bars: its refusal is the pane's, as a feed's is; a failed reread keeps the chart.
   const unread = view.error && view.data === undefined ? view.error : null;
+  const feed = bars.data?.error ?? null;
+  /** The pinned provider refused the series: it cannot answer it, or is no longer there to, whatever it drew before. A lapse is neither. */
+  const pinRefused = pin !== undefined && feed !== null && (rows.length === 0 || UNREACHED.has(bars.data?.code ?? ""));
   const dead = refused
     ? [sentence(refused)]
     : unread
       ? ["Taji could not read this chart", unread instanceof Refused ? refusalLine(unread.status, unread.body) : unread.message]
-      : rows.length === 0 && typeof bars.data?.error === "string"
-        ? feedLines(bars.data.error, bars.data.code, symbol ?? "")
+      : feed !== null && (rows.length === 0 || pinRefused)
+        ? feedLines(feed, bars.data?.code, symbol ?? "")
         : null;
   const alive = rows.length > 0;
   /** The view's series has no rows yet and no word of why; one a switch holds old rows for too, and bricks yet to be cut. */
@@ -3761,7 +3762,6 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
         segments={bars.data?.segments ?? []}
         gaps={bars.data?.gaps ?? []}
         draws={bars.data?.draws ?? []}
-        providers={bars.data?.providers ?? []}
         down={bars.data?.down ?? []}
         pin={pin ?? null}
         rows={rows}
@@ -4811,6 +4811,11 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
               {line}
             </span>
           ))}
+          {pinRefused && (
+            <PaneSource value={barsSource(chart, pin)}>
+              <SourceRefused error={new Refused("get/bars", bars.data?.code === "bad_ask" ? 400 : 422, { error: bars.data?.code })} />
+            </PaneSource>
+          )}
         </div>
       )}
       {selected && picked && selBox && (
