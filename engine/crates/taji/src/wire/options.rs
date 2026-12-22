@@ -356,7 +356,7 @@ fn chain_of(
     };
     let policy = Policy {
         provider,
-        prefer: preferred(InstrumentClass::Option),
+        prefer: preferred(DataProduct::Chains, InstrumentClass::Option),
         ..Policy::default()
     };
     let paid = taji_trading::hub::store::Paid::default();

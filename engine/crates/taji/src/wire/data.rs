@@ -935,9 +935,9 @@ pub(super) fn provider_word(state_dir: &Path, word: &str) -> Result<ProviderId, 
     })
 }
 
-/// The first of `link.prefer.data[class]`, the ask's own lift.
-pub(crate) fn preferred(class: InstrumentClass) -> Option<ProviderId> {
-    taji_trading::hub::preferred(&taji_persist::state_dir(), class)
+/// The first of the user's list for `product` of `class`, the ask's own lift.
+pub(crate) fn preferred(product: DataProduct, class: InstrumentClass) -> Option<ProviderId> {
+    taji_trading::hub::preferred(&taji_persist::state_dir(), product, class)
         .first()
         .copied()
 }
@@ -1778,7 +1778,7 @@ fn parse_chains(query: &str, now: i64) -> Result<(Get, Policy), Reply> {
     let from = words.seconds("from")?;
     let (g, policy) = parse_product(DataProduct::Chains, query, now, &taji_persist::state_dir())?;
     let policy = Policy {
-        prefer: g.class.and_then(preferred),
+        prefer: (g.class).and_then(|class| preferred(DataProduct::Chains, class)),
         store_only,
         ..policy
     };
@@ -2585,7 +2585,7 @@ fn parse_reference(product: DataProduct, query: &str, now: i64) -> Result<(Get, 
     // Details with no `class` are each symbol's own, off every source.
     let classed = !(product == DataProduct::Details && Words::new(query).field("class").is_none());
     let policy = Policy {
-        prefer: g.class.filter(|_| classed).and_then(preferred),
+        prefer: (g.class.filter(|_| classed)).and_then(|class| preferred(product, class)),
         ..policy
     };
     // An instant is the get's `to`, not a word.
@@ -3838,7 +3838,7 @@ fn served(g: &Get, policy: Policy, hub: &dyn HistoryPlane) -> Reply {
         return not_linked(named);
     }
     let policy = Policy {
-        prefer: g.class.and_then(preferred),
+        prefer: (g.class).and_then(|class| preferred(g.product, class)),
         ..policy
     };
     let g = Get {
@@ -4191,7 +4191,7 @@ fn fetch_product(
     } else {
         parse_product(product, &query, now, &state_dir).map(|(g, policy)| {
             let policy = Policy {
-                prefer: g.class.and_then(preferred),
+                prefer: (g.class).and_then(|class| preferred(product, class)),
                 ..policy
             };
             (g, policy)

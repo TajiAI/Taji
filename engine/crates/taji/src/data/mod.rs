@@ -2848,7 +2848,7 @@ pub fn no_source(error: &ReadError) -> bool {
 }
 
 /// The provider a first load names: the one the class streams on, so history
-/// and live are one vendor's prints, unless the class's `link/prefer` list
+/// and live are one vendor's prints, unless a `link/prefer` list of bars or the class
 /// names a source; a drawing alert's bars read names it too. An equity
 /// streaming nowhere names its first history provider where that one streams
 /// no equity at all: unnamed, the read is on split-spinoff, a basis a
@@ -2861,7 +2861,7 @@ pub fn first_named(
     use hub::products::Span;
     use taji_brokerage::DataProduct;
     let class = item.class()?;
-    if !hub::preferred(state_dir, class).is_empty() {
+    if !hub::preferred(state_dir, DataProduct::Bars, class).is_empty() {
         return None;
     }
     let ask = taji_brokerage::Get::new(
@@ -3050,19 +3050,20 @@ pub(crate) mod static_pipeline_tests {
             first_named(dir.path(), &Fake::default(), &crate::it("equity:AAPL")),
             None
         );
-        fs::write(
-            dir.path().join(hub::PREFER_FILE),
+        for lists in [
             r#"{"data": {"equity": ["alpaca"]}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            hub::preferred(dir.path(), InstrumentClass::Equity),
-            vec![taji_alpaca::provider()]
-        );
-        assert_eq!(
-            first_named(dir.path(), &*streaming, &crate::it("equity:AAPL")),
-            None
-        );
+            r#"{"products": {"bars": ["alpaca"]}}"#,
+        ] {
+            fs::write(dir.path().join(hub::PREFER_FILE), lists).unwrap();
+            assert_eq!(
+                hub::preferred(dir.path(), DataProduct::Bars, InstrumentClass::Equity),
+                vec![taji_alpaca::provider()]
+            );
+            assert_eq!(
+                first_named(dir.path(), &*streaming, &crate::it("equity:AAPL")),
+                None
+            );
+        }
     }
 
     /// Where no equity streams, a history provider that streams no equity

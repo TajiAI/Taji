@@ -28,7 +28,7 @@ pub(crate) type Judged = (Vec<ProviderId>, Vec<(ProviderId, String)>);
 pub struct Held {
     /// `Hub::linked`, its order the tiebreak.
     pub linked: Vec<ProviderId>,
-    /// `link.prefer.data[class]`, the user's order.
+    /// [`super::preferred`] of the asked product and class, the user's order.
     pub preferred: Vec<ProviderId>,
     /// `Hub::grants`.
     pub grants: Grants,
@@ -267,7 +267,7 @@ impl Hub {
             .collect();
         Held {
             linked,
-            preferred: super::preferred(&self.state_dir, class),
+            preferred: super::preferred(&self.state_dir, g.product, class),
             grants: self.grants(),
             now: self.wall(),
             streaming: if span == Span::Live {
@@ -470,6 +470,15 @@ fn judge(
             || products::unclassed(p).contains(&(g.product, span))
     };
     skipped.extend((held.off.iter().filter(|p| reads(**p))).map(|&p| (p, off_words(p))));
+    // A pick that cannot answer is said, never passed over in silence.
+    skipped.extend(
+        (held.preferred.iter())
+            .filter(|p| !held.linked.contains(p) && !held.off.contains(p) && reads(**p))
+            .map(|&p| {
+                let unread = held.unread(g.product, class, p);
+                (p, super::reason(&unread).to_string())
+            }),
+    );
     if served.is_empty() {
         // A provider the vault holds back would serve this: say so, never
         // `not_served`.
@@ -486,16 +495,19 @@ fn judge(
         return Err(not_served(g.product, Some(class), skipped));
     }
     let live = span == Span::Live;
-    // Stable: ties keep the linked order. The user's list leads in its order;
-    // a provider the build does not name is after every one it names, whatever
-    // its plan, unless the list places it.
+    let place = |p: ProviderId| {
+        (held.preferred.iter().position(|&q| q == p)).unwrap_or(held.preferred.len())
+    };
+    // Stable: ties keep the linked order. The user's list leads the build's
+    // whole order, `live_first` too; a provider the build does not name is after
+    // every one it names, whatever its plan, unless the list places it.
     served.sort_by_key(|&p| {
         (
             h24_tier(g, span, class, held, p),
             products::hotlist_rank(p, g.product, &g.words),
             Some(p) != policy.prefer,
+            place(p),
             live && !held.ties.live_first(p.wire()),
-            (held.preferred.iter().position(|&q| q == p)).unwrap_or(held.preferred.len()),
             !held.ties.names(p.wire()),
             rank(g, span, class, held, p),
         )
@@ -508,6 +520,7 @@ fn judge(
         served.sort_by_key(|&p| {
             (
                 Some(p) != policy.prefer,
+                place(p),
                 live.iter().position(|&q| q == p).unwrap_or(live.len()),
             )
         });
@@ -1932,7 +1945,7 @@ mod tests {
         )
         .expect("prefer.json");
         let set = Held {
-            preferred: crate::hub::preferred(dir.path(), Forex),
+            preferred: crate::hub::preferred(dir.path(), DataProduct::Bars, Forex),
             grants,
             now: AT + 86_400,
             ties: &NAMES_TWO,
@@ -2006,7 +2019,10 @@ mod tests {
             Ok(vec![b, c])
         );
         assert_eq!(streamed(&pair_quotes(), Forex, &none, &off), Ok(vec![b, c]));
-        assert_eq!(crate::hub::preferred(dir.path(), Forex), vec![a, b]);
+        assert_eq!(
+            crate::hub::preferred(dir.path(), DataProduct::Bars, Forex),
+            vec![a, b]
+        );
         assert_eq!(
             order(&pair_bars(), Span::History, Forex, &none, &on),
             Ok(vec![a, b, c])
@@ -2820,25 +2836,97 @@ mod tests {
         );
     }
 
+    /// The user's list outranks the build's live-first provider, live as in
+    /// history; with no list that provider leads live.
     #[test]
-    fn a_databento_plan_outranks_link_prefer_data_on_live_alone() {
-        let mut set = held(&[taji_tradestation::provider(), taji_databento::provider()]);
-        set.preferred = vec![taji_tradestation::provider()];
+    fn a_list_outranks_a_databento_plan_live_and_in_history() {
+        let (tradestation, databento) = (taji_tradestation::provider(), taji_databento::provider());
+        let mut set = held(&[tradestation, databento]);
         set.grants = databento_plan();
         let none = Policy::default();
         assert_eq!(
             streamed(&live(DataProduct::Bars, "AAPL"), Equity, &none, &set),
-            Ok(vec![
-                taji_databento::provider(),
-                taji_tradestation::provider()
-            ])
+            Ok(vec![databento, tradestation]),
+            "the build's order"
         );
-        assert_eq!(
+        set.preferred = vec![tradestation];
+        for got in [
+            streamed(&live(DataProduct::Bars, "AAPL"), Equity, &none, &set),
             ordered(&span_bars("AAPL"), Equity, &none, &set),
-            Ok(vec![
-                taji_tradestation::provider(),
-                taji_databento::provider()
-            ])
+        ] {
+            assert_eq!(got, Ok(vec![tradestation, databento]));
+        }
+    }
+
+    /// A product's list orders that product alone: news off one provider while
+    /// equity bars stay on another. A class's list leads where no product list
+    /// is, and follows one that is.
+    #[test]
+    fn a_product_list_leads_its_product_and_the_class_list_the_rest() {
+        let (alpaca, massive, ibkr) = (
+            taji_alpaca::provider(),
+            taji_massive::provider(),
+            taji_ibkr::provider(),
+        );
+        let dir = tempfile::tempdir().expect("a state dir");
+        let first = |lists: serde_json::Value, g: &Get| {
+            std::fs::write(dir.path().join(crate::hub::PREFER_FILE), lists.to_string())
+                .expect("prefer.json");
+            let set = Held {
+                preferred: crate::hub::preferred(dir.path(), g.product, Equity),
+                ..entitled_all(&[alpaca, massive, ibkr])
+            };
+            order(g, Span::History, Equity, &Policy::default(), &set).expect("an order")
+        };
+        let (news, bars) = (
+            ask(DataProduct::News, Some(AT - 86_400), AT),
+            span_bars("AAPL"),
+        );
+        let both = serde_json::json!({
+            "products": { "news": [massive.wire()] },
+            "data": { "equity": [alpaca.wire()] },
+        });
+        assert_eq!(first(both.clone(), &news)[..2], [massive, alpaca]);
+        assert_eq!(first(both, &bars)[0], alpaca);
+        let class = serde_json::json!({ "data": { "equity": [massive.wire()] } });
+        assert_eq!(first(class.clone(), &news)[0], massive);
+        assert_eq!(first(class, &bars)[0], massive);
+        let unread = serde_json::json!({ "data": { "equity": "intelligent" } });
+        assert_eq!(
+            first(unread, &news),
+            order(
+                &news,
+                Span::History,
+                Equity,
+                &Policy::default(),
+                &entitled_all(&[alpaca, massive, ibkr])
+            )
+            .expect("an order"),
+            "no list is the build's order"
+        );
+    }
+
+    /// A listed provider this device cannot ask is named in `skipped` with
+    /// why, one that does not read the product is not, and neither changes who
+    /// answers.
+    #[test]
+    fn a_listed_provider_that_is_not_linked_is_said() {
+        let (alpaca, massive, edgar) = (
+            taji_alpaca::provider(),
+            taji_massive::provider(),
+            taji_edgar::provider(),
+        );
+        let set = Held {
+            preferred: vec![massive, edgar],
+            ..held(&[alpaca])
+        };
+        let none = Policy::default();
+        let (served, skipped) =
+            judge(&span_bars("AAPL"), Span::History, Equity, &none, &set).expect("served");
+        assert_eq!(served, [alpaca]);
+        assert_eq!(
+            skipped,
+            [(massive, "massive is not linked; run taji-link".to_string())]
         );
     }
 
@@ -4371,7 +4459,8 @@ mod tests {
     /// A pair's unpinned trades history asks the venue its live trades stream
     /// from: Coinbase before Alpaca, linked either way, and IBKR, which
     /// streams the pair, before Massive, which does not on a plan unknown for
-    /// crypto; a caller's lift still leads, and pinned, Alpaca alone.
+    /// crypto; a caller's lift or the user's list still leads, and pinned,
+    /// Alpaca alone.
     #[test]
     fn crypto_trades_history_follows_the_live_order() {
         let _table = crate::hub::plugin::TABLE.blocking_write();
@@ -4420,6 +4509,15 @@ mod tests {
         assert_eq!(
             order(&span, Span::History, Crypto, &lifted, &set),
             Ok(vec![massive, coinbase, alpaca, ibkr])
+        );
+        let listed = Held {
+            preferred: vec![massive],
+            ..set.clone()
+        };
+        assert_eq!(
+            order(&span, Span::History, Crypto, &unpinned, &listed),
+            Ok(vec![massive, coinbase, alpaca, ibkr]),
+            "the user's list leads the live order too"
         );
         let pinned = Policy {
             provider: Some(alpaca),
