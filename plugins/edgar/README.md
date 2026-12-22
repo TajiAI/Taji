@@ -14,7 +14,7 @@ Measured 2026-10-27 to 2026-11-17; each entry carries its own date.
 
 Public, unauthenticated; an identifying `User-Agent` is required. **10 requests/second per client across every endpoint**, one budget for the address ("Current max request rate: 10 requests/second", `sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data`, 2026-10-31); no concurrency limit stated (the hub's gate holds 16 calls, a socket bound only). Keyless in Taji.
 
-Every read goes through **edgartools 6.5.0** (MIT, pinned in `substrate/taji-python/requirements.lock`) in EDGAR's Python worker, confined to `taji_edgar::HOSTS`, its environment its source's (`plugins/edgar/src/source.rs`):
+Every read goes through **edgartools 6.7.0** (MIT, pinned in `substrate/taji-python/requirements.lock`) in EDGAR's Python worker, confined to `taji_edgar::HOSTS`, its environment its source's (`plugins/edgar/src/source.rs`):
 
 - `EDGAR_IDENTITY`: this install's contact agent, `Taji <16 hex>@taji.is`, minted once into `<state dir>/plugins/edgar/edgar-agent` (`source::contact_agent`).
 - `EDGAR_RATE_LIMIT_PER_SEC`: `9`, edgartools' own limiter, under SEC's 10: one blocking bucket of 9 a second for the worker's process, every lane and the 13F data sets' downloads drawing it (`edgar/httpclient.py:297-307,366-376,545`).
@@ -47,17 +47,17 @@ edgartools is imported on a worker lane of its own 10 s after the window's first
 
 ### Filings index
 
-`Company(ticker).get_filings().to_pandas()` (`edgar/entity/core.py:386`): `data.sec.gov/submissions/CIK<10>.json` and its older pages, newest first. A ticker resolves through edgartools' bundled table, else SEC's `company_tickers.json`; an unknown one raises `CompanyNotFoundError`, answered as no rows.
+`Company(ticker).get_filings().to_pandas()` (`edgar/entity/core.py:405`): `data.sec.gov/submissions/CIK<10>.json` and its older pages, newest first. A ticker resolves through edgartools' bundled table, else SEC's `company_tickers.json`; an unknown one raises `CompanyNotFoundError`, answered as no rows.
 
-`acceptanceDateTime` is labelled UTC and edgartools keeps it so (`edgar/dates.py:202`). `knowable_utc` is it, else the end of `filing_date` in New York. `items` is an 8-K's list (`2.02,9.01`). A row's `url` is `Archives/edgar/data/<cik>/<accession, no dashes>/<accession>-index.html` (SEC refuses the shorter path with 403).
+`acceptanceDateTime` is labelled UTC and edgartools keeps it so (`edgar/dates.py:241`). `knowable_utc` is it, else the end of `filing_date` in New York. `items` is an 8-K's list (`2.02,9.01`). A row's `url` is `Archives/edgar/data/<cik>/<accession, no dashes>/<accession>-index.html` (SEC refuses the shorter path with 403).
 
 ### Full-text search
 
-`search_filings` (`edgar/search/efts.py:504`): `efts.sec.gov/LATEST/search-index`, filings since 2001. Measured 2026-10-27: a hit carries **no highlight**; 100 hits a page by relevance; `hits.total` stops at 10,000. EFTS ignores a one-ended span (edgartools closes it).
+`search_filings` (`edgar/search/efts.py:573`): `efts.sec.gov/LATEST/search-index`, filings since 2001. Measured 2026-10-27: a hit carries **no highlight**; 100 hits a page by relevance; `hits.total` stops at 10,000. EFTS ignores a one-ended span (edgartools closes it).
 
 ### Filing sections
 
-`get_by_accession_number(a)` (`_filings.py:2830`) answers `None` for an accession SEC's index lacks and raises `IndexError` on a malformed one (`sections.py` checks the format first). `filing.obj()` is a `TenK`, `TenQ` or `CurrentReport` for those forms, whose `.items` are the filing's own (`Item 1A`; a 10-Q's `Part II, Item 1A`, so its id carries its part; `Item 2.02`); any other form is one `document` row of `filing.text()`. An item's text opens with its heading, the row's `title`.
+`get_by_accession_number(a)` (`_filings.py:3009`) answers `None` for an accession SEC's index lacks and raises `IndexError` on a malformed one (`sections.py` checks the format first). `filing.obj()` is a `TenK`, `TenQ` or `CurrentReport` for those forms, whose `.items` are the filing's own (`Item 1A`; a 10-Q's `Part II, Item 1A`, so its id carries its part; `Item 2.02`); any other form is one `document` row of `filing.text()`. An item's text opens with its heading, the row's `title`.
 
 The SGML header's `ACCEPTANCE-DATETIME` (`edgar/sgml/sgml_header.py:453`) is New York time; a pre-2001 filing states none.
 
@@ -67,11 +67,11 @@ The filer's and the subject's index both hold a schedule: the cover's issuer dec
 
 `Schedule13D.from_filing` / `Schedule13G.from_filing` (`edgar/beneficial_ownership/schedule13.py`) read the structured XML, else the SGML header's filers with every figure unreported, both off the one full-submission `.txt`: one request, 0.1-0.4 s. A 2026 13G states `reportingPersonCIK` for no person; `percentOfClass` and `aggregateAmountOwned` are the person's own, 0 on an exit filing.
 
-`ProxyStatement(filing).summary_compensation_table` (`edgar/proxy/core.py:559`) is HTML-extracted, Regulation S-K Item 402(c)'s columns, a blank None. `name` and `title` come from one cell split where the filing wraps it, a footnote mark kept (`Young5`), and a cell can hold the title alone, its name in the row before.
+`ProxyStatement(filing).summary_compensation_table` (`edgar/proxy/core.py:560`) is HTML-extracted, Regulation S-K Item 402(c)'s columns, a blank None. `name` and `title` come from one cell split where the filing wraps it, a footnote mark kept (`Young5`), and a cell can hold the title alone, its name in the row before.
 
 ### Fundamentals
 
-Per filing, edgartools' summary statements (`plugins/edgar/src/fundamentals.py`): each non-abstract, non-dimensional face row, with its standard id where edgartools maps one (`xbrl/standardization/core.py:984`).
+Per filing, edgartools' summary statements (`plugins/edgar/src/fundamentals.py`): each non-abstract, non-dimensional face row, with its standard id where edgartools maps one (`xbrl/standardization/core.py:1037`).
 
 Values are raw XBRL, USD periods only (MSFT files `U_USD`, through FY2022 `U_iso4217USD`), keyed `duration_<start>_<end>` or `instant_<date>`; the cover's count is the non-dimensional `dei:EntityCommonStockSharesOutstanding` (dual-class per-class counts are dimensional, unread).
 
@@ -113,5 +113,5 @@ Past the window (2026-10-28): `get_filings` lists 3,249 `13F-HR` and `13F-HR/A` 
 - Full-text search FAQ: https://www.sec.gov/edgar/search/efts-faq.html
 - Fair access: https://www.sec.gov/about/webmaster-frequently-asked-questions
 - Form 13F XML technical specification 2.0: https://www.sec.gov/edgar/filer/technical-specifications
-- edgartools 6.5.0: https://github.com/dgunning/edgartools/tree/v6.5.0
+- edgartools 6.7.0: https://github.com/dgunning/edgartools/tree/v6.7.0
 - How this plugin is built, and why: [SEC EDGAR: how it works](ARCHITECTURE.md)

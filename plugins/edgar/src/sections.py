@@ -1,5 +1,5 @@
 # taji-edgar's edgartools call for a filing's sections, answered as plain dicts of str, list and None. Line cites are
-# edgartools 6.5.0, the lock's pin. Its environment is its worker's, read at import; see filings.py.
+# edgartools 6.7.0, the lock's pin. Its environment is its worker's, read at import; see filings.py.
 import os
 import re
 
