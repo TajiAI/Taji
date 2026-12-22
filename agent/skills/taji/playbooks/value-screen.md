@@ -22,7 +22,7 @@ The user invests for the long run and asks what is a good business at a low mult
 
 ## Say
 
-The table: the names with return on equity above 15%, debt under half their equity and a profit in each of their last ten fiscal years, ranked by the score, each cell's provider and date on focus. It is a screen of reported figures, not a valuation. Then the score's record: its top names each year since the card's first, up n of N after the horizon beside the base rate; a few years are under the floor, so read out each year and claim no rate. The limits, every time: fundamentals not from EDGAR are as fetched, not as first filed (the column's note names them); the members are today's, so companies that left the index are missing, which flatters the record. Every gap with the providers tried, what was assumed, and the card's fixed line, word for word.
+The table: the names with return on equity above 15%, debt under half their equity and a profit in each of their last ten fiscal years, ranked by the score, each cell's provider and date on focus; `filtered` counts the names read that failed those tests, so say that and never call their figures missing. It is a screen of reported figures, not a valuation. Then the score's record: its top names each year since the card's first, up n of N after the horizon beside the base rate; a few years are under the floor, so read out each year and claim no rate. The limits, every time: fundamentals not from EDGAR are as fetched, not as first filed (the column's note names them); the members are today's, so companies that left the index are missing, which flatters the record. Every gap with the providers tried, what was assumed, and the card's fixed line, word for word.
 
 ## Never
 

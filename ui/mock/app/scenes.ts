@@ -16718,6 +16718,7 @@ const STOCK_TABLE: StoredTable = {
     symbol,
     cells: values.map((value, i) => (value === null ? null : { value, provider: i === 2 ? "edgar" : i === 1 ? null : "yahoo", at_utc: i === 2 ? NOW - 86_400 : NOW - 360 })),
   })),
+  filtered: 0,
   gaps: [{ symbol: "equity:HDX", why: "no fundamentals row knowable by computed_utc", tried: [{ provider: "edgar", why: "empty" }], need: { product: "fundamentals", span: "history" }, would: [] }],
   assumed: [],
 };

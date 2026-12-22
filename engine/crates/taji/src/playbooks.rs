@@ -1650,6 +1650,7 @@ mod tests {
                 column("Iv", None),
             ],
             rows,
+            filtered: 0,
             gaps: Vec::new(),
             assumed: Vec::new(),
             due: crate::study::runs::Due::Close,

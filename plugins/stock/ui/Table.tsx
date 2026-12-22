@@ -303,6 +303,7 @@ export default function StockTable({ deskId, chart, paneId, props: raw }: PanePr
     <section className="stk" data-eid="stock.table">
       <p className="stk-head" data-eid="stock.table.head">
         {count}
+        {table.data && table.data.filtered > 0 && ` · ${table.data.filtered} filtered out`}
         {grid.at !== null && ` · ${product ? "Updated" : "Computed"} ${asOf(grid.at)}`}
       </p>
       <Said as="p" className="stk-said" said={said} />

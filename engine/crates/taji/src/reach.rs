@@ -337,6 +337,7 @@ pub(crate) mod tests {
             computed_utc: at,
             columns: vec![column("gap", "Gap"), column("score", "Score")],
             rows,
+            filtered: 0,
             gaps: Vec::new(),
             assumed: Vec::new(),
             due: crate::study::runs::Due::Close,

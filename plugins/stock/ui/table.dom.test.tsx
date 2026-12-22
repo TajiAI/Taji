@@ -27,6 +27,7 @@ const STORED: StoredTable = {
     { symbol: "equity:QRV", cells: [{ value: 412.3, provider: "yahoo", at_utc: NOW - 60 }] },
     { symbol: "equity:ZLM", cells: [{ value: 9.5, provider: null, at_utc: NOW - 120 }] },
   ],
+  filtered: 0,
   gaps: [],
   assumed: [],
 };

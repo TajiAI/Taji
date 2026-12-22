@@ -1603,6 +1603,7 @@ mod tests {
             computed_utc: MONDAY,
             columns: Vec::new(),
             rows: Vec::new(),
+            filtered: 0,
             gaps: Vec::new(),
             assumed: Vec::new(),
             due: crate::study::runs::Due::Close,

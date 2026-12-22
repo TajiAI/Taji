@@ -13921,6 +13921,11 @@ export interface components {
             computed_utc: number;
             /** When it runs again while kept, as its last `layout/keep` said. */
             due: components["schemas"]["Due"];
+            /**
+             * How many symbols had every figure `where` tests and did not pass it:
+             * read and left out, not missing.
+             */
+            filtered: number;
             /** Each symbol a cell or the universe could not be sourced for, and why. */
             gaps: components["schemas"]["Gap"][];
             /** Its id, which its read takes. */

@@ -354,6 +354,10 @@ pub struct Table {
     pub columns: Vec<TableColumn>,
     /// Those `where` kept, in the universe's order; ranked, by score, nulls last.
     pub rows: Vec<TableRow>,
+    /// How many symbols had every figure `where` tests and did not pass it:
+    /// read and left out, not missing.
+    #[serde(default)]
+    pub filtered: usize,
     /// Each symbol a cell or the universe could not be sourced for, and why.
     pub gaps: Vec<Gap>,
     /// Every parameter Taji defaulted.
@@ -803,6 +807,7 @@ pub fn table(
     let mut going = progress(&id, 0, symbols.len());
     let mut not_pit: Vec<Vec<String>> = vec![Vec::new(); columns.len()];
     let mut kept = Vec::new();
+    let mut filtered = 0;
     for (done, symbol) in symbols.iter().enumerate() {
         if !going {
             let unread = Unread::from(run::CANCELLED.to_owned());
@@ -829,18 +834,25 @@ pub fn table(
         let cells: Vec<Option<TableCell>> = (spec.columns.iter().zip(&mut not_pit))
             .map(|(column, not_pit)| one.cell(column, not_pit))
             .collect();
-        let keep = match &spec.filter {
-            None => true,
-            Some(Where::Trigger { trigger }) => one.fired(trigger),
+        let (keep, judged) = match &spec.filter {
+            None => (true, true),
+            Some(Where::Trigger { trigger }) => {
+                let fired = one.fired(trigger);
+                let unread = |gap: &Gap| gap.need.product == DataProduct::Bars.wire();
+                (fired, !one.gaps.iter().any(unread))
+            }
             Some(Where::Columns(tests)) => {
                 let named = |name: &str| {
                     let at = columns.iter().position(|c| c.name == name)?;
                     cells[at].as_ref().map(|cell| Cell::Num(cell.value))
                 };
-                !events::passing(vec![()], tests, |_: &(), name: &str| named(name)).is_empty()
+                let judged = tests.keys().all(|name| named(name).is_some());
+                let passed = events::passing(vec![()], tests, |_: &(), name: &str| named(name));
+                (!passed.is_empty(), judged)
             }
         };
         gaps.extend(one.gaps);
+        filtered += usize::from(judged && !keep);
         if keep {
             kept.push(TableRow {
                 symbol: symbol.to_string(),
@@ -872,6 +884,7 @@ pub fn table(
         computed_utc: at,
         columns,
         rows: kept,
+        filtered,
         gaps,
         assumed,
         due: Due::Close,
@@ -974,6 +987,7 @@ pub(crate) fn planned(id: &str, spec: Spec, rank: Option<Rank>, now: i64) -> Res
         computed_utc: 0,
         columns,
         rows: Vec::new(),
+        filtered: 0,
         gaps: Vec::new(),
         assumed,
         due: Due::Close,
@@ -2853,16 +2867,18 @@ mod tests {
 
     #[test]
     fn where_keeps_the_rows_its_tests_or_its_trigger_pass() {
+        // SIMC's bars are not served: a gap, never one the filter left out.
         let plane = Planted::default()
             .bars("equity:SIMA", bars(40, 100.0))
             .bars("equity:SIMB", bars(40, 50.0));
-        let universe = json!({"list": ["equity:SIMA", "equity:SIMB"]});
+        let universe = json!({"list": ["equity:SIMA", "equity:SIMB", "equity:SIMC"]});
         let tested = computed(
             &plane,
             json!({"universe": universe, "columns": ["last"], "where": {"last": {"above": 100}}}),
         );
         let kept: Vec<&str> = tested.rows.iter().map(|r| r.symbol.as_str()).collect();
         assert_eq!(kept, ["equity:SIMA"]);
+        assert_eq!(tested.filtered, 1);
         let trigger =
             json!({"symbol": "equity:SIMA", "when": "above", "price": 100, "session": "regular"});
         let fired = computed(
@@ -2871,6 +2887,7 @@ mod tests {
         );
         let kept: Vec<&str> = fired.rows.iter().map(|r| r.symbol.as_str()).collect();
         assert_eq!(kept, ["equity:SIMA"]);
+        assert_eq!(fired.filtered, 1);
         let dir = tempfile::tempdir().unwrap();
         let unknown =
             json!({"universe": universe, "columns": ["last"], "where": {"pe": {"above": 1}}});
@@ -3251,6 +3268,7 @@ mod tests {
                 row("equity:S3", 3.0, Some(20.0)),
                 row("equity:S4", 4.0, None),
             ],
+            filtered: 0,
             gaps: Vec::new(),
             assumed: Vec::new(),
             due: Due::Close,

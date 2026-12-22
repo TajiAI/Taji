@@ -44580,6 +44580,13 @@
             "default": "close",
             "description": "When it runs again while kept, as its last `layout/keep` said."
           },
+          "filtered": {
+            "default": 0,
+            "description": "How many symbols had every figure `where` tests and did not pass it:\nread and left out, not missing.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
           "gaps": {
             "description": "Each symbol a cell or the universe could not be sourced for, and why.",
             "items": {
@@ -44626,6 +44633,7 @@
           "computed_utc",
           "columns",
           "rows",
+          "filtered",
           "gaps",
           "assumed",
           "due"

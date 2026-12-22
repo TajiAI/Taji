@@ -28,6 +28,7 @@ const STORED: StoredTable = {
     { symbol: "equity:QRV", cells: [cell(412.3), cell(0.0123, null), cell(24.31, "edgar", NOW - 86_400), cell(1_234_567)] },
     { symbol: "equity:ZLM", cells: [cell(0.5), cell(-0.004), null, cell(0)] },
   ],
+  filtered: 0,
   gaps: [],
   assumed: [],
 };
@@ -49,6 +50,11 @@ const drawn = (props: unknown, more?: Parameters<typeof draw>[1]) => draw(props,
 /** The data columns: the last is the row's Ask. */
 const heads = (host: HTMLElement) => [...host.querySelectorAll("th")].slice(0, -1).map((th) => th.textContent);
 const grid = (host: HTMLElement) => [...host.querySelectorAll("tbody tr")].map((tr) => [...tr.querySelectorAll("td")].slice(0, -1).map((td) => td.textContent));
+
+test("a scan's head says how many names its filter left out", async () => {
+  const host = await drawn({ source: { table: "t1" } } satisfies TableProps, { stored: { ...STORED, filtered: 6 } });
+  expect(host.querySelector('[data-eid="stock.table.head"]')?.textContent).toBe(`2 rows · 6 filtered out · Computed ${asOf(NOW)}`);
+});
 
 test("pane props of null draw one line and no table", async () => {
   const host = await drawn(null);

@@ -38,7 +38,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 ### Fixed
 
 - The premium playbook starts on the S&P 500 index, whose implied volatility a new install reads with no key, where SPY's needs a linked source; and an agent asked to show or compare puts the answer on the desk, not in a text table.
-- A table's company figures and the value screen fill in: the read behind each (`{"line": "return_on_equity"}`) named no kind of statement, so every provider refused it and each cell was blank. A fold over `fundamentals` names its `line`.
+- A table's company figures and the value screen fill in: the read behind each (`{"line": "return_on_equity"}`) named no kind of statement, so every provider refused it and each cell was blank. A fold over `fundamentals` names its `line`. A table with a filter says how many names it read and left out (`filtered`), beside its gaps.
 - Losing the network or waking from sleep no longer drops the window's link to the kernel, blocks an order or empties a chart.
 - The ladder scrolls by wheel and by hand, and the option chain's spot moves with the market.
 - A chart scrolled back or zoomed far out keeps its place when it reconnects: it slid sideways and stayed there.
