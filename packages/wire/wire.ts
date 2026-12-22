@@ -8058,8 +8058,8 @@ export interface components {
             bid: string;
             /** Halfway between `bid` and `ask`. */
             mid: string;
-            /** The oldest of the legs' quote times. */
-            ts: string;
+            /** The oldest of the legs' quote times; `null` where a leg's quote carries none (Yahoo's). */
+            ts: (string | null);
         };
         /** A drawing added to a chart pane. */
         NewAnnotation: {
@@ -10713,7 +10713,7 @@ export interface components {
              * one feed, or no quote.
              */
             feed: (string | null);
-            /** How the rule the simulator fills by reads the order on the newest closed 1m bar as if placed at its open (the store's, else the bars `get/bars` would answer); `null` for an OCO or where no provider answers bars, a fact beside the venue's and never a refusal. */
+            /** How the rule the simulator fills by reads the order on the newest closed 1m bar as if placed at its open (the store's, else the bars `get/bars` would answer); `null` for an OCO, where no provider answers bars or where a spread's `net` has no `ts`, a fact beside the venue's and never a refusal. */
             fill: (components["schemas"]["FillPreview"] | null);
             /**
              * A spread's legs' figures off their quoted rows; `null` on one contract
@@ -10730,7 +10730,7 @@ export interface components {
             payoff: (components["schemas"]["Payoff"] | null);
             /** The routed row's own estimate. */
             venue: components["schemas"]["VenuePreview"];
-            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, `no provider answers 1m bars for <symbol>: no fill`, `no net quote: <why>`). */
+            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, `no provider answers 1m bars for <symbol>: no fill`, `the simulator fills no spread off <provider>'s quotes: they carry no time`, `no net quote: <why>`). */
             warnings: string[];
         };
         /** Why the last evaluation answered no preview. */
@@ -10756,7 +10756,7 @@ export interface components {
              * one feed, or no quote.
              */
             feed: (string | null);
-            /** How the rule the simulator fills by reads the order on the newest closed 1m bar as if placed at its open (the store's, else the bars `get/bars` would answer); `null` for an OCO or where no provider answers bars, a fact beside the venue's and never a refusal. */
+            /** How the rule the simulator fills by reads the order on the newest closed 1m bar as if placed at its open (the store's, else the bars `get/bars` would answer); `null` for an OCO, where no provider answers bars or where a spread's `net` has no `ts`, a fact beside the venue's and never a refusal. */
             fill: (components["schemas"]["FillPreview"] | null);
             /**
              * A spread's legs' figures off their quoted rows; `null` on one contract
@@ -10782,7 +10782,7 @@ export interface components {
             rule: components["schemas"]["RouteRule"];
             /** The routed row's own estimate. */
             venue: components["schemas"]["VenuePreview"];
-            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, `no provider answers 1m bars for <symbol>: no fill`, `no net quote: <why>`). */
+            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, `no provider answers 1m bars for <symbol>: no fill`, `the simulator fills no spread off <provider>'s quotes: they carry no time`, `no net quote: <why>`). */
             warnings: string[];
             /** The deciding rule's words alone. */
             why: string;
@@ -12913,8 +12913,8 @@ export interface components {
              * from zero; `null` where a leg has none.
              */
             theo: (string | null);
-            /** The oldest of the legs' quote times. */
-            ts: string;
+            /** The oldest of the legs' quote times; `null` where a leg's quote carries none (Yahoo's). */
+            ts: (string | null);
         };
         /** A spread draft's face: one combo price, the legs in place of pairs, no budget or bracket. */
         SpreadTicket: {

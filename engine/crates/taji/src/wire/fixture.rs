@@ -2309,7 +2309,7 @@ fn a_legs_read_answers_its_net_as_arrow() {
             column("net_ts")
                 .as_primitive::<TimestampMicrosecondType>()
                 .value(i),
-            net.net.ts.as_microsecond()
+            net.net.ts.expect("dated").as_microsecond()
         );
         assert_eq!(dec("spot", i), net.spot);
         let named: taji_brokerage::intent::Leg = serde_json::from_value(json!({

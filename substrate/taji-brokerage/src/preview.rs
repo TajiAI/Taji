@@ -18,7 +18,7 @@ use crate::spread::{NetQuote, Payoff};
 pub struct Preview {
     /// The routed row's own estimate.
     pub venue: VenuePreview,
-    /// How the rule the simulator fills by reads the order on the newest closed 1m bar as if placed at its open (the store's, else the bars `get/bars` would answer); `null` for an OCO or where no provider answers bars, a fact beside the venue's and never a refusal.
+    /// How the rule the simulator fills by reads the order on the newest closed 1m bar as if placed at its open (the store's, else the bars `get/bars` would answer); `null` for an OCO, where no provider answers bars or where a spread's `net` has no `ts`, a fact beside the venue's and never a refusal.
     pub fill: Option<FillPreview>,
     /// The legs' net as a `spread:` quote answers it.
     pub net: Option<NetQuote>,
@@ -30,7 +30,7 @@ pub struct Preview {
     pub contract: Option<Facts>,
     /// The order's size at the last close.
     pub notional: Option<Decimal>,
-    /// The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, `no provider answers 1m bars for <symbol>: no fill`, `no net quote: <why>`).
+    /// The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, `no provider answers 1m bars for <symbol>: no fill`, `the simulator fills no spread off <provider>'s quotes: they carry no time`, `no net quote: <why>`).
     pub warnings: Vec<String>,
     /// A spread's legs' figures off their quoted rows; `null` on one contract
     /// or a refused net. Taji models no greek, theoretical value or probability.
@@ -164,6 +164,14 @@ pub enum FillVerdict {
 }
 
 impl FillPreview {
+    /// A spread's entry judged on its legs' net at the net's minute; `None`
+    /// where the net has no time: the simulator fills off none.
+    #[must_use]
+    pub fn on_net(kind: &OrderKind, net: &NetQuote) -> Option<Self> {
+        let open_at = net.ts?.as_second().div_euclid(60) * 60;
+        Self::judged(kind, &fill::net_bar(net, open_at))
+    }
+
     /// `kind`'s entry judged on `bar` as if placed at its open, a spread's
     /// net on its [`fill::net_bar`]; `None` for an OCO or a word no model
     /// fills.
@@ -348,9 +356,14 @@ mod tests {
             bid: Decimal::new(-135, 2),
             ask: Decimal::new(-125, 2),
             mid: Decimal::new(-130, 2),
-            ts: jiff::Timestamp::from_second(1_783_348_200).unwrap(),
+            ts: Some(jiff::Timestamp::from_second(1_783_348_200).unwrap()),
         };
-        let judged = FillPreview::judged(&kind, &fill::net_bar(&q, 1_783_348_200)).unwrap();
+        assert_eq!(
+            FillPreview::on_net(&kind, &NetQuote { ts: None, ..q }),
+            None,
+            "a net with no time fills nothing"
+        );
+        let judged = FillPreview::on_net(&kind, &q).unwrap();
         assert_eq!(
             (judged.model, judged.verdict, judged.price),
             (

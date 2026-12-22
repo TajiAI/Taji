@@ -20,16 +20,19 @@ pub struct NetQuote {
     pub ask: Decimal,
     /// Halfway between `bid` and `ask`.
     pub mid: Decimal,
-    /// The oldest of the legs' quote times.
-    #[cfg_attr(feature = "schema", schemars(with = "crate::jiff_schema::Timestamp"))]
-    pub ts: Timestamp,
+    /// The oldest of the legs' quote times; `null` where a leg's quote carries none (Yahoo's).
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<crate::jiff_schema::Timestamp>")
+    )]
+    pub ts: Option<Timestamp>,
 }
 
 impl NetQuote {
     /// The net market `bid`/`ask` at `ts`, `mid` between them; none carries a
     /// trailing zero.
     #[must_use]
-    pub fn new(bid: Decimal, ask: Decimal, ts: Timestamp) -> Self {
+    pub fn new(bid: Decimal, ask: Decimal, ts: Option<Timestamp>) -> Self {
         Self {
             bid: bid.normalize(),
             ask: ask.normalize(),
@@ -110,26 +113,28 @@ impl Net {
 }
 
 /// One combo's net off each leg's row ([`net_by`]). `None` when a leg's row,
-/// its bid, ask or `ts` is missing.
+/// its bid or its ask is missing.
 #[must_use]
 pub fn net(legs: &[Leg], rows: &[ChainRow]) -> Option<NetQuote> {
     net_by(legs, |instrument| {
         let id = instrument.id();
         let row = rows.iter().find(|row| row.contract == id)?;
-        Some((row.bid?, row.ask?, row.ts?))
+        Some((row.bid?, row.ask?, row.ts))
     })
 }
 
 /// One combo's net off each leg's `(bid, ask, ts)` as `quote` answers it: a
 /// buy pays the ask on the ask side and takes the bid on the bid side, a sell
 /// the reverse, each times its ratio. Bid, ask and mid carry no trailing
-/// zero. `ts` is the oldest leg's. `None` when a leg has no quote.
+/// zero. `ts` is the oldest leg's, none where a leg has none. `None` when a leg
+/// has no quote.
 #[must_use]
 pub fn net_by(
     legs: &[Leg],
-    quote: impl Fn(&Instrument) -> Option<(Decimal, Decimal, Timestamp)>,
+    quote: impl Fn(&Instrument) -> Option<(Decimal, Decimal, Option<Timestamp>)>,
 ) -> Option<NetQuote> {
-    let (mut bid, mut ask, mut ts) = (Decimal::ZERO, Decimal::ZERO, None::<Timestamp>);
+    let (mut bid, mut ask) = (Decimal::ZERO, Decimal::ZERO);
+    let mut ts = Some(Timestamp::MAX);
     for leg in legs {
         let (leg_bid, leg_ask, at) = quote(&leg.instrument)?;
         let ratio = Decimal::from(leg.ratio);
@@ -143,9 +148,9 @@ pub fn net_by(
                 ask -= leg_bid * ratio;
             }
         }
-        ts = Some(ts.map_or(at, |ts| ts.min(at)));
+        ts = ts.min(at);
     }
-    Some(NetQuote::new(bid, ask, ts?))
+    (!legs.is_empty()).then(|| NetQuote::new(bid, ask, ts))
 }
 
 /// One combo's theoretical net: each leg's `theo` signed and times its ratio,
@@ -682,7 +687,7 @@ mod tests {
                 bid: Decimal::ZERO,
                 ask: Decimal::ZERO,
                 mid: Decimal::ZERO,
-                ts: jiff::Timestamp::UNIX_EPOCH,
+                ts: None,
             },
             legs: vec![
                 net_leg("AAPL251017C00190000", Side::Buy, 1, 62, Some(-8)),
@@ -763,7 +768,26 @@ mod tests {
         assert_eq!(net.bid, Decimal::new(-140, 2));
         assert_eq!(net.ask, Decimal::new(-120, 2));
         assert_eq!(net.mid, Decimal::new(-130, 2));
-        assert_eq!(net.ts.as_second(), 900);
+        assert_eq!(net.ts.map(Timestamp::as_second), Some(900));
+    }
+
+    /// A leg whose vendor dates no quote (Yahoo) nets like any other, the net
+    /// undated: the other leg's time is not its age.
+    #[test]
+    fn a_leg_with_no_quote_time_leaves_the_net_undated() {
+        let mut rows = [
+            row("SPY261016P00500000", 250, 260, 1_000),
+            row("SPY261016P00495000", 120, 130, 900),
+        ];
+        rows[1].ts = None;
+        let legs = [
+            leg("SPY261016P00500000", Side::Sell),
+            leg("SPY261016P00495000", Side::Buy),
+        ];
+        let undated = net(&legs, &rows).expect("both legs are quoted");
+        assert_eq!((undated.mid, undated.ts), (Decimal::new(-130, 2), None));
+        rows[1].ask = None;
+        assert_eq!(net(&legs, &rows), None, "a leg with no ask has no net");
     }
 
     /// The net carries no scale its value lacks: a -0.60/-0.40 net's mid is

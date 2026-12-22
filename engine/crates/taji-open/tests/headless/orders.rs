@@ -421,6 +421,27 @@ fn a_repeat_after_a_relaunch_places_nothing() {
     assert_eq!(orders["rows_total"], 1, "{orders}");
 }
 
+/// A draft on the ticket when the kernel stopped is judged and priced again at
+/// the next launch, with nothing edited on it.
+#[test]
+fn a_draft_kept_through_a_relaunch_is_judged_again() {
+    let mut kernel = boot();
+    let stage = json!({
+        "symbol": "equity:FAKE", "side": "buy", "price": "50", "spot": "101.15",
+        "qty": "1", "order_type": "limit", "tif": "GTC",
+    });
+    let (code, staged) = kernel.post("/verb/trading/taji_sim/draft/stage", &stage);
+    assert_eq!(code, 200, "{staged}");
+    let clear = |face: &Value| face["disposition"]["chip"] == "ADVISORY · CLEAR";
+    kernel.until(TICKET, clear);
+
+    let root = std::mem::replace(&mut kernel.root, tempfile::tempdir().unwrap());
+    drop(kernel);
+    let kernel = boot_in(root);
+    let face = kernel.until(TICKET, clear);
+    assert_eq!(face["rev"], staged["rev"], "{face}");
+}
+
 /// Under a pinned clock a stage's rev and a place each take the run's next
 /// intent id, whatever turns pass while the draft waits: neither a re-quote
 /// nor the ticket's verdict on the draft mints one.

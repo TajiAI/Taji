@@ -487,19 +487,20 @@ fn spread_ref_price(kind: &OrderKind) -> Result<Decimal, TradingError> {
 }
 
 /// `quoted`'s mid on its net tick, what a spread draft rests at with no net
-/// stated; on a live book never a mid off a venue's indicative feed, which is
+/// stated; on a live book never a mid off an indicative or delayed feed, which is
 /// not the market: the caller states the net.
 ///
 /// # Errors
-/// `Refused` for an indicative mid on a live book.
+/// `Refused` for an indicative or delayed mid on a live book.
 fn rest_at_mid(
     legs: &[intent::Leg],
     quoted: &taji_brokerage::spread::Net,
     live: bool,
 ) -> Result<NetPrice, TradingError> {
-    if live && quoted.feed.as_deref() == Some("indicative") {
+    let feed = quoted.feed.as_deref().unwrap_or_default();
+    if live && (feed == "indicative" || crate::hub::delayed_feed(feed)) {
         return Err(TradingError::Refused(format!(
-            "{} quotes these legs off its indicative feed, not OPRA: state a net to rest a live spread",
+            "{} quotes these legs off its {feed} feed, not OPRA: state a net to rest a live spread",
             quoted.provider.wire()
         )));
     }
@@ -5748,11 +5749,13 @@ impl TradingModel {
         };
         match (&kind, net) {
             (OrderKind::Spread { legs, qty, net, .. }, Some(Ok(quoted))) => {
-                let open_at = quoted.net.ts.as_second().div_euclid(60) * 60;
-                preview.fill = FillPreview::judged(
-                    &kind,
-                    &taji_brokerage::fill::net_bar(&quoted.net, open_at),
-                );
+                preview.fill = FillPreview::on_net(&kind, &quoted.net);
+                if quoted.net.ts.is_none() {
+                    preview.warnings.push(format!(
+                        "the simulator fills no spread off {}'s quotes: they carry no time",
+                        quoted.provider.wire()
+                    ));
+                }
                 preview.greeks = Some(quoted.greeks());
                 preview.feed.clone_from(&quoted.feed);
                 preview.net = Some(quoted.net);
@@ -5947,8 +5950,8 @@ impl TradingModel {
     /// a spread draft rests at until a net is stated ([`rest_at_mid`]).
     ///
     /// # Errors
-    /// `Refused` where no provider quotes every leg, or for an indicative mid
-    /// on a live book.
+    /// `Refused` where no provider quotes every leg, or for an indicative or
+    /// delayed mid on a live book.
     pub async fn net_mid(&self, legs: &[intent::Leg]) -> Result<NetPrice, TradingError> {
         let quoted = self.net(legs).await.map_err(|refusal| {
             TradingError::Refused(format!("no net quote: {}", crate::hub::reason(&refusal)))
@@ -25940,7 +25943,7 @@ mod tests {
     }
 
     fn quote(bid: Decimal, ask: Decimal) -> NetQuote {
-        NetQuote::new(bid, ask, jiff::Timestamp::UNIX_EPOCH)
+        NetQuote::new(bid, ask, None)
     }
 
     /// `draft()` following its quote's `track`.
@@ -38476,10 +38479,10 @@ mod tests {
         assert_eq!(spy(d(-1235, 3)), NetPrice::Credit(d(124, 2)));
     }
 
-    /// A live draft never rests at a mid off a venue's indicative feed: it is
-    /// refused naming the feed; on paper, or off OPRA, the mid stands.
+    /// A live draft never rests at a mid off an indicative or delayed feed: it
+    /// is refused naming the feed; on paper, or off OPRA, the mid stands.
     #[test]
-    fn a_live_draft_refuses_an_indicative_mid() {
+    fn a_live_draft_refuses_an_indicative_or_delayed_mid() {
         let legs = [
             call_leg("SPY261016C00500000", Side::Buy),
             call_leg("SPY261016C00505000", Side::Sell),
@@ -38489,21 +38492,20 @@ mod tests {
                 bid: d(300, 2),
                 ask: d(330, 2),
                 mid: d(315, 2),
-                ts: taji_types::clock::now(),
+                ts: None,
             },
             legs: Vec::new(),
             provider: taji_alpaca::provider(),
             spot: None,
             feed: feed.map(String::from),
         };
-        let refused = rest_at_mid(&legs, &quoted(Some("indicative")), true).unwrap_err();
-        assert!(refused.to_string().contains("indicative"), "{refused}");
-        assert!(refused.to_string().contains("state a net"), "{refused}");
         let mid = NetPrice::Debit(d(315, 2));
-        assert_eq!(
-            rest_at_mid(&legs, &quoted(Some("indicative")), false).unwrap(),
-            mid
-        );
+        for feed in ["indicative", "delayed"] {
+            let refused = rest_at_mid(&legs, &quoted(Some(feed)), true).unwrap_err();
+            assert!(refused.to_string().contains(feed), "{refused}");
+            assert!(refused.to_string().contains("state a net"), "{refused}");
+            assert_eq!(rest_at_mid(&legs, &quoted(Some(feed)), false).unwrap(), mid);
+        }
         assert_eq!(
             rest_at_mid(&legs, &quoted(Some("opra")), true).unwrap(),
             mid

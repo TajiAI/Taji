@@ -228,7 +228,7 @@ pub(crate) fn unpriced(legs: &[Leg], rows: &[ChainRow]) -> ReadError {
     let id = legs.iter().map(|leg| leg.instrument.id()).find(|id| {
         rows.iter()
             .find(|r| &r.contract == id)
-            .is_none_or(|r| r.bid.is_none() || r.ask.is_none() || r.ts.is_none())
+            .is_none_or(|r| r.bid.is_none() || r.ask.is_none())
     });
     no_source(id.map_or_else(
         || "no provider priced the legs".into(),

@@ -38,6 +38,7 @@ Versions 0.1 to 0.4 were private. What follows is every change since 0.4.0; in e
 - A Robinhood equity tape is sized and ranks after every whole tape as a sample (`Facts.sampled`); the recorder leaves a sampled second's volume null.
 - Wire 0.12.0, breaking: the last instant a draft's place (`DraftPlacing`) or a position's act (`PositionAct`) may arrive, Unix milliseconds, is `expires_ms`, not `expires_at`, which is refused 400 `bad_ask`.
 - Wire 0.12.0, breaking: `LinkInFlight.since_utc`, `LastLink.at_utc`, `ReportEntry.at_utc` and `FillPreview.bar_utc` are Unix seconds, integers, not RFC 3339 strings.
+- Wire 0.12.0, breaking: a spread's net (`NetQuote.ts`, `net_ts` on `get/quotes`) carries a null time where a leg's quote has none (Yahoo's), where the read was refused 409 `no_source`.
 - Wire 0.12.0, additive: every answer and socket upgrade carries `x-taji-api`, the wire's version, beside `x-taji-version`, the release.
 - Wire 0.12.0, additive: a socket's `Auth` may carry `api`, the wire's version its client was written for; a good token beside another version than the kernel's, or beside a member `Auth` lacks, closes 4400 naming it, not 4401.
 - Plugin API 0.4.0, additive: `taji.json` holds the strategy lane as `Strategy*` `$defs`: what a lane asks (`StrategyMessage`), what the kernel sends it (`StrategyKernelMessage`), and the `taji-automation/1` hello and its answer (`StrategyHello`, `StrategyHelloAnswer`).
@@ -144,6 +145,8 @@ Versions 0.1 to 0.4 were private. What follows is every change since 0.4.0; in e
 
 ### Fixed
 
+- A draft left on the ticket is judged and priced again after a restart: it stood at "ASKING", a spread at "Pricing the spread", until it was edited.
+- With no brokerage linked, the Strategy builder draws an option's or a spread's payoff, prices its 33 setups and a ticket shows a spread's mid off Yahoo's delayed chain, marked D: all were refused, as Yahoo dates no quote. The simulator still fills no spread off a quote with no time, and the ticket says so. A live spread draft never rests at a delayed mid: state its net.
 - On Windows a first start could open a window that never loaded until Taji was restarted: the check of the plugin sandbox waited on a pipe the window held open.
 - On macOS a plugin process started at low priority always runs there: one start in about twelve ran at normal priority, where the renice landed while its shell was starting.
 - A pane closed as the picked account changes raises no error in the window.

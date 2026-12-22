@@ -8,7 +8,7 @@
 // On the phone (`sheet`) the same body is the kit `PhoneSheet`'s, titled by the structure and the stage, Submit its one commit, held while it is out.
 import { ChevronDown, ChevronUp, GripHorizontal, X } from "lucide-react";
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { invalidate, useNode, useOverlay, verb, type AccountRow, type ChainRow, type Stage } from "@taji/plugin";
+import { DelayedChip, invalidate, useNode, useOverlay, verb, type AccountRow, type ChainRow, type Stage } from "@taji/plugin";
 import { BookStrip, heldAsk as heldOf, inflight, sendDraft, Stats, Track, trackKey, type HeldAsk } from "@taji/plugin/window";
 import { decimalsOf, stepOn } from "@taji/kit/chart/instrument";
 import { HeldConfirm, useConfirmGo } from "@taji/kit/trade/Confirm";
@@ -275,7 +275,12 @@ export default function LegTicket({
         <label className="oxt-row">
           <span className="oxt-l">
             {single ? "Limit price" : `Limit price (${credit ? "credit" : "debit"})`}
-            {sub && <small data-eid="options.ticket.marks">{sub}</small>}
+            {sub && (
+              <small data-eid="options.ticket.marks">
+                {sub}
+                {!single && preview?.feed === "delayed" && <DelayedChip eid="options.ticket.delayed" short />}
+              </small>
+            )}
           </span>
           <Stepper eid="options.ticket.limit" label="Limit price" value={limit} prefix="$" ticks={ticks} track={following} commit={commitLimit} />
         </label>

@@ -25,6 +25,8 @@ export type Preview = {
   warnings: string[];
   /** Each leg's figures and their net per combo; `null` off a single leg. */
   greeks?: Greeks | null;
+  /** The provider's feed that quoted `net`: `delayed`, `indicative`, `opra`; `null` with one feed. */
+  feed?: string | null;
 };
 
 export type Figure = string | null;

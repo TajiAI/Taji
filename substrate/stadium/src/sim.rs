@@ -134,12 +134,13 @@ pub struct Print {
     pub delayed: bool,
 }
 
+/// A spread's net now, and each leg's mid in its legs' order; one with no `ts`
+/// fills nothing.
+pub type SpreadMark = (NetQuote, Vec<Decimal>);
+
 /// The sim's price source: the closed 1m bars held for `symbol`, and its live
 /// quote and last print where they stream. It runs inside `order_status`,
 /// outside the sim's lock.
-/// A spread's net now, and each leg's mid in its legs' order.
-pub type SpreadMark = (NetQuote, Vec<Decimal>);
-
 pub trait Marks: Send + Sync + std::fmt::Debug {
     fn last(&self, symbol: &str) -> Option<Mark>;
 
@@ -2474,7 +2475,8 @@ impl SimBroker {
         }
         let placed_at = om.placed_at?;
         let (quote, mids) = self.marks.as_ref()?.net(&om.legs).await?;
-        let open_at = quote.ts.as_second().div_euclid(BAR_SECS) * BAR_SECS;
+        let quoted_at = quote.ts?;
+        let open_at = quoted_at.as_second().div_euclid(BAR_SECS) * BAR_SECS;
         if open_at < placed_at.as_second() || mids.len() != om.legs.len() {
             return None;
         }
@@ -2506,7 +2508,7 @@ impl SimBroker {
         let at_mids: Decimal = om.legs.iter().zip(&mids).map(|(l, m)| signed(l) * m).sum();
         let mut prices = mids;
         prices[0] += (om.net.signed() - at_mids) / signed(&om.legs[0]);
-        let at = self.clock.as_ref().map_or(quote.ts, Clock::now);
+        let at = self.clock.as_ref().map_or(quoted_at, Clock::now);
         if let Some(held) = self.st.lock().unwrap().option_meta.get_mut(order_id) {
             held.filled = Some((at, prices.clone()));
         }
@@ -5243,7 +5245,7 @@ mod tests {
                     bid: Decimal::new(mid - 5, 2),
                     ask: Decimal::new(mid + 5, 2),
                     mid: Decimal::new(mid, 2),
-                    ts: ts(at),
+                    ts: Some(ts(at)),
                 },
                 vec![Decimal::new(260, 2), Decimal::new(260 + mid, 2)],
             ));

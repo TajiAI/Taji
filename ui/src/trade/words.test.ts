@@ -33,6 +33,9 @@ test("the Confirm draws a spread's net, payoff and every sentence the preview sa
     "multiplier unstated by tradestation: no payoff",
   ]);
   expect(
+    previewLines({ venue: null, fill: null, net: { mid: "1.38" }, natural: "1.49", payoff: null, contract: null, warnings: [], feed: "delayed" }),
+  ).toEqual(["net 1.38 debit · natural 1.49 debit · delayed"]);
+  expect(
     previewLines({ venue: null, fill: null, net: null, natural: null, payoff: null, contract: { multiplier: "2" }, warnings: [] }),
   ).toEqual(["$2 a point"]);
   expect(

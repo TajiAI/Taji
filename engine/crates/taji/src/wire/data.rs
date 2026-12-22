@@ -3805,6 +3805,13 @@ pub fn stream_refusal_words(refused: &ReadError) -> String {
             "no linked provider streams quotes".into()
         }
         ReadError::NotServed { skipped, .. } => {
+            let first = &skipped[0].reason;
+            if skipped.len() > 1
+                && let Some(product) = first.strip_prefix("streams no ")
+                && skipped.iter().all(|s| s.reason == *first)
+            {
+                return format!("no linked provider streams {product}");
+            }
             let each: Vec<String> = skipped
                 .iter()
                 .map(|s| format!("{} {}", s.provider.wire(), s.reason))
@@ -5440,23 +5447,35 @@ pub(super) mod tests {
     }
 
     /// A stream's refusal in words a person reads (a ticket's hold, a level
-    /// feed's): each provider passed over and why, no wire code before them.
+    /// feed's): each provider passed over and why, no wire code before them;
+    /// one line where none of several streams the product.
     #[test]
     fn a_stream_refusal_reads_as_words() {
-        let refused = ReadError::NotServed {
+        let refused = |reasons: &[(&'static str, &str)]| ReadError::NotServed {
             tried: Vec::new(),
             product: DataProduct::Quotes,
             class: Some(InstrumentClass::Option),
-            skipped: vec![taji_brokerage::read::Skipped {
-                provider: ProviderId::register("wordsfeed").unwrap(),
-                reason: "streams no option quotes".into(),
-                continuous: false,
-            }],
+            skipped: (reasons.iter())
+                .map(|(provider, reason)| taji_brokerage::read::Skipped {
+                    provider: ProviderId::register(provider).unwrap(),
+                    reason: (*reason).into(),
+                    continuous: false,
+                })
+                .collect(),
             reason: String::new(),
         };
+        let none = "streams no option quotes";
         assert_eq!(
-            stream_refusal_words(&refused),
+            stream_refusal_words(&refused(&[("wordsfeed", none)])),
             "wordsfeed streams no option quotes"
+        );
+        assert_eq!(
+            stream_refusal_words(&refused(&[("wordsfeed", none), ("wordsfeed-b", none)])),
+            "no linked provider streams option quotes"
+        );
+        assert_eq!(
+            stream_refusal_words(&refused(&[("wordsfeed", none), ("wordsfeed-b", "is off")])),
+            "wordsfeed streams no option quotes; wordsfeed-b is off"
         );
     }
 

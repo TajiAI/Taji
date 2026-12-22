@@ -121,7 +121,9 @@ impl Composed {
             return None;
         }
         let net = taji_brokerage::spread::net_by(&self.legs, |instrument| {
-            (books.iter()).find_map(|(of, priced, _)| (of == instrument).then_some(*priced))
+            (books.iter()).find_map(|(of, (bid, ask, at), _)| {
+                (of == instrument).then_some((*bid, *ask, Some(*at)))
+            })
         })?;
         // Delayed if any leg is, live only if every leg says so.
         let delayed = if (books.iter()).any(|(.., delayed)| *delayed == Some(true)) {
@@ -141,7 +143,7 @@ impl Composed {
             ask_price: Some(net.ask),
             bid_size: None,
             ask_size: None,
-            ts_event: i64::try_from(net.ts.as_nanosecond()).ok(),
+            ts_event: (net.ts).and_then(|ts| i64::try_from(ts.as_nanosecond()).ok()),
             ts_init: crate::hub::now_ns(),
             delayed,
             halted: None,

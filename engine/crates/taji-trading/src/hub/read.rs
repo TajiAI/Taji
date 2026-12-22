@@ -2678,7 +2678,9 @@ fn net_answer(legs: &[Leg], mut net: Net) -> Answer {
         Some(InstrumentClass::Option),
         net.provider,
         Source::Vendor,
-        net.net.ts.as_second(),
+        (net.net.ts)
+            .unwrap_or_else(taji_types::clock::now)
+            .as_second(),
         Rows::Legs(net),
     );
     Answer {
@@ -4311,7 +4313,7 @@ mod tests {
                 bid: d(1.0),
                 ask: d(1.0),
                 mid: d(1.0),
-                ts: arrived,
+                ts: Some(arrived),
             },
             legs: rows
                 .into_iter()

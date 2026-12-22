@@ -48,9 +48,6 @@ const VERBATIM: &str = "The agent stages through the same catalog your click use
 /// this is only the advisory render and the token that keeps it honest.
 #[derive(Debug, Default)]
 pub struct TicketState {
-    /// The symbol the open ticket is about, and the spot it was staged at.
-    pub symbol: String,
-    pub spot: f64,
     /// The last verdict the gate rendered, or `None` while the first is in
     /// flight.
     pub verdict: Option<Result<Verdict, String>>,
@@ -110,9 +107,7 @@ impl TicketState {
     }
 
     /// Forget the last render — a fresh draft, `rev`, has not been answered for yet.
-    pub fn reset(&mut self, symbol: &str, spot: f64, rev: Uuid) {
-        self.symbol = symbol.to_string();
-        self.spot = spot;
+    pub fn reset(&mut self, rev: Uuid) {
         self.rev = rev;
         self.verdict = None;
         self.preview = None;
@@ -138,8 +133,7 @@ impl TicketState {
         if preview.net.is_none_or(|landed| net.ts < landed.ts) {
             return false;
         }
-        let open_at = net.ts.as_second().div_euclid(60) * 60;
-        preview.fill = FillPreview::judged(kind, &taji_brokerage::fill::net_bar(&net, open_at));
+        preview.fill = FillPreview::on_net(kind, &net);
         preview.natural = Some(net.ask);
         preview.net = Some(net);
         true
@@ -3553,7 +3547,7 @@ pub(crate) mod tests {
         ticks: Option<Ticks>,
     ) -> Value {
         let order = staged.order(ACCOUNT);
-        let quote = NetQuote::new(bid, ask, at(EquitySession::Regular));
+        let quote = NetQuote::new(bid, ask, Some(at(EquitySession::Regular)));
         crate::wire::to_wire(
             super::payload(
                 &order,
@@ -4207,7 +4201,7 @@ pub(crate) mod tests {
                 .is_none()
         );
         assert_eq!(t.asset, asset);
-        t.reset("equity:F", 1.0, Uuid::nil());
+        t.reset(Uuid::nil());
         assert_eq!(t.asset, AssetFacts::default());
     }
 
@@ -4557,7 +4551,7 @@ pub(crate) mod tests {
             let quotes = plane.quotes.lock().unwrap().clone();
             let at = plane.at();
             let net = taji_brokerage::spread::net_by(&legs, |leg| {
-                (quotes.get(&leg.id())).map(|(bid, ask)| (*bid, *ask, at))
+                (quotes.get(&leg.id())).map(|(bid, ask)| (*bid, *ask, Some(at)))
             });
             assert_eq!(Some(renewed), net);
         }
@@ -4745,7 +4739,7 @@ pub(crate) mod tests {
                 (quote.bid, quote.ask, quote.mid),
                 (px(540), px(560), px(550))
             );
-            assert_eq!(quote.ts, plane.at());
+            assert_eq!(quote.ts, Some(plane.at()));
             plane.tick(1, (320, 330));
             assert!(
                 asked(&mut held, &mut tickets, 3).is_empty(),

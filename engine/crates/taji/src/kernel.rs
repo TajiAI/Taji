@@ -3785,15 +3785,17 @@ impl App {
     // Every string on the ticket is authored in `crate::trading::ticket`; this
     // block only decides WHEN to re-ask the gate.
 
-    /// A staged draft resets the book's ticket and re-asks the gate. Called
-    /// only where the DRAFT changed.
-    fn sync_ticket(&mut self, symbol: &str, spot: f64) {
-        let Some(draft) = self.trading.draft() else {
+    /// `account`'s staged draft resets its ticket and re-asks the gate. Called
+    /// only where the DRAFT changed, or a boot seated the one it kept.
+    fn sync_ticket(&mut self, account: &str) {
+        let Some((draft, _)) = self.trading.draft_of(account) else {
             return;
         };
-        let book = self.trading.book.clone().unwrap_or_default();
-        self.book_ticket().reset(symbol, spot, draft.rev);
-        self.evaluate_ticket(&book);
+        self.tickets
+            .entry(account.to_string())
+            .or_default()
+            .reset(draft.rev);
+        self.evaluate_ticket(account);
     }
 
     /// Re-quote each open ticket whose quotes ticked, off the ticks.
@@ -3813,12 +3815,6 @@ impl App {
         for account in requoted.reask {
             self.evaluate_ticket(&account);
         }
-    }
-
-    /// The book's ticket.
-    fn book_ticket(&mut self) -> &mut crate::trading::ticket::TicketState {
-        let book = self.trading.book.clone().unwrap_or_default();
-        self.tickets.entry(book).or_default()
     }
 
     /// Ask the gate about `account`'s draft as it stands, on that row's own
@@ -5924,20 +5920,7 @@ impl App {
                     _ => false,
                 };
                 if let Some(handle) = handle.filter(|_| !repriced) {
-                    if self.trading.book.as_deref() == Some(handle.as_str()) {
-                        let (symbol, spot) = {
-                            let ticket = self.book_ticket();
-                            (ticket.symbol.clone(), ticket.spot)
-                        };
-                        self.sync_ticket(&symbol, spot);
-                    } else if let Some((draft, _)) = draft {
-                        self.tickets.entry(handle.clone()).or_default().reset(
-                            &draft.symbol.key(),
-                            rust_decimal::prelude::ToPrimitive::to_f64(&draft.spot).unwrap_or(0.0),
-                            draft.rev,
-                        );
-                        self.evaluate_ticket(&handle);
-                    }
+                    self.sync_ticket(&handle);
                 }
                 // The append is symbol-blind, so refold whatever the focused
                 // pane shows; a symbol nothing on screen carries has no line
@@ -6025,6 +6008,12 @@ impl App {
                     });
                 if booted {
                     self.changed("strategies");
+                    let seated: Vec<String> = (self.trading.models().iter())
+                        .map(|model| model.account().to_string())
+                        .collect();
+                    for account in seated {
+                        self.sync_ticket(&account);
+                    }
                 }
                 self.changed("link");
                 self.count_link_wake();

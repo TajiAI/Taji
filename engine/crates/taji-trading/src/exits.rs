@@ -3925,14 +3925,15 @@ impl Exits {
         if self.quiet() || self.reading_back(&s.account) || self.spread_over(id, &s) {
             return None;
         }
-        let quote = match self.spread_net(&s.legs) {
+        let dated = |net: NetQuote| Ok((net, net.ts.ok_or("its row has no time")?));
+        let (quote, at) = match self.spread_net(&s.legs).and_then(dated) {
             Ok(net) => net,
             Err(why) => {
                 self.edit_spread(id, |row| row.note = Some(format!("no net quote: {why}")));
                 return None;
             }
         };
-        let bar = fill::net_bar(&quote, quote.ts.as_second().div_euclid(60) * 60);
+        let bar = fill::net_bar(&quote, at.as_second().div_euclid(60) * 60);
         let ticks =
             taji_brokerage::facts::Facts::table(&s.legs[0].instrument).net_ticks_of(&s.legs);
         // A leg's position being closed, its tranches wait for the close to end.
@@ -3971,7 +3972,7 @@ impl Exits {
                     continue;
                 };
                 if first {
-                    let at = utc(quote.ts.as_second());
+                    let at = utc(at.as_second());
                     let reason =
                         format!("crossed its {} {px} at {at} while {CLOSED}", leg_word(leg));
                     flags.push(format!(
@@ -4000,7 +4001,7 @@ impl Exits {
         let me = self.me.upgrade()?;
         Some(self.runtime.spawn(async move {
             for (tranche, qty) in tripped {
-                me.close_tranche((id, &s), tranche, qty, (&quote, arrived), &cleared)
+                me.close_tranche((id, &s), tranche, qty, (&quote, at, arrived), &cleared)
                     .await;
             }
         }))
@@ -4013,12 +4014,12 @@ impl Exits {
         (id, s): (Uuid, &Spread),
         tranche: usize,
         qty: Decimal,
-        (quote, arrived): (&NetQuote, std::time::Instant),
+        (quote, at, arrived): (&NetQuote, jiff::Timestamp, std::time::Instant),
         cleared: &Clearance,
     ) {
         let latch = taji_types::ids::mint("latch");
         let closed =
-            (self.close_spread((id, s), latch, tranche, qty, (quote, arrived), cleared)).await;
+            (self.close_spread((id, s), latch, tranche, qty, (quote, at, arrived), cleared)).await;
         let (state, sent, note) = match closed {
             Ok(placed) if matches!(placed.outcome, SubmitOutcome::Accepted { .. }) => {
                 (TrancheState::Sent, Some(placed.intent_id), None)
@@ -4091,7 +4092,7 @@ impl Exits {
         id: Uuid,
         tranche: usize,
         qty: Decimal,
-        (quote, arrived): (&NetQuote, std::time::Instant),
+        (quote, at, arrived): (&NetQuote, jiff::Timestamp, std::time::Instant),
         cleared: &Clearance,
     ) -> Result<Placed, TradingError> {
         let root = self
@@ -4189,7 +4190,7 @@ impl Exits {
             hedge_ref: None,
             account: w.account.to_string(),
             ref_price: natural.abs(),
-            ref_price_asof: quote.ts,
+            ref_price_asof: at,
             kind,
         };
         let source = OrderSource::Exit(Box::new(w.owner.clone()));
@@ -4198,7 +4199,7 @@ impl Exits {
             "exits: spread {spread} tranche {tranche} on {} tripped on its net mid {} at {}; submitted {} ms after the update arrived",
             w.account,
             quote.mid,
-            quote.ts,
+            at,
             arrived.elapsed().as_millis()
         );
         root.place_as(source, id, order, Track::Ack, cleared).await
@@ -7970,7 +7971,7 @@ mod tests {
                 bid,
                 ask,
                 mid: (bid + ask) / Decimal::TWO,
-                ts,
+                ts: Some(ts),
             })
         }
     }
