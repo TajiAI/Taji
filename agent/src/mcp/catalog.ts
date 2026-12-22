@@ -257,8 +257,8 @@ function waiting(wait: Wait): Tool {
     description:
       "Block up to `timeout_ms` for the next change under `path` (`approvals`, `ui/cursor`, `trading/<acct>/orders`), " +
       "then `read` it: a frame is a hint, never a delta. Every answer carries `seq`; pass it as `since` and a change " +
-      "between the two calls answers at once. `event` is `changed`, `failed`, `timeout` or `reread` (a change may " +
-      "have been missed: read the path).",
+      "between the two calls answers at once. `event` is `changed`, `failed`, `timeout`, `reread` (a change may " +
+      "have been missed: read the path) or `stopped` (Taji quit).",
     inputSchema: {
       type: "object",
       required: ["path"],
@@ -272,7 +272,7 @@ function waiting(wait: Wait): Tool {
         since: {
           type: "integer",
           minimum: 0,
-          description: "the `seq` of an earlier answer: a change under `path` after it answers at once; absent = the next change from now",
+          description: "an earlier answer's `seq`; absent = the next change from now",
         },
       },
     },
@@ -431,15 +431,15 @@ export function catalogTools(wait: Wait, act: Act, scope: Scope): Tool[] {
       description:
         "Read any `GET` route `describe` lists, its answer verbatim: JSON, an Arrow answer decoded to `{meta, rows}`, or a PNG as an image. " +
         "`route` is the path (`get/bars`, `read/desks`, `read/desk/<id>/watchlist` with the id filled in); `query` its words. " +
-        `An answer past ${ANSWER_BYTES} bytes is cut into pages by its \`rows\`, else its keys: call again with \`cursor\` ` +
-        "alone, its `meta.cursor`, until it is absent (a page not read within 60 s is gone); a row or key too big for a " +
-        "page is `{truncated, bytes, head}`. A refusal is an error: its status and the kernel's `{error, reason}`.",
+        `An answer past ${ANSWER_BYTES} bytes is cut into pages by its \`rows\` (a bare list's too), else its keys (a long list ` +
+        "goes on under its key): call again with `cursor` alone, its `meta.cursor`, until it is absent (a page not read " +
+        "within 60 s is gone); a row or key too big for a page is `{truncated, bytes, head}`. A refusal is an error: its status and the kernel's `{error, reason}`.",
       inputSchema: {
         type: "object",
         required: ["route"],
         additionalProperties: false,
         properties: {
-          route: { type: "string", description: "a `GET` route's path, `describe` lists them" },
+          route: { type: "string", description: "the path, ids filled in" },
           query: {
             type: "object",
             description: "the route's query words, `{symbols: \"equity:AAPL\", timeframe: \"1m\"}`",
