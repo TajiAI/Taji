@@ -131,16 +131,17 @@ test("the window's Buy is disabled with Taji's words while the link is down or s
   expect(document.querySelector('p[role="status"]')!.textContent).toContain("Taji has not answered since 2:41 PM");
 });
 
-test("a halted account's ticket says trading is halted, why, and what lifts it", async () => {
+test("a halted account's ticket says trading is halted, why, and what lifts it, and holds its button", async () => {
   const client = await mountTicket();
   const said = () => document.querySelector('[data-eid="tk.halted"]')!.textContent;
-  expect(said()).toBe("");
+  const held = () => document.querySelector<HTMLButtonElement>('button[data-eid="tk.place"]')!.disabled;
+  expect([said(), held()]).toEqual(["", false]);
   await act(async () => {
     client.setQueryData(["read", "events"], { seq: 1, rows: [{ seq: 1, kind: "trading_halted", account: { id: SCHWAB }, words: "the disk is full" }] });
     client.setQueryData(["read", `trading/${SCHWAB}/account`], { halt: true });
     await new Promise((done) => setTimeout(done, 0));
   });
-  expect(said()).toBe("Trading is halted: the disk is full. Restart Taji to trade again.");
+  expect([said(), held()]).toEqual(["Trading is halted: the disk is full. Restart Taji to trade again.", true]);
 });
 
 test("blur after a commit shows the node's value, not the typed text", async () => {

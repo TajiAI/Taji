@@ -245,8 +245,9 @@ export default function Trading({ chart, place }: { chart: string | null; place:
   const ask = (asking: Asking, row: { acct: AccountRow; symbol: string }, post: Post) =>
     setAsked({ ...asking, acct: row.acct, post, what: positionName(row.symbol), symbol: row.symbol, net: (post.body as { expect?: string } | null)?.expect ?? null, stage });
   const sideWord = (p: PositionRow) => (Number(p.net) < 0 ? "Short" : "Long");
-  const close = (p: Owned<PositionRow>) => ask(exitConfirm("close", p.symbol, p.net, p.basis), p, closePosition(p.acct.id, p.symbol, p.acct.live, p.net));
-  const reverse = (p: Owned<PositionRow>) => ask(exitConfirm("reverse", p.symbol, p.net, p.basis), p, reversePosition(p.acct.id, p.symbol, p.acct.live, p.net));
+  const ordersOn = (p: Owned<PositionRow>) => orders.filter((o) => o.acct.id === p.acct.id && o.symbol === p.symbol);
+  const close = (p: Owned<PositionRow>) => ask(exitConfirm("close", p.symbol, p.net, p.basis, ordersOn(p)), p, closePosition(p.acct.id, p.symbol, p.acct.live, p.net));
+  const reverse = (p: Owned<PositionRow>) => ask(exitConfirm("reverse", p.symbol, p.net, p.basis, ordersOn(p)), p, reversePosition(p.acct.id, p.symbol, p.acct.live, p.net));
   const cancel = (o: Owned<Order>) => ask(cancelConfirm(o), o, cancelOrder(o.acct.id, o.key));
   // The ticket opens on the draft its account's book shows.
   const stageDraft = async (acct: AccountRow, post: Post) => {

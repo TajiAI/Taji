@@ -400,7 +400,7 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
     }),
   );
 
-  const asking = asked && confirmOf(asked.asked, position);
+  const asking = asked && confirmOf(asked.asked, position, mine);
   const moved = day ? lastMove(day) : null;
   const nothingHeld = position ? undefined : "Nothing held";
   return (

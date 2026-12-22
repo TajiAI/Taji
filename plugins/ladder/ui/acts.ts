@@ -115,9 +115,9 @@ export function domActs(h: Hands) {
 export const askedOver = (symbol: string, account: string | null, position: { net: string; basis: string | null } | null) =>
   [symbol, account ?? "", position?.net ?? "", position?.basis ?? ""].join("|");
 
-/** The confirm `asked` shows, its wording alone. */
-export function confirmOf(asked: Asked, position: { symbol: string; net: string; basis: string | null } | null): Asking | null {
-  if ("exit" in asked) return position && exitConfirm(asked.exit, position.symbol, position.net, position.basis);
+/** The confirm `asked` shows, its wording alone; `working` are the row's orders on the symbol, which an exit withdraws. */
+export function confirmOf(asked: Asked, position: { symbol: string; net: string; basis: string | null } | null, working: Order[] = []): Asking | null {
+  if ("exit" in asked) return position && exitConfirm(asked.exit, position.symbol, position.net, position.basis, working);
   const [one, ...more] = asked.cancel;
   if (!one) return null;
   const lines = more.length

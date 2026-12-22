@@ -240,12 +240,12 @@ export function positionName(symbol: string): string {
 /** What a confirm shows: its title, its two buttons' words, its tone and its lines. */
 export type Asking = { title: string; keep: string; act: string; tone: "danger" | "buy" | "sell"; lines: string[] };
 
-/** The Close or Reverse position dialog: the position alone, no stage line; where the surface spans several
+/** The Close or Reverse position dialog: the position and the `orders` withdrawn with it, no stage line; where the surface spans several
  *  accounts its confirm names the account beneath (`AccountAt`). */
-export function exitConfirm(which: "close" | "reverse", symbol: string, net: string, basis: string | null): Asking {
+export function exitConfirm(which: "close" | "reverse", symbol: string, net: string, basis: string | null, orders: Order[] = []): Asking {
   const word = which === "close" ? "Close position" : "Reverse position";
   const side = Number(net) < 0 ? "Short" : "Long";
-  return { title: word, keep: "Cancel", act: word, tone: "danger", lines: [`${positionName(symbol)} · ${side} ${qty(net.replace(/^-/, ""))} @ ${price(basis)}`] };
+  return { title: word, keep: "Cancel", act: word, tone: "danger", lines: [`${positionName(symbol)} · ${side} ${qty(net.replace(/^-/, ""))} @ ${price(basis)}`, ...withdrawnLines(orders)] };
 }
 
 type Said = Pick<Order, "side" | "type" | "qty" | "limit" | "stop">;
@@ -257,6 +257,9 @@ const orderLine = (o: Said) => {
 /** What a Close or Reverse position dialog adds: every order the kernel withdraws with the position (`close_position`). */
 export const cancelsLines = (orders: Said[]): string[] =>
   orders.length === 0 ? [] : [`Cancels ${orders.length} working order${orders.length === 1 ? "" : "s"}:`, ...orders.map(orderLine)];
+
+/** `cancelsLines` of an account's `orders` on the symbol: those still working, by what rests, but one placed outside Taji. */
+export const withdrawnLines = (orders: Order[]): string[] => cancelsLines(orders.filter((one) => one.status === "working" && !one.venueHeld).map((one) => ({ ...one, qty: one.resting })));
 
 /** The Cancel order dialog: the order's one line. */
 export const cancelConfirm = (o: Said & Pick<Order, "symbol">): Asking => ({

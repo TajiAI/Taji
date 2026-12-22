@@ -330,6 +330,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
   const [said, say] = useSaid();
   // The commit (the window's Buy or Sell, the phone's review) is refused while the link is down or stale: nothing is queued.
   const down = useRefused("Orders");
+  const halted = useHalted(account);
   // The fields whose text the draft does not hold: while any does, nothing is sent and no size or cost is named.
   const [open, setOpen] = useState<string[]>([]);
   const [placing, setPlacing] = useState(false);
@@ -694,7 +695,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
   const line = spread
     ? (ticket.send.split(" — ")[1] ?? ticket.send)
     : placeLine(crypto ? units(draft.qty) : groupText(draft.qty), name, priced ? groupText(draft.price) : null, ticket.order_type, draft.limit ? groupText(draft.limit) : null);
-  const sendable = ticket.can_send && settled;
+  const sendable = ticket.can_send && settled && halted === null;
   const why = said?.text ?? heldReason(ticket);
   /** Where the order goes, under the Buy and Sell halves (or a modify's or spread's head): the account `place` sends to,
    *  or Intelligent routing only while the draft sits where the router answered for it (never a modify or a spread,

@@ -10,7 +10,7 @@ import { cancelOrder, closePosition, refuse, type Post, bookRows, send } from "@
 import OrderConfirm from "@taji/kit/trade/Confirm";
 import { said, words } from "@taji/kit/trade/refusal";
 import { AccountFace, AccountShort, accountName, type Named } from "@taji/kit/book/AccountFace";
-import { cancelConfirm, exitConfirm, orderAt, positionName, price, qty, type Asking } from "@taji/kit/book/rows";
+import { cancelConfirm, exitConfirm, orderAt, positionName, price, qty, withdrawnLines, type Asking } from "@taji/kit/book/rows";
 import { order, orderList } from "@taji/kit/book/trades";
 import { useScrollRegion } from "@taji/kit/ui/scrollRegion";
 import { Pnl } from "./Trading";
@@ -176,7 +176,7 @@ export default function SymbolScope({
                             className="tp-act"
                             aria-label={`Close at ${accountName(acct)}`}
                             data-tip={`Close at ${accountName(acct)}`}
-                            onClick={() => onAsk(exitConfirm("close", leg.symbol, leg.net, leg.basis), { acct, symbol: leg.symbol }, closePosition(acct.id, leg.symbol, acct.live, leg.net))}
+                            onClick={() => onAsk(exitConfirm("close", leg.symbol, leg.net, leg.basis, working.filter((o) => o.account === acct.id)), { acct, symbol: leg.symbol }, closePosition(acct.id, leg.symbol, acct.live, leg.net))}
                           >
                             <X size={16} strokeWidth={1.75} aria-hidden />
                           </button>
@@ -267,6 +267,9 @@ export default function SymbolScope({
               {/* The title names the symbol: each line its side and size at its basis. */}
               <span className="num">{exitConfirm("close", leg.symbol, leg.net, leg.basis).lines[0]!.replace(/^.*? · /, "")}</span>
             </div>
+          ))}
+          {withdrawnLines(working.filter((o) => flattening.legs.some((leg) => leg.account === o.account))).map((line, n) => (
+            <div key={n}>{line}</div>
           ))}
           <div className="ink2">Each account closes its own part at market.</div>
         </OrderConfirm>
