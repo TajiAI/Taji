@@ -15,11 +15,11 @@
 //!
 //! A row's `approvals` and `approved` are the user's, kept under the vault's
 //! key: every write the kernel makes carries the open vault's MAC over them
-//! and the id, and a row that MAC does not verify reads approvals on and
-//! unapproved ([`trusted`]), so a same-user edit of the file cannot turn the
-//! hold off. A row whose arm is the sim reads as written: what routes an order
-//! to the sim book is that arm, the `brokerage`, so an edit to it moves no
-//! money.
+//! and which account the row names, and a row that MAC does not verify reads
+//! approvals on and unapproved ([`trusted`]), so a same-user edit of the file
+//! cannot turn the hold off, nor point a row with it off at another account. A
+//! row whose arm is the sim reads as written: what routes an order to the sim
+//! book is that arm, the `brokerage`, so an edit to it moves no money.
 
 use crate::Word;
 use std::path::{Path, PathBuf};
@@ -177,8 +177,9 @@ pub struct Account {
     /// user's approval ([`set_approvals`]); `None` is [`approvals_on`]'s default.
     #[serde(default)]
     pub approvals: Option<bool>,
-    /// The vault's MAC, hex, over the id, `live`, `approvals` and `approved`
-    /// ([`trusted`]); empty where no open vault wrote them.
+    /// The vault's MAC, hex, over the id, the account named (`brokerage`,
+    /// `hash`), `live`, `approvals` and `approved` ([`trusted`]); empty where no
+    /// open vault wrote them.
     #[serde(default)]
     pub mac: String,
 }
@@ -595,11 +596,18 @@ fn keyed(state_dir: &Path) -> bool {
     taji_secrets::VaultHandle::open(state_dir).map_or(true, |h| h.exists())
 }
 
-/// What a row's MAC is over.
+/// What a row's MAC is over: its switches and which account they are for.
 fn signed(row: &Account) -> Vec<u8> {
-    serde_json::json!([row.id, row.live, row.approvals, row.approved])
-        .to_string()
-        .into_bytes()
+    serde_json::json!([
+        row.id,
+        row.brokerage,
+        row.hash,
+        row.live,
+        row.approvals,
+        row.approved
+    ])
+    .to_string()
+    .into_bytes()
 }
 
 /// `row` with `vault`'s MAC, or none where no open vault makes one.
@@ -1091,6 +1099,40 @@ mod tests {
         let next = vault(dir.path());
         let off = read(dir.path(), Some(&next), &live.id);
         assert!(!approvals_on(&off) && !off.approved);
+    }
+
+    /// The approvals switch belongs to the account it was set on: a row edited
+    /// to name another one, or signed over its switches alone, reads unsigned.
+    #[test]
+    fn a_row_pointed_at_another_account_reads_approvals_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault(dir.path());
+        let minted = |number| {
+            let first = Brokerage::of(first());
+            mint(dir.path(), Some(&v), first, true, number, "", "first-live").unwrap()
+        };
+        let (guarded, open) = (minted("11112222"), minted("33334444"));
+        let old = serde_json::json!([open.id, true, false, true]).to_string();
+        let path = dir.path().join(DIR).join(format!("{}.json", open.id));
+        for (key, value) in [
+            ("hash", serde_json::json!(guarded.hash)),
+            ("brokerage", serde_json::json!(Brokerage::of(second()))),
+            (
+                "mac",
+                serde_json::json!(v.mac(MAC_LABEL, old.as_bytes()).unwrap()),
+            ),
+        ] {
+            approve(dir.path(), Some(&v), &open.id, true).unwrap();
+            set_approvals(dir.path(), Some(&v), &open.id, false).unwrap();
+            let was = read(dir.path(), Some(&v), &open.id);
+            assert!(!approvals_on(&was) && was.approved);
+            let kept = std::fs::read(&path).unwrap();
+
+            edit(dir.path(), &open.id, key, value);
+            let row = read(dir.path(), Some(&v), &open.id);
+            assert!(approvals_on(&row) && !row.approved, "{key}");
+            std::fs::write(&path, kept).unwrap();
+        }
     }
 
     /// A vault sealed or locked verifies nothing: a venue row reads approvals

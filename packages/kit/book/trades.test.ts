@@ -136,3 +136,11 @@ test("a trailing stop's type says its trail, an amount, a percent or ticks", () 
   expect([type({ TrailingStop: { Amount: "1.5" } }), type({ TrailingStop: { Percent: "2.0" } }), type({ TrailingStop: { Ticks: "8" } })]).toEqual(["Trailing stop (1.50)", "Trailing stop (2%)", "Trailing stop (8 ticks)"]);
   expect(type({ TrailingStopLimit: { trail: { Percent: "2" }, limit_offset: "0.10" } })).toBe("Trailing stop limit (2%)");
 });
+
+test("an order Taji holds for a rule reads its own kind, held until it is sent", () => {
+  const kind = { Order: { instrument: { Equity: { symbol: "SPY" } }, side: "Sell", qty: "3", entry: { Limit: "400" }, tif: "Day" } };
+  const row = { intent_id: "h", account: "taji_sim", symbol: "SPY", kind, state: "held", held_by: "taji" };
+  expect(order(row)).toMatchObject({ key: "h", symbol: "SPY", side: "Sell", type: "Limit", qty: "3", limit: "400", status: "working", word: "Held", cancelable: false });
+  expect(order({ ...row, state: "sending" })).toMatchObject({ status: "working", word: "Sending" });
+  expect(order({ ...row, state: "expired" })).toMatchObject({ status: "cancelled", word: "Expired" });
+});

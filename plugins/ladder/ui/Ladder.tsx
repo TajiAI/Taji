@@ -122,7 +122,8 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
   const rule = useBookAccount(spec.class);
   const base = rule ? `trading/${rule.id}` : null;
   const working = useNode<unknown>(base && `${base}/orders?working=1`).data;
-  const mine = useMemo(() => orderList(working).map(orderOf).filter((o) => o.symbol === symbol && o.cancelable), [working, symbol]);
+  const on = useMemo(() => orderList(working).map(orderOf).filter((o) => o.symbol === symbol), [working, symbol]);
+  const mine = useMemo(() => on.filter((o) => o.cancelable), [on]);
   const [buys, sells] = useMemo(() => [mine.filter((o) => o.side === "Buy"), mine.filter((o) => o.side === "Sell")], [mine]);
   const [held] = usePositions(rule ? [rule.id] : []);
   const oneClick = useTradingSettings().one_click;
@@ -400,7 +401,7 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
     }),
   );
 
-  const asking = asked && confirmOf(asked.asked, position, mine);
+  const asking = asked && confirmOf(asked.asked, position, on);
   const moved = day ? lastMove(day) : null;
   const nothingHeld = position ? undefined : "Nothing held";
   return (

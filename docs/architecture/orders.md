@@ -183,6 +183,16 @@ Some exits no venue will hold, such as a stop on another symbol or a pair the ac
 
 Holding is opt-in: a plan arm or a draft place that leaves legs for Taji is refused `409 held_exits` unless it says `held: true`, and one with no live feed to judge a leg is refused `409 no_feed`. Held levels survive a relaunch in `<state dir>/exits.json`, but they trip only while Taji runs on a live feed. A level crossed while Taji was closed is never fired: it is suspended, and the window says why. Quitting while exits are held is refused unless you confirm it, and your agent cannot confirm it.
 
+An order whose `activate` price rule the venue does not take is held the same way, and is placed once its rule passes.
+
+## What can trade beside a close?
+
+Nothing that would leave an order behind it. From the moment a close, a reverse or a flatten starts on a symbol, nothing Taji holds there fires, and every other order passes one check before it reaches the venue (`engine/crates/taji-trading/src/clearance.rs`): `place_phased`, the one path to a venue, takes a `Clearance`, and none is given for an order the close would cross. That covers a new order on the closing side, and on either side whatever would stand in for an order the close withdraws: a reprice's replacement, a plan's orders, a bracket, the stop a rule places. Each is refused `a close of <symbol> is in flight; nothing sent`. The check runs before the old order is cancelled, so a refused reprice leaves it where it was.
+
+It holds in the other direction too. A close first waits for every order on its symbol that was cleared before it, and refuses after 40 s with one still unanswered. Then it withdraws the working orders at the venue and the orders Taji holds for an `activate` rule, and sends the net that is left at market. If the close does not flatten the position, it puts back what it withdrew. One order stays suspended: a held order larger than the shares a partly filled close left, since it would open a position.
+
+`expires_ms` on a close or a reverse is judged when it arrives and again after those waits. Past it, the close is refused `409 expired`, but only while it has cancelled and sent nothing: a close that has withdrawn a stop goes through, because half a close is worse than a late one.
+
 ## How does `taji_sim` fill an order?
 
 `taji_sim` is the account every launch has, with nothing linked and no key: `SimBroker`, an `ExecutionOps` with an injected clock and prices from the hub's bars, quotes and prints. It takes the same path as any venue, so an order on it exercises the real gates and journal.
@@ -190,7 +200,7 @@ Holding is opt-in: a plan arm or a draft place that leaves legs for Taji is refu
 | Order | Fills |
 |---|---|
 | Equity or crypto market | at the side of a usable quote standing when it arrives, a buy at the ask and a sell at the bid, else the newest print after it |
-| Futures market | at the intent's `ref_price`, never off a bar; refused outside the contract's Globex session, as its close is |
+| Futures market | at the intent's `ref_price`, never off a bar: the chart's price while it is at most 5 s old, else the quote read then, else a fill as fresh; refused outside the contract's Globex session, as its close is |
 | Resting equity | whole, off its quote stream, delayed or not; refused where none streams |
 | Resting option spread | once its legs' net mid reaches its net |
 | Any other resting order | whole, off bars, a future's off the minute still forming as well |

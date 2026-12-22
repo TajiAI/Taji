@@ -34,6 +34,7 @@ pub mod accounts;
 mod arms;
 pub mod awake;
 mod chase;
+mod clearance;
 mod commands;
 pub mod config;
 mod creds;

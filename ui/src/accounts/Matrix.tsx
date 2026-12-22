@@ -7,7 +7,8 @@ import { useState, type ReactNode } from "react";
 import { setSymbol, bookPath, useNode, type BookAccount, type BookFill, type BookNode, type BookPosition, type View } from "@taji/plugin";
 import { closePosition, refuse, send } from "@taji/plugin/window";
 import { AccountMark, accountName, nameParts, Partial, short } from "@taji/kit/book/AccountFace";
-import { dollars, etClock, hue, price, qty, signedMoney, TODAY_TIP } from "@taji/kit/book/rows";
+import { dollars, etClock, hue, price, qty, signedMoney, TODAY_TIP, withdrawnLines } from "@taji/kit/book/rows";
+import { order, orderList } from "@taji/kit/book/trades";
 import { Button } from "@taji/kit/liquikit/button";
 import type { DeskRow } from "@taji/kit/shell/layout";
 import Table, { features } from "@taji/kit/table/Table";
@@ -170,6 +171,7 @@ function Detail({ book, position, account, desks, chart, onView }: { book: BookN
   // The read is narrowed by the kernel; a list it answered whole is narrowed here to what the card shows.
   const shown = fills.filter((fill) => fill.account === account && fill.item === position.item);
   const [asking, setAsking] = useState(false);
+  const orders = orderList(useNode<unknown>(asking ? bookPath(book.stage, "orders", { account, item: position.item }) : null).data).map(order);
   const { name } = nameParts(row);
   const held = qty(leg.net.replace(/^-/, ""));
   const facts: [string, ReactNode][] = [
@@ -252,6 +254,11 @@ function Detail({ book, position, account, desks, chart, onView }: { book: BookN
           <div className="num">
             {position.symbol} · {Number(leg.net) < 0 ? "Short" : "Long"} {held} @ {avgOf(leg.basis, position.item, position.symbol)}
           </div>
+          {withdrawnLines(orders).map((line, n) => (
+            <div key={n} className="num">
+              {line}
+            </div>
+          ))}
           <div className="num ink2">At {name}, at market</div>
         </OrderConfirm>
       )}

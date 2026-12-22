@@ -27,7 +27,7 @@ import { Popover } from "@base-ui/react/popover";
 import { X } from "lucide-react";
 import { AnimatePresence, motion, useIsPresent, type HTMLMotionProps } from "motion/react";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { cancelConfirm, cancelsLines, cents, hue, orderRow, positionName, qty, signedMoney, type Asking } from "@taji/kit/book/rows";
+import { cancelConfirm, cents, hue, orderRow, positionName, qty, signedMoney, withdrawnLines, type Asking } from "@taji/kit/book/rows";
 import { order as orderOf } from "@taji/kit/book/trades";
 import { textOf } from "@taji/kit/state/item";
 import { useRefused } from "@taji/kit/state/link";
@@ -883,8 +883,8 @@ export default function Orders({
   /** What a close or a reverse at `at` withdraws: its orders on the symbol, and at the plan's account the legs the venue works. */
   const withdrawn = (at: string) => {
     const planned = at === posAccount ? (plan?.legs ?? []) : [];
-    const ours = unseated(mine, planned).filter((one) => one.acct === at).map((one) => orderOf(one)).filter((one) => !one.venueHeld);
-    return cancelsLines([...ours.map((one) => ({ ...one, qty: one.resting })), ...planned.filter((leg) => leg.state !== "SUPERVISED").map(legOrder)]);
+    const ours = unseated(orders, planned).filter((one) => one.acct === at).map((one) => orderOf(one)).filter((one) => one.symbol === symbol);
+    return withdrawnLines(ours, planned.filter((leg) => leg.state !== "SUPERVISED").map(legOrder));
   };
   /** The bar's Cancel: a sent line's behind its confirm, the draft's line at once. */
   const askCancel = (id: string) => {
