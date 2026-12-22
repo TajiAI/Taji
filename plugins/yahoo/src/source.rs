@@ -289,6 +289,7 @@ pub(crate) const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
             "timing",
             "eps_estimate",
             "eps_actual",
+            "eps_surprise_pct",
             "revenue_estimate",
         ],
     ),
@@ -1556,7 +1557,8 @@ fn parse(format: &str, pages: &[Bytes], ask: &Unit, at_utc: i64) -> Result<Value
                 .filter_map(|(symbol, e)| {
                     Some(
                         json!({ "ts_utc": midnight(&e.day)?, "symbol": taji(symbol)?, "day": e.day,
-                        "timing": e.timing, "estimate": e.estimate, "actual": e.actual }),
+                        "timing": e.timing, "estimate": e.estimate, "actual": e.actual,
+                        "surprise_pct": e.surprise_pct }),
                     )
                 })
                 .collect();
@@ -2406,7 +2408,7 @@ fn earning_body_rows(symbol: &str, got: &[crate::Earning], splits: &[crate::Spli
             Some(
                 json!({ "ts_utc": midnight(&e.day)?, "symbol": symbol, "day": e.day,
                 "timing": e.timing, "estimate": e.estimate, "actual": e.actual,
-                "revenue_estimate": e.revenue_estimate,
+                "surprise_pct": e.surprise_pct, "revenue_estimate": e.revenue_estimate,
                 "split_restated": splits.iter().any(|split| split.day >= e.day) }),
             )
         })
@@ -2431,6 +2433,7 @@ pub(crate) fn earnings_rows(raw: &Value, first_seen: i64) -> Vec<reference::earn
                 timing: row["timing"].as_str().map(str::to_string),
                 eps_estimate: px::from_json(&row["estimate"]),
                 eps_actual: px::from_json(&row["actual"]),
+                eps_surprise_pct: px::from_json(&row["surprise_pct"]),
                 revenue_estimate: px::from_json(&row["revenue_estimate"]),
                 ..reference::earnings::Row::default()
             })
@@ -3388,12 +3391,12 @@ pub(crate) mod tests {
         assert_eq!(split(1), (Some(Caev::Splr), Some(d("8")), Some(d("1"))));
     }
 
-    /// A release's timing is Yahoo's, none where it states none; each known
-    /// at its date's end in New York.
+    /// A release's timing and surprise in percent are Yahoo's, none where it
+    /// states none; each known at its date's end in New York.
     #[test]
     fn earnings_map_on_their_new_york_date() {
         let body = json!({ "rows": [
-            { "ts_utc": 1, "symbol": "AAPL", "day": "2026-07-30", "timing": "amc", "estimate": 1.5, "actual": 1.6 },
+            { "ts_utc": 1, "symbol": "AAPL", "day": "2026-07-30", "timing": "amc", "estimate": 1.5, "actual": 1.6, "surprise_pct": 6.71 },
             { "ts_utc": 2, "symbol": "AAPL", "day": "2026-10-29", "timing": "bmo", "estimate": 1.7, "actual": null },
             { "ts_utc": 3, "symbol": "AAPL", "day": "2026-11-02", "timing": null, "estimate": null, "actual": null, "revenue_estimate": 100_000_000_000_i64 },
         ]});
@@ -3412,6 +3415,12 @@ pub(crate) mod tests {
             (rows[0].revenue_estimate, rows[2].revenue_estimate),
             (None, Some(d("100000000000")))
         );
+        assert_eq!(
+            (rows[0].eps_surprise, rows[0].eps_surprise_pct),
+            (None, Some(d("6.71"))),
+            "the dollars are the hub's to work out"
+        );
+        assert_eq!(rows[1].eps_surprise_pct, None);
     }
 
     /// An offering listing outside the span is dropped (Yahoo matched its

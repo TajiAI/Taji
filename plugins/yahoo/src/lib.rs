@@ -369,6 +369,8 @@ pub struct Earning {
     pub timing: Option<String>,
     pub estimate: Option<f64>,
     pub actual: Option<f64>,
+    /// Yahoo's `Surprise(%)`, in percent.
+    pub surprise_pct: Option<f64>,
     /// The next report's `Revenue Average` off `Ticker.calendar`; the market
     /// calendar states none.
     pub revenue_estimate: Option<f64>,
@@ -988,7 +990,8 @@ class yfinance:
 
         def get_earnings_calendar(self, filter_most_active, limit, offset):
             rows = [{"Symbol": f"S{day}-{i}", "Event Start Date": pandas.Timestamp(f"{day}T20:00:00Z"),
-                     "Timing": TIMINGS[i % 3], "EPS Estimate": 1.0, "Reported EPS": None}
+                     "Timing": TIMINGS[i % 3], "EPS Estimate": 1.0, "Reported EPS": None,
+                     "Surprise(%)": [4.25, -1.5, None][i % 3]}
                     for day in self.days for i in range(CALENDAR_DAYS[day])]
             return rows_page(rows, "Symbol", limit, offset)
 
@@ -1379,7 +1382,8 @@ class yfinance:
         assert!(refused.contains("2026-11-02"), "{refused}");
     }
 
-    /// Timing is Yahoo's `Timing`: BMO and AMC, anything else none.
+    /// Timing is Yahoo's `Timing`: BMO and AMC, anything else none; a surprise
+    /// its `Surprise(%)`, none where the cell is empty.
     #[tokio::test]
     #[ignore = "runs Python: python_gate.sh"]
     async fn timing_is_yahoos_word() {
@@ -1389,6 +1393,8 @@ class yfinance:
         let timings: Vec<Option<&str>> =
             got[..3].iter().map(|(_, e)| e.timing.as_deref()).collect();
         assert_eq!(timings, [Some("bmo"), Some("amc"), None]);
+        let surprises: Vec<Option<f64>> = got[..3].iter().map(|(_, e)| e.surprise_pct).collect();
+        assert_eq!(surprises, [Some(4.25), Some(-1.5), None]);
     }
 
     /// A split is Yahoo's two share counts, unchanged.

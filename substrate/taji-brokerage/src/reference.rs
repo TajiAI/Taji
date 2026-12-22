@@ -880,10 +880,14 @@ product! {
     }
 }
 
+/// The `provider` of a row the kernel worked out.
+pub const TAJI: &str = "taji";
+
 product! {
     /// `kind`: income|balance|cash_flow|ratios|short_interest|short_volume|float|analyst;
     /// `period`: annual|quarterly|ttm|snapshot|day; `unit`: a money line's ISO 4217 code
-    /// (usd, jpy)|shares|ratio|percent|count; `provider` the row's.
+    /// (usd, jpy)|shares|ratio|percent|count; `provider` the row's, `taji` one
+    /// the kernel worked out.
     fundamentals keys[symbol, knowable_utc, kind, period, unit, line] {
         symbol: String, item: String, knowable_utc: i64, kind: Option<FundamentalKind>, period: Option<Period>, period_end_date: Date,
         fiscal_year: T, fiscal_quarter: T, line: Option<Line>, value: D, unit: Option<Unit>,

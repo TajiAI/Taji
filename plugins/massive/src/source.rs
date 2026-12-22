@@ -480,8 +480,12 @@ pub(crate) const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
             "fiscal_period",
             "eps_estimate",
             "eps_actual",
+            "eps_surprise",
+            "eps_surprise_pct",
             "revenue_estimate",
             "revenue_actual",
+            "revenue_surprise",
+            "revenue_surprise_pct",
             "verified",
         ],
     ),
@@ -532,8 +536,7 @@ fn kind_of(class: InstrumentClass, vendor_type: &Value) -> Option<Kind> {
     }
 }
 
-/// The `fundamentals` kinds this source serves: each [`crate::KINDS`]
-/// word, and `ratios` off the three statements.
+/// The `fundamentals` kinds this source serves: each [`crate::KINDS`] word.
 pub(crate) const KINDS: &[FundamentalKind] = &[
     FundamentalKind::Income,
     FundamentalKind::Balance,
@@ -1608,8 +1611,9 @@ async fn read(massive: &Massive, cx: &Cx, ask: &Unit) -> Result<Value, VendorErr
             let rows = ticks::span_rows(of, ask.product, quotes.iter().map(|q| quote_at(of, q)));
             return Ok(json!({ "rows": rows, "clamped": clamped }));
         }
-        // The three statements a `ratios` ask is, the kernel's ratios off
-        // them: joined, each row of its statement's `kind`, so no raw answer.
+        // A `ratios` ask is the vendor's ratios and the three statements, the
+        // kernel's ratios off them: joined, each row of its own `kind`, so no
+        // raw answer.
         DataProduct::Fundamentals => {
             let item = item()?;
             let mut rows = Vec::new();
@@ -1617,6 +1621,7 @@ async fn read(massive: &Massive, cx: &Cx, ask: &Unit) -> Result<Value, VendorErr
                 FundamentalKind::Income,
                 FundamentalKind::Balance,
                 FundamentalKind::CashFlow,
+                FundamentalKind::Ratios,
             ] {
                 rows.extend(
                     cx.call(async { client.fundamentals(&item, kind.word()).await.map_err(error) })
@@ -1647,8 +1652,8 @@ const FORMATS: [&str; 11] = [
 
 /// [`read`]'s products answered raw where the store keeps them
 /// (the hub's `products::kept`), [`parse`] their other half. None are trades and quotes
-/// (read through) and a `ratios` fundamentals ask (three statements joined,
-/// each row of its statement's kind: a body's pages do not say where one ends).
+/// (read through) and a `ratios` fundamentals ask (four kinds joined, each row
+/// of its own: a body's pages do not say where one ends).
 async fn raw_read(massive: &Massive, cx: &Cx, ask: &Unit) -> Option<Result<Raw, VendorError>> {
     let kept = matches!(
         ask.product,
@@ -2163,9 +2168,9 @@ mod reference_rows {
 
     /// Each `fundamentals` body row as one row per [`reference::Line`] it
     /// states, of the `kind` the client stamps on it. A statement is a
-    /// discrete quarter or a year, knowable at the end of its `filing_date`;
-    /// the vendor's trailing-twelve-months rows are dropped, the kernel sums
-    /// its own (`hub::derived`). Massive signs a cost positive (a tax benefit
+    /// discrete quarter, a year or the trailing twelve months, knowable at the
+    /// end of its `filing_date`; a ratio is as of its `date`, knowable when
+    /// fetched, its returns stated as fractions. Massive signs a cost positive (a tax benefit
     /// negative) and a capex either way; the row carries both negative, the
     /// one convention of every source ([`reference::Line::signed`]).
     pub(crate) fn fundamentals_rows(
@@ -2185,6 +2190,7 @@ mod reference_rows {
                 let period = match row["timeframe"].as_str() {
                     Some("quarterly") => Period::Quarterly,
                     Some("annual") => Period::Annual,
+                    Some("trailing_twelve_months") => Period::Ttm,
                     _ => return None,
                 };
                 let at = knowable(None, ymd(&row["filing_date"]), first_seen);
@@ -2194,6 +2200,13 @@ mod reference_rows {
                 Some("income") => statement(K::Income, &INCOME),
                 Some("balance") => statement(K::Balance, &BALANCE),
                 Some("cash_flow") => statement(K::CashFlow, &CASH_FLOW),
+                Some("ratios") => Some((
+                    K::Ratios,
+                    Period::Snapshot,
+                    ymd(&row["date"]),
+                    first_seen,
+                    &RATIOS,
+                )),
                 Some("short_interest") => {
                     let settled = &row["settlement_date"];
                     Some((
@@ -2236,7 +2249,12 @@ mod reference_rows {
                 let Some(value) = px::from_json(&row[*key]) else {
                     continue;
                 };
-                let value = line.signed(value);
+                let value = match (kind, line.unit()) {
+                    (K::Ratios, reference::Unit::Percent) => {
+                        value * rust_decimal::Decimal::ONE_HUNDRED
+                    }
+                    _ => line.signed(value),
+                };
                 out.push(reference::fundamentals::Row {
                     symbol: symbol.clone(),
                     knowable_utc,
@@ -2255,6 +2273,26 @@ mod reference_rows {
         }
         out
     }
+
+    /// The ratios defined as Taji's lines are, trailing twelve months where
+    /// they read earnings, sales or cash flow. `cash`, `quick`, the `ev_to_*`
+    /// and `price_to_cash_flow` have no line; `earnings_per_share`, over the
+    /// shares of the day, and `dividend_yield` are no `ratios` line.
+    pub(crate) const RATIOS: [(&str, reference::Line); 10] = {
+        use reference::Line as L;
+        [
+            ("price_to_earnings", L::Pe),
+            ("price_to_sales", L::Ps),
+            ("price_to_free_cash_flow", L::Pfcf),
+            ("price_to_book", L::Pb),
+            ("market_cap", L::MarketCap),
+            ("enterprise_value", L::EnterpriseValue),
+            ("return_on_equity", L::ReturnOnEquity),
+            ("return_on_assets", L::ReturnOnAssets),
+            ("current", L::CurrentRatio),
+            ("debt_to_equity", L::DebtToEquity),
+        ]
+    };
 
     /// A statement's keys: each is its line's own word.
     pub(crate) const INCOME: [(&str, reference::Line); 14] = line_keys([
@@ -2481,10 +2519,12 @@ mod reference_rows {
 
     /// Each Benzinga `earnings` body row, known at its `date` and `time` in New
     /// York (`00:00:00` states none: the date's end), or when fetched if
-    /// sooner. `timing` is `bmo` before 09:30, `amc` from 16:00.
+    /// sooner. `timing` is `bmo` before 09:30, `amc` from 16:00. Its surprise
+    /// percents are fractions; the one on an estimate of zero, which it states
+    /// as 1 or -1, is left out.
     pub(crate) fn earnings_rows(raw: &Value, first_seen: i64) -> Vec<reference::earnings::Row> {
         use chrono::NaiveTime;
-        // Benzinga's own surprise is named: the kernel's is the one served.
+        let pct = |v: &Value| px::from_json(v).map(|v| v * rust_decimal::Decimal::ONE_HUNDRED);
         let hm = |h, m| NaiveTime::from_hms_opt(h, m, 0).expect("a time");
         body_rows(raw)
             .iter()
@@ -2504,6 +2544,7 @@ mod reference_rows {
                     }
                 });
                 let stated = time.and_then(|t| reference::new_york(report_date, t));
+                let eps_estimate = px::from_json(&row["estimated_eps"]);
                 Some(reference::earnings::Row {
                     symbol: read::text(&row["ticker"])?,
                     knowable_utc: knowable(stated, Some(report_date), first_seen).min(first_seen),
@@ -2511,10 +2552,15 @@ mod reference_rows {
                     timing: timing.map(str::to_string),
                     fiscal_year: row["fiscal_year"].as_i64(),
                     fiscal_period: read::text(&row["fiscal_period"]),
-                    eps_estimate: px::from_json(&row["estimated_eps"]),
+                    eps_estimate,
                     eps_actual: px::from_json(&row["actual_eps"]),
+                    eps_surprise: px::from_json(&row["eps_surprise"]),
+                    eps_surprise_pct: pct(&row["eps_surprise_percent"])
+                        .filter(|_| eps_estimate.is_none_or(|e| !e.is_zero())),
                     revenue_estimate: px::from_json(&row["estimated_revenue"]),
                     revenue_actual: px::from_json(&row["actual_revenue"]),
+                    revenue_surprise: px::from_json(&row["revenue_surprise"]),
+                    revenue_surprise_pct: pct(&row["revenue_surprise_percent"]),
                     verified: row["date_status"].as_str().map(|s| s == "confirmed"),
                     ..Default::default()
                 })
@@ -3935,10 +3981,10 @@ pub(crate) mod tests {
 
     /// A balance sheet and a cash flow map their lines, knowable at the end of
     /// their `filing_date`; capex is negative whichever way the vendor signs
-    /// it; a vendor `trailing_twelve_months` row, and a timeframe that is
-    /// neither, map none.
+    /// it; a `trailing_twelve_months` row is a `ttm` one, its cost negative too;
+    /// another timeframe maps none.
     #[test]
-    fn balance_and_cash_flow_map_their_lines_and_the_vendor_ttm_is_dropped() {
+    fn balance_and_cash_flow_map_their_lines_and_the_vendor_ttm_is_kept() {
         use reference::{FundamentalKind, Line, Period};
         let at = |kind, timeframe| {
             json!({"kind": kind, "tickers": ["AAPL"], "timeframe": timeframe,
@@ -3970,7 +4016,9 @@ pub(crate) mod tests {
         };
         let rows = fundamentals_rows(
             &json!({"rows": [balance, flow(9), flow(-9),
-                at("income", "trailing_twelve_months"), at("balance", "weekly")]}),
+                with(at("income", "trailing_twelve_months"),
+                    json!({"revenue": 400, "cost_of_revenue": 160})),
+                at("balance", "weekly")]}),
             SEEN,
         );
         units_are_the_lines(&rows);
@@ -4004,9 +4052,62 @@ pub(crate) mod tests {
         );
         assert_eq!(flows[0], (Line::OperatingCashFlow, d("120")));
         assert_eq!(flows[1], (Line::InvestingCashFlow, d("-20")));
-        assert_eq!(rows.len(), 11 + 8, "no income, no ttm, no weekly row");
-        assert!(rows.iter().all(|r| r.period != Some(Period::Ttm)));
+        assert_eq!(
+            got(FundamentalKind::Income),
+            [(Line::Revenue, d("400")), (Line::CostOfRevenue, d("-160"))]
+        );
+        assert_eq!(rows.len(), 11 + 8 + 2, "no weekly row");
+        assert!(rows.iter().all(|r| {
+            (r.period == Some(Period::Ttm)) == (r.kind == Some(FundamentalKind::Income))
+        }));
         assert!(rows.iter().all(|r| r.knowable_utc == 1_754_107_200));
+        assert!(reference::fundamentals::to_batch(&rows).is_ok());
+    }
+
+    /// `/stocks/financials/v1/ratios`' shape: each ratio Taji has a line for,
+    /// a return stated as a fraction in percent, as of its `date` and knowable
+    /// when fetched; the others map none.
+    #[test]
+    fn ratios_map_the_lines_defined_alike() {
+        use reference::{FundamentalKind, Line, Period};
+        let body = json!({"rows": [{"average_volume": 1_000_000, "cash": 0.2, "cik": "0000000001",
+            "current": 0.9, "date": "2025-03-14", "debt_to_equity": 1.25, "dividend_yield": 0.01,
+            "earnings_per_share": 5.0, "enterprise_value": 2_100_000, "ev_to_ebitda": 20.5,
+            "ev_to_sales": 8.0, "free_cash_flow": 90_000, "market_cap": 2_000_000, "price": 100.0,
+            "price_to_book": 40.5, "price_to_cash_flow": 21.0, "price_to_earnings": 20.0,
+            "price_to_free_cash_flow": 22.5, "price_to_sales": 7.75, "quick": 0.8,
+            "return_on_assets": 0.255, "return_on_equity": 1.375, "ticker": "A",
+            "kind": "ratios"}]});
+        let rows = fundamentals_rows(&body, SEEN);
+        units_are_the_lines(&rows);
+        let got: Vec<_> = rows
+            .iter()
+            .map(|r| (r.line.unwrap(), r.value.unwrap()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Line::Pe, d("20")),
+                (Line::Ps, d("7.75")),
+                (Line::Pfcf, d("22.5")),
+                (Line::Pb, d("40.5")),
+                (Line::MarketCap, d("2000000")),
+                (Line::EnterpriseValue, d("2100000")),
+                (Line::ReturnOnEquity, d("137.5")),
+                (Line::ReturnOnAssets, d("25.5")),
+                (Line::CurrentRatio, d("0.9")),
+                (Line::DebtToEquity, d("1.25")),
+            ]
+        );
+        assert!(rows.iter().all(|r| {
+            (r.kind, r.period, r.period_end_date, r.knowable_utc)
+                == (
+                    Some(FundamentalKind::Ratios),
+                    Some(Period::Snapshot),
+                    on(2025, 3, 14),
+                    SEEN,
+                )
+        }));
         assert!(reference::fundamentals::to_batch(&rows).is_ok());
     }
 
@@ -4259,8 +4360,9 @@ pub(crate) mod tests {
         assert!(reference::ipos::to_batch(&rows).is_ok());
     }
 
-    /// `/benzinga/v1/earnings`' shape, with the two
-    /// estimates its schema names: a 07:00 report is before the open.
+    /// `/benzinga/v1/earnings`' shape, with the two estimates and the surprises
+    /// its schema names: a 07:00 report is before the open, a surprise percent
+    /// a fraction, and the 1 stated on an estimate of zero none.
     #[test]
     fn earnings_rows_map_a_benzinga_report() {
         let report = json!({"actual_eps": -0.25, "actual_revenue": 20_000_000, "benzinga_id": "000000000000000000000001",
@@ -4269,9 +4371,34 @@ pub(crate) mod tests {
             "estimated_revenue": 19_000_000, "fiscal_period": "H1", "fiscal_year": 2024,
             "importance": 1, "last_updated": "2025-01-07T10:19:50Z", "previous_eps": -0.5,
             "previous_revenue": 18_000_000, "revenue_method": "GAAP", "ticker": "GFAI",
+            "eps_surprise": 0.05, "eps_surprise_percent": 0.1667,
+            "revenue_surprise": 1_000_000, "revenue_surprise_percent": 0.0526,
             "time": "07:00:00"});
-        let rows = earnings_rows(&json!({"rows": [report]}), SEEN);
-        let [row] = &rows[..] else { panic!("{rows:?}") };
+        let mut even = report.clone();
+        even["estimated_eps"] = json!(0);
+        even["eps_surprise_percent"] = json!(-1);
+        let rows = earnings_rows(&json!({"rows": [report, even]}), SEEN);
+        let [row, even] = &rows[..] else {
+            panic!("{rows:?}")
+        };
+        assert_eq!(
+            [
+                row.eps_surprise,
+                row.eps_surprise_pct,
+                row.revenue_surprise,
+                row.revenue_surprise_pct
+            ],
+            [
+                Some(d("0.05")),
+                Some(d("16.67")),
+                Some(d("1000000")),
+                Some(d("5.26"))
+            ]
+        );
+        assert_eq!(
+            (even.eps_surprise, even.eps_surprise_pct),
+            (Some(d("0.05")), None)
+        );
         assert_eq!(
             (row.symbol.as_str(), row.timing.as_deref(), row.eps_actual),
             ("GFAI", Some("bmo"), Some(d("-0.25")))

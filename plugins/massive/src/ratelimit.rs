@@ -353,6 +353,7 @@ mod tests {
             ("/stocks/financials/v1/income-statements", Class::Stocks),
             ("/stocks/financials/v1/balance-sheets", Class::Stocks),
             ("/stocks/financials/v1/cash-flow-statements", Class::Stocks),
+            ("/stocks/financials/v1/ratios", Class::Stocks),
             ("/stocks/v1/short-interest", Class::Stocks),
             ("/stocks/v1/short-volume", Class::Stocks),
             ("/stocks/vX/float", Class::Stocks),

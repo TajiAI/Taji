@@ -16593,6 +16593,8 @@ pub(crate) fn massive_products(line: &str) -> (u16, &'static str) {
             200,
             r#"{"results":[{"tickers":["AAPL"],"period_end":"2024-01-02","revenue":1.0}]}"#,
         )
+    } else if path.starts_with("/stocks/financials/v1/ratios?") {
+        (200, r#"{"results":[]}"#)
     } else if path.starts_with("/benzinga/v1/earnings?") && path.contains("ticker=AAPL") {
         (
             200,
@@ -17574,7 +17576,7 @@ fn massive_serves_each_reference_product() {
                 None,
                 &[("kind", "ratios")],
             ),
-            // The three statements in one body, the kernel's ratios off them.
+            // The statements in one body, the kernel's ratios off them.
             "/rows/2/net_cash_from_operating_activities",
         ),
         (
