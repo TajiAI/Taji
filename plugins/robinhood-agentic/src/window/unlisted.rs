@@ -94,7 +94,25 @@ async fn an_unlisted_comparison_is_refused_alone_for_5_minutes() {
     assert_eq!(clicks(&r.chrome), 3, "one search, no row pressed");
 
     sleep(Duration::from_secs(300)).await;
-    assert_eq!(why("ZZZ/USD:CXBITS"), None, "asked again");
+    assert_eq!(why("ZZZ/USD:CXBITS"), None, "free to ask again");
+    let mut zzz = r.bars("crypto:ZZZ/USD").await;
+    sleep(Duration::from_secs(60)).await;
+    assert!(r.shared.ready(), "{:?}", r.shared.down());
+    assert_eq!(zzz.try_recv().err(), Some(TryRecvError::Closed), "again");
+    assert_eq!(clicks(&r.chrome), 6, "searched once more");
+}
+
+/// The trades of an unlisted underlying's option contracts end with its chain; another's are held on.
+#[tokio::test(start_paused = true)]
+async fn an_unlisted_underlyings_option_trades_lapse() {
+    let r = rig(true).await;
+    let hold = |item: &str| r.stream.hold_ticks(&subject(item), DataProduct::Trades);
+    let mut zzzz = hold("option:ZZZZ261224C500").unwrap();
+    let mut spy = hold("option:SPY261224C500").unwrap();
+    r.shared.refusals.unlist("ZZZZ".into());
+    sleep(Duration::from_secs(6)).await;
+    assert_eq!(zzzz.try_recv().err(), Some(TryRecvError::Closed));
+    assert_eq!(spy.try_recv().err(), Some(TryRecvError::Empty));
 }
 
 /// A history read's own chart: the read ends naming why, well before its 30 s, and the window stays ready.
@@ -159,6 +177,7 @@ fn a_search_body_lists_a_future_a_pair_and_an_equity_by_their_own_names() {
         ("MES/USD:CXBITS", false),
         ("MES", true),
         ("BTC", false),
+        ("SPX", false),
     ] {
         assert_eq!(lists(&all, symbol), Some(listed), "{symbol}");
     }
@@ -168,7 +187,8 @@ fn a_search_body_lists_a_future_a_pair_and_an_equity_by_their_own_names() {
         "{}",
         r#"{"results": []}"#,
         r#"{"results": [{"content": {}}]}"#,
-        r#"{"results": [{"content": {"data": [{"item": {"ticker": "/ZN"}}]}}]}"#,
+        r#"{"results": [{"content": {"content_type": "instruments", "data": []}}]}"#,
+        r#"{"results": [{"content": {"content_type": "futures_products", "data": [{"item": {"ticker": "/ZN"}}]}}]}"#,
     ] {
         assert_eq!(lists(other, "/ZN"), None, "{other}");
     }

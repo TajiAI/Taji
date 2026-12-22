@@ -64,7 +64,7 @@ use tokio::time::Instant;
 
 use super::chart::ChartHolds;
 use super::dxlink::{self, Book, Kind, OrderRow, Print, book};
-use super::refusals;
+use super::refusals::{self, ChainTarget};
 use crate::mcp::poll::RhPoller;
 
 /// Events one fan-out buffers per consumer.
@@ -1050,8 +1050,8 @@ impl WindowStream {
         locked(&self.0.depth).retain(|_, d| d.source == "NTV" || shown(&d.spelled));
     }
 
-    /// Each hold and history need of `symbols`, which no widget can show, ends: a consumer's one `Lapsed`, a read
-    /// awaiting the store its refusal. An equity's book is the poll's meanwhile.
+    /// Each hold and history need of `symbols`, which no widget can show, ends, the trades of their option contracts
+    /// too: a consumer's one `Lapsed`, a read awaiting the store its refusal. An equity's book is the poll's meanwhile.
     pub(crate) fn lapse_unlisted(&self, symbols: &BTreeSet<String>) {
         if symbols.is_empty() {
             return;
@@ -1061,6 +1061,17 @@ impl WindowStream {
         locked(&self.0.depth).retain(|_, d| d.source == "NTV" || !symbols.contains(&d.spelled));
         locked(&self.0.needs).retain(|(symbol, _), _| !symbols.contains(symbol));
         self.0.loaded.notify_waiters();
+        let chains: Vec<ChainTarget> = (symbols.iter())
+            .map(|underlying| ChainTarget {
+                underlying: underlying.clone(),
+                expiry: None,
+            })
+            .collect();
+        for ticked in (locked(&self.0.ticks).values_mut())
+            .filter(|t| chains.iter().any(|chain| chain.has(&t.spelled)))
+        {
+            ticked.trades = broadcast::channel(DEPTH).0;
+        }
     }
 
     /// The quote and trades holds of the futures `spelled` (`/MNQH27`) end, as a future's quote has no poll behind it.
@@ -1204,6 +1215,11 @@ impl WindowStream {
         (from, to): (Option<i64>, Option<i64>),
         by: Instant,
     ) -> Option<Vec<OHLCV>> {
+        let needed = || {
+            (spell(item).ok())
+                .is_some_and(|symbol| locked(&self.0.needs).contains_key(&(symbol, interval)))
+        };
+        let needs = needed();
         loop {
             let loaded = self.0.loaded.notified();
             tokio::pin!(loaded);
@@ -1219,9 +1235,7 @@ impl WindowStream {
                 }
                 return Some(bars);
             }
-            let needed = (spell(item).ok())
-                .is_some_and(|symbol| locked(&self.0.needs).contains_key(&(symbol, interval)));
-            if !needed || self.ended(item).is_some() {
+            if (needs && !needed()) || self.ended(item).is_some() {
                 return None;
             }
             tokio::time::timeout_at(by, loaded).await.ok()?;

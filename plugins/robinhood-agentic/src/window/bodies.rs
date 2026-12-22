@@ -211,24 +211,26 @@ fn search_rows(body: &Value, spelled: &[&str]) -> Vec<Value> {
     rows
 }
 
-/// Whether a search's `body` lists `symbol`, as the window's tap spells it: a future's root and an equity by name, a
-/// pair as `BTC-USD`; `None` for a body of another shape.
+/// Whether a search's `body` lists `symbol`, as the window's tap spells it, in its own class, the one a steer presses: a
+/// future's root and an equity by name, a pair as `BTC-USD`; `None` for a body of another shape.
 pub(crate) fn lists(body: &str, symbol: &str) -> Option<bool> {
     let body: Value = serde_json::from_str(body).ok()?;
     let spelled = symbol.split(':').next()?;
-    let name = match spelled.strip_prefix('/') {
-        Some(_) => spelled.to_string(),
-        None => spelled.replace('/', "-"),
+    let (class, name) = match spelled.find('/') {
+        Some(0) => ("futures_products", spelled.to_string()),
+        Some(_) => ("currency_pairs", spelled.replace('/', "-")),
+        None => ("instruments", spelled.to_string()),
     };
+    let content = (body["results"].as_array()?.iter())
+        .map(|result| &result["content"])
+        .find(|content| content["content_type"] == class)?;
     let mut listed = false;
-    for result in (body["results"].as_array()).filter(|results| !results.is_empty())? {
-        for entry in result["content"]["data"].as_array()? {
-            let item = &entry["item"];
-            let shown = [&item["display_symbol"], &item["symbol"]].map(Value::as_str);
-            listed |= shown.contains(&Some(name.as_str()));
-            if shown == [None, None] {
-                return None;
-            }
+    for entry in content["data"].as_array()? {
+        let item = &entry["item"];
+        let shown = [&item["display_symbol"], &item["symbol"]].map(Value::as_str);
+        listed |= shown.contains(&Some(name.as_str()));
+        if shown == [None, None] {
+            return None;
         }
     }
     Some(listed)

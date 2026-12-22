@@ -50,6 +50,7 @@ pub(super) fn listing() -> Value {
             json!({"display_symbol": "", "simple_name": "no symbol"}),
         ]),
         result("instruments", vec![json!({"display_symbol": "MES", "simple_name": "not a future"})]),
+        result("market_indexes", vec![json!({"symbol": "SPX"})]),
         result("currency_pairs", vec![json!({"display_symbol": "BTC-USD"})]),
     ]})
 }

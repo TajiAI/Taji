@@ -1492,8 +1492,11 @@ impl Life {
     }
 
     /// Whether what Legend's search answered for `symbol` within [`LOADED_MS`] does not list it; `false` where it
-    /// answered nothing, or in another shape.
+    /// answered nothing, or in another shape, or while the page streams its candles.
     fn unlists(&self, symbol: &str) -> bool {
+        if locked(&self.tap).carried().contains(symbol) {
+            return false;
+        }
         let answer = (legend::typed(symbol).ok())
             .and_then(|query| self.loaded(tap::SEARCH, &query, 0))
             .and_then(|(body, _)| bodies::lists(&body, symbol));
@@ -2362,10 +2365,12 @@ async fn flow(
                 continue;
             }
             Ok(Outcome::Missed) => charts.missed(on, &step),
-            Ok(Outcome::Unlisted(symbol)) => {
+            Ok(Outcome::Unlisted) => {
+                charts.missed(on, &step);
+                let (Steer::Main(symbol) | Steer::Compare(symbol) | Steer::Uncompare(symbol)) =
+                    step;
                 log::info!("robinhood: Legend's search does not list {symbol}");
                 shared.refusals.unlist(symbol);
-                charts.missed(on, &step);
                 stepped = true;
                 misses = (None, 0);
                 continue;
@@ -3234,8 +3239,8 @@ enum Outcome {
     Landed,
     /// Tried again; [`MISSES`] in a row is drift.
     Missed,
-    /// Legend's search answered without this symbol.
-    Unlisted(String),
+    /// Legend's search answered without the step's symbol.
+    Unlisted,
 }
 
 /// One steer of chart `chart` to `want`: landed once Legend confirmed it within 6 s. No row drawn for a symbol its
@@ -3252,7 +3257,7 @@ async fn steer(
         match p.steer(chart, want, || life.visible_now()).await {
             Ok(()) => {}
             Err(Miss::NotThere(legend::ROW)) if life.unlists(want) => {
-                return Ok(Outcome::Unlisted(want.to_string()));
+                return Ok(Outcome::Unlisted);
             }
             Err(Miss::NotThere(legend::ROW) | Miss::Covered(_)) => return Ok(Outcome::Missed),
             Err(m) => return Err(m.into()),
@@ -3294,7 +3299,7 @@ async fn compare(
         match p.compare(chart, symbol, || life.visible_now()).await {
             Ok(()) => {}
             Err(Miss::NotThere(legend::ROW)) if life.unlists(symbol) => {
-                return Ok(Outcome::Unlisted(symbol.to_string()));
+                return Ok(Outcome::Unlisted);
             }
             Err(m) => return missed(chart, symbol, m),
         }
@@ -7025,6 +7030,10 @@ pub(crate) mod tests {
             (shared.refusals.why(DataProduct::Statistics, "ZZZZ")).as_deref(),
             Some(refused)
         );
+        let add = json!({"type": "FEED_SUBSCRIPTION", "channel": 2,
+            "add": [{"type": "Candle", "symbol": "ZZZZ{=m}", "fromTime": 10_000_000_000_i64}]});
+        tap_frame(&life, true, &add);
+        assert!(!life.unlists("ZZZZ"), "the page streams it");
     }
 
     #[tokio::test(start_paused = true)]

@@ -380,7 +380,10 @@ impl Refusals {
         let option = matches!(product, DataProduct::Trades | DataProduct::Statistics)
             && symbol.starts_with('.');
         let searched = product == DataProduct::Statistics || chart_steered(product, symbol);
-        if searched && self.unlisted().contains(symbol) {
+        let until = (self.unlisted.read().unwrap_or_else(PoisonError::into_inner))
+            .get(symbol)
+            .copied();
+        if searched && until.is_some_and(|until| until > Instant::now()) {
             return Some(unlisted(symbol));
         }
         if option || product == DataProduct::Statistics {
