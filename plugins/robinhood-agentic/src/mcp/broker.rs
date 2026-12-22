@@ -605,7 +605,7 @@ impl RhAgenticBroker {
             .session
             .order_raw(OrderCall::ExerciseOption(exercise))
             .await
-            .map_err(order_failure)?;
+            .map_err(place_failure)?;
         option::exercise_ack(&value)
     }
 
@@ -1251,7 +1251,7 @@ fn place_failure(e: McpError) -> BrokerageError {
     let proven = !matches!(&e, McpError::Vendor(d) if !is_refusal_text(d));
     match order_failure(e) {
         BrokerageError::OrderRejected(why) if !proven => {
-            BrokerageError::OrderRejected(format!("{why}. {UNPROVEN}"))
+            BrokerageError::OrderRejected(format!("{}. {UNPROVEN}", why.trim_end_matches('.')))
         }
         e => e,
     }
@@ -3156,6 +3156,33 @@ mod tests {
                 assert_eq!(why.contains(UNPROVEN), unproven, "{tool}: {why}");
             }
         }
+    }
+
+    /// An exercise is read back nowhere either.
+    #[tokio::test]
+    async fn an_unproven_refusal_of_an_exercise_says_to_check_robinhood() {
+        let (intent, listed) = put_spread();
+        let server = venue(&[listed]).await;
+        let refused = serde_json::json!({
+            "isError": true, "content": [{"type": "text", "text": "Something went wrong."}],
+        });
+        let tool = serde_json::json!({"name": "exercise_option"});
+        answer(&server, tool, refused, 1).await;
+        let err = broker_at(&server)
+            .exercise_impl(&ExerciseRequest {
+                account: intent.account,
+                contract: "SPY261016P00500000".into(),
+                qty: Some(Decimal::ONE),
+                action: ExerciseAction::Exercise,
+                force: false,
+            })
+            .await
+            .expect_err("refused");
+        let BrokerageError::OrderRejected(why) = &err else {
+            panic!("{err:?}")
+        };
+        let said = format!("robinhood-agentic: Something went wrong. {UNPROVEN}");
+        assert_eq!(*why, said);
     }
 
     /// Both contracts resolved to their ids, one `place_option_order` with both legs, the net as `price` and its

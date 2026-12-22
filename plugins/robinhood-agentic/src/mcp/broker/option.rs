@@ -16,7 +16,7 @@ use taji_plugin::vendor::brokerage::{
 
 use super::{
     BROKER_ID, RhAgenticBroker, WORKING_STATES, alerts, book_word, decimal, equity_side, field,
-    order_failure, read_failure, side_of, stated, venue_tif,
+    order_failure, place_failure, read_failure, side_of, stated, venue_tif,
 };
 use crate::mcp::DataCall;
 use crate::mcp::calls::options::{
@@ -701,7 +701,7 @@ pub(super) async fn exercise(
 /// `exercise_option` -> taken: `data.event` names the submitted exercise.
 pub(super) fn exercise_ack(value: &Value) -> Result<(), BrokerageError> {
     const TOOL: &str = "exercise_option";
-    let data = data_of(TOOL, value).map_err(order_failure)?;
+    let data = data_of(TOOL, value).map_err(place_failure)?;
     let event = data
         .get("event")
         .filter(|e| !e.is_null())
