@@ -1,7 +1,7 @@
 // The window's one toast stack, Base UI toasts on `Float` at the chart's top right, newest on top: the order notices
 // here and the alert fires (`chart/toasts.tsx`). One notice per order row of the kernel's `events` node, whoever acted:
 // each `changed events` frame, and a `lagged` one, reads the rows after the last one read, one read at a time, and the row's own title,
-// side, quantity and prices are the toast's words; an order's second rejected row, the one with the reason, takes its first's place. Nothing toasts for what stood before the first read (the baseline); when that read failed, the first to answer toasts the rows from this page's start on.
+// side, quantity and prices are the toast's words; an order's second rejected row, the one with the reason, takes its first's place. Nothing toasts for what stood before the first read (the baseline), but a halt still on (`StandingHalt`); when that read failed, the first to answer toasts the rows from this page's start on.
 // Rejected, a page act's refusal, trading halted and a phone's new Remote Control session (with Sign out) stay until ✕; the rest leave on
 // their own. Trading settings' Show only rejection
 // notifications keeps only those, and Sounds' Who filter hides a notice by who acted. Each row plays its sound cue,
@@ -14,13 +14,13 @@
 // `notices`: headed by its id and the plugin mark, which none of Taji's own notices carry, never by the name it chose.
 // The stack steps sideways off the agent's proposal card and the Buy and Sell buttons (`stackBeside`).
 import { Check } from "lucide-react";
-import { useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { Button } from "@taji/kit/liquikit/button";
 import { Toast } from "@base-ui/react/toast";
 import ToastStack from "@taji/kit/ui/ToastStack";
 import { avgPrice, orderAt, sentence, sideQty } from "@taji/kit/book/rows";
 import type { KernelInstrument } from "@taji/kit/chart/instrument";
-import { onFrame, read, setting, useDisplayTz, useNode, verb, type LinkNode, tradingSettings } from "@taji/plugin";
+import { onFrame, read, setting, useDisplayTz, useNode, useNodes, verb, type LinkNode, tradingSettings } from "@taji/plugin";
 import { playSound } from "@taji/kit/trade/sounds";
 import type { OwnSound } from "@taji/kit/trade/sounds/names";
 import { burst, cueBridge, cueOf, exitFailed, heldSounds, soundOf, SOUNDS_KEY, whoOf, type Cue, type Who } from "@taji/kit/shell/cues";
@@ -168,6 +168,17 @@ const pluginNotice = (row: Row) => ({
   ),
   description: row.words && <span className="nt-words">{row.words}</span>,
 });
+
+/** The first account to answer says, once, why trading is halted (null while it is not): no event of this page's does, since the halt stood before it. */
+function StandingHalt({ onRead }: { onRead: (reason: string | null) => void }) {
+  const bound = useNode<LinkNode>("link").data?.accounts.filter((row) => row.bound) ?? [];
+  const first = useNodes<components["schemas"]["AccountBook"]>(bound.map((row) => `trading/${row.id}/account`)).find((node) => node.data)?.data;
+  const say = useEffectEvent(onRead);
+  useEffect(() => {
+    if (first) say(first.halt_reason ?? null);
+  }, [first]);
+  return null;
+}
 
 /** The stack's provider around the window, so toasts outlive the views that add them; Show more lifts its limit. */
 export default function Notices({ children }: { children: ReactNode }) {
@@ -394,6 +405,11 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
       }),
     [],
   );
+  const [stood, setStood] = useState(false);
+  const standing = (words: string | null) => {
+    setStood(true);
+    if (words !== null) add({ kind: "trading_halted", title: "Trading halted", chip: null, at: null, account: "", by: null, words });
+  };
   const live = toast.toasts.filter((one) => one.transitionStatus !== "ending");
   const more = live.filter((one) => one.limited).length;
   useEffect(() => {
@@ -402,6 +418,7 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
 
   return (
     <div ref={setStack} className="notices" data-eid="notices">
+      {!stood && <StandingHalt onRead={standing} />}
       <div ref={setContainer} className="nt-stack" />
       {container && <ToastStack container={container} />}
       {live.length > 1 && (

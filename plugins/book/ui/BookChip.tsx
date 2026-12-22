@@ -34,7 +34,7 @@ export function spendWords(row: Pick<BookAccount, "buying_power" | "margin_used_
 /** A row's state, or that its trading is halted, why on its tip. */
 function State({ row }: { row: BookAccount }) {
   const halted = useHalted(row.id);
-  return halted ? <span className="down" data-eid="toolbar.book.halted" tabIndex={0} data-tip={halted}>Trading halted</span> : <span className="ink2">{stateWords(row).word}</span>;
+  return halted ? <span className="down" data-eid="toolbar.book.halted" tabIndex={0} data-tip={halted.line}>Trading halted</span> : <span className="ink2">{stateWords(row).word}</span>;
 }
 
 export default function BookChip({ link, refused, onView }: { link: LinkNode | undefined; refused: Error | null; onView: (view: View) => void }) {

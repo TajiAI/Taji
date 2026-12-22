@@ -45,7 +45,9 @@
 .ac-card-nm .kind{font-size:var(--fs-table-3);color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ac-state{position:relative;z-index:2;display:flex;width:fit-content;max-width:100%;align-items:center;gap:var(--sp-6);font-size:var(--fs-table-3);color:var(--ink-2)}
 .ac-state i{width:6px;height:6px;border-radius:50%}
-.ac-halted{margin:0;font-size:var(--fs-table-3);color:var(--down)}
+.ac-halted{display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-8)}
+.ac-halted p{margin:0;font-size:var(--fs-table-3);color:var(--down)}
+.ac-halted .glass-ui-button{position:relative;z-index:2}
 .ac-card-fig{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-8)}
 .ac-card-fig .eq{font-size:var(--fs-figure);font-weight:500}
 .ac-card-fig .day{font-size:var(--fs-table)}

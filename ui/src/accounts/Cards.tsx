@@ -5,6 +5,7 @@ import { hue, money, qty, signedMoney, TODAY_TIP } from "@taji/kit/book/rows";
 import type { BookAccount, BookNode, Stage } from "@taji/plugin";
 import { useHalted } from "@taji/plugin/window";
 import Card from "@taji/kit/ui/Card";
+import ResumeTrading from "../trade/ResumeTrading";
 import { kindWords, pnlPct, stopWords } from "./model";
 
 /** The handles a total leaves out, as the accounts are named. */
@@ -92,9 +93,10 @@ function AccountCard({ row, stage, alone, onPick }: { row: BookAccount; stage: S
         </div>
       </div>
       {halted && (
-        <p className="ac-halted" data-eid={`accounts.card.${row.id}.halted`}>
-          {halted}
-        </p>
+        <div className="ac-halted">
+          <p data-eid={`accounts.card.${row.id}.halted`}>{halted.line}</p>
+          <ResumeTrading halt={halted} eid={`accounts.card.${row.id}.halted`} />
+        </div>
       )}
       <div className="ac-card-fig">
         <span className="eq num">{money(row.equity)}</span>

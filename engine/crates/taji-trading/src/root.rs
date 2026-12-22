@@ -1156,6 +1156,32 @@ impl TradingRoot {
         &self.sights
     }
 
+    /// A person's act: lift every halt that stops their orders, on every
+    /// account, by [`HaltController::resume`].
+    ///
+    /// # Errors
+    /// `Break` `not_halted`, `moved` or `still_halted`, nothing lifted.
+    pub(crate) async fn resume(&self, shown: &str) -> Result<(), TradingError> {
+        use stadium::halt::Unresumed;
+        let journal = async { self.journal.answers().await.map_err(|e| e.to_string()) };
+        let human = HaltScope::Source(source_key(&OrderSource::Human));
+        (self.halt.resume(&human, shown, journal).await).map_err(|refused| {
+            let (word, detail) = match refused {
+                Unresumed::NotHalted => (Word::NotHalted, "trading is not halted".into()),
+                Unresumed::Moved(why) => (
+                    Word::Moved,
+                    format!("trading is halted for another reason now: {why}"),
+                ),
+                Unresumed::StillHalted(why) => {
+                    (Word::StillHalted, format!("trading is still halted: {why}"))
+                }
+            };
+            TradingError::Break { word, detail }
+        })?;
+        self.journal.wake(stadium::halt::HALT_STREAM);
+        Ok(())
+    }
+
     /// The halt plane, for an [`OwnerFeed`]'s halt state.
     pub(crate) fn halts(&self) -> &HaltController<NotifyingJournal> {
         &self.halt
@@ -2249,6 +2275,10 @@ impl<J: Journal> crate::read_model::HaltReads for HaltController<J> {
 
     fn halt_of(&self, scope: &HaltScope) -> Option<HaltRecord> {
         HaltController::halt_of(self, scope)
+    }
+
+    fn halt_reason(&self, scope: &HaltScope) -> Option<String> {
+        HaltController::halt_reason(self, scope)
     }
 }
 
@@ -8775,6 +8805,87 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_restart_keeps_a_settlement_overdue_halt() {
         keeps_a_settlement_overdue_halt(false).await;
+    }
+
+    /// The wire word and sentence `root` refuses a resume of `shown` with.
+    async fn unresumed(root: &TradingRoot, shown: &str) -> (Word, String) {
+        match root.resume(shown).await {
+            Err(TradingError::Break { word, detail }) => (word, detail),
+            other => panic!("resumed: {other:?}"),
+        }
+    }
+
+    /// A person's market buy goes out on `root`'s sim account.
+    async fn accepted(root: &TradingRoot) {
+        let outcome = root
+            .handle("taji_sim")
+            .unwrap()
+            .submit_working(human_equity_intent("taji_sim"))
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, stadium::actor::SubmitOutcome::Accepted { .. }),
+            "{outcome:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_resume_lifts_a_restored_halt_and_the_next_restart_keeps_it_lifted() {
+        let dir = tempfile::tempdir().unwrap();
+        let taxonomy = HaltTaxonomy::JournalUnavailable;
+        let second = rebooted_after(dir.path(), false, HaltScope::Global, taxonomy).await;
+        assert_eq!(
+            unresumed(&second, "another").await,
+            (
+                Word::Moved,
+                "trading is halted for another reason now: latched".into()
+            )
+        );
+        refused_under_global(&second, taxonomy).await;
+
+        second.resume("latched").await.expect("resumed");
+        assert_eq!(unresumed(&second, "latched").await.0, Word::NotHalted);
+        accepted(&second).await;
+        second.quiesce().await;
+        drop(second);
+
+        let third = TradingRoot::boot(&sim_config(dir.path(), "taji_sim"))
+            .await
+            .unwrap();
+        assert!(!third.read_model().halt(&HaltScope::Global).is_halted());
+        accepted(&third).await;
+    }
+
+    /// A journal that takes no write, and a task that died, each keep the halt until Taji starts
+    /// again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_resume_is_refused_while_the_cause_stands() {
+        for (taxonomy, says) in [
+            (HaltTaxonomy::JournalUnavailable, "journal append"),
+            (HaltTaxonomy::ActorTaskDied, "Restart Taji, then resume"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = sim_config(dir.path(), "taji_sim");
+            let root = TradingRoot::boot(&config).await.unwrap();
+            if taxonomy == HaltTaxonomy::JournalUnavailable {
+                let ledger = dir.path().join("journal/taji_sim.jsonl");
+                (root.journal).swap_file("taji_sim", std::fs::File::open(ledger).unwrap());
+            }
+            root.halt
+                .halt(HaltScope::Global, taxonomy, "the cause")
+                .await;
+            let (word, detail) = unresumed(&root, "the cause").await;
+            assert_eq!(word, Word::StillHalted);
+            assert!(detail.contains(says), "{detail}");
+            refused_under_global(&root, taxonomy).await;
+            root.quiesce().await;
+            drop(root);
+
+            let next = TradingRoot::boot(&config).await.unwrap();
+            refused_under_global(&next, taxonomy).await;
+            next.resume("the cause").await.expect("resumed");
+            accepted(&next).await;
+        }
     }
 
     /// A command an actor of a root being reseated still runs after its

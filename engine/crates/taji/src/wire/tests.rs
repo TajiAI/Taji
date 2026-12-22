@@ -28675,6 +28675,93 @@ fn approve(id: &str) -> String {
     format!("/verb/approvals/{id}/approve")
 }
 
+const RESUME_TRADING: &str = "/verb/trading/resume";
+
+/// Halted trading reads why on the account node and refuses an order; the reason sent back by
+/// hand lifts it, and the order goes out. Every other token's resume, and one of another reason,
+/// lifts nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_resumes_halted_trading_by_hand() {
+    let (_dir, model, addr, _events) = approvals_wire(false).await;
+    let why =
+        || json(&get(addr, &format!("/read/trading/{ACCOUNT}/account")).1)["halt_reason"].take();
+    let refused_of_placed = || {
+        let (status, said) = post_as(addr, HAND, DOOR, &door_place(Some(ACCOUNT)).to_string());
+        assert_eq!(status, 202, "{said}");
+        let rows = book_window(addr);
+        let refused = rows.iter().filter(|row| row["state"] == "Rejected").count();
+        (refused, rows.len())
+    };
+    let ask = json!({"reason": "disk full"}).to_string();
+    assert_eq!(why(), Value::Null);
+    assert_eq!(
+        refused(addr, HAND, RESUME_TRADING, &ask),
+        (409, json!("not_halted"))
+    );
+
+    model.seed_halt(false, "disk full").await;
+    assert_eq!(why(), "disk full");
+    assert_eq!(refused_of_placed(), (1, 1));
+    for (token, status, error) in [
+        (AGENT, 403, "scope"),
+        ("test-sheet", 403, "scope"),
+        (TOKEN, 403, "hand"),
+        ("test-page", 403, "hand"),
+    ] {
+        assert_eq!(
+            refused(addr, token, RESUME_TRADING, &ask),
+            (status, json!(error)),
+            "{token}"
+        );
+    }
+    let other = json!({"reason": "another"}).to_string();
+    let (status, moved) = post_as(addr, HAND, RESUME_TRADING, &other);
+    assert_eq!((status, &json(&moved)["error"]), (409, &json!("moved")));
+    assert!(moved.contains("disk full"), "{moved}");
+    assert_eq!(why(), "disk full");
+
+    let (status, resumed) = post_as(addr, HAND, RESUME_TRADING, &ask);
+    assert_eq!(status, 200, "{resumed}");
+    super::answers::conforms(
+        "POST",
+        RESUME_TRADING,
+        &ask,
+        status,
+        "application/json",
+        &resumed,
+    )
+    .expect("as its type says");
+    assert_eq!(json(&resumed)["node"], "trading");
+    assert_eq!(why(), Value::Null);
+    assert_eq!(refused_of_placed(), (1, 2));
+}
+
+/// A stopped task keeps trading halted until Taji starts again, and with no account connected no
+/// halt is read or lifted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resume_that_cannot_trade_again_says_why() {
+    let (_dir, model, addr, _events) = approvals_wire(false).await;
+    model.seed_halt(true, "the order task stopped").await;
+    let ask = json!({"reason": "the order task stopped"}).to_string();
+    let (status, said) = post_as(addr, HAND, RESUME_TRADING, &ask);
+    assert_eq!(
+        (status, &json(&said)["error"]),
+        (409, &json!("still_halted")),
+        "{said}"
+    );
+    assert!(said.contains("Restart Taji, then resume"), "{said}");
+
+    let id = desk_id();
+    let bare = wire(
+        linked_answer(None, Some((id, Tree::new(id))), None, counted_spawner().0),
+        Stamper::booted(),
+    );
+    assert_eq!(
+        refused(bare, HAND, RESUME_TRADING, &ask),
+        (409, json!("not_bound"))
+    );
+}
+
 /// The order door's market buy of RKLB, on `account` where named.
 fn door_place(account: Option<&str>) -> Value {
     let mut body: Value = serde_json::from_str(&equity_place(r#""Market""#)).expect("json");
@@ -35114,6 +35201,7 @@ fn a_pane_header_on_a_trading_verb_but_the_draft_four_is_403_scope() {
         at("orders/cancel_all"),
         at("positions/RKLB/close"),
         at("plans/arm"),
+        RESUME_TRADING.to_string(),
     ] {
         let (status, said) = post_pane(addr, "test-page", "mine", &path, "{}");
         assert_eq!(

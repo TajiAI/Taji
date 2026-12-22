@@ -390,6 +390,16 @@ A stop you send rests at the venue. Taji holds a stop itself, only while Taji ru
 
 An ended order's Status is the venue's word: Filled, Cancelled, Expired or Rejected, and the Filled column says how much executed. An order the venue ended with part filled by neither word reads Partially filled. A filled order whose fills the venue busts (cancels after the fact) is filled no longer: with part left it reads Partially filled, with none Cancelled, and the notice says it was busted.
 
+## Resume trading after a halt
+
+Taji halts trading when it can no longer be sure of your orders: the disk is full, its own record of them does not answer, or a part of Taji that trades has stopped. Until you resume, on every account and after a restart too, it sends no order of yours, your agent's or a strategy's, and no exit it holds itself. You can still cancel, and a stop that rests at the venue still works there.
+
+1. Read why on the account's card or in the ticket: `Trading is halted:` and the reason. Fix the cause, such as a full disk.
+2. Check your positions and open orders at your brokerage.
+3. Click **Resume trading…**, then **Resume trading**. Taji first tests that it can record an order again. If it cannot, trading stays halted and the dialog says why; where a part of Taji has stopped, quit Taji, open it again and resume.
+
+Only you can resume, in Taji's window; your agent cannot.
+
 ## Decide what your agent's orders do
 
 Your own click in Taji's window is never held. An order sent by your agent, or by a script with the wire token, waits for your approval while its account's Agent approvals is on (by default on a live account, off on paper accounts and `taji_sim`), and always when it names no account. So, while approvals are on, does your agent's cancel or disarm that strips an exit over shares you hold. Your agent's reprice or cancel of an order Taji did not place always waits.

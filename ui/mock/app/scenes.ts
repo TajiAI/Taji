@@ -406,6 +406,7 @@ export const BASE: Tree = {
     arm: "sim",
     positions: [],
     halt: false,
+    halt_reason: null,
     day: { since_utc: Date.UTC(2026, 8, 30, 4) / 1000, fills: 0, venue_fills: 0, unpriced: 0, realized: "0", unrealized: null, fees: "0", fee_rows: [], pnl: null, pct: null },
     open_risk: null,
     money: null,
@@ -900,6 +901,7 @@ function deskScene(stage: "paper" | "live", lag: number): Tree {
         { symbol: "AAPL", net: "100", basis: "182.10", venue_held: false, mark: "185.22", unrealized: "312.00", pct: "1.71", ticks: "312", pnl_per_point: "100", tick: "0.01", desk_id: null, stopped: "100", stops: [{ price: "180.50", qty: "100", held: "venue", order_id: "0199a1b2-0000-7000-8000-00000000057f" }] },
       ],
       halt: false,
+      halt_reason: null,
       day: { since_utc: Date.UTC(2026, 8, 30, 4) / 1000, fills: 1, venue_fills: 0, unpriced: 0, realized: "0", unrealized: "312.00", fees: "0", fee_rows: [], pnl: "312.00", pct: "0.31" },
       open_risk: "160.00",
       money: {
@@ -10619,6 +10621,13 @@ const phoneTicket = (id: string, title: string, more: Partial<Scene> = {}, side:
     ...more,
   };
 };
+/** An account's node with its trading halted. */
+const halted = (account: unknown) => ({ ...(account as object), halt: true, halt_reason: "journal unavailable: No space left on device" });
+const haltedTicket = (id: string, title: string, more: Partial<Scene> = {}): Scene => {
+  const scene = phoneTicket(id, title, more);
+  const path = `trading/${PAPER}/account`;
+  return { ...scene, tree: { ...scene.tree, [path]: halted(scene.tree[path]) } };
+};
 const COMMIT = '[data-eid="tk.review.commit"]';
 const PLACED = "0199a1b2-0000-7000-8000-0000000005a1";
 /** `phoneTicket`'s review committed and placed: the order's row working at 185.00 on its `orders`; `after` pressed on its answer. */
@@ -10653,6 +10662,8 @@ const onLive = (scene: Scene): Scene => {
 SCENES.push(
   phoneTicket("phone-ticket", "A staged draft on the phone: the ticket in the sheet at half, Buy AAPL in its head, Review at its foot"),
   phoneTicket("phone-ticket-kb", "The ticket's quantity focused: the sheet at full height, its foot on the keyboard", { type: { selector: '[data-eid="tk.qty"]', text: "100" } }),
+  haltedTicket("phone-ticket-halted", "The ticket with trading halted: why, Resume trading…, and Review disabled at its foot"),
+  haltedTicket("phone-ticket-resume", "Resume trading… tapped on the ticket: its confirm in a sheet over the ticket's, Resume trading over Cancel", { click: { at: '[data-eid="tk.halted.resume"]' } }),
   phoneTicket("phone-review", "Review tapped: Review order, Buy 100 AAPL @ 185.00 LMT at Alpaca paper, its estimated cost, the commit Buy 100 AAPL over Edit", { press: ["Review"] }),
   phoneTicket("phone-review-sell", "A sell's review: Estimated proceeds, the commit Sell 100 AAPL in the sell's ink", { press: ["Review"] }, "Sell"),
   phoneTicket("phone-review-offline", "The review with the device unreachable: the refusal line over the commit, the commit disabled", { press: ["Review"], unreachable: true }),
@@ -15916,6 +15927,14 @@ SCENES.push(
     url: "?view=accounts",
     get tree() { return accountsTree((liveRows() as unknown as AccountRow[]).filter((row) => row.id === SCHWAB)); },
     height: 1200,
+  },
+  {
+    id: "accounts-halted",
+    title: "Accounts with trading halted at Schwab: its card says why over Resume trading…, whose confirm is up",
+    url: "?view=accounts",
+    tree: { ...ACCOUNTS, [`trading/${SCHWAB}/account`]: halted(ACCOUNTS[`trading/${SCHWAB}/account`]) },
+    click: { at: `[data-eid="accounts.card.${SCHWAB}.halted.resume"]` },
+    height: 1320,
   },
   {
     id: "accounts-stalled",

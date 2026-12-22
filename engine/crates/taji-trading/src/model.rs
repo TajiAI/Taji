@@ -6107,6 +6107,18 @@ impl TradingModel {
         Ok(())
     }
 
+    /// Lift every halt that stops the person's orders, on every account the
+    /// root binds, `reason` being the `halt_reason` they were shown.
+    ///
+    /// # Errors
+    /// [`TradingRoot::resume`]'s refusals.
+    pub async fn resume_trading(&self, reason: &str) -> Result<(), TradingError> {
+        self.root.resume(reason).await?;
+        self.settle().await;
+        self.changed("account");
+        Ok(())
+    }
+
     /// A plan leg's move out at the venue, as [`Self::reprice`] seats one
     /// while the venue has not answered: what the window draws PENDING.
     #[cfg(feature = "test-support")]
@@ -6118,6 +6130,21 @@ impl TradingModel {
     #[cfg(feature = "test-support")]
     pub async fn sighted(&self) {
         self.root.sighted(&self.account).await.expect("a pass");
+    }
+
+    /// Every order halted for `reason`, `died` as a task that trading needs
+    /// stopping halts it.
+    #[cfg(feature = "test-support")]
+    pub async fn seed_halt(&self, died: bool, reason: &str) {
+        use stadium::halt::{HaltScope, HaltTaxonomy};
+        let taxonomy = if died {
+            HaltTaxonomy::ActorTaskDied
+        } else {
+            HaltTaxonomy::JournalUnavailable
+        };
+        (self.root.halts())
+            .halt(HaltScope::Global, taxonomy, reason)
+            .await;
     }
 
     /// A human's filled buy of `expected` shares of `symbol` and a confirmed,
@@ -11099,10 +11126,10 @@ impl TradingModel {
                 "groups": self.read_tail("groups")?,
             }),
             "account" => {
-                let halt = self
+                let halt_reason = self
                     .root
                     .read_model()
-                    .halt(&stadium::halt::HaltScope::Source("human".into()));
+                    .halt_reason(&stadium::halt::HaltScope::Source("human".into()));
                 // The venue's own, polled with reconcile: `null` until the first
                 // pass answers, and forever on an arm with no venue to ask.
                 let (money, clock) = self.root.read_model().money().get(&self.account);
@@ -11160,7 +11187,8 @@ impl TradingModel {
                             position_node(row, self.option_node(&row.instrument), day_pnl, stops)
                         })
                         .collect(),
-                    halt: halt.is_halted(),
+                    halt: halt_reason.is_some(),
+                    halt_reason,
                     day,
                     open_risk: open_risk(&rows),
                     money,
@@ -14221,6 +14249,8 @@ pub struct AccountBook {
     pub positions: Vec<Position>,
     /// The human halt is on: nothing of ours sends.
     pub halt: bool,
+    /// Why the halt is on, kept across a restart; `null` while none is.
+    pub halt_reason: Option<String>,
     pub day: Day,
     /// The dollars every row of ours' stops put at risk, the venue's and the levels Taji holds alike; `null` where no row of ours has both a basis and a stop.
     pub open_risk: Option<Decimal>,
@@ -33841,6 +33871,42 @@ mod tests {
                 json!({"kind": "trading_halted", "title": "Trading halted", "words": "journal unavailable: disk full"})
             );
         }
+    }
+
+    /// The account node says why trading is halted after a restart too, and stops once the person
+    /// resumes.
+    #[tokio::test]
+    async fn a_restored_halts_reason_is_on_the_account_node_until_the_person_resumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let halted = |model: &TradingModel| {
+            let node = model.read_tail("account").expect("the account node");
+            picked(&node, &["halt", "halt_reason"])
+        };
+        let first = model(dir.path()).await;
+        assert_eq!(halted(&first), json!({"halt": false, "halt_reason": null}));
+        (first.root.halts())
+            .halt(
+                stadium::halt::HaltScope::Global,
+                stadium::halt::HaltTaxonomy::JournalUnavailable,
+                "disk full",
+            )
+            .await;
+        first.root.quiesce().await;
+        drop(first);
+
+        let restarted = model(dir.path()).await;
+        assert_eq!(
+            halted(&restarted),
+            json!({"halt": true, "halt_reason": "disk full"})
+        );
+        restarted
+            .resume_trading("disk full")
+            .await
+            .expect("resumed");
+        assert_eq!(
+            halted(&restarted),
+            json!({"halt": false, "halt_reason": null})
+        );
     }
 
     /// Cuts `file` in half, as a crash or a disk fault leaves it.

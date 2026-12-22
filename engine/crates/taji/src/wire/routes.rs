@@ -387,6 +387,7 @@ pub const CORE: &[Row] = &[
     regroup("trading/{account}/groups/split"),
     regroup("trading/{account}/groups/merge"),
     raw("trading/{account}/account/market"),
+    window("trading/resume", WINDOW),
     order("trading/{account}/positions/{symbol}/close"),
     order("trading/{account}/positions/{symbol}/reverse"),
     row("desk/{desk}/layout/set_layout", OPEN),
@@ -1655,7 +1656,7 @@ mod tests {
         RESUME,
     ];
 
-    /// A trading row is `stage` where [`STAGED`] names it, else `order`, an
+    /// An account's trading row is `stage` where [`STAGED`] names it, else `order`, an
     /// `Always` or `Hand` one `asks`, [`ASKS`] the ungated `asks`, every other
     /// `write`; a path outside `/verb/` is never held, since an approved act is
     /// re-sent under `/verb/`.
@@ -1665,7 +1666,7 @@ mod tests {
         for row in CORE {
             let want = if STAGED.contains(&row.route) {
                 Effect::Stage
-            } else if row.route.starts_with("trading/") {
+            } else if row.route.starts_with("trading/") && row.route != RESUME_TRADING {
                 Effect::Order
             } else if matches!(row.gate, Gate::Always | Gate::Hand) || ASKS.contains(&row.route) {
                 Effect::Asks
@@ -1808,9 +1809,9 @@ schema = { type = "object" }
 
     /// The verbs that open or wipe the vault, set the data budget, set
     /// approvals, approve what the agent asked, start the Agent panel on a
-    /// flow, stop its chat or take the flow back, and opt a plugin in to
-    /// trade live or out.
-    const HUMAN_VERBS: [&str; 14] = [
+    /// flow, stop its chat or take the flow back, opt a plugin in to
+    /// trade live or out, and resume halted trading.
+    const HUMAN_VERBS: [&str; 15] = [
         "link/vault/mint",
         "link/vault/forget",
         "link/vault/unlock",
@@ -1825,7 +1826,11 @@ schema = { type = "object" }
         "flow/take",
         "agent/cancel",
         "plugins/live",
+        RESUME_TRADING,
     ];
+
+    /// Halted trading resumed: the one `trading/` row that is no account's.
+    const RESUME_TRADING: &str = "trading/resume";
 
     /// The verbs whose nonce buys a token at the tokenless `POST /app/token`.
     const MINTS: [&str; 2] = ["ui/open", "ui/sheet"];
@@ -1929,17 +1934,17 @@ schema = { type = "object" }
         assert_eq!(generic, Vec::<(&str, &str)>::new());
     }
 
-    /// Every trading verb is every client's but the sheet's, and one not by
+    /// Every trading verb of an account is every client's but the sheet's, and one not by
     /// hand waits on the account's approvals unless [`STAGED`] or [`REGROUPS`] names it, the
     /// agent's alone and only where it withdraws a protective exit where
     /// [`WITHDRAWS`] names it; the vault's clock, a venue's or a data source's link and unlink and the
     /// agent platforms' config are the agent's to ask only; approving a row
-    /// waits unless by hand; approving an act, and turning approvals off,
-    /// are by hand alone.
+    /// waits unless by hand; approving an act, turning approvals off, and
+    /// resuming halted trading are by hand alone.
     #[test]
     fn every_trading_row_is_gated_unless_named() {
         let trading: Vec<&Row> = (CORE.iter())
-            .filter(|r| r.route.starts_with("trading/"))
+            .filter(|r| r.route.starts_with("trading/") && r.route != RESUME_TRADING)
             .collect();
         let named = |list: &[&str]| trading.iter().filter(|r| list.contains(&r.route)).count();
         assert_eq!(
@@ -1963,7 +1968,8 @@ schema = { type = "object" }
         }
         let gated = |gate: Gate| -> Vec<&str> {
             (CORE.iter())
-                .filter(|r| r.gate == gate && !r.route.starts_with("trading/"))
+                .filter(|r| r.gate == gate)
+                .filter(|r| !r.route.starts_with("trading/") || r.route == RESUME_TRADING)
                 .map(|r| r.route)
                 .collect()
         };
@@ -1997,6 +2003,7 @@ schema = { type = "object" }
         assert_eq!(
             gated(Gate::Window),
             [
+                RESUME_TRADING,
                 "plugins/budget",
                 "link/accounts/{handle}/approvals",
                 "approvals/{id}/approve",

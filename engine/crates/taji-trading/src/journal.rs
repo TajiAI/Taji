@@ -47,6 +47,11 @@ pub struct JournalAppend {
 /// journal anyway, so a dropped notification costs a refresh, never truth.
 const NOTIFY_CAPACITY: usize = 256;
 
+/// The bytes [`NotifyingJournal::answers`] writes to a file: more than a
+/// filesystem block, since on a full disk a short write into the file's last
+/// block still succeeds.
+const PROBE: usize = 64 * 1024;
+
 /// One appended event as a file line. `NewEvent` is not `Serialize`, so this
 /// mirrors its three fields rather than wrapping it; `EventKind` is
 /// serde-tagged, so the whole row is one flat JSON object.
@@ -268,7 +273,7 @@ impl NotifyingJournal {
 
     /// `account`'s file swapped for `file`: a test's disk that refuses a
     /// write or a truncate.
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     pub(crate) fn swap_file(&self, account: &str, file: File) {
         (self.files.lock().unwrap()).insert(account.to_string(), file);
     }
@@ -298,21 +303,6 @@ impl NotifyingJournal {
     /// Sync, so no lock is held across an await.
     fn write_lines(&self, events: &[NewEvent]) -> Result<BTreeMap<String, u64>, JournalError> {
         let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((account, why)) = {
-            let unrolled = self.unrolled.lock().unwrap_or_else(|e| e.into_inner());
-            events
-                .iter()
-                .find_map(|e| unrolled.get_key_value(&e.stream_id))
-                .map(|(a, w)| (a.clone(), w.clone()))
-        } {
-            return Err(JournalError::Unavailable(format!(
-                "journal {account}: {why}"
-            )));
-        }
-        let mut before = BTreeMap::new();
-        if files.is_empty() {
-            return Ok(before);
-        }
         let mut batches: BTreeMap<&str, String> = BTreeMap::new();
         for event in events {
             if !files.contains_key(&event.stream_id) {
@@ -328,9 +318,20 @@ impl NotifyingJournal {
             batch.push_str(&line);
             batch.push('\n');
         }
+        self.write_batches(&mut files, &batches)
+    }
+
+    /// [`Self::write_lines`] of batches already made, each on an account with a file.
+    fn write_batches(
+        &self,
+        files: &mut BTreeMap<String, File>,
+        batches: &BTreeMap<&str, String>,
+    ) -> Result<BTreeMap<String, u64>, JournalError> {
+        self.all_rolled_back(batches.keys().copied())?;
+        let mut before = BTreeMap::new();
         for (account, batch) in batches {
             let file = files
-                .get_mut(account)
+                .get_mut(*account)
                 .expect("only accounts with a file are batched");
             let written = file.seek(SeekFrom::End(0)).and_then(|len| {
                 before.insert(account.to_string(), len);
@@ -339,11 +340,53 @@ impl NotifyingJournal {
                 file.sync_data()
             });
             if let Err(e) = written {
-                self.roll_back(&mut files, &before);
+                self.roll_back(files, &before);
                 return Err(JournalError::Backend(format!("journal append: {e}")));
             }
         }
         Ok(before)
+    }
+
+    /// Refused where the file of one of `accounts` kept a refused batch's lines.
+    fn all_rolled_back<'a>(
+        &self,
+        mut accounts: impl Iterator<Item = &'a str>,
+    ) -> Result<(), JournalError> {
+        let unrolled = self.unrolled.lock().unwrap_or_else(|e| e.into_inner());
+        accounts
+            .find_map(|account| unrolled.get_key_value(account))
+            .map_or(Ok(()), |(account, why)| {
+                Err(JournalError::Unavailable(format!(
+                    "journal {account}: {why}"
+                )))
+            })
+    }
+
+    /// Prove that every account's file takes a write and every stream answers
+    /// a read, leaving each file as it was. [`PROBE`] blanks are written: a
+    /// crash before they are truncated away leaves a torn tail, which a reopen
+    /// drops.
+    pub(crate) async fn answers(&self) -> Result<(), JournalError> {
+        let _appending = self.appending.lock().await;
+        if self.drained.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(JournalError::Drained);
+        }
+        let accounts: Vec<String> = {
+            let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
+            let accounts: Vec<String> = files.keys().cloned().collect();
+            let blanks = " ".repeat(PROBE);
+            let batches = (accounts.iter())
+                .map(|account| (account.as_str(), blanks.clone()))
+                .collect();
+            let before = self.write_batches(&mut files, &batches)?;
+            self.roll_back(&mut files, &before);
+            self.all_rolled_back(accounts.iter().map(String::as_str))?;
+            accounts
+        };
+        for account in &accounts {
+            self.inner.events_since(account, None).await?;
+        }
+        Ok(())
     }
 
     /// Truncate each file back to its length before a refused batch; a file
@@ -903,6 +946,39 @@ mod tests {
             assert!(text.is_empty(), "{account} kept a refused line: {text:?}");
             assert_eq!(replayed(&journal, account).await, 0, "{account} folded");
         }
+    }
+
+    /// A probe leaves each file and the fold as they were, one file that takes no write refuses
+    /// it, and the blanks a crash leaves behind cost a reopen nothing.
+    #[tokio::test]
+    async fn a_probe_leaves_the_ledger_as_it_was() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = |account: &str| dir.path().join(format!("{account}.jsonl"));
+        let paths = BTreeMap::from([("a".to_string(), path("a")), ("b".to_string(), path("b"))]);
+        let (journal, _) = NotifyingJournal::on_disk(&paths, &BTreeMap::new()).await;
+        journal.append_money(&[halted("a")]).await.expect("a row");
+        let held = std::fs::read(path("a")).expect("a's file");
+
+        journal.answers().await.expect("both files take a write");
+        assert_eq!(std::fs::read(path("a")).expect("a's file"), held);
+        assert_eq!(std::fs::read(path("b")).expect("b's file"), b"");
+        journal.append_money(&[halted("a")]).await.expect("a row");
+        assert_eq!(replayed(&journal, "a").await, 2);
+
+        journal.swap_file("b", File::open(path("b")).expect("b's file"));
+        let refused = journal.answers().await;
+        assert!(
+            matches!(refused, Err(JournalError::Backend(_))),
+            "{refused:?}"
+        );
+        drop(journal);
+
+        let mut crashed = std::fs::read(path("a")).expect("a's file");
+        crashed.extend([b' '; PROBE]);
+        std::fs::write(path("a"), crashed).expect("a probe cut short");
+        let (reopened, unreadable) = NotifyingJournal::on_disk(&paths, &BTreeMap::new()).await;
+        assert!(unreadable.is_empty(), "{unreadable:?}");
+        assert_eq!(replayed(&reopened, "a").await, 2);
     }
 
     /// A person's market buy of one MNQ on `account`.

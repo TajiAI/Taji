@@ -131,17 +131,60 @@ test("the window's Buy is disabled with Taji's words while the link is down or s
   expect(document.querySelector('p[role="status"]')!.textContent).toContain("Taji has not answered since 2:41 PM");
 });
 
-test("a halted account's ticket says trading is halted, why, and what lifts it, and holds its button", async () => {
-  const client = await mountTicket();
-  const said = () => document.querySelector('[data-eid="tk.halted"]')!.textContent;
-  const held = () => document.querySelector<HTMLButtonElement>('button[data-eid="tk.place"]')!.disabled;
-  expect([said(), held()]).toEqual(["", false]);
-  await act(async () => {
-    client.setQueryData(["read", "events"], { seq: 1, rows: [{ seq: 1, kind: "trading_halted", account: { id: SCHWAB }, words: "the disk is full" }] });
-    client.setQueryData(["read", `trading/${SCHWAB}/account`], { halt: true });
+const halted = (client: { setQueryData: (key: string[], data: unknown) => unknown }, reason: string | null) =>
+  act(async () => {
+    client.setQueryData(["read", `trading/${SCHWAB}/account`], { halt: reason !== null, halt_reason: reason });
     await new Promise((done) => setTimeout(done, 0));
   });
-  expect([said(), held()]).toEqual(["Trading is halted: the disk is full. Restart Taji to trade again.", true]);
+const at = (eid: string) => document.querySelector<HTMLButtonElement>(`[data-eid="${eid}"]`);
+
+test("a halted account's ticket says why, holds its button, and is itself again once the halt is lifted", async () => {
+  const client = await mountTicket();
+  const drawn = () => [at("tk.halted")!.textContent, at("tk.halted.resume") !== null, at("tk.place")!.disabled];
+  expect(drawn()).toEqual(["", false, false]);
+  await halted(client, "the disk is full");
+  expect(drawn()).toEqual(["Trading is halted: the disk is full.", true, true]);
+  await act(async () => at("tk.halted.resume")!.click());
+  expect(at("tk.halted.confirm")).not.toBeNull();
+  await halted(client, null);
+  expect(drawn()).toEqual(["", false, false]);
+  await halted(client, "the disk is full");
+  expect(at("tk.halted.confirm")).toBeNull();
+});
+
+test("Resume trading asks first, sends the reason read, says a refusal in the dialog, and closes once trading resumes", async () => {
+  const client = await mountTicket();
+  await halted(client, "the disk is full");
+  const held = globalThis.fetch;
+  const posts: [string, unknown][] = [];
+  let answer: [number, unknown] = [409, { error: "still_halted", reason: "trading is still halted: the disk is full" }];
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    if (init?.method === "POST") posts.push([url, JSON.parse(String(init.body))]);
+    return Response.json(answer[1], { status: answer[0] });
+  }) as typeof fetch;
+  try {
+    await act(async () => at("tk.halted.resume")!.click());
+    const dialog = at("tk.halted.confirm")!;
+    expect(dialog.textContent).toContain("Trading is halted: the disk is full.");
+    expect(dialog.textContent).toContain("Check your positions and open orders at your brokerage first.");
+    expect(at("tk.halted.confirm.keep")!.textContent).toBe("Cancel");
+    // Escape keeps trading halted and the draft staged.
+    await act(async () => void at("tk.halted.confirm.keep")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(at("tk.halted.confirm")).toBeNull();
+    expect(posts).toEqual([]);
+
+    await act(async () => at("tk.halted.resume")!.click());
+    await act(async () => at("tk.halted.confirm.send")!.click());
+    await until(() => at("tk.halted.refused")?.textContent !== "");
+    expect(at("tk.halted.refused")!.textContent).toBe("Trading is still halted: the disk is full");
+    expect(posts).toEqual([["/verb/trading/resume", { reason: "the disk is full" }]]);
+
+    answer = [200, { node: "trading" }];
+    await act(async () => at("tk.halted.confirm.send")!.click());
+    await until(() => at("tk.halted.confirm") === null);
+  } finally {
+    globalThis.fetch = held;
+  }
 });
 
 test("blur after a commit shows the node's value, not the typed text", async () => {

@@ -105,6 +105,13 @@
             "description": "The human halt is on: nothing of ours sends.",
             "type": "boolean"
           },
+          "halt_reason": {
+            "description": "Why the halt is on, kept across a restart; `null` while none is.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "margin": {
             "anyOf": [
               {
@@ -176,6 +183,7 @@
           "arm",
           "positions",
           "halt",
+          "halt_reason",
           "day",
           "open_risk",
           "money",
@@ -10583,6 +10591,7 @@
           "not_bound",
           "not_by_hand",
           "not_confirmed",
+          "not_halted",
           "not_installed",
           "not_live",
           "not_open",
@@ -10616,6 +10625,7 @@
           "starting",
           "state",
           "stateless",
+          "still_halted",
           "stopped",
           "storage_failed",
           "stored_older",
@@ -38467,6 +38477,20 @@
             "type": "object"
           }
         ]
+      },
+      "Resuming": {
+        "additionalProperties": false,
+        "description": "Halted trading resumed.",
+        "properties": {
+          "reason": {
+            "description": "The account node's `halt_reason` the user was shown; another in force is 409 `moved`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
       },
       "Retained": {
         "anyOf": [
@@ -69332,7 +69356,7 @@
                       "from": null,
                       "hosts": [],
                       "note": "Where each minute closed in its range",
-                      "sha256": "0b68edbfbec60423b5d0d8a0d3cd62e686438e1bcd2d60f2602d2c55cd99758a",
+                      "sha256": "b9a7cc71173275eb77ca3cd5b2d7ec8259a250423a38380b0756aa7cec2aecff",
                       "version": 1
                     },
                     {
@@ -69340,7 +69364,7 @@
                       "from": null,
                       "hosts": [],
                       "note": "Read a day back, not a week",
-                      "sha256": "4aed2288b05b92c4a1205ece3eafc848dd55bb9b980a884e15a00e9909216cf2",
+                      "sha256": "674dbc806d0a9143f889647b1332afea901857254f099f30e1917a4024f95194",
                       "version": 2
                     }
                   ]
@@ -71796,7 +71820,7 @@
                     ],
                     [
                       "notional",
-                      "$1,426.20",
+                      "$1,400.00",
                       ""
                     ],
                     [
@@ -71927,9 +71951,9 @@
                       "value": "$0.01"
                     },
                     {
-                      "basis": "10 × the 142.62 you saw",
+                      "basis": "10 × 140.00",
                       "label": "Notional",
-                      "value": "$1,426.20"
+                      "value": "$1,400.00"
                     }
                   ],
                   "ticks": [
@@ -86128,6 +86152,59 @@
           "gate": "none",
           "scopes": [
             "agent",
+            "local",
+            "page"
+          ]
+        }
+      }
+    },
+    "/verb/trading/resume": {
+      "post": {
+        "description": "`Resuming`: the user resumes halted trading, by hand alone (any verb, below), as `approvals/<id>/approve`. `reason` is the `halt_reason` they were shown on an `account` node, the reasons joined by `; ` where more than one halt stops their orders. It lifts those halts, the one on every order and the one on their own, on every account and in `halt/HALTED`; a strategy's own halt and hold stand. 200 `Changed` `{node: trading}`, and `changed trading/<acct>/account` for every bound row; else nothing is lifted: 409 `not_halted`; 409 `moved`, `reason` naming the one in force; 409 `still_halted`, `reason` naming why, where the journal did not take a write on every account's file and answer a read, or a task that trading needs stopped, which only a restart of Taji starts again; 409 `not_bound` while no account is connected",
+        "operationId": "verb.trading.resume",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Resuming"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Changed"
+                }
+              }
+            },
+            "description": "What a plain verb answers: the node it acted on."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`not_halted`, `moved`, `still_halted`, `not_bound`"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal"
+          }
+        },
+        "summary": "Resume halted trading",
+        "tags": [
+          "Trading"
+        ],
+        "x-taji": {
+          "effect": "write",
+          "gate": "window",
+          "scopes": [
             "local",
             "page"
           ]
