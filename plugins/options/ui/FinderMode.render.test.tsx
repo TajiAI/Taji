@@ -137,3 +137,9 @@ test("the Theo price column says whose theo it is: the vendor's where it states 
   const tip = "The legs' theoretical prices summed: each the vendor's where it states one, else Taji's model at the leg's IV";
   expect(shown(FOUND)).toContain(`data-tip="${tip.replaceAll("'", "&#x27;")}"`);
 });
+
+test("the finder names the provider its live results are off; delayed, that they are late too", () => {
+  const source = (found: Found) => /data-eid="options.source">(.*?)<\/span>/.exec(shown(found))?.[1];
+  expect(source(FOUND)).toBe("alpaca");
+  expect(shown({ ...FOUND, feed: "delayed" })).toContain('data-tip="Delayed data from alpaca"');
+});

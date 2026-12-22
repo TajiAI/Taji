@@ -25,6 +25,8 @@ export type Figures = {
   theta: number | null;
   vega: number | null;
   std_dev: number | null;
+  /** The fields above the kernel worked out where the provider states none. */
+  computed: string[];
 };
 
 export function figures(row: ChainRow): Figures {
@@ -42,11 +44,19 @@ export function figures(row: ChainRow): Figures {
     theta: decimalNumber(row.theta),
     vega: decimalNumber(row.vega),
     std_dev: decimalNumber(row.std_dev),
+    computed: row.computed ?? [],
   };
 }
 
-/** A contract's snapshot `row` under its streamed one: a streamed field wins, the snapshot fills what the stream states none of. */
-export const liveOver = (row: ChainRow, tick: ChainRow | undefined): ChainRow => (tick ? { ...row, ...tick } : row);
+/** A contract's snapshot `row` under its streamed one: a streamed field wins, the snapshot fills what the stream states none of,
+ *  each `computed` as the row it came off says. */
+export const liveOver = (row: ChainRow, tick: ChainRow | undefined): ChainRow =>
+  tick ? { ...row, ...tick, computed: [...(tick.computed ?? []), ...(row.computed ?? []).filter((name) => tick[name as keyof ChainRow] === undefined)] } : row;
+
+/** A computed figure's tip. */
+export const WORKED_OUT = "Worked out by Taji";
+/** Whether the kernel worked out any of `fields` on `row`. */
+export const workedOut = (row: { computed?: string[] } | undefined, fields: readonly string[]): boolean => row?.computed?.some((one) => fields.includes(one)) ?? false;
 
 /** Each snapshot row's figures, kept while its streamed row stands: a drawn row renders only when its own contracts move. */
 const made = new WeakMap<ChainRow, { tick: ChainRow | undefined; figures: Figures }>();
@@ -73,6 +83,12 @@ export function lines(rows: ChainRow[], ticks: ChainRow[] = []): Line[] {
   return [...by.values()].sort((a, b) => a.strike - b.strike);
 }
 
+/** Whether any of `rows` under its streamed one shows one of `fields` worked out by the kernel. */
+export function anyWorkedOut(rows: ChainRow[], ticks: ChainRow[] = [], fields: readonly string[]): boolean {
+  const live = new Map(ticks.map((tick) => [tick.contract, tick]));
+  return rows.some((row) => workedOut(figuresOver(row, live.get(row.contract)), fields));
+}
+
 /** Where the spot pill stands in `lines`: before the first strike at or above it, `lines.length` past the last, -1 with no spot. */
 export function spotIndex(lines: Line[], spot: number | null): number {
   if (spot === null) return -1;
@@ -92,6 +108,9 @@ export const COLUMNS: { id: string; head: string; width: number; text: (f: Figur
   { id: "vega", head: "Vega", width: 64, text: (f) => greek(f.vega, 4) },
   { id: "oi", head: "OI", width: 64, text: (f) => count(f.oi) },
 ];
+
+/** The side columns' fields, as a row's `computed` names them. */
+export const COLUMN_FIELDS = COLUMNS.map((one) => one.id);
 
 /** The centre block's Bid Ask | Strike | Bid Ask, 82 82 146 82 82 and its two rules. */
 const MID_W = 476;

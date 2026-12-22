@@ -33,6 +33,8 @@
 .oxp[data-land] .oxp-head:has(>.oxp-legs){grid-template:"picks draft review" "legs legs legs" "h h h"/auto minmax(0,1fr) auto}
 .oxp-picks{grid-area:picks;display:flex;gap:8px;min-width:0}
 .oxp-picks .select{height:44px}
+/* the name over how late: both beside the picks on a phone's width */
+.oxp-picks>.source-mark{flex-direction:column;align-items:flex-start;justify-content:center;gap:0;line-height:var(--lh-dense)}
 .oxp-draft{grid-area:draft;min-width:0;display:flex;align-items:center;gap:6px;min-height:44px;padding:0 8px;color:var(--ink);text-align:start}
 .oxp-draft>span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 /* the structure may ellipsise; its legs and net under it never */
@@ -76,6 +78,8 @@
 .oxt-body{display:flex;flex-direction:column;gap:12px;min-height:0;padding:0 16px 12px;overflow:auto;overscroll-behavior:contain}
 /* what the user acts on, pinned under the scrolling body: Quantity, Limit price, Track and its hold line */
 .oxt-pin{display:flex;flex-direction:column;gap:12px;padding:12px 16px;border-top:1px solid var(--ox-rule)}
+/* the marks' source on the ticket's whole width, close under the limit they price */
+.oxt-pin>.source-mark{margin-top:-8px;line-height:var(--lh-dense)}
 .oxt-title{margin:0;font-size:var(--fs-ui);font-weight:700}
 .oxt-legs{display:flex;flex-direction:column}
 .oxt-leg{display:flex;align-items:center;gap:var(--sp-8);padding:8px 0}

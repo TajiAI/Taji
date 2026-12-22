@@ -8,7 +8,7 @@
 // On the phone (`sheet`) the same body is the kit `PhoneSheet`'s, titled by the structure and the stage, Submit its one commit, held while it is out.
 import { ChevronDown, ChevronUp, GripHorizontal, X } from "lucide-react";
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { DelayedChip, invalidate, useNode, useOverlay, verb, type AccountRow, type ChainRow, type Stage } from "@taji/plugin";
+import { invalidate, SourceMark, TAJI, useNode, useOverlay, verb, type AccountRow, type ChainRow, type Stage } from "@taji/plugin";
 import { BookStrip, heldAsk as heldOf, inflight, sendDraft, Stats, Track, trackKey, type HeldAsk } from "@taji/plugin/window";
 import { decimalsOf, stepOn } from "@taji/kit/chart/instrument";
 import { HeldConfirm, useConfirmGo } from "@taji/kit/trade/Confirm";
@@ -22,7 +22,7 @@ import PhoneSheet, { type Height } from "@taji/kit/ui/Sheet";
 import { Dropdown } from "@taji/kit/ui/Select";
 import { netOf, occOf, optionOf, signedNet } from "./legs";
 import { byStrike, legLine, sideWords, structureName } from "./draft";
-import { DASH, dollars, price } from "./model";
+import { DASH, dollars, price, workedOut } from "./model";
 import { enter } from "@taji/kit/shell/keys";
 
 const TIFS = [
@@ -31,6 +31,8 @@ const TIFS = [
 ];
 
 type Ladder = { from: number; increment: number }[];
+/** A leg's figures under its Stats the kernel works out where its provider states none. */
+const MODELLED = ["iv", "delta", "gamma", "theta", "vega", "rho"];
 /** Quantity's ladder: whole contracts, at least one. */
 const CONTRACTS: Ladder = [{ from: 0, increment: 1 }];
 
@@ -154,6 +156,7 @@ export default function LegTicket({
   // A lone contract's marks are the kernel's live quote; a spread's legs mark off the chain's rows.
   const quote = single ? ticket?.quote : undefined;
   const preview = ticket?.preview && !("error" in ticket.preview) ? ticket.preview : null;
+  const greeks = preview?.greeks;
   const net = signedNet(draft.net);
   const credit = net !== null && net < 0;
   const side = legs[0]!.side;
@@ -278,12 +281,20 @@ export default function LegTicket({
             {sub && (
               <small data-eid="options.ticket.marks">
                 {sub}
-                {!single && preview?.feed === "delayed" && <DelayedChip eid="options.ticket.delayed" short />}
               </small>
             )}
           </span>
           <Stepper eid="options.ticket.limit" label="Limit price" value={limit} prefix="$" ticks={ticks} track={following} commit={commitLimit} />
         </label>
+        {!single && preview && (
+          <SourceMark
+            eid="options.ticket.source"
+            product="chains"
+            item={draft.symbol}
+            by={[greeks?.provider, greeks?.legs.some((leg) => workedOut(leg, MODELLED)) ? TAJI : null]}
+            delay={preview.feed === "delayed" ? { provider: greeks?.provider ?? null, delay_s: null } : null}
+          />
+        )}
         <Track chips={chips} held={ticket?.track?.held ?? null} edit={edit} eid="options.ticket.track" />
       </div>
       {premium !== 0 && (

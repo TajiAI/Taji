@@ -6,19 +6,21 @@
 // `draft/clear`). A dialog the account or stage moved under closes unsent, saying so. The chain is read by expiry: the
 // listing, then every strike of each leg's.
 import { useEffect, useRef, useState } from "react";
-import { Act, DelayedChip, INDICATIVE, Logo, read as readNow, Refused, refusalLine, textOf, trackTerms, Updown, useChain, useChainEach, useNode, useScrollRegion, type DraftVerb } from "@taji/plugin";
+import { Act, INDICATIVE, Logo, read as readNow, Refused, refusalLine, SourceMark, TAJI, textOf, trackTerms, Updown, useChain, useChainEach, useNode, useScrollRegion, type DraftVerb } from "@taji/plugin";
 import { Camera, ChevronLeft, Dropdown, enter, Eye, EyeOff, Float, Info, Menu, NOT_YET, Pencil, Plus, Popover, Settings, Trash2, useScoped, X, type DraftNode, type SpreadLeg } from "@taji/plugin/kit";
 import BuilderChart, { greekFigure } from "./BuilderChart";
 import { AddPosition, Adjust, WhatIfDialog } from "./BuilderDialogs";
 import type { useDraftDoor } from "./door";
-import { keyOf } from "./chain";
+import { keyOf, lateOf } from "./chain";
 import { Title } from "./Filters";
 import { BASE_WHAT_IFS, draftKey, GREEKS, greekName, netOf, notSent, occOf, optionItem, optionOf, payoffPath, signedNet, sized, sizesOf, whatIfName, type Asked, type Greek, type PayoffAnswer, type WhatIf } from "./legs";
-import { everyStrike, greek as greekText, LISTING, money, pct, price, shortDate, strikeText } from "./model";
+import { everyStrike, greek as greekText, LISTING, money, pct, price, shortDate, strikeText, workedOut } from "./model";
 import { DetailRows, Dte } from "./parts";
 
 type Dialog = ({ kind: "add" | "adjust" } & Asked) | { kind: "whatif"; was: WhatIf | null };
 const NAMES = { add: "Add position", adjust: "Adjust positions" } as const;
+/** A leg's figures the kernel works out where its provider states none. */
+const MODELLED = ["iv", "delta", "theo", "gamma", "vega", "theta", "rho"];
 /** No leg hidden. */
 const SHOWN: ReadonlySet<number> = new Set();
 
@@ -64,7 +66,8 @@ export default function BuilderEditor({
   // With no leg the first listed expiry is read, for its spot: a listing may state none (Schwab, IBKR, Yahoo).
   const asks = dates.length > 0 ? dates : (listing?.expiries ?? []).slice(0, 1);
   const reads = useChainEach(item, asks.map(everyStrike));
-  const rows = reads.flatMap((one) => one.data?.rows ?? []);
+  const bodies = reads.map((one) => one.data);
+  const rows = bodies.flatMap((body) => body?.rows ?? []);
 
   // The account, stage or draft moved under a dialog that writes: it closes unsent, saying why; its Apply asks again.
   const now: Asked = { account: door.account, stage: door.stage, draft: draftKey(legs, qty, net) };
@@ -363,7 +366,15 @@ export default function BuilderEditor({
           </button>
         </div>
         {description && <p className="ob-line ob-desc">{description}</p>}
-        {answer?.delayed && <DelayedChip eid="options.builder.delayed" delay={{ provider: answer.provider, delay_s: answer.delay_s }} />}
+        {legs.length > 0 && (
+          <SourceMark
+            eid="options.builder.source"
+            product="chains"
+            item={item}
+            by={[answer?.provider, ...bodies.map((body) => body?.provider), legs.some((leg) => workedOut(rowOf(leg), MODELLED)) ? TAJI : null]}
+            delay={answer?.delayed ? { provider: answer.provider, delay_s: answer.delay_s } : lateOf(bodies)}
+          />
+        )}
         {answer?.feed === "indicative" && (
           <p className="ox-note" data-eid="options.builder.indicative">
             {INDICATIVE}

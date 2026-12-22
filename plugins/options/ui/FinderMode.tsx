@@ -3,7 +3,7 @@
 // details (`FinderDetails`), whose Edit strategy stages its legs on the draft: nothing is sent or saved from here.
 import { Fragment, useId, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Said, sortLine, useSaid, type SpreadLeg } from "@taji/plugin/kit";
-import { decimalNumber, DelayedChip, INDICATIVE, refusalLine, Refused, textOf, useNode } from "@taji/plugin";
+import { decimalNumber, INDICATIVE, refusalLine, Refused, SourceMark, textOf, useNode } from "@taji/plugin";
 import FinderDetails from "./FinderDetails";
 import FinderInputs, { ASK, finderPath, type Ask } from "./FinderInputs";
 import { optionOf } from "./legs";
@@ -204,7 +204,7 @@ export default function FinderMode({ underlying: item, onUnderlying, onEdited }:
     <div className="ox-chain" data-eid="options.finder">
       <FinderInputs head={head} ask={ask} onAsk={setAsk} />
       <Said className="said-unseen" said={sortSaid} />
-      {found?.feed === "delayed" && <DelayedChip eid="options.delayed" />}
+      {found && <SourceMark eid="options.source" product="chains" item={item} by={[found.provider]} delay={found.feed === "delayed" ? { provider: found.provider, delay_s: null } : null} />}
       {found?.feed === "indicative" && (
         <p className="ox-note" data-eid="options.indicative">
           {INDICATIVE}

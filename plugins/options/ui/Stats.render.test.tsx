@@ -51,12 +51,12 @@ test("the strip shows the provider's figures in Barchart's order, the source onc
   const { value } = strip(ROWS);
   expect([...document.querySelectorAll(".oxs-l")].map((one) => one.textContent)).toEqual(["IV", "IV Rank", "IV Pctl", "HV", "P/C Vol", "P/C OI", "Opt Vol", "OI"]);
   expect(["iv", "iv_rank", "hv", "put_call_volume", "put_call_oi", "call_volume put_volume"].map(value)).toEqual(["15.0%", "25", "12.0%", "1.33", "1.50", "7.00 M"]);
-  expect(document.querySelector('[data-eid="options.stats.via"]')!.textContent).toBe("via Interactive Brokers · 10:42 AM");
+  expect(document.querySelector('[data-eid="options.stats.via"]')!.textContent).toBe("Interactive Brokers and Taji · 10:42 AM");
 });
 
 test("a derived figure's tip says what the kernel derived it from, a stated one who stated it", () => {
   const { tip } = strip(ROWS);
-  expect(tip("iv_rank")).toBe("Today's IV in its 52-week range, 0 to 100\n52-week low 10.0% · high 30.0%\nFrom Interactive Brokers' stated 52-week range");
+  expect(tip("iv_rank")).toBe("Today's IV in its 52-week range, 0 to 100\n52-week low 10.0% · high 30.0%\nWorked out by Taji from Interactive Brokers' stated 52-week range");
   expect(tip("iv")).toEndWith("\nStated by Interactive Brokers");
   expect(tip("call_volume put_volume")).toContain("Calls 3.00 M · Puts 4.00 M");
 });
@@ -110,8 +110,8 @@ test("a read combining providers names each figure's own, and the strip ends nam
   ];
   const { tip } = strip(rows, [...SOURCES, source("alpaca", ["call_volume", "put_volume"])]);
   expect(tip("iv")).toEndWith("\nStated by Interactive Brokers");
-  expect(tip("iv_rank")).toEndWith("\nFrom Interactive Brokers' daily IV over 252 sessions");
-  expect(tip("put_call_volume")).toEndWith("\nFrom Alpaca's call and put volume");
+  expect(tip("iv_rank")).toEndWith("\nWorked out by Taji from Interactive Brokers' daily IV over 252 sessions");
+  expect(tip("put_call_volume")).toEndWith("\nWorked out by Taji from Alpaca's call and put volume");
   expect(tip("call_volume put_volume")).toEndWith("\nStated by Alpaca");
-  expect(document.querySelector('[data-eid="options.stats.via"]')!.textContent).toBe("via Alpaca and Interactive Brokers · 10:42 AM");
+  expect(document.querySelector('[data-eid="options.stats.via"]')!.textContent).toBe("Alpaca, Interactive Brokers, and Taji · 10:42 AM");
 });

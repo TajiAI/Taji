@@ -10,20 +10,21 @@ import { useCompact } from "@taji/kit/shell/compact";
 import { refusalLine } from "@taji/kit/trade/refusal";
 import type { DraftNode, SpreadLeg } from "@taji/kit/trade/ticket";
 import { Dropdown, Updown } from "@taji/kit/ui/Select";
-import { Refused, STAGE_LOADING, trackTerms, Unserved, useNode, useStage, verb } from "@taji/plugin";
+import { Refused, SourceMark, STAGE_LOADING, TAJI, trackTerms, Unserved, useNode, useStage, verb } from "@taji/plugin";
 import { legTicketDrawn, useBookAccount } from "@taji/plugin/window";
 import { INDICATIVE } from "@taji/kit/options/surface";
 import Act from "@taji/kit/ui/Act";
-import DelayedChip from "@taji/kit/ui/DelayedChip";
 import { ChainTable, itmOf, keyOf, useChainView } from "./chain";
 import { draftRefusal } from "./door";
 import { byStrike, clicked, clickVerb, draftLegs, legLine, legsPost, structureName } from "./draft";
 import LegTicket from "./LegTicket";
 import { occOf, signedNet } from "./legs";
-import { count, DASH, greek, lines, pct, price, shortDate, spotIndex, strikeText, type Figures, type Line } from "./model";
+import { anyWorkedOut, count, DASH, greek, lines, pct, price, shortDate, spotIndex, strikeText, WORKED_OUT, workedOut, type Figures, type Line } from "./model";
 import { searchUnderlying, Underlying } from "./parts";
 import Stats from "./Stats";
 
+/** The phone's figures beside a side's quotes, on its side alone, by the row's fields. */
+const LAND = ["open_interest", "delta", "iv"] as const;
 type Side = SpreadLeg["side"];
 const quoteLabel = (side: Side, occ: string, px: number) => `${side} ${occ} at ${price(px)}`;
 
@@ -32,7 +33,7 @@ const PhoneRow = memo(function PhoneRow({ strike, call, put, itm, callAct, putAc
   const more = (f: Figures | null, side: "call" | "put") => {
     const shaded = itm === side ? " itm" : "";
     const cells = [count(f?.oi ?? null), greek(f?.delta ?? null), pct(f?.iv ?? null)].map((text, i) => (
-      <span key={i} className={`oxp-x num${shaded}`}>
+      <span key={i} className={`oxp-x num${shaded}`} data-eid={`options.cell.${side}.${LAND[i]}`} {...(workedOut(f ?? undefined, [LAND[i]!]) && { "data-tip": WORKED_OUT, "data-tip-tap": true })}>
         {f ? text : DASH}
       </span>
     ));
@@ -83,7 +84,7 @@ export default function ChainMode({ underlying: item, onUnderlying }: { underlyi
   const compact = useCompact();
   const [picked, setPicked] = useState<string | null>(null);
   const view = useChainView(item, compact === null ? undefined : picked);
-  const { underlying, listing, expiries, readOf, ticksOf, spot, rowOf, day, indicative, delay } = view;
+  const { underlying, listing, expiries, readOf, ticksOf, spot, rowOf, day, indicative, delay, by } = view;
 
   const rule = useBookAccount();
   const stage = useStage();
@@ -192,7 +193,7 @@ export default function ChainMode({ underlying: item, onUnderlying }: { underlyi
                 onValueChange={setPicked}
               />
             )}
-            {delay !== null && <DelayedChip eid="options.delayed" delay={delay} />}
+            <SourceMark eid="options.source" product="chains" item={item} by={land && anyWorkedOut(body?.rows ?? [], ticks, LAND) ? [...by, TAJI] : by} delay={delay} />
           </div>
           <button type="button" className="oxp-draft" data-eid="options.draft.open" aria-expanded={legsOpen && legTicket} disabled={!legTicket} onClick={() => setLegsOpen(!legsOpen)}>
             {line ? (

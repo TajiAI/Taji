@@ -11,6 +11,10 @@
 .ox-chain{flex:1;min-height:0;display:flex;flex-direction:column}
 .ox-filters{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-8);padding:12px 20px 0;margin-bottom:0}
 .ox-quote{color:var(--ink-2);font-size:var(--fs-body)}
+/* who served the chain over when it stood: two 14px lines, a select's height, so the head keeps its one row */
+.ox-from{display:flex;flex-direction:column;align-items:flex-start;line-height:14px}
+.ox-from:empty{display:none}
+.ox-chain>.source-mark{flex:none;padding:8px 20px 0}
 .ox-asof{color:var(--ink-3);font-size:var(--fs-dense)}
 .ox-said{margin:0;padding:12px 20px;color:var(--ink-2)}
 /* the head's option statistics (strip.tsx): label and figure pairs, wrapping as the pane narrows, the source at the end;
