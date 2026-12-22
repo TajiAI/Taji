@@ -38,6 +38,8 @@ rust_decimal.workspace = true
 uuid.workspace = true
 jiff.workspace = true
 serde_json.workspace = true
+# `layout/set_props`' `edits` (`stock_panes`).
+json-patch.workspace = true
 # The pipeline's command channel and a socket's `Sink` are
 # `tokio::sync::mpsc::unbounded_channel`s. `signal`: `exit_trace`. `net`: the window's sockets (`wire::ws`).
 tokio = { workspace = true, features = ["sync", "rt-multi-thread", "time", "signal", "macros", "net"] }

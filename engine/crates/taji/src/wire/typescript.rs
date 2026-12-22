@@ -48,7 +48,8 @@ fn ty(schema: &Value, depth: usize) -> String {
         .to_string();
     };
     if let Some(r) = o.get("$ref") {
-        return reference(r);
+        // A tagged variant states its tag beside its type's reference.
+        return intersection(object(o, depth).into_iter().chain([reference(r)]).collect());
     }
     if let Some(c) = o.get("const").filter(|c| !c.is_null()) {
         return literal(c);

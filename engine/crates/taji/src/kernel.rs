@@ -1529,6 +1529,7 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
         indicator_host,
         indicator_sinks,
         pane_edits: HashMap::new(),
+        agent_props: HashMap::new(),
         undo_framed: std::cell::RefCell::default(),
         trading,
         strategy_lanes,
@@ -2042,6 +2043,10 @@ struct App {
     indicator_sinks: std::sync::Arc<crate::indicators::Sinks>,
     /// Each chart pane's `view.panes` undo, by Desk and pane; not persisted.
     pane_edits: crate::undo_arbitration::Edits,
+    /// The props of each pane and answer the agent wrote, by Desk and pane, as
+    /// it last wrote them or was last told them: what `set_props` refuses its
+    /// write over a hand's by, once. Not persisted.
+    agent_props: HashMap<(DeskId, PaneId), serde_json::Value>,
     /// Each Desk's undo answer as its last `desk/<id>/undo` frame stated it
     /// ([`crate::undo_arbitration::identity`]), absent where none would act.
     /// A `RefCell` as `bar_handles`: `changed` is `&self`.
@@ -4067,6 +4072,7 @@ impl App {
         }
         self.remove_desk_dir(id);
         self.pane_edits.retain(|(desk, _), _| *desk != id);
+        self.agent_props.retain(|(desk, _), _| *desk != id);
         self.undo_framed.get_mut().remove(&id.to_string());
         self.series.remove(&id);
         self.bar_handles.get_mut().forget(id);
@@ -4093,6 +4099,7 @@ impl App {
         desk.pane_views.remove(&pane_id);
         self.panned.remove(&pane_id);
         self.pane_edits.remove(&(desk_id, pane_id));
+        self.agent_props.remove(&(desk_id, pane_id));
         if let Some(settings) = self.settings {
             settings.sweep_panes(desk_id, &[pane_id], &self.changes);
         }
@@ -4565,6 +4572,9 @@ impl App {
                     .copied()
                     .filter(|id| !post_ids.contains(id))
                     .collect();
+                for &pane in &dropped {
+                    self.agent_props.remove(&(desk_id, pane));
+                }
                 if !dropped.is_empty()
                     && let Some(settings) = self.settings
                 {
@@ -5053,6 +5063,7 @@ impl App {
             return Ok(());
         }
         grid.has_room_as(pane_id, &kind)?;
+        self.agent_props.remove(&(desk_id, pane_id));
         if kind == PaneKindRecord::Chart {
             let inherit = grid
                 .focused_chart_pane_or_primary(grid.active_pane(), desk.primary_chart_pane_id)
@@ -6866,10 +6877,13 @@ impl App {
         self.plugins.draft(id).map(|_| id.to_string())
     }
 
-    /// `ended`, answers gone from their Desk however they went: a draft none of
-    /// the answers left shows is dismissed.
+    /// `ended`, answers gone from their Desk however they went: what the agent
+    /// knew of each is dropped, and a draft none of the answers left shows is
+    /// dismissed.
     fn answers_ended(&mut self, ended: impl IntoIterator<Item = taji_pane_layout::Answer>) {
         for answer in ended {
+            self.agent_props
+                .retain(|(_, pane), _| *pane != answer.pane_id);
             self.ended_drafts.extend(self.drafted(&answer.kind));
         }
         self.dismiss_ended();
@@ -8491,8 +8505,8 @@ impl App {
     /// then [`Self::dispatch_agent_pane`]), one command per request. The
     /// turn's "at most 4 structural mutations" budget is the turn's rule, not
     /// the wire's, so there is none here. A pane the agent's token adds is the
-    /// agent's, so its `remove_pane` may take it; any other token's is the
-    /// user's.
+    /// agent's, so its `remove_pane` may take it, and its props are what the
+    /// agent knows of it; any other token's is the user's.
     ///
     /// [`plan_agent_pane`]: crate::agent_dispatch::plan_agent_pane
     fn wire_layout(
@@ -8514,6 +8528,15 @@ impl App {
         let pane_ids = self
             .dispatch_agent_pane(desk, agent_turn(scope), chat, plan)
             .map_err(|rejection| pane_refusal(&rejection))?;
+        if scope == taji_plugin::Scope::Agent
+            && matches!(command, taji_chart_objects::AgentCommand::AddPane(_))
+            && let [pane] = pane_ids[..]
+            && let Some(row) = self.desks.all().iter().find(|row| row.id == desk)
+            && let Some((kind, props)) = holds(row, pane)
+            && crate::stock_panes::schema(&crate::stock_panes::word(&kind)).is_some()
+        {
+            self.agent_props.insert((desk, pane), props);
+        }
         self.changed(&format!("desk/{desk}/layout"));
         Ok(pane_ids)
     }
@@ -8919,29 +8942,47 @@ impl App {
                 Ok(Changed::at("plugins").into())
             }
             // Any Desk: an answer's, which shows it, or a pane of the active layout's.
-            AppVerb::SetProps { desk, pane, props } => {
+            AppVerb::SetProps {
+                desk,
+                pane,
+                write,
+                scope,
+            } => {
+                use crate::stock_panes::{Unwritten, tell, unseen, word};
                 let row = self.desks.get_mut(desk).ok_or_else(|| no_desk(desk))?;
-                let held = |kind: &taji_pane_layout::PaneKindRecord| {
-                    let word = crate::stock_panes::word(kind);
-                    match crate::stock_panes::schema(&word) {
-                        None => Err(crate::stock_panes::Refused::NoProps),
-                        Some(_) => crate::stock_panes::check(&word, &props),
+                let (kind, held) = holds(row, pane)
+                    .ok_or_else(|| Reply::refusal(Code::Pane, format!("no pane {pane}")))?;
+                let agent = scope == taji_plugin::Scope::Agent;
+                let mut known = (self.agent_props.get_mut(&(desk, pane))).filter(|_| agent);
+                let places = write.places(&held);
+                if let Some(known) = known.as_deref_mut() {
+                    let now = unseen(known, &held, &places);
+                    if !now.is_empty() {
+                        return Err(props_changed(now));
                     }
-                    .map_err(|refused| {
+                }
+                let props = write.over(&word(&kind), &held).map_err(|why| match why {
+                    Unwritten::Changed(path) => {
+                        let mut untold = held.clone();
+                        let known = known.as_deref_mut().unwrap_or(&mut untold);
+                        props_changed([tell(known, &held, &path)].into_iter().collect())
+                    }
+                    Unwritten::Refused(refused) => {
                         let rejection = crate::agent_dispatch::props_refused("set_props", &refused);
                         crate::wire::layout_refusal(&pane_refusal(&rejection.into()))
-                    })
-                };
+                    }
+                })?;
+                if agent {
+                    // Where it wrote alone: a hand's change elsewhere it still has to be told.
+                    let known = self.agent_props.entry((desk, pane)).or_insert(held);
+                    for place in &places {
+                        tell(known, &props, place);
+                    }
+                }
                 if let Some(answer) = row.answers.iter_mut().find(|a| a.pane_id == pane) {
-                    held(&answer.kind)?;
                     answer.props = props;
                     row.answer_focus(pane, now_utc_secs());
-                } else {
-                    let grid = (row.layout.as_grid_mut())
-                        .ok_or_else(|| Reply::refusal(Code::Pane, format!("no pane {pane}")))?;
-                    let kind = (grid.pane_kind(pane))
-                        .ok_or_else(|| Reply::refusal(Code::Pane, format!("no pane {pane}")))?;
-                    held(&kind)?;
+                } else if let Some(grid) = row.layout.as_grid_mut() {
                     grid.replace_pane(
                         pane,
                         Box::new(taji_pane_layout::KindPane {
@@ -10213,6 +10254,9 @@ impl App {
             .and_then(|slot| slot.shelved.as_ref())
             .map_or_else(Vec::new, taji_pane_layout::persist::ShelvedLayout::pane_ids);
         row.layouts.retain(|slot| slot.id != id);
+        for &pane in &dropped {
+            self.agent_props.remove(&(desk, pane));
+        }
         if !dropped.is_empty()
             && let Some(settings) = self.settings
         {
@@ -10950,6 +10994,39 @@ fn bad_recipe(refused: Vec<(String, String)>) -> crate::wire::Reply {
         .map(|(at, why)| format!("{at}: {why}"))
         .collect();
     crate::wire::Reply::refusal(Code::BadRecipe, lines.join("; "))
+}
+
+/// The kind and props `pane` holds on `row`, an answer or a pane of its active
+/// layout; a chart's props are null.
+fn holds(
+    row: &taji_pane_layout::Desk,
+    pane: PaneId,
+) -> Option<(taji_pane_layout::PaneKindRecord, serde_json::Value)> {
+    if let Some(answer) = row.answers.iter().find(|a| a.pane_id == pane) {
+        return Some((answer.kind.clone(), answer.props.clone()));
+    }
+    let grid = row.layout.as_grid()?;
+    let kind = grid.pane_kind(pane)?;
+    let props = (grid.panes_iter().find(|(id, _)| *id == pane))
+        .and_then(|(_, held)| held.as_any().downcast_ref::<taji_pane_layout::KindPane>())
+        .map_or(serde_json::Value::Null, |held| held.props.clone());
+    Some((kind, props))
+}
+
+/// 409 `changed`: each path of a pane's props that holds another value than
+/// its writer knew, with the value there now.
+fn props_changed(now: serde_json::Map<String, serde_json::Value>) -> crate::wire::Reply {
+    let paths: Vec<&str> = (now.keys())
+        .map(|path| match path.as_str() {
+            "" => "the props",
+            path => path,
+        })
+        .collect();
+    let reason = format!(
+        "changed since you last knew it: {}; `now` holds what is there: keep it, or write over it in a second call",
+        paths.join(", ")
+    );
+    crate::wire::Reply::refusal_with(Code::Changed, reason, serde_json::json!({ "now": now }))
 }
 
 fn no_desk(id: DeskId) -> crate::wire::Reply {
@@ -13439,6 +13516,7 @@ pub(crate) mod app_fixture {
             indicator_host,
             indicator_sinks: std::sync::Arc::new(crate::indicators::Sinks::default()),
             pane_edits: HashMap::new(),
+            agent_props: HashMap::new(),
             undo_framed: std::cell::RefCell::default(),
             trading: crate::trading::TradingState::inert(),
             strategy_lanes: crate::strategies::lane::Lanes::default(),
@@ -15298,6 +15376,274 @@ mod lane_tests {
             (400, Some("bad_props")),
             "{body}"
         );
+    }
+
+    /// An agent's view on a rig's Desk, and `set_props` posted to it on a scope's token.
+    struct ViewPane {
+        rig: app_fixture::Rig,
+        desk: DeskId,
+        pane: PaneId,
+    }
+
+    const AGENT: taji_plugin::Scope = taji_plugin::Scope::Agent;
+    const PAGE: taji_plugin::Scope = taji_plugin::Scope::Page;
+
+    impl ViewPane {
+        /// Two sliders and a figure, an answer or docked; `strike` as an agent writes it and a page never does.
+        fn added(provisional: bool) -> Self {
+            use serde_json::json;
+            let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
+            let desk = desks.active_id().expect("a Desk");
+            let mut rig = app_fixture::app(desks);
+            rig.app.plugins = std::sync::Arc::new(crate::wire::fixture::composed());
+            let mut viewed = Self { rig, desk, pane: 0 };
+            let props = json!({
+                "title": "Vol",
+                "params": {
+                    "days": {"type": "number", "default": 30, "min": 1, "max": 90},
+                    "strike": {"type": "number", "default": 5.0, "min": 0, "max": 10}},
+                "root": {"type": "stack", "children": [
+                    {"type": "slider", "param": "days"},
+                    {"type": "slider", "param": "strike"},
+                    {"type": "stat", "label": "Last", "value":
+                        {"product": "quotes", "words": {"symbols": "equity:SPY"}, "column": "last"}}]}});
+            let body = json!({"kind": "taji.view", "provisional": provisional, "props": props});
+            let (status, added) = viewed.post(AGENT, "add_pane", &body);
+            assert_eq!(status, 200, "{added}");
+            viewed.pane = serde_json::from_value(added["pane_ids"][0].clone()).expect("an id");
+            viewed
+        }
+
+        fn post(
+            &mut self,
+            scope: taji_plugin::Scope,
+            verb: &str,
+            body: &serde_json::Value,
+        ) -> (u16, serde_json::Value) {
+            let path = format!("/verb/desk/{}/layout/{verb}", self.desk);
+            let mut asked = app_fixture::ask("POST", &path, body);
+            asked.scope = scope;
+            let reply = self.rig.app.answer_wire(&asked);
+            let answer = serde_json::from_slice(&reply.body).expect("json");
+            (reply.status, answer)
+        }
+
+        fn edit(&mut self, edits: serde_json::Value) -> (u16, serde_json::Value) {
+            let body = serde_json::json!({"pane": self.pane, "edits": edits});
+            self.post(AGENT, "set_props", &body)
+        }
+
+        fn props(&self) -> serde_json::Value {
+            let mut rows = self.rig.app.desks.all().iter();
+            let row = rows.find(|row| row.id == self.desk).expect("the Desk");
+            holds(row, self.pane).expect("the pane").1
+        }
+
+        /// The window's own write: the props it drew, one param moved, its numbers as a page prints them.
+        fn slide(&mut self, param: &str, to: i64) {
+            let mut props = self.props();
+            props["params"]["strike"]["default"] = serde_json::json!(5);
+            props["params"][param]["default"] = serde_json::json!(to);
+            let body = serde_json::json!({"pane": self.pane, "props": props});
+            let (status, answer) = self.post(PAGE, "set_props", &body);
+            assert_eq!(status, 200, "{answer}");
+        }
+    }
+
+    /// The answer's refusal: its status, its code and what is there now.
+    fn told(answer: &(u16, serde_json::Value)) -> (u16, &str, &serde_json::Value) {
+        let (status, body) = answer;
+        (*status, body["error"].as_str().unwrap_or(""), &body["now"])
+    }
+
+    /// An agent's edit leaves what the trader moved elsewhere; over the moved
+    /// value it is refused once with that value, then taken. An answer and a
+    /// docked pane alike.
+    #[test]
+    fn set_props_keeps_what_the_trader_moved_and_tells_the_agent_once() {
+        use serde_json::json;
+        for provisional in [true, false] {
+            let mut view = ViewPane::added(provisional);
+            view.slide("days", 45);
+            let (status, answer) = view.edit(
+                json!([{"op": "replace", "path": "/root/children/2/label", "value": "Spot"}]),
+            );
+            assert_eq!(status, 200, "{answer}");
+            let mut both = view.props();
+            assert_eq!(both["root"]["children"][2]["label"], "Spot");
+            assert_eq!(both["params"]["days"]["default"], 45);
+
+            let days = json!([{"op": "replace", "path": "/params/days/default", "value": 60}]);
+            let refused = view.edit(days.clone());
+            assert_eq!(
+                told(&refused),
+                (409, "changed", &json!({"/params/days/default": 45})),
+                "the edit before it wrote elsewhere, so it told nothing of the slider"
+            );
+            assert_eq!(view.props(), both, "refused, nothing changes");
+            let (status, answer) = view.edit(days);
+            assert_eq!(status, 200, "{answer}");
+            both["params"]["days"]["default"] = json!(60);
+            assert_eq!(view.props(), both);
+        }
+    }
+
+    /// A number the window posts back as a page prints it, `5` for `5.0`, is no
+    /// move of the trader's.
+    #[test]
+    fn set_props_refuses_no_path_the_trader_left_alone() {
+        let mut view = ViewPane::added(true);
+        view.slide("days", 45);
+        let (status, answer) = view.edit(
+            serde_json::json!([{"op": "replace", "path": "/params/strike/default", "value": 7}]),
+        );
+        assert_eq!(status, 200, "{answer}");
+    }
+
+    /// The whole props from the agent would wipe the trader's move, so they are
+    /// refused once as an edit is; the window's are never.
+    #[test]
+    fn set_props_whole_from_the_agent_is_held_to_the_same_rule() {
+        use serde_json::json;
+        let mut view = ViewPane::added(true);
+        let mut whole = view.props();
+        whole["title"] = json!("Mine");
+        view.slide("days", 45);
+        view.slide("days", 50);
+        let held = view.props();
+        let body = json!({"pane": view.pane, "props": whole});
+        let refused = view.post(AGENT, "set_props", &body);
+        assert_eq!(told(&refused), (409, "changed", &json!({"": held})));
+        let (status, answer) = view.post(AGENT, "set_props", &body);
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(view.props(), whole);
+        view.slide("days", 55);
+        assert_eq!(view.props()["title"], "Mine");
+    }
+
+    /// An insert or a remove moves the items after it, so a move of the
+    /// trader's anywhere in the list refuses it, with the list; both paths of a
+    /// `move` are held.
+    #[test]
+    fn set_props_holds_an_insert_to_its_list_and_a_move_to_both_its_paths() {
+        use serde_json::json;
+        let part = json!({"type": "slider", "param": "days", "label": "Again"});
+        for edit in [
+            json!({"op": "add", "path": "/root/children/0", "value": part}),
+            json!({"op": "add", "path": "/root/children/-", "value": part}),
+            json!({"op": "remove", "path": "/root/children/0"}),
+            json!({"op": "move", "from": "/root/children/0", "path": "/root/children/1"}),
+            json!({"op": "copy", "from": "/title", "path": "/root/children/2/label"}),
+        ] {
+            let mut view = ViewPane::added(true);
+            let mut props = view.props();
+            props["root"]["children"][2]["label"] = json!("By hand");
+            let body = json!({"pane": view.pane, "props": props});
+            assert_eq!(view.post(PAGE, "set_props", &body).0, 200);
+            let now = if edit["op"] == "copy" {
+                json!({"/root/children/2/label": "By hand"})
+            } else {
+                json!({"/root/children": props["root"]["children"]})
+            };
+            let refused = view.edit(json!([edit]));
+            assert_eq!(told(&refused), (409, "changed", &now), "{edit}");
+            let (status, answer) = view.edit(json!([edit]));
+            assert_eq!(status, 200, "{edit}: {answer}");
+        }
+    }
+
+    /// One wrong edit takes none of the list: a path that is not there is named
+    /// by its first missing part with the names beside it, a range narrowed past
+    /// its value by its param, a failed `test` by its path on any token.
+    #[test]
+    fn set_props_takes_every_edit_or_none() {
+        use serde_json::json;
+        let mut view = ViewPane::added(true);
+        let before = view.props();
+        let title = json!({"op": "replace", "path": "/title", "value": "Half"});
+        for (edit, words) in [
+            (
+                json!({"op": "replace", "path": "/params/day/default", "value": 1}),
+                "no day in /params: it has days, strike",
+            ),
+            (
+                json!({"op": "remove", "path": "/root/children/3/label"}),
+                "no 3 in /root/children: a list of 3, counted from 0",
+            ),
+            (
+                json!({"op": "move", "from": "/titel", "path": "/title"}),
+                "no titel in the props: it has params, root, title",
+            ),
+            (
+                json!({"op": "replace", "path": "/params/days/max", "value": 20}),
+                "params.days: 30 is outside min and max",
+            ),
+        ] {
+            let (status, body) = view.edit(json!([title, edit]));
+            assert_eq!(
+                (status, body["error"].as_str(), body["reason"].as_str()),
+                (400, Some("bad_props"), Some(words)),
+                "{edit}"
+            );
+            assert_eq!(view.props(), before, "{edit}");
+        }
+        let test = json!([title, {"op": "test", "path": "/params/days/default", "value": 31}]);
+        let failed = view.edit(test.clone());
+        assert_eq!(
+            told(&failed),
+            (409, "changed", &json!({"/params/days/default": 30}))
+        );
+        let body = json!({"pane": view.pane, "edits": test});
+        assert_eq!(view.post(PAGE, "set_props", &body).0, 409);
+        assert_eq!(view.props(), before);
+    }
+
+    /// A body names the whole or the edits, never both or neither; `null` is
+    /// the whole of a pane not yet configured.
+    #[test]
+    fn set_props_takes_props_or_edits() {
+        use serde_json::json;
+        let mut view = ViewPane::added(true);
+        for body in [
+            json!({"pane": view.pane}),
+            json!({"pane": view.pane, "props": null, "edits": []}),
+            json!({"pane": view.pane, "edits": [{"op": "set", "path": "/title", "value": "x"}]}),
+            json!({"pane": view.pane, "edits": [{"op": "replace", "path": "title", "value": "x"}]}),
+        ] {
+            let (status, answer) = view.post(AGENT, "set_props", &body);
+            assert_eq!(
+                (status, answer["error"].as_str()),
+                (400, Some("bad_ask")),
+                "{body}"
+            );
+        }
+        let body = json!({"pane": view.pane, "props": null});
+        assert_eq!(view.post(AGENT, "set_props", &body).0, 200);
+        assert_eq!(view.props(), serde_json::Value::Null);
+    }
+
+    /// What the agent knew of a pane goes with it, and with its kind.
+    #[test]
+    fn set_props_forgets_a_pane_that_closed_or_changed_kind() {
+        use serde_json::json;
+        for provisional in [true, false] {
+            let mut view = ViewPane::added(provisional);
+            assert_eq!(view.rig.app.agent_props.len(), 1);
+            let body = json!({"pane_id": view.pane});
+            let (status, answer) = view.post(PAGE, "close_pane", &body);
+            assert_eq!(status, 200, "{answer}");
+            assert!(view.rig.app.agent_props.is_empty());
+        }
+        let mut view = ViewPane::added(false);
+        let body = json!({"pane_id": view.pane, "kind": "calendar"});
+        let (status, answer) = view.post(AGENT, "set_kind", &body);
+        assert_eq!(status, 200, "{answer}");
+        let body = json!({"pane": view.pane, "props": {"view": "today"}});
+        let (status, answer) = view.post(AGENT, "set_props", &body);
+        assert_eq!(status, 200, "its own set_kind is no hand's: {answer}");
+        let desk = view.desk;
+        view.rig.app.delete_desk(desk).expect("deleted");
+        assert!(view.rig.app.agent_props.is_empty());
     }
 
     /// The panes' kinds and the tree, to compare a refused verb's before and after.
