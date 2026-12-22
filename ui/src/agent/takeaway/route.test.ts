@@ -33,13 +33,15 @@ test("overlap is the area two boxes share", () => {
   expect(overlap([0, 0, 20, 20], [10, 15, 30, 30])).toBe(50);
 });
 
-// The film's alert toast and the agent's proposal card as measured on site-trade-choice at 1440x900, and the canvas.
+// The film's alert toast and the agent's proposal card as measured on site-trade-choice at 1440x900, and the canvas;
+// a rejection over the ladder's Buy Mkt and Sell Mkt beside a chart, at 1600x1000.
 test.each([
-  ["covering the card, to the canvas's right edge", [206, 362, 380, 121], [12, 315, 720, 525], [6, 50, 1428, 844], 842],
-  ["clear of the card, where it stands", [526, 116, 380, 121], [12, 496, 420, 344], [6, 50, 688, 844], 0],
-  ["the right edge covering a right-docked card, to the left edge", [700, 362, 380, 121], [1000, 315, 420, 525], [6, 50, 1428, 844], -688],
-  ["4 px off the card is covering it", [436, 300, 380, 121], [12, 245, 420, 344], [6, 50, 1428, 844], 612],
-  ["where neither edge clears the card, where it stands", [160, 300, 380, 121], [12, 245, 420, 344], [6, 50, 688, 844], 0],
-] as [string, Box, Box, Box, number][])("the toast stack, %s", (_, stack, card, canvas, dx) => {
-  expect(stackBeside(stack, card, canvas)).toBe(dx);
+  ["covering the card, to the canvas's right edge", [206, 362, 380, 121], [[12, 315, 720, 525]], [6, 50, 1428, 844], 842],
+  ["covering a Buy button, off it and Sell, to the left edge", [734, 129, 378, 134], [[934, 202, 243, 30], [1306, 202, 244, 30]], [252, 50, 1318, 944], -476],
+  ["clear of the card, where it stands", [526, 116, 380, 121], [[12, 496, 420, 344]], [6, 50, 688, 844], 0],
+  ["the right edge covering a right-docked card, to the left edge", [700, 362, 380, 121], [[1000, 315, 420, 525]], [6, 50, 1428, 844], -688],
+  ["4 px off the card is covering it", [436, 300, 380, 121], [[12, 245, 420, 344]], [6, 50, 1428, 844], 612],
+  ["where neither edge clears the card, where it stands", [160, 300, 380, 121], [[12, 245, 420, 344]], [6, 50, 688, 844], 0],
+] as [string, Box, Box[], Box, number][])("the toast stack, %s", (_, stack, kept, canvas, dx) => {
+  expect(stackBeside(stack, kept, canvas)).toBe(dx);
 });

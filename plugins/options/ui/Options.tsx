@@ -1,9 +1,9 @@
 // The Option chain pane: Chain, Strategy builder, Strategy finder, Volatility and Volume are live; a reopen lands on the
-// mode last shown (the window's setting). The underlying, an item (`kind:text`), is the window's setting too: the chart's
-// symbol at the first open, then the last picked. Linked to a chart's group, the underlying is that chart's and a pick
+// mode last shown (the window's setting). The underlying, an item (`kind:text`), is the last picked, the window's setting too:
+// the chart's symbol until one is. Linked to a chart's group, the underlying is that chart's and a pick
 // moves it. The finder's Edit strategy stages the draft.
 import { Tabs } from "@base-ui/react/tabs";
-import { lazy, Suspense, useEffect, useMemo, useState, type ComponentType } from "react";
+import { lazy, Suspense, useMemo, useState, type ComponentType } from "react";
 import { keep, setSymbol, setting, useNode, type PaneProps } from "@taji/plugin";
 import { send } from "@taji/plugin/window";
 import { useCompact } from "@taji/kit/shell/compact";
@@ -56,12 +56,9 @@ function Late({ mode, ...props }: { mode: keyof typeof LATE } & ModeProps) {
 export default function Options({ chart, linked }: PaneProps) {
   const seen = useNode<{ symbol: string | null; instrument?: { underlying?: string } | null }>(chart ? `${chart}/view` : null).data;
   const [own, setUnderlying] = useState<string | null>(() => setting<string | null>(UNDERLYING_KEY, null));
+  // An option's chart shows its underlying (no index → optionable underlying mapping is known to Taji).
   const charted = seen?.instrument?.underlying ?? seen?.symbol ?? null;
-  const underlying = linked ? charted : own;
-  // The first open takes the chart's item, an option's underlying (no index → optionable underlying mapping is known to Taji).
-  useEffect(() => {
-    if (!linked && own === null && charted) pick(charted);
-  }, [linked, own, charted]);
+  const underlying = linked ? charted : (own ?? charted);
   const pick = (item: string) => {
     if (linked) return void (chart && send(setSymbol(chart, item)));
     setUnderlying(item);

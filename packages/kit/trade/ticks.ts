@@ -9,7 +9,6 @@ export function decimalsOf(tick: number): number {
 const WORD: Record<string, string> = {
   limit: "LIMIT",
   stop: "STOP",
-  stop_limit: "STOP LIMIT",
   market: "MARKET",
   trailing_stop: "TRAILING STOP",
   moo: "MARKET ON OPEN",
@@ -18,7 +17,8 @@ const WORD: Record<string, string> = {
   loc: "LIMIT ON CLOSE",
 };
 
-/** The place button's second line: `1 AAPL @ 340.56 LIMIT`, `0.01 BTCUSD MARKET`. */
-export function placeLine(qty: string, symbol: string, price: string | null, type: string): string {
+/** The place button's second line: `1 AAPL @ 340.56 LIMIT`, `0.01 BTCUSD MARKET`, a stop limit's both prices. */
+export function placeLine(qty: string, symbol: string, price: string | null, type: string, limit: string | null = null): string {
+  if (type === "stop_limit") return `${qty} ${symbol} STOP ${price} LIMIT ${limit ?? price}`;
   return `${qty} ${symbol}${price === null ? "" : ` @ ${price}`} ${WORD[type] ?? type.toUpperCase()}`;
 }

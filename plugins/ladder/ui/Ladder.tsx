@@ -19,7 +19,7 @@ import { refusalLine, said as sentence } from "@taji/kit/trade/refusal";
 import { quoteAt, quoteOff } from "@taji/kit/trade/rules";
 import { TIF_WORD } from "@taji/kit/trade/words";
 import { askedOver, confirmOf, domActs, postEach, type Asked, type Heard } from "./acts";
-import { bookFeed, domTick, edge, keptPer, ladder, perOf, qtyOf, rowOf, served, snap, zoomed, ZOOM } from "./rows";
+import { bookFeed, domTick, edge, keptPer, ladder, perOf, qtyOf, rowOf, served, sizeText, snap, zoomed, ZOOM } from "./rows";
 import { MarkChip } from "@taji/kit/book/mark";
 import { OrderTo } from "@taji/kit/book/AccountFace";
 import "./ladder.css";
@@ -38,6 +38,8 @@ const ROW = 24;
 const TOUCH_ROW = 52;
 /** How long a place's refusal is listened for: the kernel's cancel wait (8 s) and place wait (32 s), and slack. */
 const REFUSAL_MS = 45_000;
+/** A book with no new depth or trade row for this long says so, as long as the kernel's own `stale` (`hub/stream/held.rs` `STALE_NS`). */
+const QUIET_MS = 5_000;
 const STALE_TIP = "The book is stale";
 const STALE_UNSENT = "The book is stale; nothing sent";
 const KIND_WORD: Record<Kind, string> = { limit: "Limit", stop: "Stop", stoplimit: "Stop limit" };
@@ -95,9 +97,23 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [book.feed]);
+  const prints = useTicks("trades", streamed);
+  // The kernel judges a feed by when its provider last heard anything, so one whose rows stop reads live: the age of the
+  // last row here says so.
+  const [quiet, setQuiet] = useState<number | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a print is a row heard too
+  useEffect(() => {
+    setQuiet(null);
+    if (depth.rows.length === 0) return;
+    const heard = Date.now();
+    const timer = setInterval(() => {
+      const age = Date.now() - heard;
+      if (age >= QUIET_MS) setQuiet(Math.round(age / 1000));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [depth.rows, prints.rows]);
   /** The ticks a drawn row holds: the zoom the rows were served at. */
   const grid = keeping ? shown : per;
-  const prints = useTicks("trades", streamed);
   const quote = useQuote(item ?? "", streamed !== null);
   const day = useDayQuote(streamed);
   const zone = useDisplayTz();
@@ -463,7 +479,12 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
           Sell Mkt
         </button>
       </div>
-      {book.feed !== null && (
+      {quiet !== null && !frozen && (
+        <p className="dm-said" data-eid="ladder.quiet" data-feed="quiet">
+          No book update for {quiet} s
+        </p>
+      )}
+      {book.feed !== null && (quiet === null || frozen) && (
         <p className="dm-said" data-eid={frozen ? "ladder.stale" : "ladder.behind"} data-feed={book.feed}>
           {book.feed === "behind"
             ? "The feed is behind"
@@ -679,7 +700,7 @@ const Rung = memo(function Rung({
         onClick={(event) => hands.current.limitAt(side, px, event.metaKey)}
       >
         {n !== undefined && <i className="dm-bar" />}
-        {n !== undefined && <span className="dm-size">{size(n)}</span>}
+        {n !== undefined && <span className="dm-size">{sizeText(n)}</span>}
       </button>
     );
   };

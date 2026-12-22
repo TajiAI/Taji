@@ -60,7 +60,7 @@ const q = (host: HTMLElement, eid: string) => host.querySelector<HTMLButtonEleme
 
 test("plain: paper's tag, the verb as title and primary, the sentence describing the region, Decline before it", async () => {
   const host = await draw();
-  const card = host.querySelector(".ask")!;
+  const card = host.querySelector(".ask-card")!;
   expect(card.getAttribute("data-level")).toBe("plain");
   expect(card.querySelector(".acct-stage")?.textContent).toBe("Paper");
   expect(document.getElementById(card.getAttribute("aria-labelledby")!)?.textContent).toBe("Place order");
@@ -76,7 +76,7 @@ test("plain: paper's tag, the verb as title and primary, the sentence describing
 
 test("live: the Live tag and the live level, one press approves", async () => {
   const host = await draw({}, { side: "live" });
-  expect(host.querySelector(".ask")!.getAttribute("data-level")).toBe("live");
+  expect(host.querySelector(".ask-card")!.getAttribute("data-level")).toBe("live");
   expect(host.querySelector(".acct-stage.live")?.textContent).toBe("Live");
   expect(host.querySelector('[data-eid="approvals.live"]')).toBeNull();
   await press(q(host, "approvals.approve")!);
@@ -85,13 +85,13 @@ test("live: the Live tag and the live level, one press approves", async () => {
 
 test("sim: the Sim tag at the plain level", async () => {
   const host = await draw({}, { side: "sim" });
-  expect(host.querySelector(".ask")!.getAttribute("data-level")).toBe("plain");
+  expect(host.querySelector(".ask-card")!.getAttribute("data-level")).toBe("plain");
   expect(host.querySelector(".acct-stage")?.textContent).toBe("Sim");
 });
 
 test("standing: the first press asks again, Back restores, the second press approves once", async () => {
   const host = await draw({}, { side: "live", standing: true, verb: "Arm strategy", sentence: "Arm orb on a live account · up to $5,000.00 at a time" });
-  expect(host.querySelector(".ask")!.getAttribute("data-level")).toBe("standing");
+  expect(host.querySelector(".ask-card")!.getAttribute("data-level")).toBe("standing");
   expect(host.querySelector('[data-eid="approvals.live"]')?.textContent).toBe("LIVE");
   expect(host.querySelector(".acct-stage")).toBeNull();
   expect(q(host, "approvals.approve")!.getAttribute("data-variant")).toBe("prominent");

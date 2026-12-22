@@ -48,9 +48,19 @@ async function shown(linked: boolean, view: object) {
   return { host, client, draw };
 }
 
-test("unlinked, the underlying is the last picked, and the chart's symbol only the first open's", async () => {
+test("unlinked, the underlying is the last picked, whatever the chart shows", async () => {
   keep(UNDERLYING_KEY, "equity:AAPL");
   const { host } = await shown(false, { symbol: "equity:MSFT" });
+  expect(under(host)).toBe("AAPL");
+});
+
+test("unlinked with none picked, the underlying is the chart's on every change, and none is kept as picked", async () => {
+  keep(UNDERLYING_KEY, null);
+  const { host, client } = await shown(false, { symbol: "equity:SPY" });
+  expect(under(host)).toBe("SPY");
+  expect(setting<string | null>(UNDERLYING_KEY, null)).toBeNull();
+  await act(async () => client.setQueryData(["read", `${CHART}/view`], { symbol: "equity:AAPL" }));
+  await until(() => under(host) !== "SPY");
   expect(under(host)).toBe("AAPL");
 });
 

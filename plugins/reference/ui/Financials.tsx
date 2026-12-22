@@ -7,7 +7,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type R
 import { named } from "@taji/kit/link/forms";
 import { rowsOf, type Filing } from "@taji/kit/filings/rows";
 import { Overlay, Viewer } from "./filings/Viewer";
-import { symbolsWord, textOf } from "@taji/kit/state/item";
+import { classOf, symbolsWord, textOf } from "@taji/kit/state/item";
 import { Unserved, useOverlay, useProduct, useRows, type DetailsRow, type PaneProps } from "@taji/plugin";
 import { openPane } from "@taji/plugin/window";
 import Flip from "@taji/kit/ui/Flip";
@@ -430,7 +430,7 @@ export function FinancialsPane({ chart }: PaneProps) {
       <div className="fn-page gpage" data-eid="financials.page" role="region" aria-label="Financials">
         <PageHead name="Financials" word="Stocks only" />
         <div className="fn-body">
-          <Unserved label="Financials" product="fundamentals" kind="income" eid="financials.unserved" />
+          <Unserved label="Financials" product="fundamentals" cls={chartItem ? classOf(chartItem) : undefined} kind="income" eid="financials.unserved" />
         </div>
       </div>
     );

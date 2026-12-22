@@ -18,14 +18,22 @@
 .prompt:not([data-hide]){min-height:calc(var(--prompt-h) + var(--frame-gap))}
 /* Hidden, the agent's orb (Orb.tsx `LiveOrb`, 40px) stands in, in its row's middle in a soft cyan glow, or at its right
    quarter beside a hidden dock's handle: at 55% until the pointer or focus is on it; it fades as the composer comes.
-   Its middle is that of the free space in the bottom bar of the bottom pane under the canvas's middle (Canvas.tsx
-   `data-foot`), so no bar button or a two-up desk's corner is under it; else that pane's middle; with no such pane, the canvas's. */
+   Its middle is that of the free space in the bottom bar of a bottom chart (Canvas.tsx `data-foot`); with none there, that
+   of the bottom pane under the canvas's middle, which ends above the orb's row, so no control is under it; with no such pane, the canvas's. */
 .prompt-orb{position:absolute;bottom:var(--frame-gap);left:50%;translate:-50% 0;display:grid;padding:0;border:0;border-radius:50%;background:none;
   pointer-events:auto;cursor:pointer;opacity:.55;transition:opacity var(--dur-drawer) ease-out;
   box-shadow:var(--orb-glow);--orb-ground:var(--composer)}
 .prompt-orb[data-aside]{left:75%}
 .pane[data-foot]{anchor-name:--foot-pane}
-.pane[data-foot] .fr-bottom>.tb-sp{anchor-name:--foot-gap}
+/* The bar folds its ranges into their menu (BottomBar.tsx) before the orb's space gives out. */
+.pane[data-foot] .fr-bottom>.tb-sp{anchor-name:--foot-gap;min-width:56px}
+.pane[data-foot]>.pane-body{border-bottom:var(--prompt-orb-row) solid transparent}
+/* A chart too narrow for the folded bar and the orb ends above the orb's row, as any other pane. */
+@container pane (width < 380px){
+  .pane[data-foot] .fr-bottom{bottom:var(--prompt-orb-row)}
+  .pane[data-foot] .fr-bottom>.tb-sp{min-width:0}
+  .pane[data-foot][data-kind="chart"]>.chart{bottom:calc(var(--frame-bottom) + 1px + var(--prompt-orb-row))}
+}
 @supports (anchor-name:--x){
   .prompt-orb:not([data-aside]){position:fixed;position-anchor:--foot-pane;
     left:anchor(--foot-gap center,anchor(center,anchor(--chart-card center)));bottom:calc(anchor(bottom,anchor(--chart-card bottom)) + var(--frame-gap))}

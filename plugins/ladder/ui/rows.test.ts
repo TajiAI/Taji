@@ -1,8 +1,12 @@
 import { expect, test } from "bun:test";
 import { EQUITY } from "@taji/kit/chart/instrument";
 import type { Order } from "@taji/kit/book/trades";
-import { bookFeed, domTick, edge, keptPer, ladder, perOf, qtyOf, rowOf, served, startQty, zoomed, ZOOM } from "./rows";
+import { bookFeed, domTick, edge, keptPer, ladder, perOf, qtyOf, rowOf, served, sizeText, startQty, zoomed, ZOOM } from "./rows";
 import { move } from "@taji/kit/book/trades";
+
+test("a size reads short enough for its column: thousands as K, under one to four decimals", () => {
+  expect([2200, 12.345, 0.002251, 0.00009676, 0].map(sizeText)).toEqual(["2.2K", "12.35", "0.0023", "<0.0001", "0"]);
+});
 
 /** One row of a folded `get/depth` book as the window decodes it: decimals as text. */
 const row = (side: string, price: string | null, size: string | null) => ({ symbol: "NQZ6", side, level: 0, price, size, step: "0.05" });

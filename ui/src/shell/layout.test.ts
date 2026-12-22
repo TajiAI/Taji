@@ -12,6 +12,7 @@ import {
   focusPane,
   focusedChartOf,
   focusedPaneOf,
+  footPane,
   followedChartOf,
   groupChartOf,
   neighbour,
@@ -357,4 +358,13 @@ test("shownKind mirrors Canvas: popup or active tab when not maximized on anothe
   // Popup is shown even while tree is maximized on another pane.
   const pop = layout(stack([1]), 1, [{ paneId: 1, kind: "chart" }, { paneId: 4, kind: "ticket" }], 4);
   expect(shownKind(pop, "ticket", true)).toBe(true);
+});
+
+test("the orb's foot is a bottom chart's, whose bar has room, else the bottom pane's under it", () => {
+  const tile = (paneId: number, chart: boolean, x: number, w: number, y = 0, h = 24) => ({ paneId, chart, rect: { x, y, w, h } });
+  expect(footPane([tile(1, true, 0, 12), tile(2, false, 12, 12)], false)).toBe(1);
+  expect(footPane([tile(1, true, 0, 6), tile(2, false, 6, 12), tile(3, true, 18, 6), tile(4, true, 6, 12, 0, 12)], false)).toBe(1);
+  expect(footPane([tile(1, true, 0, 12, 0, 12), tile(2, false, 0, 12, 12, 12), tile(3, false, 12, 12)], false)).toBe(3);
+  expect(footPane([tile(1, true, 0, 12), tile(2, false, 12, 12)], true)).toBe(2);
+  expect(footPane([], false)).toBeNull();
 });

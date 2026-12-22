@@ -60,7 +60,6 @@ export default function Notes({ deskId }: DockProps) {
     return (
       <div className="center" data-eid="notes">
         <span className="t-state">No notes yet</span>
-        <span className="code ink2">notes/add</span>
       </div>
     );
   }

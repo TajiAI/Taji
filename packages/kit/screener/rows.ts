@@ -21,6 +21,9 @@ const num = (...vs: unknown[]): number | null => {
 /** The fields a `get/screener` row serves, each with its column. */
 export const COLUMNS: Record<string, string> = { price: "last", chg: "change_pct", vol: "volume" };
 
+/** Whether the kernel sorts by `field`: the symbol, or a figure its rows serve. */
+export const sorts = (field: string): boolean => field === "symbol" || Object.hasOwn(COLUMNS, field);
+
 /** One `get/screener` row (`rank, symbol, item, name, last, change, change_pct, volume`, the provider's top movers; decimals as text); null without a symbol or item. */
 export function rowOf(raw: Raw): Row | null {
   const symbol = typeof raw.symbol === "string" && raw.symbol ? raw.symbol : null;
