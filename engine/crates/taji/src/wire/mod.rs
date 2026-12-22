@@ -5287,9 +5287,11 @@ fn wakes_agent(
     let Some(id) = body["id"].as_str() else {
         return false;
     };
+    // The edit reads both as UUIDs, the read by their text.
+    let plain = |id: &str| Uuid::parse_str(id).map_or_else(|_| id.to_string(), |id| id.to_string());
     let stored = answer(in_process(
         "GET",
-        format!("/read/desk/{desk}/watches/{id}"),
+        format!("/read/desk/{}/watches/{}", plain(desk), plain(id)),
         Vec::new(),
         Scope::Local,
     ))
@@ -5442,6 +5444,12 @@ fn not_by_hand(why: &str) -> Reply {
     )
 }
 
+/// Whether two ids are one: the same text, or one UUID however each is spelled.
+pub(crate) fn same_id(one: &Value, other: &Value) -> bool {
+    let uuid = |id: &Value| Uuid::parse_str(id.as_str()?).ok();
+    one == other || uuid(one).is_some_and(|id| uuid(other) == Some(id))
+}
+
 /// The agent's held act parked ([`approvals::Approvals::park`]), unless no
 /// approval could make it succeed. An order door's `place` is previewed
 /// first: its refusal is the answer and nothing parks, and the body's
@@ -5449,7 +5457,8 @@ fn not_by_hand(why: &str) -> Reply {
 /// does not parse is that 400, and an order or plan it names that is not
 /// there ([`resolved`]) its 404. A `plans/arm` parks only over a plan (404 `no_plan`)
 /// whose `rev` its `plan_rev` names (409 `rev`), so an edit before the
-/// approval is 409 `rev`. A
+/// approval is 409 `rev`, and a `draft/place` only where [`draft_now`] finds
+/// its draft. A
 /// `positions/<symbol>/{close,reverse}` names the net it reads then as
 /// `expect` when it names none, so a position that changed before the
 /// approval is 409 `moved`. A withdrawal's summary names what it withdraws.
@@ -5495,6 +5504,11 @@ fn park(
     }
     if let Some(node) = target.strip_suffix("/plans/arm")
         && let Err(refused) = plan_now(node, &request.body, answer)
+    {
+        return refused;
+    }
+    if let ["trading", acct, "draft", "place"] = target.split('/').collect::<Vec<_>>()[..]
+        && let Err(refused) = draft_now(acct, &request.body, answer)
     {
         return refused;
     }
@@ -5707,7 +5721,7 @@ fn staged_kind(
     ))
     .settled();
     let ticket: Value = serde_json::from_slice(&ticket.body).ok()?;
-    if ticket["rev"] != body["rev"] {
+    if !same_id(&ticket["rev"], &body["rev"]) {
         return None;
     }
     let draft = answer(in_process(
@@ -5820,12 +5834,9 @@ fn resolved(
         ["trading", acct, "orders", id, _] => {
             let node = format!("trading/{acct}/orders/{id}");
             let leg = || {
-                let id = Uuid::parse_str(id).ok()?;
                 let plans = read(&format!("trading/{acct}/plans"))?;
                 let legs = (plans.as_array()?.iter()).filter_map(|plan| plan["legs"].as_array());
-                Some(legs.flatten().any(|leg| {
-                    leg["id"].as_str().and_then(|l| Uuid::parse_str(l).ok()) == Some(id)
-                }))
+                Some(legs.flatten().any(|leg| same_id(&leg["id"], &json!(id))))
             };
             if read(&node).is_some() || leg() == Some(true) {
                 Ok(())
@@ -5857,6 +5868,37 @@ fn plan_now(
         ));
     }
     Ok(())
+}
+
+/// Whether the send would take the `draft/place` `body` on `acct` now, refused
+/// as it refuses: `live: true` on an account that is not, then a `rev` that is
+/// not the staged draft's.
+/// An `intent_id` an order already has is a repeat, which reads no draft.
+fn draft_now(
+    acct: &str,
+    body: &[u8],
+    answer: &Arc<dyn Fn(Request) -> Reply + Send + Sync>,
+) -> Result<(), Reply> {
+    let DraftPlacing {
+        rev,
+        assent,
+        intent_id,
+        ..
+    } = answers::ask(body)?;
+    if assent.live() {
+        let on_live = account_row(acct, answer).is_some_and(|row| row["live"] == true);
+        taji_trading::live_intent(acct, on_live, true).map_err(not_meant)?;
+    }
+    let read = |path: &str| account_read(acct, path, answer);
+    if intent_id.is_some_and(|id| !read(&format!("orders/{id}")).is_null()) {
+        return Ok(());
+    }
+    let staged = read("draft");
+    if staged.is_null() {
+        return Err(nothing_staged());
+    }
+    let staged = staged["rev"].as_str().and_then(|rev| rev.parse().ok());
+    named(rev, staged, PLACE_NAMES_REV)
 }
 
 /// The `rev` of the plan on `symbol` under `node` (`trading/<acct>`), read
@@ -5951,7 +5993,7 @@ fn withdrawn(
             let plans = read("plans");
             let leg = (plans.as_array().into_iter().flatten()).find_map(|plan| {
                 let legs = plan["legs"].as_array()?;
-                let leg = legs.iter().find(|leg| leg["id"] == *id)?;
+                let leg = legs.iter().find(|leg| same_id(&leg["id"], &json!(id)))?;
                 Some((plan, leg["tranche"].clone()))
             });
             match leg {
@@ -9420,12 +9462,9 @@ fn staged_to_place(
     keyed: bool,
 ) -> Result<Draft, Reply> {
     let Some(draft) = model.draft() else {
-        return Err(Reply::refusal(
-            Code::NothingStaged,
-            "no draft is staged to place",
-        ));
+        return Err(nothing_staged());
     };
-    named(rev, Some(&draft), "draft/place names the draft's rev")?;
+    named(rev, Some(draft.rev), PLACE_NAMES_REV)?;
     tradable(&draft.order(model.account()).kind)?;
     if let Some(detail) = draft
         .replaces
@@ -10494,7 +10533,7 @@ fn plan_verb(
                     let staged = model.draft();
                     named(
                         arming.rev,
-                        staged.as_ref(),
+                        staged.as_ref().map(|draft| draft.rev),
                         "arming a staged entry names the draft's rev",
                     )?;
                     staged
@@ -12149,14 +12188,21 @@ pub struct OneClick {
     pub one_click: Option<bool>,
 }
 
-/// The body's `rev` names `staged`, the draft the sender was shown: 400
+/// The body's `rev` is `staged`, that of the draft the sender was shown: 400
 /// `bad_ask` `words` with none, 409 `stale_draft` once another was staged.
-fn named(rev: Option<Uuid>, staged: Option<&Draft>, words: &str) -> Result<(), Reply> {
+fn named(rev: Option<Uuid>, staged: Option<Uuid>, words: &str) -> Result<(), Reply> {
     let rev = rev.ok_or_else(|| bad_ask(words))?;
-    if staged.is_none_or(|staged| staged.rev != rev) {
+    if staged != Some(rev) {
         return Err(stale_draft());
     }
     Ok(())
+}
+
+/// What a `draft/place` naming no `rev` is told.
+const PLACE_NAMES_REV: &str = "draft/place names the draft's rev";
+
+fn nothing_staged() -> Reply {
+    Reply::refusal(Code::NothingStaged, "no draft is staged to place")
 }
 
 fn stale_draft() -> Reply {
@@ -12170,9 +12216,12 @@ fn stale_draft() -> Reply {
 /// whatever this says — and this renders the SAME function before the spawn,
 /// so a client hears 409 rather than a `failed` frame a turn later.
 fn live_ok(model: &TradingModel, live: bool) -> Result<(), Reply> {
-    model
-        .live_intent(live)
-        .map_err(|refusal| Reply::refusal(refusal.word.into(), refusal.detail))
+    model.live_intent(live).map_err(not_meant)
+}
+
+/// The live-intent rule's refusal as the wire answers it.
+fn not_meant(refusal: taji_trading::LiveIntent) -> Reply {
+    Reply::refusal(refusal.word.into(), refusal.detail)
 }
 
 /// A working order re-priced: its entry, or with `leg` that exit of `tranche`.

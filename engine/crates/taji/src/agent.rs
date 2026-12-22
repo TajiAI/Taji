@@ -5014,7 +5014,7 @@ fn drafted(
     if body["rev"].is_null() {
         return Err("draft/place names the draft's rev".into());
     }
-    if ticket["rev"] != body["rev"] {
+    if !crate::wire::same_id(&ticket["rev"], &body["rev"]) {
         return Err("the draft changed since it was read; nothing placed".into());
     }
     let kind: OrderKind =
@@ -8204,6 +8204,47 @@ cat >> '{log}'"#,
                 "exits": [{ "qty": "10", "take": "180", "stop": "195", "limit": null }],
                 "tif": "gtc" }))
         );
+    }
+
+    /// The place reads its `rev` as a UUID, so the card does too.
+    #[test]
+    fn a_draft_place_names_its_draft_in_every_spelling_of_its_rev() {
+        let rev = "0199c3f0-0000-7000-8000-0000000000ab";
+        let ticket = json!({ "staged": true, "rev": rev, "kind": { "Order": {
+            "instrument": { "Equity": { "symbol": "AAPL" } }, "side": "Buy", "qty": "1",
+            "entry": { "Limit": "189" }, "exits": [], "tif": "Day" } } });
+        let kernel = kernel_of(vec![
+            ("GET", "/read/trading/taji_sim/ticket", 200, ticket),
+            (
+                "GET",
+                "/read/trading/taji_sim/draft",
+                200,
+                json!({ "rev": rev, "replaces": null }),
+            ),
+            (ACCOUNTS.0, ACCOUNTS.1, 200, accounts()),
+        ]);
+        for spelled in [rev.to_string(), rev.to_uppercase(), rev.replace('-', "")] {
+            let order = card_order(
+                "verb/trading/taji_sim/draft/place",
+                json!({ "rev": spelled }),
+                &kernel,
+            );
+            assert_eq!(
+                (&order["said"], &order["legs"]),
+                (
+                    &Value::Null,
+                    &json!([leg(
+                        "buy",
+                        "1",
+                        "AAPL",
+                        json!("limit"),
+                        json!("189"),
+                        Value::Null
+                    )])
+                ),
+                "{spelled}"
+            );
+        }
     }
 
     #[test]

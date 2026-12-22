@@ -10138,6 +10138,88 @@ async fn a_sim_future_limit_fills_off_the_live_feed() {
     assert_eq!(status().await.state, "filled");
 }
 
+/// The simulator's quote for a coin is asked of the crypto book, so a market
+/// order on one waits for that quote and fills on its side of it.
+#[tokio::test]
+async fn a_sim_crypto_market_fills_off_the_coins_own_quote() {
+    use taji_brokerage::EquitySession;
+    use taji_brokerage::intent::{
+        Exec, Instrument, OrderIntent, OrderKind, OrderSource, Side, Tif,
+    };
+    use taji_brokerage::traits::ExecutionOps;
+
+    const COIN: &str = "ETH/USD";
+    let (hub, slot) = hub_serving_ticks(taji_alpaca::provider());
+    let marks = Arc::new(HubMarks::new(hub));
+    let mut wakes = marks.wakes();
+    let open: jiff::Timestamp = "2026-07-06T14:30:00Z".parse().unwrap();
+    let clock = Arc::new(stadium::clock::VirtualClock::new(open));
+    let sim = stadium::sim::SimBroker::with_marks(
+        stadium::clock::Clock::Virtual(clock.clone()),
+        marks.clone(),
+    );
+    let market = OrderIntent {
+        hedge_ref: None,
+        intent_id: taji_types::ids::mint("intent"),
+        account: "taji_sim".into(),
+        source: OrderSource::Human,
+        ref_price: Decimal::new(3000, 0),
+        ref_price_asof: open,
+        kind: OrderKind::Order {
+            instrument: Instrument::of_symbol(COIN).expect("a pair"),
+            side: Side::Buy,
+            qty: Decimal::ONE,
+            entry: Some(Exec::Market),
+            exits: vec![],
+            tif: Tif::Gtc,
+            session: EquitySession::Regular,
+            notional: None,
+            effect: None,
+            constraints: None,
+            chase: None,
+        },
+    };
+    let placed = sim.place_order("tok", &market).await.expect("placed");
+    sim.order_status("tok", &placed.order_id)
+        .await
+        .expect("status");
+    assert!(
+        lock(&marks.held)
+            .get(COIN)
+            .is_some_and(|held| held.pump.is_some()),
+        "the coin's own quote stream is held"
+    );
+    let tx = opened(&slot).await;
+    let at = open + jiff::SignedDuration::from_secs(1);
+    tx.send(TickEvent::Quote(taji_brokerage::QuoteTick {
+        volume: None,
+        symbol: COIN.into(),
+        class: InstrumentClass::Crypto,
+        provider: taji_alpaca::provider(),
+        bid_price: Some(Decimal::new(2900, 0)),
+        ask_price: Some(Decimal::new(3100, 0)),
+        bid_size: None,
+        ask_size: None,
+        ts_event: Some(i64::try_from(at.as_nanosecond()).unwrap()),
+        ts_init: 0,
+        delayed: Some(false),
+        halted: None,
+        session: None,
+    }))
+    .expect("the upstream holds");
+    tokio::time::timeout(fake::HANG, wakes.recv())
+        .await
+        .expect("the quote woke the marks")
+        .expect("a wake");
+    clock.set(at);
+    let snap = sim
+        .order_status("tok", &placed.order_id)
+        .await
+        .expect("status");
+    assert_eq!(snap.state, "filled", "{snap:?}");
+    assert_eq!(snap.legs[0].executions[0].price, Decimal::new(3100, 0));
+}
+
 /// An equity's resting limit on the sim fills off the hub's live quote with
 /// no bar stored or streamed: `watch` opens the quote upstream at placement,
 /// each quote wakes the marks, an ask over the limit rests it, and the next

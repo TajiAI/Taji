@@ -5018,7 +5018,7 @@ impl stadium::sim::Marks for HubMarks {
     }
 
     fn quote(&self, symbol: &str) -> Option<stadium::sim::Quote> {
-        self.hold_quote(InstrumentClass::Equity, symbol)
+        self.hold_quote(InstrumentClass::of_symbol(symbol), symbol)
     }
 
     /// The newer of the 1m upstream's print and the quote stream's.
