@@ -17,7 +17,7 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
   return new Response(JSON.stringify(answer.body), { status: answer.status });
 }) as unknown as typeof fetch;
 let more = 0;
-mock.module("./Apps", () => ({ openApps: () => void more++ }));
+mock.module("./apps/store", () => ({ openApps: () => void more++ }));
 
 const stack = (id: number) => ({ stack: { panes: [id], active: id } });
 const READS: Record<string, unknown> = {

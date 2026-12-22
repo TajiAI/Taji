@@ -229,7 +229,7 @@ const installedRow = (offer: Offer, enabled: boolean): PluginRow & Tree => ({
 /** The build's plugins, then Brief on and Echo off. */
 export const PLUGIN_ROWS = [...pluginRows.filter((row) => row.source === "build"), installedRow(BRIEF, true), installedRow(ECHO, false)];
 
-/** The Plugins dialog's rows: the build's, the four shipped beside it, Brief installed with a pane, and Hello from a development directory. */
+/** The Plugins sheet's rows: the build's, the four shipped beside it, Brief installed with a pane, and Hello from a development directory. */
 const UI = (id: string, name: string, panes: { kind: string; label: string }[]) => ({ frame: `/plugin/${id}/frame`, name, panes: panes.map((pane) => ({ ...pane, icon: null })), items: [], reads: [] });
 /** A plugin shipped beside the build (`TAJI_BUNDLED`): a `build` row with the manifest's `layers` named, or its pane, and its `[card]`. */
 const shipped = (id: string, layers: string[], ui: ReturnType<typeof UI> | null = null) => ({
@@ -250,6 +250,18 @@ export const APPS_ROWS = [
 export const APPS_STATES = [
   ...APPS_ROWS.map((row) => (row.id === "brief" && "ui" in row ? { ...row, live: true, ui: { ...row.ui, trades: true } } : row)),
   { ...installedRow(ECHO, false), ui: UI("echo", "Echo", [{ kind: "echo.said", label: "Echo" }]) },
+];
+/** `APPS_ROWS` with 60 plugins installed: one with a 40-character name, one with no line, every one with no mark and no picture. */
+export const APPS_MANY = [
+  ...APPS_ROWS,
+  ...Array.from({ length: 60 }, (_, i) => {
+    const name = i === 0 ? "Session volume and value area by quarter" : `Sample ${i + 1}`;
+    return {
+      ...installedRow({ ...BRIEF, id: `sample-${i + 1}`, name }, true),
+      ...(i === 1 ? {} : { card: { value: `Made-up plugin number ${i + 1} of sixty, its line longer than a tile is wide` } }),
+      ui: UI(`sample-${i + 1}`, name, [{ kind: `sample-${i + 1}.pane`, label: name }]),
+    };
+  }),
 ];
 /** Levels, a source the agent wrote, as `GET /read/plugins` lists it: on, its version `seated` reaching `hosts`, `added` by that seat. */
 export const writtenRow = (seated: number, hosts: string[], added: string[] = []) => ({

@@ -102,14 +102,15 @@ export function useChannels(): { rows: Shown[]; error: Error | null } | null {
   return { rows, error: read.error };
 }
 
-/** The channels' rows, Channels' card's (Cards.tsx); nothing where `useChannels` is null. */
-export default function Channels() {
+/** The channels' rows, Channels' card's (Cards.tsx), or those of `only` in its order (the Plugins sheet); nothing where `useChannels` is null. */
+export default function Channels({ only }: { only?: string[] }) {
   const list = useChannels();
   if (list === null) return null;
   if (list.error && list.rows.length === 0) return <p className="cx-refused">Taji could not read its channels: {list.error.message}</p>;
+  const rows = only ? only.flatMap((id) => list.rows.find((one) => one.row.id === id) ?? []) : list.rows;
   return (
     <RowList eid="chan.list">
-      {list.rows.map((shown) => {
+      {rows.map((shown) => {
         const { row, zone } = shown;
         const linked = row.state === "linked";
         const owner = linked ? row.owner : null;

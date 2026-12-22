@@ -41,7 +41,8 @@ const { keep, setting } = await import("@taji/plugin");
 const { queryClient } = await import("@taji/plugin/window");
 const { setInstalled } = await import("@taji/plugin/host");
 const { default: LeftBar, useBar } = await import("./LeftBar");
-const { default: Apps, closeApps } = await import("./Apps");
+const { default: Apps } = await import("./Apps");
+const { closeApps } = await import("./apps/store");
 const { keyLabel } = await import("@taji/kit/shell/keymap");
 
 const Body = () => null;
@@ -384,7 +385,7 @@ test("the search also lists the conversations whose words match, once each: a ti
   expect(asks).toEqual([{ desk: "d2", agent: "claude", session: "s90" }]);
 });
 
-test("the foot's Plugins opens the Plugins dialog", async () => {
+test("the foot's Plugins opens the Plugins sheet", async () => {
   await mount(DESKS);
   expect(find("apps")).toBeNull();
   await press(find("side.apps")!);
