@@ -166,6 +166,7 @@ codes! {
         Callback = "callback",
         Cancelled = "cancelled",
         Captcha = "captcha",
+        Changed = "changed",
         Claim = "claim",
         ClassRequired = "class_required",
         ClassUnsupported = "class_unsupported",

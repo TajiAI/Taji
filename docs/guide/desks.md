@@ -155,7 +155,7 @@ The picture is the QQQ chart pane the calls placed: the capture photographs one 
 
 *Captured 2026-12-04 on a headless kernel, its chart a made-up daily series for SPY.*
 
-The other layout verbs are `move_pane` (a drag; with `layout` it lands in another layout of the desk), `resize {split, at}`, `set_kind`, `set_props` (a pane's or an answer's props, replaced whole), `close_pane`, `set_link`, `popup` and `keep` (docks an answer your agent opened in the active layout); the layout's own are `layouts/pick`, `rename`, `remove`, `copy` and `order`. Each, with its body and refusals, is a row of the wire's route table ([the wire](../reference/wire.md)).
+The other layout verbs are `move_pane` (a drag; with `layout` it lands in another layout of the desk), `resize {split, at}`, `set_kind`, `set_props` (a pane's or an answer's props, replaced whole or edited in place), `close_pane`, `set_link`, `popup` and `keep` (docks an answer your agent opened in the active layout); the layout's own are `layouts/pick`, `rename`, `remove`, `copy` and `order`. Each, with its body and refusals, is a row of the wire's route table ([the wire](../reference/wire.md)).
 
 ## If it fails
 

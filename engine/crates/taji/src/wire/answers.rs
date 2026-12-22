@@ -1967,6 +1967,18 @@ mod tests {
             "a pane kind's own props, shaped by the schema its `GET /read/plugins` pane row publishes",
         ),
         (
+            "wire.json AddOperation.value",
+            "a part of a pane kind's own props, as `PropsSetting.props` is",
+        ),
+        (
+            "wire.json ReplaceOperation.value",
+            "a part of a pane kind's own props, as `PropsSetting.props` is",
+        ),
+        (
+            "wire.json TestOperation.value",
+            "a part of a pane kind's own props, as `PropsSetting.props` is",
+        ),
+        (
             "wire.json ProductColumn.words",
             "a product's own words, as `GET /get/<product>` takes them",
         ),
@@ -2590,10 +2602,22 @@ mod tests {
 
     /// Answers open, bodies closed: no schema reachable from a response
     /// says `additionalProperties: false`; every object with `properties`
-    /// reachable from a body says it, but the maps checked after the parse.
+    /// reachable from a body says it, but the maps checked after the parse
+    /// and RFC 6902's operations, which ignore a member they do not name.
     #[test]
     fn answers_are_open_and_bodies_closed() {
-        const OPEN_BODIES: &[&str] = &["ChannelLink", "Fetching", "VenueLink", "VoiceLink"];
+        const OPEN_BODIES: &[&str] = &[
+            "AddOperation",
+            "ChannelLink",
+            "CopyOperation",
+            "Fetching",
+            "MoveOperation",
+            "RemoveOperation",
+            "ReplaceOperation",
+            "TestOperation",
+            "VenueLink",
+            "VoiceLink",
+        ];
         let document = document(&crate::plugin::Registry::default());
         let schemas = &document["components"]["schemas"];
         let reached = |from: &str| {

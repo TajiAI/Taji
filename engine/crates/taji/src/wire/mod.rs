@@ -172,7 +172,7 @@
 //! | `POST /verb/desk/<id>/layout/{move_pane,resize,popup}` | `PaneMove`, `SplitResize` or `PanePopup`, the generated schema's own input (`MovePaneCmd`, `ResizeCmd`, `PopupCmd`); 200 `Panes`, and `changed desk/<id>/layout`. `move_pane {pane_id, anchor_pane_id?, position, layout?}` lifts a pane, the popup included, out of its stack (a stack left empty is removed, its sibling taking its place) and lands it as `add_pane` places one; onto its own stack as `tab`, or beside itself as its stack's only tab, nothing changes. With `layout` the pane may be in any of the Desk's layouts and lands in that one, which becomes active (`changed desk/<id>/layouts`); an unknown `layout` is 404 `layout`, as `layouts/pick` answers it. `resize {split, at}` moves that split's line to canvas line `at`, clamped so each stack beside the line keeps its panes' least size, as `no_room` lists them (where no line holds both sides, it stays), and no other line; never refused for `at`. `popup {kind, symbol?, timeframe?, rect?}` answers the popup when it is of `kind`, else a pane of `kind` in the stacks, focused, else a new popup of `kind` (a chart on `symbol` and `timeframe`, else the focused chart's); it never closes a pane; `rect` `{x, y, w, h}` in px is kept as the layout's `popup_rect`. `pane_ids` the pane `popup` answers, else empty. 400 a body the schema refuses, 404 `unknown_pane` a pane or anchor the layout has none of, 404 `unknown_split`, 409 `no_room`, 409 `popup_open` while a pane of another kind is the popup; a refusal's `reason` is its sentence without its code |
 //! | `POST /verb/desk/<id>/layout/close_pane` | `PaneClosing`; the window's ⌘W addressed by id — any pane, whoever opened it, focused or not; closing the last pane leaves the layout empty; an answer, on any Desk, ends. 200 `Changed`, `node` `desk/<id>/layout`, and `changed desk/<id>/layout`; 404 `pane` (`pane_id` not a pane of the Desk), `desk`; 409 `not_active`. `remove_pane` keeps its provenance and focus refusals: it is the agent's tool, this is the user's key |
 //! | `POST /verb/desk/<id>/layout/keep` | `PaneKeeping`; an answer docked in the active layout as `add_pane` places a pane, under its own id, kind and props, and focused; a `taji.card`'s study stamped `kept_utc` (once) and, as a `taji.table`'s table, `due`: `close` (absent) runs it again at each close of its bars, `pre_open` at 09:00 New York on each US equities session day, ready at the open; each layer of its lease bound on the lease's chart as `add_indicator` binds it, where that is a chart of the active layout, else released. Reads and writes no grant. 200 `Kept`, and `changed desk/<id>/layout`; 404 `pane` (no answer of the Desk), `desk`, `unknown_pane` (the anchor); 409 `not_active`, `no_room`. On a draft's answer (`plugins/<id>/provisional`), first its files written as `plugins/<id>/write {base: null}` writes them, whose refusal it answers, nothing docked: 422 `check`, 409 `busy` or `manifest`, 500 `checker`, 503 `network` |
-//! | `POST /verb/desk/<id>/layout/set_props` | `PropsSetting`; any Desk, a pane of its active layout or an answer: its props replaced whole, an answer shown. 200 `Changed`, `node` `desk/<id>/layout`, and `changed desk/<id>/layout`; 400 `bad_props`, `no_props` (a kind that holds none, a chart's among them); 404 `pane`, `desk` |
+//! | `POST /verb/desk/<id>/layout/set_props` | `PropsSetting`; any Desk, a pane of its active layout or an answer: its props replaced whole (`props`), or changed in place by a JSON Patch (`edits`, RFC 6902), every edit or none, an answer shown. 200 `Changed`, `node` `desk/<id>/layout`, and `changed desk/<id>/layout`; 400 `bad_ask` (neither `props` nor `edits`, or both), `bad_props` (a path that is not there names its first missing part and the names beside it), `no_props` (a kind that holds none, a chart's among them); 404 `pane`, `desk`; 409 `changed {now}`: on the `agent` token, a place it writes (a list, for an insert or a remove in one; the whole, for `props`) holds another value than when the agent last wrote it or was last told of it, refused once and taken when sent again, no other token's write ever refused so; or, on any token, a `test` that fails. `now` maps each such path to its value there, `null` for none. What the agent knew is kept in memory: after a relaunch nothing is refused so |
 //! | `POST /verb/desk/<id>/layout/set_sync` | `SyncPatch`, at least one, the active layout's; any Desk, active or not. With `symbol` (`interval`) on, a change on one chart pane frames `changed` per pane moved; turning one on aligns nothing, the next change syncs. 200 `Changed`, `node` `desk/<id>/layout`, and `changed desk/<id>/layout`; 400 a body naming none or a non-boolean; 404 an unknown Desk |
 //! | `POST /verb/desk/<id>/layout/set_link` | `PaneLink`; any Desk, a pane of its active layout of any kind. A chart's group is its `view.link`, as `set_view {link}` writes it; another kind in a group follows that group's first chart in tree order (the popup last), else the focused chart, and a chart switch in the group never binds it. 200 `Changed`, `node` `desk/<id>/layout`, and `changed desk/<id>/layout` (a chart's also `changed` on its `view`); the pane's `layout.panes[].link` reads it, absent in none. 400 a body off its words, 404 an unknown Desk or a pane not in the active layout |
 //! | `POST /verb/desk/<id>/layouts/{add,copy}` | any Desk. `add` (`LayoutAddition`) opens a layout at the end of the strip, active, over one chart pane on the focused chart's symbol and timeframe, then applies `preset` and `panes` as `set_layout` takes them before the answer; 200 `NewLayout`. `copy` (`LayoutCopy`) opens a copy of the active layout at the end of the strip, active: its panes, bindings, indicators, view picks and sync under new pane and indicator ids; drawings are the Desk's, kept by symbol, so they are shared, not copied, and every pane on a drawing's symbol lists it in `chart/objects`, a pane-scoped one still naming its original pane, none of the copy's; 200 `NewLayout`. Each frames `changed desk/<id>/layouts`, and `changed desk/<id>/layout` when the active grid changed. 400 a blank `name`, 400 an arrangement `set_layout` refuses, 409 `declined` its apply's refusal (the new layout is removed), 404 an unknown Desk |
@@ -438,6 +438,7 @@ use crate::badge::{Signal, Sourced, badge};
 use crate::desks_dir::{self, WriteError};
 use crate::plugin::NodeRead;
 use crate::plugin::readiness::World;
+use crate::stock_panes::PropsWrite;
 use crate::trading::stakes;
 use crate::tree::{ChartIndex, TradingNode, Tree, changed_tail};
 use crate::watches::Said;
@@ -832,11 +833,12 @@ pub enum AppVerb {
     DismissDraft {
         id: String,
     },
-    /// A docked pane's or an answer's props, whole.
+    /// A docked pane's or an answer's props, whole or edited, on `scope`'s token.
     SetProps {
         desk: DeskId,
         pane: taji_chart::PaneId,
-        props: Value,
+        write: PropsWrite,
+        scope: Scope,
     },
     /// The active layout's pane-sync toggles.
     SetSync {
@@ -7477,13 +7479,7 @@ fn app_verb(
             Err(_) => return Some(no_node(node)),
         },
         (["desk", id, "layout"], "set_props") => match Uuid::parse_str(id) {
-            Ok(uuid) => answers::ask::<PropsSetting>(body).map(|PropsSetting { pane, props }| {
-                AppVerb::SetProps {
-                    desk: DeskId(uuid),
-                    pane,
-                    props,
-                }
-            }),
+            Ok(uuid) => props_setting(DeskId(uuid), body, scope),
             Err(_) => return Some(no_node(node)),
         },
         (["desk", id, "layout"], "set_sync") => match Uuid::parse_str(id) {
@@ -8415,14 +8411,34 @@ pub struct PaneKeeping {
     pub due: crate::study::runs::Due,
 }
 
-/// A pane's props, whole, for `layout/set_props`.
+/// A pane's props for `layout/set_props`: exactly one of `props` and `edits`.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PropsSetting {
     /// A pane of the active layout, or an answer.
     pub pane: taji_chart::PaneId,
-    /// Held to the pane kind's `props` schema, as `GET /read/plugins` lists it; they replace the ones it holds.
-    pub props: Value,
+    /// The props whole, replacing the ones it holds; held to the pane kind's `props` schema, as `GET /read/plugins` lists it.
+    #[serde(default, deserialize_with = "nullable")]
+    pub props: Option<Option<Value>>,
+    /// A JSON Patch (RFC 6902) of the props it holds, a `path` from their root (`/params/days/default`), every edit or none; what it makes is held to the same schema.
+    #[serde(default)]
+    pub edits: Option<Vec<json_patch::PatchOperation>>,
+}
+
+/// A `layout/set_props` body on `scope`'s token.
+fn props_setting(desk: DeskId, body: &[u8], scope: Scope) -> Result<AppVerb, Reply> {
+    let PropsSetting { pane, props, edits } = answers::ask(body)?;
+    let write = match (props, edits) {
+        (Some(props), None) => PropsWrite::Whole(props.unwrap_or_default()),
+        (None, Some(edits)) => PropsWrite::Edits(edits),
+        _ => return Err(bad_ask("exactly one of props and edits")),
+    };
+    Ok(AppVerb::SetProps {
+        desk,
+        pane,
+        write,
+        scope,
+    })
 }
 
 /// What `layout/keep` answers: the layout, and each lease layer it dropped.

@@ -95,6 +95,8 @@ rstar = "0.14"
 # JSON Schema of the agent-facing chart-mutation commands, checked before
 # deserializing (`taji-chart-objects`) and served per order class (`taji`).
 schemars = "1.2.1"
+# RFC 6902, the `edits` of `layout/set_props` (`taji`).
+json-patch = { version = "6.0.0", default-features = false, features = ["schemars"] }
 log = "0.4"
 env_logger = "0.11"
 # `taji-chart`'s `DirtyReasons`.
