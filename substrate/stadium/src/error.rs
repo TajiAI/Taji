@@ -48,6 +48,10 @@ pub enum StadiumError {
     Journal(#[from] JournalError),
     #[error("brokerage: {0}")]
     Brokerage(String),
+    /// A submit whose account's order task had ended before it took it, under an id no journal
+    /// row holds: NO ORDER EXISTS.
+    #[error("trading is halted: this account's order task has ended; nothing was sent")]
+    NeverSent,
     /// A venue read refused for its rate: nothing was read or booked.
     #[error("rate limited, retry after {retry_after_ms} ms")]
     RateLimited { retry_after_ms: u64 },

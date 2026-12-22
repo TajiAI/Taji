@@ -495,13 +495,21 @@ impl StadiumHandle {
         intent: OrderIntent,
     ) -> Result<(SubmitOutcome, bool), StadiumError> {
         let (reply, rx) = oneshot::channel();
-        self.tx
+        let intent_id = intent.intent_id;
+        let sent = self
+            .tx
             .send(Command::Submit {
                 intent: Box::new(intent),
                 reply,
             })
-            .await
-            .map_err(|_| StadiumError::Brokerage("actor mailbox closed".into()))?;
+            .await;
+        if sent.is_err() {
+            // This submit reached no task, but an earlier one of its id may have.
+            return Err(match self.journal.intent_stream(intent_id).await {
+                Ok(None) => StadiumError::NeverSent,
+                _ => StadiumError::Brokerage("actor mailbox closed".into()),
+            });
+        }
         rx.await
             .map_err(|_| StadiumError::Brokerage("actor dropped reply".into()))?
     }
@@ -987,6 +995,7 @@ impl AccountActor {
             // that means the tail names ride unmanaged, which is a bigger exposure than the one
             // leg whose fate is unknown (scope the auto-action to the failure mode).
             StadiumError::Brokerage(_)
+            | StadiumError::NeverSent
             | StadiumError::RateLimited { .. }
             | StadiumError::Config(_)
             | StadiumError::AmbiguousSubmit { .. } => {}
@@ -3183,6 +3192,7 @@ mod attribution_contradiction_halt {
 #[cfg(test)]
 mod actor_task_died_supervisor {
     use super::{AccountActor, Clock, RiskGate};
+    use crate::error::StadiumError;
     use crate::gate::GateConfig;
     use crate::halt::{HaltController, HaltScope, HaltTaxonomy};
     use crate::journal::mem::MemJournal;
@@ -3411,6 +3421,61 @@ mod actor_task_died_supervisor {
         let _ = std::fs::remove_dir_all(&halt_dir);
     }
 
+    /// An order the dead task never had answers `NeverSent`; one whose intent is journaled was in
+    /// the task's hands and may rest, so its id never does.
+    #[tokio::test]
+    async fn a_dead_task_never_sent_only_an_order_it_never_had() {
+        let journal = Arc::new(MemJournal::new());
+        let halt_dir = std::env::temp_dir().join(format!(
+            "stadium_dead_task_order_{}",
+            taji_brokerage::ids::mint("test")
+        ));
+        let halt = Arc::new(HaltController::new(
+            journal.clone(),
+            halt_dir.clone(),
+            Clock::Wall,
+        ));
+        let handle = AccountActor::spawn(
+            ACCT,
+            journal,
+            RiskGate::new(gate_cfg()),
+            Arc::new(PanicOnPlaceOrderBroker {
+                inner: SimBroker::new(),
+            }),
+            "tok",
+            Clock::Wall,
+            halt.clone(),
+            crate::actor::AccountSignals::new(),
+        );
+        let in_hand = condor_intent();
+        let died = handle.submit_working(in_hand.clone()).await;
+        assert!(matches!(died, Err(StadiumError::Brokerage(_))), "{died:?}");
+        let mut changes = halt.changes();
+        tokio::time::timeout(
+            taji_types::testing::HANG,
+            changes.wait_for(|_| halt.is_halted(&HaltScope::Global)),
+        )
+        .await
+        .expect("the supervisor halts")
+        .unwrap();
+
+        for sent in [
+            handle.submit(condor_intent()).await,
+            handle.submit_working(condor_intent()).await,
+        ] {
+            assert!(
+                matches!(sent, Err(StadiumError::NeverSent)),
+                "never handed over: {sent:?}"
+            );
+        }
+        let again = handle.submit_working(in_hand).await;
+        assert!(
+            matches!(again, Err(StadiumError::Brokerage(_))),
+            "it may rest: {again:?}"
+        );
+        let _ = std::fs::remove_dir_all(&halt_dir);
+    }
+
     /// Test 2 (no false-fire): a normally-built actor whose `StadiumHandle`
     /// (the mailbox's only `Sender`) is dropped exits its `rx.recv()` loop
     /// with a clean `Ok(())` -- an INTENDED shutdown, not a panic. The
@@ -3467,14 +3532,19 @@ mod actor_task_died_supervisor {
 #[cfg(test)]
 mod halt_checks {
     use super::{AccountActor, Clock, RiskGate, SubmitOutcome, intent_before_wire_probe};
-    use crate::event::{EventKind, NewEvent};
+    use crate::error::{JournalError, StadiumError};
+    use crate::event::{Event, EventId, EventKind, NewEvent};
     use crate::gate::{GateConfig, RejectReason};
     use crate::halt::{HaltController, HaltScope, HaltTaxonomy, Holder};
-    use crate::journal::Journal;
     use crate::journal::mem::MemJournal;
+    use crate::journal::{AppendOutcome, Journal};
     use crate::sim::SimBroker;
     use rust_decimal::Decimal;
+    use std::future::Future;
+    use std::io::Write as _;
+    use std::pin::Pin;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use taji_brokerage::EquitySession;
     use taji_brokerage::intent::{
         Exec, Instrument, OrderIntent, OrderKind, OrderSource, Side, Tif,
@@ -3781,6 +3851,158 @@ mod halt_checks {
             "nothing reached the wire"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A [`MemJournal`] on a disk that takes no append while `full`.
+    struct FullDisk {
+        inner: MemJournal,
+        full: AtomicBool,
+    }
+
+    type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, JournalError>> + Send + 'a>>;
+
+    impl Journal for FullDisk {
+        fn durable(&self) -> bool {
+            self.inner.durable()
+        }
+        fn append_money_reporting<'a>(
+            &'a self,
+            events: &'a [NewEvent],
+        ) -> Answer<'a, Vec<AppendOutcome>> {
+            if self.full.load(Ordering::SeqCst) {
+                return Box::pin(async { Err(JournalError::Unavailable("disk full".into())) });
+            }
+            self.inner.append_money_reporting(events)
+        }
+        fn events_since<'a>(
+            &'a self,
+            stream_id: &'a str,
+            after: Option<EventId>,
+        ) -> Answer<'a, Vec<Event>> {
+            self.inner.events_since(stream_id, after)
+        }
+        fn intent_stream<'a>(&'a self, intent_id: uuid::Uuid) -> Answer<'a, Option<String>> {
+            self.inner.intent_stream(intent_id)
+        }
+        fn events_in_range<'a>(
+            &'a self,
+            stream_id: &'a str,
+            start: jiff::Timestamp,
+            end: jiff::Timestamp,
+        ) -> Answer<'a, Vec<Event>> {
+            self.inner.events_in_range(stream_id, start, end)
+        }
+        fn stream_ids(&self) -> Answer<'_, Vec<String>> {
+            self.inner.stream_ids()
+        }
+    }
+
+    /// A logger over stderr, counting the lines it could not write.
+    struct Stderr(Arc<AtomicUsize>);
+
+    impl tracing::Subscriber for Stderr {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if writeln!(std::io::stderr(), "{event:?}").is_err() {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    const UNWRITABLE: &str = "STADIUM_TEST_UNWRITABLE_STDERR";
+
+    /// A full disk fails the journal, the halt's record of it and the log line that says so. The
+    /// task outlives all three: once the disk has room, an order is still answered.
+    #[test]
+    fn heavy_a_full_disk_leaves_the_order_task_answering() {
+        if std::env::var_os(UNWRITABLE).is_some() {
+            std::panic::set_hook(Box::new(|why| println!("{why}")));
+            return answers_past_a_full_disk();
+        }
+        // Stderr is the process's own, so the disk fills in a child whose stderr nobody reads.
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "actor::halt_checks::heavy_a_full_disk_leaves_the_order_task_answering",
+                "--nocapture",
+            ])
+            .env(UNWRITABLE, "1")
+            .stderr(writer)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && said.contains("1 passed"),
+            "{said}"
+        );
+    }
+
+    #[tokio::main(flavor = "current_thread")]
+    async fn answers_past_a_full_disk() {
+        let unlogged = Arc::new(AtomicUsize::new(0));
+        let _logger = tracing::subscriber::set_default(Stderr(unlogged.clone()));
+        let dir = std::env::temp_dir().join(format!(
+            "stadium_full_disk_{}",
+            taji_brokerage::ids::mint("test")
+        ));
+        let journal = Arc::new(FullDisk {
+            inner: MemJournal::new(),
+            full: AtomicBool::new(true),
+        });
+        let halt = Arc::new(HaltController::new(
+            journal.clone(),
+            dir.clone(),
+            Clock::Wall,
+        ));
+        // A file where the halt directory goes: no record can be written under it.
+        std::fs::write(&dir, "").unwrap();
+        let handle = AccountActor::spawn(
+            ACCOUNT,
+            journal.clone(),
+            RiskGate::new(gate_cfg()),
+            Arc::new(SimBroker::with_clock(Clock::Wall)),
+            "tok",
+            Clock::Wall,
+            halt.clone(),
+            crate::actor::AccountSignals::new(),
+        );
+        let order = || equity_intent("alpha", "AMD", Side::Buy, 1);
+
+        let first = handle.submit_working(order()).await;
+        assert!(
+            matches!(
+                first,
+                Err(StadiumError::Journal(JournalError::Unavailable(_)))
+            ),
+            "{first:?}"
+        );
+        assert_eq!(unlogged.load(Ordering::SeqCst), 2, "history and HALTED");
+        journal.full.store(false, Ordering::SeqCst);
+        let second = handle.submit_working(order()).await;
+        let Ok(SubmitOutcome::Rejected(reason)) = &second else {
+            panic!("the task is gone: {second:?}");
+        };
+        assert_eq!(reason.to_string(), "trading is halted");
+
+        // Each other record a halt directory takes fails the same way.
+        let seat = HaltScope::Source(ALPHA.into());
+        assert!(halt.latch(seat.clone(), HaltTaxonomy::Other, "a test's"));
+        assert!(halt.lift(&seat));
+        assert!(halt.hold("alpha", Holder::Person, "stop").await.is_err());
+        assert!(halt.release("alpha", Holder::Person).await);
+        assert_eq!(unlogged.load(Ordering::SeqCst), 9);
+        std::fs::remove_file(&dir).unwrap();
     }
 }
 

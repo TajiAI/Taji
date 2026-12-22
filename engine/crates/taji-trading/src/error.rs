@@ -330,12 +330,13 @@ impl From<TradingError> for BindError {
 }
 
 /// An order core error, or a journal's, as a [`TradingError`], an ambiguous
-/// submit kept apart.
+/// submit and one never sent kept apart.
 pub(crate) fn core(e: impl Into<stadium::StadiumError>) -> TradingError {
     match e.into() {
         stadium::StadiumError::AmbiguousSubmit { intent_id, detail } => {
             TradingError::AmbiguousSubmit { intent_id, detail }
         }
+        e @ stadium::StadiumError::NeverSent => TradingError::Refused(e.to_string()),
         e => TradingError::Core(e.to_string()),
     }
 }

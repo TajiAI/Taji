@@ -655,6 +655,7 @@ impl TradingRoot {
         let refused = matches!(
             outcome,
             Ok(SubmitOutcome::Rejected(_) | SubmitOutcome::WireRejected { .. })
+                | Err(stadium::StadiumError::NeverSent)
         );
         if registered && refused {
             self.exits().unsupervise(intent_id);

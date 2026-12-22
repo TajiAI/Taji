@@ -375,34 +375,40 @@ pub fn tail(number: &str) -> String {
     number.chars().skip(skip).collect()
 }
 
+/// Every file under `<state_dir>/accounts`, and its row or why it does not read.
+fn files(state_dir: &Path) -> impl Iterator<Item = (PathBuf, Result<Account, String>)> {
+    (std::fs::read_dir(dir(state_dir)).into_iter().flatten())
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .map(|path| {
+            let row = std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()));
+            (path, row)
+        })
+}
+
 /// Every row under `<state_dir>/accounts`, oldest link first. A file that will
 /// not parse is skipped with a log line — one unreadable row must not take the
 /// other accounts down with it.
 #[must_use]
 pub fn read_all(state_dir: &Path) -> Vec<Account> {
-    let Ok(entries) = std::fs::read_dir(dir(state_dir)) else {
-        return Vec::new();
-    };
-    let mut rows: Vec<Account> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .filter_map(|path| match std::fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str::<Account>(&text) {
-                Ok(row) => Some(row),
-                Err(e) => {
-                    log::warn!("accounts: {} is not a row ({e})", path.display());
-                    None
-                }
-            },
-            Err(e) => {
-                log::warn!("accounts: {} would not read ({e})", path.display());
-                None
-            }
+    let mut rows: Vec<Account> = files(state_dir)
+        .filter_map(|(path, row)| {
+            row.inspect_err(|e| log::warn!("accounts: {} does not read ({e})", path.display()))
+                .ok()
         })
         .collect();
     rows.sort_by(|a, b| a.linked_at.cmp(&b.linked_at).then(a.id.cmp(&b.id)));
     rows
+}
+
+/// The files [`read_all`] skips.
+pub(crate) fn unread(state_dir: &Path) -> Vec<PathBuf> {
+    files(state_dir)
+        .filter_map(|(path, row)| row.is_err().then_some(path))
+        .collect()
 }
 
 /// Write `row` to `<state_dir>/accounts/<id>.json`.

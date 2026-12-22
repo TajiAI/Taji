@@ -107,9 +107,9 @@
 //! - Never dropped silently: an entry of `exits.json` that does not read is
 //!   noticed at boot.
 //! - What boot says (an unresolved exit, an unbound account's level, a
-//!   dropped entry, an expired activation, a spread not in the book) is the
-//!   exits read's `notices`, kept for the run: no client has joined to hear a
-//!   frame of it.
+//!   dropped entry, an expired activation, a spread not in the book; a plan,
+//!   staged draft or account file that does not read) is the exits read's
+//!   `notices`, kept for the run: no client has joined to hear a frame of it.
 //!
 //! An arm or a move of an `on` stop reads the feed's live price first
 //! ([`Exits::current`]) and is refused when the level is already past it or
@@ -268,8 +268,8 @@ pub struct Exits {
     accounts: BTreeSet<String>,
     /// Set by the root once it is shared; an exit places through it.
     root: OnceLock<Weak<TradingRoot>>,
-    /// What boot found in `exits.json` and could not work: set once, read for the run.
-    notices: OnceLock<Vec<String>>,
+    /// What boot found on disk and could not resume, read for the run.
+    notices: Mutex<Vec<String>>,
     /// Each account's own net, which bounds every exit.
     read_model: Arc<ReadModel>,
     hub: Arc<Hub>,
@@ -777,7 +777,7 @@ impl Exits {
             held: Mutex::default(),
             accounts,
             root: OnceLock::new(),
-            notices: OnceLock::new(),
+            notices: Mutex::default(),
             read_model,
             crossing: Mutex::default(),
             hub,
@@ -947,10 +947,15 @@ impl Exits {
             gone.into_iter()
                 .map(|id| format!("spread {id} not in the book")),
         );
-        for notice in &notices {
-            log::warn!("exits: {notice}");
+        notices.extend(crate::accounts::unread(state_dir).into_iter().map(|file| {
+            format!(
+                "the account in {} is left out: the file does not read, and is left as it was",
+                file.display()
+            )
+        }));
+        for notice in notices {
+            exits.notice(notice);
         }
-        exits.notices.set(notices).expect("boot sets them once");
         // Served now, so no longer in flight.
         for id in unresolved.keys() {
             exits.unlatch(*id);
@@ -1689,9 +1694,19 @@ impl Exits {
         })
     }
 
-    /// What boot found in `exits.json` and could not work, for the run.
+    /// What boot found on disk and could not resume, for the run.
     fn notices(&self) -> Vec<String> {
-        self.notices.get().cloned().unwrap_or_default()
+        (self.notices.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Keep `line` among [`Self::notices`].
+    pub(crate) fn notice(&self, line: String) {
+        log::warn!("boot: {line}");
+        (self.notices.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(line);
     }
 
     /// Frames on `trading/exits`.
@@ -4741,8 +4756,9 @@ fn held_order(
 pub struct HeldExits {
     /// One row per symbol Taji holds levels or orders over, `[]` with none.
     pub rows: Vec<ExitRow>,
-    /// What boot found in `exits.json` and could not resume, one line each,
-    /// kept for the run: nothing this run does resumes what one names.
+    /// What boot found on disk and could not resume (an entry of `exits.json`, a plan, a staged
+    /// draft, an account), one line each, kept for the run: nothing this run does resumes what one
+    /// names.
     /// `[]` with none.
     pub notices: Vec<String>,
 }
