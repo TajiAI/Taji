@@ -13,6 +13,7 @@ import { Slot } from "@taji/plugin/window";
 import { type DockProps, QUOTED, Refused, useDayQuote, useDisplayTz, useNode, useProduct, type DetailsRow } from "@taji/plugin";
 import { decimalNumber } from "@taji/kit/state/arrow";
 import { classOf, symbolsWord, textOf } from "@taji/kit/state/item";
+import { extendedWords } from "@taji/kit/state/quote";
 import DelayedChip, { OffChip } from "@taji/kit/ui/DelayedChip";
 import Logo from "@taji/kit/ui/Logo";
 import { Unserved } from "@taji/plugin";
@@ -135,7 +136,7 @@ export function quoteLine(row: WatchRow): {
   price: number;
   change: number | null;
   pct: number | null;
-  ext: { price: number; change: number | null; pct: number | null; session: "Pre-market" | "Post-market" | "Overnight" | "Closed" } | null;
+  ext: { price: number; change: number | null; pct: number | null; session: ReturnType<typeof extendedWords> } | null;
 } | null {
   if (row.last === null) return null;
   return {
@@ -149,7 +150,7 @@ export function quoteLine(row: WatchRow): {
             price: row.last,
             change: row.ext_change,
             pct: row.ext_change_pct,
-            session: row.session === "pre" ? "Pre-market" : row.session === "overnight" ? "Overnight" : row.session === "closed" ? "Closed" : "Post-market",
+            session: extendedWords(row.session ?? null),
           },
   };
 }

@@ -3,7 +3,7 @@
 import { createContext, Fragment, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useProviders } from "@taji/kit/link/forms";
 import type { SurfaceAnswer } from "@taji/kit/options/surface";
-import type { Delay } from "@taji/kit/state/quote";
+import { extendedWords, type Delay } from "@taji/kit/state/quote";
 import type { DetailsRow } from "@taji/kit/state/rows";
 import { clockIn, useNow } from "@taji/kit/state/time";
 import { delayedWords, OffChip } from "@taji/kit/ui/DelayedChip";
@@ -235,7 +235,7 @@ function streamed(quote: ReturnType<typeof useQuotes>[number], column: string) {
   const at = quote?.as_of ?? null;
   // A quote names its provider only where it is late.
   const by = delay?.provider ? providerName(delay.provider) : at === null ? null : "Quote";
-  return { value, error: value === null && quote?.refused ? new Error(quote.refused) : null, pending: !quote, whose: { by, at, delay } as Whose, lapsed: quote?.lapsed ?? null, unit: undefined, held: false };
+  return { value, error: value === null && quote?.refused ? new Error(quote.refused) : null, pending: !quote, whose: { by, at, delay } as Whose, lapsed: quote?.lapsed ?? null, unit: undefined, held: false, day: column === "last" ? quote : undefined };
 }
 
 function served({ data, error, pending, held }: ReturnType<typeof useSource>, binding: Binding, told: boolean) {
@@ -244,23 +244,26 @@ function served({ data, error, pending, held }: ReturnType<typeof useSource>, bi
   const all = from && whoseOf({ ...(data ?? { provider: null, lapsed: null, lost: 0 }), rows: [from] });
   const own = (from?.sources as DetailsRow["sources"] | undefined)?.find((one) => one.column === column)?.provider ?? from?.provider;
   const whose: Whose | null = !all ? null : row ? { by: null, at: null, delay: told ? null : all.delay } : { ...all, by: typeof own === "string" ? providerName(own) : all.by };
-  return { value: from?.[column] ?? null, error, pending, whose, lapsed: null, unit: data?.fields?.[column]?.unit, held };
+  return { value: from?.[column] ?? null, error, pending, whose, lapsed: null, unit: data?.fields?.[column]?.unit, held, day: undefined };
 }
 
-/** A figure with its change, and outside a card who served it and when. */
+/** A figure with its change, and outside a card who served it and when. A day's last trading past its session is that session's
+ *  close, the price its change is of, over the extended price and move. */
 export function Figure({ label, value, format, delta, deltaFormat }: { label: string; value: Binding; format?: Format; delta?: Binding; deltaFormat?: Format }) {
   const zone = useDisplayTz();
   const figure = useFigure(value);
   const change = useFigure(delta ?? NOTHING);
   if (figure.error) return <Unserved label={label} product={value.product} error={figure.error} />;
+  const day = figure.day?.session_close != null && figure.day.session_change !== null ? figure.day : null;
   return (
     <Stat
       label={label}
       className={figure.held || change.held ? "vw-held" : undefined}
       // A symbol's details are sizes: a market cap has no direction for a plus to say.
-      value={figure.pending ? "…" : viewText(figure.value, format, zone, figure.unit, format === "fraction" || value.product === "details")}
+      value={figure.pending ? "…" : viewText(day ? day.session_close : figure.value, format, zone, figure.unit, format === "fraction" || value.product === "details")}
       delta={printed(change.value, deltaFormat, zone, change.unit)}
       source={figure.lapsed !== null ? <OffChip eid="view.off" lapsed why={figure.lapsed} /> : !figure.carded && figure.whose && !saysNothing(figure.whose) ? <span data-eid="view.by"><WhoseWords of={[figure.whose]} /></span> : null}
+      extended={day && { session: extendedWords(day.session), price: viewText(day.last, format, zone), move: printed(day.session_change_pct, "percent", zone) }}
     />
   );
 }

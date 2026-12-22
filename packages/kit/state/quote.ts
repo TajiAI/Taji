@@ -29,3 +29,6 @@ export type DayQuote = {
   /** The stream's upstream lapsed (`liveness: "disconnected"`): its words. */
   lapsed?: string;
 };
+
+/** The session an extended move trades in, as a price line names it. */
+export const extendedWords = (session: DayQuote["session"]) => (session === "pre" ? "Pre-market" : session === "overnight" ? "Overnight" : session === "closed" ? "Closed" : "Post-market");

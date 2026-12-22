@@ -24,8 +24,9 @@
 .vw-stat dt{font-size:var(--fs-dense);line-height:var(--lh-dense);color:var(--ink-2)}
 .vw-stat .vw-stat-v{font-size:var(--fs-figure);font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--ink);overflow-wrap:anywhere}
 .vw-stat .vw-stat-d{font-size:var(--fs-body);font-weight:500;font-variant-numeric:tabular-nums;color:var(--ink-2)}
-.vw-stat .vw-stat-d[data-direction="up"]{color:var(--up-list)}
-.vw-stat .vw-stat-d[data-direction="down"]{color:var(--down)}
+.vw-stat .vw-stat-x{font-size:var(--fs-dense);line-height:var(--lh-dense);font-variant-numeric:tabular-nums;color:var(--ink-2)}
+.vw-stat dd[data-direction="up"],.vw-stat dd [data-direction="up"]{color:var(--up-list)}
+.vw-stat dd[data-direction="down"],.vw-stat dd [data-direction="down"]{color:var(--down)}
 .vw-stat .vw-stat-by{font-size:var(--fs-micro);line-height:var(--lh-dense);color:var(--ink-2)}
 /* in a card the figure is the answer, large; those a grid sets side by side in it are its small tiles, two or three across */
 .vw-card .vw-stat-v{font-size:var(--fs-quote)}

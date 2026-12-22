@@ -121,9 +121,9 @@ async function set(input: HTMLInputElement, to: number) {
   await press(input, "Enter");
 }
 /** The day's quote of the one symbol streamed. */
-async function quote(symbol: string, last: string) {
+async function quote(symbol: string, last: string, own: Record<string, string> = {}) {
   await until(() => sent.some((one) => one.type === "stream"));
-  const day = { symbol, last, as_of: 1_790_000_000, prev_close: null, change: null, change_pct: null, session: "regular", session_change: null, session_change_pct: null, next: null, bid: null, ask: null, bid_size: null, ask_size: null } as const;
+  const day = { symbol, last, as_of: 1_790_000_000, prev_close: null, change: null, change_pct: null, session: "regular", session_change: null, session_change_pct: null, next: null, bid: null, ask: null, bid_size: null, ask_size: null, ...own } as const;
   await act(async () => live().frame({ type: "rows", id: sent.findLast((one) => one.type === "stream")!.id, history: false }, dayQuotesArrow([day as never])));
 }
 
@@ -428,6 +428,15 @@ test("the late mark is one piece, a streamed quote's its provider's", async () =
   await act(async () => live().frame({ type: "status", id: sent.findLast((one) => one.type === "stream")!.id, symbol: "equity:QRV", provider: "yahoo", liveness: "delayed", delay_s: 900, error: null }));
   expect(whose(host)).toEqual(["Yahoo Finance · 10:13 AM · 15 min late"]);
   expect([eid(host, "view.delayed").textContent, eid(host, "view.delayed").getAttribute("data-tip")]).toEqual(["15 min late", "Delayed data: Yahoo Finance is 15 min delayed"]);
+});
+
+test("a stat's last price is the one its day's change is of, the extended price and move under it", async () => {
+  const last = (column: string) => ({ product: "quotes", words: { symbols: "equity:QRV" }, column });
+  const host = await mount(root({ type: "card", children: [{ type: "stat", label: "Last", format: "price", value: last("last"), delta: last("change_pct"), delta_format: "percent" }] }));
+  await quote("QRV", "136.25", { session: "pre", session_close: "141.44", change: "0.22", change_pct: "0.16", session_change: "-5.19", session_change_pct: "-3.67" });
+  expect([...host.querySelectorAll(".vw-stat dd")].map((one) => one.textContent)).toEqual(["141.44", "+0.16%", "Pre-market 136.25 −3.67%"]);
+  await quote("QRV", "142.10", { session: "regular", change: "0.66", change_pct: "0.47" });
+  expect([...host.querySelectorAll(".vw-stat dd")].map((one) => one.textContent)).toEqual(["142.10", "+0.47%"]);
 });
 
 test("late figures are marked above what is drawn: beside a card's title, and over repeated rows", async () => {
