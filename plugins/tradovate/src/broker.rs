@@ -15,6 +15,7 @@ use taji_plugin::vendor::brokerage::capabilities::{
     AssetCapability, CapabilityMatrix, NativeBracket, OrderCoverage, ProtectionCapability,
     ProtectionMatrix, RestingProtective,
 };
+use taji_plugin::vendor::brokerage::execution::fan_out;
 use taji_plugin::vendor::brokerage::intent::{
     Exec, GoodTill, Instrument, OrderIntent, OrderKind, OrderSource, PositionIntentEffect, Side,
     Stop, Tif, Trail,
@@ -188,8 +189,8 @@ fn priced(body: &mut Value, exec: &Exec, tif: Tif) -> Result<(), BrokerageError>
         Exec::Limit(px) => ("Limit", Some(*px), None),
         Exec::Stop(px) => ("Stop", None, Some(*px)),
         Exec::StopLimit { stop, limit } => ("StopLimit", Some(*limit), Some(*stop)),
-        // U: the schema names no trigger field; it rides as a stop's does.
-        Exec::Mit(px) => ("MIT", None, Some(*px)),
+        // The `placeorder` page's table: `MIT` needs `price` and takes no `stopPrice`.
+        Exec::Mit(px) => ("MIT", Some(*px), None),
         // The venue's staff name a `stopPrice` the schema does not, and
         // `pegDifference`'s sign is unmeasured.
         Exec::TrailingStop(Trail::Amount(_)) => return Err(unsent("trailing_stop")),
@@ -436,7 +437,9 @@ fn stated_side(row: &Value, what: &str) -> Result<Side, BrokerageError> {
 
 /// One order with its latest version, its fills with their fees by fill id,
 /// and the `clOrdId` it was placed under; `symbol` is Taji's contract word.
-/// A fill it cannot read is an error, never left out.
+/// A fill it cannot read is an error, never left out; one no longer `active`
+/// (the exchange took it back) is no execution, and the leg then states what
+/// stands. The order is as filled as every fill made it, busted ones too.
 fn snapshot(
     order: &Value,
     version: &Value,
@@ -448,6 +451,7 @@ fn snapshot(
     let side = stated_side(order, "order")?;
     let executions = fills
         .iter()
+        .filter(|fill| fill["active"] != false)
         .map(|fill| {
             Ok(Execution {
                 corrects: None,
@@ -463,9 +467,15 @@ fn snapshot(
             })
         })
         .collect::<Result<Vec<_>, BrokerageError>>()?;
-    let filled: Decimal = executions.iter().map(|e| e.quantity).sum();
+    let stands: Decimal = executions.iter().map(|e| e.quantity).sum();
+    let busted = executions.len() < fills.len();
     let qty = dec(&version["orderQty"]).unwrap_or_default();
     let status = order["ordStatus"].as_str().unwrap_or("Unknown");
+    let filled = if matches!(status, "Filled" | "Completed") {
+        fills.iter().filter_map(|fill| dec(&fill["qty"])).sum()
+    } else {
+        stands
+    };
     let kind = version["orderType"].as_str().unwrap_or_default();
     Ok(OrderSnapshot {
         order_id: order["id"].as_i64().unwrap_or_default().to_string(),
@@ -482,7 +492,7 @@ fn snapshot(
             state: None,
             tranche: None,
             price: None,
-            filled: None,
+            filled: busted.then_some(stands),
             limit: None,
         }],
         asked: Some(Asked {
@@ -492,9 +502,11 @@ fn snapshot(
             limit: matches!(kind, "Limit" | "StopLimit")
                 .then(|| dec(&version["price"]))
                 .flatten(),
-            stop: matches!(kind, "Stop" | "StopLimit" | "MIT")
-                .then(|| dec(&version["stopPrice"]))
-                .flatten(),
+            stop: match kind {
+                "Stop" | "StopLimit" => dec(&version["stopPrice"]),
+                "MIT" => dec(&version["price"]),
+                _ => None,
+            },
             tif: tif_of(version),
             group: Vec::new(),
             algo: None,
@@ -795,6 +807,7 @@ fn strategy_body(
         "action": action(*side),
         "params": json!({ "entryVersion": entry_version, "brackets": brackets }).to_string(),
         "uuid": intent.intent_id.to_string(),
+        "isAutomated": automated(&intent.source),
     }))
 }
 
@@ -816,7 +829,8 @@ fn links_of(links: &[&Value], strategy: i64) -> Vec<(String, i64)> {
 /// strategy's side) as the head, the brackets as its group folded by
 /// [`grouped`], every member linked by its label. Before any member exists
 /// the strategy's own status and `params` speak; a failed strategy that
-/// filled nothing reads rejected in its `failureMessage`.
+/// filled nothing reads rejected in its `failureMessage`, and a running one
+/// whose entry filled is still filling until an exit is read.
 fn strategy_fold(
     strategy: &Value,
     mut members: Vec<(String, i64, OrderSnapshot)>,
@@ -835,7 +849,10 @@ fn strategy_fold(
         .iter()
         .position(|(_, _, s)| s.asked.as_ref().is_some_and(|a| a.side == side));
     let mut folded = if let Some(at) = entry {
-        let (_, _, head) = members.remove(at);
+        let (_, _, mut head) = members.remove(at);
+        if members.is_empty() && status == "ActiveStrategy" && head.state == "filled" {
+            head.state = "filling".into();
+        }
         let others = members
             .iter()
             .map(|(label, id, s)| (label.as_str(), *id, s.clone()))
@@ -1104,12 +1121,14 @@ impl TradovateBroker {
             .ok_or_else(|| shape("product/find"))
     }
 
-    /// `orderStrategy/startorderstrategy` under the intent's id as `uuid`;
-    /// an answer naming no strategy may still have started one, which
+    /// `orderStrategy/startorderstrategy` under the intent's id as `uuid`; an
+    /// answer naming no strategy, or one of the venue's own faults
+    /// (`start-order-strategy`), may still have started one, which
     /// [`Self::orders`] finds by that `uuid`.
     async fn start_strategy(&self, intent: &OrderIntent) -> Result<OrderSnapshot, BrokerageError> {
         let contract = intent.kind.instrument().id();
-        let tick = self.tick(intent.kind.instrument()).await?;
+        let tick =
+            (self.tick(intent.kind.instrument()).await).map_err(BrokerageError::before_send)?;
         let mut body = strategy_body(&self.account, intent, tick)?;
         body["orderStrategyTypeId"] = json!(MULTIBRACKET);
         let name = body["symbol"].as_str().unwrap_or_default().to_string();
@@ -1122,7 +1141,12 @@ impl TradovateBroker {
             .await
             .map_err(place_err)?;
         if let Some(text) = answer["errorText"].as_str().filter(|t| !t.is_empty()) {
-            return Err(BrokerageError::OrderRejected(text.to_string()));
+            let undecided = ["Request Timeout", "Internal Server Error"];
+            return Err(if undecided.iter().any(|fault| text.starts_with(fault)) {
+                BrokerageError::AckedUnconfirmed(format!("tradovate place answered {text}"))
+            } else {
+                BrokerageError::OrderRejected(text.to_string())
+            });
         }
         let mut strategy = answer["orderStrategy"].clone();
         if strategy["id"].as_i64().is_none() {
@@ -1169,12 +1193,12 @@ impl TradovateBroker {
     }
 
     async fn strategy_status(&self, id: i64) -> Result<OrderSnapshot, BrokerageError> {
+        let lists = self.lists(Kind::Read).await?;
         let strategy = self
             .session
             .get(&format!("/orderStrategy/item?id={id}"))
             .await?;
         let links = self.links(id, Kind::Read).await?;
-        let lists = self.lists(Kind::Read).await?;
         let book = self.priced_book(&lists).await?;
         self.strategy_view(&book, &strategy, &links).await
     }
@@ -1441,6 +1465,9 @@ impl TradovateBroker {
                 .and_then(|at| at.parse::<jiff::Timestamp>().ok())
                 .is_some_and(|at| at >= since)
         };
+        // Before the strategies and their links: an order listed is then linked by the time
+        // its link is read, never taken for one of its own.
+        let lists = self.lists(Kind::Read).await?;
         // A strategy's brackets carry no `clOrdId`: its link is how they are
         // ours, and how a restart adopts the strategy by `uuid`.
         let listed = self
@@ -1459,7 +1486,6 @@ impl TradovateBroker {
                 strategies.push((strategy, links_of(&every, id)));
             }
         }
-        let lists = self.lists(Kind::Read).await?;
         let book = self.priced_book(&lists).await?;
         let mut out = Vec::new();
         for order in &book.orders {
@@ -1518,7 +1544,9 @@ impl TradovateBroker {
     }
 
     /// One order, or every working member of a group; the first refusal
-    /// answers once each is tried.
+    /// answers once each is tried. A finished head goes off the lists before
+    /// its exits do, so the group held stands in for one no longer listed, and
+    /// with no member listed the venue is asked of each.
     async fn cancel(&self, order_id: &str) -> Result<(), BrokerageError> {
         if let Some(id) = strategy_of(order_id) {
             return self.interrupt(id).await;
@@ -1531,17 +1559,23 @@ impl TradovateBroker {
         };
         let lists = self.lists(Kind::Write).await?;
         let book = Book::of(&lists, self.account.id, &self.held())?;
-        let members = book.groups.get(&head).copied().unwrap_or_default();
-        let mut first = None;
-        for id in std::iter::once(head).chain(members.others(head).map(|(_, id)| id)) {
-            let live = book
-                .order(id)
-                .is_some_and(|o| working(o["ordStatus"].as_str().unwrap_or_default()));
-            if live && let Err(e) = self.cancel_one(id).await {
-                first.get_or_insert(e);
+        let members = (book.groups.get(&head).copied())
+            .or_else(|| self.held().get(&head).copied())
+            .unwrap_or_default();
+        let ids: Vec<i64> = std::iter::once(head)
+            .chain(members.others(head).map(|(_, id)| id))
+            .collect();
+        let unlisted = ids.iter().all(|id| book.order(*id).is_none());
+        let mut answers = Vec::with_capacity(ids.len());
+        for id in ids {
+            let live = book.order(id).map_or(unlisted, |o| {
+                working(o["ordStatus"].as_str().unwrap_or_default())
+            });
+            if live {
+                answers.push(self.cancel_one(id).await);
             }
         }
-        first.map_or(Ok(()), Err)
+        fan_out::cancelled(answers)
     }
 
     /// The members of the group `head` heads, held, else folded off the
@@ -1597,13 +1631,38 @@ impl TradovateBroker {
         Err(unsent("a multibracket leg"))
     }
 
-    /// `order/modifyorder` on the order or its named leg: the current
-    /// version's terms, with only the price or stop asked for moved.
+    /// `order/modifyorder` on the order or its named leg.
     async fn replace(
         &self,
         order_id: &str,
         req: &ReplaceRequest,
     ) -> Result<ReplaceAck, BrokerageError> {
+        let (target, body, client) =
+            (self.modification(order_id, req).await).map_err(BrokerageError::before_send)?;
+        let answer = self
+            .session
+            .post_write("/order/modifyorder", &body)
+            .await
+            .map_err(placement_err)?;
+        if let Some(e) = failed(&answer) {
+            return Err(e);
+        }
+        // Modified in place: the id and its `clOrdId` stay.
+        Ok(ReplaceAck {
+            replaced_order_id: target.to_string(),
+            new_order_id: target.to_string(),
+            new_ref: client,
+            state: "working".into(),
+        })
+    }
+
+    /// The order a modify moves, its body and the order's `clOrdId`: the current
+    /// version's terms, with only the price or stop asked for moved.
+    async fn modification(
+        &self,
+        order_id: &str,
+        req: &ReplaceRequest,
+    ) -> Result<(i64, Value, Option<String>), BrokerageError> {
         let not_found = || BrokerageError::NotFound(format!("tradovate order {order_id}"));
         let target = match (strategy_of(order_id), req.leg) {
             // The brackets are the strategy's params until the entry fills,
@@ -1656,7 +1715,16 @@ impl TradovateBroker {
             "timeInForce": version["timeInForce"],
             "isAutomated": req.source.as_ref().is_none_or(automated),
         });
-        for field in ["price", "stopPrice", "pegDifference", "expireTime"] {
+        // One left out is empty on the new version (`modify-order`).
+        for field in [
+            "price",
+            "stopPrice",
+            "limitIfTouchedPrice",
+            "pegDifference",
+            "expireTime",
+            "maxShow",
+            "text",
+        ] {
             if !version[field].is_null() {
                 body[field] = version[field].clone();
             }
@@ -1668,26 +1736,14 @@ impl TradovateBroker {
             body["price"] = number(px);
         }
         if let Some(px) = req.stop_price {
-            if !matches!(kind, "Stop" | "StopLimit" | "MIT") {
-                return Err(unsent(&format!("a stop price on {kind}")));
-            }
-            body["stopPrice"] = number(px);
+            let field = match kind {
+                "Stop" | "StopLimit" => "stopPrice",
+                "MIT" => "price",
+                _ => return Err(unsent(&format!("a stop price on {kind}"))),
+            };
+            body[field] = number(px);
         }
-        let answer = self
-            .session
-            .post_write("/order/modifyorder", &body)
-            .await
-            .map_err(placement_err)?;
-        if let Some(e) = failed(&answer) {
-            return Err(e);
-        }
-        // Modified in place: the id and its `clOrdId` stay.
-        Ok(ReplaceAck {
-            replaced_order_id: target.to_string(),
-            new_order_id: target.to_string(),
-            new_ref: client_id(&commands, target),
-            state: "working".into(),
-        })
+        Ok((target, body, client_id(&commands, target)))
     }
 }
 
@@ -1824,8 +1880,9 @@ fn place_err(e: TradovateError) -> BrokerageError {
 /// A write's failure, by whether the venue may hold it.
 fn placement_err(e: TradovateError) -> BrokerageError {
     match e {
-        TradovateError::Denied(text) => BrokerageError::Auth(text),
-        TradovateError::Connect(_) => BrokerageError::NotSent(e.to_string()),
+        TradovateError::Denied(text) | TradovateError::Connect(text) => {
+            BrokerageError::NotSent(text)
+        }
         // Not handled, so not resent: the caller retries after the wait.
         TradovateError::Captcha
         | TradovateError::Penalized(_)
@@ -2226,8 +2283,8 @@ mod tests {
         assert_eq!(stop_limit["timeInForce"], "FOK");
         let mit = body(Exec::Mit(px(2_090_000)), Tif::Day);
         assert_eq!(
-            (mit["orderType"].clone(), mit["stopPrice"].clone()),
-            (json!("MIT"), json!(20900.0))
+            (&mit["orderType"], &mit["price"], &mit["stopPrice"]),
+            (&json!("MIT"), &json!(20900.0), &Value::Null)
         );
         let at: jiff::Timestamp = "2026-12-01T21:00:00Z".parse().unwrap();
         let gtd = body(Exec::Market, Tif::Gtd(GoodTill::At(at)));
@@ -4149,6 +4206,7 @@ mod tests {
             json!({
                 "accountId": 41, "accountSpec": "DEMO0000000", "symbol": "MNQZ6",
                 "orderStrategyTypeId": 2, "action": "Buy", "uuid": long.intent_id.to_string(),
+                "isAutomated": false,
             })
         );
         assert_eq!(
@@ -4765,8 +4823,8 @@ mod tests {
     }
 
     /// `isAutomated` is `false` for the person's order and an exit that carries
-    /// one out, `true` for every other source, on the parent, each leg and a
-    /// modify; a strategy sends none.
+    /// one out, `true` for every other source, on the parent, each leg, a
+    /// strategy and a modify.
     #[tokio::test]
     async fn is_automated_says_whether_a_person_placed_the_order() {
         let exit = |owner| OrderSource::Exit(Box::new(owner));
@@ -4799,7 +4857,7 @@ mod tests {
                 assert!(marked(body), "{source:?}: {body}");
             }
             let strategy = strategy_body(&account(), &by(mb.clone()), px(25)).unwrap();
-            assert!(strategy.get("isAutomated").is_none(), "{strategy}");
+            assert!(marked(&strategy), "{source:?}: {strategy}");
 
             let mut entry = ReplaceRequest::new(None, Some(px(2_100_025)), None).unwrap();
             entry.source = Some(source.clone());
@@ -5036,6 +5094,242 @@ mod tests {
                 "2026-09-30T00:00:00Z".parse().unwrap(),
             )
             .await
+    }
+
+    /// The venue's timeout and its own fault do not say the strategy never started.
+    #[tokio::test]
+    async fn a_strategy_start_the_venue_timed_out_is_unconfirmed() {
+        for text in [
+            "Request Timeout, error id: 7f3a",
+            "Internal Server Error, error id: 7f3a",
+        ] {
+            let server = MockServer::start().await;
+            strategy_reads(&server).await;
+            Mock::given(method("POST"))
+                .and(path("/v1/orderStrategy/startorderstrategy"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({ "errorText": text })),
+                )
+                .mount(&server)
+                .await;
+            let two = multibracket(Side::Buy, &[(2_101_000, 2_099_000), (2_102_000, 2_099_000)]);
+            let err = broker_on(&server)
+                .await
+                .place_order("", &two)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, BrokerageError::AckedUnconfirmed(_)),
+                "{text}: {err:?}"
+            );
+        }
+    }
+
+    /// A fill the exchange took back is no execution, and the leg then states
+    /// what stands, which is how the core lowers one it already booked.
+    #[tokio::test]
+    async fn a_busted_fill_is_not_booked() {
+        let kept = fill(101, 112345, "2026-09-30T14:00:02Z", 21000.0);
+        let mut busted = fill(100, 112345, "2026-09-30T14:00:01Z", 21000.0);
+        busted["active"] = json!(false);
+        for (status, fills, booked, filled, state) in [
+            (
+                "Working",
+                json!([busted, kept]),
+                1,
+                Some(Decimal::ONE),
+                "partially_filled",
+            ),
+            (
+                "Working",
+                json!([busted]),
+                0,
+                Some(Decimal::ZERO),
+                "working",
+            ),
+            ("Working", json!([kept]), 1, None, "partially_filled"),
+            (
+                "Filled",
+                json!([
+                    busted,
+                    kept,
+                    fill(102, 112345, "2026-09-30T14:00:03Z", 21000.0)
+                ]),
+                2,
+                Some(Decimal::TWO),
+                "filled",
+            ),
+            // Two were filled, one was taken back: the order is over all the same.
+            (
+                "Filled",
+                json!([busted, kept]),
+                1,
+                Some(Decimal::ONE),
+                "filled",
+            ),
+        ] {
+            let got = one_order(listed(112345, status), fills).await.unwrap();
+            let leg = &got[0].legs[0];
+            assert_eq!(
+                (leg.executions.len(), leg.filled, got[0].state.as_str()),
+                (booked, filled, state)
+            );
+        }
+    }
+
+    /// A filled head goes off the lists before its exits do: the cancel still
+    /// reaches each exit, and with no member listed the venue is asked of all.
+    #[tokio::test]
+    async fn a_cancel_of_a_group_whose_head_is_unlisted_reaches_its_exits() {
+        for (orders, reached) in [
+            (
+                json!([listed(212345, "Working"), listed(312345, "Working")]),
+                vec![212345, 312345],
+            ),
+            (json!([]), vec![112345, 212345, 312345]),
+        ] {
+            let server = MockServer::start().await;
+            lists_on(&server, orders, json!([]), json!([]), json!([])).await;
+            cancelled().mount(&server).await;
+            let broker = broker_on(&server).await;
+            broker.groups.lock().unwrap().insert(
+                112345,
+                Members {
+                    tp: Some(212345),
+                    sl: Some(312345),
+                },
+            );
+            broker.cancel_order("", "112345").await.unwrap();
+            let sent: Vec<i64> = (server.received_requests().await.unwrap().iter())
+                .filter(|r| r.url.path().ends_with("/cancelorder"))
+                .map(|r| serde_json::from_slice::<Value>(&r.body).unwrap())
+                .filter_map(|body| body["orderId"].as_i64())
+                .collect();
+            assert_eq!(sent, reached);
+        }
+    }
+
+    /// An entry filled while its strategy runs has exits coming: until one is
+    /// read the group is still filling, and the links are read after the
+    /// orders, so none they name is taken for an order of its own.
+    #[tokio::test]
+    async fn a_filled_multibracket_whose_exits_are_unread_is_not_over() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/orderStrategy/deps"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([strategy(
+                77,
+                "ActiveStrategy",
+                "u"
+            )])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/orderStrategyLink/list"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": 1, "orderStrategyId": 77, "orderId": 112345, "label": "256"},
+                {"id": 2, "orderStrategyId": 77, "orderId": 212345, "label": "0"},
+            ])))
+            .mount(&server)
+            .await;
+        lists_on(
+            &server,
+            json!([listed(112345, "Filled")]),
+            json!([version(1, 112345, "Limit", Some(21000.0), None)]),
+            json!([fill(100, 112345, "2026-09-30T14:00:01Z", 21000.0)]),
+            json!([]),
+        )
+        .await;
+        let read = broker_on(&server)
+            .await
+            .orders_since(
+                "",
+                "tradovate_paper_0000",
+                "2026-09-30T00:00:00Z".parse().unwrap(),
+            )
+            .await
+            .unwrap();
+        let read: Vec<_> = (read.iter())
+            .map(|o| (o.order_id.as_str(), o.state.as_str()))
+            .collect();
+        assert_eq!(read, [("strategy:77", "filling")]);
+        let asked = server.received_requests().await.unwrap();
+        let at = |path: &str| asked.iter().position(|r| r.url.path() == path).unwrap();
+        assert!(at("/v1/orderStrategyLink/list") > at("/v1/order/list"));
+    }
+
+    /// Nothing leaves before a login: a place, a cancel or a modify it refuses
+    /// was never sent, and nor was one whose tick could not be read.
+    #[tokio::test]
+    async fn a_write_that_ends_before_its_send_is_not_sent() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/auth/accesstokenrequest"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "errorText": "Incorrect username or password. Please try again."
+            })))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let broker = broker_on(&server).await;
+        let two = multibracket(Side::Buy, &[(2_101_000, 2_099_000), (2_102_000, 2_099_000)]);
+        let up = ReplaceRequest::new(None, Some(px(2_100_025)), None).unwrap();
+        for err in [
+            broker.place_order("", &two).await.unwrap_err(),
+            broker.cancel_order("", "112345").await.unwrap_err(),
+            broker.replace_order("", "112345", &up).await.unwrap_err(),
+        ] {
+            assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
+        }
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/product/find"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let broker = broker_on(&server).await;
+        let err = broker.place_order("", &two).await.unwrap_err();
+        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
+    }
+
+    /// A field a modify leaves out is empty on the new version, so an order
+    /// placed elsewhere keeps what it shows, its note and its touched price.
+    #[tokio::test]
+    async fn a_modify_carries_every_field_the_version_has() {
+        let server = MockServer::start().await;
+        let mut placed = version(1, 112345, "MIT", Some(21000.0), None);
+        placed["maxShow"] = json!(1);
+        placed["text"] = json!("swing");
+        placed["limitIfTouchedPrice"] = json!(20999.0);
+        moves(&server, 112345, placed, "elsewhere").await;
+        let touched = ReplaceRequest::new(None, None, Some(px(2_100_025))).unwrap();
+        broker_on(&server)
+            .await
+            .replace_order("", "112345", &touched)
+            .await
+            .unwrap();
+        let sent = server.received_requests().await.unwrap();
+        let body: Value = (sent.iter())
+            .find(|r| r.url.path() == "/v1/order/modifyorder")
+            .map(|r| serde_json::from_slice(&r.body).unwrap())
+            .unwrap();
+        assert_eq!(
+            (
+                &body["price"],
+                &body["stopPrice"],
+                &body["maxShow"],
+                &body["text"],
+                &body["limitIfTouchedPrice"]
+            ),
+            (
+                &json!(21000.25),
+                &Value::Null,
+                &json!(1),
+                &json!("swing"),
+                &json!(20999.0)
+            )
+        );
     }
 
     /// A side the venue did not state is no buy, on an order or a strategy.

@@ -3135,7 +3135,8 @@ async fn seat_venue_orders(
         }
     };
     let owner = journaled_owner(&events, |intent| ops.expected_ref(intent));
-    let (mine, theirs): (Vec<_>, Vec<_>) = listed
+    let (mine, theirs): (Vec<_>, Vec<_>) = stadium::reconcile::regrouped(&listed, &events)
+        .into_owned()
         .into_iter()
         .partition(|order| owner(&order.order_id, order.ref_id.as_deref()).is_some());
     let foreign: Vec<_> = theirs.into_iter().filter(venue_holds).collect();
@@ -4778,6 +4779,54 @@ pub(crate) mod tests {
         root.adopt_break(ACCOUNT, row.break_id, "the venue is right", None)
             .await
             .expect("the seated read still matches the sighting");
+    }
+
+    /// A venue that echoes no ref lists a fan-out of ours as its members: they
+    /// seat as the one order its ack names, never as orders placed elsewhere.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_fan_out_listed_as_its_members_is_ours() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Arc::new(NotifyingJournal::in_memory());
+        let (_sim, ops) = crate::arms::sim_arm(None, None).unwrap();
+        let root = TradingRoot::boot_with(
+            &sim_config(dir.path(), ACCOUNT),
+            BTreeMap::from([(ACCOUNT.to_string(), ops.clone())]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            journal.clone(),
+        )
+        .await
+        .unwrap();
+        journal
+            .append_money(&[stadium::event::NewEvent::new(
+                ACCOUNT,
+                taji_types::clock::now(),
+                stadium::event::EventKind::OrderAcked {
+                    intent_id: taji_types::ids::mint("intent"),
+                    broker: "sim".into(),
+                    order_id: "fan:A,B".into(),
+                    native_id: None,
+                },
+            )])
+            .await
+            .unwrap();
+        let member = |id: &str| OrderSnapshot {
+            order_id: id.into(),
+            native_id: Some(id.into()),
+            ref_id: None,
+            state: "new".into(),
+            cancelable: true,
+            legs: Vec::new(),
+            asked: None,
+            why: None,
+        };
+        let view = stadium::reconcile_ops::ReconcileView::new(ops);
+        let listed = vec![member("A"), member("B"), member("C")];
+        seat_venue_orders(ACCOUNT, listed, &view, root.read_model(), &journal).await;
+        let foreign: Vec<_> = (root.read_model().venue_orders(ACCOUNT).iter())
+            .map(|o| o.order_id.clone())
+            .collect();
+        assert_eq!(foreign, ["C"]);
     }
 
     /// An order of ours the venue lists between its place and its ack (intent

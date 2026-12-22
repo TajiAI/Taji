@@ -215,6 +215,8 @@ pub struct FakeTws {
     pub smart: Mutex<Vec<SmartComponent>>,
     pub smart_err: Mutex<Option<IbkrError>>,
     pub smart_asked: Mutex<Vec<String>>,
+    /// What `link_lost` answers; [`FakeTws::push_notice`] moves it as ibapi does.
+    pub link_lost: std::sync::atomic::AtomicBool,
     /// Each `notice_stream`'s sender, fed by [`FakeTws::push_notice`].
     notices: Mutex<Vec<mpsc::UnboundedSender<Notice>>>,
 }
@@ -272,6 +274,13 @@ impl FakeTws {
 
     /// A request-less notice of `code` to every open `notice_stream`.
     pub fn push_notice(&self, code: i32) {
+        match code {
+            1100 | 2110 => self.link_lost.store(true, Ordering::Relaxed),
+            1101 | 1102 | crate::tws::RECONNECT_CODE => {
+                self.link_lost.store(false, Ordering::Relaxed);
+            }
+            _ => {}
+        }
         lock(&self.notices).retain(|tx| tx.send(crate::tws::synthesized(code)).is_ok());
     }
 
@@ -949,6 +958,10 @@ impl Tws for FakeTws {
 
     fn is_connected(&self) -> bool {
         true
+    }
+
+    fn link_lost(&self) -> bool {
+        self.link_lost.load(Ordering::Relaxed)
     }
 
     fn server_time(&self) -> TwsFut<'_, OffsetDateTime> {

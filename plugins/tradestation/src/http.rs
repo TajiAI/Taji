@@ -854,14 +854,7 @@ impl TsClient {
             .await?;
         let status = resp.status().as_u16();
         self.reply(op, admitted, status, resp.headers())?;
-        let text = resp.text().await?;
-        if !(200..300).contains(&status) {
-            return Err(TsError::Api {
-                status,
-                message: vendor_message(&text),
-            });
-        }
-        Ok(serde_json::from_str(&text)?)
+        changed(status, &resp.text().await?)
     }
 
     /// `PUT` a v3 order-execution URL and decode the JSON body, **exactly
@@ -901,14 +894,23 @@ impl TsClient {
         let resp = self.sent(self.http.put(url).json(body)).await?;
         let status = resp.status().as_u16();
         self.reply(op, admitted, status, resp.headers())?;
-        let text = resp.text().await?;
-        if !(200..300).contains(&status) {
-            return Err(TsError::Api {
-                status,
-                message: vendor_message(&text),
-            });
-        }
-        Ok(serde_json::from_str(&text)?)
+        changed(status, &resp.text().await?)
+    }
+}
+
+/// A PUT's or a DELETE's body, or the venue's refusal of it: a non-2xx, or one
+/// inside a 2xx ([`crate::orders::change_refusal`]).
+fn changed(status: u16, text: &str) -> Result<serde_json::Value> {
+    if !(200..300).contains(&status) {
+        return Err(TsError::Api {
+            status,
+            message: vendor_message(text),
+        });
+    }
+    let body = serde_json::from_str(text)?;
+    match crate::orders::change_refusal(&body) {
+        Some(message) => Err(TsError::Api { status, message }),
+        None => Ok(body),
     }
 }
 

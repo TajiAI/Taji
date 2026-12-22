@@ -225,7 +225,8 @@ A call over budget is refused `Budget` and never sent.
 - A 401 on a write drops the token, but the write is not retried (`a_401_on_a_place_is_sent_once`).
 - A 429 on a place reads `AckedUnconfirmed`, because the venue never says whether a 429'd place was handled.
 - A 408 on any write reads `AckedUnconfirmed`, as a 5xx does: neither says whether the venue took it.
-- A transport error after send is also `AckedUnconfirmed`; only a connect refusal is `NotSent`.
+- A transport error after send is also `AckedUnconfirmed`. Only what ends before the send is `NotSent`: a connect refusal, a refused sign-in, or a read the write needs first.
+- `startorderstrategy` answers its own faults inside a 200, so `Request Timeout` and `Internal Server Error` there are `AckedUnconfirmed`, and any other text is a refusal.
 - `clOrdId` is not unique at the venue (measured 2026-11-02: identical bodies sent twice make two orders), so a resend would duplicate the order.
 
 **The socket wakes; the REST book is the truth.**
@@ -236,18 +237,20 @@ A call over budget is refused `Budget` and never sent.
 - Each redial re-sends `user/syncrequest`, which is capped at 300 an hour per /24. After any socket that synced, redials start at `SYNC_FLOOR` (12 s).
 - If no frame arrives in 30 s, including the server's `h` heartbeat, the socket is redialled.
 
-**A row Taji cannot read is an error, never a trading fact.** An order or strategy whose `action` is neither `Buy` nor `Sell`, or a fill without its `price`, `qty` or `timestamp` (each required by the spec), fails the read. `Completed`, which the vendor does not define, reads `unknown` until the fills reach the quantity.
+**A row Taji cannot read is an error, never a trading fact.** An order or strategy whose `action` is neither `Buy` nor `Sell`, or a fill without its `price`, `qty` or `timestamp` (each required by the spec), fails the read. A fill whose `active` is `false`, one the exchange took back, is not booked, and the leg then states the quantity that stands, so a pass corrects one already booked. `Completed`, which the vendor does not define, reads `unknown` until the fills reach the quantity.
 
 **Groups are found by `clOrdId` suffix.**
 
 - Neither `Order` nor `OrderVersion` carries `clOrdId`; only the `New` command on `command/list` does.
 - A bracket's legs are sent as `<intent>:tp` and `<intent>:sl`. That is how `Book::of` rebuilds a group after a restart, when the in-memory `groups` map is empty.
+- The venue can stop listing a filled entry while its exits work. A cancel then reaches each exit off the in-memory map.
 
 **A group's snapshot names each member's price, limit and tranche.** Every leg's `price` is its stop, else its limit (a market member has none), and a stop-limit member's `limit` is its limit. An exit's `tranche` is 0 for a bracket's own pair, and for a multibracket's exit the bracket index its link label is; the entry has none.
 
 **Multibrackets read as one order.**
 
 - A strategy is not an order, so Taji's id for it is `strategy:<id>` (`STRATEGY`). The strategy's `uuid` is the intent id, so a restart adopts the strategy by `uuid` through `orderStrategy/deps`.
+- The strategies and their links are read after the orders, so an exit just placed is never taken for an order of its own. A running strategy whose entry has filled reads `filling` until one of its exits is read.
 - `orderStrategyTypeId` is hard-coded to 2, the vendor example's value, because `orderStrategyType/find` answered 401 to an API key on demo (walk, 2026-10-01).
 - Exit offsets must be whole ticks off the limit, so `strategy_body` reads `product/find`'s `tickSize`.
 - Before the fill, a reprice is refused `NotInPlace`. The brackets are only the strategy's `params` until then, and `modifyorderstrategy`'s command is undocumented.

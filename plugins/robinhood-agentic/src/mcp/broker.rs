@@ -38,6 +38,7 @@ pub mod option;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rust_decimal::Decimal;
@@ -55,8 +56,8 @@ use crate::mcp::calls::crypto::{CancelCryptoOrder, RhsAccount};
 use crate::mcp::calls::orders::CancelOrder;
 use crate::mcp::calls::{
     AccountRef, AdvancedOrders, DataCall, EquityHours, EquityKind, EquityOrder, EquitySide,
-    EquitySize, EquityTif, McpError, OcoOrder, OrderCall, RawFill, RawOrder, RawPosition, data_of,
-    decode_accepted, decode_approvals_off, is_refusal_text, text, tool_payload,
+    EquitySize, EquityTif, McpError, OcoOrder, OrderAck, OrderCall, RawFill, RawOrder, RawPosition,
+    data_of, decode_accepted, decode_approvals_off, is_refusal_text, text, tool_payload,
 };
 use crate::mcp::session::McpSession;
 
@@ -166,7 +167,7 @@ impl RhAgenticBroker {
             .await
             .unwrap_or_else(|_| {
                 Err(BrokerageError::AckedUnconfirmed(format!(
-                    "robinhood-agentic {what} did not finish in {} s; reconcile will settle it",
+                    "robinhood-agentic {what} did not finish in {} s",
                     self.call_budget.as_secs()
                 )))
             })
@@ -227,34 +228,47 @@ impl RhAgenticBroker {
         now_et: jiff::ZonedDateTime,
     ) -> Result<OrderSnapshot, BrokerageError> {
         let _ordering = self.session.ordering();
-        self.within_call("place_order", self.place_routed(intent, now_et))
+        let sent = AtomicBool::new(false);
+        self.within_call("place_order", self.place_routed(intent, now_et, &sent))
             .await
+            .map_err(|e| {
+                if sent.load(Ordering::Relaxed) {
+                    e
+                } else {
+                    e.before_send()
+                }
+            })
+    }
+
+    /// A place's one send: from here on the venue may hold the order.
+    async fn send(&self, call: OrderCall, sent: &AtomicBool) -> Result<OrderAck, McpError> {
+        sent.store(true, Ordering::Relaxed);
+        self.session.order(call).await
     }
 
     async fn place_routed(
         &self,
         intent: &OrderIntent,
         now_et: jiff::ZonedDateTime,
+        sent: &AtomicBool,
     ) -> Result<OrderSnapshot, BrokerageError> {
         self.approvals_off().await?;
         match self.admit(intent)? {
-            Book::Equity => self.place_equity(intent, now_et).await,
-            Book::Advanced => self.place_advanced(intent).await,
+            Book::Equity => self.place_equity(intent, now_et, sent).await,
+            Book::Advanced => self.place_advanced(intent, sent).await,
             Book::Option => {
-                let (order, snapshot) = (option::order(self, intent).await).map_err(before_send)?;
+                let (order, snapshot) = option::order(self, intent).await?;
                 let ack = self
-                    .session
-                    .order(OrderCall::PlaceOption(Box::new(order)))
+                    .send(OrderCall::PlaceOption(Box::new(order)), sent)
                     .await
                     .map_err(order_failure)?;
                 self.remember(&ack.order_id, Book::Option);
                 Ok(acked(snapshot, ack.order_id, ack.state))
             }
             Book::Crypto => {
-                let (order, snapshot) = (crypto::order(self, intent).await).map_err(before_send)?;
+                let (order, snapshot) = crypto::order(self, intent).await?;
                 let ack = self
-                    .session
-                    .order(OrderCall::PlaceCrypto(Box::new(order)))
+                    .send(OrderCall::PlaceCrypto(Box::new(order)), sent)
                     .await
                     .map_err(order_failure)?;
                 self.remember(&ack.order_id, Book::Crypto);
@@ -293,6 +307,7 @@ impl RhAgenticBroker {
         &self,
         intent: &OrderIntent,
         now_et: jiff::ZonedDateTime,
+        sent: &AtomicBool,
     ) -> Result<OrderSnapshot, BrokerageError> {
         let (order, snapshot) = equity_order(&self.venue_account, intent, now_et)?;
         // LONG ONLY: no short surface on this credential, so a sell is bounded by
@@ -305,10 +320,10 @@ impl RhAgenticBroker {
             ..
         } = &intent.kind
         {
-            (self.refuse_a_short(symbol, *qty).await).map_err(before_send)?;
+            self.refuse_a_short(symbol, *qty).await?;
         }
         let t_pre = taji_plugin::clock::now();
-        let ack = match self.session.order(OrderCall::PlaceEquity(order)).await {
+        let ack = match self.send(OrderCall::PlaceEquity(order), sent).await {
             Ok(ack) => ack,
             // The POST may have landed: read the book back, never re-POST.
             Err(McpError::Shape(d) | McpError::Ambiguous(d)) => {
@@ -331,7 +346,11 @@ impl RhAgenticBroker {
 
     /// An OCO over a held position: the venue's review first, refused on any of
     /// its alerts, then the place staking the intent's `ref_id`.
-    async fn place_advanced(&self, intent: &OrderIntent) -> Result<OrderSnapshot, BrokerageError> {
+    async fn place_advanced(
+        &self,
+        intent: &OrderIntent,
+        sent: &AtomicBool,
+    ) -> Result<OrderSnapshot, BrokerageError> {
         let (order, snapshot) = advanced::order(&self.venue_account, intent)?;
         if let OrderKind::Order {
             instrument: Instrument::Equity { symbol },
@@ -340,7 +359,7 @@ impl RhAgenticBroker {
             ..
         } = &intent.kind
         {
-            (self.refuse_a_short(symbol, *qty).await).map_err(before_send)?;
+            self.refuse_a_short(symbol, *qty).await?;
         }
         let review = self.review_advanced(order.clone(), intent).await?;
         if !review.warnings.is_empty() {
@@ -350,8 +369,7 @@ impl RhAgenticBroker {
             )));
         }
         let ack = match self
-            .session
-            .order(OrderCall::PlaceAdvanced(Box::new(order)))
+            .send(OrderCall::PlaceAdvanced(Box::new(order)), sent)
             .await
         {
             Ok(ack) => ack,
@@ -403,6 +421,7 @@ impl RhAgenticBroker {
             side,
             entry: Some(exec),
             tif,
+            notional,
             ..
         } = &intent.kind
         else {
@@ -442,6 +461,7 @@ impl RhAgenticBroker {
             .keys()
             .cloned()
             .collect();
+        let stated = |figure: &Option<String>| figure.as_deref()?.parse::<Decimal>().ok();
         // Matched on what was asked, never on `ref_id`: rows state the venue's
         // own, not the one sent (2026-11-20).
         let matches: Vec<&RawOrder> = rows
@@ -456,15 +476,14 @@ impl RhAgenticBroker {
                     && row.symbol.eq_ignore_ascii_case(&symbol)
                     && side_of(&row.order_id, &row.side).ok() == Some(*side)
                     && matches_readback_order(row, exec, *tif)
-                    && snapshot.asked.as_ref().is_none_or(|asked| {
-                        row.quantity.as_deref().and_then(|q| q.parse::<Decimal>().ok())
-                            == Some(asked.qty)
-                            // A market row states a collar `price`: compare a limit only.
-                            && asked.limit.is_none_or(|limit| {
-                                row.price.as_deref().and_then(|p| p.parse::<Decimal>().ok())
-                                    == Some(limit)
-                            })
-                    })
+                    && match &snapshot.asked {
+                        Some(asked) => {
+                            stated(&row.quantity) == Some(asked.qty)
+                                // A market row states a collar `price`: compare a limit only.
+                                && asked.limit.is_none_or(|px| stated(&row.price) == Some(px))
+                        }
+                        None => notional.is_some() && stated(&row.dollars) == *notional,
+                    }
             })
             .collect();
         match matches.as_slice() {
@@ -580,7 +599,8 @@ impl RhAgenticBroker {
                 "robinhood-agentic exercises a stated quantity; qty is required".to_string(),
             )
         })?;
-        let exercise = (option::exercise(self, &req.contract, qty).await).map_err(before_send)?;
+        let exercise = (option::exercise(self, &req.contract, qty).await)
+            .map_err(BrokerageError::before_send)?;
         let value = self
             .session
             .order_raw(OrderCall::ExerciseOption(exercise))
@@ -1197,14 +1217,6 @@ fn read_failure(e: McpError) -> BrokerageError {
     match e {
         McpError::Auth(d) => BrokerageError::Auth(d),
         other => BrokerageError::Provider(other.to_string()),
-    }
-}
-
-/// A failure before an order's one send, a read's among them: nothing left, so its fate is known.
-fn before_send(e: BrokerageError) -> BrokerageError {
-    match e {
-        BrokerageError::Provider(d) | BrokerageError::Network(d) => BrokerageError::NotSent(d),
-        e => e,
     }
 }
 
@@ -2113,6 +2125,7 @@ mod tests {
             time_in_force: None,
             created_at: None,
             ref_id: None,
+            dollars: None,
             executions: Vec::new(),
         };
         for working in WORKING_STATES {
@@ -2162,6 +2175,7 @@ mod tests {
             time_in_force: None,
             created_at: None,
             ref_id: None,
+            dollars: None,
         };
         let books = snapshot(&row(None, vec![fill("10.00", "1"), fill("13.00", "2")]))
             .expect("decodes")
@@ -2224,6 +2238,7 @@ mod tests {
             time_in_force: None,
             created_at: None,
             ref_id: None,
+            dollars: None,
             executions: Vec::new(),
         };
         for state in ["cancelled", "expired"] {
@@ -2275,6 +2290,7 @@ mod tests {
                 time_in_force: None,
                 created_at: None,
                 ref_id: None,
+                dollars: None,
                 executions: Vec::new(),
             };
             snapshot(&row).expect("decodes").legs.remove(0)
@@ -2321,6 +2337,7 @@ mod tests {
             time_in_force: None,
             created_at: None,
             ref_id: None,
+            dollars: None,
             executions: Vec::new(),
         };
         let snap = snapshot(&row).expect("decodes");
@@ -3194,6 +3211,131 @@ mod tests {
                 .iter()
                 .any(|(tool, _)| tool == "place_advanced_order")
         );
+    }
+
+    /// `tool` answers `reply`, ahead of any other answer.
+    async fn answers(server: &wiremock::MockServer, tool: &str, reply: wiremock::ResponseTemplate) {
+        use wiremock::matchers::{body_partial_json, method, path};
+        wiremock::Mock::given(method("POST"))
+            .and(path("/mcp/trading"))
+            .and(body_partial_json(serde_json::json!({
+                "method": "tools/call", "params": {"name": tool}
+            })))
+            .respond_with(reply)
+            .with_priority(1)
+            .mount(server)
+            .await;
+    }
+
+    /// A review places nothing, so one the venue answered with a 5xx or a 401 left no order.
+    #[tokio::test]
+    async fn an_oco_whose_review_fails_is_not_sent() {
+        for status in [503, 401] {
+            let server = venue(&[held_aapl("10")]).await;
+            let failed = wiremock::ResponseTemplate::new(status);
+            answers(&server, "review_advanced_order", failed).await;
+            let err = broker_at(&server)
+                .place_impl(&advanced::tests::sell_oco(), thursday("10:00"))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, BrokerageError::NotSent(_)),
+                "{status} {err:?}"
+            );
+            let sent = calls(&server).await;
+            assert!(!sent.iter().any(|(t, _)| t == "place_advanced_order"));
+        }
+    }
+
+    /// A read before the send that stalls past the call's budget sent nothing.
+    #[tokio::test]
+    async fn a_place_whose_read_before_the_send_stalls_is_not_sent() {
+        let server = venue(&[]).await;
+        let stalled =
+            wiremock::ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60));
+        answers(&server, "get_equity_positions", stalled).await;
+        let mut sell = aapl_limit();
+        if let OrderKind::Order { side, .. } = &mut sell.kind {
+            *side = Side::Sell;
+        }
+        let mut broker = broker_at(&server);
+        broker.call_budget = std::time::Duration::from_millis(400);
+        let err = broker
+            .place_impl(&sell, thursday("10:00"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
+        let sent = calls(&server).await;
+        assert!(!sent.iter().any(|(t, _)| t == "place_equity_order"));
+    }
+
+    /// A contract the venue does not list ends the place before its send.
+    #[tokio::test]
+    async fn a_place_of_an_unlisted_option_is_not_sent() {
+        let server = venue(&[(
+            "get_option_instruments",
+            serde_json::json!({"instruments": []}),
+        )])
+        .await;
+        let mut buy = aapl_limit();
+        if let OrderKind::Order {
+            instrument, effect, ..
+        } = &mut buy.kind
+        {
+            *instrument = Instrument::of_symbol("AAPL261218C00200000").expect("an option");
+            *effect = Some(PositionIntentEffect::Open);
+        }
+        let err = broker_at(&server)
+            .place_impl(&buy, thursday("10:00"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
+        let sent = calls(&server).await;
+        assert!(!sent.iter().any(|(t, _)| t == "place_option_order"));
+    }
+
+    /// A dollar buy with a lost answer adopts the row of its own dollars alone.
+    #[tokio::test]
+    async fn a_dollar_buys_read_back_compares_its_dollars() {
+        let now = taji_plugin::clock::now().to_string();
+        let row = |id: &str, dollars: &str| {
+            serde_json::json!({"id": id, "state": "confirmed", "symbol": "AAPL", "side": "buy",
+                "type": "market", "quantity": null,
+                "dollar_based_amount": {"amount": dollars}, "created_at": now})
+        };
+        let mut buy = aapl_limit();
+        if let OrderKind::Order {
+            entry,
+            qty,
+            notional,
+            ..
+        } = &mut buy.kind
+        {
+            *entry = Some(Exec::Market);
+            *qty = Decimal::ZERO;
+            *notional = Some(Decimal::new(50, 0));
+        }
+        for (rows, adopted) in [
+            (vec![row("other", "75.00")], None),
+            (
+                vec![row("other", "75.00"), row("ours", "50.00")],
+                Some("ours"),
+            ),
+        ] {
+            let server = venue(&[
+                ("place_equity_order", serde_json::json!({})),
+                ("get_equity_orders", serde_json::json!({"orders": rows})),
+            ])
+            .await;
+            match (
+                broker_at(&server).place_impl(&buy, thursday("10:00")).await,
+                adopted,
+            ) {
+                (Ok(placed), Some(id)) => assert_eq!(placed.order_id, id),
+                (Err(BrokerageError::AckedUnconfirmed(_)), None) => {}
+                (other, _) => panic!("{other:?}"),
+            }
+        }
     }
 
     /// Long only: a sell OCO over more than is held never reaches the review.
