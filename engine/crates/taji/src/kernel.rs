@@ -3675,7 +3675,7 @@ impl App {
                 );
                 let plots = crate::watches::slots(&self.indicators, watch);
                 let (plotted, plot_closes) =
-                    crate::watches::replot(watch, plots, *spot, &self.indicator_host);
+                    crate::watches::replot(watch, plots, *spot, &self.indicator_host, id);
                 // A move's or a drawing's bars refused join the quotes'
                 // refusal, both said; a short or lagging window waits.
                 let (mut refused, mut waiting) = (refused.clone(), None);
@@ -10900,7 +10900,8 @@ fn time_based(style: taji_pane_layout::ChartStyle) -> bool {
 /// plugin layer whose params its version now refuses (a bare name's new
 /// version gained an input) restore as they were, for the store to fault, so
 /// the record saves back unchanged; a native whose params it refuses is
-/// dropped.
+/// dropped. A version once saved as typed (`foo@01`) restores at the one it
+/// names, `foo@1`.
 pub(crate) fn rebind_indicator(
     host: &taji_indicators_host::IndicatorHost,
     desk_id: DeskId,
@@ -10912,7 +10913,11 @@ pub(crate) fn rebind_indicator(
         model: None,
         turn_id: None,
     };
-    let definition = &rec.snapshot.definition;
+    let typed = &rec.snapshot.definition;
+    let written = (typed.split_once('@'))
+        .and_then(|(name, at)| Some(format!("{name}@{}", at.parse::<u32>().ok()?)))
+        .filter(|written| host.resolve(Some(desk_id), written).is_ok());
+    let definition = written.as_ref().unwrap_or(typed);
     let params = &rec.snapshot.params;
     let held = || Some(host.held(rec.id, source.clone(), definition.clone(), params.clone()));
     let script = match host.resolve(Some(desk_id), definition) {
@@ -11994,6 +11999,51 @@ mod default_indicator_tests {
             locked: false,
         };
         assert!(rebind_indicator(&host, desk, &rec).is_some());
+    }
+
+    /// Every record saved on a Desk restores: one whose version is written
+    /// `@01` at the version it names, and one naming a version nothing has as
+    /// it was, for the store to say why.
+    #[test]
+    fn a_record_at_a_version_not_written_as_it_is_restores_at_that_version() {
+        let host = taji_indicators_host::IndicatorHost::of(taji_indicators::defs::DEFS);
+        let desk = DeskId::new();
+        host.customs.insert(
+            Some(desk),
+            taji_indicators_host::customs::Version {
+                name: "foo".into(),
+                n: 1,
+                source: "".into(),
+                manifest: Some(crate::customs::tests::manifest()),
+                held: None,
+            },
+        );
+        for (saved, restored) in [
+            ("foo@01", "foo@1"),
+            ("foo@1", "foo@1"),
+            ("foo", "foo"),
+            ("foo@7", "foo@7"),
+            ("ema@1", "ema@1"),
+            ("ema@01", "ema@1"),
+            ("ema@7", "ema@7"),
+            ("gone@01", "gone@01"),
+        ] {
+            let rec = IndicatorRecord {
+                id: taji_chart_objects::ObjectId::new(),
+                snapshot: taji_chart_objects::IndicatorBindingSnapshot {
+                    definition: saved.into(),
+                    params: serde_json::json!({}),
+                },
+                z_index: 0,
+                visible: true,
+                locked: false,
+            };
+            let object = rebind_indicator(&host, desk, &rec).expect(saved);
+            let binding = (object.as_any())
+                .downcast_ref::<taji_indicators_host::IndicatorBinding>()
+                .expect("a binding");
+            assert_eq!(binding.definition, restored, "{saved}");
+        }
     }
 
     #[test]

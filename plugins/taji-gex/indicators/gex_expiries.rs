@@ -82,7 +82,7 @@ impl Indicator for GexExpiries {
                 let t = at[i] - 5.0 * 3600.0;
                 let days = (t / 86400.0).floor() - today;
                 BarsCategory {
-                    label: text::format("{0,date,MMM d}", &[text::Arg::from(t * 1000.0)]),
+                    label: text::format("{0,date,MMM d}", &[text::Arg::from(t)]),
                     value: nets[i],
                     sub: if days == 0.0 {
                         String::from("0DTE")

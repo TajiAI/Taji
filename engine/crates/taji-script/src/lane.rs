@@ -1478,7 +1478,7 @@ mod heavy_tests {
             "v: Plot,\n    sum: f64,",
             "let p = d.price(\"p\", Some(101.5));
         d.confirm().inline(\"pt\");
-        let t = d.time(\"t\", Some(1_700_000_000_000));
+        let t = d.time(\"t\", Some(1_700_000_000));
         d.inline(\"pt\");
         S { v: d.plot(\"v\", Kind::Line), sum: p.unwrap_or(NA) + t.map_or(NA, |t| t as f64) }",
             "out.set(self.v, self.sum);",

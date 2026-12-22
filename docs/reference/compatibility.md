@@ -66,6 +66,15 @@ No rules exist yet for 1.0.
 
 `@taji/plugin` (`private`) and the `taji-plugin` crate (`publish = false`) are not published; with the Python module `taji` (`packages/taji-py`) they come from this repository. While `taji.json`'s version is 0.x, a name in an SDK can be renamed or removed in any release with no version change; only the two files under `schema/` are held to the rules above. `packages/plugin/entries.test.ts` lists the names an installed pane's frame imports, so a change to them shows in review.
 
+## Indicators
+
+A [custom indicator](../indicators/README.md) is stored as its Rust source, and the running release compiles it with the indicator SDK that release ships. An update therefore recompiles every stored version, and no build an earlier release made is used.
+
+Before 1.0 the SDK can change in any release, with no version change. A stored version can then stop compiling, or compile and read a value differently (a unit, or what stands for an unknown). Taji never rewrites it:
+
+- A version that no longer compiles is still held as `name@N`. The boot's log names it with the compiler's first line, its row in the Desk's versions says `"runs": false`, and a binding on it draws nothing and carries a `compile` fault at the compiler's line as `meta.fault` in `GET /get/indicators`. Writing the corrected source makes the next version.
+- `Bar` can gain a field, so a script reads the bars it is given and builds none: `Bar { … }` is refused by the compiler.
+
 ## Not yet recorded
 
 These can change with no version change:
