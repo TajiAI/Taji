@@ -265,6 +265,16 @@ fn future_parts(symbol: &str) -> Option<(String, bool)> {
     }
 }
 
+/// Whether a chart on `main`, its symbol button reading `button`, shows `symbol`'s book or is steered to it: a back month
+/// of `main` is not, once the button reads which contract is its front.
+pub(crate) fn shows_book(main: &str, button: Option<&str>, symbol: &str) -> bool {
+    let Some((root, true)) = future_parts(symbol) else {
+        return symbol == main;
+    };
+    let front = (button.and_then(future_parts)).is_some_and(|(r, dated)| dated && r == root);
+    root == main && (!front || button == Some(symbol))
+}
+
 /// Whether `sym` matches the future `root` (`/MES`): continuous asks always match, dated asks match only when they
 /// equal `front_contract`.
 fn future_matches(sym: &str, root: &str, front_contract: Option<&str>) -> bool {

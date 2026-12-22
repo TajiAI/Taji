@@ -56,7 +56,7 @@ use crate::mcp::calls::orders::CancelOrder;
 use crate::mcp::calls::{
     AccountRef, AdvancedOrders, DataCall, EquityHours, EquityKind, EquityOrder, EquitySide,
     EquitySize, EquityTif, McpError, OcoOrder, OrderCall, RawFill, RawOrder, RawPosition, data_of,
-    decode_accepted, decode_approvals_off, text, tool_payload,
+    decode_accepted, decode_approvals_off, is_refusal_text, text, tool_payload,
 };
 use crate::mcp::session::McpSession;
 
@@ -241,7 +241,7 @@ impl RhAgenticBroker {
             Book::Equity => self.place_equity(intent, now_et).await,
             Book::Advanced => self.place_advanced(intent).await,
             Book::Option => {
-                let (order, snapshot) = option::order(self, intent).await?;
+                let (order, snapshot) = (option::order(self, intent).await).map_err(before_send)?;
                 let ack = self
                     .session
                     .order(OrderCall::PlaceOption(Box::new(order)))
@@ -251,7 +251,7 @@ impl RhAgenticBroker {
                 Ok(acked(snapshot, ack.order_id, ack.state))
             }
             Book::Crypto => {
-                let (order, snapshot) = crypto::order(self, intent).await?;
+                let (order, snapshot) = (crypto::order(self, intent).await).map_err(before_send)?;
                 let ack = self
                     .session
                     .order(OrderCall::PlaceCrypto(Box::new(order)))
@@ -305,14 +305,23 @@ impl RhAgenticBroker {
             ..
         } = &intent.kind
         {
-            self.refuse_a_short(symbol, *qty).await?;
+            (self.refuse_a_short(symbol, *qty).await).map_err(before_send)?;
         }
         let t_pre = taji_plugin::clock::now();
         let ack = match self.session.order(OrderCall::PlaceEquity(order)).await {
             Ok(ack) => ack,
             // The POST may have landed: read the book back, never re-POST.
             Err(McpError::Shape(d) | McpError::Ambiguous(d)) => {
-                return self.readback_equity(intent, &snapshot, t_pre, &d).await;
+                return self
+                    .readback_equity(intent, &snapshot, t_pre, &d, None)
+                    .await;
+            }
+            // A refusal in words alone does not prove nothing landed: it stands once the book lists no match.
+            Err(McpError::Vendor(d)) if !is_refusal_text(&d) => {
+                let refusal = order_failure(McpError::Vendor(d.clone()));
+                return self
+                    .readback_equity(intent, &snapshot, t_pre, &d, Some(refusal))
+                    .await;
             }
             Err(e) => return Err(order_failure(e)),
         };
@@ -331,7 +340,7 @@ impl RhAgenticBroker {
             ..
         } = &intent.kind
         {
-            self.refuse_a_short(symbol, *qty).await?;
+            (self.refuse_a_short(symbol, *qty).await).map_err(before_send)?;
         }
         let review = self.review_advanced(order.clone(), intent).await?;
         if !review.warnings.is_empty() {
@@ -379,14 +388,16 @@ impl RhAgenticBroker {
     }
 
     /// After a place whose answer names no order id, adopt the one venue row
-    /// matching what was asked and opened since `t_pre`; none or several is an
-    /// error naming every candidate, for the operator to reconcile.
+    /// matching what was asked and opened since `t_pre`; several is an error
+    /// naming every candidate, for the operator to reconcile, and none is
+    /// `refusal`, the venue's own where it answered one.
     async fn readback_equity(
         &self,
         intent: &OrderIntent,
         snapshot: &OrderSnapshot,
         t_pre: jiff::Timestamp,
         cause: &str,
+        refusal: Option<BrokerageError>,
     ) -> Result<OrderSnapshot, BrokerageError> {
         let OrderKind::Order {
             side,
@@ -471,11 +482,13 @@ impl RhAgenticBroker {
                     row.state.clone(),
                 ))
             }
-            [] => Err(BrokerageError::AckedUnconfirmed(format!(
-                "place_equity_order: {cause}; read-back after {t_pre} lists no matching {symbol} \
-                 order -- the POST may still have landed; reconcile will settle it before \
-                 this account trades again"
-            ))),
+            [] => Err(refusal.unwrap_or_else(|| {
+                BrokerageError::AckedUnconfirmed(format!(
+                    "place_equity_order: {cause}; read-back after {t_pre} lists no matching {symbol} \
+                     order -- the POST may still have landed; reconcile will settle it before \
+                     this account trades again"
+                ))
+            })),
             many => Err(BrokerageError::AckedUnconfirmed(format!(
                 "place_equity_order: {cause}; read-back lists {} matching orders [{}]; reconcile will settle it before this account trades again",
                 many.len(),
@@ -567,7 +580,7 @@ impl RhAgenticBroker {
                 "robinhood-agentic exercises a stated quantity; qty is required".to_string(),
             )
         })?;
-        let exercise = option::exercise(self, &req.contract, qty).await?;
+        let exercise = (option::exercise(self, &req.contract, qty).await).map_err(before_send)?;
         let value = self
             .session
             .order_raw(OrderCall::ExerciseOption(exercise))
@@ -861,7 +874,7 @@ fn acked(mut snapshot: OrderSnapshot, order_id: String, state: String) -> OrderS
     snapshot.native_id = Some(order_id.clone());
     snapshot.order_id = order_id;
     snapshot.cancelable = WORKING_STATES.contains(&state.as_str());
-    snapshot.state = state;
+    snapshot.state = book_word(&state, false).to_string();
     snapshot
 }
 
@@ -1187,6 +1200,14 @@ fn read_failure(e: McpError) -> BrokerageError {
     }
 }
 
+/// A failure before an order's one send, a read's among them: nothing left, so its fate is known.
+fn before_send(e: BrokerageError) -> BrokerageError {
+    match e {
+        BrokerageError::Provider(d) | BrokerageError::Network(d) => BrokerageError::NotSent(d),
+        e => e,
+    }
+}
+
 /// An ORDER's refusal. The classes are different from a read's and the difference
 /// is load-bearing: a vendor refusal created nothing and is a rejection, while
 /// [`McpError::Ambiguous`] means the order's fate is UNKNOWN and the operator must
@@ -1275,11 +1296,20 @@ fn fills_price(fills: &[RawFill], filled: Decimal) -> Result<Option<Decimal>, Br
     Ok((quantity == filled).then(|| notional / filled))
 }
 
-/// A row's `cumulative_quantity`, zero where it states none.
-fn filled_of(row: &RawOrder) -> Result<Decimal, BrokerageError> {
-    match &row.cumulative_quantity {
-        Some(raw) => decimal(raw, "cumulative_quantity"),
-        None => Ok(Decimal::ZERO),
+/// A row's `cumulative_quantity`, `None` where it states none.
+fn filled_of(row: &RawOrder) -> Result<Option<Decimal>, BrokerageError> {
+    (row.cumulative_quantity.as_deref())
+        .map(|raw| decimal(raw, "cumulative_quantity"))
+        .transpose()
+}
+
+/// The venue's word for an order's state, but for `failed`, which stadium has no terminal for: `rejected`, or
+/// `cancelled` once part of it `filled`, as a rejected order with a fill halts the account.
+fn book_word(state: &str, filled: bool) -> &str {
+    match state {
+        "failed" if filled => "cancelled",
+        "failed" => "rejected",
+        word => word,
     }
 }
 
@@ -1309,12 +1339,13 @@ fn terminal_word(
 }
 
 /// One equity order row -> the neutral snapshot. `state` is the venue's own word,
-/// passed through but for [`terminal_word`]'s partial: `stadium::reconcile` is the
+/// passed through but for [`book_word`]'s `failed` and [`terminal_word`]'s partial: `stadium::reconcile` is the
 /// one legal parse site for it. The fill is the row's `cumulative_quantity` at
 /// `average_price` (measured 2026-09-20).
 fn snapshot(row: &RawOrder) -> Result<OrderSnapshot, BrokerageError> {
     let side = side_of(&row.order_id, &row.side)?;
-    let filled = filled_of(row)?;
+    let stated = filled_of(row)?;
+    let filled = stated.unwrap_or_default();
     let executions = cumulative(
         &row.order_id,
         filled,
@@ -1330,7 +1361,7 @@ fn snapshot(row: &RawOrder) -> Result<OrderSnapshot, BrokerageError> {
         .transpose()?;
     let state = terminal_word(
         &row.order_id,
-        &row.state,
+        book_word(&row.state, filled > Decimal::ZERO),
         filled,
         qty,
         !executions.is_empty(),
@@ -1366,7 +1397,7 @@ fn snapshot(row: &RawOrder) -> Result<OrderSnapshot, BrokerageError> {
             state: None,
             tranche: None,
             price: None,
-            filled: Some(filled),
+            filled: stated,
             limit: None,
         }],
         why: None,
@@ -2223,17 +2254,18 @@ mod tests {
         );
     }
 
-    /// A row's leg states its `cumulative_quantity` as the venue's cumulative, at 0 too.
+    /// A row's leg states its `cumulative_quantity` as the venue's cumulative, at 0 too, and none where the row states
+    /// none: a made-up 0 would have stadium reverse the fills it booked.
     #[test]
     fn a_rows_leg_states_its_cumulative_quantity() {
-        let leg = |state: &str, filled: &str| {
+        let leg = |state: &str, filled: Option<&str>| {
             let row = RawOrder {
                 order_id: "ord-1".to_string(),
                 state: state.to_string(),
                 symbol: "AAPL".to_string(),
                 side: "buy".to_string(),
                 quantity: Some("5".to_string()),
-                cumulative_quantity: Some(filled.to_string()),
+                cumulative_quantity: filled.map(str::to_string),
                 average_price: Some("120.00".to_string()),
                 last_transaction_at: None,
                 price: None,
@@ -2247,12 +2279,26 @@ mod tests {
             };
             snapshot(&row).expect("decodes").legs.remove(0)
         };
-        let none = leg("cancelled", "0");
+        let none = leg("cancelled", Some("0"));
         assert_eq!(none.filled, Some(Decimal::ZERO));
         assert!(none.executions.is_empty());
-        let three = leg("partially_filled", "3");
+        let three = leg("partially_filled", Some("3"));
         assert_eq!(three.filled, Some(Decimal::new(3, 0)));
         assert_eq!(three.executions.len(), 1);
+        assert_eq!(leg("confirmed", None).filled, None);
+    }
+
+    /// `failed`, a word stadium has no terminal for, reads as `rejected`, or as `cancelled` once part of it filled: a
+    /// rejected order with a fill halts the account.
+    #[test]
+    fn a_failed_order_reads_as_finished() {
+        let state = |filled: &str| {
+            let row = advanced::tests::leg("ord-1", "failed", false, filled);
+            let row = crate::mcp::calls::order_row("get_equity_orders", &row).expect("a row");
+            snapshot(&row).expect("decodes").state
+        };
+        assert_eq!(state("0.00000000"), "rejected");
+        assert_eq!(state("2"), "cancelled");
     }
 
     /// A dollar-based row states `dollar_based_amount` and no `quantity`: it asks
@@ -2695,10 +2741,34 @@ mod tests {
         assert_eq!(adopted.order_id, "ours-stop");
     }
 
+    /// A read that fails before a place's send leaves nothing at the venue: not sent, never "may have landed".
+    #[tokio::test]
+    async fn a_place_whose_read_before_the_send_fails_is_not_sent() {
+        let server = venue(&[]).await;
+        answer(
+            &server,
+            serde_json::json!({"name": "get_equity_positions"}),
+            serde_json::json!({"isError": true, "content": [{"type": "text", "text": "API error 500: busy"}]}),
+            1,
+        )
+        .await;
+        let mut sell = aapl_limit();
+        if let OrderKind::Order { side, .. } = &mut sell.kind {
+            *side = Side::Sell;
+        }
+        let err = (broker_at(&server)
+            .place_impl(&sell, thursday("10:00"))
+            .await)
+            .unwrap_err();
+        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
+        let sent = calls(&server).await;
+        assert!(sent.iter().all(|(tool, _)| tool != "place_equity_order"));
+    }
+
     /// An upstream 5xx, 408 or timeout `isError`, or a JSON-RPC internal error,
     /// on a place classifies as `Ambiguous`, so equity reads back (adopting a
-    /// match, else `AckedUnconfirmed`); a 4xx refusal, prose refusal or JSON-RPC
-    /// invalid-params error stays `Vendor` -> `OrderRejected`.
+    /// match, else `AckedUnconfirmed`); a 4xx refusal is `OrderRejected` as it
+    /// stands, any other refusal once the book read back lists no match.
     #[tokio::test]
     async fn a_place_answered_with_an_upstream_5xx_is_error_is_unconfirmed() {
         use wiremock::matchers::{body_partial_json, method, path};
@@ -2740,36 +2810,42 @@ mod tests {
             );
         }
 
-        // 502 where the order did land -> adopted off read-back.
-        let now = taji_plugin::clock::now().to_string();
-        let landed = venue(&[(
-            "get_equity_orders",
-            serde_json::json!({"orders": [{
-                "id": "landed-1", "state": "confirmed", "symbol": "AAPL", "side": "buy",
-                "quantity": "1", "price": "11.11", "type": "limit", "trigger": "immediate",
-                "time_in_force": "gfd", "created_at": now,
-            }]}),
-        )])
-        .await;
-        answer(
-            &landed,
-            serde_json::json!({"name": "place_equity_order"}),
-            is_err("API error 502: bad gateway"),
-            1,
-        )
-        .await;
-        let adopted = broker_at(&landed)
-            .place_impl(&aapl_limit(), thursday("10:00"))
-            .await
-            .expect("landed order adopted off read-back");
-        assert_eq!(adopted.order_id, "landed-1");
+        // An error where the order did land -> adopted off read-back.
+        for text in ["API error 502: bad gateway", "something went wrong"] {
+            let now = taji_plugin::clock::now().to_string();
+            let landed = venue(&[(
+                "get_equity_orders",
+                serde_json::json!({"orders": [{
+                    "id": "landed-1", "state": "confirmed", "symbol": "AAPL", "side": "buy",
+                    "quantity": "1", "price": "11.11", "type": "limit", "trigger": "immediate",
+                    "time_in_force": "gfd", "created_at": now,
+                }]}),
+            )])
+            .await;
+            answer(
+                &landed,
+                serde_json::json!({"name": "place_equity_order"}),
+                is_err(text),
+                1,
+            )
+            .await;
+            let adopted = broker_at(&landed)
+                .place_impl(&aapl_limit(), thursday("10:00"))
+                .await
+                .unwrap_or_else(|e| panic!("{text}: not adopted off read-back: {e:?}"));
+            assert_eq!(adopted.order_id, "landed-1");
+        }
 
-        // Determinate refusals (4xx and prose) stay OrderRejected with no read-back.
-        for text in [
-            "API error 400: insufficient buying power",
-            "multi-leg option orders are not available through this tool yet",
+        // A 4xx is OrderRejected with no read-back, a refusal in words alone once the book lists no match.
+        let empty = || ("get_equity_orders", serde_json::json!({"orders": []}));
+        for (text, book) in [
+            ("API error 400: insufficient buying power", None),
+            (
+                "multi-leg option orders are not available through this tool yet",
+                Some(empty()),
+            ),
         ] {
-            let refused = venue(&[]).await;
+            let refused = venue(book.as_slice()).await;
             answer(
                 &refused,
                 serde_json::json!({"name": "place_equity_order"}),
@@ -2785,10 +2861,13 @@ mod tests {
                 matches!(err, BrokerageError::OrderRejected(_)),
                 "{text} must be OrderRejected, got {err:?}"
             );
+            let read_back =
+                (calls(&refused).await.iter()).any(|(tool, _)| tool == "get_equity_orders");
+            assert_eq!(read_back, book.is_some(), "{text}");
         }
 
         // A JSON-RPC error (e.g. Invalid params) stays Vendor -> OrderRejected.
-        let rpc_refused = venue(&[]).await;
+        let rpc_refused = venue(&[empty()]).await;
         wiremock::Mock::given(method("POST"))
             .and(path("/mcp/trading"))
             .and(body_partial_json(serde_json::json!({

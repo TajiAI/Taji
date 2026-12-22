@@ -219,24 +219,31 @@ pub fn is_ambiguous_error_text(text: &str) -> bool {
         "connection reset",
         "connection closed",
     ];
+    match api_error(text) {
+        Some(code) => matches!(code, Some(408 | 500..=599)),
+        None => {
+            let lower = text.to_lowercase();
+            PROSE.iter().any(|p| lower.contains(p))
+        }
+    }
+}
+
+/// Whether this tool-result text states a 4xx but 408, the one text that alone proves a write was refused.
+pub fn is_refusal_text(text: &str) -> bool {
+    matches!(api_error(text), Some(Some(400..=407 | 409..=499)))
+}
+
+/// The code of an anchored `API error <code>` text (optionally prefixed with `error:`), `Some(None)` where what
+/// follows is no HTTP code; `None` for any other text.
+fn api_error(text: &str) -> Option<Option<u16>> {
     let text = text.trim();
     let text = text.strip_prefix("error:").map_or(text, str::trim_start);
-    let Some(rest) = text.strip_prefix("API error ") else {
-        let lower = text.to_lowercase();
-        return PROSE.iter().any(|p| lower.contains(p));
-    };
-    let Some(digits) = rest.get(..3) else {
-        return false;
-    };
-    let tail = &rest[3..];
-    let delimited = tail.is_empty()
-        || tail.starts_with(':')
-        || tail.starts_with('{')
-        || tail.starts_with(char::is_whitespace);
-    if !delimited {
-        return false;
-    }
-    matches!(digits.parse::<u16>(), Ok(408 | 500..=599))
+    let rest = text.strip_prefix("API error ")?;
+    let code = rest.get(..3).filter(|_| {
+        let tail = &rest[3..];
+        tail.is_empty() || tail.starts_with([':', '{']) || tail.starts_with(char::is_whitespace)
+    });
+    Some(code.and_then(|digits| digits.parse().ok()))
 }
 
 /// The error class of a JSON-RPC envelope that is a refusal, or `None` for a result.

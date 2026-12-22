@@ -1,4 +1,4 @@
-//! RH7 T5: the futures search, over the fake page on a paused clock: a query typed into a chart's search by the ready
+//! The futures search, over the fake page on a paused clock: a query typed into a chart's search by the ready
 //! loop, never a pick, the `bonfire` body the page loads read off the tap, entered through [`Shared::futures_search`]
 //! and the source's read.
 

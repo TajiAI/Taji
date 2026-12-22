@@ -991,7 +991,7 @@ async fn a_statistics_hold_takes_its_underlyings_rows_alone_until_a_lapse() {
     assert_eq!(spy.try_recv(), Err(broadcast::error::TryRecvError::Closed));
 }
 
-/// A contract's `Summary` row, synthetic: an open future's or an option's (RH7 X6, every figure stated), or a closed
+/// A contract's `Summary` row, synthetic: an open future's or an option's (every figure stated), or a closed
 /// future's (day figures NaN).
 fn contract_summary(symbol: &str, open: bool) -> Value {
     let day = |price: f64| if open { json!(price) } else { json!("NaN") };

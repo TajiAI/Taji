@@ -484,6 +484,7 @@ const WORDS: &[(DataProduct, Span, &str)] = &[
     (DataProduct::Fundamentals, Span::History, "kind"),
     (DataProduct::Statistics, Span::History, "kind"),
     (DataProduct::Screener, Span::History, "scan"),
+    (DataProduct::Screener, Span::History, "list"),
     (DataProduct::Chains, Span::Live, "expiry"),
     (DataProduct::Chains, Span::Live, "right"),
     (DataProduct::Chains, Span::Live, "strike_min"),
@@ -510,7 +511,7 @@ static CAP: ProviderCap = ProviderCap {
     // per `get_index_historicals`' schema, unmeasured.
     intervals: &Interval::FROM_MINUTE,
     first: &[],
-    // The window's chart is written to every hub interval (RH7 X1); its live hold rides 1m alone.
+    // The window's chart is written to every hub interval; its live hold rides 1m alone.
     narrowed: &[
         (InstrumentClass::Crypto, &Interval::ALL),
         (InstrumentClass::Future, &Interval::ALL),
@@ -559,7 +560,7 @@ static CAP: ProviderCap = ProviderCap {
     rate_per_min: 960,
     // 5m and 30m for the classes its adapter serves at 1m, its bars taken as
     // given where a probe disagreed with the 1m fold, a future's and a pair's
-    // the window's chart set to it (RH7 X1, T2); equity 1h on extended and 24h.
+    // the window's chart set to it; equity 1h on extended and 24h.
     // The window's 1h and 4h starts are unmeasured, so they fold.
     native: &[
         (
@@ -625,13 +626,13 @@ const WINDOW: plugin::SourceOption = plugin::SourceOption {
     ],
 };
 
-/// Trades holds a class: the rows Taji's two watchlists draw, a third each class's (E19).
+/// Trades holds a class: the rows Taji's two watchlists draw, a third each class's.
 const WINDOW_TRADES: usize = 20;
 
-/// A future's quote or trades holds, 25 including the first chart's main: the rows Taji's futures list draws with no scroll (X7 b).
+/// A future's quote or trades holds, 25 including the first chart's main: the rows Taji's futures list draws with no scroll.
 const FUTURE_ROWS: usize = crate::window::list_rows::CAP;
 
-/// The contracts the chain widget shows with all strikes (X1).
+/// The contracts the chain widget shows with all strikes.
 const CHAIN_CONTRACTS: usize = 70;
 
 /// The window's products, `Realtime` while it is ready, else `Refused`, which routing passes over unasked. Each class
@@ -697,7 +698,7 @@ pub static FACTS: plugin::Facts = plugin::Facts {
     capacity: &[
         (DataProduct::Bars, crate::mcp::MAX_SYMBOLS_PER_CALL),
         (DataProduct::Quotes, crate::mcp::MAX_QUOTE_HOLDS),
-        // ⌊66 rows ÷ 3⌋ on Taji's layout (E19).
+        // ⌊66 rows ÷ 3⌋ on Taji's layout.
         (DataProduct::Trades, WINDOW_TRADES),
         (DataProduct::Depth, crate::mcp::MAX_SYMBOLS_PER_BOOK),
     ],
@@ -2226,7 +2227,7 @@ fn shut(rh: &RobinhoodAgentic, ask: &TickAsk) -> Option<String> {
     shut_in(ask.class, ask.product, windows)
 }
 
-/// The chain widget's target a live chain holds while it lives: its underlying on its expiry (T6).
+/// The chain widget's target a live chain holds while it lives: its underlying on its expiry.
 fn chain_target(window: Option<&Shared>, ask: &TickAsk) -> Option<crate::window::ChainHold> {
     let e = ask.expiry?;
     let expiry = chrono::NaiveDate::from_ymd_opt(
