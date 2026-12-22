@@ -10585,7 +10585,7 @@ export interface components {
         PositionAct: {
             /** The signed net the sender was shown (`100` long 100, `-1` short 1): 409 `moved`, `<symbol> on <acct> is now <net>, not <expect> as shown; nothing was sent`, when the position's is not it as the act is sent (after any approval), nothing withdrawn. The agent's act parked for approval with none is parked with the net as it reads then. */
             expect: (string | number | null);
-            /** The sender's Unix millisecond past which the act is not sent: reaching the kernel later, 409 `expired`, `expired at <hh:mm:ss>, arrived <n> s late; nothing was sent`. Judged as it arrives, so an act held for approval is sent when approved, however late. */
+            /** The sender's Unix millisecond past which the act is not sent: reaching the kernel later, 409 `expired`, `expired at <hh:mm:ss>, arrived <n> s late; nothing was sent`; passing while the act waits on an order already going out, before it has cancelled or sent one, 409 `expired`, `expired at <hh:mm:ss>, waiting on what was out on <symbol>; nothing was sent`. An act held for approval is judged as it arrives alone, so it is sent when approved, however late. */
             expires_ms: (number | null);
             /** The live-intent rule, per order: `true` acts on a live account, 409 `not_live` on a paper or sim one; absent or `null` is `false`, 409 `live_intent` on a live one. */
             live: (boolean | null);
