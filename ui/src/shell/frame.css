@@ -199,8 +199,8 @@ html:not([data-input="pointer"]) :is(.tb-btn,.tl-main):focus-visible::before{out
   border-radius:var(--r-chrome);overflow:clip;background:var(--surface-1)}
 /* Over panes kept from the layout or desk drawn before, the grid keeps its size, so they do not resize: what it draws alone
    (loading, refused, empty; shell.css) is inset instead. */
-.stage>.grid[data-keeps]{margin:calc(var(--frame-gap) / -2)}
-.stage>.grid[data-keeps]>:is([data-eid="grid.pending"],[data-eid="grid.refused"],[data-eid="canvas.empty"]){inset:calc(var(--frame-gap) / 2)}
+.fr-stage>.grid[data-keeps]{margin:calc(var(--frame-gap) / -2)}
+.fr-stage>.grid[data-keeps]>:is([data-eid="grid.pending"],[data-eid="grid.refused"],[data-eid="canvas.empty"]){inset:calc(var(--frame-gap) / 2)}
 
 /* ── bottom bar: a 1px rule over 38px of square buttons, at the foot of its chart pane, whose card rounds its corners ── */
 .pane[data-kind="chart"]>.chart{bottom:calc(var(--frame-bottom) + 1px)}

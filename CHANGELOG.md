@@ -27,8 +27,8 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 - Losing the network or waking from sleep no longer drops the window's link to the kernel, blocks an order or empties a chart.
 - The ladder scrolls by wheel and by hand, and the option chain's spot moves with the market.
+- A chart scrolled back or zoomed far out keeps its place when it reconnects: it slid sideways and stayed there.
 - A refused act nobody waited on is said, where it was silent.
-- The option chain's and the ladder's Ask cells sit level with their Bids: the approval card's style reached them and set them 8 px high.
 - A chat you move to another desk is told so with your next question, so what it opens lands there: it went on opening panes on the desk it came from.
 - A signal keeps one count of its tries whether a study or a playbook asks it: one tuned over many tries read as a first try through a playbook. A question asked through a playbook starts its count over once with this version.
 
