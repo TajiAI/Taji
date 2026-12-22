@@ -168,10 +168,7 @@ impl ReconcileOps for FakeVenue {
 }
 
 fn test_halt(journal: Arc<MemJournal>) -> Arc<HaltController<MemJournal>> {
-    let dir = std::env::temp_dir().join(format!(
-        "stadium_settle_golden_{}",
-        taji_brokerage::ids::mint("test")
-    ));
+    let dir = tempfile::tempdir().unwrap().keep();
     Arc::new(HaltController::new(journal, dir, Clock::Wall))
 }
 

@@ -15,6 +15,7 @@ use taji_brokerage::egress::LoginId;
 use taji_host::proxy::Hosts;
 use taji_host::relay::{PING, Relay};
 use taji_host::{Backend, Gate, Process, Spec, sandbox};
+use taji_types::clock;
 
 #[path = "common/alive.rs"]
 mod alive;
@@ -686,6 +687,10 @@ fn a_spawned_child_sees_only_the_policys_env() {
     };
     if let Some(arch) = arch::here() {
         expected["PROCESSOR_ARCHITECTURE"] = json!(arch);
+    }
+    // A debug kernel hands its clock on.
+    if let Some(pin) = clock::start() {
+        expected["TAJI_CLOCK"] = json!(pin);
     }
     assert_eq!(Value::Object(env), expected);
 }

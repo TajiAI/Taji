@@ -2258,6 +2258,7 @@ dependencies = [
  "sha2",
  "taji-brokerage",
  "taji-types",
+ "tempfile",
  "thiserror",
  "tokio",
  "toml",

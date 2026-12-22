@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 use taji_host::child::{ArmedRun, ArmedStart, Laid, Off, armed};
 use taji_host::{Asked, Ceiling, FED_DEPTH, Fed, Gate, Phase, Spec, Told};
 use taji_sdk::automation::{Decision, Program};
+use taji_types::clock;
 use taji_types::testing::{HANG, until_async};
 use tokio::sync::mpsc;
 
@@ -578,6 +579,8 @@ fn an_armed_child_is_handed_no_token_and_no_path() {
                 *name != "SHELL" || cfg!(target_os = "linux") || env[*name] != json!("/bin/sh")
             })
             .filter(|name| *name != "__CF_USER_TEXT_ENCODING" || !cfg!(target_os = "macos"))
+            // A debug kernel hands its clock on.
+            .filter(|name| *name != "TAJI_CLOCK" || env[*name] != json!(clock::start()))
             .collect();
         names.sort_unstable();
         assert_eq!(names, ["HOME", "TMPDIR"], "{env:?}");

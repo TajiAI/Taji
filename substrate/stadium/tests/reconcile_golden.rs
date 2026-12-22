@@ -1011,10 +1011,7 @@ async fn reconcile_pass_commits_synthetic_events_from_the_pure_run() {
     // contradiction escalation, so the pass takes the node's halt controller.
     let halt = HaltController::new(
         journal.clone(),
-        std::env::temp_dir().join(format!(
-            "stadium_golden_halt_{}",
-            taji_brokerage::ids::mint("test")
-        )),
+        tempfile::tempdir().unwrap().keep(),
         Clock::Wall,
     );
     let outcome = listed_pass(account, &journal, &ops, None, "tok", now, &halt)
@@ -1148,10 +1145,7 @@ async fn an_unlisted_intent_is_not_placed_only_where_the_listing_carries_every_r
         };
         let halt = HaltController::new(
             journal.clone(),
-            std::env::temp_dir().join(format!(
-                "stadium_golden_halt_{}",
-                taji_brokerage::ids::mint("test")
-            )),
+            tempfile::tempdir().unwrap().keep(),
             Clock::Wall,
         );
         let now: jiff::Timestamp = "2026-07-06T14:40:00Z".parse().unwrap();
@@ -1825,10 +1819,7 @@ async fn seed_acked_equity(journal: &Arc<MemJournal>, account: &str, iid: uuid::
 fn race_halt(journal: &Arc<MemJournal>) -> HaltController<MemJournal> {
     HaltController::new(
         journal.clone(),
-        std::env::temp_dir().join(format!(
-            "stadium_race_halt_{}",
-            taji_brokerage::ids::mint("test")
-        )),
+        tempfile::tempdir().unwrap().keep(),
         Clock::Wall,
     )
 }
@@ -3068,10 +3059,7 @@ impl ReconcileOps for WindowOps {
 fn window_halt(journal: &Arc<MemJournal>) -> HaltController<MemJournal> {
     HaltController::new(
         journal.clone(),
-        std::env::temp_dir().join(format!(
-            "stadium_window_halt_{}",
-            taji_brokerage::ids::mint("test")
-        )),
+        tempfile::tempdir().unwrap().keep(),
         Clock::Wall,
     )
 }

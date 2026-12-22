@@ -29,6 +29,7 @@ chrono = "0.4"
 proptest = "1"
 # `testing`: `clock::pin_process`, so a test binary's wall stands still.
 taji-types = { path = "../taji-types", features = ["testing"] }
+tempfile.workspace = true
 tokio = { version = "1", features = ["test-util", "macros", "rt-multi-thread"] }
 toml = "1.1"
 

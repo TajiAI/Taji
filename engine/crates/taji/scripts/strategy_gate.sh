@@ -27,6 +27,7 @@
 # Linux and macOS: no armed child starts on Windows until its sandbox's probe (P3).
 # Exit code = FAIL count.
 ROOT=$(cd "$(dirname "$0")/../../../.." && pwd)
+export "$(bash "$ROOT/.config/test_clock.sh")"
 GATE=$(mktemp -d)
 trap 'rm -rf "$GATE"' EXIT
 

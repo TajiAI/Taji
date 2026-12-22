@@ -3,7 +3,7 @@ experimental = ["setup-scripts"]
 
 # No test runs on the real clock: taji_types::clock ends a debug test's process that reads it unpinned.
 [scripts.setup.clock]
-command = { command-line = "bash .config/test_clock.sh", relative-to = "workspace-root" }
+command = "bash .config/test_clock.sh"
 
 [[profile.default.scripts]]
 filter = "all()"
