@@ -161,7 +161,6 @@ Change Taji: what to read first, how to send a change, the checks, and the rules
 - [Writing Taji docs](contribute/docs.md): the page types, templates and rules.
 - [The window's UI](contribute/ui.md): what the window may compute, scene first, tokens, parts, accessibility and copy.
 - [Shoot a README clip or still](contribute/media.md): the reels and scenes behind the README's media, and how to add one.
-- [Docs benchmarks](contribute/benchmarks.md): Taji's docs scored against the sites named as benchmarks, and the gaps.
 - [AGENTS.md](../AGENTS.md): what to read before editing, the commands and the rules.
 - [CONTRIBUTING.md](../CONTRIBUTING.md): how to send a change.
 - [SECURITY.md](../SECURITY.md): how to report a vulnerability.

@@ -199,7 +199,7 @@ You see the verb's answer, then the node:
 
 ## 6. Draw the indicator on the chart
 
-On the macOS or Windows package this step draws nothing: `bar_range` is held, as the top of this page says. The kernel opens a desk with a daily chart of `equity:SPY`; pane 1 is that chart. Bind `bar_range` to it:
+The kernel opens a desk with a daily chart of `equity:SPY`; pane 1 is that chart. Bind `bar_range` to it:
 
 ```sh
 DESK=$(get "" | jq -r .active)

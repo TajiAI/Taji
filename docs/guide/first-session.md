@@ -118,8 +118,8 @@ The chart draws bars the kernel serves, here its newest five from `GET /get/bars
   | Cboe | Daily history of SPX, VIX, VIX1D and VVIX (`index_daily`) | `cdn-api.cboe.com` |
   | SEC EDGAR | Filings, financial statements, insider trades, fund holdings | `data.sec.gov`, `www.sec.gov`, `efts.sec.gov` |
   | SSGA | The S&P 500's members and their weights (`constituents`) | `www.ssga.com` |
-  | Coinbase | A coin's live order book and trades | `advanced-trade-ws.coinbase.com` |
-  | Kraken | A coin's live order book, to 1,000 levels, and trades | `ws.kraken.com` |
+  | Coinbase | A coin's live order book and trades, and its trade history | `advanced-trade-ws.coinbase.com`, `api.exchange.coinbase.com` |
+  | Kraken | A coin's live order book, to 1,000 levels, and trades, and its trade history | `ws.kraken.com`, `api.kraken.com` |
   | Bitstamp | A coin's live orders one by one, and trades | `ws.bitstamp.net`, `www.bitstamp.net` |
   | Robinhood Legend window | Futures' quotes, trades, book and bars, a crypto pair's book and bars, equity prints and books, a live option chain, statistics and news, once you switch on the Robinhood plugin's `window` option in Connections | Robinhood Legend in Taji's own Chrome window (`LEGEND` in `plugins/robinhood-agentic/src/window/mod.rs`) |
 

@@ -94,7 +94,7 @@ Start at `src/lib.rs`, the crate's map and the four vendor behaviours it absorbs
 | `src/brokerage_stream.rs` | Order, position and position-group streams; `SnapshotPhase`. |
 | `src/groups.rs` | Position groups: `read_groups` and `regroup`. |
 | `src/riskreward.rs` | The `riskreward` and `spreadtypes` bodies. |
-| `tests/` | `egress.rs` (bytes sent, offline), `no_v2.rs`, `auth_retry_is_get_only.rs` (source scans), `live.rs`, `sim_orders.rs`, `auth_retry_live.rs` (keyed), `common/` (the keyed login), `fixtures/`. |
+| `tests/` | `egress.rs` (bytes sent, offline), `no_v2.rs`, `auth_retry_is_get_only.rs` (source scans), `live.rs`, `sim_orders.rs`, `common/` (the keyed login), `fixtures/`. |
 | `examples/ts_parity_probe.rs` | SIM calls the kernel cannot make: crypto bars, a raw `/orders` body, a bracket placed outside Taji. |
 | `plugins/tradestation/scripts/tradestation_walk.py` | The walk through a running kernel, phase by phase. |
 
@@ -262,7 +262,6 @@ Quantities are signed integers here and signed strings on the stream; a member i
 | The hub replaying the source's stored raw answers (a future's and a future option's chain) | `cargo test -p taji-trading --lib hub::tradestation_tests` | nothing |
 | Market data and position groups, no kernel | `cargo test -p taji-tradestation --test live -- --ignored --test-threads=1 [filter]` | `TRADESTATION_API_KEY`, `_API_SECRET`, `_REFRESH_TOKEN`; reads the live host's market data and SIM accounts; `position_group_writes` edits a SIM account's groups |
 | Order shapes, placed and cancelled | `cargo test -p taji-tradestation --test sim_orders -- --ignored --nocapture --test-threads=1` | the sign-in and `TRADESTATION_OPTIONS_ACCOUNT`; SIM only, places orders |
-| The REST 401 retry against the real server | `cargo test -p taji-tradestation --features integration -- --nocapture` | the sign-in |
 | SIM calls the kernel cannot make | `cargo run -p taji-tradestation --example ts_parity_probe -- <command>` | the sign-in; SIM only, exits before any request otherwise |
 | The walk through a running kernel | `plugins/tradestation/scripts/tradestation_walk.py <port> <phase>` | a headless kernel; `link` and `data` only read, the other phases place SIM orders, `WALK_MARKET=1` lets them fill |
 

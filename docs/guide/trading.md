@@ -26,7 +26,7 @@ Other ways to stage one:
 - ⇧B and ⇧S stage a market order at the quoted side, ask or bid; with no quote on that side they send nothing and say so. A ladder click stages a limit. With One-click trading on, each places at once.
 - Click the chart's price-axis + or right-click the plot to stage a limit or stop there.
 
-Dragging a working order's line to a new price asks to confirm unless One-click trading is on. Orders are tested on paper, sim and demo accounts only.
+Dragging a working order's line to a new price asks to confirm unless One-click trading is on. Orders are tested on paper, sim and demo accounts only, apart from one Robinhood option spread.
 
 ## Let the limit price follow the quote
 

@@ -6,7 +6,7 @@ A stock's large off-exchange prints as bubbles on the chart, their notional by p
 
 Live stock trades that say whether each was reported off-exchange: Alpaca or Massive.
 
-Databento says so in history only, and TradeStation's trades do not say. Every provider's cells: [data coverage](../../docs/reference/coverage/data.md).
+Databento's and TradeStation's trades do not say. Every provider's cells: [data coverage](../../docs/reference/coverage/data.md).
 
 Dark pool ships with Taji and loads by default; to change it, build it in its own directory (`cargo build --locked` there) and stage it, with its `taji-plugin.toml` and `SKILL.md`, in a directory `TAJI_PLUGINS` names for a kernel built from a source checkout, the way [the GEX recipe](../../docs/cookbook/gex-profile.md) stages GEX. The app's package reserves the id, so the app refuses such a copy. Add its layers from the chart's Indicators list, under the Plugins category. The catalog marks each "needs a link" until a linked provider serves stock trades that state `off_exchange`.
 

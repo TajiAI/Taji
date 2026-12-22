@@ -4,7 +4,7 @@ Accepted 2026-11-16.
 
 ## Context
 
-Your agent reaches Taji through eight generic tools, not one tool per route. It learns what it can call from `describe`, which reads the kernel's catalog. Plugins add verbs and products while Taji runs.
+Your agent reaches Taji through nine generic tools, not one tool per route. It learns what it can call from `describe`, which reads the kernel's catalog. Plugins add verbs and products while Taji runs.
 
 ## Decision
 
