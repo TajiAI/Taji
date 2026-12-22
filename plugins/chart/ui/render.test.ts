@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { Color, InstancedBufferAttribute, Line2NodeMaterial, InstancedInterleavedBuffer, InstancedMesh, InterleavedBufferAttribute, Matrix4, MeshBasicNodeMaterial, PlaneGeometry, Quaternion, Vector3, Vector4 } from "three/webgpu";
 import { uniform } from "three/tsl";
-import { attachShadeAttributes, buildShadeMaterial, emptyLine, circleInstances, sphereShade, planLayerPasses, rasterColumns, rasterEntry, rasterInstances, passMs, rectMesh, runShaderPass } from "./render";
+import WebGLAttributeUtils from "three/src/renderers/webgl-fallback/utils/WebGLAttributeUtils.js";
+import { attachShadeAttributes, buildShadeMaterial, emptyLine, circleInstances, sphereShade, planLayerPasses, rasterColumns, rasterEntry, rasterInstances, passMs, rectMesh, sendPart, sendWhole, runShaderPass } from "./render";
 import type { LayerDraw, LayerShader } from "./draw";
 import { NOT_RECORDED, OUT_OF_BOOK, type ShaderModule } from "@taji/plugin/layer";
 import { entry } from "@taji/plugin/layer/stock";
@@ -474,4 +475,47 @@ test("a disc is lit as a sphere: its centre lighter than its rim, the glint up a
 test("a line made before its first points already carries the instance attributes its shader reads", () => {
   const { attributes } = emptyLine(new Line2NodeMaterial()).geometry;
   expect([attributes.instanceStart?.count, attributes.instanceEnd?.count]).toEqual([0, 0]);
+});
+
+/** three's own upload of `data`, onto an array for the GPU's buffer. */
+function uploader(data: InstancedBufferAttribute) {
+  let held = new Float32Array();
+  const gl = {
+    bindBuffer() {},
+    createBuffer: () => ({}),
+    bufferData: (_: number, array: Float32Array) => void (held = array.slice()),
+    bufferSubData: (_: number, at: number, array: Float32Array, from = 0, n = array.length - from) => held.set(array.subarray(from, from + n), at / 4),
+  };
+  const kept = new Map<object, object>();
+  const get = (one: object) => kept.get(one) ?? kept.set(one, {}).get(one)!;
+  const set = (one: object, value: object) => void kept.set(one, value);
+  const upload = new WebGLAttributeUtils({ gl, get, set, getBufferAttribute: (one: object) => one, extensions: { has: () => false } });
+  upload.createAttribute(data, 1);
+  return { frame: () => upload.updateAttribute(data), held: () => [...held] };
+}
+
+test("bars written whole all reach the GPU beside a tick of one, whichever came first and on whichever side of a frame", () => {
+  const write = (data: InstancedBufferAttribute, values: number[]) => data.array.set(values);
+  for (const order of ["tick, frame, whole", "tick, whole", "whole, tick"]) {
+    const data = new InstancedBufferAttribute(new Float32Array([1, 2, 3, 0, 0, 0]), 1);
+    if (order === "tick, frame, whole") sendPart(data, 2, 1);
+    const gpu = uploader(data);
+    if (order === "tick, whole") sendPart(data, 2, 1);
+    // Three older bars land before the three drawn, in the buffer's spare room.
+    write(data, [7, 8, 9, 1, 2, 3]);
+    sendWhole(data);
+    if (order === "whole, tick") {
+      write(data, [7, 8, 9, 1, 2, 4]);
+      sendPart(data, 5, 1);
+    }
+    gpu.frame();
+    expect([order, ...gpu.held()]).toEqual([order, 7, 8, 9, 1, 2, order === "whole, tick" ? 4 : 3]);
+    expect(data.updateRanges).toEqual([]);
+  }
+});
+
+test("a mesh no frame draws keeps one range for a bar's ticks, however many", () => {
+  const data = new InstancedBufferAttribute(new Float32Array(32), 16);
+  for (let k = 0; k < 1000; k++) sendPart(data, 16, 16);
+  expect(data.updateRanges).toEqual([{ start: 16, count: 16 }]);
 });
