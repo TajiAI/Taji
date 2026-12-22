@@ -42,7 +42,7 @@ A dividend at its ex-date, a split as new shares per old, each knowable at the e
 
 ### Earnings
 
-At most the 100 newest releases off Yahoo's calendar page, each at the page's rounded New York hour: `bmo` before 09:00, `amc` from 16:00. Yahoo divides EPS by every later split, rounded to cents; EPS is as given, flagged `split_restated`; no surprise is read. The next report's revenue estimate is `Ticker.calendar`'s `Revenue Average`; past rows carry none.
+At most the 100 newest releases off Yahoo's calendar page, each at the page's rounded New York hour: `bmo` before 09:00, `amc` from 16:00. Yahoo divides EPS by every later split, rounded to cents; EPS is as given, flagged `split_restated`; `eps_surprise_pct` is the page's `Surprise(%)`, in percent, and the surprise in dollars Taji's difference of the two. The next report's revenue estimate is `Ticker.calendar`'s `Revenue Average`; past rows carry none.
 
 ### Calendars
 

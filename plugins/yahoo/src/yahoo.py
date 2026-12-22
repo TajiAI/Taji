@@ -251,7 +251,8 @@ def earnings(symbol):
         day = local.date().isoformat()
         revenue = cell(calendar.get("Revenue Average")) if day == next_day else None
         out.append({"day": day, "timing": timing, "revenue_estimate": revenue,
-                    "estimate": cell(row.get("EPS Estimate")), "actual": cell(row.get("Reported EPS"))})
+                    "estimate": cell(row.get("EPS Estimate")), "actual": cell(row.get("Reported EPS")),
+                    "surprise_pct": cell(row.get("Surprise(%)"))})
     return out
 
 
@@ -271,7 +272,8 @@ def market_earning(row):
     if local is None:
         return None
     return {"day": local.date().isoformat(), "timing": TIMING.get(row.get("Timing")),
-            "estimate": cell(row.get("EPS Estimate")), "actual": cell(row.get("Reported EPS"))}
+            "estimate": cell(row.get("EPS Estimate")), "actual": cell(row.get("Reported EPS")),
+            "surprise_pct": cell(row.get("Surprise(%)"))}
 
 
 def market_split(row):

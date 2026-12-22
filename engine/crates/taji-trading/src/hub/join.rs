@@ -6,9 +6,10 @@
 //! [`reference::answer`] (so its walk refuses one off, unlinked, locked or
 //! plan-refused, and the join passes over it) and cut at the read's instant
 //! first. A pinned read never joins. A figure is one provider's, never
-//! averaged; a surprise only off one provider's pair
-//! ([`derived::surprise`]); a filled line's `ttm` off its joined quarters
-//! ([`refigure`]).
+//! averaged; a surprise its pair's one provider's own, else computed off that
+//! pair ([`derived::surprise`]). A figure the kernel worked out ([`TAJI`])
+//! gives way to one any provider asked states; a filled line's `ttm` no
+//! provider states is off its joined quarters ([`refigure`]).
 //!
 //! A read at now answers each candidate from the store (a held span and its
 //! tail, [`products::held_tail`]), then reads it behind
@@ -59,7 +60,9 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use taji_brokerage::read::dec_at;
 use taji_brokerage::reference::earnings::{self, Row};
-use taji_brokerage::reference::{Currency, FundamentalKind, Line, Period, Unit, fundamentals};
+use taji_brokerage::reference::{
+    Currency, FundamentalKind, Line, Period, TAJI, Unit, fundamentals,
+};
 use taji_brokerage::{
     Answer, DataProduct, Get, Part, Policy, ProviderId, ReadError, Rows, Subject, Tried,
 };
@@ -271,9 +274,22 @@ pub(crate) async fn join<P: HistoryPlane + ?Sized>(
             put(&mut spine[at.0].1[at.1], group, v, p);
         }
     }
-    for ((_, mut rows), part) in spine.into_iter().zip(&mut answer.parts) {
+    for (i, ((_, mut rows), part)) in spine.into_iter().zip(&mut answer.parts).enumerate() {
         if part.rows.batch().is_none() {
             continue;
+        }
+        for (j, row) in rows.iter_mut().enumerate() {
+            // A revenue surprise is its pair's provider's, not the row's.
+            let word = (row.revenue_estimate_provider.as_deref())
+                .filter(|word| row.revenue_actual_provider.as_deref() == Some(*word));
+            if word.is_some() && word == row.provider.as_deref() {
+                continue;
+            }
+            (row.revenue_surprise, row.revenue_surprise_pct) = word
+                .and_then(ProviderId::from_wire)
+                .and_then(|p| read.get(&(p, Stated::Row))?.surprise.get(&(i, j)))
+                .copied()
+                .unwrap_or_default();
         }
         derived::surprise(&mut rows);
         part.rows = Rows::Batch(earnings::to_batch(&rows).expect("rows the schema took"));
@@ -756,14 +772,14 @@ fn batches(parts: &[Part]) -> Vec<RecordBatch> {
 }
 
 /// `spine`'s `ttm` rows over its joined quarters: a line another provider
-/// filled has its spine `ttm` row (off the spine's quarters alone) figured
-/// again ([`derived::ttm`]), naming its four quarters' provider where they
-/// share one, else the spine's; every other line's stands.
+/// filled has the `ttm` row the kernel summed (off the spine's quarters
+/// alone) figured again ([`derived::ttm`]); a stated one, and every other
+/// line's, stands.
 fn refigure(spine: &mut Vec<fundamentals::Row>, provider: Option<ProviderId>) {
-    let word = provider.map(|p| p.wire().to_string());
+    let word = provider.map(ProviderId::wire);
     let filled: BTreeSet<(String, &str, &str)> = spine
         .iter()
-        .filter(|r| r.provider != word)
+        .filter(|r| r.provider.as_deref() != word && !made(r))
         .filter_map(|r| Some((r.symbol.clone(), r.kind?.word(), r.line?.word())))
         .collect();
     if filled.is_empty() {
@@ -771,22 +787,25 @@ fn refigure(spine: &mut Vec<fundamentals::Row>, provider: Option<ProviderId>) {
     }
     spine.retain(|r| {
         r.period != Some(Period::Ttm)
+            || !made(r)
             || !r.kind.zip(r.line).is_some_and(|(kind, line)| {
                 filled.contains(&(r.symbol.clone(), kind.word(), line.word()))
             })
     });
     let figured = derived::ttm(spine);
-    spine.extend(figured.into_iter().map(|r| fundamentals::Row {
-        provider: r.provider.or_else(|| word.clone()),
-        ..r
-    }));
+    spine.extend(figured);
+}
+
+/// Whether the kernel worked `row` out.
+fn made(row: &fundamentals::Row) -> bool {
+    row.provider.as_deref() == Some(TAJI)
 }
 
 /// One statement period: symbol, kind, period, end.
 type Of = (String, &'static str, &'static str, NaiveDate);
 
-/// Onto `spine`'s periods, each line one lacks (absent or null) off
-/// `provider`'s `got` rows of the nearest period of its symbol, kind and
+/// Onto `spine`'s periods, each line none states (absent, null or [`made`],
+/// whose row it replaces) off `provider`'s `got` rows of the nearest period of its symbol, kind and
 /// period within [`NEAR_DAYS`] (a tie none), in the unit the spine's money
 /// is in; the spine's end, fiscal year and quarter kept.
 fn fill(spine: &mut Vec<fundamentals::Row>, got: &[fundamentals::Row], provider: ProviderId) {
@@ -824,7 +843,9 @@ fn fill(spine: &mut Vec<fundamentals::Row>, got: &[fundamentals::Row], provider:
             ours.entry(at)
                 .or_insert((r.fiscal_year, r.fiscal_quarter, None, BTreeSet::new()));
         if let (Some(line), Some(_)) = (r.line, r.value) {
-            held.3.insert(line.word());
+            if !made(r) {
+                held.3.insert(line.word());
+            }
             held.2 = held.2.or(r.unit.and_then(Unit::currency));
         }
     }
@@ -868,7 +889,7 @@ fn fill(spine: &mut Vec<fundamentals::Row>, got: &[fundamentals::Row], provider:
         .filter_map(|r| Some((of(r)?, r.line?.word())))
         .collect();
     spine.retain(|r| {
-        r.value.is_some()
+        (r.value.is_some() && !made(r))
             || !of(r)
                 .zip(r.line)
                 .is_some_and(|(at, line)| filled.contains(&(at, line.word())))
@@ -876,12 +897,14 @@ fn fill(spine: &mut Vec<fundamentals::Row>, got: &[fundamentals::Row], provider:
     spine.extend(added);
 }
 
-/// One candidate's figures per spine row and group, and its refusals as
+/// One candidate's figures per spine row and group, its revenue surprise and
+/// that in percent where its own row gives both figures, and its refusals as
 /// error parts.
 #[derive(Default)]
 struct Figured {
     estimate: Figures,
     actual: Figures,
+    surprise: HashMap<At, (Option<Decimal>, Option<Decimal>)>,
     errors: Vec<Part>,
 }
 
@@ -1263,6 +1286,10 @@ fn place_rows(
             }
             if let Some(v) = got.revenue_actual {
                 figured.actual.insert((i, j), v);
+            }
+            if got.revenue_estimate.is_some() && got.revenue_actual.is_some() {
+                let surprise = (got.revenue_surprise, got.revenue_surprise_pct);
+                figured.surprise.insert((i, j), surprise);
             }
         }
     }
@@ -1914,6 +1941,45 @@ mod tests {
         assert_eq!(rows[&day("2030-01-30")].revenue_surprise, None);
     }
 
+    /// Massive's own revenue surprise rides its pair onto Yahoo's row, where
+    /// Yahoo's EPS surprise stands; an actual of another provider's leaves the
+    /// revenue surprise out.
+    #[test]
+    fn a_stated_surprise_rides_its_pair() {
+        let report = |date: &str, actual: Option<i64>| {
+            json!({ "ticker": "AAPL", "date": date, "time": "16:30:00", "fiscal_year": 2025,
+                "fiscal_period": "Q3", "estimated_eps": 1.0, "actual_eps": 1.1,
+                "eps_surprise": 0.1, "eps_surprise_percent": 0.1,
+                "estimated_revenue": 1_000, "actual_revenue": actual,
+                "revenue_surprise": 101, "revenue_surprise_percent": 0.101 })
+        };
+        let mut spine = aapl();
+        spine[1]["surprise_pct"] = json!(9.75);
+        let mut plane = keyless().serve(
+            taji_massive::provider(),
+            DataProduct::Earnings,
+            Serve::Body(json!({ "rows": [
+                report("2025-07-31", Some(1_100)),
+                report("2025-10-30", None),
+            ] })),
+        );
+        plane.spine = spine;
+        let rows = rows(&read(&plane, &ask("AAPL", None), &Policy::default()));
+        let surprises = |date: &str| {
+            let r = &rows[&day(date)];
+            (r.revenue_surprise, r.revenue_surprise_pct)
+        };
+        assert_eq!(surprises("2025-07-31"), (Some(d("101")), Some(d("10.1"))));
+        let q3 = &rows[&day("2025-07-31")];
+        assert_eq!(
+            (q3.eps_surprise, q3.eps_surprise_pct),
+            (Some(d("0.14")), Some(d("9.75")))
+        );
+        assert_eq!(estimate(&rows, "2025-10-30"), by("1000", "massive"));
+        assert_eq!(actual(&rows, "2025-10-30"), by("100000000000", "edgar"));
+        assert_eq!(surprises("2025-10-30"), (None, None));
+    }
+
     /// COST's 12/12/12/16-week year: the quarter ended 2026-05-10 is the
     /// report of 2026-05-28, never 2026-03-05's.
     #[test]
@@ -2326,40 +2392,136 @@ mod tests {
             &fundamentals_ask("income"),
             &Policy::default(),
         ));
-        let edgar = Some("edgar".to_string());
+        let taji = Some("taji".to_string());
         assert_eq!(
             ttm_of(&rows, Line::Revenue),
-            [(day("2025-12-31"), Decimal::from(460), edgar)],
-            "EDGAR's own ttm stands"
+            [(day("2025-12-31"), Decimal::from(460), taji)],
+            "off EDGAR's own quarters"
         );
         rows
     }
 
     /// A line Yahoo fills in all four quarters has their sum as its `ttm`,
-    /// naming Yahoo.
+    /// naming Taji, which summed them.
     #[test]
     fn a_filled_line_has_the_ttm_of_its_joined_quarters() {
         let rows = joined_ttm(&[], &[(1, 10), (2, 20), (3, 30), (4, 40)]);
-        let yahoo = Some("yahoo".to_string());
+        let taji = Some("taji".to_string());
         assert_eq!(
             ttm_of(&rows, Line::OperatingIncome),
-            [(day("2025-12-31"), Decimal::from(100), yahoo)]
+            [(day("2025-12-31"), Decimal::from(100), taji)]
         );
     }
 
-    /// EDGAR's three quarters and Yahoo's fourth sum to a `ttm` naming the
-    /// spine's provider; Yahoo's quarters EDGAR states never enter it.
+    /// EDGAR's three quarters and Yahoo's fourth sum to a `ttm` naming Taji;
+    /// Yahoo's quarters EDGAR states never enter it.
     #[test]
-    fn a_mixed_run_of_four_quarters_sums_naming_the_spine() {
+    fn a_mixed_run_of_four_quarters_sums_naming_taji() {
         let rows = joined_ttm(
             &[(1, 11), (2, 12), (3, 13)],
             &[(1, 90), (2, 90), (3, 90), (4, 14)],
         );
-        let edgar = Some("edgar".to_string());
+        let taji = Some("taji".to_string());
         assert_eq!(
             ttm_of(&rows, Line::OperatingIncome),
-            [(day("2025-12-31"), Decimal::from(50), edgar)]
+            [(day("2025-12-31"), Decimal::from(50), taji)]
         );
+    }
+
+    /// `edgar`'s and `yahoo`'s income rows, joined.
+    fn joined(edgar: &[Statement], yahoo: &[Statement]) -> Vec<fundamentals::Row> {
+        let plane = Plane::new(Vec::new())
+            .serve(
+                taji_edgar::provider(),
+                DataProduct::Fundamentals,
+                lines("COST", edgar),
+            )
+            .serve(
+                taji_yahoo::provider(),
+                DataProduct::Fundamentals,
+                lines("COST", yahoo),
+            );
+        statement_rows(&read(
+            &plane,
+            &fundamentals_ask("income"),
+            &Policy::default(),
+        ))
+    }
+
+    /// `line` over the twelve months to 2025-12-31.
+    const fn year(line: Line, value: i64) -> Statement {
+        (
+            Period::Ttm,
+            "2025-12-31",
+            line,
+            value,
+            Unit::USD,
+            2025,
+            Some(4),
+        )
+    }
+
+    /// The spine states a `ttm` of a line whose fourth quarter Yahoo fills: it
+    /// stands, never summed again over the filled run.
+    #[test]
+    fn a_spines_stated_ttm_stands_over_a_filled_quarter() {
+        let edgar = [
+            quarters(Line::OperatingIncome, &[(1, 11), (2, 12), (3, 13)]),
+            quarters(Line::Revenue, &[(4, 130)]),
+            vec![year(Line::OperatingIncome, 77)],
+        ]
+        .concat();
+        let rows = joined(&edgar, &quarters(Line::OperatingIncome, &[(4, 14)]));
+        let filled = (
+            day("2025-12-31"),
+            Decimal::from(14),
+            "yahoo".to_string(),
+            Some(4),
+        );
+        assert!(on(&rows, Line::OperatingIncome).contains(&filled));
+        assert_eq!(
+            ttm_of(&rows, Line::OperatingIncome),
+            [(day("2025-12-31"), Decimal::from(77), Some("edgar".into()))]
+        );
+    }
+
+    /// Yahoo states what Taji worked out off EDGAR's quarters, a `ttm` and a
+    /// gross profit: Yahoo's is the one row served; EDGAR's own stand.
+    #[test]
+    fn a_candidates_stated_line_replaces_tajis() {
+        let edgar = [
+            quarters(Line::Revenue, &[(1, 100), (2, 110), (3, 120), (4, 130)]),
+            quarters(Line::CostOfRevenue, &[(4, -50)]),
+        ]
+        .concat();
+        let alone = joined(&edgar, &[]);
+        assert_eq!(
+            ttm_of(&alone, Line::Revenue),
+            [(day("2025-12-31"), Decimal::from(460), Some("taji".into()))]
+        );
+        let gross = |v: i64, whose: &str| {
+            (
+                day("2025-12-31"),
+                Decimal::from(v),
+                whose.to_string(),
+                Some(4),
+            )
+        };
+        assert_eq!(on(&alone, Line::GrossProfit), [gross(80, "taji")]);
+
+        let yahoo = [
+            quarters(Line::Revenue, &[(4, 999)]),
+            quarters(Line::GrossProfit, &[(4, 81)]),
+            vec![year(Line::Revenue, 470)],
+        ]
+        .concat();
+        let rows = joined(&edgar, &yahoo);
+        assert_eq!(
+            ttm_of(&rows, Line::Revenue),
+            [(day("2025-12-31"), Decimal::from(470), Some("yahoo".into()))]
+        );
+        assert_eq!(on(&rows, Line::GrossProfit), [gross(81, "yahoo")]);
+        assert_eq!(on(&rows, Line::Revenue)[3], gross(130, "edgar"));
     }
 
     /// A joined run with a quarter missing has no `ttm`: never a sum of three.

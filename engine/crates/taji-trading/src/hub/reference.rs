@@ -9,14 +9,14 @@
 //! `knowable_utc`, a tick row on `ts_init`. [`super::Hub::fetch`]
 //! keeps the bodies, which the kernel's own readers (an instrument's facts,
 //! the details composition) take; only [`super::Hub::get`] answers rows. A
-//! `fundamentals` answer adds the figures the kernel computes off its cut
-//! rows ([`super::derived`]), `ratios` off daily closes at the cut too, and
-//! keeps only the asked kind's rows; `target_upside` is a now figure, so a
-//! read at a past instant has none. A `statistics` answer adds the ratios
-//! and ranks the kernel derives off its own provider's rows
-//! ([`option_stats`]). An `earnings` row names its provider and
-//! carries its surprise, computed off its own estimate and actual on every
-//! source; an unpinned read unions every linked provider's rows
+//! `fundamentals` answer adds the figures its cut rows do not state, computed
+//! by the kernel and naming it ([`super::derived`]), `ratios` off daily closes
+//! at the cut too, and keeps only the asked kind's rows; `target_upside` is a
+//! now figure, so a read at a past instant has none. A `statistics` answer
+//! adds the ratios and ranks the kernel derives off its own provider's rows
+//! ([`option_stats`]). An `earnings` row names its provider and carries its
+//! surprise, its source's own where it states one, else computed off its own
+//! estimate and actual; an unpinned read unions every linked provider's rows
 //! ([`super::join::union`]), then joins their revenue ([`super::join`]). A
 //! `corporate_actions`, `ipos` or `news` row names its provider, unioned the
 //! same. A `holdings` body's `summary` figures ride its batch's schema
@@ -545,12 +545,13 @@ fn provided(batch: &RecordBatch, provider: Option<ProviderId>) -> RecordBatch {
     RecordBatch::try_new(batch.schema(), columns).expect("the batch's own schema")
 }
 
-/// `batch`, a `fundamentals` part cut at the read's instant `cut`, with its
-/// derived figures where `figured`, keeping only the asked `kind`'s rows,
-/// each naming its `provider`. `target_upside`
-/// reads the hub's latest quote for each symbol holding a target, only on a
-/// read at now; a refused or empty quote read leaves it out. A `ratios`
-/// valuation reads each symbol's daily closes ([`closes_at`]).
+/// `batch`, a `fundamentals` part cut at the read's instant `cut`, each row
+/// naming its `provider`, with its derived figures, naming the kernel, where
+/// `figured`, keeping only the asked `kind`'s rows. `target_upside` reads the
+/// latest quote for each symbol holding a target, the pinned provider's on a
+/// pinned read, only on a read at now; a refused or empty quote read leaves
+/// it out. A `ratios` valuation reads each symbol's daily closes
+/// ([`closes_at`]) of any provider: a filings source has none.
 async fn derive<P: HistoryPlane + ?Sized>(
     plane: &P,
     batch: &RecordBatch,
@@ -559,20 +560,15 @@ async fn derive<P: HistoryPlane + ?Sized>(
     kind: Option<FundamentalKind>,
     policy: &Policy,
 ) -> RecordBatch {
-    let rows = derived::rows_of(batch);
+    let rows = derived::rows_of(&provided(batch, provider));
     let rows = if figured {
         figures(plane, rows, class, (cut, now_read), kind, policy).await
     } else {
         rows
     };
-    let word = provider.map(|p| p.wire().to_string());
     let rows: Vec<_> = rows
         .into_iter()
         .filter(|r| kind.is_none() || r.kind == kind)
-        .map(|r| fundamentals::Row {
-            provider: word.clone(),
-            ..r
-        })
         .collect();
     fundamentals::to_batch(&rows).expect("rows the schema took, and lines it names")
 }
@@ -588,10 +584,6 @@ async fn figures<P: HistoryPlane + ?Sized>(
     policy: &Policy,
 ) -> Vec<fundamentals::Row> {
     let held = derived::target_symbols(&rows);
-    let policy = Policy {
-        provider: None,
-        ..*policy
-    };
     let mut lasts = HashMap::new();
     if now_read && !held.is_empty() {
         let clock = taji_types::clock::now().as_second();
@@ -606,7 +598,7 @@ async fn figures<P: HistoryPlane + ?Sized>(
             )
         };
         for part in plane
-            .fetch(&quotes, &policy, &Paid::default())
+            .fetch(&quotes, policy, &Paid::default())
             .await
             .into_iter()
             .flat_map(|a| a.parts)
@@ -618,6 +610,10 @@ async fn figures<P: HistoryPlane + ?Sized>(
     }
     let mut closes = HashMap::new();
     if kind == Some(FundamentalKind::Ratios) {
+        let policy = Policy {
+            provider: None,
+            ..*policy
+        };
         for (symbol, (cover, ..)) in derived::shares(&rows) {
             let read = closes_at(plane, symbol, class, cover, cut, &policy).await;
             closes.insert(symbol.to_string(), read);
@@ -1702,6 +1698,95 @@ mod tests {
         }
         assert_eq!(super::exchange_name("XNAS"), Some("NASDAQ"));
         assert_eq!(super::exchange_name("BATO"), None);
+    }
+
+    /// Yahoo's price target of X, and quotes: `.0`'s alone, X last at 200.
+    struct Targeted(ProviderId);
+
+    #[async_trait::async_trait]
+    impl HistoryPlane for Targeted {
+        async fn fetch(
+            &self,
+            ask: &Get,
+            policy: &Policy,
+            _: &crate::hub::store::Paid,
+        ) -> Result<Answer, ReadError> {
+            use taji_brokerage::reference::{FundamentalKind, Line, Period, Unit, fundamentals};
+            let asked = policy.provider;
+            let (provider, rows) = if ask.product == DataProduct::Quotes {
+                if asked.is_some_and(|p| p != self.0) {
+                    return Err(super::super::source::not_linked(self.0, &[]));
+                }
+                let schema = arrow::datatypes::Schema::new(vec![
+                    arrow::datatypes::Field::new("symbol", arrow::datatypes::DataType::Utf8, false),
+                    arrow::datatypes::Field::new("last", taji_brokerage::read::DEC, true),
+                ]);
+                let last = taji_brokerage::read::dec_array([Some(200.into())]);
+                let columns: Vec<arrow::array::ArrayRef> = vec![
+                    std::sync::Arc::new(arrow::array::StringArray::from(vec!["X"])),
+                    std::sync::Arc::new(last),
+                ];
+                let quotes =
+                    arrow::array::RecordBatch::try_new(std::sync::Arc::new(schema), columns);
+                (self.0, quotes.unwrap())
+            } else {
+                let target = fundamentals::Row {
+                    symbol: "X".into(),
+                    knowable_utc: AT,
+                    kind: Some(FundamentalKind::Analyst),
+                    period: Some(Period::Snapshot),
+                    line: Some(Line::TargetPrice),
+                    value: Some(250.into()),
+                    unit: Some(Unit::USD),
+                    ..Default::default()
+                };
+                (
+                    taji_yahoo::provider(),
+                    fundamentals::to_batch(&[target]).unwrap(),
+                )
+            };
+            let mut answer =
+                super::super::native_answer(ask, &json!({"provider": provider.wire(), "rows": []}));
+            answer.parts[0].rows = super::Rows::Batch(rows);
+            Ok(answer)
+        }
+    }
+
+    /// An upside's last price is the pinned provider's: with none of its own
+    /// the row is left out, never taken of another. Unpinned it is any's. The
+    /// target names Yahoo, the upside Taji.
+    #[test]
+    fn a_pinned_target_upside_reads_the_pins_last_price() {
+        let read = |quotes: ProviderId, pin: Option<ProviderId>| -> Vec<(String, String)> {
+            let mut g = get(
+                DataProduct::Fundamentals,
+                InstrumentClass::Equity,
+                "X",
+                None,
+            );
+            g.words.insert("kind".into(), "analyst".into());
+            let policy = Policy {
+                provider: pin,
+                ..Policy::default()
+            };
+            let plane = Targeted(quotes);
+            let now = taji_types::clock::now().as_second();
+            let answer =
+                futures_util::FutureExt::now_or_never(super::answer(&plane, &g, &policy, now))
+                    .expect("a sync plane")
+                    .expect("an answer");
+            super::derived::rows_of(answer.parts[0].rows.batch().expect("rows"))
+                .into_iter()
+                .map(|r| (r.line.unwrap().word().to_string(), r.provider.unwrap()))
+                .collect()
+        };
+        let (yahoo, alpaca) = (taji_yahoo::provider(), taji_alpaca::provider());
+        let named = |line: &str, whose: &str| (line.to_string(), whose.to_string());
+        let target = named("target_price", "yahoo");
+        let both = [target.clone(), named("target_upside", "taji")];
+        assert_eq!(read(alpaca, None), both);
+        assert_eq!(read(yahoo, Some(yahoo)), both);
+        assert_eq!(read(alpaca, Some(yahoo)), [target]);
     }
 
     /// A plane whose vendor lands its answer two seconds into the read.
