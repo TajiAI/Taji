@@ -1,5 +1,6 @@
 // A view as the TSX of a pane of its own, `ui/plugin.tsx` of a provisional plugin: its tree as JSX over the kit's parts, those the
 // window draws it with, each param a `usePaneState`. The same props give the same text.
+import { moves } from "@taji/kit/state/rows";
 import type * as Kit from "@taji/plugin/kit";
 import { REFERENCE, stepOf, type ParamValue, type ViewAction, type ViewBinding, type ViewNode, type ViewParam, type ViewProps, type ViewSource, type ViewSymbol } from "./spec";
 
@@ -216,16 +217,20 @@ const drafts = (node: ViewNode) => "action" in node && node.action?.type === "st
 /** Whether the ejected pane needs `[ui] trades`: an act of it drafts an order. */
 export const tradesOf = ({ root }: ViewProps): boolean => nodesOf(root).some(drafts);
 
-/** The products the ejected pane asks for, `[grants] reads`; a `/read/` route (`options/payoff`) needs none. */
+/** The products the ejected pane asks for, `[grants] reads`; a `/read/` route (`options/payoff`) needs none. A part that follows a symbol's price
+ *  streams its quote. */
 export function readsOf({ root }: ViewProps): string[] {
-  const products = nodesOf(root).flatMap((node) => [
-    ...("source" in node ? [node.source.product] : []),
-    ...("value" in node ? [node.value.product] : []),
-    ...(node.type === "stat" ? [node.delta?.product] : []),
-    ...(node.type === "profile" ? [node.marks?.product, node.line?.product] : []),
-    ...(node.type === "levels" ? [node.price.product, ...node.levels.map((level) => level.value.product)] : []),
-    ...(drafts(node) ? ["quotes"] : []),
-  ]);
+  const products = nodesOf(root).flatMap((node) => {
+    const reads = [
+      ...("source" in node ? [node.source] : []),
+      ...("value" in node ? [node.value] : []),
+      ...(node.type === "stat" ? [node.delta] : []),
+      ...(node.type === "profile" ? [node.marks, node.line] : []),
+      ...(node.type === "levels" ? [node.price, ...node.levels.map((level) => level.value)] : []),
+    ];
+    const follows = reads.some((read) => read?.words?.symbols && (read.product?.includes("/") || moves(read)));
+    return [...reads.map((read) => read?.product), ...(follows || drafts(node) ? ["quotes"] : [])];
+  });
   return [...new Set(products)].filter((product) => product != null && !product.includes("/")).sort() as string[];
 }
 

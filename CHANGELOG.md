@@ -8,7 +8,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 - Your agent can put a new pane in front of you before anything is stored: a draft floats over the desk from one call, takes each revision in place with the state you left in it, and is checked and stored only when you press Keep. Wire 0.12.0, additive: `POST /verb/plugins/<id>/provisional` (`TsxPane`, `ProvisionalPane`) and `POST /verb/plugins/<id>/dismiss`.
 - A view: your agent lays out figures, tables, sliders and Taji's own charts from data alone, with no code, as a pane, an answer or a card in the chat (`taji.view`). A slider you move reads again at the new value, and **Eject to TSX** opens the same view as code of yours.
-- A view draws while Claude writes it: each part lands as it is written and reads its data at once, in the same frame the finished answer takes over; another agent's view appears once written. Drawn, a view keeps up with the market: its prices stream, and its option charts, tables and other figures that move with a price are read again as it moves, at most every 15 seconds, or every minute off a delayed feed. A chat inside Taji opens knowing how to draw one, where its agent takes a system prompt, so the first figure no longer waits on the agent reading the skill.
+- A view draws while Claude writes it: each part lands as it is written and reads its data at once, in the same frame the finished answer takes over; another agent's view appears once written. Drawn, a view keeps up with the market: its prices stream, and its option charts, tables, bars and other figures that move with a price are read again as it moves, at most every 15 seconds, or every minute off a delayed feed. One that could not be read again keeps its last figures and is marked with why, and an option chain says how late its feed runs. A chat inside Taji opens knowing how to draw one, where its agent takes a system prompt, so the first figure no longer waits on the agent reading the skill.
 - **Undo** under your agent's answer takes back what that one question changed on your desks, with how many things on the button: what you changed since stays, as do alerts, each listed with why, and **Redo** puts it back.
 - Ask your agent for a small change to a view and only that part changes: a slider you moved stays where you put it, and an agent about to write over what you moved is told your value first. Wire 0.12.0, additive: `POST /verb/desk/<id>/layout/set_props` takes `edits`, a JSON Patch (RFC 6902), in place of `props`, and answers the agent's token 409 `changed`, once, where a value it writes over is not the one it last knew.
 - **Pop out** in a pane's head opens that pane alone in a small window that stays on top.
@@ -24,7 +24,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - A symbol change no longer flies the old legend's figures to the new one's.
 - The window draws its outline at once, before its page; a kernel that stops answering offers Restart.
 - The kernel answers your clicks between its own jobs: the recorder's upkeep and the settings' and desks' files are written off its loop, and what holds it over 100 ms leaves a line in the log.
-- Wire 0.12.0, additive: a chat's `/ws/agent` replay ends with a `replayed` frame.
+- Wire 0.12.0, additive: a chat's `/ws/agent` replay ends with a `replayed` frame, and `GET /read/options/payoff` answers `underlying`, the item the legs are on (`index:$SPX`).
 
 ### Fixed
 
