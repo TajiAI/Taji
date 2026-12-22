@@ -354,9 +354,18 @@ fn write(files: &[String]) -> ! {
 #[cfg(unix)]
 fn serve() -> ! {
     let listener = std::os::unix::net::UnixListener::bind("s").unwrap();
-    let (mut stream, _) = listener.accept().unwrap();
-    stream.write_all(b"hello").unwrap();
+    hello(&listener);
     std::process::exit(0)
+}
+
+/// `hello` said to `listener`'s first connection, then a wait until it is
+/// read: a macOS mirror relays nothing from a socket whose binder has exited.
+#[cfg(unix)]
+fn hello(listener: &std::os::unix::net::UnixListener) {
+    let (mut stream, _) = listener.accept().unwrap();
+    let _ = stream.write_all(b"hello");
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let _ = std::io::copy(&mut stream, &mut std::io::sink());
 }
 
 /// A socket `s` bound in its working directory by a grandchild, which hands
@@ -380,8 +389,7 @@ fn fork_serve(relisten: bool) -> ! {
             let go = made_go();
             std::fs::write("held", "").unwrap();
             go();
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.write_all(b"hello");
+            hello(&listener);
         }
         std::process::exit(0);
     }
