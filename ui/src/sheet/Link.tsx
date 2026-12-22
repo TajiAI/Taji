@@ -45,7 +45,8 @@ import { CAN_LINES, standing, walked, when, yoursOf, type Flow, type FlowAt, typ
 import HandStrip from "../agent/HandStrip";
 import { StepHead, Steps } from "../link/Steps";
 import { Saved, VaultRows } from "../link/Vault";
-import { enroll, forget, forgotten, generatePassword, prove, rekey, seal, unlock, unlockBy } from "./vault";
+import { useSeal } from "./useSeal";
+import { enroll, forget, forgotten, generatePassword, prove, rekey, unlock, unlockBy } from "./vault";
 
 /** A non-negative decimal the kernel's `data_budget` takes as a string. */
 const DOLLARS = /^\d+(\.\d+)?$/;
@@ -158,10 +159,8 @@ export default function Link({ asked }: { asked: Asked }) {
   // A Paper/Live switch is the sheet's own: the page asked for one form.
   const [form, setForm] = useState(asked.form);
   const provider = forms?.find((one) => one.form === form) ?? null;
-  // While a minted backup password shows, only "I saved it" closes: Esc does nothing.
-  const held = useRef(false);
   return (
-    <Dialog.Root open onOpenChange={(now) => !now && !held.current && done()} disablePointerDismissal={onPhone()}>
+    <Dialog.Root open onOpenChange={(now) => !now && done()} disablePointerDismissal={onPhone()}>
       <Dialog.Portal>
         {form === "budget" ? (
           <Budget link={link} />
@@ -170,7 +169,7 @@ export default function Link({ asked }: { asked: Asked }) {
         ) : provider !== null && onPhone() && deviceOnly(provider) !== null ? (
           <Finish provider={provider} />
         ) : form === "vault" || provider !== null ? (
-          <Body key={form} provider={provider} forms={forms ?? []} link={link} again={asked.again && form === "vault"} held={held} onForm={setForm} />
+          <Body key={form} provider={provider} forms={forms ?? []} link={link} again={asked.again && form === "vault"} onForm={setForm} />
         ) : forms === undefined ? null : (
           <Pane initialFocus data-eid="link.sheet" data-form="said" data-state="done">
             <div className="ls-pad">
@@ -222,14 +221,12 @@ function Body({
   forms,
   link,
   again,
-  held,
   onForm,
 }: {
   provider: LinkForm | null;
   forms: LinkForm[];
   link: LinkNode | undefined;
   again: boolean;
-  held: RefObject<boolean>;
   onForm: (form: Form) => void;
 }) {
   const form = provider?.form ?? "vault";
@@ -247,11 +244,7 @@ function Body({
   const [typed, setTyped] = useState<Typed>(() => shown(provider));
   // A metered provider's first link also sets the device's data budget.
   const [budget, setBudget] = useState("");
-  // The backup password the seal minted, `by` the device it sealed with, shown once until "I saved it".
-  const [minted, setMinted] = useState<{ password: string; by: string | null } | null>(null);
-  useEffect(() => void (held.current = minted !== null), [minted, held]);
-  // The device could not ask: the next seal goes by the password alone.
-  const [bare, setBare] = useState(false);
+  const sealing = useSeal(link);
   // `said` is why the device cannot open the vault now: a note under the password field, not its error.
   const [note, setNote] = useState(false);
   // The unlock by the backup password, asked for or forced by the device.
@@ -265,7 +258,7 @@ function Body({
 
   const step: Step = finished ?? left[0]!;
   const asksBudget = provider !== null && (link?.metered ?? []).includes(provider.plugin) && link?.data_budget == null;
-  const device = step === "mint" && bare ? null : deviceName(link);
+  const device = step === "mint" ? sealing.device : deviceName(link);
   const DeviceIcon = deviceIcon(link);
   const unbound = device === null ? null : deviceNote(link);
   // The device opens the vault where it can and holds a slot; else the password does.
@@ -419,25 +412,13 @@ function Body({
     setPhase("refused");
   };
 
-  // The device asks first; the kernel mints the backup password and seals under both before it answers.
-  const sealIt = async () => {
-    setPhase("posting");
-    say(null);
-    const got = await seal(device);
-    if (got === "sealed") {
-      void invalidate("link");
-      return form === "vault" ? leave() : setPhase("idle");
-    }
-    if ("said" in got) {
-      if (got.bare) setBare(true);
-      return refuse(got.said);
-    }
-    setMinted({ password: got.password, by: device });
-    setPhase("idle");
-    void invalidate("link");
+  // A provider's form goes on to its key once the vault reads open; the vault's own closes.
+  const savedIt = async () => {
+    if (!(await sealing.save())) return;
+    if (form === "vault") return leave();
+    await invalidate("link");
+    sealing.hide();
   };
-  // A provider's form goes on to its key; the vault's own closes.
-  const savedIt = () => (form === "vault" ? leave() : setMinted(null));
   const unlockDevice = async () => {
     setPhase("posting");
     say(null);
@@ -499,11 +480,11 @@ function Body({
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (phase === "posting" || phase === "done" || minted !== null) return;
+    if (phase === "posting" || phase === "done") return;
     if (step === "provider" && provider!.post !== null) {
       if (Date.now() - movedAt.current < STAND || (live && !ready)) return;
       void linkIt(provider!);
-    } else if (step === "mint") void sealIt();
+    } else if (step === "mint") sealing.show();
     else if (step === "unlock" && !typing) void unlockDevice();
     else if (step === "unlock" && password !== "") void unlockPassword();
     else if (step === "unlock") refuse("Type your backup password");
@@ -787,16 +768,17 @@ function Body({
       />
     ) : null;
 
-  if (minted !== null) {
-    const words = vaultCopy(link).saved(minted.by);
+  if (sealing.password !== null) {
+    const words = vaultCopy(link).saved(sealing.device);
     return (
       <Pane initialFocus data-eid="link.sheet" data-form={form} data-state="saved" data-step="saved">
         <div className="ls-pad">
           <div className="ls-head">
             <Dialog.Title className="t-title ls-title">{words.title}</Dialog.Title>
+            <Close eid="link.sheet.close" />
           </div>
           <p className="t-body ls-lede">{words.lede}</p>
-          <Saved password={minted.password} eid="link.sheet.saved" line={false} onSaved={savedIt} />
+          <Saved password={sealing.password} eid="link.sheet.saved" line={false} {...sealing.shown} onSaved={() => void savedIt()} />
           <ul className="ls-facts">
             <li>
               <CircleAlert size={16} strokeWidth={1.75} aria-hidden="true" />

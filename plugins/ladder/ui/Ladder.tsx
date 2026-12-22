@@ -12,6 +12,7 @@ import { type DockProps, invalidate, keep, markNote, onFrame, read, Refused, set
 import { cancelOrder, closePosition, PLACE_BUDGET_MS, reversePosition, SymbolSearch, stageBook, useBookAccount, trade, type Post, send } from "@taji/plugin/window";
 import { fmtPrice, precision, specOf, type Spec } from "@taji/kit/chart/instrument";
 import { textOf } from "@taji/kit/state/item";
+import { lastMove } from "@taji/kit/state/quote";
 import { decimalsOf } from "@taji/kit/trade/ticks";
 import OrderConfirm from "@taji/kit/trade/Confirm";
 import { refusalLine, said as sentence } from "@taji/kit/trade/refusal";
@@ -384,6 +385,7 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
   );
 
   const asking = asked && confirmOf(asked.asked, position);
+  const moved = day ? lastMove(day) : null;
   const nothingHeld = position ? undefined : "Nothing held";
   return (
     <div className="dom" data-eid="ladder" data-touch={compact === "compact" || undefined}>
@@ -397,8 +399,8 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
             {last === null ? "—" : fmt(last)}
           </span>
           {late !== null && <DelayedChip eid="ladder.delayed" delay={late} short />}
-          <span className={`dm-change num ${hue(day?.change ?? null) ?? ""}`} data-eid="ladder.change">
-            {day?.change == null ? "—" : `${cents(day.change, true)} (${cents(day.change_pct, true)}%)`}
+          <span className={`dm-change num ${hue(moved?.change ?? null) ?? ""}`} data-eid="ladder.change">
+            {moved?.change == null ? "—" : `${cents(moved.change, true)} (${cents(moved.pct, true)}%)`}
           </span>
           {venue !== null && (
             <span className="dm-change" data-eid="ladder.venue" data-tip="The book sums one venue's orders">

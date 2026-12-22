@@ -43,6 +43,7 @@ const { setInstalled } = await import("@taji/plugin/host");
 const { default: LeftBar, useBar } = await import("./LeftBar");
 const { default: Apps, closeApps } = await import("./Apps");
 const { keyLabel } = await import("@taji/kit/shell/keymap");
+const { tipOf } = await import("@taji/kit/shell/Tip");
 
 const Body = () => null;
 setInstalled([
@@ -675,4 +676,13 @@ test("the link's dot is on the bar itself, its state in words, with the Account 
   expect(dot.getAttribute("data-state")).toBe("live");
   expect(dot.getAttribute("aria-label")).toBe("Live feed. Taji reconnecting");
   expect(find("side.account.connections.dot")).toBeNull();
+});
+
+test("a desk's tip shows only where its name is cut, and sits under the row, never over its ⋯", async () => {
+  await mount(DESKS);
+  const name = find("side.desk.d1.name")!;
+  expect(tipOf(name) === null).toBe(true);
+  Object.defineProperty(name.querySelector(".sd-tt")!, "scrollWidth", { value: 200, configurable: true });
+  expect(tipOf(name) === name).toBe(true);
+  expect(name.getAttribute("data-tip-side")).toBe("bottom");
 });

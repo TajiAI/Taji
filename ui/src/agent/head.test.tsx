@@ -138,3 +138,28 @@ test("the panel head names the picked agent with its mark, and AI Agent over Con
     host.remove();
   }
 });
+
+test("with no agent installed each says why under its own name, and one Taji does not carry where to get it", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(["read", "agent/adapters"], [
+    { id: "claude", name: "Claude Code", installed: false, why: "Agent needs the Bun Taji ships beside its kernel: reinstall Taji.", last: false },
+    { id: "cursor", name: "Cursor", installed: false, why: "Cursor is not installed on this device.", last: false },
+  ]);
+  for (const [path, answer] of [["desk/d1/layout", { layout: { kind: "empty" }, panes: [], popup: null }], ["agent/chats/d1", []], ["desk/d1/playbooks", []], ["link", { accounts: [], venues: {} }]] as const) client.setQueryData(["read", path], answer);
+  const [realFetch, realWindow] = [globalThis.fetch, window.fetch];
+  globalThis.fetch = window.fetch = (async () => new Response("{}", { status: 200 })) as unknown as typeof fetch;
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><Chat deskId="d1"><Agent at="window" canDock={false} /></Chat></QueryClientProvider>));
+    const offers = [...host.querySelectorAll(".cp-offer")];
+    expect(offers.map((one) => [one.querySelector("button")!.textContent, one.querySelector(".cp-why")!.textContent!.trim(), one.querySelector("a")?.href ?? null])).toEqual([
+      ["Claude Code", "Agent needs the Bun Taji ships beside its kernel: reinstall Taji.", null],
+      ["Cursor", "Cursor is not installed on this device. Get Cursor", "https://cursor.com/cli"],
+    ]);
+  } finally {
+    [globalThis.fetch, window.fetch] = [realFetch, realWindow];
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

@@ -5,9 +5,10 @@
 import { useState, useSyncExternalStore } from "react";
 import { X } from "lucide-react";
 import { createColumnHelper } from "@tanstack/react-table";
-import { act, keep, onSettings, setting, useNode } from "@taji/plugin";
+import { act, keep, onSettings, pickSymbol, setting, useNode } from "@taji/plugin";
 import { named } from "@taji/kit/link/forms";
 import { enter } from "@taji/kit/shell/keys";
+import Act from "@taji/kit/ui/Act";
 import IconAct from "@taji/kit/ui/IconAct";
 import Switch from "@taji/kit/ui/Switch";
 import Table, { features } from "@taji/kit/table/Table";
@@ -137,12 +138,16 @@ function tapeState(rows: Item[], entry: string): { word: string; held: boolean }
   return { word: refused.length && !open ? refused.join(" ") : "Waiting", held: false };
 }
 
-/** The symbols the tape records, each with its state and a remove, one field adding an entry, and the days kept. */
+/** The symbols the tape records, each with its state and a remove, one act adding the symbol search's pick, and the days kept. */
 function Tape({ node }: { node: RecordingsNode | undefined }) {
   const read = () => setting<unknown[]>("recorder_tape", NONE);
   const list = useSyncExternalStore(onSettings, read, read);
-  const [text, setText] = useState("");
   const [days, setDays] = useState<string | null>(null);
+  const add = async () => {
+    const item = await pickSymbol();
+    const now = read();
+    if (item !== null && !now.includes(item)) keep("recorder_tape", [...now, item]);
+  };
   const commitDays = () => {
     if (days === null) return;
     const n = days.trim() === "" ? NaN : Math.floor(Number(days));
@@ -167,24 +172,9 @@ function Tape({ node }: { node: RecordingsNode | undefined }) {
           );
         })}
       </ul>
-      <input
-        className="cell-field rec-add"
-        data-eid="recorder.tape.add"
-        aria-label="Add a symbol to the tape"
-        placeholder="Add a symbol"
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={(event) => {
-          if (enter(event) && text.trim()) {
-            keep("recorder_tape", [...list, text.trim()]);
-            setText("");
-          }
-          if (event.key === "Escape") {
-            event.stopPropagation();
-            setText("");
-          }
-        }}
-      />
+      <Act eid="recorder.tape.add" onClick={() => void add()}>
+        Add a symbol
+      </Act>
       <label className="ppage-cap rec-days">
         Days kept
         <input

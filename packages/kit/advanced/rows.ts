@@ -5,6 +5,7 @@
 import { addDays, dividendsOf, earningsOf, type Dividend, type Earning } from "../calendar/rows";
 import type { WatchRow } from "../desk/rows";
 import { decimalNumber } from "../state/arrow";
+import { priceOf } from "../state/quote";
 import type { DetailsRow } from "../state/rows";
 import { storiesOf, type Story } from "../news/rows";
 
@@ -48,15 +49,18 @@ export function cellsOf(set: "price" | "financials", row: WatchRow, body: Detail
   const of = (kind: NonNullable<Cell>["kind"], n: number | null | undefined): Cell => (n === null || n === undefined ? null : { kind, n });
   const held = (kind: NonNullable<Cell>["kind"], field: "market_cap" | "pe" | "dividend_yield") => (body === undefined ? "" : of(kind, decimalNumber(body?.[field])));
   return set === "price"
-    ? [of("price", row.last), of("pct", row.change_pct), of("change", row.change), of("count", row.volume), null, held("big", "market_cap")]
+    ? [of("price", priceOf(row)), of("pct", row.change_pct), of("change", row.change), of("count", row.volume), null, held("big", "market_cap")]
     : [null, null, held("ratio", "pe"), null, null, held("pct", "dividend_yield")];
 }
+
+/** Whether the kind `get/details` states is a fund's. */
+export const isFund = (kind: string | null | undefined): boolean => ["etf", "fund"].includes(kind?.toLowerCase() ?? "");
 
 /** The symbol type words: an equity's from the kind `get/details` states (null where none does, so an ETF
  *  is never called a stock), every other class's from the class. */
 export function typeOf(row: Pick<WatchRow, "class">, body: Pick<DetailsRow, "kind"> | null): string | null {
   const kind = body?.kind?.toLowerCase() ?? null;
-  if (kind === "etf" || kind === "fund") return "Fund";
+  if (isFund(kind)) return "Fund";
   if (kind) return kind[0]!.toUpperCase() + kind.slice(1);
   const word: Record<string, string> = { future: "Futures", option: "Option", crypto: "Crypto", index: "Index", future_option: "Futures option" };
   return word[row.class] ?? null;

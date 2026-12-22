@@ -1,51 +1,32 @@
 // A first run's Vault step, `&form=seal`: the seal over the page's stage (`ui/src/first/First.tsx`), centred as the welcome's
-// unlock is, then the backup password the kernel minted, shown once. It has no close: the step cannot be skipped. "I saved
-// it", or a vault found sealed already, closes the view; the page hears the vault on `/ws/live` and the close.
+// unlock is: the backup password shown once, then "I saved it", which seals (`useSeal`) and closes the view, as a vault
+// found sealed already does. It has no close: the step cannot be skipped. The page hears the vault on `/ws/live` and the close.
 import { CircleAlert, EyeOff, Lock, ShieldCheck } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { Button } from "@taji/kit/liquikit/button";
-import { type LinkNode, invalidate, useNode } from "@taji/plugin";
-import Said, { useSaid } from "@taji/kit/ui/Said";
-import { deviceIcon, deviceName, deviceNote } from "../link/device";
+import { type LinkNode, useNode } from "@taji/plugin";
+import { deviceIcon, deviceNote } from "../link/device";
 import { vaultCopy, vaultOf } from "../link/forms";
 import { Saved } from "../link/Vault";
 import { done } from "./Link";
-import { seal } from "./vault";
+import { useSeal } from "./useSeal";
 import "./seal.css";
 
 export default function Seal() {
   const link = useNode<LinkNode>("link").data;
-  const [posting, setPosting] = useState(false);
-  const [said, say] = useSaid();
-  // The device could not ask: the next seal goes by the password alone.
-  const [bare, setBare] = useState(false);
-  const [minted, setMinted] = useState<{ password: string; by: string | null } | null>(null);
-  const device = bare ? null : deviceName(link);
+  const sealing = useSeal(link);
+  const { device, password } = sealing;
   const DeviceIcon = deviceIcon(link);
   const unbound = device === null ? null : deviceNote(link);
   const words = vaultCopy(link);
-  // Sealed elsewhere before this view's own mint: nothing left to seal.
+  // Sealed elsewhere before this view showed a password: nothing left to seal.
   const sealed = link !== undefined && vaultOf(link) !== "unsealed";
   useEffect(() => {
-    if (sealed && minted === null && !posting) done();
-  }, [sealed, minted, posting]);
+    if (sealed && password === null) done();
+  }, [sealed, password]);
 
-  const sealIt = async () => {
-    setPosting(true);
-    say(null);
-    const got = await seal(device);
-    setPosting(false);
-    if (got === "sealed") return done();
-    if ("said" in got) {
-      if (got.bare) setBare(true);
-      return say(got.said);
-    }
-    setMinted({ password: got.password, by: device });
-    void invalidate("link");
-  };
-
-  if (minted !== null) {
-    const saved = words.saved(minted.by);
+  if (password !== null) {
+    const saved = words.saved(device);
     return (
       <div className="seal" data-eid="first.seal.view" data-state="saved">
         <div className="seal-col">
@@ -54,7 +35,7 @@ export default function Seal() {
           </Ring>
           <h1>{saved.title}</h1>
           <p className="seal-lede">{saved.lede}</p>
-          <Saved password={minted.password} eid="first.seal.saved" line={false} onSaved={done} />
+          <Saved password={password} eid="first.seal.saved" line={false} {...sealing.shown} onSaved={async () => void ((await sealing.save()) && done())} />
           <ul className="seal-facts">
             <li>
               <CircleAlert aria-hidden />
@@ -67,7 +48,7 @@ export default function Seal() {
   }
   const [stays, unseen] = words.mint.facts;
   return (
-    <div className="seal" data-eid="first.seal.view" data-state={posting ? "posting" : "idle"}>
+    <div className="seal" data-eid="first.seal.view" data-state="idle">
       <div className="seal-col">
         <Ring>
           <DeviceIcon aria-hidden />
@@ -75,11 +56,10 @@ export default function Seal() {
         <h1>{words.mint.title}</h1>
         <p className="seal-lede">{words.mint.lede}</p>
         <div className="seal-acts">
-          <Button variant="prominent" size="large" block autoFocus data-eid="first.seal.mint" disabled={link === undefined || posting} onClick={() => void sealIt()}>
+          <Button variant="prominent" size="large" block autoFocus data-eid="first.seal.mint" disabled={link === undefined} onClick={sealing.show}>
             {device ? <DeviceIcon aria-hidden /> : <Lock aria-hidden />}
-            {posting ? words.mint.busy : device ? `${words.mint.by} with ${device}` : words.mint.act}
+            {device ? `${words.mint.by} with ${device}` : words.mint.act}
           </Button>
-          <Said as="p" className="seal-said" data-eid="first.seal.said" said={said} />
         </div>
         <ul className="seal-facts" data-eid="first.seal.facts">
           <li>
@@ -97,7 +77,7 @@ export default function Seal() {
   );
 }
 
-/** The device's ring, drawn round once the vault is sealed. */
+/** The device's ring, drawn round over the backup password. */
 function Ring({ sealed = false, children }: { sealed?: boolean; children: ReactNode }) {
   return (
     <div className="seal-ring" data-sealed={sealed || undefined}>

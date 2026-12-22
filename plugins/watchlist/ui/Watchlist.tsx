@@ -53,6 +53,7 @@ import { keysOf, keyText, useKeymap } from "@taji/kit/shell/keymap";
 import type { ShortcutId } from "@taji/kit/shell/shortcuts";
 import { useHeld } from "@taji/kit/table/held";
 import { decimalNumber } from "@taji/kit/state/arrow";
+import { priceOf } from "@taji/kit/state/quote";
 import { asOfIn } from "@taji/kit/state/time";
 import { symbolsWord, textOf } from "@taji/kit/state/item";
 import { refusalLine } from "@taji/kit/trade/refusal";
@@ -112,8 +113,8 @@ export type Sort = { col: string; dir: 1 | -1 } | null;
 export const isSection = (row: Row): row is SectionRow => "section" in row;
 
 /** The row under the kernel's day (`stream quotes`): the stream's last and its figures where it states a last, else
- *  the node's own, and why the stream is not live where it is not. Chg is the regular session's, Ext the extended move
- *  beside it, as the kernel states each. A day stating no change (its previous daily bar not served yet) leaves the
+ *  the node's own, and why the stream is not live where it is not. Chg is the regular session's, beside its close in
+ *  Last (`priceOf`), Ext the extended move, as the kernel states each. A day stating no change (its previous daily bar not served yet) leaves the
  *  node's change. */
 export function withDay(row: WatchRow, day: DayQuote | undefined): WatchRow {
   const off = {
@@ -257,12 +258,10 @@ const COLUMNS: (Drawn & { id: Column; item: string })[] = [
     id: "last",
     head: "Last",
     item: "Last",
-    cell: (row) => ({
-      text:
-        row.last === null
-          ? DASH
-          : fmtPrice(row.last, row.instrument, digits(row)),
-    }),
+    cell: (row) => {
+      const price = priceOf(row);
+      return { text: price === null ? DASH : fmtPrice(price, row.instrument, digits(row)) };
+    },
     basis: 77,
   },
   {
@@ -402,7 +401,8 @@ function useShown(on: WatchColumn[]): [WatchColumn[], (el: HTMLElement | null) =
 function key(row: WatchRow, col: string, columns: WatchColumn[]): string | number | null {
   if (col === "symbol") return textOf(row.symbol);
   if (col === "ext") return row.ext_change_pct;
-  if (COLUMNS.some((one) => one.id === col)) return row[col as Exclude<Column, "ext">];
+  if (col === "last") return priceOf(row);
+  if (COLUMNS.some((one) => one.id === col)) return row[col as Exclude<Column, "ext" | "last">];
   const at = columns.filter((one) => !isFigure(one)).findIndex((one) => columnId(one) === col);
   return row.added[at]?.value ?? null;
 }
@@ -1741,7 +1741,7 @@ const SymbolRow = memo(function SymbolRow({
               {chip}
             </span>
             <span className="wl-v">
-              <Tick value={row.last}>{last.text}</Tick>
+              <Tick value={priceOf(row)}>{last.text}</Tick>
             </span>
           </span>
           <span className="wl-l2">
@@ -1806,7 +1806,7 @@ const SymbolRow = memo(function SymbolRow({
         const { text, hue, tip } = col.cell(row);
         return (
           <span key={col.id} className="wl-c" role="gridcell" data-col={col.id} data-eid={col.added && "watchlist.added"} data-tip={tip} style={flex(col)}>
-            <span className={hue ? `wl-v ${hue}` : "wl-v"}>{col.id === "last" ? <Tick value={row.last}>{text}</Tick> : text}</span>
+            <span className={hue ? `wl-v ${hue}` : "wl-v"}>{col.id === "last" ? <Tick value={priceOf(row)}>{text}</Tick> : text}</span>
           </span>
         );
       })}
