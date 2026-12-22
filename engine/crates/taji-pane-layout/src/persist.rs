@@ -530,7 +530,8 @@ fn capture_layout(desk: &Desk) -> (DeskLayoutRecord, Option<u32>) {
 /// (frozen-only) visible range + indicators; a [`KindPane`] → its kind and props.
 /// Any other pane has no persistable state and is skipped. Output is
 /// `pane_id`-sorted for determinism (golden fixtures).
-fn capture_panes(desk: &Desk) -> Vec<PaneRecord> {
+#[must_use]
+pub fn capture_panes(desk: &Desk) -> Vec<PaneRecord> {
     let Some(grid) = desk.layout.as_grid() else {
         return Vec::new();
     };
