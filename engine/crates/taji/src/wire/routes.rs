@@ -17,8 +17,8 @@ use taji_plugin::Scope::{self, Agent, Local, Page, Sheet};
 
 use super::Code;
 
-/// The wire's version, served as `api` by `GET /read/routes`.
-pub const API: &str = "0.11.0";
+/// The wire's version, served as `api` by `GET /read/routes` and `x-taji-api` on every answer.
+pub const API: &str = "0.12.0";
 
 pub struct Row {
     pub route: &'static str,
@@ -1836,7 +1836,7 @@ schema = { type = "object" }
     /// parks your agent's ask per key ([`super::strategies::parked`]).
     #[test]
     fn arm_and_resume_are_the_agents_commit_tool() {
-        assert_eq!(API, "0.11.0");
+        assert_eq!(API, "0.12.0");
         for route in [ARM, RESUME] {
             let row = (CORE.iter()).find(|r| r.route == route).expect(route);
             assert_eq!(row.scopes, [Local, Agent, Sheet], "{route}");

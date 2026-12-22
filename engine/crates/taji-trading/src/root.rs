@@ -184,10 +184,10 @@ pub enum Known {
     Reused(String),
 }
 
-/// What a hold of a seat found on every account this root brings up, and did
-/// ([`TradingRoot::hold_as_person`] and its kin): each of `working` is in `cancelled` with the
-/// venue's answer or in `left` with why it still works.
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+/// What a hold of a seat found on every account this root brings up, and did:
+/// each of `working` is in `cancelled` with the venue's answer or in `left`
+/// with why it still works.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub struct Held {
     /// The seat's own positions, by account.
     pub positions: Vec<(String, taji_brokerage::Position)>,

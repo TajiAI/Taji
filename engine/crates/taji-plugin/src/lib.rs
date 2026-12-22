@@ -3656,7 +3656,7 @@ impl Manifest {
     /// `schema` off its rules.
     pub fn try_parse(text: &str) -> Result<Self, String> {
         toml::from_str::<Raw>(text)
-            .map_err(|e| later(text).unwrap_or_else(|| e.to_string()))
+            .map_err(|e| later(text).unwrap_or_else(|| unread(&e)))
             .and_then(Self::try_from)
             .and_then(|m| skill_paths(&m).map(|()| m))
             .map_err(|e| format!("taji-plugin.toml: {e}"))
@@ -3718,6 +3718,17 @@ struct Range {
 fn later(text: &str) -> Option<String> {
     let range = toml::from_str::<Range>(text).ok()?.taji?;
     range_admits(&range, API).err()
+}
+
+/// TOML's words, and beside an unknown table or key the contract version that
+/// has none by that name: a later one may.
+fn unread(e: &toml::de::Error) -> String {
+    let said = e.to_string();
+    if e.message().starts_with("unknown field") {
+        format!("{}; this kernel speaks {API}", said.trim_end())
+    } else {
+        said
+    }
 }
 
 fn range_admits(range: &str, api: &str) -> Result<(), String> {
@@ -4680,6 +4691,28 @@ mod tests {
         assert_eq!(*stock, serde_json::json!(parsed));
     }
 
+    /// The names the schema keeps from a product's words and columns are the
+    /// ones the parser refuses, so an editor and the kernel agree.
+    #[test]
+    fn the_schemas_reserved_words_and_columns_are_the_kernels() {
+        let schema: Value = serde_json::from_slice(
+            &std::fs::read(concat!(env!("TAJI_CHECKOUT"), "/schema/taji.json")).unwrap(),
+        )
+        .unwrap();
+        let reserved = |at: &str| {
+            let names = schema.pointer(at).unwrap_or(&Value::Null).clone();
+            serde_json::from_value::<Vec<String>>(names).unwrap_or_else(|e| panic!("{at}: {e}"))
+        };
+        assert_eq!(
+            reserved("/$defs/Product/properties/words/items/properties/name/not/enum"),
+            READ_WORDS
+        );
+        assert_eq!(
+            reserved("/$defs/Column/properties/name/not/enum"),
+            [&KERNELS[..], &["forming"]].concat()
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -4762,6 +4795,10 @@ description = "the waves, on the root"
         let err = Manifest::try_parse(&format!("{MANIFEST}\n[process]\nrun = [\"x\"]\nrn = 1\n"))
             .unwrap_err();
         assert!(err.contains("unknown field `rn`"), "{err}");
+        assert!(
+            err.ends_with(&format!("; this kernel speaks {API}")),
+            "{err}"
+        );
     }
 
     fn refused(text: &str, why: &str) {

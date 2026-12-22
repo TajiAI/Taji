@@ -143,7 +143,7 @@ impl HumanIntent {
 /// What a place command answers with. The id is carried beside the outcome
 /// because `SubmitOutcome::Rejected` does not name one, and a ticket needs the
 /// id on every arm to query or cancel.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub struct Placed {
     pub intent_id: Uuid,
     pub outcome: SubmitOutcome,

@@ -113,8 +113,7 @@ export function settled(
 ): { ok: boolean; err: string | null } | null {
   const last = link?.last;
   if (record === null || link?.linking?.record === record || last?.record !== record || last.at_utc === null || last.ok === null) return null;
-  const at = Date.parse(last.at_utc);
-  if (!Number.isFinite(at) || at < Math.floor(since / 1000) * 1000) return null;
+  if (last.at_utc < Math.floor(since / 1000)) return null;
   return { ok: last.ok, err: last.err };
 }
 

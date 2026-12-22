@@ -8,7 +8,7 @@ setProviders([
 ]);
 
 test("the Confirm's fill line names the price or that it rests", () => {
-  const bar = { model: "touch", bar_utc: "2026-07-06T14:30:00Z" };
+  const bar = { model: "touch", bar_utc: 1783348200 };
   expect(fillLine({ ...bar, verdict: "fills", price: "1850.5" })).toBe("would fill at 1,850.5");
   expect(fillLine({ ...bar, verdict: "rests", price: null })).toBe("rests");
   expect(fillLine({ ...bar, verdict: "expires", price: null })).toBe("would expire");
@@ -18,7 +18,7 @@ test("the Confirm draws a spread's net, payoff and every sentence the preview sa
   expect(
     previewLines({
       venue: { unsupported: "taji_sim has no preview" },
-      fill: { model: "net_mid", verdict: "fills", price: "-0.5", bar_utc: "2026-10-08T14:30:00Z" },
+      fill: { model: "net_mid", verdict: "fills", price: "-0.5", bar_utc: 1791469800 },
       net: { mid: "-0.5" },
       natural: "-0.40",
       payoff: { max_gain: "50", max_loss: "450", collateral: "450", premium: "50", breakevens: ["499.5"], vertices: [] },

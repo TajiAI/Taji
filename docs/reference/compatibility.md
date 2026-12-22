@@ -1,15 +1,15 @@
 # Compatibility
 
-Source of truth: `schema/wire.json` and `schema/taji.json`, classified change by change by hand: a change's CHANGELOG line names its class, and its `git diff schema/` is reported with it. `the_wire_fixture_is_the_kernels` (`engine/crates/taji/src/wire/fixture.rs`) holds `wire.json` to the kernel and its `info.version` is `routes::API`; `api_moves_with_the_schema` (`engine/crates/taji-plugin/tests/schema.rs`) holds `taji.json` to its version. Taji's API is those two files; this page says which changes to them break a client and how the versions move. The wire is at `0.12.0` and the plugin contract at `0.4.0`.
+Source of truth: `schema/wire.json` and `schema/taji.json`, classified change by change by hand: a change's CHANGELOG line names its class, and its `git diff schema/` is reported with it. `the_wire_fixture_is_the_kernels` (`engine/crates/taji/src/wire/fixture.rs`) holds `wire.json`, and `taji.json`'s `Strategy*` `$defs`, to the kernel, and `wire.json`'s `info.version` is `routes::API`; `api_moves_with_the_schema` (`engine/crates/taji-plugin/tests/schema.rs`) holds `taji.json` to its version. Taji's API is those two files; this page says which changes to them break a client and how the versions move. The wire is at `0.12.0` and the plugin contract at `0.4.0`.
 
 ## The two files
 
 | File | What it is | Version | Held by |
 |---|---|---|---|
 | `schema/wire.json` | The wire as an OpenAPI 3.1 document: every route a token opens with its scopes, query words, body and answers, every data product and word, every socket frame | `info.version`, `routes::API` (`engine/crates/taji/src/wire/routes.rs`) | `the_wire_fixture_is_the_kernels` |
-| `schema/taji.json` | The plugin contract: the manifest, the messages of `taji-plugin/1` and the `Frame*` messages | `version`, `taji_plugin::API` (`engine/crates/taji-plugin/src/lib.rs`) | `api_moves_with_the_schema` |
+| `schema/taji.json` | The plugin contract: the manifest, the messages of `taji-plugin/1`, a strategy lane's (`Strategy*`) and a window half's (`Frame*`) | `version`, `taji_plugin::API` (`engine/crates/taji-plugin/src/lib.rs`) | `api_moves_with_the_schema`; its `Strategy*` `$defs`, `the_wire_fixture_is_the_kernels` |
 
-A running kernel serves its own `wire.json` at `GET /read/openapi`: one operation per row of `GET /read/routes`, then the rows its enabled plugins add. It names the wire's version as `api` in `GET /read/routes`; that answer's `version` is the kernel's release, not the wire's.
+A running kernel serves its own `wire.json` at `GET /read/openapi`: one operation per row of `GET /read/routes`, then the rows its enabled plugins add. It names the wire's version as `x-taji-api` on every answer and as `api` in `GET /read/routes`; `x-taji-version`, and that answer's `version`, are the kernel's release. A socket's auth may say the version its client was written for, as `api`: the kernel closes one it does not speak 4400, naming both.
 
 ```sh
 curl -s -H "x-taji-token: $(cat "$TAJI_STATE_DIR/wire-token")" "http://127.0.0.1:$(cat "$TAJI_STATE_DIR/wire-port")/read/routes" | jq -r .api
@@ -81,4 +81,3 @@ These can change with no version change:
 
 - Which code a process plugin's refusal of a data read is served as: its 404 as `not_listed`, 400 as `bad_ask`, 501 `not_served` as `not_served`, any other as 502 `vendor`.
 - A query word's accepted spellings beyond its type and its `enum` (a date's forms, a symbol list's syntax): they are in its `description`.
-- The strategy lane, which `schema/taji.json` does not hold: a process's `propose`, `check`, `hold`, `release`, `decide`, `place`, `cancel`, `reprice`, `policy`, `facts`, `feed`, `sight` and `bars` asks, the kernel's `park` and `seated` calls, the `taji-automation/1` hello, and the orders and answers they carry ([Strategies](../plugins/strategies.md)).

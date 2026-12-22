@@ -598,7 +598,7 @@ The row is always the lane's: an armed child acts as its own row, and a plugin l
 
 ## What can a lane ask?
 
-Each ask is a `taji-plugin/1` line `{ask: n, <kind>: body}`, answered `{ask: n, ok}` or a refusal:
+Each ask is a line `{ask: n, <kind>: body}`, answered `{ask: n, ok}` or a refusal. `schema/taji.json` types them: what a lane sends is `StrategyMessage`, what the kernel sends it `StrategyKernelMessage`, and an armed child's first line and its answer `StrategyHello` and `StrategyHelloAnswer`.
 
 | Ask | Body | Answer |
 |---|---|---|

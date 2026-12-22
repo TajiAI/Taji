@@ -139,8 +139,8 @@ pub struct ReportEntry {
     /// The report's id, its directory's name.
     pub id: String,
     pub kind: ReportKind,
-    /// When it was written, RFC 3339 UTC.
-    pub at_utc: String,
+    /// When it was written, Unix seconds.
+    pub at_utc: i64,
     /// What its directory holds.
     pub bytes: u64,
     /// When the site took it, `null` until `report/send` lands it.
@@ -680,11 +680,12 @@ fn list(reports: &Path) -> Reports {
                 .filter_map(|entry| {
                     let id = entry.file_name().into_string().ok()?;
                     let report = read(reports, &id)?;
+                    let at = chrono::DateTime::parse_from_rfc3339(&report.at_utc).ok()?;
                     let held = sent(&entry.path());
                     Some(ReportEntry {
                         id,
                         kind: report.kind,
-                        at_utc: report.at_utc,
+                        at_utc: at.timestamp(),
                         bytes: size(&entry.path()),
                         sent_at: held.sent_at,
                         receipt: held.receipt,
@@ -693,7 +694,8 @@ fn list(reports: &Path) -> Reports {
                 .collect()
         })
         .unwrap_or_default();
-    rows.sort_by(|a, b| (&b.at_utc, &b.id).cmp(&(&a.at_utc, &a.id)));
+    // An id opens with its millisecond, which `at_utc` drops.
+    rows.sort_by(|a, b| b.id.cmp(&a.id));
     Reports(rows)
 }
 
@@ -1075,6 +1077,7 @@ mod tests {
         let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
         assert_eq!(ids, [second["id"].as_str().unwrap(), id], "newest first");
         assert_eq!(rows[0]["bytes"], second["bytes"]);
+        assert_eq!(rows[1]["at_utc"], 1, "written at 1.001 s");
     }
 
     #[test]

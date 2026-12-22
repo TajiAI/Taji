@@ -6,6 +6,12 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Added
 
+- Wire 0.12.0, breaking: the last instant a draft's place (`DraftPlacing`) or a position's act (`PositionAct`) may arrive, Unix milliseconds, is `expires_ms`, not `expires_at`, which is refused 400 `bad_ask`.
+- Wire 0.12.0, breaking: `LinkInFlight.since_utc`, `LastLink.at_utc`, `ReportEntry.at_utc` and `FillPreview.bar_utc` are Unix seconds, integers, not RFC 3339 strings.
+- Wire 0.12.0, additive: every answer and socket upgrade carries `x-taji-api`, the wire's version, beside `x-taji-version`, the release.
+- Wire 0.12.0, additive: a socket's `Auth` may carry `api`, the wire's version its client was written for; a good token beside another version than the kernel's, or beside a member `Auth` lacks, closes 4400 naming it, not 4401.
+- Plugin API 0.4.0, additive: `taji.json` holds the strategy lane as `Strategy*` `$defs`: what a lane asks (`StrategyMessage`), what the kernel sends it (`StrategyKernelMessage`), and the `taji-automation/1` hello and its answer (`StrategyHello`, `StrategyHelloAnswer`).
+- Plugin API 0.4.0, additive: `taji.json` names every query word and column the kernel keeps for itself, each refused already, and an unknown field in a manifest is refused naming the contract version this kernel speaks.
 - Plugin API 0.4.0, additive: a process source's `bars` table may carry `clip_s`, how many seconds behind now its history bars publish; the hub stops each history read that far short of now, as it does for Yahoo.
 - Wire 0.11.0, additive: a `link.venues` entry (`LinkedVenue`) carries `plans`, whether the venue has a plan the kernel probes (`LinkFacts.plans`, Alpaca's), so a `null` `tier` is not detected rather than none; Connections draws Alpaca's Plan row as Not detected with Check again.
 - Plugin API 0.4.0 and wire 0.11.0, additive: a manifest's `[details]` (`Details`, `Shot` in taji.json) carries a plugin's longer description, 1 to 2,000 characters of plain text, and at most 6 screenshots, each `ui/<name>.png` of at most 1 MiB with a caption. A `GET /read/plugins` row carries it as `details` (`PluginDetails`: `text`, `shots` of `PluginShot`: `src`, `caption`), an offer carries `details_text`, and `GET /plugin/<id>/shot/<n>` serves a seated plugin's `<n>`th screenshot, enabled or not. GEX declares one.

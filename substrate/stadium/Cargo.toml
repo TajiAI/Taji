@@ -21,6 +21,8 @@ futures-util = { workspace = true }
 # `log`: with no tracing subscriber installed, events reach the `log` logger the host sets up.
 tracing = { version = "0.1", features = ["log"] }
 sha2 = "0.11"
+# `JsonSchema` on what a strategy's lane is answered and fed, `schema/taji.json`'s `Strategy*`.
+schemars = { version = "1.2.1", features = ["rust_decimal1", "uuid1"] }
 
 [dev-dependencies]
 chrono = "0.4"

@@ -30,10 +30,12 @@ pub const PARAMS_BYTES: usize = 64 * 1024;
 
 /// A `propose` (or `check`) body, as the plugin sent it and `proposal/`
 /// keeps it. No member names a plugin, a key, a version or a line.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Proposal {
+    /// The desk's id.
     pub desk: String,
+    #[schemars(pattern(r"^[a-z][a-z0-9_]{0,31}$"))]
     pub name: String,
     /// The account's handle.
     pub account: String,
@@ -41,16 +43,22 @@ pub struct Proposal {
     /// `code/<path>` or `data/<path>` of the plugin's; a `child` row's alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
+    /// What its program or process is run with, at most 64 KiB of JSON.
     pub params: serde_json::Map<String, Value>,
     pub caps: Caps,
     /// `rth`, `extended` or `all`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<taji_trading::strategy::Hours>")]
     pub hours: Option<Value>,
+    /// RFC 3339: it stands disarmed from then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
     pub expires: Option<Timestamp>,
     pub capital_usd: Decimal,
+    /// The data products it reads, each one its plugin's `[grants] reads` names.
     pub reads: Vec<DataProduct>,
     pub orders: Orders,
+    /// The plugin's own words, at most 4 KiB, shown last on the arm form.
     pub says: String,
 }
 

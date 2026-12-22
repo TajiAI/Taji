@@ -547,7 +547,7 @@ On that kernel every other product answers 501 `not_served`, naming each provide
 - **Typed end to end.** Every body and every JSON answer has a schema in the document; every refusal is `{"error", "reason"}` with `error` from one closed set of codes, each answered with one status.
 - **Market data as Arrow.** A data read is one Arrow IPC stream: decimals stay exact, and the schema's metadata says which source and provider served each item.
 - **Orders wait for you.** While an account's approvals are on, an order sent with a script's or your agent's token waits in the window until you approve it ([Security](../architecture/security.md)).
-- **Versioned.** Every answer carries `x-taji-version`. What may change, and how a client learns of it: [Compatibility](../reference/compatibility.md).
+- **Versioned.** Every answer carries `x-taji-api`, the wire's version, and `x-taji-version`, the release. What may change, and how a client learns of it: [Compatibility](../reference/compatibility.md).
 
 A refusal is a typed body too. On a keyless Taji, a script that sends the market socket `{"type": "stream", "id": "d1", "product": "depth", "symbols": ["equity:SPY"], "session": "regular"}` gets the socket's `hello`, then an `error` frame: no source it has streams SPY's order book, so the kernel answers 501 `not_served` and names each provider it passed over. `GET /get/depth` answers a body of the same shape over HTTP:
 

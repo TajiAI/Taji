@@ -148,8 +148,8 @@ pub struct FillPreview {
     pub verdict: FillVerdict,
     /// What it fills at; a spread's signed, a credit negative.
     pub price: Option<Decimal>,
-    /// The open of the bar the order was read on, RFC-3339 UTC.
-    pub bar_utc: String,
+    /// The open of the bar the order was read on, Unix seconds.
+    pub bar_utc: i64,
 }
 
 /// What the simulator's fill rule read of an order on one bar.
@@ -222,9 +222,7 @@ impl FillPreview {
             model,
             verdict,
             price,
-            bar_utc: jiff::Timestamp::from_second(bar.open_at)
-                .map(|at| at.to_string())
-                .unwrap_or_default(),
+            bar_utc: bar.open_at,
         }
     }
 }
@@ -312,7 +310,7 @@ mod tests {
             (under.model, under.verdict, under.price),
             (fill::Model::Touch, FillVerdict::Rests, None)
         );
-        assert_eq!(under.bar_utc, "2026-07-06T14:30:00Z");
+        assert_eq!(under.bar_utc, bar.open_at);
         let over = judged(Some(Exec::Limit(Decimal::from(102))));
         assert_eq!(
             (over.verdict, over.price),

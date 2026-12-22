@@ -1107,7 +1107,7 @@ test("a sealed stage's option reads · linked; past the brief the control sits a
 
 test("a link post whose fetch drops stays in flight and settles from link.last: a link the kernel finished reads done, not Taji did not answer", async () => {
   dropped = "/verb/link/venue/link";
-  const last = { record: "alpaca", ok: true, err: null, at_utc: new Date(Date.now() + 5000).toISOString() };
+  const last = { record: "alpaca", ok: true, err: null, at_utc: Math.floor(Date.now() / 1000) + 5 };
   await mounted("alpaca-paper", flowOf("alpaca-paper", [KEY]), { ...linked, last });
   await press(find("link.sheet.submit")!);
   expect(posts).toEqual([{ url: "/verb/link/venue/link", body: expect.anything() }]);

@@ -38,7 +38,7 @@ export function orderPost(account: string, path: string, body: unknown, answerMs
   // A place, close or reverse lands no later than the budget the window waits for its answer: the kernel refuses it
   // `expired` after, so one this window has given up on never acts. Stamped per post: the resend after a Face ID gets
   // its own budget.
-  const sent = EXPIRING.test(path) ? () => ({ ...(body as object), expires_at: kernelNow() + PLACE_BUDGET_MS }) : body;
+  const sent = EXPIRING.test(path) ? () => ({ ...(body as object), expires_ms: kernelNow() + PLACE_BUDGET_MS }) : body;
   return postWithin(`${node}/${path}`, sent, answerMs, ORDER_UNKNOWN, (read) => read === `${node}/account` || read.startsWith(`${node}/orders`) || read.startsWith(`${node}/plans`));
 }
 

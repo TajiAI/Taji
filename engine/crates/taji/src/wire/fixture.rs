@@ -38,6 +38,7 @@ use super::{DeskListing, RootSource, WireRoot, agents, coverage, data};
 use crate::entitlements::data_key;
 use crate::entitlements::link::{keyless, linked_at, overlay, skeleton_at};
 use crate::entitlements::vault;
+use crate::strategies::contract;
 use crate::tree::tests::{ACCOUNT, desk_id, meta, sim_model, tree};
 use crate::tree::{TradingNode, Tree};
 use taji_trading::hub::KeyVerdict;
@@ -2080,6 +2081,26 @@ fn write_the_wire_fixture() {
     println!("wrote {}", wire_document().display());
     write(wire_ts(), &super::typescript::render(&document));
     println!("wrote {}", wire_ts().display());
+    let held = std::fs::read_to_string(taji_schema()).expect("schema/taji.json reads");
+    write(taji_schema(), &with_the_lane(&held));
+    println!("wrote {}", taji_schema().display());
+}
+
+fn taji_schema() -> PathBuf {
+    Path::new(env!("TAJI_CHECKOUT")).join("schema/taji.json")
+}
+
+/// `held`, `schema/taji.json`'s text, its last `$defs` the kernel's `Strategy*`:
+/// spliced as text, for the rest is written by hand in its own order.
+fn with_the_lane(held: &str) -> String {
+    const END: &str = "\n  }\n}\n";
+    let at = (held.find("\n    \"Strategy"))
+        .or_else(|| held.rfind(END))
+        .expect("`$defs` ends the file");
+    let defs = serde_json::to_string_pretty(&*contract::DEFS).expect("the defs print");
+    let defs = (defs.strip_prefix('{')).and_then(|defs| defs.strip_suffix("\n}"));
+    let defs = defs.expect("an object").replace('\n', "\n  ");
+    format!("{},{defs}{END}", held[..at].trim_end_matches(','))
 }
 
 fn wire_document() -> PathBuf {
@@ -2375,11 +2396,13 @@ fn the_wire_fixture_is_the_kernels() {
     // schemars numbers a second type of one name (`Leg2` beside `Leg`): each noun is named once.
     let schemas = document["components"]["schemas"].as_object();
     let twice: Vec<&String> = (schemas.into_iter())
-        .flat_map(|schemas| schemas.keys())
-        .filter(|name| {
+        .chain([&*contract::DEFS])
+        .flat_map(|held| held.keys().map(move |name| (held, name)))
+        .filter(|(held, name)| {
             let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
-            stem.len() < name.len() && schemas.is_some_and(|held| held.contains_key(stem))
+            stem.len() < name.len() && held.contains_key(stem)
         })
+        .map(|(_, name)| name)
         .collect();
     assert!(twice.is_empty(), "two types share a name: {twice:?}");
     // `assert!`, not `assert_eq!`: two megabytes either side would bury the message.
@@ -2391,6 +2414,11 @@ fn the_wire_fixture_is_the_kernels() {
         std::fs::read_to_string(wire_ts()).unwrap_or_default()
             == super::typescript::render(&document),
         "packages/wire/wire.ts is stale: cargo test -p taji --lib wire::fixture::write_the_wire_fixture -- --ignored"
+    );
+    let held = std::fs::read_to_string(taji_schema()).unwrap_or_default();
+    assert!(
+        held == with_the_lane(&held),
+        "schema/taji.json's Strategy* $defs are stale: the strategy lane changed. Rerun cargo test -p taji --lib wire::fixture::write_the_wire_fixture -- --ignored, read git diff schema/taji.json, and declare each change (CONTRIBUTING.md, \"API changes\")"
     );
 }
 

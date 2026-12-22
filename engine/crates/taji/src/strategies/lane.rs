@@ -52,8 +52,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use rust_decimal::Decimal;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use taji_brokerage::OrderSource;
 use taji_brokerage::intent::{Instrument, OrderKind};
 use taji_brokerage::order::Leg;
@@ -61,7 +62,7 @@ use taji_host::{Asked, FED_DEPTH, Fed, Process};
 use taji_plugin::{Refusal, Runs};
 use taji_secrets::UnlockedVault;
 use taji_trading::strategy::{
-    Armed, BarsAsk, DiscrepancyPolicy, DoorWord, Holder, Mark, SourceConfig,
+    Armed, BarsAsk, DiscrepancyPolicy, DoorWord, Fact, Holder, Mark, SourceConfig,
 };
 use taji_trading::{Account, SeatGate, TradingError, TradingRoot};
 use taji_types::Timeframe;
@@ -70,6 +71,7 @@ use uuid::Uuid;
 
 use super::lines::{self, Left, Line, Measured, PARAMS_BYTES, Proposal, Proposer, SAYS_BYTES};
 use super::registry::{self, Index, Key, PROGRAM, PROPOSAL, REASON_BYTES, Runner};
+use crate::wire::to_wire;
 
 /// What a row ask arrived on: its lane, never its body, names the row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,7 +285,7 @@ impl Lanes {
                             return end(&tx, parked()).await;
                         };
                         if tx
-                            .send(Fed::Line(json!({"at": at, "fact": fact})))
+                            .send(Fed::Line(to_wire(Heard { at, fact })))
                             .await
                             .is_err()
                         {
@@ -399,7 +401,7 @@ impl Lanes {
                 }
                 let released = door.release().await;
                 lanes.moved();
-                return Ok(json!({ "released": released }));
+                return Ok(to_wire(Released { released }));
             }
             let Hold { reason } = parse(body)?;
             if reason.len() > REASON_BYTES {
@@ -440,10 +442,10 @@ impl Lanes {
             Err(r) => return refused(r),
         };
         if kind == "check" {
-            let refusals: Vec<Value> = (weighed.refusals.iter())
-                .map(|(error, reason)| json!({"error": error, "reason": reason}))
+            let refusals = (weighed.refusals.into_iter())
+                .map(|(error, reason)| Unmet { error, reason })
                 .collect();
-            return Box::pin(std::future::ready(Ok(json!({ "refusals": refusals }))));
+            return Box::pin(std::future::ready(Ok(to_wire(Checked { refusals }))));
         }
         // A by-hand row is proposed and shown while its arming is closed or its plugin not opted in.
         let blocking: Vec<String> = (weighed.refusals.iter())
@@ -737,7 +739,11 @@ async fn proposed(
         copied.program_digest.as_deref(),
         left,
     )?;
-    Ok(json!({"key": key.source(), "state": "proposed", "digest": form.digest}))
+    Ok(to_wire(Proposed {
+        key: key.source(),
+        state: "proposed",
+        digest: form.digest,
+    }))
 }
 
 /// `proposal`'s form under `key`, its journal read on `root`.
@@ -894,7 +900,7 @@ async fn asked(
                 detail,
             } = parse(body)?;
             let at = (door.decide(&id, &intents, &decision, detail).await).map_err(refusal)?;
-            Ok(json!({ "at": at }))
+            Ok(to_wire(Stamped { at }))
         }
         "place" => {
             let Place {
@@ -933,51 +939,105 @@ async fn asked(
     }
 }
 
-#[derive(Deserialize)]
+/// A decision journaled before any of its orders is placed.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Decide {
+pub(super) struct Decide {
+    /// The decision's id: asked again with the same intents, it answers its first stamp.
     id: String,
+    /// The intents its places name, each a UUID the lane mints.
     intents: Vec<Uuid>,
+    /// What was decided, in the strategy's words.
     decision: String,
+    /// Whatever the strategy keeps beside it.
     detail: Value,
 }
 
-#[derive(Deserialize)]
+/// `decide`'s answer.
+#[derive(Serialize, JsonSchema)]
+pub(super) struct Stamped {
+    /// The decision's stamp in the account's journal, RFC 3339.
+    #[schemars(with = "String")]
+    at: jiff::Timestamp,
+}
+
+/// One intent of a journaled decision, placed.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Place {
+pub(super) struct Place {
+    /// The id of a decision naming `intent`.
     decision: String,
     intent: Uuid,
     order: OrderKind,
 }
 
-#[derive(Deserialize)]
+/// A working order of the row's, withdrawn.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Cancel {
+pub(super) struct Cancel {
     intent: Uuid,
 }
 
-#[derive(Deserialize)]
+/// A working order of the row's, moved.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Reprice {
+pub(super) struct Reprice {
     intent: Uuid,
+    /// An exit's tranche from 0 and its leg, `take` or `stop`; absent, the entry.
     #[serde(default)]
     at: Option<(usize, String)>,
     price: Decimal,
 }
 
-#[derive(Deserialize)]
+/// What a reconcile does with each kind of break on the row's positions.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Policy {
+pub(super) struct Policy {
     policy: DiscrepancyPolicy,
 }
 
-#[derive(Deserialize)]
+/// The body of an ask that takes no member.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Empty {}
+pub(super) struct Empty {}
 
-#[derive(Deserialize)]
+/// The row held as its source.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Hold {
+pub(super) struct Hold {
+    /// Why, at most 40 bytes.
+    reason: String,
+}
+
+/// `release`'s answer.
+#[derive(Serialize, JsonSchema)]
+pub(super) struct Released {
+    /// Whether the source held the row.
+    released: bool,
+}
+
+/// `propose`'s answer.
+#[derive(Serialize, JsonSchema)]
+pub(super) struct Proposed {
+    /// `seat:<desk>/<plugin>/<name>`.
+    key: String,
+    #[schemars(extend("const" = "proposed"))]
+    state: &'static str,
+    /// The sha256 of the arm form measured from the copy, which an arm names.
+    digest: String,
+}
+
+/// `check`'s answer: why an arm would be refused now, empty where it would not.
+#[derive(Serialize, JsonSchema)]
+pub(super) struct Checked {
+    refusals: Vec<Unmet>,
+}
+
+/// One reason not to arm a proposal.
+#[derive(Serialize, JsonSchema)]
+struct Unmet {
+    /// Its word.
+    error: &'static str,
     reason: String,
 }
 
@@ -1021,18 +1081,35 @@ fn unsigned(e: registry::Refused) -> Refusal {
     )
 }
 
-#[derive(Deserialize)]
+/// The row's own facts, in the order its account's journal holds them.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(rename = "Feed")]
 #[serde(deny_unknown_fields)]
-struct FeedAsk {
+pub(super) struct FeedAsk {
+    /// The mark of the last fact read; absent, from the journal's start.
     #[serde(default)]
     after: Option<Mark>,
 }
 
-#[derive(Deserialize)]
+/// One fact of an open feed.
+#[derive(Serialize, JsonSchema)]
+pub(super) struct Heard {
+    /// Where the fact stands: the next `feed`'s `after`.
+    at: Mark,
+    fact: Fact,
+}
+
+/// The bars of one symbol the row reads.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(rename = "Bars")]
 #[serde(deny_unknown_fields)]
-struct BarsBody {
+pub(super) struct BarsBody {
+    /// `<kind>:<text>`, as `equity:SPY`.
     symbol: String,
+    /// `1m`, `5m`, `1h`, `D`: a timeframe's word.
+    #[schemars(with = "String")]
     timeframe: Timeframe,
+    /// Unix seconds: stored bars from here first; absent, live bars alone.
     #[serde(default)]
     from: Option<i64>,
 }
@@ -1119,9 +1196,9 @@ mod tests {
     use taji_trading::strategy::Holder;
 
     use super::{Form, Lane, Lanes, Told};
-    use crate::strategies::Strategies;
     use crate::strategies::lines::Proposer;
     use crate::strategies::registry::{self, Index, KernelWhy, Key, Runner, Side};
+    use crate::strategies::{Strategies, contract};
     use crate::trading::automated::{Desk, plugin, row};
     use crate::trading::{TradingState, Wake};
     use std::sync::mpsc::Receiver;
@@ -1181,7 +1258,8 @@ mod tests {
         Lane::Plugin(id.into())
     }
 
-    /// `kind` asked on `lane` with `body`, answered.
+    /// `kind` asked on `lane` with `body`, answered; one answered `ok` holds
+    /// to `schema/taji.json`.
     fn ask(
         desk: &Desk,
         lanes: &Lanes,
@@ -1189,7 +1267,11 @@ mod tests {
         kind: &str,
         body: Value,
     ) -> Result<Value, Refusal> {
-        desk.rt.block_on(lanes.ask(lane, kind, body))
+        let answer = desk.rt.block_on(lanes.ask(lane, kind, body.clone()));
+        if let Ok(ok) = &answer {
+            contract::answered(kind, &body, ok);
+        }
+        answer
     }
 
     /// The refusal's `(status, error)`, or the answer it was not.
@@ -1577,6 +1659,7 @@ mod tests {
         let line = first(&desk, &mut fed).expect("a line");
         assert_eq!(line["at"], json!({"n": 0, "at": null}), "{line}");
         assert!(line["fact"]["Halt"].is_object(), "{line}");
+        contract::told(&json!({"feed": 1, "at": line["at"], "fact": line["fact"]}));
         let past = json!({"after": {"n": 1_000_000, "at": "2026-01-01T00:00:00Z"}});
         let mut past = lanes
             .feed(&lane, "feed", on_row("desk/buyer", past))
@@ -1608,6 +1691,7 @@ mod tests {
             .expect("opened");
         let line = first(&desk, &mut fed).expect("a line");
         assert_eq!(line["state"], "refused", "{line}");
+        contract::told(&line);
         let blind = lanes.feed(&lane, "bars", on_row("desk/blind", ask)).err();
         assert_eq!(
             blind.map(|r| (r.status, r.error)),

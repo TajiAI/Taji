@@ -974,13 +974,13 @@ fn closed_bindings(doc: &str) -> BTreeMap<&str, Vec<&str>> {
     closed
 }
 
-fn settings() -> SchemaSettings {
+pub(crate) fn settings() -> SchemaSettings {
     SchemaSettings::draft2020_12().with(|s| s.definitions_path = "/components/schemas".into())
 }
 
 /// An answer's object declares no `additionalProperties: false`, so a member
 /// added later is additive; a body's stays closed.
-fn opened(schema: &mut schemars::Schema) {
+pub(crate) fn opened(schema: &mut schemars::Schema) {
     if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
         schema.remove("additionalProperties");
     }
@@ -1281,17 +1281,17 @@ pub fn document(plugins: &crate::plugin::Registry) -> Value {
 }
 
 /// The body components as the document holds them beside the answers'.
-struct Asked {
-    schemas: Map<String, Value>,
+pub(crate) struct Asked {
+    pub(crate) schemas: Map<String, Value>,
     /// The names a body holds as `<name>Ask`.
-    renamed: BTreeSet<String>,
+    pub(crate) renamed: BTreeSet<String>,
 }
 
 /// A body component whose schema differs from the answer of its name, as
 /// one type's two contracts do (a `Decimal` read also from a number, a
 /// defaulted member optional), is `<name>Ask`, every body `$ref` to it
 /// renamed; a body equal to its answer is that answer's.
-fn asked(answers: &Map<String, Value>, mut bodies: Map<String, Value>) -> Asked {
+pub(crate) fn asked(answers: &Map<String, Value>, mut bodies: Map<String, Value>) -> Asked {
     let mut renamed = BTreeSet::new();
     loop {
         let differing: BTreeSet<String> = (bodies.iter())
@@ -1318,7 +1318,7 @@ fn asked(answers: &Map<String, Value>, mut bodies: Map<String, Value>) -> Asked 
 }
 
 /// Every `$ref` in `schema` to one of `names` pointed at its `<name>Ask`.
-fn renamed_refs(schema: &mut Value, names: &BTreeSet<String>) {
+pub(crate) fn renamed_refs(schema: &mut Value, names: &BTreeSet<String>) {
     match schema {
         Value::Object(members) => {
             if let Some(Value::String(to)) = members.get_mut("$ref")

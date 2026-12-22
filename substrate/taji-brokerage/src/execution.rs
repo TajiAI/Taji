@@ -242,6 +242,7 @@ pub struct LegRef {
 
 /// Who observed a fill: kept apart from the broker, which names the venue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum FillSource {
     /// The venue's own answer carried the execution.
     BrokerWire,
@@ -253,6 +254,7 @@ pub enum FillSource {
 
 /// A position: signed quantity, long positive.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Position {
     pub instrument: Instrument,
