@@ -1,13 +1,13 @@
 // `?gate=capture`: the page that never shows, made while Taji's window is closed (`window/src/main.ts`), so `ui/capture`
 // still has a page to answer it. It draws nothing until asked, then the asked pane alone at the page's phone width.
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState, type ReactNode } from "react";
 import { onFrame, verb } from "@taji/plugin";
 import { Contained, panes } from "@taji/plugin/host";
 import { activeLayout, answer, settled, type Ask, type Drawn } from "./answer";
 import NotBuilt from "../shell/NotBuilt";
 import PaneHead from "../shell/PaneHead";
 import { serial } from "../shell/capture";
-import { propsOf } from "../shell/PaneState";
+import { pinOf, propsOf, Sourced } from "../shell/PaneState";
 import "../shell/shell.css";
 import "../shell/frame.css";
 import "./capture.css";
@@ -46,16 +46,21 @@ export default function CapturePage() {
       </Suspense>
     </Contained>
   );
+  const sourced = (drawn: ReactNode) => (
+    <Sourced deskId={deskId} paneId={paneId} source={one?.source} provider={pinOf(opened ?? record)}>
+      {drawn}
+    </Sourced>
+  );
   return (
     <div className="grid capture" data-eid="capture">
       <div className="grid-col">
         <div className="pane" data-eid="pane" data-pane-id={paneId} data-kind={kind}>
           {one?.bare ? (
-            body
+            sourced(body)
           ) : (
             <>
               <PaneHead deskId={deskId} node={node} paneId={paneId} kind={kind} linkable={!!one?.link} />
-              <div className="pane-body">{body}</div>
+              {sourced(<div className="pane-body">{body}</div>)}
             </>
           )}
         </div>

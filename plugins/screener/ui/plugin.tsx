@@ -28,6 +28,6 @@ export async function runScreen(arg: string, at: CommandAt): Promise<void> {
 
 export default definePlugin({
   id: "screener",
-  panes: [{ kind: "screener", label: "Screener", Icon: lucide(Gauge), Preview, link: true, Body: Screener }],
+  panes: [{ kind: "screener", label: "Screener", Icon: lucide(Gauge), Preview, link: true, source: "screener", Body: Screener }],
   items: [{ slot: "composer.command@1", id: "screener.screen", order: 0, label: "Screen", hint: "a column set: Overview, Performance, …", run: runScreen }],
 });

@@ -3,6 +3,7 @@
 // are decoded below, quotes streamed (`quotes.ts`).
 import { rereadWhere } from "./store";
 import { useQueries, useQuery } from "@tanstack/react-query";
+import { createContext, useContext, useEffect, useId } from "react";
 import { DataType, type Table } from "apache-arrow";
 import { decimalNumber, decimalString, num } from "@taji/kit/state/arrow";
 import { textOf } from "@taji/kit/state/item";
@@ -40,6 +41,34 @@ function getOnSocket<T>(path: string, decode?: (table: Table) => T, signal?: Abo
     signal?.addEventListener("abort", () => (stop(), reject(new DOMException("aborted", "AbortError"))), { once: true });
   });
 }
+
+// The pane's pick.
+
+/** The pane a body is drawn in: the one product its kind is about (`Pane.source`) and the provider pinned for it, null on Auto.
+ *  `tell` hears each pinned read's refusal, null once it has none. */
+export type PaneSource = { deskId: string; paneId: number; product: string | null; provider: string | null; tell?: (one: { read: string; refusal: Error | null }) => void };
+/** Set over a pane's body by the host; null outside one. */
+export const PaneSource = createContext<PaneSource | null>(null);
+
+/** The provider `product`'s reads are pinned to in the pane `at`; null on Auto, for any other product and outside a pane. */
+export const pinOn = (at: PaneSource | null, product: string): string | null => (at?.product === product ? at.provider : null);
+
+/** `query` with the pin, unless it names a provider of its own. */
+const pinned = (query: string, pin: string | null) => (pin === null || new URLSearchParams(query).has("provider") ? query : `${query}${query && "&"}provider=${encodeURIComponent(pin)}`);
+
+/** Tells the pane what refused its pinned read, for the one line it shows (`SourceRefused`). */
+function useTold(at: PaneSource | null, refusal: Error | null): void {
+  const read = useId();
+  const tell = at?.tell;
+  useEffect(() => {
+    if (!refusal) return;
+    tell?.({ read, refusal });
+    return () => tell?.({ read, refusal: null });
+  }, [tell, read, refusal]);
+}
+
+/** The body a refused read names: its first `missing` entry's error, else its own; null for any other error. */
+export const refusalOf = (error: unknown): unknown => (error instanceof Refused ? ((error.body as { missing?: { error: unknown }[] } | null)?.missing?.[0]?.error ?? error.body) : null);
 
 const text = (cell: Uint32Array | null) => (cell === null ? undefined : decimalString(cell));
 
@@ -150,7 +179,7 @@ export type Expiry = { expiry: string; root: string; dte: number; atm_strike?: s
  *  where it states none; `snapshot` when the rows stood (`snapshot_dt`), UTC ms, `null` with no row. */
 export type ChainBody = { spot: number | null; expiries: Expiry[]; rows: ChainRow[]; feed?: "opra" | "indicative" | "delayed" | null; provider?: string | null; delay_s?: number | null; snapshot: number | null };
 /** The words `get/chains` takes beyond `symbols`, in the order they are spelled. */
-export const CHAIN_WORDS = ["dte_from", "dte_to", "expiry", "root", "expiry_from", "expiry_to", "period", "strikes", "strike_min", "strike_max", "strike_pct", "strike_sd", "spread_pct"] as const;
+export const CHAIN_WORDS = ["dte_from", "dte_to", "expiry", "root", "expiry_from", "expiry_to", "period", "strikes", "strike_min", "strike_max", "strike_pct", "strike_sd", "spread_pct", "provider"] as const;
 /** What `get/chains` takes beyond `symbols`. */
 export type ChainQuery = Partial<Record<(typeof CHAIN_WORDS)[number], string | number>>;
 
@@ -214,15 +243,28 @@ const chainQuery = (underlying: string | null, q?: ChainQuery) => {
 };
 const chainRead = (answer: { data: ChainBody | undefined; error: unknown }): ChainRead => {
   const error = (answer.error as Error | null) ?? null;
-  const refusal = error instanceof Refused ? ((error.body as { missing?: { error: unknown }[] } | null)?.missing?.[0]?.error ?? error.body) : null;
-  return { data: answer.data, refusal, error };
+  return { data: answer.data, refusal: refusalOf(error), error };
 };
+/** `q` with the pin, unless it names a provider of its own. */
+const pinnedChain = (q: ChainQuery | undefined, pin: string | null): ChainQuery | undefined => (pin === null || q?.provider !== undefined ? q : { ...q, provider: pin });
 
 /** The chain of `underlying`, an item (`index:SPX`); `refusal` the body a refused read names (its `missing` entry's error), for `refusalLine`. */
-export const useChain = (underlying: string | null, q?: ChainQuery): ChainRead => chainRead(useQuery(chainQuery(underlying, q)));
+export function useChain(underlying: string | null, q?: ChainQuery): ChainRead {
+  const at = useContext(PaneSource);
+  const asked = pinnedChain(q, pinOn(at, "chains"));
+  const read = chainRead(useQuery(chainQuery(underlying, asked)));
+  useTold(at, asked === q ? null : read.error);
+  return read;
+}
 
 /** One read of `underlying`'s chain per ask (an expiry's), each answering on its own. */
-export const useChainEach = (underlying: string | null, qs: ChainQuery[]): ChainRead[] => useQueries({ queries: qs.map((q) => chainQuery(underlying, q)) }).map(chainRead);
+export function useChainEach(underlying: string | null, qs: ChainQuery[]): ChainRead[] {
+  const at = useContext(PaneSource);
+  const asked = qs.map((q) => pinnedChain(q, pinOn(at, "chains")));
+  const reads = useQueries({ queries: asked.map((q) => chainQuery(underlying, q)) }).map(chainRead);
+  useTold(at, reads.find((read, i) => read.error && asked[i] !== qs[i])?.error ?? null);
+  return reads;
+}
 
 /** Every chain read of `underlying` held asked again: no frame makes a chain stale, so its refresh is asked. */
 export function rereadChain(underlying: string): Promise<void> {
@@ -388,7 +430,10 @@ const productQuery = (product: Product, query: string) => {
 /** `product`'s answer to `query` (null reads none): the decoded Arrow, else the JSON; `at` when the client took the
  *  answer or refusal now held (ms), 0 before one; `reread` asks it again. */
 export function useProduct<T>(product: Product, query: string | null): { data: T | undefined; error: Error | null; pending: boolean; at: number; reread: () => void } {
-  const answer = useQuery({ ...productQuery(product, query ?? ""), enabled: query !== null });
+  const at = useContext(PaneSource);
+  const asked = pinned(query ?? "", pinOn(at, product));
+  const answer = useQuery({ ...productQuery(product, asked), enabled: query !== null });
+  useTold(at, query === null || asked === query ? null : answer.error);
   return { data: answer.data as T | undefined, error: (answer.error as Error | null) ?? null, pending: query !== null && answer.isPending, at: Math.max(answer.dataUpdatedAt, answer.errorUpdatedAt), reread: () => void answer.refetch() };
 }
 
@@ -397,7 +442,16 @@ export const rereadSearches = (): Promise<void> => rereadWhere((path) => path.st
 
 /** `useProduct` over several asks at once, each answered in its own place; `enabled: false` skips one. */
 export function useProductEach<T>(asks: { product: Product; query: string; enabled?: boolean }[]): { data: T | undefined; error: Error | null }[] {
-  return useQueries({ queries: asks.map(({ product, query, enabled = true }) => ({ ...productQuery(product, query), enabled })) }).map((answer) => ({ data: answer.data as T | undefined, error: (answer.error as Error | null) ?? null }));
+  const at = useContext(PaneSource);
+  const asked = asks.map(({ product, query }) => pinned(query, pinOn(at, product)));
+  const answers = useQueries({ queries: asks.map(({ product, enabled = true }, i) => ({ ...productQuery(product, asked[i]!), enabled })) }).map((answer) => ({ data: answer.data as T | undefined, error: (answer.error as Error | null) ?? null }));
+  useTold(at, answers.find((answer, i) => answer.error && asked[i] !== asks[i]!.query)?.error ?? null);
+  return answers;
+}
+
+/** Every unpinned read of `product` held asked again: a ranking just changed answers it anew, and no frame says so. */
+export function rereadRanked(product: string): Promise<void> {
+  return rereadWhere((read) => read.startsWith(`get/${product}?`) && !new URLSearchParams(read.slice(read.indexOf("?"))).has("provider"));
 }
 
 /** One read outside React; throws `Refused`. */

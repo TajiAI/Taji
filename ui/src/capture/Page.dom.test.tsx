@@ -42,3 +42,19 @@ test("a pane whose body is still loading is waited for: the shot is taken of the
   expect(shot.seen).toBe(true);
   expect(posts).toContainEqual({ id: "a", png: "PNG" });
 });
+
+test("a captured pane and a captured answer read from the provider each pins, as the open window's do", async () => {
+  const { PaneSource } = await import("@taji/plugin");
+  const { useContext } = await import("react");
+  const Body = () => createElement("div", { "data-eid": "picked" }, useContext(PaneSource)?.provider ?? "auto");
+  register([{ id: "picked", panes: [{ kind: "picked.pane", label: "Picked", Icon: () => createElement("i"), source: "filings", Body }] }]);
+  READS["desk/d/layout"] = { ...NODE, panes: [{ paneId: 1, kind: "picked.pane", provider: "one" }], answers: [{ pane_id: 2, kind: "picked.pane", props: null, title: null, provider: "two" }] };
+  const shots: (string | null)[] = [];
+  Object.assign(window, { taji: { snapshot: { png: async () => (shots.push(document.querySelector('[data-eid="picked"]')?.textContent ?? null), "PNG") } } });
+  await mountIn(createElement(QueryClientProvider, { client: queryClient }, createElement(CapturePage)));
+  for (const pane of ["1", "2"]) {
+    await act(async () => hear("changed", { path: "ui/capture", record: { id: pane, of: "pane", pane } }));
+    await until(() => shots.length === Number(pane));
+  }
+  expect(shots).toEqual(["one", "two"]);
+});
