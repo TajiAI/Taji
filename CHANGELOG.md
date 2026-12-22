@@ -95,6 +95,7 @@ Versions 0.1 to 0.4 were private. What follows is every change since 0.4.0; in e
 
 ### Changed
 
+- An account's approval settings belong to that exact brokerage account. After this update every account's approvals are on and each live account needs approving once more.
 - An option chain's `breakeven` is the vendor's where it states one, else strike ± the mid (was ± the model's theo), and its `time_value` and `to_breakeven_pct` follow the mid.
 - Connections is a directory: Your agent at its head, cards for Brokerages, Market data and Channels, a page for every provider, linked or not, with its coverage, and Compare coverage. Each card is one tab stop, and ↑/↓, Home and End move between rows. Settings (⌘,) is a page of its own: Vault, Recorder, Startup and Voice.
 - On the phone every touch target is at least 44 px.
@@ -194,6 +195,13 @@ Versions 0.1 to 0.4 were private. What follows is every change since 0.4.0; in e
 - On Alpaca a spread of SPX and SPXW legs sends each leg's own contract, and a reprice or an exercise that timed out at the venue reads as unconfirmed, not refused.
 - On Tradovate an order with exits asked as IOC or FOK is refused before it is sent, and an order, a fill or a side the answer does not state is an error, never a guess.
 - On Schwab an answer that lists no positions reads as flat only where the balances say so, and an order replaced at Schwab reads canceled.
+- An order that fails before it leaves Taji says "not sent" on every brokerage, where it could read as possibly live, and each order waiting its turn on a shared login gets the venue's whole answer time.
+- Cancelling a bracket or a multi-target order on Alpaca, Schwab, TradeStation or Tradovate tries every order in it, even when one fails.
+- On Interactive Brokers a bracket, OTO or OCO with a condition Taji cannot send is refused, an OCO's take-profit keeps the session you chose, and a future quoted in cents shows no cost basis, since IB does not say which unit it is in. A Gateway signed in as another user is an error, not an empty account, and trading resumes once a restarted Gateway reaches IB.
+- On Schwab a spread or a group's entry is no longer repriced in place, which could change its other orders, and a bracket, OTO or OCO outside regular hours is refused before anything is sent.
+- On TradeStation a multi-target bracket is still one working order after a restart, and a change or cancel TradeStation refuses no longer reads as done.
+- On TradeStation and Robinhood an order whose answer was lost is no longer taken to be another order like it.
+- On Tradovate a fill the exchange took back no longer counts, a market-if-touched order sends its trigger where Tradovate reads it, and a multi-target order whose start times out reads as unconfirmed, not rejected.
 - On Debian and Ubuntu the package brings `slirp4netns`, `iptables` and `iproute2`: without them every plugin that reads the network was refused, Yahoo's quotes included.
 - An approval card cut short on a phone offers only No.
 - Your agent's reprice answers with the price the venue took: it could answer with the old one.
@@ -202,7 +210,7 @@ Versions 0.1 to 0.4 were private. What follows is every change since 0.4.0; in e
 - A desk whose layout cannot be read opens with the rest of it: the panes start empty, the file is kept beside it and a note on the desk names it. The desk used to disappear from the list.
 - A damaged `remote.json` no longer stops Taji from starting: remote control stays off and says why.
 - Your own indicator keeps its name on its desk when a built-in or a plugin's script comes to have the same one, and a version nobody has (`rsi@2`) is refused with the versions there are.
-- `taji --help` and `taji --version` answer on stdout and exit 0, and a refused plugin's row says what its manifest got wrong.
+- `taji --help` and `taji --version` answer on stdout and exit 0, and a refused plugin's row says what its manifest got wrong. A plugin folder whose manifest does not read no longer keeps the shipped or installed plugin of that name from loading.
 - On Tradovate an order your agent or a strategy places, moves or exits is sent as automated.
 - A chart read that starts inside a week, month or other folded bar leaves that bar out; it was served cut short as if whole, and paging monthly bars could repeat one without end. A weekly chart across two sources shows the running week once.
 - Yahoo's hourly bars fill the hours Yahoo lists with no price from its 30-minute bars, 4h bars fold from them, and an hour still missing is named in the read's `gaps`.
@@ -215,7 +223,9 @@ Versions 0.1 to 0.4 were private. What follows is every change since 0.4.0; in e
 - The ticket names a cost and frees Buy only for a size and price it holds: an edit not yet taken, or refused, holds the button and says why beside the field. A price off the tick is shown rounded before Buy frees, and a stop limit's button names both prices.
 - An account whose trading Taji has halted says so, and why, on its card, its menu and its ticket, with a notice that stays until you close it or trading resumes; after a restart too.
 - You resume halted trading in Taji's window with **Resume trading…**, once Taji can record orders again. A halt could only be lifted by editing a file while Taji was closed.
-- Every Close, Reverse and Flatten dialog names the orders it cancels.
+- Every Close, Reverse and Flatten dialog names the orders it cancels, those Taji holds for a price rule among them.
+- Closing, reversing or flattening a position also withdraws the orders Taji was holding for a price rule on that symbol, and until it is done no reprice, plan, bracket, rule or strategy sends an order it would leave behind.
+- A close or reverse whose time runs out while it waits is refused with nothing sent. Once it has cancelled an order it goes through.
 - The ladder says how long the book has had no update, though its feed reads live.
 - An order's rejection is one notice with its reason, and no notice covers a Buy or Sell button.
 - The option chain follows the chart's symbol until you pick one.
@@ -225,14 +235,15 @@ Versions 0.1 to 0.4 were private. What follows is every change since 0.4.0; in e
 - An option order that does not say open or close is sent as a close where the account holds the contract on the other side. It went out as an open.
 - Closing an option on the simulator is refused before its exits are cancelled, with what to place instead.
 - An agent's cancel of a protective exit waits for approval however its id is written.
-- The simulator never fills at an old fill's price, refuses a futures market order outside the Globex session, and fills a coin at the coin's own quote.
+- The simulator never fills at an old fill's price or an old chart price, refuses a futures market order outside the Globex session, and fills a coin at the coin's own quote.
 - A fill reported as a running total books each addition at what it cost, so the average price and realized P&L are right.
 - A filled bracket is one row of the order history, and an agent's draft that cannot be placed is refused before it asks you.
 - Taji starts without waiting for a chart's data source. A source that never answered held the whole start.
-- A damaged price store is kept beside as `.bad` and rebuilt from the record of what you fetched, and a full disk or a damaged record stops the start with one sentence that says what to do.
+- A damaged price store is kept beside as `.bad` (a second one as `.bad-2`) and rebuilt from the record of what you fetched, and where only its catalog is damaged your prices and recorded quotes and prints stay. A full disk, one that cannot be read or written, or a damaged record stops the start with one sentence that says what to do.
+- An upgrade that changes the store's layout keeps the old file, your recorded tape in it, as `taji.duckdb.bad`. It was deleted.
 - Unlocking where the vault's file is missing or damaged says so. Any password opened a new empty vault.
 - A desk or settings file that does not read is named and kept. The desk went missing without a word, and the first save replaced the settings.
-- A computer clock set ahead no longer deletes the recorded tape.
+- A computer clock set wrong no longer deletes the recorded tape: `recorder_tape_days` counts days recorded, not days gone by.
 - Paging through bars with no `adjustment` named works past the first page where the source serves split-adjusted bars alone.
 - A ticket's notional is at the order's own limit or stop price. It was at the last price, so a limit away from the market read wrong.
 - A ticket your agent stages says which of a bracket's exits Taji will hold itself, before the order is sent.
@@ -249,7 +260,7 @@ Versions 0.1 to 0.4 were private. What follows is every change since 0.4.0; in e
 - A `taji_sim` position is marked at its last trade where that is newer than its last minute bar, and a crypto market order there fills with nothing linked.
 - Coinbase's order book sends its best 1,000 levels a side, not the whole book ten times a second.
 - The Sector heatmap opens beside a stock's chart, and the Ladder opens on a symbol with quotes and no order book, showing the best bid and ask sizes.
-- A symbol's day volume is the vendor's own where it serves one. A feed whose minutes carry a running total doubled it.
+- A symbol's day volume is the vendor's own where it serves one. A feed whose minutes carry a running total doubled it. Where the daily bar cannot be read it is summed from the minutes, and the bar is asked again less and less often.
 - Symbol search finds a pair typed without its slash: `btcusd`, `btc-usd`, `ethusdt`, `eurusd`.
 - Closing or reversing a position no longer warns that the venue dropped the exits Taji itself withdrew.
 - When the disk fills, an order or a close is refused because trading is halted. It was accepted, then vanished until a restart.
