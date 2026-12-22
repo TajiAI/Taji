@@ -47,9 +47,9 @@ import { crashedIfStillHung, stopFrames } from "./hung";
 import { type Flags, handOffEnv, handsOff, keyOf, parse, stampsShortcut, uiArgs } from "./key";
 import { KEY as AT_LOGIN, launched, openAtLogin } from "./login";
 import { clean } from "./profile";
-import { quitAsk, quitVerdict, seats, stopNow, suspensions, tail, type ExitsRow } from "./quit";
+import { askedQuit, quitVerdict, seats, stopNow, suspensions, tail, type ExitsRow } from "./quit";
 import { escape, LATE_MS, page, startingHtml, stepOf } from "./starting";
-import { heldRefusal, quitSaid } from "../../ui/src/shell/running";
+import { heldRefusal } from "../../ui/src/shell/running";
 import { asked, IDLE, rectOf, scaleRect, sheets, snapshotAsk } from "./sheet";
 import { ASK_MS, bootedPid, end, ended, PATIENT_MS, watchAnswers } from "./silent";
 import { unthrottledWhileAudible } from "./throttle";
@@ -813,26 +813,18 @@ async function confirmQuit() {
   if (quitting || asking) return;
   asking = true;
   try {
-    const busy = await seats(brisk);
-    let said = quitAsk(busy);
-    let holds = busy?.held ?? [];
-    for (;;) {
-      if (said !== null) {
-        const { response } = await dialog.showMessageBox({
-          type: "warning",
-          message: "Quit Taji?",
-          detail: said,
-          buttons: ["Quit Taji", "Cancel"],
-          defaultId: 1,
-          cancelId: 1,
-        });
-        if (response !== 0) return;
-      }
-      const refused = await quitTaji(holds.length > 0);
-      if (refused === null) return;
-      holds = refused;
-      said = quitSaid(busy?.running ?? [], holds);
-    }
+    const agreed = async (said: string) => {
+      const { response } = await dialog.showMessageBox({
+        type: "warning",
+        message: "Quit Taji?",
+        detail: said,
+        buttons: ["Quit Taji", "Cancel"],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      return response === 0;
+    };
+    await askedQuit(await seats(brisk), agreed, quitTaji);
   } finally {
     asking = false;
   }

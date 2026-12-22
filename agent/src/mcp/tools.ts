@@ -12,6 +12,7 @@ import {
   type Image,
   Interrupted,
   type Listed,
+  long,
   type Opened,
   NotListening,
   NotTaji,
@@ -190,14 +191,9 @@ export const PROGRESS_MS = 2_000;
 /** What a call of tool `name` with `args` is doing, as its progress says it; `undefined` for a call that answers at once. */
 export function phase(name: string, args: Record<string, unknown>): string | undefined {
   if (name !== "call" && name !== "commit") return undefined;
-  const route = typeof args.route === "string" ? args.route.split("?")[0] ?? "" : "";
-  if (/plugins\/[^/]+\/provisional$/.test(route)) {
-    const packages = (args.body as { packages?: Record<string, unknown> } | undefined)?.packages;
-    return packages && Object.keys(packages).length > 0 ? "Installing packages, then bundling" : "Bundling";
-  }
-  if (/plugins\/[^/]+\/(write|edit|check)$|layout\/keep$/.test(route)) return "Checking";
-  if (/studies\/run$|playbooks\/[^/]+\/run$/.test(route)) return "Reading data";
-  return undefined;
+  const doing = typeof args.route === "string" ? long(`/${args.route.replace(/^\//, "")}`)?.doing : undefined;
+  const packages = (args.body as { packages?: Record<string, unknown> } | undefined)?.packages;
+  return doing === "Bundling" && packages && Object.keys(packages).length > 0 ? "Installing packages, then bundling" : doing;
 }
 
 /** MCP's `notifications/progress` for `token`: one now, then one each `everyMs` until the answer stops them. */

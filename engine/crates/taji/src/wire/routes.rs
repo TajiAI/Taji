@@ -396,6 +396,7 @@ pub const CORE: &[Row] = &[
     row("desk/{desk}/layout/focus_pane", OPEN),
     asks("desk/{desk}/layout/set_kind", OPEN),
     asks("desk/{desk}/layout/close_pane", OPEN),
+    // On a draft's answer it stores the draft, so its gate is then `Plain` (`provisional::gate`).
     row("desk/{desk}/layout/keep", OPEN),
     row("desk/{desk}/layout/set_props", OPEN),
     row("desk/{desk}/layout/set_sync", OPEN),

@@ -1513,6 +1513,7 @@ const QUEUE_MAX: usize = 8;
 /// What the user asks: its text, its images, and its mentions with their
 /// texts; a channel's ask, its `origin` `{channel, name, ask}`, `ask` the
 /// tag its receiver knows its own `prompt` frame by.
+#[derive(Clone)]
 struct Question {
     text: String,
     images: Vec<Value>,
@@ -2750,9 +2751,8 @@ impl Agent {
         }
     }
 
-    /// `question` asked as [`Self::place`] says, carrying the chat's [`Self::aside`]
-    /// and, where the chat has moved since its agent was told its desk, the new one;
-    /// a refusal leaves both held, unless a newer aside came meanwhile.
+    /// `question` asked as [`Self::place`] says, carrying the chat's [`Self::aside`];
+    /// a refusal leaves it held, unless a newer one came meanwhile.
     fn put(&self, session: &str, mut question: Question, next: bool) -> Reply {
         let chat = self.open(session).map(|(_, chat)| chat);
         let ask = (question.origin.as_ref()).and_then(|origin| origin["ask"].as_u64());
@@ -2770,28 +2770,7 @@ impl Agent {
                 .mentions
                 .extend(mentions(Some(vec![mention])).unwrap_or_default());
         }
-        let desk = chat.as_ref().map(|chat| chat.desk()).unwrap_or_default();
-        if let Some(chat) = &chat {
-            let told = chat.told.lock().expect("told lock").clone();
-            if told != desk {
-                let mention = Mention {
-                    uri: format!("taji://desk/{desk}"),
-                    name: "Moved to this desk".to_string(),
-                    text: format!(
-                        "This chat moved to desk `{desk}`: every route you were given under `desk/{told}/` is now under `desk/{desk}/`."
-                    ),
-                };
-                question
-                    .mentions
-                    .extend(mentions(Some(vec![mention])).unwrap_or_default());
-            }
-        }
         let reply = self.place(session, question, next);
-        if reply.status == 200
-            && let Some(chat) = &chat
-        {
-            chat.tell(&desk);
-        }
         if reply.status != 200
             && let (Some(chat), Some(aside)) = (chat, aside)
         {
@@ -2838,6 +2817,7 @@ impl Agent {
             return chat.enqueue(&mut queue, question);
         }
         if conn.agent.steer_by_prompt {
+            let question = chat.telling(question);
             chat.request(&conn.rpc, &question);
             let mut framed = question.framed();
             framed["steer"] = json!(true);
@@ -2850,22 +2830,30 @@ impl Agent {
                 .as_ref()
                 .is_ok_and(|answer| answer["outcome"] == "injected")
         };
-        let mut framed = question.framed();
+        let moved = chat.moved();
+        let mut sent = question.clone();
+        if let Some((_, note)) = &moved {
+            sent.mentions.push(note.clone());
+        }
+        let mut framed = sent.framed();
         framed["steer"] = json!(true);
-        let frames = chat.frames.clone();
+        let asker = chat.clone();
         // `promptRequired`: an adapter whose turn has ended leaves the message to us, rather than starting a turn of its own.
         // Framed by the reader, so a steer the agent took before ending its turn is framed before that turn's `done`.
         let steered = conn.rpc.call_then(
             "_session/steering",
             json!({
                 "sessionId": chat.id,
-                "prompt": question.blocks(),
+                "prompt": sent.blocks(),
                 "_meta": { "steering": { "idleBehavior": "promptRequired" } },
             }),
             Some(ASK_WAIT),
             move |answer| {
                 if injected(answer) {
-                    frames.send("prompt", &framed);
+                    if let Some((desk, _)) = moved {
+                        asker.tell(&desk);
+                    }
+                    asker.frames.send("prompt", &framed);
                 }
             },
         );
@@ -5887,7 +5875,7 @@ struct Chat {
     id: String,
     /// The desk filing it: a move re-files it in place ([`Agent::move_chat`]).
     desk: Mutex<String>,
-    /// The desk its agent knows it is on: as it opened, then as a question said ([`Agent::put`]).
+    /// The desk its agent knows it is on: as it opened, then as a question sent said ([`Chat::telling`]).
     told: Mutex<String>,
     /// The desk whose cwd the session was set up in, which ACP never changes.
     home: String,
@@ -5962,6 +5950,32 @@ impl Chat {
         *self.told.lock().expect("told lock") = desk.to_string();
     }
 
+    /// Where the chat has moved since its agent was told its desk: the new one,
+    /// and the mention that tells it.
+    fn moved(&self) -> Option<(String, Value)> {
+        let desk = self.desk();
+        let told = self.told.lock().expect("told lock").clone();
+        (told != desk).then(|| {
+            let note = json!({
+                "uri": format!("taji://desk/{desk}"),
+                "name": "Moved to this desk",
+                "text": format!(
+                    "This chat moved to desk `{desk}`: every route you were given under `desk/{told}/` is now under `desk/{desk}/`."
+                ),
+            });
+            (desk, note)
+        })
+    }
+
+    /// `question` as it is sent, carrying [`Self::moved`]'s mention: the agent is told by it.
+    fn telling(&self, mut question: Question) -> Question {
+        if let Some((desk, note)) = self.moved() {
+            question.mentions.push(note);
+            self.tell(&desk);
+        }
+        question
+    }
+
     fn set_desk(&self, desk: &str) {
         *self.desk.lock().expect("desk lock") = desk.to_string();
     }
@@ -5997,6 +6011,7 @@ impl Chat {
             .store(question.origin.is_some(), Ordering::SeqCst);
         *self.held.failed.lock().expect("failed lock") = None;
         *self.held.last.lock().expect("last lock") = None;
+        let question = self.telling(question);
         self.frames.send("prompt", &question.framed());
         self.request(rpc, &question);
     }
@@ -13123,6 +13138,85 @@ esac; done"#,
             "{}",
             heard(&log)
         );
+    }
+
+    /// Each prompt or steer the adapter behind `log` heard, by its text and whether it
+    /// tells the agent of a move to `d2`.
+    #[cfg(unix)]
+    fn told_of_d2(log: &Path) -> Vec<(String, bool)> {
+        (heard(log).lines())
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter_map(|sent| {
+                let blocks = sent["params"]["prompt"].as_array()?.clone();
+                let told = (blocks.iter()).any(|one| one["resource"]["uri"] == "taji://desk/d2");
+                Some((blocks[0]["text"].as_str()?.to_string(), told))
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_queued_question_withdrawn_leaves_the_move_for_the_next() {
+        for stop in [false, true] {
+            let (agent, log) = answering();
+            let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
+            hold(&agent, &s1, "hold");
+            let moved = agent.move_chat(asked!({ "desk": "d1", "session": s1, "to": "d2" }));
+            assert_eq!(moved.status, 200);
+            let queued =
+                body(&agent.prompt(asked!({ "session": s1, "text": "never", "when": "next" })));
+            assert_eq!(queued["queued"], true, "{queued}");
+            if stop {
+                let cancelled = body(&agent.cancel(asked!({ "session": s1 })));
+                assert_eq!(cancelled["queued"][0]["mentions"], json!([]));
+                idle(&agent, &s1);
+            } else {
+                let id = queued["id"].as_str().unwrap();
+                let unqueued = agent.unqueue(asked!({ "session": s1, "id": id }));
+                assert_eq!(unqueued.status, 200);
+            }
+            turn(&agent, &s1, "end");
+            turn(&agent, &s1, "after");
+            let want = [("hold", false), ("end", true), ("after", false)];
+            assert_eq!(
+                told_of_d2(&log),
+                want.map(|(text, told)| (text.to_string(), told)),
+                "stop {stop}"
+            );
+        }
+    }
+
+    /// A steer the agent never takes tells it nothing, so the queued question run next carries the move.
+    #[cfg(unix)]
+    #[test]
+    fn a_question_queued_before_a_move_tells_of_it_when_it_runs() {
+        let (agent, log) = answering();
+        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
+        hold(&agent, &s1, "hold");
+        for text in ["one", "two"] {
+            let queued =
+                body(&agent.prompt(asked!({ "session": s1, "text": text, "when": "next" })));
+            assert_eq!(queued["queued"], true, "{queued}");
+        }
+        let moved = agent.move_chat(asked!({ "desk": "d1", "session": s1, "to": "d2" }));
+        assert_eq!(moved.status, 200);
+        std::thread::scope(|scope| {
+            let steering = scope.spawn(|| agent.prompt(asked!({ "session": s1, "text": "mute" })));
+            idle(&agent, &s1);
+            let want = [
+                ("hold", false),
+                ("mute", true),
+                ("one", true),
+                ("two", false),
+            ];
+            assert_eq!(
+                told_of_d2(&log),
+                want.map(|(text, told)| (text.to_string(), told))
+            );
+            // The adapter's quit answers the steer, so the scope ends.
+            agent.stop();
+            steering.join().unwrap();
+        });
     }
 
     /// How many resource blocks of `text` the adapter behind `log` heard.

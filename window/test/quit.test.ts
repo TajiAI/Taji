@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Answer, Wire } from "../../agent/src/mcp/wire";
-import { quitAsk, quitVerdict, seats, stopNow, suspensions, tail } from "../src/quit";
+import { askedQuit, quitAsk, quitVerdict, seats, stopNow, suspensions, tail } from "../src/quit";
 
 /** A kernel answering each read from `nodes`, 404 for any other; `throws` a failed read instead. */
 function kernel(nodes: Record<string, unknown>, throws = false) {
@@ -29,6 +29,26 @@ test("none running or held asks the kernel at once; some of either, or unknown, 
   );
   expect(quitAsk({ running: [], held: ["AAPL stop 182.50 on rh-main"] })).toContain("Taji holds 1 exit: AAPL stop 182.50 on rh-main");
   expect(quitAsk(null)).toContain("could not check");
+});
+
+test("a quit agreed to while the kernel will not answer stops its exits too; one refused asks again on them, and no is no quit", async () => {
+  const held = ["AAPL stop 182.50 on rh-main"];
+  /** What the quit said and posted, the kernel refusing over `refuses` until exits are stopped, the user saying `yes`. */
+  const asked = async (busy: Parameters<typeof askedQuit>[0], refuses: string[] | null = null, yes = true) => {
+    const said: string[] = [];
+    const posted: boolean[] = [];
+    await askedQuit(
+      busy,
+      async (one) => (said.push(one), yes),
+      async (stopExits) => (posted.push(stopExits), stopExits ? null : refuses),
+    );
+    return { said, posted };
+  };
+  expect(await asked(null)).toEqual({ said: [quitAsk(null)!], posted: [true] });
+  expect(await asked({ running: [], held })).toEqual({ said: [quitAsk({ running: [], held })!], posted: [true] });
+  expect(await asked({ running: [], held: [] })).toEqual({ said: [], posted: [false] });
+  expect(await asked({ running: [], held: [] }, held)).toEqual({ said: [quitAsk({ running: [], held })!], posted: [false, true] });
+  expect((await asked(null, null, false)).posted).toEqual([]);
 });
 
 test("each suspension is told once: a level's and a held order's", () => {

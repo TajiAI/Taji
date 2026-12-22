@@ -1,41 +1,79 @@
 //! The connection's half of a drafted pane (`written::provisional`), each
 //! step an in-process ask of the app as the request's scope: a draft posted
-//! with `desk` opened there as an answer; `layout/keep` on its answer sent
-//! as a write of its files first, checked in full, the keep refused with
-//! the write's refusal.
+//! with `desk` opened there as an answer; `layout/keep` on its answer, by hand
+//! on a page ([`gate`]), asked first whether it would dock (`layout/keepable`),
+//! then sent as a write of its files, checked in full, the keep refused with
+//! the first refusal of the two.
 
 use serde_json::{Value, json};
+use uuid::Uuid;
 
+use super::routes::Gate;
 use super::{Reply, Request, in_process};
 use crate::plugin::Registry;
 
+type App<'a> = &'a (dyn Fn(Request) -> Reply + Send + Sync);
+
+/// `gate`, but on a draft's Keep, which stores it, the one its draft and seat have.
+pub(super) fn gate(gate: Gate, request: &Request, answer: App<'_>, plugins: &Registry) -> Gate {
+    match kept(request, answer, plugins) {
+        Some(_) => Gate::Plain,
+        None => gate,
+    }
+}
+
+/// The plugin id of the draft whose answer `request` keeps; `None` for any other ask.
+fn kept(request: &Request, answer: App<'_>, plugins: &Registry) -> Option<String> {
+    if request.method != "POST" {
+        return None;
+    }
+    let target = request.path.strip_prefix("/verb/")?;
+    let ["desk", desk, "layout", "keep"] = target.split('/').collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    if !crate::written::provisional::floats(plugins) {
+        return None;
+    }
+    // The keep reads the desk as a UUID, the read by its text.
+    let desk = Uuid::parse_str(desk).ok()?;
+    let body: Value = serde_json::from_slice(&request.body).ok()?;
+    let pane = body.get("pane")?;
+    let path = format!("/read/desk/{desk}/layout");
+    let layout = parsed(&ask(request, answer, "GET", path, &Value::Null));
+    let shown = (layout["answers"].as_array()?.iter()).find(|a| &a["pane_id"] == pane)?;
+    let (id, _) = shown["kind"].as_str()?.split_once('.')?;
+    plugins.draft(id).is_some().then(|| id.to_string())
+}
+
+/// `method path` asked in process for `request`.
+fn ask(request: &Request, answer: App<'_>, method: &str, path: String, body: &Value) -> Reply {
+    let bytes = if body.is_null() {
+        Vec::new()
+    } else {
+        body.to_string().into_bytes()
+    };
+    let mut sent = in_process(method, path, bytes, request.scope);
+    (sent.chat, sent.client, sent.by) = (
+        request.chat.clone(),
+        request.client.clone(),
+        request.by.clone(),
+    );
+    answer(sent).settled()
+}
+
+fn parsed(reply: &Reply) -> Value {
+    serde_json::from_slice(&reply.body).unwrap_or_default()
+}
+
 /// `request` answered here where it is one of the two asks above; `None`
 /// for any other, which goes on as asked (a keep its write passed among them).
-pub(super) fn route(
-    request: &Request,
-    answer: &(dyn Fn(Request) -> Reply + Send + Sync),
-    plugins: &Registry,
-) -> Option<Reply> {
+pub(super) fn route(request: &Request, answer: App<'_>, plugins: &Registry) -> Option<Reply> {
     if request.method != "POST" {
         return None;
     }
     let target = request.path.strip_prefix("/verb/")?;
     let body: Value = serde_json::from_slice(&request.body).ok()?;
-    let ask = |method: &str, path: String, body: Value| {
-        let bytes = if body.is_null() {
-            Vec::new()
-        } else {
-            body.to_string().into_bytes()
-        };
-        let mut sent = in_process(method, path, bytes, request.scope);
-        (sent.chat, sent.client, sent.by) = (
-            request.chat.clone(),
-            request.client.clone(),
-            request.by.clone(),
-        );
-        answer(sent).settled()
-    };
-    let parsed = |reply: &Reply| serde_json::from_slice::<Value>(&reply.body).unwrap_or_default();
+    let post = |path: String, body: &Value| ask(request, answer, "POST", path, body);
     match target.split('/').collect::<Vec<_>>()[..] {
         ["plugins", _, "provisional"] => {
             let desk = body.get("desk")?.as_str()?.to_string();
@@ -44,10 +82,9 @@ pub(super) fn route(
                 return Some(drafted);
             }
             let mut out = parsed(&drafted);
-            let opened = ask(
-                "POST",
+            let opened = post(
                 format!("/verb/desk/{desk}/layout/add_pane"),
-                json!({ "kind": out["kind"], "provisional": true }),
+                &json!({ "kind": out["kind"], "provisional": true }),
             );
             if opened.status != 200 {
                 return Some(opened);
@@ -55,16 +92,16 @@ pub(super) fn route(
             out["pane_ids"] = parsed(&opened)["pane_ids"].clone();
             Some(Reply::of(200, &out))
         }
-        ["desk", desk, "layout", "keep"] if crate::written::provisional::floats(plugins) => {
-            let pane = body.get("pane")?;
-            let layout = ask("GET", format!("/read/desk/{desk}/layout"), Value::Null);
-            let answers = parsed(&layout)["answers"].as_array().cloned()?;
-            let kind = (answers.iter()).find(|a| &a["pane_id"] == pane)?["kind"].clone();
-            let id = kind.as_str()?.split_once('.')?.0.to_string();
+        ["desk", desk, "layout", "keep"] => {
+            let id = kept(request, answer, plugins)?;
             let files = crate::written::provisional::files(plugins, &id)?;
+            let docks = post(format!("/verb/desk/{desk}/layout/keepable"), &body);
+            if docks.status != 200 {
+                return Some(docks);
+            }
             let note = "Kept from its draft";
             let write = json!({ "base": null, "files": files, "note": note, "from": null });
-            let written = ask("POST", format!("/verb/plugins/{id}/write"), write);
+            let written = post(format!("/verb/plugins/{id}/write"), &write);
             (written.status != 200).then_some(written)
         }
         _ => None,

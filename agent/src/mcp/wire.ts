@@ -349,22 +349,28 @@ const ARROW = "application/vnd.apache.arrow.stream";
 export const ANSWER_MS = 30_000;
 /** A route that checks, bundles, lays packages or runs a study: a cold write lays its checkers once. */
 export const LONG_MS = 180_000;
-const LONG = [
-  /^\/verb\/plugins\/[^/]+\/(write|edit|check|provisional)$/,
+/** Each such route, with what a call of it is doing meanwhile where its progress says so (`phase`, tools.ts). */
+const LONG: { route: RegExp; doing?: string }[] = [
+  { route: /^\/verb\/plugins\/[^/]+\/provisional$/, doing: "Bundling" },
+  { route: /^\/verb\/plugins\/[^/]+\/(write|edit|check)$/, doing: "Checking" },
   // Keep on a draft writes its files first, checked whole.
-  /^\/verb\/desk\/[^/]+\/layout\/keep$/,
-  /^\/verb\/desk\/[^/]+\/(studies\/run|playbooks\/[^/]+\/run|indicators\/(write|check))$/,
-  /^\/fetch$/,
-  /^\/get\//,
+  { route: /^\/verb\/desk\/[^/]+\/layout\/keep$/, doing: "Checking" },
+  // A recipe's custom indicators compile before the desk is answered.
+  { route: /^\/verb\/desks\/new$/, doing: "Checking" },
+  { route: /^\/verb\/desk\/[^/]+\/(studies|playbooks|playbooks\/[^/]+)\/run$/, doing: "Reading data" },
+  { route: /^\/verb\/desk\/[^/]+\/indicators\/(write|check)$/ },
+  { route: /^\/fetch$/ },
+  { route: /^\/get\// },
 ];
+/** `path`'s row of `LONG`, query and all. */
+export const long = (path: string) => LONG.find(({ route }) => route.test(path.split("?")[0] ?? path));
 /** Waits on a person or the window: the client's own tool timeout is its bound. */
 const UNBOUNDED = [/^\/verb\/link\//, /^\/read\/ui\/capture(\?|$)/];
 
 /** The bound on `path`'s answer, query and all; `undefined` for none. */
 export function answerMs(path: string): number | undefined {
   if (UNBOUNDED.some((route) => route.test(path))) return undefined;
-  const route = path.split("?")[0] ?? path;
-  return LONG.some((long) => long.test(route)) ? LONG_MS : ANSWER_MS;
+  return long(path) ? LONG_MS : ANSWER_MS;
 }
 
 /** The MCP client's self-reported identity, one `session` per bridge connection. */
