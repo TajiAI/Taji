@@ -1,7 +1,7 @@
 // A desk's one draft, its composer text and chips, kept in setting `taji.agent.draft.<desk>`: the seam both pages
 // already share, so every composer of the desk, in the main page or the Agent's OS window, shows it.
 import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import type { ComposerRuntime } from "@assistant-ui/react";
+import type { ComposerRuntime, QuoteInfo } from "@assistant-ui/react";
 import { keep, onSettings, setting, verbOnLeave } from "@taji/plugin";
 import { drawnComposer } from "./composer";
 import type { Chip } from "./Chat";
@@ -50,6 +50,26 @@ export function onDrafts(wake: () => void): () => void {
     wakes.delete(wake);
     off();
   };
+}
+
+/** What of words handed back a draft does not hold: their quote and images, and why they came back. */
+export type Back = { quote?: QuoteInfo; files?: File[]; line?: string };
+/** By desk, until its composer takes it: this page's alone, a file being no setting. */
+const backs = new Map<string, Back>();
+
+/** Leaves `back` for the composer of `desk`, not there to take it yet; its `text` goes after the words the desk's draft holds. */
+export function leaveBack(desk: string, { text, ...back }: Back & { text?: string }): void {
+  const kept = draftOf(desk).text;
+  if (text) keepDraft(desk, { text: kept ? `${kept}\n${text}` : text });
+  const was = backs.get(desk);
+  backs.set(desk, { quote: back.quote ?? was?.quote, files: [...(was?.files ?? []), ...(back.files ?? [])], line: back.line ?? was?.line });
+}
+
+/** What was left for `desk`'s composer, left no longer. */
+export function takeBack(desk: string): Back | undefined {
+  const back = backs.get(desk);
+  backs.delete(desk);
+  return back;
 }
 
 /** The desk's draft text in this conversation's composer, and the composer's text into the draft. Called after

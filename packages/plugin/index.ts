@@ -48,3 +48,4 @@ export { compact as compactNumber } from "@taji/kit/desk/figures";
 export { named as providerName } from "@taji/kit/link/forms";
 export { INDICATIVE } from "@taji/kit/options/surface";
 export { default as DelayedChip } from "@taji/kit/ui/DelayedChip";
+export { default as SourceMark, TAJI } from "./ui/SourceMark";

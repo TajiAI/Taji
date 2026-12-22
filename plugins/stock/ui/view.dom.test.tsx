@@ -14,8 +14,7 @@ registerDom();
 const { act } = await import("react");
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { useNode } = await import("@taji/plugin");
-const { bindShell, dayQuotesArrow, fixture, install, live, queryClient, sent } = await import("@taji/plugin/test");
-const { PaneShown } = await import("@taji/plugin/host");
+const { bindShell, dayQuotesArrow, fixture, install, live, PaneShown, queryClient, sent } = await import("@taji/plugin/test");
 const { default: View, ViewTools } = await import("./View");
 
 globalThis.ResizeObserver = class {
@@ -68,7 +67,7 @@ beforeEach(() => {
   composer = "drafted";
   refusals.clear();
   routes.clear();
-  routes.set("options/payoff", fixture("wire/options-payoff.json"));
+  routes.set("options/payoff", { ...(fixture("wire/options-payoff.json") as object), underlying: "equity:SPY" });
   routes.set("options/surface", fixture("wire/options-surface.json"));
   queryClient.clear();
   node("ui", { display_tz: "America/New_York", stage: "paper" });
@@ -110,6 +109,15 @@ async function mount(props: ViewProps, { Body = View as typeof View, answer = fa
   return host;
 }
 const root = (node: ViewNode): ViewProps => ({ root: node });
+/** The stream of `item`'s quote, once asked. */
+async function streamOf(item: string) {
+  const asked = () => sent.findLast((one) => one.type === "stream" && one.symbols!.includes(item));
+  await until(() => asked() !== undefined);
+  return asked()!.id;
+}
+const gets = (product: string) => sent.filter((one) => one.type === "get" && one.product === product).length;
+/** Why each part marked so is only the last known. */
+const lapses = (host: HTMLElement) => [...host.querySelectorAll('[data-eid="view.off"]')].map((chip) => chip.getAttribute("data-tip"));
 const eid = (host: HTMLElement, name: string) => host.querySelector<HTMLInputElement>(`[data-eid="${name}"]`)!;
 const stat = (host: HTMLElement, label: string) => [...host.querySelectorAll(".vw-stat")].find((one) => one.querySelector("dt")!.textContent === label)!.querySelector(".vw-stat-v")!.textContent;
 /** The line under each part that says whose it is. */
@@ -379,7 +387,160 @@ test("a figure of a moving product keeps its value when a reread is refused", as
     await later(60_000);
     expect(sent.filter((one) => one.type === "get" && one.product === "statistics")).toHaveLength(1);
     await refuse("the vendor is out");
-    expect(stat(host, "Implied move")).toBe("7.50%");
+    await later(1);
+    expect([stat(host, "Implied move"), lapses(host)]).toEqual(["7.50%", ["The vendor is out"]]);
+    expect(host.querySelector(".vw-stat-by")!.textContent).toContain("Yahoo Finance · Sep 26");
+    await act(async () => serve("statistics", words, implied("NVDA", "0.08")));
+    await later(1);
+    expect([stat(host, "Implied move"), lapses(host)]).toEqual(["8.00%", []]);
+  });
+});
+
+test("a part whose reread fails is marked with why, and its card says the older time until the next answer", async () => {
+  const words = { symbols: "spread:buy:1:SPY261016P00500000" };
+  const { legs, ...payoff } = routes.get("options/payoff") as { legs: { row: object }[] };
+  const from = (ts: string) => ({ ...payoff, legs: legs.map((leg) => ({ ...leg, row: { ...leg.row, ts } })) });
+  routes.set("options/payoff", from("2026-09-21T16:30:00Z"));
+  routes.set("options/surface", { ...(routes.get("options/surface") as object), as_of: "2026-09-21T16:45:00Z" });
+  const parts: ViewNode[] = [{ type: "payoff", source: { product: "options/payoff", words } }, { type: "smile", source: { product: "options/surface", words: SPY } }];
+  const host = await mount(root({ type: "card", children: parts }));
+  const foot = () => whose(host).at(-1);
+  const by = "TradeStation · Indicative prices, not the market";
+  const id = await streamOf("equity:SPY");
+  await clocked(async (later) => {
+    expect([foot(), lapses(host)]).toEqual([`${by} · 12:45 PM · delayed`, []]);
+    const answer = routes.get("options/payoff");
+    routes.delete("options/payoff");
+    await tick(id, "equity:SPY", "500.10");
+    await later(60_000);
+    await later(1);
+    expect(curves(host)).toContain("At expiry");
+    expect([foot(), lapses(host)]).toEqual([`${by} · 12:30 PM · delayed`, ["Not found"]]);
+    routes.set("options/payoff", answer);
+    await tick(id, "equity:SPY", "500.20");
+    await later(60_000);
+    await later(1);
+    expect([foot(), lapses(host)]).toEqual([`${by} · 12:45 PM · delayed`, []]);
+  });
+});
+
+test("levels with no line of their own say when a price is only the last known", async () => {
+  const words = { symbols: "equity:LVL" };
+  serve("a.walls", words, [{ call_wall: 11, ts_utc: NOW }]);
+  const host = await mount(root({ type: "levels", price: { product: "quotes", words, column: "last" }, levels: [{ label: "Wall", tone: "up", value: { product: "a.walls", words, column: "call_wall" } }] }));
+  const id = await streamOf("equity:LVL");
+  await clocked(async (later) => {
+    await tick(id, "equity:LVL", "10.25");
+    expect(lapses(host)).toEqual([]);
+    await later(15_000);
+    await refuse("the plugin stopped");
+    await later(1);
+    expect([lapses(host), host.querySelectorAll('[data-eid="stock.levels.row"]').length]).toEqual([["The plugin stopped"], 1]);
+  });
+});
+
+test("a chain off a delayed feed says how late in every part and is read again each minute; an indicative one is named", async () => {
+  const words = { symbols: "equity:CHN" };
+  const fed = (feed: string, delay_s?: number) => ({ feed: { "equity:CHN": feed }, ...(delay_s && { delay_s: { "equity:CHN": delay_s } }) });
+  const row = { contract: "CHN261016P00010000", bid: "1.70", snapshot_dt: NOW - 60 };
+  serve("chains", words, [row], fed("delayed", 900));
+  const source = { product: "chains", words };
+  const parts: ViewNode[] = [{ type: "table", source, columns: [{ column: "bid" }] }, { type: "histogram", source, column: "bid" }, { type: "stat", label: "Bid", value: { ...source, column: "bid" } }];
+  const host = await mount(root({ type: "stack", children: parts }));
+  expect(whose(host)).toEqual(Array(3).fill("Yahoo Finance · 12:59 PM · 15 min late"));
+  const id = await streamOf("equity:CHN");
+  await clocked(async (later) => {
+    await tick(id, "equity:CHN", "10.25");
+    await later(59_999);
+    expect(gets("chains")).toBe(0);
+    await later(1);
+    expect(gets("chains")).toBe(1);
+    await refuse("the vendor is out");
+  });
+  serve("chains", words, [row], fed("indicative"));
+  expect(whose(await mount(root({ type: "stack", children: parts })))).toEqual(Array(3).fill("Yahoo Finance · Indicative prices, not the market · 12:59 PM"));
+});
+
+test("a spread's quote says its legs' feed and its own time", async () => {
+  const words = { symbols: "spread:buy:1:SPY261016P00500000,sell:1:SPY261016P00495000" };
+  const leg = { provider: "yahoo", feed: "delayed", net_mid: "0.5", net_ts: NOW - 900 };
+  serve("quotes", words, [leg, leg], { provider: null });
+  const host = await mount(root({ type: "stat", label: "Net", value: { product: "quotes", words, column: "net_mid" } }));
+  expect(whose(host)).toEqual(["Yahoo Finance · 12:45 PM · delayed"]);
+});
+
+test("a quote asked for at an instant is that one, never the streamed price", async () => {
+  const words = { symbols: "equity:PST", at: "2026-09-21T14:00:00Z" };
+  serve("quotes", words, [{ symbol: "PST", last: "9.75", ts: NOW - 10_800, provider: "yahoo" }]);
+  const host = await mount(root({ type: "stat", label: "At 10:00", value: { product: "quotes", words, column: "last" }, format: "price" }));
+  expect([stat(host, "At 10:00"), whose(host)]).toEqual(["9.75", ["Yahoo Finance · 10:00 AM"]]);
+  expect(sent.filter((one) => one.type === "stream")).toEqual([]);
+});
+
+test("a card of two streamed prices is dated by the older", async () => {
+  const last = (symbols: string): ViewNode => ({ type: "tick", value: { product: "quotes", words: { symbols }, column: "last" } });
+  const host = await mount(root({ type: "card", children: [last("equity:QRV"), last("equity:ZLM")] }));
+  const at = async (item: string, as_of: number) => tick(await streamOf(item), item, "10.25", { as_of } as never);
+  await at("equity:QRV", NOW);
+  await at("equity:ZLM", NOW - 7200);
+  expect(whose(host)).toEqual(["Quote · 11:00 AM"]);
+});
+
+test("a table of bars is read again as its price moves, and one of a span that ended is not", async () => {
+  const [open, past] = [{ symbols: "equity:BRS", timeframe: "1D" }, { symbols: "equity:OLD", timeframe: "1D", to: "2026-09-18" }];
+  for (const words of [open, past]) serve("bars", words, [{ start_dt: NOW - 86_400, close: "10" }]);
+  await mount(root({ type: "stack", children: [open, past].map((words): ViewNode => ({ type: "table", source: { product: "bars", words }, columns: [{ column: "close" }] })) }));
+  const id = await streamOf("equity:BRS");
+  expect(sent.some((one) => one.type === "stream" && one.symbols!.includes("equity:OLD"))).toBe(false);
+  await clocked(async (later) => {
+    await tick(id, "equity:BRS", "10.25");
+    await later(15_000);
+    expect(sent.filter((one) => one.type === "get" && one.product === "bars").map((one) => new URLSearchParams(one.query).get("symbols"))).toEqual(["equity:BRS"]);
+    await refuse("the vendor is out");
+  });
+});
+
+test("a payoff follows the item the kernel says its legs are on", async () => {
+  routes.set("options/payoff", { ...(routes.get("options/payoff") as object), underlying: "index:$SPX" });
+  await mount(root({ type: "payoff", source: { product: "options/payoff", words: { symbols: "spread:buy:1:SPXW261016P06000000" } } }));
+  const id = await streamOf("index:$SPX");
+  expect(sent.filter((one) => one.type === "stream").flatMap((one) => one.symbols)).not.toContain("equity:SPY");
+  await clocked(async (later) => {
+    await tick(id, "index:$SPX", "6000.25");
+    await later(60_000);
+    expect(reads.filter((path) => path.startsWith("options/payoff"))).toHaveLength(2);
+  });
+});
+
+/** How often the surface read of `symbols` was asked for no expiry, and for those it listed. */
+const surfaced = (symbols: string) => [reads.filter((path) => path === `options/surface?${new URLSearchParams({ symbols })}`).length, reads.filter((path) => path.includes("expiries=")).length];
+
+test("a surface reads its list of expiries again every 5 minutes at most", async () => {
+  await mount(root({ type: "surface", source: { product: "options/surface", words: { symbols: "equity:SRF" } } }));
+  await until(() => surfaced("equity:SRF")[1] === 1);
+  const id = await streamOf("equity:SRF");
+  await clocked(async (later) => {
+    for (let i = 0; i < 20; i++) {
+      await tick(id, "equity:SRF", `10.${10 + i}`);
+      await later(14_999);
+      expect(surfaced("equity:SRF")[0]).toBe(1);
+      await later(1);
+    }
+    expect(surfaced("equity:SRF")).toEqual([2, 21]);
+  });
+});
+
+test("a smile beside a surface is read again as soon as one alone, though both draw one answer", async () => {
+  const source = { product: "options/surface", words: { symbols: "equity:SRG" } };
+  await mount(root({ type: "stack", children: [{ type: "surface", source }, { type: "smile", source }] }));
+  await until(() => surfaced("equity:SRG")[1] === 1);
+  const id = await streamOf("equity:SRG");
+  await clocked(async (later) => {
+    await tick(id, "equity:SRG", "11.50");
+    await later(14_999);
+    expect(surfaced("equity:SRG")[0]).toBe(1);
+    await later(1);
+    expect(surfaced("equity:SRG")[0]).toBe(2);
   });
 });
 

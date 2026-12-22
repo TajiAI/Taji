@@ -278,10 +278,13 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = memo(({
     if (!view || !foot) return;
     let height = foot.offsetHeight;
     let room = view.clientHeight;
+    // The footer covers the viewport's foot, so what is scrolled into view stops above it.
+    view.style.scrollPaddingBottom = `${height}px`;
     const observer = new ResizeObserver(() => {
       const by = footerFollow(view, foot.offsetHeight - height, room - view.clientHeight);
       height = foot.offsetHeight;
       room = view.clientHeight;
+      view.style.scrollPaddingBottom = `${height}px`;
       if (by) view.scrollBy({ top: by, behavior: "instant" });
     });
     observer.observe(foot);
