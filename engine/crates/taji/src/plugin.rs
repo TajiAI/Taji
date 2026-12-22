@@ -5912,7 +5912,7 @@ fields = [{{ name = "key", label = "API key", kind = "secret" }}]
     #[cfg(debug_assertions)]
     fn a_plugin_added_twice_names_both_directories() {
         let (plugins, state) = (plugins_dir(), tempfile::tempdir().unwrap());
-        let root = plugins.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(plugins.path()).unwrap();
         let (first, again) = (root.join("echo"), root.join("echo_again"));
         std::fs::create_dir(&again).unwrap();
         for file in ["taji-plugin.toml", "bin"] {
