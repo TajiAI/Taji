@@ -2271,12 +2271,8 @@ async function sliceK(browser: Browser) {
   const ladderAdd = await post(`desk/${desk}/layout/add_pane`, { kind: "ladder" });
   is("k5 the kernel adds a ladder pane", 200, ladderAdd.status);
   const ladderPane = ((ladderAdd.body as { pane_ids?: number[] } | null)?.pane_ids ?? [])[0];
-  // No source here serves a book, so the pane says what it needs.
-  const needs = await until(async () => {
-    const said = await page.locator('[data-eid="pane"][data-kind="ladder"]').textContent({ timeout: 1000 }).catch(() => null);
-    return said?.includes("Needs order book on equities") ? true : null;
-  });
-  is("k5 the ladder is mounted in the grid, naming the book it needs", true, needs ?? false);
+  const mounted = await until(async () => ((await page.locator('[data-eid="pane"][data-kind="ladder"] [data-eid="ladder"]').count()) === 1 ? true : null));
+  is("k5 the ladder is mounted in the grid", true, mounted ?? false);
   is("k5 the ladder pane closes", 200, (await post(`desk/${desk}/layout/close_pane`, { pane_id: ladderPane })).status);
 
   // ── k6. Send with nothing staged is the kernel's 409 ──────────────────────

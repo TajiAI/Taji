@@ -366,7 +366,7 @@ test("no registry set up draws no Available and no alert, only the foot line", a
   expect(find("apps.sec.available")).toBeNull();
   expect(find("apps.index.refused")).toBeNull();
   expect(document.querySelector('[role="alert"]')).toBeNull();
-  expect(find("apps.foot")!.textContent).toBe("No plugin registry is set up. Ask your agent to write a plugin.");
+  expect(find("apps.foot")!.textContent).toBe("Need something else? Ask your agent to write a plugin.");
   expect(find("apps.sec.development")).toBeNull();
   expect(cards("builtin")).toEqual(["apps.taji"]);
 });
