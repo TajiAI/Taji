@@ -359,16 +359,19 @@ fn dec(v: &Value) -> Option<Decimal> {
 /// The fold's word for `ordStatus`: [`OrderSnapshot::state`]'s vocabulary. A
 /// cancel or an expiry over part of the order keeps its word, the fold reading
 /// the fills under it; a rejection cannot have executed, so one over a fill is
-/// `terminal_partial`.
+/// `terminal_partial`. The venue does not define `Completed`: short of the
+/// quantity it reads `unknown`, which ends nothing.
 fn state_word(status: &str, filled: Decimal, qty: Decimal) -> String {
     let partly = filled > Decimal::ZERO && filled < qty;
     match status {
         // `Filled` before its fills list: journaled done, it would carry no
         // execution, so it keeps polling.
         "Filled" if partly || filled.is_zero() => "filling".into(),
-        "Filled" | "Completed" if filled >= qty => "filled".into(),
+        "Filled" => "filled".into(),
+        "Completed" if qty > Decimal::ZERO && filled >= qty => "filled".into(),
+        "Completed" => "unknown".into(),
         "Rejected" if partly => "terminal_partial".into(),
-        "Canceled" | "Completed" => "canceled".into(),
+        "Canceled" => "canceled".into(),
         "Expired" => "expired".into(),
         "Rejected" => "rejected".into(),
         // A modify keeps the order's id, so Tradovate has no "replaced".
@@ -412,8 +415,18 @@ fn working(status: &str) -> bool {
     )
 }
 
+/// The side `row`'s `action` states: one missing or unknown is an error.
+fn stated_side(row: &Value, what: &str) -> Result<Side, BrokerageError> {
+    match row["action"].as_str() {
+        Some("Buy") => Ok(Side::Buy),
+        Some("Sell") => Ok(Side::Sell),
+        _ => Err(shape(&format!("{what} action"))),
+    }
+}
+
 /// One order with its latest version, its fills with their fees by fill id,
 /// and the `clOrdId` it was placed under; `symbol` is Taji's contract word.
+/// A fill it cannot read is an error, never left out.
 fn snapshot(
     order: &Value,
     version: &Value,
@@ -421,31 +434,30 @@ fn snapshot(
     fees: &HashMap<i64, Decimal>,
     client: Option<String>,
     symbol: &str,
-) -> OrderSnapshot {
-    let side = if order["action"] == "Sell" {
-        Side::Sell
-    } else {
-        Side::Buy
-    };
-    let executions: Vec<Execution> = fills
+) -> Result<OrderSnapshot, BrokerageError> {
+    let side = stated_side(order, "order")?;
+    let executions = fills
         .iter()
-        .filter_map(|fill| {
-            Some(Execution {
+        .map(|fill| {
+            Ok(Execution {
                 corrects: None,
-                price: dec(&fill["price"])?,
-                quantity: dec(&fill["qty"])?,
-                timestamp: fill["timestamp"].as_str()?.to_string(),
+                price: dec(&fill["price"]).ok_or_else(|| shape("fill price"))?,
+                quantity: dec(&fill["qty"]).ok_or_else(|| shape("fill qty"))?,
+                timestamp: fill["timestamp"]
+                    .as_str()
+                    .ok_or_else(|| shape("fill timestamp"))?
+                    .to_string(),
                 execution_id: fill["id"].as_i64().map(|id| id.to_string()),
                 fee: fill["id"].as_i64().and_then(|id| fees.get(&id).copied()),
                 fee_in_kind: None,
             })
         })
-        .collect();
+        .collect::<Result<Vec<_>, BrokerageError>>()?;
     let filled: Decimal = executions.iter().map(|e| e.quantity).sum();
     let qty = dec(&version["orderQty"]).unwrap_or_default();
     let status = order["ordStatus"].as_str().unwrap_or("Unknown");
     let kind = version["orderType"].as_str().unwrap_or_default();
-    OrderSnapshot {
+    Ok(OrderSnapshot {
         order_id: order["id"].as_i64().unwrap_or_default().to_string(),
         native_id: order["id"].as_i64().map(|id| id.to_string()),
         ref_id: client,
@@ -483,7 +495,7 @@ fn snapshot(
             fixed: None,
         }),
         why: None,
-    }
+    })
 }
 
 /// A group's members beside its head (the entry, or an OCO's take-profit):
@@ -799,12 +811,8 @@ fn strategy_fold(
     strategy: &Value,
     mut members: Vec<(String, i64, OrderSnapshot)>,
     symbol: &str,
-) -> OrderSnapshot {
-    let side = if strategy["action"] == "Sell" {
-        Side::Sell
-    } else {
-        Side::Buy
-    };
+) -> Result<OrderSnapshot, BrokerageError> {
+    let side = stated_side(strategy, "strategy")?;
     let status = strategy["status"].as_str().unwrap_or_default();
     let links: Vec<GroupLink> = members
         .iter()
@@ -840,7 +848,7 @@ fn strategy_fold(
             &HashMap::new(),
             None,
             symbol,
-        )
+        )?
     };
     let filled = folded.legs.iter().any(|l| !l.executions.is_empty());
     if matches!(status, "ExecutionFailed" | "NotEnoughLiquidity") && !filled {
@@ -850,11 +858,11 @@ fn strategy_fold(
     if let Some(asked) = &mut folded.asked {
         asked.group = links;
     }
-    OrderSnapshot {
+    Ok(OrderSnapshot {
         order_id: format!("{STRATEGY}{}", strategy["id"].as_i64().unwrap_or_default()),
         ref_id: strategy["uuid"].as_str().map(str::to_string),
         ..folded
-    }
+    })
 }
 
 /// Contract ids both ways, per process: events carry the id, orders the
@@ -991,6 +999,16 @@ impl TradovateBroker {
         intent
             .validate()
             .map_err(|e| BrokerageError::OrderRejected(e.to_string()))?;
+        // Exits must rest, which these two never do.
+        if let OrderKind::Order {
+            exits,
+            tif: tif @ (Tif::Ioc | Tif::Fok),
+            ..
+        } = &intent.kind
+            && !exits.is_empty()
+        {
+            return Err(unsent(&format!("tif {} with exits", tif.word())));
+        }
         if intent.kind.word() == OrderWord::MultiBracket {
             return self.start_strategy(&intent).await;
         }
@@ -1042,7 +1060,7 @@ impl TradovateBroker {
             &HashMap::new(),
             body["clOrdId"].as_str().map(str::to_string),
             &intent.kind.instrument().id(),
-        );
+        )?;
         let Some(members) = members else {
             return Ok(head);
         };
@@ -1107,7 +1125,7 @@ impl TradovateBroker {
                 strategy[field] = body[field].clone();
             }
         }
-        Ok(strategy_fold(&strategy, Vec::new(), &contract))
+        strategy_fold(&strategy, Vec::new(), &contract)
     }
 
     /// The strategy's member orders and their labels.
@@ -1137,7 +1155,7 @@ impl TradovateBroker {
         let symbol = self
             .contract_word(strategy["contractId"].as_i64().unwrap_or_default())
             .await?;
-        Ok(strategy_fold(strategy, members, &symbol))
+        strategy_fold(strategy, members, &symbol)
     }
 
     async fn strategy_status(&self, id: i64) -> Result<OrderSnapshot, BrokerageError> {
@@ -1307,7 +1325,7 @@ impl TradovateBroker {
                 &book.fees,
                 book.clients.get(&id).cloned(),
                 &word,
-            )
+            )?
         })
     }
 
@@ -1402,7 +1420,7 @@ impl TradovateBroker {
                 &fees,
                 client,
                 &word,
-            )
+            )?
         })
     }
 
@@ -1807,7 +1825,8 @@ fn placement_err(e: TradovateError) -> BrokerageError {
         TradovateError::Http { status: 429, .. } => {
             BrokerageError::NotSent("tradovate penalty: not sent, retry after 3600 s".into())
         }
-        TradovateError::Http { status, text } if (400..500).contains(&status) => {
+        // A 408 does not say whether the venue took the write.
+        TradovateError::Http { status, text } if status != 408 && (400..500).contains(&status) => {
             BrokerageError::Refused {
                 status,
                 body: text.unwrap_or_default(),
@@ -2285,10 +2304,13 @@ mod tests {
         assert_eq!(state_word("Filled", one, one), "filled");
         assert_eq!(state_word("Filled", zero, one), "filling");
         assert_eq!(state_word("Completed", one, one), "filled");
-        assert_eq!(state_word("Completed", zero, one), "canceled");
+        assert_eq!(state_word("Completed", zero, one), "unknown");
         assert_eq!(state_word("Canceled", zero, one), "canceled");
         assert_eq!(state_word("Canceled", one, two), "canceled");
-        assert_eq!(state_word("Completed", one, two), "canceled");
+        assert_eq!(state_word("Completed", one, two), "unknown");
+        // No version listed yet, so no quantity to reach.
+        assert_eq!(state_word("Completed", zero, zero), "unknown");
+        assert_eq!(state_word("Completed", one, zero), "unknown");
         assert_eq!(state_word("Expired", one, two), "expired");
         assert_eq!(state_word("Rejected", one, two), "terminal_partial");
         assert_eq!(state_word("Expired", zero, one), "expired");
@@ -4924,5 +4946,178 @@ mod tests {
         assert_eq!(broker.contract_word(4100).await.unwrap(), "ESZ25");
         // Crude's January contract expires in December.
         assert_eq!(broker.contract_word(4200).await.unwrap(), "CLF27");
+    }
+
+    /// `orders_since` over one account's one order, `fills` its fills.
+    async fn one_order(order: Value, fills: Value) -> Result<Vec<OrderSnapshot>, BrokerageError> {
+        let server = MockServer::start().await;
+        let mut two = version(1, 112345, "Limit", Some(21000.0), None);
+        two["orderQty"] = json!(2);
+        lists_on(
+            &server,
+            json!([order]),
+            json!([two]),
+            fills,
+            json!([command(1, 112345, "New", "intent-1")]),
+        )
+        .await;
+        broker_on(&server)
+            .await
+            .orders_since(
+                "",
+                "tradovate_paper_0000",
+                "2026-09-30T00:00:00Z".parse().unwrap(),
+            )
+            .await
+    }
+
+    /// A side the venue did not state is no buy, on an order or a strategy.
+    #[tokio::test]
+    async fn an_order_or_strategy_naming_no_side_is_an_error() {
+        for action in [Value::Null, json!("Hold")] {
+            let mut row = listed(112345, "Working");
+            row["action"] = action.clone();
+            let read = one_order(row, json!([])).await;
+            assert!(
+                matches!(&read, Err(BrokerageError::Provider(why)) if why.contains("action")),
+                "{action}: {read:?}"
+            );
+
+            let server = MockServer::start().await;
+            let mut row = strategy(77, "ActiveStrategy", "u");
+            row["action"] = action.clone();
+            Mock::given(method("GET"))
+                .and(path("/v1/orderStrategy/item"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(row))
+                .mount(&server)
+                .await;
+            links_on(&server, 77, &[]).await;
+            lists_on(&server, json!([]), json!([]), json!([]), json!([])).await;
+            let read = broker_on(&server)
+                .await
+                .order_status("", "strategy:77")
+                .await;
+            assert!(
+                matches!(&read, Err(BrokerageError::Provider(why)) if why.contains("action")),
+                "{action}: {read:?}"
+            );
+        }
+    }
+
+    /// A fill missing its price, quantity or time is an error, never left out.
+    #[tokio::test]
+    async fn a_fill_that_cannot_be_read_is_an_error() {
+        let at = "2026-09-30T14:00:01Z";
+        for field in ["price", "qty", "timestamp"] {
+            let mut torn = fill(101, 112345, at, 21000.0);
+            torn[field] = Value::Null;
+            let read = one_order(
+                listed(112345, "Working"),
+                json!([fill(100, 112345, at, 21000.0), torn]),
+            )
+            .await;
+            assert!(
+                matches!(&read, Err(BrokerageError::Provider(why)) if why.contains(field)),
+                "{field}: {read:?}"
+            );
+        }
+    }
+
+    /// The venue does not say what `Completed` means: short of its quantity
+    /// it is polled on, its fills booked, and full it is filled.
+    #[tokio::test]
+    async fn a_completed_order_short_of_its_quantity_is_not_canceled() {
+        let at = "2026-09-30T14:00:01Z";
+        for (fills, state) in [(0, "unknown"), (1, "unknown"), (2, "filled")] {
+            let listed_fills: Vec<Value> = (0..fills)
+                .map(|i| fill(100 + i, 112345, at, 21000.0))
+                .collect();
+            let orders = one_order(listed(112345, "Completed"), json!(listed_fills))
+                .await
+                .unwrap();
+            assert_eq!(
+                (orders[0].state.as_str(), orders[0].legs[0].executions.len()),
+                (state, listed_fills.len())
+            );
+        }
+    }
+
+    /// A 408 says neither that the venue took a write nor that it did not.
+    #[tokio::test]
+    async fn a_408_on_a_write_is_unconfirmed() {
+        let server = MockServer::start().await;
+        for at in ["placeorder", "cancelorder", "modifyorder"] {
+            Mock::given(method("POST"))
+                .and(path(format!("/v1/order/{at}")))
+                .respond_with(ResponseTemplate::new(408))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        for (at, body) in [
+            (
+                "/v1/orderVersion/deps",
+                json!([version(1, 112345, "Limit", Some(21000.0), None)]),
+            ),
+            (
+                "/v1/command/deps",
+                json!([command(1, 112345, "New", "intent-1")]),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+        }
+        let broker = broker_on(&server).await;
+        let placed = broker
+            .place_order("", &intent(Exec::Market, Tif::Day))
+            .await
+            .unwrap_err();
+        let cancelled = broker.cancel_order("", "112345").await.unwrap_err();
+        let up = ReplaceRequest::new(None, Some(px(2_100_025)), None).unwrap();
+        let moved = broker.replace_order("", "112345", &up).await.unwrap_err();
+        for err in [placed, cancelled, moved] {
+            assert!(
+                matches!(err, BrokerageError::AckedUnconfirmed(_)),
+                "{err:?}"
+            );
+        }
+    }
+
+    /// Exits must rest, which IOC and FOK never do: nothing is sent.
+    #[tokio::test]
+    async fn an_ioc_or_fok_order_with_exits_is_never_sent() {
+        let server = MockServer::start().await;
+        strategy_reads(&server).await;
+        let broker = broker_on(&server).await;
+        let pair = bracket(Exec::Limit(px(2_100_000)));
+        let mut oto = pair.clone();
+        let mut oco = pair.clone();
+        if let OrderKind::Order { exits, .. } = &mut oto.kind {
+            exits[0].take = None;
+        }
+        if let OrderKind::Order { entry, side, .. } = &mut oco.kind {
+            (*entry, *side) = (None, Side::Sell);
+        }
+        let many = multibracket(Side::Buy, &[(2_101_000, 2_099_000), (2_102_000, 2_099_500)]);
+        for shape in [pair, oto, oco, many] {
+            for (rests, word) in [(Tif::Ioc, "ioc"), (Tif::Fok, "fok")] {
+                let mut order = shape.clone();
+                if let OrderKind::Order { tif, .. } = &mut order.kind {
+                    *tif = rests;
+                }
+                let err = broker.place_order("", &order).await.unwrap_err();
+                assert!(
+                    matches!(&err, BrokerageError::Unsupported(why)
+                        if why.contains(&format!("does not send tif {word} with exits"))),
+                    "{:?} {word}: {err:?}",
+                    order.kind.word()
+                );
+            }
+        }
+        let sent = server.received_requests().await.unwrap();
+        assert!(sent.is_empty(), "{sent:?}");
     }
 }
