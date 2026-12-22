@@ -39,7 +39,7 @@ import type { RemoteDevice, RemoteNode } from "../../src/connections/Remote";
 import type { Flow, FlowAt, FlowStep, FlowsNode } from "../../src/link/flows";
 import type { Coverage } from "../../src/data/model";
 import type { Ended, Role, Status } from "../../src/agent/voiceState";
-import type { Request } from "../../src/agent/Changed";
+import type { Request } from "../../src/agent/request";
 import type { CardOrder } from "../../src/agent/transcript";
 import type { Freshness } from "@taji/kit/connections/fresh";
 import { COVERAGE, FRESHNESS } from "../fixtures";
