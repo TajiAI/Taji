@@ -1,5 +1,3 @@
-import time
-
 import taji
 
 p = taji.plugin()
@@ -12,7 +10,7 @@ def scored(first, to):
 
 @p.read("rank.score")
 def read(ask):
-    to = ask["to"] or int(time.time())
+    to = ask["to"] or int(taji.now())
     return scored(ask["from"] or to - 86_400, to)
 
 

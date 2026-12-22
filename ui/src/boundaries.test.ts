@@ -229,3 +229,11 @@ test("every `cargo test` CI or a gate runs is on the test clock, which only next
   // The live legs read a vendor's own now; a plugin's python_gate.sh is sourced by the kernel's, which pins it.
   expect(unpinned).toEqual(["engine/crates/taji-open/scripts/vendor_live.sh", "plugins/edgar/scripts/python_gate.sh", "plugins/yahoo/scripts/python_gate.sh"]);
 });
+
+test("a plugin's Python reads the kernel's clock, `taji.now()`, so a test's pin reaches it", () => {
+  const sources = execFileSync("git", ["ls-files", "plugins/*.py", "docs/*.py", "ui/walk/frame/*.py"], { cwd: REPO, encoding: "utf8" }).trim().split("\n");
+  // A plugin's `scripts/` are its gates and live walks, run beside a kernel and never by one.
+  const programs = sources.filter((file) => !file.includes("/scripts/"));
+  expect(programs).toContain("plugins/yahoo/src/yahoo.py");
+  expect(programs.filter((file) => /\btime\.time(_ns)?\(|\bdatetime\.(now|utcnow|today)\(|\bdate\.today\(/.test(readFileSync(join(REPO, file), "utf8")))).toEqual([]);
+});

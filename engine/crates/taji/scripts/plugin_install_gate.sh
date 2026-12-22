@@ -277,6 +277,8 @@ import json, sys, time, urllib.error, urllib.request
 scripts, port_s, token, sheet, daily_product = sys.argv[1:]
 port = int(port_s)
 sys.path.insert(0, scripts)
+sys.path.insert(0, f"{scripts}/../../../../packages/taji-py/src")
+import taji
 import wirearrow, wslive
 
 def said(ok, what):
@@ -352,7 +354,7 @@ lv_err, lv_txt = error_word(lv_raw)
 said(daily_code != 200 and lv_code != 200,
      f"disabled pinned read: {daily_product} {daily_code} error={daily_err!r} ({daily_txt}); outsider.levels {lv_code} error={lv_err!r} ({lv_txt})")
 
-en_since = time.time_ns()
+en_since = int(taji.now() * 1e9)
 en_code, _, en_raw = http_req("POST", "/verb/plugins/enable", sheet, {"id": "outsider"})
 en_state = plugin_state()
 sock2 = dial_quotes()
