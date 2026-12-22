@@ -216,6 +216,7 @@ mod tests {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         };
         let reply = intercept(&request, hub, NOW).expect("a seasonals route");

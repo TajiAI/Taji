@@ -28,10 +28,11 @@ pub(super) fn route(
             body.to_string().into_bytes()
         };
         let mut sent = in_process(method, path, bytes, request.scope);
-        (sent.chat, sent.client, sent.by) = (
+        (sent.chat, sent.client, sent.by, sent.asked) = (
             request.chat.clone(),
             request.client.clone(),
             request.by.clone(),
+            request.asked.clone(),
         );
         answer(sent).settled()
     };
@@ -79,11 +80,49 @@ fn forwarded(request: &Request) -> Request {
         request.body.clone(),
         request.scope,
     );
-    (sent.chat, sent.client, sent.by, sent.hand) = (
+    (sent.chat, sent.client, sent.by, sent.asked, sent.hand) = (
         request.chat.clone(),
         request.client.clone(),
         request.by.clone(),
+        request.asked.clone(),
         request.hand,
     );
     sent
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use taji_plugin::Scope;
+
+    use super::super::Asked;
+    use super::*;
+
+    /// A draft posted with its desk is two asks of the app, the draft and the pane it opens: each
+    /// carries the request that posted it.
+    #[test]
+    fn request_id_is_carried_by_a_drafts_own_asks() {
+        let body = json!({ "desk": "d1" }).to_string().into_bytes();
+        let path = "/verb/plugins/mine/provisional".to_string();
+        let mut posted = in_process("POST", path.clone(), body, Scope::Agent);
+        posted.asked = Some(Asked {
+            session: "c1".into(),
+            request: uuid::Uuid::from_u128(1),
+        });
+        let heard = Mutex::new(Vec::new());
+        let answer = |sent: Request| {
+            heard.lock().unwrap().push((sent.path, sent.asked));
+            Reply::json(200, &json!({ "kind": "mine.view", "pane_ids": [7] }))
+        };
+        let reply = route(&posted, &answer, &Registry::default()).expect("a draft's post");
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            heard.into_inner().unwrap(),
+            [
+                (path, posted.asked.clone()),
+                ("/verb/desk/d1/layout/add_pane".into(), posted.asked)
+            ]
+        );
+    }
 }

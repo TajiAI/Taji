@@ -1638,6 +1638,7 @@ fn fetch_takes_a_map_of_words() {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         };
         let reply = super::data::intercept(&request, &store, &shared(&plane), FAKE_NOW, &|_| None)
@@ -3300,6 +3301,7 @@ async fn an_exit_mid_flight_acts_once_the_row_seats_and_never_404s() {
         chat: None,
         client: None,
         by: None,
+        asked: None,
         pane: None,
     };
     let verb = format!("/verb/trading/{ACCOUNT}");
@@ -3400,6 +3402,7 @@ async fn a_write_on_a_carried_book_mid_flight_is_refused_and_a_read_answers() {
         chat: None,
         client: None,
         by: None,
+        asked: None,
         pane: None,
     }));
     assert_eq!(post(seated, &cancel, "").0, 200, "the exit after the seat");
@@ -13914,7 +13917,8 @@ fn keep_and_set_props_reach_the_app_parsed() {
             AppVerb::SetProps {
                 desk: id,
                 pane: 1,
-                props: json!({"study": "s1"}),
+                write: crate::stock_panes::PropsWrite::Whole(json!({"study": "s1"})),
+                scope: Scope::Local,
             },
         ],
     );
@@ -18364,6 +18368,7 @@ fn an_index_bars_read_is_spelled_one_way() {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         };
         let reply =
@@ -19274,6 +19279,7 @@ fn fetch_refuses_an_unlisted_symbol_as_get_bars_does() {
         chat: None,
         client: None,
         by: None,
+        asked: None,
         pane: None,
     };
     let read = data::intercept(&request, &store, &shared(&hub), FAKE_NOW, &|_| None)
@@ -20263,6 +20269,7 @@ fn cache_reads_the_held_series_and_sets_a_target() {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         };
         let store = Store::new(root.path().to_path_buf());
@@ -23480,6 +23487,7 @@ fn data_reply(
         chat: None,
         client: None,
         by: None,
+        asked: None,
         pane: None,
     };
     let reply = super::data::intercept(&request, store, &shared(plane), now, &|_| None)
@@ -25280,6 +25288,7 @@ fn an_arrow_bars_read_is_one_ipc_stream() {
         chat: None,
         client: None,
         by: None,
+        asked: None,
         pane: None,
     };
     let reply = super::data::intercept(&request, &store, &shared(&hub), FAKE_NOW, &|_| None)
@@ -25781,6 +25790,7 @@ fn data_dump_drops_a_dataset_and_refuses_the_unknown() {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         };
         let reply = super::data::intercept(&request, &store, &shared(&plane), FAKE_NOW, &|_| None)
@@ -26205,6 +26215,7 @@ fn an_arrow_bars_read_carries_the_stored_vwap() {
         chat: None,
         client: None,
         by: None,
+        asked: None,
         pane: None,
     };
     let reply = super::data::intercept(&request, &store, &shared(&hub), FAKE_NOW, &|_| None)
@@ -26810,6 +26821,7 @@ fn the_root_read_logs_its_bytes() {
         chat: None,
         client: None,
         by: None,
+        asked: None,
         pane: None,
     };
     let route = super::served_route(&ask("GET", "/read/ui"), true).expect("timing on");
@@ -26938,6 +26950,7 @@ fn asked_of(method: &str, path: &str, body: &[u8]) -> Request {
         chat: None,
         client: None,
         by: None,
+        asked: None,
         pane: None,
     }
 }

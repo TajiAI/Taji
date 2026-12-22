@@ -103,6 +103,7 @@ fn a_pin_on_a_registered_source_reaches_the_plane_and_on_another_id_is_refused()
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         };
         let reply =

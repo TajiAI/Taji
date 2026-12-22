@@ -58,6 +58,7 @@ fn post(verb: &str, body: &str) -> Request {
         chat: None,
         client: None,
         by: None,
+        asked: None,
         pane: None,
     }
 }

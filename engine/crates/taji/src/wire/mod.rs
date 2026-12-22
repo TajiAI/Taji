@@ -172,7 +172,7 @@
 //! | `POST /verb/desk/<id>/layout/{move_pane,resize,popup}` | `PaneMove`, `SplitResize` or `PanePopup`, the generated schema's own input (`MovePaneCmd`, `ResizeCmd`, `PopupCmd`); 200 `Panes`, and `changed desk/<id>/layout`. `move_pane {pane_id, anchor_pane_id?, position, layout?}` lifts a pane, the popup included, out of its stack (a stack left empty is removed, its sibling taking its place) and lands it as `add_pane` places one; onto its own stack as `tab`, or beside itself as its stack's only tab, nothing changes. With `layout` the pane may be in any of the Desk's layouts and lands in that one, which becomes active (`changed desk/<id>/layouts`); an unknown `layout` is 404 `layout`, as `layouts/pick` answers it. `resize {split, at}` moves that split's line to canvas line `at`, clamped so each stack beside the line keeps its panes' least size, as `no_room` lists them (where no line holds both sides, it stays), and no other line; never refused for `at`. `popup {kind, symbol?, timeframe?, rect?}` answers the popup when it is of `kind`, else a pane of `kind` in the stacks, focused, else a new popup of `kind` (a chart on `symbol` and `timeframe`, else the focused chart's); it never closes a pane; `rect` `{x, y, w, h}` in px is kept as the layout's `popup_rect`. `pane_ids` the pane `popup` answers, else empty. 400 a body the schema refuses, 404 `unknown_pane` a pane or anchor the layout has none of, 404 `unknown_split`, 409 `no_room`, 409 `popup_open` while a pane of another kind is the popup; a refusal's `reason` is its sentence without its code |
 //! | `POST /verb/desk/<id>/layout/close_pane` | `PaneClosing`; the window's ⌘W addressed by id — any pane, whoever opened it, focused or not; closing the last pane leaves the layout empty; an answer, on any Desk, ends. 200 `Changed`, `node` `desk/<id>/layout`, and `changed desk/<id>/layout`; 404 `pane` (`pane_id` not a pane of the Desk), `desk`; 409 `not_active`. `remove_pane` keeps its provenance and focus refusals: it is the agent's tool, this is the user's key |
 //! | `POST /verb/desk/<id>/layout/keep` | `PaneKeeping`; an answer docked in the active layout as `add_pane` places a pane, under its own id, kind and props, and focused; a `taji.card`'s study stamped `kept_utc` (once) and, as a `taji.table`'s table, `due`: `close` (absent) runs it again at each close of its bars, `pre_open` at 09:00 New York on each US equities session day, ready at the open; each layer of its lease bound on the lease's chart as `add_indicator` binds it, where that is a chart of the active layout, else released. Reads and writes no grant. 200 `Kept`, and `changed desk/<id>/layout`; 404 `pane` (no answer of the Desk), `desk`, `unknown_pane` (the anchor); 409 `not_active`, `no_room`. On a draft's answer (`plugins/<id>/provisional`), first its files written as `plugins/<id>/write {base: null}` writes them, whose refusal it answers, nothing docked: 422 `check`, 409 `busy` or `manifest`, 500 `checker`, 503 `network` |
-//! | `POST /verb/desk/<id>/layout/set_props` | `PropsSetting`; any Desk, a pane of its active layout or an answer: its props replaced whole, an answer shown. 200 `Changed`, `node` `desk/<id>/layout`, and `changed desk/<id>/layout`; 400 `bad_props`, `no_props` (a kind that holds none, a chart's among them); 404 `pane`, `desk` |
+//! | `POST /verb/desk/<id>/layout/set_props` | `PropsSetting`; any Desk, a pane of its active layout or an answer: its props replaced whole (`props`), or changed in place by a JSON Patch (`edits`, RFC 6902), every edit or none, an answer shown. 200 `Changed`, `node` `desk/<id>/layout`, and `changed desk/<id>/layout`; 400 `bad_ask` (neither `props` nor `edits`, or both), `bad_props` (a path that is not there names its first missing part and the names beside it), `no_props` (a kind that holds none, a chart's among them); 404 `pane`, `desk`; 409 `changed {now}`: on the `agent` token, a place it writes (a list, for an insert or a remove in one; the whole, for `props`) holds another value than when the agent last wrote it or was last told of it, refused once and taken when sent again, no other token's write ever refused so; or, on any token, a `test` that fails. `now` maps each such path to its value there, `null` for none. What the agent knew is kept in memory: after a relaunch nothing is refused so |
 //! | `POST /verb/desk/<id>/layout/set_sync` | `SyncPatch`, at least one, the active layout's; any Desk, active or not. With `symbol` (`interval`) on, a change on one chart pane frames `changed` per pane moved; turning one on aligns nothing, the next change syncs. 200 `Changed`, `node` `desk/<id>/layout`, and `changed desk/<id>/layout`; 400 a body naming none or a non-boolean; 404 an unknown Desk |
 //! | `POST /verb/desk/<id>/layout/set_link` | `PaneLink`; any Desk, a pane of its active layout of any kind. A chart's group is its `view.link`, as `set_view {link}` writes it; another kind in a group follows that group's first chart in tree order (the popup last), else the focused chart, and a chart switch in the group never binds it. 200 `Changed`, `node` `desk/<id>/layout`, and `changed desk/<id>/layout` (a chart's also `changed` on its `view`); the pane's `layout.panes[].link` reads it, absent in none. 400 a body off its words, 404 an unknown Desk or a pane not in the active layout |
 //! | `POST /verb/desk/<id>/layouts/{add,copy}` | any Desk. `add` (`LayoutAddition`) opens a layout at the end of the strip, active, over one chart pane on the focused chart's symbol and timeframe, then applies `preset` and `panes` as `set_layout` takes them before the answer; 200 `NewLayout`. `copy` (`LayoutCopy`) opens a copy of the active layout at the end of the strip, active: its panes, bindings, indicators, view picks and sync under new pane and indicator ids; drawings are the Desk's, kept by symbol, so they are shared, not copied, and every pane on a drawing's symbol lists it in `chart/objects`, a pane-scoped one still naming its original pane, none of the copy's; 200 `NewLayout`. Each frames `changed desk/<id>/layouts`, and `changed desk/<id>/layout` when the active grid changed. 400 a blank `name`, 400 an arrangement `set_layout` refuses, 409 `declined` its apply's refusal (the new layout is removed), 404 an unknown Desk |
@@ -295,7 +295,7 @@
 //! | `GET /read/agent/wakes` | 200 `WakeLog` — the turns Taji started of the user's agent on an event they opted in to (a fire of a watch with `notify.agent`; a fault of a plugin, or a Kernel hold of a strategy, `taji.agent.wakes` names), and those it did not start, newest first, the newest 100 kept in `<state dir>/agent-wakes.json`. Each is a new chat of its desk, never the desk's current one; one per subject while it runs or within 300 s of its last, 3 a day per fault or strategy, 6 an hour in all; more fold into the subject's newest row (`folded`), or are a `skipped` row with `why`. Answers every token. Framed `changed agent/wakes` at each change |
 //! | `POST /verb/agent/wakes/read` | `WakesRead` — the rows `ids` names marked read, every row with no `ids`; 200 `Changed`, framed `changed agent/wakes`; 404 `wake` for an id no row has, nothing marked |
 //! | `POST /verb/agent/start` | `ChatOpening` — the user's own agent with the kernel as its ACP client: its pinned ACP program under `npx -y` (Antigravity's own `agy acp`, Grok's own `grok agent stdio`) in its own process group on an allowlisted environment, spawned only when none of that agent's runs (Claude Code's is also started, initialized alone with no chat, when the run's first window page loads or a phone signs in with no agent running), as one agent process holds every chat as a session; the desk's current chat (kept in `<state dir>/agent-panel.json`), or `session`, one the agent lists for `desk`, or, given `new`, a new one. A chat the agent holds answers at once with no request, keeping its own options, every other chat running on, and one no desk shows that runs no turn and waits on no card is closed (ACP's `session/close`) and its frames dropped; else ACP's `session/resume` when the kernel still holds its frames (after a `stop`), which replays nothing, else `session/load`, whose replayed history is framed as the chat's first `update`s; `session/new` for `new`, a desk with no current chat, or one never asked, no longer listed or that the agent cannot resume; each with Taji's MCP server, on the desk's own cwd under the user's data dir's real path (`taji-agent`, so its "always" rules last; Codex lists a thread by its resolved cwd alone); Claude Code with none of the user's permissions, hooks, MCP servers, plugins or skills, only Taji's `taji` skill and Claude Code's project-local settings file in the desk cwd (where its "always" rules land), and Claude Code's full built-in tool preset (the agent still reads the user's Claude Code settings file for its effort, `apiKeyHelper` and default mode, which it then leaves, and its model until one is picked); Codex on `<state dir>/codex` as its `CODEX_HOME`, holding links to the user's `auth.json` and Taji's `taji` skill (so none of their `config.toml`, MCP servers, hooks, plugins or sessions), none of their skills, and its default features, shell included, in its own sandbox; Antigravity on `<state dir>/antigravity` as its `--gemini-dir`, empty (none of the user's `~/.gemini`: settings, rules, MCP servers, skills, plugins, conversations), its sign-in the CLI's own; Grok on `<state dir>/grok` as its `HOME`, holding links to the user's `.grok/auth.json` and Taji's `taji` skill under `.grok/skills` (so none of their Grok, Claude Code or Cursor setup at the session's start: skills, plugins, MCP servers, hooks, permissions, instructions; a skill beside a path it later touches still loads), its `always-approve` command never served; `config` `{<id>: <value>}`, the user's picks among the session's `configOptions`, each set by ACP's `session/set_config_option` and confirmed from the answer's `currentValue`: `mode` first, for an agent that has modes (the agent's auto when absent: its own classifier decides every call, Claude Code's `auto`, Codex's `agent`; a requested auto the agent clamps confirmed as its clamped mode, Claude Code's `acceptEdits`), a bypass or full-access mode never; then the rest in the session's own order (a model before its effort), one the session does not offer or take left at the agent's own with a `note` frame saying so. 200 `ChatStarted` once the agent holds one, `config` its options as `/ws/agent`'s `config` serves them, `edit` why `agent/edit` is refused on this agent (it cannot fork, or is not the version Taji pins) else `null`, `images` whether it takes images (its `initialize`'s `promptCapabilities.image`) (a first launch downloads the agent's ACP program, up to 5 min); 400 `bad_ask` for an `agent` not listed or a `desk` that is no desk's id, `config` for one naming a bypass or full-access mode; 404 `chat` for a `session` the agent does not list for `desk` or another desk files, and "the chat was deleted" when it was deleted while it opened, the chat closed; 404 `desk` "the desk was deleted" when the desk was deleted while the chat opened, the chat closed; 409 `starting` while another start runs, `stopped` when `stop` came first, and `node`; 401 `login`, the vendor's sign-in opened in a terminal window (macOS's Terminal; Linux's first of `x-terminal-emulator`, `gnome-terminal`, `konsole`, `xterm`), or the reason saying none opened and the command to run in one, or, for an agent whose sign-in opens in the browser, none opened and its `agent/adapters` row's `sign_in` `asked`, for `agent/sign_in`; 502 `agent` or `mode` (`mode` when the mode is not confirmed); 504 `start_timeout`; 500 `spawn` when its process does not start; 409 `node` where the agent would not start, 409 `stopped` when `stop` came first |
-//! | `POST /verb/agent/prompt` | `ChatQuestion` — each mention sent as an embedded text `resource` (ACP's), a text's `</context` escaped `<\/context`; each image as an ACP `image` block; the prompt the text (none when blank, which only images may leave it), the images, then the mentions. With no turn running, a turn (framed `prompt` `{text, mentions, images}`, `mentions` `[{uri, name}]`, then its frames and its end on `/ws/agent`), `when` ignored: 200 `Prompted`. With one running, `when` `now` (the default) is ACP's `_session/steering` of the same blocks (Antigravity's a second `session/prompt`, which is how its question tool takes the answer), which the agent takes into the running turn, framed `prompt` with `steer` `true`: 200 `Prompted` with `steer`; refused by the agent, or the turn ended before it landed, it is queued as `next` is; `next` is queued: the chat's queue, framed `queue` on every change, sends its first as the chat's next turn when the running one ends (`done`), but not after a cancelled one, which keeps the queue; eight at most: 200 `Prompted` with `queued` and `id`. 404 `session` for a chat not open on the running agent, 400 `bad_ask` for a blank `text` with no `images` or a mention whose `uri` names no path or whose `name` is empty, `images` for an image's `data` not base64 or any image to an agent that takes none, 409 `queue` past eight, `editing` while `agent/edit` forks the chat, 413 `mention` for a mention's `text` over 32 KiB, more than five, or over 64 KiB together, `image` for an image over a cap, 410 when the agent has quit; 400 `images` for an image whose data is not base64, 413 `image` for one too large, 410 `agent_quit` once the agent has quit |
+//! | `POST /verb/agent/prompt` | `ChatQuestion` — each mention sent as an embedded text `resource` (ACP's), a text's `</context` escaped `<\/context`; each image as an ACP `image` block; the prompt the text (none when blank, which only images may leave it), the images, then the mentions. With no turn running, a turn (framed `prompt` `{text, mentions, images, request}`, `mentions` `[{uri, name}]`, `request` the id minted for the turn, a UUID, which the `acted` rows of its acts carry, then its frames and its end on `/ws/agent`), `when` ignored: 200 `Prompted`. With one running, `when` `now` (the default) is ACP's `_session/steering` of the same blocks (Antigravity's a second `session/prompt`, which is how its question tool takes the answer), which the agent takes into the running turn, framed `prompt` with `steer` `true`: 200 `Prompted` with `steer`; refused by the agent, or the turn ended before it landed, it is queued as `next` is; `next` is queued: the chat's queue, framed `queue` on every change, sends its first as the chat's next turn when the running one ends (`done`), but not after a cancelled one, which keeps the queue; eight at most: 200 `Prompted` with `queued` and `id`. 404 `session` for a chat not open on the running agent, 400 `bad_ask` for a blank `text` with no `images` or a mention whose `uri` names no path or whose `name` is empty, `images` for an image's `data` not base64 or any image to an agent that takes none, 409 `queue` past eight, `editing` while `agent/edit` forks the chat, 413 `mention` for a mention's `text` over 32 KiB, more than five, or over 64 KiB together, `image` for an image over a cap, 410 when the agent has quit; 400 `images` for an image whose data is not base64, 413 `image` for one too large, 410 `agent_quit` once the agent has quit |
 //! | `POST /verb/agent/unqueue` | `QueuedMessage` — the queued message `id` removed, framed `queue`; 200 `Unqueued`, 404 `session` or `queued` |
 //! | `POST /verb/agent/{cancel,stop}` | `Cancellation` / no body — ACP's `session/cancel` with every open card answered `cancelled` and the queue emptied (framed empty; the removed messages are `ChatCancelled.queued`), or with `task`, one of the chat's subagents' sessions, `session/cancel` of that subagent alone (404 `task` for any other) / every chat framed `closed` (its queue emptied first), and a start still waiting, and the agent's process group killed (as on the kernel's exit), the kernel keeping each chat's frames for its next start; 200 `ChatCancelled` / `AgentStopped`, 404 `session` for a chat not open on the running agent, 410 when the agent has quit |
 //! | `POST /verb/agent/edit` | `QuestionEdit` — refused unless the agent is the version Taji pins (another may fork a chat whole); question `at` (0-based, as `/ws/agent`'s `prompt`s and replayed `user_message_chunk` runs count them) asked again as `text`, the chat going on from before it: `at` 0 a new chat on the desk; else ACP's `session/fork` of the chat through the last answer before that question (the `messageId` its `agent_message_chunk`s carry, the agent's `_meta.jetbrains.air.fork` cut), set to the original's options as `start` sets them, held with the frames kept up to there (no replay); the original taking no prompt until then (409 `editing`); either becomes the desk's current chat, the original kept in `agent/chats` and closed as any chat no desk shows, and `text` (with `mentions`, as `prompt` takes them) its first turn, a refusal of which is framed `error` on the new chat and answered with `session` beside it; the turns dropped having made acts (`chat.acted`), one `note` frame names them, which ran and are not undone, and leads `text` to the agent. 200 `ChatOpened`; 400 `text` or `mentions`, or `at` for no such question or one whose question before has no answer; 404 `session`, `desk` "the desk was deleted" when the desk was deleted while the fork opened, the fork closed; 409 `busy` or `starting`; 410; 413 as `prompt`; 502 `agent` for an agent not pinned or a failed fork, saying so, `mode` when the fork's mode is not confirmed (the fork deleted, ACP's `session/delete`) |
@@ -305,7 +305,7 @@
 //! | `POST /verb/agent/pin` | `ChatPin` — one of the desk's chats at `rank` among its pinned chats (0 the first, past the last last), the others renumbered from 0; a null or absent `rank` unpins; kept in `<state dir>/agent-panel.json`; frames `changed agent/chats/<desk>`; 200 `ChatPinned`, 400 `bad_desk` or `bad_session`, 404 `chat` as `rename` |
 //! | `POST /verb/agent/sign_in` | `SignInAsk` — an agent whose sign-in opens in the browser (Codex's `codex login`): its CLI run with no window, which opens its page in the default browser, its output read for the page's URL (`sign_in` `opening`, then `open` with `url`), `landed` when it exits 0, else `failed` with its last line as `why`; while it runs with its page read, that page opened again; while unread, nothing more. 200 `SignIn`, framed `changed agent/adapters`; 400 `bad_ask` for any other agent; 500 `spawn` when the CLI does not start |
 //! | `POST /verb/agent/move` | `ChatMove` — one of the desk's chats filed under `to`, pinned last there when pinned; its session keeps the cwd it was set up in (ACP fixes it), so `start` from `to` loads it there; an open chat runs on, now `to`'s, and no longer `desk`'s current chat; frames `changed agent/chats/<desk>` for `desk` and for `to`; 200 `ChatMoved`, 400 `bad_ask` "desk and to are desks' ids" or "to is another desk", 404 `desk` for a `to` `read/desks` does not list, 404 `chat` as `rename` |
-//! | `GET /ws/agent` | a Agent chat's frames on a WebSocket: upgraded, refused, authed and framed as `/ws/live`, but an `agent` or `sheet` token closes 4403 `scope` after the auth. The client sends text `{"type":"subscribe","id":<its own>,"agent":<session>}` and `{"type":"unsubscribe","id"}`; a frame not yet sent for an id since resubscribed or unsubscribed, or its lag, is never sent. Per frame of a subscribed chat `{"type":"agent","seq","id","event","data"}`, `event` one of `prompt` `{text, mentions, images, steer?}` (`steer` a question taken into the running turn), `update` (an ACP `session/update`'s params as received but a `user_message_chunk` of the chat's own during a turn, the agent echoing a question framed `prompt` (Antigravity's), a subagent's session's too, framed on its parent chat with `sessionId` the subagent's, and a `subagent_update` stamped `at` (Unix ms); while Claude writes a `verb/desk/<id>/layout/add_pane` call of a provisional `taji.view`, the kernel's own `tool_call_update`s of it too, `rawInput` `{route, body: {kind, provisional, props}}`, `props` cut after the last whole part of a `children` list and passed by the kind's schema and rules, then `status` `failed` for one given up as it is written; a replayed `user_message_chunk` image is the agent's own record of the question's), `queue` `{queue: [{id, text, mentions, images}]}` (the messages that wait for the running turn's end, whole on every change), `permission` (a `session/request_permission`'s params, a subagent's on its parent chat, plus `request`, `toolCall` merged over the call's last update, `options` the agent's `allow_once`, `allow_always` and `reject_once`, never one whose `optionId` holds `bypass` nor an `allow_always` for a tool that reaches a venue or destroys (for a `switch_mode` call, Claude Code's ExitPlanMode or Codex's plan review with the plan in `rawInput.plan`, every option the agent sent but a bypass), and, for a tool that reaches a venue or destroys, `acts` `{account?, stage?, on, order?, stakes, waits}`: `account` (null when Taji picks it) for a tool that takes one, `stage` `Live` or `Paper` for one that takes `live`, `on` its other required word or number inputs as `[name, value]`, `stakes` what it puts at stake as `GET /read/approvals`' `stakes` reads it (an `order` whose order the kernel resolved within its wait its figures off the door's preview, the account's money and its row; any other its verb, a sentence and `null` figures), `waits` the sentence saying Taji's own gate holds the act after this prompt, only where that is certain, else `null` (this click sends it): an `order` that places, replaces, closes, reverses, exercises or arms, resolved, naming no account (`This order names no account: Taji asks you again before it sends.`) or one whose row reads `approvals` true (`Approvals are on for this account: Taji asks you again before it sends.`), a `commit` of a route the gate holds always on the agent's token (`Taji asks you again before it does this.`); a request whose `waits` is not `null` is answered with its `allow_once` option by the kernel and never framed, so the person answers Taji's approval alone), `question` (an ACP `elicitation/create` form's params plus `request`: `message`, `requestedSchema` `{type: "object", properties, required?}`, `toolCallId?`; the agent asks the user, and a `mode: "url"` one is cancelled unframed), `answered` `{request, option?, action?}`, `config` `{config}` whenever the chat's options move (a set's answer, the agent's `config_option_update`, its `current_mode_update` folded into the `mode` option's `currentValue`): the session's `configOptions` as the agent names them, each `{id, name, description?, category?, type, currentValue, options?}`, `type` `select` or `boolean` (Taji advertises `session.configOptions.boolean`), a select's groups flattened to `{value, name, description?}`, its `mode` less Claude Code's `bypassPermissions` and Codex's `agent-full-access`, a chat whose agent reports one as its mode ended (`error`, `closed`), `note` `{note}` (a sentence for the chat, not a failure), `done` (the turn's `PromptResponse`), `error` `{error}`, `closed`, `moved` (`agent/start`'s 200 body: a phone's `taji new` or `taji agent` moved the desk off this chat to `session`; after its `closed` when the chat ended); a subscription hears first every frame the session has had but `closed`, `moved` and those of a call being written (of `queue` only its last), then `turn` `{busy, done}` (whether a turn runs, the last one's `PromptResponse` or null), then `replayed` `{}`: what follows is live. A permission comes only where the agent asks: every Taji tool in an asking mode (Claude Code's `default`, Codex's `read-only`), only what its own classifier escalates in auto; Antigravity asks for its own shell and file edits, never a Taji tool; Grok asks for every Taji tool and its file edits, and its own policy runs its shell. An `update` of no ACP kind (Grok's `turn_completed`, `tool_call_delta_chunk`) is not framed, nor is an agent's own notification (Grok's `_x.ai/*`). Claude Code's `Skill` loading `taji` is answered `allow_once` and never framed. `{"type":"error","seq","id","status":404,"error":"session"}` answers a `subscribe` to a chat not open on the running agent. A chat that lags, or a frame unread for 30 s, closes 4409 `overflow`; an unparseable message 4400 |
+//! | `GET /ws/agent` | a Agent chat's frames on a WebSocket: upgraded, refused, authed and framed as `/ws/live`, but an `agent` or `sheet` token closes 4403 `scope` after the auth. The client sends text `{"type":"subscribe","id":<its own>,"agent":<session>}` and `{"type":"unsubscribe","id"}`; a frame not yet sent for an id since resubscribed or unsubscribed, or its lag, is never sent. Per frame of a subscribed chat `{"type":"agent","seq","id","event","data"}`, `event` one of `prompt` `{text, mentions, images, request?, steer?}` (`request` the id of the request its turn answers, a UUID; `steer` a question taken into the running turn, part of that turn's request, so its frame names none), `update` (an ACP `session/update`'s params as received but a `user_message_chunk` of the chat's own during a turn, the agent echoing a question framed `prompt` (Antigravity's), a subagent's session's too, framed on its parent chat with `sessionId` the subagent's, and a `subagent_update` stamped `at` (Unix ms); while Claude writes a `verb/desk/<id>/layout/add_pane` call of a provisional `taji.view`, the kernel's own `tool_call_update`s of it too, `rawInput` `{route, body: {kind, provisional, props}}`, `props` cut after the last whole part of a `children` list and passed by the kind's schema and rules, then `status` `failed` for one given up as it is written; a replayed `user_message_chunk` image is the agent's own record of the question's), `queue` `{queue: [{id, text, mentions, images}]}` (the messages that wait for the running turn's end, whole on every change), `permission` (a `session/request_permission`'s params, a subagent's on its parent chat, plus `request`, `toolCall` merged over the call's last update, `options` the agent's `allow_once`, `allow_always` and `reject_once`, never one whose `optionId` holds `bypass` nor an `allow_always` for a tool that reaches a venue or destroys (for a `switch_mode` call, Claude Code's ExitPlanMode or Codex's plan review with the plan in `rawInput.plan`, every option the agent sent but a bypass), and, for a tool that reaches a venue or destroys, `acts` `{account?, stage?, on, order?, stakes, waits}`: `account` (null when Taji picks it) for a tool that takes one, `stage` `Live` or `Paper` for one that takes `live`, `on` its other required word or number inputs as `[name, value]`, `stakes` what it puts at stake as `GET /read/approvals`' `stakes` reads it (an `order` whose order the kernel resolved within its wait its figures off the door's preview, the account's money and its row; any other its verb, a sentence and `null` figures), `waits` the sentence saying Taji's own gate holds the act after this prompt, only where that is certain, else `null` (this click sends it): an `order` that places, replaces, closes, reverses, exercises or arms, resolved, naming no account (`This order names no account: Taji asks you again before it sends.`) or one whose row reads `approvals` true (`Approvals are on for this account: Taji asks you again before it sends.`), a `commit` of a route the gate holds always on the agent's token (`Taji asks you again before it does this.`); a request whose `waits` is not `null` is answered with its `allow_once` option by the kernel and never framed, so the person answers Taji's approval alone), `question` (an ACP `elicitation/create` form's params plus `request`: `message`, `requestedSchema` `{type: "object", properties, required?}`, `toolCallId?`; the agent asks the user, and a `mode: "url"` one is cancelled unframed), `answered` `{request, option?, action?}`, `config` `{config}` whenever the chat's options move (a set's answer, the agent's `config_option_update`, its `current_mode_update` folded into the `mode` option's `currentValue`): the session's `configOptions` as the agent names them, each `{id, name, description?, category?, type, currentValue, options?}`, `type` `select` or `boolean` (Taji advertises `session.configOptions.boolean`), a select's groups flattened to `{value, name, description?}`, its `mode` less Claude Code's `bypassPermissions` and Codex's `agent-full-access`, a chat whose agent reports one as its mode ended (`error`, `closed`), `note` `{note}` (a sentence for the chat, not a failure), `done` (the turn's `PromptResponse`), `error` `{error}`, `closed`, `moved` (`agent/start`'s 200 body: a phone's `taji new` or `taji agent` moved the desk off this chat to `session`; after its `closed` when the chat ended); a subscription hears first every frame the session has had but `closed`, `moved` and those of a call being written (of `queue` only its last), then `turn` `{busy, done}` (whether a turn runs, the last one's `PromptResponse` or null), then `replayed` `{}`: what follows is live. A permission comes only where the agent asks: every Taji tool in an asking mode (Claude Code's `default`, Codex's `read-only`), only what its own classifier escalates in auto; Antigravity asks for its own shell and file edits, never a Taji tool; Grok asks for every Taji tool and its file edits, and its own policy runs its shell. An `update` of no ACP kind (Grok's `turn_completed`, `tool_call_delta_chunk`) is not framed, nor is an agent's own notification (Grok's `_x.ai/*`). Claude Code's `Skill` loading `taji` is answered `allow_once` and never framed. `{"type":"error","seq","id","status":404,"error":"session"}` answers a `subscribe` to a chat not open on the running agent. A chat that lags, or a frame unread for 30 s, closes 4409 `overflow`; an unparseable message 4400 |
 //! | `GET /read/channels` | 200 `ChannelList`, one `Channel` per messaging channel this build holds (`taji_plugin::channel`). Linked channels are `<state dir>/channels.json` `{"<id>": {"owner"}}`, mode 0600. Framed `changed channels` whenever a row would differ (a link, an unlink, a bound code, a secret held, `error` set or cleared, a `qr` change, a send). A row's `pair` and `owner` are served to the local and sheet tokens alone, `null` to the agent's and the page's: whoever sends `pair` first owns the channel, and `owner` is the bound owner's handle (`null` when unbound). Each alert's desk note (author `watch:<id>`, but a `muted` fire's) goes to every linked channel |
 //! | `POST /verb/channels/link` | `ChannelLink` — the row's `fields` beside `channel`, each a non-empty string, and any of its form's optional `on` fields (a text field a step asks aside: handed to the arm's `link`, never sealed, a blank one none), and no other key, proved by the arm against its platform, sealed and the channel linked, a link before it replaced; none given (or each empty) pairs again off the sealed record, 400 `fields` with none sealed; an out-only channel is `linked` at once, one whose account is the owner's own is too, any other inbound one answers `pair`, eight letters of `[a-km-z]`, void after ten minutes: the first message on it whose whole text is the code (any case) binds its sender as the owner, is answered "Linked to Taji.", and the code is spent; a linked channel never binds again without an unlink. 200 `ChannelLinked`; 404 `no_channel` for a word no arm has, 400 `fields` (each field still needed by its label, `field` the first one's name; or the key the form does not hold), 409 `vault_locked` for a channel with fields while the vault is not open, 409 `superseded` when another `channels/link` or `channels/unlink` ends a pending link, 502 `channel` the arm's sentence. Only the owner's message is heard (any other is dropped unanswered): one seen before is dropped, one older than 120 s answered "Not run: Taji heard this late.", `y`, `yes`, `n`, `no` or `always` and a card's token answers that card (`allow_once`, `reject_once`, `allow_always`) or is told "No such request.", and any other is asked on the attached desk's Agent chat, each card of its turn sent as its title, 600 characters of detail and the replies its token takes ("Open Taji to answer." for one with other picks), then its last message, in runs of the channel's text limit |
 //! | `POST /verb/channels/unlink` | `ChannelName` — `channels.json` written without it (its owner forgotten), then its sealed secret deleted, its inbound stopped, then the arm ends its platform session (a linked device logged out, its session deleted); 200 `ChannelUnlinked`, 404 `no_channel`, 409 `vault_locked` for a linked channel with fields while the vault is not open, 500 `io` when `channels.json` cannot be written, nothing changed, 502 `channel` the arm's sentence when it could not end its session (the channel is unlinked all the same; unlink again to retry) |
@@ -323,7 +323,7 @@
 //! | `POST /verb/remote/pair/options` | the phone's door alone, no token: `{code, name}` — 200 `{id, publicKey}`, the pairing ceremony and its creation options (a platform passkey, discoverable, this host's passkeys excluded); 401 `code` for a code that is not the live one, 410 `lapsed`, 404 `no_code` while none is live |
 //! | `POST /verb/remote/pair` | the phone's door alone, no token: `{code, id, credential}` (`credential.toJSON()`) — 200 `{token, rp_id, user_id, accepted, frames}`, the phone paired under the name its options gave, in `remote.json`, its first device token and that session's frame key; the code's refusals as `remote/pair/options`, 401 `passkey` for a failed ceremony, 500 `io` when `remote.json` cannot be written |
 //! | `POST /verb/remote/challenge` | the phone's door alone: `{}` — 200 `{id, publicKey}`, a sign-in's request options with `allowCredentials` empty, so no id or count leaks; on a device token, a step-up naming that device's passkey alone, whose token replaces it; 401 `token` for a token no paired device holds |
-//! | `GET /read/events[?after=<seq>]` | 200 `EventLog` — the run's last 500 trading, link and agent events and each plugin's last 100 rows in memory, oldest first: every row of each account's `trading/<acct>/outcomes` (`filled`, `exit_fired`, `partial`, `cancelled`, `rejected`, `refused`, `placed`, `modified`, `trading_halted`, its `words` the reason the halt recorded), `parked` when an approval parks at `pending`, `strategy_held` when a change of the strategies puts a hold on a row (once per hold: a Kernel hold when its row gains a condition, `conditions` naming them all, `expired` among them once the minute's sweep reads its expiry past on the wall clock; a Kernel hold on a row that left the registry with no hold of yours or your agent's on it, `conditions` empty and its words `uninstalled` (its plugin uninstalled), `desk_deleted` (its desk deleted) or `removed` (its `row.json` gone); a `Person` or `Agent` hold a `halt` or `disarm` puts on a row its holder did not hold yet, or one the vault's index states that the root did not hold yet; none for a hold latched at boot or a rebuild, nor a plugin's hold of its own row) (`title` `<key> held`, `words` the hold's reason, `account` its account as `link.accounts` lists it, `strategy` `{key, holder, conditions, positions: [{symbol, qty}], working}`: what the hold read under the key from Taji's record of the account, its positions on that account and its orders still working once it cancelled its entries; never told to a messaging channel), `plugin` when a plugin adds a row (`plugin` its id, `node`, `title` and `words` its own, `account` the handle it names as `link.accounts` lists it, else `null`, `notice` true when the plugin declares `notices`, asks it and toasted none in the last 30 s), `signed_in` when a pairing or a phone's passkey sign-in opens a Remote Control session, never a step-up (`title` the phone, paired with or signed in to, `words` its address, `session` its id), `relink` when a linked venue's `relink` is true (at boot, on `link` and every hour, once until `relink` reads false), and `acted` when a `POST` on the `agent` token whose target's first segment is `desk` or `desks` (`desk/<id>/import/*` and a `dry` `desks/new` excepted) answers 2xx: `title` the act in words (a chart tool's name with spaces, `watches/add` "add alert", `watchlist/add` "add to watchlist", `series/add` "add comparison", `notes/add` "add note", else the route's last two literal segments), `who` `agent`, `undo` `null` for an act whose answer's `seq` is not a `desk/<id>/undo` frame's (a pan's), `desk` the target's `desk/<id>` (`desks/new`'s answered `desk`, else `null`), `client` what the request's `x-taji-client` told (percent-encoded JSON `{session, name, version?, title?}` from an outside MCP client's bridge, at most 1024 bytes decoded; a label, never a grant) plus `mark`, the first Agent panel agent id its lowercased `name` holds, else `null`, `null` too when the request carries `x-taji-chat` (a panel chat's act), `call` the ACP `toolCallId` of the one open tool call of `agent`'s chat whose input is this route and body, `null` when there is none or more than one, and on an act with no `agent`; an `acted` row with both `desk` and `client` also frames `changed agent/clients/<desk>`; 400 `bad_ask` for another word or a bad `after`. Each batch appended frames `changed events` |
+//! | `GET /read/events[?after=<seq>]` | 200 `EventLog` — the run's last 500 trading, link and agent events and each plugin's last 100 rows in memory, oldest first: every row of each account's `trading/<acct>/outcomes` (`filled`, `exit_fired`, `partial`, `cancelled`, `rejected`, `refused`, `placed`, `modified`, `trading_halted`, its `words` the reason the halt recorded), `parked` when an approval parks at `pending`, `strategy_held` when a change of the strategies puts a hold on a row (once per hold: a Kernel hold when its row gains a condition, `conditions` naming them all, `expired` among them once the minute's sweep reads its expiry past on the wall clock; a Kernel hold on a row that left the registry with no hold of yours or your agent's on it, `conditions` empty and its words `uninstalled` (its plugin uninstalled), `desk_deleted` (its desk deleted) or `removed` (its `row.json` gone); a `Person` or `Agent` hold a `halt` or `disarm` puts on a row its holder did not hold yet, or one the vault's index states that the root did not hold yet; none for a hold latched at boot or a rebuild, nor a plugin's hold of its own row) (`title` `<key> held`, `words` the hold's reason, `account` its account as `link.accounts` lists it, `strategy` `{key, holder, conditions, positions: [{symbol, qty}], working}`: what the hold read under the key from Taji's record of the account, its positions on that account and its orders still working once it cancelled its entries; never told to a messaging channel), `plugin` when a plugin adds a row (`plugin` its id, `node`, `title` and `words` its own, `account` the handle it names as `link.accounts` lists it, else `null`, `notice` true when the plugin declares `notices`, asks it and toasted none in the last 30 s), `signed_in` when a pairing or a phone's passkey sign-in opens a Remote Control session, never a step-up (`title` the phone, paired with or signed in to, `words` its address, `session` its id), `relink` when a linked venue's `relink` is true (at boot, on `link` and every hour, once until `relink` reads false), and `acted` when a `POST` on the `agent` token whose target's first segment is `desk` or `desks` (`desk/<id>/import/*` and a `dry` `desks/new` excepted) answers 2xx: `title` the act in words (a chart tool's name with spaces, `watches/add` "add alert", `watchlist/add` "add to watchlist", `series/add` "add comparison", `notes/add` "add note", else the route's last two literal segments), `who` `agent`, `undo` `null` for an act whose answer's `seq` is not a `desk/<id>/undo` frame's (a pan's), `desk` the target's `desk/<id>` (`desks/new`'s answered `desk`, else `null`), `client` what the request's `x-taji-client` told (percent-encoded JSON `{session, name, version?, title?}` from an outside MCP client's bridge, at most 1024 bytes decoded; a label, never a grant) plus `mark`, the first Agent panel agent id its lowercased `name` holds, else `null`, `null` too when the request carries `x-taji-chat` (a panel chat's act), `call` the ACP `toolCallId` of the one open tool call of `agent`'s chat whose input is this route and body, `null` when there is none or more than one, and on an act with no `agent`, `request` the id of the request `agent`'s chat was answering as the act arrived, else its last, as that question's `prompt` frame on `/ws/agent` names it, `null` for a chat asked nothing since Taji started and on an act with no `agent`; an `acted` row with both `desk` and `client` also frames `changed agent/clients/<desk>`; 400 `bad_ask` for another word or a bad `after`. Each batch appended frames `changed events` |
 //! | `GET /read/busy` | 200 `Running`, `{running, held}` — what Quit would stop: `running` each plugin's busy items (`Frame::Busy`), each `<id>: ` first, `held` one line per exit, held order and walking chase Taji works itself (`TradingRoot::holding`), each on its account's alias; each `[]` with none. Framed `changed busy` when a plugin's busy items move or it clears them, a Desk is deleted, or `trading/exits` or an account's `orders` frames |
 //! | any verb, `<target>` | every `POST` is admitted by this table, by the scope of its token on the connection thread, before the app or a plugin hears it: a path under `/verb/` by its `<target>`, any other by its whole path, `/fetch` answering `local`, `agent` and `page` (`POST /app/token` is answered before the token is read); 404 `unknown_route` where neither a core verb's row nor a plugin verb binds it, or a segment is empty, 403 `scope` "`<route>` answers <scopes>, not <scope>" where that route's scopes omit the token's, the agent's adding `: the user does it in Taji's window`. A core verb answers `local`, `agent` and `page`, but `data/register` `local` and `agent`, `trading/orders/<class>/place` and `trading/<acct>/account/market` `local` and `page` (the agent's 403 `scope` adds `: stage through verb/trading/<acct>/draft/stage and place through verb/trading/<acct>/draft/place with its rev` instead), `link/accounts/<handle>/approvals`, `agent/cancel`, `flow/hand`, `flow/take` and `remote/link` `local`, `page` and `sheet`, `link/vault/{mint,unlock,unlock_device,prove,forget,rekey,enroll_device}`, `link/data/budget`, `link/plugin/oauth`, `plugins/{install,enable,disable,uninstall,budget,live}` `local` and `sheet`, `strategies/<desk>/<id>/<name>/{arm,resume}` `local`, `agent` and `sheet`, `strategies/<desk>/<id>/<name>/{halt,disarm}` all four, `plugins/<id>/write` `local` and `agent`, `plugins/<id>/{seat,provisional}` `local`, `agent` and `page`, `link/venue/{link,oauth,redirect,start}` and `link/data/link` `local`, `agent` and `sheet`, every other `link` verb and `remote/{stop,unlink,forget,sign_out}` all four, every other Agent panel verb, `approvals/<id>/approve`, `trading/resume`, `ui/captured` and `ui/pane_fault` `local` and `page`, and `ui/open` and `ui/sheet` `local`; a plugin verb answers the `scopes` its manifest names, `local` and `page` when it names none. On the `agent` token, `link/venue/{link,oauth,redirect,start}` and `link/data/link` with a body member some `link/forms` field marks `secret` are 403 `secret`, nothing parked: a key the agent made reaches a link only by `flow/secret`. Then the gate, on every token but the by-hand one, which it never holds: it parks for the user's approval, on the `agent` token alone, `link/prefer`, `link/venue/{link,oauth,redirect,start,cancel,unlink,redetect}`, `link/data/{link,unlink}`, `link/vault/{ttl,lock}`, `link/account/alias`, `agent/{detect,connect,disconnect}`, a `ui/settings/set` of `taji.trading`, `taji.plugins.registry`, `taji.keys`, `taji.open_at_login`, `taji.agent.wakes`, `update_url` or `report_url`, and a `desk/<id>/watches/{add,edit}` that would leave a watch starting the agent's turns (`notify.agent`) always, and on any token `link/accounts/<handle>/approve` always and every `trading` verb but `draft/{stage,edit,clear}`, `plans/{draft,disarm}`, `orders/<id>/cancel`, `orders/cancel_all` and `orders/<class>/{route,preview}` while the account it acts on has approvals on (`link.accounts[].approvals`): the `<acct>` of its path, or the `account` an `orders/<class>/place` body names; a body naming none and one that does not parse read on, and a handle no row has is 404 `account`, nothing parked. On the `agent` token alone (never a device token on the phone's door), `orders/<id>/cancel`, `orders/cancel_all` and `plans/disarm` park while those approvals are on where they withdraw a protective exit: a plan's leg (a level Taji holds among them), or an order working, held by Taji or held by the venue whose fill would reduce the account's position in its instrument, an entry carrying exits once any of it filled; every other cancel is sent. On the `agent` token alone, whatever those approvals, `orders/<id>/{reprice,cancel}` of an order Taji did not place (`venue_held`, or `adopted` on its row) and an `orders/cancel_all`, or `positions/<symbol>/{close,reverse}` that would cancel an adopted one park always. Where it would park a plain page's or the sheet's call, it refuses it 409 `not_by_hand` "not sent: <account>'s approvals are on, and this window cannot send it by hand. Quit Taji and open it again" (its first clause `routing to <handle> is approved by hand` for `link/accounts/<handle>/approve`, `an order naming no account waits for approval` for an order naming none), nothing parked: no page could approve it. `approvals/<id>/approve`, `trading/resume`, `remote/link`, `plugins/budget`, and a `link/accounts/<handle>/approvals` turning off approvals that are on, are 403 `hand` "this is done by hand in Taji's own window: quit Taji and open it again" but on the by-hand token, and so is `plugins/<id>/seat` on the plain `page` token alone. On the phone's door a device token is the by-hand `page` token, or the `sheet`'s where a verb refuses `page`, for 300 s after the passkey assertion that minted it (`remote/link`, `ui/quit`, `ui/pane_fault`, `link/vault/{unlock_device,enroll_device}`, `plugins/budget`, `plugins/live` but `on: false` and `plugins/enable` of a plugin waiting for your consent are refused 403 `hand`); past them each act the gate would park or refuse `hand` for the `agent` token or the plain `page` one, and each the `sheet` scope admitted, is 401 `passkey` "Face ID again to do this", nothing parked, and a day after it the token is 401 `token` and a socket it authed closes. A parked verb answers 202 `Awaiting`, `summary` the approval's, and is sent only by `approvals/<id>/approve`; 429 `approvals_full` while 5 held verbs on that account are pending. A strategy's `arm` or `resume` on the `agent` token parks after the kernel has answered it, where only your approval lets it through (their rows above), one per strategy key: 409 `busy` while another of its key is pending. Nothing parks that no approval could make succeed: a body its route's type does not parse is that 400, an `orders/<id>` no order of ours, venue's id or plan leg names 404 `no_node`, and a `plans/discard` of no plan 404 `no_plan`. An `orders/<class>/place` is previewed first: the preview's refusal is its answer and nothing parks, and the parked body's `account` is the one the preview routed to. A `plans/arm` parks only over a plan (404 `no_plan`) whose current `rev` its `plan_rev` names, 409 `rev` when it names another. A plugin verb is never gated. A `trading` verb on the `agent` token acts as the agent: its draft's `actor`, and the source its orders are sent under, are the agent's. `x-taji-pane: <plugin id>`, which the window's host sends on a frame's verb, is heard on the `page` token alone (403 `scope` "x-taji-pane is the window's to send" on any other) and names a seated plugin with a `[ui]` table (403 `scope` for none); a request carrying it is never by hand, so `approvals/<id>/approve` and every by-hand-only verb are 403 `hand`; of `trading` it admits `<acct>/draft/{stage,edit,clear,place}` alone and those only under the plugin's `[ui] trades`, and no `strategies` verb, each other 403 `scope` naming why; a pane neither modifies nor cancels an order: a `stage` or `edit` whose body names `replaces`, and a `place` of a draft that `replaces` an order, are 403 `scope`, nothing staged or parked; its `stage` and `edit` mark the draft's `actor` `{pane: {plugin, version, written}}`, `version` a written plugin's seated `<n>`, an edit of the agent's or the person's draft included. Its `draft/place` always parks, whatever the account's approvals, paper, sim or live, and is no gate row (its `x-taji.gate` stays `policy`): relayed on the by-hand token it answers 202 `Awaiting`, the approval's `pane` set and `agent` `null`; on a plain page 409 `not_by_hand` (`<who>'s pane's order waits for your approval`), nothing parked; 404 `account` for a handle no row has; 429 `approvals_full` `<who> already has an order waiting for you` while an approval of that plugin is pending (the kernel knows the plugin, not the pane), the account's 5 still holding. Approved, it is sent as the person's (`Human`): no `approvals_on` hold on a strategy row is lifted by it. The first request ever on the `agent` token writes `<state dir>/agent.json` `{"first_at": "<RFC3339 UTC>"}`, never rewritten, and frames `changed agent`: the node's `first_at` |
 //! | any proxy ask: `CONNECT`, or a request target in absolute form (`http://…`, `https://…`) | 405 `not_a_proxy`, before any work, and the connection closes. Taji's window names this port as its page session's proxy, so a framed plugin's WebRTC over TCP to any host but this machine or a link-local one ends here; the kernel dials nothing for a wire request |
@@ -439,6 +439,7 @@ use crate::badge::{Signal, Sourced, badge};
 use crate::desks_dir::{self, WriteError};
 use crate::plugin::NodeRead;
 use crate::plugin::readiness::World;
+use crate::stock_panes::PropsWrite;
 use crate::trading::stakes;
 use crate::tree::{ChartIndex, TradingNode, Tree, changed_tail};
 use crate::watches::Said;
@@ -486,10 +487,21 @@ pub struct Request {
     pub client: Option<events::ClientRef>,
     /// The chat `chat` names ([`crate::agent::Agent::tagged`]), resolved once by [`connection`]: a status, never a grant.
     pub by: Option<crate::agent::ChatRef>,
+    /// The request `by` is answering, resolved beside it before anything waits: a status, never a grant.
+    pub asked: Option<Asked>,
     /// The seated plugin whose pane asks, from `x-taji-pane`, which the
     /// window's host sends on a frame's verb; [`connection`] resolves it on
     /// the `page` token alone. A request carrying it is never by hand ([`by_hand`]).
     pub pane: Option<PaneRef>,
+}
+
+/// The request a chat's act is part of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    /// The chat's session.
+    pub session: String,
+    /// The turn's id, its `prompt` frame's `request` ([`crate::agent::Agent::request_of`]).
+    pub request: Uuid,
 }
 
 /// One answer, written back and the connection closed.
@@ -822,11 +834,12 @@ pub enum AppVerb {
     DismissDraft {
         id: String,
     },
-    /// A docked pane's or an answer's props, whole.
+    /// A docked pane's or an answer's props, whole or edited, on `scope`'s token.
     SetProps {
         desk: DeskId,
         pane: taji_chart::PaneId,
-        props: Value,
+        write: PropsWrite,
+        scope: Scope,
     },
     /// The active layout's pane-sync toggles.
     SetSync {
@@ -982,6 +995,8 @@ pub enum AppVerb {
         run: Box<crate::playbooks::Asked>,
         /// The request's `x-taji-chat`, which the view the run opens records; the kernel fills it.
         chat: Option<String>,
+        /// The request that asked the run, which the view it opens is part of.
+        asked: Option<Asked>,
     },
     /// A playbook saved on the Desk ([`crate::playbooks::write`]).
     PlaybookWrite {
@@ -2347,12 +2362,12 @@ impl<F: Fn() -> Option<Tree>, I: Fn() -> Option<ChartIndex>> TreeSource for Lazy
 }
 
 /// One request's view of its source: asked once at most, whichever route asks first.
-struct Asked<'a> {
+struct Once<'a> {
     source: &'a dyn TreeSource,
     got: std::cell::OnceCell<Option<&'a Tree>>,
 }
 
-impl TreeSource for Asked<'_> {
+impl TreeSource for Once<'_> {
     fn get(&self) -> Option<&Tree> {
         *self.got.get_or_init(|| self.source.get())
     }
@@ -2486,7 +2501,7 @@ fn desk_playbooks(
     })
 }
 
-/// `catalog` and `desk/<id>/catalog`, each `?kind=&q=` ([`Asked`]), or one
+/// `catalog` and `desk/<id>/catalog`, each `?kind=&q=` ([`crate::catalog::Asked`]), or one
 /// row, `catalog/<kind>/<id>` and `desk/<id>/catalog/<kind>/<part>`. A Desk's
 /// adds its customs at their seated version, each in place of a registered
 /// row of its name, then its saved playbooks, `yours`, after the rest, and badges each indicator and layer row off one scan of the studies stored
@@ -2689,7 +2704,7 @@ pub fn answer(
     request: &Request,
     ctx: &mut WireCtx<'_>,
 ) -> Reply {
-    let tree = &Asked {
+    let tree = &Once {
         source: tree,
         got: std::cell::OnceCell::new(),
     };
@@ -2861,7 +2876,7 @@ pub fn answer(
                 target,
                 &request.body,
                 (request.scope, by_hand(request)),
-                request.pane.as_ref(),
+                (request.pane.as_ref(), request.asked.as_ref()),
                 ctx,
             ),
             None => no_route(),
@@ -3907,6 +3922,12 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
         }
     };
     request.by = request.chat.as_deref().and_then(|tag| agent.tagged(tag));
+    request.asked = request.by.as_ref().and_then(|by| {
+        Some(Asked {
+            session: by.session.clone(),
+            request: agent.request_of(&by.session)?,
+        })
+    });
     let (method, path) = (request.method.clone(), request.path.clone());
     // The one write path: a 2xx names whose words it carries, and once the
     // token admits the request, a refusal on a plugin's route names it too;
@@ -4105,6 +4126,7 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
                             chat: None,
                             client: None,
                             by: None,
+                            asked: None,
                             pane: None,
                         })
                     });
@@ -4432,10 +4454,11 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
             // A panel chat's act is the panel's: it names no outside client.
             let client = request.client.clone().filter(|_| request.chat.is_none());
             let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
-            (target.to_string(), request.by.clone(), client, body)
+            let asked = request.asked.as_ref().map(|asked| asked.request);
+            (target.to_string(), request.by.clone(), asked, client, body)
         })
         // A dry run builds nothing, so it acted on nothing.
-        .filter(|(target, _, _, body)| !(target == "desks/new" && body["dry"] == true));
+        .filter(|(target, _, _, _, body)| !(target == "desks/new" && body["dry"] == true));
     let staging = (request.method == "POST" && scope == Scope::Agent)
         .then(|| staged_on(&request.path))
         .flatten()
@@ -4491,14 +4514,14 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
     {
         agent.forget_desk(desk);
     }
-    if let Some((target, by, client, body)) = acting
+    if let Some((target, by, asked, client, body)) = acting
         && (200..300).contains(&reply.status)
     {
         let answered = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
         let call = by
             .as_ref()
             .and_then(|chat| agent.call_of(&chat.session, &target, &body));
-        events.acted(&target, &answered, by, call, client);
+        events.acted(&target, &answered, by, call, asked, client);
     }
     let reply = finish(reply, "");
     if let Some(route) = route {
@@ -6386,6 +6409,7 @@ pub fn in_process(method: &str, path: String, body: Vec<u8>, scope: Scope) -> Re
         chat: None,
         client: None,
         by: None,
+        asked: None,
         pane: None,
     }
 }
@@ -6704,6 +6728,7 @@ fn read_hosted(
             chat,
             client,
             by: None,
+            asked: None,
             pane: None,
         },
         host,
@@ -7240,7 +7265,7 @@ fn verb(
     target: &str,
     body: &[u8],
     (scope, hand): (Scope, bool),
-    pane: Option<&PaneRef>,
+    (pane, request): (Option<&PaneRef>, Option<&Asked>),
     ctx: &mut WireCtx<'_>,
 ) -> Reply {
     let by = &actor(scope, pane);
@@ -7284,7 +7309,7 @@ fn verb(
     let spawn = ctx.spawn;
     // A Desk, the list or the window is the app's to act on, and none of the
     // three is gated on the tree — the tree is the ACTIVE Desk only.
-    if let Some(reply) = app_verb(node, verb, body, scope, root, ctx.app) {
+    if let Some(reply) = app_verb(node, verb, body, scope, request, root, ctx.app) {
         return reply;
     }
     // The window's own shape: `layout`'s four verbs, whichever Desk they
@@ -7415,6 +7440,7 @@ fn app_verb(
     verb: &str,
     body: &[u8],
     scope: Scope,
+    request: Option<&Asked>,
     root: &dyn RootSource,
     app: &mut App<'_>,
 ) -> Option<Reply> {
@@ -7459,13 +7485,7 @@ fn app_verb(
             Err(_) => return Some(no_node(node)),
         },
         (["desk", id, "layout"], "set_props") => match Uuid::parse_str(id) {
-            Ok(uuid) => answers::ask::<PropsSetting>(body).map(|PropsSetting { pane, props }| {
-                AppVerb::SetProps {
-                    desk: DeskId(uuid),
-                    pane,
-                    props,
-                }
-            }),
+            Ok(uuid) => props_setting(DeskId(uuid), body, scope),
             Err(_) => return Some(no_node(node)),
         },
         (["desk", id, "layout"], "set_sync") => match Uuid::parse_str(id) {
@@ -7592,6 +7612,7 @@ fn app_verb(
                 desk: DeskId(uuid),
                 run: Box::new(crate::playbooks::Asked::Inline(inline)),
                 chat: None,
+                asked: request.cloned(),
             }),
             Err(_) => return Some(no_node(node)),
         },
@@ -7627,6 +7648,7 @@ fn app_verb(
                         params: asked.params,
                     }),
                     chat: None,
+                    asked: request.cloned(),
                 }
             }),
             Err(_) => return Some(no_node(node)),
@@ -8399,14 +8421,34 @@ pub struct PaneKeeping {
     pub due: crate::study::runs::Due,
 }
 
-/// A pane's props, whole, for `layout/set_props`.
+/// A pane's props for `layout/set_props`: exactly one of `props` and `edits`.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PropsSetting {
     /// A pane of the active layout, or an answer.
     pub pane: taji_chart::PaneId,
-    /// Held to the pane kind's `props` schema, as `GET /read/plugins` lists it; they replace the ones it holds.
-    pub props: Value,
+    /// The props whole, replacing the ones it holds; held to the pane kind's `props` schema, as `GET /read/plugins` lists it.
+    #[serde(default, deserialize_with = "nullable")]
+    pub props: Option<Option<Value>>,
+    /// A JSON Patch (RFC 6902) of the props it holds, a `path` from their root (`/params/days/default`), every edit or none; what it makes is held to the same schema.
+    #[serde(default)]
+    pub edits: Option<Vec<json_patch::PatchOperation>>,
+}
+
+/// A `layout/set_props` body on `scope`'s token.
+fn props_setting(desk: DeskId, body: &[u8], scope: Scope) -> Result<AppVerb, Reply> {
+    let PropsSetting { pane, props, edits } = answers::ask(body)?;
+    let write = match (props, edits) {
+        (Some(props), None) => PropsWrite::Whole(props.unwrap_or_default()),
+        (None, Some(edits)) => PropsWrite::Edits(edits),
+        _ => return Err(bad_ask("exactly one of props and edits")),
+    };
+    Ok(AppVerb::SetProps {
+        desk,
+        pane,
+        write,
+        scope,
+    })
 }
 
 /// What `layout/keep` answers: the layout, and each lease layer it dropped.
@@ -12668,6 +12710,47 @@ pub(crate) mod tests;
 mod typescript;
 #[cfg(test)]
 mod view_tests;
+
+#[cfg(test)]
+mod request_id_tests {
+    use super::*;
+
+    /// A playbook's run, saved or its own recipe, is handed the request that asked it, which the view it opens is part of.
+    #[test]
+    fn request_id_reaches_a_playbooks_run() {
+        let by = Asked {
+            session: "c1".into(),
+            request: Uuid::from_u128(1),
+        };
+        let desk = Uuid::from_u128(2);
+        let mut heard = Vec::new();
+        for (node, body) in [
+            (format!("desk/{desk}/playbooks/mine"), json!({})),
+            (
+                format!("desk/{desk}/playbooks"),
+                json!({ "recipe": { "steps": [] } }),
+            ),
+        ] {
+            let body = body.to_string().into_bytes();
+            let root = tests::app_root(None);
+            app_verb(
+                &node,
+                "run",
+                &body,
+                Scope::Agent,
+                Some(&by),
+                &root,
+                &mut |verb| {
+                    if let AppVerb::PlaybookRun { asked, .. } = verb {
+                        heard.push(asked);
+                    }
+                    Err(Reply::refusal(Code::Internal, "the double runs none"))
+                },
+            );
+        }
+        assert_eq!(heard, [Some(by.clone()), Some(by)]);
+    }
+}
 
 #[cfg(test)]
 mod flow_open_tests {

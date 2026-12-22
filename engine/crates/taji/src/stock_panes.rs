@@ -3,7 +3,9 @@
 //! the kernel plugin `taji` (`sessions.toml`) whose window half is compiled
 //! in (`plugins/stock/ui`), and the core kind `calendar`'s props. A pane
 //! holds its props whole: [`check`] is the
-//! one validator `add_pane`, `set_props` and boot share, the schema
+//! one validator `add_pane`, `set_props` and boot share, a [`PropsWrite`] is
+//! what `set_props` writes, [`unseen`] where it would write over a value the
+//! agent never knew, the schema
 //! `GET /read/plugins` lists is [`schema`]'s, the title the kernel words
 //! for a pane (View8) is [`title`]'s, what a docked one keeps current
 //! is [`kept`]'s, what a desk keeps current is [`named`]'s, and the product
@@ -14,9 +16,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use json_patch::jsonptr::{Pointer, PointerBuf};
+use json_patch::{PatchErrorKind, PatchOperation, TestOperation};
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use taji_brokerage::Subject;
 use taji_pane_layout::{ColumnRef, Desk, KindPane, PaneKindRecord, PaneLayout};
 use taji_plugin::Manifest;
@@ -1329,6 +1333,169 @@ pub fn check(kind: &str, props: &Value) -> Result<(), Refused> {
     }
 }
 
+/// What `layout/set_props` writes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PropsWrite {
+    /// The props, whole.
+    Whole(Value),
+    /// Edits of the props held (RFC 6902), every one or none.
+    Edits(Vec<PatchOperation>),
+}
+
+/// Why a [`PropsWrite`] was not made.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unwritten {
+    /// A `test` failed at this path (`changed`).
+    Changed(PointerBuf),
+    /// As [`check`] refuses, a path that is not there included.
+    Refused(Refused),
+}
+
+impl PropsWrite {
+    /// The places of `held` it stands on: the whole, or each path its edits
+    /// name but a `test`'s, which says for itself what it stands on. An insert
+    /// or a remove in a list moves the items after it, so it stands on the list.
+    #[must_use]
+    pub fn places(&self, held: &Value) -> Vec<PointerBuf> {
+        let Self::Edits(edits) = self else {
+            return vec![PointerBuf::root()];
+        };
+        let seat = |path: &Pointer| match path.parent() {
+            Some(list) if held.pointer(list.as_str()).is_some_and(Value::is_array) => list.to_buf(),
+            _ => path.to_buf(),
+        };
+        (edits.iter())
+            .flat_map(|edit| match edit {
+                PatchOperation::Add(op) => vec![seat(&op.path)],
+                PatchOperation::Remove(op) => vec![seat(&op.path)],
+                PatchOperation::Replace(op) => vec![op.path.clone()],
+                PatchOperation::Move(op) => vec![seat(&op.from), seat(&op.path)],
+                PatchOperation::Copy(op) => vec![op.from.clone(), seat(&op.path)],
+                PatchOperation::Test(_) => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// The props it makes of `held`, held to `kind`'s schema.
+    ///
+    /// # Errors
+    /// [`Unwritten`]; nothing is made.
+    pub fn over(self, kind: &str, held: &Value) -> Result<Value, Unwritten> {
+        if schema(kind).is_none() {
+            return Err(Unwritten::Refused(Refused::NoProps));
+        }
+        let props = match self {
+            Self::Whole(props) => props,
+            Self::Edits(edits) => {
+                let mut props = held.clone();
+                // Unsafe only in leaving the copy as the failed edit met it, which is what its refusal names.
+                json_patch::patch_unsafe(&mut props, &edits).map_err(|failed| {
+                    let path = match (&failed.kind, &edits[failed.operation]) {
+                        (PatchErrorKind::InvalidFromPointer, PatchOperation::Move(op)) => &op.from,
+                        (PatchErrorKind::InvalidFromPointer, PatchOperation::Copy(op)) => &op.from,
+                        _ => &failed.path,
+                    };
+                    let why = match &failed.kind {
+                        PatchErrorKind::TestFailed => return Unwritten::Changed(path.clone()),
+                        PatchErrorKind::InvalidPointer | PatchErrorKind::InvalidFromPointer => {
+                            missing(&props, path)
+                        }
+                        kind => format!("{path}: {kind}"),
+                    };
+                    Unwritten::Refused(Refused::Bad(why))
+                })?;
+                props
+            }
+        };
+        check(kind, &props).map_err(Unwritten::Refused)?;
+        Ok(props)
+    }
+}
+
+/// The first part of `path` that `props` lacks, and the names beside it.
+fn missing(props: &Value, path: &Pointer) -> String {
+    let mut at = PointerBuf::root();
+    let mut here = props;
+    for token in path.tokens() {
+        let within = if at.is_root() {
+            "the props".to_owned()
+        } else {
+            at.to_string()
+        };
+        at.push_back(&token);
+        if let Some(next) = props.pointer(at.as_str()) {
+            here = next;
+            continue;
+        }
+        let name = token.decoded();
+        return match here {
+            Value::Object(members) if members.is_empty() => format!("no {name} in {within}: empty"),
+            Value::Object(members) => {
+                let names: Vec<&str> = members.keys().map(String::as_str).collect();
+                format!("no {name} in {within}: it has {}", names.join(", "))
+            }
+            Value::Array(items) => format!(
+                "no {name} in {within}: a list of {}, counted from 0",
+                items.len()
+            ),
+            _ => format!("no {name} in {within}: it is one value"),
+        };
+    }
+    "the props are replaced, not removed".to_owned()
+}
+
+/// Each of `places` where `held` is not what `known`, the props as the agent
+/// last knew them, has there, with what `held` has: `known` is told it, so a
+/// second ask finds none.
+pub fn unseen(known: &mut Value, held: &Value, places: &[PointerBuf]) -> Map<String, Value> {
+    let mut now = Map::new();
+    for place in places {
+        let level = match (known.pointer(place.as_str()), held.pointer(place.as_str())) {
+            (Some(known), Some(held)) => same(known, held),
+            (None, None) => true,
+            _ => false,
+        };
+        if !level {
+            now.extend([tell(known, held, place)]);
+        }
+    }
+    now
+}
+
+/// Equal as a `test` judges it: the window posts back `60` where `60.0` was written.
+fn same(one: &Value, other: &Value) -> bool {
+    let test = PatchOperation::Test(TestOperation {
+        path: PointerBuf::root(),
+        value: one.clone(),
+    });
+    json_patch::patch(&mut other.clone(), &[test]).is_ok()
+}
+
+/// `known` given what `held` has at `place`, and that place and value, `null`
+/// for none; where `known` lacks what `place` is in, at the nearest place
+/// above it that both have.
+pub fn tell(known: &mut Value, held: &Value, place: &Pointer) -> (String, Value) {
+    let mut at = place.to_buf();
+    loop {
+        let now = held.pointer(at.as_str());
+        if let (Some(was), Some(now)) = (known.pointer_mut(at.as_str()), now) {
+            *was = now.clone();
+            return (at.to_string(), now.clone());
+        }
+        if let Some((parent, name)) = at.split_back()
+            && let Some(Value::Object(was)) = known.pointer_mut(parent.as_str())
+            && held.pointer(parent.as_str()).is_some_and(Value::is_object)
+        {
+            match now {
+                Some(now) => was.insert(name.decoded().into_owned(), now.clone()),
+                None => was.remove(&*name.decoded()),
+            };
+            return (at.to_string(), now.cloned().unwrap_or_default());
+        }
+        at.pop_back();
+    }
+}
+
 /// A stored pane's props as boot loads them: as stored when `kind` takes
 /// them, else `null`, a pane not yet configured, with a warning.
 #[must_use]
@@ -1629,6 +1796,78 @@ mod tests {
             .chain(["options/payoff", "options/surface", "`expiries`"].map(str::to_owned))
         {
             assert!(guide.contains(&name), "{name} is not in {path}");
+        }
+        let edit = guide.split("```").nth(3).unwrap().trim();
+        let edit = quoted(edit.strip_prefix("call ").unwrap());
+        let made = edits(edit["body"]["edits"].clone())
+            .over(VIEW, &body["props"])
+            .expect("an edit of the view shown above it");
+        assert_ne!(made, body["props"], "{edit}");
+    }
+
+    fn edits(edits: Value) -> PropsWrite {
+        PropsWrite::Edits(serde_json::from_value(edits).expect("a JSON Patch"))
+    }
+
+    /// The first part missing is the one named, as the edits before it left the props.
+    #[test]
+    fn set_props_names_the_first_part_of_a_path_that_is_not_there() {
+        let held = view(json!({"type": "stack", "children": []}));
+        for (edit, words) in [
+            (
+                json!({"op": "replace", "path": "/roots/dir/x", "value": 1}),
+                "no roots in the props: it has params, root",
+            ),
+            (
+                json!({"op": "add", "path": "/root/children/2", "value": 1}),
+                "no 2 in /root/children: a list of 0, counted from 0",
+            ),
+            (
+                json!({"op": "remove", "path": "/root/type/x"}),
+                "no x in /root/type: it is one value",
+            ),
+            (
+                json!({"op": "remove", "path": "/params/a~1b"}),
+                "no a/b in /params: it has free, on, pick",
+            ),
+            (
+                json!({"op": "copy", "from": "/params/n", "path": "/params/m"}),
+                "no n in /params: it has free, on, pick",
+            ),
+        ] {
+            let first = json!({"op": "remove", "path": "/params/n"});
+            assert_eq!(
+                edits(json!([first, edit])).over(VIEW, &held),
+                Err(Unwritten::Refused(Refused::Bad(words.into()))),
+                "{edit}"
+            );
+        }
+        let whole = PropsWrite::Whole(json!({}));
+        assert_eq!(
+            whole.over("chart", &Value::Null),
+            Err(Unwritten::Refused(Refused::NoProps))
+        );
+    }
+
+    /// Told once, whatever became of the place: gone, new, or in a part the
+    /// agent never saw, which it is told whole.
+    #[test]
+    fn set_props_tells_each_place_once() {
+        let held = json!({"a": 60, "new": {"x": {"y": 1}}, "list": [1, 2]});
+        let known = json!({"a": 60.0, "gone": 1, "list": [1]});
+        for (path, now) in [
+            ("/a", json!({})),
+            ("/none", json!({})),
+            ("/gone", json!({"/gone": null})),
+            ("/list", json!({"/list": [1, 2]})),
+            ("/list/1", json!({"/list": [1, 2]})),
+            ("/new/x/y", json!({"/new": {"x": {"y": 1}}})),
+            ("", json!({"": held})),
+        ] {
+            let places = [PointerBuf::parse(path).expect("a path")];
+            let mut known = known.clone();
+            assert_eq!(Value::Object(unseen(&mut known, &held, &places)), now);
+            assert!(unseen(&mut known, &held, &places).is_empty(), "{path}");
         }
     }
 

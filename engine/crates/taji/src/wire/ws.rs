@@ -181,6 +181,7 @@ fn asked(path: String, token: Option<String>, scope: Scope) -> Request {
         chat: None,
         client: None,
         by: None,
+        asked: None,
         pane: None,
     }
 }
