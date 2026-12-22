@@ -5744,6 +5744,49 @@
       "summary": "`Adoption`: the operator moves the book to the venue's quantity and average entry price, as the last refresh pass read them, for one confirmed break and resolv…"
     },
     {
+      "doc": "`Resuming`: the user resumes halted trading, by hand alone (any verb, below), as `approvals/<id>/approve`. `reason` is the `halt_reason` they were shown on an `account` node, the reasons joined by `; ` where more than one halt stops their orders. It lifts those halts, the one on every order and the one on their own, on every account and in `halt/HALTED`; a strategy's own halt and hold stand. 200 `Changed` `{node: trading}`, and `changed trading/<acct>/account` for every bound row; else nothing is lifted: 409 `not_halted`; 409 `moved`, `reason` naming the one in force; 409 `still_halted`, `reason` naming why, where the journal did not take a write on every account's file and answer a read, or a task that trading needs stopped, which only a restart of Taji starts again; 409 `not_bound` while no account is connected",
+      "effect": "write",
+      "method": "POST",
+      "refusals": [
+        {
+          "code": "not_halted",
+          "status": 409
+        },
+        {
+          "code": "moved",
+          "status": 409
+        },
+        {
+          "code": "still_halted",
+          "status": 409
+        },
+        {
+          "code": "not_bound",
+          "status": 409
+        }
+      ],
+      "route": "/verb/trading/resume",
+      "schema": {
+        "additionalProperties": false,
+        "description": "Halted trading resumed.",
+        "properties": {
+          "reason": {
+            "description": "The account node's `halt_reason` the user was shown; another in force is 409 `moved`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "scopes": [
+        "local",
+        "page"
+      ],
+      "summary": "`Resuming`: the user resumes halted trading, by hand alone (any verb, below), as `approvals/<id>/approve`."
+    },
+    {
       "doc": "200 `AwaitingOrders` `{rows}`: each pending approval on `<acct>` whose act places one instrument (an order door's `place`, `account/market`, `draft/place`; a spread, an exit pair with no entry and an entry `OrderType` does not word are not listed), oldest first, `{rows: []}` for none and for an account no approval names; each an `AwaitingOrder` `{approval, symbol, side, qty, order_type, price, stops, takes, draft_rev}`: `symbol` its item as `orders` rows spell it (`equity:AAPL`), `side` `buy` or `sell`, `price` the limit, else the stop, `null` for a market order, `stops` and `takes` each exit's, `draft_rev` the staged draft a `draft/place` names, else `null`. Answered by the wire, as `GET /read/approvals` is, to every token that reads `orders`; each change of an approval naming `<acct>` frames `changed trading/<acct>/awaiting`",
       "effect": "read",
       "method": "GET",

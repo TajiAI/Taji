@@ -40,6 +40,11 @@ pub const EXCLUDED: &[(&str, Why)] = &[
         "/read/trading/taji_sim/awaiting",
         Why::Elsewhere("taji --lib wire::tests::a_parked_place_reads_its_stakes_and_awaits"),
     ),
+    // By hand alone, and no headless kernel holds the window key.
+    (
+        "trading/resume",
+        Why::Elsewhere("taji --lib wire::tests::a_person_resumes_halted_trading_by_hand"),
+    ),
     ("/ws/agent", Why::Agent),
     (
         "/ws/voice",

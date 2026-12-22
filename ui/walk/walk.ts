@@ -1175,6 +1175,7 @@ const ACCOUNT = {
   arm: "paper",
   positions: POSITIONS,
   halt: false,
+  halt_reason: null,
   open_risk: "450.00",
   money: { cash: "62118.40", equity: "101482.35", buying_power: "187930.12", regt_buying_power: "187930.12", asof_utc: NOW },
   day: { since_utc: NOW - 21_600, fills: 4, realized: "120.00", unrealized: "376.00", pnl: "496.00", pct: "0.49" },

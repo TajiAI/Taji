@@ -12,6 +12,7 @@ export const PLACE_BUDGET_MS = 15_000;
 export const ORDER_UNKNOWN = "Order status unknown. Check Positions.";
 export const APPROVAL_UNKNOWN = "Approval status unknown. Check Positions.";
 export const DECLINE_UNKNOWN = "Decline status unknown.";
+export const RESUME_UNKNOWN = "Taji did not answer. Check whether trading is still halted.";
 
 /**
  * `path` posted under `answerMs` (excluding any step-up wait). An unknown outcome (`NO_ANSWER`, a rejected fetch, or
@@ -45,6 +46,10 @@ export function orderPost(account: string, path: string, body: unknown, answerMs
 /** A parked act approved or declined; an unknown outcome re-reads the approvals and every account's orders and positions. */
 export const approvalPost = (id: string, act: "approve" | "decline", answerMs = PLACE_BUDGET_MS): Promise<Answer> =>
   postWithin(`approvals/${id}/${act}`, {}, answerMs, act === "approve" ? APPROVAL_UNKNOWN : DECLINE_UNKNOWN, (read) => read === "approvals" || /^trading\/[^/]+\/(account$|orders)/.test(read));
+
+/** Halted trading resumed, `reason` the one the user read; an unknown outcome re-reads every account. */
+export const resumeTrading = (reason: string, answerMs = PLACE_BUDGET_MS): Promise<Answer> =>
+  postWithin("trading/resume", { reason }, answerMs, RESUME_UNKNOWN, (read) => /^trading\/[^/]+\/account$/.test(read));
 
 /** `account` names an order act's account: its post goes under the order budget. */
 export type Post = { path: string; body: unknown; patches?: Patch[]; account?: string };

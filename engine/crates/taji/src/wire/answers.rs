@@ -460,6 +460,7 @@ pub const TYPED: &[Typed] = &[
     typed::<super::Cancellations>("POST /verb/trading/<acct>/orders/cancel_all", 200),
     typed::<super::approvals::Awaiting>("POST /verb/trading/<acct>/orders/cancel_all", 202),
     parks::<super::OrderRouted>("POST /verb/trading/orders/<class>/place"),
+    changed("POST /verb/trading/resume", 200),
     typed::<super::IntentSent>("POST /verb/trading/orders/<class>/place", 200),
     typed::<super::Previewed>("POST /verb/trading/orders/<class>/preview", 200),
     typed::<super::RouteAnswer>("POST /verb/trading/orders/<class>/route", 200),
@@ -733,6 +734,7 @@ pub const ASKS: &[Ask] = &[
     asks::<super::OrderPlacing>("POST /verb/trading/orders/<class>/place"),
     asks::<super::OrderPlacing>("POST /verb/trading/orders/<class>/preview"),
     asks::<super::OrderPlacing>("POST /verb/trading/orders/<class>/route"),
+    asks::<super::Resuming>("POST /verb/trading/resume"),
 ];
 
 /// The core `POST`s with no [`ASKS`] row, sorted: it only shrinks.

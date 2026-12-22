@@ -15,6 +15,7 @@ pub enum Word {
     NoBasis,
     NotAdoptable,
     NotConfirmed,
+    NotHalted,
     NotLive,
     NotOpen,
     NotSighted,
@@ -23,6 +24,7 @@ pub enum Word {
     ReasonRequired,
     Rev,
     StaleDraft,
+    StillHalted,
     ThroughMarket,
     Write,
 }
@@ -44,6 +46,7 @@ impl Word {
             Word::NoBasis => "no_basis",
             Word::NotAdoptable => "not_adoptable",
             Word::NotConfirmed => "not_confirmed",
+            Word::NotHalted => "not_halted",
             Word::NotLive => "not_live",
             Word::NotOpen => "not_open",
             Word::NotSighted => "not_sighted",
@@ -52,6 +55,7 @@ impl Word {
             Word::ReasonRequired => "reason_required",
             Word::Rev => "rev",
             Word::StaleDraft => "stale_draft",
+            Word::StillHalted => "still_halted",
             Word::ThroughMarket => "through_market",
             Word::Write => "write",
         }

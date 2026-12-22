@@ -167,6 +167,7 @@ function tradestation(rows: Row[], book: { money: Record<string, unknown>; clock
       arm: "paper",
       positions: [],
       halt: false,
+      halt_reason: null,
       day: { since_utc: SINCE, fills: fills.length, venue_fills: fills.length, unpriced: 0, realized: realized.toFixed(2), unrealized: "0", fees: fees.toFixed(2), fee_rows: [], pnl: pnl.toFixed(2), pct: ((pnl * 100) / (equity - pnl)).toFixed(2) },
       open_risk: "0",
       money: { ...book.money, cash: equity.toFixed(2), equity: equity.toFixed(2), buying_power: (equity * 2).toFixed(2), regt_buying_power: (equity * 2).toFixed(2), options_buying_power: equity.toFixed(2), non_marginable_buying_power: equity.toFixed(2), maintenance_margin: "0", asof_utc: AT },

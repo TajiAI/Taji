@@ -40,6 +40,7 @@ import { MenuPop } from "@taji/kit/ui/Pop";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import { Dropdown } from "@taji/kit/ui/Select";
 import type { LayoutNode } from "@taji/kit/shell/layout";
+import ResumeTrading from "./ResumeTrading";
 import { shownKind } from "../shell/layout";
 import { showTab } from "../shell/tab";
 import "./trade.css";
@@ -209,12 +210,18 @@ function linePath(line: number[]): string {
   return line.map((v, i) => `${i ? "L" : "M"}${((i / Math.max(line.length - 1, 1)) * 100).toFixed(2)} ${(36 - ((v - lo) / (hi - lo || 1)) * 32).toFixed(2)}`).join("");
 }
 
-/** Why nothing sends while `account`'s trading is halted. */
-const Halted = ({ account }: { account: string }) => (
-  <Said as="div" className="tk-note" data-eid="tk.halted" data-tone="bad">
-    {useHalted(account)}
-  </Said>
-);
+/** Why nothing sends while `account`'s trading is halted, and the act that resumes it. */
+function Halted({ account }: { account: string }) {
+  const halted = useHalted(account);
+  return (
+    <>
+      <Said as="div" className="tk-note" data-eid="tk.halted" data-tone="bad">
+        {halted?.line}
+      </Said>
+      {halted && <ResumeTrading halt={halted} eid="tk.halted" className="tk-resume" />}
+    </>
+  );
+}
 
 /** A pane's ticket with no draft, on its chart's symbol: the last, Buy and Sell at market (each stages a draft, never
  *  places), buying power, and today's P&L, its line today's closed trades (`analytics` from the day's start) to the P&L now. */

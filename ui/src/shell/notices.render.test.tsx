@@ -40,6 +40,8 @@ let baselineRows: unknown[] = [];
 let remote: unknown = null;
 let plugins: unknown = null;
 let exits: unknown = null;
+/** Each bound account's `halt_reason`, by id. */
+let halts: Record<string, string | null> = {};
 let posts: string[] = [];
 let root: ReturnType<typeof createRoot> | null = null;
 beforeEach(() => {
@@ -48,6 +50,7 @@ beforeEach(() => {
   baselineRows = [];
   plugins = null;
   exits = null;
+  halts = {};
   queryClient.clear();
   document.body.innerHTML = "";
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -58,6 +61,9 @@ beforeEach(() => {
     if (path === "/read/remote") return Response.json(remote);
     if (path === "/read/plugins") return Response.json(plugins);
     if (path === "/read/trading/exits") return Response.json(exits);
+    if (path === "/read/link") return Response.json({ accounts: Object.keys(halts).map((id) => ({ id, alias: id, brokerage: "schwab", bound: true })) });
+    const account = /^\/read\/trading\/([^/]+)\/account$/.exec(path)?.[1];
+    if (account) return Response.json({ halt: halts[account] !== null, halt_reason: halts[account] });
     if (path.startsWith("/read/")) return Response.json(null);
     posts.push(path);
     return Response.json({ node: "desk/d1/chart", act: "add annotation" });
@@ -202,6 +208,23 @@ test("trading halted is a notice of the reason, announced urgently", async () =>
   expect(more).toHaveLength(0);
   expect([".nt-head", ".nt-cap", ".nt-words"].map((part) => halt!.querySelector(part)!.textContent)).toEqual(["Trading halted", "sim", words]);
   expect(halt!.getAttribute("role")).toBe("alertdialog");
+});
+
+test("a halt that stood before the page is one notice of its reason, whatever the accounts; one begun after is its event's alone", async () => {
+  halts = { a: "the disk is full", b: "the disk is full" };
+  const [halt, ...more] = await toasted([]);
+  expect(more).toHaveLength(0);
+  expect([".nt-head", ".nt-words"].map((part) => halt!.querySelector(part)!.textContent)).toEqual(["Trading halted", "the disk is full"]);
+
+  await act(async () => root!.unmount());
+  queryClient.clear();
+  rows = baselineRows = [];
+  halts = { a: null };
+  expect(await toasted([])).toHaveLength(0);
+  halts = { a: "the disk is full" };
+  await act(async () => heard("changed", { type: "changed", paths: [{ path: "trading/a/account" }] }));
+  await settle();
+  expect(document.querySelectorAll(".toast")).toHaveLength(0);
 });
 
 test("a lagged frame rereads the events past the cursor", async () => {

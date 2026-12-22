@@ -57,6 +57,8 @@ pub trait HaltReads: Send + Sync {
     fn blocking(&self, scope: &HaltScope) -> Option<(HaltScope, HaltTaxonomy)>;
     /// The halt latched on EXACTLY `scope`, with no `Global` fallback.
     fn halt_of(&self, scope: &HaltScope) -> Option<HaltRecord>;
+    /// Why admission would refuse `scope`: every halt's reason, `None` while none is on.
+    fn halt_reason(&self, scope: &HaltScope) -> Option<String>;
 }
 
 /// Halt state for one scope, with the global latch kept apart.
@@ -1439,10 +1441,9 @@ impl ReadModel {
         }
     }
 
-    /// The reason recorded for the halt admission would refuse `scope` on; `None` while none is on.
+    /// [`HaltReads::halt_reason`].
     pub(crate) fn halt_reason(&self, scope: &HaltScope) -> Option<String> {
-        let (on, _) = self.halt.blocking(scope)?;
-        Some(self.halt.halt_of(&on)?.reason)
+        self.halt.halt_reason(scope)
     }
 
     /// The breaks a reconcile halt on `source` stands on, or `None` while none
@@ -2594,6 +2595,10 @@ mod tests {
         }
 
         fn halt_of(&self, _scope: &HaltScope) -> Option<HaltRecord> {
+            None
+        }
+
+        fn halt_reason(&self, _scope: &HaltScope) -> Option<String> {
             None
         }
     }

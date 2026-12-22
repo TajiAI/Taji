@@ -136,6 +136,7 @@
 
 .tk-note{font-size:var(--fs-ui);line-height:var(--lh-body);color:var(--delayed)}
 .tk-note[data-tone="bad"]{color:var(--down)}
+.tk-resume{align-self:start}
 /* the place button: the side's colour, the side's word over the order line */
 .tk-place{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--sp-2);flex:none;height:56px;
   border-radius:var(--r-place);background:var(--accent);color:var(--on-accent)}
@@ -186,6 +187,7 @@
 .ksheet .tk-foot .tk-commit{flex-direction:column;gap:1px}
 .ksheet .tk-commit small{font-size:var(--fs-page-line);font-weight:500;opacity:.8}
 .ksheet :is(.tk-tab,.tk-sec-h,.tk-swap,.tk-dd,.tk-checkrow){min-width:44px;min-height:44px}
+.ksheet .tk-resume[data-size] .glass-ui-button__label{height:44px}
 .ksheet .tk-tabs{gap:var(--sp-8)}
 .ksheet .tk-box{height:48px}
 .ksheet .tk-box input{align-self:stretch}
