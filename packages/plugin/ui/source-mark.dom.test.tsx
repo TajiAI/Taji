@@ -22,6 +22,7 @@ const COVERAGE = {
     row("far", { linked: false }),
     row("formless", { linked: false }),
     row("elsewhere", { class: "equity" }),
+    row("exchange", { class: "future_option" }),
     row("other", { reads: { history: ["news"], live: [], realtime: [], more: [] } }),
   ],
   economic: { provider: "one", linked: true },
@@ -71,7 +72,7 @@ afterEach(() => {
 const $ = (eid: string) => document.querySelector<HTMLElement>(`[data-eid="${eid}"]`);
 const rows = () => [...document.querySelectorAll('[data-eid="x.list"] :is([role="menuitemradio"],[role="menuitem"])')];
 const pane = (provider: string | null) => ({ deskId: "d", paneId: 4, product: "chains", provider });
-const mark = <SourceMark eid="x" product="chains" item="option:SPY" by={["one"]} />;
+const mark = <SourceMark eid="x" product="chains" item="equity:SPY" by={["one"]} />;
 const inPane = (provider: string | null, body: ReactNode = mark) => <PaneSource value={pane(provider)}>{body}</PaneSource>;
 
 async function open(body: ReactNode) {
@@ -99,6 +100,13 @@ test("at rest the mark is its words and asks for nothing; pressed it lists Auto 
     "Far DataLink",
     "Formless DataLink",
   ]);
+});
+
+test("a future's chain lists who serves options on futures", async () => {
+  await mountIn(<QueryClientProvider client={queryClient}>{inPane(null, <SourceMark eid="x" product="chains" item="future:ESZ26" by={["exchange"]} />)}</QueryClientProvider>);
+  await press($("x")!);
+  await until(() => $("x.pick.exchange") !== null);
+  expect(rows().map((one) => one.getAttribute("data-eid"))).toEqual(["x.auto", "x.pick.exchange"]);
 });
 
 test("Link opens the provider's own form, or Connections where it has none", async () => {
@@ -130,7 +138,7 @@ test("in its pane a pick pins the pane, painted before the kernel answers and ta
 });
 
 test("a pinned mark names its pin though nothing was served, shows the pin, and Auto unpins", async () => {
-  await open(inPane("two", <SourceMark eid="x" product="chains" item="option:SPY" by={[]} />));
+  await open(inPane("two", <SourceMark eid="x" product="chains" item="equity:SPY" by={[]} />));
   expect($("x")!.textContent).toBe("Two Data");
   expect([$("x")!.getAttribute("aria-label"), $("x")!.querySelector("svg.source-pin") !== null]).toEqual(["Two Data, source, pinned", true]);
   expect(rows().filter((one) => one.getAttribute("aria-checked") === "true").map((one) => one.textContent)).toEqual(["Two Data"]);

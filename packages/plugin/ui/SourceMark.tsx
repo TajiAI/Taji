@@ -52,14 +52,18 @@ function whyNot(row: Schemas["SourceCoverage"], product: string, link: LinkNode 
   return (row.grant?.products[product] ?? row.grant?.access) === "refused" ? "Not on your plan" : null;
 }
 
+/** The class a chain's coverage row is of, by its underlying's. */
+const CHAINED: Record<string, string> = { equity: "option", index: "option", future: "future_option" };
+
 type Server = { id: string; linked: boolean; why: string | null };
 
-/** Each provider that serves `product` on `cls` (on any class, with none), in the coverage's order; `why` a linked one cannot now. */
+/** Each provider that serves `product` of a `cls` item (of any, with none), in the coverage's order; `why` a linked one cannot now. */
 function servers(coverage: Schemas["Coverage"], link: LinkNode | undefined, product: string, cls: string | null): Server[] {
   const { economic } = coverage;
   if (product === UNRANKED) return economic ? [{ id: economic.provider, linked: economic.linked, why: null }] : [];
   const off = turnedOff(link);
-  const rows = coverage.data.filter((row) => (cls === null || row.class === cls) && [row.reads.history, row.reads.live, row.reads.realtime].some((words) => words.includes(product)));
+  const of = cls && product === "chains" ? (CHAINED[cls] ?? cls) : cls;
+  const rows = coverage.data.filter((row) => (of === null || row.class === of) && [row.reads.history, row.reads.live, row.reads.realtime].some((words) => words.includes(product)));
   return [...Map.groupBy(rows, (row) => row.provider)].map(([id, on]) => {
     const whys = on.map((row) => whyNot(row, product, link));
     return { id, linked: off.has(id) || on.some((row) => row.linked), why: whys.includes(null) ? null : whys[0]! };
