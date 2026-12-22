@@ -33,7 +33,10 @@ class FakeDocument extends EventTarget {
 }
 const fakeDocument = new FakeDocument();
 const fakeWindow = new EventTarget();
-Object.assign(globalThis, { WebSocket: Fake, location: { host: "127.0.0.1:7891" }, document: fakeDocument, window: fakeWindow });
+const WINDOW = { host: "127.0.0.1:7891", protocol: "http:" };
+Object.assign(globalThis, { WebSocket: Fake, location: WINDOW, document: fakeDocument, window: fakeWindow });
+/** The page as a phone's until the test ends. */
+const onPhone = () => void Object.assign(globalThis, { location: { host: "taji.example.net", protocol: "https:" } });
 const { decode, openSocket } = await import("./socket");
 const { holdToken } = await import("./wire");
 
@@ -60,6 +63,7 @@ afterEach(() => {
   jitter = null;
   mode = "open";
   fakeDocument.visibilityState = "visible";
+  Object.assign(globalThis, { location: WINDOW });
   for (const close of closers.splice(0)) close();
   opened.length = 0;
 });
@@ -219,8 +223,7 @@ test("a reopen's auth on /ws/live carries the last seq heard as since; /ws/marke
   await retried();
   expect(opened[4]!.sent).toEqual([{ type: "auth", token: "", since: 1010 }]);
   expect(live.log).toEqual(["opened false", "changed 1004", "down", "opened true", "down"]);
-  // The second /ws/live close drops the reopened /ws/market with it.
-  expect(market.log).toEqual(["opened false", "rows 1", "down", "down"]);
+  expect(market.log).toEqual(["opened false", "rows 1", "down"]);
 });
 
 test("4401 of a token a step-up has since replaced reopens under the held one and is not terminal", async () => {
@@ -342,7 +345,8 @@ test("/ws/live found dead reopens a /ws/market socket too", async () => {
   expect(opened.filter((ws) => ws.url.endsWith("/ws/market")).length).toBe(3);
 });
 
-test("/ws/live closed by the network reopens a /ws/market socket too", async () => {
+test("on a phone /ws/live closed by the network reopens a /ws/market socket too", async () => {
+  onPhone();
   jest.useFakeTimers();
   const live = heard("/ws/live");
   const market = heard("/ws/market");
@@ -417,7 +421,8 @@ test("an online during a capped wait opens at once", async () => {
   expect(opened.length).toBe(before + 1);
 });
 
-test("offline drops every socket at once and none retries until online", async () => {
+test("on a phone offline drops every socket at once and none retries until online", async () => {
+  onPhone();
   jest.useFakeTimers();
   const live = heard("/ws/live");
   const market = heard("/ws/market");
@@ -437,7 +442,8 @@ test("offline drops every socket at once and none retries until online", async (
   expect(live.log).toEqual(["opened false", "down", "opened true"]);
 });
 
-test("a socket waiting out its retry when offline comes waits for online instead", async () => {
+test("on a phone a socket waiting out its retry when offline comes waits for online instead", async () => {
+  onPhone();
   jest.useFakeTimers();
   const { log } = heard();
   await Promise.resolve();
@@ -497,5 +503,74 @@ test("a /ws/live that never opens is dropped after 25 s and replaced", async () 
   jest.advanceTimersByTime(999);
   expect(opened.length).toBe(1);
   jest.advanceTimersByTime(1);
+  expect(opened.length).toBe(2);
+});
+
+test("in the window a network loss closes nothing, and a socket the kernel hung up on reopens while still offline", async () => {
+  jest.useFakeTimers();
+  const live = heard("/ws/live");
+  const market = heard("/ws/market");
+  await Promise.resolve();
+  opened[0]!.frame({ type: "hello", seq: 1 });
+  opened[1]!.frame({ type: "hello", seq: 0 });
+  fakeWindow.dispatchEvent(new Event("offline"));
+  expect([live.log, market.log]).toEqual([["opened false"], ["opened false"]]);
+  opened[1]!.close(1006);
+  await retried();
+  expect(opened.map((ws) => ws.url.split("/").at(-1))).toEqual(["live", "market", "market"]);
+});
+
+test("in the window a closed /ws/live leaves a good /ws/market alone", async () => {
+  jest.useFakeTimers();
+  heard("/ws/live");
+  const market = heard("/ws/market");
+  await Promise.resolve();
+  opened[0]!.frame({ type: "hello", seq: 1 });
+  opened[1]!.frame({ type: "hello", seq: 0 });
+  opened[0]!.close(1006);
+  await retried();
+  expect(market.log).toEqual(["opened false"]);
+  expect(opened.map((ws) => ws.url.split("/").at(-1))).toEqual(["live", "market", "live"]);
+});
+
+/** Ten minutes of sleep: the clock moves and no timer runs. */
+const sleep = () => jest.setSystemTime(Date.now() + 600_000);
+
+test("a wake from sleep keeps good sockets: the late check starts the count over, a beat 8 s later is in time, silence after it is not", async () => {
+  jest.useFakeTimers();
+  const live = heard("/ws/live");
+  const market = heard("/ws/market");
+  await Promise.resolve();
+  opened[0]!.frame({ type: "hello", seq: 1 });
+  opened[1]!.frame({ type: "hello", seq: 0 });
+  jest.advanceTimersByTime(5_000);
+  sleep();
+  jest.advanceTimersByTime(8_000);
+  opened[0]!.frame({ type: "beat" });
+  jest.advanceTimersByTime(20_000);
+  expect([live.log, market.log]).toEqual([["opened false"], ["opened false"]]);
+  jest.advanceTimersByTime(10_000);
+  expect(live.log).toEqual(["opened false", "down"]);
+});
+
+test("the page shown on a wake before any check ran drops nothing", async () => {
+  jest.useFakeTimers();
+  const { log } = heard();
+  await Promise.resolve();
+  opened[0]!.frame({ type: "hello", seq: 1 });
+  sleep();
+  fakeDocument.dispatchEvent(new Event("visibilitychange"));
+  expect(log).toEqual(["opened false"]);
+  expect(opened.length).toBe(1);
+});
+
+test("on a phone a wake from sleep reopens at once: its radio's socket is likely dead", async () => {
+  onPhone();
+  jest.useFakeTimers();
+  heard();
+  await Promise.resolve();
+  opened[0]!.frame({ type: "hello", seq: 1 });
+  sleep();
+  fakeDocument.dispatchEvent(new Event("visibilitychange"));
   expect(opened.length).toBe(2);
 });
