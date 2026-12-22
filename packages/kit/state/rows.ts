@@ -6,8 +6,10 @@ export type ArrowRow = Record<string, unknown>;
 /** A read's rows and, off its metadata, its `provider`, `lapsed` (why a live read's feed ended), `lost` (frames
  *  dropped), `providers` (economic's answering providers) and `summary` (each symbol's figures that are not rows,
  *  `""` a symbol-less part's); null and 0 where unnamed. A plugin's own product also names the plugin that computed it
- *  (`computed_by`) and, for an estimate, the `model` that says how; each row's `knowable_utc` is a column of `rows`. */
-export type RowsBody = { rows: ArrowRow[]; provider: string | null; lapsed: string | null; lost: number; providers?: string[]; summary?: Record<string, Record<string, unknown>>; computed_by?: { plugin: string; version: string }; model?: string };
+ *  (`computed_by`) and, for an estimate, the `model` that says how; each row's `knowable_utc` is a column of `rows`.
+ *  `missing` is each symbol asked that no row is of, with why; `fields` what a column counts (the manifest's unit word) and
+ *  means. Each is absent where there is none. */
+export type RowsBody = { rows: ArrowRow[]; provider: string | null; lapsed: string | null; lost: number; providers?: string[]; summary?: Record<string, Record<string, unknown>>; computed_by?: { plugin: string; version: string }; model?: string; missing?: { symbol: string; reason: string }[]; fields?: Record<string, { unit?: string; doc?: string }> };
 
 /** `get/details`'s one flat row, composed per column off the linked sources; decimals exact text, dates `YYYY-MM-DD`,
  *  null where no source states it. `sources` is each stated column and its provider, in column order. */

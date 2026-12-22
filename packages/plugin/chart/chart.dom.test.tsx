@@ -132,3 +132,23 @@ test("rects and the points inside them are two tab stops, each roved by its own 
   expect(host.querySelector(".chart-box")!.getAttribute("data-chart-shapes")).toBe('{"rects":2,"labels":0,"marks":2}');
   await done();
 });
+
+test("with no onPick a tile and a dot are images, not buttons, and the arrows still move between them", async () => {
+  const { host, done } = await render(
+    <Chart
+      label="Both"
+      rows={rows}
+      shapes={() => ({
+        rects: { x0: f64(0, 200), x1: f64(199, 400), y0: f64(0, 0), y1: f64(200, 200), rgba: Uint32Array.from([1, 2]), row: Uint32Array.from([0, 1]) },
+        scatter: { x: f64(50, 100), y: f64(50, 50), rgba: Uint32Array.from([1, 2]), row: Uint32Array.from([0, 1]) },
+      })}
+    />,
+  );
+  const all = [...host.querySelectorAll<HTMLElement>("[data-tile]")];
+  expect(all.map((el) => [el.getAttribute("role"), el.getAttribute("tabindex")])).toEqual([["img", "0"], ["img", "-1"], ["img", "0"], ["img", "-1"]]);
+  await act(async () => all[0]!.focus());
+  await act(async () => void all[0]!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" })));
+  expect(document.activeElement).toBe(all[1]!);
+  expect(host.querySelector(".chart-tip")!.textContent).toBe("SymbolBBBWeight1");
+  await done();
+});

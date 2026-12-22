@@ -1,6 +1,7 @@
 // How a served value prints: the parts, the table pane's cells and a written pane's own words.
 import { decimalNumber } from "@taji/kit/state/arrow";
-import { asOfIn } from "@taji/kit/state/time";
+import { asOfIn, clockIn } from "@taji/kit/state/time";
+import { cellText, wordsOf as spaced, type Unit } from "../../layer/tip";
 
 export type Format = "price" | "percent" | "fraction" | "ratio" | "int" | "date" | "time" | "dollars" | "text";
 
@@ -14,8 +15,26 @@ const INT = digitsOf(0);
 const DOLLARS = new Intl.NumberFormat("en-US", { notation: "compact", style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: "exceptZero" });
 const PLAIN = new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 });
 
+/** A formatted number with the price axis's minus. */
+const minus = (text: string) => text.replace(/^-/, "−");
+
 /** A number of no format: up to four decimals. */
-export const plain = (n: number) => PLAIN.format(n);
+export const plain = (n: number) => minus(PLAIN.format(n));
+
+/** The unit words a column's field states, as the kernel spells them (`taji_plugin`'s `Unit`). */
+const UNITS: ReadonlySet<string> = new Set<Unit>(["price", "usd", "shares", "contracts", "ratio", "percent", "count"]);
+
+const AXIS_DOLLARS = new Intl.NumberFormat("en-US", { notation: "compact", style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: 2 });
+
+/** A round value on an axis in its column's `unit`: `-2%`, `$1.5B`, with no digit it does not need. */
+export const roundText = (n: number, unit?: string) => (unit === "usd" ? minus(AXIS_DOLLARS.format(n)) : `${plain(n)}${unit === "percent" ? "%" : ""}`);
+
+/** `roundText` for an axis whose figures print in `format`, else in `unit`. */
+export const axisText = (n: number, format: Format | undefined, unit?: string) =>
+  format === "fraction" ? roundText(n * 100, "percent") : roundText(n, format === "percent" ? "percent" : format === "dollars" ? "usd" : format ? undefined : unit);
+
+/** A column's name in words: `gap_pct` is "Gap %". */
+export const wordsOf = (column: string) => (column === "ts_utc" ? "Time" : spaced(column).replace(/\bpct\b/gi, "%"));
 
 type Stamp = (t: number) => string;
 
@@ -31,26 +50,68 @@ function stampsIn(zone: string) {
   return held;
 }
 
+const DAY = 86_400;
+
+const days = new Map<string, Record<"day" | "dated" | "year", Intl.DateTimeFormat>>();
+
+/** `t`'s day in `zone`, off epoch seconds: `Sep 30`, with its year where that is not this one. */
+export function dayText(t: number, zone: string, now = Date.now() / 1000): string {
+  let held = days.get(zone);
+  if (!held) days.set(zone, (held = { day: new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", day: "numeric" }), dated: new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", day: "numeric", year: "numeric" }), year: new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric" }) }));
+  return held[held.year.format(t * 1000) === held.year.format(now * 1000) ? "day" : "dated"].format(t * 1000);
+}
+
+/** When a figure is from: its time where that is today in `zone`, else its day. */
+export const whenText = (t: number, zone: string, now: number) => (dayText(t, zone, now) === dayText(now, zone, now) ? clockIn(zone)(t * 1000) : dayText(t, zone, now));
+
+/** The zone `times` have their days in: a daily bar is stamped at its day's midnight UTC. */
+export const dayZone = (times: number[], zone: string) => (times.every((t) => t % DAY === 0) ? "UTC" : zone);
+
+/** Whether `times` differ by their day alone: one stamped at a clock time still says it. */
+export function onlyDays(times: number[], zone: string): boolean {
+  if (times.length === 0) return false;
+  if (dayZone(times, zone) === "UTC") return true;
+  const clock = stampsIn(zone).time;
+  return times.length > 1 && times.every((t) => clock(t) === clock(times[0]!));
+}
+
 /** A served value's words in `format` and `zone`: a decimal's exact text prints as its number, a `fraction` as
- *  its percent, and with no format text stands as served and a number plain. Null where nothing was served. */
-export function printed(value: unknown, format: Format | null | undefined, zone: string): string | null {
+ *  its percent; with no format it prints in its column's `unit`, else text stands as served and a number plain. Null where nothing was served. */
+export function printed(value: unknown, format: Format | null | undefined, zone: string, unit?: string): string | null {
   if (value === null || value === undefined || (typeof value === "number" && !Number.isFinite(value))) return null;
   const n = decimalNumber(value);
   if (n === null || format === "text") return String(value);
-  if (!format) return typeof value === "number" ? plain(n) : String(value);
-  if (format === "price") return (Math.abs(n) < 1 ? SMALL_PRICE : PRICE).format(n);
-  if (format === "percent") return `${PERCENT.format(n)}%`;
-  if (format === "fraction") return `${PERCENT.format(n * 100)}%`;
-  if (format === "int") return INT.format(n);
+  if (!format && unit && UNITS.has(unit)) return cellText(n, unit as Unit, (v) => printed(v, "price", zone)!);
+  if (!format) return typeof value === "number" ? plain(n) : minus(String(value));
+  if (format === "price") return minus((Math.abs(n) < 1 ? SMALL_PRICE : PRICE).format(n));
+  if (format === "percent") return `${minus(PERCENT.format(n))}%`;
+  if (format === "fraction") return `${minus(PERCENT.format(n * 100))}%`;
+  if (format === "int") return minus(INT.format(n));
   if (format === "date" || format === "time") return stampsIn(zone)[format](n);
-  return (format === "dollars" ? DOLLARS : RATIO).format(n);
+  return minus((format === "dollars" ? DOLLARS : RATIO).format(n));
+}
+
+/** `printed` in a view, where a plus says a direction: a part of one has none, nor has what else is `sized`. */
+export const viewText = (value: unknown, format: Format | null | undefined, zone: string, unit?: string, sized = format === "fraction") => {
+  const text = printed(value, format, zone, unit);
+  return sized ? (text?.replace(/^\+/, "") ?? null) : text;
+};
+
+/** The round step nearest `raw`: 1, 2 or 5 by a power of ten. */
+export function roundStep(raw: number): number {
+  const unit = 10 ** Math.floor(Math.log10(raw));
+  return (raw / unit >= Math.sqrt(50) ? 10 : raw / unit >= Math.sqrt(10) ? 5 : raw / unit >= Math.SQRT2 ? 2 : 1) * unit;
 }
 
 /** Round values, about `count` of them, across `[lo, hi]`. */
 export function axisTicks(lo: number, hi: number, count: number): number[] {
   const raw = (hi - lo) / count;
   const unit = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 5, 10].map((m) => m * unit).find((s) => s >= raw)!;
+  return ticksBy([1, 2, 5, 10].map((m) => m * unit).find((s) => s >= raw)!, lo, hi);
+}
+
+/** The multiples of `step` across `[lo, hi]`. */
+export function ticksBy(step: number, lo: number, hi: number): number[] {
   const out: number[] = [];
   for (let i = Math.ceil(lo / step); i * step <= hi; i++) out.push(i * step);
   return out;

@@ -284,7 +284,7 @@ try {
   }
 
   const chart = await write("gatechart", 1, null);
-  const charted = await addPane(page, "gatechart.board", '[role="button"]');
+  const charted = await addPane(page, "gatechart.board", ".chart-tile");
   const labelled = await textOf(charted.paneId, (body) => written("gatechart")(body) && (body.labels as string[]).some((label) => label.includes(String(FIGURE))));
   line(chart.ok && charted.status === 200 && labelled.ok, `as=text of a written Chart pane holds the planted figure in its labels: write ${chart.said}, add_pane ${charted.status}, ${labelled.said}`);
 

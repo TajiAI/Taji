@@ -49,7 +49,7 @@ import { priced, shares } from "./ticket";
 import { filing, FILINGS, filingScenes, type Kit } from "./filings";
 import { holdingsScenes } from "./holdings";
 import { ownershipScenes } from "./ownership";
-import { VIEW_READS, VIEWS } from "./views";
+import { VIEW_LATE, VIEW_READS, VIEWS } from "./views";
 import { secDepthScenes } from "./secdepth";
 import { APPS_OFFERS, APPS_ROWS, APPS_STATES, featureSheet, OFFERS, PLUGIN_ROWS, pluginScenes, writtenRow } from "./plugins";
 import { featureCatalog, featureRows, SSGA_OFF_READINESS } from "./readiness";
@@ -17701,10 +17701,18 @@ const viewScene = (of: keyof typeof VIEWS, title: string, shown: number | null =
   const tree = canvasScene(stackOf([1]), [AAPL_5M], 1);
   const layout = tree[`desk/${DESK}/layout`] as LayoutNode;
   const answer = { pane_id: 10, kind: "taji.view", props: VIEWS[of], title, chat: null, at_utc: NOW - 60, last_focus_utc: NOW - 60, lease: null };
-  return { ...tree, ...VIEW_READS, [`desk/${DESK}/layout`]: { ...layout, answers: [answer], shown } };
+  return { ...tree, ...VIEW_READS, plugins: [...pluginRows, pluginRow("yahoo")], [`desk/${DESK}/layout`]: { ...layout, answers: [answer], shown } };
 };
 const VALUE_TITLE = "RKLB: what it is worth";
 SCENES.push(
+  {
+    id: "view-quotes",
+    title: "A view answering over the chart: NVDA and AMD side by side, each its price over its day's change, its year in tiles, its daily line and its last ten closes",
+    url: "?view=desk",
+    book: PAPER,
+    quoteLate: VIEW_LATE,
+    get tree() { return viewScene("quotes", "NVDA and AMD"); },
+  },
   {
     id: "view-earnings",
     title: "A view answering over the chart: NVDA and AMD side by side, each its implied move, its past gaps and its smile",
