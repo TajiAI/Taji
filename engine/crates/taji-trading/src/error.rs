@@ -135,6 +135,9 @@ pub enum TradingError {
     /// it as a placed order and draw a line for it.
     #[error("refused: {0}")]
     Refused(String),
+    /// An act whose sender had given up on it by the time it could send.
+    #[error("{0}")]
+    Expired(String),
     /// `P` over a symbol with neither a position nor a staged limit entry.
     #[error("nothing on {0} to write a plan over")]
     NoPlanAnchor(String),

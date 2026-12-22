@@ -89,14 +89,14 @@ test("a confirm closes unsent when the position it asked about changes under it"
   await until(() => document.querySelector('[data-eid="trading.confirm"]') === null);
 });
 
-test("Close position names each working order at its account that it cancels, and no other", async () => {
+test("Close position names each order at its account that it cancels, and no other", async () => {
   const row = (id: string, over: object) => ({ intent_id: id, item: "equity:AAPL", line_state: "WORKING", state: "Acked", resting_qty: "40", price_now: "190.00", at_utc: 1, intent: { kind: { Order: { instrument: { Equity: { symbol: "AAPL" } }, side: "Sell", qty: "100", entry: { Limit: { limit: "190" } }, tif: "Day" } } }, ...over });
   const other = { intent: { kind: { Order: { instrument: { Equity: { symbol: "MSFT" } }, side: "Buy", qty: "1", entry: "Market", tif: "Day" } } } };
   const rows = [row("o1", {}), row("o2", { state: "Filled", line_state: null, resting_qty: "0" }), row("o3", { item: "equity:MSFT", ...other })];
   const { host } = await pane("positions", { "trading/book?stage=paper": book("100"), [`trading/${ACCOUNT}/orders`]: { rows, rows_total: 3 } });
   await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label^="Close AAPL"]')!.click());
   const said = document.querySelector('[data-eid="trading.confirm"]')!.textContent!;
-  expect(said).toContain("Cancels 1 working order:");
+  expect(said).toContain("Cancels 1 order:");
   expect(said).toContain("Sell Limit 40 @ 190.00");
   expect(said).not.toContain("MSFT");
 });

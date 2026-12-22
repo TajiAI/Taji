@@ -254,12 +254,14 @@ const orderLine = (o: Said) => {
   return `${o.side} ${o.type} ${qty(o.qty)}${at === DASH ? "" : ` @ ${at}`}`;
 };
 
-/** What a Close or Reverse position dialog adds: every order the kernel withdraws with the position (`close_position`). */
-export const cancelsLines = (orders: Said[]): string[] =>
-  orders.length === 0 ? [] : [`Cancels ${orders.length} working order${orders.length === 1 ? "" : "s"}:`, ...orders.map(orderLine)];
-
-/** `cancelsLines` of an account's `orders` on the symbol: those still working, by what rests, but one placed outside Taji. */
-export const withdrawnLines = (orders: Order[]): string[] => cancelsLines(orders.filter((one) => one.status === "working" && !one.venueHeld).map((one) => ({ ...one, qty: one.resting })));
+/** What a Close, Reverse or Flatten dialog adds: every order the kernel withdraws with the position (`close_position`). They are an
+ *  account's `orders` on the symbol still working, by what rests, one Taji holds for a rule among them and one placed outside Taji not,
+ *  and the plan `legs` the venue works. */
+export function withdrawnLines(orders: Order[], legs: Said[] = []): string[] {
+  const ours = orders.filter((one) => one.status === "working" && !one.venueHeld);
+  const lines = [...ours.map((one) => `${orderLine({ ...one, qty: one.resting })}${one.word === "Held" ? ", held by Taji" : ""}`), ...legs.map(orderLine)];
+  return lines.length === 0 ? [] : [`Cancels ${lines.length} order${lines.length === 1 ? "" : "s"}:`, ...lines];
+}
 
 /** The Cancel order dialog: the order's one line. */
 export const cancelConfirm = (o: Said & Pick<Order, "symbol">): Asking => ({

@@ -43,7 +43,7 @@ export type Order = {
   take: string | null;
   loss: string | null;
   status: Status;
-  /** The status word, `Expired` apart from `Cancelled`, or the wire's own where it has none; `Partially filled` where some of it executed and it is working or the venue ended it by neither word. */
+  /** The status word, `Held` where Taji holds it for a rule, `Expired` apart from `Cancelled`, or the wire's own where it has none; `Partially filled` where some of it executed and it is working or the venue ended it by neither word. */
   word: string;
   at: number | null;
   /** The kernel's quantity-weighted price of its entry's fills and the fees they state; null with none, and on a venue's order. */
@@ -102,7 +102,7 @@ function spreadExec(net: Net): { side: "Buy" | "Sell"; type: string; limit: stri
 
 const sideOf = (value: unknown): "Buy" | "Sell" => (String(value).toLowerCase() === "sell" ? "Sell" : "Buy");
 
-/** One `orders` row: a venue-held row in the venue's words, ours off its intent. */
+/** One `orders` row: a venue-held row in the venue's words, ours off its intent, one Taji holds for a rule off its kind. */
 export function order(row: Record<string, unknown>): Order {
   if (row.venue_held === true) {
     const cancelable = row.cancelable === true;
@@ -132,9 +132,10 @@ export function order(row: Record<string, unknown>): Order {
       cancelable,
     };
   }
-  const kind = (row.intent as { kind?: Record<string, unknown> } | undefined)?.kind ?? {};
+  const kind = ((row.intent as { kind?: unknown } | undefined)?.kind ?? row.kind ?? {}) as Record<string, unknown>;
   const body = (Object.values(kind)[0] ?? {}) as { instrument?: KernelInstrument; side?: unknown; qty?: unknown; net?: Net; entry?: unknown; exits?: { take?: unknown; stop?: { price?: unknown } }[] };
-  const working = row.line_state != null;
+  const waiting = row.held_by === "taji" && (row.state === "held" || row.state === "sending");
+  const working = row.line_state != null || waiting;
   // An order ended with part filled reads `TerminalPartial`; `ended` is the venue's word for it, where it was cancel or expiry.
   const state = text(row.ended) ?? text(row.state) ?? "";
   const status = working ? "working" : statusWord(state);
@@ -162,7 +163,7 @@ export function order(row: Record<string, unknown>): Order {
     take,
     loss,
     status,
-    word: wordOf(state, status),
+    word: waiting ? sentence(state) : wordOf(state, status),
     at: typeof row.at_utc === "number" ? row.at_utc : null,
     fill: text(row.avg_fill_price),
     instrument: body.instrument ?? null,

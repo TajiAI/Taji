@@ -5207,7 +5207,7 @@ fn closing(
     let held = held(account, symbol, kernel)?;
     order.withdraws = working(account, kernel, |row| match row {
         taji_trading::Order::Placed(placed) => placed.item.to_string() == held.item,
-        taji_trading::Order::Held(row) => row.symbol == held.symbol,
+        taji_trading::Order::Held(row) => row.kind.item().to_string() == held.item,
         taji_trading::Order::Venue(_) => false,
     });
     let leg = CardLeg {
@@ -8633,6 +8633,39 @@ cat >> '{log}'"#,
             stops: Vec::new(),
             option: None,
         }
+    }
+
+    /// An order Taji holds until its rule passes, on the symbol closed, counts
+    /// in what the close withdraws; a held spread over it does not.
+    #[test]
+    fn a_close_counts_the_orders_taji_holds_on_its_symbol() {
+        let held = |kind: Value| {
+            let row = json!({ "intent_id": taji_types::ids::mint("intent"),
+                "account": "taji_sim", "symbol": "SPY", "kind": kind, "state": "held",
+                "held_by": "taji", "note": null, "why": null, "suspended": null });
+            taji_trading::Order::Held(serde_json::from_value(row).expect("a held row"))
+        };
+        let put = |strike: &str, side: &str| {
+            json!({ "instrument": format!("option:SPY261016P00{strike}000"),
+                "side": side, "ratio": 1 })
+        };
+        let rows = [
+            held(
+                json!({ "Order": { "instrument": { "Equity": { "symbol": "SPY" } },
+                "side": "Sell", "qty": "30", "entry": "Market", "tif": "Day" } }),
+            ),
+            held(
+                json!({ "Spread": { "legs": [put("500", "Sell"), put("495", "Buy")],
+                "qty": "1", "net": { "Credit": "1.20" }, "tif": "Day" } }),
+            ),
+        ];
+        let book = json!({ "positions": [position("SPY", 30)] });
+        let kernel = kernel_with(
+            &book_of("taji_sim", &rows, &[]),
+            vec![("GET", "/read/trading/taji_sim/account", 200, book)],
+        );
+        let path = "verb/trading/taji_sim/positions/SPY/close";
+        assert_eq!(card_order(path, json!({}), &kernel)["withdraws"], 1);
     }
 
     /// A close's card names, beside its market order, every working order and

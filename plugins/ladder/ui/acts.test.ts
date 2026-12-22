@@ -214,7 +214,7 @@ test("the DOM's confirms carry the confirm wording alone: one order its symbol a
   expect(of({ exit: "close" })).toEqual({ title: "Close position", keep: "Cancel", act: "Close position", tone: "danger", lines: ["AAPL · Short 5 @ 100.50"] });
   expect(of({ exit: "reverse" })?.lines).toEqual(["AAPL · Short 5 @ 100.50"]);
   const working = [ord("a", { resting: "4" }), ord("b", { venueHeld: true })];
-  expect(confirmOf({ exit: "close" }, position, working)?.lines.slice(1)).toEqual(["Cancels 1 working order:", "Buy Limit 4 @ 100.00"]);
+  expect(confirmOf({ exit: "close" }, position, working)?.lines.slice(1)).toEqual(["Cancels 1 order:", "Buy Limit 4 @ 100.00"]);
   const one = { title: "Cancel order", keep: "Keep order", act: "Cancel order", tone: "danger" as const };
   expect(of({ cancel: [ord("a", { resting: "4" })] })).toEqual({ ...one, lines: ["AAPL", "Buy Limit 4 @ 100.00"] });
   expect(of({ cancel: [ord("a", { side: "Sell" })] })?.lines).toEqual(["AAPL", "Sell Limit 10 @ 100.00"]);

@@ -7948,6 +7948,70 @@ async fn a_parked_place_is_sent_on_approval_after_its_expiry() {
     assert_eq!(book_orders(addr, 1).len(), 1);
 }
 
+/// The kernel's clock, and an `expires_ms` past by it that a wire
+/// [`approvals_wire_at`] ten seconds behind reads as still to come, as one that
+/// passes after the act arrived is.
+fn passing() -> (Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>, String) {
+    let behind = jiff::SignedDuration::from_secs(10);
+    let body = json!({ "expires_ms": ms_from_now(-5_000) }).to_string();
+    (Arc::new(move || taji_types::clock::now() - behind), body)
+}
+
+/// Long 10 AMD on `model`'s sim.
+async fn buy_ten_amd(model: &TradingModel) {
+    model.mark("AMD", Decimal::new(21310, 2), taji_types::clock::now());
+    let amd = "equity:AMD".parse().expect("an item");
+    let buy = taji_brokerage::intent::Side::Buy;
+    (model
+        .place_at_market(&amd, buy, Decimal::new(10, 0), false)
+        .await)
+        .expect("the sim fills at market");
+}
+
+/// A close or a reverse whose `expires_ms` passes once it arrived, before it
+/// has cancelled or sent an order, is 409 `expired` and sends nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_close_whose_expiry_passes_as_it_waits_is_refused_expired() {
+    let (clock, body) = passing();
+    let (_dir, model, addr, _events) = approvals_wire_at(false, clock).await;
+    buy_ten_amd(&model).await;
+    let sent = book_window(addr).len();
+    for tail in ["close", "reverse"] {
+        let path = format!("/verb/trading/{ACCOUNT}/positions/AMD/{tail}");
+        let (status, said) = post_as(addr, HAND, &path, &body);
+        super::answers::conforms("POST", &path, &body, status, "application/json", &said)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let said = json(&said);
+        assert_eq!((status, &said["error"]), (409, &json!("expired")), "{said}");
+        let reason = said["reason"].as_str().unwrap_or_default();
+        assert!(
+            reason.ends_with(", waiting on what was out on AMD; nothing was sent"),
+            "{reason}"
+        );
+    }
+    assert_eq!(book_window(addr).len(), sent);
+    assert_eq!(amd_net(addr, "10").as_deref(), Some("10"));
+}
+
+/// A close held for approval was judged as it arrived: approved past its
+/// `expires_ms`, it is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parked_close_is_sent_on_approval_after_its_expiry() {
+    let (clock, body) = passing();
+    let (_dir, model, addr, _events) = approvals_wire_at(true, clock).await;
+    buy_ten_amd(&model).await;
+    let path = format!("/verb/trading/{ACCOUNT}/positions/AMD/close");
+    let id = agent_parks(addr, &path, &body);
+    let (status, sent) = post_as(addr, HAND, &approve(&id), "");
+    assert_eq!(status, 202, "{sent}");
+    let position = format!("/read/trading/{ACCOUNT}/account/positions/AMD");
+    until_async("AMD closed", || {
+        let (status, body) = get(addr, &position);
+        status == 404 || json(&body)["net"] == "0"
+    })
+    .await;
+}
+
 /// An `expires_ms` more than budget plus slack ahead of the kernel's clock is
 /// refused 400 `bad_ask`: nothing is placed, withdrawn, sent or parked, and
 /// the draft stays staged.
@@ -22555,6 +22619,15 @@ async fn judged_rule_place_is_held_by_taji() {
     .await;
     let row = held.unwrap_or_else(|| panic!("no held row: {orders}"));
     assert_eq!(row["state"], "held", "{row}");
+    // The read each Close, Reverse and Flatten dialog lists its cancels off.
+    for (item, listed) in [("equity:SPY", 1), ("equity:QQQ", 0)] {
+        let of = get(
+            addr,
+            &format!("/read/trading/book/orders?stage=paper&account={ACCOUNT}&item={item}"),
+        )
+        .1;
+        assert_eq!(json(&of)["rows_total"], listed, "{of}");
+    }
     assert_eq!(
         row["note"],
         "sent when SPY < 400 on each live quote mid; judged in SPY's session, only while Taji runs",
