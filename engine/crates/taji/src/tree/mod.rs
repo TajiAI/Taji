@@ -175,6 +175,9 @@ pub struct ArrangedAnswer {
     pub kind: taji_pane_layout::PaneKindRecord,
     /// Held to its kind's schema; `null` none.
     pub props: Value,
+    /// The provider it is pinned to, as a pane's `provider`; absent with none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<&'static str>,
     /// The kernel's words for what it shows; `null` where it has none, which the window draws as its kind's label.
     pub title: Option<String>,
     /// Whether a study on the Desk ranked the stored table a `taji.table` answer shows, or tested any column of the written plugin's product a `taji.table` or `taji.card` answer reads; `null` for any other, and where the tree embeds the layout (`GET /`).
@@ -237,6 +240,9 @@ pub struct ArrangedPane {
     /// The link group the pane is in, on any kind (`layout/set_link`); absent in none. A non-chart pane follows its group's first chart in tree order, the popup last.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<taji_pane_layout::Link>,
+    /// The provider the pane is pinned to, on any kind (`chart/<pane>/set_provider`), by its wire word, linked still or not: the window's reads for the pane name it; absent with none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<&'static str>,
     /// The tool the pane was built from, as a recipe's `from` named it; absent for none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
@@ -2324,6 +2330,10 @@ impl Tree {
     /// What the Desk's panes are arranged as, a pane's `reads`, a title, an
     /// origin and a lease layer's read unset.
     fn arrangement(&self) -> Arrangement {
+        let pin = |pane: u32| {
+            let view = self.record.pane_views.get(&pane)?;
+            view.provider.map(taji_brokerage::ProviderId::wire)
+        };
         Arrangement {
             layout: self.record.layout.clone(),
             popup: self.record.popup,
@@ -2335,6 +2345,7 @@ impl Tree {
                     record: pane.clone(),
                     reads: None,
                     link: (self.record.pane_views.get(&pane.pane_id)).and_then(|view| view.link),
+                    provider: pin(pane.pane_id),
                     from: (self.record.pane_views.get(&pane.pane_id))
                         .and_then(|view| view.from.clone()),
                     title: None,
@@ -2350,6 +2361,7 @@ impl Tree {
                     pane_id: answer.pane_id,
                     kind: answer.kind.clone(),
                     props: answer.props.clone(),
+                    provider: pin(answer.pane_id),
                     title: None,
                     badge: None,
                     origin: None,

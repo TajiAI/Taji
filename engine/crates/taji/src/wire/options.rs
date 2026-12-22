@@ -15,7 +15,7 @@ use serde_json::json;
 use taji_brokerage::chain::{ChainRow, bare_underlying};
 use taji_brokerage::facts::Facts;
 use taji_brokerage::finder::Candidate;
-use taji_brokerage::intent::{Leg, NetPrice};
+use taji_brokerage::intent::{Instrument, Leg, NetPrice};
 use taji_brokerage::presets::{Group, Outlook, Preset};
 use taji_brokerage::spread::{self, Greek, NetLeg, NetQuote, Payoff, WHAT_IFS, WhatIf};
 use taji_brokerage::surface::{Atm, Smile, Tenor, Volume};
@@ -198,7 +198,7 @@ pub struct VolatilitySurface {
 /// The words one of this module's routes takes, `None` for any other route.
 fn takes(route: &str) -> Option<&'static [&'static str]> {
     Some(match route {
-        "/read/options/payoff" => &["symbols", "qty", "net", "what_if", "greek"],
+        "/read/options/payoff" => &["symbols", "qty", "net", "what_if", "greek", "provider"],
         "/read/options/presets" => &["symbols", "expiry", "width", "provider"],
         "/read/options/finder" => &[
             "symbols",
@@ -320,6 +320,7 @@ struct Read {
     feed: Option<String>,
 }
 
+/// `symbols`' one underlying's chain, off `provider` where the words name one.
 fn chain(
     words: &Words,
     hub: &dyn HistoryPlane,
@@ -334,9 +335,19 @@ fn chain(
             "symbols {symbol}: one symbol, a chain is one underlying's"
         )));
     };
+    let provider = words.provider(&taji_persist::state_dir())?;
+    chain_of(item, provider, hub, chain_words)
+}
+
+/// `item`'s chain in the window `chain_words` picks, off `provider` where it is `Some`.
+fn chain_of(
+    item: &Subject,
+    provider: Option<ProviderId>,
+    hub: &dyn HistoryPlane,
+    chain_words: BTreeMap<String, String>,
+) -> Result<Read, Reply> {
     // The answer's key.
     let underlying = bare_underlying(&item.key());
-    let provider = words.provider(&taji_persist::state_dir())?;
     let now = taji_types::clock::now().as_second();
     let g = Get {
         words: chain_words,
@@ -419,8 +430,67 @@ fn month_out(rows: &[ChainRow], today: Date) -> Option<Date> {
         .min_by_key(|e| (today.until(*e).map_or(i32::MAX, |s| s.get_days()) - 30).abs())
 }
 
+/// What a payoff answers legs that are no options of one expiry.
+const ONE_EXPIRY: &str = "a payoff takes option legs of one expiry";
+
+/// `legs`' net off one read of `provider`'s chain on their expiry: the hub's
+/// legs read ([`taji_trading::hub::read_net`]) picks its own quoter and takes
+/// no pin.
+fn net_off(
+    provider: ProviderId,
+    legs: &[Leg],
+    hub: &dyn HistoryPlane,
+) -> Result<spread::Net, Reply> {
+    let expiry = |leg: &Leg| match &leg.instrument {
+        Instrument::Option { expiry, .. } => Some(*expiry),
+        _ => None,
+    };
+    let (day, item) = (legs.first())
+        .and_then(|leg| {
+            let item = Subject::Instrument(leg.instrument.clone()).underlying()?;
+            Some((expiry(leg)?, item))
+        })
+        .filter(|(day, _)| legs.iter().all(|leg| expiry(leg) == Some(*day)))
+        .ok_or_else(|| bad_ask(ONE_EXPIRY))?;
+    let words = BTreeMap::from([
+        ("expiry".to_string(), day.to_string()),
+        ("strikes".to_string(), "all".to_string()),
+    ]);
+    let read = chain_of(&item, Some(provider), hub, words)?;
+    let net = spread::net(legs, &read.rows).ok_or_else(|| {
+        Reply::refusal(
+            Code::NoSource,
+            format!(
+                "{} quotes no bid and ask for every leg",
+                provider_word(read.provider)
+            ),
+        )
+    })?;
+    let row = |leg: &Leg| {
+        let id = leg.instrument.id();
+        read.rows.iter().find(|row| row.contract == id).cloned()
+    };
+    Ok(spread::Net {
+        net,
+        legs: (legs.iter())
+            .filter_map(|leg| {
+                Some(NetLeg {
+                    instrument: leg.instrument.clone(),
+                    side: leg.side,
+                    ratio: leg.ratio,
+                    row: row(leg)?,
+                })
+            })
+            .collect(),
+        provider: read.provider.unwrap_or(provider),
+        spot: read.spot,
+        feed: read.feed,
+    })
+}
+
 /// `symbols`' one `spread:` item of 1 to 4 legs, priced as `get/quotes`
-/// prices a `spread:`, its payoff at expiry,
+/// prices a `spread:`, or off the chain of the `provider` named ([`net_off`]),
+/// its payoff at expiry,
 /// [`spread::Payoff::model`]'s curves and [`spread::Payoff::greeks`]'.
 fn payoff(words: &Words, hub: &dyn HistoryPlane, now: jiff::Timestamp) -> Result<Reply, Reply> {
     let items = taji_brokerage::parse_symbols(words.field("symbols").unwrap_or_default())
@@ -478,14 +548,19 @@ fn payoff(words: &Words, hub: &dyn HistoryPlane, now: jiff::Timestamp) -> Result
                 .ok_or_else(|| bad_ask(format!("greek {raw}: delta, gamma, theta, vega or rho")))
         })
         .transpose()?;
-    let quoted =
-        crate::block_on(taji_trading::hub::read_net(hub, &legs)).map_err(
-            |refused| match refused {
-                ReadError::NotServed { reason, .. } => Reply::refusal(Code::NoSource, reason),
-                ReadError::BadAsk { reason } => bad_ask(format!("legs: {reason}")),
-                other => read_refusal(other),
-            },
-        )?;
+    let (quoted, product) = match words.provider(&taji_persist::state_dir())? {
+        Some(provider) => (net_off(provider, &legs, hub)?, DataProduct::Chains),
+        None => (
+            crate::block_on(taji_trading::hub::read_net(hub, &legs)).map_err(|refused| {
+                match refused {
+                    ReadError::NotServed { reason, .. } => Reply::refusal(Code::NoSource, reason),
+                    ReadError::BadAsk { reason } => bad_ask(format!("legs: {reason}")),
+                    other => read_refusal(other),
+                }
+            })?,
+            DataProduct::Quotes,
+        ),
+    };
     let signed = net_word.unwrap_or_else(|| quoted.net.mid.round_dp(4));
     let net = NetPrice::of_signed(signed);
     let rows: Vec<ChainRow> = quoted.legs.iter().map(|l| l.row.clone()).collect();
@@ -501,7 +576,7 @@ fn payoff(words: &Words, hub: &dyn HistoryPlane, now: jiff::Timestamp) -> Result
         (legs.first()).and_then(|leg| Subject::Instrument(leg.instrument.clone()).underlying());
     let (mut payoff, underlying) = spread::payoff(&legs, qty, &net, multiplier)
         .zip(underlying)
-        .ok_or_else(|| bad_ask("a payoff takes option legs of one expiry"))?;
+        .ok_or_else(|| bad_ask(ONE_EXPIRY))?;
     if let Some(spot) = quoted.spot {
         payoff.model(&legs, qty, &net, multiplier, &rows, spot, now, &what_ifs);
         payoff.greeks(&legs, qty, multiplier, &rows, spot, now, greek);
@@ -518,12 +593,7 @@ fn payoff(words: &Words, hub: &dyn HistoryPlane, now: jiff::Timestamp) -> Result
             leg: leg.clone(),
         })
         .collect();
-    let (delayed, delay_s) = late(
-        quoted.provider,
-        DataProduct::Quotes,
-        quoted.feed.as_deref(),
-        hub,
-    );
+    let (delayed, delay_s) = late(quoted.provider, product, quoted.feed.as_deref(), hub);
     Ok(Reply::of(
         200,
         &PricedSpread {
@@ -788,6 +858,10 @@ mod tests {
     use serde_json::Value;
 
     fn status(tail: &str) -> (u16, Value) {
+        asked(&ChainPlane, tail)
+    }
+
+    fn asked(plane: &dyn HistoryPlane, tail: &str) -> (u16, Value) {
         let request = super::super::Request {
             method: "GET".into(),
             path: format!("/read/options/{tail}"),
@@ -806,7 +880,7 @@ mod tests {
             asked: None,
             pane: None,
         };
-        let reply = intercept(&request, &ChainPlane, CHAIN_AT).expect("a route");
+        let reply = intercept(&request, plane, CHAIN_AT).expect("a route");
         super::super::answers::conforms(
             "GET",
             &request.path,
@@ -943,29 +1017,113 @@ mod tests {
         }
     }
 
-    fn fed(plane: &Fed, tail: &str) -> Value {
-        let request = super::super::Request {
-            method: "GET".into(),
-            path: format!("/read/options/{tail}"),
-            body: Vec::new(),
-            token: None,
-            scope: taji_plugin::Scope::Local,
-            hand: false,
-            nonce: None,
-            origin: None,
-            upgrade: None,
-            ws_key: None,
-            accept_encoding: None,
-            chat: None,
-            client: None,
-            by: None,
-            asked: None,
-            pane: None,
-        };
-        let reply = intercept(&request, plane, CHAIN_AT).expect("a route");
-        let body: Value = serde_json::from_slice(&reply.body).expect("json");
-        assert_eq!(reply.status, 200, "{body}");
+    fn fed(plane: &dyn HistoryPlane, tail: &str) -> Value {
+        let (status, body) = asked(plane, tail);
+        assert_eq!(status, 200, "{body}");
         body
+    }
+
+    /// [`ChainPlane`], its chain the pinned provider's and each strike past 495
+    /// a dollar dearer than its legs' quotes, each ask kept.
+    #[derive(Default)]
+    struct Pinned(std::sync::Mutex<Vec<Get>>);
+
+    #[async_trait::async_trait]
+    impl HistoryPlane for Pinned {
+        async fn fetch(
+            &self,
+            ask: &Get,
+            policy: &Policy,
+            paid: &taji_trading::hub::store::Paid,
+        ) -> Result<taji_brokerage::Answer, ReadError> {
+            self.0.lock().expect("the asks").push(ask.clone());
+            let mut answer = ChainPlane.fetch(ask, policy, paid).await?;
+            if ask.product != DataProduct::Chains {
+                return Ok(answer);
+            }
+            let mut rows = super::super::fixture::chain_rows();
+            for row in (rows.iter_mut()).filter(|row| row.strike > Decimal::from(495)) {
+                row.bid = row.bid.map(|bid| bid + Decimal::ONE);
+                row.ask = row.ask.map(|ask| ask + Decimal::ONE);
+            }
+            for part in &mut answer.parts {
+                part.provider = policy.provider;
+                let meta = taji_brokerage::read::ChainMeta {
+                    underlying: "SPY".into(),
+                    provider: policy.provider,
+                    snapshot_dt: CHAIN_AT * 1_000_000,
+                    spot: Some(Decimal::from(501)),
+                    expiries: Vec::new(),
+                    feed: Some("delayed".into()),
+                };
+                let batch = taji_brokerage::read::chain_batch(meta, &rows).expect("a chain batch");
+                part.rows = taji_brokerage::Rows::Batch(batch);
+            }
+            Ok(answer)
+        }
+    }
+
+    /// A payoff naming a provider is priced off one read of that provider's
+    /// chain on the legs' expiry, never the legs read another may answer; with
+    /// none it is that legs read.
+    #[test]
+    fn a_payoff_reads_the_provider_it_names() {
+        let _vendors = super::super::fixture::composed();
+        let plane = Pinned::default();
+        let tail = format!("payoff?symbols=spread:{SPY_PUT_VERTICAL}");
+        let body = fed(&plane, &format!("{tail}&provider=yahoo"));
+        assert_eq!(
+            (&body["provider"], &body["delayed"], &body["delay_s"]),
+            (&json!("yahoo"), &json!(true), &json!(900)),
+            "{body}"
+        );
+        // The short 500 put a dollar dearer than the legs read's -0.5.
+        assert_eq!(
+            (&body["net"], &body["spot"]),
+            (&json!("-1.5"), &json!("501")),
+            "{body}"
+        );
+        let asks = std::mem::take(&mut *plane.0.lock().expect("the asks"));
+        let [ask] = asks.as_slice() else {
+            panic!("one read: {asks:?}");
+        };
+        assert_eq!(ask.product, DataProduct::Chains);
+        assert_eq!(ask.symbols, [crate::it("equity:SPY")]);
+        assert_eq!(ask.words["expiry"], "2026-10-16");
+        assert_eq!(ask.words["strikes"], "all");
+
+        let body = fed(&plane, &tail);
+        assert_eq!(
+            (&body["provider"], &body["net"]),
+            (&json!("tradestation"), &json!("-0.5")),
+            "{body}"
+        );
+    }
+
+    /// A provider's chain quoting a leg no bid and ask is 409 `no_source`, and
+    /// legs of two expiries 400 before any read.
+    #[test]
+    fn a_payoff_off_a_chain_refuses_what_it_cannot_price() {
+        let _vendors = super::super::fixture::composed();
+        let plane = Pinned::default();
+        let (status, body) = asked(
+            &plane,
+            "payoff?symbols=spread:buy:1:SPY261023P00505000&provider=yahoo",
+        );
+        assert_eq!(
+            (status, &body["error"]),
+            (409, &json!("no_source")),
+            "{body}"
+        );
+        plane.0.lock().expect("the asks").clear();
+        let two = "spread:buy:1:SPY261016P00500000,sell:1:SPY261023P00500000";
+        let (status, body) = asked(&plane, &format!("payoff?symbols={two}&provider=yahoo"));
+        assert_eq!((status, &body["error"]), (400, &json!("bad_ask")), "{body}");
+        assert!(plane.0.lock().expect("the asks").is_empty());
+        assert_eq!(
+            asked(&plane, &format!("payoff?symbols={two}&provider=nobody")).0,
+            400
+        );
     }
 
     /// A payoff off keyless Yahoo's delayed legs says so with how late, as a quote row does; one
