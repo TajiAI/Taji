@@ -30,8 +30,8 @@ use taji_plugin::vendor::brokerage::reference::details::Row;
 use taji_plugin::vendor::brokerage::reference::{self, FundamentalKind, Line, Period, knowable};
 use taji_plugin::vendor::brokerage::traits::{Raw, RawBars};
 use taji_plugin::vendor::brokerage::{
-    self, BrokerageError, DataProduct, EquitySession, HistoricalData, InstrumentClass, ReadError,
-    Subject, TradeTick, unserved_session,
+    self, BrokerageError, DataProduct, EquitySession, HistoricalData, InstrumentClass, QuoteTick,
+    ReadError, Subject, TradeTick, unserved_session,
 };
 use taji_plugin::vendor::releases::{self, CALENDAR, COUNTRIES};
 use taji_plugin::vendor::types::px;
@@ -128,10 +128,13 @@ pub(crate) const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     ),
 ];
 
+/// What a quote of no book fills.
+const DAY_AND_LAST: &[&str] = &["delayed", "last", "prev_close", "change", "change_pct"];
+
 /// The optional columns its decoders fill, per class and product; the tests
 /// hold each to its decoder ([`taji_plugin::vendor::assert_fills`]). A pair
-/// of class and product no test decodes a row of is not declared: the index's
-/// and future's quotes, the index's `trades`, `instrument` and `statistics`,
+/// of class and product no test decodes a row of is not declared: the future's
+/// quotes, the index's `trades`, `instrument` and `statistics`,
 /// and a future's or coin's `search`.
 pub(crate) const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
     // A candle states no vwap or count.
@@ -146,13 +149,18 @@ pub(crate) const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
     (
         InstrumentClass::Equity,
         DataProduct::Quotes,
-        &["bid", "ask", "delayed", "last"],
+        &[
+            "bid",
+            "ask",
+            "delayed",
+            "last",
+            "prev_close",
+            "change",
+            "change_pct",
+        ],
     ),
-    (
-        InstrumentClass::Crypto,
-        DataProduct::Quotes,
-        &["delayed", "last"],
-    ),
+    (InstrumentClass::Index, DataProduct::Quotes, DAY_AND_LAST),
+    (InstrumentClass::Crypto, DataProduct::Quotes, DAY_AND_LAST),
     // An option's quote is its `option_chain` row, delayed as the chain's feed is.
     (
         InstrumentClass::Option,
@@ -2180,6 +2188,9 @@ fn option_pair(symbol: &str, row: &ChainRow, now: i64) -> Pair {
     (quote, trade)
 }
 
+/// `got` as `symbol`'s book and last print, with the regular session's day; a
+/// future's is left out, Yahoo's own reads stating two previous closes for it
+/// (README § Options and futures).
 fn quote_pair(symbol: &str, class: InstrumentClass, got: &crate::Quote, now: i64) -> Pair {
     let of = (symbol, class, provider());
     let dp = got
@@ -2196,6 +2207,15 @@ fn quote_pair(symbol: &str, class: InstrumentClass, got: &crate::Quote, now: i64
         (None, now),
         delayed,
     );
+    let day = match class {
+        InstrumentClass::Future => [None; 3],
+        _ => [
+            px(got.prev_close),
+            px(got.change),
+            dec(got.change_pct).map(|pct| pct.round_dp(4)),
+        ],
+    };
+    let quote = QuoteTick::with_day(quote, of, day, now, delayed);
     let trade = px(got.last).and_then(|price| {
         let at = got.time.map(|s| s * 1_000_000_000);
         ticks::trade_tick(of, (price, None), (at, now), delayed)
@@ -3892,11 +3912,6 @@ pub(crate) mod tests {
             ..crate::Quote::default()
         };
         let (quote, trade) = quote_pair("BTC/USD", InstrumentClass::Crypto, &got, 5);
-        holds(
-            InstrumentClass::Crypto,
-            DataProduct::Quotes,
-            &[(quote.clone(), trade.clone())],
-        );
         assert!(quote.is_none());
         let trade = trade.expect("a print");
         assert_eq!(trade.price, "50000.08".parse::<Decimal>().unwrap());
@@ -3910,13 +3925,8 @@ pub(crate) mod tests {
             bid_size: Some(1.0),
             ..got
         };
-        let pair = quote_pair("AAPL", InstrumentClass::Equity, &book, 5);
-        holds(
-            InstrumentClass::Equity,
-            DataProduct::Quotes,
-            std::slice::from_ref(&pair),
-        );
-        let quote = pair.0.expect("a book");
+        let (quote, _) = quote_pair("AAPL", InstrumentClass::Equity, &book, 5);
+        let quote = quote.expect("a book");
         assert_eq!((quote.bid_size, quote.ask_size), (None, None));
         assert_eq!(quote.ask_price, Some("100.5".parse().unwrap()));
         assert_eq!(quote.delayed, Some(false));
@@ -3947,6 +3957,46 @@ pub(crate) mod tests {
         assert_eq!(quote.ask_price, Some("100.5".parse().unwrap()));
         let none = quote_pair("AAPL", InstrumentClass::Equity, &crate::Quote::default(), 5);
         assert!(none.0.is_none() && none.1.is_none());
+    }
+
+    /// A quote's day is Yahoo's `regularMarket*` one, its prices at the
+    /// symbol's decimals, beside a book or none; a future's is unstated.
+    #[test]
+    fn a_quotes_day_is_its_regular_markets() {
+        let got = crate::Quote {
+            last: Some(102.0),
+            time: Some(1_793_062_146),
+            delayed_by: Some(0),
+            price_hint: Some(2),
+            prev_close: Some(100.0),
+            change: Some(2.000_004),
+            change_pct: Some(2.000_004),
+            ..crate::Quote::default()
+        };
+        let whole = |n: i64| Some(Decimal::from(n));
+        for (symbol, class) in [
+            ("$SPX", InstrumentClass::Index),
+            ("BTC/USD", InstrumentClass::Crypto),
+        ] {
+            let pair = quote_pair(symbol, class, &got, 5);
+            holds(class, DataProduct::Quotes, std::slice::from_ref(&pair));
+            let quote = pair.0.expect("its day, no book");
+            assert_eq!((quote.bid_price, quote.ask_price), (None, None));
+            let day = quote.day.expect("its day");
+            assert_eq!(
+                (day.prev_close, day.change, day.change_pct),
+                (whole(100), whole(2), whole(2))
+            );
+        }
+        let (quote, _) = quote_pair("@ES", InstrumentClass::Future, &got, 5);
+        assert!(quote.is_none(), "a future's day is unread");
+        let book = crate::Quote {
+            bid: Some(101.5),
+            ask: Some(102.5),
+            ..got
+        };
+        let pair = quote_pair("AAPL", InstrumentClass::Equity, &book, 5);
+        holds(InstrumentClass::Equity, DataProduct::Quotes, &[pair]);
     }
 
     /// A `Ticker.info` shaped as SPY's read 2026-10-30 18:43 ET (figures made up): `regularMarket*` is the

@@ -228,14 +228,20 @@ pub(crate) const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
         DataProduct::Quotes,
         &[
             "bid", // plan: `last_quote` is on a plan with quotes (Options Advanced)
-            "ask", "bid_size", "ask_size", "delayed",
+            "ask",
+            "bid_size",
+            "ask_size",
+            "delayed",
             "last", // plan: `last_trade` is on a plan with trades (Options Developer and up)
+            "prev_close",
+            "change",
+            "change_pct",
         ],
     ),
     (
         InstrumentClass::Index,
         DataProduct::Quotes,
-        &["last", "delayed"],
+        &["last", "delayed", "prev_close", "change", "change_pct"],
     ),
     (
         InstrumentClass::Future,
@@ -245,12 +251,32 @@ pub(crate) const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
     (
         InstrumentClass::Crypto,
         DataProduct::Quotes,
-        &["bid", "ask", "bid_size", "ask_size", "delayed", "last"],
+        &[
+            "bid",
+            "ask",
+            "bid_size",
+            "ask_size",
+            "delayed",
+            "last",
+            "prev_close",
+            "change",
+            "change_pct",
+        ],
     ),
     (
         InstrumentClass::Forex,
         DataProduct::Quotes,
-        &["bid", "ask", "bid_size", "ask_size", "delayed", "last"],
+        &[
+            "bid",
+            "ask",
+            "bid_size",
+            "ask_size",
+            "delayed",
+            "last",
+            "prev_close",
+            "change",
+            "change_pct",
+        ],
     ),
     // Off `/v3/snapshot/options/{underlying}` (Options Starter and up, 15 min late below Advanced);
     // `rho` is not among the snapshot's greeks.
@@ -1471,7 +1497,10 @@ fn flow_prints(symbol: &str, pages: FlowPages) -> (Vec<Option<OptionPrint>>, boo
 /// `t` (ns), no print; an option's `last_quote` bid and ask at its
 /// `last_updated` (ns) and its `last_trade.price`, undated; a future's or a
 /// pair's `last_quote` book with sizes and `last_trade` price and size, each
-/// at its `last_updated` (ns); an index's `value` at its `last_updated`.
+/// at its `last_updated` (ns); an index's `value` at its `last_updated`. The day is
+/// `previous_close`, `change` and `change_percent` of a contract's `day` and of an
+/// index's, a coin's or a pair's `session`; a future's `session` states a settlement
+/// and no close, so its is left.
 fn snapshot_row(
     symbol: &str,
     class: InstrumentClass,
@@ -1482,7 +1511,7 @@ fn snapshot_row(
     let num = px::from_json;
     let of = (symbol, class, crate::provider());
     let q = &body["last_quote"];
-    match class {
+    let (quote, trade) = match class {
         InstrumentClass::Option => {
             let book = [num(&q["bid"]), num(&q["ask"]), None, None];
             let times = (q["last_updated"].as_i64(), now);
@@ -1523,7 +1552,21 @@ fn snapshot_row(
             (None, trade)
         }
         InstrumentClass::FutureOption => (None, None),
-    }
+    };
+    let session = match class {
+        InstrumentClass::Option => &body["day"],
+        InstrumentClass::Index | InstrumentClass::Crypto | InstrumentClass::Forex => {
+            &body["session"]
+        }
+        InstrumentClass::Equity | InstrumentClass::Future | InstrumentClass::FutureOption => {
+            &Value::Null
+        }
+    };
+    let day = ["previous_close", "change", "change_percent"].map(|key| num(&session[key]));
+    (
+        QuoteTick::with_day(quote, of, day, now, Some(delayed)),
+        trade,
+    )
 }
 
 /// Each leg's contract snapshot onto its row, one contract a call
@@ -3018,6 +3061,36 @@ pub(crate) mod tests {
         );
     }
 
+    /// The day a snapshot states: a contract's off `day`, whose `previous_close` stands
+    /// alone before its first trade, an index's, a coin's and a pair's off `session`; a
+    /// future's session `change` is off a settlement, so none.
+    #[test]
+    fn a_snapshots_day_is_on_its_previous_close() {
+        let d = |text: &str| Some(text.parse::<rust_decimal::Decimal>().expect("a decimal"));
+        let day = |class, body: &Value| {
+            let day = snapshot_row("X", class, body, false, 9).0?.day?;
+            Some((day.prev_close, day.change, day.change_pct))
+        };
+        let moved = json!({"previous_close": 200.0, "change": -5.0, "change_percent": -2.5});
+        let stated = Some((d("200"), d("-5"), d("-2.5")));
+        assert_eq!(day(InstrumentClass::Option, &json!({"day": moved})), stated);
+        let untraded = json!({"day": {"volume": 0, "previous_close": 200.0}});
+        assert_eq!(
+            day(InstrumentClass::Option, &untraded),
+            Some((d("200"), None, None))
+        );
+        let session = json!({"session": moved});
+        for class in [
+            InstrumentClass::Index,
+            InstrumentClass::Crypto,
+            InstrumentClass::Forex,
+        ] {
+            assert_eq!(day(class, &session), stated, "{class:?}");
+        }
+        let settled = json!({"session": {"previous_settlement": 200.0, "change": -5.0}});
+        assert_eq!(day(InstrumentClass::Future, &settled), None);
+    }
+
     /// Every class Massive sells a now quote of is declared at `Now`, which
     /// the hub's point quoters (`hub::quoters`) keep, and `quote` answers it
     /// off its snapshot: an equity's NBBO (`p` the bid), a future's, a pair's
@@ -3316,14 +3389,16 @@ pub(crate) mod tests {
 
         let history = json!({"ask_exchange": 323, "ask_price": 100.5, "ask_size": 10, "bid_exchange": 316, "bid_price": 100, "bid_size": 1, "sequence_number": 1008, "sip_timestamp": 1_645_119_125_346_243_600_i64});
         let mut quotes = book(option, &[history]);
+        let day = json!({"previous_close": 0.04, "change": 0.01, "change_percent": 25.0});
         let now = json!({"last_quote": {"ask": 100.5, "ask_size": 10, "bid": 100, "bid_size": 20, "last_updated": at, "midpoint": 100.25, "timeframe": "REAL-TIME"},
-            "last_trade": {"conditions": [209], "exchange": 316, "price": 0.05, "sip_timestamp": at, "size": 2, "timeframe": "REAL-TIME"}});
+            "last_trade": {"conditions": [209], "exchange": 316, "price": 0.05, "sip_timestamp": at, "size": 2, "timeframe": "REAL-TIME"},
+            "day": day});
         quotes.push(snapshot_row("AAPL211022C00150000", option, &now, false, 9));
         let q = json!({"ev": "Q", "sym": "O:SPY241220P00720000", "bx": 302, "ax": 302, "bp": 5.5, "ap": 5.6, "bs": 10, "as": 20, "t": 1_644_506_128_351_i64, "q": 1009});
         quotes.push(socket(option, "SPY241220P00720000", q));
         holds(option, DataProduct::Quotes, &quotes);
 
-        let value = json!({"value": 5000.0, "last_updated": at});
+        let value = json!({"value": 5000.0, "last_updated": at, "session": day});
         let mut quotes = vec![snapshot_row("$SPX", index, &value, false, 9)];
         let v = json!({"ev": "V", "T": "I:SPX", "val": 5000.1, "t": 1_790_087_405_999_i64});
         quotes.push(socket(index, "$SPX", v));
@@ -3332,7 +3407,7 @@ pub(crate) mod tests {
         let history = json!({"ask_price": 2000.5, "ask_size": 1, "ask_timestamp": 1_734_472_770_000_588_000_i64, "bid_price": 2000, "bid_size": 1, "bid_timestamp": 1_734_472_736_352_455_200_i64, "channel": 360, "report_sequence": 1010, "sequence_number": 1011, "session_end_date": "2024-12-17", "ticker": "GCJ5", "timestamp": 1_734_472_770_000_588_000_i64});
         let mut quotes = book(future, &[history]);
         let pair = json!({"last_quote": {"ask": 3.25, "ask_size": 5, "bid": 3.0, "bid_size": 4, "last_updated": at},
-            "last_trade": {"price": 3.5, "size": 2, "last_updated": at}});
+            "last_trade": {"price": 3.5, "size": 2, "last_updated": at}, "session": day});
         quotes.push(snapshot_row("MNQZ26", future, &pair, false, 9));
         let q = json!({"ev": "Q", "sym": "ESZ4", "bp": 100.5, "bs": 100, "bt": 1_734_103_628_360_i64, "ap": 100.55, "as": 20, "at": 1_734_103_628_350_i64, "t": 1_536_036_818_784_i64});
         quotes.push(socket(future, "ESZ24", q));

@@ -60,7 +60,7 @@ An option's `history` runs from its first trade, 1m for 30 days, only the minute
 
 ### Quotes
 
-One `v7/finance/quote` request quotes up to 500 symbols (503 asked, 502 answered in 0.2 s, 2026-12-03); `last` is its `regularMarketPrice`. AAPL's bid and ask read stale against Alpaca and Schwab. `bidSize`, `askSize` state no unit: sizes null. An option's quote is its `option_chain` row; `impliedVolatility` is a fraction. A chain row's `last_ts` is its `lastTradeDate` and its `ts` null, Yahoo stating no quote time, and a bid or ask of 0 is null; the chain's `feed` is `delayed`, and an option's quote off it `delayed`, Yahoo's OPRA data being 15 minutes late ([SLN2310](https://help.yahoo.com/kb/SLN2310.html)).
+One `v7/finance/quote` request quotes up to 500 symbols (503 asked, 502 answered in 0.2 s, 2026-12-03); `last` is its `regularMarketPrice`, and `prev_close`, `change` and `change_pct` its `regularMarketPreviousClose`, `regularMarketChange` and `regularMarketChangePercent`, but a future's ([below](#options-and-futures)). AAPL's bid and ask read stale against Alpaca and Schwab. `bidSize`, `askSize` state no unit: sizes null. An option's quote is its `option_chain` row; `impliedVolatility` is a fraction. A chain row's `last_ts` is its `lastTradeDate` and its `ts` null, Yahoo stating no quote time, and a bid or ask of 0 is null; the chain's `feed` is `delayed`, and an option's quote off it `delayed`, Yahoo's OPRA data being 15 minutes late ([SLN2310](https://help.yahoo.com/kb/SLN2310.html)).
 
 The quote holds the forming day, `regularMarket{Open,DayHigh,DayLow,Price,Volume}` at `regularMarketTime`, yesterday's before the open; volume is the regular session's (SPY after hours reads the 1d bar's).
 

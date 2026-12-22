@@ -405,6 +405,9 @@ def quotes(symbols):
                     "delayed_by": integer(q.get("exchangeDataDelayedBy")),
                     "source": source if isinstance(source, str) else None,
                     "price_hint": integer(q.get("priceHint")),
+                    "prev_close": number(q.get("regularMarketPreviousClose")),
+                    "change": number(q.get("regularMarketChange")),
+                    "change_pct": number(q.get("regularMarketChangePercent")),
                     "open": number(q.get("regularMarketOpen")), "high": number(q.get("regularMarketDayHigh")),
                     "low": number(q.get("regularMarketDayLow")), "close": number(q.get("regularMarketPrice")),
                     "volume": integer(q.get("regularMarketVolume"))})

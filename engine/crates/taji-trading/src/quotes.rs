@@ -1,16 +1,18 @@
 //! A symbol's day as a quote header states it: the previous close, the
 //! day's change, the extended-hours change, the session word and the next
 //! session. [`day`] reads the closes once a session; [`figures`] is the one
-//! pure function over them and the last price, which `stream quotes` and
+//! pure function over them and the last price; [`stated_figures`] the same
+//! under the day a quote's own provider states, which `stream quotes` and
 //! `get/quotes` both serve; [`session_volume`] the session's volume so far.
 //!
 //! The reference session `S` of an equity or index flips at its regular open,
 //! so before it (pre-market, the overnight, a weekend) `change` is the last
 //! session's and an equity's `session_change` the move since its close (an
-//! index or option has no session but its regular one). A future's is its trade date. Every previous close is [`close_before`]'s: the daily bar of
-//! the trading day before, exactly as the vendor serves it, for the header,
-//! the watchlist and a chart's line (the day before its newest bar's
-//! [`trading_day`]) alike.
+//! index or option has no session but its regular one). A future's is its trade date. Every previous close
+//! Taji works out is [`close_before`]'s: the daily bar of the trading day before,
+//! exactly as the vendor serves it, for the header, the watchlist and a chart's
+//! line (the day before its newest bar's [`trading_day`]) alike. A quote whose
+//! provider states a previous close is on that one instead.
 
 use std::collections::BTreeMap;
 
@@ -18,6 +20,7 @@ use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use taji_brokerage::calendar::{self, SessionCalendar};
+use taji_brokerage::read::StatedDay;
 use taji_brokerage::{
     DataProduct, EquitySession, Get, InstrumentClass, Policy, ReadError, Subject,
 };
@@ -150,6 +153,18 @@ pub async fn day(
 /// where nothing traded past it.
 #[must_use]
 pub fn figures(day: &Day, last: Option<(Decimal, i64)>, now: jiff::Timestamp) -> Figures {
+    stated_figures(day, StatedDay::default(), last, now)
+}
+
+/// [`figures`] under `stated`, the day the quote's provider states: its three
+/// day figures are [`on_one_base`]'s, the extended-hours change Taji's own.
+#[must_use]
+pub fn stated_figures(
+    day: &Day,
+    stated: StatedDay,
+    last: Option<(Decimal, i64)>,
+    now: jiff::Timestamp,
+) -> Figures {
     let (session, next) = match (day.class, day.cal) {
         (InstrumentClass::Future, Some(cal)) => future_session(cal, now),
         (_, Some(cal)) => equity_word(day, cal, now),
@@ -163,21 +178,40 @@ pub fn figures(day: &Day, last: Option<(Decimal, i64)>, now: jiff::Timestamp) ->
     } else {
         last.map(|(price, _)| price)
     };
-    let change = price.zip(day.prev_close).map(|(p, base)| p - base);
+    let regular = on_one_base(stated, day.prev_close, price);
     let past = |at: i64| extended_from(day).is_some_and(|close| at > close.as_second());
     let session_change = last
         .filter(|&(_, at)| ended && past(at))
         .zip(session_close)
         .map(|((p, _), close)| p - close);
     Figures {
-        prev_close: day.prev_close,
-        change,
-        change_pct: pct(change, day.prev_close),
+        prev_close: regular.prev_close,
+        change: regular.change,
+        change_pct: regular.change_pct,
         session_close,
         session,
         session_change,
         session_change_pct: pct(session_change, session_close),
         next,
+    }
+}
+
+/// The day's change on one base: `stated`'s previous close, else `taji`'s. A
+/// change or percent is as stated where its base is stated with it, else
+/// worked out, `price` less that base: one stated alone names no base to share.
+#[must_use]
+pub fn on_one_base(stated: StatedDay, taji: Option<Decimal>, price: Option<Decimal>) -> StatedDay {
+    let prev_close = stated.prev_close.or(taji);
+    let beside = Some(stated).filter(|s| s.prev_close.is_some());
+    let change = beside
+        .and_then(|s| s.change)
+        .or_else(|| Some(price? - prev_close?));
+    StatedDay {
+        prev_close,
+        change,
+        change_pct: beside
+            .and_then(|s| s.change_pct)
+            .or_else(|| pct(change, prev_close)),
     }
 }
 
@@ -1156,6 +1190,60 @@ mod tests {
         assert_eq!((negative.change, negative.change_pct), (Some(d("6")), None));
         let unpriced = figures(&equity("2026-10-21", Some("100"), None), None, rth);
         assert_eq!(unpriced.change, None);
+    }
+
+    /// The provider's day in session and after it: its three figures as stated,
+    /// a missing one worked out on its base, never on Taji's, and the
+    /// extended-hours change Taji's own throughout.
+    #[test]
+    fn a_stated_day_wins_and_shares_one_base() {
+        let day = |prev_close: Option<&str>, change: Option<&str>, pct: Option<&str>| StatedDay {
+            prev_close: prev_close.map(d),
+            change: change.map(d),
+            change_pct: pct.map(d),
+        };
+        let post = at("2026-10-21T21:00:00Z");
+        let held = equity("2026-10-21", Some("102"), Some("104"));
+        let last = Some((d("105"), post.as_second()));
+        let served = |stated| {
+            let f = stated_figures(&held, stated, last, post);
+            assert_eq!(
+                (f.session_close, f.session_change),
+                (Some(d("104")), Some(d("1")))
+            );
+            (f.prev_close, f.change, f.change_pct)
+        };
+        let whole = day(Some("100"), Some("4.01"), Some("4.0"));
+        assert_eq!(
+            served(whole),
+            (whole.prev_close, whole.change, whole.change_pct)
+        );
+        assert_eq!(
+            served(day(Some("100"), None, None)),
+            (Some(d("100")), Some(d("4")), Some(d("4"))),
+            "the regular close less the stated base, not the extended last"
+        );
+        assert_eq!(
+            served(day(Some("100"), Some("5"), None)),
+            (Some(d("100")), Some(d("5")), Some(d("5")))
+        );
+        let tajis = (Some(d("102")), Some(d("2")), Some(d("1.9608")));
+        assert_eq!(served(StatedDay::default()), tajis);
+        assert_eq!(
+            served(day(None, Some("5"), Some("5"))),
+            tajis,
+            "a change off an unnamed base joins no other"
+        );
+
+        let rth = at("2026-10-21T15:00:00Z");
+        let open = equity("2026-10-21", Some("102"), None);
+        let f = stated_figures(
+            &open,
+            day(Some("100"), None, None),
+            Some((d("101"), rth.as_second())),
+            rth,
+        );
+        assert_eq!(f.change, Some(d("1")), "in session the last less that base");
     }
 
     /// ES's previous close is its previous trade date's daily close.

@@ -160,7 +160,7 @@ There is no `VenueReads`, `ExecutionOps`, `ReconcileOps`, `Auth`, `VenueFacts` o
 |---|---|---|
 | `GET /get/bars?symbols=equity:AAPL&timeframe=D` | `Ticker.history(auto_adjust=False, actions=False, rounding=True[, prepost])` → chart | `YahooBars::raw` → `Client::bars_raw` → `yahoo.py` `bars`; `parse_bars` |
 | Today's daily bar while it forms | v7 quote `regularMarket*` | `forming_day`, `day_of` → `yahoo.py` `quotes` |
-| `GET /get/quotes?symbols=equity:AAPL,equity:MSFT` | v7 quote: `regularMarketPrice`, `regularMarketTime`, the book | `source.rs` `quotes_now`, `quote_pair` → `yahoo.py` `quotes` |
+| `GET /get/quotes?symbols=equity:AAPL,equity:MSFT` | v7 quote: `regularMarketPrice`, `regularMarketTime`, the book, `regularMarket{PreviousClose,Change,ChangePercent}` | `source.rs` `quotes_now`, `quote_pair` → `yahoo.py` `quotes` |
 | `GET /get/quotes?symbols=option:<OCC>`, chain legs | `option_chain(expiry)` row | `option_quote`, `quote_legs`, `expiry_rows` → `yahoo.py` `chain` |
 | Live `trades` and `quotes` on `/ws/market` | streamer `subscribe` | `open_ticks`, `print` → `stream::Stream::subscribe` |
 | `GET /get/chains?symbols=equity:AAPL` | `Ticker.options`, then `option_chain` per expiry | `chains_raw` → `yahoo.py` `chain` (or `expiries` on `strikes=0`) |
