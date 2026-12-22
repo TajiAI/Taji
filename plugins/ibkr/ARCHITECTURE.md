@@ -46,7 +46,7 @@ Crypto rides the same family on the `PAXOS` exchange. A crypto market order take
 
 - **The Client Portal Web API and its OAuth 1.0a and 2.0 flows.** The Client Portal Gateway needs a daily browser login, OAuth 1.0a is for third parties, and OAuth 2.0 is not offered to individuals (README [Access](README.md#access)).
 - **FIX CTCI.** The Gateway's login step picks "IB API" instead. A FIX path is not yet built.
-- **Client id 0 and the Master API client id.** These see every client's orders and TWS's own ([ClientId 0 and the Master Client ID](https://interactivebrokers.com/docs/tws-api/doc/order-management/master-client-id.md), fetched 2026-12-02). `Gateway::parse` in `plugins/ibkr/src/lib.rs` refuses 0, because that client could see and cancel every other client's orders. As a result, orders another client placed list under their perm id with `Asked.fixed` set, so Taji refuses to adopt them for a reprice and still cancels them at the venue.
+- **Client id 0 and the Master API client id.** These see every client's orders and TWS's own ([ClientId 0 and the Master Client ID](https://interactivebrokers.com/docs/tws-api/doc/order-management/master-client-id.md), fetched 2026-12-02). `Gateway::parse` in `plugins/ibkr/src/lib.rs` refuses 0, because that client could see and cancel every other client's orders. As a result, orders another client placed list under their perm id with `Asked.fixed` set, so Taji neither reprices nor cancels them.
 - **`keepUpToDate` history.** Live bars come from `reqRealTimeBars` instead. The `keepUpToDate` path is not yet built.
 - **`reqPnL` and `reqPnLSingle`.** They sit on the `Tws` seam and the live suite calls them, but no Taji read does. Not yet built.
 - **Live news headlines.** Taji has no live news product, so it serves news history only.
@@ -80,7 +80,7 @@ Two fields are not declared as fills because IB's pages do not support them. `Co
 ## Code map
 
 - `plugins/ibkr/taji-plugin.toml`: the manifest. It has one `[[sources]]` and two `[[link]]` forms, `ibkr-paper` and `ibkr-live`, each with its steps and refusal words.
-- `plugins/ibkr/Cargo.toml`: the `ibapi = "=5.8.0"` pin, and the `fake` feature that the hub's tests use.
+- `plugins/ibkr/Cargo.toml`: the `ibapi = "=6.2.0"` pin, and the `fake` feature that the hub's tests use.
 - `plugins/ibkr/src/lib.rs`: read `Plugin::build` first. This file also owns the port and client-id constants (`PAPER_PORTS`, `LIVE_PORTS`, `CLIENT_IDS`), the link's discovery walk (`discover`, `try_gateway`, `Miss`) and `Gateway`, the vault record parsed. It also maps errors: `IbkrError`, `From<ibapi::Error>` and `From<IbkrError> for BrokerageError`.
 - `plugins/ibkr/src/tws.rs`: the `Tws` trait, which is every TWS call the adapter makes. Read `dial` first. This file also holds:
   - `connect` and `CONNECT_TIMEOUT`;
@@ -92,8 +92,8 @@ Two fields are not declared as fills because IB's pages do not support them. `Co
 - `plugins/ibkr/src/exec.rs`: `IbkrBroker`, the `ExecutionOps`. Read `IbkrBroker::place` first. This file also holds:
   - `orders_of`, which maps an intent to IB orders;
   - `feed`, which folds the order stream;
-  - `watch` and `connectivity`, for the Gateway's 1100, 1101 and 1102 notices;
-  - `resync`, which reads the venue's lists;
+  - `watch` and `link_reason`, which block the account while the Gateway's own session has lost IB (its 1100, 1101 and 1102 notices);
+  - `resync`, which reads the venue's lists and lists an order the stream saw end that they leave out;
   - `ibkr_capabilities` and `ibkr_protection`.
 - `plugins/ibkr/src/reads.rs`: `IbkrReads`, the `VenueReads`: money off `reqAccountSummary`, the clock, routes and a contract's multiplier.
 - `plugins/ibkr/src/source.rs`: `Ibkr`, the data `Source`, with its `FACTS`, the `READS` table and the bars row `CAP`. Read `Ibkr::call` first, the gate every data read passes. This file also holds `seat`, `probe`, `history`, `read`, `raw_read`, `open_ticks` and the hub's dial with its 30 s latch (`dial`, `latched`, `fell`).
@@ -202,8 +202,11 @@ The refusal is the furthest any candidate got. What gets sealed is `{key: "host:
 - **Paper and live told apart by `DU`.** IB's paper logins list `DU` accounts and nothing else does. A paper row binds only a `DU` number and a live row never does (`env_holds`), so the paper form cannot mint a row on a funded login.
 - **Delayed data asked once at connect.** IB serves live data where you subscribe and delayed where you do not (`connect`). The probe then learns each class's grant from one snapshot (AAPL, BTC, SPX, ES's front contract and its first option), so the hub ranks a delayed class behind real-time providers (`probe.rs`, ties `stream`).
 - **`order_ref` is the order's key; the perm id is the native id.** IB's order id is unique per client id only, and a completed order lists it as -1. The perm id is global and permanent, and `order_ref` is echoed on every list and execution (`//!` of `plugins/ibkr/src/exec.rs`).
-- **A group goes in one batch under one lock.** `reqIds` answers the same id until an order uses it, so no other order may take an id between members (`IbkrBroker::place`, `FakeTws`'s header). If the batch fails midway, every member is cancelled so none rests untracked, and the place answers `AckedUnconfirmed`.
-- **`NotSent` only when nothing left.** A send that `ibapi` refused, or that failed on a down socket, is `NotSent`. Any other failure may have reached IB, so it is `AckedUnconfirmed` (`sent_err`), which reconcile resolves.
+- **A group goes in one batch under one lock.** `reqIds` answers the same id until an order uses it, so no other order may take an id between members (`IbkrBroker::place`, `FakeTws`'s header). If the batch fails midway, or IB refuses a member, every member is cancelled so none rests untracked, and the place answers `AckedUnconfirmed` unless every member is known to be over.
+- **A group carries no condition.** `orders_of` refuses, unsent, every constraint word on a bracket, OTO or OCO but a stop's own adjust and the exits' OCA type, since it builds none of the others there.
+- **A read is the account's or an error.** A login IB lists without the bound account fails the read, so a Gateway signed in as someone else never reads as a flat book (`listed_here`).
+- **`NotSent` only when nothing left.** Anything that ends before the send, such as a contract lookup, is `NotSent`, as is a send that `ibapi` refused or that failed on a down socket. Any other failure may have reached IB, so it is `AckedUnconfirmed` (`sent_err`), which reconcile resolves. An exercise whose answer stream breaks is `AckedUnconfirmed` too (`unanswered`); IB's own error notice on it is a refusal.
+- **No basis where the unit is unstated.** IB does not say whether a cent-quoted future's `averageCost` (`priceMagnifier` over 1, as corn's) is in cents or dollars, so such a position reads no basis (`dollar_quoted`).
 - **Pacing refuses, never waits.** `Pacer` and `Metered` refuse a request unsent and name the real release time. An error 100 holds the message budget for 1 s, since IB names no wait. A 162 pacing answer carries a 10-minute bound, IB's rolling window (`From<ibapi::Error>`).
 - **50 messages a second, fixed.** Market-data lines are not readable over the API, so the budget sits at the 100-line floor (`MSGS_PER_SECOND`).
 - **A 30 s latch on a Gateway that failed.** A dial that found nothing is not retried until `REDIAL` has passed, so reads do not each wait out the 5 s connect timeout (`Ibkr` in `plugins/ibkr/src/source.rs`). A warm ping every 60 s re-dials a Gateway that came back (`WARM_EVERY`).
@@ -237,6 +240,8 @@ The measured numbers are owned by the README's [Transport and limits](README.md#
   - a currency pair is CASH on IDEALPRO;
   - an index is IND.
   
+  A stock or option held off USD is named with its currency (`SHOP.CAD`, `taji_symbol`), which `contract_of` refuses, so it never resolves to the US listing.
+
   `Resolver` resolves each symbol to one USD conid and holds it for the process. A symbol listed on several USD exchanges is `Ambiguous`. A continuous future streams nothing live (`NO_CONTINUOUS`).
 - **Refusals before the wire.** `offer.rs` and `ibkr_capabilities` declare what each class takes. A word IB has no field for is refused unsent (`unsent`), for example `add_liquidity`, `book_only`, fractional shares and `cashQty` outside crypto.
 
@@ -363,4 +368,4 @@ All fetched 2026-12-02.
 - Accounts and orders: [Managed accounts](https://interactivebrokers.com/docs/tws-api/doc/accounts/managed-accounts.md), [Account summary](https://interactivebrokers.com/docs/tws-api/doc/accounts/summary.md), [Positions](https://interactivebrokers.com/docs/tws-api/doc/accounts/positions.md), [PnL](https://interactivebrokers.com/docs/tws-api/doc/accounts/pnl.md), [Next valid id](https://interactivebrokers.com/docs/tws-api/doc/next-valid-id.md), [OrderId](https://interactivebrokers.com/docs/tws-api/doc/quick-start/order-id.md), [Placing orders](https://interactivebrokers.com/docs/tws-api/doc/quick-start/placing-orders.md), [Modifying orders](https://interactivebrokers.com/docs/tws-api/doc/orders/modify-order.md), [ClientId 0 and the Master Client ID](https://interactivebrokers.com/docs/tws-api/doc/order-management/master-client-id.md), [Open orders](https://interactivebrokers.com/docs/tws-api/doc/order-management/open-orders.md), [Completed orders](https://interactivebrokers.com/docs/tws-api/doc/order-management/completed-orders.md), [Execution details](https://interactivebrokers.com/docs/tws-api/doc/order-management/execution-details.md), [Exercise options](https://interactivebrokers.com/docs/tws-api/doc/orders/exercise-options.md).
 - Errors: [Error codes](https://interactivebrokers.com/docs/tws-api/doc/error/codes.md), [Messages](https://interactivebrokers.com/docs/tws-api/doc/error/messages.md).
 - Platform: [IB Gateway Stable](https://www.interactivebrokers.com/en/trading/ibgateway-stable.php), [About paper trading accounts](https://www.ibkrguides.com/clientportal/aboutpapertradingaccounts.htm).
-- The client: [`ibapi` on crates.io](https://crates.io/crates/ibapi) (5.8.0, MIT, pinned).
+- The client: [`ibapi` on crates.io](https://crates.io/crates/ibapi) (6.2.0, MIT, pinned).

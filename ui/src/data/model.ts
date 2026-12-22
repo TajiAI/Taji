@@ -10,7 +10,7 @@ export type Source = {
   sessions: string[];
   history: History;
 };
-export type Extend = { link: string; from: string | null; cost: "free" | "metered"; history: History };
+export type Extend = { link: string; from: string | null; cost: "free" | "plan" | "metered"; history: History };
 export type CoverageRow = {
   product: string;
   granularity: "D" | "1m" | null;

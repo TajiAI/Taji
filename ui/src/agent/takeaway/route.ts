@@ -39,14 +39,12 @@ export function route(row: number, card: Box, ring: Box, avoid: Box[]): { start:
 export const overlap = ([ax, ay, aw, ah]: Box, [bx, by, bw, bh]: Box) =>
   Math.max(0, Math.min(ax + aw, bx + bw) - Math.max(ax, bx)) * Math.max(0, Math.min(ay + ah, by + bh) - Math.max(ay, by));
 
-/** How far sideways the toast stack, its toasts' extent `stack`, moves to stand 8 px clear of `card`, the agent's proposal:
- *  0 where it already does; else to the `canvas`'s right edge, then its left, 6 px in, the first that clears; 0 where neither does. */
-export function stackBeside(stack: Box, [x, y, w, h]: Box, [cx, , cw]: Box): number {
-  const card: Box = [x - 8, y - 8, w + 16, h + 16];
-  const [sx, sy, sw, sh] = stack;
-  if (!overlap(stack, card)) return 0;
-  const to = [cx + cw - 6 - sw, cx + 6].find((left) => !overlap([left, sy, sw, sh], card));
-  return to === undefined ? 0 : to - sx;
+/** How far sideways the toast stack, its toasts' extent `stack`, moves to stand 8 px clear of every box of `kept` (the
+ *  agent's proposal, the Buy and Sell buttons): 0 where it already does; else to the `canvas`'s right edge, then its left,
+ *  6 px in, the first that clears; 0 where neither does. */
+export function stackBeside([sx, sy, sw, sh]: Box, kept: Box[], [cx, , cw]: Box): number {
+  const clear = (left: number) => kept.every(([x, y, w, h]) => !overlap([left, sy, sw, sh], [x - 8, y - 8, w + 16, h + 16]));
+  return ([sx, cx + cw - 6 - sw, cx + 6].find(clear) ?? sx) - sx;
 }
 
 export type NotePlace = { left: number; top: number; edge: "top" | "bottom"; caret: number };

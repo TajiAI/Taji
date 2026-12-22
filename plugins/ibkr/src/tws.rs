@@ -30,7 +30,7 @@ use ibapi::market_data::realtime::{
 };
 use ibapi::market_data::{IgnoreSize, MarketDataType, SmartDepth, TradingHours};
 use ibapi::news::{NewsArticleBody, NewsHeadline, NewsProvider};
-use ibapi::notices::{Notice, NoticeEvent};
+use ibapi::notices::{Notice, NoticeEvent, TwsLink};
 use ibapi::orders::{
     ApiOnly, CompletedOrder, ExecutionFilter, Executions, ExerciseAction, Order, OrderState,
     OrderUpdate, Orders, PlaceOrder,
@@ -542,6 +542,9 @@ pub trait Tws: Send + Sync {
     /// The exchanges behind the letters of the `bbo` alphabet.
     fn smart_components(&self, bbo: String) -> TwsFut<'_, Vec<SmartComponent>>;
     fn is_connected(&self) -> bool;
+    /// Whether IB's servers are out of the Gateway's reach, as this session's
+    /// notices last said it (1100, or 2110 to a session opened in the outage).
+    fn link_lost(&self) -> bool;
     fn server_time(&self) -> TwsFut<'_, OffsetDateTime>;
     /// The Gateway's IANA zone from the handshake. Intraday bars already come
     /// as epoch seconds under server ≥213, so a bar's UTC stamp needs no zone;
@@ -1063,6 +1066,9 @@ impl Tws for Metered {
     fn is_connected(&self) -> bool {
         self.inner.is_connected()
     }
+    fn link_lost(&self) -> bool {
+        self.inner.link_lost()
+    }
     fn server_time(&self) -> TwsFut<'_, OffsetDateTime> {
         self.metered(Kind::Read, 1, move || self.inner.server_time())
     }
@@ -1450,6 +1456,9 @@ impl Tws for Session {
     }
     fn is_connected(&self) -> bool {
         Tws::is_connected(&*self.client)
+    }
+    fn link_lost(&self) -> bool {
+        Tws::link_lost(&*self.client)
     }
     fn server_time(&self) -> TwsFut<'_, OffsetDateTime> {
         Tws::server_time(&*self.client)
@@ -2603,6 +2612,10 @@ impl Tws for Client {
 
     fn is_connected(&self) -> bool {
         Client::is_connected(self)
+    }
+
+    fn link_lost(&self) -> bool {
+        matches!(Client::link_state(self).tws, TwsLink::Lost { .. })
     }
 
     fn server_time(&self) -> TwsFut<'_, OffsetDateTime> {

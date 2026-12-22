@@ -460,6 +460,7 @@ pub const TYPED: &[Typed] = &[
     typed::<super::Cancellations>("POST /verb/trading/<acct>/orders/cancel_all", 200),
     typed::<super::approvals::Awaiting>("POST /verb/trading/<acct>/orders/cancel_all", 202),
     parks::<super::OrderRouted>("POST /verb/trading/orders/<class>/place"),
+    changed("POST /verb/trading/resume", 200),
     typed::<super::IntentSent>("POST /verb/trading/orders/<class>/place", 200),
     typed::<super::Previewed>("POST /verb/trading/orders/<class>/preview", 200),
     typed::<super::RouteAnswer>("POST /verb/trading/orders/<class>/route", 200),
@@ -733,6 +734,7 @@ pub const ASKS: &[Ask] = &[
     asks::<super::OrderPlacing>("POST /verb/trading/orders/<class>/place"),
     asks::<super::OrderPlacing>("POST /verb/trading/orders/<class>/preview"),
     asks::<super::OrderPlacing>("POST /verb/trading/orders/<class>/route"),
+    asks::<super::Resuming>("POST /verb/trading/resume"),
 ];
 
 /// The core `POST`s with no [`ASKS`] row, sorted: it only shrinks.
@@ -974,13 +976,13 @@ fn closed_bindings(doc: &str) -> BTreeMap<&str, Vec<&str>> {
     closed
 }
 
-fn settings() -> SchemaSettings {
+pub(crate) fn settings() -> SchemaSettings {
     SchemaSettings::draft2020_12().with(|s| s.definitions_path = "/components/schemas".into())
 }
 
 /// An answer's object declares no `additionalProperties: false`, so a member
 /// added later is additive; a body's stays closed.
-fn opened(schema: &mut schemars::Schema) {
+pub(crate) fn opened(schema: &mut schemars::Schema) {
     if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
         schema.remove("additionalProperties");
     }
@@ -1281,17 +1283,17 @@ pub fn document(plugins: &crate::plugin::Registry) -> Value {
 }
 
 /// The body components as the document holds them beside the answers'.
-struct Asked {
-    schemas: Map<String, Value>,
+pub(crate) struct Asked {
+    pub(crate) schemas: Map<String, Value>,
     /// The names a body holds as `<name>Ask`.
-    renamed: BTreeSet<String>,
+    pub(crate) renamed: BTreeSet<String>,
 }
 
 /// A body component whose schema differs from the answer of its name, as
 /// one type's two contracts do (a `Decimal` read also from a number, a
 /// defaulted member optional), is `<name>Ask`, every body `$ref` to it
 /// renamed; a body equal to its answer is that answer's.
-fn asked(answers: &Map<String, Value>, mut bodies: Map<String, Value>) -> Asked {
+pub(crate) fn asked(answers: &Map<String, Value>, mut bodies: Map<String, Value>) -> Asked {
     let mut renamed = BTreeSet::new();
     loop {
         let differing: BTreeSet<String> = (bodies.iter())
@@ -1318,7 +1320,7 @@ fn asked(answers: &Map<String, Value>, mut bodies: Map<String, Value>) -> Asked 
 }
 
 /// Every `$ref` in `schema` to one of `names` pointed at its `<name>Ask`.
-fn renamed_refs(schema: &mut Value, names: &BTreeSet<String>) {
+pub(crate) fn renamed_refs(schema: &mut Value, names: &BTreeSet<String>) {
     match schema {
         Value::Object(members) => {
             if let Some(Value::String(to)) = members.get_mut("$ref")

@@ -1,4 +1,4 @@
-//! Relative volume at time: a session's cumulative volume at its elapsed time from the scheduled regular open over the mean of the prior clean sessions' (at most `length`, the chart's first included) at the same elapsed time, step-interpolated. No prior, a session from its first unclassified (NaN-phase) bar on, no scheduled open, a zero mean or daily+ bars are NaN.
+//! Relative volume at time: a session's cumulative volume at its elapsed time from the scheduled regular open over the mean of the prior clean sessions' (at most `length`; the chart's first only where it begins as early from its open as the next, as history can start part way into a session) at the same elapsed time, step-interpolated. No prior, a session from its first unclassified (NaN-phase) bar on, no scheduled open, a zero mean or daily+ bars are NaN.
 
 use std::sync::Arc;
 
@@ -102,7 +102,15 @@ impl Stream for State {
         };
         let len = self.priors.len();
         if opens {
-            if let Some(rth) = self.rth.filter(|_| self.regular && ended.clean && len > 0) {
+            let whole = |rth: i64| {
+                let first = self.today.points.first();
+                ended.count > 1
+                    || first.is_some_and(|&(t, _)| {
+                        (t - rth) as f64 <= bar.time as f64 - bar.regular_open
+                    })
+            };
+            let prior = self.regular && ended.clean && len > 0;
+            if let Some(rth) = self.rth.filter(|&rth| prior && whole(rth)) {
                 self.priors[self.pos] = Arc::new(Curve {
                     rth,
                     points: self.today.points.clone(),
@@ -187,6 +195,32 @@ mod tests {
         assert!(rvol[..64].iter().all(|v| v.is_nan()));
         for (i, v) in rvol[64..].iter().enumerate() {
             assert!((v - 1.0).abs() < 1e-12, "bar {}: {v}", i + 64);
+        }
+    }
+
+    /// History that begins part way into a session, in its premarket or its
+    /// regular hours, reads as if it began at the next one: the missing
+    /// morning never counts as none traded. One that begins with the session
+    /// serves as a prior.
+    #[test]
+    fn a_first_session_begun_part_way_in_is_no_prior() {
+        let run = |bars: &[Bar]| {
+            let (mut s, mut out) = (State::new(&Params::default()), [0.0]);
+            bars.iter()
+                .map(|b| {
+                    s.next(b, b.close, &mut out);
+                    out[0].to_bits()
+                })
+                .collect::<Vec<_>>()
+        };
+        let all = stream::synthetic_15m();
+        let next = all.iter().position(|b| b.date != all[0].date).unwrap();
+        assert!(f64::from_bits(run(&all)[next]).is_finite());
+        for from in [1, next / 2] {
+            assert!(
+                run(&all[from..])[next - from..] == run(&all[next..]),
+                "{from}"
+            );
         }
     }
 

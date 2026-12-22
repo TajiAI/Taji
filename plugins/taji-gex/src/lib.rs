@@ -7,7 +7,8 @@
 
 pub mod model;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, Once, PoisonError};
 
@@ -110,25 +111,82 @@ fn contract(c: &Chain) -> Option<model::Contract> {
     })
 }
 
-/// The snapshot `rows` make at `ts_utc`, `spot` the batch's where no row states one;
-/// `None` with no spot or no priced contract.
-#[must_use]
-pub fn price(
-    rows: &[&Chain],
+/// One New York day's chain as its snapshots come: the newest row of each contract, so a snapshot
+/// of one expiry, or of fewer strikes, leaves the rest as it last stood. Every row of GEX is
+/// priced off one.
+#[derive(Default)]
+pub struct Day {
+    rows: Vec<Chain>,
+    /// Each contract's place in `rows`, by root, expiry, strike and right.
+    places: HashMap<(String, String, Decimal, String), usize>,
+    /// The newest snapshot taken, in epoch microseconds, and the spot its rows state.
+    snapshot_dt: i64,
     spot: Option<Decimal>,
-    ts_utc: i64,
-    opts: &model::Opts,
-) -> Option<Priced> {
-    let spot = rows.iter().find_map(|c| c.spot).or(spot)?;
-    let contracts: Vec<_> = rows.iter().filter_map(|c| contract(c)).collect();
-    let snapshot = model::snapshot(&contracts, f64::try_from(spot).ok()?, ts_utc, opts)?;
-    Some(Priced {
-        ts_utc,
-        spot,
-        snapshot,
-        reference: None,
-        delay_s: None,
-    })
+}
+
+impl Day {
+    pub fn take(&mut self, row: Chain) {
+        if row.snapshot_dt > self.snapshot_dt {
+            (self.snapshot_dt, self.spot) = (row.snapshot_dt, None);
+        }
+        if row.snapshot_dt == self.snapshot_dt {
+            self.spot = self.spot.or(row.spot);
+        }
+        let contract = (
+            row.root.clone(),
+            row.expiry.clone(),
+            row.strike,
+            row.right.clone(),
+        );
+        match self.places.entry(contract) {
+            Entry::Occupied(at) => {
+                let held = &mut self.rows[*at.get()];
+                if held.snapshot_dt <= row.snapshot_dt {
+                    *held = row;
+                }
+            }
+            Entry::Vacant(at) => {
+                at.insert(self.rows.len());
+                self.rows.push(row);
+            }
+        }
+    }
+
+    /// The day so far at `ts_utc`, at its newest snapshot's spot, `spot` where its rows state
+    /// none; `None` with no spot or no priced contract.
+    fn price(&self, spot: Option<Decimal>, ts_utc: i64, opts: &model::Opts) -> Option<Priced> {
+        let spot = self.spot.or(spot)?;
+        let contracts: Vec<_> = self.rows.iter().filter_map(contract).collect();
+        let snapshot = model::snapshot(&contracts, f64::try_from(spot).ok()?, ts_utc, opts)?;
+        Some(Priced {
+            ts_utc,
+            spot,
+            snapshot,
+            reference: None,
+            delay_s: None,
+        })
+    }
+
+    /// The day as of its newest snapshot's second, at `spot_at` that second where the snapshot's
+    /// rows state no spot; `None` for a day of no rows.
+    ///
+    /// # Errors
+    /// The refusal `spot_at` answers.
+    pub fn close(
+        &self,
+        spot_at: impl Fn(i64) -> Result<Option<Decimal>, Refusal>,
+        opts: &model::Opts,
+    ) -> Result<Option<Priced>, Refusal> {
+        if self.rows.is_empty() {
+            return Ok(None);
+        }
+        let ts_utc = self.snapshot_dt.div_euclid(1_000_000);
+        let spot = match self.spot {
+            Some(spot) => Some(spot),
+            None => spot_at(ts_utc)?,
+        };
+        Ok(self.price(spot, ts_utc, opts))
+    }
 }
 
 /// The daily closes one bars read answered, each with the epoch microsecond its session ended.
@@ -186,59 +244,42 @@ pub fn live_close(
     }
 }
 
-/// A live batch is one snapshot, knowable at its `knowable_utc`, as late as its `delay_s`.
+/// A live batch, knowable at its `knowable_utc` and as late as its `delay_s`: the newest row of
+/// each contract in it, as it may hold several snapshots of its day.
 #[must_use]
 pub fn price_batch(batch: &Batch<Chains>, opts: &model::Opts) -> Option<Priced> {
-    let rows: Vec<&Chain> = batch.rows.iter().collect();
-    let priced = price(&rows, batch.spot, batch.knowable_utc, opts)?;
+    let mut day = Day::default();
+    batch.rows.iter().cloned().for_each(|c| day.take(c));
+    let priced = day.price(batch.spot, batch.knowable_utc, opts)?;
     Some(Priced {
         delay_s: batch.delay_s,
         ..priced
     })
 }
 
-/// A read's batch is the held snapshots of a day (its `knowable_utc` is the kernel's
-/// clock, not theirs): one per `snapshot_dt` microsecond, ascending, each at its own rows' spot,
-/// or where they state none at `spot_at` its second. Two held in one second are two, stamped alike.
+/// A read's batch is a page of the held snapshots of a day (its `knowable_utc` is the kernel's
+/// clock, not theirs): one [`Priced`] per `snapshot_dt` microsecond, ascending, each `day` as it
+/// stood once that snapshot was taken ([`Day::close`]). Two held in one second are two, stamped
+/// alike.
 ///
 /// # Errors
 /// The first refusal `spot_at` answers.
 pub fn price_snapshots(
-    batch: &Batch<Chains>,
+    day: &mut Day,
+    batch: Batch<Chains>,
     spot_at: impl Fn(i64) -> Result<Option<Decimal>, Refusal>,
     opts: &model::Opts,
 ) -> Result<Vec<Priced>, Refusal> {
-    let mut by_snapshot: BTreeMap<i64, Vec<&Chain>> = BTreeMap::new();
-    for c in &batch.rows {
+    let mut by_snapshot: BTreeMap<i64, Vec<Chain>> = BTreeMap::new();
+    for c in batch.rows {
         by_snapshot.entry(c.snapshot_dt).or_default().push(c);
     }
     let mut priced = Vec::new();
-    for rows in by_snapshot.values() {
-        priced.extend(price_snapshot(rows, &spot_at, opts)?);
+    for rows in by_snapshot.into_values() {
+        rows.into_iter().for_each(|c| day.take(c));
+        priced.extend(day.close(&spot_at, opts)?);
     }
     Ok(priced)
-}
-
-/// One held snapshot's `rows` (one `snapshot_dt`) priced at its own rows' spot,
-/// or where they state none at `spot_at` its second; `None` for no rows.
-///
-/// # Errors
-/// The refusal `spot_at` answers.
-pub fn price_snapshot(
-    rows: &[&Chain],
-    spot_at: impl Fn(i64) -> Result<Option<Decimal>, Refusal>,
-    opts: &model::Opts,
-) -> Result<Option<Priced>, Refusal> {
-    let Some(us) = rows.first().map(|c| c.snapshot_dt) else {
-        return Ok(None);
-    };
-    let ts_utc = us.div_euclid(1_000_000);
-    let spot = if rows.iter().any(|c| c.spot.is_some()) {
-        None
-    } else {
-        spot_at(ts_utc)?
-    };
-    Ok(price(rows, spot, ts_utc, opts))
 }
 
 /// Every snapshot of one day up to `at`, `get(at, from)` asked for its page from `from` (`None`: the
@@ -254,7 +295,7 @@ pub fn read_day(
     get: impl Fn(i64, Option<i64>) -> Result<Batch<Chains>, Refusal>,
     opts: &model::Opts,
 ) -> Result<Vec<Priced>, Refusal> {
-    let mut priced = Vec::new();
+    let (mut day, mut priced) = (Day::default(), Vec::new());
     let mut from = None;
     loop {
         let batch = get(at, from)?;
@@ -262,7 +303,8 @@ pub fn read_day(
             return Ok(priced);
         };
         priced.extend(price_snapshots(
-            &batch,
+            &mut day,
+            batch,
             |second| Ok(get(second, None)?.spot),
             opts,
         )?);
@@ -599,11 +641,10 @@ fn tell(cx: &Cx, desk: &str, symbols: &[String]) {
     cx.search(desk, texts, Some(&format!("GEX of {}", tickers.join(", "))));
 }
 
-/// The held snapshot `rows` of `item` priced at a desk's words ([`price_snapshot`]).
-fn price_held(cx: &Cx, item: &str, rows: &[Chain]) -> Result<Option<Priced>, Refusal> {
-    let rows: Vec<&Chain> = rows.iter().collect();
+/// The held `day` of `item` priced at a desk's words ([`Day::close`]).
+fn price_held(cx: &Cx, item: &str, day: &Day) -> Result<Option<Priced>, Refusal> {
     let spot_at = |second| Ok(cx.get(&Chains::of(item).at(second))?.spot);
-    price_snapshot(&rows, spot_at, &desk_opts(item))
+    day.close(spot_at, &desk_opts(item))
 }
 
 /// The `at` a store-only read of the New York day ending at `to` stops at. A
@@ -650,7 +691,7 @@ pub fn holds_any(cx: &Cx, symbol: &str) -> Result<bool, Refusal> {
         .any(|days| !days.is_empty()))
 }
 
-/// The newest snapshot of each held day of `symbols` in `[from, at]`, priced
+/// Each held day of `symbols` in `[from, at]` as of its newest snapshot, priced
 /// at a desk's words, handed to `each` in the scan's order; answers the scan's
 /// `missing`. The kernel's store-only read of a symbol over a span holding a
 /// day it lacks answers none of its rows, so the span is one the store holds.
@@ -661,7 +702,7 @@ fn scan_closes(
     mut each: impl FnMut(&str, Priced) -> Result<(), Refusal>,
 ) -> Result<Vec<Missing>, Refusal> {
     let mut scan = cx.scan(&History::of("chains", symbols, at).from(from))?;
-    let missing = day_closes(&mut scan, |item, rows| match price_held(cx, item, &rows)? {
+    let missing = day_closes(&mut scan, |item, day| match price_held(cx, item, &day)? {
         Some(p) => each(item, p),
         None => Ok(()),
     })?;
@@ -678,23 +719,22 @@ fn unread(m: &Missing) -> Value {
     Value::Object(body)
 }
 
-/// Hands `each` the newest snapshot of each New York day of each symbol a scan
-/// yields, once its day's rows have all come, in the scan's order; answers the
-/// scan's `missing`. Only that snapshot's rows are held at once.
+/// Hands `each` every New York [`Day`] of each symbol a scan yields, once its
+/// rows have all come, in the scan's order; answers the scan's `missing`.
 ///
 /// # Errors
 /// A row off the `chains` shape, or `each`'s first refusal.
 pub fn day_closes(
     scanned: impl Iterator<Item = Scanned>,
-    mut each: impl FnMut(&str, Vec<Chain>) -> Result<(), Refusal>,
+    mut each: impl FnMut(&str, Day) -> Result<(), Refusal>,
 ) -> Result<Vec<Missing>, Refusal> {
-    let mut day: Option<(String, Date, i64, Vec<Chain>)> = None;
+    let mut open: Option<(String, Date, Day)> = None;
     for s in scanned {
         let frame = match s {
             Scanned::Rows(frame) => frame,
             Scanned::Missing(missing) => {
-                if let Some((symbol, _, _, rows)) = day.take() {
-                    each(&symbol, rows)?;
+                if let Some((symbol, _, day)) = open.take() {
+                    each(&symbol, day)?;
                 }
                 return Ok(missing);
             }
@@ -709,27 +749,21 @@ pub fn day_closes(
                 )
             })?;
             let date = ny_date(c.snapshot_dt.div_euclid(1_000_000))?;
-            match &mut day {
-                Some((s, d, newest, rows)) if *s == symbol && *d == date => {
-                    if c.snapshot_dt > *newest {
-                        *newest = c.snapshot_dt;
-                        rows.clear();
-                    }
-                    if c.snapshot_dt == *newest {
-                        rows.push(c);
-                    }
-                }
+            match &mut open {
+                Some((s, d, day)) if *s == symbol && *d == date => day.take(c),
                 _ => {
-                    if let Some((s, _, _, rows)) = day.take() {
-                        each(&s, rows)?;
+                    if let Some((s, _, day)) = open.take() {
+                        each(&s, day)?;
                     }
-                    day = Some((symbol.clone(), date, c.snapshot_dt, vec![c]));
+                    let mut day = Day::default();
+                    day.take(c);
+                    open = Some((symbol.clone(), date, day));
                 }
             }
         }
     }
-    if let Some((symbol, _, _, rows)) = day {
-        each(&symbol, rows)?;
+    if let Some((symbol, _, day)) = open {
+        each(&symbol, day)?;
     }
     Ok(Vec::new())
 }

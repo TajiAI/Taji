@@ -308,6 +308,8 @@ pub struct Declare {
 const MAX_INPUTS: usize = 32;
 const MAX_PLOTS: usize = 64;
 const MAX_FILLS: usize = 16;
+/// 9999-12-31T23:59:59Z, in UTC seconds.
+const LAST_SECOND: u64 = 253_402_300_799;
 const RESERVED: [&str; 5] = ["calc", "calc_closes", "offset", "origin", "style"];
 
 #[track_caller]
@@ -559,12 +561,23 @@ impl Declare {
         self.text_input(name, default, InputKind::Symbol(default.to_string()))
     }
 
-    /// A time, UTC milliseconds; `None` while unset. With no default it needs
-    /// [`Declare::confirm`], so the window asks for it on the chart.
+    /// A time, UTC seconds as [`crate::Bar::time`] is; `None` while unset. With
+    /// no default it needs [`Declare::confirm`], so the window asks for it on
+    /// the chart. A binding's params hold it in UTC milliseconds.
     #[track_caller]
     pub fn time(&mut self, name: &str, default: Option<i64>) -> Option<i64> {
-        let v = self.bound_num(name).map(|v| v as i64).or(default);
-        self.input(name, InputKind::Time(default), Held::Nothing);
+        // Refused, since a default in milliseconds would be a time no bar reaches.
+        if let Some(d) = default.filter(|d| d.unsigned_abs() > LAST_SECOND) {
+            panic!("time input `{name}`: the default {d} is not UTC seconds");
+        }
+        let v = (self.bound_num(name))
+            .map(|ms| (ms as i64).div_euclid(1000))
+            .or(default);
+        self.input(
+            name,
+            InputKind::Time(default.map(|d| d * 1000)),
+            Held::Nothing,
+        );
         v
     }
 
@@ -1410,11 +1423,12 @@ mod tests {
                     }
                     d.plot("over", Kind::Line); // mistake 35
                 }
+                36 => _ = d.time("t", Some(1_700_000_000_000)), // mistake 36
                 _ => {
                     while d.fills.len() < MAX_FILLS {
                         d.fill_to(&std::format!("f{}", d.fills.len()), p, 0.0);
                     }
-                    d.fill_to("over", p, 0.0); // mistake 36
+                    d.fill_to("over", p, 0.0); // mistake 37
                 }
             }
             Bad
@@ -1466,6 +1480,7 @@ mod tests {
             "max of float input `k`: inf is not finite",
             "at most 32 inputs",
             "at most 64 plots and levels",
+            "time input `t`: the default 1700000000000 is not UTC seconds",
             "at most 16 fills",
         ];
         for (k, message) in messages.into_iter().enumerate() {

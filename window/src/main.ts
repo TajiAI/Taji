@@ -11,7 +11,7 @@
 // menu-bar item (Open, About, Quit) for as long as the port answers; Quit, Cmd+Q and the
 // Dock's Quit are `ui/quit`, confirmed while the kernel's `busy` names something running or held, and whenever the kernel
 // refuses a quit over the exits it holds (`quit.ts`). A kernel that stops unasked says so, with Restart, naming the exits
-// it held. The first close is held for the page to say so, once per state
+// it held. The window opens where it was left (`place.ts`). The first close is held for the page to say so, once per state
 // dir. A renderer crash or a failed load re-mints; so does Restart, for every page (`remint.ts`). A wake from sleep says the exits went unwatched and that a level crossed
 // meanwhile is sent at market on the next live print (the kernel keeps the computer from idle sleep while it holds one);
 // an exit the kernel suspended (a level crossed while Taji was closed) and an alert that fires with the window unfocused
@@ -36,6 +36,7 @@ import { NotListening, Unauthorized, stateDir, wire, wirePort, wireToken } from 
 import { formRows, granted, verdict } from "./allowed";
 import { baseline, missed, posts, watched, type Seen, type Watch } from "./alerts";
 import { chatAskOf, MIN_WIDTH, placed, type ChatAsk } from "./agent";
+import { keepPlace, MIN_WIDTH as MAIN_WIDTH, readPlace } from "./place";
 import { latest, remint } from "./remint";
 import { cues } from "./cues";
 import { haptic } from "./haptic";
@@ -82,6 +83,8 @@ if (!process.env.TAJI_BIN) {
 // Support/Taji`, the kernel's own default state dir.
 app.setPath("userData", join(stateDir(), "electron"));
 const CLOSED_ONCE = join(app.getPath("userData"), "closed-once");
+/** The main window's place (`place.ts`). */
+const PLACE = join(app.getPath("userData"), "place.json");
 
 // Windows shows a notification only when the process's id is the Start menu shortcut's, set before any UI. The installer
 // writes the shortcut without it; the window its kernel starts stamps it ("update" changes only the given properties).
@@ -242,15 +245,14 @@ const leave = async (to: string, from: BrowserWindow | null) => {
 };
 const said = (words: string) => page(escape(words));
 const STARTING = page(startingHtml(undefined, false, ""));
-/** The main window's frame, which the hand-off's starting page takes too, so the one window replaces the other in place. */
+/** The main window's frame and place, which the hand-off's starting page takes too, so the one window replaces the other in place. */
 const startWith = {
-  // Wide enough for the full rail (its collapse is at 1300 px).
-  width: 1440,
-  height: 900,
-  minWidth: 580, // `CHART_LEAST` (ui/src/shell/Frame.tsx): narrower, the book chip's stage tag covers More or clips
+  minWidth: MAIN_WIDTH,
   autoHideMenuBar: true,
   backgroundColor: "#0f0f0f", // `--surface-1`, the page's own `html` background
 } as const;
+
+const kept = () => readPlace(PLACE, (r) => screen.getDisplayMatching(r).workArea, screen.getPrimaryDisplay().workArea);
 
 /** The starting page through `show`, kept to the kernel's newest boot step since `since` and, past `LATE_MS`, the log's path, until the returned stop. */
 function starting(show: (url: string) => Promise<unknown> | undefined, since = Date.now()): () => void {
@@ -286,14 +288,15 @@ async function handOffStarting(args: string[]) {
   const ui = uiProcess(args);
   await app.whenReady();
   nativeTheme.themeSource = "dark";
-  const fit = screen.getPrimaryDisplay().workAreaSize;
+  const at = kept();
   const shown = new BrowserWindow({
     ...startWith,
-    width: Math.min(startWith.width, fit.width),
-    height: Math.min(startWith.height, fit.height),
+    ...at.bounds,
     title: "Taji",
     webPreferences: { sandbox: true, contextIsolation: true, javascript: false },
   });
+  // Not full screen: on a Mac that is a Space of its own, which the window replacing this one would leave.
+  if (at.maximized) shown.maximize();
   shown.webContents.on("will-navigate", (e) => e.preventDefault());
   shown.loadURL(STARTING).catch(() => {});
   const stop = starting((url) => (shown.isDestroyed() ? undefined : shown.loadURL(url)), since);
@@ -423,14 +426,11 @@ function open() {
   }
   sounder?.destroy();
   capturer?.destroy();
-  const fit = screen.getPrimaryDisplay().workAreaSize;
-  const made = new BrowserWindow({
-    ...startWith,
-    width: Math.min(startWith.width, fit.width),
-    height: Math.min(startWith.height, fit.height),
-    title: IDLE,
-    webPreferences: PAGE,
-  });
+  const at = kept();
+  const made = new BrowserWindow({ ...startWith, ...at.bounds, title: IDLE, webPreferences: PAGE });
+  if (at.maximized) made.maximize();
+  if (at.fullScreen) made.setFullScreen(true);
+  keepPlace(PLACE, made, at);
   unthrottledWhileAudible(made.webContents);
   made.on("page-title-updated", (e) => e.preventDefault());
   guard(made, made, (why) => void recover(why));
@@ -611,7 +611,7 @@ function crashLoop() {
 
 async function recover(why: string) {
   if (crashLoop()) {
-    win?.loadURL(said(`Taji's page stopped: ${why}. Close this window and open Taji from the menu bar.`));
+    win?.loadURL(said(`Taji's page stopped: ${why}. Close this window and open Taji from the ${process.platform === "darwin" ? "menu bar" : "system tray"}.`));
     return;
   }
   console.error(`taji ui: ${why}, reopening`);
@@ -644,7 +644,7 @@ async function quitTaji(stopExits: boolean): Promise<string[] | null> {
 let held: string[] = [];
 let slept: { at: number; held: number } | null = null;
 const shown = new Set<Notification>();
-/** The suspensions an OS notification has told. */
+/** The suspensions of the last look, each told by an OS notification. */
 const told = new Set<string>();
 
 /** An OS notification, kept until it is clicked or closed; its click opens or fronts the window. */

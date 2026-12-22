@@ -234,8 +234,9 @@ pub fn embed(store: &Store) -> Result<bool, String> {
     Ok(older)
 }
 
-/// `class`'s listings matching `search` (case-blind, an index's `$` aside)
-/// by symbol or name, as JSON rows, ranked as [`rank`] ranks, then by market
+/// `class`'s listings matching `search` (case-blind, an index's `$` and a
+/// pair's separator aside) by symbol or name, a pair `search` spells and none
+/// lists first ([`spelled`]), as JSON rows, ranked as [`rank`] ranks, then by market
 /// cap tier Mega to Nano (null after Nano), then by symbol; the first `limit`.
 /// A futures root's `months` are the exchange's listing months (`HMUZ`).
 pub(super) fn found(
@@ -244,16 +245,18 @@ pub(super) fn found(
     search: &str,
     limit: usize,
 ) -> Vec<Value> {
-    let search = bare(search);
-    let class = class.wire();
+    let (search, typed) = (bare(search), joined(search));
     let answer = db::read(&store.root, move |c| {
         let mut statement = c
             .prepare(
                 "SELECT symbol, name, kind, exchange, delisted, underlying, months
-                 FROM (SELECT *, upper(ltrim(symbol, '$')) AS bare, upper(name) AS named
+                 FROM (SELECT *, upper(ltrim(symbol, '$')) AS bare, upper(name) AS named,
+                              CASE WHEN contains(symbol, '/')
+                                   THEN replace(upper(symbol), '/', '') END AS joined
                        FROM listings WHERE class = ?1)
-                 WHERE contains(bare, ?2) OR contains(named, ?2)
-                 ORDER BY CASE WHEN bare = ?2 THEN 0 WHEN starts_with(bare, ?2) THEN 1
+                 WHERE contains(bare, ?2) OR contains(named, ?2) OR starts_with(joined, ?4)
+                 ORDER BY CASE WHEN bare = ?2 OR joined = ?4 THEN 0
+                               WHEN starts_with(bare, ?2) OR starts_with(joined, ?4) THEN 1
                                WHEN contains(named, ?2) THEN 2 ELSE 3 END,
                           delisted, upper(ltrim(split_part(symbol, '/', 1), '$')) <> ?2,
                           NOT ends_with(symbol, '/USD'),
@@ -266,7 +269,12 @@ pub(super) fn found(
             .map_err(|e| e.to_string())?;
         let rows = statement
             .query_map(
-                duckdb::params![class, search, i64::try_from(limit).unwrap_or(i64::MAX)],
+                duckdb::params![
+                    class.wire(),
+                    search,
+                    i64::try_from(limit).unwrap_or(i64::MAX),
+                    typed
+                ],
                 |r| {
                     let text = |i: usize| r.get::<_, Option<String>>(i);
                     Ok(json!({
@@ -281,13 +289,63 @@ pub(super) fn found(
                 },
             )
             .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())
+        let mut rows = (rows.collect::<Result<Vec<_>, _>>()).map_err(|e| e.to_string())?;
+        if let Some(pair) = spelled(c, class, &typed)?
+            && !rows.iter().any(|row| row["symbol"] == pair["symbol"])
+        {
+            rows.insert(0, pair);
+            rows.truncate(limit);
+        }
+        Ok(rows)
     });
     answer.unwrap_or_else(|why| {
         log::warn!("listings: {why}");
         Vec::new()
     })
+}
+
+/// The quotes `listings` holds no pair against.
+const STABLES: [&str; 2] = ["USDT", "USDC"];
+
+/// The pair of `class` that `typed`, a [`joined`] search, spells and
+/// `listings` never lists: two currencies' forex pair, a listed coin against
+/// one of [`STABLES`], where `typed` is no coin itself.
+fn spelled(
+    c: &duckdb::Connection,
+    class: InstrumentClass,
+    typed: &str,
+) -> Result<Option<Value>, String> {
+    let row = |symbol: String, name: Option<String>| json!({"symbol": symbol, "name": name, "delisted": false});
+    match class {
+        InstrumentClass::Forex => Ok(typed.split_at_checked(3).and_then(|(base, quote)| {
+            let pair = format!("{base}/{quote}");
+            (base != quote && InstrumentClass::of_symbol(&pair) == class).then(|| row(pair, None))
+        })),
+        InstrumentClass::Crypto => {
+            let Some((base, quote)) =
+                (STABLES.into_iter()).find_map(|quote| Some((typed.strip_suffix(quote)?, quote)))
+            else {
+                return Ok(None);
+            };
+            let named = c.query_row(
+                "SELECT first(name) FILTER (symbol = ?1 || '/USD') FROM listings
+                 WHERE class = 'crypto' AND symbol IN (?1 || '/USD', ?2 || '/USD')
+                 HAVING count(*) FILTER (symbol = ?1 || '/USD') > 0
+                    AND count(*) FILTER (symbol = ?2 || '/USD') = 0",
+                [base, typed],
+                |r| r.get::<_, Option<String>>(0),
+            );
+            match named {
+                Ok(name) => Ok(Some(row(
+                    format!("{base}/{quote}"),
+                    name.map(|name| format!("{} {quote}", name.trim_end_matches(" USD"))),
+                ))),
+                Err(duckdb::Error::QueryReturnedNoRows) => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        _ => Ok(None),
+    }
 }
 
 /// A curated futures root's months off [`FUTURES`] (`GJMQVZ` for `GC`),
@@ -562,9 +620,28 @@ pub fn bare(symbol: &str) -> String {
     symbol.trim().trim_start_matches('$').to_uppercase()
 }
 
+/// A search as a pair's two codes joined compare to it: [`bare`], its `/` and
+/// `-` out unless it is nothing else.
+fn joined(search: &str) -> String {
+    let search = bare(search);
+    let joined = search.replace(['/', '-'], "");
+    if joined.is_empty() { search } else { joined }
+}
+
+/// Whether `symbol` is what `search` names (0), starts with it (1) or neither
+/// (2), as [`bare`] compares them, a pair's separator aside.
+pub(super) fn closeness(symbol: &str, search: &str) -> u8 {
+    let (symbol, search) = if symbol.contains('/') {
+        (joined(symbol), joined(search))
+    } else {
+        (bare(symbol), bare(search))
+    };
+    u8::from(symbol != search) + u8::from(!symbol.starts_with(&search))
+}
+
 /// `rows`, search rows, ranked for `search`: the exact symbol first (an index
 /// above a future above every other class on that tie: SPX and
-/// ES), then a symbol
+/// ES; a pair with its separator left out too), then a symbol
 /// starting with the search, then a name holding it, then the rest; inside a
 /// tier listed rows above delisted ones, then a pair whose base is the search
 /// (`btc`'s BTC/EUR above BTC2/USD), then a `/USD` quote above other quotes
@@ -586,7 +663,8 @@ pub fn rank(rows: &RecordBatch, search: &str) -> RecordBatch {
         };
         let named =
             names.is_some_and(|c| !c.is_null(i) && c.value(i).to_uppercase().contains(&search));
-        let tier = if symbol == search {
+        let close = closeness(&symbol, &search);
+        let tier = if close == 0 {
             if is(classes, "index") {
                 0
             } else if is(classes, "future") {
@@ -594,7 +672,7 @@ pub fn rank(rows: &RecordBatch, search: &str) -> RecordBatch {
             } else {
                 2
             }
-        } else if symbol.starts_with(&search) {
+        } else if close == 1 {
             3
         } else if named {
             4
@@ -959,6 +1037,55 @@ mod tests {
         assert!(at("TWLO") < at("TWTR"), "{:?}", column(&tw, "symbol"));
     }
 
+    /// The first symbol of a search of `text` in every class, ranked across them
+    /// as `get/search` naming no class ranks.
+    async fn first(hub: &Hub, text: &str) -> String {
+        let now = taji_types::clock::now().as_second();
+        let mut found = Vec::new();
+        for class in InstrumentClass::ALL {
+            let g = Get {
+                class: Some(class),
+                words: [("search".to_string(), text.to_string())].into(),
+                ..Get::new(DataProduct::Search, Vec::new(), now)
+            };
+            if let Ok(Ok(answer)) = hub.get(&g, &Policy::default(), now).await {
+                found.extend(answer.parts.into_iter().filter_map(|part| match part.rows {
+                    Rows::Batch(batch) => Some(batch),
+                    _ => None,
+                }));
+            }
+        }
+        let schema = taji_brokerage::reference::search::schema();
+        let rows = arrow::compute::concat_batches(&schema, &found).unwrap();
+        let ranked = column(&rank(&rows, text), "symbol");
+        ranked.first().cloned().unwrap_or_default()
+    }
+
+    /// A pair is found by its two codes, joined or with either separator, one
+    /// `listings` lists only against other quotes and a forex one among them.
+    #[tokio::test]
+    async fn a_pair_is_found_first_without_its_separator() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path().to_path_buf());
+        embed(&store).unwrap();
+        let hub = Hub::stored(Vec::new(), tokio::runtime::Handle::current(), store);
+        for (text, pair) in [
+            ("btcusd", "BTC/USD"),
+            ("btc-usd", "BTC/USD"),
+            ("btc/usd", "BTC/USD"),
+            ("ethusdt", "ETH/USDT"),
+            ("eth-usdt", "ETH/USDT"),
+            ("eurusd", "EUR/USD"),
+            ("eur/usd", "EUR/USD"),
+            ("ethusd", "ETH/USD"),
+            ("aapl", "AAPL"),
+        ] {
+            assert_eq!(first(&hub, text).await, pair, "{text}");
+        }
+        let tether = searched(&hub, InstrumentClass::Crypto, "ethusdt").await;
+        assert_eq!(column(&tether, "name")[0], "Ethereum USDT");
+    }
+
     /// The linked providers that chart a row's class are its `served_by`:
     /// Alpaca alone charts BTC/USD, though it searches no crypto.
     #[tokio::test]
@@ -1175,6 +1302,23 @@ mod tests {
             ["BTC/USD", "BTC/EUR", "BTC2/USD"],
             "the search's own coin first in its tier, its /USD quote first"
         );
+        for (search, first) in [
+            ("btcusd", "BTC/USD"),
+            ("btc-usd", "BTC/USD"),
+            ("ethusdt", "ETH/USDT"),
+            ("eurusd", "EUR/USD"),
+        ] {
+            let rows = [
+                ("BTCUSDX", "equity", false),
+                ("ETHUSDTX", "equity", false),
+                ("EURUSDX", "equity", false),
+                ("BTC2/USD", "crypto", false),
+                ("BTC/USD", "crypto", false),
+                ("ETH/USDT", "crypto", false),
+                ("EUR/USD", "forex", false),
+            ];
+            assert_eq!(ranked(&rows, search)[0], first, "{search}");
+        }
     }
 
     /// The bake (`assets/listings.parquet`) and FinanceDatabase's notice

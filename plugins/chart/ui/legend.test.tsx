@@ -43,7 +43,7 @@ afterEach(() => {
 function legend(
   source: string,
   liveness: string,
-  o: { delay?: number; quoteDelay?: { provider: string | null; delay_s: number | null }; now?: number; accounts?: object[]; settings?: object; quoted?: { change: string | null; change_pct: string | null }; indicators?: Indicator[]; layers?: ComponentProps<typeof Legend>["layers"]; tree?: Record<string, unknown>; watchlist?: object; symbol?: string; spec?: Spec; listing?: Listing } = {},
+  o: { delay?: number; quoteDelay?: { provider: string | null; delay_s: number | null }; now?: number; accounts?: object[]; settings?: object; quoted?: { change: string | null; change_pct: string | null }; indicators?: Indicator[]; layers?: ComponentProps<typeof Legend>["layers"]; tree?: Record<string, unknown>; watchlist?: object; symbol?: string; spec?: Spec; listing?: Listing; timeframe?: string; bar?: { t: number; closed?: false } } = {},
 ) {
   const now = o.now ?? TICK;
   setSystemTime(new Date(now * 1000));
@@ -63,7 +63,7 @@ function legend(
         chart="desk/d/chart/1"
         item="equity:AAPL"
         symbol={o.symbol ?? "AAPL"}
-        timeframe="5m"
+        timeframe={o.timeframe ?? "5m"}
         listing={o.listing ?? { description: null, exchange: null }}
         liveness={liveness}
         delay={o.delay ?? null}
@@ -76,7 +76,7 @@ function legend(
         draws={[]}
         providers={[]}
         pin={null}
-        rows={[{ t: TICK - 300, o: 254.1, h: 254.6, l: 253.9, c: 254.38, v: 1000 }]}
+        rows={[{ ...(o.bar ?? { t: TICK - 300 }), o: 254.1, h: 254.6, l: 253.9, c: 254.38, v: 1000 }]}
         ha={null}
         style="candles"
         boxSize={null}
@@ -172,6 +172,18 @@ test("in session a feed that streams nothing says so in words beside the sun, as
   expect(legend("alpaca", "live").named).toBe("Market open · Alpaca");
   expect(legend("yahoo", "historical", { now: TICK + 30 * H }).shown).toBeNull();
   expect(legend("alpaca", "live").shown).toBeNull();
+});
+
+test("`as of` is what the last bar covers, not when it was read: an ended bar's end, a forming one's last tick", () => {
+  const shown = (bar: { t: number; closed?: false }, timeframe = "5m") => legend("yahoo", "historical", { bar, timeframe }).shown;
+  // Every read here is at 3:30 PM, on Tuesday.
+  expect(shown({ t: TICK - 1800 })).toBe("Not live · as of 3:05 PM");
+  expect(shown({ t: TICK - 1800, closed: false })).toBe("Not live · as of 3:05 PM");
+  expect(shown({ t: TICK - 120, closed: false })).toBe("Not live · as of 3:30 PM");
+  expect(shown({ t: TICK - 3 * H }, "2h")).toBe("Not live · as of 2:30 PM");
+  expect(shown({ t: TICK - 24 * H })).toBe("Not live · as of Mon, Sep 28 · 3:35 PM");
+  expect(shown({ t: TICK - 15.5 * H, closed: false }, "D")).toBe("Not live · as of 3:30 PM");
+  expect(shown({ t: TICK - 39.5 * H }, "D")).toBe("Not live · as of Mon, Sep 28");
 });
 
 test("a delayed feed says its delay in words beside the D, drawn at any hour", () => {

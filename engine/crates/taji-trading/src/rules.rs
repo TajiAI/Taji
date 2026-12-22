@@ -564,8 +564,19 @@ impl RulesDriver {
         let mut submitted = None;
         if let (Some(rs), Some(new_intent)) = (&resident, new_intent) {
             let old = self.armed.as_ref().and_then(|a| a.working_resident);
-            let mut retracted = true;
-            if let Some(old) = old {
+            let on = vec![self.symbol.clone()];
+            // Before the cancel: a close of the symbol leaves the old stop to it.
+            let cleared = (self.exits.clearances()).in_stead(&self.account, on);
+            if let Err(err) = &cleared {
+                log::warn!(
+                    "rule fire on {}/{}: the resting protective stop is not moved to {}: {err}",
+                    self.account,
+                    self.symbol,
+                    rs.price
+                );
+            }
+            let mut retracted = cleared.is_ok();
+            if let Some(old) = old.filter(|_| cleared.is_ok()) {
                 let outcome = self
                     .root
                     .cancel_as(&exit(), &self.account, old, "exit-plan rule moved the stop")
@@ -583,11 +594,11 @@ impl RulesDriver {
                 }
                 cancelled = Some(outcome);
             }
-            if retracted {
+            if let (true, Ok(cleared)) = (retracted, &cleared) {
                 let order = self.stop_order(rs.price, rs.qty, asof);
                 let placed = self
                     .root
-                    .place_phased(exit(), new_intent, order, Track::Ack)
+                    .place_phased(exit(), new_intent, order, Track::Ack, cleared)
                     .await;
                 // Anything but a refusal may rest: the binding follows it, so
                 // the next fire's cancel retracts it before placing again.
@@ -946,6 +957,32 @@ mod tests {
         assert_ne!(second, first);
         assert_eq!(intents(&root).await, vec![first, second]);
         assert!(fire.resident_unmoved.is_empty(), "{fire:?}");
+    }
+
+    /// A close of the symbol out as a rule fires: the resident stop is the
+    /// close's to withdraw, so it is neither cancelled nor placed again.
+    #[tokio::test]
+    async fn a_rule_beside_a_close_leaves_the_resident_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = root(dir.path()).await;
+        let mut driver = driver(&root);
+        driver
+            .on_target_fill("tp1", taji_types::clock::now())
+            .await
+            .expect("applied");
+        let first = resident(&driver).expect("breakeven placed the resident stop");
+        let account = driver.account.clone();
+        let close = (root.exits().clearances()).close(&account, SYMBOL, Side::Sell);
+
+        let fire = move_again(&mut driver).await;
+        drop(close);
+        assert!(
+            fire.cancelled.is_none() && fire.submitted.is_none(),
+            "{fire:?}"
+        );
+        assert_eq!(intents(&root).await, vec![first]);
+        assert_eq!(resident(&driver), Some(first));
+        assert!(!fire.resident_unmoved.is_empty(), "{fire:?}");
     }
 
     /// The old stop already sold the shares: a fresh sell stop over a flat

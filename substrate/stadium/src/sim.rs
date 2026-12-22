@@ -20,15 +20,18 @@
 //!   ([`Marks::net`], sampled at the read) fills it by `NetMid` on the minute
 //!   at or after its placement, each leg at its mid with the residual on the
 //!   first leg so the fill's net is the resting net; with no net it rests
-//!   `confirmed`. `replace_order` moves the resting net, the id kept. A
+//!   `confirmed`, and one whose net has no time is refused at its placement.
+//!   `replace_order` moves the resting net, the id kept. A
 //!   scripted leg leaves `positions()` once its expiry has settled.
 //! - Futures: a Market fills one leg at the intent's `ref_price`, at the
 //!   placing instant on a clocked sim, else after `default_fill_after_polls`
-//!   polls. Limit, Stop and StopLimit rest on bars, in any hour, a Day order
-//!   working to 17:00 ET, watched from placement (`Marks::watch`) and judged
-//!   off the minute still forming (`Marks::forming`, never the minute it was
-//!   placed in) as well as the closed ones: a fill the backtest's closed bar
-//!   would give a minute later.
+//!   polls; a clocked sim refuses it outside the contract's Globex session
+//!   ([`taji_brokerage::calendar::trades_at`]), as a close is. Limit, Stop and
+//!   StopLimit rest on bars, in any hour, a Day order working to 17:00 ET,
+//!   watched from placement (`Marks::watch`) and judged off the minute still
+//!   forming (`Marks::forming`, never the minute it was placed in) as well as
+//!   the closed ones: a fill the backtest's closed bar would give a minute
+//!   later.
 //! - Crypto: Market fills as an equity's does, in any hour (at its
 //!   `ref_price` on a sim without marks); Limit, Stop and StopLimit rest on
 //!   bars, in any hour, Gtc, Ioc or Fok, and are refused where no live 1m
@@ -132,12 +135,13 @@ pub struct Print {
     pub delayed: bool,
 }
 
+/// A spread's net now, and each leg's mid in its legs' order; one with no `ts`
+/// fills nothing, and a spread placed on it is refused.
+pub type SpreadMark = (NetQuote, Vec<Decimal>);
+
 /// The sim's price source: the closed 1m bars held for `symbol`, and its live
 /// quote and last print where they stream. It runs inside `order_status`,
 /// outside the sim's lock.
-/// A spread's net now, and each leg's mid in its legs' order.
-pub type SpreadMark = (NetQuote, Vec<Decimal>);
-
 pub trait Marks: Send + Sync + std::fmt::Debug {
     fn last(&self, symbol: &str) -> Option<Mark>;
 
@@ -197,7 +201,7 @@ const BAR_SECS: i64 = 60;
 
 /// A quote older than this fills nothing: a polled venue's quotes land about twice
 /// a second.
-const QUOTE_STALE: jiff::SignedDuration = jiff::SignedDuration::from_secs(5);
+pub const QUOTE_STALE: jiff::SignedDuration = jiff::SignedDuration::from_secs(5);
 
 /// 7 scripted OPTIONS behaviors plus `ForeignOrder` (injected via
 /// `orders_since`, never placed). Futures reuse `FillAfterPolls`/`RejectDelayed`
@@ -1900,6 +1904,28 @@ impl SimBroker {
                     return Err(BrokerageError::unsent(SIM_VENUE, &shape));
                 }
             }
+            if let Placed::Opt { legs, .. } = &placed
+                && let Some(marks) = &self.marks
+                && let Some((quote, _)) = marks.net(legs).await
+                && quote.ts.is_none()
+            {
+                return Err(BrokerageError::unsent(
+                    SIM_VENUE,
+                    "an option spread whose quotes carry no time (link a brokerage that quotes options)",
+                ));
+            }
+            if let Placed::Fut { contract, .. } = &placed
+                && let Some(clock) = &self.clock
+                && !taji_brokerage::calendar::trades_at(
+                    contract,
+                    InstrumentClass::Future,
+                    clock.now(),
+                )
+            {
+                return Err(BrokerageError::OrderRejected(format!(
+                    "sim: {contract} is outside its Globex session; send it when the session opens"
+                )));
+            }
             let mut st = self.st.lock().unwrap();
             if matches!(st.scripts.get(&ref_id), Some(Script::RejectImmediate)) {
                 return Err(BrokerageError::OrderRejected("sim: RejectImmediate".into()));
@@ -2460,7 +2486,8 @@ impl SimBroker {
         }
         let placed_at = om.placed_at?;
         let (quote, mids) = self.marks.as_ref()?.net(&om.legs).await?;
-        let open_at = quote.ts.as_second().div_euclid(BAR_SECS) * BAR_SECS;
+        let quoted_at = quote.ts?;
+        let open_at = quoted_at.as_second().div_euclid(BAR_SECS) * BAR_SECS;
         if open_at < placed_at.as_second() || mids.len() != om.legs.len() {
             return None;
         }
@@ -2492,7 +2519,7 @@ impl SimBroker {
         let at_mids: Decimal = om.legs.iter().zip(&mids).map(|(l, m)| signed(l) * m).sum();
         let mut prices = mids;
         prices[0] += (om.net.signed() - at_mids) / signed(&om.legs[0]);
-        let at = self.clock.as_ref().map_or(quote.ts, Clock::now);
+        let at = self.clock.as_ref().map_or(quoted_at, Clock::now);
         if let Some(held) = self.st.lock().unwrap().option_meta.get_mut(order_id) {
             held.filled = Some((at, prices.clone()));
         }
@@ -4145,6 +4172,33 @@ mod tests {
         assert_eq!(s.legs[0].executions[0].quantity, Decimal::new(2, 0));
     }
 
+    /// Outside its Globex session a futures market order is refused, as a close
+    /// of the position is, so none is opened that cannot be closed; the same
+    /// order fills once the session trades.
+    #[tokio::test]
+    async fn a_futures_market_order_outside_its_globex_session_never_fills() {
+        // Christmas 10:07 ET, a Saturday, and the daily 17:00-18:00 ET break.
+        for shut in [
+            "2026-12-25T15:07:00Z",
+            "2026-09-19T16:00:00Z",
+            "2026-07-06T21:30:00Z",
+        ] {
+            let (sim, clock) = sim_with_clock_at(shut);
+            let intent = tests_support::future_intent(Side::Buy, Decimal::ONE);
+            let refused = sim.place_order("tok", &intent).await;
+            assert!(
+                matches!(&refused, Err(BrokerageError::OrderRejected(why)) if why.contains("Globex")),
+                "{shut}: {refused:?}"
+            );
+            assert!(sim.positions("tok", "5RH00000").await.unwrap().is_empty());
+
+            clock.set(ts(PAPER_NOW));
+            let placed = sim.place_order("tok", &intent).await.expect("in session");
+            let status = sim.order_status("tok", &placed.order_id).await.unwrap();
+            assert_eq!(status.state, "filled", "{shut}");
+        }
+    }
+
     /// A granted FUTURES fill must become BROKER TRUTH -- it has to appear
     /// in `positions()`, the same map `reconcile_pass` reads (`reconcile.rs:1581`)
     /// to decide whether the ledger matches the venue.
@@ -5202,7 +5256,7 @@ mod tests {
                     bid: Decimal::new(mid - 5, 2),
                     ask: Decimal::new(mid + 5, 2),
                     mid: Decimal::new(mid, 2),
-                    ts: ts(at),
+                    ts: Some(ts(at)),
                 },
                 vec![Decimal::new(260, 2), Decimal::new(260 + mid, 2)],
             ));
@@ -5229,6 +5283,32 @@ mod tests {
         quote("2026-07-06T14:31:30Z", -200);
         let again = sim.order_status("tok", &placed.order_id).await.unwrap();
         assert_eq!(again.legs, snap.legs);
+    }
+
+    /// A spread whose quotes carry no time could never fill: it is refused, as
+    /// a lone option with no bars is, never left working.
+    #[tokio::test]
+    async fn a_spread_off_undated_quotes_is_refused() {
+        let vc = Arc::new(VirtualClock::new(ts("2026-07-06T14:30:30Z")));
+        let undated = taji_brokerage::spread::NetQuote::new(
+            Decimal::new(-135, 2),
+            Decimal::new(-125, 2),
+            None,
+        );
+        let marks = NetMarks(Mutex::new(Some((undated, Vec::new()))));
+        let sim = SimBroker::with_marks(Clock::Virtual(vc), Arc::new(marks));
+        let refused = sim
+            .place_order("tok", &tests_support::condor_intent("vertical"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            BrokerageError::unsent(
+                "taji_sim",
+                "an option spread whose quotes carry no time (link a brokerage that quotes options)"
+            )
+            .to_string()
+        );
     }
 
     /// A Market buy fills at a usable ask; with none, or one older than 5 s,

@@ -913,14 +913,8 @@ impl PipelineHandle {
         self.subscriber.clone()
     }
 
-    /// Subscribe a chart pane to `(item, timeframe)` for the main thread.
-    pub fn subscribe(&self, item: &Subject, timeframe: Timeframe) -> SubscriptionHandle {
-        let key = SubscriptionKey::new(item.clone(), timeframe);
-        self.subscribe_from(key, None, Paint::default())
-    }
-
-    /// [`Self::subscribe`] of `key`, whose first load reaches back to `from`
-    /// too, its first paint covering `paint`.
+    /// Subscribe a chart pane to `key` for the main thread, its first load
+    /// reaching back to `from` too, its first paint covering `paint`.
     pub fn subscribe_from(
         &self,
         key: SubscriptionKey,
@@ -973,11 +967,6 @@ impl PipelineHandle {
         while let Ok(msg) = self.msg_rx.try_recv() {
             put(msg);
         }
-    }
-
-    /// Blocking receive — returns `None` only when the pipeline is shut down.
-    pub fn recv_blocking(&self) -> Option<DataMessage> {
-        self.msg_rx.recv().ok()
     }
 }
 
@@ -2428,7 +2417,8 @@ fn scroll_from(key: &SubscriptionKey, count: usize, edge: i64) -> i64 {
     let span = i64::try_from(count)
         .unwrap_or(i64::MAX)
         .saturating_mul(tf.seconds());
-    edge - span.max(DAILY_HISTORY_DAYS * 86_400)
+    let from = edge - span.max(DAILY_HISTORY_DAYS * 86_400);
+    chart_bar_start(&key.symbol, key.session, from, tf)
 }
 
 /// `key`'s series, off the loop: opened on the hub seated now, its first read
@@ -2471,7 +2461,9 @@ async fn run(
     let from = if tf.is_intraday() {
         first_paint_from(&key.symbol, tf, key.session, paint, now)
     } else {
-        now - DAILY_HISTORY_DAYS * 86_400
+        // A read from inside a bar serves none of it, nor does the one back from there.
+        let from = now - DAILY_HISTORY_DAYS * 86_400;
+        chart_bar_start(&key.symbol, key.session, from, tf)
     };
     let ask = SeriesAsk {
         symbol: key.symbol.clone(),
@@ -2492,6 +2484,11 @@ async fn run(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // The first bar held, which a scroll-back counts back from.
     let mut first: Option<i64> = None;
+    let earliest = |first: Option<i64>, bars: &[OHLCV]| {
+        (bars.first().map(|bar| bar.time).into_iter())
+            .chain(first)
+            .min()
+    };
     let mut waved: Option<i64> = None;
     let mut said = None;
     let mut prev = PrevRead::default();
@@ -2505,7 +2502,7 @@ async fn run(
         let got = match series.recv_or(other).await {
             Ok(event) => {
                 if let SeriesEvent::History { bars, .. } = &event {
-                    first = bars.first().map(|bar| bar.time).or(first);
+                    first = earliest(first, bars);
                 }
                 let stream = series.feed().map(hub::Feed::provider);
                 let event = Got::Event(event, (series.provider(), stream));
@@ -2515,13 +2512,6 @@ async fn run(
                 None
             }
             Err(Some(Some(ask))) => {
-                let earliest = |first: Option<i64>, bars: &[OHLCV]| {
-                    bars.first()
-                        .map(|bar| bar.time)
-                        .into_iter()
-                        .chain(first)
-                        .min()
-                };
                 // The bars a scroll-back's newer chunks held.
                 let mut held = 0;
                 let mut stale = false;
@@ -3163,7 +3153,8 @@ pub(crate) mod static_pipeline_tests {
             None,
             None,
         );
-        let _held = pipeline.subscribe(&crate::it("equity:AAPL"), Timeframe::OneMinute);
+        let key = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::OneMinute);
+        let _held = pipeline.subscribe_from(key, None, Paint::default());
         until("provider pick", || plane.entered.load(Ordering::SeqCst));
         let (done, dropped) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -4822,9 +4813,13 @@ pub(crate) mod static_pipeline_tests {
 
         /// [`Self::socket`], its first paint over `warm` sessions.
         fn warmed(&self, symbol: &str, warm: u32) -> Socket {
-            let (sink, rx) = tokio::sync::mpsc::unbounded_channel();
             let key = SubscriptionKey::new(crate::it(symbol), Timeframe::OneMinute)
                 .session(EquitySession::Extended);
+            self.keyed(key, warm)
+        }
+
+        fn keyed(&self, key: SubscriptionKey, warm: u32) -> Socket {
+            let (sink, rx) = tokio::sync::mpsc::unbounded_channel();
             let handle = self.pipeline.subscribe_to(
                 key,
                 None,
@@ -5178,6 +5173,46 @@ pub(crate) mod static_pipeline_tests {
         until("read past a year", || {
             (rig.tape.asked.lock().unwrap().iter()).any(|(_, start)| *start < year)
         });
+    }
+
+    /// A daily chart's first year starts mid-session, a year before now: the
+    /// day it starts in, where a scroll-back joins it, is neither missing nor
+    /// twice, and a joiner is served each day once.
+    #[test]
+    fn a_daily_charts_reads_join_on_every_day_once() {
+        let today = T0 - T0 % 86_400;
+        let days: Vec<i64> = (1..900)
+            .rev()
+            .map(|k| today - k * 86_400)
+            .filter(|t| (1..=5).contains(&((t / 86_400 + 4) % 7)))
+            .collect();
+        let rig = Rig::with(Tape {
+            daily: days.iter().map(|t| (*t, 1.0)).collect(),
+            ..Tape::default()
+        });
+        let key = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::Daily);
+        let mut socket = rig.keyed(key.clone(), 0);
+        socket.until("load", loaded);
+        rig.pipeline.load_deep_history(&key, 0, None, 100, None);
+        let older = |heard: &[DataMessage]| {
+            heard.iter().any(
+                |m| matches!(m, DataMessage::DeepHistory { bars, more: false, .. } if !bars.is_empty()),
+            )
+        };
+        socket.until("older", older);
+        let mut joiner = rig.keyed(key, 0);
+        joiner.until("load", loaded);
+        let Some(DataMessage::AtomicLoad { bars, .. }) = joiner.heard.first() else {
+            panic!("no load first");
+        };
+        // Today's own bar is forming, off the minutes.
+        let held: Vec<i64> = (bars.iter().map(|bar| bar.time))
+            .filter(|t| *t < today)
+            .collect();
+        let edge = T0 - DAILY_HISTORY_DAYS * 86_400;
+        assert!(held[0] < edge - 86_400, "{held:?}");
+        let since: Vec<i64> = days.into_iter().filter(|t| *t >= held[0]).collect();
+        assert_eq!(held, since);
     }
 
     /// A pane joining a live key is served its history from memory at once:

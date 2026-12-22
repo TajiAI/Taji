@@ -12,7 +12,7 @@
 //!   goes on: a frame reads fewer than 512 rows however long its slice. A list
 //!   every row holds null stays null.
 //!
-//!   With [`Figured`], a frame's prices are merged to the row height (DB3: the
+//!   With [`Figured`], a frame's prices are merged to the row height (the
 //!   asked row snapped to whole ticks, or the tick, or the smallest gap between
 //!   two traded prices) and the footprint's figure columns the schema has are
 //!   filled from its summed `buy`, `sell` and `value` by `footprint::figures`.
@@ -130,7 +130,7 @@ pub struct Step {
 /// The members a `Cells` slice holds before it folds them into one.
 const FOLD_AT: usize = 512;
 
-/// The most rows a frame of a footprint holds (DB3).
+/// The most rows a frame of a footprint holds.
 const MOST_ROWS: i128 = 1000;
 
 /// A `Sum` group's summed `size` and its members.
@@ -722,7 +722,7 @@ fn stamp(field: &Field, col: usize, read: &[&RecordBatch]) -> Option<ArrayRef> {
     })
 }
 
-/// The row height of a slice traded at `traded` (mantissas at `scale` places), DB3: the asked
+/// The row height of a slice traded at `traded` (mantissas at `scale` places): the asked
 /// row snapped to whole ticks of the lowest price's tick, as asked where no tick is known; none
 /// asked, the tick, else the smallest gap; `None` with neither (one price, no tick). Where that
 /// makes more than [`MOST_ROWS`] rows, the least 1, 2 or 5 × 10ⁿ ticks (where no tick is known,

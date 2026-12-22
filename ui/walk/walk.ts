@@ -851,12 +851,12 @@ const main = async () => {
     : fail("12 set_layout refuses verbatim", "a body naming would_close_user_panes", `${shrink.status} ${JSON.stringify(shrink.body)}`);
   is("12 the refusal shrank nothing", 4, (await read(`desk/${desk}/layout`) as { panes: unknown[] }).panes.length);
 
-  // ── 8. a reload is the dead end that names ui_open ─────────────────────────
+  // ── 8. a reload is the dead end that says how to open Taji again ─────────────────────────
   await page.reload({ waitUntil: "domcontentloaded" });
   const dead = (await page.locator(".empty").textContent()) ?? "";
-  dead.includes("ui_open")
-    ? pass("8 a reload names ui_open", dead)
-    : fail("8 a reload names ui_open", "text naming ui_open", dead || "no .empty text");
+  dead.includes("taji ui")
+    ? pass("8 a reload says how to open Taji again", dead)
+    : fail("8 a reload says how to open Taji again", "text naming taji ui", dead || "no .empty text");
   await shoot(page, "reloaded");
   await page.close();
 
@@ -981,7 +981,7 @@ async function sliceNoDesks(browser: Browser) {
  * until the walk drops it again, so a drawing framed meanwhile is heard only by
  * the reconnect's reread; and `/ws/market` answering the pane's subscription
  * with the pane's rows, then ticks of its choosing, which must reach the pane, and append a later
- * bar, rebuilding nothing.
+ * bar, a tick rebuilding nothing and the append once.
  */
 async function fourteen(browser: Browser) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
@@ -1074,7 +1074,7 @@ async function fourteen(browser: Browser) {
   tick();
   const grew = await until(async () => ((await num(page, "data-bars")) === drawn + 1 ? true : null));
   is("14 a later bar appended", true, grew ?? false);
-  is("14 the append rebuilt nothing", rebuilds, await num(page, "data-rebuilds"));
+  is("14 the append rebuilt once", rebuilds + 1, await num(page, "data-rebuilds"));
   await shoot(page, "tick");
   await page.close();
 }
@@ -1175,6 +1175,7 @@ const ACCOUNT = {
   arm: "paper",
   positions: POSITIONS,
   halt: false,
+  halt_reason: null,
   open_risk: "450.00",
   money: { cash: "62118.40", equity: "101482.35", buying_power: "187930.12", regt_buying_power: "187930.12", asof_utc: NOW },
   day: { since_utc: NOW - 21_600, fills: 4, realized: "120.00", unrealized: "376.00", pnl: "496.00", pct: "0.49" },
@@ -1230,6 +1231,11 @@ async function bookFixture(page: Page) {
     return route.fulfill({ status: answer?.status ?? 404, contentType: "application/json", body: JSON.stringify(answer?.body ?? null) });
   });
 }
+/** A pair Taji holds, as an order row states its legs. */
+const heldPair = (side: "BUY" | "SELL", take: string, stop: string) => [
+  { adjust: null, exec: "LMT", leg: "take", price: take, side, tranche: null },
+  { adjust: null, exec: "STP", leg: "stop", price: stop, side, tranche: null },
+];
 const ORDERS = [
   {
     intent_id: "i1",
@@ -1242,7 +1248,7 @@ const ORDERS = [
     stop_now: null,
     price_now: "214.20",
     resting_qty: "500",
-    held: { take: "214.20", stop: "211.50" },
+    held: heldPair("BUY", "214.20", "211.50"),
     answer: null,
   },
   {
@@ -1256,7 +1262,7 @@ const ORDERS = [
     stop_now: null,
     price_now: "660.00",
     resting_qty: "25",
-    held: { take: "666.00", stop: "655.00" },
+    held: heldPair("SELL", "666.00", "655.00"),
     answer: null,
   },
   {
@@ -2203,9 +2209,14 @@ async function sliceK(browser: Browser) {
   const liveness = (await read("data/liveness")) as { state: string };
   await page.locator('[data-eid="side.account"]').click();
   const said = ((await page.locator('[data-eid="side.account.connections"]').getAttribute("data-tip")) ?? "").split("\n");
-  is("k2 the Connections tooltip names the kernel's feed", `Feed · ${liveness.state}`, said[1]);
+  const feeds: Record<string, string> = { none: "No live feed", live: "Live feed", dialing: "Feed connecting", lapsed: "Feed reconnecting" };
+  is("k2 the Connections tooltip names the kernel's feed", feeds[liveness.state], said[1]);
   const dot =
-    said[2] !== "Taji · connected" || said[0]!.endsWith("· connecting") || ["dialing", "lapsed"].includes(liveness.state) ? "reconnecting" : liveness.state === "live" && said[0]!.endsWith("· bound") ? "live" : "closed";
+    said[2] !== "Taji connected" || said[0]!.endsWith("· connecting") || ["dialing", "lapsed"].includes(liveness.state)
+      ? "reconnecting"
+      : liveness.state === "live" && (said[0] === "Paper account" || said[0]!.endsWith("· linked"))
+        ? "live"
+        : "closed";
   is("k2 the Connections dot is the kernel's feed", dot, await page.locator('[data-eid="side.account.connections.dot"]').getAttribute("data-state"));
   await page.keyboard.press("Escape");
 
@@ -2631,8 +2642,8 @@ async function sliceConnections(browser: Browser) {
   await page.close();
 }
 
-/** The kernel's minted password (`taji-secrets` `mint_passphrase`): eight groups of four over `[a-z2-9]` minus `i l o`. */
-const GROUPS = /^([a-hjkmnp-z2-9]{4}-){7}[a-hjkmnp-z2-9]{4}$/;
+/** The backup password the sheet makes (`ui/src/sheet/vault.ts` `generatePassword`): four groups of five over `[A-Z2-9]` minus `I O`. */
+const GROUPS = /^([A-HJ-NP-Z2-9]{5}-){3}[A-HJ-NP-Z2-9]{5}$/;
 
 /**
  * `act` on `one`, then `one`'s `link/vault/<verb>` answer it causes: each is an argon2 derive, as slow as the build and
@@ -2646,41 +2657,36 @@ async function derived<T>(one: Page, verb: string, act: () => Promise<T>): Promi
 }
 
 /**
- * The seal by the backup password alone, from the vault's seal step: where a device would ask, nobody is here to
- * answer its prompt, so the first mint answers `device_unavailable` and the act it leaves, "Seal vault", posts
- * `device: false`. Returns the password the kernel minted.
+ * The seal by the backup password alone, from the vault's seal step: the password shown once, its shape, its copy line and
+ * Copy, then "I saved it", which seals. Where a device would ask, nobody is here to answer its prompt, so the first post
+ * answers `device_unavailable`, said over the password still shown, and "I saved it" again posts `device: false`. Returns
+ * the password.
  */
 async function sealBare(one: Page, tag: string): Promise<string> {
-  const act = one.locator('[data-eid="link.sheet.submit"]');
+  await one.locator('[data-eid="link.sheet.submit"]').click();
+  const at = (part: string) => one.locator(`[data-eid="link.sheet.saved.${part}"]`);
+  await at("password").waitFor({ timeout: 30_000 });
+  const password = ((await at("password").textContent()) ?? "").trim();
+  GROUPS.test(password)
+    ? pass(`${tag} the seal shows four groups of five`, "matches")
+    : fail(`${tag} the seal shows four groups of five`, "XXXXX-XXXXX-XXXXX-XXXXX", password);
+  is(`${tag} it says it shows once`, 1, await one.getByText(/^Shown once\. It opens your vault /).count());
+  is(`${tag} nothing is sealed while it shows`, "unsealed", ((await read("link")) as { vault: { state: string } }).vault.state);
+  await one.context().grantPermissions(["clipboard-write"]);
+  await at("copy").click();
+  const copied = await until(async () => (((await at("copy").textContent()) ?? "").trim() === "Copied" ? true : null), 5_000);
+  is(`${tag} Copy reads Copied`, true, copied ?? false);
   if (await device()) {
     const refusal = JSON.stringify({ error: "device_unavailable", reason: "device unavailable" });
     await one.route("**/verb/link/vault/mint", (route) => route.fulfill({ status: 409, contentType: "application/json", body: refusal }), { times: 1 });
-    await act.click();
-    const bare = await until(async () => (((await act.textContent()) ?? "").trim() === "Seal vault" ? true : null), 5_000);
-    is(`${tag} a device that cannot ask leaves Seal vault`, true, bare ?? false);
+    await at("saved").click();
+    const bare = await until(async () => (((await at("said").textContent()) ?? "").includes("isn't available now") ? true : null), 5_000);
+    is(`${tag} a device that cannot ask says so over the same password`, true, (bare ?? false) && ((await at("password").textContent()) ?? "").trim() === password);
   }
   return derived(one, "mint", async () => {
-    await act.click();
-    return savedOnce(one, tag, "link.sheet.saved");
+    await at("saved").click();
+    return password;
   });
-}
-
-/** The backup password a seal shows once at `eid`: its shape, its copy line, Copy, then "I saved it". Returns the password. */
-async function savedOnce(one: Page, tag: string, eid: string): Promise<string> {
-  const shown = one.locator(`[data-eid="${eid}.password"]`);
-  await shown.waitFor({ timeout: 30_000 });
-  const password = ((await shown.textContent()) ?? "").trim();
-  GROUPS.test(password)
-    ? pass(`${tag} the seal shows eight groups of four`, "matches")
-    : fail(`${tag} the seal shows eight groups of four`, "xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xxxx", password);
-  is(`${tag} it says it shows once`, 1, await one.getByText(/^Shown once\. It opens your vault /).count());
-  is(`${tag} no close while it shows`, 0, await one.locator('[data-eid="link.sheet.close"]').count());
-  await one.context().grantPermissions(["clipboard-write"]);
-  await one.locator(`[data-eid="${eid}.copy"]`).click();
-  const copied = await until(async () => ((((await one.locator(`[data-eid="${eid}.copy"]`).textContent()) ?? "").trim() === "Copied") ? true : null), 5_000);
-  is(`${tag} Copy reads Copied`, true, copied ?? false);
-  await one.locator(`[data-eid="${eid}.saved"]`).click();
-  return password;
 }
 
 /**
@@ -3182,7 +3188,7 @@ async function sliceFirst(browser: Browser) {
   is("w1 no dock", 0, await at(page, "dock").count());
   is("w1 no sheet", 0, await at(page, "link.sheet").count());
   // An unsealed vault's welcome asks nothing: the seal is the first Link's.
-  is("w1 the welcome's one act is Get started", "Get started", ((await at(page, "first.entry").textContent()) ?? "").trim());
+  is("w1 the welcome's one act is Get started", "Get started", ((await at(page, "first.enter").textContent()) ?? "").trim());
   is("w1 the page holds no seal and no password field", 0, await page.locator('[data-eid="first.seal"], input[type="password"]').count());
 
   // ── w2. what Taji is: no tool, no platform ───────────────────────────────
@@ -3496,6 +3502,7 @@ async function sliceT(browser: Browser) {
   const line = (id: string) => pane.locator(`.orders .ol[data-id="${id}"]`);
   const tab = (name: string) => panel.getByRole("tab", { name, exact: true }).click();
   /** A press on `at`, dragged `dy` pixels, released; `mid` runs before the release. */
+  // `mid` takes no screenshot: headed Chrome then moves the pointer to the machine's own cursor and the drag loses it.
   const drag = async (at: Locator, dy: number, mid?: () => Promise<unknown>) => {
     const box = (await at.boundingBox())!;
     const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
@@ -3542,7 +3549,6 @@ async function sliceT(browser: Browser) {
   let ghostQty = "";
   await drag(chip, -30, async () => {
     ghostQty = (await pane.locator(".orders .ol.ghost.o-tp .q").textContent({ timeout: 2000 }).catch(() => null)) ?? "none";
-    await shoot(page, "t2-drag-pair");
   });
   is("t2 the ghost pill shows its share", "50", ghostQty);
   const two = await until(async () => ((await line("tp2").getAttribute("data-qty", { timeout: 1000 }).catch(() => null)) === "50" ? true : null));
@@ -3556,7 +3562,7 @@ async function sliceT(browser: Browser) {
   const entry = (await ticketOf())!.prices.entry;
   const entryY = (await line("entry").boundingBox())!.y;
   const slY = (await line("sl1").boundingBox())!.y;
-  await drag(pane.locator('[data-eid="ch.pill.sl1"]'), entryY - slY - 40, () => shoot(page, "t3-clamp"));
+  await drag(pane.locator('[data-eid="ch.pill.sl1"]'), entryY - slY - 40);
   const clamped = await until(async () => {
     const stop = (await ticketOf())?.prices.pairs[0]?.stop;
     return stop !== undefined && Math.abs(stop - (entry - 0.01)) < 1e-6 ? stop : null;
@@ -3587,7 +3593,7 @@ async function sliceT(browser: Browser) {
   await panel.locator('[data-eid="tk.place"]').click();
   const held = page.locator('[data-eid="tk.confirm.held.why"]');
   const why = (await until(async () => ((await held.count()) === 1 ? await held.textContent() : null))) ?? "no confirm";
-  const legs = "4 legs would be held by Taji (TP1, SL1, TP2, SL2";
+  const legs = "Taji would hold TP1, SL1, TP2, SL2: they work only while Taji runs with a live feed";
   why.startsWith(legs) ? pass("t5 the kernel asks before Taji holds the legs", why) : fail("t5 the kernel asks before Taji holds the legs", `${legs}…`, why);
   await shoot(page, "t5-held-ask");
   await page.locator('[data-eid="tk.confirm.held.send"]').click();

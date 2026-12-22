@@ -1,7 +1,7 @@
 id = "slack"
 name = "Slack"
 version = "0.1.0"
-about = "A direct message with the user's own Slack app over Socket Mode, both ways."
+about = "A direct message with your own Slack app over Socket Mode, both ways."
 mark = { file = "ui/mark.svg" }
 
 [[link]]

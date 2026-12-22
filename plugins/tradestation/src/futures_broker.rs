@@ -277,6 +277,7 @@ pub struct TsFuturesBroker {
     /// the only ones `groups` reads and cancels, its decoder unproven on a
     /// plain future's row.
     group_ids: Mutex<HashSet<String>>,
+    placed: orders::Placed,
     history: orders::HistoryHeld,
     skip_warned: orders::SkipWarned,
     /// [`CANCEL_OP_BUDGET`] but in a test that crosses it.
@@ -368,6 +369,7 @@ impl TsFuturesBroker {
             account: account.into(),
             groups,
             group_ids: Mutex::new(HashSet::new()),
+            placed: orders::Placed::default(),
             history: orders::HistoryHeld::default(),
             skip_warned: orders::SkipWarned::default(),
             cancel_budget: CANCEL_OP_BUDGET,
@@ -737,7 +739,7 @@ impl TsFuturesBroker {
                     &format!("{word} on a future: equities only"),
                 ));
             }
-            Some(c) => Some(orders::advanced_options(c)?),
+            Some(c) => Some(orders::advanced_options(c, taji_plugin::clock::now())?),
             None => None,
         };
         if let Exec::TrailingStop(trail) = exec {
@@ -856,7 +858,7 @@ impl TsFuturesBroker {
                     ),
                 ));
             }
-            // A 5xx or 429 is not the venue saying no; it is the venue
+            // A 5xx, 408 or 429 is not the venue saying no; it is the venue
             // not saying anything, so it goes to the read-back. See
             // `orders::placement_outcome_unknown` for where the line is drawn.
             Err(TsError::Api { status, message }) if orders::placement_outcome_unknown(status) => {
@@ -1152,7 +1154,7 @@ impl TsFuturesBroker {
         // to starve resolution, which the pre-split single-budget design
         // could not guarantee.
         match tokio::time::timeout(resolve_budget, self.place_resolve(&submitted)).await {
-            Ok(result) => result,
+            Ok(result) => result.inspect(|order| self.placed.add(&order.order_id)),
             Err(_elapsed) => {
                 let secs = resolve_budget.as_secs_f64();
                 Err(BrokerageError::AckedUnconfirmed(
@@ -1185,12 +1187,13 @@ impl TsFuturesBroker {
     /// historical orders filtered on `OpenedDateTime >=`
     /// [`orders::readback_floor`]`(t_pre)`, the exact
     /// `(Symbol, direction, Quantity)`, and the `LimitPrice` and `StopPrice`
-    /// this placement asked for. Zero matches is `Err` (zero is not proof the order did not
+    /// this placement asked for, an order [`orders::Placed::may_adopt`] refuses
+    /// aside. Zero matches is `Err` (zero is not proof the order did not
     /// land); exactly one is adopted; two or more is `Err` naming every
     /// candidate. What each comparison is worth is in [`orders::matches_readback`]'s doc.
     ///
     /// It fires on four paths: a transport failure; a 2xx whose body would not
-    /// decode; a 2xx carrying no locatable `OrderID`; and a 5xx or 429, which
+    /// decode; a 2xx carrying no locatable `OrderID`; and a 5xx, 408 or 429, which
     /// `orders::placement_outcome_unknown` classifies as the venue declining to
     /// say rather than saying no. It never fires on another 4xx or a 3xx: that
     /// order did not land, and querying for it would invite adopting somebody else's.
@@ -1228,16 +1231,18 @@ impl TsFuturesBroker {
         })?;
         let mut candidates: Vec<TsOrder> = Vec::new();
         for order in open.into_iter().chain(hist) {
-            if orders::matches_readback(
-                &order,
-                contract,
-                side_wire,
-                quantity,
-                limit_price,
-                stop_price,
-                floor,
-            )
-            .map_err(map_err)?
+            if self.placed.may_adopt(&order)
+                && !self.is_group_id(&order.order_id)
+                && orders::matches_readback(
+                    &order,
+                    contract,
+                    side_wire,
+                    quantity,
+                    limit_price,
+                    stop_price,
+                    floor,
+                )
+                .map_err(map_err)?
             {
                 candidates.push(order);
             }
@@ -1551,7 +1556,7 @@ where
 /// # Recoverable first
 ///
 /// [`TsError::is_recoverable`] already encodes "is this worth another attempt"
-/// -- a 5xx or bare 429 is, a decode failure and a 4xx are not -- so those
+/// -- a 5xx, 408 or bare 429 is, a decode failure and another 4xx are not -- so those
 /// map to an unknown outcome, never [`BrokerageError::Provider`]'s
 /// definite failure. A budget's refusal or a
 /// 429 naming its resource is [`BrokerageError::RateLimited`], carrying its
@@ -1583,7 +1588,15 @@ pub fn map_err(e: TsError) -> BrokerageError {
     // are annotated as such.
     match e {
         TsError::Auth(m) | TsError::SignIn(m) => BrokerageError::Auth(m),
-        // 5xx and bare 429 are recoverable and returned above; this arm sees the
+        // A refusal inside a 2xx (`TsClient::put_json`, `delete_json`): nothing moved.
+        TsError::Api {
+            status: status @ 200..=299,
+            message,
+        } => BrokerageError::Refused {
+            status,
+            body: message,
+        },
+        // 5xx, 408 and bare 429 are recoverable and returned above; this arm sees the
         // rest (4xx, 3xx -- a 307 arrives here because the order client
         // refuses to follow redirects).
         TsError::Api { status, message } => {
@@ -1611,7 +1624,7 @@ pub fn map_err(e: TsError) -> BrokerageError {
 
 /// A placement POST's failure: a connection that never opened or a held
 /// budget sent nothing, a 4xx is the venue refusing the order, while a
-/// transport fault after it, a 5xx or 429, or a 2xx that did not decode may
+/// transport fault after it, a 5xx, 408 or 429, or a 2xx that did not decode may
 /// have placed the order.
 pub(crate) fn map_place_err(e: TsError) -> BrokerageError {
     match e {
@@ -2225,7 +2238,6 @@ mod tests {
                     judge: None,
                 },
             )],
-            activate_at: Some("2026-09-24T19:00:00Z".parse().unwrap()),
             ..Constraints::default()
         };
         assert!(
@@ -2247,8 +2259,7 @@ mod tests {
                 "MarketActivationRules": [{
                     "RuleType": "Price", "Symbol": "MNQZ26", "Predicate": "Gt",
                     "TriggerKey": "STT", "Price": "60000", "LogicOperator": "And"
-                }],
-                "TimeActivationRules": [{"TimeUtc": "2026-09-24T19:00:00Z"}]
+                }]
             })
         );
 
@@ -3268,6 +3279,58 @@ mod tests {
         assert_eq!(snap.order_id, "3");
     }
 
+    /// Two like orders a moment apart, the second's answer lost: neither the
+    /// first's order nor a rejected one is the second's.
+    #[tokio::test]
+    async fn a_read_back_adopts_no_rejected_order_nor_another_placements() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v3/orderexecution/orders"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"Orders": [{"OrderID": "999000222"}]})),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v3/orderexecution/orders"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        let b = broker_at(&server);
+        let order = || future_intent(1, Exec::Market, Tif::Ioc);
+        let mut rejected = readback_candidate_json();
+        rejected["OrderID"] = serde_json::json!("999000223");
+        rejected["Status"] = serde_json::json!("REJ");
+        mount_open_orders(
+            &server,
+            serde_json::json!([readback_candidate_json(), rejected]),
+        )
+        .await;
+        let first = b.place_order("token", &order()).await.unwrap();
+        assert_eq!(first.order_id, "999000222");
+        let err = b.place_order("token", &order()).await.unwrap_err();
+        assert!(err.to_string().contains("ZERO orders matching"), "{err}");
+    }
+
+    /// The venue refuses a DELETE inside a 200 too.
+    #[tokio::test]
+    async fn a_cancel_refused_inside_a_200_is_refused() {
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "Error": "FAILED", "Message": "Order is not open.", "OrderID": "999000111"
+            })))
+            .mount(&server)
+            .await;
+        let cancelled = broker_at(&server).cancel_order("token", "999000111").await;
+        assert!(
+            matches!(cancelled, Err(BrokerageError::Refused { .. })),
+            "{cancelled:?}"
+        );
+    }
+
     /// The read-back's fail-closed direction is unchanged: zero matches is
     /// still an error, because zero is not proof the order did not land.
     #[tokio::test]
@@ -3504,6 +3567,22 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
+        let row = |status: &str| {
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"Errors": [], "Orders": [{
+                "OrderID": "100000066", "Status": status, "OrderType": "Limit",
+                "OpenedDateTime": "2026-08-12T17:05:12Z",
+                "Legs": [{"BuyOrSell": "Buy", "ExecQuantity": "0", "QuantityOrdered": "1",
+                    "Symbol": "NQZ26"}],
+            }]}))
+        };
+        for (status, reads) in [("DON", 1), ("OUT", u64::MAX)] {
+            Mock::given(method("GET"))
+                .and(wiremock::matchers::path_regex("/orders/100000066$"))
+                .respond_with(row(status))
+                .up_to_n_times(reads)
+                .mount(&server)
+                .await;
+        }
         let px = |s: &str| s.parse::<Decimal>().unwrap();
         let mut intent = future_intent(1, Exec::Limit(px("27671.50")), Tif::Gtc);
         if let OrderKind::Order {
@@ -3532,7 +3611,7 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(&err, BrokerageError::AckedUnconfirmed(why)
-                if why.contains("named 1 of the 3 members") && why.contains("100000066 cancelled")),
+                if why.contains("named 1 of the 3 members") && why.contains("entry 100000066 ended unfilled (Status OUT)")),
             "{err:?}"
         );
     }

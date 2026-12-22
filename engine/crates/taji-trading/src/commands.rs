@@ -31,6 +31,7 @@ use taji_brokerage::intent::{
 use taji_brokerage::order::Leg;
 use uuid::Uuid;
 
+use crate::clearance::Clearance;
 use crate::error::{TradingError, core};
 use crate::root::TradingRoot;
 
@@ -143,7 +144,7 @@ impl HumanIntent {
 /// What a place command answers with. The id is carried beside the outcome
 /// because `SubmitOutcome::Rejected` does not name one, and a ticket needs the
 /// id on every arm to query or cancel.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub struct Placed {
     pub intent_id: Uuid,
     pub outcome: SubmitOutcome,
@@ -183,7 +184,10 @@ impl TradingRoot {
     /// command for any shape that fills promptly — a market order, or a
     /// marketable limit.
     pub async fn place_market(&self, intent: HumanIntent) -> Result<Placed, TradingError> {
-        Ok(self.place_tracked(intent, Track::Terminal).await?)
+        let cleared = self.cleared(&intent)?;
+        Ok(self
+            .place_tracked(intent, Track::Terminal, &cleared)
+            .await?)
     }
 
     /// Place a RESTING order of any shape — a limit, a stop, or a bracket whose
@@ -192,18 +196,31 @@ impl TradingRoot {
     /// wait for, which is what makes this the command [`TradingRoot::cancel_as`]
     /// has something to cancel.
     pub async fn place_working(&self, intent: HumanIntent) -> Result<Placed, TradingError> {
-        Ok(self.place_tracked(intent, Track::Ack).await?)
+        let cleared = self.cleared(&intent)?;
+        Ok(self.place_tracked(intent, Track::Ack, &cleared).await?)
     }
 
-    /// [`Self::place_market`] or [`Self::place_working`] by `track`, its
-    /// error told by whether the submit began.
+    fn cleared(&self, intent: &HumanIntent) -> Result<Clearance, TradingError> {
+        let OrderIntent {
+            intent_id,
+            account,
+            kind,
+            ..
+        } = intent.intent();
+        (self.exits().clearances()).new_order(account, *intent_id, kind)
+    }
+
+    /// [`Self::place_market`] or [`Self::place_working`] by `track`, under the
+    /// sender's own clearance, its error told by whether the submit began.
     pub(crate) async fn place_tracked(
         &self,
         intent: HumanIntent,
         track: Track,
+        cleared: &Clearance,
     ) -> Result<Placed, PlaceError> {
         let (source, intent_id, order) = intent.parts();
-        self.place_phased(source, intent_id, order, track).await
+        self.place_phased(source, intent_id, order, track, cleared)
+            .await
     }
 
     /// Cancel a working order as `source`.
@@ -338,7 +355,8 @@ impl TradingRoot {
         let intent = (self.owned_by(source, account, intent_id).await?).ok_or_else(|| {
             TradingError::Config(format!("{intent_id} is not an order on {account}"))
         })?;
-        let req = replace_request(&intent.kind, at, price)?;
+        let mut req = replace_request(&intent.kind, at, price)?;
+        req.source = Some(source.clone());
         Ok((intent, req))
     }
 
@@ -364,6 +382,12 @@ impl TradingRoot {
             Some(Filed::Received(i)) if i.source == source => Some(i),
             _ => None,
         };
+        let cleared = match &journaled {
+            Some(_) => Clearance::exempt(),
+            None => {
+                (self.exits().clearances()).new_order(&order.account, intent_id, &order.kind)?
+            }
+        };
         let (ref_price, ref_price_asof, hedge_ref) = match journaled {
             Some(i) => (i.ref_price, i.ref_price_asof, i.hedge_ref),
             None => self.stamp(&order.account, &order.kind).await?,
@@ -375,7 +399,8 @@ impl TradingRoot {
             ref_price_asof,
             hedge_ref,
         };
-        self.place_as(source, intent_id, order, Track::Ack).await
+        self.place_as(source, intent_id, order, Track::Ack, &cleared)
+            .await
     }
 
     /// The price a source's `kind` on `account` is capped on, when it was
@@ -576,15 +601,19 @@ impl TradingRoot {
     /// call. An `activate` rule Taji holds ([`Holder::Taji`]: one the
     /// account's venue does not hold, or one naming a `judge`) is held by
     /// [`crate::exits::Exits`] once its live price is read short of it, not
-    /// sent; a seat's is refused until the seat path holds one.
+    /// sent; a seat's is refused until the seat path holds one. `cleared` is
+    /// the sender's leave to go beside a close ([`crate::clearance`]).
     pub(crate) async fn place_as(
         &self,
         source: OrderSource,
         intent_id: Uuid,
         order: HumanOrder,
         track: Track,
+        cleared: &Clearance,
     ) -> Result<Placed, TradingError> {
-        Ok(self.place_phased(source, intent_id, order, track).await?)
+        Ok(self
+            .place_phased(source, intent_id, order, track, cleared)
+            .await?)
     }
 
     /// [`Self::place_as`], its error told by whether the submit began.
@@ -594,6 +623,7 @@ impl TradingRoot {
         intent_id: Uuid,
         order: HumanOrder,
         track: Track,
+        _cleared: &Clearance,
     ) -> Result<Placed, PlaceError> {
         use PlaceError::Unsent;
         if let Some((_, reason)) = taji_brokerage::intent::untradable_reason(&order.kind) {
@@ -654,6 +684,7 @@ impl TradingRoot {
         let refused = matches!(
             outcome,
             Ok(SubmitOutcome::Rejected(_) | SubmitOutcome::WireRejected { .. })
+                | Err(stadium::StadiumError::NeverSent)
         );
         if registered && refused {
             self.exits().unsupervise(intent_id);
@@ -1143,6 +1174,7 @@ mod tests {
                 taji_types::ids::mint("intent"),
                 on_es(Exec::Market),
                 Track::Terminal,
+                &Clearance::exempt(),
             )
             .await;
         assert_eq!(closing.expect_err("refused").to_string(), refused);
@@ -1455,6 +1487,35 @@ mod tests {
             "{sent:?}"
         );
         assert_eq!(lines_naming(dir.path(), SEATED, id), 0);
+    }
+
+    /// A close of the symbol out on its side refuses an order at every door, a
+    /// strategy's own too, and nothing reaches the account.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_door_sends_beside_a_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = seated_root(dir.path()).await;
+        let close = (root.exits().clearances()).close(SEATED, "AMD", Side::Buy);
+        for door in [Door::Working, Door::Market, Door::Seat] {
+            let id = taji_types::ids::mint("intent");
+            let order = resting_on(SEATED).compose_with(OrderSource::Human, id);
+            let sent = match door {
+                Door::Working => root.place_working(order).await,
+                Door::Market => root.place_market(order).await,
+                Door::Seat => (root.place_seat("desk/breakout", id, seat_on(&root, SEATED))).await,
+            };
+            let refused = sent.expect_err("a close is out").to_string();
+            assert!(
+                refused.contains("a close of AMD is in flight; nothing sent"),
+                "{refused}"
+            );
+            assert_eq!(lines_naming(dir.path(), SEATED, id), 0);
+        }
+        drop(close);
+        let id = taji_types::ids::mint("intent");
+        (root.place_seat("desk/breakout", id, seat_on(&root, SEATED)))
+            .await
+            .expect("it goes after");
     }
 
     /// A held seat's order under an id a person's order holds on another

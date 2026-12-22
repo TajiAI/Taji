@@ -131,6 +131,10 @@ SIM, 2026-11-04 UTC: `PUT orderexecution/orders/<child> {"StopPrice"}` on an unf
 
 A group refuses per member inside a 200: a marketable bracket target rested entry and stop. An extended-session group's exits admit only `DAY`/`GTC`; after 16:00 ET a `DYP` entry fills alone (2026-09-24).
 
+**Constraints (D, OpenAPI, 2026-12-21):** a bracket, OTO or OCO sends `route` alone; any other constraint on one is refused before the send. `TimeActivationRules`: "The date portion is not used", so an `activate_at` on another UTC day than today's is refused: sent, tomorrow's 14:00Z would activate at today's. `MarketActivationRules.LogicOperator` is the "Relation with the previous activation rule", "Ignored for the first", so each rule carries the `join` of the one before it; how a list mixing `And` and `Or` groups is not stated.
+
+The OpenAPI document lists no 408 on an order call and nothing says how far such an order got, so a place answered 408 is unconfirmed, as a 429 or a 5xx is.
+
 Refused on SIM: `DAY` after 16:00 ET (2026-10-10: MNQZ26 `session closed`; `GTC` rests `WORKING`), `DYP` after 20:00, `OPG` after 09:29, `CLO` after 15:59, `AllOrNone` but `DAY` or on an odd lot, `BUYTOCOVER` with no short, exit OCO with no position, market or stop on a `+` duration.
 
 A future option (`NQZ26 C30750`, `AssetType: FUTUREOPTION`) refuses at build, both SIM accounts, 2026-09-24, 2026-10-08: `BUY` 400 `Invalid symbol … for the asset type 'EQ'.`, `…TOOPEN`/`…TOCLOSE` `Invalid trade action.`, as `Legs` too, with any `Route` or `AssetType`. The v3 `OrderRequest` has no `AssetType` (2026-08-11).
@@ -162,6 +166,7 @@ Every trade print judges a held stop: the quote stream states no sale condition,
 - 1h and 4h bars on `$SPX.X`, options, forex, crypto, future options.
 - Forming-day extended-hours `Volume`, `High`, `Low`.
 - An option order on a Plus duration on the live host (SIM refuses it).
+- What becomes of a bracket's exits when its part-filled entry is cancelled; undoing a half-refused bracket cancels nothing once the entry has executed.
 - Option OSO child `PUT` replace; `WALK_MARKET=1` RTH/Globex legs (`plan`, `spx_stop`, `own_stop`, `spread_stop`, `cross_entry`).
 
 ## References

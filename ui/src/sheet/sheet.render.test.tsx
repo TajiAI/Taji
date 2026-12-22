@@ -537,7 +537,7 @@ test("on the agent's step the body is the step's title and the strip: no say, fi
   expect(find("hand")).not.toBeNull();
 });
 
-test("a flow turning done while open on a sheet that opened undone shows link.sheet.done and All N steps done; one that opened done does not jump", async () => {
+test("a flow turning done while open on a sheet that opened undone shows link.sheet.done and Both steps done; one that opened done does not jump", async () => {
   const twoSteps = titled("Massive", flowOf("massive", [{ ...STEP, id: "account", title: "Open an account", say: "Sign up.", done: true }, KEY], stands("type")));
   const client = await mounted("massive", twoSteps);
   expect(find("link.sheet.done")).toBeNull();
@@ -551,7 +551,7 @@ test("a flow turning done while open on a sheet that opened undone shows link.sh
   });
   expect(find("link.sheet.done")!.textContent).toBe("Massive is linked.");
   expect(find("link.sheet.hint")!.textContent).toBe("Ask your agent for a quote.");
-  expect(find(FOLD)!.textContent).toContain("All 2 steps done");
+  expect(find(FOLD)!.textContent).toContain("Both steps done");
 
   await act(async () => root!.unmount());
   await mounted("massive", { massive: { ...twoSteps.massive!, done: true } });
@@ -642,6 +642,28 @@ test("a channel that answers no code is linked at once: <title> is linked. then 
   await press(find("link.sheet.submit")!);
   expect(find("link.sheet.done")!.textContent).toBe("iMessage is linked.");
   expect(find("link.sheet.hint")!.textContent).toBe(imessage.imessage.after);
+});
+
+test("a refusal that names a field is said on that field, the data budget's on its own", async () => {
+  const labels = () => [...document.querySelectorAll(".ls-field")].filter((row) => row.querySelector('[data-eid="link.sheet.error"]')?.textContent).map((row) => row.querySelector("label")!.textContent);
+  const invalid = () => [...document.querySelectorAll(".ls-field[data-invalid]")].map((row) => row.querySelector("label")!.textContent);
+  const SLACK: LinkForm = { ...DISCORD, form: "slack", title: "Slack", fields: [["app_token", "App-level token"], ["bot_token", "Bot token"]].map(([name, label]) => ({ ...DISCORD.fields[0]!, name: name!, label: label! })), post: { route: "channels/link", body: { channel: "slack" } } };
+  STATUS["/verb/channels/link"] = 400;
+  ANSWERS["/verb/channels/link"] = { error: "fields", reason: "Slack needs a bot token", field: "bot_token" };
+  await mounted("slack", {}, linked, { forms: [SLACK] });
+  await press(find("link.sheet.submit")!);
+  expect([labels(), invalid()]).toEqual([["Bot token"], ["Bot token"]]);
+  expect(find("link.sheet.error")!.textContent).toBe("Slack needs a bot token");
+  // One the form does not show is said all the same.
+  ANSWERS["/verb/channels/link"] = { error: "fields", reason: "Slack takes no `x`", field: "x" };
+  await press(find("link.sheet.submit")!);
+  expect(labels()).toEqual(["App-level token"]);
+  await act(async () => root!.unmount());
+  document.body.innerHTML = "";
+  await mounted("databento", {}, { ...linked, data_budget: null, metered: ["databento"] });
+  await press(find("link.sheet.submit")!);
+  expect([labels(), invalid()]).toEqual([["Data budget, dollars"], ["Data budget, dollars"]]);
+  expect(find("link.sheet.error")!.textContent).toBe("Type the data budget in dollars");
 });
 
 test("a key's form reads <title> is linked. then `after` when its flow has one", async () => {
@@ -1107,7 +1129,7 @@ test("a sealed stage's option reads · linked; past the brief the control sits a
 
 test("a link post whose fetch drops stays in flight and settles from link.last: a link the kernel finished reads done, not Taji did not answer", async () => {
   dropped = "/verb/link/venue/link";
-  const last = { record: "alpaca", ok: true, err: null, at_utc: new Date(Date.now() + 5000).toISOString() };
+  const last = { record: "alpaca", ok: true, err: null, at_utc: Math.floor(Date.now() / 1000) + 5 };
   await mounted("alpaca-paper", flowOf("alpaca-paper", [KEY]), { ...linked, last });
   await press(find("link.sheet.submit")!);
   expect(posts).toEqual([{ url: "/verb/link/venue/link", body: expect.anything() }]);

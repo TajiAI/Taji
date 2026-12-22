@@ -71,17 +71,25 @@ type ByDesk = HashMap<Option<DeskId>, HashMap<String, Held>>;
 pub struct Customs(RwLock<ByDesk>);
 
 impl Customs {
-    /// `name` is the current (seated, else latest) version; `name@N` exactly N,
-    /// `@+1` and non-numeric `None`.
+    /// `name` is the current (seated, else latest) version; `name@N` exactly N
+    /// as [`Version::definition`] writes it: `@01`, `@+1` and non-numeric `None`.
     #[must_use]
     pub fn resolve(&self, desk: Option<DeskId>, definition: &str) -> Option<Arc<Version>> {
         let Some((name, n)) = definition.split_once('@') else {
             return self.current(desk, definition);
         };
-        let n = (!n.starts_with('+'))
-            .then(|| n.parse::<u32>().ok())
-            .flatten()?;
-        self.read().get(&desk)?.get(name)?.at(n)
+        let at = n.parse::<u32>().ok().filter(|at| at.to_string() == n)?;
+        self.read().get(&desk)?.get(name)?.at(at)
+    }
+
+    /// The versions of `name` the Desk holds, oldest first; none where it
+    /// holds no such name.
+    #[must_use]
+    pub fn versions(&self, desk: Option<DeskId>, name: &str) -> Vec<u32> {
+        (self.read().get(&desk))
+            .and_then(|names| names.get(name))
+            .map(|held| held.versions.iter().map(|v| v.n).collect())
+            .unwrap_or_default()
     }
 
     #[must_use]
@@ -208,7 +216,7 @@ mod tests {
         assert_eq!(&*c.resolve(d, "foo@1").unwrap().source, "one");
         assert_eq!(c.resolve(d, "foo@2").unwrap().definition(), "foo@2");
         for none in [
-            "foo@4", "foo@0", "foo@+1", "foo@x", "foo@", "foo@1@1", "bar", "@1", "",
+            "foo@4", "foo@0", "foo@01", "foo@+1", "foo@x", "foo@", "foo@1@1", "bar", "@1", "",
         ] {
             assert!(c.resolve(d, none).is_none(), "{none}");
         }

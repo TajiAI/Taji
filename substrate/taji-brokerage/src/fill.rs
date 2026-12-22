@@ -855,7 +855,7 @@ mod tests {
                     bid: Decimal::new(mid - 5, 2),
                     ask: Decimal::new(mid + 5, 2),
                     mid: Decimal::new(mid, 2),
-                    ts: jiff::Timestamp::from_second(T0).unwrap(),
+                    ts: Some(jiff::Timestamp::from_second(T0).unwrap()),
                 },
                 T0,
             )
@@ -892,7 +892,7 @@ mod tests {
                     bid: Decimal::new(mid - 5, 2),
                     ask: Decimal::new(mid + 5, 2),
                     mid: Decimal::new(mid, 2),
-                    ts: jiff::Timestamp::from_second(T0).unwrap(),
+                    ts: Some(jiff::Timestamp::from_second(T0).unwrap()),
                 },
                 T0,
             )

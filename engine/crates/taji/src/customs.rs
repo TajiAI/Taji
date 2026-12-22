@@ -12,6 +12,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use taji_indicators::manifest::Manifest;
+use taji_indicators_host::Found;
 use taji_indicators_host::customs::{Customs, Version};
 use taji_script::{DefId, Diagnostic, Lane, Report};
 use taji_types::DeskId;
@@ -108,19 +109,34 @@ fn compile_refusal(errors: Vec<Diagnostic>) -> Reply {
 
 /// Why `name` cannot name a Desk's custom: it must be
 /// [`desks_dir::is_indicator_name`]'s, one path segment
-/// ([`desks_dir::valid_name`]) and no registered indicator's, enabled or not.
+/// ([`desks_dir::valid_name`]) and no registered indicator's,
+/// enabled or not, but one `desk` already holds as its own. A taken name is
+/// refused naming who has it.
 ///
 /// # Errors
 /// The sentence `indicators/write` refuses it with.
-pub(crate) fn named(host: &taji_indicators_host::IndicatorHost, name: &str) -> Result<(), String> {
-    let registered = !matches!(
-        host.resolve(None, name),
-        Err(taji_indicators_host::Missing::Unknown)
-    );
-    if !desks_dir::is_indicator_name(name) || !desks_dir::valid_name(name) || registered {
-        return Err("name is [a-z][a-z0-9_], 64 at most, and no registered indicator's".into());
+pub(crate) fn named(
+    host: &taji_indicators_host::IndicatorHost,
+    desk: DeskId,
+    name: &str,
+) -> Result<(), String> {
+    if !desks_dir::is_indicator_name(name) || !desks_dir::valid_name(name) {
+        return Err("name is [a-z][a-z0-9_]*, 64 at most, and no Windows device name".into());
     }
-    Ok(())
+    if let Ok(Found::Script(Some(_), _)) = host.resolve(Some(desk), name) {
+        return Ok(());
+    }
+    let native = (host.defs()).find_map(|(def, plugin)| (def.name == name).then_some(plugin));
+    let script = host.script(name).map(|(_, plugin)| plugin);
+    match native.or(script.as_deref()) {
+        None => Ok(()),
+        Some("indicators") => Err(format!(
+            "{name} is a built-in indicator's name: choose another"
+        )),
+        Some(plugin) => Err(format!(
+            "{name} is an indicator of the plugin {plugin}: choose another"
+        )),
+    }
 }
 
 /// What `indicators/check` found; nothing is stored.
@@ -316,11 +332,26 @@ pub fn forget(customs: &Customs, desk: DeskId) {
     }
 }
 
-/// A stored `source`'s manifest, `None` once it no longer compiles: its
-/// version is still held, so each use faults `compile` at the compiler's line,
-/// and offered in no catalog, which lists what binds.
-pub fn held(source: &str) -> Option<Manifest> {
-    Lane::shared().compile(source).ok().map(|c| c.manifest)
+/// `stored`'s manifest, `None` once it no longer compiles, which the log says
+/// with the compiler's first line: its version is still held, so each use
+/// faults `compile` there.
+fn held(stored: &desks_dir::Stored, desk: &Path) -> Option<Manifest> {
+    match Lane::shared().compile(&stored.source) {
+        Ok(compiled) => Some(compiled.manifest),
+        Err(errors) => {
+            let first = errors.first().map_or_else(String::new, |d| {
+                let message = d.message.lines().next().unwrap_or_default();
+                format!("{}:{} {message}", d.line, d.column)
+            });
+            log::warn!(
+                "desks: {}: {}@{} no longer compiles: {first}",
+                desk.display(),
+                stored.name,
+                stored.n
+            );
+            None
+        }
+    }
 }
 
 /// `<state>/indicators/cache/` as the process's cache of compiled indicators (M7i decision 17), its native
@@ -361,7 +392,7 @@ pub fn load(customs: &Customs, desks: &[LoadedDesk]) {
         names.dedup();
         for stored in stored {
             let (manifest, why) = if stored.rust {
-                (held(&stored.source), None)
+                (held(&stored, path), None)
             } else {
                 let what = format!("{}@{}", stored.name, stored.n);
                 (None, Some(assemblyscript(&what)))
@@ -433,6 +464,69 @@ pub(crate) mod tests {
 
     fn running(customs: &Customs, desk: DeskId) -> Option<u32> {
         customs.resolve(Some(desk), "pulse").map(|v| v.n)
+    }
+
+    /// A Desk may write again the custom it already holds, though a built-in
+    /// of that name came since; no other Desk may take the name.
+    #[test]
+    fn a_desk_writes_its_own_again_under_a_registered_name() {
+        let host = taji_indicators_host::IndicatorHost::of(taji_indicators::defs::DEFS);
+        let desk = DeskId::new();
+        host.customs.insert(
+            Some(desk),
+            Version {
+                name: "ema".into(),
+                n: 1,
+                source: "".into(),
+                manifest: Some(manifest()),
+                held: None,
+            },
+        );
+        assert_eq!(named(&host, desk, "ema"), Ok(()));
+        assert_eq!(named(&host, desk, "pulse"), Ok(()));
+        let taken = |name| {
+            Err(format!(
+                "{name} is a built-in indicator's name: choose another"
+            ))
+        };
+        assert_eq!(named(&host, desk, "rsi"), taken("rsi"));
+        assert_eq!(named(&host, DeskId::new(), "ema"), taken("ema"));
+        for name in ["Pulse", "2x", "a-b", "con"] {
+            assert_eq!(
+                named(&host, desk, name),
+                Err("name is [a-z][a-z0-9_]*, 64 at most, and no Windows device name".into()),
+                "{name}"
+            );
+        }
+    }
+
+    /// A name a plugin's script has is refused naming the plugin, switched off
+    /// or not.
+    #[test]
+    fn a_plugins_indicator_name_is_refused_naming_the_plugin() {
+        let script = Version {
+            name: "hello_rsi".into(),
+            n: 1,
+            source: "".into(),
+            manifest: Some(manifest()),
+            held: None,
+        };
+        for enabled in [Ok(()), Err("disabled".to_string())] {
+            let owner = taji_indicators_host::Owner {
+                plugin: "hello".into(),
+                version: "0.1.0".into(),
+                enabled: std::sync::Arc::new(move || enabled.clone()),
+            };
+            let host = taji_indicators_host::IndicatorHost::new(
+                Vec::new(),
+                vec![(script.clone(), owner)],
+                Vec::new(),
+            );
+            assert_eq!(
+                named(&host, DeskId::new(), "hello_rsi"),
+                Err("hello_rsi is an indicator of the plugin hello: choose another".into())
+            );
+        }
     }
 
     #[test]
@@ -732,8 +826,9 @@ pub(crate) mod tests {
         fault
     }
 
-    /// A stored version that no longer compiles is held, and its binding
-    /// faults `compile` at the compiler's line instead of reading "no indicator".
+    /// A stored version that no longer compiles is held, the boot's log names
+    /// it with the compiler's first line, and its binding faults `compile` at
+    /// that line instead of reading "no indicator".
     #[test]
     fn heavy_a_stored_version_that_does_not_compile_is_held_and_faults_where_it_is_bound() {
         let source = "use taji::*;\n\n#[derive(Clone)]\npub struct Broken {\n    v: Plot,\n}\n\nimpl Indicator for Broken {\n    const NAME: &'static str = \"Broken\";\n    const PANE: Pane = Pane::Own;\n    fn new(d: &mut Declare) -> Self {\n        Broken { v: d.plot(\"v\", Kind::Line) }\n    }\n    fn next(&mut self, _: &Bar, _: &Ctx, out: &mut Out<'_>) {\n        out.set(self.v, \"x\" * 2);\n    }\n}\n\ntaji::export!(Broken);\n";
@@ -742,11 +837,20 @@ pub(crate) mod tests {
             .position(|l| l.contains("\"x\" * 2"))
             .unwrap()
             + 1;
+        let logged = crate::logged();
         let fault = bound_fault("1.rs", source);
         assert_eq!(
             (fault.kind, fault.line),
             (Some("compile"), u32::try_from(line).ok()),
             "{fault}"
+        );
+        let logged = logged.lock().unwrap();
+        let named = format!("broken@1 no longer compiles: {line}:");
+        assert!(
+            logged
+                .iter()
+                .any(|l| l.contains(&named) && !l.contains('\n')),
+            "{logged:?}"
         );
     }
 

@@ -102,6 +102,13 @@ class Release(unittest.TestCase):
         for what in ("xcrun stapler validate target/Taji.app", "spctl -a -vv -t exec target/Taji.app", "xcrun stapler validate target/Taji.dmg"):
             self.assertIn(what, verify)
 
+    def test_the_linux_package_brings_every_tool_its_sandbox_needs(self):
+        root = WORKFLOWS.parents[1]
+        probe = re.search(r'\[("slirp4netns"[^\]]*)\]', (root / "engine/crates/taji-host/src/sandbox.rs").read_text())[1]
+        depends = re.search(r"(?m)^Depends: (.*)", (root / "window/linux/control.in").read_text())[1].split(", ")
+        for tool in ["bubblewrap", *re.findall(r'"(\w+)"', probe)]:
+            self.assertIn({"ip": "iproute2"}.get(tool, tool), depends)
+
 
 if __name__ == "__main__":
     unittest.main()

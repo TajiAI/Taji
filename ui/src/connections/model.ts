@@ -27,7 +27,13 @@ const PRODUCT_WORDS: Record<string, string> = {
   bars: "bars", quotes: "quotes", trades: "trades", depth: "order book", chains: "chains",
   corporate_actions: "dividends and splits", earnings: "earnings", news: "news", fundamentals: "statements",
   search: "search", details: "profile and stats", screener: "screener", economic: "economic releases",
+  option_flow: "option flow", imbalance: "auction imbalances", statistics: "daily statistics", status: "trading status", instrument: "contract specs",
+  filings: "filings", filing_sections: "filing sections", insider_trades: "insider trades", holdings: "institutional holdings",
+  ownership_stakes: "ownership stakes", executive_comp: "executive pay", political_trades: "politicians' trades", ipos: "IPOs",
+  constituents: "index members", index_daily: "index history",
 };
+/** A product in the user's words; one with none of its own (a plugin's) by its name, spaced. */
+const productWord = (product: string): string => PRODUCT_WORDS[product] ?? product.replaceAll("_", " ");
 
 /** `provider`'s About line off `data/panels`; empty when the node does not list it. */
 export const aboutOf = (panels: PanelsNode, provider: string): string => panels.providers.find((row) => row.provider === provider)?.about ?? "";
@@ -51,7 +57,7 @@ export function panelRows(panels: PanelsNode, node: CoverageNode, provider: stri
     const tail = (ahead: string[]) =>
       ahead.length === 0 ? null : `after ${ahead.slice(0, 2).map(named).join(", ")}${ahead.length > 2 ? ` and ${ahead.length - 2} more` : ""}`;
     const uniform = rows.every((row) => row.ahead.join() === rows[0]!.ahead.join());
-    const products = rows.map((row) => ({ word: PRODUCT_WORDS[row.product] ?? row.product, after: uniform ? null : tail(row.ahead) }));
+    const products = rows.map((row) => ({ word: productWord(row.product), after: uniform ? null : tail(row.ahead) }));
     return { panel, title: rows[0]!.title, products, scope, after: uniform ? tail(rows[0]!.ahead) : null };
   });
 }
@@ -283,42 +289,51 @@ export function readies(plugins: PluginKind[], key: string, cls: string): string
     .map((one) => one.label);
 }
 
-/** Per class, what `key` offers that nothing linked covers (orders), whether it would be the first data source for the class, and the plugin features it readies. */
+/** The data products a source reads of a class, past, live or now. */
+const productsOf = (row: DataRow): string[] => [...row.reads.history, ...row.reads.live, ...row.reads.realtime];
+
+/** Per class, what `key` offers that nothing linked covers, a built-in free source counted (its order features and its data
+ *  products, in words), whether it would be the first data source for the class, and the plugin features it readies. */
 export function unlocks(
   node: CoverageNode,
   all: Cap[],
   rows: ProviderRow[],
   key: string,
   plugins: PluginKind[],
-): { cls: string; name: string; orders: number; data: boolean; features: string[] }[] {
+): { cls: string; name: string; orders: number; data: boolean; products: string[]; features: string[] }[] {
   const row = rows.find((one) => one.key === key);
   if (!row) return [];
   return CLASSES.map((c) => {
     const servers = serversOf(node, rows, c.id);
+    const here = node.data.filter((one) => one.class === c.id);
+    const have = new Set(here.filter((one) => one.linked).flatMap(productsOf));
+    const adds = here.filter((one) => one.provider === key).flatMap(productsOf).filter((product) => !have.has(product));
     return {
       cls: c.id,
       name: c.name,
       orders: all.filter((cap) => cap.cls === c.id && could(cap, row) && !covered(cap, rows)).length,
       data: servers.linked.length === 0 && servers.others.includes(key),
+      products: [...new Set(adds)].map(productWord).sort(),
       features: readies(plugins, key, c.id),
     };
-  }).filter((one) => one.orders > 0 || one.data || one.features.length > 0);
+  }).filter((one) => one.orders > 0 || one.products.length > 0 || one.features.length > 0);
 }
 
 /**
- * What linking `key` adds, in a line: the economic calendar, what nothing linked covers yet and the plugin features it
- * readies, or that what it offers is covered. Null where `data/coverage` names no such provider (a channel).
+ * What linking `key` adds, in a line: the economic calendar, what nothing linked or built in covers yet and the plugin
+ * features it readies, or that what it offers is covered, and by whom. Null where `data/coverage` names no such provider (a channel).
  */
 export function addsLine(node: CoverageNode, link: LinkNode | undefined, forms: LinkForm[], plugins: PluginKind[], key: string): string | null {
   if (node.economic?.provider !== key && !node.data.some((one) => one.provider === key) && !node.execution.some((one) => one.venue === key)) return null;
   if (node.economic?.provider === key) return "The economic calendar.";
-  const found = unlocks(node, caps(node), providers(node, link, forms, plugins), key, plugins);
-  if (found.length === 0) return "Everything it offers is already covered by what you linked.";
-  const covers = found.filter((one) => one.orders > 0 || one.data);
+  const rows = providers(node, link, forms, plugins);
+  const found = unlocks(node, caps(node), rows, key, plugins);
+  if (found.length === 0) return `${rows.some((one) => one.linked && one.form !== null) ? "What you linked and Taji's" : "Taji's"} free sources already cover everything it offers.`;
+  const covers = found.filter((one) => one.orders > 0 || one.products.length > 0);
   const readied = found.filter((one) => one.features.length > 0);
   return [
     covers.length > 0 &&
-      `Adds what you don't have yet: ${covers.map(({ name, orders, data }) => [name, orders > 0 ? `${orders} ${orders === 1 ? "order" : "orders"}` : "", data ? "data" : ""].filter(Boolean).join(" ")).join(" · ")}`,
+      `Adds what you don't have yet: ${covers.map(({ name, orders, data, products }) => `${name} ${[orders > 0 ? `${orders} order ${orders === 1 ? "feature" : "features"}` : "", ...(data ? ["data"] : products)].filter(Boolean).join(", ")}`).join(" · ")}`,
     readied.length > 0 &&
       `Plugin features it adds: ${[...Map.groupBy(readied, (one) => one.features.join(", "))].map(([features, classes]) => `${features} · ${classes.map((one) => one.name.toLowerCase()).join(", ")}`).join("; ")}`,
   ]

@@ -6462,6 +6462,7 @@ dependencies = [
  "futures-util",
  "jiff 1.1.1",
  "rust_decimal",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -7359,7 +7360,7 @@ dependencies = [
 
 [[package]]
 name = "taji-sdk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "rust_decimal",

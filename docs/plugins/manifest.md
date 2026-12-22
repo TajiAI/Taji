@@ -5,7 +5,7 @@ Source of truth: `schema/taji.json`, parsed by `Manifest::try_parse` in `engine/
 An unknown table or key is refused: `taji-plugin.toml: <why>`. A plugin is compiled in, or a process speaking [`taji-plugin/1`](protocol.md); `[process]` makes it one. A process plugin is also refused:
 
 - a `[[kernel.indicators]]` row with no `source`, and a `[[sidecars]]` row with `source`;
-- a `taji` range that is missing or excludes the kernel's (`0.1.0`);
+- a `taji` range that is missing or excludes the kernel's (`0.4.0`);
 - an `id` that is a first-party provider's, venue's or key record's word.
 
 An installed or bundled plugin without `[process]` is refused `[[kernel.verbs]]`, `[[kernel.nodes]]`, `[[kernel.fields]]`, `[[products]]` and `[[sidecars]]` (an install answers 409 `unsupported`; a bundled one is a refused row), each needing a process.

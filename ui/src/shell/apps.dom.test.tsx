@@ -324,7 +324,7 @@ test("a built-in card names its helpers, one outside the sandbox said so; each h
   await show();
   expect(cards("builtin")).toEqual(["apps.taji", "apps.tailscale", "apps.scan", "apps.tape", "apps.pair", "apps.mill", "apps.robinhood", "apps.taji-gex"]);
   expect(find("apps.mill.turn")!.textContent).toBe("Turn off");
-  expect(find("apps.tailscale.helpers")!.textContent).toBe("Helper outside Taji's sandbox, with your access: tailscale");
+  expect(find("apps.tailscale.helpers")!.textContent).toBe("Its tailscale helper runs outside Taji's sandbox, with your access");
   expect(find("apps.tailscale.turn")!.textContent).toBe("Turn off");
   expect(find("apps.tailscale.relaunch")).toBeNull();
   expect([find("apps.robinhood.state")!.textContent, find("apps.robinhood.relaunch")!.textContent]).toEqual(["On", "Off after relaunch"]);
@@ -337,7 +337,7 @@ test("a built-in card names its helpers, one outside the sandbox said so; each h
   expect(find("apps.scan.turn")!.textContent).toBe("Turn on");
   expect(find("apps.tape.turn")!.textContent).toBe("Turn off");
   expect(find("apps.tape.helpers")).toBeNull();
-  expect(find("apps.pair.helpers")!.textContent).toBe("Helper outside Taji's sandbox, with your access: window · Sandboxed helpers: fetch, parse");
+  expect(find("apps.pair.helpers")!.textContent).toBe("Its window helper runs outside Taji's sandbox, with your access · Sandboxed helpers: fetch, parse");
 
   await press(find("apps.tape.turn")!);
   expect(opened).toEqual([["plugins", undefined]]);
@@ -366,7 +366,7 @@ test("no registry set up draws no Available and no alert, only the foot line", a
   expect(find("apps.sec.available")).toBeNull();
   expect(find("apps.index.refused")).toBeNull();
   expect(document.querySelector('[role="alert"]')).toBeNull();
-  expect(find("apps.foot")!.textContent).toBe("No plugin registry is set up. Ask your agent to write a plugin.");
+  expect(find("apps.foot")!.textContent).toBe("Need something else? Ask your agent to write a plugin.");
   expect(find("apps.sec.development")).toBeNull();
   expect(cards("builtin")).toEqual(["apps.taji"]);
 });

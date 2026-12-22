@@ -67,6 +67,7 @@ test("the likeliest four, found on the device, come ticked; N more opens the res
   await press(find("first.agents.more")!);
   expect(rows()).toEqual(["Junie:x", "Claude Code:x", "Codex:x", "Cursor:x", "Zed:-", "Goose:-"]);
   expect(find("first.agents.more")).toBeNull();
+  expect(document.activeElement === find("first.agent.zed")!.querySelector("input")).toBe(true);
   for (const id of ["junie", "claude-code", "codex"]) await press(find(`first.agent.${id}`)!.querySelector("input")!);
   expect(go().textContent).toBe("Connect Cursor");
   await press(find("first.agent.cursor")!.querySelector("input")!);
@@ -98,6 +99,16 @@ test("a 502 register: a row still unregistered says the kernel's reason, one now
   expect(find("first.agent.codex")!.textContent).toBe("CodexConnected");
   expect(find("first.agent.cursor")!.textContent).toBe("CursorCursor: config is not writable");
   expect(go().textContent).toBe("Continue");
+  // Try again posts the one that failed, and goes once it is connected.
+  expect(find("first.agents.again")!.textContent).toBe("Try again");
+  answer = { status: 200, body: {} };
+  after = [app("codex", "Codex", { registered: true, current: true }), app("cursor", "Cursor", { registered: true, current: true })];
+  await press(find("first.agents.again")!);
+  await act(async () => new Promise((done) => setTimeout(done, 0)));
+  expect(connects()).toEqual([{ platforms: ["codex", "cursor"] }, { platforms: ["cursor"] }]);
+  expect(find("first.agent.codex")!.textContent).toBe("CodexConnected");
+  expect(find("first.agent.cursor")!.textContent).toBe("CursorConnected");
+  expect(find("first.agents.again")).toBeNull();
 });
 
 test("a 409 move_first says the kernel's words above the list and keeps the pick", async () => {

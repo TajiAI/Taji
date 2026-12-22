@@ -30,7 +30,8 @@
 //! steered on the chart's budget once the chart, its interval and asset insights asks are idle, and again after a
 //! reload, three misses in a row drift; an option trades contract in it the page does not draw for 30 s is refused,
 //! then lapsed, as is an option statistics hold whose contract is not in view within 10 s ([`Shared::viewed`]). A
-//! future's statistics hold lapses once chart 1's main moves off it.
+//! future's statistics hold lapses once chart 1's main moves off it, and its book hold or a pair's once that main is
+//! another's.
 
 pub(crate) mod bodies;
 pub(crate) mod cdp;
@@ -131,7 +132,7 @@ const WAITS: [Duration; 4] = [
 ];
 /// A life ready this long resets the waits.
 const STEADY: Duration = Duration::from_secs(600);
-/// The rows a full-height watchlist widget draws (E19).
+/// The rows a full-height watchlist widget draws.
 const ROWS: usize = 33;
 /// A failed read-back waits this long before the next.
 const READ_RETRY_MS: u64 = 60_000;
@@ -143,7 +144,7 @@ const QUEUE_WAIT: Duration = Duration::from_secs(30);
 const LOADED_MS: u64 = 300_000;
 /// A futures search body received this recently answers an ask for its query with no typing.
 const SEARCH_FRESH_MS: u64 = 10_000;
-/// An asset insights steer's body arrives within this (RH6 Exp 4: 211-386 ms), or the ask is refused.
+/// An asset insights steer's body arrives within this (211-386 ms), or the ask is refused.
 const BODY_WAIT: Duration = Duration::from_secs(10);
 const BODY_POLL: Duration = Duration::from_millis(100);
 const NOT_READY: &str = "Robinhood's window is not ready";
@@ -1013,7 +1014,7 @@ impl LegendMcp for McpSession {
     }
 }
 
-/// `interval` as Legend's `{amount, unit}` (RH7 X1).
+/// `interval` as Legend's `{amount, unit}`.
 fn legend_interval(interval: Interval) -> LegendInterval {
     let (amount, unit) = match interval {
         Interval::OneSecond => (1, "second"),
@@ -1236,7 +1237,7 @@ fn candle_of(subscribed: &str, symbol: &str, interval: Interval) -> bool {
     bare == symbol && stream::interval_of(subscribed) == Some(interval)
 }
 
-/// Taji's chart `chart` on `interval` with `main` its main (spec Safety; RH7 X1): set by its listed id through the
+/// Taji's chart `chart` on `interval` with `main` its main: set by its listed id through the
 /// MCP (a busy or paused lane waited out), the page reloaded once, one steer spent, then read back by
 /// `get_legend_charts` and the page's `Candle` subscription of `main` at it within [`INTERVAL_CONFIRM`]. A miss is
 /// drift, never tried again here.
@@ -1362,6 +1363,11 @@ pub(crate) async fn run(shared: Arc<Shared>) {
                 tries = 0;
             }
             shared.set(health.clone());
+            // A window left open, hours for the person perhaps, keeps no tree either; one gone has none.
+            let left = locked(&life.page).clone();
+            if let Some(ids) = left {
+                let _ = life.let_go(&ids.session).await;
+            }
             // Closed while it waits for the person, it stays closed until Reopen.
             let watch = !matches!(
                 health,
@@ -1406,6 +1412,12 @@ struct Life {
 }
 
 impl Life {
+    /// Lets go of the accessibility tree a read leaves in the page, to which Chrome queues every later change undrained.
+    async fn let_go(&self, session: &str) -> Result<Value, Health> {
+        self.call(Method::AccessibilityDisable, json!({}), Some(session))
+            .await
+    }
+
     /// The client over `run`: one task writes its lines to stdin, then feeds stdout's to the client and, at their
     /// end, reads the exit; another pumps the client's events. Both end with the returned set.
     fn begin(shared: &Arc<Shared>, run: Run, helper: Helper) -> (Arc<Life>, JoinSet<()>) {
@@ -1738,6 +1750,11 @@ fn handed_over(answer: &Value) -> &'static str {
     }
 }
 
+/// `Network.enable`'s params. Without the total, Chrome keeps up to 200 MB of each session's response bodies.
+fn tapped() -> Value {
+    json!({"maxPostDataSize": 1, "maxTotalBufferSize": 32 << 20})
+}
+
 /// Each event through the tap: live rows and keepalives to the seated stream while ready, a child session enabled
 /// once the tap is on, the page's detach or crash noted.
 async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<Event>) {
@@ -1760,9 +1777,8 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                 if let Some(child) = session.map(str::to_string) {
                     let life = life.clone();
                     tokio::spawn(async move {
-                        let enable = json!({"maxPostDataSize": 1});
                         let _ = (life.cdp)
-                            .call(Method::NetworkEnable, enable, Some(&child))
+                            .call(Method::NetworkEnable, tapped(), Some(&child))
                             .await;
                     });
                 }
@@ -1931,12 +1947,7 @@ async fn flow(
     }
 
     // The tap from the first frame of a reloaded page.
-    life.call(
-        Method::NetworkEnable,
-        json!({"maxPostDataSize": 1}),
-        session,
-    )
-    .await?;
+    life.call(Method::NetworkEnable, tapped(), session).await?;
     life.net.store(true, Ordering::SeqCst);
     life.call(Method::PageReload, json!({}), session).await?;
     if life.layout(&ids, SIGN_IN, |_| true).await?.is_none() {
@@ -1978,7 +1989,7 @@ async fn flow(
     }
     if !legend::unlinked(&nodes) {
         life.visible().await?;
-        p.unlinked().await?;
+        p.unlinked(0).await?;
     }
     // Read once a chart has drawn, so the reloaded page's scripts are in.
     let version = life
@@ -2051,7 +2062,7 @@ async fn flow(
     for _ in listed.map_or(0, |l| l.charts().len()).max(shown)..CHARTS {
         life.visible().await?;
         let done = match p.add_another_chart().await {
-            Ok(()) => p.unlinked().await.map(drop),
+            Ok(()) => p.unlinked(0).await.map(drop),
             missed => missed,
         };
         let missed = done.is_err();
@@ -2087,7 +2098,10 @@ async fn flow(
     let mut view = ChainView::default();
     // A chart took a new step last tick: the next waits the steer gap alone, a steer-back the whole tick.
     let mut stepped = false;
+    // The page load Chrome last collected after.
+    let mut collected: Option<u64> = None;
     loop {
+        life.let_go(&ids.session).await?;
         let tick = match std::mem::take(&mut stepped) {
             true => Duration::ZERO,
             false => READY_TICK,
@@ -2104,6 +2118,13 @@ async fn flow(
         let stream = shared.stream();
         if let Some(stream) = &stream {
             stream.sweep();
+        }
+        // Until its next full collection Chrome keeps the page before a reload in memory, about 300 MB towards the 4 GiB
+        // at which the window is ended.
+        if collected != rows.reloaded {
+            life.call(Method::HeapProfilerCollectGarbage, json!({}), session)
+                .await?;
+            collected = rows.reloaded;
         }
         let (now, heard) = (life.now_ms(), locked(&life.tap).heard());
         let since = |t: u64| Duration::from_millis(now.saturating_sub(t));
@@ -2219,6 +2240,9 @@ async fn flow(
                     .main_why(DataProduct::Quotes, spelled)
                     .is_some()
             });
+            if let Some(main) = charts.main(0) {
+                stream.lapse_books(|spelled| chart::shows_book(main, button.as_deref(), spelled));
+            }
             *locked(&shared.shown) = charts.main(0).map(str::to_string).zip(button);
             // After the charts' choice: chart 1's main's root takes no row.
             let session = locked(&shared.mcp).upgrade();
@@ -2592,7 +2616,7 @@ impl Shared {
     }
 }
 
-/// The chain widget over one life (Decision 9): its target, whether the page showed it since its last reload, and the
+/// The chain widget over one life: its target, whether the page showed it since its last reload, and the
 /// option trades contracts in it the page does not draw.
 #[derive(Default)]
 struct ChainView {
@@ -2608,8 +2632,9 @@ struct ChainView {
 }
 
 impl ChainView {
-    /// The target kept while a want needs it (a statistics target taking the expiry of a chain on its underlying),
-    /// else the first chain want's, else the first statistics want's underlying on its nearest expiry.
+    /// The target kept while a chain want holds it; while a statistics want holds its underlying, that underlying on a
+    /// chain want's expiry, else its own; else the first chain want's, else the first statistics want's underlying on
+    /// its nearest expiry.
     fn retarget(&mut self, wants: &[Want]) {
         let chain = |u: &str| {
             wants.iter().find_map(|w| match w {
@@ -2620,16 +2645,18 @@ impl ChainView {
                 _ => None,
             })
         };
-        let needs = |t: &ChainTarget| {
-            wants.iter().any(|w| match w {
-                Want::Chain(u, e) => *u == t.underlying && t.expiry == Some(*e),
-                Want::Statistics(u) => *u == t.underlying,
-            })
+        let held = |t: &ChainTarget| {
+            (wants.iter()).any(
+                |w| matches!(w, Want::Chain(u, e) if *u == t.underlying && t.expiry == Some(*e)),
+            )
         };
-        let next = match self.target.as_ref().filter(|t| needs(t)) {
-            Some(t) if t.expiry.is_none() => chain(&t.underlying).or_else(|| Some(t.clone())),
-            Some(t) => Some(t.clone()),
-            None => chain("").or_else(|| {
+        let stated = |t: &ChainTarget| {
+            (wants.iter()).any(|w| matches!(w, Want::Statistics(u) if *u == t.underlying))
+        };
+        let next = match &self.target {
+            Some(t) if held(t) => Some(t.clone()),
+            Some(t) if stated(t) => chain(&t.underlying).or_else(|| Some(t.clone())),
+            _ => chain("").or_else(|| {
                 wants.iter().find_map(|w| match w {
                     Want::Statistics(u) => Some(ChainTarget {
                         underlying: u.clone(),
@@ -2769,7 +2796,7 @@ async fn chain(
 
 /// Whether the page shows `target` in its chain as of `since` (the life's ms): a row of its `Underlying` received, and
 /// a `Quote` of one of its contracts (`.SPY261224C500`) subscribed or received since, as the page may keep an earlier
-/// view's subscriptions (E8).
+/// view's subscriptions.
 fn chain_confirmed(subs: &tap::Subscribed, target: &ChainTarget, since: u64) -> bool {
     let fresh = |key: &(Kind, String)| {
         subs.since.get(key).is_some_and(|t| *t >= since)
@@ -2792,7 +2819,7 @@ fn mounted(rows: &Rows, bound: [bool; 2]) -> [bool; 2] {
     [0, 1].map(|slot| rows.lists.kept()[slot].id.is_some() && bound[slot])
 }
 
-/// Taji's two watchlist widgets after the chart, in E19's order, while its layout holds fewer than 2 (`held` by the
+/// Taji's two watchlist widgets after the chart, while its layout holds fewer than 2 (`held` by the
 /// MCP's count); once it holds 2, a slot whose list was never made and no widget shows is made and picked into a
 /// widget on another list. A miss, a list not made or no session yet leaves them to the next run, the chart streaming
 /// meanwhile. Which slots' lists a widget shows: those a widget is named for (`mounted`); a widget fallen to another
@@ -2872,7 +2899,7 @@ fn built(what: &str, add: bool, done: Result<(), Miss>) -> Result<(), CdpError> 
 }
 
 /// Taji's futures list in a watchlist widget of its own unless one shows it, built as the chain is: the list made
-/// through the MCP first, so the new widget opens on it (E13), else, adopted, picked into it by name. A miss or no
+/// through the MCP first, so the new widget opens on it, else, adopted, picked into it by name. A miss or no
 /// session yet leaves it to the next run, the chart streaming meanwhile.
 async fn futures_widget(
     shared: &Shared,
@@ -2899,7 +2926,7 @@ async fn futures_widget(
     Ok(built("futures watchlist", true, done)?)
 }
 
-/// The futures list's widget added: it opens on the account's newest list, the one just made (E13); an adopted list,
+/// The futures list's widget added: it opens on the account's newest list, the one just made; an adopted list,
 /// not the newest, is picked into it by name.
 async fn add_futures(p: &Page<'_>, lists: &mut dyn MakeList) -> Result<(), Miss> {
     match p.add_watchlist(list_rows::NAME).await {
@@ -2985,7 +3012,7 @@ impl MakeList for Made<'_> {
 }
 
 /// Adds the watchlist widget of each slot whose list no widget shows, in slot order, until the layout holds 2 (the
-/// MCP counted `in_body`): `make` first makes the slot's list, so the new widget opens on it (E13), and the widget is
+/// MCP counted `in_body`): `make` first makes the slot's list, so the new widget opens on it, and the widget is
 /// counted once it shows it. Which slots' lists a widget shows.
 async fn add_watchlists(
     p: &Page<'_>,
@@ -3877,6 +3904,13 @@ pub(crate) mod tests {
                 .collect()
         }
 
+        /// Whether the page's last tree read was not let go of.
+        pub(crate) fn keeps_tree(&self) -> bool {
+            let methods = self.methods();
+            let last = |m: &str| methods.iter().rposition(|x| x == m);
+            last("Accessibility.getFullAXTree") > last("Accessibility.disable")
+        }
+
         fn methods(&self) -> Vec<String> {
             (self.sent.lock().unwrap().iter())
                 .map(|m| m["method"].as_str().unwrap().to_string())
@@ -4284,7 +4318,10 @@ pub(crate) mod tests {
         assert_eq!(chrome.sent.lock().unwrap()[park]["params"], bounds(PARKED));
         assert_eq!(
             chrome.of("Network.enable"),
-            [(json!({"maxPostDataSize": 1}), json!("S1"))]
+            [(
+                json!({"maxPostDataSize": 1, "maxTotalBufferSize": 32 << 20}),
+                json!("S1")
+            )]
         );
         assert_eq!(chrome.of("Page.reload")[0].1, json!("S1"));
         assert!(
@@ -4299,7 +4336,10 @@ pub(crate) mod tests {
         sleep(Duration::from_secs(1)).await;
         assert_eq!(
             chrome.of("Network.enable").last(),
-            Some(&(json!({"maxPostDataSize": 1}), json!("S2"))),
+            Some(&(
+                json!({"maxPostDataSize": 1, "maxTotalBufferSize": 32 << 20}),
+                json!("S2")
+            )),
             "a child attached once the tap is on is enabled too"
         );
         assert_eq!(
@@ -4782,6 +4822,40 @@ pub(crate) mod tests {
         );
     }
 
+    /// A book hold taken before the charts chose lapses once chart 1's main is another symbol's, refused first.
+    #[tokio::test(start_paused = true)]
+    async fn a_book_hold_chart_1_does_not_show_lapses_and_the_mains_is_kept() {
+        use taji_plugin::vendor::brokerage::DataProduct;
+
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "/MESH27".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        let stream = Arc::new(WindowStream::window(shared.end()));
+        shared.seat(&stream);
+        let book = |text: &str| stream.hold_depth(&text.parse().unwrap()).unwrap();
+        let mut mes = book("continuous:@MES");
+        poll(&chrome, 5).await;
+        let (mut nq, mut btc) = (book("continuous:@NQ"), book("crypto:BTC/USD"));
+        let (mut front, mut back) = (book("future:MESH27"), book("future:MESM27"));
+        let mut aapl = book("equity:AAPL");
+        poll(&chrome, 6).await;
+        assert_eq!(
+            (shared.refusals.why(DataProduct::Depth, "BTC/USD:CXBITS")).as_deref(),
+            Some("Robinhood Legend's chart is showing /MES for another pane")
+        );
+        assert!(shared.ready(), "{:?}", shared.down());
+        let closed = Err(broadcast::error::TryRecvError::Closed);
+        assert_eq!(nq.try_recv(), closed, "another future's lapsed");
+        assert_eq!(btc.try_recv(), closed, "a pair's lapsed");
+        let held = Err(broadcast::error::TryRecvError::Empty);
+        assert_eq!(back.try_recv(), closed, "a back month's lapsed");
+        assert_eq!(mes.try_recv(), held, "the main's is kept");
+        assert_eq!(front.try_recv(), held, "its front contract's is kept");
+        assert_eq!(aapl.try_recv(), held, "an equity's is the poll's meanwhile");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_comparison_never_added_is_drift_after_three_tries() {
         let chrome = Chrome::at(LAYOUT);
@@ -4815,7 +4889,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// RH8 C1: the ready tick clears a contract's out-of-view refusal once its `Quote` rows put it in the chain's view.
+    /// The ready tick clears a contract's out-of-view refusal once its `Quote` rows put it in the chain's view.
     #[tokio::test(start_paused = true)]
     async fn the_ready_tick_clears_a_contracts_unviewed_refusal_once_it_comes_into_view() {
         let chrome = Chrome::at(LAYOUT);
@@ -5548,6 +5622,12 @@ pub(crate) mod tests {
         assert_eq!(chrome.of("Page.reload").len(), 2);
         assert_eq!(chrome.of("Page.reload")[1], (json!({}), json!("S1")));
         assert!(shared.ready(), "{:?}", shared.down());
+        let collected = chrome.of("HeapProfiler.collectGarbage").len();
+        sleep(2 * READY_TICK).await;
+        assert_eq!(
+            chrome.of("HeapProfiler.collectGarbage").len(),
+            collected + 1
+        );
         let at = quiet + SILENCE + SILENCE_AFTER_RELOAD;
         sleep_until(at - Duration::from_secs(1)).await;
         assert!(shared.ready(), "not before 60 s more: {:?}", shared.down());
@@ -5657,6 +5737,7 @@ pub(crate) mod tests {
         sleep(READY_TICK * 3).await;
         assert_eq!(escapes(&chrome), 1);
         assert!(shared.ready(), "gone after Escape: {:?}", shared.down());
+        assert!(!chrome.keeps_tree(), "while ready");
         assert_eq!(fronted(), 0);
 
         *chrome.dialog.lock().unwrap() = Some(true);
@@ -5667,6 +5748,7 @@ pub(crate) mod tests {
         assert_eq!(fronted(), 1);
         let set = chrome.of("Browser.setWindowBounds");
         assert_eq!(set.last().map(|s| &s.0), Some(&bounds(SHOWN)));
+        assert!(!chrome.keeps_tree(), "while it needs you");
         let navigated = chrome.of("Page.navigate").len();
         sleep(Duration::from_secs(600)).await;
         assert_eq!(fronted(), 1, "brought to the front once");
@@ -5739,7 +5821,7 @@ pub(crate) mod tests {
     }
 
     /// Taji's layout: the chart, Add Widgets, its watchlist entry while the menu is open, and a watchlist widget on
-    /// each list in `shown`, then one more each time the entry is pressed, on the newest list made (E13).
+    /// each list in `shown`, then one more each time the entry is pressed, on the newest list made.
     fn legend_page(made: Arc<Mutex<Vec<String>>>, shown: &[&str]) -> legend::tests::Look {
         use legend::tests::{chart, node, within};
         let first = shown.len();
@@ -5929,7 +6011,7 @@ pub(crate) mod tests {
     }
 
     /// Taji's layout after "Taji 2" was deleted and made again: widget A on "Taji", widget B fallen to the person's
-    /// `fell_to` (E23); B's chooser, once pressed, lists every list, and the item pressed is what B shows.
+    /// `fell_to`; B's chooser, once pressed, lists every list, and the item pressed is what B shows.
     fn fallen_page(fell_to: &'static str) -> legend::tests::Look {
         use legend::tests::{chart, node, within};
         legend::tests::Look::of(move |sent| {
@@ -6777,8 +6859,8 @@ pub(crate) mod tests {
             let mut fed = 0;
             loop {
                 sleep(Duration::from_millis(100)).await;
-                let opened = (legend::tests::of(&log, "DOM.getBoxModel").iter())
-                    .filter(|p| p["backendNodeId"] == 48)
+                let opened = (legend::tests::presses_on(&log).iter())
+                    .filter(|(_, b)| *b == 48)
                     .count();
                 for underlying in &underlyings[fed..opened] {
                     chain_subscribed(&life, underlying);
@@ -6786,14 +6868,6 @@ pub(crate) mod tests {
                 fed = opened;
             }
         });
-    }
-
-    /// Each press's backend and when it was sent.
-    fn chain_presses(log: &legend::tests::Log) -> Vec<(Instant, i64)> {
-        (log.lock().unwrap().iter())
-            .filter(|(_, m)| m["method"] == "DOM.getBoxModel")
-            .map(|(at, m)| (*at, m["params"]["backendNodeId"].as_i64().unwrap()))
-            .collect()
     }
 
     fn dec24() -> NaiveDate {
@@ -6814,7 +6888,7 @@ pub(crate) mod tests {
         let mut last = None;
         let spy = chain(&shared, &life, &p, &spy_dec24(), &mut last).await;
         assert_eq!(spy, Ok(Ok(true)));
-        let (spent, first) = (last.unwrap(), chain_presses(&log).len());
+        let (spent, first) = (last.unwrap(), legend::tests::presses_on(&log).len());
         let qqq = chain(
             &shared,
             &life,
@@ -6824,7 +6898,7 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(qqq, Ok(Ok(true)));
-        let presses = chain_presses(&log);
+        let presses = legend::tests::presses_on(&log);
         let ids: Vec<i64> = presses.iter().map(|(_, b)| *b).collect();
         // Each: the chain's symbol button, Equities, the row, Dec 24.
         assert_eq!(ids, [41, 93, 98, 48, 41, 93, 98, 48]);
@@ -6857,7 +6931,10 @@ pub(crate) mod tests {
         let r = chain(&shared, &life, &p, &spy_dec24(), &mut None).await;
         assert_eq!(r, Ok(Ok(false)));
         assert!(started.elapsed() >= CONFIRM);
-        let ids: Vec<i64> = chain_presses(&log).iter().map(|(_, b)| *b).collect();
+        let ids: Vec<i64> = legend::tests::presses_on(&log)
+            .iter()
+            .map(|(_, b)| *b)
+            .collect();
         assert_eq!(ids, [48]);
     }
 
@@ -6882,7 +6959,7 @@ pub(crate) mod tests {
             ),
             "{refused}"
         );
-        assert!(chain_presses(&log).is_empty());
+        assert!(legend::tests::presses_on(&log).is_empty());
 
         let (cdp, log) = legend::tests::rig(legend::tests::chain_steer("AAPL", None)).await;
         let life = chain_life(cdp, false);
@@ -6898,7 +6975,7 @@ pub(crate) mod tests {
                 "Robinhood Legend is hidden and cannot switch symbols".into()
             ))
         );
-        assert!(chain_presses(&log).is_empty());
+        assert!(legend::tests::presses_on(&log).is_empty());
     }
 
     #[test]
@@ -6998,9 +7075,15 @@ pub(crate) mod tests {
             target("QQQ", Some(dec24())),
             "kept for the statistics"
         );
+        let dec31 = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        view.retarget(&[qqq_stats.clone(), Want::Chain("QQQ".into(), dec31)]);
+        assert_eq!(
+            view.target,
+            target("QQQ", Some(dec31)),
+            "no chain holds the last expiry"
+        );
         view.retarget(std::slice::from_ref(&spy));
         assert_eq!(view.target, target("SPY", Some(dec24())));
-        let dec31 = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
         view.retarget(&[Want::Chain("SPY".into(), dec31), spy.clone()]);
         assert_eq!(view.target, target("SPY", Some(dec24())), "kept");
         view.retarget(&[]);

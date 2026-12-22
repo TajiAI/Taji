@@ -6,7 +6,7 @@ import { queryClient } from "@taji/plugin/window";
 import { withPending } from "@taji/plugin/test";
 import { keyStats } from "./Details";
 import { specOf } from "@taji/kit/chart/instrument";
-import { arranged, clearRows, digits, fitting, flagRow, gutterOf, nextSort, offWords, quoteAsks, removeRow, renameList, restarred, stepTo, toggled, unflagAll, unstarred, withDay, type Row } from "./Watchlist";
+import { arranged, clearRows, digits, fitting, flagRow, gutterOf, nextSort, offWords, quoteAsks, removeRow, renameList, restarred, stepTo, symbolRoom, toggled, unflagAll, unstarred, withDay, type Row } from "./Watchlist";
 import type { WatchRow } from "@taji/kit/desk/rows";
 import { compact } from "@taji/kit/desk/figures";
 import type { Column } from "./Watchlist";
@@ -40,6 +40,9 @@ test("a sort orders each section's symbols under it, nulls last, and none is the
   expect(symbols(arranged(rows, { col: "last", dir: 1 }))).toBe("Q ###A Z Y X ###B W");
   expect(symbols(arranged(rows, { col: "last", dir: -1 }))).toBe("Q ###A Y Z X ###B W");
   expect(arranged(rows, null)).toBe(rows);
+  // Past the close Last sorts on the price it shows, the session's close.
+  const night: Row[] = [row("P", 9, { session_close: 1 }), row("O", 2, { session_close: 5 })];
+  expect(symbols(arranged(night, { col: "last", dir: 1 }))).toBe("P O");
 });
 
 test("a Key stats row no source states is left out, not dashed", () => {
@@ -236,25 +239,31 @@ test("fitting: whole columns leave in order Ext, Chg, Vol, Chg% when the pane le
   const all: Column[] = ["last", "change", "change_pct", "volume", "ext"];
   expect(fitting(four, 0)).toEqual(four);
   for (const [width, shown] of [
-    [311, four],
-    [310, ["last", "change", "change_pct"]],
-    [261, ["last", "change", "change_pct"]],
-    [260, ["last", "change_pct"]],
-    [205, ["last", "change_pct"]],
-    [204, ["last"]],
+    [306, four],
+    [305, ["last", "change", "change_pct"]],
+    [256, ["last", "change", "change_pct"]],
+    [255, ["last", "change_pct"]],
+    [200, ["last", "change_pct"]],
+    [199, ["last"]],
     [100, ["last"]],
   ] as [number, Column[]][])
     expect(fitting(four, width)).toEqual(shown);
-  expect(fitting(all, 371)).toEqual(all);
-  expect(fitting(all, 245)).toEqual(["last", "change_pct"]);
-  expect(fitting(all, 265)).toEqual(["last", "change_pct", "volume"]);
-  expect(fitting(all, 264)).toEqual(["last", "change_pct"]);
+  // A list with a longer ticker keeps the room it needs: Chg leaves before BTC/USD is cut.
+  const btc = symbolRoom(["SPY", "BTC/USD"]);
+  expect(fitting(four, 290, btc)).toEqual(["last", "change", "change_pct"]);
+  expect(fitting(four, 289, btc)).toEqual(["last", "change_pct"]);
+  expect(symbolRoom(["SPY", "F"])).toBe(symbolRoom([]));
+  expect(symbolRoom(["SPY 19 Dec 600 C"])).toBe(btc);
+  expect(fitting(all, 366)).toEqual(all);
+  expect(fitting(all, 240)).toEqual(["last", "change_pct"]);
+  expect(fitting(all, 260)).toEqual(["last", "change_pct", "volume"]);
+  expect(fitting(all, 259)).toEqual(["last", "change_pct"]);
   expect(fitting(["volume", "ext"], 180)).toEqual(["volume"]);
-  expect(fitting(["ext", "change_pct", "last"], 250)).toEqual(["change_pct", "last"]);
+  expect(fitting(["ext", "change_pct", "last"], 245)).toEqual(["change_pct", "last"]);
   // An added column leaves before any figure, the last added first.
   const tool = (column: string) => ({ tool: { table: "t", column } });
   const [gap, rank] = [tool("gap"), tool("rank")];
-  expect(fitting(["last", "change_pct", gap, rank], 333)).toEqual(["last", "change_pct", gap, rank]);
-  expect(fitting(["last", "change_pct", gap, rank], 332)).toEqual(["last", "change_pct", gap]);
-  expect(fitting(["last", "change_pct", gap, rank], 268)).toEqual(["last", "change_pct"]);
+  expect(fitting(["last", "change_pct", gap, rank], 328)).toEqual(["last", "change_pct", gap, rank]);
+  expect(fitting(["last", "change_pct", gap, rank], 327)).toEqual(["last", "change_pct", gap]);
+  expect(fitting(["last", "change_pct", gap, rank], 263)).toEqual(["last", "change_pct"]);
 });

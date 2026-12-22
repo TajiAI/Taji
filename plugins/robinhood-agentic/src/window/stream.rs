@@ -29,7 +29,8 @@
 //! Its depth holds ([`WindowStream::hold_depth`]) are an equity's `NTV`, a future's `GLBX` and a pair's `AGGREGATE`
 //! book off the chart's `Order` rows, each folded a frame at a time ([`book::Book`]), before ready too
 //! ([`WindowStream::feed_book`]), and sent whole to the holds of its symbol alone; a continuous holds its front
-//! contract's book. A lapse ends them. An equity's book is served while the page subscribes its `Order` rows
+//! contract's book. A lapse ends them, and a future's or pair's also ends once chart 1's main is another's
+//! ([`WindowStream::lapse_books`]). An equity's book is served while the page subscribes its `Order` rows
 //! ([`WindowStream::serve_books`]), the poll's otherwise; a book it no longer subscribes is forgotten.
 //!
 //! Its deep store ([`WindowStream::load`], [`WindowStream::extend`]) keeps each series the page carries at a hub
@@ -73,7 +74,7 @@ const DEPTH: usize = 1024;
 pub(crate) const DEEP_ROWS: usize = 8_000;
 
 /// How long a history ask awaits the store: at 1m the charts' steps ahead of its own, 4 to 5 s each (measured live
-/// 2026-12-21); at another interval its write, a reload (about 4 s) and the first row (2.1-5.6 s after it, RH7 X1).
+/// 2026-12-21); at another interval its write, a reload (about 4 s) and the first row (2.1-5.6 s after it).
 pub(crate) const HISTORY_WAIT: Duration = Duration::from_secs(30);
 
 /// How long a history need stays held after its answer.
@@ -203,7 +204,7 @@ struct Chained {
     tx: broadcast::Sender<Pushed>,
 }
 
-/// An option contract is in view while its `Quote` rows arrive at least this often, as a served quote's (E8: the
+/// An option contract is in view while its `Quote` rows arrive at least this often, as a served quote's (the
 /// page may keep a contract's subscription after it scrolls out, so its rows, not the subscription, decide).
 const IN_VIEW: Duration = Duration::from_secs(30);
 
@@ -220,7 +221,7 @@ struct Stated {
 /// `call_volume` and `put_volume` at its time; its `Series`' `expiry_iv`, its `ts_ref` the expiration's UTC midnight
 /// (dxFeed's day id); any symbol's `Summary` day `open`, `high` and `low`, and a future's or an option's
 /// `open_interest`, a quantity; an underlying's `Configuration` `optstat` words (a `NaN` or absent figure none; its
-/// per-delta volumes no word). Its `dayClosePrice` is no `close` nor `settlement`, as Legend's `Summary` states no final-close flag (RH7 X6).
+/// per-delta volumes no word). Its `dayClosePrice` is no `close` nor `settlement`, as Legend's `Summary` states no final-close flag.
 pub(crate) fn live_statistics(row: &Value, key: &str, now: i64) -> Vec<statistics::Row> {
     let ns = |ms: Option<i64>| ms.map_or(now, |ms| ms.saturating_mul(1_000_000));
     let mut figures: Vec<(Stat, Option<Decimal>, i64, Option<i64>)> = Vec::new();
@@ -425,7 +426,7 @@ pub(crate) fn locked<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// The tier the window's live hold rides: the page's live `Candle` rows are 1m.
 const LIVE: Interval = Interval::OneMinute;
 
-/// `interval`'s `Candle` series key on the page, as written by Legend's `{amount, unit}` (RH7 X1): the amount unless
+/// `interval`'s `Candle` series key on the page, as written by Legend's `{amount, unit}`: the amount unless
 /// 1, then `s`, `m`, `h` or `d`.
 pub(crate) fn series_key(interval: Interval) -> &'static str {
     match interval {
@@ -1041,6 +1042,12 @@ impl WindowStream {
     /// Each future's statistics hold `refused` names, as the page spells it, ends: chart 1's main moved off it.
     pub(crate) fn lapse_statistics(&self, refused: impl Fn(&str) -> bool) {
         locked(&self.0.stats).retain(|spelled, _| !(spelled.starts_with('/') && refused(spelled)));
+    }
+
+    /// Each future's and pair's book hold but those `shown` names, as the page spells it, ends: chart 1 shows another's.
+    /// An equity's is the poll's meanwhile.
+    pub(crate) fn lapse_books(&self, shown: impl Fn(&str) -> bool) {
+        locked(&self.0.depth).retain(|_, d| d.source == "NTV" || shown(&d.spelled));
     }
 
     /// The quote and trades holds of the futures `spelled` (`/MNQH27`) end, as a future's quote has no poll behind it.

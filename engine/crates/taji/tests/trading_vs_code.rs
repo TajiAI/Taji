@@ -373,7 +373,10 @@ fn the_manual_order_and_the_approved_proposal_both_reach_the_sim_arm() {
         refused.is_some()
     });
     let refused = refused.unwrap();
-    assert!(refused.contains("held: true"), "{refused}");
+    assert_eq!(
+        refused,
+        "Taji would hold TP2, SL2, SL3: they work only while Taji runs with a live feed"
+    );
     assert!(
         !state.plan(SYMBOL).expect("the plan").armed,
         "nothing armed"

@@ -248,3 +248,8 @@ test("Shell holds what it decided in state: no ref is written while it renders",
   const writes = body.filter((line) => /^ {2}\S.*\.current\s*(\|\||&&|\?\?)?=(?!=)/.test(line) || /(firstSeen|desksRefused|linkRefused|decided)\s*=\s*useRef/.test(line));
   expect(writes).toEqual([]);
 });
+
+test("a pane clips and never scrolls: focus on something outside it cannot push its head and body away", () => {
+  const css = readFileSync(new URL("./shell.css", import.meta.url), "utf8");
+  expect(/^\.pane\{([^}]*)\}/m.exec(css)?.[1]).toContain("overflow:clip");
+});

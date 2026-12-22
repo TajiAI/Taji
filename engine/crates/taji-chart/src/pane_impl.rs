@@ -50,8 +50,6 @@ pub struct ChartPane {
     ///
     /// Transition diagram:
     /// - Construction → `Empty` (default; pane has no data yet).
-    /// - App-init w/ pre-loaded parquet → `Ready` (set immediately at
-    ///   construction by main.rs since startup pre-loads bars synchronously).
     /// - User Cmd+T cold-load → `AwaitingFirstAtomicLoad` (skeleton emits).
     /// - First `AtomicLoad` → `Ready` (full content).
     /// - User Cmd+T to a different key while `Ready` → regress to
@@ -122,9 +120,8 @@ pub struct ChartPane {
     /// pane reads only its `request_id`, which routes the pipeline's
     /// messages to it. `Send` bound mirrors `Pane: Send`.
     ///
-    /// `None` only for: (i) pre-construction-to-first-set window in
-    /// `App::resumed` (the initial subscription is minted before the pane
-    /// exists at startup, then transferred via this setter), (ii)
+    /// `None` only for: (i) a restored pane until its restore sets it, and on
+    /// a Desk not active, (ii)
     /// `Preset` extras spawned without their own subscription
     /// (single-pane routing — extras display skeleton until
     /// decommissioned), (iii) test

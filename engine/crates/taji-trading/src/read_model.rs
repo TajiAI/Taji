@@ -57,6 +57,8 @@ pub trait HaltReads: Send + Sync {
     fn blocking(&self, scope: &HaltScope) -> Option<(HaltScope, HaltTaxonomy)>;
     /// The halt latched on EXACTLY `scope`, with no `Global` fallback.
     fn halt_of(&self, scope: &HaltScope) -> Option<HaltRecord>;
+    /// Why admission would refuse `scope`: every halt's reason, `None` while none is on.
+    fn halt_reason(&self, scope: &HaltScope) -> Option<String>;
 }
 
 /// Halt state for one scope, with the global latch kept apart.
@@ -1030,17 +1032,16 @@ impl MoneyTable {
     }
 }
 
-/// [`ReadModel::facts`]: what one source stands on in one account.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+/// What one source stands on in one account.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub struct Facts {
     pub positions: Vec<Position>,
     pub working: Vec<Uuid>,
     /// `(claim_key, owner)` of every other owner.
     pub claims: Vec<(String, String)>,
     pub unowned: Vec<Position>,
-    /// The mark after the last of the account's rows read:
-    /// [`crate::TradingRoot::owner_feed`] from it delivers every later fact,
-    /// none of these again.
+    /// The mark after the last of the account's rows read: a feed from it
+    /// delivers every later fact, none of these again.
     pub through: Mark,
 }
 
@@ -1438,6 +1439,11 @@ impl ReadModel {
             global: self.halt.halt_of(&HaltScope::Global),
             blocking: self.halt.blocking(scope),
         }
+    }
+
+    /// [`HaltReads::halt_reason`].
+    pub(crate) fn halt_reason(&self, scope: &HaltScope) -> Option<String> {
+        self.halt.halt_reason(scope)
     }
 
     /// The breaks a reconcile halt on `source` stands on, or `None` while none
@@ -2589,6 +2595,10 @@ mod tests {
         }
 
         fn halt_of(&self, _scope: &HaltScope) -> Option<HaltRecord> {
+            None
+        }
+
+        fn halt_reason(&self, _scope: &HaltScope) -> Option<String> {
             None
         }
     }

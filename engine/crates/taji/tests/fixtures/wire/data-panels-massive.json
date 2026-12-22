@@ -53,7 +53,7 @@
       "provider": "ssga"
     },
     {
-      "about": "Coinbase's public market data, with no account: a coin's whole order book and its trades, live off Coinbase Advanced Trade.",
+      "about": "Coinbase's public market data, with no account: a coin's order book and its trades, live off Coinbase Advanced Trade.",
       "provider": "coinbase"
     },
     {
@@ -69,7 +69,7 @@
       "provider": "yahoo"
     },
     {
-      "about": "A direct message with the user's own Discord bot, both ways.",
+      "about": "A direct message with your own Discord bot, both ways.",
       "provider": "discord"
     },
     {
@@ -85,11 +85,11 @@
       "provider": "openai"
     },
     {
-      "about": "A direct message with the user's own Slack app over Socket Mode, both ways.",
+      "about": "A direct message with your own Slack app over Socket Mode, both ways.",
       "provider": "slack"
     },
     {
-      "about": "A POST to the user's own URL, out only.",
+      "about": "A POST to your own URL, out only.",
       "provider": "webhook"
     }
   ],

@@ -89,6 +89,15 @@ const SCHEMA_PAGES: &[(&str, &[&str])] = &[
             "*Row",
         ],
     ),
+    (
+        "docs/plugins/strategies.md",
+        &[
+            "StrategyHello",
+            "StrategyHelloAnswer",
+            "StrategyMessage",
+            "StrategyKernelMessage",
+        ],
+    ),
     ("docs/plugins/window.md", &["Frame*"]),
 ];
 
@@ -844,8 +853,8 @@ fn names_word(text: &str, word: &str) -> bool {
         .any(|(at, _)| !text[..at].ends_with(ident) && !text[at + word.len()..].starts_with(ident))
 }
 
-/// Each phrase of the `commit` tool's description in `agent/src/mcp/catalog.ts` and the ungated
-/// `asks` routes it names.
+/// Each phrase of the `commit` tool's description in `agent/src/mcp/catalog.ts` and the `asks`
+/// routes it names.
 const COMMIT_NAMES: &[(&str, &[&str])] = &[
     ("`/fetch`", &["/fetch"]),
     ("`data/dump`", &["/verb/data/dump"]),
@@ -881,10 +890,49 @@ const COMMIT_NAMES: &[(&str, &[&str])] = &[
     ("`report/send`", &["/verb/report/send"]),
     ("`ui/quit`", &["/verb/ui/quit"]),
     (
-        "linking or unlinking a venue, data source or channel",
-        &["/verb/channels/unlink"],
+        "linking or unlinking a venue or data source",
+        &[
+            "/verb/link/venue/link",
+            "/verb/link/venue/oauth",
+            "/verb/link/venue/start",
+            "/verb/link/venue/redirect",
+            "/verb/link/venue/unlink",
+            "/verb/link/data/link",
+            "/verb/link/data/unlink",
+        ],
     ),
-    ("unlinking voice", &["/verb/voice/unlink"]),
+    (
+        "`link/data/{reopen,sign_out}`",
+        &["/verb/link/data/reopen", "/verb/link/data/sign_out"],
+    ),
+    (
+        "unlinking a channel or voice",
+        &["/verb/channels/unlink", "/verb/voice/unlink"],
+    ),
+    ("a routing or data preference", &["/verb/link/prefer"]),
+    (
+        "locking the vault or its lock hours",
+        &["/verb/link/vault/lock", "/verb/link/vault/ttl"],
+    ),
+    (
+        "renaming or approving an account",
+        &[
+            "/verb/link/account/alias",
+            "/verb/link/accounts/{handle}/approve",
+        ],
+    ),
+    (
+        "cancelling or re-detecting a venue sign-in",
+        &["/verb/link/venue/cancel", "/verb/link/venue/redetect"],
+    ),
+    (
+        "finding, connecting or disconnecting an agent",
+        &[
+            "/verb/agent/detect",
+            "/verb/agent/connect",
+            "/verb/agent/disconnect",
+        ],
+    ),
     (
         "arming or resuming a strategy",
         &[
@@ -922,7 +970,7 @@ fn commit_description() -> String {
 }
 
 #[test]
-fn commit_names_every_ungated_asks_route() {
+fn commit_names_every_asks_route() {
     let wire: serde_json::Value = serde_json::from_str(&read("schema/wire.json")).unwrap();
     let served: BTreeSet<&str> = wire["paths"]
         .as_object()
@@ -931,7 +979,6 @@ fn commit_names_every_ungated_asks_route() {
         .filter(|(_, path)| {
             let x = &path["post"]["x-taji"];
             x["effect"] == "asks"
-                && x["gate"] == "none"
                 && x["scopes"]
                     .as_array()
                     .is_some_and(|s| s.iter().any(|s| s == "agent"))
@@ -944,7 +991,7 @@ fn commit_names_every_ungated_asks_route() {
         .collect();
     assert_eq!(
         served, named,
-        "COMMIT_NAMES and schema/wire.json's ungated agent `asks` routes differ"
+        "COMMIT_NAMES and schema/wire.json's agent `asks` routes differ"
     );
     let description = commit_description();
     let missing: Vec<&str> = COMMIT_NAMES
@@ -961,7 +1008,6 @@ fn commit_names_every_ungated_asks_route() {
 /// The plugin kinds of `docs/plugins/README.md` § "Which kind do I need?", each with the manifest
 /// tables it declares and the words a section naming it holds.
 const PLUGIN_KINDS: &[(&str, &[&str], &[&str])] = &[
-    // `orders` is a process plugin's; it gets a kind of its own once an ask acts on it.
     (
         "verb",
         &["process", "kernel.verbs", "orders"],

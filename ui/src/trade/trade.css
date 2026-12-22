@@ -87,6 +87,10 @@
 .tk-box input{flex:1;min-width:0;padding:0;border:0;background:none;outline:none;font:inherit;font-size:var(--fs-ui);font-weight:400;color:inherit}
 .tk-box.narrow{flex:none;width:110px}
 .tk-ann{flex:none;padding-right:var(--sp-8);font-size:var(--fs-ui);font-weight:400;color:var(--ink-2);white-space:nowrap}
+/* why the draft does not hold a field's text, under its box */
+.tk-why{font-size:var(--fs-ui);line-height:var(--lh-body);color:var(--ink-2)}
+.tk-why[data-tone="bad"]{color:var(--down)}
+.tk-exit-f .tk-why{flex:0 0 100%;order:1}
 .tk-swap{flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:var(--r-control);color:var(--ink-2)}
 .tk-swap:hover{background:var(--surface-2);color:var(--ink)}
 .tk-beside{flex:none;display:inline-flex;align-items:center;justify-content:flex-end;width:102px;height:28px;padding-right:var(--sp-8);
@@ -117,7 +121,7 @@
 .tk-sec-h{display:flex;align-items:center;justify-content:space-between;height:28px;padding:0;font-size:var(--fs-ui);font-weight:600;color:var(--ink)}
 .tk-exit{display:flex;flex-direction:column;gap:var(--sp-6)}
 .tk-exit-h{display:flex;align-items:center;justify-content:space-between}
-.tk-exit-f{display:flex;gap:var(--sp-8)}
+.tk-exit-f{display:flex;flex-wrap:wrap;gap:var(--sp-8)}
 .tk-exit-f .tk-box:first-child{flex:1;min-width:0}
 .tk-switch{position:relative;flex:none;width:38px;height:20px;padding:0;border-radius:var(--r-switch);background:var(--surface-3);transition:background-color var(--dur-1)}
 .tk-switch i{position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:var(--ink);translate:0;transition:translate var(--dur-1) var(--ease-out)}
@@ -132,6 +136,7 @@
 
 .tk-note{font-size:var(--fs-ui);line-height:var(--lh-body);color:var(--delayed)}
 .tk-note[data-tone="bad"]{color:var(--down)}
+.tk-resume{align-self:start}
 /* the place button: the side's colour, the side's word over the order line */
 .tk-place{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--sp-2);flex:none;height:56px;
   border-radius:var(--r-place);background:var(--accent);color:var(--on-accent)}
@@ -165,7 +170,6 @@
 .tk-by{grid-column:1/-1;color:var(--ink-2)}
 
 @container pane (width < 280px){
-  .tk-exit-f{flex-wrap:wrap}
   .tk-box.narrow{flex:1;min-width:96px}
   .tk-beside{width:auto;max-width:102px}
 }
@@ -174,7 +178,7 @@
    tall, 16px between a commit and any other target. Review, and the review's Edit, sit last in the foot, so a second
    tap on Review lands on Edit, never on the commit above it. */
 .ksheet .ticket{font-size:var(--fs-page-line)}
-.ksheet :is(.tk-label,.tk-tab,.tk-sec-h,.tk-info,.tk-note,.tk-rr,.tk-checkrow,.tk-mod-s){font-size:var(--fs-page-line)}
+.ksheet :is(.tk-label,.tk-tab,.tk-sec-h,.tk-info,.tk-note,.tk-why,.tk-rr,.tk-checkrow,.tk-mod-s){font-size:var(--fs-page-line)}
 .ksheet .tk-body{gap:var(--sp-16);padding:var(--sp-8) var(--sp-16) var(--sp-16)}
 .ksheet .tk-foot{gap:var(--sp-16);padding:var(--sp-8) var(--sp-16) max(var(--sp-12),env(safe-area-inset-bottom))}
 .ksheet .tk-foot .act{width:100%;height:auto;min-height:48px;font-size:var(--fs-title);font-weight:500}
@@ -183,6 +187,7 @@
 .ksheet .tk-foot .tk-commit{flex-direction:column;gap:1px}
 .ksheet .tk-commit small{font-size:var(--fs-page-line);font-weight:500;opacity:.8}
 .ksheet :is(.tk-tab,.tk-sec-h,.tk-swap,.tk-dd,.tk-checkrow){min-width:44px;min-height:44px}
+.ksheet .tk-resume[data-size] .glass-ui-button__label{height:44px}
 .ksheet .tk-tabs{gap:var(--sp-8)}
 .ksheet .tk-box{height:48px}
 .ksheet .tk-box input{align-self:stretch}

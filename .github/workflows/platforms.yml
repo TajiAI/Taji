@@ -38,7 +38,7 @@ env:
 jobs:
   build-macos:
     if: ${{ !inputs.windows-checks-only }}
-    # The macOS floor is 26 (README, .cargo/config.toml).
+    # The macOS floor is 27 (README, .cargo/config.toml).
     runs-on: macos-latest
     timeout-minutes: 60
     env: &macos-env

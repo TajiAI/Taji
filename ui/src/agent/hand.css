@@ -17,7 +17,7 @@
 /* In the Trade group it gives way with the book chip (chip.css), down to its mark and chevron */
 .fr-toolbar .trade>.hand-trigger{flex-shrink:1;min-width:56px}
 @container bar (width < 760px){.fr-toolbar .trade>.hand-trigger{max-width:56px}}
-.hand-pop{width:440px;max-width:calc(100vw - 16px);padding:var(--sp-8) var(--sp-12) var(--sp-12)}
+.hand-pop.float{display:block;width:440px;max-width:calc(100vw - 16px);padding:var(--sp-8) var(--sp-12) var(--sp-12)}
 .hand-pop-head{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-8)}
 .hand-pop-title{margin:0;font-size:var(--fs-ui);font-weight:500;color:var(--ink)}
 .hand-pop .hand-strip+.hand-strip{padding-top:var(--sp-12);border-top:1px solid var(--line)}

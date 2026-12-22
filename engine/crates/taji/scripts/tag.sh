@@ -82,8 +82,8 @@ cat >> "$out/notes.md" <<EOF
 | Platform | Download |
 |---|---|
 | macOS 27+, Apple Silicon | [\`$dmg\`](https://github.com/TajiAI/Taji/releases/download/$tag/$dmg) |
-| Windows 11 24H2+, x64 | [\`$exe\`](https://github.com/TajiAI/Taji/releases/download/$tag/$exe) |
-| Ubuntu 26.04+, x64 | [\`$deb\`](https://github.com/TajiAI/Taji/releases/download/$tag/$deb) |
+| Windows 11 24H2 build 26100.9278+ with KB5120998 for process plugins, x64 | [\`$exe\`](https://github.com/TajiAI/Taji/releases/download/$tag/$exe) |
+| Debian 13+ or Ubuntu 26.04+, x64 | [\`$deb\`](https://github.com/TajiAI/Taji/releases/download/$tag/$deb) |
 
 Then [your first session](https://docs.taji.is/guide/first-session/).
 

@@ -44,6 +44,7 @@ import {
 } from "three/tsl";
 import {
   AdditiveBlending,
+  type BufferAttribute,
   BufferGeometry,
   CanvasTexture,
   CircleGeometry,
@@ -574,6 +575,22 @@ declare const GPUMapMode: Record<"READ", number>;
 
 /** Candle bodies', wicks' and series lines' linear values on an HDR canvas: brighter than SDR white. */
 export const HDR = 2.5;
+
+type Sent = Pick<BufferAttribute, "array" | "updateRanges" | "addUpdateRange" | "clearUpdateRanges" | "needsUpdate">;
+
+/** `n` values from `start` sent on the next frame. A mesh no frame draws keeps its ranges, so the one a tick repeats is not added again. */
+export function sendPart(data: Sent, start: number, n: number): void {
+  const last = data.updateRanges.at(-1);
+  if (last?.start !== start || last.count !== n) data.addUpdateRange(start, n);
+  data.needsUpdate = true;
+}
+
+/** Every value sent on the next frame, as a range of its own: three sends the ranges alone where a tick has added one. */
+export function sendWhole(data: Sent): void {
+  data.clearUpdateRanges();
+  data.addUpdateRange(0, data.array.length);
+  data.needsUpdate = true;
+}
 
 /**
  * `p3`: the screen is wide-gamut, so the canvas outputs Display-P3 where its context takes it. `hdr`: the screen is HDR,
@@ -1332,12 +1349,8 @@ export async function createRenderer(
   function updated(at: number, n: number): void {
     for (const target of bars()) {
       const per = target === ticks ? 2 : 1;
-      target.instanceMatrix.addUpdateRange(at * per * 16, n * per * 16);
-      target.instanceMatrix.needsUpdate = true;
-      if (target.instanceColor) {
-        target.instanceColor.addUpdateRange(at * per * 3, n * per * 3);
-        target.instanceColor.needsUpdate = true;
-      }
+      sendPart(target.instanceMatrix, at * per * 16, n * per * 16);
+      if (target.instanceColor) sendPart(target.instanceColor, at * per * 3, n * per * 3);
     }
   }
 
@@ -2005,10 +2018,8 @@ export async function createRenderer(
           if (v != null) place(made, k++, i, Math.min(0, v), Math.max(0, v), shift, rgb);
         }
         if (k === base) return true;
-        made.instanceMatrix.addUpdateRange(base * 16, (k - base) * 16);
-        made.instanceMatrix.needsUpdate = true;
-        made.instanceColor!.addUpdateRange(base * 3, (k - base) * 3);
-        made.instanceColor!.needsUpdate = true;
+        sendPart(made.instanceMatrix, base * 16, (k - base) * 16);
+        sendPart(made.instanceColor!, base * 3, (k - base) * 3);
         return true;
       }
       // The pairs ending at or after `from`, the line's last, off the bar before it (a joined line's last value before it):
@@ -2027,13 +2038,11 @@ export async function createRenderer(
       const data = (made.geometry.attributes.instanceStart as InterleavedBufferAttribute).data;
       const base = data.count - fresh.pairs.length;
       data.array.set(positions(fresh.pairs, shift), base * 6);
-      data.addUpdateRange(base * 6, fresh.pairs.length * 6);
-      data.needsUpdate = true;
+      sendPart(data, base * 6, fresh.pairs.length * 6);
       if (one.colors) {
         const shades = (made.geometry.attributes.instanceColorStart as InterleavedBufferAttribute).data;
         shades.array.set(lineColours(fresh.colors.map((word) => hued(word).rgb)), base * 6);
-        shades.addUpdateRange(base * 6, fresh.pairs.length * 6);
-        shades.needsUpdate = true;
+        sendPart(shades, base * 6, fresh.pairs.length * 6);
       }
       return true;
     });
@@ -2565,8 +2574,8 @@ export async function createRenderer(
     twice = true;
     for (const target of bars()) {
       target.count = target === ticks ? candles.length * 2 : target === volumes && !band ? 0 : candles.length;
-      target.instanceMatrix.needsUpdate = true;
-      if (target.instanceColor) target.instanceColor.needsUpdate = true;
+      sendWhole(target.instanceMatrix);
+      if (target.instanceColor) sendWhole(target.instanceColor);
     }
   }
 

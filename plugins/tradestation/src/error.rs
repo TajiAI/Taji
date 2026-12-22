@@ -133,7 +133,7 @@ impl TsError {
             | TsError::StreamStalled { .. }
             | TsError::StreamFrame(_)
             | TsError::RateLimited { .. } => true,
-            TsError::Api { status, .. } => *status >= 500 || *status == 429,
+            TsError::Api { status, .. } => *status >= 500 || matches!(status, 408 | 429),
             TsError::StreamControl { status, .. } => {
                 // A 401 control frame means the token died mid-stream: recoverable,
                 // but only after a refresh, which `reconnect` sequences.

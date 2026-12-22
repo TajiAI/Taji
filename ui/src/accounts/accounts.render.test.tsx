@@ -59,6 +59,15 @@ test("a card per account, its brokerage's mark, its kind and its share of the bo
   expect(markup).not.toContain("Bound");
 });
 
+test("an account whose trading is halted says why on its card, beside the act that resumes it", () => {
+  const { id } = LIVE.accounts[0]!;
+  const lines = (markup: string) => [...markup.matchAll(/data-eid="accounts\.card\.(.*?)\.halted">(.*?)</g)].map((one) => [one[1], one[2]]);
+  const markup = live({ [`trading/${id}/account`]: { halt: true, halt_reason: "the disk is full" } });
+  expect(lines(markup)).toEqual([[id, "Trading is halted: the disk is full."]]);
+  expect(markup).toContain(`data-eid="accounts.card.${id}.halted.resume"`);
+  expect(live()).not.toContain(".halted");
+});
+
 test("a card's name keeps the first row to itself: the state chip sits under it, and the card's tip carries the full name", () => {
   const markup = live();
   const ibkr = LIVE.accounts.find((one) => one.brokerage === "ibkr")!;

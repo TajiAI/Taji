@@ -5,7 +5,7 @@ import { Search, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@taji/kit/liquikit/button";
 import { detailsQuery } from "../news/NewsPage";
-import { itemOf, symbolsWord, textOf } from "@taji/kit/state/item";
+import { classOf, itemOf, symbolsWord, textOf } from "@taji/kit/state/item";
 import { Unserved, useProduct, useRows, type DetailsRow, type PaneProps, type RowsBody } from "@taji/plugin";
 import Table, { type Columns } from "@taji/kit/table/Table";
 import Flip from "@taji/kit/ui/Flip";
@@ -278,7 +278,7 @@ export function FilingsPane({ chart }: PaneProps) {
   if (!stock) {
     return (
       <Page eid="filings.page" label="Filings" name="Filings" word="SEC filings">
-        <Unserved label="Filings" product="filings" eid="filings.unserved" />
+        <Unserved label="Filings" product="filings" cls={item ? classOf(item) : undefined} eid="filings.unserved" />
       </Page>
     );
   }

@@ -305,7 +305,7 @@ pub fn set(body: &[u8], root: &Path, state: &Path, linked: &[ProviderId]) -> Rep
         let slowest = (taji_trading::hub::capped().into_iter())
             .filter(|(p, cap)| {
                 linked.contains(p)
-                    && cap.cost == CostClass::Free
+                    && cap.cost != CostClass::Metered
                     && cap.classes.contains(&class)
                     && cap.intervals_of(class).contains(&interval)
             })

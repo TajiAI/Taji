@@ -372,7 +372,16 @@ impl Session {
     }
 
     async fn post_as(&self, path: &str, kind: Kind, body: &Value) -> Result<Value> {
-        let token = self.token().await?;
+        let token = match self.token().await {
+            // The login failed, so the write never left.
+            Err(
+                e @ (TradovateError::Denied(_)
+                | TradovateError::Http { .. }
+                | TradovateError::Transport(_)
+                | TradovateError::Shape(_)),
+            ) if kind == Kind::Write => return Err(TradovateError::Connect(e.to_string())),
+            token => token?,
+        };
         let mut request = self.bearer(self.state.http.post(self.url(path))).json(body);
         if kind == Kind::Write {
             request = request.timeout(WRITE_TIMEOUT);

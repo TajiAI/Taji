@@ -2,7 +2,7 @@
 # The flow store's limits (`docs/architecture/data.md`, its limits table), measured: `flow_measure.sh`. It builds the kernel
 # and `plugins/taji-orderflow` in release (`nice -n 10`, under `$CARGO_TARGET_DIR`, default `target`), then boots two
 # headless release kernels side by side on new `mktemp -d` state, store and home (never the person's): one taping
-# `crypto:BTC/USD` (`recorder_tape`), one not. Each is fed Coinbase's whole book keyless (every other crypto source off)
+# `crypto:BTC/USD` (`recorder_tape`), one not. Each is fed Coinbase's book keyless (every other crypto source off)
 # and holds one `/ws/market` `depth` reader at 10 levels, so both carry the same book over the same hour. After
 # `$WARM_S` (default 120) it measures `$MEASURE_S` (default 3600) and prints one line per limit with PASS or FAIL:
 #   Disk  the taped kernel's `flow.db` (and its WAL) growth over the span × 86400/`MEASURE_S`, at most 1.0 GB a day;

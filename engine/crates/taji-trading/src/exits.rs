@@ -81,8 +81,8 @@
 //!   restarts nothing; the gap's 1m bars are read once on the next row and a
 //!   cross only they show is noted, never fired. No close waiting on its
 //!   answer holds up its feed.
-//!   While the account's close is out ([`Exits::park`]) nothing fires; once it
-//!   ends, the next print through does.
+//!   While the account's close is out ([`Clearances::close`]) nothing fires;
+//!   once it ends, the next print through does.
 //! - A close refused before its submit holds its tranche again, live: said
 //!   once per reason, asked again by a print in a later second.
 //! - A close the venue refuses, no order made, holds its tranche again; a
@@ -107,9 +107,9 @@
 //! - Never dropped silently: an entry of `exits.json` that does not read is
 //!   noticed at boot.
 //! - What boot says (an unresolved exit, an unbound account's level, a
-//!   dropped entry, an expired activation, a spread not in the book) is the
-//!   exits read's `notices`, kept for the run: no client has joined to hear a
-//!   frame of it.
+//!   dropped entry, an expired activation, a spread not in the book; a plan,
+//!   staged draft or account file that does not read) is the exits read's
+//!   `notices`, kept for the run: no client has joined to hear a frame of it.
 //!
 //! An arm or a move of an `on` stop reads the feed's live price first
 //! ([`Exits::current`]) and is refused when the level is already past it or
@@ -126,8 +126,10 @@
 //! first update past it suspends it instead, framed `flagged`, kept in
 //! `exits.json` and never sent until a cancel or its time in force ends it;
 //! a gap's 1m bars that pass it are noted, never fired. One wake ends it at
-//! its time in force. It fires only while Taji runs. One that ended unsent is
-//! kept in `exits.json` for [`ENDED_KEPT`], so its id still answers.
+//! its time in force. It fires only while Taji runs. A close of its symbol
+//! withdraws it as an order at the venue ([`Exits::withdraw_activations`]). One
+//! that ended unsent is kept in `exits.json` for [`ENDED_KEPT`], so its id still
+//! answers.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -138,7 +140,7 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use rust_decimal::Decimal;
 use serde_json::{Map, Value, json};
-use stadium::actor::SubmitOutcome;
+use stadium::actor::{SubmitOutcome, order_legs};
 use stadium::halt::HaltController;
 use stadium::lifecycle::OrderState;
 use stadium::projection::source_key;
@@ -164,6 +166,7 @@ use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use crate::awake::Awake;
+use crate::clearance::{Clearance, Clearances};
 use crate::commands::{HumanOrder, Placed, Track};
 use crate::error::TradingError;
 use crate::hub::{Feed, Hub, reference};
@@ -268,8 +271,8 @@ pub struct Exits {
     accounts: BTreeSet<String>,
     /// Set by the root once it is shared; an exit places through it.
     root: OnceLock<Weak<TradingRoot>>,
-    /// What boot found in `exits.json` and could not work: set once, read for the run.
-    notices: OnceLock<Vec<String>>,
+    /// What boot found on disk and could not resume, read for the run.
+    notices: Mutex<Vec<String>>,
     /// Each account's own net, which bounds every exit.
     read_model: Arc<ReadModel>,
     hub: Arc<Hub>,
@@ -287,6 +290,8 @@ pub struct Exits {
     /// Each chase crossing a spread, by the order's intent id: its legs,
     /// whose `spread:` stream it reads.
     crossing: Mutex<HashMap<Uuid, Vec<intent::Leg>>>,
+    /// Each close and each order going out, on every account.
+    clearances: Clearances,
     /// Each activation that passed, from its pass until its place answers.
     firing: Mutex<HashMap<Uuid, (OrderIntent, Firing)>>,
     /// Each activation that ended with no order the read model holds
@@ -438,6 +443,8 @@ struct Tripped {
     asof: jiff::Timestamp,
     /// The print or quote that tripped it.
     print: Print,
+    /// Its owner's trips' leave to go out, given at the trip.
+    cleared: Arc<Clearance>,
 }
 
 /// What tripped a level: its feed's price, that update's instant, and when it
@@ -629,8 +636,6 @@ const CLOSED: &str = "Taji was closed";
 struct Held {
     /// Each owner's levels and the position they are held over.
     owners: BTreeMap<Key, (OrderSource, Vec<HeldLevel>, Bound)>,
-    /// The accounts whose close on this symbol is out ([`Exits::park`]).
-    parked: BTreeSet<String>,
     /// Each exit sent here whose outcome is unknown, by its id: none of its
     /// account's levels here fires meanwhile.
     out: BTreeMap<Uuid, Unconfirmed>,
@@ -777,7 +782,7 @@ impl Exits {
             held: Mutex::default(),
             accounts,
             root: OnceLock::new(),
-            notices: OnceLock::new(),
+            notices: Mutex::default(),
             read_model,
             crossing: Mutex::default(),
             hub,
@@ -788,6 +793,7 @@ impl Exits {
             me: me.clone(),
             spreads: Mutex::default(),
             kept,
+            clearances: Clearances::default(),
             firing: Mutex::default(),
             ended: Mutex::new(ended),
             quiet: std::sync::atomic::AtomicBool::new(false),
@@ -947,10 +953,15 @@ impl Exits {
             gone.into_iter()
                 .map(|id| format!("spread {id} not in the book")),
         );
-        for notice in &notices {
-            log::warn!("exits: {notice}");
+        notices.extend(crate::accounts::unread(state_dir).into_iter().map(|file| {
+            format!(
+                "the account in {} is left out: the file does not read, and is left as it was",
+                file.display()
+            )
+        }));
+        for notice in notices {
+            exits.notice(notice);
         }
-        exits.notices.set(notices).expect("boot sets them once");
         // Served now, so no longer in flight.
         for id in unresolved.keys() {
             exits.unlatch(*id);
@@ -1169,7 +1180,7 @@ impl Exits {
     /// or its position has ended, unless it holds no level. So an edit never
     /// carries levels onto a position opened since. Either way a tranche's
     /// leg the owner held suspended stays suspended ([`Self::lift`]); while
-    /// the account's close is out ([`Self::park`]), a level at the price,
+    /// the account's close is out ([`Self::closing`]), a level at the price,
     /// leg and direction of any it held there keeps that one's suspension and
     /// when it was held.
     /// Opens each level's live stream ([`feed_of`]) none holds yet:
@@ -1220,7 +1231,7 @@ impl Exits {
                 // While the account's close is out, a re-arm may renumber its
                 // tranches: a level's suspension and when it was held follow
                 // its price, whichever of the account's holds it was in.
-                let parked = entry.closing(account);
+                let parked = self.closing(entry, account, symbol);
                 let carried: Vec<&HeldLevel> = (entry.owners.iter())
                     .filter(|(k, _)| **k == key || (parked && k.0 == account))
                     .flat_map(|(_, (_, held, _))| held)
@@ -1526,18 +1537,16 @@ impl Exits {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// `(symbol, account)` for every close out ([`Held::closing`]).
+    /// `(symbol, account)` for every close out ([`Self::closing`]).
     #[cfg(test)]
     pub(crate) fn parked(&self) -> Vec<(String, String)> {
         (self.lock().iter())
             .flat_map(|(symbol, entry)| {
-                (entry
-                    .parked
-                    .iter()
-                    .chain(entry.out.values().map(|o| &o.account)))
-                .map(|a| (symbol.clone(), a.clone()))
-                .collect::<BTreeSet<_>>()
+                (entry.out.values()).map(|o| (symbol.clone(), o.account.clone()))
             })
+            .chain(self.clearances.closes())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect()
     }
 
@@ -1689,9 +1698,19 @@ impl Exits {
         })
     }
 
-    /// What boot found in `exits.json` and could not work, for the run.
+    /// What boot found on disk and could not resume, for the run.
     fn notices(&self) -> Vec<String> {
-        self.notices.get().cloned().unwrap_or_default()
+        (self.notices.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Keep `line` among [`Self::notices`].
+    pub(crate) fn notice(&self, line: String) {
+        log::warn!("boot: {line}");
+        (self.notices.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(line);
     }
 
     /// Frames on `trading/exits`.
@@ -1719,21 +1738,18 @@ impl Exits {
         &self,
         symbol: &str,
         tripped: Vec<Tripped>,
-        passed: Vec<Activation>,
+        passed: Vec<(Activation, Clearance)>,
     ) -> Vec<tokio::task::JoinHandle<()>> {
         let Some(me) = self.me.upgrade() else {
             return Vec::new();
         };
-        let mut accounts: BTreeMap<String, (Vec<Tripped>, Vec<Activation>)> = BTreeMap::new();
+        type Sends = (Vec<Tripped>, Vec<(Activation, Clearance)>);
+        let mut accounts: BTreeMap<String, Sends> = BTreeMap::new();
         for t in tripped {
             accounts.entry(t.account.clone()).or_default().0.push(t);
         }
-        for a in passed {
-            accounts
-                .entry(a.intent.account.clone())
-                .or_default()
-                .1
-                .push(a);
+        for (a, cleared) in passed {
+            (accounts.entry(a.intent.account.clone()).or_default().1).push((a, cleared));
         }
         let symbol = symbol.to_string();
         (accounts.into_values())
@@ -1753,8 +1769,8 @@ impl Exits {
                         me.send_level(trip, &symbol, &mut bindings).await;
                     }
                     // After the account's exits, so none of its stops waits on an activation's place.
-                    for activation in passed {
-                        me.fire(activation).await;
+                    for (activation, cleared) in passed {
+                        me.fire(activation, cleared).await;
                     }
                 })
             })
@@ -1914,7 +1930,7 @@ impl Exits {
             });
             let closing: BTreeSet<String> = (entry.owners.keys())
                 .map(|(account, _)| account.clone())
-                .filter(|account| entry.closing(account))
+                .filter(|account| self.closing(entry, account, symbol))
                 .collect();
             let class = taji_brokerage::InstrumentClass::of_symbol(symbol);
             let mut out = Vec::new();
@@ -1960,6 +1976,15 @@ impl Exits {
                 // one that fires takes its siblings with it.
                 let mut fired = BTreeSet::new();
                 reached.retain(|(l, ..)| fired.insert(l.tranche_id.clone()));
+                if reached.is_empty() {
+                    continue;
+                }
+                // A close that began since the check above keeps them held.
+                let on = vec![symbol.to_string()];
+                let Ok(cleared) = self.clearances.in_stead(account, on) else {
+                    continue;
+                };
+                let cleared = Arc::new(cleared);
                 let (gone, kept) = std::mem::take(levels)
                     .into_iter()
                     .partition::<Vec<_>, _>(|h| fired.contains(&h.level.tranche_id));
@@ -1983,6 +2008,7 @@ impl Exits {
                         asof: jiff::Timestamp::from_second(at)
                             .unwrap_or_else(|_| taji_types::clock::now()),
                         print: Print { price, at, arrived },
+                        cleared: cleared.clone(),
                     }
                 }));
             }
@@ -2020,6 +2046,18 @@ impl Exits {
                 }
                 let suspended = a.suspended.is_some();
                 let reached = passes(&rule, price);
+                // A close of what it trades out, it neither fires nor is
+                // flagged: the close withdraws it, or the next print through
+                // after does.
+                let mut cleared = None;
+                if reached {
+                    let on = order_legs(&a.intent.kind);
+                    let on = on.into_iter().map(|(on, _)| on.id()).collect();
+                    match self.clearances.in_stead(&a.intent.account, on) {
+                        Ok(given) => cleared = Some(given),
+                        Err(_) => return true,
+                    }
+                }
                 match seen(
                     reached,
                     a.held_utc,
@@ -2044,7 +2082,7 @@ impl Exits {
                     }
                     Seen::Fire => {
                         firing.insert(*id, (a.intent.clone(), Firing::Pending));
-                        passed.push(a.clone());
+                        passed.extend(cleared.map(|cleared| (a.clone(), cleared)));
                         false
                     }
                 }
@@ -2292,6 +2330,7 @@ impl Exits {
             ref_price: close,
             asof,
             print,
+            cleared,
         } = trip;
         let what = level_latch(&account, &owner, symbol, &level).what;
         let sized = {
@@ -2381,7 +2420,7 @@ impl Exits {
                         print.arrived.elapsed().as_millis()
                     );
                 }
-                match root.place_as(source, id, order, Track::Terminal).await {
+                match (root.place_as(source, id, order, Track::Terminal, &cleared)).await {
                     Ok(placed) => match placed.outcome {
                         SubmitOutcome::Accepted { .. } => Ok(()),
                         SubmitOutcome::Rejected(why)
@@ -2623,7 +2662,7 @@ impl Exits {
     /// Places a passed activation as composed, its rule cleared, under its
     /// own id, unless a cancel released it first; a refusal is framed and
     /// nothing is held again.
-    async fn fire(&self, activation: Activation) {
+    async fn fire(&self, activation: Activation, cleared: Clearance) {
         #[cfg(test)]
         let gate = self
             .fire_gate
@@ -2652,7 +2691,8 @@ impl Exits {
                     ref_price_asof: intent.ref_price_asof,
                     hedge_ref: intent.hedge_ref.clone(),
                 };
-                root.place_as(intent.source.clone(), id, order, track).await
+                root.place_as(intent.source.clone(), id, order, track, &cleared)
+                    .await
             }
         };
         let released = self
@@ -2927,20 +2967,132 @@ impl Exits {
         }
     }
 
-    /// A close of `account`'s position in `symbol` is out: until
-    /// [`Self::unpark`], none of the account's levels there fires, while
-    /// every hold still replaces them. Answers each of them, its owner's and
-    /// why it is suspended, if it is.
-    pub(crate) fn park(
+    /// What goes out on every account, and the closes it is held against.
+    pub(crate) fn clearances(&self) -> &Clearances {
+        &self.clearances
+    }
+
+    /// Whether a close of `account`'s on `symbol`, whose `entry` this is, is
+    /// out: a position's, or an exit's whose outcome is unknown. Until it ends
+    /// none of the account's levels there fires, while every hold still
+    /// replaces them.
+    fn closing(&self, entry: &Held, account: &str, symbol: &str) -> bool {
+        self.clearances.closing(account, symbol) || entry.out.values().any(|o| o.account == account)
+    }
+
+    /// The orders in `symbol` held for a rule on `account`, as its close
+    /// withdraws them: each suspended, so a relaunch before the close ends
+    /// sends none. Answers each with why it was suspended before.
+    pub(crate) fn withdraw_activations(
+        &self,
+        account: &str,
+        symbol: &str,
+    ) -> Vec<(Uuid, Option<String>)> {
+        let mut held = self.lock();
+        let withdrawn: Vec<_> = (held.get_mut(symbol).into_iter())
+            .flat_map(|entry| &mut entry.activations)
+            // A spread is no order in one symbol: a close leaves it, as at the venue.
+            .filter(|(_, a)| {
+                a.intent.account == account && matches!(a.intent.kind, OrderKind::Order { .. })
+            })
+            .map(|(id, a)| {
+                let why = format!("a close of {symbol} withdrew it; cancel it and place it again");
+                (*id, a.suspended.replace(why))
+            })
+            .collect();
+        if !withdrawn.is_empty() {
+            self.save(&held, &self.spreads());
+            drop(held);
+            self.changed();
+        }
+        withdrawn
+    }
+
+    /// The close of `symbol` did not flatten: what it withdrew is watched as
+    /// before, but for one trading `over`'s side for more than its quantity,
+    /// what a close filled in part left: that one would open a position, so it
+    /// stays suspended, framed `flagged`.
+    pub(crate) fn put_back_activations(
+        &self,
+        symbol: &str,
+        withdrawn: Vec<(Uuid, Option<String>)>,
+        over: Option<(Side, Decimal)>,
+    ) {
+        if withdrawn.is_empty() {
+            return;
+        }
+        let mut flags = Vec::new();
+        {
+            let mut held = self.lock();
+            let Some(entry) = held.get_mut(symbol) else {
+                return;
+            };
+            for (id, before) in withdrawn {
+                let Some(a) = entry.activations.get_mut(&id) else {
+                    continue;
+                };
+                let past = over.filter(|(side, left)| {
+                    order_legs(&a.intent.kind).iter().any(|(_, s)| s == side)
+                        && a.intent.kind.qty() > *left
+                });
+                a.suspended = match past {
+                    None => before,
+                    Some((_, left)) => {
+                        let why = format!(
+                            "a close of {symbol} filled in part and left {left}, less than it trades; cancel it and place it again"
+                        );
+                        flags.push(activation_flag(id, &a.intent.account, &why));
+                        Some(why)
+                    }
+                };
+            }
+            self.save(&held, &self.spreads());
+        }
+        for frame in flags {
+            self.failed(&frame);
+        }
+        self.changed();
+    }
+
+    /// The close of `symbol` that withdrew `ids` sent its order: each ends
+    /// unsent. Answers those still held until now.
+    pub(crate) fn end_activations(
+        &self,
+        symbol: &str,
+        withdrawn: Vec<(Uuid, Option<String>)>,
+    ) -> Vec<Uuid> {
+        let mut held = self.lock();
+        let ended: Vec<Uuid> = (withdrawn.into_iter())
+            .filter_map(|(id, _)| {
+                let a = held.get_mut(symbol)?.activations.remove(&id)?;
+                self.end_activation(
+                    a.intent,
+                    ActivationState::Cancelled,
+                    format!("a close of {symbol} withdrew it"),
+                );
+                Some(id)
+            })
+            .collect();
+        if !ended.is_empty() {
+            end_if_empty(&mut held, symbol);
+            self.save(&held, &self.spreads());
+            drop(held);
+            self.changed();
+        }
+        ended
+    }
+
+    /// Each level of `account`'s on `symbol`, its owner and why it is
+    /// suspended, if it is.
+    pub(crate) fn levels_on(
         &self,
         account: &str,
         symbol: &str,
     ) -> Vec<(OrderSource, SupervisedLevel, Option<String>)> {
-        let mut held = self.lock();
-        let Some(entry) = held.get_mut(symbol) else {
+        let held = self.lock();
+        let Some(entry) = held.get(symbol) else {
             return Vec::new();
         };
-        entry.parked.insert(account.to_string());
         (entry.owners.iter())
             .filter(|((by, _), _)| by == account)
             .flat_map(|(_, (owner, levels, _))| {
@@ -2949,14 +3101,6 @@ impl Exits {
                     .map(|h| (owner.clone(), h.level.clone(), h.suspended.clone()))
             })
             .collect()
-    }
-
-    /// The close is over: the next print through one of `account`'s levels on
-    /// `symbol` fires it.
-    pub(crate) fn unpark(&self, account: &str, symbol: &str) {
-        if let Some(entry) = self.lock().get_mut(symbol) {
-            entry.parked.remove(account);
-        }
     }
 
     /// The venue refused `account`'s close of `symbol`: a refusal of a level's
@@ -3781,16 +3925,20 @@ impl Exits {
         if self.quiet() || self.reading_back(&s.account) || self.spread_over(id, &s) {
             return None;
         }
-        let quote = match self.spread_net(&s.legs) {
+        let dated = |net: NetQuote| Ok((net, net.ts.ok_or("its row has no time")?));
+        let (quote, at) = match self.spread_net(&s.legs).and_then(dated) {
             Ok(net) => net,
             Err(why) => {
                 self.edit_spread(id, |row| row.note = Some(format!("no net quote: {why}")));
                 return None;
             }
         };
-        let bar = fill::net_bar(&quote, quote.ts.as_second().div_euclid(60) * 60);
+        let bar = fill::net_bar(&quote, at.as_second().div_euclid(60) * 60);
         let ticks =
             taji_brokerage::facts::Facts::table(&s.legs[0].instrument).net_ticks_of(&s.legs);
+        // A leg's position being closed, its tranches wait for the close to end.
+        let on = s.legs.iter().map(|leg| leg.instrument.id()).collect();
+        let cleared = self.clearances.in_stead(&s.account, on).ok()?;
         let (mut tripped, mut flags) = (Vec::new(), Vec::new());
         {
             let held = self.lock();
@@ -3824,7 +3972,7 @@ impl Exits {
                     continue;
                 };
                 if first {
-                    let at = utc(quote.ts.as_second());
+                    let at = utc(at.as_second());
                     let reason =
                         format!("crossed its {} {px} at {at} while {CLOSED}", leg_word(leg));
                     flags.push(format!(
@@ -3853,7 +4001,7 @@ impl Exits {
         let me = self.me.upgrade()?;
         Some(self.runtime.spawn(async move {
             for (tranche, qty) in tripped {
-                me.close_tranche((id, &s), tranche, qty, (&quote, arrived))
+                me.close_tranche((id, &s), tranche, qty, (&quote, at, arrived), &cleared)
                     .await;
             }
         }))
@@ -3866,10 +4014,12 @@ impl Exits {
         (id, s): (Uuid, &Spread),
         tranche: usize,
         qty: Decimal,
-        (quote, arrived): (&NetQuote, std::time::Instant),
+        (quote, at, arrived): (&NetQuote, jiff::Timestamp, std::time::Instant),
+        cleared: &Clearance,
     ) {
         let latch = taji_types::ids::mint("latch");
-        let closed = (self.close_spread((id, s), latch, tranche, qty, (quote, arrived))).await;
+        let closed =
+            (self.close_spread((id, s), latch, tranche, qty, (quote, at, arrived), cleared)).await;
         let (state, sent, note) = match closed {
             Ok(placed) if matches!(placed.outcome, SubmitOutcome::Accepted { .. }) => {
                 (TrancheState::Sent, Some(placed.intent_id), None)
@@ -3942,7 +4092,8 @@ impl Exits {
         id: Uuid,
         tranche: usize,
         qty: Decimal,
-        (quote, arrived): (&NetQuote, std::time::Instant),
+        (quote, at, arrived): (&NetQuote, jiff::Timestamp, std::time::Instant),
+        cleared: &Clearance,
     ) -> Result<Placed, TradingError> {
         let root = self
             .root
@@ -4039,7 +4190,7 @@ impl Exits {
             hedge_ref: None,
             account: w.account.to_string(),
             ref_price: natural.abs(),
-            ref_price_asof: quote.ts,
+            ref_price_asof: at,
             kind,
         };
         let source = OrderSource::Exit(Box::new(w.owner.clone()));
@@ -4048,10 +4199,10 @@ impl Exits {
             "exits: spread {spread} tranche {tranche} on {} tripped on its net mid {} at {}; submitted {} ms after the update arrived",
             w.account,
             quote.mid,
-            quote.ts,
+            at,
             arrived.elapsed().as_millis()
         );
-        root.place_as(source, id, order, Track::Ack).await
+        root.place_as(source, id, order, Track::Ack, cleared).await
     }
 
     /// `legs`' net off their `spread:` stream, the one a spread's tranches
@@ -4266,12 +4417,6 @@ fn end_if_empty(held: &mut BTreeMap<String, Held>, symbol: &str) {
 impl Held {
     fn is_empty(&self) -> bool {
         self.owners.is_empty() && self.activations.is_empty() && self.out.is_empty()
-    }
-
-    /// Whether a close of `account`'s here is out: a position's
-    /// ([`Exits::park`]) or an exit's whose outcome is unknown.
-    fn closing(&self, account: &str) -> bool {
-        self.parked.contains(account) || self.out.values().any(|o| o.account == account)
     }
 
     /// Watching `account`'s levels here restarts at `now`.
@@ -4741,8 +4886,9 @@ fn held_order(
 pub struct HeldExits {
     /// One row per symbol Taji holds levels or orders over, `[]` with none.
     pub rows: Vec<ExitRow>,
-    /// What boot found in `exits.json` and could not resume, one line each,
-    /// kept for the run: nothing this run does resumes what one names.
+    /// What boot found on disk and could not resume (an entry of `exits.json`, a plan, a staged
+    /// draft, an account), one line each, kept for the run: nothing this run does resumes what one
+    /// names.
     /// `[]` with none.
     pub notices: Vec<String>,
 }
@@ -6399,7 +6545,7 @@ mod tests {
             )
             .expect("the feed opens");
         held_since(exits, "AMD", MINUTE - 60);
-        exits.park("SIM", "AMD");
+        let close = exits.clearances().close("SIM", "AMD", Side::Sell);
         exits
             .hold(
                 "SIM",
@@ -6408,7 +6554,7 @@ mod tests {
                 Bind::Fresh(OrderSource::Human),
             )
             .expect("held again");
-        exits.unpark("SIM", "AMD");
+        drop(close);
 
         print(exits, 94.0, MINUTE).await;
         assert_eq!(exits_sent(&root, "SIM").len(), 1, "{:?}", watched(exits));
@@ -7252,6 +7398,7 @@ mod tests {
                 taji_types::ids::mint("intent"),
                 spy_when_spx_below("SIM"),
                 Track::Ack,
+                &Clearance::exempt(),
             )
             .await
             .expect_err("refused");
@@ -7317,6 +7464,151 @@ mod tests {
             sent_spy(&root, "SIM").len(),
             1,
             "a fired activation never refires"
+        );
+    }
+
+    /// A held order whose rule passes while a close of its symbol is out stays
+    /// held, unflagged, and goes once that close ends.
+    #[tokio::test]
+    async fn a_held_order_never_fires_while_its_symbol_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_in(&root, "SIM", "SPY", 1).await;
+        let id = held_spy(&root, "SIM").await;
+        let mut heard = root.exits().subscribe();
+        for side in [Side::Sell, Side::Buy] {
+            let close = root.exits().clearances().close("SIM", "SPY", side);
+            rule_print(root.exits(), 4_999.0, next_open() + 1).await;
+            drained(&root, "SIM").await;
+            assert!(root.exits().holds_activation("SIM", id), "{side:?}");
+            assert!(sent_spy(&root, "SIM").iter().all(|o| o.intent_id != id));
+            drop(close);
+        }
+        assert_eq!(failures(&mut heard), Vec::<String>::new());
+
+        rule_print(root.exits(), 4_999.0, next_open() + 2).await;
+        settle("it goes after", || {
+            sent_spy(&root, "SIM").iter().any(|o| o.intent_id == id)
+        })
+        .await;
+    }
+
+    /// A close withdraws an order Taji holds for a rule on its symbol, whichever
+    /// its price: it ends cancelled, and its rule passing after opens no short.
+    #[tokio::test]
+    async fn a_close_withdraws_the_held_orders_on_its_symbol() {
+        for market in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let vendor = FakeStream::new();
+            let root = root(dir.path(), &["SIM"], &vendor).await;
+            hold_in(&root, "SIM", "SPY", 1).await;
+            let mut order = spy_when_spx_below("SIM");
+            if let (OrderKind::Order { entry, .. }, true) = (&mut order.kind, market) {
+                *entry = Some(intent::Exec::Market);
+            }
+            let answer = equity_print("SPX", 5_001.0, now());
+            let id = held_order(&root, order, &spx_key(), answer).await;
+            let model = crate::model::TradingModel::boot(&root, "SIM");
+            model.mark("SPY", Decimal::new(500, 0), taji_types::clock::now());
+
+            let close = taji_types::ids::mint("intent");
+            (model.close_position("SPY", false, &crate::model::Actor::Human, close))
+                .await
+                .expect("it closes");
+            settle("the close ended", || root.exits().parked().is_empty()).await;
+            assert!(!root.exits().holds_activation("SIM", id), "still held");
+            let row = model
+                .read(&format!("trading/SIM/orders/{id}"))
+                .expect("a row");
+            assert_eq!(row["state"], "cancelled", "{row}");
+            assert_eq!(row["why"], "a close of SPY withdrew it", "{row}");
+
+            rule_print(root.exits(), 4_999.0, next_open() + 1).await;
+            drained(&root, "SIM").await;
+            assert!(sent_spy(&root, "SIM").iter().all(|o| o.intent_id != id));
+        }
+    }
+
+    /// A close the venue refuses puts a held order back as it was, and it
+    /// goes when its rule passes.
+    #[tokio::test]
+    async fn a_refused_close_puts_the_held_orders_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = double_root(dir.path(), crate::arms::Refuses::MarketSell).await;
+        hold_in(&root, "SIM", "SPY", 1).await;
+        let id = held_spy(&root, "SIM").await;
+        let model = crate::model::TradingModel::boot(&root, "SIM");
+        model.mark("SPY", Decimal::new(500, 0), taji_types::clock::now());
+        let close = taji_types::ids::mint("intent");
+        (model.close_position("SPY", false, &crate::model::Actor::Human, close))
+            .await
+            .expect_err("the venue refuses the close");
+        let row = order_row(&root, "SIM", id);
+        assert_eq!(
+            (&row["state"], &row["suspended"]),
+            (&json!("held"), &Value::Null)
+        );
+
+        rule_print(root.exits(), 4_999.0, next_open() + 1).await;
+        settle("it goes after", || {
+            sent_spy(&root, "SIM").iter().any(|o| o.intent_id == id)
+        })
+        .await;
+    }
+
+    /// What a close filled in part left is less than a held order on its side
+    /// trades: that one stays suspended and says so, any other is watched.
+    #[tokio::test]
+    async fn a_partly_filled_close_never_leaves_a_held_order_to_open_a_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        hold_in(&root, "SIM", "SPY", 1).await;
+        let id = held_spy(&root, "SIM").await;
+        let exits = root.exits();
+        let mut heard = exits.subscribe();
+        let suspended = || order_row(&root, "SIM", id)["suspended"].clone();
+        let half = Decimal::new(5, 1);
+        for (over, stays) in [
+            (Some((Side::Sell, Decimal::ONE)), false),
+            (Some((Side::Buy, half)), false),
+            (Some((Side::Sell, half)), true),
+        ] {
+            let withdrawn = exits.withdraw_activations("SIM", "SPY");
+            assert_eq!(
+                suspended(),
+                "a close of SPY withdrew it; cancel it and place it again"
+            );
+            exits.put_back_activations("SPY", withdrawn, over);
+            assert_eq!(!suspended().is_null(), stays, "{over:?}");
+        }
+        let said = failures(&mut heard);
+        assert!(
+            matches!(said.as_slice(), [one] if one.contains("filled in part and left 0.5")),
+            "{said:?}"
+        );
+    }
+
+    /// Taji quits between a close's withdrawal of a held order and the close's
+    /// end: the relaunch keeps it suspended, never sent.
+    #[tokio::test]
+    async fn a_held_order_a_close_withdrew_stays_suspended_at_relaunch() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        let id = held_spy(&first, "SIM").await;
+        first.exits().withdraw_activations("SIM", "SPY");
+        let root = relaunched(first, &[id], dir.path()).await;
+        settle("the stream reopened", || {
+            (root.exits().streams()).contains_key(&spx_key())
+        })
+        .await;
+        rule_print(root.exits(), 5_001.0, next_open()).await;
+        rule_print(root.exits(), 4_999.0, next_open() + 1).await;
+        drained(&root, "SIM").await;
+        assert!(sent_spy(&root, "SIM").is_empty(), "sent");
+        assert_eq!(
+            order_row(&root, "SIM", id)["suspended"],
+            "a close of SPY withdrew it; cancel it and place it again"
         );
     }
 
@@ -7679,7 +7971,7 @@ mod tests {
                 bid,
                 ask,
                 mid: (bid + ask) / Decimal::TWO,
-                ts,
+                ts: Some(ts),
             })
         }
     }
@@ -7812,7 +8104,8 @@ mod tests {
         nets.quote(&SHORT, 200, 210);
         nets.quote(&LONG, 80, 90);
         let id = taji_types::ids::mint("intent");
-        let placed = (root.place_as(source, id, vertical(exits), Track::Ack))
+        let cleared = &Clearance::exempt();
+        let placed = (root.place_as(source, id, vertical(exits), Track::Ack, cleared))
             .await
             .expect("the spread places");
         assert!(
@@ -8348,6 +8641,26 @@ mod tests {
         assert_eq!(exits_sent(&root, "SIM").len(), 1, "sent once");
     }
 
+    /// A net past the stop while a close of a leg's position is out sends
+    /// nothing: the tranche goes on the first net after it ends.
+    #[tokio::test]
+    async fn a_spread_tranche_waits_for_a_close_of_its_leg() {
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        let exits = vec![tranche(None, 240)];
+        let (root, id) = credit_vertical(dir.path(), &nets, &journal(), exits, Clock::Wall).await;
+        let close = root.exits().clearances().close("SIM", &LONG, Side::Sell);
+        quote(root.exits(), &nets, &LONG, 50, 60).await;
+        quote(root.exits(), &nets, &SHORT, 300, 310).await;
+        drained(&root, "SIM").await;
+        assert_eq!(row(&root, id).state, TrancheState::Supervised);
+        assert!(exits_sent(&root, "SIM").is_empty());
+        drop(close);
+
+        quote(root.exits(), &nets, &SHORT, 301, 311).await;
+        the_close(&root, id).await;
+    }
+
     /// The take of the same tranche, at 0.60: a 0.60 mid takes it at 0.70.
     #[tokio::test]
     async fn a_spread_take_closes_at_the_natural() {
@@ -8569,7 +8882,8 @@ mod tests {
             ..tranche(None, 240)
         };
         let id = taji_types::ids::mint("intent");
-        let placed = (root.place_as(seat.clone(), id, vertical(vec![two]), Track::Ack))
+        let (kind, cleared) = (vertical(vec![two]), &Clearance::exempt());
+        let placed = (root.place_as(seat.clone(), id, kind, Track::Ack, cleared))
             .await
             .expect("the spread places");
         assert!(
@@ -12069,7 +12383,7 @@ mod tests {
                 Bind::Fresh(OrderSource::Human),
             )
             .expect("the feed opens");
-        exits.park("SIM", "AMD");
+        let close = exits.clearances().close("SIM", "AMD", Side::Sell);
         let mut heard = exits.subscribe();
         print(exits, 94.0, live_second() + 60).await;
         drained(&root, "SIM").await;
@@ -12080,10 +12394,10 @@ mod tests {
         exits
             .hold("SIM", "AMD", levels, Bind::Fresh(OrderSource::Human))
             .expect("re-armed");
-        assert!(exits.lock()["AMD"].parked.contains("SIM"), "still parked");
+        assert!(exits.clearances().closing("SIM", "AMD"), "still out");
 
         let held = watched(exits);
-        exits.unpark("SIM", "AMD");
+        drop(close);
         let watching: Vec<_> = watched(exits).iter().map(|h| (h.from, h.first)).collect();
         assert_eq!(
             watching,

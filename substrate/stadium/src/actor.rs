@@ -38,6 +38,7 @@ use crate::journal::Journal;
 use crate::projection::Projections;
 use futures_util::future::join_all;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -53,27 +54,28 @@ use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 const PLACE_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 /// How long [`StadiumHandle::cancel_and_resolve`] waits for the cancelled order's terminal.
 const CANCEL_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
-// One venue call holds the account's actor under `PLACE_WAIT`, so a submit's waiter sees
-// the call's outcome first.
-const _: () = assert!(VENUE_CALL_WAIT.as_millis() < PLACE_WAIT.as_millis());
+/// How long [`StadiumHandle::pause`] waits: past the longest command, a write's wait for its
+/// turn and the venue's for it, and the append of its answer.
+const PAUSE_WAIT: std::time::Duration = std::time::Duration::from_secs(22);
+const _: () = assert!(2 * VENUE_CALL_WAIT.as_millis() < PAUSE_WAIT.as_millis());
 
-/// `call`, or past [`VENUE_CALL_WAIT`] the error a sent-but-unconfirmed write gets: the actor
-/// runs one command at a time, so a venue that never answers would otherwise hold every later
-/// command on the account, a cancel included.
+/// `call`, or past `ops`' [`ExecutionOps::write_wait`] the error a sent-but-unconfirmed write
+/// gets: the actor runs one command at a time, so a venue that never answers would otherwise
+/// hold every later command on the account, a cancel included.
 async fn venue_call<T>(
-    broker: &str,
+    ops: &dyn ExecutionOps,
     call: impl Future<Output = Result<T, taji_brokerage::error::BrokerageError>>,
 ) -> Result<T, taji_brokerage::error::BrokerageError> {
-    tokio::time::timeout(VENUE_CALL_WAIT, call)
-        .await
-        .unwrap_or_else(|_| {
-            Err(taji_brokerage::error::BrokerageError::AckedUnconfirmed(
-                format!(
-                    "{broker} did not answer in {} s; reconcile will settle it",
-                    VENUE_CALL_WAIT.as_secs()
-                ),
-            ))
-        })
+    let wait = ops.write_wait();
+    tokio::time::timeout(wait, call).await.unwrap_or_else(|_| {
+        Err(taji_brokerage::error::BrokerageError::AckedUnconfirmed(
+            format!(
+                "{} did not answer in {} s; reconcile will settle it",
+                ops.broker_id(),
+                wait.as_secs()
+            ),
+        ))
+    })
 }
 
 /// One account's two signals between its actor and its refresh loop.
@@ -110,7 +112,7 @@ impl Default for AccountSignals {
 /// | `Accepted` | yes (or the intent short-circuited to a replay guard) | yes, until its terminal | `OrderAcked` |
 /// | `Rejected` | **no** -- refused above `ops.place_order` | no | `IntentRejected` |
 /// | `WireRejected` | **not always** -- see below | no | `OrderTerminated{Rejected, BrokerWire}` |
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub enum SubmitOutcome {
     Accepted {
         intent_id: uuid::Uuid,
@@ -170,7 +172,7 @@ pub enum SubmitOutcome {
 /// before the caller observes the reply — the walk's synchronization barrier
 /// ("journaled wire-confirmed terminal before rung N+1" is a property of the
 /// command, not caller politeness).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub enum CancelOutcome {
     /// Wire-confirmed `Canceled` terminal JOURNALED before this reply.
     Canceled,
@@ -201,7 +203,7 @@ pub enum CancelOutcome {
 /// The outcome of [`StadiumHandle::replace_and_resolve`], mirroring
 /// [`CancelOutcome`]: every non-`Unresolved` `Ok` implies the row that states it
 /// is DURABLY JOURNALED before the caller observes the reply.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub enum ReplaceOutcome {
     /// `OrderReplaced` JOURNALED before this reply (the barrier). The new
     /// order's fills and terminal are the refresh pass's to journal.
@@ -494,13 +496,21 @@ impl StadiumHandle {
         intent: OrderIntent,
     ) -> Result<(SubmitOutcome, bool), StadiumError> {
         let (reply, rx) = oneshot::channel();
-        self.tx
+        let intent_id = intent.intent_id;
+        let sent = self
+            .tx
             .send(Command::Submit {
                 intent: Box::new(intent),
                 reply,
             })
-            .await
-            .map_err(|_| StadiumError::Brokerage("actor mailbox closed".into()))?;
+            .await;
+        if sent.is_err() {
+            // This submit reached no task, but an earlier one of its id may have.
+            return Err(match self.journal.intent_stream(intent_id).await {
+                Ok(None) => StadiumError::NeverSent,
+                _ => StadiumError::Brokerage("actor mailbox closed".into()),
+            });
+        }
         rx.await
             .map_err(|_| StadiumError::Brokerage("actor dropped reply".into()))?
     }
@@ -596,9 +606,9 @@ impl StadiumHandle {
 
     /// Wait out the command the actor is running, then hold the actor before
     /// its next one until the guard drops; `None` when that command outlasts
-    /// [`VENUE_CALL_WAIT`].
+    /// [`PAUSE_WAIT`].
     pub async fn pause(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
-        tokio::time::timeout(VENUE_CALL_WAIT, self.running.clone().lock_owned())
+        tokio::time::timeout(PAUSE_WAIT, self.running.clone().lock_owned())
             .await
             .ok()
     }
@@ -611,12 +621,11 @@ impl StadiumHandle {
         ))
     }
 
-    /// Waits, with no deadline, until [`Self::filed`] is `Some`: the intent is journaled
-    /// (or refused) while the venue call is still to come.
-    pub async fn await_filed(&self, id: uuid::Uuid) -> Result<(), StadiumError> {
+    /// Waits, with no deadline, until [`Self::filed`] is `Some`, and answers it: the intent
+    /// is journaled (or refused) while the venue call is still to come.
+    pub async fn await_filed(&self, id: uuid::Uuid) -> Result<Filed, StadiumError> {
         self.await_record(None, |events| filed_in(events, id))
             .await?
-            .map(|_| ())
             .ok_or_else(|| StadiumError::Brokerage("journal feed closed".into()))
     }
 
@@ -987,6 +996,7 @@ impl AccountActor {
             // that means the tail names ride unmanaged, which is a bigger exposure than the one
             // leg whose fate is unknown (scope the auto-action to the failure mode).
             StadiumError::Brokerage(_)
+            | StadiumError::NeverSent
             | StadiumError::RateLimited { .. }
             | StadiumError::Config(_)
             | StadiumError::AmbiguousSubmit { .. } => {}
@@ -1153,7 +1163,7 @@ impl AccountActor {
         journal: &Arc<J>,
         gate: &RiskGate,
         rate: &mut RateState,
-        intent: OrderIntent,
+        mut intent: OrderIntent,
         clock: &Clock,
         halt: &HaltController<J>,
     ) -> Result<SubmitAdmission, StadiumError> {
@@ -1461,6 +1471,12 @@ impl AccountActor {
                     .await?;
                 return Ok(SubmitAdmission::Decided(SubmitOutcome::Rejected(reason)));
             }
+            // A lone option order that left its effect out, by this book's net. A spread's legs
+            // stay as sent: rule 4a exempts one whose every leg says `Close`.
+            if matches!(intent.kind, OrderKind::Order { .. }) {
+                let Ok(()) = (intent.kind)
+                    .name_closes(|on| Ok::<_, Infallible>(proj.expected_qty(account, on)));
+            }
             // 1. GATE (fail-closed). Reject => journal IntentRejected, no wire.
             if let Err(reason) = gate.evaluate(&intent, now, Some(&proj), rate) {
                 // A close-cap attribution contradiction is a
@@ -1699,7 +1715,7 @@ impl AccountActor {
         // 3. DISPATCH (POST) — only now.
         let mut acked = false;
         let outcome = {
-            match venue_call(ops.broker_id(), ops.place_order(token, &intent)).await {
+            match venue_call(&**ops, ops.place_order(token, &intent)).await {
                 Ok(state) => {
                     // ACK-TIME echo assert: the broker must echo the ref
                     // this adapter STAKED on this intent (`expected_ref`). Either side
@@ -1971,7 +1987,7 @@ impl AccountActor {
         order_id: &str,
         exits: bool,
     ) -> CancelReply {
-        let post = venue_call(ops.broker_id(), ops.cancel_order(token, order_id)).await;
+        let post = venue_call(&**ops, ops.cancel_order(token, order_id)).await;
         if let Err(e @ taji_brokerage::error::BrokerageError::RateLimited { .. }) = &post {
             return CancelReply::Decided(CancelOutcome::Refused {
                 reason: e.to_string(),
@@ -2190,38 +2206,34 @@ impl AccountActor {
         req: &ReplaceRequest,
         clock: &Clock,
     ) -> Result<ReplaceOutcome, StadiumError> {
-        let wire_err = match venue_call(
-            ops.broker_id(),
-            ops.replace_order(token, &current.order_id, req),
-        )
-        .await
-        {
-            Ok(ack) => {
-                // The prices are the ACCEPTED ask's: the venue took the PATCH,
-                // so what it acked is what was sent. `ReplaceAck` deliberately
-                // carries no prices of its own -- a second copy of them could
-                // only disagree with the request that produced them.
-                let new_order_id = ack.new_order_id.clone();
-                journal
-                    .append_money(&[NewEvent::new(
-                        account,
-                        clock.now(),
-                        EventKind::OrderReplaced {
-                            intent_id,
-                            old_order_id: ack.replaced_order_id,
-                            new_order_id: ack.new_order_id,
-                            new_ref: ack.new_ref,
-                            basis,
-                            limit_price: req.limit_price,
-                            stop_price: req.stop_price,
-                            broker: ops.broker_id().to_string(),
-                        },
-                    )])
-                    .await?;
-                return Ok(ReplaceOutcome::Replaced { new_order_id });
-            }
-            Err(e) => e,
-        };
+        let wire_err =
+            match venue_call(&**ops, ops.replace_order(token, &current.order_id, req)).await {
+                Ok(ack) => {
+                    // The prices are the ACCEPTED ask's: the venue took the PATCH,
+                    // so what it acked is what was sent. `ReplaceAck` deliberately
+                    // carries no prices of its own -- a second copy of them could
+                    // only disagree with the request that produced them.
+                    let new_order_id = ack.new_order_id.clone();
+                    journal
+                        .append_money(&[NewEvent::new(
+                            account,
+                            clock.now(),
+                            EventKind::OrderReplaced {
+                                intent_id,
+                                old_order_id: ack.replaced_order_id,
+                                new_order_id: ack.new_order_id,
+                                new_ref: ack.new_ref,
+                                basis,
+                                limit_price: req.limit_price,
+                                stop_price: req.stop_price,
+                                broker: ops.broker_id().to_string(),
+                            },
+                        )])
+                        .await?;
+                    return Ok(ReplaceOutcome::Replaced { new_order_id });
+                }
+                Err(e) => e,
+            };
         // The venue did nothing, so the leg rests at its old terms whether or
         // not the entry filled.
         if let taji_brokerage::error::BrokerageError::NotInPlace(_) = wire_err {
@@ -3177,6 +3189,7 @@ mod attribution_contradiction_halt {
 #[cfg(test)]
 mod actor_task_died_supervisor {
     use super::{AccountActor, Clock, RiskGate};
+    use crate::error::StadiumError;
     use crate::gate::GateConfig;
     use crate::halt::{HaltController, HaltScope, HaltTaxonomy};
     use crate::journal::mem::MemJournal;
@@ -3405,6 +3418,61 @@ mod actor_task_died_supervisor {
         let _ = std::fs::remove_dir_all(&halt_dir);
     }
 
+    /// An order the dead task never had answers `NeverSent`; one whose intent is journaled was in
+    /// the task's hands and may rest, so its id never does.
+    #[tokio::test]
+    async fn a_dead_task_never_sent_only_an_order_it_never_had() {
+        let journal = Arc::new(MemJournal::new());
+        let halt_dir = std::env::temp_dir().join(format!(
+            "stadium_dead_task_order_{}",
+            taji_brokerage::ids::mint("test")
+        ));
+        let halt = Arc::new(HaltController::new(
+            journal.clone(),
+            halt_dir.clone(),
+            Clock::Wall,
+        ));
+        let handle = AccountActor::spawn(
+            ACCT,
+            journal,
+            RiskGate::new(gate_cfg()),
+            Arc::new(PanicOnPlaceOrderBroker {
+                inner: SimBroker::new(),
+            }),
+            "tok",
+            Clock::Wall,
+            halt.clone(),
+            crate::actor::AccountSignals::new(),
+        );
+        let in_hand = condor_intent();
+        let died = handle.submit_working(in_hand.clone()).await;
+        assert!(matches!(died, Err(StadiumError::Brokerage(_))), "{died:?}");
+        let mut changes = halt.changes();
+        tokio::time::timeout(
+            taji_types::testing::HANG,
+            changes.wait_for(|_| halt.is_halted(&HaltScope::Global)),
+        )
+        .await
+        .expect("the supervisor halts")
+        .unwrap();
+
+        for sent in [
+            handle.submit(condor_intent()).await,
+            handle.submit_working(condor_intent()).await,
+        ] {
+            assert!(
+                matches!(sent, Err(StadiumError::NeverSent)),
+                "never handed over: {sent:?}"
+            );
+        }
+        let again = handle.submit_working(in_hand).await;
+        assert!(
+            matches!(again, Err(StadiumError::Brokerage(_))),
+            "it may rest: {again:?}"
+        );
+        let _ = std::fs::remove_dir_all(&halt_dir);
+    }
+
     /// Test 2 (no false-fire): a normally-built actor whose `StadiumHandle`
     /// (the mailbox's only `Sender`) is dropped exits its `rx.recv()` loop
     /// with a clean `Ok(())` -- an INTENDED shutdown, not a panic. The
@@ -3461,14 +3529,19 @@ mod actor_task_died_supervisor {
 #[cfg(test)]
 mod halt_checks {
     use super::{AccountActor, Clock, RiskGate, SubmitOutcome, intent_before_wire_probe};
-    use crate::event::{EventKind, NewEvent};
+    use crate::error::{JournalError, StadiumError};
+    use crate::event::{Event, EventId, EventKind, NewEvent};
     use crate::gate::{GateConfig, RejectReason};
     use crate::halt::{HaltController, HaltScope, HaltTaxonomy, Holder};
-    use crate::journal::Journal;
     use crate::journal::mem::MemJournal;
+    use crate::journal::{AppendOutcome, Journal};
     use crate::sim::SimBroker;
     use rust_decimal::Decimal;
+    use std::future::Future;
+    use std::io::Write as _;
+    use std::pin::Pin;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use taji_brokerage::EquitySession;
     use taji_brokerage::intent::{
         Exec, Instrument, OrderIntent, OrderKind, OrderSource, Side, Tif,
@@ -3775,6 +3848,158 @@ mod halt_checks {
             "nothing reached the wire"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A [`MemJournal`] on a disk that takes no append while `full`.
+    struct FullDisk {
+        inner: MemJournal,
+        full: AtomicBool,
+    }
+
+    type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, JournalError>> + Send + 'a>>;
+
+    impl Journal for FullDisk {
+        fn durable(&self) -> bool {
+            self.inner.durable()
+        }
+        fn append_money_reporting<'a>(
+            &'a self,
+            events: &'a [NewEvent],
+        ) -> Answer<'a, Vec<AppendOutcome>> {
+            if self.full.load(Ordering::SeqCst) {
+                return Box::pin(async { Err(JournalError::Unavailable("disk full".into())) });
+            }
+            self.inner.append_money_reporting(events)
+        }
+        fn events_since<'a>(
+            &'a self,
+            stream_id: &'a str,
+            after: Option<EventId>,
+        ) -> Answer<'a, Vec<Event>> {
+            self.inner.events_since(stream_id, after)
+        }
+        fn intent_stream<'a>(&'a self, intent_id: uuid::Uuid) -> Answer<'a, Option<String>> {
+            self.inner.intent_stream(intent_id)
+        }
+        fn events_in_range<'a>(
+            &'a self,
+            stream_id: &'a str,
+            start: jiff::Timestamp,
+            end: jiff::Timestamp,
+        ) -> Answer<'a, Vec<Event>> {
+            self.inner.events_in_range(stream_id, start, end)
+        }
+        fn stream_ids(&self) -> Answer<'_, Vec<String>> {
+            self.inner.stream_ids()
+        }
+    }
+
+    /// A logger over stderr, counting the lines it could not write.
+    struct Stderr(Arc<AtomicUsize>);
+
+    impl tracing::Subscriber for Stderr {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if writeln!(std::io::stderr(), "{event:?}").is_err() {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    const UNWRITABLE: &str = "STADIUM_TEST_UNWRITABLE_STDERR";
+
+    /// A full disk fails the journal, the halt's record of it and the log line that says so. The
+    /// task outlives all three: once the disk has room, an order is still answered.
+    #[test]
+    fn heavy_a_full_disk_leaves_the_order_task_answering() {
+        if std::env::var_os(UNWRITABLE).is_some() {
+            std::panic::set_hook(Box::new(|why| println!("{why}")));
+            return answers_past_a_full_disk();
+        }
+        // Stderr is the process's own, so the disk fills in a child whose stderr nobody reads.
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "actor::halt_checks::heavy_a_full_disk_leaves_the_order_task_answering",
+                "--nocapture",
+            ])
+            .env(UNWRITABLE, "1")
+            .stderr(writer)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && said.contains("1 passed"),
+            "{said}"
+        );
+    }
+
+    #[tokio::main(flavor = "current_thread")]
+    async fn answers_past_a_full_disk() {
+        let unlogged = Arc::new(AtomicUsize::new(0));
+        let _logger = tracing::subscriber::set_default(Stderr(unlogged.clone()));
+        let dir = std::env::temp_dir().join(format!(
+            "stadium_full_disk_{}",
+            taji_brokerage::ids::mint("test")
+        ));
+        let journal = Arc::new(FullDisk {
+            inner: MemJournal::new(),
+            full: AtomicBool::new(true),
+        });
+        let halt = Arc::new(HaltController::new(
+            journal.clone(),
+            dir.clone(),
+            Clock::Wall,
+        ));
+        // A file where the halt directory goes: no record can be written under it.
+        std::fs::write(&dir, "").unwrap();
+        let handle = AccountActor::spawn(
+            ACCOUNT,
+            journal.clone(),
+            RiskGate::new(gate_cfg()),
+            Arc::new(SimBroker::with_clock(Clock::Wall)),
+            "tok",
+            Clock::Wall,
+            halt.clone(),
+            crate::actor::AccountSignals::new(),
+        );
+        let order = || equity_intent("alpha", "AMD", Side::Buy, 1);
+
+        let first = handle.submit_working(order()).await;
+        assert!(
+            matches!(
+                first,
+                Err(StadiumError::Journal(JournalError::Unavailable(_)))
+            ),
+            "{first:?}"
+        );
+        assert_eq!(unlogged.load(Ordering::SeqCst), 2, "history and HALTED");
+        journal.full.store(false, Ordering::SeqCst);
+        let second = handle.submit_working(order()).await;
+        let Ok(SubmitOutcome::Rejected(reason)) = &second else {
+            panic!("the task is gone: {second:?}");
+        };
+        assert_eq!(reason.to_string(), "trading is halted");
+
+        // Each other record a halt directory takes fails the same way.
+        let seat = HaltScope::Source(ALPHA.into());
+        assert!(halt.latch(seat.clone(), HaltTaxonomy::Other, "a test's"));
+        assert!(halt.lift(&seat));
+        assert!(halt.hold("alpha", Holder::Person, "stop").await.is_err());
+        assert!(halt.release("alpha", Holder::Person).await);
+        assert_eq!(unlogged.load(Ordering::SeqCst), 9);
+        std::fs::remove_file(&dir).unwrap();
     }
 }
 
@@ -4558,6 +4783,7 @@ mod batch_command {
         OrderKind, OrderSource, PositionIntentEffect, Side, Tif,
     };
     use taji_brokerage::traits::ExecutionOps;
+    use taji_brokerage::{Queued, WriteSlot};
     use tokio::sync::Semaphore;
 
     const ACCOUNT: &str = "5RH00000";
@@ -5112,6 +5338,75 @@ mod batch_command {
         let _ = std::fs::remove_dir_all(&restarted_dir);
     }
 
+    /// Every adapter reads a missing effect as `Open`, so a strategy's sell of the calls it
+    /// holds, naming none, asked the venue for a short beside them.
+    #[tokio::test]
+    async fn an_option_sell_naming_no_effect_never_opens_a_short_beside_the_held_long() {
+        let option = |side| {
+            let mut intent = equity_intent("SPY");
+            intent.source = OrderSource::Seat("demo".into());
+            if let OrderKind::Order {
+                instrument,
+                side: on,
+                entry,
+                ..
+            } = &mut intent.kind
+            {
+                *instrument = Instrument::of_symbol("SPY301220C00500000").unwrap();
+                *on = side;
+                *entry = Some(Exec::Limit(Decimal::ONE));
+            }
+            intent
+        };
+        let journal = Arc::new(MemJournal::new());
+        let (handle, dir) = spawn_actor(&journal, ParkingBroker::new(), 100);
+        let (bought, sold) = (option(Side::Buy), option(Side::Sell));
+        let (first, last) = (bought.intent_id, sold.intent_id);
+        handle.submit_working(bought).await.unwrap();
+        let row = |kind| NewEvent::new(ACCOUNT, Clock::Wall.now(), kind);
+        journal
+            .append_money(&[
+                row(EventKind::LegFilled {
+                    intent_id: first,
+                    broker: "sim".into(),
+                    order_id: "seed".into(),
+                    instrument_id: "SPY301220C00500000".into(),
+                    side: Side::Buy,
+                    price: Decimal::ONE,
+                    quantity: Decimal::ONE,
+                    fee: None,
+                    fee_in_kind: None,
+                    execution_id: "x-seed".into(),
+                    fill_source: taji_brokerage::FillSource::BrokerWire,
+                    role: None,
+                    tranche: None,
+                }),
+                row(EventKind::OrderTerminated {
+                    intent_id: first,
+                    order_id: "seed".into(),
+                    state: TerminalState::Filled,
+                    terminal_source: TerminalSource::BrokerWire,
+                    broker: "sim".into(),
+                    why: None,
+                }),
+            ])
+            .await
+            .unwrap();
+        handle.submit_working(sold).await.unwrap();
+        let mut effects = Vec::new();
+        for id in [first, last] {
+            let Some(Filed::Received(intent)) = handle.filed(id).await.unwrap() else {
+                panic!("{id} is journaled");
+            };
+            effects.push(intent.kind.option_effect());
+        }
+        assert_eq!(
+            effects,
+            [PositionIntentEffect::Open, PositionIntentEffect::Close]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `reused` is the guard's rule: another source is taken, other legs are reused, and with
     /// no legs only the source is judged.
     #[test]
@@ -5585,6 +5880,90 @@ mod batch_command {
             ],
             "the stalled place journals nothing past its intent: reconcile adopts or ends it"
         );
+    }
+
+    /// An actor over a venue whose writes queue on `slot`, as a login's accounts do.
+    fn queued_on(slot: Arc<WriteSlot>) -> (Arc<MemJournal>, Arc<ParkingBroker>, StadiumHandle) {
+        let journal = Arc::new(MemJournal::new());
+        let broker = ParkingBroker::new();
+        let dir = std::env::temp_dir().join(format!(
+            "stadium_queued_{}",
+            taji_brokerage::ids::mint("test").simple()
+        ));
+        let halt = Arc::new(HaltController::new(journal.clone(), dir, Clock::Wall));
+        let handle = AccountActor::spawn(
+            ACCOUNT,
+            journal.clone(),
+            RiskGate::new(gate_cfg(10)),
+            Arc::new(Queued::new(broker.clone() as Arc<dyn ExecutionOps>, slot)),
+            "tok",
+            Clock::Wall,
+            halt,
+            crate::actor::AccountSignals::new(),
+        );
+        (journal, broker, handle)
+    }
+
+    /// The other account's write holds the login's slot for 9 s and the venue takes 5 s over
+    /// this one: its ten seconds count from its turn, so the venue's answer is heard.
+    #[tokio::test(start_paused = true)]
+    async fn a_place_has_the_venues_whole_wait_from_its_turn() {
+        let slot = Arc::new(WriteSlot::new());
+        let (_journal, broker, handle) = queued_on(slot.clone());
+        broker.hold.store(true, Ordering::SeqCst);
+        let other = slot.take().await;
+        let placing =
+            tokio::spawn(async move { handle.submit_working(equity_intent("QQQ")).await });
+        tokio::time::sleep(std::time::Duration::from_secs(9)).await;
+        assert_eq!(broker.placed(), 0, "it waits its turn");
+        drop(other);
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        broker.release.add_permits(1);
+        let placed = placing.await.unwrap();
+        assert!(
+            matches!(placed, Ok(SubmitOutcome::Accepted { .. })),
+            "{placed:?}"
+        );
+    }
+
+    /// The same write is waited out by a pause, so its ack is journaled before what the pause
+    /// guards: a root closing its journal, a read of what a stopped seat has working.
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_outlasts_a_queued_write() {
+        let slot = Arc::new(WriteSlot::new());
+        let (journal, broker, handle) = queued_on(slot.clone());
+        broker.hold.store(true, Ordering::SeqCst);
+        let other = slot.take().await;
+        let placing = tokio::spawn({
+            let handle = handle.clone();
+            async move { handle.submit_working(equity_intent("QQQ")).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let pausing = tokio::spawn(async move { handle.pause().await.is_some() });
+        tokio::time::sleep(std::time::Duration::from_secs(9)).await;
+        drop(other);
+        tokio::time::sleep(std::time::Duration::from_secs(9)).await;
+        broker.release.add_permits(1);
+        assert!(pausing.await.unwrap(), "it gave up on the write");
+        assert!(kinds(&journal).await.contains(&"OrderAcked"));
+        placing.await.unwrap().expect("placed");
+    }
+
+    /// A write whose turn never comes left nothing at the venue, so it reads not sent, never
+    /// possibly live.
+    #[tokio::test(start_paused = true)]
+    async fn a_place_whose_turn_never_comes_is_not_sent() {
+        let slot = Arc::new(WriteSlot::new());
+        let (journal, broker, handle) = queued_on(slot.clone());
+        let _other = slot.take().await;
+        let placed = handle.submit_working(equity_intent("QQQ")).await;
+        assert!(
+            matches!(&placed, Ok(SubmitOutcome::Rejected(RejectReason::VenueRefused { detail, .. }))
+                if detail.starts_with("not sent")),
+            "{placed:?}"
+        );
+        assert_eq!(broker.placed(), 0);
+        assert_eq!(kinds(&journal).await, ["IntentReceived", "IntentRejected"]);
     }
 
     #[tokio::test(start_paused = true)]

@@ -4,7 +4,7 @@
 //! | File | Holds | Written |
 //! |---|---|---|
 //! | `desk.json` | [`DeskMeta`] | the persist cadence, when its bytes change |
-//! | `layout.json` | [`LayoutRecord`], `schemaVersion` inside | the same |
+//! | `layout.json` | [`LayoutRecord`], `schemaVersion` inside | the same; one that does not decode becomes `layout.json.unread-<ms>` at the stateful boot ([`set_aside_unread`]) |
 //! | `notes.jsonl` | one [`Note`] per line, oldest first, the newest [`MAX_NOTES`] | the same, whole file |
 //! | `DESK.md` | the instructions, ≤ 64 KiB | [`write_file`]; absent is empty |
 //! | `documents/<name>` | any bytes, ≤ 256 KiB | [`write_file`]; the user may add files by hand, a link never read |
@@ -22,7 +22,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -152,6 +152,68 @@ pub fn unflatten(dir: &Path) {
         .map(|entry| entry.path())
         .filter(|path| path.join(DESK_JSON).is_file())
         .for_each(|path| unflatten_playbooks(&path));
+}
+
+/// Each Desk under `dir`'s `layout.json` that does not decode, renamed
+/// `layout.json.unread-<ms>` with a note on the Desk naming it, so [`load`]
+/// reads the Desk with an empty layout: at the stateful boot, before [`load`],
+/// which still skips the Desk of one that would not rename.
+pub fn set_aside_unread(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
+        let why = match read_meta(&path).map(|_| read_layout(&path)) {
+            Ok(Err(e)) if e.kind() == io::ErrorKind::InvalidData => e,
+            _ => continue,
+        };
+        let now = taji_types::clock::now();
+        let aside = path.join(format!("{LAYOUT_JSON}.unread-{}", now.as_millisecond()));
+        let note = Note {
+            at_utc: now.as_second(),
+            author: "layout".into(),
+            text: format!(
+                "This desk's panes and drawings did not read ({why}), so it opened empty; they are kept as {}",
+                aside.display()
+            ),
+        };
+        let told = fs::rename(path.join(LAYOUT_JSON), &aside).and_then(|()| {
+            (fs::OpenOptions::new().create(true).append(true))
+                .open(path.join(NOTES_JSONL))?
+                .write_all(notes_jsonl(std::slice::from_ref(&note)).as_bytes())
+        });
+        match told {
+            Ok(()) => log::warn!("desks: {}: {}", path.display(), note.text),
+            Err(e) => log::warn!(
+                "desks: {}'s layout.json did not read ({why}) and was not set aside whole ({e})",
+                path.display()
+            ),
+        }
+    }
+}
+
+/// Each Desk under `dir` that [`load`] skips over a file that does not read,
+/// in a sentence naming the file; nothing of it is touched.
+#[must_use]
+pub fn unread(dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    (entries.filter_map(Result::ok).map(|entry| entry.path()))
+        .filter(|path| path.join(DESK_JSON).is_file())
+        .filter_map(|path| {
+            let (file, why) = match read_meta(&path).map(|_| read_layout(&path)) {
+                Err(why) => (DESK_JSON, why),
+                Ok(Err(why)) => (LAYOUT_JSON, why),
+                Ok(Ok(_)) => return None,
+            };
+            Some(format!(
+                "A desk did not open because {} did not read ({why}); its files are left as they \
+                 are, so restore that one from a backup and start Taji again",
+                path.join(file).display()
+            ))
+        })
+        .collect()
 }
 
 /// Each flat `playbooks/<id>.md` (a Desk saved before playbook versions, or
@@ -775,6 +837,62 @@ mod tests {
             desks_dir(),
             (!taji_persist::stateless()).then(|| taji_persist::state_dir().join("desks"))
         );
+    }
+
+    /// A layout this Taji cannot read, torn or a newer Taji's, costs the Desk
+    /// its panes and drawings alone: the file is kept beside itself, a note
+    /// names it, and the Desk loads with the rest.
+    #[test]
+    fn a_layout_that_does_not_read_is_set_aside_and_its_desk_loads() {
+        let newer = format!(r#"{{"schemaVersion":{}}}"#, LAYOUT_SCHEMA_VERSION + 1);
+        for unread in ["{\"layout\":", "{}", &newer] {
+            let dir = tempfile::tempdir().expect("a temp desks dir");
+            let mut original = desk(Some("Open Drive"));
+            original.notes.push(Note {
+                at_utc: 1_788_465_300,
+                author: "claude-code".to_string(),
+                text: "AAPL held 200 today".to_string(),
+            });
+            let at_ten = taji_brokerage::alerts::AlertFire::EtWall {
+                hour: 10,
+                minute: 0,
+            };
+            original.watches.push(crate::watches::new(
+                crate::watches::instant(at_ten, None).unwrap(),
+                Default::default(),
+                1_788_465_300,
+            ));
+            let path = create(dir.path(), &original).expect("the desk is created");
+            fs::write(path.join(LAYOUT_JSON), unread).unwrap();
+            fs::create_dir(path.join(INDICATORS)).unwrap();
+
+            // Twice: a second boot finds nothing to set aside.
+            set_aside_unread(dir.path());
+            set_aside_unread(dir.path());
+
+            let loaded = load(dir.path());
+            let [(_, meta, record, notes)] = &loaded[..] else {
+                panic!("{unread}: {} desks", loaded.len());
+            };
+            assert_eq!(meta.name.as_deref(), Some("Open Drive"));
+            assert_eq!(meta.watches.len(), 1);
+            assert_eq!(record, &empty_layout());
+            assert!(path.join(INDICATORS).is_dir());
+            let kept: Vec<PathBuf> = fs::read_dir(&path)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|file| file.to_string_lossy().contains("layout.json.unread-"))
+                .collect();
+            let [aside] = &kept[..] else {
+                panic!("{unread}: {kept:?}");
+            };
+            assert_eq!(fs::read_to_string(aside).unwrap(), unread);
+            let [first, told] = &notes[..] else {
+                panic!("{unread}: {notes:?}");
+            };
+            assert_eq!(first.text, "AAPL held 200 today");
+            assert!(told.text.contains(&aside.display().to_string()), "{told:?}");
+        }
     }
 
     #[test]

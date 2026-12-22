@@ -9,13 +9,12 @@ p = taji.plugin()
 SPAN = 7 * 86_400
 
 
-async def bars(item, first=None, to=None):
+async def bars(item, first=0, to=None):
     """Every 1m bar of `item` in `[first, to)`, walked back one answer at a time."""
     frames, floor = [], None
-    since = "" if first is None else f"&from={first}"
     until = "" if to is None else f"&to={to}"
     while True:
-        answer = await p.get("bars", f"symbols={item}&timeframe=1m{since}{until}")
+        answer = await p.get("bars", f"symbols={item}&timeframe=1m&from={first}{until}")
         frame = pl.read_ipc_stream(io.BytesIO(base64.b64decode(answer["body_b64"])))
         if frame.height == 0:
             return frames

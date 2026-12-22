@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { copiesLit, copyText, stepCell } from "./TableView";
+import { copiesLit, copyText, csvOf, stepCell } from "./TableView";
 
 test("a copy says whether the clipboard took it: a rejected write, or no clipboard at all, is a failure", async () => {
   const written: string[] = [];
@@ -50,4 +50,24 @@ test("copiesLit: Enter and ⌘C or Ctrl+C copy the lit cell, but a copy with tex
   expect(copiesLit(key("c", { ctrlKey: true }), false)).toBe(true);
   expect(copiesLit(key("c", { metaKey: true }), true)).toBe(false);
   expect(copiesLit(key("c"), false)).toBe(false);
+});
+
+test("the CSV holds raw numbers, each column once, its times ISO 8601 or UNIX seconds", () => {
+  const T = 1_797_829_200;
+  const rows = [
+    { t: T, o: 143, h: 143.5, l: 142.9, c: 143.38, v: 221_220 },
+    { t: T + 60, o: 143.38, h: 143.44, l: 143.3, c: 143.41, v: 1_250_000.5 },
+  ];
+  const groups = [
+    { title: "Volume", outputs: [{ name: "Volume", v: [221_220, 1_250_000.5], format: "volume" }] },
+    { title: "SMA (9)", outputs: [{ name: "SMA", v: [null, 143.395], format: "price" }] },
+  ];
+  const f = { rows, groups, price: (v: number) => v.toFixed(2), symbol: "SPY", exchange: "AMEX" } as never;
+  expect(csvOf(f, "iso").split("\n")).toEqual([
+    "time,SPY · AMEX Open,SPY · AMEX High,SPY · AMEX Low,SPY · AMEX Close,SPY · AMEX Change,SPY · AMEX Change %,SPY · AMEX Volume,SMA (9) SMA",
+    "2026-12-21T05:00:00Z,143,143.5,142.9,143.38,,,221220,",
+    "2026-12-21T05:01:00Z,143.38,143.44,143.3,143.41,0.03,0.0209234203,1250000.5,143.395",
+    "",
+  ]);
+  expect(csvOf(f, "unix").split("\n")[1]).toStartWith(`${T},143,`);
 });

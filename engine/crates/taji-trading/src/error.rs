@@ -15,6 +15,7 @@ pub enum Word {
     NoBasis,
     NotAdoptable,
     NotConfirmed,
+    NotHalted,
     NotLive,
     NotOpen,
     NotSighted,
@@ -23,6 +24,7 @@ pub enum Word {
     ReasonRequired,
     Rev,
     StaleDraft,
+    StillHalted,
     ThroughMarket,
     Write,
 }
@@ -44,6 +46,7 @@ impl Word {
             Word::NoBasis => "no_basis",
             Word::NotAdoptable => "not_adoptable",
             Word::NotConfirmed => "not_confirmed",
+            Word::NotHalted => "not_halted",
             Word::NotLive => "not_live",
             Word::NotOpen => "not_open",
             Word::NotSighted => "not_sighted",
@@ -52,6 +55,7 @@ impl Word {
             Word::ReasonRequired => "reason_required",
             Word::Rev => "rev",
             Word::StaleDraft => "stale_draft",
+            Word::StillHalted => "still_halted",
             Word::ThroughMarket => "through_market",
             Word::Write => "write",
         }
@@ -131,6 +135,9 @@ pub enum TradingError {
     /// it as a placed order and draw a line for it.
     #[error("refused: {0}")]
     Refused(String),
+    /// An act whose sender had given up on it by the time it could send.
+    #[error("{0}")]
+    Expired(String),
     /// `P` over a symbol with neither a position nor a staged limit entry.
     #[error("nothing on {0} to write a plan over")]
     NoPlanAnchor(String),
@@ -236,8 +243,10 @@ pub enum TradingError {
     HeldExits {
         /// The legs' labels.
         legs: Vec<String>,
-        /// The sentence the refusal carries.
+        /// The sentence the refusal carries, for a person.
         detail: String,
+        /// What a program sends to accept them.
+        remedy: &'static str,
     },
     /// A metered provider restated what the store holds: the whole span is
     /// bought again only through `fetch`, as any uncovered span is.
@@ -328,12 +337,13 @@ impl From<TradingError> for BindError {
 }
 
 /// An order core error, or a journal's, as a [`TradingError`], an ambiguous
-/// submit kept apart.
+/// submit and one never sent kept apart.
 pub(crate) fn core(e: impl Into<stadium::StadiumError>) -> TradingError {
     match e.into() {
         stadium::StadiumError::AmbiguousSubmit { intent_id, detail } => {
             TradingError::AmbiguousSubmit { intent_id, detail }
         }
+        e @ stadium::StadiumError::NeverSent => TradingError::Refused(e.to_string()),
         e => TradingError::Core(e.to_string()),
     }
 }

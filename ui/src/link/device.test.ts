@@ -59,26 +59,23 @@ test("an unbound device shows the tier note where offered; a bound one and no de
   expect(renderToStaticMarkup(createElement(VaultRows, { link: bound, acts }))).not.toContain(note);
 });
 
-test("a seal is one mint posting no password: the device asks first, and the password shown is the kernel's", async () => {
-  answer = { status: 200, body: { password: "K7XPM-RQ4HT-W9Z2N-BC6FE" } };
-  expect(await seal("Touch ID")).toEqual({ password: "K7XPM-RQ4HT-W9Z2N-BC6FE" });
-  expect(posted).toEqual([{ path: "/verb/link/vault/mint", body: { device: true } }]);
+test("a seal is one mint under the password shown: the device asks first where one is named", async () => {
+  expect(await seal("NEW", "Touch ID")).toBe("ok");
+  expect(posted).toEqual([{ path: "/verb/link/vault/mint", body: { password: "NEW", device: true } }]);
   posted = [];
-  await seal(null);
-  expect(posted).toEqual([{ path: "/verb/link/vault/mint", body: { device: false } }]);
+  expect(await seal("NEW", null)).toBe("ok");
+  expect(posted).toEqual([{ path: "/verb/link/vault/mint", body: { password: "NEW", device: false } }]);
 });
 
-test("a seal's refusals in the user's words: a device that cannot ask goes bare, a vault sealed already is done", async () => {
+test("a seal's refusals in the user's words: a device that cannot ask goes bare, a vault sealed already is this password's or another's", async () => {
   refused("cancelled");
-  expect(await seal("Touch ID")).toEqual({ said: "Touch ID was cancelled. Taji seals the vault before any key; try again." });
+  expect(await seal("NEW", "Touch ID")).toEqual({ said: "Touch ID was cancelled. Taji seals the vault before any key; try again." });
   refused("device_unavailable");
-  expect(await seal("Touch ID")).toEqual({ said: "Touch ID isn't available now.", bare: true });
+  expect(await seal("NEW", "Touch ID")).toEqual({ said: "Touch ID isn't available now. Try again to seal with this password alone.", bare: true });
   refused("vault_busy");
-  expect(await seal("Touch ID")).toEqual({ said: "Taji is busy with the vault; try again." });
-  refused("already_sealed");
-  expect(await seal("Touch ID")).toBe("sealed");
+  expect(await seal("NEW", "Touch ID")).toEqual({ said: "Taji is busy with the vault; try again." });
   refused("vault");
-  expect(await seal("Touch ID")).toEqual({ said: "Vault" });
+  expect(await seal("NEW", "Touch ID")).toEqual({ said: "Vault" });
 });
 
 test("an unlock by the device posts no body the kernel reads; a device that cannot open it now is the password field", async () => {

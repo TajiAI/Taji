@@ -38,7 +38,7 @@ use super::vendor::Vendor;
 use super::*;
 
 #[path = "../../examples/headless/drift.rs"]
-mod drift;
+pub(super) mod drift;
 
 pub const COVERS: &[(&str, fn())] = &[
     ("/read/playbooks", is_this_real),

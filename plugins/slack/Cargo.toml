@@ -5,7 +5,7 @@ edition = "2024"
 rust-version.workspace = true
 license = "Apache-2.0"
 publish = false
-description = "A direct message with the user's own Slack app over Socket Mode, both ways."
+description = "A direct message with your own Slack app over Socket Mode, both ways."
 
 [dependencies]
 taji-plugin = { path = "../../engine/crates/taji-plugin" }

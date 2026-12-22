@@ -15,8 +15,8 @@ use taji_plugin::vendor::brokerage::{
 };
 
 use super::{
-    BROKER_ID, RhAgenticBroker, WORKING_STATES, alerts, decimal, equity_side, field, order_failure,
-    read_failure, side_of, stated, venue_tif,
+    BROKER_ID, RhAgenticBroker, WORKING_STATES, alerts, book_word, decimal, equity_side, field,
+    order_failure, place_failure, read_failure, side_of, stated, venue_tif,
 };
 use crate::mcp::DataCall;
 use crate::mcp::calls::options::{
@@ -465,12 +465,13 @@ fn snapshot(row: &Value) -> Result<OrderSnapshot, BrokerageError> {
         }),
         _ => None,
     };
+    let filled = legs.iter().any(|leg| !leg.executions.is_empty());
     Ok(OrderSnapshot {
         cancelable: WORKING_STATES.contains(&state.as_str()),
         native_id: Some(order_id.clone()),
         order_id,
         ref_id: None,
-        state,
+        state: book_word(&state, filled).to_string(),
         legs,
         asked,
         why: None,
@@ -700,7 +701,7 @@ pub(super) async fn exercise(
 /// `exercise_option` -> taken: `data.event` names the submitted exercise.
 pub(super) fn exercise_ack(value: &Value) -> Result<(), BrokerageError> {
     const TOOL: &str = "exercise_option";
-    let data = data_of(TOOL, value).map_err(order_failure)?;
+    let data = data_of(TOOL, value).map_err(place_failure)?;
     let event = data
         .get("event")
         .filter(|e| !e.is_null())
@@ -722,7 +723,7 @@ mod tests {
     }
 
     /// A one-leg row's leg states its `processed_quantity`; a spread's, counted
-    /// in strategies, states none.
+    /// in strategies, states none. A `failed` row reads as finished.
     #[test]
     fn a_one_leg_rows_leg_states_its_cumulative() {
         let leg = |strike: &str| {
@@ -740,6 +741,12 @@ mod tests {
         );
         let spread = snapshot(&row(vec![leg("200.0"), leg("205.0")])).expect("decodes");
         assert!(spread.legs.iter().all(|l| l.filled.is_none()));
+        let mut failed = row(vec![leg("200.0")]);
+        failed["state"] = "failed".into();
+        assert_eq!(snapshot(&failed).expect("decodes").state, "cancelled");
+        failed["legs"][0]["executions"] = serde_json::json!([]);
+        failed["processed_quantity"] = "0".into();
+        assert_eq!(snapshot(&failed).expect("decodes").state, "rejected");
     }
 
     /// The spelling the fold reads back, both ways round.

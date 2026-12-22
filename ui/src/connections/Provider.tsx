@@ -306,7 +306,7 @@ export default function ProviderPage({
     return answer.status === 200;
   };
   const redoOf = (form: string) => forms.find((one) => one.form === form)?.redo ?? "Link again";
-  const relink = forms.find((one) => one.plugin === key)?.relink ?? "Sign-in";
+  const relink = forms.find((one) => one.plugin === key)?.relink ?? "Sign-in is due";
   const when = (utc: number) =>
     new Date(utc * 1000).toLocaleString("en-US", { timeZone: zone, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 
@@ -411,7 +411,7 @@ export default function ProviderPage({
           )}
           {tier && <span data-eid="prov.page.summary.plan">{tier}</span>}
           {venue?.relink && typeof venue.refresh_by_utc === "number" && (
-            <span className="stale" data-eid="prov.page.summary.signin">{`${relink} due ${when(venue.refresh_by_utc)}: sign in again`}</span>
+            <span className="stale" data-eid="prov.page.summary.signin">{`${relink} by ${when(venue.refresh_by_utc)}: sign in again`}</span>
           )}
         </div>
         {env && <span className="ppage-cap">Set in the environment; Taji cannot change it here</span>}
@@ -566,20 +566,22 @@ export default function ProviderPage({
   );
 }
 
-/** An unlinked provider's door: a Link per served stage in its form's words, or the agent's pill while a flow is handed. */
+/** An unlinked provider's door: a Link per served stage in its form's words, with its stage where two forms say the same, or the agent's pill while a flow is handed. */
 function LinkActs({ row, forms, flows }: { row: ProviderRow; forms: FormsNode["forms"]; flows: FlowsNode | undefined }) {
   const staged = stagesOf(undefined, row.key, forms);
   const doors = staged.length ? staged.map(({ env }) => formFor(row.key, env, forms)) : row.form ? [row.form] : [];
   if (doors.length === 0) return null;
+  const acts = doors.map((form) => forms.find((one) => one.form === form)?.act ?? "Link");
+  const alike = new Set(acts).size < acts.length;
   return (
     <div className="ppage-link" data-eid="prov.page.link">
-      {doors.map((form) => {
+      {doors.map((form, n) => {
         const flow = flows?.[form];
         return flow?.hand ? (
           <HandRow key={form} flow={flow} />
         ) : (
           <Button key={form} variant="prominent" size="small" data-eid={`prov.page.link.${form}`} data-form={form} disabled={row.unseated !== null} onClick={() => openLink(form)}>
-            {forms.find((one) => one.form === form)?.act ?? "Link"}
+            {alike ? `${acts[n]} to ${staged[n]!.env}` : acts[n]}
           </Button>
         );
       })}
@@ -832,7 +834,7 @@ function Accounts({ rows, held }: { rows: AccountRow[]; held?: string }) {
       columns={columns}
       rows={rows}
       rowKey={(row) => row.id}
-      empty="No account yet: a link mints one."
+      empty="No account yet: link one to see it here."
       rowProps={(row) => ({ "data-eid": `prov.page.account.${row.id}` })}
       after={(row) => (
         <>

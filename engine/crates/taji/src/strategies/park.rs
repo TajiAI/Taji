@@ -24,7 +24,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use serde_json::{Map, Value, json};
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde_json::{Map, Value};
+use taji_brokerage::DataProduct;
 use taji_host::{Asked, Process};
 use taji_plugin::Refusal;
 use taji_trading::TradingRoot;
@@ -35,7 +38,9 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use super::lane::{self, Lanes};
-use super::registry::{FAILED, Key, Runner};
+use super::lines::{Caps, Orders};
+use super::registry::{self, FAILED, Key, Runner};
+use crate::wire::to_wire;
 
 /// The longest a park may take, every lane together: one turn, the most a
 /// turn may take.
@@ -272,7 +277,9 @@ impl Lanes {
                 let body = on_lane(
                     seat,
                     row.runner,
-                    json!({ "deadline_ms": u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX) }),
+                    to_wire(Parks {
+                        deadline_ms: u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX),
+                    }),
                 );
                 (seat.clone(), call, body)
             })
@@ -379,14 +386,19 @@ impl Lanes {
         let mut open: Vec<_> = (seated.park.open.get(seat).into_iter().flatten()).collect();
         open.sort_by_key(|(_, decided)| decided.n);
         let told = open.iter().map(|(id, _)| (*id).clone()).collect();
-        let open: Vec<Value> = (open.into_iter())
+        let open = (open.into_iter())
             .map(|(id, decided)| {
                 let (placed, unplaced): (Vec<Uuid>, Vec<Uuid>) =
                     (decided.intents.iter().copied()).partition(|i| decided.placed.contains(i));
-                json!({ "decision": id, "placed": placed, "unplaced": unplaced })
+                OpenDecision {
+                    decision: id.clone(),
+                    placed,
+                    unplaced,
+                }
             })
             .collect();
-        Some((said(seat, row, seated.root.as_ref(), through, open), told))
+        let said = said(seat, row, seated.root.as_ref(), through, open);
+        Some((to_wire(said), told))
     }
 
     /// An ask of `kind` with `body` on `seat`'s lane, counted in flight
@@ -443,16 +455,56 @@ fn on_lane(seat: &str, runner: Runner, mut body: Value) -> Value {
     body
 }
 
-/// `seat`'s `Seated` over `root`.
+/// A `park` call: answered once the lane's asks in flight have ended.
+#[derive(Serialize, JsonSchema)]
+#[schemars(rename = "Park")]
+pub(super) struct Parks {
+    /// How long every lane together has to park.
+    deadline_ms: u64,
+}
+
+/// What a lane is told of its row once a trading root is seated: a `seated`
+/// call, and `seated` in the answer to an armed child's hello.
+#[derive(Serialize, JsonSchema)]
+pub(super) struct Seated {
+    /// `seat:<desk>/<plugin>/<name>`.
+    key: String,
+    desk: String,
+    name: String,
+    /// The account's handle.
+    account: String,
+    side: registry::Side,
+    /// Whether the row trades now; `why` says why not.
+    bound: bool,
+    why: Option<String>,
+    orders: Orders,
+    /// The data products it may read.
+    reads: Vec<DataProduct>,
+    caps: Caps,
+    /// Where the row's facts stood at this seat.
+    through: Mark,
+    /// Each decision journaled and not all placed: place the rest under its id, or decide anew.
+    open: Vec<OpenDecision>,
+}
+
+/// A decision whose intents are not all placed.
+#[derive(Serialize, JsonSchema)]
+struct OpenDecision {
+    decision: String,
+    placed: Vec<Uuid>,
+    unplaced: Vec<Uuid>,
+}
+
+/// `seat`'s [`Seated`] over `root`.
 fn said(
     seat: &str,
     row: &lane::Row,
     root: Option<&Arc<TradingRoot>>,
     through: Mark,
-    open: Vec<Value>,
-) -> Value {
+    open: Vec<OpenDecision>,
+) -> Seated {
     let armed = &row.armed_as;
-    let mut parts = seat.splitn(3, '/');
+    let mut parts = seat.splitn(3, '/').map(str::to_owned);
     let (desk, _, name) = (parts.next(), parts.next(), parts.next());
     let why = if row.live {
         Some(format!("{seat} was armed live: no live row trades yet"))
@@ -468,40 +520,40 @@ fn said(
         }
     };
     let gate = &armed.gate;
-    let classes: Vec<&str> = armed.orders.classes.iter().map(|c| c.wire()).collect();
     let on = format!("{}/", armed.account);
-    let limits: BTreeMap<&str, _> = (gate.position_limits.iter())
-        .map(|(key, limit)| (key.strip_prefix(&on).unwrap_or(key), limit))
-        .collect();
-    json!({
-        "key": format!("seat:{seat}"),
-        "desk": desk,
-        "name": name,
-        "account": armed.account,
-        "side": match armed.side {
-            Side::Paper => "paper",
-            Side::Sim => "sim",
-            Side::Live => "live",
+    Seated {
+        key: format!("seat:{seat}"),
+        desk: desk.unwrap_or_default(),
+        name: name.unwrap_or_default(),
+        account: armed.account.clone(),
+        side: match armed.side {
+            Side::Paper => registry::Side::Paper,
+            Side::Sim => registry::Side::Sim,
+            Side::Live => registry::Side::Live,
         },
-        "bound": why.is_none(),
-        "why": why,
-        "orders": {
-            "classes": classes,
-            "kinds": armed.orders.kinds,
-            "reprice": armed.orders.reprice,
+        bound: why.is_none(),
+        why,
+        orders: Orders {
+            classes: (armed.orders.classes.iter())
+                .map(|c| c.wire().to_owned())
+                .collect(),
+            kinds: armed.orders.kinds.iter().copied().collect(),
+            reprice: armed.orders.reprice,
         },
-        "reads": armed.reads,
-        "caps": {
-            "notional_cap": gate.notional_cap,
-            "max_contracts": gate.max_contracts,
-            "max_future_contracts": gate.max_future_contracts,
-            "max_intents_per_minute": gate.max_intents_per_minute,
-            "max_ref_price_age_ms": gate.max_ref_price_age_ms,
-            "position_limits": limits,
+        reads: armed.reads.clone(),
+        caps: Caps {
+            notional_cap: gate.notional_cap,
+            max_contracts: gate.max_contracts,
+            max_future_contracts: gate.max_future_contracts,
+            max_intents_per_minute: gate.max_intents_per_minute,
+            max_ref_price_age_ms: gate.max_ref_price_age_ms,
+            position_limits: (gate.position_limits.iter())
+                .map(|(key, limit)| (key.strip_prefix(&on).unwrap_or(key).to_owned(), *limit))
+                .collect(),
         },
-        "through": through,
-        "open": open,
-    })
+        through,
+        open,
+    }
 }
 
 /// An ask cut by its lane's close.
@@ -526,10 +578,10 @@ pub(crate) mod tests {
     use taji_types::testing::HANG;
 
     use super::{Call, DEADLINE};
-    use crate::strategies::Strategies;
     use crate::strategies::lane::{Lane, Lanes};
     use crate::strategies::lines::Proposal;
     use crate::strategies::registry::{self, Key, Runner, Side};
+    use crate::strategies::{Strategies, contract};
     use crate::trading::automated::{Desk, plugin, row};
     use crate::trading::{TradingState, Wake};
 
@@ -556,6 +608,7 @@ pub(crate) mod tests {
             let left = until.saturating_duration_since(std::time::Instant::now());
             let (said, body) = calls.recv_timeout(left).ok()?;
             if said == kind {
+                contract::told(&json!({"id": 1, kind: body}));
                 return Some(body);
             }
         }

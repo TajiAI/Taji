@@ -6,6 +6,7 @@
 import { useState } from "react";
 import { percent, spell, useScoped } from "@taji/plugin/kit";
 import { Act, draft, itemOf, refusalLine, Refused, STAGE_LOADING, trackTerms, useNode, usePickedAccount, useStage } from "@taji/plugin";
+import { draftRefusal } from "./door";
 import { dollars, loss, signedPrice, type Candidate, type Found } from "./FinderMode";
 import { occOf, optionOf, payoffPath, type Pair, type PayoffAnswer } from "./legs";
 import { chipDate, pct, price, strikeText } from "./model";
@@ -116,7 +117,7 @@ export default function FinderDetails({ underlying, found, c, onEdited }: { unde
     const answered = await draft(rule.id, "stage", body);
     setBusy(false);
     if (answered.status === 200) onEdited();
-    else setSaid(refusalLine(answered.status, answered.body));
+    else setSaid(draftRefusal(answered.status, answered.body));
   };
 
   // The payoff answer spells a leg's instrument in serde's enum form, the finder's legs as items.

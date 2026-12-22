@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use rust_decimal::Decimal;
 use serde_json::Value;
 use taji_plugin::vendor::brokerage::capabilities::CapabilityMatrix;
+use taji_plugin::vendor::brokerage::execution::fan_out;
 use taji_plugin::vendor::brokerage::intent::{PositionIntentEffect, Side, Tif};
 use taji_plugin::vendor::brokerage::number;
 use taji_plugin::vendor::brokerage::traits::{ExecutionOps, Margin, Money, VenueClock, VenueReads};
@@ -30,6 +31,9 @@ const ACCOUNTS: &str = "/trader/v1/accounts";
 /// refuses a window over a year with 400 `Invalid date range` (measured
 /// 2026-10-08), and a day's margin keeps a leap year or its clock off the edge.
 const ORDERS_REACH_SECS: i64 = 364 * 86_400;
+
+/// The most rows one `/orders` answers: Schwab cuts there without saying so.
+const ORDERS_PAGE: usize = 3000;
 
 /// A lost ack's read-back waits this long for the order to list. It and the
 /// read before the POST both ask what was entered since this much before it
@@ -148,10 +152,11 @@ impl SchwabAccount {
         self.get("", &[("fields", "positions".into())]).await
     }
 
-    /// Orders entered in `[from, now)`, `from` at most 364 days back.
+    /// Orders entered in `[from, now)`, `from` at most 364 days back. A window
+    /// that fills [`ORDERS_PAGE`] is asked again as its two halves, the later first.
     ///
     /// # Errors
-    /// As the client's.
+    /// As the client's; `Decode` where one instant fills a page.
     pub async fn orders(&self, from: jiff::Timestamp) -> Result<Vec<Value>, SchwabError> {
         let now = taji_plugin::clock::now();
         // Off `now` itself, milliseconds and all: a floor off the whole second
@@ -159,20 +164,36 @@ impl SchwabAccount {
         let floor = now
             .checked_sub(jiff::SignedDuration::from_secs(ORDERS_REACH_SECS))
             .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
-        let body = self
-            .get(
-                "/orders",
-                &[
-                    ("fromEnteredTime", stamp(from.max(floor))),
-                    ("toEnteredTime", stamp(now)),
-                    ("maxResults", "3000".into()),
-                ],
-            )
-            .await?;
-        match body {
-            Value::Array(rows) => Ok(rows),
-            _ => Err(SchwabError::Decode("orders is not a list".into())),
+        let mut windows = vec![(from.max(floor), now)];
+        let (mut rows, mut seen) = (Vec::new(), HashSet::new());
+        while let Some((start, end)) = windows.pop() {
+            let body = self
+                .get(
+                    "/orders",
+                    &[
+                        ("fromEnteredTime", stamp(start)),
+                        ("toEnteredTime", stamp(end)),
+                        ("maxResults", ORDERS_PAGE.to_string()),
+                    ],
+                )
+                .await?;
+            let Value::Array(page) = body else {
+                return Err(SchwabError::Decode("orders is not a list".into()));
+            };
+            if page.len() >= ORDERS_PAGE {
+                let half = i64::midpoint(start.as_millisecond(), end.as_millisecond());
+                let half = jiff::Timestamp::from_millisecond(half)
+                    .ok()
+                    .filter(|half| start < *half && *half < end)
+                    .ok_or_else(|| {
+                        SchwabError::Decode(format!("{ORDERS_PAGE} orders entered at {start}"))
+                    })?;
+                windows.extend([(start, half), (half, end)]);
+                continue;
+            }
+            rows.extend((page.into_iter()).filter(|row| seen.insert(row["orderId"].to_string())));
         }
+        Ok(rows)
     }
 
     /// One order by its id.
@@ -329,15 +350,37 @@ pub fn margin(body: &Value) -> Option<Margin> {
         .then_some(margin)
 }
 
+/// The `currentBalances` fields that state what an account's holdings are
+/// worth.
+const HELD_VALUES: [&str; 4] = [
+    "longMarketValue",
+    "shortMarketValue",
+    "longOptionMarketValue",
+    "shortOptionMarketValue",
+];
+
 /// Every position, signed long minus short, marked per unit as its basis is:
 /// an option's market value is per contract, so its mark divides by the
-/// stated `optionMultiplier`, else 100. A body that lists none is flat.
+/// stated `optionMultiplier`, else 100. A body with no `positions` is flat
+/// only where its balances state every one of [`HELD_VALUES`] as zero.
 ///
 /// # Errors
-/// `Decode` for a position the answer does not spell.
+/// `Decode` for a body that says neither what is held nor that nothing is,
+/// and for a position the answer does not spell, a quantity included.
 pub fn positions(body: &Value) -> Result<Vec<InstrumentPosition>, SchwabError> {
-    let Some(rows) = body["securitiesAccount"]["positions"].as_array() else {
-        return Ok(Vec::new());
+    let account = &body["securitiesAccount"];
+    let Some(rows) = account["positions"].as_array() else {
+        let holds_none = account["positions"].is_null()
+            && HELD_VALUES.iter().all(|field| {
+                decimal(&account["currentBalances"][*field]).is_some_and(|value| value.is_zero())
+            });
+        return if holds_none {
+            Ok(Vec::new())
+        } else {
+            Err(SchwabError::Decode(
+                "the account lists no positions and its balances do not say it holds none".into(),
+            ))
+        };
     };
     rows.iter()
         .map(|row| {
@@ -345,8 +388,11 @@ pub fn positions(body: &Value) -> Result<Vec<InstrumentPosition>, SchwabError> {
             let symbol = instrument["symbol"]
                 .as_str()
                 .ok_or_else(|| SchwabError::Decode("a position has no symbol".into()))?;
-            let long = decimal(&row["longQuantity"]).unwrap_or_default();
-            let short = decimal(&row["shortQuantity"]).unwrap_or_default();
+            let quantity = |field: &str| {
+                decimal(&row[field])
+                    .ok_or_else(|| SchwabError::Decode(format!("a position has no {field}")))
+            };
+            let (long, short) = (quantity("longQuantity")?, quantity("shortQuantity")?);
             let multiplier = if instrument["assetType"] == "OPTION" {
                 decimal(&instrument["optionMultiplier"]).unwrap_or(Decimal::ONE_HUNDRED)
             } else {
@@ -400,8 +446,12 @@ fn tif(duration: &str) -> Option<Tif> {
 /// a respelling fails its test.
 pub const TERMINAL_PARTIAL_STATE: &str = "terminal_partial";
 
+/// Schwab's status for an order a replacement has ended.
+const REPLACED: &str = "REPLACED";
+
 /// One listed order in the neutral shape: the status lowercased (the
-/// tracker's words: `filled`, `canceled`, `rejected`, `expired`), a canceled
+/// tracker's words: `filled`, `canceled`, `rejected`, `expired`), a
+/// `REPLACED` one `canceled` (the work goes on under another id), a canceled
 /// or expired one that filled part of `quantity` by its own word over its
 /// executions (by [`TERMINAL_PARTIAL_STATE`] where it lists none) and one
 /// claiming all of it unread, each leg's fills off its executions, and what
@@ -455,7 +505,10 @@ pub fn snapshot(order: &Value) -> Option<OrderSnapshot> {
             ))
         })
         .collect();
-    let status = order["status"].as_str()?.to_ascii_lowercase();
+    let status = match order["status"].as_str()? {
+        REPLACED => "canceled".to_string(),
+        status => status.to_ascii_lowercase(),
+    };
     // `Order.filledQuantity`; a leg states none (github.com/major/schwab-rs
     // docs/trader_api.openapi.json, fetched 2026-12-01). It counts the order's
     // units, so it is a leg's own cumulative only on a one-leg order.
@@ -530,6 +583,26 @@ pub fn snapshot(order: &Value) -> Option<OrderSnapshot> {
 /// Why Taji does not move a group's member or a spread: the listing says what
 /// the PUT would re-create, and nothing measured says the links survive.
 const GROUP_UNPROVEN: &str = "schwab: a replace of a group member or a spread is unproven: nothing documents whether a group keeps its links or which order id a replacement gets";
+
+/// Whether `order` is a group or a spread, which [`GROUP_UNPROVEN`] keeps in place.
+fn grouped(order: &Value) -> bool {
+    let over = |field: &str, most| {
+        order[field]
+            .as_array()
+            .is_some_and(|rows| rows.len() > most)
+    };
+    over("childOrderStrategies", 0) || over("orderLegCollection", 1)
+}
+
+/// The ids of `order`'s members still working, its own included.
+fn still_working(order: &Value) -> Vec<String> {
+    let mut members = Vec::new();
+    collect(order, "head", None, &mut members);
+    (members.iter())
+        .filter(|(_, member, _)| member["cancelable"] == true)
+        .filter_map(|(_, member, _)| Some(member["orderId"].as_number()?.to_string()))
+        .collect()
+}
 
 /// Why Taji does not move `id`: the venue marks it `editable: false`.
 fn not_editable(id: &str) -> String {
@@ -699,8 +772,8 @@ fn collect<'a>(
     }
 }
 
-/// The fields of a listed order a `PUT` takes back as read, its children's too.
-const REQUEST_FIELDS: [&str; 22] = [
+/// The fields of a listed order a `PUT` takes back as read.
+const REQUEST_FIELDS: [&str; 21] = [
     "session",
     "duration",
     "cancelTime",
@@ -722,7 +795,6 @@ const REQUEST_FIELDS: [&str; 22] = [
     "taxLotMethod",
     "orderStrategyType",
     "orderLegCollection",
-    "childOrderStrategies",
 ];
 
 /// A listed order as the body that replaces it: the request's own fields, the
@@ -761,14 +833,6 @@ fn request_of(order: &Value) -> Result<Value, BrokerageError> {
                     })
                     .collect(),
             ),
-            "childOrderStrategies" => Value::Array(
-                value
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(request_of)
-                    .collect::<Result<_, _>>()?,
-            ),
             _ => value.clone(),
         };
         body.insert(field.to_string(), value);
@@ -790,14 +854,9 @@ fn request_of(order: &Value) -> Result<Value, BrokerageError> {
     Ok(Value::Object(body))
 }
 
-/// Whether any member of `order` has filled part of its quantity.
+/// Whether `order` has filled part of its quantity.
 fn filled_in_part(order: &Value) -> bool {
     decimal(&order["filledQuantity"]).is_some_and(|filled| filled > Decimal::ZERO)
-        || order["childOrderStrategies"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(filled_in_part)
 }
 
 /// A price or quantity, sent as a string or listed as a number.
@@ -1088,6 +1147,8 @@ pub struct SchwabBroker {
     /// Every order id a write here was answered or adopted: a read-back
     /// never adopts one again.
     acked: Mutex<HashSet<String>>,
+    /// Every order id a `PUT` here was sent for and not refused ([`Self::read`]).
+    replaced: Mutex<HashSet<String>>,
     /// Held across a place's or a replace's read before, write and
     /// read-back: a read-back never adopts what a concurrent twin placed.
     writing: tokio::sync::Mutex<()>,
@@ -1101,6 +1162,7 @@ impl SchwabBroker {
         Self {
             account,
             acked: Mutex::default(),
+            replaced: Mutex::default(),
             writing: tokio::sync::Mutex::new(()),
             call_budget: CALL_BUDGET,
         }
@@ -1128,9 +1190,26 @@ impl SchwabBroker {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn replaced(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.replaced
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// [`view`], but an order this broker's own `PUT` replaced stays `replaced`,
+    /// which no pass takes as an end: one that lists it before the replace is
+    /// booked would close an intent whose replacement works.
+    fn read(&self, order: &Value) -> Option<OrderSnapshot> {
+        let mut snap = view(order)?;
+        if order["status"] == REPLACED && self.replaced().contains(&snap.order_id) {
+            snap.state = REPLACED.to_ascii_lowercase();
+        }
+        Some(snap)
+    }
+
     async fn status(&self, order_id: &str) -> Result<OrderSnapshot, BrokerageError> {
         let order = self.account.order(order_id).await?;
-        view(&order)
+        self.read(&order)
             .ok_or_else(|| BrokerageError::Provider(format!("schwab: order {order_id} unread")))
     }
 
@@ -1212,9 +1291,9 @@ impl SchwabBroker {
     }
 
     /// `PUT /orders/{id}`: Schwab cancels the order and creates its
-    /// replacement from the body. An order the venue marks not editable is
-    /// `NotInPlace`, and so is one filled in part, since the replacement could
-    /// send its whole quantity again. An answer
+    /// replacement from the body. A group, a spread or an order the venue marks
+    /// not editable is `NotInPlace`, and so is one filled in part, since the
+    /// replacement could send its whole quantity again. An answer
     /// that does not name the replacement ([`unconfirmed`]) adopts the one
     /// the old order's `replacingOrderCollection` names, else reads the
     /// orders back as a place does.
@@ -1228,6 +1307,9 @@ impl SchwabBroker {
         }
         let _writing = self.writing.lock().await;
         let order = self.account.order(order_id).await?;
+        if grouped(&order) {
+            return Err(BrokerageError::NotInPlace(GROUP_UNPROVEN.into()));
+        }
         if let Some(why) = locked(&order) {
             return Err(BrokerageError::NotInPlace(why));
         }
@@ -1241,10 +1323,13 @@ impl SchwabBroker {
         let body = repriced(request_of(&order)?, req)?;
         let from = readback_from();
         let before = self.account.orders(from).await;
+        self.replaced().insert(order_id.to_string());
         let new_order_id = match self.account.replace(order_id, &body).await {
             Ok(id) => id,
             Err(e) => {
-                let cause = unconfirmed(e)?;
+                let cause = unconfirmed(e).inspect_err(|_| {
+                    self.replaced().remove(order_id);
+                })?;
                 tokio::time::sleep(READBACK_PAUSE).await;
                 let id = self
                     .replacement(order_id, &body, from, before, cause)
@@ -1262,6 +1347,31 @@ impl SchwabBroker {
             new_ref: None,
             state: "accepted".into(),
         })
+    }
+
+    /// `DELETE` on the order, or on each exit still working of a group whose
+    /// entry filled: nothing documents a filled entry's `DELETE` reaching them.
+    /// One may take its sibling down with it, so a refused `DELETE` is an error
+    /// only while the group, read again, still has a member working.
+    async fn cancel(&self, order_id: &str) -> Result<(), BrokerageError> {
+        let exits = match self.account.order(order_id).await {
+            Ok(order) if order["status"] == "FILLED" => still_working(&order),
+            _ => Vec::new(),
+        };
+        if exits.is_empty() {
+            return Ok(self.account.cancel(order_id).await?);
+        }
+        let mut answers = Vec::with_capacity(exits.len());
+        for id in &exits {
+            answers.push(self.account.cancel(id).await.map_err(Into::into));
+        }
+        let Err(e) = fan_out::cancelled(answers) else {
+            return Ok(());
+        };
+        match self.account.order(order_id).await {
+            Ok(order) if still_working(&order).is_empty() => Ok(()),
+            _ => Err(e),
+        }
     }
 
     /// The replacement of `order_id` after a PUT answered `cause`: the one
@@ -1330,7 +1440,7 @@ impl ExecutionOps for SchwabBroker {
             let rows = self.account.orders(since).await?;
             rows.iter()
                 .map(|row| {
-                    view(row)
+                    self.read(row)
                         .ok_or_else(|| BrokerageError::Provider("schwab: an order unread".into()))
                 })
                 .collect()
@@ -1345,10 +1455,8 @@ impl ExecutionOps for SchwabBroker {
     fn cancel_order(&self, _token: &str, order_id: &str) -> Boxed<'_, ()> {
         let order_id = order_id.to_string();
         Box::pin(async move {
-            self.within_call("cancel_order", async {
-                Ok(self.account.cancel(&order_id).await?)
-            })
-            .await
+            self.within_call("cancel_order", self.cancel(&order_id))
+                .await
         })
     }
 
@@ -1567,6 +1675,74 @@ mod tests {
             .await;
         let broker = SchwabBroker::new(account(&server).await);
         assert!(broker.positions("", "").await.is_err());
+    }
+
+    /// What the account read answered `body` holds.
+    async fn held(body: Value) -> Result<Vec<InstrumentPosition>, BrokerageError> {
+        let server = MockServer::start().await;
+        listing(&server, "HASH-A", 1).await;
+        Mock::given(method("GET"))
+            .and(path("/trader/v1/accounts/HASH-A"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+        SchwabBroker::new(account(&server).await)
+            .positions("", "")
+            .await
+    }
+
+    /// An answer with no positions list is flat only where its own balances
+    /// state every held value, and each is zero; any other is an error.
+    #[tokio::test]
+    async fn no_positions_list_is_flat_only_where_the_balances_hold_nothing() {
+        let lists_none = |balances: Value| json!({"securitiesAccount": {"type": "CASH", "currentBalances": balances}});
+        let nothing = json!({"longMarketValue": 0.0, "shortMarketValue": 0.0,
+            "longOptionMarketValue": 0.0, "shortOptionMarketValue": 0.0, "cashBalance": 12.34});
+        assert_eq!(held(lists_none(nothing.clone())).await.unwrap(), []);
+        let mut empty = lists_none(json!({}));
+        empty["securitiesAccount"]["positions"] = json!([]);
+        assert_eq!(held(empty).await.unwrap(), []);
+
+        let mut unread = vec![
+            json!({}),
+            lists_none(json!({})),
+            lists_none(json!({"liquidationValue": 12.34, "cashAvailableForTrading": 12.34})),
+        ];
+        for field in [
+            "longMarketValue",
+            "shortMarketValue",
+            "longOptionMarketValue",
+            "shortOptionMarketValue",
+        ] {
+            let mut holding = nothing.clone();
+            holding[field] = json!(-640.0);
+            unread.push(lists_none(holding));
+            let mut unstated = nothing.clone();
+            unstated.as_object_mut().unwrap().remove(field);
+            unread.push(lists_none(unstated));
+        }
+        let mut not_a_list = lists_none(nothing);
+        not_a_list["securitiesAccount"]["positions"] = json!({});
+        unread.push(not_a_list);
+        for body in unread {
+            let read = held(body.clone()).await;
+            assert!(read.is_err(), "{body}: {read:?}");
+        }
+    }
+
+    /// A position whose long or short quantity is missing is an error, never
+    /// a zero on that side.
+    #[tokio::test]
+    async fn a_position_missing_a_quantity_is_an_error() {
+        for field in ["longQuantity", "shortQuantity"] {
+            let mut body = margin_account();
+            body["securitiesAccount"]["positions"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+            let read = held(body).await;
+            assert!(read.is_err(), "no {field}: {read:?}");
+        }
     }
 
     #[tokio::test]
@@ -2267,6 +2443,11 @@ mod tests {
     async fn a_cancel_the_venue_never_answers_ends_at_the_call_budget() {
         let server = MockServer::start().await;
         listing(&server, "HASH-A", 1).await;
+        Mock::given(method("GET"))
+            .and(path("/trader/v1/accounts/HASH-A/orders/1003"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(working(1003, 120.0)))
+            .mount(&server)
+            .await;
         Mock::given(method("DELETE"))
             .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60)))
             .mount(&server)
@@ -2671,6 +2852,69 @@ mod tests {
         );
     }
 
+    /// Order 1001 as Schwab lists it once replaced, `filled` of its 10 done.
+    fn retired(filled: i64) -> Value {
+        let mut order = working(1001, 120.0);
+        order["status"] = json!("REPLACED");
+        order["cancelable"] = json!(false);
+        order["quantity"] = json!(10.0);
+        order["filledQuantity"] = json!(filled);
+        order
+    }
+
+    /// An order replaced outside Taji is over: it reads `canceled`, over a
+    /// part filled with no execution listed its partial word.
+    #[tokio::test]
+    async fn an_order_replaced_elsewhere_reads_canceled() {
+        for (filled, state) in [(0, "canceled"), (4, TERMINAL_PARTIAL_STATE)] {
+            let server = MockServer::start().await;
+            listing(&server, "HASH-A", 1).await;
+            listed(&server, vec![json!([retired(filled)])]).await;
+            let broker = SchwabBroker::new(account(&server).await);
+            let orders = broker.orders_since("", "", readback_from()).await.unwrap();
+            assert_eq!(orders[0].state, state, "{filled} filled");
+        }
+    }
+
+    /// An order this broker's own `PUT` replaced stays unfinished to a pass
+    /// that lists it before the replace is booked, answered or not: a
+    /// `canceled` there would close an intent whose replacement works. One
+    /// whose `PUT` was refused was not replaced here.
+    #[tokio::test]
+    async fn an_order_replaced_here_reads_replaced() {
+        for (answer, state) in [
+            (
+                ResponseTemplate::new(201)
+                    .insert_header("Location", "/trader/v1/accounts/HASH-A/orders/2002"),
+                "replaced",
+            ),
+            (ResponseTemplate::new(503), "replaced"),
+            (ResponseTemplate::new(400), "canceled"),
+        ] {
+            let server = MockServer::start().await;
+            listing(&server, "HASH-A", 1).await;
+            listed(&server, vec![json!([]), json!([retired(0)])]).await;
+            read_twice(&server, working(1001, 120.0), retired(0)).await;
+            Mock::given(method("PUT"))
+                .and(path("/trader/v1/accounts/HASH-A/orders/1001"))
+                .respond_with(answer)
+                .expect(1)
+                .mount(&server)
+                .await;
+            let req = taji_plugin::vendor::brokerage::ReplaceRequest::new(
+                None,
+                Some(Decimal::new(121, 0)),
+                None,
+            )
+            .unwrap();
+            let broker = SchwabBroker::new(account(&server).await);
+            let _ = broker.replace_order("", "1001", &req).await;
+            let orders = broker.orders_since("", "", readback_from()).await.unwrap();
+            assert_eq!(orders[0].state, state);
+            assert_eq!(broker.order_status("", "1001").await.unwrap().state, state);
+        }
+    }
+
     /// A replace answered 503 whose old order names no replacement reads the
     /// orders back: the one new order at the new terms is adopted, a 120
     /// neighbour is not; with none listed the answer is `AckedUnconfirmed`.
@@ -2737,6 +2981,182 @@ mod tests {
             matches!(&err, BrokerageError::NotInPlace(why) if why.contains("filled in part")),
             "{err:?}"
         );
+    }
+
+    /// What a reprice of `order` (id 1001) to `to` answers, and whether it PUT anything.
+    async fn reprice_of(order: Value, to: Decimal) -> (BrokerageError, usize) {
+        let server = MockServer::start().await;
+        listing(&server, "HASH-A", 1).await;
+        listed(&server, vec![json!([])]).await;
+        let orders = "/trader/v1/accounts/HASH-A/orders";
+        Mock::given(method("GET"))
+            .and(path(format!("{orders}/1001")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(order))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .respond_with(
+                ResponseTemplate::new(201)
+                    .insert_header("Location", format!("{orders}/1002").as_str()),
+            )
+            .mount(&server)
+            .await;
+        let req =
+            taji_plugin::vendor::brokerage::ReplaceRequest::new(None, Some(to), None).unwrap();
+        let err = SchwabBroker::new(account(&server).await)
+            .replace_order("", "1001", &req)
+            .await
+            .expect_err("not replaced");
+        let puts = (server.received_requests().await.unwrap().iter())
+            .filter(|r| r.method.as_str() == "PUT")
+            .count();
+        (err, puts)
+    }
+
+    /// A credit spread is not replaced: `replace_request` signs a 1.15 credit -1.15, which is
+    /// no `NET_CREDIT` price.
+    #[tokio::test]
+    async fn a_credit_spreads_reprice_is_not_in_place() {
+        let mut spread = working(1001, 1.20);
+        spread["orderType"] = json!("NET_CREDIT");
+        spread["complexOrderStrategyType"] = json!("VERTICAL");
+        let leg = |symbol: &str, instruction: &str, id: i64| {
+            json!({"orderLegType": "OPTION", "legId": id, "instruction": instruction,
+                "positionEffect": "OPENING", "quantity": 1.0,
+                "instrument": {"assetType": "OPTION", "symbol": symbol}})
+        };
+        spread["orderLegCollection"] = json!([
+            leg("SPY   270115P00500000", "SELL_TO_OPEN", 1),
+            leg("SPY   270115P00495000", "BUY_TO_OPEN", 2),
+        ]);
+        let (err, puts) = reprice_of(spread, Decimal::new(-115, 2)).await;
+        assert_eq!(
+            err.to_string(),
+            BrokerageError::NotInPlace(GROUP_UNPROVEN.into()).to_string()
+        );
+        assert_eq!(puts, 0);
+    }
+
+    /// A bracket's entry is not replaced: the PUT would re-create its exits too.
+    #[tokio::test]
+    async fn a_brackets_entry_reprice_is_not_in_place() {
+        let mut entry = working(1001, 14.97);
+        entry["orderStrategyType"] = json!("TRIGGER");
+        entry["childOrderStrategies"] = json!([working(1003, 20.0)]);
+        let (err, puts) = reprice_of(entry, Decimal::new(1490, 2)).await;
+        assert_eq!(
+            err.to_string(),
+            BrokerageError::NotInPlace(GROUP_UNPROVEN.into()).to_string()
+        );
+        assert_eq!(puts, 0);
+    }
+
+    /// A PUT answered 429 proves nothing, as a POST's does: the orders are read back.
+    #[tokio::test]
+    async fn a_429_on_a_replace_is_read_back() {
+        let server = MockServer::start().await;
+        listing(&server, "HASH-A", 1).await;
+        listed(&server, vec![json!([working(1001, 120.0)])]).await;
+        let mut replaced = working(1001, 120.0);
+        replaced["status"] = json!("REPLACED");
+        replaced["cancelable"] = json!(false);
+        replaced["replacingOrderCollection"] = json!([working(2002, 121.0)]);
+        read_twice(&server, working(1001, 120.0), replaced).await;
+        assert_eq!(
+            reprice(&server, ResponseTemplate::new(429)).await.unwrap(),
+            "2002"
+        );
+    }
+
+    /// A bracket whose entry filled, its exits as `take` and `stop` stand.
+    fn filled_bracket(take: &str, stop: &str) -> Value {
+        let exit = |id: u64, price: f64, status: &str| {
+            let mut order = working(id, price);
+            order["status"] = json!(status);
+            order["cancelable"] = json!(status == "WORKING");
+            order["orderLegCollection"][0]["instruction"] = json!("SELL");
+            order
+        };
+        let mut stop = exit(1004, 11.0, stop);
+        stop["orderType"] = json!("STOP");
+        stop["stopPrice"] = stop["price"].take();
+        let mut entry = working(1001, 14.97);
+        entry["status"] = json!("FILLED");
+        entry["cancelable"] = json!(false);
+        entry["filledQuantity"] = json!(1.0);
+        entry["orderStrategyType"] = json!("TRIGGER");
+        entry["childOrderStrategies"] = json!([{
+            "orderStrategyType": "OCO", "orderId": 1002,
+            "childOrderStrategies": [exit(1003, 20.0, take), stop],
+        }]);
+        entry
+    }
+
+    /// What a cancel of [`filled_bracket`] 1001 answers and the ids it DELETEs, 1004's
+    /// answered `second` and the bracket read `after` them.
+    async fn cancel_filled(second: u16, after: Value) -> (Result<(), BrokerageError>, Vec<String>) {
+        let server = MockServer::start().await;
+        listing(&server, "HASH-A", 1).await;
+        read_twice(&server, filled_bracket("WORKING", "WORKING"), after).await;
+        for (id, status) in [(1003, 200), (1004, second)] {
+            Mock::given(method("DELETE"))
+                .and(path(format!("/trader/v1/accounts/HASH-A/orders/{id}")))
+                .respond_with(ResponseTemplate::new(status))
+                .mount(&server)
+                .await;
+        }
+        let answer = SchwabBroker::new(account(&server).await)
+            .cancel_order("", "1001")
+            .await;
+        let deleted = (server.received_requests().await.unwrap().iter())
+            .filter(|r| r.method.as_str() == "DELETE")
+            .filter_map(|r| r.url.path().rsplit('/').next().map(str::to_string))
+            .collect();
+        (answer, deleted)
+    }
+
+    /// A filled bracket has only its exits left to cancel, each by its own id.
+    #[tokio::test]
+    async fn a_cancel_of_a_filled_bracket_cancels_its_working_exits() {
+        let (answer, deleted) = cancel_filled(200, filled_bracket("CANCELED", "CANCELED")).await;
+        answer.expect("both exits are down");
+        assert_eq!(deleted, ["1003", "1004"]);
+    }
+
+    /// The first exit's cancel may take its sibling down before the second's DELETE, which is
+    /// then refused: the bracket read again says which.
+    #[tokio::test]
+    async fn a_refused_exit_cancel_is_done_only_when_the_exit_is_down() {
+        let (answer, _) = cancel_filled(400, filled_bracket("CANCELED", "CANCELED")).await;
+        answer.expect("the sibling went down with the first");
+        let (answer, _) = cancel_filled(400, filled_bracket("CANCELED", "WORKING")).await;
+        assert!(answer.is_err(), "the stop still works");
+    }
+
+    /// Schwab cuts a listing at `maxResults` without a word: a full page is asked again in
+    /// halves, and an order both halves list is one.
+    #[tokio::test]
+    async fn a_full_orders_listing_is_read_in_halves() {
+        let server = MockServer::start().await;
+        listing(&server, "HASH-A", 1).await;
+        let orders = "/trader/v1/accounts/HASH-A/orders";
+        let page = |ids: std::ops::Range<u64>| {
+            ResponseTemplate::new(200)
+                .set_body_json(ids.map(|id| json!({"orderId": id})).collect::<Vec<_>>())
+        };
+        for ids in [0..ORDERS_PAGE as u64, 2000..3500, 0..2001] {
+            Mock::given(method("GET"))
+                .and(path(orders))
+                .respond_with(page(ids))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+        }
+        let from = taji_plugin::clock::now() - jiff::SignedDuration::from_hours(48);
+        let rows = account(&server).await.orders(from).await.unwrap();
+        let mut ids: Vec<u64> = rows.iter().filter_map(|o| o["orderId"].as_u64()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, (0..3500).collect::<Vec<_>>());
     }
 
     /// A replace PUTs every field the order was placed with, as Schwab reads

@@ -1710,6 +1710,9 @@ pub(crate) enum Refuses {
     NotInPlaceAndPairAt(rust_decimal::Decimal),
     /// Nothing refused; the venue's order words lack `oco` in every class.
     NoOco,
+    /// The venue declares an option market order, which the sim under it still
+    /// refuses.
+    OptionMarket,
     /// The PATCH lost on the network: the venue's outcome is unknown
     /// (`Unresolved`).
     LostReplace,
@@ -1945,6 +1948,8 @@ pub(crate) struct Gate {
     pub(crate) cancels_land: std::sync::atomic::AtomicBool,
     /// Set, the next place is answered this error, the venue taking it when `true`.
     pub(crate) next_place: std::sync::Mutex<Option<(bool, taji_brokerage::error::BrokerageError)>>,
+    /// Set, a place panics, which ends the account's order task.
+    pub(crate) dies: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(test)]
@@ -1979,6 +1984,7 @@ impl Refusing {
             pending_cancels: std::sync::Mutex::default(),
             cancels_land: std::sync::atomic::AtomicBool::default(),
             next_place: std::sync::Mutex::default(),
+            dies: std::sync::atomic::AtomicBool::default(),
         });
         (gate.clone(), Arc::new(Self(sim, refuses, Some(gate))))
     }
@@ -2027,6 +2033,9 @@ impl ExecutionOps for Refusing {
                     .kinds
                     .retain(|kind| *kind != taji_brokerage::intent::OrderWord::Oco);
             }
+        }
+        if self.1 == Refuses::OptionMarket {
+            (matrix.option.orders.kinds).push(taji_brokerage::intent::OrderWord::Market);
         }
         matrix
     }
@@ -2089,6 +2098,10 @@ impl ExecutionOps for Refusing {
     > {
         if let Some(gate) = &self.2 {
             gate.sent.lock().unwrap().push(intent.kind.clone());
+            assert!(
+                !gate.dies.load(std::sync::atomic::Ordering::SeqCst),
+                "the venue call dies"
+            );
             if let Some((taken, err)) = gate.next_place.lock().unwrap().take() {
                 let placed = taken.then(|| self.0.place_order(token, intent));
                 return Box::pin(async move {

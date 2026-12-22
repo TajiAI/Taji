@@ -1333,7 +1333,7 @@ mod tests {
         const NAME: &'static str = "Every feed";
         const PANE: Pane = Pane::Price;
         fn new(d: &mut Declare) -> Self {
-            d.time("from", Some(1_700_000_000_000));
+            d.time("from", Some(1_700_000_000));
             d.price("level", Some(101.5));
             d.price("pick", None);
             d.confirm();

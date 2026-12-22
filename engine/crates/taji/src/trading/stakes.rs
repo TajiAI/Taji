@@ -152,7 +152,7 @@ pub fn verb_of(target: &str, body: &Value) -> &'static str {
 
 /// The price an order's size is figured at: its limit, a stop order's stop;
 /// `None` for one the venue prices.
-fn sized_at(exec: &Exec) -> Option<Decimal> {
+pub(super) fn sized_at(exec: &Exec) -> Option<Decimal> {
     match *exec {
         Exec::Limit(p) | Exec::Loo(p) | Exec::Loc(p) | Exec::Auction(p) => Some(p),
         Exec::StopLimit { limit, .. } | Exec::Lit { limit, .. } => Some(limit),
@@ -433,6 +433,10 @@ pub fn of_act(target: &str, body: &Value, side: Option<StakeSide>, words: &str) 
             ));
         }
     };
+    let bare = |word: &str| {
+        let word = taji_trading::unescape(word);
+        word.rsplit(':').next().unwrap_or_default().to_string()
+    };
     let mut details = Vec::new();
     let mut standing = false;
     let lead = match parts[..] {
@@ -444,16 +448,14 @@ pub fn of_act(target: &str, body: &Value, side: Option<StakeSide>, words: &str) 
             Some(p) => format!("Move an order on this account to {}", p.normalize()),
             None => "Move an order on this account".into(),
         },
-        ["trading", _, "positions", held, "close"] => format!(
-            "Close all {} at market",
-            held.rsplit(':').next().unwrap_or(held)
-        ),
-        ["trading", _, "positions", held, "reverse"] => format!(
-            "Reverse {} at market",
-            held.rsplit(':').next().unwrap_or(held)
-        ),
+        ["trading", _, "positions", held, "close"] => {
+            format!("Close all {} at market", bare(held))
+        }
+        ["trading", _, "positions", held, "reverse"] => {
+            format!("Reverse {} at market", bare(held))
+        }
         ["trading", _, "positions", held, "exercise"] => {
-            let held = held.rsplit(':').next().unwrap_or(held);
+            let held = bare(held);
             if body["action"] == "do_not_exercise" {
                 format!("Let {held} expire unexercised")
             } else {

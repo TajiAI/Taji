@@ -245,7 +245,7 @@ fn add_annotation_raw_json_flows_through_gate_dispatch_and_applies() {
         ObjectOwner::Agent,
         "engine-stamped Agent (§2.3)"
     );
-    assert_eq!(ann.source.desk_id, tid, "the authenticated desk (N12)");
+    assert_eq!(ann.source.desk_id, tid, "the authenticated desk");
     assert_eq!(ann.source.desk_id, tid, "stamped with the routed desk");
     assert_eq!(
         ann.source.turn_id,

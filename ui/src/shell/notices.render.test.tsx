@@ -39,6 +39,9 @@ let baselineDown = false;
 let baselineRows: unknown[] = [];
 let remote: unknown = null;
 let plugins: unknown = null;
+let exits: unknown = null;
+/** Each bound account's `halt_reason`, by id. */
+let halts: Record<string, string | null> = {};
 let posts: string[] = [];
 let root: ReturnType<typeof createRoot> | null = null;
 beforeEach(() => {
@@ -46,6 +49,8 @@ beforeEach(() => {
   baselineDown = false;
   baselineRows = [];
   plugins = null;
+  exits = null;
+  halts = {};
   queryClient.clear();
   document.body.innerHTML = "";
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -55,6 +60,10 @@ beforeEach(() => {
     if (path.startsWith("/read/events?after=")) return Response.json({ seq: 1 + rows.length, rows });
     if (path === "/read/remote") return Response.json(remote);
     if (path === "/read/plugins") return Response.json(plugins);
+    if (path === "/read/trading/exits") return Response.json(exits);
+    if (path === "/read/link") return Response.json({ accounts: Object.keys(halts).map((id) => ({ id, alias: id, brokerage: "schwab", bound: true })) });
+    const account = /^\/read\/trading\/([^/]+)\/account$/.exec(path)?.[1];
+    if (account) return Response.json({ halt: halts[account] !== null, halt_reason: halts[account] });
     if (path.startsWith("/read/")) return Response.json(null);
     posts.push(path);
     return Response.json({ node: "desk/d1/chart", act: "add annotation" });
@@ -91,6 +100,14 @@ test("an agent's act toasts its mark, its name and the act, and Undo posts the d
   await act(async () => undoOf(toast!)!.click());
   await until(() => posts.length > 0);
   expect(posts).toEqual(["/verb/desk/d1/chart/undo"]);
+});
+
+test("a file boot could not read is said as not resumed, no exit's failure", async () => {
+  exits = { rows: [], notices: ["the plan in plan.json was not resumed (expected value at line 1 column 1); kept as plan.json.unread-1"] };
+  const [toast, ...more] = await toasted([]);
+  expect(more).toHaveLength(0);
+  expect(toast!.textContent).toContain("Not resumed");
+  expect(toast!.textContent).not.toContain("Exit failed");
 });
 
 test("while the agent's working card is on screen, which says each act, its acts wait and toast, folded, once it goes", async () => {
@@ -176,6 +193,63 @@ test("a row read after a failed baseline read still toasts: the baseline is the 
   const toasts = await toasted([{ ...rejected(2), at_utc: 1 }, rejected(3)]);
   expect(toasts).toHaveLength(1);
   expect(toasts[0]!.querySelector(".nt-words")!.textContent).toBe("Insufficient buying power");
+});
+
+test("an order's rejection said without its reason, then with it, is one notice that says the reason", async () => {
+  const bare = { ...rejected(2), order: "o1", words: null };
+  const toasts = await toasted([bare, { ...rejected(3), order: "o1" }, { ...rejected(4), order: "o2" }]);
+  expect(toasts).toHaveLength(2);
+  expect(toasts.map((one) => one.querySelector(".nt-words")?.textContent)).toEqual(["Insufficient buying power", "Insufficient buying power"]);
+});
+
+test("trading halted is a notice of the reason, announced urgently", async () => {
+  const words = "the record of an order could not be written";
+  const [halt, ...more] = await toasted([{ ...rejected(2), kind: "trading_halted", title: "Trading halted", words, account: { id: "taji_sim", alias: "sim", brokerage: "sim" } }]);
+  expect(more).toHaveLength(0);
+  expect([".nt-head", ".nt-cap", ".nt-words"].map((part) => halt!.querySelector(part)!.textContent)).toEqual(["Trading halted", "sim", words]);
+  expect(halt!.getAttribute("role")).toBe("alertdialog");
+});
+
+test("a halt that stood before the page is one notice of its reason, whatever the accounts; one begun after is its event's alone", async () => {
+  halts = { a: "the disk is full", b: "the disk is full" };
+  const [halt, ...more] = await toasted([]);
+  expect(more).toHaveLength(0);
+  expect([".nt-head", ".nt-words"].map((part) => halt!.querySelector(part)!.textContent)).toEqual(["Trading halted", "the disk is full"]);
+
+  await act(async () => root!.unmount());
+  queryClient.clear();
+  rows = baselineRows = [];
+  halts = { a: null };
+  expect(await toasted([])).toHaveLength(0);
+  halts = { a: "the disk is full" };
+  await act(async () => heard("changed", { type: "changed", paths: [{ path: "trading/a/account" }] }));
+  await settle();
+  expect(document.querySelectorAll(".toast")).toHaveLength(0);
+});
+
+test("a halt's notice, an event's or one that stood before the page, goes once trading is resumed", async () => {
+  const resumed = async () => {
+    halts = { a: null };
+    await act(async () => heard("changed", { type: "changed", paths: [{ path: "trading/a/account" }] }));
+    await quiet(() => String(document.querySelectorAll(".toast").length));
+    return document.querySelectorAll(".toast").length;
+  };
+  halts = { a: "the disk is full" };
+  expect(await toasted([])).toHaveLength(1);
+  expect(await resumed()).toBe(0);
+
+  await act(async () => root!.unmount());
+  queryClient.clear();
+  rows = baselineRows = [];
+  halts = { a: null };
+  await toasted([]);
+  halts = { a: "the disk is full" };
+  await act(async () => heard("changed", { type: "changed", paths: [{ path: "trading/a/account" }] }));
+  rows = [{ ...rejected(2), kind: "trading_halted", title: "Trading halted", words: "the disk is full" }];
+  await act(async () => heard("changed", { type: "changed", paths: [{ path: "events" }] }));
+  await settle();
+  expect(document.querySelectorAll(".toast")).toHaveLength(1);
+  expect(await resumed()).toBe(0);
 });
 
 test("a lagged frame rereads the events past the cursor", async () => {

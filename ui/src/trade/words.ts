@@ -84,7 +84,7 @@ export function factLines(greeks: Greeks | null): { leg: string[]; odds: (string
 export function previewLines(p: Preview): string[] {
   const lines: string[] = [];
   if (p.fill) lines.push(fillLine(p.fill));
-  if (p.net) lines.push(`net ${netText(p.net.mid)}${p.natural ? ` · natural ${netText(p.natural)}` : ""}`);
+  if (p.net) lines.push(`net ${netText(p.net.mid)}${p.natural ? ` · natural ${netText(p.natural)}` : ""}${p.feed === "delayed" ? " · delayed" : ""}`);
   if (p.payoff) {
     const loss = p.payoff.max_loss === null ? "max loss unbounded" : `max loss $${groupText(p.payoff.max_loss)}`;
     const even = p.payoff.breakevens.map(groupText).join(", ");

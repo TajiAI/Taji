@@ -440,6 +440,11 @@ jobs:
         with:
           name: Taji-linux-x64.deb
           path: ${{ runner.temp }}
+      # The runner's image already holds the sandbox's tools; a person's Debian does not.
+      - name: A clean Debian gets every tool the sandbox needs from the package alone
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/Taji-linux-x64.deb:/Taji.deb:ro" debian:13 bash -euc \
+            'apt-get update -q; apt-get install -yq --no-install-recommends /Taji.deb; for t in bwrap slirp4netns iptables ip; do PATH=$PATH:/usr/sbin:/sbin command -v "$t"; done'
       - run: sudo apt-get update && sudo apt-get install -y "$RUNNER_TEMP/Taji-linux-x64.deb" xvfb jq
       - name: Installed as a user's, nothing system-wide loosened
         run: |

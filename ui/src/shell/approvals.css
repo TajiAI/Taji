@@ -8,7 +8,7 @@
   max-height:calc(100vh - var(--frame-gap) * 4 - var(--frame-toolbar) - var(--pane-head))}
 @supports (anchor-name:--x){.apv:not(.cp-gates>.apv){max-height:calc(anchor-size(--chart-card height) - var(--frame-gap) * 2 - var(--pane-head))}}
 .apv>*{flex:none}
-.apv>.ask{flex:0 1 auto}
+.apv>.ask-card{flex:0 1 auto}
 .cp-gates>.apv{position:static;width:auto;max-height:none;translate:none;padding-top:0;anchor-name:none;pointer-events:auto;min-height:0}
 .apv-head{padding:0 var(--sp-4);font-size:var(--fs-dense);color:var(--ink-2);text-shadow:var(--halo)}
 @container win (max-width:532px){.apv>.apv-head{text-align:center}.cp-gates>.apv>.apv-head{text-align:start}}

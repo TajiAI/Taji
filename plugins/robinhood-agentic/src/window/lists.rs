@@ -261,7 +261,7 @@ impl Lists {
         (self.slots.iter_mut()).find(|k| k.id.as_deref() == Some(id))
     }
 
-    /// The tool's change for `items`, all of one kind (E17).
+    /// The tool's change for `items`, all of one kind.
     async fn change(
         &mut self,
         s: &McpSession,

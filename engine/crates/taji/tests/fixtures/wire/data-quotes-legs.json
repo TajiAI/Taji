@@ -33,7 +33,7 @@
     [
       "net_ts",
       "Timestamp(µs, \"UTC\")",
-      false
+      true
     ],
     [
       "instrument",

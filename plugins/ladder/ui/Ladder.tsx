@@ -12,13 +12,14 @@ import { type DockProps, invalidate, keep, markNote, onFrame, read, Refused, set
 import { cancelOrder, closePosition, PLACE_BUDGET_MS, reversePosition, SymbolSearch, stageBook, useBookAccount, trade, type Post, send } from "@taji/plugin/window";
 import { fmtPrice, precision, specOf, type Spec } from "@taji/kit/chart/instrument";
 import { textOf } from "@taji/kit/state/item";
+import { lastMove } from "@taji/kit/state/quote";
 import { decimalsOf } from "@taji/kit/trade/ticks";
 import OrderConfirm from "@taji/kit/trade/Confirm";
 import { refusalLine, said as sentence } from "@taji/kit/trade/refusal";
 import { quoteAt, quoteOff } from "@taji/kit/trade/rules";
 import { TIF_WORD } from "@taji/kit/trade/words";
 import { askedOver, confirmOf, domActs, postEach, type Asked, type Heard } from "./acts";
-import { bookFeed, domTick, edge, keptPer, ladder, perOf, qtyOf, rowOf, served, snap, zoomed, ZOOM } from "./rows";
+import { bookFeed, domTick, edge, keptPer, ladder, perOf, qtyOf, rowOf, served, sizeText, snap, zoomed, ZOOM } from "./rows";
 import { MarkChip } from "@taji/kit/book/mark";
 import { OrderTo } from "@taji/kit/book/AccountFace";
 import "./ladder.css";
@@ -37,6 +38,8 @@ const ROW = 24;
 const TOUCH_ROW = 52;
 /** How long a place's refusal is listened for: the kernel's cancel wait (8 s) and place wait (32 s), and slack. */
 const REFUSAL_MS = 45_000;
+/** A book with no new depth or trade row for this long says so, as long as the kernel's own `stale` (`hub/stream/held.rs` `STALE_NS`). */
+const QUIET_MS = 5_000;
 const STALE_TIP = "The book is stale";
 const STALE_UNSENT = "The book is stale; nothing sent";
 const KIND_WORD: Record<Kind, string> = { limit: "Limit", stop: "Stop", stoplimit: "Stop limit" };
@@ -94,9 +97,23 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [book.feed]);
+  const prints = useTicks("trades", streamed);
+  // The kernel judges a feed by when its provider last heard anything, so one whose rows stop reads live: the age of the
+  // last row here says so.
+  const [quiet, setQuiet] = useState<number | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a print is a row heard too
+  useEffect(() => {
+    setQuiet(null);
+    if (depth.rows.length === 0) return;
+    const heard = Date.now();
+    const timer = setInterval(() => {
+      const age = Date.now() - heard;
+      if (age >= QUIET_MS) setQuiet(Math.round(age / 1000));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [depth.rows, prints.rows]);
   /** The ticks a drawn row holds: the zoom the rows were served at. */
   const grid = keeping ? shown : per;
-  const prints = useTicks("trades", streamed);
   const quote = useQuote(item ?? "", streamed !== null);
   const day = useDayQuote(streamed);
   const zone = useDisplayTz();
@@ -105,7 +122,8 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
   const rule = useBookAccount(spec.class);
   const base = rule ? `trading/${rule.id}` : null;
   const working = useNode<unknown>(base && `${base}/orders?working=1`).data;
-  const mine = useMemo(() => orderList(working).map(orderOf).filter((o) => o.symbol === symbol && o.cancelable), [working, symbol]);
+  const on = useMemo(() => orderList(working).map(orderOf).filter((o) => o.symbol === symbol), [working, symbol]);
+  const mine = useMemo(() => on.filter((o) => o.cancelable), [on]);
   const [buys, sells] = useMemo(() => [mine.filter((o) => o.side === "Buy"), mine.filter((o) => o.side === "Sell")], [mine]);
   const [held] = usePositions(rule ? [rule.id] : []);
   const oneClick = useTradingSettings().one_click;
@@ -383,7 +401,8 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
     }),
   );
 
-  const asking = asked && confirmOf(asked.asked, position);
+  const asking = asked && confirmOf(asked.asked, position, on);
+  const moved = day ? lastMove(day) : null;
   const nothingHeld = position ? undefined : "Nothing held";
   return (
     <div className="dom" data-eid="ladder" data-touch={compact === "compact" || undefined}>
@@ -397,8 +416,8 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
             {last === null ? "—" : fmt(last)}
           </span>
           {late !== null && <DelayedChip eid="ladder.delayed" delay={late} short />}
-          <span className={`dm-change num ${hue(day?.change ?? null) ?? ""}`} data-eid="ladder.change">
-            {day?.change == null ? "—" : `${cents(day.change, true)} (${cents(day.change_pct, true)}%)`}
+          <span className={`dm-change num ${hue(moved?.change ?? null) ?? ""}`} data-eid="ladder.change">
+            {moved?.change == null ? "—" : `${cents(moved.change, true)} (${cents(moved.pct, true)}%)`}
           </span>
           {venue !== null && (
             <span className="dm-change" data-eid="ladder.venue" data-tip="The book sums one venue's orders">
@@ -461,7 +480,12 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
           Sell Mkt
         </button>
       </div>
-      {book.feed !== null && (
+      {quiet !== null && !frozen && (
+        <p className="dm-said" data-eid="ladder.quiet" data-feed="quiet">
+          No book update for {quiet} s
+        </p>
+      )}
+      {book.feed !== null && (quiet === null || frozen) && (
         <p className="dm-said" data-eid={frozen ? "ladder.stale" : "ladder.behind"} data-feed={book.feed}>
           {book.feed === "behind"
             ? "The feed is behind"
@@ -677,7 +701,7 @@ const Rung = memo(function Rung({
         onClick={(event) => hands.current.limitAt(side, px, event.metaKey)}
       >
         {n !== undefined && <i className="dm-bar" />}
-        {n !== undefined && <span className="dm-size">{size(n)}</span>}
+        {n !== undefined && <span className="dm-size">{sizeText(n)}</span>}
       </button>
     );
   };

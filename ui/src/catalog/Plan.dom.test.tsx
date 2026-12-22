@@ -116,11 +116,11 @@ test("Build desk posts the name and the playbook without dry, and a 200 hands th
 
 test("a refused build shows the kernel's sentence in the sheet and keeps it open", async () => {
   let done = 0;
-  built = { status: 400, body: { error: "bad_ask", reason: "a name is not empty" } };
+  built = { status: 400, body: { error: "bad_ask", reason: "type a name for the desk" } };
   await open(() => done++);
   await press(eid("plan.build")!);
   await until(() => eid("plan.said")!.textContent !== "");
-  expect(eid("plan.said")!.textContent).toBe("A name is not empty");
+  expect(eid("plan.said")!.textContent).toBe("Type a name for the desk");
   expect(done).toBe(0);
 });
 

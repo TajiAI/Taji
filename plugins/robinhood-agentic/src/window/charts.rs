@@ -1,5 +1,5 @@
 //! Taji's [`CHARTS`] chart widgets on its Legend layout, each a [`Chart`] with its own `Candle` series on the page's
-//! one socket (RH4 X7 (a)). Pure: [`Charts::want`] places each held bars symbol on the chart that carries it, else the
+//! one socket. Pure: [`Charts::want`] places each held bars symbol on the chart that carries it, else the
 //! first with a free slot, else the first that evicts a comparison, and gives a history read at another interval than
 //! 1m, an equity's daily implied volatility among them, a chart no live hold rides, kept while its needs last. A
 //! future's quotes, trades and book and a book's main ride chart 1 alone, the chart Level 2 is on. One steer a tick:
@@ -13,7 +13,7 @@ use taji_plugin::vendor::brokerage::data_request::Interval;
 use super::chart::{Chart, ChartHolds, Steer};
 use super::refusals::Cause;
 
-/// The chart widgets Taji's layout carries: chart 1 and two more for history and further mains (X7 (a) cost: ~17 MB
+/// The chart widgets Taji's layout carries: chart 1 and two more for history and further mains (cost: ~17 MB
 /// heap a chart, 120 frames a second at 3).
 pub(crate) const CHARTS: usize = 3;
 
@@ -616,8 +616,8 @@ mod tests {
         assert_eq!(stream.reading(), None);
     }
 
-    /// A layout listing one chart has the other two added through Add Widgets, each unlinked as it comes up linked
-    /// (X7 (a)), before the window is ready.
+    /// A layout listing one chart has the other two added through Add Widgets, each unlinked as it comes up linked,
+    /// before the window is ready.
     #[tokio::test(start_paused = true)]
     async fn the_missing_charts_are_added_and_unlinked_at_build() {
         use super::super::legend::tests::{Look, node, within};

@@ -31,7 +31,7 @@ const row = (id: string, account: string, state = "pending") => ({
   account,
   act: id,
   summary: `${id} on ${account}`,
-  preview: account === LIVE ? { venue: null, fill: { model: "last", verdict: "fills", price: "185.10", bar_utc: "" }, net: null, natural: null, payoff: null, contract: null, warnings: [] } : null,
+  preview: account === LIVE ? { venue: null, fill: { model: "last", verdict: "fills", price: "185.10", bar_utc: NOW }, net: null, natural: null, payoff: null, contract: null, warnings: [] } : null,
   state,
   parked_at: NOW - 2 * 60,
   expires_at: NOW + 58 * 60,

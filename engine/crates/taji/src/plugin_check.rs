@@ -19,8 +19,8 @@
 //!
 //! Its `get` and `stream` asks are answered from `<dir>/fixtures/<product>.jsonl`
 //! alone (or the fixtures its `With` names: [`with`] lays the kernel's own
-//! `bars` and `chains`, `kernel.rs`, over a written version's), any other refused `403 not_granted`; a `stream` ask is first read as the
-//! kernel reads a plugin's input, and its refusal is the kernel's. A fixture's line 1 is
+//! `bars` and `chains`, `kernel.rs`, over a written version's), any other refused `403 not_granted`; each ask is first read as the
+//! kernel reads a plugin's, and its refusal is the kernel's. A fixture's line 1 is
 //! `{"item": "<class>:<symbol>"}`, each later one a batch `{"knowable_utc",
 //! "spot"?, "scope"?, "shut"?, "orders"?, "rows"}` (`scope` a depth book's `{"levels", "venues"}`,
 //! as `GET /get/depth` states it, framed and answered as the kernel's is; `shut`
@@ -393,6 +393,13 @@ pub(crate) fn manifest(dir: &Path) -> Result<Manifest, String> {
             "add [process] run = [\"<its binary>\"], or [[ui.panes]] for a window-only plugin",
         ));
     }
+    m.runs_on(taji_plugin::API).map_err(|why| {
+        fail(
+            "manifest",
+            &why,
+            "give taji-plugin.toml a `taji` range this kernel is in",
+        )
+    })?;
     layers_read_live_alone(&m)?;
     Ok(m)
 }
@@ -692,7 +699,7 @@ impl Played {
                 } else if r.error == "bad_fixture" {
                     "write fixtures/<product>.jsonl for a product whose columns schema/wire.json states (x-taji.columns of /get/<product>), its rows in them"
                 } else {
-                    "ask it as the kernel's live read takes it (docs/plugins/protocol.md, stream)"
+                    "ask it as the kernel takes it live (docs/plugins/protocol.md, get and stream)"
                 },
             ));
         }
@@ -1517,7 +1524,8 @@ async fn subscribe(
 /// ([`taji_host::rows_asked`]): `{rows, knowable_utc, spot?, scope?}`, else
 /// `{status, content_type, body_b64}`, the batch as `GET /get/<product>`'s
 /// Arrow IPC stream ([`reply::ipc`]), refused `500 bad_fixture` where check
-/// cannot encode it. None where no fixture answers the ask.
+/// cannot encode it; an ask the hub refuses, in its words
+/// ([`crate::wire::plugin_feed::get_refusal`]). None where no fixture answers the ask.
 fn answer(
     manifest: &Manifest,
     fixtures: &Fixtures,
@@ -1526,6 +1534,10 @@ fn answer(
     use base64::Engine as _;
     let (product, query) = (body["product"].as_str()?, body["query"].as_str()?);
     let fixture = fixtures.of(manifest, product, query)?;
+    let newest = fixture.batches.last().map_or(0, |batch| batch.knowable_utc);
+    if let Some(refused) = crate::wire::plugin_feed::get_refusal(product, query, newest) {
+        return Some(Err(refused));
+    }
     let at = match word(query, "at") {
         Some(at) => Some(at.parse::<i64>().ok()?),
         None => None,
@@ -1627,6 +1639,27 @@ columns = [
             said.push(l)
         }));
         (said, played)
+    }
+
+    /// A `taji` range that excludes this kernel, or none, is a plugin no
+    /// kernel of this API seats.
+    #[test]
+    fn a_manifest_this_kernel_would_not_run_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let toml = tmp.path().join("taji-plugin.toml");
+        for (range, said) in [
+            ("", "has no `taji` range"),
+            ("taji = \">=9.0\"\n", "asks for taji `>=9.0`"),
+        ] {
+            std::fs::write(&toml, TOY.replace("taji = \">=0.4, <0.5\"\n", range)).unwrap();
+            let why = manifest(tmp.path()).unwrap_err();
+            assert!(
+                why.starts_with("FAIL manifest: ") && why.contains(said),
+                "{why}"
+            );
+        }
+        std::fs::write(&toml, TOY).unwrap();
+        manifest(tmp.path()).expect("this kernel is in its range");
     }
 
     #[test]
@@ -2059,7 +2092,7 @@ columns = [
         let fixtures = Fixtures(BTreeMap::from([("depth".to_string(), fixture)]));
         let m = Manifest::try_parse(&TOY.replace("\"chains\"", "\"depth\"")).unwrap();
         let get = |at: i64| {
-            let query = format!("symbols=equity:SPY&at={at}");
+            let query = format!("symbols=equity:SPY&from=1&at={at}");
             let body = json!({ "product": "depth", "query": query, "rows": true });
             answer(&m, &fixtures, &body).unwrap().unwrap().0
         };
@@ -2134,6 +2167,48 @@ columns = [
             json!({ "product": "chains", "query": query }),
         );
         assert_eq!(r.reason, "`strike` holds 95, not Decimal128(38, 10)");
+    }
+
+    /// An ask the hub refuses before it reads is refused in its words, though a
+    /// fixture holds the item: a plugin that passed on it would fail its every
+    /// live read.
+    #[test]
+    fn plugin_check_refuses_a_get_the_hub_refuses() {
+        let text = "{\"item\":\"equity:SPY\"}\n{\"knowable_utc\":100,\"rows\":[]}\n";
+        let fixtures = Fixtures(BTreeMap::from([(
+            "bars".to_string(),
+            parse("bars", text).unwrap(),
+        )]));
+        let m = Manifest::try_parse(&TOY.replace("\"chains\"", "\"bars\"")).unwrap();
+        let get = |words: &str| {
+            let query = format!("symbols=equity:SPY&{words}");
+            let body = json!({ "product": "bars", "query": query, "rows": true });
+            answer(&m, &fixtures, &body).expect("a fixture answers it")
+        };
+        for (words, why) in [
+            ("timeframe=D", "get/bars needs from"),
+            ("timeframe=D&to=90", "get/bars needs from"),
+            ("timeframe=D&from=noon", "from is"),
+        ] {
+            let refused = get(words).expect_err(words);
+            assert_eq!((refused.status, refused.error.as_str()), (400, "bad_ask"));
+            assert!(refused.reason.contains(why), "{words}: {}", refused.reason);
+        }
+        get("timeframe=D&from=1").expect("the hub reads it");
+        // A walk back passes its own `from` here alone, where a fixture answers
+        // whatever span is asked.
+        get("timeframe=D&from=200&to=99&at=99").expect("a walk back's last ask");
+        let refusal = |product: &str, words: &str, newest: i64| {
+            let query = format!("symbols=equity:SPY&{words}");
+            crate::wire::plugin_feed::get_refusal(product, &query, newest).map(|r| r.reason)
+        };
+        // A chain takes `from` off the store alone, as the host asks a plugin's.
+        assert_eq!(refusal("chains", "from=1", 100), None);
+        // An open span ends at the fixture's newest batch, not today.
+        assert_eq!(refusal("trades", "from=1", 100), None);
+        assert_eq!(refusal("trades", "from=200&to=99&at=99", 100), None);
+        let long = refusal("trades", "from=1", 9_999).expect("over an hour");
+        assert!(long.contains("an hour at most"), "{long}");
     }
 
     #[test]
@@ -2808,8 +2883,8 @@ columns = [
                 "      for n in 1 2; do\n",
                 "        c=$(printf '%s' \"$line\" | grep -o '\"class\":\"[^\"]*\"' | sed -n \"${n}s/.*:\\\"\\(.*\\)\\\"/\\1/p\")\n",
                 "        a=$(printf '%s' \"$line\" | grep -o '\"asked\":\"[^\"]*\"' | sed -n \"${n}s/.*:\\\"\\(.*\\)\\\"/\\1/p\")\n",
-                "        p=chains; [ \"$n\" = 2 ] && p=trades\n",
-                "        printf '{\"ask\":%s,\"get\":{\"product\":\"%s\",\"query\":\"symbols=%s:%s\"}}\\n' \"$n\" \"$p\" \"$c\" \"$a\"\n",
+                "        p=chains; from=; [ \"$n\" = 2 ] && p=trades from='&from=1'\n",
+                "        printf '{\"ask\":%s,\"get\":{\"product\":\"%s\",\"query\":\"symbols=%s:%s%s\"}}\\n' \"$n\" \"$p\" \"$c\" \"$a\" \"$from\"\n",
                 "        read -r reply\n",
                 "        printf '{\"push\":{\"sub\":%s,\"rows\":[{\"ts_utc\":100,\"%s\":7}]}}\\n' \"$n\" \"$([ \"$n\" = 1 ] && echo v || echo n)\"\n",
                 "        printf '{\"end\":{\"sub\":%s,\"status\":503,\"error\":\"lapsed\",\"reason\":\"done\"}}\\n' \"$n\"\n",
@@ -2831,7 +2906,7 @@ columns = [
             "id = \"toy\"\n",
             "name = \"Toy\"\n",
             "version = \"0.1.0\"\n",
-            "taji = \">=0.1, <0.2\"\n",
+            "taji = \">=0.4, <0.5\"\n",
             "[process]\n",
             "run = [\"toy.sh\"]\n",
             "[grants]\n",

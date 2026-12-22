@@ -699,13 +699,15 @@ enum Which {
 /// A row's facts, leaked once (`Source::facts` is `&'static`), its
 /// plugin's `[[products]]` registered first. Every read is checked against
 /// the manifest's product names before the products and the id are
-/// registered, so a refused row interns neither.
+/// registered, so a refused row interns neither. `version` is
+/// [`Facts::version`].
 ///
 /// # Errors
 /// Its plugin row's refusal sentence.
 pub(crate) fn facts(
     manifest: &Manifest,
     decl: &SourceDecl,
+    version: Option<&str>,
 ) -> Result<(&'static Facts, ProviderId), String> {
     let id = &decl.id;
     let mut reads = Vec::new();
@@ -856,6 +858,7 @@ pub(crate) fn facts(
         bars_cap,
         by_order: Box::leak(by_order.into_boxed_slice()),
         process: true,
+        version: version.map(|v| &*Box::leak(v.to_owned().into_boxed_str())),
         ..Facts::NONE
     }));
     Ok((facts, provider))
@@ -2432,6 +2435,14 @@ pub(crate) mod tests {
     use taji_plugin::vendor::brokerage::parse_item;
 
     use super::*;
+
+    /// [`super::facts`] of a plugin that states no version.
+    fn facts(
+        manifest: &Manifest,
+        decl: &SourceDecl,
+    ) -> Result<(&'static Facts, ProviderId), String> {
+        super::facts(manifest, decl, None)
+    }
 
     /// A plugin of no product.
     fn bare() -> Manifest {

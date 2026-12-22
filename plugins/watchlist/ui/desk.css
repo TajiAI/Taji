@@ -38,7 +38,8 @@
 .pane-body:has(>.wl){padding:0;overflow:hidden}
 .wl-head{display:flex;align-items:center;flex:none;height:48px;padding:5px 8px;box-sizing:border-box}
 [data-eid="watchlist.add"],.wl-head:not(:has([data-eid="watchlist.add"]))>[data-eid="watchlist.more"]{margin-left:auto}
-/* The title ends in an ellipsis at 143px; a hotlist's carries a lock. */
+/* The title ends in an ellipsis at 143px, or where the buttons need its room; a hotlist's carries a lock. */
+.wl-head .select{flex:0 1 auto}
 .wl-title{max-width:143px;overflow:hidden;text-overflow:ellipsis}
 .wl-lock{flex:none;color:var(--ink-2)}
 .wl-name-field{width:180px;height:34px;padding:0 8px;box-sizing:border-box;border:0;border-radius:var(--r-control);
@@ -63,8 +64,8 @@
 /* The last head stands 8px clear of the panel's edge */
 .wl-col:last-of-type{margin-right:8px}
 /* The symbol's basis is the 80 plus the room its narrower figures give up (Watchlist.tsx `COLUMNS`); `fitting`
-   leaves it at least `SYMBOL_MIN`, so a ticker at the narrowest pane still shows. */
-.wl-col[data-col="symbol"]{flex:1 1 90px;justify-content:flex-start;padding-left:4px}
+   leaves it the list's longest ticker (`symbolRoom`). */
+.wl-col[data-col="symbol"]{flex:1 1 max(90px,var(--wl-symbol,90px));justify-content:flex-start;padding-left:4px}
 .wl-colname{display:flex;align-items:center;justify-content:inherit;gap:2px;min-width:var(--row);height:var(--row);padding:0;border:0;background:none;font:inherit;font-size:var(--fs-ui);line-height:18px;
   color:var(--ink-2);white-space:nowrap;cursor:pointer}
 .wl-colname:hover{color:var(--ink)}
@@ -96,7 +97,7 @@
 /* A figure never clips (a cut digit reads as another price): too wide, it takes its room from the symbol, whose ticker ends
    in an ellipsis; right-aligned, the columns' edges still line up. */
 .wl-c:not([data-col="symbol"]){min-width:min-content}
-.wl-c[data-col="symbol"]{position:relative;flex:1 1 90px;justify-content:flex-start;gap:6px;padding-right:4px}
+.wl-c[data-col="symbol"]{position:relative;flex:1 1 max(90px,var(--wl-symbol,90px));justify-content:flex-start;gap:6px;padding-right:4px}
 .wl-tk{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-ui);line-height:14px;color:var(--ink)}
 .wl-live{flex:none;width:6px;height:6px;border-radius:50%;background:var(--accent)}
 .wl-c .chip{flex:none}
@@ -104,6 +105,18 @@
    a delayed quote's is its D after the ticker, a letter and not a hue alone. */
 .wl-c .logo~:is(.chip:not(.delayed),.wl-live){position:absolute;left:13px;top:16px;width:7px;height:7px;box-sizing:border-box;border-radius:50%;box-shadow:var(--badge-ring)}
 .wl-c .logo~.chip:not(.delayed){background:currentColor}
+/* In a six-pane column a pair's ticker and Last leave a logo no room: it goes, the quote's mark over the row's lead; at the
+   narrowest the rows are at the dense size and the list's name is its menu's alone. */
+@container pane (width < 200px){
+  .wl-btn{width:28px}
+  .wl-c .logo{display:none}
+  .wl-c[data-col="symbol"]{overflow:visible}
+  .wl-c .logo~:is(.chip:not(.delayed),.wl-live){left:-10px;top:10px}
+}
+@container pane (width < 160px){
+  .wl-title{display:none}
+  .wl-row :is(.wl-tk,.wl-v){font-size:var(--fs-dense)}
+}
 .wl-c .logo~.chip .d{display:none}
 .wl-row[data-off] [data-col="last"] .wl-v{color:var(--ink-2)}
 .wl-v{font-size:var(--fs-ui);color:var(--ink);white-space:nowrap}

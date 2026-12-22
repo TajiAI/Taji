@@ -3,16 +3,17 @@
 // float beside the grid (`Answers.tsx`).
 import { useReducedMotion } from "motion/react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { useNode, usePaneShown } from "@taji/plugin";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { onSettings, useNode, usePaneShown } from "@taji/plugin";
 import { panes, PaneShown } from "@taji/plugin/host";
 import { Reloadable } from "../failed";
 import { grabbed } from "@taji/kit/ui/drag";
 import Corner, { type Size } from "@taji/kit/ui/Corner";
 import Float, { grow } from "@taji/kit/ui/Float";
 import Sash from "@taji/kit/ui/Sash";
-import { atSplit, boxPx, clampAt, closePaneAct, focusedPaneOf, focusPane, followedChartOf, groupChartOf, keepPopupAct, layoutAct, LINES, moveBox, movePane, POPUP_LEAST, popupBox, presetOf, rects, resizeAct, stackOf, tabWord, type Box, type Drop } from "./layout";
+import { atSplit, boxPx, clampAt, closePaneAct, focusedPaneOf, focusPane, followedChartOf, footPane, groupChartOf, keepPopupAct, layoutAct, LINES, moveBox, movePane, POPUP_LEAST, popupBox, presetOf, rects, resizeAct, stackOf, tabWord, type Box, type Drop } from "./layout";
 import type { DeskRow, Dir, LayoutNode, LayoutRow, Node, Rect, Tree } from "@taji/kit/shell/layout";
+import { COMPOSER_HIDE, dockAtFoot, hides } from "./hiding";
 import { pickLayout } from "./LayoutTabs";
 import { boxStyle, dragPane, drawDrop, pct } from "./dragPane";
 import Answers from "./Answers";
@@ -158,6 +159,8 @@ export default function Canvas({
   useEffect(() => {
     if (drag?.up && (line === null || line === drag.at)) setDrag(null);
   }, [drag, line]);
+  const orbs = useSyncExternalStore(onSettings, () => hides(COMPOSER_HIDE)) && !compact;
+  const orbAside = useSyncExternalStore(onSettings, dockAtFoot);
   // A card's Enter in an empty layout's gallery unmounts the gallery: focus goes to the new pane's head, not `<body>`.
   const wasEmpty = useRef(false);
   useLayoutEffect(() => {
@@ -280,6 +283,12 @@ export default function Canvas({
     paneId !== popupId && (compact ? paneId === front : activeTabs.has(paneId) && (!maximized || active === null || paneId === active)) && (compact || (maximized && paneId === active) || boxes.has(paneId));
   // Two or more panes side by side, an attribute and not a `.grid:has()`: Chromium re-checks such a rule on every insertion in any pane and restyles the whole grid.
   const several = allIds.filter(tiled).length > 1;
+  const foot = orbs
+    ? footPane(
+        allIds.filter(tiled).map((paneId) => ({ paneId, chart: kindOf(paneId) === "chart", rect: maximized && paneId === active ? FULL_RECT : boxes.get(paneId)! })),
+        orbAside,
+      )
+    : null;
   const focus = (paneId: number) => (compact || paneId === active || paneId === popupId ? Promise.resolve() : focusPane(deskId, paneId));
 
   return (
@@ -328,9 +337,6 @@ export default function Canvas({
             <one.Body {...props} />
           </Reloadable>
         );
-        // The bottom-row pane under the canvas's middle (a split there gives the right one) holds the agent's orb in its
-        // foot (prompt.css), clear of the corners a two-up desk puts at the middle.
-        const foot = !isPopup && shown && rect!.y + rect!.h === LINES && rect!.x * 2 <= LINES && (rect!.x + rect!.w) * 2 > LINES;
         const style: CSSProperties = isPopup
           ? { ...boxPx(popupAt), zIndex: 20 }
           : {
@@ -350,7 +356,7 @@ export default function Canvas({
             data-popup={isPopup || undefined}
             data-state={record?.state ?? undefined}
             data-enter={enters(paneId) || undefined}
-            data-foot={foot || undefined}
+            data-foot={paneId === foot || undefined}
             inert={!shown}
             key={paneId}
             style={style}

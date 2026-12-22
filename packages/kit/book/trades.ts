@@ -1,7 +1,9 @@
 // The trading panel's rows off the wire's orders, fills and trades: an order's
 // Order status words and prices, the kernel's own figures. Decimals stay wire text.
-import { spell, type KernelInstrument } from "../chart/instrument";
-import { GLYPHS, sentence } from "./rows";
+import { spell, spreadOf, type KernelInstrument } from "../chart/instrument";
+import { textOf } from "../state/item";
+import type { Net } from "../trade/ticket";
+import { GLYPHS, sentence, trailOf } from "./rows";
 
 export type Status = "working" | "filled" | "cancelled" | "rejected" | "other";
 
@@ -41,7 +43,7 @@ export type Order = {
   take: string | null;
   loss: string | null;
   status: Status;
-  /** The status word, `Expired` apart from `Cancelled`, or the wire's own where it has none; `Partially filled` where some of it executed and it is working or the venue ended it by neither word. */
+  /** The status word, `Held` where Taji holds it for a rule, `Expired` apart from `Cancelled`, or the wire's own where it has none; `Partially filled` where some of it executed and it is working or the venue ended it by neither word. */
   word: string;
   at: number | null;
   /** The kernel's quantity-weighted price of its entry's fills and the fees they state; null with none, and on a venue's order. */
@@ -77,23 +79,30 @@ function statusWord(word: string): Status {
   return "other";
 }
 
-const TYPES: Record<string, string> = { Market: "Market", Limit: "Limit", Stop: "Stop", StopLimit: "Stop limit", TrailingStop: "Trailing stop" };
+const TYPES: Record<string, string> = { Market: "Market", Limit: "Limit", Stop: "Stop", StopLimit: "Stop limit", TrailingStop: "Trailing stop", TrailingStopLimit: "Trailing stop limit" };
 
 /** `Market` is a bare word; every other exec an object of one key. */
 function execOf(exec: unknown): { type: string; limit: string | null; stop: string | null } {
   if (typeof exec === "string") return { type: TYPES[exec] ?? sentence(exec), limit: null, stop: null };
   const [name, value] = Object.entries((exec ?? {}) as Record<string, unknown>)[0] ?? ["?", null];
   const both = value as { stop?: unknown; limit?: unknown } | null;
+  const trail = trailOf(exec);
   return {
-    type: TYPES[name] ?? sentence(name),
+    type: `${TYPES[name] ?? sentence(name)}${trail ? ` (${trail})` : ""}`,
     limit: name === "StopLimit" ? text(both?.limit) : ["Limit", "Loo", "Loc"].includes(name) ? text(value) : null,
     stop: name === "StopLimit" ? text(both?.stop) : name === "Stop" ? text(value) : null,
   };
 }
 
+/** A spread is bought for a debit and sold for a credit; its limit is the net. */
+function spreadExec(net: Net): { side: "Buy" | "Sell"; type: string; limit: string; stop: null } {
+  const credit = net !== "Even" && "Credit" in net;
+  return { side: credit ? "Sell" : "Buy", type: "Spread", limit: net === "Even" ? "0" : "Credit" in net ? net.Credit : net.Debit, stop: null };
+}
+
 const sideOf = (value: unknown): "Buy" | "Sell" => (String(value).toLowerCase() === "sell" ? "Sell" : "Buy");
 
-/** One `orders` row: a venue-held row in the venue's words, ours off its intent. */
+/** One `orders` row: a venue-held row in the venue's words, ours off its intent, one Taji holds for a rule off its kind. */
 export function order(row: Record<string, unknown>): Order {
   if (row.venue_held === true) {
     const cancelable = row.cancelable === true;
@@ -123,19 +132,27 @@ export function order(row: Record<string, unknown>): Order {
       cancelable,
     };
   }
-  const kind = (row.intent as { kind?: Record<string, unknown> } | undefined)?.kind ?? {};
-  const body = (Object.values(kind)[0] ?? {}) as { instrument?: KernelInstrument; side?: unknown; qty?: unknown; entry?: unknown; exits?: { take?: unknown; stop?: { price?: unknown } }[] };
-  const working = row.line_state != null;
+  const kind = ((row.intent as { kind?: unknown } | undefined)?.kind ?? row.kind ?? {}) as Record<string, unknown>;
+  const body = (Object.values(kind)[0] ?? {}) as { instrument?: KernelInstrument; side?: unknown; qty?: unknown; net?: Net; entry?: unknown; exits?: { take?: unknown; stop?: { price?: unknown } }[] };
+  const waiting = row.held_by === "taji" && (row.state === "held" || row.state === "sending");
+  const working = row.line_state != null || waiting;
   // An order ended with part filled reads `TerminalPartial`; `ended` is the venue's word for it, where it was cancel or expiry.
   const state = text(row.ended) ?? text(row.state) ?? "";
   const status = working ? "working" : statusWord(state);
-  const exec = execOf(body.entry ?? "Market");
   const exit = body.exits?.[0];
+  const held = (row.held ?? []) as { leg: "take" | "stop"; price: string }[];
+  // The leg the venue holds is where it rests now; the intent's is where it was placed.
+  const take = held.find((one) => one.leg === "take")?.price ?? text(exit?.take);
+  const loss = held.find((one) => one.leg === "stop")?.price ?? text(exit?.stop?.price);
+  const exec = body.net
+    ? spreadExec(body.net)
+    : { side: sideOf(body.side), ...(body.entry === undefined && exit ? { type: "OCO", limit: take, stop: loss } : execOf(body.entry)) };
+  const item = text(row.item);
   return {
     key: String(row.intent_id ?? ""),
-    symbol: body.instrument ? spell(body.instrument) : "?",
-    item: text(row.item),
-    side: sideOf(body.side),
+    symbol: body.instrument ? spell(body.instrument) : item === null ? "?" : (spreadOf(textOf(item))?.label ?? textOf(item)),
+    item,
+    side: exec.side,
     type: exec.type,
     qty: text(body.qty) ?? "",
     resting: text(row.resting_qty) ?? text(body.qty) ?? "",
@@ -143,10 +160,10 @@ export function order(row: Record<string, unknown>): Order {
     // A resting order's current price is `price_now` where the leg's own `*_now` is null.
     limit: text(row.limit_now) ?? (exec.type === "Limit" ? text(row.price_now) : null) ?? exec.limit,
     stop: text(row.stop_now) ?? (exec.type === "Stop" ? text(row.price_now) : null) ?? exec.stop,
-    take: text(exit?.take),
-    loss: text(exit?.stop?.price),
+    take,
+    loss,
     status,
-    word: wordOf(state, status),
+    word: waiting ? sentence(state) : wordOf(state, status),
     at: typeof row.at_utc === "number" ? row.at_utc : null,
     fill: text(row.avg_fill_price),
     instrument: body.instrument ?? null,

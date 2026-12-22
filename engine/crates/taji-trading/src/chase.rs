@@ -272,7 +272,7 @@ impl Chases {
                 if let Some((state, _)) = view.as_ref().and_then(|v| v.terminal) {
                     return chases.end(id, &ended_by(state));
                 }
-                if view.is_some_and(|v| filled_qty(&v) > Decimal::ZERO) {
+                if view.as_ref().is_some_and(|v| filled_qty(v) > Decimal::ZERO) {
                     return chases.end(id, &format!("filled in part; resting at {price}"));
                 }
                 if shut(&kind, chases.clock.now()) {
@@ -317,10 +317,11 @@ impl Chases {
                     chases.end(id, &note);
                     return;
                 };
-                let req = match replace_request(&kind, None, next) {
+                let mut req = match replace_request(&kind, None, next) {
                     Ok(req) => req,
                     Err(e) => return chases.end(id, &e.to_string()),
                 };
+                req.source = view.map(|v| v.intent.source);
                 let sent = match handle.reserve().await {
                     Ok(slot) => chases.unless_ended(id, || slot.replace(id, req, "chase")),
                     Err(e) => return chases.end(id, &format!("{e}; resting at {price}")),

@@ -13,7 +13,7 @@ export type State = "ready" | "link" | "none";
 
 const CLASS_WORDS: Record<string, string> = { equity: "equities", option: "options", future: "futures", crypto: "crypto", index: "indexes", future_option: "future options" };
 
-const classWord = (cls: string) => CLASS_WORDS[cls] ?? cls;
+export const classWord = (cls: string) => CLASS_WORDS[cls] ?? cls;
 /** `names` as a list: `a, b or c`. */
 const either = (names: string[], last: string) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} ${last} ${names.at(-1)}`);
 

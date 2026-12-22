@@ -4,7 +4,7 @@ Does the skill alone get an agent to name the user's spreads by Taji's names and
 
 ## How to run
 
-A real client loads a tool's schema before calling it, so the agents get the schemas too. From the repo root, write the eight to a file:
+A real client loads a tool's schema before calling it, so the agents get the schemas too. From the repo root, write the nine to a file:
 
 ```
 bun -e 'import { tools } from "./agent/src/mcp/wire"; import { LINK_CHOOSE } from "./agent/src/mcp/server"; console.log(JSON.stringify([...tools(async () => undefined, async () => ""), LINK_CHOOSE].map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))))' > <scratch>/taji-tools.json

@@ -80,8 +80,8 @@ use std::time::Duration;
 use base64::Engine as _;
 pub use ceiling::{Ceiling, CpuWindow};
 pub use feed::{FED_DEPTH, Fed, Stream, kind};
+pub use process::{ARMED, Asked, Bun, Phase, Process, ReadAsk, Spec, Told};
 use process::{Answer, Answering, Life};
-pub use process::{Asked, Bun, Phase, Process, ReadAsk, Spec, Told};
 pub use python::Runtime;
 pub use rows::{Decoded, RowKind, decode, stamp};
 pub use sandbox::{Backend, Gate, Policy};
@@ -1226,8 +1226,9 @@ fn granted(manifest: &Manifest, product: &str, query: &str) -> Result<(), Refusa
 }
 
 /// What [`discover`] found in one directory: a plugin to admit, or the
-/// sentence its row is refused with (`None`: no manifest parsed, so no row).
-pub type Found = Result<Hosted, (Option<Box<Manifest>>, String)>;
+/// sentence its row is refused with, beside its manifest, else, where none
+/// parsed, its directory's name.
+pub type Found = Result<Hosted, (Result<Box<Manifest>, String>, String)>;
 
 /// Every `<dir>/*/taji-plugin.toml`, by sorted path. `gate` runs once per
 /// need ([`Spec::network`]), and only once a `[process]` manifest with that
@@ -1344,30 +1345,34 @@ pub fn load(
     let mut manifest = std::fs::read_to_string(&path)
         .map_err(|e| e.to_string())
         .and_then(|text| Manifest::try_parse(&text))
-        .map_err(|e| (None, format!("{}: {e}", path.display())))?;
+        .map_err(|e| {
+            let dir = code.file_name().unwrap_or_default().to_string_lossy();
+            (Err(dir.into_owned()), format!("{}: {e}", path.display()))
+        })?;
     // The kernel numbers a written plugin's versions: its manifest's own is not read.
     if let Kind::Written { version } = kind {
         manifest.version = version.to_string();
     }
     let Some(decl) = manifest.process.clone() else {
         return Err((
-            Some(Box::new(manifest)),
+            Ok(Box::new(manifest)),
             "its taji-plugin.toml has no [process] table: under TAJI_PLUGINS a plugin runs as a process".into(),
         ));
     };
+    let version = (kind != Kind::Bundled).then_some(manifest.version.as_str());
     let sources: Vec<_> = match (manifest.sources.iter())
-        .map(|decl| source::facts(&manifest, decl))
+        .map(|decl| source::facts(&manifest, decl, version))
         .collect()
     {
         Ok(sources) => sources,
-        Err(why) => return Err((Some(Box::new(manifest)), why)),
+        Err(why) => return Err((Ok(Box::new(manifest)), why)),
     };
     let home = state_dir.join("plugins").join(&manifest.id);
     let built = program(code, &decl.run[0])
         .and_then(|program| spec(code, &program, &manifest, python, kind, state_dir, home));
     let mut spec = match built {
         Ok(spec) => Spec { resolve, ..spec },
-        Err(why) => return Err((Some(Box::new(manifest)), why)),
+        Err(why) => return Err((Ok(Box::new(manifest)), why)),
     };
     let hosts = &manifest.grants.net.hosts;
     let written = match kind {
@@ -1382,14 +1387,14 @@ pub fn load(
         }
     });
     if let Err(why) = parsed {
-        return Err((Some(Box::new(manifest)), why));
+        return Err((Ok(Box::new(manifest)), why));
     }
     let code = &spec.code;
     let (scripts, skill, mark) = match scripts(code, &manifest)
         .and_then(|s| Ok((s, skills(code, &manifest)?, mark(code, &manifest)?)))
     {
         Ok(read) => read,
-        Err(why) => return Err((Some(Box::new(manifest)), why)),
+        Err(why) => return Err((Ok(Box::new(manifest)), why)),
     };
     let signed = manifest
         .sign_in
@@ -1398,7 +1403,7 @@ pub fn load(
     let relay = match (&manifest.sign_in, &signed) {
         (Some(decl), Some(signed)) => match relay(decl, signed, kind) {
             Ok(relay) => Some(Arc::new(relay)),
-            Err(why) => return Err((Some(Box::new(manifest)), why)),
+            Err(why) => return Err((Ok(Box::new(manifest)), why)),
         },
         _ => None,
     };
@@ -1409,10 +1414,10 @@ pub fn load(
         .transpose();
     let sidecars = match sidecars {
         Ok(sidecars) => sidecars,
-        Err(why) => return Err((Some(Box::new(manifest)), why)),
+        Err(why) => return Err((Ok(Box::new(manifest)), why)),
     };
     if let Err(why) = gate(spec.network()) {
-        return Err((Some(Box::new(manifest)), why));
+        return Err((Ok(Box::new(manifest)), why));
     }
     let children = child::Children::new(
         &manifest,
@@ -1424,7 +1429,7 @@ pub fn load(
     if children.is_some() {
         match process::made(&spec.home.join(child::ROOM)) {
             Ok(room) => spec.read.push(room),
-            Err(why) => return Err((Some(Box::new(manifest)), why)),
+            Err(why) => return Err((Ok(Box::new(manifest)), why)),
         }
     }
     let process = Process::gated(spec, gate);
@@ -2221,6 +2226,22 @@ mod tests {
         };
         assert_eq!(version(Kind::Written { version: 3 }), "3");
         assert_eq!(version(Kind::Installed), "2.1.0");
+    }
+
+    /// The version the hub rereads a source's rows at is its package's, a
+    /// written one's the kernel's; one shipped with this build states none.
+    #[test]
+    fn a_sources_facts_state_its_plugins_version_unless_it_is_bundled() {
+        let (code, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for (kind, version) in [
+            (Kind::Dev, Some("2.1.0")),
+            (Kind::Installed, Some("2.1.0")),
+            (Kind::Written { version: 3 }, Some("3")),
+            (Kind::Bundled, None),
+        ] {
+            let hosted = loaded(code.path(), state.path(), kind);
+            assert_eq!(hosted.sources[0].0.version, version, "{kind:?}");
+        }
     }
 
     /// A keyed source declaring `net` in `net.hosts` and `signed` in

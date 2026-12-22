@@ -5,7 +5,7 @@ edition = "2024"
 rust-version.workspace = true
 license = "Apache-2.0"
 publish = false
-description = "A POST to the user's own URL, out only."
+description = "A POST to your own URL, out only."
 
 [dependencies]
 taji-plugin = { path = "../../engine/crates/taji-plugin" }

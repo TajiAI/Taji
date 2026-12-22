@@ -39,7 +39,7 @@ Each row says whether an indicator reads the data directly or a plugin brings it
 | The finer bars inside a bar | Indicator: `ctx.intrabars` on a finer `d.bars` entry, the newest 200,000 ([Inputs](inputs.md#how-does-a-script-read-another-series)) | `request.security_lower_tf()`; up to 100,000 intrabars on Basic to Premium, 200,000 on Ultimate[^otf][^limits] |
 | Dividends, splits, earnings | Indicator: `d.events(name, Event::Dividends)`, `Splits`, `Earnings`, each from the first bar it is knowable | `request.dividends()`, `request.splits()`, `request.earnings()`[^otf] |
 | The trade tape | Indicator: `d.product(name, "trades")`, each print with its aggressor where the source states it; Yahoo streams it live | On a 1-tick chart, a bar per tick, with `aggressor_side` since November 2026[^ticks][^release] |
-| Best bid and ask | Indicator: `d.product(name, "quotes")`, bid and ask with their sizes; Yahoo streams them | `bid` and `ask`, on the 1-tick timeframe only[^release] |
+| Best bid and ask | Indicator: `d.product(name, "quotes")`, bid and ask with their sizes, from a linked provider | `bid` and `ask`, on the 1-tick timeframe only[^release] |
 | Auction imbalance | Indicator: `d.product(name, "imbalance")`, the imbalance a venue publishes before an open or close, from your provider | None of the `request.*()` functions[^otf] |
 | The order book, level by level | Plugin: streams the hub's `depth` and serves rows an indicator reads, as [Order flow](../../plugins/taji-orderflow/README.md)'s `taji-orderflow.book`; from your provider | None of the `request.*()` functions[^otf] |
 | Buy and sell volume | Plugin: Order flow's `prints` and `delta`, each print's side the feed's or the tick rule's; its `cvd` indicator sums the delta | `request.footprint()`, buy and sell volume by price row, classed from intrabar price action; one call a script, Premium or Ultimate[^otf] |
@@ -62,7 +62,7 @@ An indicator also reads another indicator's plot, built-in or custom, through a 
 
 **Every level of the book, every second, behind the candles.**
 
-A plugin streams the hub's `depth`, the book a provider serves level by level, and serves its own rows from it. [Order flow](../../plugins/taji-orderflow/README.md) serves nine products, among them a heatmap column of each second's peak resting size at every price, the book at each second's close, the best bid and ask, the prints and the delta. Its nine chart layers draw them in Taji's window, and no Pine `request.*()` function reads a book.[^otf] Registering the book product, in `plugins/taji-orderflow/src/main.rs`:
+A plugin streams the hub's `depth`, the book a provider serves level by level, and serves its own rows from it. [Order flow](../../plugins/taji-orderflow/README.md) serves seventeen products, among them a heatmap column of each second's peak resting size at every price, the book at each second's close, the best bid and ask, the prints and the delta. Its nineteen chart layers draw them in Taji's window, and no Pine `request.*()` function reads a book.[^otf] Registering the book product, in `plugins/taji-orderflow/src/main.rs`:
 
 ```rust
 p.product::<Book>().live(|cx, sub| {
@@ -209,7 +209,7 @@ def bars(ask):
 
 The same moving-average cross in each. The Pine is TradingView's own strategy example, verbatim;[^strategies] its two `strategy.entry` orders have no counterpart in an indicator, so the Taji version draws the cross as markers instead:
 
-```rust tab={"label":"Taji"} file="examples/pine/ma_cross.rs"
+```rust tab={"label":"Taji"} file="examples/pine/simple_ma_cross.rs"
 // Taji
 use taji::*;
 

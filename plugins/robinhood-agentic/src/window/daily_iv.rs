@@ -1,4 +1,4 @@
-//! RH7 T3: an equity's `statistics` `iv` history off the chart's `{=d}` `Candle` rows, over the fake page and the fake
+//! An equity's `statistics` `iv` history off the chart's `{=d}` `Candle` rows, over the fake page and the fake
 //! Legend MCP on a paused clock, entered through the source's read.
 
 use std::collections::BTreeMap;

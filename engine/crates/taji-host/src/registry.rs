@@ -441,13 +441,19 @@ async fn confined(
         )
         .await)
         .map_err(Fail::Tool)?;
+    answered(ran, proxy.unreached(), wait)
+}
+
+/// What a run of `ran` answers: an exit 0 stands, whatever host it could not
+/// reach; else its ceiling's breach, then the host, then its own words.
+fn answered(ran: Ran, unreached: Option<(String, String)>, wait: Duration) -> Result<(), Fail> {
     if ran.status.code == Some(0) {
         return Ok(());
     }
     if let Some(breach) = ran.breach {
         return Err(Fail::Tool(breach));
     }
-    if let Some((host, why)) = proxy.unreached() {
+    if let Some((host, why)) = unreached {
         return Err(Fail::Unreached { host, why });
     }
     if ran.cut() {
@@ -590,33 +596,31 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "runs Python: python_gate.sh"]
     fn a_tool_that_exits_0_after_an_unreached_host_answers_ok() {
-        let dir = tempfile::tempdir().unwrap();
-        // Exits as soon as the proxy has answered, so it has noted the host.
-        let script = "import os, socket, urllib.parse\n\
-            u = urllib.parse.urlsplit(os.environ['HTTPS_PROXY'])\n\
-            s = socket.create_connection((u.hostname, u.port))\n\
-            s.sendall(b'CONNECT pypi.org:443 HTTP/1.1\\r\\nHost: pypi.org:443\\r\\n\\r\\n')\n\
-            print(s.recv(64).split(b'\\r\\n')[0].decode(), flush=True)\n\
-            os._exit(0)";
-        let command = python_c(dir.path(), script);
-        let runs = Runs::new(
-            Arc::new(Log::new(dir.path().join("log"))),
-            dir.path().join("run"),
-        );
-        let logged = runs.log_of(&command.argv);
-        let ran = guarded(run(
-            command,
-            Index::PyPI,
-            proxy::tests::asked,
-            Duration::from_secs(60),
-            backend(),
-            &runs,
-        ));
-        let said = std::fs::read_to_string(logged).unwrap_or_default();
-        assert!(said.contains("HTTP/1.1 403 Forbidden"), "{said}");
-        assert_eq!(ran, Ok(()));
+        let answered = |code, asked| {
+            let ran = Ran {
+                status: Status::exited(code),
+                asked,
+                breach: None,
+                out: Vec::new(),
+                last: String::new(),
+            };
+            let host = ("pypi.org".to_string(), "no answer".to_string());
+            super::answered(ran, Some(host), LAY_WAIT)
+        };
+        // Its own exit, whether or not the ask came while it was exiting.
+        assert_eq!(answered(Some(0), false), Ok(()));
+        assert_eq!(answered(Some(0), true), Ok(()));
+        for ended in [answered(Some(1), false), answered(None, true)] {
+            let host = "pypi.org".into();
+            assert_eq!(
+                ended,
+                Err(Fail::Unreached {
+                    host,
+                    why: "no answer".into()
+                })
+            );
+        }
     }
 
     #[test]

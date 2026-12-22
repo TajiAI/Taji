@@ -1,6 +1,7 @@
-/* The Connections page, scoped; its tables wear table.css. The bento's
-   breakpoint (840) is the page's own width (`connections-w`, the last block),
-   since the page shares the window with the frame's bars. Rules under
+/* The Connections page, scoped; its tables wear table.css. The type's
+   breakpoint (840) is the page's own width (`connections-w`), the bento's (808)
+   the room in it (`connections`, less what an open link sheet covers), both in
+   the last blocks, since the page shares the window with the frame's bars. Rules under
    `:is(.connections,.settings)` also dress the rows and pages Settings holds. */
 .connections{
   container:connections-w/inline-size;position:relative;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);min-width:0;min-height:0;overflow:hidden;
@@ -92,7 +93,7 @@
 .connections-head{padding:0 0 var(--sp-24);text-align:center}
 .connections .connections-head h1{font-size:var(--fs-heading);font-weight:500;letter-spacing:-0.01em}
 
-/* The bento: two columns of showcase cards, one below 840px (the last block). */
+/* The bento: two columns of showcase cards, one below 808px (the last block). */
 .connections .bento{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;align-items:stretch}
 /* A card: the outer shell, then the inner card concentric with it (12 - 4). */
 .connections .show{padding:var(--sp-4);border:1px solid var(--line);border-radius:var(--r-showcase);background:var(--surface-2);min-width:0}
@@ -331,17 +332,18 @@
 @container connections-w (width < 840px){
   .connections>*{--fs-page-title:24px;--fs-page-body:15px;font-size:var(--fs-page-body)}
   .connections .connections-main{padding:var(--sp-24) var(--sp-16)}
+  .connections .tabs{margin-bottom:var(--sp-24)}
+}
+@container connections (width < 808px){
   .connections .bento{grid-template-columns:minmax(0,1fr)}
   .connections .show.beside .show-in{grid-template-columns:minmax(0,1fr)}
   /* under its rows the sample desk keeps a picture's size, not the column's */
   .connections .show.beside .fa-preview{width:min(100%,480px)}
-  .connections .tabs{margin-bottom:var(--sp-24)}
 }
 /* the recorder's tape: one chip an entry, its state beside its name */
 :is(.connections,.settings) .rec-tape{display:flex;flex-wrap:wrap;gap:var(--sp-8);margin:0;padding:0;list-style:none}
 :is(.connections,.settings) .rec-chip{display:inline-flex;align-items:center;gap:var(--sp-8);padding-left:var(--sp-12);border:1px solid var(--line);border-radius:var(--r-chip)}
 :is(.connections,.settings) .rec-chip-name{font:var(--fs-table-2) var(--mono);color:var(--ink)}
-:is(.connections,.settings) .rec-add{max-width:240px}
 :is(.connections,.settings) .rec-days{display:inline-flex;align-items:center;gap:var(--sp-8)}
 :is(.connections,.settings) .rec-days .cell-field{width:80px}
 :is(.connections,.settings) .autos{list-style:none;margin:0;padding:0}

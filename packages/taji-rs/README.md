@@ -86,9 +86,9 @@ A `depth` frame is one `symbol`'s book at `knowable_ms`; `Depth::of(item).ticks(
 
 `Feed<P>` is an `Iterator<Item = Batch<P>>` that stops on a kernel `end` frame, when its enclosing `live` sub leaves the set, or when dropped (sending `unsubscribe`). When `live` returns after the kernel ended its feed, the sub ends with that refusal (`feed.ended()` reads it too).
 
-## Automations
+## Strategies
 
-A plugin declaring `[orders]` proposes an automation with `Cx::propose` (`Cx::check` names what an arm would meet now); nothing trades until you arm it in Taji's window. An armed child's program speaks `taji-automation/1` through `automation::Program`:
+The SDKs' name for a strategy is `automation`. A plugin declaring `[orders]` proposes a strategy with `Cx::propose` (`Cx::check` names what an arm would meet now); nothing trades until you arm it in Taji's window. An armed child's program speaks `taji-automation/1` through `automation::Program`:
 
 ```rust
 use taji_sdk::automation::{Decision, Program};

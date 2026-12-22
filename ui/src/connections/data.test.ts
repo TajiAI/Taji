@@ -26,6 +26,11 @@ test("the equity sheet: linked first, the keyless among them, then the provider 
   expect(s.groups.map(([group]) => group)).toEqual(["Access", "History", "Live", "Reference"]);
 });
 
+test("the cost row says who bills by a plan and who by use", () => {
+  const { alpaca, databento, "unusual-whales": whales } = facet(sheet(), "cost").cells;
+  expect([alpaca, databento, whales].map((cell) => cell?.text)).toEqual(["Free", "Pay per use", "Paid plan"]);
+});
+
 test("history says since when, from the class sheet, else the provider's floor for bars", () => {
   const s = sheet();
   expect(facet(s, "history.bars.D").cells.massive).toEqual({ text: "Since 2003", linked: false });

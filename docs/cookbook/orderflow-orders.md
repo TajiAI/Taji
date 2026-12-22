@@ -348,7 +348,7 @@ The second read at 10:38:20:
 ```
 
 - The column has 40 cells, 4,996.50 to 5,006.25; `value` is the seconds each price's oldest order had rested at the second's close.
-- 4,998.50's oldest order has rested 501 s, since about 10:30, the recording's start: the bid wall. The prices from 4,998.75 to 5,001.00 and from 5,003.75 to 5,006.00 hold orders of 181 to 234 s, those from 5,001.25 to 5,003.25 3 to 76 s, and 5,006.25 one of 3 s.
+- 4,998.50's oldest order has rested 501 s, since about 10:30, the recording's start: the bid wall. The prices from 4,998.75 to 5,001.00 and from 5,003.50 to 5,006.00 hold orders of 181 to 234 s, those from 4,996.50 to 4,998.25 7 to 77 s, those from 5,001.25 to 5,003.25 3 to 76 s, and 5,006.25 one of 3 s.
 - The other columns are `largest`'s.
 
 *Captured 2026-12-04 on `taji plugin dev plugins/taji-orderflow --headless`, playing the plugin's generated `fixtures/`.*

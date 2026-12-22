@@ -3,7 +3,7 @@
 // a colour per curve, spot dashed, a hover at a strike. ATM IV term structure: the kernel's tenors 1W to 1Y, a line over
 // its gradient, a tenor the kernel cannot interpolate (`iv: null`) a gap. Drawn in SVG as the builder's payoff is.
 import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from "react";
-import { DelayedChip, INDICATIVE, Refused, refusalLine, useNode } from "@taji/plugin";
+import { DelayedChip, INDICATIVE, Refused, refusalLine, textOf, useNode } from "@taji/plugin";
 import { runs, surfacePath, X, type SurfaceAnswer } from "@taji/plugin/kit";
 import { Filter, Title } from "./Filters";
 import { shortDate, strikeText, today } from "./model";
@@ -305,6 +305,7 @@ export default function Volatility({ underlying: item, onUnderlying }: { underly
   const { w } = useBox(page);
   const shown = picked ?? [...new Set(answer?.smiles.map((one) => one.expiry))];
   const width = Math.max(0, w - 40);
+  const none = answer && answer.smiles.every((one) => one.points.length === 0) && answer.tenors.every((one) => one.iv === null);
   return (
     <div className="vx-page" data-eid="options.volatility" ref={page}>
       <h3 className="vx-head">Volatility curves</h3>
@@ -313,7 +314,17 @@ export default function Volatility({ underlying: item, onUnderlying }: { underly
         {answer && <ExpiryPicker dates={datesOf(answer.atm)} picked={shown} fixed={picked === null} onPick={setPicked} onReset={() => setPicked(null)} />}
       </div>
       <Said answer={answer} error={error} />
-      {answer && !error && width > 0 && (
+      {!answer && !error && (
+        <p className="pending-line" role="status" data-eid="options.vol.pending">
+          Reading the volatility of {textOf(item)}…
+        </p>
+      )}
+      {none && (
+        <p className="ox-said" data-eid="options.vol.none">
+          No implied volatility for {textOf(item)} right now.
+        </p>
+      )}
+      {answer && !none && !error && width > 0 && (
         <>
           <div className="vx-chart">
             <Smiles answer={answer} order={shown} w={width} />

@@ -96,7 +96,7 @@ FunctionEnd
 
 ; Over a running Taji, its kernel stops first: `taji quit` posts ui/quit and
 ; waits for it, and exits 0 when nothing runs. Never `--yes`: while the kernel
-; holds exits it refuses, exiting 2, and the install aborts with its words, so
+; holds exits it refuses, exiting 3 (2 up to 0.5.0), and the install aborts with its words, so
 ; nothing stops a person's exits unasked (under /S too, the words in the log).
 ; The window leaves on its own once the port closes (its probe runs each
 ; second); deleting Taji.exe, which succeeds only once no process maps it, is
@@ -109,7 +109,8 @@ FunctionEnd
     Pop $0
     Pop $1
     DetailPrint "$1"
-    ${If} $0 == 2
+    ${If} $0 == 3
+    ${OrIf} $0 == 2
       MessageBox MB_OK|MB_ICONSTOP "$1$\r$\nQuit Taji from its window, then run this installer again." /SD IDOK
       Abort "$1"
     ${EndIf}

@@ -92,7 +92,7 @@ test("the ⋯ sheet holds the window's right-click items for the same row, and S
   await mount(true);
   expect(document.querySelector(".wl-cols")).toBeNull();
   const row = document.querySelector(AAPL)!;
-  expect(row.querySelector(".wl-l1")!.textContent).toContain("231.50");
+  expect(row.querySelector(".wl-l1")!.textContent).toContain("230.75");
   expect(row.querySelector(".wl-l2 .wl-v.up")!.textContent).toBe("1.10%");
   const more = row.querySelector<HTMLButtonElement>('[data-eid="watchlist.row.more"]')!;
   expect(more.getAttribute("aria-label")).toBe("More for AAPL");

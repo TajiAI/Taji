@@ -38,6 +38,7 @@ methods! {
     PageReload => "Page.reload",
     PageBringToFront => "Page.bringToFront",
     PageGetLayoutMetrics => "Page.getLayoutMetrics",
+    HeapProfilerCollectGarbage => "HeapProfiler.collectGarbage",
     InputDispatchKeyEvent => "Input.dispatchKeyEvent",
     InputDispatchMouseEvent => "Input.dispatchMouseEvent",
     InputInsertText => "Input.insertText",
@@ -48,6 +49,7 @@ methods! {
     #[allow(dead_code)]
     BrowserClose => "Browser.close",
     AccessibilityGetFullAxTree => "Accessibility.getFullAXTree",
+    AccessibilityDisable => "Accessibility.disable",
     DomGetBoxModel => "DOM.getBoxModel",
     DomGetNodeForLocation => "DOM.getNodeForLocation",
     DomDescribeNode => "DOM.describeNode",
@@ -401,6 +403,10 @@ impl Cdp {
             if m == Method::BrowserGetVersion && (session.is_some() || params != json!({})) {
                 return refuse("only browser-level, with no params");
             }
+            if m == Method::HeapProfilerCollectGarbage && (session.is_none() || params != json!({}))
+            {
+                return refuse("only a page's, with no params");
+            }
             if m == Method::TajiHandOver
                 && !params["targetId"]
                     .as_str()
@@ -624,6 +630,10 @@ mod tests {
         );
         refused(
             cdp.call(Method::BrowserGetVersion, json!({"x": 1}), None)
+                .await,
+        );
+        refused(
+            cdp.call(Method::HeapProfilerCollectGarbage, json!({}), None)
                 .await,
         );
         refused(

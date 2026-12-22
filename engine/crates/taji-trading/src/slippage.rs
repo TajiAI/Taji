@@ -138,6 +138,10 @@ mod tests {
         fn halt_of(&self, _scope: &HaltScope) -> Option<HaltRecord> {
             None
         }
+
+        fn halt_reason(&self, _scope: &HaltScope) -> Option<String> {
+            None
+        }
     }
 
     /// The account's view as the read model folds `events` off its journal.

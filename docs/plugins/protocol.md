@@ -2,7 +2,7 @@
 
 Source of truth: `schema/taji.json`; `schema_defs_documented` (`engine/crates/taji-docs/tests/docs.rs`) holds this page to it.
 
-One JSON object a line over the process's stdin and stdout, in both directions: `Hello`, `HelloAnswer`, `KernelMessage` (kernel to process; its `load` and `call` go to a compiled-in plugin's worker only) and `PluginMessage`. Either side ignores a key it does not know. A line is 16 MiB at most before its newline.
+One JSON object a line over the process's stdin and stdout, in both directions: `Hello`, `HelloAnswer`, `KernelMessage` (kernel to process; its `load` and `call` go to a compiled-in plugin's worker only) and `PluginMessage`. The kernel ignores a key it does not know in the hello and in an answer, a line with an `id`. An ask holds `ask` and exactly one kind, else `400 unknown_ask`; the bodies of `scan`, `held`, `buy`, `document` and `child` refuse a key they do not know ([Errors](#errors)); and any other line holds exactly one key, or is dropped and logged. A process ignores a key it does not know. A line is 16 MiB at most before its newline.
 
 ## The process
 
@@ -82,7 +82,7 @@ The process says it first.
 
 ```text
 → {"hello":"taji-plugin/1","id":"acme","version":"0.1.0"}
-← {"hello":"taji-plugin/1","taji":"0.1.0","login":{"id":"acme.<16 hex>","label":"…","secrets":{"key":"taji-ref-<32 hex>"}},"desks":[],"records":true}
+← {"hello":"taji-plugin/1","taji":"0.4.0","login":{"id":"acme.<16 hex>","label":"…","secrets":{"key":"taji-ref-<32 hex>"}},"desks":[],"records":true}
 ```
 
 ### `KernelMessage`: calls
@@ -539,7 +539,7 @@ The kernel refuses an `ask` with:
 | Refusal | When |
 |---|---|
 | `400 unknown_ask` | no kind, several, or one not `get`, `stream`, `unsubscribe`, `scan`, `held`, `buy`, `document` or `child` |
-| `400 bad_ask` | a `get` or `stream` that is not `{product, query}`, two strings; `rows` not a boolean; `at` not epoch seconds; a product that does not stream; `every` out of its range or on `trades`; `ticks` or `levels` not 1 to 1000; `by_order` not `0` or `1`; a 17th feed; a `depth` `every` under 1 s from a polled source; a `rows: true` get of a JSON answer |
+| `400 bad_ask` | a `get` or `stream` that is not `{product, query}`, two strings; `rows` not a boolean; `at` not epoch seconds; a product that does not stream; `every` out of its range or on `trades`; `ticks` or `levels` not 1 to 1000; `by_order` not `0` or `1`; a 33rd feed; a `depth` `every` under 1 s from a polled source; a `rows: true` get of a JSON answer |
 | `400 bad_ask` | a `scan` off its shape: a key it does not know, `credit` not 1 to 16, its number open, `provider` not a provider's word, a product but `bars`, `chains`, `series` and `news`, `news` not pinned to a provider, `limit` out of range |
 | `400 lookahead` | a `scan` naming a `to`, or a `from` past its `at` |
 | `400 bad_ask` | a `held` off its shape: a key it does not know, a product but `bars`, `chains` and `series`, a symbol not an item of it |

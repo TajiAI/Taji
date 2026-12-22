@@ -18,8 +18,8 @@ use taji_plugin::vendor::brokerage::{
 };
 
 use super::{
-    BROKER_ID, WORKING_STATES, check_equity_effect, decimal, equity_side, field, filled_of,
-    read_failure, terminal_word, venue_tif,
+    BROKER_ID, WORKING_STATES, book_word, check_equity_effect, decimal, equity_side, field,
+    filled_of, read_failure, terminal_word, venue_tif,
 };
 use crate::mcp::calls::{
     AccountRef, OcoOrder, RawOrder, data_of, maybe_text, next_of, order_row, rows_of,
@@ -203,7 +203,8 @@ impl Group {
                 .map(|px| decimal(px, "price"))
                 .transpose()?;
             let one = super::snapshot(raw)?;
-            filled += filled_of(raw)?;
+            let leg_filled = filled_of(raw)?.unwrap_or_default();
+            filled += leg_filled;
             if let Some(leg_asked) = one.asked {
                 let asked = asked.get_or_insert(leg_asked);
                 match stop {
@@ -218,7 +219,7 @@ impl Group {
                     LegRole::Take
                 }),
                 order_id: Some(raw.order_id.clone()),
-                state: Some(raw.state.clone()),
+                state: Some(book_word(&raw.state, leg_filled > Decimal::ZERO).to_string()),
                 price: stop.or(limit),
                 ..leg
             }));
@@ -227,7 +228,7 @@ impl Group {
         // the fills either way, since the group row states no quantity filled.
         let state = match self.state.as_deref() {
             Some(word) if WORKING_STATES.contains(&word) || TERMINAL_STATES.contains(&word) => {
-                word.to_string()
+                book_word(word, filled > Decimal::ZERO).to_string()
             }
             _ => state_of(&legs),
         };
@@ -591,6 +592,18 @@ pub(super) mod tests {
             .map(|row| order_row("get_equity_orders", row).expect("an equity row"))
             .collect();
         groups[0].snapshot(&equity)
+    }
+
+    /// A `failed` pair and its legs read as the `rejected` stadium knows, so the pair ends.
+    #[test]
+    fn a_failed_pair_reads_as_finished() {
+        let links = [
+            linked(leg("leg-take", "failed", false, "0.00000000")),
+            linked(leg("leg-stop", "failed", true, "0.00000000")),
+        ];
+        let snap = read(pair("adv-1", Some("failed"), links), &[]).expect("a pair");
+        assert_eq!(snap.state, "rejected");
+        assert!((snap.legs.iter()).all(|leg| leg.state.as_deref() == Some("rejected")));
     }
 
     #[test]

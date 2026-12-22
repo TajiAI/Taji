@@ -13,6 +13,7 @@ import { Slot } from "@taji/plugin/window";
 import { type DockProps, QUOTED, Refused, useDayQuote, useDisplayTz, useNode, useProduct, type DetailsRow } from "@taji/plugin";
 import { decimalNumber } from "@taji/kit/state/arrow";
 import { classOf, symbolsWord, textOf } from "@taji/kit/state/item";
+import { priceOf } from "@taji/kit/state/quote";
 import DelayedChip, { OffChip } from "@taji/kit/ui/DelayedChip";
 import Logo from "@taji/kit/ui/Logo";
 import { Unserved } from "@taji/plugin";
@@ -137,9 +138,10 @@ export function quoteLine(row: WatchRow): {
   pct: number | null;
   ext: { price: number; change: number | null; pct: number | null; session: "Pre-market" | "Post-market" | "Overnight" | "Closed" } | null;
 } | null {
-  if (row.last === null) return null;
+  const price = priceOf(row);
+  if (price === null || row.last === null) return null;
   return {
-    price: row.session_close ?? row.last,
+    price,
     change: row.change,
     pct: row.change_pct,
     ext:
@@ -318,6 +320,11 @@ export default function Details({ deskId, chart }: DockProps) {
           </div>
         )}
         {!line && off && <div className="dt-now" data-eid="details.now">{time}</div>}
+        {answered && !refused && !line && !off && !d?.name && stats.length === 0 && (
+          <div className="unserved" data-eid="details.none">
+            <p className="unserved-head">No linked source has anything on {textOf(row.symbol)}.</p>
+          </div>
+        )}
         {volume && <Volume volume={row.volume} avg={decimalNumber(body?.avg_volume_30d)} />}
         {row.class === "equity" && news && <Slot name="details.news@1" symbol={textOf(row.symbol)} />}
         {/* While the details are read the section stands empty, as the pending frame's does. */}

@@ -9,7 +9,7 @@
 use rust_decimal::Decimal;
 
 use crate::capabilities::Tri;
-use crate::intent::Side;
+use crate::intent::{OrderSource, Side};
 use crate::order::{Leg, tighter};
 
 /// The one thing [`ReplaceRequest::new`] refuses.
@@ -19,7 +19,8 @@ pub enum AmendError {
     NothingToMove,
 }
 
-/// What a reprice asks the venue to change. PRICES ONLY, plus which order.
+/// What a reprice asks the venue to change. PRICES ONLY, plus which order and
+/// who asks.
 ///
 /// Immutable by unrepresentability: there is no side, no symbol, no order-type
 /// and no qty field, so a replace can neither contain an opening leg nor resize
@@ -38,6 +39,9 @@ pub struct ReplaceRequest {
     pub tranche: Option<u32>,
     pub limit_price: Option<Decimal>,
     pub stop_price: Option<Decimal>,
+    /// Who asks, for a venue that marks an automated order; `None` = unsaid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<OrderSource>,
 }
 
 impl ReplaceRequest {
@@ -57,6 +61,7 @@ impl ReplaceRequest {
             tranche: None,
             limit_price,
             stop_price,
+            source: None,
         })
     }
 }

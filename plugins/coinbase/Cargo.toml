@@ -5,7 +5,7 @@ edition = "2024"
 rust-version.workspace = true
 license = "Apache-2.0"
 publish = false
-description = "Coinbase's public market data, keyless: a coin's whole book as `depth` and its prints as `trades`, live and history."
+description = "Coinbase's public market data, keyless: a coin's order book as `depth` and its prints as `trades`, live and history."
 
 [dependencies]
 taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] }

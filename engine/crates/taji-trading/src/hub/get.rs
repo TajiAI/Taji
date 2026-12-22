@@ -668,11 +668,14 @@ async fn bars<P: HistoryPlane + ?Sized>(
                 // The read's own clock: a later one makes `to` past, which drops the forming bar.
                 None => now,
             };
+            if compose::inside_a_bar(store, grants, g, policy, symbol, to) {
+                plan.lacking.clear();
+            }
             // The forming bars the fetch answered are served, never lacking.
             if filled.forming.is_some() && plan.lacking.last().is_some_and(|&(_, end)| end == to) {
                 plan.lacking.pop();
             }
-            if !plan.runs.is_empty() || filled.forming.is_some() {
+            if !plan.runs.is_empty() || filled.forming.is_some() || plan.lacking.is_empty() {
                 let one = one(ask, symbol, Some(basis));
                 match compose::answer(plane, store, &one, policy, symbol, members, &filled, at)
                     .await
@@ -784,7 +787,7 @@ async fn bars<P: HistoryPlane + ?Sized>(
             let miss = miss(plane, &ask, Some(basis), gaps, (None, quote)).await;
             return Ok(Err(unpriced_if(miss, &unlinked, &plane.off())));
         }
-        let mut answer = held_read(plane, &ask, policy, &plans, cut).await?;
+        let mut answer = held_read(store, &ask, policy, &plans, cut, (grants, now))?;
         for tail in gaps {
             let held = Get {
                 to: tail.from,
@@ -849,11 +852,7 @@ async fn bars<P: HistoryPlane + ?Sized>(
                 .map(|(s, ..)| ((*s).clone(), provider, (from_utc, to_utc)))
                 .collect();
             if refused.is_empty() {
-                let held = Policy {
-                    store_only: true,
-                    ..*policy
-                };
-                return held_read(plane, &ask, &held, &plans, cut).await.map(Ok);
+                return held_read(store, &ask, policy, &plans, cut, (grants, now)).map(Ok);
             }
             (refused, reason)
         }
@@ -881,12 +880,16 @@ async fn bars<P: HistoryPlane + ?Sized>(
 
 /// Each symbol of `plans` whose plan holds it whole, read off its one series:
 /// any provider's where none is pinned, an equity's on the read's one basis.
-async fn held_read<P: HistoryPlane + ?Sized>(
-    plane: &P,
+///
+/// # Errors
+/// As [`read_one`].
+fn held_read(
+    store: &Store,
     ask: &Get,
     policy: &Policy,
     plans: &[(&Subject, Plan)],
     cut: Option<i64>,
+    at: (&super::grants::Grants, i64),
 ) -> Result<Answer, ReadError> {
     let mut answer = Answer {
         product: DataProduct::Bars,
@@ -897,19 +900,8 @@ async fn held_read<P: HistoryPlane + ?Sized>(
         if !plan.lacking.is_empty() {
             continue;
         }
-        let provider = plan.runs.first().and_then(|(provider, ..)| *provider);
-        let one = plane
-            .fetch(
-                &one(ask, symbol, Some(products::basis(policy.provider))),
-                &Policy {
-                    provider: provider.or(policy.provider),
-                    ..*policy
-                },
-                &Paid::default(),
-            )
-            .await?;
-        answer.parts.extend(one.parts);
-        answer.missing.extend(one.missing);
+        let part = read_one(store, ask, policy, symbol, plan, at)?;
+        answer.parts.push(part);
     }
     Ok(cut_bars(answer, cut))
 }
@@ -1929,11 +1921,18 @@ pub struct Page {
 
 /// Where the page after a clamped part starts: its symbol (`None`, a part
 /// keyed by none: the market's news), the provider it is pinned to, the
-/// `from` it starts at and whether the store answered its bars, so every
-/// later page reads there. A composed part (one with segments) is neither
+/// `from` it starts at, whether the store answered its bars, so every
+/// later page reads there, and the basis its bars state, so a read asking
+/// none stays on its first page's. A composed part (one with segments) is neither
 /// pinned nor stored: its next page is read on the first's policy, so it may
 /// fetch the windows of the joins it checks from its `from` on.
-pub(super) type Resume = (Option<Subject>, Option<ProviderId>, i64, bool);
+pub(super) type Resume = (
+    Option<Subject>,
+    Option<ProviderId>,
+    i64,
+    bool,
+    Option<Adjustment>,
+);
 
 /// Where the page after `part` of `g` starts; `None` where `part` was not
 /// clamped.
@@ -1946,6 +1945,9 @@ pub(super) fn resume(g: &Get, part: &Part) -> Option<Resume> {
         part.pin(),
         part.through_utc?,
         g.product == DataProduct::Bars && part.source == Source::Store && part.segments.is_empty(),
+        (part.rows.batch())
+            .and_then(|batch| meta::of(batch, meta::ADJUSTMENT))
+            .and_then(taji_brokerage::adjustment_of_word),
     ))
 }
 
@@ -1954,8 +1956,12 @@ pub(super) fn resume(g: &Get, part: &Part) -> Option<Resume> {
 pub(super) fn resumed(
     get: &Get,
     policy: &Policy,
-    (asked, provider, from, stored): Resume,
+    (asked, provider, from, stored, basis): Resume,
 ) -> (Get, Policy) {
+    let get = &Get {
+        adjustment: get.adjustment.or(basis),
+        ..get.clone()
+    };
     let (g, pinned) = match &asked {
         Some(asked) => on_provider(get, policy, asked, provider),
         None => (

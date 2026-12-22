@@ -7,7 +7,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type R
 import { named } from "@taji/kit/link/forms";
 import { rowsOf, type Filing } from "@taji/kit/filings/rows";
 import { Overlay, Viewer } from "./filings/Viewer";
-import { symbolsWord, textOf } from "@taji/kit/state/item";
+import { classOf, symbolsWord, textOf } from "@taji/kit/state/item";
 import { Unserved, useOverlay, useProduct, useRows, type DetailsRow, type PaneProps } from "@taji/plugin";
 import { openPane } from "@taji/plugin/window";
 import Flip from "@taji/kit/ui/Flip";
@@ -15,6 +15,7 @@ import Card from "@taji/kit/ui/Card";
 import TabBar from "@taji/kit/ui/TabBar";
 import PageHead from "@taji/kit/ui/PageHead";
 import { Chart, figure, hue, type Series, type Unit, Waterfall } from "@taji/kit/financials/Chart";
+import Empty from "./Empty";
 import Executives from "./Executives";
 import "./financials.css";
 import Float from "@taji/kit/ui/Float";
@@ -371,7 +372,7 @@ function Statements({ answer, statement, onStatement, item }: { answer: Answer; 
     return (
       <>
         {subrow}
-        <Unserved label={STATEMENTS.find(([id]) => id === statement)![2]} product="fundamentals" kind={statement} error={answer.error} eid="financials.unserved" />
+        <Empty item={item} label={STATEMENTS.find(([id]) => id === statement)![2]} product="fundamentals" kind={statement} error={answer.error} eid="financials.unserved" />
       </>
     );
   return (
@@ -387,16 +388,16 @@ function Statements({ answer, statement, onStatement, item }: { answer: Answer; 
 }
 
 /** Statistics: the kernel's ratios in one `Current` column under their groups, untinted. */
-function Statistics({ answer }: { answer: Answer }) {
+function Statistics({ item, answer }: { item: string; answer: Answer }) {
   const table = useMemo(() => statisticsOf(answer.data), [answer.data]);
-  if (!table) return <Unserved label="Statistics" product="fundamentals" kind="ratios" error={answer.error} eid="financials.unserved" />;
+  if (!table) return <Empty item={item} label="Statistics" product="fundamentals" kind="ratios" error={answer.error} eid="financials.unserved" />;
   return <FinTable table={table} eid="financials.table.statistics" label="Statistics" tinted={false} />;
 }
 
 /** The Overview's cards off the income statement. */
-function OverviewOf({ answer, onTab }: { answer: Answer; onTab: (tab: Tab) => void }) {
+function OverviewOf({ item, answer, onTab }: { item: string; answer: Answer; onTab: (tab: Tab) => void }) {
   const income = useMemo(() => statementOf(answer.data, "income"), [answer.data]);
-  if (!income) return <Unserved label="Financials" product="fundamentals" kind="income" error={answer.error} eid="financials.unserved" />;
+  if (!income) return <Empty item={item} label="Financials" product="fundamentals" kind="income" error={answer.error} eid="financials.unserved" />;
   return <Overview income={income} onTab={onTab} />;
 }
 
@@ -407,9 +408,10 @@ export function Body({ item, answer, tab, statement, onStatement, onTab }: { ite
   if (answer.pending && tab === "Overview") return <OverviewFrame onTab={onTab} />;
   if (answer.pending && tab === "Statistics") return <FinTable table={{ periods: [], last: "Current", lines: [] }} eid="financials.table.statistics" label="Statistics" tinted={false} pending />;
   if (answer.pending) return null;
-  if (tab === "Overview") return <OverviewOf answer={answer} onTab={onTab} />;
-  if (tab === "Statistics") return <Statistics answer={answer} />;
-  return <Unserved label={tab} eid="financials.unserved" />;
+  if (tab === "Overview") return <OverviewOf item={item} answer={answer} onTab={onTab} />;
+  if (tab === "Statistics") return <Statistics item={item} answer={answer} />;
+  if (tab === "Dividends") return <Unserved label={tab} eid="financials.unserved" />;
+  return <Empty item={item} label={tab} eid="financials.unserved" />;
 }
 
 export function FinancialsPane({ chart }: PaneProps) {
@@ -428,7 +430,7 @@ export function FinancialsPane({ chart }: PaneProps) {
       <div className="fn-page gpage" data-eid="financials.page" role="region" aria-label="Financials">
         <PageHead name="Financials" word="Stocks only" />
         <div className="fn-body">
-          <Unserved label="Financials" product="fundamentals" kind="income" eid="financials.unserved" />
+          <Unserved label="Financials" product="fundamentals" cls={chartItem ? classOf(chartItem) : undefined} kind="income" eid="financials.unserved" />
         </div>
       </div>
     );

@@ -21,6 +21,13 @@ test("a product's providers are its coverage row's unlinked ones, by their names
   expect(unservedWords("News", null, "news", undefined).by).toBeNull();
 });
 
+test("a class none of whose providers read the product says so, with neither the kernel's reason nor a provider to link", () => {
+  const crypto: Coverage = { rows: [row("bars", [{ link: "alpaca" }])] };
+  const notServed = new Refused("get/news", 501, { error: "not_served", reason: "alpaca: reads no crypto news" });
+  expect(unservedWords("News", notServed, "news", crypto, undefined, "crypto")).toEqual({ head: "News is not served on crypto by any provider", reason: null, by: null });
+  expect(unservedWords("News", null, "news", undefined, undefined, "crypto").head).toBe("News is not served by your linked providers");
+});
+
 test("a kind's providers are the product's whose kinds hold it", () => {
   const kinded: Coverage = {
     rows: [

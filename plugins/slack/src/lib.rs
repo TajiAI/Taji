@@ -1,4 +1,4 @@
-//! A direct message with the user's own Slack app over Socket Mode, both ways.
+//! A direct message with your own Slack app over Socket Mode, both ways.
 
 #![forbid(unsafe_code)]
 
@@ -56,7 +56,7 @@ impl Slack {
         let res = req
             .send()
             .await
-            .map_err(|e| Failed::Unreached(format!("Slack {method}: {e}")))?;
+            .map_err(|e| Failed::Unreached(format!("Slack {method}: {}", e.without_url())))?;
         if res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
             let retry_after = res.headers().get(reqwest::header::RETRY_AFTER);
             return Err(self.hold.limited(
@@ -67,7 +67,7 @@ impl Slack {
         let res: Value = res
             .json()
             .await
-            .map_err(|e| Failed::Unreached(format!("Slack {method}: {e}")))?;
+            .map_err(|e| Failed::Unreached(format!("Slack {method}: {}", e.without_url())))?;
         if res["ok"].as_bool() == Some(true) {
             Ok(res)
         } else {
@@ -332,7 +332,7 @@ impl Channel for Slack {
             .body(png.clone())
             .send()
             .await
-            .map_err(|e| Failed::Unreached(format!("Slack upload: {e}")))?;
+            .map_err(|e| Failed::Unreached(format!("Slack upload: {}", e.without_url())))?;
         if !put.status().is_success() {
             return Err(Failed::Refused(format!("Slack upload: {}", put.status())));
         }

@@ -2460,7 +2460,7 @@ fn a_shut_gate_spawns_nothing() {
         |_| Err(SHUT.into()),
         starting(),
     );
-    let [Err((Some(m), why))] = &found[..] else {
+    let [Err((Ok(m), why))] = &found[..] else {
         panic!("one refusal")
     };
     assert_eq!((m.id.as_str(), why.as_str()), ("chatty", SHUT));

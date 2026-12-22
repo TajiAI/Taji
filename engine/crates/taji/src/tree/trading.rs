@@ -170,6 +170,12 @@ impl TradingNode {
         })
     }
 
+    /// Any seated model, for an act on the root they share; `None` with none seated.
+    #[must_use]
+    pub fn seated(&self) -> Option<&TradingModel> {
+        self.models.first()
+    }
+
     /// The accounts holding a position in `symbol`, or a working order on it —
     /// rule 2's "the row that owns it" (`taji_trading::route`).
     #[must_use]

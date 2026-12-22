@@ -406,6 +406,7 @@ export const BASE: Tree = {
     arm: "sim",
     positions: [],
     halt: false,
+    halt_reason: null,
     day: { since_utc: Date.UTC(2026, 8, 30, 4) / 1000, fills: 0, venue_fills: 0, unpriced: 0, realized: "0", unrealized: null, fees: "0", fee_rows: [], pnl: null, pct: null },
     open_risk: null,
     money: null,
@@ -699,7 +700,7 @@ const aaplAwaiting = (approval: string, stops: string[], takes: string[]) => ({
   rows: [{ approval, draft_rev: null, order_type: "limit", price: "185.00", qty: "10", side: "buy", stops, takes, symbol: "equity:AAPL" }],
 });
 
-const AAPL_PREVIEW = { venue: null, fill: { model: "last", verdict: "fills", price: "185.22", bar_utc: "" }, net: null, natural: null, payoff: null, contract: null, warnings: [] };
+const AAPL_PREVIEW = { venue: null, fill: { model: "last", verdict: "fills", price: "185.22", bar_utc: NOW }, net: null, natural: null, payoff: null, contract: null, warnings: [] };
 
 /** The live-stage desk with the agent's two parked acts: an equity buy on the live account, a plan arm on the paper one. */
 function approvalsScene(): Tree {
@@ -900,6 +901,7 @@ function deskScene(stage: "paper" | "live", lag: number): Tree {
         { symbol: "AAPL", net: "100", basis: "182.10", venue_held: false, mark: "185.22", unrealized: "312.00", pct: "1.71", ticks: "312", pnl_per_point: "100", tick: "0.01", desk_id: null, stopped: "100", stops: [{ price: "180.50", qty: "100", held: "venue", order_id: "0199a1b2-0000-7000-8000-00000000057f" }] },
       ],
       halt: false,
+      halt_reason: null,
       day: { since_utc: Date.UTC(2026, 8, 30, 4) / 1000, fills: 1, venue_fills: 0, unpriced: 0, realized: "0", unrealized: "312.00", fees: "0", fee_rows: [], pnl: "312.00", pct: "0.31" },
       open_risk: "160.00",
       money: {
@@ -5263,7 +5265,7 @@ export const SCENES: Scene[] = [
     id: "connections-linking",
     title: "Alpaca's page while IBKR links: every act disabled",
     url: "?view=connections&provider=alpaca",
-    get tree() { return { ...CONNECTIONS, link: linked({ linking: { verb: "link/venue/link", record: "ibkr", url: null, since_utc: "2026-09-30T19:44:00Z" } }) }; },
+    get tree() { return { ...CONNECTIONS, link: linked({ linking: { verb: "link/venue/link", record: "ibkr", url: null, since_utc: Date.UTC(2026, 8, 30, 19, 44) / 1000 } }) }; },
   },
   { id: "settings", title: "Settings: Vault, Recorder and Startup (Open Taji at login, in Taji's window) in one card, each under its h2; then Voice mode's own card (OpenAI linked, Gemini not)", url: "?view=settings", get tree() { return { ...CONNECTIONS, recorder: RECORDER, voice: VOICE_ROWS }; }, height: 1200 },
   { id: "settings-narrow", title: "Settings at 800: the card and Voice mode's in one column, nothing cut", url: "?view=settings", get tree() { return { ...CONNECTIONS, recorder: RECORDER, voice: VOICE_ROWS }; }, width: 800, height: 1200 },
@@ -5342,26 +5344,26 @@ export const SCENES: Scene[] = [
   },
   {
     id: "vault-seal-saved",
-    title: "The link sheet's seal after Touch ID: the backup password the kernel minted, shown once, no close",
+    title: "The link sheet's seal, its backup password shown once: I saved it seals",
     url: "?view=connections&form=alpaca-paper",
     get tree() { return keylessFirst(); },
     press: ["Continue", "Seal with Touch ID"],
   },
   {
     id: "vault-seal-asking",
-    title: "The link sheet's seal while Touch ID asks: Sealing…, the OS dialog's Cancel the way back",
+    title: "The link sheet's seal while Touch ID asks: the password still shown over Sealing…, the OS dialog's Cancel the way back",
     url: "?view=connections&form=alpaca-paper",
     get tree() { return keylessFirst(); },
     held: ["link/vault/mint"],
-    press: ["Continue", "Seal with Touch ID"],
+    press: ["Continue", "Seal with Touch ID", "I saved it"],
   },
   {
     id: "vault-seal-unavailable",
-    title: "The link sheet's seal when Touch ID cannot answer now: why, and the act turned Seal vault",
+    title: "The link sheet's seal when Touch ID cannot answer now: why, over the password still shown, and I saved it again",
     url: "?view=connections&form=alpaca-paper",
     get tree() { return keylessFirst(); },
     answers: { "link/vault/mint": { status: 409, body: { error: "device_unavailable", reason: "device unavailable" } } },
-    press: ["Continue", "Seal with Touch ID"],
+    press: ["Continue", "Seal with Touch ID", "I saved it"],
   },
   {
     id: "vault-seal-nodevice",
@@ -10619,6 +10621,13 @@ const phoneTicket = (id: string, title: string, more: Partial<Scene> = {}, side:
     ...more,
   };
 };
+/** An account's node with its trading halted. */
+const halted = (account: unknown) => ({ ...(account as object), halt: true, halt_reason: "journal unavailable: No space left on device" });
+const haltedTicket = (id: string, title: string, more: Partial<Scene> = {}): Scene => {
+  const scene = phoneTicket(id, title, more);
+  const path = `trading/${PAPER}/account`;
+  return { ...scene, tree: { ...scene.tree, [path]: halted(scene.tree[path]) } };
+};
 const COMMIT = '[data-eid="tk.review.commit"]';
 const PLACED = "0199a1b2-0000-7000-8000-0000000005a1";
 /** `phoneTicket`'s review committed and placed: the order's row working at 185.00 on its `orders`; `after` pressed on its answer. */
@@ -10653,6 +10662,8 @@ const onLive = (scene: Scene): Scene => {
 SCENES.push(
   phoneTicket("phone-ticket", "A staged draft on the phone: the ticket in the sheet at half, Buy AAPL in its head, Review at its foot"),
   phoneTicket("phone-ticket-kb", "The ticket's quantity focused: the sheet at full height, its foot on the keyboard", { type: { selector: '[data-eid="tk.qty"]', text: "100" } }),
+  haltedTicket("phone-ticket-halted", "The ticket with trading halted: why, Resume trading…, and Review disabled at its foot"),
+  haltedTicket("phone-ticket-resume", "Resume trading… tapped on the ticket: its confirm in a sheet over the ticket's, Resume trading over Cancel", { click: { at: '[data-eid="tk.halted.resume"]' } }),
   phoneTicket("phone-review", "Review tapped: Review order, Buy 100 AAPL @ 185.00 LMT at Alpaca paper, its estimated cost, the commit Buy 100 AAPL over Edit", { press: ["Review"] }),
   phoneTicket("phone-review-sell", "A sell's review: Estimated proceeds, the commit Sell 100 AAPL in the sell's ink", { press: ["Review"] }, "Sell"),
   phoneTicket("phone-review-offline", "The review with the device unreachable: the refusal line over the commit, the commit disabled", { press: ["Review"], unreachable: true }),
@@ -12036,7 +12047,7 @@ SCENES.push(
     click: { at: MOVER("TSLA") },
   }),
   screenerScene("screener-sets", "The column set menu switched to Profitability", { press: ["Custom", "Profitability"] }),
-  screenerScene("screener-sorted", "Sorted by ADR %, its arrow in the head", { press: ["ADR %"] }),
+  screenerScene("screener-sorted", "Sorted by volume, its arrow in the head", { press: ["Vol"] }),
   screenerScene("screener-settings", "Screener settings: General, Table, Charts, Heatmap", { press: ["Screener settings"] }),
   {
     id: "screener-two",
@@ -15918,6 +15929,14 @@ SCENES.push(
     height: 1200,
   },
   {
+    id: "accounts-halted",
+    title: "Accounts with trading halted at Schwab: its card says why over Resume trading…, whose confirm is up",
+    url: "?view=accounts",
+    tree: { ...ACCOUNTS, [`trading/${SCHWAB}/account`]: halted(ACCOUNTS[`trading/${SCHWAB}/account`]) },
+    click: { at: `[data-eid="accounts.card.${SCHWAB}.halted.resume"]` },
+    height: 1320,
+  },
+  {
     id: "accounts-stalled",
     title: "Accounts while the book is unanswered: the head alone, no figure flashing",
     url: "?view=accounts",
@@ -17075,7 +17094,7 @@ function clipAgent() {
   const order = equity("SPY", "Sell", "10", { Limit: limit });
   const body = { account: CLIP_RH, symbol: "SPY", side: "sell", qty: "10", type: "limit", limit };
   const act = `SPY · SELL · LIMIT ${limit} · 10 shares · DAY`;
-  const preview = { venue: null, fill: { model: "last", verdict: "rests", price: null, bar_utc: "" }, net: null, natural: null, payoff: null, contract: null, warnings: [] };
+  const preview = { venue: null, fill: { model: "last", verdict: "rests", price: null, bar_utc: NOW }, net: null, natural: null, payoff: null, contract: null, warnings: [] };
   return {
     zone: {
       [`${chart}/objects`]: [{ id, kind: "rectangle", node: `${chart}/objects/${id}` }],

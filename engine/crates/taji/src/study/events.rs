@@ -2500,7 +2500,7 @@ mod tests {
             pass_on(store, &series, &[(1, engine)], now);
             let spot = px::to_f64(all[k].close);
             let plots = crate::watches::slots(store, &mut watch);
-            let (why, closes) = crate::watches::replot(&mut watch, plots, Some(spot), &host);
+            let (why, closes) = crate::watches::replot(&mut watch, plots, Some(spot), &host, desk);
             assert_eq!(why, None, "bar {k}");
             walls.push((k, watch.level));
             crate::watches::trip(&mut watch, spot, &closes, all[k].time, &zone).is_some()

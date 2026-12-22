@@ -10,7 +10,7 @@ Your agent places orders through the `order` tool, and an order on a live accoun
 
 - Each account has an `approvals` setting: on for a live account, off for paper and sim until you set it.
 - While it is on, every send but one made by hand in Taji's window answers 202 with an approval and parks until the window approves it or either side declines.
-- Your click in the window is the consent. Approving, and turning approvals off, are by hand alone; the agent reaches no approvals verb.
+- Your click in the window is the consent. Approving, and turning approvals off, are by hand alone; the agent can withdraw a waiting order, and never approve one or change the setting.
 - An order is previewed before it parks, so a refused order parks nothing.
 - The agent's cancel, cancel-all or plan disarm waits too where it withdraws a protective exit: a plan's leg, or an order whose fill would reduce the position (an entry carrying exits once any of it filled). Its card names each exit and the shares it leaves bare. Any other cancel, and every cancel by any other hand, is sent at once.
 

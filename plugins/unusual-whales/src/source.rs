@@ -89,7 +89,7 @@ static CAP: ProviderCap = ProviderCap {
     depth: &[],
     adjustments: &[],
     volumeless: &[],
-    cost: CostClass::Free,
+    cost: CostClass::Plan,
     // No per-minute cap: UW limits requests in flight (`IN_FLIGHT`) and a day's count.
     rate_per_min: 0,
     native: &[],

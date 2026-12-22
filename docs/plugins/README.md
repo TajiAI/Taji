@@ -102,7 +102,7 @@ Follow the call through the outputs:
 
 - **Say.** The kernel matched `echo/say` to echo's row in the registry, started its process in the sandbox and sent it the call over stdio. The process answered `{"said": "hello"}`, and the kernel served that answer as the verb's.
 - **Read.** Having answered, the process sent the kernel a `set` of its node. The kernel holds the value, so `GET /read/echo` read `hello` without asking the process again.
-- **Count.** The registry holds 26 plugins: the 23 compiled into this build, echo, and `csv-source` and `samplefeed`, which every capture kernel stages. Echo's is the only plugin verb, and every one of them is enabled.
+- **Count.** The registry holds 31 plugins: those Taji carries, echo, and `csv-source` and `samplefeed`, which every capture kernel stages. Echo's is the only plugin verb, and every one of them is enabled.
 
 ## What can a process plugin not do, and why?
 
@@ -110,7 +110,7 @@ A process plugin is code you did not write running on your trading machine, so t
 
 - Hold a key, a token or any secret value. One that signs in declares `[sign_in]` of kind `key` or `oauth` and exactly one source; its process holds markers that its relay swaps for your key toward the declared hosts alone ([0005](../decisions/0005-no-key-reaches-a-client.md)).
 - Reach the network except through `CONNECT` on its own proxy to a host in `[grants] net.hosts`, or through its relay. It cannot reach the wire, `localhost` or a port Taji listens on.
-- Place or read orders, or read an account, except as an [strategy](strategies.md) you armed, which reads its own row's orders, fills and positions: its `[grants] reads` names data products only, and venues are compiled in.
+- Place or read orders, or read an account, except as a [strategy](strategies.md) you armed, which reads its own row's orders, fills and positions: its `[grants] reads` names data products only, and venues are compiled in.
 - Buy data, or ask its price with `buy`'s `dry_run`, outside one of its verb calls still open on a desk, or past the budget you set for it by hand, which starts at $0 ([History and purchases](data.md)). Its `get` of `bars` or `chains` reads only what Taji holds.
 - Replace a core key on the root or a desk's summary, or push a key, a node's `changed`, a row, a notice, a search word or a busy item under any id but its own ([A plugin on each desk](desks.md)).
 - Draw in a browser, or in Taji's window outside its frame, except a `[[ui.layers]]` layer, which the window draws from the `Shapes` a stock renderer or your packed builder returns ([Draw a chart layer](layer.md)).
@@ -150,7 +150,7 @@ Outside Taji's tree you hold this guide, `schema/taji.json` and an SDK, for the 
 | A written pane's `@taji/plugin`, `@taji/plugin/chart` and `@taji/plugin/kit` | what a pane your agent writes in TSX may import, beside the npm packages its `package.json` declares: Taji's parts, Base UI and icons from the kit, `draft` and `usePickedAccount` to stage orders under `[ui] trades` | this repository, `packages/plugin/pane/plugin.d.ts`, `chart.d.ts` and `kit.d.ts` ([what a written pane can import](written.md#what-can-a-written-pane-import)) |
 | Compiled in, `taji-plugin` | every kind, inside the kernel | this repository, `engine/crates/taji-plugin` |
 
-Taji publishes none of the others to PyPI, npm or crates.io, and a package of those names there is not Taji's. Each process SDK refuses to start when what it registers differs from the manifest. `taji plugin new <id> --feature` scaffolds a Rust feature plugin, and `--pane` a window-only one that draws a `Chart`.
+Taji publishes none of the others to PyPI, npm or crates.io: PyPI's `taji` is a placeholder Taji holds, and any other package of those names there is not Taji's. Each process SDK refuses to start when what it registers differs from the manifest. `taji plugin new <id> --feature` scaffolds a Rust feature plugin, and `--pane` a window-only one that draws a `Chart`.
 
 ### Which call has which name in each SDK?
 
@@ -169,11 +169,11 @@ Each process SDK sends and hears the same [`taji-plugin/1`](protocol.md) lines. 
 | History, what the store holds | `Cx::scan`, `Cx::held` | `async with p.scan(…) as scan`, `await p.held(…)` | `await p.scan(…)`, `await p.held(…)` |
 | A purchase inside a verb call | `Cx::buy` | `await p.buy(product, query, quote=False)` | `await p.buy(product, query, { quote })` |
 | A child, and its end | `Cx::child`, `Plugin::on_ended` | `await p.child(argv, …)`, `@p.on_ended` | `await p.child(argv, grants)`, `p.onEnded` |
-| An automation proposed, checked, held | `Cx::propose`, `Cx::check`, `Cx::hold`, `Cx::release` | `p.propose`, `p.check_proposal`, `p.hold`, `p.release` | `p.propose`, `p.checkProposal`, `p.hold`, `p.release` |
+| A strategy proposed, checked, held | `Cx::propose`, `Cx::check`, `Cx::hold`, `Cx::release` | `p.propose`, `p.check_proposal`, `p.hold`, `p.release` | `p.propose`, `p.checkProposal`, `p.hold`, `p.release` |
 | A `process` row traded | `Cx::automation`, a `Lane`; `Plugin::on_park`, `Plugin::on_seated` | `p.automation`, a `taji.automation.Lane`; `@p.on_park`, `@p.on_seated` | `p.automation`, a `Lane`; `p.onPark`, `p.onSeated` |
 | A sign-in's check, its login | none | `@p.check`, `p.login` | `p.check`, `p.login` |
 
-The automation check is `check_proposal` and `checkProposal` there because `check` is the sign-in's. A lane's turn is `async with lane.turn() as t` in Python and `await lane.turn(async (t) => …)` in TypeScript; each keeps its decisions and feed cursor in the Rust SDK's files under `taji-sdk/` in `HOME`, so a plugin rewritten in another of the three finds them. An armed child's program, `taji-automation/1`, has Rust's `automation::Program` alone.
+The SDKs' name for a strategy is `automation`. Its check is `check_proposal` and `checkProposal` there because `check` is the sign-in's. A lane's turn is `async with lane.turn() as t` in Python and `await lane.turn(async (t) => …)` in TypeScript; each keeps its decisions and feed cursor in the Rust SDK's files under `taji-sdk/` in `HOME`, so a plugin rewritten in another of the three finds them. An armed child's program, `taji-automation/1`, has Rust's `automation::Program` alone.
 
 ## What is not built yet?
 

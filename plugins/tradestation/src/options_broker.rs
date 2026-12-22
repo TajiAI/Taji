@@ -312,6 +312,7 @@ fn spelled_root(underlying: &str) -> Result<&str, BrokerageError> {
 pub struct TsOptionsBroker {
     client: TsClient,
     account: String,
+    placed: orders::Placed,
     history: orders::HistoryHeld,
     skip_warned: orders::SkipWarned,
 }
@@ -343,6 +344,7 @@ impl TsOptionsBroker {
         Ok(Self {
             client,
             account: account.into(),
+            placed: orders::Placed::default(),
             history: orders::HistoryHeld::default(),
             skip_warned: orders::SkipWarned::default(),
         })
@@ -1052,7 +1054,7 @@ impl TsOptionsBroker {
                     ),
                 });
             }
-            // A 5xx or 429 is not the venue saying no; it is the venue
+            // A 5xx, 408 or 429 is not the venue saying no; it is the venue
             // not saying anything, so it reaches `place_resolve`, the read-back this
             // module's own doc calls the only in-adapter recovery for
             // `expected_ref() == None`. See
@@ -1242,7 +1244,7 @@ impl TsOptionsBroker {
         // The resolve phase starts its OWN clock here, fresh, however much of the submit
         // budget phase 1 used -- including the case where phase 1 used all of it.
         match tokio::time::timeout(resolve_budget, self.place_resolve(&uncertain)).await {
-            Ok(result) => result,
+            Ok(result) => result.inspect(|order| self.placed.add(&order.order_id)),
             Err(_elapsed) => {
                 let secs = resolve_budget.as_secs_f64();
                 Err(BrokerageError::AckedUnconfirmed(
@@ -1380,9 +1382,10 @@ impl TsOptionsBroker {
             })?;
         let mut candidates = Vec::new();
         for order in open.into_iter().chain(hist) {
-            if self
-                .matches_placement(&order, &u.legs, &u.limit_price, floor)
-                .map_err(|e| Self::row_err(&order, e))?
+            if self.placed.may_adopt(&order)
+                && self
+                    .matches_placement(&order, &u.legs, &u.limit_price, floor)
+                    .map_err(|e| Self::row_err(&order, e))?
             {
                 candidates.push(order);
             }
@@ -1426,7 +1429,7 @@ impl TsOptionsBroker {
     /// |---|---|
     /// | every entry rung carries the same four OCC symbols, quantities and directions | the net price is the ONLY per-rung difference on the wire |
     /// | a wire-rejected rung advances to the next with no delay | rung n-1 and rung n POST inside [`crate::orders::READBACK_SKEW_TOLERANCE`] (5s) |
-    /// | `/orders` carries same-day TERMINAL rows (measured) | rung n-1's `REJ` row is still in the candidate set |
+    /// | `/orders` carries same-day TERMINAL rows (measured) | rung n-1's filled row is still in the candidate set |
     ///
     /// Without the price, rung n-1's DEAD order satisfies every comparison --
     /// one candidate, [`ReadbackOutcome::One`], `Ok`, and stadium journals
@@ -1457,17 +1460,16 @@ impl TsOptionsBroker {
     /// `Ambiguous`, not a wrong adoption, unless the other same-priced
     /// candidate has already aged out of the floor window.
     ///
-    /// # `Status` is NOT used to exclude candidates, and that is a decision
+    /// # A `Status` other than `REJ` excludes no candidate, and that is a decision
     ///
-    /// "A row already terminal at `REJ`/`CAN` is not the placement being
-    /// hunted" is WRONG here. A placement can be terminal before this
+    /// A rejected row is never adopted ([`orders::Placed::may_adopt`]). "A row
+    /// already terminal is not the placement being hunted" is WRONG beyond
+    /// that. A placement can be terminal before this
     /// read-back's first GET: `READBACK_GRACE` is ~1s, and a measured `/orders`
     /// row (`100000021 FLL`) opened and closed in the SAME second, with `FLL`
     /// terminal in [`crate::orders::STATUS_TABLE`]. Excluding terminal rows
     /// would blind the read-back to the outcome it matters most for, a spread
-    /// that FILLED, and report a live 0DTE position as "no order matches". It
-    /// is also useless against the rung collision: rung n-1 is `REJ` and rung n
-    /// may be `FLL`, both terminal.
+    /// that FILLED, and report a live 0DTE position as "no order matches".
     /// `a_read_back_still_adopts_a_placement_that_already_filled` pins this.
     ///
     /// # The open/close half is NOT bound
@@ -4420,6 +4422,68 @@ mod tests {
             1,
             "the recovery is a QUERY, never a second POST"
         );
+    }
+
+    /// Two like spreads a moment apart, the second's answer lost: neither the
+    /// first's order nor a rejected one is the second's.
+    #[tokio::test]
+    async fn a_read_back_adopts_no_rejected_order_nor_another_placements() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v3/orderexecution/orders"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"Orders": [{"OrderID": "1000000010"}]})),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        mount(
+            &server,
+            "POST",
+            "/v3/orderexecution/orders",
+            502,
+            serde_json::json!({"Error": "BadGateway", "Message": "upstream timed out"}),
+        )
+        .await;
+        mount_open_orders(
+            &server,
+            serde_json::json!([
+                rung_row("1000000010", "ACK", "-1.3", &secs_ago(0)),
+                rung_row("1000000011", "REJ", "-1.3", &secs_ago(0)),
+            ]),
+        )
+        .await;
+        mount_historical_orders(&server, serde_json::json!([])).await;
+        let broker = broker_at(&server);
+        let order = || condor(NetPrice::Credit(Decimal::new(130, 2)));
+        let first = broker.place_order("t", &order()).await.unwrap();
+        assert_eq!(first.order_id, "1000000010");
+        let err = broker.place_order("t", &order()).await.unwrap_err();
+        assert!(err.to_string().contains("Zero matches"), "{err}");
+    }
+
+    /// The venue refuses a PUT and a DELETE inside a 200 too.
+    #[tokio::test]
+    async fn a_change_refused_inside_a_200_is_refused() {
+        let server = MockServer::start().await;
+        for verb in ["PUT", "DELETE"] {
+            Mock::given(method(verb))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "Error": "FAILED", "Message": "Order is not open.", "OrderID": "100000042"
+                })))
+                .mount(&server)
+                .await;
+        }
+        let broker = broker_at(&server);
+        let replaced = TsOptionsBroker::replace_order(&broker, "100000042", "-39").await;
+        let cancelled = broker.cancel_order("t", "100000042").await;
+        for answer in [replaced, cancelled] {
+            assert!(
+                matches!(answer, Err(BrokerageError::Refused { .. })),
+                "{answer:?}"
+            );
+        }
     }
 
     /// The other half, and the reason the discriminator is the PRICE rather

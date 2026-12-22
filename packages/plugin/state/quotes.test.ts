@@ -5,6 +5,7 @@ import { dayQuotesArrow, type DayJson } from "../test/data";
 import { mockModule } from "@taji/kit/test/mockModule";
 import { install, live, sent } from "./market.fake";
 import { reopen } from "./reopen.fake";
+import { held, hold } from "./timers.fake";
 
 /** One hook mounted outside React: its hooks by call order, effects run after each render, and a store's wake rendering
  *  again only when its snapshot moved, as React does; `wakes` counts the store's calls of the wake. */
@@ -195,17 +196,36 @@ test("a stream not live says why beside the seed's day: a refusal and its tag, a
   expect(quoteOf("equity:META")!.lapsed).toBeUndefined();
 });
 
-test("a closed socket marks each stream lapsed, a quiet one too, so a row shows why and not the node's last as live", async () => {
-  stops.push(watchQuote("equity:AAPL"), watchQuote("equity:MSFT"));
+test("a closed socket keeps each day's figures marked lapsed and clears the book, a quiet stream lapsed too; a row clears the mark", async () => {
+  const book = mount(() => useStreamedQuote("equity:AAPL", true));
+  stops.push(watchQuote("equity:MSFT"));
   await turn();
-  rows(sent.find((one) => one.symbols?.[0] === "equity:AAPL")!.id, day0("AAPL"));
+  rows(askOf("equity:AAPL").id, { ...day0("AAPL"), bid: "254.6", ask: "254.7" });
+  await turn();
+  expect(book.out).toMatchObject({ bid: 254.6, ask: 254.7 });
   jest.useFakeTimers();
   live().onclose?.({ code: 1006 });
-  expect(quoteOf("equity:AAPL")).toMatchObject({ last: null, lapsed: "disconnected" });
+  expect(quoteOf("equity:AAPL")).toEqual({ ...day0("AAPL"), lapsed: "disconnected" } as never);
   expect(quoteOf("equity:MSFT")).toMatchObject({ last: null, lapsed: "disconnected" });
+  sent.length = 0;
   await reopen();
-  rows(sent.find((one) => one.symbols?.[0] === "equity:AAPL")!.id, day0("AAPL"));
+  expect(book.out).toBeUndefined();
+  // A quiet symbol frames nothing till its next tick: the reopen states a seeded one again, held day or not.
+  expect(sent.filter((one) => one.type === "get").map((one) => one.query)).toEqual(["symbols=equity%3AAAPL"]);
+  rows(askOf("equity:AAPL").id, day0("AAPL"));
+  await turn();
   expect(quoteOf("equity:AAPL")!.lapsed).toBeUndefined();
+});
+
+test("a vendor's lapse keeps the last figures too, with its words, and no book", async () => {
+  const book = mount(() => useStreamedQuote("equity:META", true));
+  await turn();
+  const { id } = askOf("equity:META");
+  rows(id, { ...day0("META"), bid: "254.6", ask: "254.7" });
+  live().frame({ type: "status", id, symbol: "META", provider: "alpaca", liveness: "disconnected", error: "the stream closed" });
+  await turn();
+  expect(quoteOf("equity:META")).toMatchObject({ last: "254.63", lapsed: "the stream closed" });
+  expect(book.out).toBeUndefined();
 });
 
 test("a stream's why carries into its book: a seed answered after a lapse is still lapsed", async () => {
@@ -220,6 +240,99 @@ test("a stream's why carries into its book: a seed answered after a lapse is sti
   rows(ask.id, day("5", "regular", "META"));
   await turn();
   expect(book.out!.lapsed).toBeUndefined();
+});
+
+/** `run` with the retry timers held. */
+async function holding(run: () => Promise<void>) {
+  const release = hold();
+  try {
+    await run();
+  } finally {
+    release();
+  }
+}
+const MES = "future:MESH27";
+const newest = () => sent.findLast((one) => one.type === "stream")!.id;
+const lapse = (id: string) => live().frame({ type: "status", id, symbol: "MESH27", provider: "robinhood-agentic", liveness: "disconnected", error: "Robinhood's window closed" });
+
+test("a lapsed quote is asked again under a fresh id, its figures and its lapse standing through every retry until a row, and is live again", async () => {
+  await holding(async () => {
+    const day = mount(() => useDayQuote(MES));
+    await turn();
+    const first = askOf(MES).id;
+    rows(first, day0("MESH27"));
+    lapse(first);
+    await turn();
+    const marked = { last: "254.63", lapsed: "Robinhood's window closed" };
+    expect(day.out).toMatchObject(marked);
+    const renders = day.renders;
+
+    sent.length = 0;
+    expect(held.map((one) => one.ms)).toEqual([1000]);
+    held[0]!.fn();
+    const second = newest();
+    expect(sent.map((one) => [one.type, one.id])).toEqual([["unsubscribe", first], ["stream", second]]);
+    // Its opening status is no row, a refusal while the feed comes back no news, and the old id is no longer heard.
+    live().frame({ type: "status", id: second, symbol: "MESH27", provider: "robinhood-agentic", liveness: "live" });
+    rows(first, { ...day0("MESH27"), change: "9" });
+    lapse(second);
+    held.at(-1)!.fn();
+    live().frame({ type: "error", id: newest(), status: 501, error: { error: "not_served", reason: "Robinhood's window is starting" } });
+    held.at(-1)!.fn();
+    live().frame({ type: "status", id: newest(), symbol: "MESH27", provider: "failed", liveness: null, error: "no data" });
+    expect(held.map((one) => one.ms)).toEqual([1000, 2000, 4000, 8000]);
+    await turn();
+    expect(day.out).toMatchObject(marked);
+    expect(day.renders).toBe(renders);
+
+    held.at(-1)!.fn();
+    held.length = 0;
+    rows(newest(), { ...day0("MESH27"), change: "5" });
+    await turn();
+    expect(day.out).toMatchObject({ change: "5" });
+    expect(day.out!.lapsed).toBeUndefined();
+    lapse(newest());
+    expect(held.map((one) => one.ms)).toEqual([1000]);
+    // A feed that only paused sends its next row on the same stream, which is then left alone.
+    rows(newest(), day0("MESH27"));
+    expect(held).toEqual([]);
+    await turn();
+  });
+});
+
+test("a quote refused with nothing shown is asked again in half a minute, its seed with it; its last reader gone, never", async () => {
+  await holding(async () => {
+    const stop = watchQuote(MES, true);
+    await turn();
+    live().frame({ type: "error", id: newest(), status: 501, error: { error: "not_served", reason: "Robinhood's window is starting" } });
+    expect(quoteOf(MES)).toMatchObject({ last: null, refused: "Robinhood's window is starting" });
+    expect(held.map((one) => one.ms)).toEqual([30_000]);
+    sent.length = 0;
+    held.pop()!.fn();
+    expect(sent.map((one) => one.type)).toEqual(["unsubscribe", "stream", "get"]);
+    live().frame({ type: "error", id: newest(), status: 501, error: { error: "not_served", reason: "still starting" } });
+    expect(held).toHaveLength(1);
+    stop();
+    await turn();
+    expect(held).toEqual([]);
+  });
+});
+
+test("a socket reopened while a lapsed quote waits asks it once", async () => {
+  await holding(async () => {
+    stops.push(watchQuote(MES));
+    await turn();
+    rows(newest(), day0("MESH27"));
+    lapse(newest());
+    live().onclose?.({ code: 1006 });
+    // The lapse's retry and the socket's own.
+    expect(held).toHaveLength(2);
+    sent.length = 0;
+    held.pop()!.fn();
+    await turn();
+    expect(sent.filter((one) => one.type === "stream").map((one) => one.symbols)).toEqual([[MES]]);
+    expect(held).toEqual([]);
+  });
 });
 
 /** The one stream asked for `item`. */
@@ -283,4 +396,22 @@ test("useQuotes' array keeps its identity across another symbol's tick, and move
   await turn();
   expect(aapl.out).not.toBe(held);
   expect(aapl.out[0]!.change).toBe("6");
+});
+
+test("a frame that moves only the book wakes the book's reader and leaves the day's identity: no row renders for it", async () => {
+  const row = mount(() => useDayQuote("equity:AAPL"));
+  const list = mount(() => useQuotes(["equity:AAPL"]));
+  const book = mount(() => useStreamedQuote("equity:AAPL", true));
+  await turn();
+  const { id } = askOf("equity:AAPL");
+  rows(id, { ...day0("AAPL"), bid: "254.6", ask: "254.7" });
+  await turn();
+  const [day, days] = [row.out, list.out];
+  const renders = [row.renders, list.renders, book.renders];
+  rows(id, { ...day0("AAPL"), bid: "254.61", ask: "254.7" });
+  await turn();
+  expect(book.out).toMatchObject({ bid: 254.61 });
+  expect(row.out).toBe(day!);
+  expect(list.out).toBe(days);
+  expect([row.renders, list.renders, book.renders]).toEqual([renders[0]!, renders[1]!, renders[2]! + 1]);
 });

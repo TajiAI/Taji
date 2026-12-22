@@ -485,6 +485,23 @@ impl Flow {
         tx.commit().map_err(words)
     }
 
+    /// The UTC days, counted from the epoch, a recorded segment is held of;
+    /// none where the read failed (logged).
+    #[must_use]
+    pub fn recorded_days(&self) -> Vec<i64> {
+        self.read(|c| {
+            c.prepare(&format!(
+                "SELECT DISTINCT from_ms / {DAY_MS} FROM segments WHERE origin = 'recorded'"
+            ))
+            .and_then(|mut days| days.query_map([], |r| r.get(0))?.collect())
+            .map_err(words)
+        })
+        .unwrap_or_else(|why| {
+            log::warn!("{why}");
+            Vec::new()
+        })
+    }
+
     /// The recorded and the bought bytes held: each segment's `size`.
     #[must_use]
     pub fn bytes(&self) -> (u64, u64) {

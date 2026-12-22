@@ -116,6 +116,7 @@ At launch and once a day the app asks GitHub's latest-release API for this repos
 
 1. Look at the top bar. When a newer release is out it shows `Taji <version> is out.`; install that release as above.
 2. To turn the ask off, set `TAJI_NO_UPDATE_CHECK=1` when you start Taji from a terminal. For a Finder or Start-menu launch, quit Taji and set `"update_url": ""` in `settings.json` in the state dir [below](#find-your-data). If you edit `settings.json` by hand and it does not parse, the kernel moves it to `settings.json.bad` and starts with empty settings.
+3. To go back, install an earlier patch of the same release (`0.5.0` over `0.5.1`): it starts on the state dir as it is. Taji refuses a state dir that a newer `<major>.<minor>` wrote, naming both versions.
 
 The wire gives the same answer: `GET /read/update` is `{"version": "<x.y.z>"}` while a newer release exists, else `null`. A source build has no update page, so it answers `null`:
 

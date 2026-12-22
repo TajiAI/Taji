@@ -215,6 +215,22 @@ test("with one account the chip's face is its short name, the full name on the t
   expect(chip).not.toContain(`Schwab live ····${SCHWAB.tail}<`);
 });
 
+test("a halted account's row says Trading halted in place of its state, the reason on its tip", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, staleTime: Infinity } } });
+  for (const [path, node] of Object.entries({ link: LINK, ui: { stage: "paper" }, "trading/book?stage=paper": PAPER_BOOK, [`trading/${SIM.id}/account`]: { halt: true, halt_reason: "the disk is full" } })) client.setQueryData(["read", path], node);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () => root.render(<QueryClientProvider client={client}><Toolbar.Root><BookChip link={{ ...LINK, accounts: [SIM] }} refused={null} onView={() => {}} /></Toolbar.Root></QueryClientProvider>));
+  await act(async () => host.querySelector<HTMLElement>('[data-eid="toolbar.book"]')!.click());
+  const row = document.querySelector(`[data-eid="toolbar.book.popup"] [data-account="${SIM.id}"]`)!;
+  const state = row.querySelector('[data-eid="toolbar.book.halted"]')!;
+  expect(state.textContent).toBe("Trading halted");
+  expect(state.getAttribute("data-tip")).toBe("Trading is halted: the disk is full.");
+  expect(row.textContent).not.toContain("Linked");
+  await act(async () => root.unmount());
+  host.remove();
+});
+
 test("the symbol scope's columns name each account short, the full name on its tip", () => {
   const html = shown(<SymbolScope stage="live" item="equity:AMD" symbol="AMD" link={LINK} book={book as never} refused={null} zone="America/New_York" onAsk={() => {}} />, {});
   const held = html.split('data-eid="trading.symbol.held"')[1]?.split("</section>")[0] ?? "";

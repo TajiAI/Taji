@@ -12,7 +12,7 @@ import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { Tabs } from "@base-ui/react/tabs";
 import { ArrowLeftRight, Check, ChevronDown, ChevronUp, Ellipsis, X } from "lucide-react";
-import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { AccountAt, OrderTo, short, StageTag } from "@taji/kit/book/AccountFace";
 import { cancelConfirm, DASH, dollars, hue, orderRow, sentence } from "@taji/kit/book/rows";
 import { order as orderOf, orderList, type Order } from "@taji/kit/book/trades";
@@ -20,11 +20,11 @@ import { textOf } from "@taji/kit/state/item";
 import { EQUITY, fmtPrice, groupText, named, occOption, spell, units, type KernelInstrument } from "@taji/kit/chart/instrument";
 import Logo from "@taji/kit/ui/Logo";
 import { keep, Refused, setting, useChartBars, useDisplayTz, useNode, useQuote, useStage, useStageFailure, useTicks, verb, run, trackTerms, type ChainRow } from "@taji/plugin";
-import { BookStrip, cancelOrder, refuse, routeBook, Stats, stageBook, useBookAccount, useBookPick, useRouted, draftPost, heldAsk as heldOf, heldWhy, inflight, sendDraft, UNPOSTED, type HeldAsk, send, stageOrder, Track, trackKey } from "@taji/plugin/window";
+import { BookStrip, cancelOrder, refuse, routeBook, Stats, stageBook, useHalted, useBookAccount, useBookPick, useRouted, draftPost, heldAsk as heldOf, heldWhy, inflight, sendDraft, UNPOSTED, type HeldAsk, send, stageOrder, Track, trackKey } from "@taji/plugin/window";
 import { fields, heldReason, useChainShown, useOpensTicket } from "@taji/plugin/host";
 import { HeldConfirm, SheetConfirm, useConfirmGo } from "@taji/kit/trade/Confirm";
 import { said as sentenceOf } from "@taji/kit/trade/refusal";
-import { editAfter, fieldCommit, grid, heldOff, outsideRth, quoteAt, quoteOff, settleField, sidePrice, sidesOf } from "@taji/kit/trade/rules";
+import { editAfter, grid, heldOff, outsideRth, quoteAt, quoteOff, sidePrice, sidesOf } from "@taji/kit/trade/rules";
 import { decimalsOf, placeLine } from "@taji/kit/trade/ticks";
 import { FACT_WORDS, factLines, netWords, previewLines, symbolName } from "./words";
 import { TIF_WORD } from "@taji/kit/trade/words";
@@ -40,6 +40,7 @@ import { MenuPop } from "@taji/kit/ui/Pop";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import { Dropdown } from "@taji/kit/ui/Select";
 import type { LayoutNode } from "@taji/kit/shell/layout";
+import ResumeTrading from "./ResumeTrading";
 import { shownKind } from "../shell/layout";
 import { showTab } from "../shell/tab";
 import "./trade.css";
@@ -209,6 +210,19 @@ function linePath(line: number[]): string {
   return line.map((v, i) => `${i ? "L" : "M"}${((i / Math.max(line.length - 1, 1)) * 100).toFixed(2)} ${(36 - ((v - lo) / (hi - lo || 1)) * 32).toFixed(2)}`).join("");
 }
 
+/** Why nothing sends while `account`'s trading is halted, and the act that resumes it. */
+function Halted({ account }: { account: string }) {
+  const halted = useHalted(account);
+  return (
+    <>
+      <Said as="div" className="tk-note" data-eid="tk.halted" data-tone="bad">
+        {halted?.line}
+      </Said>
+      {halted && <ResumeTrading halt={halted} eid="tk.halted" className="tk-resume" />}
+    </>
+  );
+}
+
 /** A pane's ticket with no draft, on its chart's symbol: the last, Buy and Sell at market (each stages a draft, never
  *  places), buying power, and today's P&L, its line today's closed trades (`analytics` from the day's start) to the P&L now. */
 function Idle({ chart, symbol, account, live }: { chart: string; symbol: string; account: string; live: boolean }) {
@@ -250,6 +264,7 @@ function Idle({ chart, symbol, account, live }: { chart: string; symbol: string;
           Sell MKT
         </button>
       </div>
+      <Halted account={account} />
       <Said as="p" className="tk-said" data-eid="tk.idle.said" said={said} />
       <dl className="tk-idle-kv">
         <dt>Buying power</dt>
@@ -322,17 +337,14 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
   const [said, say] = useSaid();
   // The commit (the window's Buy or Sell, the phone's review) is refused while the link is down or stale: nothing is queued.
   const down = useRefused("Orders");
-  // The fields holding text that is no number above 0: while any does, the note line says so.
-  const [flagged, setFlagged] = useState<string[]>([]);
-  const noteId = useId();
-  const flags: Flags = {
-    note: noteId,
-    on: flagged,
-    set: (eid, bad) => setFlagged((now) => (now.includes(eid) === bad ? now : bad ? [...now, eid] : now.filter((one) => one !== eid))),
-  };
+  const halted = useHalted(account);
+  // The fields whose text the draft does not hold: while any does, nothing is sent and no size or cost is named.
+  const [open, setOpen] = useState<string[]>([]);
   const [placing, setPlacing] = useState(false);
   // Two taps inside one render both read `placing` false: the second's `finally` would clear the first's.
   const placingNow = useRef(false);
+  /** Whether the press under way began on Buy enabled: one begun on it held frees it by leaving the field, its terms unseen. */
+  const pressed = useRef(false);
   /** A place refused for legs only Taji would hold, until its confirm is answered. */
   const [heldAsk, setHeldAsk] = useState<HeldAsk | null>(null);
   const heldGo = useConfirmGo(true);
@@ -380,6 +392,8 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
   const routing = useRef<string | null>(null);
   const revNow = useRef<string | null>(null);
   revNow.current = ticket?.rev ?? null;
+  /** The rev this window's last edit made of the one then drawn: the next edit may come before that is drawn. */
+  const edited = useRef<{ from: string; to: string } | null>(null);
   useEffect(() => {
     if (!weighs || !draft || !ticket || !account || stage === null || pick !== "all" || draft.replaces || spread || asked.current === weighs) return;
     asked.current = weighs;
@@ -509,7 +523,28 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
       say(answer.status >= 400 ? sentenceOf(answer.body) : null);
       return answer;
     });
-  const edit = (patch: Record<string, unknown>) => editAfter(inflight, ticket.rev, (rev) => post("draft/edit", { ...patch, rev }));
+  /** The patch on the draft as last read, its answer the caller's to say. */
+  const draftEdit = async (patch: Record<string, unknown>) => {
+    const from = revNow.current ?? ticket.rev;
+    const answer = await editAfter(inflight, edited.current?.from === from ? edited.current.to : from, (rev) => draftPost(account, "draft/edit", { ...patch, rev }));
+    const to = (answer.body as { rev?: string } | null)?.rev;
+    if (answer.status < 400 && to) edited.current = { from, to };
+    return answer;
+  };
+  const edit = (patch: Record<string, unknown>) =>
+    draftEdit(patch).then((answer) => {
+      say(answer.status >= 400 ? sentenceOf(answer.body) : null);
+      return answer;
+    });
+  /** A field's edit: its refusal is said beside the field. */
+  const typed = (patch: Record<string, unknown>) => {
+    say(null);
+    return draftEdit(patch);
+  };
+  const fieldsOf: Fields = {
+    rev: ticket.rev === draft.rev ? ticket.rev : null,
+    set: (eid, on) => setOpen((now) => (now.includes(eid) === on ? now : on ? [...now, eid] : now.filter((one) => one !== eid))),
+  };
 
   const side = draft.side.toLowerCase() === "sell" ? "sell" : "buy";
   const market = ["market", "moo", "moc"].includes(ticket.order_type);
@@ -615,11 +650,12 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
   };
   const qtyText = unit === "risk" ? (draft.risk_budget ?? "") : unit === "usd" ? (draft.notional ?? "") : draft.qty;
   const commitQty = (text: string) =>
-    edit(unit === "risk" ? { risk_budget: text } : unit === "usd" ? { notional: text } : { qty: text, ...(draft.risk_budget !== null ? { risk_budget: null } : {}) });
+    typed(unit === "risk" ? { risk_budget: text } : unit === "usd" ? { notional: text } : { qty: text, ...(draft.risk_budget !== null ? { risk_budget: null } : {}) });
   const lotText = crypto ? `${units(draft.qty)} ${textOf(draft.symbol).split("/")[0]}` : `${groupText(draft.qty)} ${unitWord.toLowerCase()}`;
   const usd = (text: string | null) => (text === null ? null : `${text.replace("$", "")} USD`);
   const perTick = ticket.stats.find((s) => s.label === "Tick")?.value ?? null;
-  const beside = unit === "qty" ? usd(cost) : lotText;
+  const settled = open.length === 0;
+  const beside = !settled ? DASH : unit === "qty" ? usd(cost) : lotText;
   const buying = Number(money?.buying_power ?? NaN);
 
   // ── exits ───────────────────────────────────────────────────────────────
@@ -633,8 +669,8 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
   /** Where a switched-on exit starts, the kernel's; null where it knows no tick, so the exit waits for a typed price. */
   const start = ticket.prices.defaults;
   const legAt = (leg: "take" | "stop") => (leg === "take" ? pair?.take : pair?.stop) ?? start?.[leg] ?? "";
-  const setPair = (take: string | null, stop: string | null) =>
-    edit({ pairs: stop === null ? null : [{ ...(take === null ? {} : { take }), stop }], ...(stop === null ? { risk_budget: null } : {}) });
+  const setPair = (take: string | null, stop: string | null, by = edit) =>
+    by({ pairs: stop === null ? null : [{ ...(take === null ? {} : { take }), stop }], ...(stop === null ? { risk_budget: null } : {}) });
   const switchLeg = (leg: "take" | "stop", on: boolean) => {
     setArmed(on && start === null ? leg : null);
     if (!on) return void setPair(null, leg === "stop" ? null : pair!.stop);
@@ -647,13 +683,13 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
   };
   const legPrice = (leg: "take" | "stop", text: string) => {
     setArmed(null);
-    return setPair(leg === "take" ? text : (pair?.take ?? null), leg === "stop" ? text : pair!.stop);
+    return setPair(leg === "take" ? text : (pair?.take ?? null), leg === "stop" ? text : pair!.stop, typed);
   };
   // A distance is the kernel's `{unit, value}` off the anchor: it prices the exit in whole ticks, or refuses and the
-  // field goes back to the draft's.
+  // field says why.
   const legDistance = (leg: "take" | "stop", text: string) => {
     const at = { unit: BY[exitUnits[leg]], value: text };
-    return edit({ pairs: [leg === "take" ? { take: at, stop: pair!.stop } : { ...(pair?.take == null ? {} : { take: pair.take }), stop: at }] });
+    return typed({ pairs: [leg === "take" ? { take: at, stop: pair!.stop } : { ...(pair?.take == null ? {} : { take: pair.take }), stop: at }] });
   };
 
   // ── the head and the button ──────────────────────────────────────────────
@@ -665,9 +701,9 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
   const priced = !["market", "moo", "moc", "trailing_stop"].includes(ticket.order_type);
   const line = spread
     ? (ticket.send.split(" — ")[1] ?? ticket.send)
-    : placeLine(crypto ? units(draft.qty) : groupText(draft.qty), name, priced ? groupText(draft.price) : null, ticket.order_type);
-  const sendable = ticket.can_send && flagged.length === 0;
-  const why = flagged.length > 0 ? FLAGGED : (said?.text ?? heldReason(ticket));
+    : placeLine(crypto ? units(draft.qty) : groupText(draft.qty), name, priced ? groupText(draft.price) : null, ticket.order_type, draft.limit ? groupText(draft.limit) : null);
+  const sendable = ticket.can_send && settled && halted === null;
+  const why = said?.text ?? heldReason(ticket);
   /** Where the order goes, under the Buy and Sell halves (or a modify's or spread's head): the account `place` sends to,
    *  or Intelligent routing only while the draft sits where the router answered for it (never a modify or a spread,
    *  which the router is not asked for). */
@@ -810,10 +846,11 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
               {draft.limit != null ? "Stop price" : "Price"}
             </label>
             <Field
-              flags={flags}
+              fields={fieldsOf}
               eid="tk.price"
               value={draft.price}
-              commit={(text) => edit({ price: text })}
+              commit={(text) => typed({ price: text })}
+              restore={draft.track ? () => typed({ track: draft.track }) : undefined}
               track={ticket.track ? (ticket.track.held === null ? "follows" : "held") : undefined}
               after={<span className="tk-ann num">{ticket.price_against ?? ""}</span>}
             />
@@ -826,10 +863,10 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
               Limit price
             </label>
             <Field
-              flags={flags}
+              fields={fieldsOf}
               eid="tk.limit"
               value={draft.limit}
-              commit={(text) => edit({ limit: text })}
+              commit={(text) => typed({ limit: text })}
               after={<span className="tk-ann num">{ticket.limit_against ?? ""}</span>}
             />
           </div>
@@ -840,10 +877,10 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
               Trail
             </label>
             <Field
-              flags={flags}
+              fields={fieldsOf}
               eid="tk.trail"
               value={"amount" in draft.trail ? draft.trail.amount : draft.trail.percent}
-              commit={(text) => edit({ order_type: "trailing_stop", trail: { ["amount" in draft.trail! ? "amount" : "percent"]: text } })}
+              commit={(text) => typed({ order_type: "trailing_stop", trail: { ["amount" in draft.trail! ? "amount" : "percent"]: text } })}
               after={
                 <Choice
                   eid="tk.trail.unit"
@@ -872,7 +909,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
             </label>
           )}
           <Field
-            flags={flags}
+            fields={fieldsOf}
             eid="tk.qty"
             label={unitOptions.length > 1 ? (unitOptions.find((one) => one.id === unit)?.word ?? unitWord) : undefined}
             value={qtyText}
@@ -894,7 +931,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
         </div>
 
         <div className="tk-info" data-eid="tk.info">
-          {cost && <Info k="Trade value" v={usd(cost)!} />}
+          {cost && <Info k="Trade value" v={settled ? usd(cost)! : DASH} />}
           {Number.isFinite(buying) && <Info k="Available funds" v={`${groupText(buying.toFixed(2))} USD`} />}
           {perTick && <Info k="Tick value" v={usd(perTick)!} />}
         </div>
@@ -916,7 +953,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
                         {leg === "take" ? "Take profit price" : "Stop loss price"}
                       </label>
                       <Field
-                        flags={flags}
+                        fields={fieldsOf}
                         eid={`tk.exit.${leg}.price`}
                         value={held[leg]}
                         disabled={off}
@@ -924,7 +961,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
                         clears
                         commit={(text) => {
                           const next = { ...held, [leg]: text };
-                          return edit({ exits: next.stop === "" ? null : [{ stop: next.stop, ...(next.take === "" ? {} : { take: next.take }) }] });
+                          return typed({ exits: next.stop === "" ? null : [{ stop: next.stop, ...(next.take === "" ? {} : { take: next.take }) }] });
                         }}
                       />
                     </div>
@@ -952,9 +989,9 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
                         />
                       </div>
                       <div className="tk-exit-f">
-                        <Field flags={flags} eid={`tk.exit.${leg}.price`} value={at} disabled={!on || ladder} commit={(text) => legPrice(leg, text)} />
+                        <Field fields={fieldsOf} eid={`tk.exit.${leg}.price`} value={at} disabled={!on || ladder} commit={(text) => legPrice(leg, text)} />
                         <Field
-                          flags={flags}
+                          fields={fieldsOf}
                           eid={`tk.exit.${leg}.distance`}
                           label={leg === "take" ? "Take profit distance" : "Stop loss distance"}
                           value={((on ? served[leg] : ticket.prices.defaults?.[leg === "take" ? "take_by" : "stop_by"]) ?? null)?.[BY[exitUnits[leg]]] ?? ""}
@@ -1002,15 +1039,15 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
         )}
       </div>
       <div className="tk-foot">
+        <Halted account={account} />
         <Said
           as="div"
-          id={noteId}
           className="tk-note"
           data-eid="tk.said"
           data-tone={why ? "bad" : ticket.notice ? "warn" : undefined}
-          said={flagged.length > 0 ? null : said}
+          said={said}
         >
-          {flagged.length > 0 ? FLAGGED : (heldReason(ticket) ?? ticket.notice)}
+          {heldReason(ticket) ?? ticket.notice}
         </Said>
 
         {sheet ? (
@@ -1020,13 +1057,25 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
         ) : (
           <>
             {down.line}
-            <button type="button" className={`tk-place ${side}`} data-eid="tk.place" disabled={placing || !sendable || down.refused} {...down.describe} onClick={() => void place()}>
+            <button
+              type="button"
+              className={`tk-place ${side}`}
+              data-eid="tk.place"
+              disabled={placing || !sendable || down.refused}
+              {...down.describe}
+              onPointerDown={(event) => void (pressed.current = !event.currentTarget.disabled)}
+              onClick={(event) => {
+                const began = pressed.current || event.detail === 0;
+                pressed.current = false;
+                if (began) void place();
+              }}
+            >
               {draft.replaces ? (
                 <span className="w">Confirm</span>
               ) : (
                 <>
                   <span className="w">{side === "buy" ? "Buy" : "Sell"}</span>
-                  <span className="l num">{line}</span>
+                  <span className="l num">{settled ? line : DASH}</span>
                 </>
               )}
             </button>
@@ -1136,6 +1185,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
                 )}
               </div>
               <div className="tk-foot">
+                <Halted account={account} />
                 <Said as="div" className="tk-note" data-eid="tk.said" data-tone={why ? "bad" : ticket.notice ? "warn" : undefined} said={said}>
                   {heldReason(ticket) ?? ticket.notice}
                 </Said>
@@ -1341,23 +1391,31 @@ function ExitUnitPick({ leg, value, choose }: { leg: "take" | "stop"; value: Exi
   );
 }
 
-const isBad = (raw: string) => raw.trim() !== "" && !(Number(raw.trim()) > 0);
-const FLAGGED = "Enter a number above 0.";
-/** The ticket's flagged fields, and its note line that says why. */
-type Flags = { note: string; on: string[]; set(eid: string, bad: boolean): void };
+const isBad = (raw: string) => raw !== "" && !(Number(raw) > 0);
+/** One figure, however it is spelled: `185` is `185.00`. */
+const same = (a: string, b: string) => a === b || (a !== "" && b !== "" && Number(a) === Number(b));
+type Answered = { status: number; body: unknown };
+/** The draft's rev where the ticket and draft reads agree, else null; `set` says whether a field's text is not yet what the draft holds. */
+type Fields = { rev: string | null; set(eid: string, open: boolean): void };
+/** A field's text while it is the user's. `from` the value typing began on; `left` once Enter or a blur ended it; `undo`
+ *  once Esc put `from` back; `out` the text on the wire; `last` the last one answered: refused with `why`, or taken, the
+ *  draft moving from rev `from` to `to`. */
+type Held = { text: string; from: string; left: boolean; undo: boolean; back?: () => Promise<Answered>; out: string | null; last: { text: string; why: string | null; from: string | null; to: string | null } | null };
 
 /**
- * The input box over the node's own value, except while the user is in it: a frame must not overwrite what
- * is being typed. Enter and blur post it; Esc puts the node's value back. What is no number above 0 is not posted:
- * blur or Enter flags it, and once flagged every keystroke re-checks it. A `track`ed price keeps moving under focus
- * until the first keystroke, so a tab through it posts nothing; the box says whether it follows its quote or holds.
+ * The input box: the node's own value until the user types, then their text, posted as it is typed, one post at a time.
+ * Until the draft holds that text the field is open, and a line under the box says why it stays so: no number above 0, a
+ * refusal, or the price the draft rounded it to. Enter and leaving hand the box back to the node's value, but a text the
+ * draft does not take stays to be fixed. Esc puts back the value typing began on (`restore` where that price followed
+ * its quote). The box of a `track`ed price says whether it follows its quote or holds.
  */
 function Field({
-  flags,
+  fields: { rev, set },
   eid,
   label,
   value,
   commit,
+  restore,
   disabled,
   placeholder,
   clears,
@@ -1365,108 +1423,112 @@ function Field({
   narrow,
   track,
 }: {
-  flags: Flags;
+  fields: Fields;
   eid: string;
   label?: string;
   value: string;
-  commit?(text: string): unknown;
+  commit(text: string): Promise<Answered>;
+  restore?: () => Promise<Answered>;
   disabled?: boolean;
   placeholder?: string;
-  /** Emptying the field commits "", the field's own clear. */
+  /** Emptying the field commits "", the field's own clear, on Enter or leaving. */
   clears?: boolean;
   after?: ReactNode;
   narrow?: boolean;
   track?: "follows" | "held";
 }) {
-  const [text, setText] = useState(value);
-  const bad = flags.on.includes(eid);
-  const held = useRef(false);
-  /** From a failing blur or Enter until a passing one, every keystroke re-checks. */
-  const checking = useRef(false);
-  const posted = useRef(value);
-  const node = useRef(value);
-  node.current = value;
-  const typed = useRef(text);
-  const show = (now: string) => {
-    typed.current = now;
-    setText(now);
+  const whyId = useId();
+  const [held, setHeld] = useState<Held | null>(null);
+  const mine = useRef(held);
+  const put = (next: Held | null) => {
+    mine.current = next;
+    setHeld(next);
   };
-  useEffect(() => (disabled ? undefined : fields.hold(() => typed.current.trim() !== posted.current)), [disabled]);
-  // A disabled or unmounted field flags nothing.
+  const node = useRef({ value, rev, commit });
+  node.current = { value, rev, commit };
+  /** Whether the draft was asked the text as it stands and did not refuse it. */
+  const asked = ({ text, out, last }: Held) => {
+    const now = text.trim();
+    return out !== null ? out === now : last === null ? same(now, node.current.value) : last.text === now && last.why === null;
+  };
+  const pump = async (again: boolean): Promise<void> => {
+    const one = mine.current;
+    if (one === null || one.out !== null || asked(one)) return;
+    const now = one.text.trim();
+    if (isBad(now) || (now === "" && !(clears && one.left)) || (one.last?.text === now && !again)) return;
+    const from = node.current.rev;
+    put({ ...one, out: now });
+    const got = await (one.undo && one.back ? one.back() : node.current.commit(now));
+    if (mine.current === null) return;
+    const why = got.status === 0 || got.status >= 400 ? sentenceOf(got.body) : null;
+    put({ ...mine.current, out: null, last: { text: now, why, from, to: (got.body as { rev?: string } | null)?.rev ?? null } });
+    await pump(false);
+  };
+  const leave = () => {
+    if (mine.current === null) return;
+    put({ ...mine.current, left: true });
+    void pump(true);
+  };
+
+  const text = held === null || disabled ? value : held.text;
+  const now = text.trim();
+  const last = held?.last ?? null;
+  const refusal = held !== null && held.out === null && last?.text === now ? last.why : null;
+  /** Nothing on the wire, and what the draft took is drawn. */
+  const drawn = held === null || (held.out === null && (last === null || last.why !== null || last.to === null || (rev !== null && (rev === last.to || rev !== last.from))));
+  const bad = !disabled && held !== null && (isBad(now) || refusal !== null);
+  const open = !disabled && held !== null && (bad || !drawn || !same(now, value));
+  const rounded = open && !bad && drawn && last?.text === now && value !== "";
+  useLayoutEffect(() => {
+    set(eid, open);
+    return () => set(eid, false);
+  }, [eid, open]);
+  useEffect(() => fields.hold(() => mine.current !== null && !asked(mine.current)), []);
+  const over = held !== null && held.left && drawn && !bad;
+  useLayoutEffect(() => {
+    if (over || disabled) put(null);
+  }, [over, disabled]);
+  // The node moving under a text left to be fixed takes the box back.
   useEffect(() => {
-    if (disabled) {
-      show(node.current);
-      checking.current = false;
-    }
-    return () => flags.set(eid, false);
-  }, [eid, disabled]);
-  /** Esc's blur posts nothing: the blur's closure still holds the abandoned text. */
-  const abandoned = useRef(false);
-  useEffect(() => {
-    posted.current = value;
-    if (held.current) return;
-    show(value);
-    checking.current = false;
-    flags.set(eid, false);
+    if (mine.current?.left && mine.current.out === null) put(null);
   }, [value]);
-  const check = () => {
-    checking.current = isBad(typed.current);
-    flags.set(eid, checking.current);
-    return checking.current;
-  };
-  const send = () => {
-    const now = fieldCommit(typed.current, posted.current, clears ?? false, abandoned.current);
-    abandoned.current = false;
-    if (now === null) return;
-    posted.current = now;
-    void settleField(commit?.(now), () => node.current, (back) => {
-      posted.current = back;
-      show(back);
-      checking.current = false;
-      flags.set(eid, false);
-    });
-  };
   return (
-    <span className={narrow ? "tk-box narrow" : "tk-box"} data-disabled={disabled || undefined} data-track={track}>
-      <input
-        id={eid}
-        data-eid={eid}
-        aria-label={label}
-        aria-describedby={bad ? flags.note : undefined}
-        inputMode="decimal"
-        value={text}
-        disabled={disabled}
-        placeholder={placeholder}
-        aria-invalid={bad}
-        spellCheck={false}
-        autoComplete="off"
-        onFocus={() => void (held.current = !track)}
-        onChange={(event) => {
-          held.current = true;
-          show(event.target.value);
-          if (checking.current) flags.set(eid, isBad(event.target.value));
-        }}
-        onKeyDown={(event) => {
-          if (enter(event)) {
-            event.preventDefault();
-            check();
-            send();
-          } else if (event.key === "Escape") {
-            event.stopPropagation();
-            abandoned.current = true;
-            show(value);
-            event.currentTarget.blur();
-          }
-        }}
-        onBlur={() => {
-          held.current = false;
-          const flagged = check();
-          send();
-          // A flagged text stays to be fixed; anything else shows the node's value, which a commit then moves.
-          if (!flagged) show(node.current);
-        }}
-      />
-      {after}
-    </span>
+    <>
+      <span className={narrow ? "tk-box narrow" : "tk-box"} data-disabled={disabled || undefined} data-track={track}>
+        <input
+          id={eid}
+          data-eid={eid}
+          aria-label={label}
+          aria-describedby={bad || rounded ? whyId : undefined}
+          inputMode="decimal"
+          value={text}
+          disabled={disabled}
+          placeholder={placeholder}
+          aria-invalid={bad}
+          spellCheck={false}
+          autoComplete="off"
+          onChange={(event) => {
+            put({ ...(mine.current ?? { from: value, back: restore, out: null, last: null }), text: event.target.value, left: false, undo: false });
+            void pump(false);
+          }}
+          onKeyDown={(event) => {
+            if (enter(event)) {
+              event.preventDefault();
+              leave();
+            } else if (event.key === "Escape") {
+              event.stopPropagation();
+              const one = mine.current;
+              if (one) put(one.out === null && one.last === null ? null : { ...one, text: one.from, undo: true });
+              event.currentTarget.blur();
+            }
+          }}
+          onBlur={leave}
+        />
+        {after}
+      </span>
+      <Said as="span" id={whyId} className="tk-why" data-eid={`${eid}.why`} data-tone={bad ? "bad" : undefined}>
+        {bad ? (refusal ?? "Enter a number above 0.") : rounded && `The order takes ${groupText(value)}`}
+      </Said>
+    </>
   );
 }

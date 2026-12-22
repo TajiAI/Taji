@@ -669,7 +669,7 @@ export default function Apps() {
                 )}
                 {unset && (
                   <p className="pl-foot" data-eid="apps.foot">
-                    No plugin registry is set up. Ask your agent to write a plugin.
+                    Need something else? Ask your agent to write a plugin.
                   </p>
                 )}
               </>

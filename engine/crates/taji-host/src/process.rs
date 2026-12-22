@@ -91,7 +91,7 @@ use crate::{npm, registry};
 const PROTOCOL: &str = "taji-plugin/1";
 /// An armed child's hello word ([`crate::child::armed`]); Contract 3's, so it keeps
 /// the pre-rename word until the child runner goes.
-pub(crate) const ARMED: &str = "taji-automation/1";
+pub const ARMED: &str = "taji-automation/1";
 const HELLO_WAIT: Duration = Duration::from_secs(30);
 const JUNK: usize = 10;
 const PING: Duration = Duration::from_secs(10);

@@ -1,5 +1,5 @@
 // Starting Taji from a wire client. The bridge and `taji link` both meet a machine
-// with nothing on 127.0.0.1:$TAJI_WIRE (`0`: the port in `<state dir>/wire-port`), and both answer it the same way: spawn
+// with nothing on 127.0.0.1:$TAJI_WIRE (unset or `0`: the port in `<state dir>/wire-port`), and both answer it the same way: spawn
 // headless Taji (`TAJI_BIN`, else `taji` or `taji.exe` beside this binary) detached, so the
 // state owner outlives whatever started it, then wait until its wire proves it
 // holds the caller's own token (`Wire.prove`): the bridge's `agent-token`,

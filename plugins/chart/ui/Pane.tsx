@@ -31,7 +31,7 @@ import { sidePrice } from "@taji/kit/trade/rules";
 import { feedLines } from "@taji/kit/chart/feed";
 import { faced, TICKET, type DraftNode, type TicketNode, type TicketRead } from "@taji/kit/trade/ticket";
 import { aligned, rebased } from "./compare";
-import { AXIS_START, axisWidth, boldTicks, clearOfTags, columns, AxisHold, edgeClose, hiLo, lightFill, stackTags, stampOf, tagSpan, stepOf, textWidth, thirtySecondsStep, thirtySecondsTicks, timeTicks } from "./axes";
+import { AXIS_START, axisWidth, boldTicks, clearOfTags, columns, AxisHold, edgeClose, hiLo, isDaily, lightFill, stackTags, stampOf, tagSpan, stepOf, textWidth, thirtySecondsStep, thirtySecondsTicks, timeTicks } from "./axes";
 import { collapsible, layoutPanes, move, moveTo, resolve, SEPARATOR, stripsOf, toggleCollapse, toggleMaximize } from "./panes";
 import PaneSash from "./PaneSash";
 import type { StackPane, Mode, ChartSettings as ChartSettingsLook } from "@taji/kit/chart/view";
@@ -340,7 +340,6 @@ export type PaneApi = {
   alert: () => void;
 };
 
-const DAILY = new Set(["D", "W", "M"]);
 /** A daily bar's session date: its stamp is that date's UTC midnight (axes.ts `DAY_ZONE`). */
 const SESSION_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "UTC" });
 /** The drawing menu's Clone and Visual order glyphs, in a context-menu row's icon cell. */
@@ -450,6 +449,9 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   const [pending, setPending] = useState<Pending[]>([]);
   /** A text being typed at `at`: a new one, or the drawing `id`'s content; `tool` a text drawing's, posted on `points`. */
   const [noting, setNoting] = useState<{ at: Point; id: string | null; text: string; tool?: DrawingTool; points?: Point[] } | null>(null);
+  /** Whether its editor is yet to end: ending moves the focus, whose blur would end it again. */
+  const editing = useRef(false);
+  editing.current = noting !== null;
   /** Alt held while a tool draws: the demonstration cursor over the plot. Its keys, never a pointer move. */
   const [alt, setAlt] = useState(false);
   useEffect(() => holdAlt(window, setAlt), []);
@@ -840,9 +842,11 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   // ── the compared symbols: each a line off `get/bars` over the loaded bars ──
   const own = view.data?.symbol ?? null;
   const comparing = useMemo(() => (bricked ? EMPTY_SYMBOLS : compared.filter((one) => one !== own)), [bricked, compared, own]);
+  // `to` is the last bar's end: the kernel folds a bar from the minutes before `to`.
+  const readTo = barSpan(base, base.length - 1, view.data?.timeframe ?? null)?.[1];
   const reads = useBarsEach(
-    view.data?.timeframe && base.length > 0
-      ? comparing.map((one) => ({ item: one, timeframe: view.data!.timeframe!, from: base[0]!.t, to: base.at(-1)!.t }))
+    view.data?.timeframe && readTo !== undefined
+      ? comparing.map((one) => ({ item: one, timeframe: view.data!.timeframe!, from: base[0]!.t, to: readTo }))
       : [],
   );
   const mode: Mode = comparing.length > 0 && scalePick !== "indexed" ? "percent" : scalePick;
@@ -850,11 +854,9 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   const zero = rows[zeroAt]?.c ?? 0;
   // ── a spread's legs: each its own closes in dollars, on the price scale ──
   const legs = spread && view.data?.legs && !bricked ? spread.legs : NO_LEGS;
-  // `to` is the last bar's end: the kernel folds a bar from the minutes before `to`.
-  const legsTo = barSpan(base, base.length - 1, view.data?.timeframe ?? null)?.[1];
   const legReads = useBarsEach(
-    view.data?.timeframe && legsTo !== undefined
-      ? legs.map((leg) => ({ item: itemOf("option", leg.contract), timeframe: view.data!.timeframe!, from: base[0]!.t, to: legsTo }))
+    view.data?.timeframe && readTo !== undefined
+      ? legs.map((leg) => ({ item: itemOf("option", leg.contract), timeframe: view.data!.timeframe!, from: base[0]!.t, to: readTo }))
       : [],
   );
   const { lines, legLines } = useMemo(() => {
@@ -1250,9 +1252,10 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
    * The window the user's own gesture or the kernel's range settled on, in
    * time: a reread re-frames to its end at the bar's width it had rather than to
    * the default, and the kernel's echo of it is never followed back. A new
-   * symbol or timeframe drops it.
+   * symbol or timeframe drops it. `range` is the kernel's range while the loaded bars start after it: the bars still to
+   * land are framed on it, as the window drawn meanwhile is cut at the ones there are.
    */
-  const pinned = useRef<{ identity: string; t0: number; t1: number } | null>(null);
+  const pinned = useRef<{ identity: string; t0: number; t1: number; range?: { start_utc: number; end_utc: number } } | null>(null);
   /** The windows this page posted and the kernel has not answered (`echoOf`): its answer inside one is the page's own frame. */
   const asked = useRef<RangeAsk[]>([]);
   /** Whether the user's last move was a pan, which the committed range says ([`rangePost`]). */
@@ -1328,6 +1331,8 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   const owed = useRef(false);
   /** The range committed once the camera has been still `SETTLE`. */
   const settleCommit = () => {
+    // The window is the user's from here, no longer the kernel's range.
+    if (pinned.current) pinned.current = { ...pinned.current, range: undefined };
     if (settle.current) clearTimeout(settle.current);
     owed.current = false;
     settle.current = setTimeout(() => {
@@ -1699,6 +1704,18 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     };
   }, [chart]);
 
+  /** The kernel's range framed on the bars loaded, held as a gesture's window is, so a reread keeps it. */
+  const frameRange = useRef((_: { start_utc: number; end_utc: number }) => {});
+  frameRange.current = (range) => {
+    const last = rows.length - 1;
+    const i1 = indexAt(rows, range.end_utc);
+    time.frame(...rangeFrame(Math.max(indexAt(rows, range.start_utc), 0), i1, last));
+    const [j0, j1] = time.window();
+    // One reaching the newest bar goes on to the bars that form while the older ones load.
+    const waiting = rows[0]!.t > range.start_utc ? { ...range, end_utc: i1 >= last ? Infinity : range.end_utc } : undefined;
+    pinned.current = { identity, t0: timeAt(rows, j0), t1: timeAt(rows, j1), range: waiting };
+  };
+
   // A width change: `time.size` keeps the bar's width and the right edge, bars entering or leaving
   // on the left, so it is only painted. A pane re-frames on its data whenever the loaded window changes: a held
   // window, in time, is framed again at the bar's width it had; anything else (a symbol, a timeframe, a brick style
@@ -1746,6 +1763,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
       asked.current = [];
       return time.reset();
     }
+    if (mine.range) return frameRange.current(mine.range);
     const before = indexOf(rows, was);
     const added = was > 0 ? Math.max(Math.round(rows.length - 1 - before), 0) : 0;
     // Framed over the bars before the new ones, which then append: a window showing the old last bar scrolls with them.
@@ -1762,14 +1780,19 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   // bar an edge and cut at the data, so an echo that close is already on
   // screen. A window reaching the last bar keeps the default margin. The kernel holds a range only once a verb set
   // one, so with none the pane keeps the default frame.
-  const followed = useRef("");
+  /** The range last followed, "" once the kernel holds none, null before the view was first read. */
+  const followed = useRef<string | null>(null);
   const followRange = useRef(() => {});
   followRange.current = () => {
-    const range = queryClient.getQueryData<ViewNode>(["read", viewPath])?.visible_range ?? null;
-    const key = range ? `${range.start_utc}|${range.end_utc}` : "";
+    const node = queryClient.getQueryData<ViewNode>(["read", viewPath]);
+    // A range that came with another interval waits for that interval's bars.
+    if (!node || seriesOf(node.symbol ?? "", node.timeframe ?? "", node.session ?? "") !== identity) return;
+    const range = node.visible_range;
+    if (!range) return void (followed.current = "");
+    const key = `${range.start_utc}|${range.end_utc}`;
     // Framed before the pane is measured, the range would keep its 1 px bar width once the plot widens.
-    if (!range || size === UNMEASURED || rows.length < 2 || followed.current === key || !covers(rows, range)) return;
-    const framedBefore = followed.current !== "";
+    if (size === UNMEASURED || rows.length < 2 || followed.current === key || !covers(rows, range)) return;
+    const framedBefore = followed.current !== null;
     followed.current = key;
     const left = echoOf(asked.current, range, identity, Date.now());
     if (left) return void (asked.current = left);
@@ -1781,10 +1804,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     const cut = (t: number) => Math.min(Math.max(indexOf(rows, t), 0), last);
     if (mine && Math.abs(cut(mine.t0) - i0) <= 1.5 && Math.abs(cut(mine.t1) - i1) <= 1.5) return;
     stopGlide(false);
-    time.frame(...rangeFrame(i0, i1, last));
-    // Held as a gesture's window is, so a reread keeps it.
-    const [j0, j1] = time.window();
-    pinned.current = { identity, t0: timeAt(rows, j0), t1: timeAt(rows, j1) };
+    frameRange.current(range);
     // The scale is no React state, and a new range renders nothing: the camera frame paints it.
     cameraMove(false);
     // A preset's or the agent's window is a date range the layout's charts take; the one held at mount is not.
@@ -2721,7 +2741,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   // The extended-session tag: see `extendedTagged`.
   const market = useMarket(cls, symbol ?? "");
   const extState = market.market?.market;
-  const extOn = !bricked && extendedTagged(extState, bars.data?.session, DAILY.has(timeframe ?? ""));
+  const extOn = !bricked && extendedTagged(extState, bars.data?.session, isDaily(timeframe));
   // A trading chart's too: ⇧B and ⇧S send off a quoted side alone.
   const quote = useQuote(item ?? "", extOn || look.bid_ask_value || look.bid_ask_line || chartOrders.kinds.length > 0);
   // The kernel's day for the symbol: Status line › Last day change values, and whether its quote is delayed.
@@ -2746,7 +2766,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     pointBar === null ? -Infinity : pointBar === rows.length - 1 && point!.time >= barSpan(rows, pointBar, timeframe)![1] ? Infinity : x(pointBar);
   const zone = useDisplayTz();
   const fillDay = useMemo(() => new Intl.DateTimeFormat("en-CA", { timeZone: zone }), [zone]);
-  const daily = DAILY.has(timeframe ?? "");
+  const daily = isDaily(timeframe);
   // Sibling panes read the watched chart; `hover` through a ref, so a publish is a structural change only.
   const hoverNow = useRef(hovered);
   hoverNow.current = hovered;
@@ -3183,12 +3203,15 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     toolDone();
   };
 
-  /** Enter posts the text, new or edited; an empty one, like Escape, posts nothing. */
+  /** Enter or a click elsewhere posts the text, new or edited; an empty one, like Escape, posts nothing. */
   const endNote = (post: boolean) => {
+    if (!editing.current) return;
+    editing.current = false;
     const text = noting?.text.trim() ?? "";
     if (post && noting && text) {
-      if (noting.id) void relabelDrawing(chart, noting.id, text);
-      else
+      if (noting.id) {
+        if (text !== every.objects.find((o) => o.id === noting.id)?.label) void relabelDrawing(chart, noting.id, text);
+      } else
         place(
           noting.tool
             ? addDrawing(chart, { kind: "drawing", payload: { points: (noting.points ?? [noting.at]).map(anchorOf) } }, lineStyle(noting.tool), { tool: noting.tool, label: text })
@@ -3231,7 +3254,14 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     style,
     setStyle: (style) => pickView({ style }),
     goTo,
-    onRange,
+    // A preset's or Go to's range is followed even where the kernel held it already, or this page asked for one around it.
+    onRange: (status, from) => {
+      onRange(status, from);
+      if (status !== 200 && status !== 202) return;
+      asked.current = [];
+      if (followed.current !== null) followed.current = "";
+      if (status === 200) followRange.current();
+    },
     start: () => (rows.length ? rows[Math.min(Math.max(Math.ceil(time.window()[0]), 0), rows.length - 1)]!.t : null),
     alert: () => alertAt(lastC()),
   };
@@ -3964,7 +3994,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
                   onFocus={(event) => event.currentTarget.select()}
                   style={{ left: x(noting.at.i), top: y(noting.at.price) }}
                   onChange={(event) => setNoting({ ...noting, text: event.target.value })}
-                  onBlur={() => endNote(false)}
+                  onBlur={() => endNote(true)}
                   onKeyDown={(event) => {
                     const key = noteKey(event, noting.tool === "table");
                     if (!key) return;
@@ -3994,7 +4024,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
                   onFocus={(event) => event.currentTarget.select()}
                   style={{ left: x(noting.at.i), top: y(noting.at.price) }}
                   onChange={(event) => setNoting({ ...noting, text: event.target.value })}
-                  onBlur={() => endNote(false)}
+                  onBlur={() => endNote(true)}
                   onKeyDown={(event) => {
                     if (!enter(event) && event.key !== "Escape") return;
                     event.stopPropagation();

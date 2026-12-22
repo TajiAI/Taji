@@ -1,8 +1,9 @@
 //! `<root>/catalog.db`, what the store holds: one table per product with its
 //! coverage, and `applied`, the pulls taken in. Derived: an open applies every
 //! pull not in `applied` before the first read ([`replay`]), and the file is
-//! rebuilt from the log ([`super::pulls`]). A dataset's newest fetch and the
-//! vendor words it was answered in are its pulls' ([`super::pulled`]).
+//! rebuilt from the log ([`super::pulls`]) beside the rows that stand
+//! ([`standing`]). A dataset's newest fetch and the vendor words it was answered
+//! in are its pulls' ([`super::pulled`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 use taji_brokerage::{
     DataProduct, DataRequest, EquitySession, InstrumentClass, Interval, ProviderId, Subject,
 };
-use taji_types::{Adjustment, Timeframe};
+use taji_types::{Adjustment, OHLCV, Timeframe};
 
 use super::ChainWrite;
 use super::bars::{self, parses};
@@ -58,6 +59,24 @@ pub(super) fn connect(root: &Path, memory: bool) -> Result<Connection, String> {
     .map_err(words)?;
     c.execute_batch(SCHEMA_SQL).map_err(words)?;
     Ok(c)
+}
+
+/// Whether `root`'s catalog does not read as one.
+pub(super) fn damaged(root: &Path) -> bool {
+    root.join(FILE).exists()
+        && connect(root, false)
+            .and_then(|c| applied(&c))
+            .is_err_and(|words| super::db::is_damage(&words))
+}
+
+/// The pulls `c` has taken in.
+fn applied(c: &Connection) -> Result<HashSet<i64>, String> {
+    c.prepare("SELECT pull_id FROM applied")
+        .map_err(words)?
+        .query_map([], |r| r.get(0))
+        .map_err(words)?
+        .collect::<Result<_, _>>()
+        .map_err(words)
 }
 
 /// `root`'s catalog files gone, for the replay to rebuild from the log.
@@ -821,6 +840,17 @@ pub(super) fn exists(c: &Connection, id: i64) -> Result<bool, String> {
         .map_err(words)
 }
 
+/// Each dataset held of `provider`, by its product.
+pub(super) fn datasets_of(c: &Connection, provider: &str) -> Result<Vec<(i64, String)>, String> {
+    let mut held = c
+        .prepare_cached("SELECT id, product FROM datasets WHERE provider = ?")
+        .map_err(words)?;
+    let held = held
+        .query_map([provider], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(words)?;
+    held.collect::<Result<_, _>>().map_err(words)
+}
+
 /// The range whose fetch writes the tail `id` ([`super::Store::write_with_tail`]),
 /// where `id` is one: a tail's key is its range's with the ask `tail=1`
 /// ([`super::product_id`]).
@@ -891,6 +921,13 @@ pub(super) fn holders(
     rows.collect::<Result<_, _>>().map_err(words)
 }
 
+/// The products the recorder alone writes.
+const TAPE: [DataProduct; 3] = [DataProduct::Quotes, DataProduct::Depth, DataProduct::Trades];
+
+fn taped(product: &str) -> bool {
+    TAPE.iter().any(|tape| tape.wire() == product)
+}
+
 /// The tape's datasets: every core `quotes`, `depth` and `trades` dataset, which
 /// the recorder alone writes.
 pub(super) fn tape_datasets(c: &Connection) -> Result<Vec<i64>, String> {
@@ -898,14 +935,7 @@ pub(super) fn tape_datasets(c: &Connection) -> Result<Vec<i64>, String> {
         .prepare_cached("SELECT id FROM events WHERE product IN (?1, ?2, ?3)")
         .map_err(words)?;
     let rows = statement
-        .query_map(
-            params![
-                DataProduct::Quotes.wire(),
-                DataProduct::Depth.wire(),
-                DataProduct::Trades.wire()
-            ],
-            |r| r.get(0),
-        )
+        .query_map(TAPE.map(DataProduct::wire), |r| r.get(0))
         .map_err(words)?;
     rows.collect::<Result<_, _>>().map_err(words)
 }
@@ -933,6 +963,14 @@ pub(super) fn forget(c: &Connection, id: i64, through: i64) -> Result<(), String
     }
     c.prepare_cached("UPDATE applied SET error = ? WHERE dataset = ? AND pull_id <= ?")
         .and_then(|mut gone| gone.execute(params![DUMPED, id, through]))
+        .map(drop)
+        .map_err(words)
+}
+
+/// No pull past `newest`, the log's own, taken in: a new log counts from 1
+/// again, and its pulls are not those the last one numbered so.
+pub(super) fn unapply_past(c: &Connection, newest: i64) -> Result<(), String> {
+    c.execute("DELETE FROM applied WHERE pull_id > ?", [newest])
         .map(drop)
         .map_err(words)
 }
@@ -980,16 +1018,17 @@ pub(super) enum Applied {
 /// chain, contracts, a roster's assets. An answer stored nowhere applies
 /// nothing, nor does a chain's local pull where its vendor's raw answer is kept. A
 /// registration comes back off its own body. An `ok` one is applied from its raw answer, and so is an `empty`
-/// product's, which holds its span as its serve holds it; with none its rows were
-/// in memory only, so they are lost and its range is fetched again. An `unparsed`
-/// one is parsed again: read now, it stands as `ok`; else it marks its pull and its
-/// range is to fetch.
+/// product's, which holds its span as its serve holds it; with none its rows are
+/// held as they stand in the rows' file (`stood`), or are lost and its range is
+/// fetched again. An `unparsed` one is parsed again: read now, it stands as `ok`;
+/// else it marks its pull and its range is to fetch.
 pub(super) fn apply_on_open(
     c: &Connection,
     rows: &mut duckdb::Connection,
     pulls: &Pulls,
     pull: &Logged,
     dumped: &HashMap<i64, i64>,
+    stood: Option<Stood>,
 ) -> Applied {
     let provider = stored(&pull.provider);
     let product_format = pull
@@ -1053,6 +1092,10 @@ pub(super) fn apply_on_open(
     match pull.status.as_str() {
         "ok" | "unparsed" => match pull.format.as_deref().filter(|format| parses(format)) {
             Some(format) => read(apply_raw(c, rows, pulls, pull, format)),
+            None if stood.is_some() => match coverage(c, pull, stood) {
+                Ok(()) => Applied::Clean,
+                Err(why) => Applied::Failed(why),
+            },
             // Its rows are not rebuilt, so an earlier `empty` pull's coverage of
             // its span would read as held with nothing in it.
             None => {
@@ -1065,7 +1108,7 @@ pub(super) fn apply_on_open(
                 Applied::Failed("no parser".to_string())
             }
         },
-        "empty" => match coverage(c, pull) {
+        "empty" => match coverage(c, pull, None) {
             Ok(()) => Applied::Clean,
             Err(why) => Applied::Failed(why),
         },
@@ -1074,7 +1117,11 @@ pub(super) fn apply_on_open(
 }
 
 /// What older pulls hold of a product gone: [`super::Store::forget_restated`].
+/// A catalog that does not name it is being rebuilt, its rows those written since.
 fn forgotten(c: &Connection, rows: &duckdb::Connection, dataset: i64) -> Result<(), String> {
+    if !exists(c, dataset)? {
+        return Ok(());
+    }
     rows.execute("DELETE FROM products WHERE dataset = ?", [dataset])
         .map_err(|e| e.to_string())?;
     c.execute("DELETE FROM event_spans WHERE dataset = ?", [dataset])
@@ -1085,23 +1132,37 @@ fn forgotten(c: &Connection, rows: &duckdb::Connection, dataset: i64) -> Result<
 }
 
 /// What older pulls hold of a series gone: `pull` replaced it whole, with or without
-/// rows of its own.
+/// rows of its own. The rows as [`forgotten`]'s on one the catalog does not name.
 fn cleared(c: &Connection, rows: &duckdb::Connection, pull: &Logged) -> Result<(), String> {
-    let interval = pull.ask["interval"].as_str().unwrap_or_default();
-    let interval = Interval::from_wire(interval).ok_or(format!("interval {interval}"))?;
-    rows.execute(
-        &format!(
-            "DELETE FROM {} WHERE dataset = ?",
-            layout::bars_table(interval)
-        ),
-        [pull.dataset],
-    )
-    .map_err(|e| e.to_string())?;
+    let text = |name: &str| {
+        pull.ask[name]
+            .as_str()
+            .ok_or_else(|| format!("no {name} in the ask"))
+    };
+    let word = text("interval")?;
+    let interval = Interval::from_wire(word).ok_or(format!("interval {word}"))?;
+    if exists(c, pull.dataset)? {
+        rows.execute(
+            &format!(
+                "DELETE FROM {} WHERE dataset = ?",
+                layout::bars_table(interval)
+            ),
+            [pull.dataset],
+        )
+        .map_err(|e| e.to_string())?;
+    }
     c.execute("DELETE FROM bar_spans WHERE dataset = ?", [pull.dataset])
         .map_err(words)?;
-    c.execute("UPDATE bars SET rows = 0 WHERE id = ?", [pull.dataset])
-        .map(drop)
-        .map_err(words)
+    put_bars_row(
+        c,
+        pull.dataset,
+        &pull.provider,
+        text("class")?,
+        text("symbol")?,
+        word,
+        text("adjustment")?,
+        0,
+    )
 }
 
 /// A bars pull's raw answer as the writer applies a fetched piece: over what is
@@ -1350,9 +1411,104 @@ fn uncover(c: &Connection, pull: &Logged) -> Result<(), String> {
     Ok(())
 }
 
-/// An `empty` pull's coverage, read off its ask: no rows, its span held but
-/// a session still owed ([`crate::hub::returned_through`]).
-fn coverage(c: &Connection, pull: &Logged) -> Result<(), String> {
+/// How far a bars pull's answer is held: to its ask's end but a session still
+/// owed after its `newest` bar ([`crate::hub::returned_through`]).
+fn bars_through(pull: &Logged, newest: Option<i64>) -> Result<i64, String> {
+    let text = |name: &str| {
+        pull.ask[name]
+            .as_str()
+            .ok_or_else(|| format!("no {name} in the ask"))
+    };
+    let (from, to) = pull.ask["from"]
+        .as_i64()
+        .zip(pull.ask["to"].as_i64())
+        .ok_or("no span in the ask")?;
+    let (class, symbol, interval) = (text("class")?, text("symbol")?, text("interval")?);
+    let word = InstrumentClass::of_wire(class).ok_or(format!("class {class}"))?;
+    let tier = Interval::from_wire(interval).ok_or(format!("interval {interval}"))?;
+    let session = span_session(pull)?;
+    let read_in = EquitySession::of_wire(session).ok_or(format!("session {session}"))?;
+    let provider = stored(&pull.provider).ok_or(format!("provider {}", pull.provider))?;
+    let on = (symbol, word, read_in);
+    let grants = crate::hub::grants::Grants::default();
+    let to = crate::hub::held_to(provider, on, tier, &grants, to, pull.at_utc);
+    let newest = newest.map(|time| OHLCV {
+        time,
+        ..OHLCV::default()
+    });
+    Ok(crate::hub::returned_through(
+        on,
+        tier.timeframe(),
+        provider,
+        &grants,
+        (from, to),
+        newest.as_slice(),
+        pull.at_utc,
+    ))
+}
+
+/// What the rows' file holds of a pull the log keeps no answer for: the span its
+/// write covered, and its dataset's rows.
+pub(super) struct Stood {
+    span: (i64, i64),
+    rows: usize,
+}
+
+/// `pull`'s [`Stood`] by the rows in its span; `None` where they are not there:
+/// fewer than its vendor answered, or none.
+fn stood(rows: &duckdb::Connection, pull: &Logged) -> Result<Option<Stood>, String> {
+    let text = |name: &str| pull.ask[name].as_str().unwrap_or_default();
+    let span = pull.ask["from"].as_i64().zip(pull.ask["to"].as_i64());
+    let (table, at) = match pull.product.as_str() {
+        "bars" => match Interval::from_wire(text("interval")) {
+            Some(interval) => (layout::bars_table(interval), "t"),
+            None => return Ok(None),
+        },
+        "chains" if !pull.ask["day"].is_null() => ("chains", "ts_us // 1000000"),
+        _ => ("products", "ts_utc"),
+    };
+    let ranged = span.filter(|_| !text("tail").contains('?') && !taped(&pull.product));
+    let (from, to) = match ranged {
+        // A chain's snapshot, whose pull has no span, stands at its own second.
+        _ if table == "chains" => (pull.at_utc, pull.at_utc + 1),
+        Some(span) if span.0 < span.1 => span,
+        // Every row its dataset holds: a now history's are its answers, a tape's
+        // alone say what was watched, and a push that claimed no span has some.
+        _ => (i64::MIN, i64::MAX),
+    };
+    let (first, newest, held, all): (Option<i64>, Option<i64>, i64, i64) = rows
+        .query_row(
+            &format!(
+                "SELECT min({at}), max({at}) FILTER (inside), count(*) FILTER (inside), count(*) \
+                 FROM (SELECT *, {at} >= ? AND {at} < ? AS inside FROM {table} WHERE dataset = ?)"
+            ),
+            duckdb::params![from, to, pull.dataset],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    let (Some(first), Some(newest)) = (first, newest) else {
+        return Ok(None);
+    };
+    // A local pull's rows may since have been pruned, and a now answer is one row.
+    if pull.ask["local"] != true && to < i64::MAX && held < pull.rows {
+        return Ok(None);
+    }
+    let span = match ranged {
+        _ if pull.product == "bars" => (from, bars_through(pull, Some(newest))?),
+        // From the first row left: a trim cut what was before it.
+        Some((from, to)) if from < to => (from.max(first), to),
+        Some(none) => none,
+        None => (first, newest + 1),
+    };
+    Ok(Some(Stood {
+        span,
+        rows: all.try_into().unwrap_or_default(),
+    }))
+}
+
+/// An `ok` or `empty` pull's coverage, read off its ask: where none `stood`, no
+/// rows, its span held but a session still owed ([`bars_through`]).
+fn coverage(c: &Connection, pull: &Logged, stood: Option<Stood>) -> Result<(), String> {
     let text = |name: &str| {
         pull.ask[name]
             .as_str()
@@ -1361,25 +1517,15 @@ fn coverage(c: &Connection, pull: &Logged) -> Result<(), String> {
     let span = pull.ask["from"].as_i64().zip(pull.ask["to"].as_i64());
     match pull.product.as_str() {
         "bars" => {
-            let (from, to) = span.ok_or("no span in the ask")?;
             let (class, symbol, interval) = (text("class")?, text("symbol")?, text("interval")?);
-            let word = InstrumentClass::of_wire(class).ok_or(format!("class {class}"))?;
-            let tier = Interval::from_wire(interval).ok_or(format!("interval {interval}"))?;
             let session = span_session(pull)?;
-            let read_in = EquitySession::of_wire(session).ok_or(format!("session {session}"))?;
-            let provider = stored(&pull.provider).ok_or(format!("provider {}", pull.provider))?;
-            let on = (symbol, word, read_in);
-            let grants = crate::hub::grants::Grants::default();
-            let to = crate::hub::held_to(provider, on, tier, &grants, to, pull.at_utc);
-            let to = crate::hub::returned_through(
-                on,
-                tier.timeframe(),
-                provider,
-                &grants,
-                (from, to),
-                &[],
-                pull.at_utc,
-            );
+            let (from, to) = match &stood {
+                Some(stood) => stood.span,
+                None => (
+                    span.ok_or("no span in the ask")?.0,
+                    bars_through(pull, None)?,
+                ),
+            };
             if from >= to {
                 return Ok(());
             }
@@ -1401,7 +1547,7 @@ fn coverage(c: &Connection, pull: &Logged) -> Result<(), String> {
                 symbol,
                 interval,
                 text("adjustment")?,
-                rows,
+                stood.map_or(rows, |stood| stood.rows),
             )?;
             let mine: Vec<(i64, i64)> = if had {
                 bar_spans(c, pull.dataset)?
@@ -1439,25 +1585,24 @@ fn coverage(c: &Connection, pull: &Logged) -> Result<(), String> {
                 pull.dataset,
                 provider,
                 &underlying,
-                rows.try_into().unwrap_or_default(),
+                stood.map_or(rows.try_into().unwrap_or_default(), |stood| stood.rows),
                 text("day")?,
             )
         }
         "listed" | "series" | "files" | "listings" | "holdings_13f" | "test" => Ok(()),
         product => {
-            // A now history's rows are its answers, and a span no row stands for
-            // reads as nothing held.
-            let Some((from, to)) = span.filter(|_| !text("tail").is_ok_and(|t| t.contains('?')))
-            else {
-                return Ok(());
-            };
             let Ok(tail) = text("tail") else {
                 return Ok(());
             };
-            let to = to.min(pull.at_utc);
-            if from >= to {
-                return Ok(());
-            }
+            let span = match (&stood, span) {
+                (Some(stood), _) => stood.span,
+                // A now history's rows are its answers, and a span no row stands
+                // for reads as nothing held.
+                (None, Some((from, to))) if !tail.contains('?') && from < to.min(pull.at_utc) => {
+                    (from, to.min(pull.at_utc))
+                }
+                _ => return Ok(()),
+            };
             let held = range_span(c, pull.dataset)?;
             put_events(
                 c,
@@ -1466,33 +1611,73 @@ fn coverage(c: &Connection, pull: &Logged) -> Result<(), String> {
                 &pull.provider,
                 text("class")?,
                 tail,
-                grown(held, (from, to)),
-                None,
+                grown(held, span),
+                stood.map(|stood| stood.rows),
             )
         }
     }
 }
 
+/// The pulls of `waiting` the log keeps no answer for whose rows stand, read
+/// before any of them is applied. A dataset `c` holds under a pull still to drop
+/// it (`gone`) has only the rows to drop.
+fn standing(
+    c: &Connection,
+    rows: &duckdb::Connection,
+    waiting: &[Logged],
+    gone: &HashMap<i64, i64>,
+) -> Result<HashMap<i64, Stood>, String> {
+    let mut standing = HashMap::new();
+    for pull in waiting.iter().filter(|pull| pull.status == "ok") {
+        let read = |format: &str| {
+            super::registers(format)
+                || parses(format)
+                || stored(&pull.provider).is_some_and(|p| raw::parses(p, format))
+        };
+        if pull.format.as_deref().is_some_and(read)
+            || (gone.contains_key(&pull.dataset) && exists(c, pull.dataset)?)
+        {
+            continue;
+        }
+        if let Some(stood) = stood(rows, pull)? {
+            standing.insert(pull.id, stood);
+        }
+    }
+    Ok(standing)
+}
+
 /// Every pull not in `applied` applied, before the store's first read;
-/// `dumped` is [`Pulls::dumped`], read once for them all.
+/// `dumped` is [`Pulls::dumped`], read once for them all. What a later pull
+/// drops (a replaced series, a forgotten product) is passed over as a dump's is.
 pub(super) fn replay(
     c: &mut Connection,
     rows: &mut duckdb::Connection,
     pulls: &Pulls,
     dumped: &HashMap<i64, i64>,
 ) -> Result<(), String> {
-    let applied: HashSet<i64> = c
-        .prepare("SELECT pull_id FROM applied")
-        .map_err(words)?
-        .query_map([], |r| r.get(0))
-        .map_err(words)?
-        .collect::<Result<_, _>>()
-        .map_err(words)?;
-    let waiting = pulls.unapplied(&applied)?;
+    let waiting = pulls
+        .unapplied(&applied(c)?)
+        .map_err(|e| format!("{}: {e}", super::pulls::FILE))?;
+    let gone: HashMap<i64, i64> = (waiting.iter())
+        .filter(|pull| {
+            pull.ask["forget"] == true
+                || (pull.product == "bars"
+                    && pull.ask["replace"] == true
+                    && matches!(pull.status.as_str(), "ok" | "empty"))
+        })
+        .map(|pull| (pull.dataset, pull.id - 1))
+        .collect();
+    let mut standing = standing(c, rows, &waiting, &gone)?;
+    let mut dumped = dumped.clone();
+    for (dataset, through) in gone {
+        let covered = dumped.entry(dataset).or_default();
+        *covered = through.max(*covered);
+    }
     for (n, chunk) in waiting.chunks(REPLAY_CHUNK).enumerate() {
         let tx = c.transaction().map_err(words)?;
         for pull in chunk {
-            let error = match apply_on_open(&tx, rows, pulls, pull, dumped) {
+            let stood = standing.remove(&pull.id);
+            let error = match apply_on_open(&tx, rows, pulls, pull, &dumped, stood) {
                 Applied::Clean => None,
                 Applied::Failed(why) => Some(why),
                 Applied::Dumped => Some(DUMPED.to_string()),
