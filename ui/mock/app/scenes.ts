@@ -17745,6 +17745,20 @@ SCENES.push(
   })(),
 );
 
+/** The turn that writes the earnings view, stopped as its first side is whole and the second has yet to begin: the kernel's frame of
+ *  the call so far, which no layout holds. */
+const drawingScene = (id: string, title: string) => {
+  const root = VIEWS.earnings.root as { children: unknown[] };
+  const props = { title: "Earnings: NVDA and AMD", ...VIEWS.earnings, root: { ...root, children: root.children.slice(0, 1) } };
+  const scene = asking([
+    ...THINKING,
+    call("t3", "mcp__taji__call", "pending"),
+    acp({ sessionUpdate: "tool_call_update", toolCallId: "t3", rawInput: { route: `verb/desk/${DESK}/layout/add_pane`, body: { kind: "taji.view", provisional: true, props } } }),
+  ]);
+  return { id, title, ...scene, get tree() { return { ...scene.tree, ...viewScene("earnings", "", null), [`desk/${DESK}/layout`]: canvasScene(stackOf([1]), [AAPL_5M], 1)[`desk/${DESK}/layout`] }; } };
+};
+SCENES.push(drawingScene("view-drawing", "A view while the agent writes it: its first side live over the chart where the answer will stand, Drawing in its head and Collapse alone, its name in the conversation"));
+
 /** AAPL's 1m session to NOW, opened at 13:30 UTC on a gap up from a 184.10 prior close. */
 const GAP_BARS = walk(376, 60, 187, 1.6, 0.01);
 const GAP_OPEN = GAP_BARS[0]!.t;

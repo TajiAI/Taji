@@ -8,8 +8,10 @@
 :is(.vw-card,.vw-grid){container:vw / inline-size;width:100%}
 .vw-stack[data-row-wise]>:is(.vw-card,.vw-grid,.vw-section,.vw-stack,.vw-field){flex:1 1 200px;width:auto}
 /* as many equal columns as fit at --vw-min; capped, a column is never narrower than its share of --vw-cols */
-.vw-grid{--vw-col:var(--vw-min);display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--vw-col)),1fr))}
+.vw-grid{--vw-col:var(--vw-min);--vw-fit:auto-fit;display:grid;grid-template-columns:repeat(var(--vw-fit),minmax(min(100%,var(--vw-col)),1fr))}
 .vw-grid[data-capped]{--vw-col:max(var(--vw-min),(100% - (var(--vw-cols) - 1)*var(--vw-gap))/var(--vw-cols))}
+/* a view still being written holds the columns its next parts take, so no part drawn is resized by the one after it */
+[data-writing] .vw-grid{--vw-fit:auto-fill}
 
 .vw-card-in{display:flex;flex-direction:column;gap:var(--sp-12);padding:var(--sp-16)}
 .vw-section{display:flex;flex-direction:column;gap:var(--sp-12);min-width:0}

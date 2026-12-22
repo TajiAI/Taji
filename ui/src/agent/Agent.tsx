@@ -45,7 +45,7 @@ import "./kit.css";
 import Corner, { fit, type Size } from "@taji/kit/ui/Corner";
 import { said, type Acts, type Artifact, type CardOrder, type FileDiff, type Mention, type Option, orderWords, type Output, type PlanApproval, type PlanEntry, type Steer, type Subagent, type SubagentState } from "./transcript";
 import { AttachActs, ComposerChips, ComposerEnd, ComposerOver, ComposerTriggers, drawnComposer, MentionChip, panelKeys } from "./composer";
-import Float, { grow } from "@taji/kit/ui/Float";
+import Float, { grow, slide } from "@taji/kit/ui/Float";
 import { PopoverPop, PopoverTrigger } from "@taji/kit/ui/Pop";
 import PhoneSheet, { useLayer, type Height } from "@taji/kit/ui/Sheet";
 import { Updown } from "@taji/kit/ui/Select";
@@ -58,7 +58,7 @@ import { agentWindow } from "./popout";
 import { useChat, useTranscript, type Agent as Offer } from "./Chat";
 import { PaneCard } from "./cards";
 import { useChats } from "./chats";
-import { floatAt, keepPosition, keptPosition, publishGates, showAgent, usePlacedPane, useSlot, type Point } from "./place";
+import { firstLeft, floatAt, keepPosition, keptPosition, publishGates, showAgent, useAnswerEdge, usePlacedPane, useSlot, type Point } from "./place";
 import Act from "@taji/kit/ui/Act";
 import { Dots } from "./Dots";
 import ApprovalCard from "../shell/ApprovalCard";
@@ -883,7 +883,7 @@ function keptSize(): Size | null {
  * The main window's conversation, one element wherever it is drawn. Over the drawn `agent` pane's slot while the desk
  * view shows it (`useSlot`) it takes that body's rectangle, the pane its chrome. Else, `shown`, it floats on Taji glass
  * (a sibling drawn only then, as a popup's is in `Canvas`) at its kept top left (`taji.agent.at`, first centred on the
- * chart card with its foot `--frame-gap` over the window's composer), moved by its head and resized by its bottom-right corner,
+ * chart card with its foot `--frame-gap` over the window's composer, aside while an answer is open there), moved by its head and resized by its bottom-right corner,
  * both held to the window as read, never written back. Neither, it stays where it floats, hidden and inert. A press on
  * it over a pane is a press on that pane (`onPane`: its focus ring, and Ask and the keys act on it); a float focuses nothing.
  */
@@ -900,10 +900,11 @@ export function Card({ shown, onKeyDown, onPane, children }: { shown: boolean; o
   const view = measured ?? CARD;
   const [live, setLive] = useState<Size | null>(null);
   const size = live ?? fit(kept ?? CARD, LEAST, view);
-  // Where a float with no kept place opens: centred on the chart card, its foot a gap over the window's composer.
-  const [first, setFirst] = useState<{ centre: number; foot: number } | null>(null);
+  // Where a float with no kept place opens: on the chart card (`firstLeft`), its foot a gap over the window's composer.
+  const [first, setFirst] = useState<{ left: number; centre: number; gap: number; foot: number } | null>(null);
+  const edge = useAnswerEdge();
   const [moving, setMoving] = useState<Point | null>(null);
-  const at = moving ?? floatAt(keptPosition(), first ? { x: first.centre - size.w / 2, y: first.foot - size.h } : { x: 0, y: 0 }, size, view);
+  const at = moving ?? floatAt(keptPosition(), first ? { x: firstLeft(first, size.w, edge), y: first.foot - size.h } : { x: 0, y: 0 }, size, view);
 
   useLayoutEffect(() => {
     const chart = document.querySelector(".fr-center")!.getBoundingClientRect();
@@ -912,7 +913,7 @@ export function Card({ shown, onKeyDown, onPane, children }: { shown: boolean; o
     // The window's composer's top: its resting height (`--prompt-h`, not measured, as it is not drawn while the
     // conversation is) over the canvas's foot, and with Hiding on a gap more, as it lies over the canvas.
     const composer = parseFloat(style.getPropertyValue("--prompt-h")) + (hides(COMPOSER_HIDE) ? gap : 0);
-    setFirst({ centre: chart.left + chart.width / 2, foot: chart.bottom - composer - gap });
+    setFirst({ left: chart.left, centre: chart.left + chart.width / 2, gap, foot: chart.bottom - composer - gap });
     const sized = () => setView({ w: innerWidth, h: innerHeight });
     sized();
     addEventListener("resize", sized);
@@ -926,6 +927,14 @@ export function Card({ shown, onKeyDown, onPane, children }: { shown: boolean; o
     const moving = grow([glass.current, pane.current], document.querySelector(".prompt"), still);
     return () => moving.forEach((one) => one.complete());
   }, [floats, placed]);
+
+  // An answer opening or closing moves it aside and back.
+  const stood = useRef({ edge, x: at.x });
+  useLayoutEffect(() => {
+    const was = stood.current;
+    stood.current = { edge, x: at.x };
+    if (floats && was.edge !== edge && was.x !== at.x) slide([glass.current, pane.current], was.x - at.x, still);
+  }, [edge, at.x, floats, still]);
 
   const commit = (next: Size | null) => {
     setKept(next);

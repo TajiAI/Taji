@@ -4,10 +4,10 @@
 // the message it lands in: what no token changes is `useChat`, one object until some of it moves, the transcript itself
 // `useTranscript`, and the kit's thread takes its messages only while it is on screen (`setDrawn`).
 import { AssistantRuntimeProvider, MessageNotSentError, useExternalStoreRuntime, type AppendMessage, type AssistantRuntime, type QuoteInfo, type ThreadMessageLike, type TriggerItem } from "@assistant-ui/react";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type PropsWithChildren, type SetStateAction } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type PropsWithChildren, type SetStateAction } from "react";
 import { textOf } from "@taji/kit/state/item";
 import { decimalsOf, fmtPrice, orderTick, precision, specOf, type WireSpec } from "@taji/kit/chart/instrument";
-import { useSaid, type SaidValue } from "@taji/kit/ui/Said";
+import Said, { useSaid, type SaidValue } from "@taji/kit/ui/Said";
 import { useCompact } from "@taji/kit/shell/compact";
 import { useLink } from "@taji/kit/state/link";
 import { useItems } from "@taji/plugin/host";
@@ -15,9 +15,10 @@ import type { LayoutNode } from "@taji/kit/shell/layout";
 import { getProduct, invalidate, keep, onFrame, read, useNode, verb, verbOnLeave, type Product } from "@taji/plugin";
 import { contentOf, EMPTY, follow as followed, lastPick, live, messages, pend, pends, questionAt, retired, said, taken, unpend, type Mention, type Option, type Picture, type Phase, type Queued, type Started, type Tool, type Transcript } from "./transcript";
 import { followChat } from "./stream";
+import { answered, publishDrawing, useDrawn } from "./drawing";
 import { commandOf, commandText, ComposerLayer, drawnComposer, fromDataUrl, MENTIONS_MAX, ownSets, perform, pluginWords, Pictures, picturesOf, quoted, refusal, slashItems, toFile, type Own, type Run } from "./composer";
 import type { PluginRow } from "../shell/installed";
-import { focusedPaneOf, refusedLine } from "../shell/layout";
+import { focusedPaneOf, refusedLine, wordOf } from "../shell/layout";
 import { productOf } from "../shell/Fault";
 import { keepPick, keptConfig, type Config, type Sets } from "./Options";
 import { AGENT_KEY, chatsOf, chosenAgent, useChats, type ChatAsk } from "./chats";
@@ -247,6 +248,21 @@ function useActs<T extends Record<string, (...args: never[]) => unknown>>(acts: 
   return useState(() => Object.fromEntries(Object.keys(acts).map((name) => [name, (...args: never[]) => latest.current[name]!(...args)])) as T)[0];
 }
 
+/** Says the desk's drawing as it starts, then its title as its answer opens: once each, however it grows between. */
+function DrawingSaid({ deskId }: { deskId: string }) {
+  const drawing = useDrawn(deskId);
+  const [said, say] = useSaid();
+  const last = useRef(drawing);
+  useEffect(() => {
+    const was = last.current;
+    last.current = drawing;
+    if (was?.call === drawing?.call) return;
+    const word = (one: { title: string | null }) => one.title ?? wordOf("taji.view");
+    say([was && answered(was.call) && word(was), drawing && `Drawing ${word(drawing)}`].filter(Boolean).join(". "));
+  }, [drawing, say]);
+  return <Said className="said-unseen" data-eid="agent.drawing.said" said={said} />;
+}
+
 export function Chat({
   deskId,
   chart = null,
@@ -373,6 +389,13 @@ export function Chat({
     addEventListener("pagehide", leave);
     return () => removeEventListener("pagehide", leave);
   }, [session, popped]);
+
+  // Before paint, with the fold or the layout it stands on.
+  useLayoutEffect(() => {
+    if (deskId) publishDrawing(deskId, chat, layout?.answers ?? []);
+  }, [deskId, chat, layout]);
+  // A desk left, or its chat gone with this window's panel, is drawn on no more.
+  useEffect(() => (deskId ? () => publishDrawing(deskId, EMPTY, []) : undefined), [deskId]);
 
   const open = session !== null && !chat.ended;
   // A question is drawn from its press, before any read or post, and its chips leave the composer with its words.
@@ -778,10 +801,11 @@ export function Chat({
       <AssistantRuntimeProvider runtime={runtime}>
         <ComposerLayer chat={state} agentPage={agentPage}>
           {children}
+          {deskId && !agentPage && <DrawingSaid deskId={deskId} />}
         </ComposerLayer>
       </AssistantRuntimeProvider>
     ),
-    [runtime, state, agentPage, children],
+    [runtime, state, agentPage, deskId, children],
   );
 
   return (

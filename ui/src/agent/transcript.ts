@@ -296,6 +296,30 @@ export function postedOf(tool: Tool, agent: string | null): Posted | null {
   return { route: route.slice("verb/".length), body: record(input!.body) ?? {}, ...(panes && { panes }) };
 }
 
+/** A view being opened on a desk: its call, its title once written, its props as far as they are, and once the call has
+ *  completed its answer's `pane_ids`. */
+export type Drawing = { call: string; title: string | null; props: Record<string, unknown>; panes?: number[] };
+
+/** Desk `desk`'s drawing: the running turn's first call opening a provisional view on it whose answer is not in the layout
+ *  yet (`answered`). A completed one is it only while it was already (`held`), until the layout holds what it opened. The
+ *  input is read bare, as the kernel frames a call being written; an agent that wraps it sends it whole and draws nothing. */
+export function drawingOf(at: Transcript, desk: string, held: string | null, answered: (call: string) => boolean): Drawing | null {
+  if (!at.busy) return null;
+  const turn = at.items.findLastIndex((item) => item.kind === "user" && !item.steer);
+  for (const item of at.items.slice(turn + 1)) {
+    if (item.kind !== "tool" || item.status === "failed" || (item.status === "completed" && item.id !== held)) continue;
+    const input = record(item.rawInput);
+    const body = record(input?.body);
+    const props = record(body?.props);
+    if (!props || body!.kind !== "taji.view" || body!.provisional !== true || typeof input!.route !== "string" || input!.route.replace(/^\//, "") !== `verb/desk/${desk}/layout/add_pane` || answered(item.id)) continue;
+    const drawing = { call: item.id, title: typeof props.title === "string" ? props.title : null, props };
+    if (item.status !== "completed") return drawing;
+    const panes = paneIdsOf(output(item).text);
+    if (panes) return { ...drawing, panes };
+  }
+  return null;
+}
+
 /** The panes of desk `desk` a tool call of adapter `agent` names, whatever the tool: its route's `chart/<pane>`, its
  *  body's integer `pane_id` or `pane` (`set_props`, `keep`), and a `verb/` call's answered `pane_ids`, in that order, once each; [] for a route outside
  *  `read/desk/<desk>/` and `verb/desk/<desk>/`. A `chart` route naming no pane names `chart`, the desk's one chart where non-null. */
