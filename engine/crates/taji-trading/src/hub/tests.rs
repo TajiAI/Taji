@@ -8061,6 +8061,231 @@ fn a_weekly_tail_has_no_partial_oldest_bar() {
     );
 }
 
+/// A read starting inside a bar folded from a finer tier leaves that bar out:
+/// every bar answered is its whole period's, off the vendor and off the store.
+#[test]
+fn a_folded_read_leaves_out_the_bar_it_starts_inside() {
+    let on = (SYMBOL, InstrumentClass::Equity, EquitySession::Regular);
+    let fold = |rows: &[OHLCV], tf| super::aggregate_session(rows, tf, on.0, on.1, on.2);
+    let utc = |y, m, d| super::store::knowable::utc_midnight(jiff::civil::date(y, m, d));
+    let days: Vec<OHLCV> = calendar::sessions(
+        SessionCalendar::UsEquities,
+        jiff::civil::date(2024, 1, 2),
+        jiff::civil::date(2026, 3, 31),
+    )
+    .iter()
+    .enumerate()
+    .map(|(i, s)| {
+        daily(
+            super::store::knowable::utc_midnight(s.date),
+            100.0 + i as f64,
+        )
+    })
+    .collect();
+    // 09:30 ET Monday 2026-02-09, and Tuesday's.
+    let open = utc(2026, 2, 9) + 14 * 3_600 + 1_800;
+    let minutes: Vec<OHLCV> = (0..2)
+        .flat_map(|day| (0..390).map(move |m| open + day * DAY + m * 60))
+        .map(|t| minute_at(t, 100.0 + ((t - open) / 60) as f64))
+        .collect();
+    let end = utc(2026, 4, 1);
+    let two_hours = Timeframe::multi(2, taji_types::BaseUnit::Hour);
+    let cases = [
+        (&days, Timeframe::Weekly, utc(2026, 2, 11), utc(2026, 2, 16)),
+        (&days, Timeframe::Monthly, utc(2026, 2, 11), utc(2026, 3, 1)),
+        (&days, Timeframe::Yearly, utc(2025, 12, 22), utc(2026, 1, 1)),
+        (&days, Timeframe::Weekly, utc(2026, 2, 9), utc(2026, 2, 9)),
+        (&minutes, Timeframe::FifteenMinute, open + 420, open + 900),
+        (&minutes, two_hours, open + 3_600, open + 7_200),
+        (&minutes, two_hours, open, open),
+    ];
+    for (rows, timeframe, from, first) in cases {
+        let to = rows[rows.len() - 1].time + 60;
+        let whole: Vec<OHLCV> = fold(rows, timeframe)
+            .into_iter()
+            .filter(|bar| bar.time >= from)
+            .collect();
+        assert_eq!(whole[0].time, first, "{timeframe} from {from}");
+        let ask = |from| HistoryAsk {
+            timeframe,
+            ..daily_ask(from, to)
+        };
+        let fetch = |tf, from: i64, to: i64| {
+            Ok(fold(rows, tf)
+                .into_iter()
+                .filter(|bar| (from..to).contains(&bar.time))
+                .collect())
+        };
+        let read = |store: &Store, ask: &HistoryAsk| {
+            serve(
+                ask,
+                taji_alpaca::provider(),
+                store,
+                &Paid::default(),
+                end,
+                (None, None),
+                false,
+                &fetch,
+            )
+            .expect("an answer")
+        };
+        let (_tmp, fresh) = store();
+        let vendor = read(&fresh, &ask(from));
+        assert_eq!(vendor.source, "alpaca");
+        assert_eq!(vendor.rows, whole, "{timeframe} from {from}: the vendor's");
+        let (_tmp, held) = store();
+        read(&held, &ask(rows[0].time));
+        let stored = read(&held, &ask(from));
+        assert_eq!(stored.source, "cache");
+        assert_eq!(stored.rows, whole, "{timeframe} from {from}: the store's");
+        let page = read(
+            &held,
+            &HistoryAsk {
+                limit: Some(1),
+                ..ask(from)
+            },
+        );
+        let kept = whole.len().min(2);
+        assert_eq!(page.rows, whole[..kept], "{timeframe} from {from}: a page");
+    }
+}
+
+/// Pages of one bar each across years, months and weeks of every length
+/// answer each bar once, the running one too, each page after the first
+/// asked a minute past the read's `to`.
+#[test]
+fn a_page_of_grouped_bars_neither_repeats_nor_loses_the_bar_at_its_edge() {
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let (_tmp, store) = store();
+    let first = jiff::civil::date(2023, 11, 1);
+    let rows: Vec<OHLCV> = calendar::sessions(
+        SessionCalendar::UsEquities,
+        first,
+        jiff::civil::date(2026, 3, 31),
+    )
+    .iter()
+    .map(|s| daily(super::store::knowable::utc_midnight(s.date), 100.0))
+    .collect();
+    let to = super::store::knowable::utc_midnight(jiff::civil::date(2026, 4, 1));
+    seed_alpaca(&store, Interval::Daily, &rows, to);
+    let hub = stored_hub(&runtime, &store);
+    hub.clock_at(to);
+    let quarter = Timeframe::multi(3, taji_types::BaseUnit::Month);
+    for timeframe in [
+        Timeframe::Monthly,
+        quarter,
+        Timeframe::Yearly,
+        Timeframe::Weekly,
+    ] {
+        let from = rows[0].time;
+        let want: Vec<i64> = taji_types::aggregate_from(&rows, timeframe, |_| None)
+            .iter()
+            .map(|bar| bar.time)
+            .filter(|t| *t >= from)
+            .collect();
+        let g = Get {
+            timeframe: Some(timeframe),
+            limit: Some(1),
+            from: Some(from),
+            ..Get::new(DataProduct::Bars, vec![item(SYMBOL)], to)
+        };
+        let mut page = super::page(&*hub, &g, &store_only(), to)
+            .block()
+            .expect("a page")
+            .expect("rows");
+        let mut got: Vec<i64> = Vec::new();
+        loop {
+            got.extend(bars_of(&page.answer.parts[0]).iter().map(|bar| bar.time));
+            assert!(got.len() <= want.len(), "{timeframe}: {got:?}");
+            let Some(cursor) = &page.cursor else { break };
+            hub.clock_at(to + 60);
+            page = super::next_page(&*hub, cursor)
+                .block()
+                .expect("the cursor")
+                .expect("a page")
+                .expect("rows");
+        }
+        assert_eq!(got, want, "{timeframe}");
+    }
+}
+
+/// An hour read's in-session hours with no bar are its `gaps`, neighbours one
+/// span: a half day's last hour, and hours at an open and running to a close.
+/// None are stated where none are missing, nor for hours its fetch was too
+/// early to hold.
+#[test]
+fn an_hour_reads_empty_hours_are_its_gaps() {
+    // 09:30 ET Friday 2026-11-27, a half day, and the Monday after it.
+    let half = 1_795_789_800;
+    let monday = half + 3 * DAY;
+    let close = monday + 390 * 60;
+    let day = |open: i64, n: i64| (0..n).map(move |h| open + h * 3_600);
+    let full: Vec<i64> = day(half, 4).chain(day(monday, 7)).collect();
+    let gaps = |lacking: &[i64], fetched_at: i64, from: Option<i64>| {
+        let bars: Vec<OHLCV> = (full.iter())
+            .filter(|t| !lacking.contains(t))
+            .map(|&t| minute_at(t, 100.0))
+            .collect();
+        let series = Series {
+            interval: Interval::Hour,
+            ..daily_series()
+        };
+        let fetch = Fetch {
+            at_utc: fetched_at,
+            from: half,
+            to: close,
+            rows: bars.len(),
+            cost_usd: Decimal::ZERO,
+        };
+        let (_tmp, store) = store();
+        store
+            .seed(&series, &bars, (half, close), false, fetch, None, None)
+            .expect("the series");
+        let ask = Get {
+            timeframe: Some(Timeframe::OneHour),
+            from,
+            limit: from.is_none().then_some(3),
+            ..Get::new(DataProduct::Bars, vec![item(SYMBOL)], close)
+        };
+        let (none, now) = (Grants::default(), close + DAY);
+        let answer = super::read::held_bars_at(&store, &ask, &store_only(), true, &none, now)
+            .expect("an answer");
+        let batch = answer.parts[0].rows.batch().expect("a batch").clone();
+        (batch.schema().metadata().get("gaps"))
+            .map(|said| serde_json::from_str::<Value>(said).expect("json"))
+    };
+    let span = |from: i64, to: i64| json!({"from_utc": from, "to_utc": to});
+    let last = half + 3 * 3_600;
+    let later = close + 3_600;
+    assert_eq!(
+        gaps(&[last], later, Some(half)),
+        Some(json!([span(last, last + 1_800)])),
+        "a half day's last hour"
+    );
+    let out = [last, monday, monday + 3_600, monday + 6 * 3_600];
+    assert_eq!(
+        gaps(&out, later, Some(half)),
+        Some(json!([
+            span(last, last + 1_800),
+            span(monday, monday + 7_200),
+            span(monday + 6 * 3_600, close),
+        ])),
+        "neighbours are one span"
+    );
+    assert_eq!(
+        gaps(&[last, monday + 5 * 3_600], later, None),
+        Some(json!([span(monday + 5 * 3_600, monday + 6 * 3_600)])),
+        "a tail's, from its first bar"
+    );
+    assert_eq!(gaps(&[], later, Some(half)), None, "none missing");
+    let unread: Vec<i64> = day(monday, 7).skip(2).collect();
+    assert_eq!(
+        gaps(&unread, monday + 2 * 3_600 + 60, Some(half)),
+        None,
+        "hours after the fetch"
+    );
+}
+
 /// A W and an M tail read while their last bucket runs (Tue 2026-10-13 14:00
 /// ET: Monday held, Tuesday forming) answer it uncut as forming, folded from
 /// the days held, its `knowable` past now; cut, it is no bar and the bucket
@@ -24938,8 +25163,9 @@ fn the_fetched_size_is_native_where_the_probe_passed() {
 /// The vendor table (each bars row's `native`), one row a cell whose starts are Taji's:
 /// the hour tiers asked native, every other (provider, class, session) folded
 /// from the vendor's 30m size, Databento's equity extended and futures 4h,
-/// Massive's and Yahoo's futures and forex 4h, Alpaca's and IBKR's equity
-/// extended 4h and Robinhood's 4h from their native 1h.
+/// Massive's and Yahoo's futures and forex 4h, Yahoo's equity and index 4h,
+/// Alpaca's and IBKR's equity extended 4h and Robinhood's 4h from their native
+/// 1h.
 #[test]
 fn an_hour_tier_is_native_exactly_in_the_vendor_tables_cells() {
     use EquitySession as S;
@@ -24966,12 +25192,10 @@ fn an_hour_tier_is_native_exactly_in_the_vendor_tables_cells() {
         (taji_massive::provider(), C::Crypto, S::Regular, H4),
         (taji_massive::provider(), C::Forex, S::Regular, H1),
         (taji_yahoo::provider(), C::Equity, S::Regular, H1),
-        (taji_yahoo::provider(), C::Equity, S::Regular, H4),
         (taji_yahoo::provider(), C::Future, S::Regular, H1),
         (taji_yahoo::provider(), C::Crypto, S::Regular, H1),
         (taji_yahoo::provider(), C::Crypto, S::Regular, H4),
         (taji_yahoo::provider(), C::Index, S::Regular, H1),
-        (taji_yahoo::provider(), C::Index, S::Regular, H4),
         (taji_yahoo::provider(), C::Forex, S::Regular, H1),
         (taji_ibkr::provider(), C::Equity, S::Extended, H1),
         (taji_ibkr::provider(), C::Future, S::Regular, H1),

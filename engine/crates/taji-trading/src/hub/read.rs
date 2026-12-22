@@ -2409,12 +2409,71 @@ fn first_refusal(found: &[Result<Part, ReadError>]) -> Option<ReadError> {
     })
 }
 
+/// The key a bars part's batch states its [`empty_hours`] under, as
+/// [`stated_gaps`] reads them: absent where it has none.
+const GAPS: &str = "gaps";
+
+/// Each `{from_utc, to_utc}` a bars batch states as its [`GAPS`].
+#[must_use]
+pub fn stated_gaps(batch: &arrow::array::RecordBatch) -> Vec<Value> {
+    (batch.schema().metadata().get(GAPS))
+        .and_then(|said| serde_json::from_str(said).ok())
+        .unwrap_or_default()
+}
+
+/// `batch` stating `gaps` alone.
+pub(super) fn with_gaps(
+    mut batch: arrow::array::RecordBatch,
+    gaps: Vec<Value>,
+) -> arrow::array::RecordBatch {
+    let metadata = batch.schema_metadata_mut();
+    metadata.remove(GAPS);
+    if !gaps.is_empty() {
+        metadata.insert(GAPS, Value::Array(gaps).to_string());
+    }
+    batch
+}
+
+/// The in-session spans of `[lo, hi)` no `tf` bar of `rows` holds, neighbours
+/// one, of an item whose every session hour prints: an equity's `regular` and
+/// an index's. Any other's empty hour is a quiet one.
+fn empty_hours(
+    (symbol, class, session): super::On<'_>,
+    tf: Timeframe,
+    rows: &[OHLCV],
+    (lo, hi): (i64, i64),
+) -> Vec<Value> {
+    let prints = match class {
+        InstrumentClass::Equity => session == EquitySession::Regular,
+        InstrumentClass::Index => true,
+        _ => false,
+    };
+    if !prints {
+        return Vec::new();
+    }
+    let mut gaps: Vec<(i64, i64)> = Vec::new();
+    for (start, end) in super::coverage::expected((symbol, class, session), tf, lo, hi - 1) {
+        if end > hi || rows.binary_search_by_key(&start, |bar| bar.time).is_ok() {
+            continue;
+        }
+        match gaps.last_mut() {
+            Some(last) if last.1 == start => last.1 = end,
+            _ => gaps.push((start, end)),
+        }
+    }
+    (gaps.into_iter())
+        .map(|(from_utc, to_utc)| json!({ "from_utc": from_utc, "to_utc": to_utc }))
+        .collect()
+}
+
 /// `found` as `symbol`'s part, under `span.cut` its bar still forming at
 /// `now` dropped and `through_utc` no later than `now`, then cut at `limit`
 /// (a tail's newest):
 /// `source` the store's unless a vendor was asked, `provider` the series' own
 /// else `provider`, `cost_usd` what the fetch booked, and a rate limit that
-/// cut the span its partial answer.
+/// cut the span its partial answer. Its [`GAPS`] are looked for from its
+/// `from`, a tail's first bar, to its end: a cut page's last bar's, else no
+/// later than its provider had out at its fetch.
 ///
 /// # Errors
 /// A bar no bars column carries ([`unpriced`]): never a dropped row or a 0.
@@ -2446,7 +2505,7 @@ fn bars_part(
                 bar.time,
             )
         } else {
-            bar.time + span.timeframe.seconds()
+            super::next_start(bar.time, span.timeframe)
         }
     };
     let mut known =
@@ -2506,6 +2565,27 @@ fn bars_part(
     };
     let batch = bars_part_batch(&bars_meta, &rows, &knowable)
         .map_err(|reason| unpriced(provider, reason))?;
+    let interval = Interval::of_item(span.timeframe, asked);
+    let batch = if interval.is_hours() {
+        let on = (symbol.as_str(), class, span.ask.session_for(class));
+        let first = match span.tail {
+            Some(_) => rows.first().map(|bar| bar.time),
+            None => Some(span.from),
+        };
+        let last = if clamped || error.is_some() {
+            through_utc
+        } else {
+            provenance.zip(provider).map(|(row, provider)| {
+                super::held_through(provider, on, interval, &span.grants, row.fetched_at_utc())
+                    .min(reach)
+                    .min(now)
+            })
+        };
+        let gaps = (first.zip(last)).map(|held| empty_hours(on, span.timeframe, &rows, held));
+        with_gaps(batch, gaps.unwrap_or_default())
+    } else {
+        batch
+    };
     Ok(Part {
         tried: Vec::new(),
         symbol: Some(asked.clone()),

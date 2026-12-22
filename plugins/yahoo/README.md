@@ -32,7 +32,9 @@ A currency pair is `EURUSD=X` (`EUR=X` is USD per EUR and unspelled), volume 0 o
 
 Native `5m` and `30m` do not equal the `1m` fold (SPY, 2026-10-29 and 30, regular and `prepost`, probed 2026-10-31): start-labelled, the same bars and equal OHLC, but 46 of 156 regular 5m bars differ in volume, 40 by under 1,000 shares (native lower) and 6 by millions, where one 1m minute reads tens of millions of shares (6 on those days); the fold totals 2.2 times the native. Served as given. They reach 60 days (61 refuses), one request; 30 days is 1 request of 0.1 s against 5 for 1m; yfinance builds 30m from 15m.
 
-`60m` and `4h` (`4h` no yfinance word, Yahoo answers; reach `60m`'s 730 days; start-labelled; SPY, `ES=F`, `BTC-USD` 2026-10-29/30 measured 2026-11-01, AAPL, `^GSPC`, `EURUSD=X`, `ES=F` 2026-11-02 to 06 on 2026-11-07). Native: regular equity and index (09:30-15:30; 09:30, 13:30 ET), forex 1h on the UTC day, `ES=F` 1h on the Globex clock (zero-volume hours end its week), `BTC-USD`. Folded: `prepost` hours break at 09:30 (60m 04:00-09:00, 09:30-15:30, 16:00-19:00; 4h 04:00, 08:00, 09:30, 13:30, 16:00), the client refuses `prepost`; `ES=F` 4h counts from New York midnight, not Globex's 18:00; forex 4h, winter-probed only, on the exchange's clock, so Taji folds its 4h from 1h on the 17:00 New York day. No 24h session.
+`60m` and `4h` (`4h` no yfinance word, Yahoo answers; reach `60m`'s 730 days; start-labelled; SPY, `ES=F`, `BTC-USD` 2026-10-29/30 measured 2026-11-01, AAPL, `^GSPC`, `EURUSD=X`, `ES=F` 2026-11-02 to 06 on 2026-11-07). Native: regular equity and index 1h (09:30-15:30 ET), forex 1h on the UTC day, `ES=F` 1h on the Globex clock (zero-volume hours end its week), `BTC-USD`. Folded: equity and index 4h from 1h; `prepost` hours break at 09:30 (60m 04:00-09:00, 09:30-15:30, 16:00-19:00; 4h 04:00, 08:00, 09:30, 13:30, 16:00), the client refuses `prepost`; `ES=F` 4h counts from New York midnight, not Globex's 18:00; forex 4h, winter-probed only, on the exchange's clock, so Taji folds its 4h from 1h on the 17:00 New York day. No 24h session.
+
+Yahoo lists some regular hours with no price (SPY, measured 2026-12-22): a half day's last (12:30 ET on 2025-07-03 and 2026-11-27), 2026-07-10 from 10:30, all of 2026-07-13 and 14; its `4h` is short of them or empty. `bars` builds such an hour from its 30m bars, each of them priced, within 30m's 60 days; past that it is no bar, and `get/bars` names it in `gaps`.
 
 ### Corporate actions
 
@@ -92,7 +94,7 @@ Market-wide news: none (`yf.Market` states status and summary; `Search` no story
 
 ### Economic
 
-Measured 2026-10-27, POST `v1/finance/visualization`, `entityIdType: economic_event`, read by column id: yfinance's frame turns a stated 0 to NaN and renames an empty answer's columns. 679 rows, 68 countries; `country_code` filters on Yahoo's side. `consensus_estimate` is null throughout. History is thin, about one occurrence per name, the latest or next: a past headline release comes on FRED's date.
+Measured 2026-10-27, POST `v1/finance/visualization`, `entityIdType: economic_event`, read by column id: yfinance's frame turns a stated 0 to NaN and renames an empty answer's columns. 679 rows, 68 countries; `country_code` filters on Yahoo's side. `consensus_estimate` is null throughout. History is thin, about one occurrence per name, the latest or next: a past headline release comes on FRED's date. The Fed decision's `actual` is the top of the target range and its `prior_release_actual` the effective rate, so its `prior` is the `actual` of the decision before it in the answer, else empty.
 
 ### Fields
 

@@ -25,7 +25,7 @@ def _catch_rate_limit(fn):
 # pandas 3.1's deprecations of yfinance's own calls, one stderr block per frame otherwise.
 warnings.filterwarnings("ignore", module="yfinance")
 
-DAY = 86_400
+DAY, HOUR = 86_400, 3_600
 # scrapers/history.py:238 and Yahoo's refusals: 1m reaches 30 days back, asked 7 days a request (yfinance's
 # own window is 8); 5m and 30m reach 60 days (61 refuses), and 59 days is one request. 60m reaches 730 days
 # (scrapers/history.py:242); 4h is no yfinance word, Yahoo answers it, and its reach is taken as 60m's.
@@ -153,46 +153,69 @@ def settled(ticker, session_end, session_day):
     return {day: price} if day < session_day or time.time() >= session_end else {}
 
 
+def candle(row):
+    # (open, high, low, close, volume), a price Yahoo lacks None; a row of zeros lacks them all.
+    ohlc = [cell(row.get(k)) for k in ("Open", "High", "Low", "Close")]
+    return (*(ohlc if any(ohlc) else [None] * 4), cell(row.get("Volume")) or 0.0)
+
+
+def hour_of(at, hours, halves):
+    # The hour `at` of `hours` built from its 30m rows in `halves`, None where one lacks a price. Its
+    # second half is one of them unless the session ends first: neither it nor the next hour is listed.
+    second = at + HOUR // 2
+    parts = [halves.get(at)] + [halves.get(second)] * (second in halves or at + HOUR in hours)
+    if any(part is None or None in part for part in parts):
+        return None
+    opens, highs, lows, closes, volumes = zip(*parts)
+    return opens[0], max(highs), min(lows), closes[-1], sum(volumes)
+
+
 @_catch_rate_limit
 def bars(symbol, interval, start, end, prepost):
     # history(auto_adjust=False): Close split-adjusted, Adj Close not read; rounding=True rounds to
     # priceHint (scrapers/history.py:630); prepost adds 04:00-09:30 and 16:00-20:00 New York minutes.
     # A day is its exchange-local date (scrapers/history.py:513); a day's row has no Close until Yahoo
     # settles it, so takes Yahoo's own close once its session has ended (`settled`), else is no bar yet.
+    # An hour Yahoo lists with no price (`keepna`: yfinance drops it) is built from its 30m rows within
+    # their reach (`hour_of`), else is no bar.
     # Answered as JSON text, the raw answer the hub keeps; `request` is each history call as made.
     ticker = yfinance.Ticker(symbol)
-    common = {"interval": interval, "auto_adjust": False, "actions": False, "rounding": True,
-              "prepost": prepost}
-    frames = []
+    common = {"auto_adjust": False, "actions": False, "rounding": True, "prepost": prepost,
+              "keepna": interval == "60m"}
     request = []
 
-    def history(first, last):
-        request.append({"method": "yfinance", "url": "Ticker.history",
-                        "params": {"symbol": symbol, "start": first, "end": last, **common}})
-        frames.append(ticker.history(start=first, end=last, **common))
+    def history(size, first, last):
+        asked = {"start": first, "end": last, "interval": size, **common}
+        request.append({"method": "yfinance", "url": "Ticker.history", "params": {"symbol": symbol, **asked}})
+        return ticker.history(**asked)
 
+    frames = []
     if interval == "1d":
         last = utc_day(end - 1) + datetime.timedelta(days=1)
-        history(utc_day(start).isoformat(), last.isoformat())
+        frames.append(history(interval, utc_day(start).isoformat(), last.isoformat()))
     else:
         at = max(start, int(time.time()) - REACH[interval] + 60)
         while at < end:
-            history(at, min(at + PIECE[interval], end))
+            frames.append(history(interval, at, min(at + PIECE[interval], end)))
             at += PIECE[interval]
     session_end, session_day = session(ticker) if frames else (None, None)
     closed = settled(ticker, session_end, session_day) if interval == "1d" and frames else {}
-    out = []
+    hint = ticker.history_metadata.get("priceHint") if frames else None
+    rows = {}
     for frame in frames:
         for stamp, row in frame.iterrows():
-            ohlc = [cell(row.get(k)) for k in ("Open", "High", "Low", "Close")]
             at = midnight(stamp.date()) if interval == "1d" else int(stamp.timestamp())
-            if ohlc[3] is None:
-                ohlc[3] = closed.get(at)
-            if None in ohlc:
-                continue
-            out.append({"time": at, "open": ohlc[0], "high": ohlc[1], "low": ohlc[2],
-                        "close": ohlc[3], "volume": cell(row.get("Volume")) or 0.0})
-    hint = ticker.history_metadata.get("priceHint") if frames else None
+            if None not in rows.get(at, (None,)):
+                continue  # a stamp's first priced row
+            *prices, close, volume = candle(row)
+            rows[at] = (*prices, closed.get(at) if close is None else close, volume)
+    empty = [at for at, row in rows.items() if None in row and at > time.time() - REACH["30m"] + 60]
+    if interval == "60m" and empty:
+        frame = history("30m", min(empty), max(empty) + HOUR)
+        halves = {int(stamp.timestamp()): candle(row) for stamp, row in frame.iterrows()}
+        rows |= {at: hour_of(at, rows, halves) or rows[at] for at in empty}
+    out = [dict(zip(("time", "open", "high", "low", "close", "volume"), (at, *row)))
+           for at, row in rows.items() if None not in row]
     return json.dumps({"request": request, "bars": out, "price_hint": integer(hint),
                        "session_end": session_end, "session_day": session_day})
 

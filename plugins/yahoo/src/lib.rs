@@ -790,7 +790,8 @@ impl Client {
 
     /// Yahoo's economic calendar from UTC date `first` through `last`
     /// (`YYYY-MM-DD`), of `countries` (every one where empty), newest first:
-    /// a page per call, until an empty page or [`ECONOMIC_PAGES`].
+    /// a page per call, until an empty page or [`ECONOMIC_PAGES`]; a Fed
+    /// decision's `prior` is [`decided`]'s.
     ///
     /// # Errors
     /// As [`Client::info`], for any page.
@@ -809,6 +810,7 @@ impl Client {
             }
             out.extend(rows);
         }
+        decided(&mut out);
         Ok(out)
     }
 
@@ -872,6 +874,27 @@ impl Client {
             serde_json::from_str(&body).map_err(|e| format!("yahoo bars: {e}"))?;
         let request = answer["request"].as_array().cloned().unwrap_or_default();
         Ok(Page { body, request })
+    }
+}
+
+/// Yahoo's name of the Fed's rate decision, a trailing `*` aside.
+pub(crate) const FED_DECISION: &str = "FOMC Decision Fed Funds Tgt Rate";
+
+/// Each [`FED_DECISION`] of `events` given as `prior` the `actual` of the one
+/// before it among them, else none: Yahoo's own is the effective rate, where
+/// `actual` is the top of the target range.
+fn decided(events: &mut [Event]) {
+    let fed = |event: &Event| event.name.trim_end_matches('*') == FED_DECISION;
+    let decisions: Vec<(i64, Option<String>)> = (events.iter())
+        .filter(|event| fed(event))
+        .map(|event| (event.time, event.actual.clone()))
+        .collect();
+    for event in events.iter_mut().filter(|event| fed(event)) {
+        event.prior = (decisions.iter())
+            .filter(|(time, _)| *time < event.time)
+            .max_by_key(|(time, _)| *time)
+            .and_then(|(_, actual)| actual.clone());
+        event.revised_from = None;
     }
 }
 
@@ -1033,6 +1056,148 @@ class yfinance:
             return pandas.DataFrame({"Open": [697.0, 690.0], "High": [699.0, 691.0], "Low": [696.0, 687.0],
                                      "Close": [697.43, nan], "Volume": [1e6, 9e5]}, index=self.days)
 "#;
+
+    /// A `yfinance.Ticker` read on 2026-12-01 whose hours lack prices:
+    /// `HALF`'s, 2026-11-25's 11:30 (its second half unpriced at 30m too) and
+    /// 12:30, the half day 2026-11-27's 12:30, and 2025-11-28's, past 30m's
+    /// reach; `WHOLE`'s none. A row with no price is dropped but where
+    /// `keepna`, as yfinance's.
+    const FAKE_EMPTY_HOURS: &str = r#"
+import pandas
+
+NAN = float("nan")
+
+
+class time:
+    time = staticmethod(lambda: 1_796_083_200)
+
+
+def frame(rows, start, end, keepna):
+    rows = {pandas.Timestamp(at, tz="America/New_York"): row for at, row in rows.items()}
+    rows = {at: row for at, row in rows.items()
+            if start <= at.timestamp() < end and (keepna or row[0] == row[0])}
+    return pandas.DataFrame.from_dict(rows, orient="index", columns=["Open", "High", "Low", "Close", "Volume"])
+
+
+class yfinance:
+    class Ticker:
+        history_metadata = {"priceHint": 2}
+
+        def __init__(self, symbol):
+            self.lacks = symbol == "HALF"
+
+        def history(self, start, end, interval, keepna=False, **_):
+            def priced(row):
+                return (NAN, NAN, NAN, NAN, 0) if self.lacks else row
+            hours = {
+                "2025-11-28 11:30": (5.0, 5.0, 5.0, 5.0, 1), "2025-11-28 12:30": priced((6.0, 6.0, 6.0, 6.0, 1)),
+                "2026-11-25 10:30": (10.0, 12.0, 9.0, 11.0, 100), "2026-11-25 11:30": priced((11.0, 11.0, 11.0, 11.0, 1)),
+                "2026-11-25 12:30": priced((11.0, 11.0, 11.0, 11.0, 1)), "2026-11-25 13:30": (14.0, 15.0, 13.0, 14.5, 100),
+                "2026-11-27 11:30": (20.0, 21.0, 19.0, 20.5, 100), "2026-11-27 12:30": priced((20.0, 20.0, 20.0, 20.0, 1)),
+            }
+            halves = {
+                "2026-11-25 11:30": (11.0, 11.5, 10.5, 11.2, 10), "2026-11-25 12:00": (NAN, NAN, NAN, NAN, 0),
+                "2026-11-25 12:30": (12.0, 13.5, 11.8, 13.0, 30), "2026-11-25 13:00": (13.1, 14.0, 12.9, 13.9, 40),
+                "2026-11-27 12:30": (20.4, 22.0, 20.1, 21.7, 50),
+            }
+            return frame({"60m": hours, "30m": halves}[interval], start, end, keepna)
+"#;
+
+    /// An hour Yahoo lists with no price is built from its 30m bars where each
+    /// is priced: two inside a session, a half day's one before the close. One
+    /// lacking a half, or past 30m's reach, is no bar; and with every hour
+    /// priced 30m is not asked.
+    #[tokio::test]
+    #[ignore = "runs Python: python_gate.sh"]
+    async fn an_empty_hour_is_built_from_its_half_hours() {
+        let client = faked_with(FAKE_EMPTY_HOURS);
+        let read = |symbol| {
+            let client = &client;
+            async move {
+                // From 2025-11-01.
+                let span = (1_761_955_200, 1_796_083_200);
+                let page = (client.bars_raw(symbol, Interval::Hour, span.0, span.1, false))
+                    .await
+                    .expect("bars");
+                let sizes: Vec<String> = (page.request.iter())
+                    .map(|call| {
+                        call["params"]["interval"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_string()
+                    })
+                    .collect();
+                let bars = parse_bars(
+                    BARS_FORMAT,
+                    &[Bytes::from(page.body)],
+                    Timeframe::OneHour,
+                    span,
+                    span.1,
+                )
+                .expect("parsed");
+                (bars, sizes)
+            }
+        };
+        let (bars, sizes) = read("HALF").await;
+        let shown: Vec<(i64, String)> = (bars.iter())
+            .map(|b| {
+                let row = [b.open, b.high, b.low, b.close, b.volume].map(|v| v.to_string());
+                (b.time, row.join(" "))
+            })
+            .collect();
+        let row = |time: i64, row: &str| (time, row.to_string());
+        assert_eq!(
+            shown,
+            [
+                row(1_764_347_400, "5 5 5 5 1"),
+                row(1_795_620_600, "10 12 9 11 100"),
+                row(1_795_627_800, "12 14 11.8 13.9 70"),
+                row(1_795_631_400, "14 15 13 14.5 100"),
+                row(1_795_797_000, "20 21 19 20.5 100"),
+                row(1_795_800_600, "20.4 22 20.1 21.7 50"),
+            ]
+        );
+        assert_eq!(sizes, ["60m", "60m", "30m"], "one 30m call");
+        let (bars, sizes) = read("WHOLE").await;
+        assert_eq!((bars.len(), sizes), (8, vec!["60m".into(), "60m".into()]));
+    }
+
+    /// The Fed decision's `prior` is the decision before it in the answer, the
+    /// same figure as `actual`, else none: Yahoo states the effective rate
+    /// there. Any other release keeps Yahoo's.
+    #[tokio::test]
+    async fn a_fed_decisions_prior_is_the_decision_before_it() {
+        let row = |name: &str, time: i64, actual: Option<&str>, prior: &str| {
+            json!({"name": name, "country": "US", "time": time, "period": null, "actual": actual,
+                "estimate": null, "prior": prior, "revised_from": "3.10"})
+        };
+        let fed = "FOMC Decision Fed Funds Tgt Rate*";
+        let rows = json!([
+            row(fed, 3_000, None, "3.63"),
+            row(fed, 2_000, Some("3.75"), "3.38"),
+            row("Initial Jobless Clm", 2_000, Some("210"), "205"),
+            row(fed, 1_000, Some("3.50"), "3.13"),
+        ]);
+        let worker = taji_python::Worker::fake(move |_, _, args| {
+            let first = args[3] == 0;
+            Ok(if first { rows.clone() } else { json!([]) })
+        });
+        let events = (Client::stubbed(worker, "").economic("2026-10-01", "2026-12-31", &[]))
+            .await
+            .expect("the calendar");
+        let priors: Vec<(i64, Option<&str>, Option<&str>)> = (events.iter())
+            .map(|e| (e.time, e.prior.as_deref(), e.revised_from.as_deref()))
+            .collect();
+        assert_eq!(
+            priors,
+            [
+                (3_000, Some("3.75"), None),
+                (2_000, Some("3.50"), None),
+                (2_000, Some("205"), Some("3.10")),
+                (1_000, None, None),
+            ]
+        );
+    }
 
     /// A settled day's row with no Close takes Yahoo's own close for it, the
     /// chart's `regularMarketPrice`; the current session's stays out until it

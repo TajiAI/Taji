@@ -614,9 +614,10 @@ static CAP: ProviderCap = ProviderCap {
     // Unpublished.
     rate_per_min: 0,
     // 5m and 30m for the classes its adapter serves at 1m, its bars taken as
-    // given where a probe disagreed with the 1m fold; equity 1h and 4h in
-    // regular, index and crypto every tier, futures' and forex's 1h
-    // (`plugins/yahoo/README.md`).
+    // given where a probe disagreed with the 1m fold; equity 1h in regular,
+    // index, futures' and forex's 1h, crypto every tier. An equity's and an
+    // index's 4h is short of each hour Yahoo leaves empty, so theirs folds
+    // from 1h (`plugins/yahoo/README.md`).
     native: &[
         (
             InstrumentClass::Equity,
@@ -629,7 +630,7 @@ static CAP: ProviderCap = ProviderCap {
         (
             InstrumentClass::Equity,
             &[EquitySession::Regular],
-            &[brokerage::Interval::Hour, brokerage::Interval::FourHour],
+            &[brokerage::Interval::Hour],
         ),
         (
             InstrumentClass::Index,
@@ -638,7 +639,6 @@ static CAP: ProviderCap = ProviderCap {
                 brokerage::Interval::FiveMinute,
                 brokerage::Interval::HalfHour,
                 brokerage::Interval::Hour,
-                brokerage::Interval::FourHour,
             ],
         ),
         (
@@ -720,7 +720,7 @@ static HEADLINE: &[(&str, &[&str])] = &[
         "industrial_production.capacity",
         &["Capacity Utilization SA"],
     ),
-    ("fomc.rate", &["FOMC Decision Fed Funds Tgt Rate"]),
+    ("fomc.rate", &[crate::FED_DECISION]),
 ];
 
 /// What Yahoo declares.
