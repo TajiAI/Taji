@@ -3590,7 +3590,7 @@ pub(crate) mod tests {
     /// A history ask the chart does not load in time is refused with the chart's cause and its need lapses; one
     /// past the class's capacity is refused at once.
     #[tokio::test(start_paused = true)]
-    async fn a_history_ask_unanswered_in_15_s_is_refused_with_the_charts_cause() {
+    async fn a_history_ask_unanswered_in_time_is_refused_with_the_charts_cause() {
         use std::time::Duration;
 
         use taji_plugin::vendor::types::Timeframe;
