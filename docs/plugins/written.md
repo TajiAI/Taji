@@ -1016,7 +1016,7 @@ export default definePlugin({ id: "moves", panes: [{ kind: "moves.board", label:
 }
 ```
 
-It answered `ok: false`: Biome's `noRestrictedImports` and `tsc`'s `TS2307` both refuse the `lodash` import at line 2, column 24, while `pane` passed, since the transform leaves every import as written. A write of them would have answered `422 check` with this report and stored nothing.
+It answered `ok: false`: `pane`, Biome's `noRestrictedImports` and `tsc`'s `TS2307` each refuse the `lodash` import at line 2, column 24. A write of them would have answered `422 check` with this report and stored nothing.
 
 Its health reads `live` and holds one row, `window`, where the faults Taji's window catches in the pane land, and no `main`, since it runs no process:
 
@@ -1183,7 +1183,7 @@ On top of [what any process plugin cannot do](README.md#what-can-a-process-plugi
 - It runs in the OS sandbox and reads only its version's directory, its runtime (for TypeScript in a package, Taji's whole `bin/`, every file of which the release ships publicly) and its environment. On a host with no sandbox it is refused, with the sandbox's sentence.
 - A written source reaches a plain-HTTP host only through a tunnel: its proxy admits `CONNECT` alone, so `fetch` and other HTTP clients reach https hosts, and `socket()` or `taji.net.open_connection` tunnels to a declared host.
 - Your agent's token reads a written product over HTTP, where the read is marked for its next order, and not over the market socket (`403 scope`).
-- A written pane imports nothing beyond Taji's four entries, its declared packages and its own files, and a bundle is at most 8 MiB: no directory under `ui/`.
+- A written pane imports nothing beyond `react`, Taji's three entries, its declared packages and its own files, and a bundle is at most 8 MiB: no directory under `ui/`.
 - A written pane places no order unasked: it stages in your ticket or asks you to approve, and it never cancels, flattens or approves ([what a pane may do with orders](#what-can-a-written-pane-do-with-orders)).
 - An environment no stored version needs is not removed yet, and versions cannot be deleted.
 

@@ -344,6 +344,16 @@ Default: unset, so the source is on; `true` and `null` turn it on.
 {"data.yahoo": false}
 ```
 
+### `data.robinhood-agentic.window`
+
+`true` turns on [Robinhood Legend](../../plugins/robinhood-agentic/README.md#the-robinhood-legend-window), read in a Chrome window Taji keeps.
+
+Default: unset, so it is off.
+
+```json
+{"data.robinhood-agentic.window": true}
+```
+
 ### `recorder_off`
 
 `true` stops the recorder: the chains it reads at each session close, the products it holds a subscription to with no window, and the tape ([What does the recorder keep with no window?](../architecture/data.md#what-does-the-recorder-keep-with-no-window)).
@@ -525,10 +535,13 @@ Default: unset.
 
 The state dir holds:
 
+- `robinhood-window/`, once Robinhood Legend was turned on: `profile/` (Chrome's profile, a signed-in Robinhood session), `layout`, `lists`. A backup or sync of the state dir copies that session
 - `taji.lock`, `version`, `wire-port`, `wire-token` and `agent-token` (new each launch), `taji.log`, `ui.log`, `boot.err` (the stderr of a kernel `taji ui` started, new each start: why one that left before its log opened did), `settings.json`
 - `agent.json` (when the first MCP request came), `agent-panel.json` (each desk's Agent chats, titles and pins), `agent-text/` (each kept chat's text, for the left bar's search; deleted with its chat or desk), `vault.json` (the vault's lock timer)
 - `plugins.json` (the installed plugins' records), `plugins/<id>/` (an installed plugin's package and a process plugin's home), `sources/` (each source's records), `python/` (locked Python environments)
-- `secrets/vault.taji`, `accounts/`, `journal/<account>.jsonl`, `sim/` (the `taji_sim` book), `halt/`, `exits.json`, `reports/`
+- `secrets/vault.taji`, `accounts/`, `journal/<account>.jsonl`, `sim/` (the `taji_sim` book), `halt/`, `exits.json`, `reports/`, `draft/<account>.json`, `groups/<account>.json`, `plans/<account>/`
+- `strategies/<desk>/<id>/<name>/` (each strategy's row, its proposal's snapshot and its state)
+- `channels.json`, `flows.json`, `voice.json`, `agent-wakes.json`, `prefer.json` (what you set for each), `indicators/cache/` (compiled indicators), `bun/envs/` (locked npm environments), `run/` (the process ids of Taji's helpers)
 - `desks/<slug>/`: `desk.json`, `layout.json`, `notes.jsonl`, `DESK.md`, `documents/`, `indicators/`, `playbooks/` (the playbooks saved on the desk), `studies/` (each study run), `tables/` (each table computed)
 - `electron/`, the window's profile; `electron/starting/`, the profile of the page a packaged Taji opened the normal way shows while its kernel boots, its newest step read off `taji.log`
 - `remote.json` (the paired phones' passkeys), `tailscale/` (the node session), `install-id`, `loopback-cert.pem` and `loopback-key.pem` (the sign-in callback's certificate), `taji.log.1` (the last run's log), `window.log`, `vault.create.lock`

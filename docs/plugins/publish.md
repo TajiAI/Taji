@@ -62,7 +62,7 @@ You see the key and a `seq` number. Until you set it, `GET /read/plugins/index` 
 
 ## 5. Read the offer
 
-`GET /read/plugins/index` verifies the signature and answers one offer per version in the index. Pyecho's has six `lines`: its publisher, that it places no order, that it runs its own Python script, that it has no network and its one verb and node. Each field of an offer:
+`GET /read/plugins/index` verifies the signature and answers one offer per version in the index. Pyecho's has seven `lines`: its publisher, that it places no order, that it runs its own Python script, that it has no network, its one verb, that it may ask to buy data up to a budget you set, which starts at $0, and its one node. Each field of an offer:
 
 | Field | It is |
 |---|---|

@@ -1,6 +1,6 @@
 # SEC EDGAR: how it works
 
-SEC EDGAR is the US Securities and Exchange Commission's public filings database. Taji takes seven history products from it for US equities: `filings`, `filing_sections`, `fundamentals`, `insider_trades`, `holdings`, `ownership_stakes` and `executive_comp`. It takes no prices. The plugin is one Rust crate, `taji-edgar`, and is a keyless data source. It reaches `data.sec.gov`, `www.sec.gov` and `efts.sec.gov` only through edgartools 6.3.0, a Python library that runs in a confined worker process. Each product family is a pair of files: a `.py` file of edgartools calls that answer plain JSON, and a `.rs` file that types the JSON and builds the product's rows.
+SEC EDGAR is the US Securities and Exchange Commission's public filings database. Taji takes seven history products from it for US equities: `filings`, `filing_sections`, `fundamentals`, `insider_trades`, `holdings`, `ownership_stakes` and `executive_comp`. It takes no prices. The plugin is one Rust crate, `taji-edgar`, and is a keyless data source. It reaches `data.sec.gov`, `www.sec.gov` and `efts.sec.gov` only through edgartools 6.7.0, a Python library that runs in a confined worker process. Each product family is a pair of files: a `.py` file of edgartools calls that answer plain JSON, and a `.rs` file that types the JSON and builds the product's rows.
 
 ## The vendor
 
@@ -25,7 +25,7 @@ SEC EDGAR is the US Securities and Exchange Commission's public filings database
 | Form 13F data sets | A quarterly zip of every filer's 13F XML, flattened. Since March 2024 each set covers three months (`01jun2026-31aug2026_form13f.zip`). Older sets cover a calendar quarter (`2023q4_form13f.zip`). The sets run from July 2013 through August 2026. | [Form 13F data sets](https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets) |
 | Filer XML schemas | Form 13F XML 2.0 (2026-09-14), Ownership (Forms 3, 4 and 5) XML 5.5 (2026-03-18; 5.6 is a draft), Schedule 13D and 13G XML 2.3 (2026-04-15), and EDGAR XBRL as of Filer Manual Release 26.4. | [Technical specifications](https://www.sec.gov/edgar/filer/technical-specifications) |
 
-**edgartools** is MIT-licensed. It takes the contact identity from `EDGAR_IDENTITY` or `set_identity`, and it keeps to SEC's 10 requests a second ([edgartools v6.3.0](https://github.com/dgunning/edgartools/tree/v6.3.0), fetched 2026-12-02). `substrate/taji-python/requirements.lock` pins the exact version. Each `.py` file cites the edgartools lines it relies on, such as `edgar/entity/core.py:385`.
+**edgartools** is MIT-licensed. It takes the contact identity from `EDGAR_IDENTITY` or `set_identity`, and it keeps to SEC's 10 requests a second ([edgartools v6.7.0](https://github.com/dgunning/edgartools/tree/v6.7.0)). `substrate/taji-python/requirements.lock` pins the exact version. Each `.py` file cites the edgartools lines it relies on, such as `edgar/entity/core.py:405`.
 
 ### Offered, not read
 
@@ -151,7 +151,7 @@ A replay runs step 5 alone, from the stored pages.
 
 ## Constraints and limits
 
-- **Rate.** SEC's limit is 10 requests a second per address. edgartools paces at `EDGAR_RATE_LIMIT_PER_SEC=9`, one blocking bucket for the worker's process ([`edgar/httpclient.py`](https://github.com/dgunning/edgartools/blob/v6.3.0/edgar/httpclient.py#L297-L307), line 545). The kernel's budget never limits the rate; it only holds after a 403 or 429. The 600 s hold is Taji's choice: SEC states no block length (the README's [Access](README.md#access)).
+- **Rate.** SEC's limit is 10 requests a second per address. edgartools paces at `EDGAR_RATE_LIMIT_PER_SEC=9`, one blocking bucket for the worker's process ([`edgar/httpclient.py`](https://github.com/dgunning/edgartools/blob/v6.7.0/edgar/httpclient.py#L297-L307), line 545). The kernel's budget never limits the rate; it only holds after a 403 or 429. The 600 s hold is Taji's choice: SEC states no block length (the README's [Access](README.md#access)).
 - **Duration.** One worker call is bounded at 30 s (`TIMEOUT`). Statements, a 13F report and `latest` are bounded at 120 s. A data set's load is bounded at 600 s. The measured durations are in the README's [Measured](README.md#measured).
 - **Caps per read.**
   - `insider_trades` parses 200 new filings at most; the rest wait for the next read.
@@ -241,4 +241,4 @@ All fetched 2026-12-02.
 - Full-text search FAQ: https://www.sec.gov/edgar/search/efts-faq.html
 - Form 13F data sets: https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets
 - Technical specifications (13F, ownership, 13D/13G, XBRL): https://www.sec.gov/edgar/filer/technical-specifications
-- edgartools 6.3.0: https://github.com/dgunning/edgartools/tree/v6.3.0
+- edgartools 6.7.0: https://github.com/dgunning/edgartools/tree/v6.7.0

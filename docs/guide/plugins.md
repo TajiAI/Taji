@@ -231,10 +231,11 @@ Every surface reads the same rows over the wire. On a keyless Taji with GEX in i
 An installed plugin has **Turn off** or **Turn on** and **Remove** on its card in the Plugins sheet; each opens the sheet's list, where **Turn off**, **Turn on** and **Uninstall…** post `plugins/disable`, `plugins/enable` and `plugins/uninstall`. A plugin your agent wrote has **Turn off** or **Turn on** alone, under **Yours** on the same list: it cannot be removed. Without the window, post the same verb with the `local` token ([Wire](../reference/wire.md#token-scopes)):
 
 ```sh
-curl -s -H "x-taji-token: $(cat "$TAJI_STATE_DIR/wire-token")" -d '{"id":"<plugin id>"}' "http://127.0.0.1:$(cat "$TAJI_STATE_DIR/wire-port")/verb/plugins/disable"
+STATE="$HOME/Library/Application Support/Taji"
+curl -s -H "x-taji-token: $(cat "$STATE/wire-token")" -d '{"id":"<plugin id>"}' "http://127.0.0.1:$(cat "$STATE/wire-port")/verb/plugins/disable"
 ```
 
-`$STATE` is the state directory ([Find your data](app.md#find-your-data)).
+`STATE` is the state directory, here macOS's ([Find your data](app.md#find-your-data) has each system's).
 
 - **Off** stops the plugin's process and takes its verbs, nodes, link forms and skill out. Its row stays, `enabled` false with `reason` `disabled`. The choice is written to `plugins.json` in the state dir and a launch seats only enabled records, so it holds across restarts until you turn it on.
 - **On** seats it again, if what its package says is still what you agreed to; otherwise it answers `409 consent` and you install it again.

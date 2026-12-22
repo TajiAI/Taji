@@ -44,10 +44,10 @@ Each wire request carries a token, and the token decides both whether a trading 
 |---|---|---|---|
 | `local` | Taji's main process, `taji link`, your scripts | admitted | `Human` |
 | `page` | the window's page, and Taji's own window by hand | admitted | `Human` |
-| `agent` | the MCP bridge your agent runs | admitted | `Agent` |
+| `agent` | the MCP bridge your agent runs | admitted, but for the two places with no draft (`trading/orders/<class>/place`, `trading/<acct>/account/market`), refused `scope` | `Agent` |
 | `sheet` | the key sheet | refused `scope` | none |
 
-A pane a plugin draws holds no token, and its frame refuses every order verb with `scope` before the wire hears it (`packages/plugin/frame/host.test.ts`). A process plugin cannot be a venue: venues are compiled in.
+A pane a plugin draws holds no token, and its frame refuses every order verb with `scope` before the wire hears it (`packages/plugin/frame/host.test.ts`), but for the four draft verbs under `[ui] trades` (`trading/<acct>/draft/{stage,edit,clear,place}`), whose place always waits for your approval. A process plugin cannot be a venue: venues are compiled in.
 
 An agent's draft and order carry the `taji-agent` source (`AgentOrder` in `engine/crates/taji-trading/src/commands.rs`). They pass the same checks as yours, and the journal row says the agent sent them. The manual order and the approved proposal are exercised end to end on the sim in `engine/crates/taji/tests/trading_vs_code.rs`.
 
@@ -208,8 +208,8 @@ Nothing above the trading root holds a broker handle or a credential: the kernel
 
 - A draft with no session chosen takes its session when it is sent: a limit shown regular-hours at 15:59 goes extended-hours at 16:00:01. A limit staged off-hours with exits goes in the regular session instead, its bracket waiting for the open.
 - Held exits work only while Taji runs.
-- No real venue runs in the default tests: each adapter's suite runs against a mock unless you run its live suite with your own key, on a paper, sim or demo account. No live-money account is tested.
-- No route reaches the strategy door, holds or releases a strategy, or sets its rows: the wire sends no `OrderSource::Seat` intent. A lane reaches the door for its own rows alone and holds or releases them only as their source; no lane sets rows. Those functions are exercised by the tests of `substrate/stadium`, `engine/crates/taji-trading` and `engine/crates/taji/src/strategies`, on `taji_sim`.
+- No real venue runs in the default tests: each adapter's suite runs against a mock unless you run its live suite with your own key, on a paper, sim or demo account. No suite runs on a live-money account.
+- No route sends a strategy's order: the wire sends no `OrderSource::Seat` intent. The routes under `/verb/strategies/<desk>/<id>/<name>/` arm, halt, resume and disarm a row. A lane reaches the strategy door for its own rows alone and holds or releases them only as their source; no lane sets rows. Those functions are exercised by the tests of `substrate/stadium`, `engine/crates/taji-trading` and `engine/crates/taji/src/strategies`, on `taji_sim`.
 
 ## See also
 

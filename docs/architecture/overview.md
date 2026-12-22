@@ -29,7 +29,7 @@ Read it from the left. Your agent platform starts the bridge as its own child an
 | Agent adapter | Your agent's own | Your agent's ACP adapter, a child process on an allowlisted environment and your own login. Taji sees none of its credentials. | `engine/crates/taji/src/agent.rs` |
 | Process plugins | Any language | Tier 2 plugins and the Python sources, each inside the OS sandbox with no network but the kernel's proxy to the hosts its manifest declares. | `engine/crates/taji-host/src/process.rs` |
 
-Taji embeds no model: the window's conversation runs your own agent through its adapter ([0002](../decisions/0002-taji-embeds-no-model.md)). The adapter is Claude Code's or Codex's npm package, installed from its shipped lockfile and run by `node`, or the platform's own command, such as `agy acp` or `cursor-agent acp`.
+Taji embeds no model: the window's conversation runs your own agent through its adapter ([0002](../decisions/0002-taji-embeds-no-model.md)). The adapter is Claude Code's or Codex's npm package, installed from its shipped lockfile and run by Taji's Bun, or the platform's own command, such as `agy acp` or `cursor-agent acp`.
 
 ## How does each client talk to the kernel?
 
@@ -86,7 +86,7 @@ Through one seam each, so that no client and no plugin needs to know which vendo
 
 Three rules hold these seams. The kernel computes every figure with trading meaning, a price, P&L or a greek, and serves it as a read field or a pushed view, so the window and your agent never disagree on one ([0001](../decisions/0001-kernel-computes.md)). A plugin depends on its SDK alone, never on the kernel or another plugin, and vendor code lives in its plugin ([0003](../decisions/0003-plugin-on-sdk-alone.md)). A provider's capability reaches you only as a hub product or the brokerage interface, and no route names a vendor, so a provider adds no surface of its own ([0004](../decisions/0004-capabilities-through-the-hub.md)).
 
-Process plugins are held to one more. At boot the kernel runs a canary, its own binary under a plugin's sandbox policy behind a proxy that declares no host, and starts no process plugin unless the canary is refused every check (`engine/crates/taji-host/src/sandbox.rs`). An installed pane sends no order: its verbs reach nothing under `trading/` ([Window contract](../plugins/window.md)). What each process can reach is in [Security](security.md), and every rule on this page, with the test that holds it, is a row of [Constraints](constraints.md).
+Process plugins are held to one more. At boot the kernel runs a canary, its own binary under a plugin's sandbox policy behind a proxy that declares no host, and starts no process plugin unless the canary is refused every check (`engine/crates/taji-host/src/sandbox.rs`). A plugin's pane sends no order of its own: under `trading/` its verbs reach only the four draft verbs, and only with `[ui] trades`, and its place waits for your approval ([Window contract](../plugins/window.md)). What each process can reach is in [Security](security.md), and every rule on this page, with the test that holds it, is a row of [Constraints](constraints.md).
 
 ## How do the binaries and the skill reach your machine?
 
@@ -103,7 +103,7 @@ At a headless boot the kernel compares that `digest` with the one in the Taji ho
 | OS | State |
 |---|---|
 | macOS | Apple Silicon, macOS 27 or later; `make dev` builds and opens the window. |
-| Linux | x64. Builds and tests in CI on GitHub's latest Ubuntu (`.github/workflows/ci.yml`), the plugin sandbox (bubblewrap) included; [Build from source](../guide/install.md) names Debian 13. |
+| Linux | x64. Builds and tests in CI on GitHub's latest Ubuntu (`.github/workflows/ci.yml`), the plugin sandbox (bubblewrap) included; [Build from source](../guide/install.md) names Debian 13. The release workflow builds its `.deb`, for Debian 13 or Ubuntu 26.04 and later. |
 | Windows | Windows 11 24H2, build 26100.9278 or later (x64), the plugin sandbox's floor (`engine/crates/taji-host/src/sandbox.rs`). The release workflow builds and signs its installer; `.github/workflows/platforms.yml` tests it nightly and before a release, the sandbox suite on Windows 11 arm64. Steps: [Build from source](../guide/install.md#windows). |
 
 ## See also

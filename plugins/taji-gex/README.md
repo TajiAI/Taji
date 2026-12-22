@@ -4,9 +4,9 @@ Dealer gamma exposure, and the delta, vanna, charm and vega kin, computed from a
 
 ## What it needs
 
-An option chain with implied volatility and open interest on every contract: Alpaca, TradeStation, Massive, Interactive Brokers, Schwab, Robinhood Agentic, or Yahoo Finance with no key.
+An option chain with implied volatility and open interest on every contract: Alpaca, TradeStation, Massive, Schwab, Robinhood Agentic, Unusual Whales, or Yahoo Finance with no key.
 
-Databento's chains carry no open interest, so they draw nothing here. Every provider's cells: [data coverage](../../docs/reference/coverage/data.md).
+Databento's and Interactive Brokers' chains carry no open interest, so they draw nothing here. Every provider's cells: [data coverage](../../docs/reference/coverage/data.md).
 
 GEX ships with Taji and loads by default; to change it, build it in its own directory (`cargo build --locked` there) and stage it in a directory `TAJI_PLUGINS` names for a kernel built from a source checkout, as [the GEX recipe](../../docs/cookbook/gex-profile.md) does. The app's package reserves the id, so the app refuses such a copy. Add its layers or scripts from the chart's Indicators list: layers are under the Plugins category, its scripts under `taji-gex`. The catalog marks each "needs a link" until a linked provider serves an option chain with `iv` and `open_interest`.
 
