@@ -1,9 +1,9 @@
 // The DOM on the focused pane's symbol, off the `depth` book and the
 // `trades` last print streamed on `/ws/market`; where nothing linked streams depth, the quote's best bid and ask sizes
-// alone. The last is the live print, else the live quote's; with neither, the bar's close, marked, and nothing is
-// traded, since the kernel takes an order's type from the spot the DOM sends. A row holds `per` ticks, its sizes
-// summed by the kernel; a bar is a limit at the row's edge nearest the market for its side, ⌘ a stop, which the kernel refuses
-// through the market; what every button does is `acts.ts`.
+// alone; a pane's pick that cannot stream it says why and draws no row. The last is the live print, else the live
+// quote's; with neither, the bar's close, marked, and nothing is traded, since the kernel takes an order's type from the
+// spot the DOM sends. A row holds `per` ticks, its sizes summed by the kernel; a bar is a limit at the row's edge nearest
+// the market for its side, ⌘ a stop, which the kernel refuses through the market; what every button does is `acts.ts`.
 import { ListX, Lock, LockOpen, Minus, Plus, Search, X } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type RefObject, type WheelEvent } from "react";
 import { cents, hue, price, qty as qtyText, size, sum, TODAY_TIP } from "@taji/kit/book/rows";
@@ -83,7 +83,7 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
   const [shown, setShown] = useState(per);
   const wanted = useTicks("depth", streamed, { ticks: per });
   const kept = useTicks("depth", streamed, { ticks: shown });
-  const keeping = shown !== per && wanted.rows.length === 0 && wanted.lapsed === null && kept.rows.length > 0;
+  const keeping = shown !== per && wanted.rows.length === 0 && wanted.lapsed === null && !wanted.refused && kept.rows.length > 0;
   if (shown !== per && !keeping) setShown(per);
   const depth = keeping ? kept : wanted;
   const book = bookFeed(depth.rows);
@@ -236,7 +236,8 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
     at = was === null || (!inside && !showing.includes(spotRow!)) ? spot : was;
     followed.current = { symbol, at };
   }
-  const rows = at === null || n === 0 ? [] : ladder(at, tick, grid, n);
+  // Under a refused pick the quote's sizes would be another provider's.
+  const rows = at === null || n === 0 || depth.refused ? [] : ladder(at, tick, grid, n);
   /** The largest size shown, every bar's full length: one variable on the rows, so a new one renders no rung. */
   const peak = Math.max(0, ...rows.flatMap((row) => [grouped.bids.get(row) ?? 0, grouped.asks.get(row) ?? 0])) || 1;
 
@@ -430,7 +431,7 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
           )}
         </div>
         <div className="dm-source">
-          <SourceMark eid="ladder.source" product="depth" item={item} by={[depth.delay?.provider]} delay={late ?? depth.delay} />
+          <SourceMark eid="ladder.source" product="depth" item={item} by={[depth.provider]} delay={late ?? depth.delay} />
         </div>
         <div className="dm-status">
           <dl className="dm-pnl">
@@ -499,6 +500,11 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
             : book.feed === "lost"
               ? `Feed lost: the book is as of ${book.confirmed === null ? "an unknown time" : clock(book.confirmed, zone)}`
               : `The book is stale: last update ${book.confirmed === null ? "?" : Math.max(0, Math.round((now - book.confirmed) / 1000))} s ago`}
+        </p>
+      )}
+      {depth.refused && (
+        <p className="dm-said" data-eid="ladder.refused">
+          {sentence(depth.refused.body)}
         </p>
       )}
       {said ? (

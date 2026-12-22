@@ -208,3 +208,43 @@ test("a depth frame's scope is held with its book, none where the frame states n
   live().frame({ type: "status", id, symbol: "SPY", provider: "alpaca", liveness: "disconnected", error: "upstream closed" });
   expect(ticksOf("depth", "equity:SPY").scope).toBeNull();
 });
+
+test("two providers of one item's book are two streams, each asked of its own; who serves is said live as well as late, and a lapse names none", async () => {
+  stops.push(watchTicks("depth", "equity:SPY", { ticks: 1, provider: "one" }), watchTicks("depth", "equity:SPY", { ticks: 1, provider: "two" }));
+  await turn();
+  const asks = sent.filter((one) => one.type === "stream");
+  expect(asks.map((one) => [one.ticks, one.provider])).toEqual([[1, "one"], [1, "two"]]);
+  const of = (provider: string) => ticksOf("depth", "equity:SPY", { ticks: 1, provider });
+  const status = (at: number, rest: object) => live().frame({ type: "status", id: asks[at]!.id, symbol: "SPY", ...rest });
+  status(0, { provider: "one", liveness: "live" });
+  status(1, { provider: "two", liveness: "delayed", delay_s: 900 });
+  expect([of("one").provider, of("one").delay, of("two").provider, of("two").delay]).toEqual(["one", null, "two", { provider: "two", delay_s: 900 }]);
+  live().frame({ type: "rows", id: asks[0]!.id, history: false }, book("3"));
+  expect([of("one").provider, prices(of("one").rows), of("two").rows]).toEqual(["one", ["3"], []]);
+  status(0, { provider: "one", liveness: "disconnected", error: "upstream closed" });
+  expect([of("one").provider, of("one").lapsed]).toEqual([undefined, "upstream closed"]);
+});
+
+test("a stream of one named provider says what refused it over no rows, through each refused retry, until it is taken; on Auto a refusal is none", async () => {
+  const pinned = { provider: "one" };
+  const of = () => ticksOf("depth", "equity:SPY", pinned);
+  const id = () => sent.findLast((one) => one.type === "stream" && one.provider === "one")!.id;
+  stops.push(watchTicks("depth", "equity:SPY", pinned), watchTicks("depth", "equity:SPY"));
+  await turn();
+  const auto = sent.find((one) => one.type === "stream" && one.provider === undefined)!.id;
+  const error = { error: "not_served", reason: "one: serves no equity depth" };
+  live().frame({ type: "rows", id: id(), history: false }, book("3"));
+  live().frame({ type: "error", id: id(), status: 501, error });
+  live().frame({ type: "error", id: auto, status: 501, error });
+  const refused = of();
+  expect([refused.rows, refused.provider, refused.refused?.status, refused.refused?.body]).toEqual([[], undefined, 501, error]);
+  expect(ticksOf("depth", "equity:SPY").refused).toBeUndefined();
+  held[0]!.fn();
+  live().frame({ type: "error", id: id(), status: 501, error });
+  expect(of()).toBe(refused);
+  // A symbol refused after the stream opened is a status, which states a code and no HTTP status.
+  live().frame({ type: "status", id: id(), symbol: "SPY", provider: "failed", error: "one is not linked", code: "not_linked" });
+  expect([of().refused?.status, of().refused?.body]).toEqual([422, { error: "not_linked", reason: "one is not linked" }]);
+  live().frame({ type: "status", id: id(), symbol: "SPY", provider: "one", liveness: "live" });
+  expect([of().refused, of().provider]).toEqual([undefined, "one"]);
+});

@@ -22,7 +22,7 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
 answerSettings();
 const { barsArrow, dayQuotesArrow, live, ROW_ARROWS, sent } = await import("@taji/plugin/test");
 const { previewTrading } = await import("@taji/plugin/window");
-const { DEFAULT_ZONE } = await import("@taji/plugin");
+const { DEFAULT_ZONE, PaneSource } = await import("@taji/plugin");
 const { TRADING } = await import("@taji/plugin/window");
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
@@ -389,5 +389,80 @@ test("the header names the one venue a book's scope states, and none otherwise",
   expect(venue()).toBe("1 venue · XNAS");
   await act(async () => live().frame({ type: "rows", id: depth().id, history: false, scope: { levels: null, venues: ["XNAS", "ARCX"] } } as never, rows()));
   expect(venue()).toBeNull();
+  untall();
+});
+
+/** Ladders on AAPL, one a pane, each pane's pick a provider (null Auto); `told` what each pane heard refused. */
+async function panes(...picks: (string | null)[]) {
+  sent.length = 0;
+  const told: (Error | null)[] = [];
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(["read", `${CHART}/view`], AAPL);
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={client}>
+        {picks.map((provider, i) => (
+          <PaneSource key={i} value={{ deskId: "d", paneId: i, product: "depth", provider, tell: ({ refusal }) => void told.push(refusal) }}>
+            <Ladder deskId="d" chart={CHART} place={`d/pick-${i}`} />
+          </PaneSource>
+        ))}
+      </QueryClientProvider>,
+    ),
+  );
+  await until(() => ["depth", "trades", "quotes"].every((product) => sent.some((one) => one.type === "stream" && one.product === product)));
+  unmount = () => act(async () => root.unmount());
+  return told;
+}
+const asksOf = (product: string) => sent.filter((one) => one.type === "stream" && one.product === product);
+const bookOf = (id: string, size: string) => live().frame({ type: "rows", id, history: false }, ROW_ARROWS["get/depth"]({ rows: [{ symbol: "AAPL", side: "bid", level: 0, price: "95.00", size, step: "0.01" }] }));
+const drawn = () => document.querySelectorAll('[data-eid="ladder.row"]').length;
+
+test("two ladders on one item with two pins make two depth streams, and the quote and prints beside them name no provider", async () => {
+  await panes("one", "two");
+  expect(asksOf("depth").map((one) => one.provider)).toEqual(["one", "two"]);
+  expect([...asksOf("quotes"), ...asksOf("trades")].map((one) => "provider" in one)).toEqual([false, false]);
+});
+
+test("the head names who serves a live book, on Auto as on a pin", async () => {
+  await panes(null);
+  const mark = () => document.querySelector('[data-eid="ladder.source"]')?.textContent;
+  expect(mark()).toBeUndefined();
+  await act(async () => live().frame({ type: "status", id: streamId("depth"), symbol: "AAPL", provider: "deep", liveness: "live", delay_s: null }));
+  await until(() => mark() !== undefined);
+  expect(mark()).toBe("deep");
+});
+
+const refuseBook = (reason: string) => live().frame({ type: "error", id: streamId("depth"), status: 501, error: { error: "not_served", reason } });
+const refusal = () => document.querySelector('[data-eid="ladder.refused"]')?.textContent ?? null;
+const sized = () => document.querySelector('[data-eid="ladder.bid"] .dm-size')?.textContent ?? null;
+
+test("a pin the book's stream refuses says why and draws no row, not the last book's nor the quote's; the pane hears it, and a taken stream draws again", async () => {
+  const untall = tall();
+  const told = await panes("one");
+  await act(async () => (print("95.00"), quote("95.00"), bookOf(streamId("depth"), "11")));
+  await until(() => sized() === "11");
+  await act(async () => refuseBook("one: serves no equity depth"));
+  await until(() => refusal() !== null);
+  expect([drawn(), refusal()]).toEqual([0, "One: serves no equity depth"]);
+  expect(told.map((one) => one?.constructor.name)).toContain("Refused");
+  await act(async () => (live().frame({ type: "status", id: streamId("depth"), symbol: "AAPL", provider: "one", liveness: "live", delay_s: null }), bookOf(streamId("depth"), "12")));
+  await until(() => sized() === "12");
+  expect(refusal()).toBeNull();
+  // A zoom asks the pin afresh: refused, it never falls back on the book of the zoom before.
+  await act(async () => document.querySelector<HTMLElement>('[data-eid="ladder.zoom_out"]')!.click());
+  expect(sized()).toBe("12");
+  await act(async () => refuseBook("one: serves no equity depth"));
+  await until(() => refusal() !== null);
+  expect(drawn()).toBe(0);
+  untall();
+});
+
+test("on Auto a book nobody streams is no refusal: the quote's best bid and ask stand on their rows", async () => {
+  const untall = tall();
+  const told = await panes(null);
+  await act(async () => (print("95.00"), quote("95.00"), refuseBook("no linked provider streams depth")));
+  await until(() => drawn() > 0);
+  expect([refusal(), told]).toEqual([null, []]);
   untall();
 });

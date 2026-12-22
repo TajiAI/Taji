@@ -57,7 +57,7 @@ export const pinOn = (at: PaneSource | null, product: string): string | null => 
 const pinned = (query: string, pin: string | null) => (pin === null || new URLSearchParams(query).has("provider") ? query : `${query}${query && "&"}provider=${encodeURIComponent(pin)}`);
 
 /** Tells the pane what refused its pinned read, for the one line it shows (`SourceRefused`). */
-function useTold(at: PaneSource | null, refusal: Error | null): void {
+export function useTold(at: PaneSource | null, refusal: Error | null): void {
   const read = useId();
   const tell = at?.tell;
   useEffect(() => {

@@ -7,7 +7,9 @@ import { install, live, sent } from "./market.fake";
 registerDom();
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { queryClient } = await import("./store");
+const { Refused } = await import("./wire");
 const { PaneSource, rereadChain, rereadRanked, useChain, useChainEach, useProduct, useProductEach, useRows } = await import("./data");
+const { useTicks, useTicksEach } = await import("./ticks");
 
 beforeEach(() => {
   install();
@@ -127,4 +129,66 @@ test("a pinned read's refusal is told to its pane, an unpinned one's is not, and
   await until(() => sent.length >= 1);
   await until(refuse);
   expect(told).toEqual(["Refused", null]);
+});
+
+const streams = () => sent.filter((one) => one.type === "stream").map((one) => [one.product, one.ticks ?? one.expiry ?? null, one.provider ?? null]);
+
+test("two panes of one item pinned to two providers stream twice, words that name a provider keep it, and another product's stream is shared with no provider", async () => {
+  const Book = () => {
+    useTicksEach("depth", "equity:SPY", [{ ticks: 1 }, { ticks: 5, provider: "own" }]);
+    useTicks("trades", "equity:SPY");
+    return null;
+  };
+  await mountIn(
+    <Panes>
+      <PaneSource value={pane(1, "depth", "one")}>
+        <Book />
+      </PaneSource>
+      <PaneSource value={pane(2, "depth", "two")}>
+        <Book />
+      </PaneSource>
+      <PaneSource value={pane(3, "depth", null)}>
+        <Book />
+      </PaneSource>
+    </Panes>,
+  );
+  await until(() => streams().length >= 5);
+  expect(streams()).toEqual([["depth", 1, "one"], ["depth", 5, "own"], ["trades", null, null], ["depth", 1, "two"], ["depth", 1, null]]);
+});
+
+test("a pinned stream's refusal is told to its pane and taken back with the pin; a chain's is not, since its read tells its own", async () => {
+  const told: unknown[] = [];
+  const tell = ({ refusal }: { refusal: Error | null }) => void told.push(refusal && (refusal as InstanceType<typeof Refused>).body);
+  const { act, useState } = await import("react");
+  let pin: (provider: string | null) => void = () => {};
+  const Read = () => (useTicks("depth", "equity:TOLD"), null);
+  const Live = () => (useTicks("chains", "equity:TOLD", { expiry: "2026-10-16" }), null);
+  const Pane = () => {
+    const [provider, set] = useState<string | null>("one");
+    pin = set;
+    return (
+      <>
+        <PaneSource value={{ ...pane(1, "depth", provider), tell }}>
+          <Read />
+        </PaneSource>
+        <PaneSource value={{ ...pane(2, "chains", "one"), tell }}>
+          <Live />
+        </PaneSource>
+      </>
+    );
+  };
+  await mountIn(
+    <Panes>
+      <Pane />
+    </Panes>,
+  );
+  await until(() => streams().length >= 2);
+  expect(streams()).toEqual([["depth", null, "one"], ["chains", "2026-10-16", "one"]]);
+  const refuse = (product: string) => live().frame({ type: "error", id: sent.findLast((one) => one.type === "stream" && one.product === product)!.id, status: 501, error: { error: "not_served", reason: `one: serves no ${product}` } });
+  await act(async () => (refuse("chains"), refuse("depth")));
+  await until(() => told.length > 0);
+  expect(told).toEqual([{ error: "not_served", reason: "one: serves no depth" }]);
+  await act(async () => pin(null));
+  await until(() => streams().length >= 3);
+  expect(told.slice(1)).toEqual([null]);
 });
