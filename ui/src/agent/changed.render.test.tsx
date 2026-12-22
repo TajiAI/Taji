@@ -2,7 +2,7 @@
 // row's Show, over a fake kernel that answers the reads a press rereads.
 import { answered, press, registerDom, until } from "@taji/kit/test/dom";
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
-import type { Request } from "./Changed";
+import type { Request } from "./request";
 
 registerDom("http://localhost/app/");
 
