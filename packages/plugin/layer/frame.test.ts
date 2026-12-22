@@ -245,7 +245,7 @@ test("lastMs is the frame's own build time: a build over the cap reports over it
   b.dispose();
 });
 
-test("lastMs leaves out the wait on a busy host: a short build answered late reports under the cap", async () => {
+test("lastMs leaves out the wait on a busy host: a short build answered late reports its own time", async () => {
   const b = frameBuilder("/plugin/x/layer/h");
   serveLayer({ build: (i) => rect(i) });
   frames[0]!.load();
@@ -253,7 +253,7 @@ test("lastMs leaves out the wait on a busy host: a short build answered late rep
   const built = b.build(input(1));
   busy(60);
   await built;
-  expect(performance.now() - sent).toBeGreaterThanOrEqual(50);
-  expect(b.lastMs).toBeLessThan(50);
+  // The host's 60 busy ms are in the wait and never in the build's own time, however slow the machine.
+  expect(b.lastMs).toBeLessThanOrEqual(performance.now() - sent - 60);
   b.dispose();
 });

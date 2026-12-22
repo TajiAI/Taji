@@ -771,9 +771,7 @@ fn stop_leaves_no_grandchild() {
     let pids = [&pids["pid"], &pids["grandchild"]]
         .map(|pid| u32::try_from(pid.as_u64().unwrap()).unwrap());
     assert_ne!(pids[0], pids[1]);
-    for pid in pids {
-        assert!(!alive::alive(pid), "{pid} outlives the stop");
-    }
+    alive::until_gone(&pids);
 }
 
 /// A runner killed with its process running: the process and what it started

@@ -200,3 +200,12 @@ test("the sheet's forms are imported outside `ui/src/sheet/` by `link/Sheet.tsx`
   expect(importers.map(at)).toEqual(["ui/src/link/Sheet.tsx"]);
   expect(imports(importers[0]!, false).some((spec) => resolveSpec(importers[0]!, spec) === FORMS)).toBe(false);
 });
+
+test("every bun suite starts on the test clock, never the real one", () => {
+  const suites = ["", "agent", "packages/kit", "packages/plugin", "packages/taji-ts", "plugins", "ui", "window"];
+  const manifests = execFileSync("git", ["ls-files", "package.json", "*/package.json"], { cwd: REPO, encoding: "utf8" }).trim().split("\n");
+  const scripted = manifests.filter((file) => /"test": "[^"]*bun test/.test(readFileSync(join(REPO, file), "utf8"))).map((file) => toPosix(dirname(file)));
+  // The root's own suite is `make test`'s `bun test engine/crates/taji/scripts/`.
+  expect(["", ...scripted].sort()).toEqual(suites);
+  for (const dir of suites) expect(readFileSync(join(REPO, dir, "bunfig.toml"), "utf8")).toContain("kit/test/clock.ts".replace(dir === "packages/kit" ? "kit/" : "", ""));
+});
