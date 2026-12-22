@@ -3713,8 +3713,7 @@ struct State {
     /// plan can never open over a trade the trader backed out of. Apart from
     /// [`Self::plans`]: a seed exists before its plan, and dies when it opens.
     seeds: BTreeMap<String, PlanSeed>,
-    /// The last price each symbol was seen at, from the chart or a fill, and
-    /// the instant of that price.
+    /// The last price a chart showed each symbol at, and that price's instant.
     spots: BTreeMap<String, (Decimal, jiff::Timestamp)>,
     /// Each held option's quoted row and its provider, off the refresh pass
     /// stamped `quoted_at`; a refused quote is absent.
@@ -11031,19 +11030,12 @@ impl TradingModel {
                             .collect()
                     })
                     .unwrap_or_default();
-                rows.extend(
+                let beside: Vec<Uuid> = if every {
+                    self.read_state().unsent.keys().copied().collect()
+                } else {
                     self.held_bracket_ids()
-                        .into_iter()
-                        .filter_map(|id| self.order(&id.to_string())),
-                );
-                if every {
-                    let unsent: Vec<Uuid> = self.read_state().unsent.keys().copied().collect();
-                    rows.extend(
-                        unsent
-                            .into_iter()
-                            .filter_map(|id| self.order(&id.to_string())),
-                    );
-                }
+                };
+                rows.extend((beside.into_iter()).filter_map(|id| self.order(&id.to_string())));
                 rows.extend(
                     (self.root.exits().activation_rows(&self.account))
                         .into_iter()
@@ -11407,7 +11399,6 @@ impl TradingModel {
     /// [`Self::settle`] past its refold.
     async fn land(&self) {
         self.land_pending();
-        self.mark_fills();
         self.root.exits().on_book(&self.account);
         self.fold_plans();
         self.seat_filled_entries().await;
@@ -11663,24 +11654,6 @@ impl TradingModel {
             }
         }
         self.write().lost = lost;
-    }
-
-    /// Every symbol this account has a fill on has a price to compose against,
-    /// whoever placed it: a seat's fill marks no chart, and a close on an
-    /// unmarked symbol refused. The chart's own tick is fresher, so a symbol
-    /// already marked keeps its mark.
-    fn mark_fills(&self) {
-        let fills = self.root.read_model().fills(&self.account);
-        let mut state = self.write();
-        for fill in fills {
-            let Ok(at) = jiff::Timestamp::from_second(fill.at) else {
-                continue;
-            };
-            state
-                .spots
-                .entry(fill.instrument.id())
-                .or_insert((fill.price, at));
-        }
     }
 
     /// Whether the fills node's row count moved since the last wake, latching
@@ -12468,18 +12441,15 @@ impl TradingModel {
     }
 
     /// The price this order is composed and gated against, and its instant:
-    /// the spot a pane or a fill marks the symbol at, dated at its own instant,
-    /// else the venue's own quote, else the newest close the device's store
-    /// holds, dated at its bar's start. A price read here marks nothing: the
-    /// next order reads again.
-    ///
-    /// A seat's fill marks no chart, and `spot` alone left every close of
-    /// such a position refusing `ref_price must be > 0, got 0` — the position
-    /// could not be closed at all.
+    /// the spot a pane marks the symbol at, dated at its own instant, else the
+    /// venue's own quote, else the newest fill while it is no older than a quote
+    /// the simulator fills at ([`stadium::sim::QUOTE_STALE`]), else the newest
+    /// close the device's store holds, dated at its bar's start. A price read
+    /// here marks nothing: the next order reads again.
     ///
     /// # Errors
     /// [`TradingError::Refused`] when nothing prices the symbol: no mark, no
-    /// quote from whatever venue is linked, and no stored bar.
+    /// quote from whatever venue is linked, no such fill and no stored bar.
     async fn ref_price(&self, symbol: &str) -> Result<(Decimal, jiff::Timestamp), TradingError> {
         let spot = self.read_state().spots.get(symbol).copied();
         if let Some(spot) = spot.filter(|(spot, _)| *spot > Decimal::ZERO) {
@@ -12496,6 +12466,11 @@ impl TradingModel {
                 None
             }
         };
+        let quoted = quoted.or_else(|| {
+            let now = self.root.now();
+            self.last_fill(symbol)
+                .filter(|(_, at)| now.duration_since(*at) <= stadium::sim::QUOTE_STALE)
+        });
         // Keyless: the newest stored close, a store read.
         let quoted = match quoted {
             Some(priced) => Some(priced),
@@ -12567,9 +12542,24 @@ impl TradingModel {
             .replace(InstrumentClass::of_symbol(symbol), exec)
     }
 
+    /// The last price a chart showed `symbol` at, else its newest fill's: a
+    /// seat's fill marks no chart.
     #[must_use]
     pub fn spot(&self, symbol: &str) -> Option<Decimal> {
-        self.read_state().spots.get(symbol).map(|(price, _)| *price)
+        let marked = self.read_state().spots.get(symbol).copied();
+        marked
+            .or_else(|| self.last_fill(symbol))
+            .map(|(price, _)| price)
+    }
+
+    /// The price of this account's newest fill on `symbol`, and its instant.
+    fn last_fill(&self, symbol: &str) -> Option<(Decimal, jiff::Timestamp)> {
+        let fills = self.root.read_model().fills(&self.account);
+        let newest = (fills.into_iter())
+            .filter(|fill| fill.instrument.id() == symbol)
+            .max_by_key(|fill| fill.at)?;
+        let at = jiff::Timestamp::from_second(newest.at).ok()?;
+        Some((newest.price, at))
     }
 
     /// Signed net held on `symbol`, long positive.
@@ -30696,13 +30686,14 @@ mod tests {
     #[tokio::test]
     async fn ref_price_of_a_fill_spot_is_the_fills_instant() {
         let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
+        let clock = crate::hub::tests::open_clock();
+        let model = model_at(dir.path(), Clock::Virtual(clock.clone())).await;
         model
             .place_at_market(&item("equity:AMD"), Side::Buy, d(100, 0), false)
             .await
             .expect("the sim fills at market");
+        clock.advance(2);
         model.write().spots.clear();
-        model.mark_fills();
         let fill = model
             .root
             .read_model()
@@ -30711,6 +30702,51 @@ mod tests {
             .expect("a fill");
         let at = jiff::Timestamp::from_second(fill.at).unwrap();
         assert_eq!(model.ref_price("AMD").await.unwrap(), (fill.price, at));
+    }
+
+    /// A simulated future fills at the price its order read, so each order
+    /// reads the quote afresh; the newest fill prices one alone, for as long as
+    /// a quote may fill, and a fill replayed at a restart prices none.
+    #[tokio::test]
+    async fn a_futures_market_never_fills_at_an_old_fill() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = crate::hub::tests::open_clock();
+        let mut model = model_at(dir.path(), Clock::Virtual(clock.clone())).await;
+        let es = item("future:ESZ26");
+        let at = clock.now().as_second();
+        for px in [600_000, 602_000, 604_000] {
+            model.quotes = Arc::new(Rowed(quote_row(d(px, 2), at, Some(at))));
+            model
+                .place_at_market(&es, Side::Buy, d(1, 0), false)
+                .await
+                .expect("the sim fills at market");
+            model.settle().await;
+        }
+        let mut filled: Vec<Decimal> = (model.root.read_model().fills(ACCOUNT).iter())
+            .map(|fill| fill.price)
+            .collect();
+        filled.sort();
+        assert_eq!(filled, [d(600_000, 2), d(602_000, 2), d(604_000, 2)]);
+
+        model.quotes = Quoting::nothing();
+        assert_eq!(
+            model.ref_price("ESZ26").await.expect("the newest fill"),
+            (d(604_000, 2), jiff::Timestamp::from_second(at).unwrap())
+        );
+        clock.advance(6);
+        let unpriced = |priced: Result<_, TradingError>| {
+            assert!(
+                matches!(&priced, Err(TradingError::Refused(why)) if why == "no price for ESZ26"),
+                "{priced:?}"
+            );
+        };
+        unpriced(model.ref_price("ESZ26").await);
+
+        let mut again = TradingModel::boot(&model.root, ACCOUNT);
+        again.quotes = Quoting::nothing();
+        again.settle().await;
+        assert_eq!(again.held("ESZ26"), d(3, 0), "the fills were replayed");
+        unpriced(again.ref_price("ESZ26").await);
     }
 
     /// A pane mark rounds by class: a coin and a forex pair keep their digits,
@@ -31030,7 +31066,6 @@ mod tests {
             .await
             .expect("the sim fills at market");
         model.write().spots.clear();
-        model.mark_fills();
         let row = model.book().remove(0);
         assert_eq!((row.mark, row.as_of, row.liveness), (None, None, None));
         assert_eq!(row.unrealized(), None);
@@ -31100,7 +31135,6 @@ mod tests {
             model.settle().await;
         }
         model.write().spots.clear();
-        model.mark_fills();
         model.marks().sync();
         model
             .marks()
@@ -31785,6 +31819,25 @@ mod tests {
             model.describe(&format!("trading/{ACCOUNT}")).as_deref(),
             Some(format!("{ACCOUNT} · sim · 0 working · no draft · no plan").as_str()),
         );
+    }
+
+    /// The history a bounded `orders?` reads holds every order already, so a
+    /// filled bracket is one row of it too.
+    #[tokio::test]
+    async fn a_filled_bracket_is_one_row_of_each_orders_read() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
+        let (model, _, id) = filled_bracket(dir.path(), &ops).await;
+
+        for tail in ["orders", "orders/history"] {
+            let rows = model
+                .read(&format!("trading/{ACCOUNT}/{tail}"))
+                .expect("the orders read");
+            let ids: Vec<&Value> = (rows.as_array().expect("an array").iter())
+                .map(|row| &row["intent_id"])
+                .collect();
+            assert_eq!(ids, [&json!(id)], "{tail}");
+        }
     }
 
     #[tokio::test]

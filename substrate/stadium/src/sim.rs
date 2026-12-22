@@ -24,11 +24,13 @@
 //!   scripted leg leaves `positions()` once its expiry has settled.
 //! - Futures: a Market fills one leg at the intent's `ref_price`, at the
 //!   placing instant on a clocked sim, else after `default_fill_after_polls`
-//!   polls. Limit, Stop and StopLimit rest on bars, in any hour, a Day order
-//!   working to 17:00 ET, watched from placement (`Marks::watch`) and judged
-//!   off the minute still forming (`Marks::forming`, never the minute it was
-//!   placed in) as well as the closed ones: a fill the backtest's closed bar
-//!   would give a minute later.
+//!   polls; a clocked sim refuses it outside the contract's Globex session
+//!   ([`taji_brokerage::calendar::trades_at`]), as a close is. Limit, Stop and
+//!   StopLimit rest on bars, in any hour, a Day order working to 17:00 ET,
+//!   watched from placement (`Marks::watch`) and judged off the minute still
+//!   forming (`Marks::forming`, never the minute it was placed in) as well as
+//!   the closed ones: a fill the backtest's closed bar would give a minute
+//!   later.
 //! - Crypto: Market fills as an equity's does, in any hour (at its
 //!   `ref_price` on a sim without marks); Limit, Stop and StopLimit rest on
 //!   bars, in any hour, Gtc, Ioc or Fok, and are refused where no live 1m
@@ -197,7 +199,7 @@ const BAR_SECS: i64 = 60;
 
 /// A quote older than this fills nothing: a polled venue's quotes land about twice
 /// a second.
-const QUOTE_STALE: jiff::SignedDuration = jiff::SignedDuration::from_secs(5);
+pub const QUOTE_STALE: jiff::SignedDuration = jiff::SignedDuration::from_secs(5);
 
 /// 7 scripted OPTIONS behaviors plus `ForeignOrder` (injected via
 /// `orders_since`, never placed). Futures reuse `FillAfterPolls`/`RejectDelayed`
@@ -1899,6 +1901,18 @@ impl SimBroker {
                 if let Some(shape) = refused {
                     return Err(BrokerageError::unsent(SIM_VENUE, &shape));
                 }
+            }
+            if let Placed::Fut { contract, .. } = &placed
+                && let Some(clock) = &self.clock
+                && !taji_brokerage::calendar::trades_at(
+                    contract,
+                    InstrumentClass::Future,
+                    clock.now(),
+                )
+            {
+                return Err(BrokerageError::OrderRejected(format!(
+                    "sim: {contract} is outside its Globex session; send it when the session opens"
+                )));
             }
             let mut st = self.st.lock().unwrap();
             if matches!(st.scripts.get(&ref_id), Some(Script::RejectImmediate)) {
@@ -4143,6 +4157,33 @@ mod tests {
         assert_eq!(s.legs[0].executions.len(), 1);
         assert_eq!(s.legs[0].executions[0].price, Decimal::new(2100000, 2));
         assert_eq!(s.legs[0].executions[0].quantity, Decimal::new(2, 0));
+    }
+
+    /// Outside its Globex session a futures market order is refused, as a close
+    /// of the position is, so none is opened that cannot be closed; the same
+    /// order fills once the session trades.
+    #[tokio::test]
+    async fn a_futures_market_order_outside_its_globex_session_never_fills() {
+        // Christmas 10:07 ET, a Saturday, and the daily 17:00-18:00 ET break.
+        for shut in [
+            "2026-12-25T15:07:00Z",
+            "2026-09-19T16:00:00Z",
+            "2026-07-06T21:30:00Z",
+        ] {
+            let (sim, clock) = sim_with_clock_at(shut);
+            let intent = tests_support::future_intent(Side::Buy, Decimal::ONE);
+            let refused = sim.place_order("tok", &intent).await;
+            assert!(
+                matches!(&refused, Err(BrokerageError::OrderRejected(why)) if why.contains("Globex")),
+                "{shut}: {refused:?}"
+            );
+            assert!(sim.positions("tok", "5RH00000").await.unwrap().is_empty());
+
+            clock.set(ts(PAPER_NOW));
+            let placed = sim.place_order("tok", &intent).await.expect("in session");
+            let status = sim.order_status("tok", &placed.order_id).await.unwrap();
+            assert_eq!(status.state, "filled", "{shut}");
+        }
     }
 
     /// A granted FUTURES fill must become BROKER TRUTH -- it has to appear

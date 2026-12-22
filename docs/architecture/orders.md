@@ -68,7 +68,7 @@ What parks, while approvals are on:
 
 Two calls park whatever the account's setting. Approving a live account for routing (`link/accounts/<handle>/approve`) parks for any token but the by-hand one. An agent's reprice or cancel of an order Taji did not place, or a cancel-all, close or reverse that would cancel one, parks for the agent alone.
 
-Nothing parks that approval could not make succeed. A body that does not parse, an order id nobody holds or a plan that does not exist is refused at once. An `orders/<class>/place` is routed and previewed first, so a refused order parks nothing. Where a call would park from a plain page or the sheet, which cannot approve, it is refused `409 not_by_hand` instead.
+Nothing parks that approval could not make succeed. A body that does not parse, an order id nobody holds, a plan that does not exist, or a `draft/place` whose `rev` names no staged draft or that says `live: true` on an account that is not is refused at once. An `orders/<class>/place` is routed and previewed first, so a refused order parks nothing. Where a call would park from a plain page or the sheet, which cannot approve, it is refused `409 not_by_hand` instead.
 
 An approval lives in memory for an hour (`engine/crates/taji/src/wire/approvals.rs`). An unanswered one expires and sends nothing, and a restart drops every pending one. An account holds at most five pending; the sixth is refused `429 approvals_full`. Approved, the held call is sent under the token that parked it, and its own checks run then: a draft's `rev`, a plan's `plan_rev`, `live`, funds. So an approval granted after the draft changed places nothing.
 
@@ -190,7 +190,7 @@ Holding is opt-in: a plan arm or a draft place that leaves legs for Taji is refu
 | Order | Fills |
 |---|---|
 | Equity or crypto market | at the side of a usable quote standing when it arrives, a buy at the ask and a sell at the bid, else the newest print after it |
-| Futures market | at the intent's `ref_price`, never off a bar |
+| Futures market | at the intent's `ref_price`, never off a bar; refused outside the contract's Globex session, as its close is |
 | Resting equity | whole, off its quote stream, delayed or not; refused where none streams |
 | Resting option spread | once its legs' net mid reaches its net |
 | Any other resting order | whole, off bars, a future's off the minute still forming as well |

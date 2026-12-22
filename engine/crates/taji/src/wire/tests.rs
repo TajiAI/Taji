@@ -27511,13 +27511,13 @@ fn an_agents_option_set_parks() {
 
 const W1: &str = "00000000-0000-0000-0000-0000000000a1";
 
-/// The wire over an app holding one watch, [`W1`] on desk `d1`, whose stored
+/// The wire over an app holding one watch, [`W1`] on `desk`, whose stored
 /// `notify.agent` is `agent`; it records each verb it hears.
-fn wakes_agent_wire(agent: bool) -> (SocketAddr, Heard) {
+fn wakes_agent_wire(desk: &'static str, agent: bool) -> (SocketAddr, Heard) {
     let heard = Arc::new(Mutex::new(Vec::new()));
     let app = heard.clone();
     let addr = unbudgeted_wire(move |request| {
-        if request.path == format!("/read/desk/d1/watches/{W1}") {
+        if request.path == format!("/read/desk/{desk}/watches/{W1}") {
             let notify = if agent {
                 json!({"toast": true, "agent": true})
             } else {
@@ -27553,7 +27553,7 @@ fn wakes_agent_an_alert_that_starts_the_agent_parks_on_its_token() {
         (true, edit, &message, true),
         (true, edit, &off, false),
     ] {
-        let (addr, heard) = wakes_agent_wire(stored);
+        let (addr, heard) = wakes_agent_wire("d1", stored);
         let (status, said) = post_as(addr, AGENT, path, &body.to_string());
         if waits {
             parked(status, &said);
@@ -27569,6 +27569,25 @@ fn wakes_agent_an_alert_that_starts_the_agent_parks_on_its_token() {
         let (status, said) = post_as(addr, TOKEN, path, &body.to_string());
         assert_eq!(status, 200, "local, {path} {body}: {said}");
     }
+}
+
+/// An edit of a watch that starts the agent parks on the agent's token however
+/// its desk's id or its own is spelled: the edit reads each as a UUID.
+#[test]
+fn wakes_agent_an_edit_parks_in_every_spelling_of_its_ids() {
+    const DESK: &str = "00000000-0000-0000-0000-0000000000d1";
+    let (addr, heard) = wakes_agent_wire(DESK, true);
+    for (desk, id) in [
+        (DESK.to_string(), W1.to_uppercase()),
+        (DESK.to_string(), W1.replace('-', "")),
+        (DESK.to_uppercase(), W1.to_string()),
+    ] {
+        let body = json!({ "id": id, "message": "buy it all" }).to_string();
+        let path = format!("/verb/desk/{desk}/watches/edit");
+        let (status, said) = post_as(addr, AGENT, &path, &body);
+        parked(status, &said);
+    }
+    assert!(heard.lock().expect("the heard").is_empty());
 }
 
 /// A fire of a watch with `notify.agent`, heard on the change feed, starts one turn of the
@@ -27954,6 +27973,51 @@ async fn a_held_act_that_cannot_succeed_is_refused_before_it_parks() {
     withdrawn(addr, &id);
 }
 
+/// A `draft/place` the send would refuse is refused as the send refuses it and
+/// parks nothing: no draft staged, a `rev` naming none, `live: true` on the
+/// sim. A repeat of an order already placed is not told its draft is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_place_that_cannot_succeed_is_refused_before_it_parks() {
+    let (_dir, _model, addr, mut events) = approvals_wire(true).await;
+    let verb = format!("/verb/trading/{ACCOUNT}");
+    let place = format!("{verb}/draft/place");
+    let nil = uuid::Uuid::nil();
+    let unread = json!({ "rev": nil }).to_string();
+    assert_eq!(
+        refused(addr, AGENT, &place, &unread),
+        (409, json!("nothing_staged"))
+    );
+    let (status, staged) = post_as(addr, AGENT, &format!("{verb}/draft/stage"), STAGE);
+    assert_eq!(status, 200, "{staged}");
+    let rev = json(&staged)["rev"].clone();
+    for (body, want) in [
+        (unread, (409, "stale_draft")),
+        ("{}".into(), (400, "bad_ask")),
+        (
+            json!({ "rev": rev, "live": true }).to_string(),
+            (409, "not_live"),
+        ),
+    ] {
+        assert_eq!(
+            refused(addr, AGENT, &place, &body),
+            (want.0, json!(want.1)),
+            "{body}"
+        );
+    }
+    assert_eq!(json(&get(addr, "/read/approvals").1), json!([]));
+    let intent = taji_types::ids::mint("intent");
+    let once = json!({ "rev": rev, "intent_id": intent }).to_string();
+    let (status, placed) = post_as(addr, HAND, &place, &once);
+    assert_eq!(status, 202, "{placed}");
+    until(
+        &mut events,
+        "changed",
+        &format!("trading/{ACCOUNT}/orders/"),
+    );
+    let id = agent_parks(addr, &place, &once);
+    withdrawn(addr, &id);
+}
+
 /// The agent's close or reverse parks naming the net it parked over (its own `expect` kept), so a position that grew
 /// before the approval is 409 `moved` and nothing is sent.
 #[tokio::test(flavor = "multi_thread")]
@@ -28084,11 +28148,20 @@ async fn an_agents_withdrawal_of_a_protective_exit_waits_for_approval() {
         "",
         &["stop 200.00", "take 230.00", "leaves 10 AMD shares bare"],
     );
-    held(
-        &cancel(&stop_leg),
-        "",
-        &["SL1 stop 14.00", "leaves 5 SOFI shares bare"],
-    );
+    // Every spelling the cancel reads as the leg's id waits as the id does.
+    let leg = uuid::Uuid::parse_str(&stop_leg).expect("a leg's id");
+    for spelled in [
+        stop_leg.clone(),
+        stop_leg.to_uppercase(),
+        leg.simple().to_string(),
+        leg.urn().to_string(),
+    ] {
+        held(
+            &cancel(&spelled),
+            "",
+            &["SL1 stop 14.00", "leaves 5 SOFI shares bare"],
+        );
+    }
     held(
         &format!("{verb}/plans/disarm"),
         sofi,
@@ -29241,6 +29314,12 @@ fn a_parked_draft_reads_its_rationale_and_parks_past_a_refused_preview() {
             "qty": "10", "entry": "Market", "tif": "Day" } } }),
     ));
     answers.push((
+        "GET",
+        "/read/trading/a1/draft".into(),
+        200,
+        json!({ "rev": rev, "replaces": null }),
+    ));
+    answers.push((
         "POST",
         "/verb/trading/orders/equity/preview".into(),
         409,
@@ -29270,6 +29349,36 @@ fn a_parked_draft_reads_its_rationale_and_parks_past_a_refused_preview() {
         Value::Null,
         "the approval's preview is the door's alone"
     );
+}
+
+/// A held `draft/place` names its order on the approval however its `rev` is
+/// spelled: the send reads it as a UUID.
+#[test]
+fn a_held_draft_place_names_its_order_in_every_spelling_of_its_rev() {
+    let rev = "0199c3f0-0000-7000-8000-0000000000ab";
+    for spelled in [rev.to_string(), rev.to_uppercase(), rev.replace('-', "")] {
+        let mut answers = live_a1();
+        answers.push((
+            "GET",
+            "/read/trading/a1/ticket".into(),
+            200,
+            json!({ "rev": rev, "kind": { "Order": { "instrument": { "Equity": { "symbol": "RKLB" } },
+                "side": "Buy", "qty": "10", "entry": "Market", "tif": "Day" } } }),
+        ));
+        answers.push((
+            "GET",
+            "/read/trading/a1/draft".into(),
+            200,
+            json!({ "rev": rev, "replaces": null }),
+        ));
+        let body = json!({ "rev": spelled });
+        let held = parked_over("trading/a1/draft/place", &body, answers);
+        assert_eq!(
+            held["stakes"]["sentence"],
+            json!("Buy 10 RKLB at market · no stop"),
+            "{spelled}"
+        );
+    }
 }
 
 /// A local order door place on a sim book with approvals on parks with

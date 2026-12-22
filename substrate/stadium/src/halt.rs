@@ -530,7 +530,22 @@ impl Chain<'_> {
             })
             .sum()
     }
+
+    /// What the booked fills cost: each one's quantity at its price.
+    fn cost(&self) -> rust_decimal::Decimal {
+        (self.fills.iter())
+            .filter_map(|(_, k)| match k {
+                EventKind::LegFilled {
+                    quantity, price, ..
+                } => Some(*quantity * *price),
+                _ => None,
+            })
+            .sum()
+    }
 }
+
+/// The places a growth's price is rounded to, half to even.
+const GROWTH_PLACES: u32 = 12;
 
 fn stem(id: &str) -> &str {
     id.split_once('@').map_or(id, |(s, _)| s)
@@ -610,7 +625,11 @@ pub fn chains(on_file: &[crate::event::Event]) -> Chains<'_> {
 /// - Reported MORE than booked: the growth is a real fill nothing else will
 ///   write, journaled as its own execution, `"{execution_id}@{quantity}"` (with
 ///   `~{rows in the chain}` when a correction left that id on file), whose
-///   quantity is the reported cumulative minus what the chain books. A working
+///   quantity is the reported cumulative minus what the chain books, and whose
+///   price is what that growth cost: the report's price is the average of the
+///   whole, so (reported x average - [`Chain::cost`]) / growth, rounded to
+///   [`GROWTH_PLACES`]. Not above zero, the venue re-averaged what is booked,
+///   and the growth keeps the average. A working
 ///   order grows through several of these and its terminal adds only what is
 ///   left; a writer that re-derives a growth id already on file dedupes.
 /// - Reported LESS (a bust or a correction, FIX ExecType H/G): `FillCorrected`
@@ -624,6 +643,7 @@ pub fn cumulative_increments(submitted: &[NewEvent], chains: &Chains<'_>) -> Vec
     for ne in submitted {
         let EventKind::LegFilled {
             broker,
+            price: average,
             quantity,
             fee_in_kind,
             execution_id,
@@ -644,6 +664,7 @@ pub fn cumulative_increments(submitted: &[NewEvent], chains: &Chains<'_>) -> Vec
             let grown = format!("{execution_id}@{quantity}");
             let mut row = ne.clone();
             if let EventKind::LegFilled {
+                price,
                 quantity: q,
                 fee_in_kind: f,
                 execution_id: id,
@@ -656,6 +677,10 @@ pub fn cumulative_increments(submitted: &[NewEvent], chains: &Chains<'_>) -> Vec
                     grown
                 };
                 *q = *quantity - booked;
+                let each = (*quantity * *average - chain.cost()) / *q;
+                if each > rust_decimal::Decimal::ZERO {
+                    *price = each.round_dp(GROWTH_PLACES);
+                }
                 *f = match (fee_in_kind, booked_fee) {
                     (None, None) => None,
                     (total, on_file) => {
@@ -2658,6 +2683,50 @@ mod tests {
                     && *fee_in_kind == Some(rust_decimal::Decimal::new(1915, 9)))),
             "{rows:?}"
         );
+    }
+
+    /// A cumulative states its whole average, so the growth is priced at what it
+    /// cost over what is booked: the chain's fills always sum to the report's money.
+    #[test]
+    fn a_cumulative_increment_is_priced_at_what_the_growth_cost() {
+        let d = rust_decimal::Decimal::new;
+        let at = |execution_id: &str, quantity: i64, average: rust_decimal::Decimal| {
+            let mut row = bare_fill(execution_id, quantity);
+            if let EventKind::LegFilled { price, .. } = &mut row.kind {
+                *price = average;
+            }
+            row
+        };
+        let grown = |on_file: &[&NewEvent], report: NewEvent| {
+            let rows = cumulative_increments(&[report], &chains(&filed(on_file)));
+            match &rows[..] {
+                [row] => row.clone(),
+                _ => panic!("one growth: {rows:?}"),
+            }
+        };
+        let priced = |row: &NewEvent| match &row.kind {
+            EventKind::LegFilled {
+                quantity, price, ..
+            } => (*quantity, *price),
+            other => panic!("{other:?}"),
+        };
+
+        // 100 at 10.00, then 200 at an average of 10.50: the second 100 cost 11.00.
+        let first = at("O", 100, d(1000, 2));
+        let second = grown(&[&first], at("O", 200, d(1050, 2)));
+        assert_eq!(priced(&second), (d(100, 0), d(1100, 2)));
+        // Then 400 at 10.75: 4,300 less the 2,100 booked, over 200.
+        let third = grown(&[&first, &second], at("O", 400, d(1075, 2)));
+        assert_eq!(priced(&third), (d(200, 0), d(1100, 2)));
+
+        // 4 at 10.10 over 1 at 10.00 is 30.40 / 3, half to even at twelve places.
+        let one = at("O", 1, d(1000, 2));
+        let rest = grown(&[&one], at("O", 4, d(1010, 2)));
+        assert_eq!(priced(&rest), (d(3, 0), d(10_133_333_333_333, 12)));
+
+        // 110 at 9.00 over 100 at 10.00 would cost the 10 less than nothing.
+        let lowered = grown(&[&first], at("O", 110, d(900, 2)));
+        assert_eq!(priced(&lowered), (d(10, 0), d(900, 2)));
     }
 
     /// A cumulative leg whose executions sum to its `filled` busts every chain it
