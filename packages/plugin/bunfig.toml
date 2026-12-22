@@ -1,2 +1,2 @@
 [test]
-preload = ["../kit/test/quiet.ts"]
+preload = ["../kit/test/clock.ts", "../kit/test/quiet.ts"]

@@ -117,11 +117,13 @@ pub fn pin_process(value: &str) {
 
 fn read_pin() -> Option<Pin> {
     *PIN.get_or_init(|| {
-        let value = if cfg!(debug_assertions) {
-            std::env::var("TAJI_CLOCK").ok()
-        } else {
-            None
-        };
+        if !cfg!(debug_assertions) {
+            return None;
+        }
+        let value = std::env::var("TAJI_CLOCK").ok();
+        if value.is_none() && std::env::var_os("NEXTEST").is_some() {
+            crate::stage::unpinned();
+        }
         parse_pin(value.as_deref())
     })
 }

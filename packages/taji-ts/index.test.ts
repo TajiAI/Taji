@@ -213,14 +213,16 @@ async function now(pin?: string): Promise<{ code: number; reads: number[]; log: 
 }
 
 test("now is the kernel's clock: the real one unpinned, a bare instant frozen, an anchored one flowing, garbage refused", async () => {
-  const before = Date.now() / 1000;
+  // The child reads the real clock, which this process's pinned `Date` does not.
+  const wall = () => (performance.timeOrigin + performance.now()) / 1000;
+  const before = wall();
   const [real] = (await now()).reads;
   expect(real).toBeGreaterThanOrEqual(before);
-  expect(real).toBeLessThanOrEqual(Date.now() / 1000);
+  expect(real).toBeLessThanOrEqual(wall());
 
   expect((await now("2026-12-04T15:30:00Z")).reads).toEqual([1796398200, 1796398200]);
 
-  const anchor = Date.now() / 1000 - 30;
+  const anchor = wall() - 30;
   const [read] = (await now(`2026-12-04T15:30:00Z@${anchor}`)).reads;
   expect(read).toBeGreaterThanOrEqual(1796398200 + 30);
   expect(read).toBeLessThan(1796398200 + 30 + 60);

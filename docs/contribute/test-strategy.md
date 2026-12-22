@@ -38,10 +38,20 @@ Everything else that leans on time is a defect, with one fix each:
 - **An asserted duration.** It measures the machine. Delete the bound and keep the behaviour; speed is not a unit test.
 - **A product timer under real time** (a backoff, a ping deadline, a venue's bound, a debounce). The constant becomes a field whose default is the production value; the test sets it small and asserts the event it causes (the timeout error, the restart), not how long it took. Where nothing real is in flight, a paused clock (`start_paused`, fake timers inside `act`) is the same fix; over a real socket or child process a paused clock jumps ahead of the I/O, so use the field.
 - **An animation's timer.** It lands after the test's last `act` on a slow runner. `registerDom` prefers reduced motion; a test that asserts the motion calls `reduceMotion(false)` and drives it with fake timers.
-- **The wall clock or calendar.** Pass the instant in, or pin it: a debug kernel honours [`TAJI_CLOCK`](../reference/configuration.md#taji_clock), and under it ids count up from the pin.
+- **The wall clock or calendar.** The next section: every test runs on a simulated clock.
 - **Shared state between tests.** Each test takes its own temp dirs, port 0, its own environment.
 
 A scene's page runs on a held clock (`holdClock` in `ui/mock/app/play.ts`): its `Date`, timers and frames move only when the harness steps them, a frame at a time, each frame's requests answered and drawn before the next, so a page's timer (a notice closing after 6 s) fires after the same acts on any machine. A browser step waits on the page's state through steps of that time, never on a wall clock: a wait that is never met is refused by name after `HANG_MS` of the page's time, and a wait on the browser alone (a load, an image, a click) at the same hang guard of real time. `networkidle` and `waitForTimeout` are out; Playwright's own docs call both flaky. Two scripts time on purpose, as what they measure: `stall.ts`, a speed budget, and `check.ts`, the draw and budget steps of `taji plugin check`.
+
+## What time is it in a test?
+
+Noon in New York on Wednesday 16 December 2026, always. No test runs on the real clock: a suite that passes at noon and fails in CME's 17:00 ET break, at a weekend or on a holiday tests the calendar. One did: four tests bought a future through the simulator on the real clock, passed for months, and failed 0.5.0's release run because it fell in that break.
+
+- **Rust.** Nextest's setup script (`.config/test_clock.sh`) sets [`TAJI_CLOCK`](../reference/configuration.md#taji_clock) for every test and the kernels it boots. Time flows from there, and ids count up from the pin, so an id's order is not its time's. Read the time through `taji_types::clock`: clippy refuses any other read, and a debug test that reads it with no pin ends there, saying so. `cargo test` has no setup script: set `TAJI_CLOCK` yourself, or use nextest.
+- **TypeScript.** Each `bunfig.toml` preloads `packages/kit/test/clock.ts`, which holds `Date` still at that instant and again before any test that finds the real one; `ui/src/boundaries.test.ts` fails a suite without it. Measure an elapsed wait with `performance.now()`.
+- **A test about another moment** (a session's open, a half day, a roll) sets that moment itself: a `VirtualClock`, `TAJI_CLOCK` on the kernel it boots, or `setSystemTime`.
+
+A test that fails at some hour is fixed by pinning what it reads. Never rerun it at a better hour, skip it by the clock, or step around the refusal that caught it.
 
 ## How do you know a test still tests something?
 

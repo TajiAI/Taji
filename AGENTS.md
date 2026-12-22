@@ -55,6 +55,7 @@ Every architectural rule, with its mechanism, test and decision, is a row of `do
 - **No vendor shape reaches a client** ([0004](docs/decisions/0004-capabilities-through-the-hub.md)): a capability is served as a platform product or interface a second provider could fill.
 - **No key reaches a client or a process plugin** ([0005](docs/decisions/0005-no-key-reaches-a-client.md)), nor your context: never read, print, paste or commit `.env`, the person's token files or a vendor's key. Report a test whose key you lack as skipped.
 - **Every bug fix carries a regression test,** seen failing first.
+- **No test depends on real time**: not the hour, the day, the market calendar or the machine's speed. Tests run on a simulated clock (`docs/contribute/test-strategy.md` § What time is it in a test?); never rerun or skip around an hour.
 - **Delete what your change makes false,** code and docs, in the same commit.
 - **Do only what was asked;** comment only a non-obvious why, and the commit message, each in one line.
 - **An API change is declared, never a side effect** (`CONTRIBUTING.md`). Then tell your person what `git diff schema/` shows and whether `docs/reference/compatibility.md` calls it breaking.
