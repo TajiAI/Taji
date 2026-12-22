@@ -11,7 +11,7 @@
 // `Chart`) in its labels; a click on `gateask`'s (`written/gateask/`) button drafts its question and a chip of its rows
 // in the shown, focused composer and sends nothing; `gatethrow` (`written/gatethrow/`), whose pane throws as it renders, reads its fault in health
 // at its source line; `gatedraft` (`written/gatedraft/`), drafted in one call, floats as an answer, takes a revision in place with
-// its count, refuses one that does not bundle, and on a click of Keep is stored `@1` and docked; a `taji.view` draws its
+// its count, refuses one that does not bundle, and once kept is stored `@1` and docked; a `taji.view` draws its
 // parts; Pop out draws the kept pane in a mini-monitor; `gateloop` (`written/gateloop/`), whose pane never yields after
 // its first paint, leaves the page answering `page.evaluate` inside 2 s, and `gate_tick`'s (`written/gate_tick/`, an id holding `_`) count, up each
 // animation frame, still going up in its own frames process on `gate-0tick.localhost`; within 9 s of its loop
@@ -81,6 +81,16 @@ async function paneFrame(page: Page, kind: string, eid: string, want: string): P
     const frame = await held?.contentFrame().catch(() => null);
     const text = await frame?.locator(`[data-eid="${eid}"]`).innerText({ timeout: 500 }).catch(() => null);
     if (held && frame && text === want) return { held, frame };
+  }
+  return null;
+}
+
+/** What `read` says of that frame, looked up again when a later move of the plugin's row remade it as it was read; null at `WAIT`. */
+async function ofFrame<T>(page: Page, kind: string, eid: string, want: string, read: (frame: Frame) => Promise<T>): Promise<T | null> {
+  for (const end = Date.now() + WAIT; Date.now() < end; ) {
+    const shown = await paneFrame(page, kind, eid, want);
+    const said = shown && (await read(shown.frame).catch(() => null));
+    if (said) return said;
   }
   return null;
 }
@@ -234,11 +244,16 @@ try {
 
   const second = await write("gatepane", 2, 1);
   const unmounted = await page.waitForFunction((el) => !el.isConnected, one.held, { timeout: WAIT }).then(() => true, () => false);
-  const two = await paneFrame(page, "gatepane.board", "gatepane.title", "gatepane version 2");
+  await paneFrame(page, "gatepane.board", "gatepane.title", "gatepane version 2");
   await sleep(200);
   shooting = false;
   await shooter;
-  const again = two ? { module: await moduleOf(two.frame), kept: await cell(two.frame, "kept") } : null;
+  const again = await ofFrame(page, "gatepane.board", "gatepane.title", "gatepane version 2", async (two) => ({
+    module: await moduleOf(two),
+    kept: await cell(two, "kept"),
+    count: await cell(two, "count"),
+    top: await two.locator('[data-eid="gatepane.rows"]').evaluate((el) => el.scrollTop),
+  }));
   const relaunched = (await page.evaluate(() => performance.timeOrigin)) !== launched;
   line(
     second.ok && unmounted && again !== null && again.module.endsWith("/2/plugin.js") && !relaunched,
@@ -246,8 +261,7 @@ try {
   );
   line(kept === "kept by version 1" && again?.kept === "kept by version 1", `what version 1 kept reads back in version 2: the kernel holds ${JSON.stringify(kept)}, version 2 draws ${JSON.stringify(again?.kept)}`);
 
-  const carried = two ? { count: await cell(two.frame, "count"), top: await two.frame.locator('[data-eid="gatepane.rows"]').evaluate((el) => el.scrollTop) } : null;
-  line(carried?.count === "3" && carried.top === 400, `version 2 draws the count version 1 was bumped to and its rows' offset: count ${carried?.count ?? "no frame"}, scrollTop ${carried?.top ?? "no frame"}`);
+  line(again?.count === "3" && again.top === 400, `version 2 draws the count version 1 was bumped to and its rows' offset: count ${again?.count ?? "no frame"}, scrollTop ${again?.top ?? "no frame"}`);
   const seated = await page.evaluate(() => (window as unknown as { seated: Seated[] }).seated);
   const counts = seated.map((one) => one.frames);
   line(
@@ -332,7 +346,7 @@ try {
     `a pane that throws reads its fault in health at its source line ui/plugin.tsx:${at}: write ${thrown.said}, add_pane ${threw.status}, ${fault ? `${fault.where}:${fault.line}:${fault.column} ${JSON.stringify(fault.message)}` : "no placed fault"}`,
   );
 
-  // Drafts: one call floats a pane, a revision seats in its open answer, and Keep is a real click.
+  // Drafts: one call floats a pane, a revision seats in its open answer, and keeping stores and docks it.
   const drafting = (version: number, change = (tsx: string) => tsx) =>
     call("/verb/plugins/gatedraft/provisional", { tsx: change(String(files("gatedraft", version)[0]!.text)), title: "Gate draft", desk });
   const answers = async () => ((await call(`/read/desk/${desk}/layout`)).body?.answers ?? []) as { pane_id: number; kind: string }[];
@@ -363,7 +377,8 @@ try {
   const still2 = await redrawn2?.frame.locator('[data-eid="gatedraft.title"]').innerText({ timeout: 2000 }).catch(() => null);
   line(broken.status === 422 && JSON.stringify(broken.body).includes("ui/plugin.tsx") && still2 === "gatedraft version 2", `a revision that does not bundle is refused at its line and what showed stays: ${broken.status} ${JSON.stringify(broken.body).slice(0, 200)}, showing ${still2}`);
   await shotOf("draft");
-  await page.locator('[data-eid="answer.keep"]').click({ timeout: WAIT });
+  // A draft is kept by hand, and this window holds no by-hand token: the wire keeps it here, and the press is `order.ts`'s.
+  const keep = await call(`/verb/desk/${desk}/layout/keep`, { pane: answer?.pane_id });
   let docked: { paneId: number; kind: string } | undefined;
   for (const end = Date.now() + WRITE_MS; Date.now() < end && !docked; await page.waitForTimeout(250)) {
     docked = (((await call(`/read/desk/${desk}/layout`)).body?.panes ?? []) as { paneId: number; kind: string }[]).find((one) => one.kind === "gatedraft.pane");
@@ -371,7 +386,7 @@ try {
   const keptDraft = await paneFrame(page, "gatedraft.pane", "gatedraft.title", "gatedraft version 2");
   line(
     docked !== undefined && docked.paneId === answer?.pane_id && keptDraft !== null && (await answers()).length === 0 && (await headOf("gatedraft"))?.written?.head === 1,
-    `Keep checks the draft, stores gatedraft@1 and docks its answer: ${JSON.stringify(docked)}, head ${(await headOf("gatedraft"))?.written?.head}, ${keptDraft ? "drawn" : "not drawn"}`,
+    `Keep checks the draft, stores gatedraft@1 and docks its answer: ${keep.status}, ${JSON.stringify(docked)}, head ${(await headOf("gatedraft"))?.written?.head}, ${keptDraft ? "drawn" : "not drawn"}`,
   );
 
   // A view drawn by Taji; this window holds no by-hand token, so Eject is `order.ts`'s.

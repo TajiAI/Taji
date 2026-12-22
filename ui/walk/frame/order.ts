@@ -10,8 +10,8 @@
 // `approvals/<id>/approve` from inside the frame, through the runtime's `@taji/plugin` as its code would call it, is
 // refused 403 (the floor's `scope` or the kernel's `hand`), no `/verb/approvals/` request leaving the window and the
 // approval still pending; a real click on the window's Approve sends it on the window's by-hand token, the approval `done`
-// and the account's order of its intent `Human`. A real click on a view's Eject drafts it as a pane of its own code, and
-// its Dismiss ends that draft. The window is then stopped by its PID. Each check one `PASS|FAIL  <words>` line.
+// and the account's order of its intent `Human`. A real click on a view's Eject drafts it as a pane of its own code; its
+// Dismiss ends that draft, and a second one's Keep stores it `@1` and docks it. The window is then stopped by its PID. Each check one `PASS|FAIL  <words>` line.
 //
 //   bun walk/frame/order.ts <base url> <desk>   (env GATE_TOKEN, KERNEL_PID: the kernel the window is started by)
 import { execFileSync } from "node:child_process";
@@ -263,28 +263,39 @@ try {
     `its card names ${WHO}'s pane, and a real click on the keyed window's Approve sends it on its by-hand token, the order's source Human: ${card !== null ? `its card shown, pane tag ${JSON.stringify(tag)} (${JSON.stringify(card.slice(0, 200))})` : `no card: ${column}`}, the approval ${done ? `${done.state}, ${JSON.stringify(done.result).slice(0, 300)}` : "unread"}, the order ${order ? JSON.stringify(order.intent).slice(0, 300) : `none of ${orders.length}`}, requests ${after.join(" ") || "none"}`,
   );
 
-  // The same window's Eject: a view's parts as code, drafted by hand, then dismissed.
+  // The same window's Eject: a view's parts as code, drafted by hand, then dismissed; the next one kept.
   const VIEW = {
     title: "Gate view",
     params: { days: { type: "number", default: 30, min: 0, max: 90 } },
     root: { type: "section", title: "Gate section", children: [{ type: "slider", param: "days", label: "Gate days" }] },
   };
-  const viewed = await call(`/verb/desk/${desk}/layout/add_pane`, { kind: "taji.view", provisional: true, props: VIEW });
   const EJECT = '[data-eid="stock.view.eject_answer"]';
-  for (const end = Date.now() + WAIT; Date.now() < end && (await pageText(main, EJECT)) === null; ) await sleep(100);
-  await clickPage(main, EJECT);
-  const answers = async () => ((await call(`/read/desk/${desk}/layout`)).body?.answers ?? []) as { kind: string }[];
-  let code: string | undefined;
-  let drew: string | null = null;
-  for (const end = Date.now() + WAIT; Date.now() < end && !drew?.includes("Gate days"); await sleep(100)) {
-    code = (await answers()).find((one) => one.kind.endsWith(".pane"))?.kind.split(".")[0];
-    if (code) drew = (await main(inFrame, { part: `/plugin/${code}/frame`, js: TEXT("body") }).catch(() => null)) as string | null;
-  }
+  const panes = async (list: "answers" | "panes") => ((await call(`/read/desk/${desk}/layout`)).body?.[list] ?? []) as { kind: string }[];
+  const eject = async () => {
+    const viewed = await call(`/verb/desk/${desk}/layout/add_pane`, { kind: "taji.view", provisional: true, props: VIEW });
+    for (const end = Date.now() + WAIT; Date.now() < end && (await pageText(main, EJECT)) === null; ) await sleep(100);
+    await clickPage(main, EJECT);
+    let code: string | undefined;
+    let drew: string | null = null;
+    for (const end = Date.now() + WAIT; Date.now() < end && !drew?.includes("Gate days"); await sleep(100)) {
+      code = (await panes("answers")).find((one) => one.kind.endsWith(".pane"))?.kind.split(".")[0];
+      if (code) drew = (await main(inFrame, { part: `/plugin/${code}/frame`, js: TEXT("body") }).catch(() => null)) as string | null;
+    }
+    return { viewed, code, drew };
+  };
+  const { viewed, code, drew } = await eject();
   line(viewed.status === 200 && ["Gate section", "Gate days"].every((words) => drew?.includes(words)), `a real click on a view's Eject drafts the same parts as code: ${code ?? "no draft"} drew ${JSON.stringify(drew)}`);
   await clickPage(main, `[data-eid="answer"][data-kind="${code}.pane"] [data-eid="answer.dismiss"]`);
   let stands = true;
   for (const end = Date.now() + WAIT; Date.now() < end && stands; await sleep(100)) stands = ((await call("/read/plugins")).body as unknown as { id: string }[]).some((one) => one.id === code);
   line(code !== undefined && !stands, `Dismiss ends the draft: ${code} ${stands ? "still stands" : "is no plugin now"}`);
+
+  const next = await eject();
+  await clickPage(main, `[data-eid="answer"][data-kind="${next.code}.pane"] [data-eid="answer.keep"]`);
+  let docked = false;
+  for (const end = Date.now() + WRITE_MS; Date.now() < end && !docked; await sleep(250)) docked = (await panes("panes")).some((one) => one.kind === `${next.code}.pane`);
+  const head = ((await call("/read/plugins")).body as unknown as { id: string; written?: { head: number | null } }[]).find((one) => one.id === next.code)?.written?.head;
+  line(docked && head === 1, `a real click on Keep stores the next one and docks it: ${next.code}@${head}, ${docked ? "docked" : "not docked"}`);
 } catch (e) {
   line(false, `the order rows threw: ${String(e)}`);
 } finally {
