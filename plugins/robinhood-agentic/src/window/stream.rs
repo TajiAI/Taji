@@ -36,10 +36,11 @@
 //! Its deep store ([`WindowStream::load`], [`WindowStream::extend`]) keeps each series the page carries at a hub
 //! interval, held or not: the snapshot a reload sends and the live rows after it, [`DEEP_ROWS`] at most, which
 //! [`WindowStream::history`] answers a range of once the snapshot is whole. A history ask the store cannot answer yet
-//! is a bars need ([`WindowStream::need`]) a chart carries like a bars hold, a future's or a pair's kept
-//! [`HISTORY_KEPT`] past its answer so the live stream that follows finds it carried, and a read at its interval ([`WindowStream::read`]): a chart
-//! has one interval, so a read at another than 1m takes a chart no live hold rides, refused while none is
-//! ([`WindowStream::free`]) and while a read at another such interval runs.
+//! is a bars need ([`WindowStream::need`]) a chart carries like a bars hold, a future's or a pair's at 1m kept
+//! [`HISTORY_KEPT`] past its answer so the live stream that follows finds it carried, and a read at its interval
+//! ([`WindowStream::read`]): a chart has one interval, so a read at another than 1m takes a chart no live hold rides,
+//! kept as long for the next such read ([`ChartHolds::kept`]), refused while none is ([`WindowStream::free`]) and
+//! while a read at another such interval runs.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, Weak};
@@ -64,7 +65,7 @@ use tokio::time::Instant;
 
 use super::chart::ChartHolds;
 use super::dxlink::{self, Book, Kind, OrderRow, Print, book};
-use super::refusals;
+use super::refusals::{self, ChainTarget};
 use crate::mcp::poll::RhPoller;
 
 /// Events one fan-out buffers per consumer.
@@ -77,7 +78,7 @@ pub(crate) const DEEP_ROWS: usize = 8_000;
 /// 2026-12-21); at another interval its write, a reload (about 4 s) and the first row (2.1-5.6 s after it).
 pub(crate) const HISTORY_WAIT: Duration = Duration::from_secs(30);
 
-/// How long a history need stays held after its answer.
+/// How long a 1m history need, and the chart of a read at another interval, stay held after the answer.
 pub(crate) const HISTORY_KEPT: Duration = Duration::from_secs(60);
 
 type BoxFut<'a, T> =
@@ -405,6 +406,8 @@ struct Inner {
     free: Mutex<bool>,
     /// Each history ask's bars need, as the window's tap spells it, at its interval, held until the instant.
     needs: Mutex<HashMap<(String, Interval), Instant>>,
+    /// Until when the chart of the last read answered at another interval than 1m is kept from a live hold.
+    kept: Mutex<Option<Instant>>,
     /// Told when a deep snapshot ends.
     loaded: Notify,
     /// Lapsed and not up since: held across each delivery and the lapse, so a frame the pump read as ready before a
@@ -585,6 +588,7 @@ impl WindowStream {
             reading: Mutex::default(),
             free: Mutex::new(true),
             needs: Mutex::default(),
+            kept: Mutex::default(),
             loaded: Notify::new(),
             lapsed: Mutex::default(),
         })
@@ -999,6 +1003,7 @@ impl WindowStream {
             ..ChartHolds::default()
         };
         let now = Instant::now();
+        holds.kept = locked(&self.0.kept).is_some_and(|until| until > now);
         // An equity's need is its implied volatility history alone, a read that steers its chart last.
         for ((symbol, interval), until) in locked(&self.0.needs).iter() {
             if *until > now {
@@ -1048,6 +1053,30 @@ impl WindowStream {
     /// An equity's is the poll's meanwhile.
     pub(crate) fn lapse_books(&self, shown: impl Fn(&str) -> bool) {
         locked(&self.0.depth).retain(|_, d| d.source == "NTV" || shown(&d.spelled));
+    }
+
+    /// Each hold and history need of `symbols`, which no widget can show, ends, the trades of their option contracts
+    /// too: a consumer's one `Lapsed`, a read awaiting the store its refusal. An equity's book is the poll's meanwhile.
+    pub(crate) fn lapse_unlisted(&self, symbols: &BTreeSet<String>) {
+        if symbols.is_empty() {
+            return;
+        }
+        locked(&self.0.subs).retain(|symbol, _| !symbols.contains(symbol));
+        locked(&self.0.stats).retain(|symbol, _| !symbols.contains(symbol));
+        locked(&self.0.depth).retain(|_, d| d.source == "NTV" || !symbols.contains(&d.spelled));
+        locked(&self.0.needs).retain(|(symbol, _), _| !symbols.contains(symbol));
+        self.0.loaded.notify_waiters();
+        let chains: Vec<ChainTarget> = (symbols.iter())
+            .map(|underlying| ChainTarget {
+                underlying: underlying.clone(),
+                expiry: None,
+            })
+            .collect();
+        for ticked in (locked(&self.0.ticks).values_mut())
+            .filter(|t| chains.iter().any(|chain| chain.has(&t.spelled)))
+        {
+            ticked.trades = broadcast::channel(DEPTH).0;
+        }
     }
 
     /// The quote and trades holds of the futures `spelled` (`/MNQH27`) end, as a future's quote has no poll behind it.
@@ -1181,8 +1210,9 @@ impl WindowStream {
     }
 
     /// `item`'s carried bars at `interval` as [`WindowStream::history`] answers them, awaited until `by`, its need
-    /// then kept [`HISTORY_KEPT`] where a live 1m hold may follow, a future's or a pair's, else ended: an equity's is
-    /// its implied volatility read alone; `None` once `by` passes first or the window goes down.
+    /// then ended; where a live 1m hold may follow, a future's or a pair's (an equity's is its implied volatility read
+    /// alone), a 1m need is kept [`HISTORY_KEPT`], and another's chart is ([`ChartHolds::kept`]); `None` once `by`
+    /// passes first, its need is taken ([`WindowStream::lapse_unlisted`]) or the window goes down.
     pub(crate) async fn history_by(
         &self,
         item: &Subject,
@@ -1190,6 +1220,11 @@ impl WindowStream {
         (from, to): (Option<i64>, Option<i64>),
         by: Instant,
     ) -> Option<Vec<OHLCV>> {
+        let needed = || {
+            (spell(item).ok())
+                .is_some_and(|symbol| locked(&self.0.needs).contains_key(&(symbol, interval)))
+        };
+        let needs = needed();
         loop {
             let loaded = self.0.loaded.notified();
             tokio::pin!(loaded);
@@ -1197,15 +1232,19 @@ impl WindowStream {
             loaded.as_mut().enable();
             if let Some(bars) = self.history(item, interval, from, to) {
                 if let Ok(symbol) = spell(item) {
-                    if windowed(item) {
-                        self.need(&symbol, interval, Instant::now() + HISTORY_KEPT, usize::MAX);
+                    let kept = Instant::now() + HISTORY_KEPT;
+                    if windowed(item) && interval == LIVE {
+                        self.need(&symbol, interval, kept, usize::MAX);
                     } else {
                         locked(&self.0.needs).remove(&(symbol, interval));
+                    }
+                    if windowed(item) && interval != LIVE {
+                        *locked(&self.0.kept) = Some(kept);
                     }
                 }
                 return Some(bars);
             }
-            if self.ended(item).is_some() {
+            if (needs && !needed()) || self.ended(item).is_some() {
                 return None;
             }
             tokio::time::timeout_at(by, loaded).await.ok()?;

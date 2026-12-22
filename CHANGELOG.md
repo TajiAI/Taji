@@ -155,7 +155,11 @@ Versions 0.1 to 0.4 were private. What follows is every change since 0.4.0; in e
 - A live Robinhood Legend option chain opens any expiry you pick, near or far, and keeps the one already open; before, asking again closed it and another could restart the Legend window.
 - Changing a Robinhood Legend chart's interval no longer restarts the Legend window when the page is still drawing its charts.
 - The Robinhood Legend window no longer has Chrome pile up memory: the page's accessibility tree with every later change queued to it, copies of up to 200 MB of its responses, and the page before each reload.
-- Asking Robinhood Legend for a symbol whose name holds a word Taji never clicks, such as Best Buy (BBY), The Trade Desk (TTD) or the Russell 2000 future (/RTY), no longer restarts the Legend window.
+- Asking Robinhood Legend for a symbol whose name holds a word Taji never clicks, such as Best Buy (BBY), The Trade Desk (TTD) or the Russell 2000's futures (/RTY, /M2K), no longer restarts the Legend window, on a chart of its own or beside others.
+- A symbol Robinhood Legend does not list, /ZN for one, is refused alone, saying so. It restarted the Legend window, which paused every other pane on it.
+- A Robinhood Legend chart changed just after another chart's interval no longer restarts the Legend window: Taji took the other chart's bars for the changed chart's.
+- Reading history from Robinhood Legend takes fewer chart steps, so fewer reads run past their 30 s: a read already answered moves no chart, a symbol a chart streams stays there, and a chart that only still shows a symbol streaming from another is free for the next read.
+- On a slow connection the Robinhood Legend window is no longer taken for hidden, which kept it from switching symbols.
 - A crypto pair's 1-second bars from Robinhood load; each read was refused.
 - A live quote whose feed ended comes back by itself, its last figure staying up marked until then: it was never asked again, so a future's quote stayed Disconnected after the Robinhood Legend window restarted.
 - A Robinhood order that ends `failed` shows as finished, and one whose row states no fill count no longer reads as 0 filled, which could reverse fills already booked.
@@ -299,7 +303,7 @@ Versions 0.1 to 0.4 were private. What follows is every change since 0.4.0; in e
 - If you linked Robinhood Web before, it is gone: its sign-in leaves the vault at the next unlock, and Robinhood's data comes through the Robinhood card (its MCP), its Legend window the card's Robinhood Legend switch. Taji's removal of the sign-in does not end that session at Robinhood: Robinhood's own device list does.
 - With the Legend window on, opening more than about five futures or crypto charts at once that Legend has not charted before can leave some without live bars until reopened: Taji adds one about every 5 s and each waits 30 s. Legend remembers them, so the next open is usually immediate. A pair Legend does not chart (ETC, for one) is refused after the same wait.
 - Taji restarts the Robinhood Legend window if it ever reaches 4 GiB of memory; its live figures pause for about a minute and come back by themselves.
-- Taji also restarts the Robinhood Legend window when one of its charts misses the same switch three times in a row, seen once on a /ZN chart. A history read that needs several chart steps can run past its 30 s and is refused, saying so; ask again.
+- Taji also restarts the Robinhood Legend window when one of its charts misses the same switch three times in a row. A history read that needs several chart steps can run past its 30 s and is refused, saying so; ask again.
 - On a wide live option chain at Robinhood, the contracts Legend's own chain does not draw are polled 20 at a time: with about 350 contracts each refreshes about every 17 s.
 - With no brokerage linked, the simulator refuses option orders: Yahoo streams no option bars and dates no option quote. Chains, payoffs and setups still price, delayed 15 minutes.
 - If Robinhood refuses an option exercise, or an option, crypto or take-profit/stop-loss (OCO) order, with an error Taji does not recognise, Taji takes the refusal as final: it shows Robinhood's error and says to check your orders there before sending it again. A stock order is checked for you.

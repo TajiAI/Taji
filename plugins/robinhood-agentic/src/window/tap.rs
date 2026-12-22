@@ -1,6 +1,6 @@
 //! What the page's own traffic says, read off the client's events: the md socket's deep `Candle` series and
-//! their live rows, its `Quote`, `Trade` and `TradeETH` rows, its `Order` rows, every row the page subscribes ([`Subscribed`]), when a frame was last heard on it, the groups poll's spacing (whether the page is visible),
-//! the robinhood.com scripts the page loaded (Legend's build), and the newest body of each asset-insights or symbol-load
+//! their live rows, its `Quote`, `Trade` and `TradeETH` rows, its `Order` rows, every row the page subscribes ([`Subscribed`]), when a frame was last heard on it, how long the page waits between its groups polls (whether
+//! it is visible), the robinhood.com scripts the page loaded (Legend's build), and the newest body of each asset-insights or symbol-load
 //! read it keeps.
 //! No I/O and no clock: the caller passes the time.
 
@@ -19,8 +19,9 @@ const DEEP: i64 = 10_000_000_000;
 /// Groups-poll times kept.
 const POLLS: usize = 16;
 const POLL_SPAN_MS: u64 = 30_000;
-/// 5.03-5.17 s visible, 6.00 s hidden (R12).
-const VISIBLE_UNDER_MS: u64 = 5_600;
+/// The page polls 5.0 s after an answer while visible (5.2 s at most over 22 polls); hidden, its timer waits for the next
+/// whole second, 5.8 s after an answer that took 0.2 s and 5.3 s after one that took 0.7 s.
+const VISIBLE_UNDER_MS: u64 = 5_300;
 
 /// A kept body's age past which no reader takes it: twice the 5 minutes most ask, and a CME trading day for a roll
 /// or a session row.
@@ -54,8 +55,6 @@ pub(crate) enum Out {
     Ticks(Vec<Value>),
     /// One frame's `Order` rows.
     Book(Vec<Value>),
-    /// A deep `Candle` add: the bare symbol and its period.
-    Added { symbol: String, period: String },
     /// One frame's deep snapshot rows at a hub interval, each begin, bar and end marker, as the page sent them.
     Deep(Vec<Value>),
     /// Deep series at a hub interval the page no longer holds, by bare symbol.
@@ -85,6 +84,17 @@ pub(crate) struct Subscribed {
     pub(crate) last_row: HashMap<(Kind, String), u64>,
 }
 
+/// Where the page's groups poll stands.
+#[derive(Default)]
+enum Poll {
+    #[default]
+    Unseen,
+    /// The request in flight.
+    Asked(String),
+    /// When the last was answered.
+    Answered(u64),
+}
+
 #[derive(Default)]
 pub(crate) struct Tap {
     sockets: HashSet<String>,
@@ -96,7 +106,10 @@ pub(crate) struct Tap {
     /// attached to live `Order` rows that omit `source`.
     order_sources: HashMap<(String, u64, String), String>,
     last_row: HashMap<(Kind, String), u64>,
-    polls: VecDeque<u64>,
+    /// The groups poll in flight, or when the last was answered.
+    poll: Poll,
+    /// When each groups poll was asked, and how long after the last was answered.
+    polls: VecDeque<(u64, u64)>,
     /// When the last md rows or keepalive were received.
     heard: Option<u64>,
     /// `host/path` of each robinhood.com script requested.
@@ -144,10 +157,13 @@ impl Tap {
                         self.scripts.insert(format!("{host}{path}"));
                     }
                     Some(("api.robinhood.com", path)) if path.starts_with("/hippo/bw/groups") => {
-                        if self.polls.len() == POLLS {
-                            self.polls.pop_front();
+                        if let Poll::Answered(at) = self.poll {
+                            if self.polls.len() == POLLS {
+                                self.polls.pop_front();
+                            }
+                            self.polls.push_back((now_ms, now_ms.saturating_sub(at)));
                         }
-                        self.polls.push_back(now_ms);
+                        self.poll = Poll::Asked(rid.to_string());
                     }
                     _ => {}
                 }
@@ -164,6 +180,7 @@ impl Tap {
                 }
             }
             "Network.loadingFinished" => {
+                self.poll_ended(rid, now_ms);
                 if let Some((prefix, key, answer)) = self.finishing.remove(rid) {
                     return vec![Out::WantBody {
                         request_id: rid.to_string(),
@@ -175,6 +192,7 @@ impl Tap {
                 }
             }
             "Network.loadingFailed" => {
+                self.poll_ended(rid, now_ms);
                 self.finishing.remove(rid);
             }
             _ => {}
@@ -241,8 +259,19 @@ impl Tap {
     /// The bare symbols of the deep series held.
     pub(crate) fn carried(&self) -> BTreeSet<String> {
         (self.deep.keys())
-            .map(|(_, _, s)| keyed(s.split_once('{').map_or(s, |(bare, _)| bare)).to_string())
+            .map(|(_, _, s)| bare(s).to_string())
             .collect()
+    }
+
+    /// Whether a deep series of the bare `symbol` is held at `interval`, any where that is `None`; `None` while none
+    /// is held.
+    pub(crate) fn streams(&self, symbol: &str, interval: Option<Interval>) -> Option<bool> {
+        let mut held = (self.deep.keys())
+            .map(|(_, _, s)| s)
+            .filter(|s| bare(s) == symbol)
+            .peekable();
+        held.peek()?;
+        Some(interval.is_none() || held.any(|s| interval_of(s) == interval))
     }
 
     /// Forgets each deep series `gone` names; the bare symbols of those at a hub interval no channel holds now.
@@ -294,29 +323,28 @@ impl Tap {
         Some(format!("{hash:016x}"))
     }
 
-    /// Whether the page is visible by the groups poll's median gap over the last 30 s; `None` with fewer than
-    /// three gaps over 1 s.
+    fn poll_ended(&mut self, rid: &str, now_ms: u64) {
+        if matches!(&self.poll, Poll::Asked(asked) if asked == rid) {
+            self.poll = Poll::Answered(now_ms);
+        }
+    }
+
+    /// Whether the page is visible by its groups poll's median wait after an answer, over the last 30 s: the page's own
+    /// timer, whatever its answers take. `None` with fewer than three waits over 1 s.
     pub(crate) fn visible(&self, now_ms: u64) -> Option<bool> {
-        let recent: Vec<u64> = self
-            .polls
-            .iter()
-            .copied()
-            .filter(|t| now_ms.saturating_sub(*t) <= POLL_SPAN_MS)
+        let mut waits: Vec<u64> = (self.polls.iter())
+            .filter(|(at, wait)| now_ms.saturating_sub(*at) <= POLL_SPAN_MS && *wait > 1_000)
+            .map(|(_, wait)| *wait)
             .collect();
-        let mut gaps: Vec<u64> = recent
-            .windows(2)
-            .map(|w| w[1].saturating_sub(w[0]))
-            .filter(|gap| *gap > 1_000)
-            .collect();
-        if gaps.len() < 3 {
+        if waits.len() < 3 {
             return None;
         }
-        gaps.sort_unstable();
-        let n = gaps.len();
+        waits.sort_unstable();
+        let n = waits.len();
         let median = if n % 2 == 1 {
-            gaps[n / 2]
+            waits[n / 2]
         } else {
-            u64::midpoint(gaps[n / 2 - 1], gaps[n / 2])
+            u64::midpoint(waits[n / 2 - 1], waits[n / 2])
         };
         Some(median < VISIBLE_UNDER_MS)
     }
@@ -397,14 +425,6 @@ impl Tap {
                         (rid.to_string(), channel, symbol.to_string()),
                         Phase::Snapshot,
                     );
-                    out.push(Out::Added {
-                        symbol: keyed(symbol.split_once('{').map_or(symbol, |(bare, _)| bare))
-                            .into(),
-                        period: attributes(symbol)
-                            .find_map(|a| a.strip_prefix('='))
-                            .unwrap_or_default()
-                            .into(),
-                    });
                 }
             }
             _ => {}
@@ -517,6 +537,11 @@ pub(crate) fn keyed(bare: &str) -> &str {
         Some((root, _)) if root.starts_with('/') => root,
         _ => bare,
     }
+}
+
+/// A series' bare symbol (`/MES:XCME{=m}`: `/MES`) as the window keys it.
+fn bare(series: &str) -> &str {
+    keyed(series.split_once('{').map_or(series, |(bare, _)| bare))
 }
 
 /// Each entry of a subscription list of a kind the page receives, with its symbol.
@@ -827,13 +852,7 @@ mod tests {
     #[test]
     fn a_deep_snapshot_is_history_and_its_later_rows_are_live() {
         let mut tap = opened();
-        assert_eq!(
-            sent(&mut tap, add(AAPL_M, DEEP)),
-            vec![Out::Added {
-                symbol: "AAPL".into(),
-                period: "m".into()
-            }]
-        );
+        assert!(sent(&mut tap, add(AAPL_M, DEEP)).is_empty());
         let snapshot = received(
             &mut tap,
             vec![
@@ -876,24 +895,24 @@ mod tests {
     const BTC_M: &str = "BTC/USD:CXBITS{=m,a=m}";
     const MES_M: &str = "/MES:XCME{=m,tho=false,a=m,cfmc=category}";
 
+    /// A deep series is streamed under its window key, a future's its root, at its own interval alone.
     #[test]
-    fn a_crypto_and_a_future_deep_add_confirm_their_window_keys() {
+    fn a_deep_series_streams_its_window_key_at_its_interval() {
         let mut tap = opened();
-        assert_eq!(
-            sent(&mut tap, add(BTC_M, DEEP)),
-            vec![Out::Added {
-                symbol: "BTC/USD:CXBITS".into(),
-                period: "m".into()
-            }]
-        );
-        assert_eq!(
-            sent(&mut tap, add(MES_M, DEEP)),
-            vec![Out::Added {
-                symbol: "/MES".into(),
-                period: "m".into()
-            }],
-            "a future is keyed by its root, as the window spells it"
-        );
+        for symbol in [BTC_M, "BTC/USD:CXBITS{=h,a=m}", MES_M] {
+            sent(&mut tap, add(symbol, DEEP));
+        }
+        let (minute, hour) = (Some(Interval::OneMinute), Some(Interval::Hour));
+        for (symbol, interval, streams) in [
+            ("BTC/USD:CXBITS", minute, Some(true)),
+            ("BTC/USD:CXBITS", hour, Some(true)),
+            ("/MES", minute, Some(true)),
+            ("/MES", hour, Some(false)),
+            ("/MES", None, Some(true)),
+            ("/NQ", None, None),
+        ] {
+            assert_eq!(tap.streams(symbol, interval), streams, "{symbol}");
+        }
     }
 
     #[tokio::test]
@@ -929,13 +948,7 @@ mod tests {
     fn a_five_minute_deep_series_is_carried_and_a_two_minute_one_is_not() {
         let five = "AAPL{=5m,tho=false,a=m}";
         let mut tap = opened();
-        assert_eq!(
-            sent(&mut tap, add(five, DEEP)),
-            vec![Out::Added {
-                symbol: "AAPL".into(),
-                period: "5m".into()
-            }]
-        );
+        assert!(sent(&mut tap, add(five, DEEP)).is_empty());
         assert_eq!(
             deep(&received(&mut tap, vec![candle(five, 0, BEGIN | END)])),
             [0]
@@ -1117,27 +1130,43 @@ mod tests {
         )
     }
 
+    /// `n` polls, each asked `wait` ms after the last was answered, `answer` ms after it was asked, and when the last was
+    /// asked.
+    fn polled(n: u64, wait: u64, answer: u64) -> (Tap, u64) {
+        let (mut tap, mut now) = (Tap::default(), 0);
+        for i in 0..n {
+            now += if i == 0 { 0 } else { answer + wait };
+            let rid = format!("g{i}");
+            poll(&mut tap, "GET", "/hippo/bw/groups/?x=1", &rid, now);
+            let done = ev("Network.loadingFinished", json!({"requestId": rid}));
+            assert!(tap.event(&done, now + answer).is_empty());
+        }
+        (tap, now)
+    }
+
     #[test]
-    fn visibility_reads_the_groups_poll_spacing() {
-        let spaced = |gap: u64, n: u64| {
-            let mut tap = Tap::default();
-            for i in 0..n {
-                poll(&mut tap, "GET", "/hippo/bw/groups/?x=1", "g", i * gap);
-            }
-            (tap, (n - 1) * gap)
-        };
-        let (tap, now) = spaced(5_100, 5);
+    fn visibility_reads_the_groups_poll_wait() {
+        let (tap, now) = polled(5, 5_000, 100);
         assert_eq!(tap.visible(now), Some(true));
-        let (tap, now) = spaced(6_000, 5);
+        let (tap, now) = polled(5, 5_900, 100);
         assert_eq!(tap.visible(now), Some(false));
-        let (tap, now) = spaced(5_100, 3);
-        assert_eq!(tap.visible(now), None, "two gaps");
-        let (tap, now) = spaced(5_100, 5);
+        let (tap, now) = polled(3, 5_000, 100);
+        assert_eq!(tap.visible(now), None, "two waits");
+        let (tap, now) = polled(5, 5_000, 100);
         assert_eq!(tap.visible(now + 31_000), None, "older than 30 s");
 
-        let (mut tap, now) = spaced(6_000, 3);
+        let (mut tap, now) = polled(3, 5_000, 100);
         poll(&mut tap, "PATCH", "/hippo/bw/groups/", "p", now + 5_100);
         assert_eq!(tap.visible(now + 5_100), None, "a PATCH is no poll");
+    }
+
+    /// The page waits 5 s after each answer, so a slow one spaces its polls as a hidden page's timer would.
+    #[test]
+    fn a_visible_page_whose_polls_are_answered_slowly_is_visible() {
+        let (tap, now) = polled(5, 5_000, 1_200);
+        assert_eq!(tap.visible(now), Some(true));
+        let (tap, now) = polled(5, 5_300, 700);
+        assert_eq!(tap.visible(now), Some(false), "hidden");
     }
 
     #[test]
