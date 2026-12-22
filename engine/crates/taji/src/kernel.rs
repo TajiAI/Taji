@@ -4574,6 +4574,9 @@ impl App {
                     .collect();
                 for &pane in &dropped {
                     self.agent_props.remove(&(desk_id, pane));
+                    if let Some(desk) = self.desks.active_mut() {
+                        desk.pane_views.remove(&pane);
+                    }
                 }
                 if !dropped.is_empty()
                     && let Some(settings) = self.settings
@@ -5093,6 +5096,13 @@ impl App {
             }
             self.stamp_session(desk_id, pane_id);
             self.bind_default_indicator(desk_id, pane_id);
+            // `subscribe_born` reads no pin.
+            if (self.desks.active())
+                .and_then(|desk| desk.pane_views.get(&pane_id))
+                .is_some_and(|view| view.provider.is_some())
+            {
+                self.resubscribe(Some(pane_id));
+            }
             return Ok(());
         }
         let Some(desk) = self.desks.active_mut() else {
@@ -5117,7 +5127,13 @@ impl App {
                     .chain(grid.popup())
                     .find(|&id| grid.chart_pane(id).is_some());
             }
-            desk.pane_views.remove(&pane_id);
+            if let Some(view) = desk.pane_views.get_mut(&pane_id) {
+                *view = taji_pane_layout::PaneView {
+                    provider: view.provider,
+                    ..taji_pane_layout::PaneView::default()
+                };
+            }
+            trim_view(desk, pane_id);
         }
         Ok(())
     }
@@ -6877,13 +6893,19 @@ impl App {
         self.plugins.draft(id).map(|_| id.to_string())
     }
 
-    /// `ended`, answers gone from their Desk however they went: what the agent
-    /// knew of each is dropped, and a draft none of the answers left shows is
-    /// dismissed.
+    /// `ended`, answers gone from their Desk however they went: the view and
+    /// what the agent knew of each are dropped, and a draft none of the answers
+    /// left shows is dismissed.
     fn answers_ended(&mut self, ended: impl IntoIterator<Item = taji_pane_layout::Answer>) {
         for answer in ended {
             self.agent_props
                 .retain(|(_, pane), _| *pane != answer.pane_id);
+            let held = (self.desks.all().iter())
+                .find(|desk| desk.pane_views.contains_key(&answer.pane_id))
+                .map(|desk| desk.id);
+            if let Some(desk) = held.and_then(|id| self.desks.get_mut(id)) {
+                desk.pane_views.remove(&answer.pane_id);
+            }
             self.ended_drafts.extend(self.drafted(&answer.kind));
         }
         self.dismiss_ended();
@@ -6921,7 +6943,13 @@ impl App {
         for desk in desks {
             let ended = self.desks.get_mut(desk).is_some_and(|row| {
                 let held = row.answers.len();
-                row.answers.retain(|answer| !shows(&answer.kind));
+                row.answers.retain(|answer| {
+                    let ends = shows(&answer.kind);
+                    if ends {
+                        row.pane_views.remove(&answer.pane_id);
+                    }
+                    !ends
+                });
                 row.answers.len() < held
             });
             if ended {
@@ -7919,11 +7947,21 @@ impl App {
                 Ok(mut desk) => {
                     desk.notes = notes;
                     // A draft ends with the kernel that seated it, and its answer with it.
-                    desk.answers.retain(|answer| match &answer.kind {
-                        taji_pane_layout::PaneKindRecord::Plugin(word) => {
-                            !crate::written::provisional::lost(&self.plugins, &self.installed, word)
+                    desk.answers.retain(|answer| {
+                        let lost = match &answer.kind {
+                            taji_pane_layout::PaneKindRecord::Plugin(word) => {
+                                crate::written::provisional::lost(
+                                    &self.plugins,
+                                    &self.installed,
+                                    word,
+                                )
+                            }
+                            _ => false,
+                        };
+                        if lost {
+                            desk.pane_views.remove(&answer.pane_id);
                         }
-                        _ => true,
+                        !lost
                     });
                     for answer in &mut desk.answers {
                         answer.props = crate::stock_panes::stored(
@@ -9002,20 +9040,18 @@ impl App {
                 self.changed(&format!("desk/{desk}/layout"));
                 Ok(Changed::at(format!("desk/{desk}/layout")).into())
             }
-            // A chart's group is its view's; another kind holds a view only while in one.
+            // A chart's group is its view's; another kind holds a view only while it picks something.
             AppVerb::SetLink { desk, pane, link } => {
                 let row = self.desks.get_mut(desk).ok_or_else(|| no_desk(desk))?;
                 let kind = (row.layout.as_grid())
                     .and_then(|g| g.pane_kind(pane))
                     .ok_or_else(|| Reply::refusal(Code::Pane, format!("no pane {pane}")))?;
-                if kind == taji_pane_layout::PaneKindRecord::Chart || link.is_some() {
-                    row.pane_views.entry(pane).or_default().link = link;
-                } else {
-                    row.pane_views.remove(&pane);
-                }
+                row.pane_views.entry(pane).or_default().link = link;
                 if kind == taji_pane_layout::PaneKindRecord::Chart {
                     let view = self.wire_view(desk, pane);
                     self.changed(&view);
+                } else {
+                    trim_view(row, pane);
                 }
                 self.changed(&format!("desk/{desk}/layout"));
                 Ok(Changed::at(format!("desk/{desk}/layout")).into())
@@ -9147,28 +9183,39 @@ impl App {
                 let pane = pane
                     .or(row.primary_chart_pane_id)
                     .ok_or_else(|| Reply::refusal(Code::Pane, "no chart pane"))?;
-                let class = (row.layout.as_grid())
+                if holds(row, pane).is_none() {
+                    return Err(Reply::refusal(Code::Pane, format!("no pane {pane}")));
+                }
+                // The class its bars are of, on a chart alone.
+                let chart = (row.layout.as_grid())
                     .and_then(|g| g.chart_pane(pane))
-                    .ok_or_else(|| Reply::refusal(Code::Pane, format!("no pane {pane}")))?
-                    .binding()
-                    .symbol
-                    .class();
+                    .map(|chart| chart.binding().symbol.class());
                 if let Some(p) = provider
                     && let Some(why) = crate::wire::data::pin(self.trading.plane().as_ref(), p)
                         .map_err(crate::wire::data::read_refusal)?
                 {
-                    return Err(crate::wire::data::read_refusal(
-                        taji_trading::hub::source::not_running(
-                            taji_brokerage::DataProduct::Bars,
-                            class,
-                            p,
-                            &why,
-                        ),
-                    ));
+                    return Err(match chart {
+                        Some(class) => {
+                            crate::wire::data::read_refusal(taji_trading::hub::source::not_running(
+                                taji_brokerage::DataProduct::Bars,
+                                class,
+                                p,
+                                &why,
+                            ))
+                        }
+                        None => Reply::refusal(Code::NotServed, why),
+                    });
                 }
+                let layout = format!("desk/{desk}/layout");
                 let row = self.desks.get_mut(desk).ok_or_else(|| no_desk(desk))?;
                 let view = row.pane_views.entry(pane).or_default();
-                if std::mem::replace(&mut view.provider, provider) != provider {
+                let moved = std::mem::replace(&mut view.provider, provider) != provider;
+                if chart.is_none() {
+                    trim_view(row, pane);
+                    let seq = self.changed(&layout);
+                    return Ok(Changed::at(layout).sequenced(seq).into());
+                }
+                if moved {
                     // The new pin judges a continuous afresh: what it trades
                     // as and whether it charts the contract were the old's.
                     self.trades_as.remove(&pane);
@@ -9176,6 +9223,9 @@ impl App {
                 }
                 let node = self.wire_view(desk, pane);
                 let seq = self.changed(&node);
+                if moved {
+                    self.changed(&layout);
+                }
                 Ok(Changed::at(node).sequenced(seq).into())
             }
             AppVerb::NewDesk {
@@ -10287,10 +10337,15 @@ impl App {
     }
 
     /// Put `desk`'s active layout away and tear its panes down: their
-    /// subscriptions drop with them.
+    /// subscriptions drop with them. Its answers' views stay with the Desk.
     fn shelve_layout(&mut self, desk: DeskId) {
         if let Some(row) = self.desks.get_mut(desk) {
+            let views = answers_views(row);
+            for pane in views.keys() {
+                row.pane_views.remove(pane);
+            }
             drop(row.shelve());
+            row.pane_views = views;
         }
     }
 
@@ -10320,9 +10375,11 @@ impl App {
         let Some(row) = self.desks.get_mut(desk) else {
             return Ok(());
         };
+        let views = answers_views(row);
         if let Some(restored) = row.unshelve(id, panes, &mut rebind) {
             restored?;
         }
+        row.pane_views.extend(views);
         self.start_restored(desk, &intents);
         Ok(())
     }
@@ -11481,6 +11538,25 @@ fn subscribe_born(
         key = key.session(session);
     }
     pipeline.subscribe_from(key, None, data::Paint::default())
+}
+
+/// `pane`'s view dropped from `row` where it picks nothing.
+fn trim_view(row: &mut taji_pane_layout::Desk, pane: PaneId) {
+    if row.pane_views.get(&pane) == Some(&taji_pane_layout::PaneView::default()) {
+        row.pane_views.remove(&pane);
+    }
+}
+
+/// The views of `row`'s answers, which are in no layout.
+fn answers_views(
+    row: &taji_pane_layout::Desk,
+) -> std::collections::BTreeMap<PaneId, taji_pane_layout::PaneView> {
+    (row.answers.iter())
+        .filter_map(|answer| {
+            let view = row.pane_views.get(&answer.pane_id)?;
+            Some((answer.pane_id, view.clone()))
+        })
+        .collect()
 }
 
 /// `view` with `session` picked (absent keeps it); whether the pane's
@@ -19294,11 +19370,16 @@ schema = { type = "object" }
 
     /// `set_provider` naming a refused plugin's source answers as a bars read
     /// pinned to it, 501 `not_served` in the refusal's words, nothing kept; an
-    /// unlinked first-party provider is still 422 `not_linked`.
+    /// unlinked first-party provider is still 422 `not_linked`. On a pane that
+    /// is no chart the same refusal names no product.
     #[test]
     fn set_provider_to_a_refused_plugins_source_answers_as_a_read_pinned_to_it() {
-        let (desks, pane) = crate::tree::tests::stack_with_pane("index:SPX");
+        let (mut desks, pane) = crate::tree::tests::stack_with_pane("index:SPX");
         let id = desks.active_id().expect("a Desk");
+        let kind = taji_pane_layout::PaneKindRecord::Watchlist;
+        let (answer_id, _) = desks
+            .answer_add(id, kind, Value::Null, None, None, now_utc_secs())
+            .expect("an answer");
         let mut rig = app_fixture::app(desks);
         let shut = "no sandbox: the canary gave no answer in 60 s";
         let (registry, _) = crate::plugin::tests::refused_feed(shut, rig.state.path());
@@ -19325,6 +19406,7 @@ schema = { type = "object" }
             let view: Value = serde_json::from_slice(&view.body).expect("a JSON view");
             ((reply.status, answer), view["pin"].clone())
         };
+        let unnamed = json!({ "error": "not_served", "reason": read.1["reason"] });
         assert_eq!(posted("refused-feed"), (read, Value::Null));
         let ((status, answer), pin) = posted("synthetic");
         assert_eq!(
@@ -19332,6 +19414,236 @@ schema = { type = "object" }
             (422, &json!("not_linked"), Value::Null),
             "{answer}"
         );
+        let body = json!({ "pane_id": answer_id, "provider": "refused-feed" });
+        let said = verb(&mut rig, id, "chart/set_provider", &body);
+        assert_eq!(said, (501, unnamed));
+        assert_eq!(pins(&mut rig, id), each(&[], "refused-feed"));
+    }
+
+    /// A Desk of two charts, a watchlist and an answer, and their ids: the
+    /// first chart's, the watchlist's and the answer's.
+    fn with_an_answer() -> (Desks, DeskId, [u32; 3]) {
+        let (mut desks, chart, _, watch) = two_charts_and_a_watchlist();
+        let id = desks.active_id().expect("a Desk");
+        let kind = taji_pane_layout::PaneKindRecord::Watchlist;
+        let (answer, _) = desks
+            .answer_add(id, kind, Value::Null, None, None, now_utc_secs())
+            .expect("an answer");
+        (desks, id, [chart, watch, answer])
+    }
+
+    /// Every pane and answer `desk/<id>/layout` serves a `provider` on, with it.
+    fn pins(rig: &mut app_fixture::Rig, desk: DeskId) -> std::collections::BTreeMap<u32, Value> {
+        let (status, layout) = got(rig, &format!("/read/desk/{desk}/layout"));
+        assert_eq!(status, 200, "{layout}");
+        let mut pins = std::collections::BTreeMap::new();
+        for (rows, id) in [("panes", "paneId"), ("answers", "pane_id")] {
+            for row in layout[rows].as_array().expect("its rows") {
+                if let Some(pin) = row.get("provider") {
+                    let id = row[id].as_u64().expect("an id");
+                    pins.insert(u32::try_from(id).expect("a pane id"), pin.clone());
+                }
+            }
+        }
+        pins
+    }
+
+    /// `POST /verb/desk/<desk>/<verb>`: the status and the body.
+    fn verb(rig: &mut app_fixture::Rig, desk: DeskId, verb: &str, body: &Value) -> (u16, Value) {
+        let path = format!("/verb/desk/{desk}/{verb}");
+        let reply = rig.app.answer_wire(&ask("POST", &path, body));
+        let answer = serde_json::from_slice(&reply.body).expect("a JSON body");
+        (reply.status, answer)
+    }
+
+    /// `provider` on each of `panes`, as [`pins`] reads it.
+    fn each(panes: &[u32], provider: &str) -> std::collections::BTreeMap<u32, Value> {
+        (panes.iter())
+            .map(|pane| (*pane, json!(provider)))
+            .collect()
+    }
+
+    /// `rig`'s Desks written under the root returned and restored by another
+    /// kernel.
+    fn relaunched(
+        mut rig: app_fixture::Rig,
+        desk: DeskId,
+    ) -> (app_fixture::Rig, tempfile::TempDir) {
+        let root = tempfile::tempdir().expect("a desks root");
+        rig.app.desks_root = Some(root.path().to_path_buf());
+        let due = rig.app.last_persist + crate::persist_capture::PERSIST_INTERVAL;
+        assert!(rig.app.persist_step(due));
+        let mut next = app_fixture::app(Desks::empty());
+        let kept = crate::desks_dir::load(root.path());
+        next.app.restore_desks(kept, Some(desk), 800.0, 600.0);
+        (next, root)
+    }
+
+    /// `set_provider` takes a pane of any kind and an answer, by the path or by
+    /// `pane_id`: the layout is the one node changed, it serves the pin, no
+    /// bars load, and a relaunch keeps it. A provider not linked is 422, a pane
+    /// the Desk lacks 404, nothing kept of either; `null` leaves no view held.
+    #[test]
+    fn set_provider_pins_a_pane_of_any_kind_over_a_relaunch() {
+        let (desks, id, [chart, watch, answer]) = with_an_answer();
+        let mut rig = app_fixture::app(desks);
+        let layout = format!("desk/{id}/layout");
+        let mut heard = rig.app.changes.subscribe();
+        let by_path = format!("chart/{watch}/set_provider");
+        for (path, body) in [
+            (by_path.as_str(), json!({ "provider": "edgar" })),
+            (
+                "chart/set_provider",
+                json!({ "pane_id": answer, "provider": "edgar" }),
+            ),
+        ] {
+            while heard.try_recv().is_ok() {}
+            while rig.commands.try_recv().is_ok() {}
+            let (status, said) = verb(&mut rig, id, path, &body);
+            assert_eq!((status, &said["node"]), (200, &json!(layout)), "{said}");
+            let framed: Vec<String> = std::iter::from_fn(|| heard.try_recv().ok())
+                .filter_map(|crate::wire::ws::Stamped(_, event)| match event {
+                    taji_trading::ModelEvent::Changed { path } => Some(path),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(framed, std::slice::from_ref(&layout), "{path}");
+            assert!(rig.commands.try_recv().is_err(), "{path} loads nothing");
+        }
+        let (status, said) = verb(
+            &mut rig,
+            id,
+            "chart/set_provider",
+            &json!({ "provider": "edgar" }),
+        );
+        assert_eq!(status, 200, "{said}");
+        assert_eq!(
+            said["node"],
+            rig.app.wire_view(id, chart),
+            "no pane named is the Desk's chart"
+        );
+
+        let (status, said) = verb(&mut rig, id, &by_path, &json!({ "provider": "synthetic" }));
+        assert_eq!(
+            (status, &said["error"]),
+            (422, &json!("not_linked")),
+            "{said}"
+        );
+        let (status, said) = verb(
+            &mut rig,
+            id,
+            "chart/999/set_provider",
+            &json!({ "provider": "edgar" }),
+        );
+        assert_eq!((status, &said["error"]), (404, &json!("pane")), "{said}");
+
+        let pinned = each(&[chart, watch, answer], "edgar");
+        assert_eq!(pins(&mut rig, id), pinned);
+        let (mut rig, _root) = relaunched(rig, id);
+        assert_eq!(pins(&mut rig, id), pinned);
+
+        for pane in [watch, answer] {
+            let body = json!({ "pane_id": pane, "provider": null });
+            assert_eq!(verb(&mut rig, id, "chart/set_provider", &body).0, 200);
+        }
+        let held = &rig.app.desks.active().expect("the Desk").pane_views;
+        assert!(
+            !held.contains_key(&watch) && !held.contains_key(&answer),
+            "{held:?}"
+        );
+        assert_eq!(pins(&mut rig, id), each(&[chart], "edgar"));
+    }
+
+    /// An unlinked provider named on a pane that is no chart keeps nothing.
+    #[test]
+    fn set_provider_keeps_nothing_of_a_refusal_on_a_pane_that_is_no_chart() {
+        let (desks, id, [_, watch, answer]) = with_an_answer();
+        let mut rig = app_fixture::app(desks);
+        for pane in [watch, answer] {
+            let body = json!({ "pane_id": pane, "provider": "synthetic" });
+            let (status, said) = verb(&mut rig, id, "chart/set_provider", &body);
+            assert_eq!(
+                (status, &said["error"]),
+                (422, &json!("not_linked")),
+                "{said}"
+            );
+            let held = &rig.app.desks.active().expect("the Desk").pane_views;
+            assert!(!held.contains_key(&pane), "{held:?}");
+        }
+        assert_eq!(pins(&mut rig, id), each(&[], "synthetic"));
+    }
+
+    /// A pin on a provider not linked here, as an unlink leaves one, is served
+    /// and outlives a refused verb, a link group left, another layout picked, a
+    /// change of kind and a relaunch.
+    #[test]
+    fn a_pin_outlives_its_providers_link() {
+        let (mut desks, id, [_, watch, answer]) = with_an_answer();
+        let gone = taji_brokerage::ProviderId::register("synthetic").expect("a provider id");
+        for pane in [watch, answer] {
+            let desk = desks.active_mut().expect("a Desk");
+            desk.pane_views.entry(pane).or_default().provider = Some(gone);
+        }
+        let mut rig = app_fixture::app(desks);
+        let both = each(&[watch, answer], "synthetic");
+        assert_eq!(pins(&mut rig, id), both);
+
+        let body = json!({ "pane_id": watch, "provider": "synthetic" });
+        let (status, said) = verb(&mut rig, id, "chart/set_provider", &body);
+        assert_eq!(status, 422, "it is not linked here: {said}");
+        for link in [json!("leaf"), Value::Null] {
+            let body = json!({ "pane_id": watch, "link": link });
+            assert_eq!(verb(&mut rig, id, "layout/set_link", &body).0, 200);
+            assert_eq!(pins(&mut rig, id), both, "link {link}");
+        }
+
+        let first = (rig.app.desks.active())
+            .and_then(taji_pane_layout::Desk::active_layout)
+            .expect("its layout");
+        let (status, said) = verb(&mut rig, id, "layouts/add", &json!({}));
+        assert_eq!(status, 200, "{said}");
+        assert_eq!(
+            pins(&mut rig, id),
+            each(&[answer], "synthetic"),
+            "an answer is in no layout"
+        );
+        let (status, said) = verb(&mut rig, id, "layouts/pick", &json!({ "id": first }));
+        assert_eq!(status, 200, "{said}");
+        assert_eq!(pins(&mut rig, id), both, "back on the first layout");
+
+        while rig.commands.try_recv().is_ok() {}
+        for kind in ["chart", "watchlist"] {
+            let body = json!({ "pane_id": watch, "kind": kind });
+            let (status, said) = verb(&mut rig, id, "layout/set_kind", &body);
+            assert_eq!(status, 200, "{said}");
+            assert_eq!(pins(&mut rig, id), both, "as a {kind}");
+        }
+        let mut asked = None;
+        while let Ok(command) = rig.commands.try_recv() {
+            if let data::DataCommand::Subscribe { key, .. } = command {
+                asked = Some(key.provider);
+            }
+        }
+        assert_eq!(asked, Some(Some(gone)), "the new chart loads on it");
+
+        let (mut rig, _root) = relaunched(rig, id);
+        assert_eq!(pins(&mut rig, id), both);
+    }
+
+    /// A pin ends with its pane or its answer: no view of either is left.
+    #[test]
+    fn a_pin_ends_with_its_pane() {
+        let (desks, id, [_, watch, answer]) = with_an_answer();
+        let mut rig = app_fixture::app(desks);
+        for pane in [watch, answer] {
+            let body = json!({ "pane_id": pane, "provider": "edgar" });
+            assert_eq!(verb(&mut rig, id, "chart/set_provider", &body).0, 200);
+            let body = json!({ "pane_id": pane });
+            let (status, said) = verb(&mut rig, id, "layout/close_pane", &body);
+            assert_eq!(status, 200, "{said}");
+            let held = &rig.app.desks.active().expect("the Desk").pane_views;
+            assert!(!held.contains_key(&pane), "{held:?}");
+        }
     }
 
     static REOPENS: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
