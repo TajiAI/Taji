@@ -1181,7 +1181,8 @@ fn keeps(
         if *full.lock().unwrap() && request.path.ends_with("/layout/keepable") {
             return Reply::refusal(Code::NoRoom, "no room for the pane");
         }
-        Reply::json(200, &json!({}))
+        let node = format!("desk/{DRAFT_DESK}/layout");
+        Reply::json(200, &json!({ "node": node, "released": [] }))
     }
 }
 
@@ -12638,6 +12639,9 @@ impl TestApp {
             AppVerb::Strategies => Ok(super::to_wire(super::strategies::Listed {
                 rows: Vec::new(),
             })),
+            AppVerb::Requests | AppVerb::TakeBack { .. } => {
+                Err(Reply::refusal(Code::NotFound, "no agent asked anything"))
+            }
         }
     }
 }

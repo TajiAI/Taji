@@ -3,18 +3,10 @@
 import { useState } from "react";
 import { invalidate, useNode, verb } from "@taji/plugin";
 import { useSaid } from "@taji/kit/ui/Said";
+import type { components } from "@taji/wire";
 import { said } from "./transcript";
 
-/** A `/read/agent/requests` row: `undo` and `redo` how many things each button moves. */
-export type Request = {
-  id: string;
-  session: string;
-  undo: number;
-  redo: number;
-  /** `ours` Undo takes back, `back` is as it was before the request, `stays` is left for its `why`, at its value `now`. */
-  changed: { text: string; state: "ours" | "back" | "stays"; why?: "changed" | "drawn" | "alert" | "layout"; now?: string; desk: string; pane?: number }[];
-  stays: { text: string }[];
-};
+export type Request = components["schemas"]["AgentRequest"];
 /** Request `id`'s row, live; undefined where the kernel holds none. */
 export const useRequest = (id: string) => useNode<{ rows: Request[] }, Request | undefined>("agent/requests", (node) => node.rows.find((row) => row.id === id)).data;
 

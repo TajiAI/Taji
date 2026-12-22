@@ -57,7 +57,7 @@ function Held({ row, deskId }: { row: Request; deskId: string | null }) {
     );
     return (
       <li key={n}>
-        {pane !== undefined && desk === deskId && one.state !== "back" ? (
+        {pane !== null && desk === deskId && one.state !== "back" ? (
           <button type="button" className="cp-changed-row" data-eid="agent.changed.show" onClick={() => void show(desk, pane)}>
             {words}
             <span className="cp-changed-show">Show</span>

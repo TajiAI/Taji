@@ -16316,17 +16316,23 @@ mod lane_tests {
     #[cfg(unix)]
     #[test]
     fn a_switch_answers_while_the_disk_is_stuck() {
-        use std::os::unix::ffi::OsStrExt;
+        use std::io::Write as _;
+        use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
         let (mut rig, _root, _due) = persisting();
-        // Opening a pipe to write waits for a reader: a disk that takes nothing.
+        // A write to a full pipe waits for its reader: a disk that takes nothing.
         let stuck = rig.state.path().join("settings.json.tmp");
         let name = std::ffi::CString::new(stuck.as_os_str().as_bytes()).expect("a path");
         // SAFETY: `name` is a NUL-terminated string that outlives the call.
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let mut pipe = (std::fs::OpenOptions::new().read(true).write(true))
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&stuck)
+            .expect("the pipe opens");
+        while pipe.write(&[0; 512]).is_ok() {}
+        while pipe.write(&[0]).is_ok() {}
         let (let_go, held) = mpsc::channel::<()>();
         let disk = std::thread::spawn(move || {
             let answered = held.recv_timeout(app_fixture::HANG).is_ok();
-            let pipe = std::fs::File::open(&stuck).expect("the pipe opens");
             std::fs::remove_file(&stuck).expect("the pipe goes");
             drop(pipe);
             answered

@@ -2000,7 +2000,7 @@ function actedScene(): { tree: Tree; frames: NonNullable<Scene["frames"]> } {
 function requestScene(): { tree: Tree; frames: NonNullable<Scene["frames"]> } {
   const claude = { session: "s1", agent: "claude", name: "Claude Code" };
   const scene = eventsFrame(["add annotation", "add annotation", "add alert"].map((title, n) => ({ ...actedRow(n + 2, title, claude, null), request: "r1" })));
-  const changed = ["Level at 151.00", "Level at 138.50"].map((text) => ({ text, state: "ours" as const, desk: DESK, pane: 1 }));
+  const changed = ["Level at 151.00", "Level at 138.50"].map((text) => ({ text, state: "ours" as const, why: null, now: null, desk: DESK, pane: 1 }));
   const row: Request = { id: "r1", session: "s1", undo: 2, redo: 0, changed, stays: [{ text: "Alert at 142.30" }] };
   scene.tree["agent/requests"] = { rows: [row] };
   return scene;
@@ -11631,7 +11631,7 @@ const CHANGED: Request = {
   session: AGENT_SESSION,
   undo: 5,
   redo: 0,
-  changed: ["View: Gap days", "Level at 151.00", "Level at 138.50", "Level at 132.20", "Chart to 5m"].map((text) => ({ text, state: "ours", desk: DESK, pane: 1 })),
+  changed: ["View: Gap days", "Level at 151.00", "Level at 138.50", "Level at 132.20", "Chart to 5m"].map((text) => ({ text, state: "ours", why: null, now: null, desk: DESK, pane: 1 })),
   stays: [{ text: "Alert at 142.30" }],
 };
 /** The trader dragged the 151.00 level since. */

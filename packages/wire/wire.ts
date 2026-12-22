@@ -56,6 +56,7 @@ export interface paths {
     "/read/agent/adapters": { get: { responses: { 200: { content: { "application/json": components["schemas"]["AgentOffers"] } } } } };
     "/read/agent/chats/{desk}": { get: { responses: { 200: { content: { "application/json": components["schemas"]["ChatSessions"] } } } } };
     "/read/agent/clients/{desk}": { get: { responses: { 200: { content: { "application/json": components["schemas"]["ClientSessions"] } } } } };
+    "/read/agent/requests": { get: { responses: { 200: { content: { "application/json": components["schemas"]["AgentRequests"] } } } } };
     "/read/agent/search": { get: { responses: { 200: { content: { "application/json": components["schemas"]["ChatMatches"] } } } } };
     "/read/agent/wakes": { get: { responses: { 200: { content: { "application/json": components["schemas"]["WakeLog"] } } } } };
     "/read/approvals": { get: { responses: { 200: { content: { "application/json": components["schemas"]["ApprovalList"] } } } } };
@@ -193,6 +194,7 @@ export interface paths {
     "/verb/agent/sign_in": {};
     "/verb/agent/start": {};
     "/verb/agent/stop": {};
+    "/verb/agent/undo": {};
     "/verb/agent/unqueue": {};
     "/verb/agent/wakes/read": {};
     "/verb/approvals/{id}/approve": {};
@@ -615,6 +617,26 @@ export interface components {
             first_at: (string | null);
             /** One row per platform `taji register list` finds, read at boot, after each verb and on `detect` and held between: a read never spawns. `null` where this kernel has no `taji-register` program. */
             platforms: (components["schemas"]["Platform"][] | null);
+        };
+        /** What one request changed and what of it stands. */
+        AgentRequest: {
+            /** The changes Undo can take back, in the order first made. */
+            changed: components["schemas"]["RequestPart"][];
+            /** The request's id, a UUID, as its `prompt` frame carries it. */
+            id: string;
+            /** How many of `changed` a Redo puts back now. */
+            redo: number;
+            /** The chat that asked. */
+            session: string;
+            /** The changes it cannot, in the order made. */
+            stays: components["schemas"]["RequestStay"][];
+            /** How many of `changed` an Undo takes back now. */
+            undo: number;
+        };
+        /** What each request to a chat's agent changed (`GET /read/agent/requests`). */
+        AgentRequests: {
+            /** Oldest first. */
+            rows: components["schemas"]["AgentRequest"][];
         };
         /** The bridge, its platforms and the chats open on the running agent. */
         AgentSetup: {
@@ -12031,6 +12053,35 @@ export interface components {
             /** Whose leg, absent 0; without `leg` 400 `tranche names a leg's; add leg`. A plan leg's order ignores it. */
             tranche: (number | null);
         };
+        /** One change of a request that Undo can take back. */
+        RequestPart: {
+            /** The desk it is on. */
+            desk: string;
+            /**
+             * A level's price, or a chart's symbol and interval, now; `null` unless
+             * it stays and that is what changed.
+             */
+            now: (string | null);
+            /** The pane it is on, or shows on; `null` while none shows it. */
+            pane: (number | null);
+            state: components["schemas"]["RequestPartState"];
+            /**
+             * The change in words, `Drew a level at 142.30`; the thing alone while it
+             * stays, `Level at 142.30`.
+             */
+            text: string;
+            /** Why it stays; `null` unless `state` is `stays`. */
+            why: (components["schemas"]["RequestPartWhy"] | null);
+        };
+        /** Where a change stands now. */
+        RequestPartState: ("ours" | "back" | "stays");
+        /** Why a change stays. */
+        RequestPartWhy: ("changed" | "drawn" | "alert" | "layout");
+        /** One change of a request that Undo leaves alone. */
+        RequestStay: {
+            /** The change in words: `Alert at 142.30`. */
+            text: string;
+        };
         /**
          * Will the venue hold a standalone resting protective, and under what
          * conditions. The scope is a variant PAYLOAD rather than a field beside the
@@ -14111,6 +14162,13 @@ export interface components {
         Taking: {
             /** The flow's id, as `GET /read/flows` serves it. */
             flow: string;
+        };
+        /** One request's changes to take back, or to put again. */
+        TakingBack: {
+            /** `true` puts back what an undo of it took; absent `false`. */
+            redo: boolean;
+            /** The request's id, as `GET /read/agent/requests` and its `prompt` frame carry it. */
+            request: string;
         };
         /** Counts over a run of periods, tested where they reach the floor. */
         Tally: {

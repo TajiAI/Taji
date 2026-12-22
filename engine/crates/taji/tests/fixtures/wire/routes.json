@@ -17945,6 +17945,20 @@
       "summary": "200 `ChatMatches`"
     },
     {
+      "doc": "200 `AgentRequests` — what each request to a chat's agent changed, one row a request that changed something, oldest first: the last 20, in memory (none after a relaunch). Its acts are the `POST`s its chat's bridge sent while it was the chat's last, a call landing after its turn ended included; an outside MCP client's name no request. `changed` holds what `POST /verb/agent/undo` can take back (drawings, indicators, a pane's or an answer's props, a chart's symbol and interval, a pane added), each compared with the desk as it stands when asked; `stays` names the rest (an alert, a watchlist row, a layout move, an order, one waiting for approval \"Asked for\"). Answers every token. Framed `changed agent/requests` whenever a row would differ, by whoever's hand",
+      "effect": "read",
+      "method": "GET",
+      "refusals": [],
+      "route": "/read/agent/requests",
+      "scopes": [
+        "local",
+        "agent",
+        "page",
+        "sheet"
+      ],
+      "summary": "200 `AgentRequests`"
+    },
+    {
       "doc": "200 `WakeLog` — the turns Taji started of the user's agent on an event they opted in to (a fire of a watch with `notify.agent`; a fault of a plugin, or a Kernel hold of a strategy, `taji.agent.wakes` names), and those it did not start, newest first, the newest 100 kept in `<state dir>/agent-wakes.json`. Each is a new chat of its desk, never the desk's current one; one per subject while it runs or within 300 s of its last, 3 a day per fault or strategy, 6 an hour in all; more fold into the subject's newest row (`folded`), or are a `skipped` row with `why`. Answers every token. Framed `changed agent/wakes` at each change",
       "effect": "read",
       "method": "GET",
@@ -18224,6 +18238,55 @@
         "page"
       ],
       "summary": "`QueuedMessage`"
+    },
+    {
+      "doc": "`TakingBack` — a request's changes that still stand as it left them put back, newest first, each by the edit a hand makes, so `chart/undo` afterwards steps through them; with `redo`, those an undo took back put again: a pane under its own id, in its old place while the layout is as the undo left it, else where `add_pane` puts one. A linked chart moves its group, as by hand; a draft's view closed is dismissed, with no redo. A change that moved since is left as it is, and one only the active Desk can make (a pane opened or closed, a chart's symbol or interval) waits for its Desk. 200 `Request`, the row as it now stands; 404 `not_found` for one no longer kept; 409 `changed` with nothing left to take back or put again, 409 `not_active` when what is left is all on Desks not shown, nothing changed on either. Not the `agent` token's (403 `scope`): an agent does not take back its own request",
+      "effect": "write",
+      "method": "POST",
+      "refusals": [
+        {
+          "code": "not_found",
+          "status": 404
+        },
+        {
+          "code": "changed",
+          "status": 409
+        },
+        {
+          "code": "not_active",
+          "status": 409
+        },
+        {
+          "code": "scope",
+          "status": 403
+        }
+      ],
+      "route": "/verb/agent/undo",
+      "schema": {
+        "additionalProperties": false,
+        "description": "One request's changes to take back, or to put again.",
+        "properties": {
+          "redo": {
+            "default": false,
+            "description": "`true` puts back what an undo of it took; absent `false`.",
+            "type": "boolean"
+          },
+          "request": {
+            "description": "The request's id, as `GET /read/agent/requests` and its `prompt` frame carry it.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request"
+        ],
+        "type": "object"
+      },
+      "scopes": [
+        "local",
+        "page"
+      ],
+      "summary": "`TakingBack`"
     },
     {
       "doc": "`Cancellation` / no body — ACP's `session/cancel` with every open card answered `cancelled` and the queue emptied (framed empty; the removed messages are `ChatCancelled.queued`), or with `task`, one of the chat's subagents' sessions, `session/cancel` of that subagent alone (404 `task` for any other) / every chat framed `closed` (its queue emptied first), and a start still waiting, and the agent's process group killed (as on the kernel's exit), the kernel keeping each chat's frames for its next start; 200 `ChatCancelled` / `AgentStopped`, 404 `session` for a chat not open on the running agent, 410 when the agent has quit",

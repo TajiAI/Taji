@@ -844,6 +844,7 @@ pub const LEAVES: &[(&str, Leaves)] = &[
         Says(|deed| deed.named("Wrote the indicator", "name")),
     ),
     ("desk/{desk}/indicators/check", Nothing),
+    ("desk/{desk}/indicators/compare", Nothing),
     (
         "desk/{desk}/indicators/{name}/seat",
         Says(|deed| deed.to_version(&format!("Set the indicator “{}”", deed.at[3]))),

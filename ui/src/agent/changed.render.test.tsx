@@ -20,7 +20,7 @@ const { default: Agent } = await import("./Agent");
 const { default: Chat, useChat } = await import("./Chat");
 
 const DESK = "d1";
-const ours = (text: string, pane?: number) => ({ text, state: "ours" as const, desk: DESK, ...(pane !== undefined && { pane }) });
+const ours = (text: string, pane: number | null = null) => ({ text, state: "ours" as const, why: null, now: null, desk: DESK, pane });
 /** Two levels, the interval and an added view, with an alert no Undo reaches. */
 const DONE: Request = { id: "r1", session: "s1", undo: 4, redo: 0, changed: [ours("Level at 151.00", 1), ours("Level at 138.50", 1), ours("Chart to 5m", 1), ours("View: Gap days", 7)], stays: [{ text: "Alert at 142.30" }] };
 /** The trader dragged the first level. */
@@ -147,7 +147,7 @@ test("a part the trader moves turns Undo's count at once, and its row says why i
 });
 
 test("each reason a part stays is said in words", async () => {
-  const why = (["changed", "drawn", "alert", "layout"] as const).map((one) => ({ text: one, state: "stays" as const, why: one, desk: DESK }));
+  const why = (["changed", "drawn", "alert", "layout"] as const).map((one) => ({ text: one, state: "stays" as const, why: one, now: null, desk: DESK, pane: null }));
   await draw({ ...DONE, undo: 0, changed: why, stays: [] });
   await press(at(".open")!);
   expect(lines()).toEqual(["changed: changed since", "drawn: you drew on it", "alert: an alert reads it", "layout: in another layout"]);

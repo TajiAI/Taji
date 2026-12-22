@@ -694,6 +694,7 @@ pub enum Act {
 
 /// What one request changed and what of it stands.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, schemars::JsonSchema)]
+#[schemars(rename = "AgentRequest")]
 pub struct Request {
     /// The request's id, a UUID, as its `prompt` frame carries it.
     #[schemars(with = "String")]

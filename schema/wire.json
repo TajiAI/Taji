@@ -962,6 +962,70 @@
         ],
         "type": "object"
       },
+      "AgentRequest": {
+        "description": "What one request changed and what of it stands.",
+        "properties": {
+          "changed": {
+            "description": "The changes Undo can take back, in the order first made.",
+            "items": {
+              "$ref": "#/components/schemas/RequestPart"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "The request's id, a UUID, as its `prompt` frame carries it.",
+            "type": "string"
+          },
+          "redo": {
+            "description": "How many of `changed` a Redo puts back now.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "description": "The chat that asked.",
+            "type": "string"
+          },
+          "stays": {
+            "description": "The changes it cannot, in the order made.",
+            "items": {
+              "$ref": "#/components/schemas/RequestStay"
+            },
+            "type": "array"
+          },
+          "undo": {
+            "description": "How many of `changed` an Undo takes back now.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "undo",
+          "redo",
+          "changed",
+          "stays"
+        ],
+        "type": "object"
+      },
+      "AgentRequests": {
+        "description": "What each request to a chat's agent changed (`GET /read/agent/requests`).",
+        "properties": {
+          "rows": {
+            "description": "Oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/AgentRequest"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "type": "object"
+      },
       "AgentSetup": {
         "description": "The bridge, its platforms and the chats open on the running agent.",
         "properties": {
@@ -38892,6 +38956,116 @@
         ],
         "type": "object"
       },
+      "RequestPart": {
+        "description": "One change of a request that Undo can take back.",
+        "properties": {
+          "desk": {
+            "description": "The desk it is on.",
+            "type": "string"
+          },
+          "now": {
+            "description": "A level's price, or a chart's symbol and interval, now; `null` unless\nit stays and that is what changed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pane": {
+            "description": "The pane it is on, or shows on; `null` while none shows it.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/RequestPartState"
+          },
+          "text": {
+            "description": "The change in words, `Drew a level at 142.30`; the thing alone while it\nstays, `Level at 142.30`.",
+            "type": "string"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RequestPartWhy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it stays; `null` unless `state` is `stays`."
+          }
+        },
+        "required": [
+          "text",
+          "state",
+          "why",
+          "now",
+          "desk",
+          "pane"
+        ],
+        "type": "object"
+      },
+      "RequestPartState": {
+        "description": "Where a change stands now.",
+        "oneOf": [
+          {
+            "const": "ours",
+            "description": "As the request left it: Undo takes it back.",
+            "type": "string"
+          },
+          {
+            "const": "back",
+            "description": "As it was before the request.",
+            "type": "string"
+          },
+          {
+            "const": "stays",
+            "description": "Neither, or `why` holds.",
+            "type": "string"
+          }
+        ]
+      },
+      "RequestPartWhy": {
+        "description": "Why a change stays.",
+        "oneOf": [
+          {
+            "const": "changed",
+            "description": "It changed since.",
+            "type": "string"
+          },
+          {
+            "const": "drawn",
+            "description": "The chart carries a drawing of the trader's made since.",
+            "type": "string"
+          },
+          {
+            "const": "alert",
+            "description": "An alert reads the drawing.",
+            "type": "string"
+          },
+          {
+            "const": "layout",
+            "description": "Its pane is in a layout not shown.",
+            "type": "string"
+          }
+        ]
+      },
+      "RequestStay": {
+        "description": "One change of a request that Undo leaves alone.",
+        "properties": {
+          "text": {
+            "description": "The change in words: `Alert at 142.30`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
       "RestingProtective": {
         "description": "Will the venue hold a standalone resting protective, and under what\nconditions. The scope is a variant PAYLOAD rather than a field beside the\nanswer, so \"a `Yes` without its scope\" is unrepresentable and the two can\nnever drift apart.",
         "oneOf": [
@@ -45344,6 +45518,26 @@
         },
         "required": [
           "flow"
+        ],
+        "type": "object"
+      },
+      "TakingBack": {
+        "additionalProperties": false,
+        "description": "One request's changes to take back, or to put again.",
+        "properties": {
+          "redo": {
+            "default": false,
+            "description": "`true` puts back what an undo of it took; absent `false`.",
+            "type": "boolean"
+          },
+          "request": {
+            "description": "The request's id, as `GET /read/agent/requests` and its `prompt` frame carry it.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request"
         ],
         "type": "object"
       },
@@ -63278,6 +63472,41 @@
         }
       }
     },
+    "/read/agent/requests": {
+      "get": {
+        "description": "200 `AgentRequests` — what each request to a chat's agent changed, one row a request that changed something, oldest first: the last 20, in memory (none after a relaunch). Its acts are the `POST`s its chat's bridge sent while it was the chat's last, a call landing after its turn ended included; an outside MCP client's name no request. `changed` holds what `POST /verb/agent/undo` can take back (drawings, indicators, a pane's or an answer's props, a chart's symbol and interval, a pane added), each compared with the desk as it stands when asked; `stays` names the rest (an alert, a watchlist row, a layout move, an order, one waiting for approval \"Asked for\"). Answers every token. Framed `changed agent/requests` whenever a row would differ, by whoever's hand",
+        "operationId": "read.agent.requests",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRequests"
+                }
+              }
+            },
+            "description": "What each request to a chat's agent changed (`GET /read/agent/requests`)."
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal"
+          }
+        },
+        "summary": "List what each request changed",
+        "tags": [
+          "Agent"
+        ],
+        "x-taji": {
+          "effect": "read",
+          "scopes": [
+            "agent",
+            "local",
+            "page",
+            "sheet"
+          ]
+        }
+      }
+    },
     "/read/agent/search": {
       "get": {
         "description": "200 `ChatMatches` — the kept chats whose prompts or replies (kept as `<state dir>/agent-text/<session>.txt`, written at each turn end and each load's replay, deleted with the chat or its desk) contain `q`, ASCII case-insensitive, newest first, at most 50, each `snippet` around the first match; `q` under 2 characters `[]`; 400 `q` absent. Not the `agent` token's (403 `scope`): a transcript may hold a key the user pasted",
@@ -74365,6 +74594,79 @@
           }
         },
         "summary": "Stop an agent chat",
+        "tags": [
+          "Agent"
+        ],
+        "x-taji": {
+          "effect": "write",
+          "gate": "none",
+          "scopes": [
+            "local",
+            "page"
+          ]
+        }
+      }
+    },
+    "/verb/agent/undo": {
+      "post": {
+        "description": "`TakingBack` — a request's changes that still stand as it left them put back, newest first, each by the edit a hand makes, so `chart/undo` afterwards steps through them; with `redo`, those an undo took back put again: a pane under its own id, in its old place while the layout is as the undo left it, else where `add_pane` puts one. A linked chart moves its group, as by hand; a draft's view closed is dismissed, with no redo. A change that moved since is left as it is, and one only the active Desk can make (a pane opened or closed, a chart's symbol or interval) waits for its Desk. 200 `Request`, the row as it now stands; 404 `not_found` for one no longer kept; 409 `changed` with nothing left to take back or put again, 409 `not_active` when what is left is all on Desks not shown, nothing changed on either. Not the `agent` token's (403 `scope`): an agent does not take back its own request",
+        "operationId": "verb.agent.undo",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TakingBack"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRequest"
+                }
+              }
+            },
+            "description": "What one request changed and what of it stands."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`scope`"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`not_found`"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`changed`, `not_active`"
+          },
+          "default": {
+            "$ref": "#/components/responses/Refusal"
+          }
+        },
+        "summary": "Take back a request's changes",
         "tags": [
           "Agent"
         ],
