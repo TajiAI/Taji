@@ -39,6 +39,7 @@ let baselineDown = false;
 let baselineRows: unknown[] = [];
 let remote: unknown = null;
 let plugins: unknown = null;
+let exits: unknown = null;
 let posts: string[] = [];
 let root: ReturnType<typeof createRoot> | null = null;
 beforeEach(() => {
@@ -46,6 +47,7 @@ beforeEach(() => {
   baselineDown = false;
   baselineRows = [];
   plugins = null;
+  exits = null;
   queryClient.clear();
   document.body.innerHTML = "";
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -55,6 +57,7 @@ beforeEach(() => {
     if (path.startsWith("/read/events?after=")) return Response.json({ seq: 1 + rows.length, rows });
     if (path === "/read/remote") return Response.json(remote);
     if (path === "/read/plugins") return Response.json(plugins);
+    if (path === "/read/trading/exits") return Response.json(exits);
     if (path.startsWith("/read/")) return Response.json(null);
     posts.push(path);
     return Response.json({ node: "desk/d1/chart", act: "add annotation" });
@@ -91,6 +94,14 @@ test("an agent's act toasts its mark, its name and the act, and Undo posts the d
   await act(async () => undoOf(toast!)!.click());
   await until(() => posts.length > 0);
   expect(posts).toEqual(["/verb/desk/d1/chart/undo"]);
+});
+
+test("a file boot could not read is said as not resumed, no exit's failure", async () => {
+  exits = { rows: [], notices: ["the plan in plan.json was not resumed (expected value at line 1 column 1); kept as plan.json.unread-1"] };
+  const [toast, ...more] = await toasted([]);
+  expect(more).toHaveLength(0);
+  expect(toast!.textContent).toContain("Not resumed");
+  expect(toast!.textContent).not.toContain("Exit failed");
 });
 
 test("while the agent's working card is on screen, which says each act, its acts wait and toast, folded, once it goes", async () => {

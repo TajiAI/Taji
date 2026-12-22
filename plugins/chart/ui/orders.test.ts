@@ -256,7 +256,7 @@ test("a refused arm is the drop's refusal", async () => {
 });
 
 test("an arm refused for legs only Taji would hold asks with the kernel's reason; its accept arms with held: true", async () => {
-  const held = { error: "held_exits", reason: "1 legs would be held by Taji (SL1 · StandaloneStop); they trip only while Taji runs with a live feed; arm with held: true to accept", legs: ["SL1"] };
+  const held = { error: "held_exits", reason: "Taji would hold SL1: it works only while Taji runs with a live feed", legs: ["SL1"] };
   wire({ "plans/arm": { status: 409, body: held } });
   expect(heldWhy(await protect(ACCOUNT, "equity:AAPL", { stop: "180.00" }, "live"))).toBe(held.reason);
   const posts = wire();

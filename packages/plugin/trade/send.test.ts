@@ -93,7 +93,7 @@ test("a place accepting the legs Taji would hold says held: true; heldWhy reads 
   const posts = wire();
   await sendDraft("taji_sim", SHOWN, SHOWN, false, false, true);
   expect(posts.map((one) => one.body)).toEqual([{ rev: SHOWN, held: true, ...EXPIRES }]);
-  const reason = "2 legs would be held by Taji (TP1, SL1 · spread exits); they trip only while Taji runs with a live feed; place with held: true to accept";
+  const reason = "Taji would hold TP1, SL1: they work only while Taji runs with a live feed";
   expect(heldWhy({ status: 409, body: { error: "held_exits", reason, legs: ["TP1", "SL1"] } })).toBe(reason);
   expect(heldWhy({ status: 409, body: { error: "stale_draft", reason: "the draft changed" } })).toBeNull();
   expect(heldWhy(null)).toBeNull();

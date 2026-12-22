@@ -10744,15 +10744,16 @@ pub(crate) fn rebind_indicator(
 
 /// The plain `desks/new`'s recipe, Trading: a chart on the active one's item
 /// and interval, Volume bound at its defaults where `host` has it, over the
-/// book (16 and 8 of 24 rows), beside a stack of the watchlist, alerts and
-/// notes (5 of 24 columns), the watchlist shown.
+/// book (14 and 10 of 24 rows: at the window's first size every tab of the
+/// book shows a row), beside a stack of the watchlist, alerts and notes (5 of
+/// 24 columns), the watchlist shown.
 fn trading(host: &taji_indicators_host::IndicatorHost) -> crate::recipe::Recipe {
     let volume: Vec<serde_json::Value> = (host.def("volume").into_iter())
         .map(|def| serde_json::json!({"definition": def.id(), "params": (def.defaults)()}))
         .collect();
     serde_json::from_value(serde_json::json!({"layouts": [{"name": "Layout 1",
         "tree": {"split": {"dir": "row", "at": 19,
-            "a": {"split": {"dir": "col", "at": 16,
+            "a": {"split": {"dir": "col", "at": 14,
                 "a": {"stack": {"panes": [{"kind": "chart", "indicators": volume}]}},
                 "b": {"stack": {"panes": [{"kind": "book"}]}}}},
             "b": {"stack": {"panes": [{"kind": "watchlist"}, {"kind": "alerts"}, {"kind": "notes"}]}}}}}]}))

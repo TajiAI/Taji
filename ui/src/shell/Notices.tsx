@@ -358,21 +358,21 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
         waiting.push(...held);
       }
     });
-    const exit = (err: string) => {
+    const exit = (title: string, err: string) => {
       if (!exitFailed(err)) return;
       hear("exit_failed", "exit");
-      if (visible("failed", tradingSettings())) add({ kind: "failed", title: "Exit failed", chip: null, at: null, account: "Taji", by: null, words: err });
+      if (visible("failed", tradingSettings())) add({ kind: "failed", title, chip: null, at: null, account: "Taji", by: null, words: err });
     };
-    // What boot could not resume is state on the exits read, not a frame: a page that joined after the boot reads it.
+    // What boot could not resume (an exit, a plan, a draft, an account) is state on the exits read, not a frame: a page that joined after the boot reads it.
     read("trading/exits")
-      .then((exits) => (exits as HeldExits).notices.forEach(exit))
+      .then((exits) => (exits as HeldExits).notices.forEach((line) => exit("Not resumed", line)))
       .catch(() => {});
     const offFrame = onFrame((event, { path, err, seq }) => {
       // `lagged` lost frames, a `changed events` among them possibly: the rows past the cursor are read anyway.
       if ((path === "events" && event === "changed") || event === "lagged") reading = reading.then(catchUp);
       if (path && event === "changed" && seq !== undefined) heardUndo(path, seq);
       // A Taji-held exit that did not fire, expired, went unconfirmed or was released: the kernel's words, Taji's act.
-      if (path === "trading/exits" && event === "failed" && err) exit(err);
+      if (path === "trading/exits" && event === "failed" && err) exit("Exit failed", err);
     });
     return () => {
       offFrame();

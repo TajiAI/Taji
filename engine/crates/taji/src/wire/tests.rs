@@ -8568,10 +8568,12 @@ async fn a_plan_with_held_legs_answers_held_exits() {
     let refused = json(&body);
     assert_eq!(refused["error"], "held_exits", "{refused}");
     assert_eq!(refused["legs"], json!(["SL2"]), "{refused}");
-    assert!(
-        refused["reason"]
-            .as_str()
-            .is_some_and(|d| d.contains("held: true")),
+    assert_eq!(
+        (&refused["reason"], &refused["remedy"]),
+        (
+            &json!("Taji would hold SL2: it works only while Taji runs with a live feed"),
+            &json!("arm with held: true to accept")
+        ),
         "{refused}"
     );
     let plan = json(&get(addr, &format!("/read/trading/{ACCOUNT}/plans/equity:RKLB")).1);
@@ -8624,9 +8626,11 @@ async fn a_draft_leaving_held_legs_answers_held_exits() {
         assert_eq!(refused["error"], "held_exits", "{refused}");
         assert_eq!(refused["legs"], json!(["TP1", "SL1"]), "{refused}");
         assert!(
-            refused["reason"]
-                .as_str()
-                .is_some_and(|d| d.contains("held: true")),
+            (refused["reason"].as_str()).is_some_and(|d| d.starts_with("Taji would hold TP1, SL1")),
+            "{refused}"
+        );
+        assert_eq!(
+            refused["remedy"], "place with held: true to accept",
             "{refused}"
         );
         assert!(model.draft().is_some(), "the draft stays staged");

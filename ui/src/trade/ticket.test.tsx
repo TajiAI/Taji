@@ -594,7 +594,7 @@ test("Buy pressed while the draft read trails the ticket's rev places nothing: t
 test("a place refused for legs Taji would hold asks with the kernel's reason; Buy places the same rev again with held: true, Cancel places nothing", async () => {
   const realFetch = globalThis.fetch;
   try {
-    const reason = "2 legs would be held by Taji (TP1, SL1 · DepthExhausted); they trip only while Taji runs with a live feed; place with held: true to accept";
+    const reason = "Taji would hold TP1, SL1: they work only while Taji runs with a live feed";
     const one = await wired(stagedSeed(SCHWAB, { draft: { pairs: [{ take: "190.00", stop: "180.00", qty: "100" }] } }));
     const answered = globalThis.fetch;
     globalThis.fetch = (async (url: string, init?: RequestInit) =>

@@ -236,8 +236,10 @@ pub enum TradingError {
     HeldExits {
         /// The legs' labels.
         legs: Vec<String>,
-        /// The sentence the refusal carries.
+        /// The sentence the refusal carries, for a person.
         detail: String,
+        /// What a program sends to accept them.
+        remedy: &'static str,
     },
     /// A metered provider restated what the store holds: the whole span is
     /// bought again only through `fetch`, as any uncovered span is.

@@ -63,7 +63,7 @@ export function activity(orders: Logged[], fills: Fill[]): Line[] {
   const keys = new Set(ours.map((o) => o.key));
   for (const o of ours) {
     if (o.symbol !== "?")
-      add(o.at, `Call to place ${o.type.toLowerCase()} order to ${o.side.toLowerCase()} ${qty(o.qty)} units of symbol ${positionName(o.symbol)}${o.asked ? ` at price ${plain(o.asked)}` : ""}`);
+      add(o.at, `Call to place ${o.type === "OCO" ? o.type : o.type.toLowerCase()} order to ${o.side.toLowerCase()} ${qty(o.qty)} units of symbol ${positionName(o.symbol)}${o.asked ? ` at price ${plain(o.asked)}` : ""}`);
     add(o.acked, `Order ${o.key} successfully placed`);
     for (const at of o.replaced) add(at, `Order ${o.key} modification confirmed`);
     byOrder.get(o.key)?.forEach(executed);

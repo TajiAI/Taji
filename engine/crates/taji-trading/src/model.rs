@@ -9227,7 +9227,7 @@ impl TradingModel {
         if held {
             return Ok(());
         }
-        held_exits(&plan, "arm with held: true to accept")
+        held_exits(&plan, "", "arm with held: true to accept")
     }
 
     /// What the place refuses before anything is sent: a draft leaving legs
@@ -9248,7 +9248,7 @@ impl TradingModel {
                     (pair.take.map(|_| format!("TP{n}")).into_iter()).chain([format!("SL{n}")])
                 })
                 .collect();
-            return Err(held_words(legs, "spread exits", PLACE_REMEDY));
+            return Err(held_words(legs, "", PLACE_REMEDY));
         }
         if draft.pairs.is_empty() {
             return Ok(());
@@ -14719,19 +14719,19 @@ pub fn exit_exec(leg: Leg) -> Exec {
     }
 }
 
-/// `HeldExits` naming a position plan's legs only Taji would hold; `remedy`
-/// closes the words. An Order-anchored plan's pairs ride its entry slices'
-/// own groups.
-fn held_exits(plan: &Plan, remedy: &str) -> Result<(), TradingError> {
+/// `HeldExits` naming a position plan's legs only Taji would hold, as
+/// [`held_words`] says them. An Order-anchored plan's pairs ride its entry
+/// slices' own groups.
+fn held_exits(plan: &Plan, after: &str, remedy: &'static str) -> Result<(), TradingError> {
     if matches!(plan.plan.anchor, PlanAnchor::Order { .. }) {
         return Ok(());
     }
-    supervised_exits(plan, remedy)
+    supervised_exits(plan, after, remedy)
 }
 
 /// `HeldExits` naming every leg `plan`'s split has Taji hold, whatever its
-/// anchor; `remedy` closes the words.
-fn supervised_exits(plan: &Plan, remedy: &str) -> Result<(), TradingError> {
+/// anchor, as [`held_words`] says them.
+fn supervised_exits(plan: &Plan, after: &str, remedy: &'static str) -> Result<(), TradingError> {
     if plan.split.supervised.is_empty() {
         return Ok(());
     }
@@ -14746,13 +14746,7 @@ fn supervised_exits(plan: &Plan, remedy: &str) -> Result<(), TradingError> {
         })
         .map(|leg| leg.label)
         .collect();
-    let cause = plan
-        .split
-        .supervised
-        .first()
-        .map(|leg| format!("{:?}", leg.cause))
-        .unwrap_or_default();
-    Err(held_words(legs, &cause, remedy))
+    Err(held_words(legs, after, remedy))
 }
 
 /// What accepts, at a place, the legs only Taji would hold.
@@ -14782,7 +14776,7 @@ fn held_pairs(
         .map(|leg| leg.label)
         .collect();
     if on_fill.is_empty() {
-        return supervised_exits(&plan, PLACE_REMEDY);
+        return supervised_exits(&plan, "", PLACE_REMEDY);
     }
     let venue = crate::accounts::Brokerage::of_handle(account)
         .map_or("the venue", crate::accounts::Brokerage::name);
@@ -14793,19 +14787,27 @@ fn held_pairs(
     };
     supervised_exits(
         &plan,
-        &format!("{venue} holds {them} as an OCO once the entry is done; {PLACE_REMEDY}"),
+        &format!("; once the entry is done, {venue} takes {them} as an OCO"),
+        PLACE_REMEDY,
     )
 }
 
-/// `HeldExits` naming `legs`, held for `cause`; `remedy` closes the words.
-fn held_words(legs: Vec<String>, cause: &str, remedy: &str) -> TradingError {
-    let detail = format!(
-        "{} legs would be held by Taji ({} · {cause}); they trip only while Taji runs \
-         with a live feed; {remedy}",
-        legs.len(),
-        legs.join(", "),
-    );
-    TradingError::HeldExits { legs, detail }
+/// `HeldExits` naming `legs`; `after` closes the words, and `remedy` is what
+/// accepts them.
+fn held_words(legs: Vec<String>, after: &str, remedy: &'static str) -> TradingError {
+    let they = if legs.len() == 1 {
+        "it works"
+    } else {
+        "they work"
+    };
+    TradingError::HeldExits {
+        detail: format!(
+            "Taji would hold {}: {they} only while Taji runs with a live feed{after}",
+            legs.join(", "),
+        ),
+        legs,
+        remedy,
+    }
 }
 
 /// The seats an edit moves: `(stale, fresh)` tranche ids, a seat whose qty or
@@ -14834,7 +14836,8 @@ fn unheld_edit(plan: &Plan) -> Result<(), TradingError> {
     }
     held_exits(
         plan,
-        "the plan was armed without held: true, so the edit is refused",
+        "; the plan was armed with every exit at the venue, so the edit is refused",
+        "disarm the plan, then arm it with held: true",
     )
 }
 
@@ -21796,20 +21799,25 @@ mod tests {
         bracket.qty = d(3, 0);
         bracket.session = Some(EquitySession::Regular);
         bracket.pairs = vec![pair(d(21000, 2), d(20000, 2))];
-        let Err(TradingError::HeldExits { legs, detail }) = model.placing_check(&bracket, false)
+        let Err(TradingError::HeldExits {
+            legs,
+            detail,
+            remedy,
+        }) = model.placing_check(&bracket, false)
         else {
             panic!("the pair is Taji's until the entry is done");
         };
         assert_eq!(legs, ["TP1", "SL1"]);
         let venue = crate::accounts::Brokerage::of_handle(ACCOUNT)
             .map_or("the venue", crate::accounts::Brokerage::name);
-        assert!(
-            detail.contains("(TP1, SL1 · SeatOnFill)")
-                && detail.ends_with(&format!(
-                    "; {venue} holds them as an OCO once the entry is done; place with held: true to accept"
-                )),
-            "{detail}"
+        assert_eq!(
+            detail,
+            format!(
+                "Taji would hold TP1, SL1: they work only while Taji runs with a live feed; \
+                 once the entry is done, {venue} takes them as an OCO"
+            )
         );
+        assert_eq!(remedy, "place with held: true to accept");
     }
 
     /// `plan`'s seats: each tranche and its shares.
@@ -21879,11 +21887,11 @@ mod tests {
             .arm_plan("AMD", false, false)
             .await
             .expect_err("held legs need the opt-in");
-        let TradingError::HeldExits { legs, detail } = err else {
+        let TradingError::HeldExits { legs, remedy, .. } = err else {
             panic!("{err:?}");
         };
         assert!(legs.contains(&"SL1".to_string()), "{legs:?}");
-        assert!(detail.contains("held: true"), "{detail}");
+        assert_eq!(remedy, "arm with held: true to accept");
         assert!(!model.plan("AMD").expect("the plan").armed);
 
         let mut heard = model.subscribe();
@@ -22378,7 +22386,10 @@ mod tests {
                 said = Some(err);
             }
         }
-        assert!(said.expect("a failed plan frame").contains("held"));
+        assert!(
+            said.expect("a failed plan frame")
+                .contains("the edit is refused")
+        );
     }
 
     // ── an armed position plan's edit re-seats its venue pairs ──────────
@@ -27323,7 +27334,7 @@ mod tests {
             plan.caption(EquitySession::Regular)
         );
         assert!(matches!(
-            held_exits(&plan, "arm with held: true to accept"),
+            held_exits(&plan, "", "arm with held: true to accept"),
             Err(TradingError::HeldExits { .. })
         ));
     }
@@ -37104,12 +37115,12 @@ mod tests {
             Decimal::ONE,
             vec![pair(d(20, 2), d(100, 2))],
         );
-        let Err(TradingError::HeldExits { legs, detail }) = model.placing_check(&spread, false)
+        let Err(TradingError::HeldExits { legs, remedy, .. }) = model.placing_check(&spread, false)
         else {
             panic!("a spread's exits are Taji's");
         };
         assert_eq!(legs, ["TP1", "SL1"]);
-        assert!(detail.contains("place with held: true"), "{detail}");
+        assert_eq!(remedy, "place with held: true to accept");
         model.placing_check(&spread, true).expect("the opt-in");
         (model.placing_check(
             &vertical(NetPrice::Credit(d(50, 2)), Decimal::ONE, Vec::new()),

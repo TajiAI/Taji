@@ -55,7 +55,6 @@
 .tp-empty{flex:1;display:grid;place-items:center;min-height:96px;font-size:var(--fs-title);font-weight:400;color:var(--ink)}
 .tp-menu{min-width:217px}
 .tp-table[data-fixed]{table-layout:fixed}
-/* The widths */
 /* The widths, after the Account column every tab leads with; the widest column gives up its width */
 .tp-table[data-fixed] col:nth-child(1){width:200px}
 .tp-table[data-fixed="balance"] col:nth-child(2){width:232px}
@@ -64,9 +63,7 @@
 .tp-table[data-fixed="balance"] col:nth-child(5){width:152px}
 .tp-table[data-fixed="balance"] col:nth-child(6){width:191px}
 .tp-table[data-fixed="balance"] col:nth-child(7){width:78px}
-.tp-table[data-fixed="activity"] col:nth-child(2){width:389px}
-.tp-table[data-fixed="activity"] col:nth-child(3){width:455px}
-.tp-table[data-fixed="activity"] col:nth-child(4){width:131px}
+.tp-table[data-fixed="activity"] col:nth-child(2){width:180px}
 .tp-wrap{display:block;padding:var(--sp-8) 0;white-space:normal;line-height:var(--lh-body)}
 /* Analytics: the stats' columns start where the stats' do */
 .tp-ana{flex:1;display:flex;flex-direction:column;min-height:240px;padding:0 20px;box-sizing:border-box}

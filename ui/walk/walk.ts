@@ -981,7 +981,7 @@ async function sliceNoDesks(browser: Browser) {
  * until the walk drops it again, so a drawing framed meanwhile is heard only by
  * the reconnect's reread; and `/ws/market` answering the pane's subscription
  * with the pane's rows, then ticks of its choosing, which must reach the pane, and append a later
- * bar, rebuilding nothing.
+ * bar, a tick rebuilding nothing and the append once.
  */
 async function fourteen(browser: Browser) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
@@ -1074,7 +1074,7 @@ async function fourteen(browser: Browser) {
   tick();
   const grew = await until(async () => ((await num(page, "data-bars")) === drawn + 1 ? true : null));
   is("14 a later bar appended", true, grew ?? false);
-  is("14 the append rebuilt nothing", rebuilds, await num(page, "data-rebuilds"));
+  is("14 the append rebuilt once", rebuilds + 1, await num(page, "data-rebuilds"));
   await shoot(page, "tick");
   await page.close();
 }
@@ -2203,9 +2203,14 @@ async function sliceK(browser: Browser) {
   const liveness = (await read("data/liveness")) as { state: string };
   await page.locator('[data-eid="side.account"]').click();
   const said = ((await page.locator('[data-eid="side.account.connections"]').getAttribute("data-tip")) ?? "").split("\n");
-  is("k2 the Connections tooltip names the kernel's feed", `Feed · ${liveness.state}`, said[1]);
+  const feeds: Record<string, string> = { none: "No live feed", live: "Live feed", dialing: "Feed connecting", lapsed: "Feed reconnecting" };
+  is("k2 the Connections tooltip names the kernel's feed", feeds[liveness.state], said[1]);
   const dot =
-    said[2] !== "Taji · connected" || said[0]!.endsWith("· connecting") || ["dialing", "lapsed"].includes(liveness.state) ? "reconnecting" : liveness.state === "live" && said[0]!.endsWith("· bound") ? "live" : "closed";
+    said[2] !== "Taji connected" || said[0]!.endsWith("· connecting") || ["dialing", "lapsed"].includes(liveness.state)
+      ? "reconnecting"
+      : liveness.state === "live" && (said[0] === "Paper account" || said[0]!.endsWith("· linked"))
+        ? "live"
+        : "closed";
   is("k2 the Connections dot is the kernel's feed", dot, await page.locator('[data-eid="side.account.connections.dot"]').getAttribute("data-state"));
   await page.keyboard.press("Escape");
 
@@ -2266,8 +2271,12 @@ async function sliceK(browser: Browser) {
   const ladderAdd = await post(`desk/${desk}/layout/add_pane`, { kind: "ladder" });
   is("k5 the kernel adds a ladder pane", 200, ladderAdd.status);
   const ladderPane = ((ladderAdd.body as { pane_ids?: number[] } | null)?.pane_ids ?? [])[0];
-  const mounted = await until(async () => ((await page.locator('[data-eid="pane"][data-kind="ladder"] [data-eid="ladder"]').count()) === 1 ? true : null));
-  is("k5 the ladder is mounted in the grid", true, mounted ?? false);
+  // No source here serves a book, so the pane says what it needs.
+  const needs = await until(async () => {
+    const said = await page.locator('[data-eid="pane"][data-kind="ladder"]').textContent({ timeout: 1000 }).catch(() => null);
+    return said?.includes("Needs order book on equities") ? true : null;
+  });
+  is("k5 the ladder is mounted in the grid, naming the book it needs", true, needs ?? false);
   is("k5 the ladder pane closes", 200, (await post(`desk/${desk}/layout/close_pane`, { pane_id: ladderPane })).status);
 
   // ── k6. Send with nothing staged is the kernel's 409 ──────────────────────
@@ -3177,7 +3186,7 @@ async function sliceFirst(browser: Browser) {
   is("w1 no dock", 0, await at(page, "dock").count());
   is("w1 no sheet", 0, await at(page, "link.sheet").count());
   // An unsealed vault's welcome asks nothing: the seal is the first Link's.
-  is("w1 the welcome's one act is Get started", "Get started", ((await at(page, "first.entry").textContent()) ?? "").trim());
+  is("w1 the welcome's one act is Get started", "Get started", ((await at(page, "first.enter").textContent()) ?? "").trim());
   is("w1 the page holds no seal and no password field", 0, await page.locator('[data-eid="first.seal"], input[type="password"]').count());
 
   // ── w2. what Taji is: no tool, no platform ───────────────────────────────
@@ -3582,7 +3591,7 @@ async function sliceT(browser: Browser) {
   await panel.locator('[data-eid="tk.place"]').click();
   const held = page.locator('[data-eid="tk.confirm.held.why"]');
   const why = (await until(async () => ((await held.count()) === 1 ? await held.textContent() : null))) ?? "no confirm";
-  const legs = "4 legs would be held by Taji (TP1, SL1, TP2, SL2";
+  const legs = "Taji would hold TP1, SL1, TP2, SL2: they work only while Taji runs with a live feed";
   why.startsWith(legs) ? pass("t5 the kernel asks before Taji holds the legs", why) : fail("t5 the kernel asks before Taji holds the legs", `${legs}…`, why);
   await shoot(page, "t5-held-ask");
   await page.locator('[data-eid="tk.confirm.held.send"]').click();

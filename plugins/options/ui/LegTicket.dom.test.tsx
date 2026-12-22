@@ -34,7 +34,7 @@ const TICKET = {
 };
 
 test("a desktop Submit refused for legs Taji would hold asks with the kernel's reason; its accept places the same revs with held: true", async () => {
-  const reason = "2 legs would be held by Taji (TP1, SL1 · spread exits); they trip only while Taji runs with a live feed; place with held: true to accept";
+  const reason = "Taji would hold TP1, SL1: they work only while Taji runs with a live feed";
   const realFetch = globalThis.fetch;
   queryClient.clear();
   queryClient.setQueryData(["read", "trading/acct/ticket"], TICKET);

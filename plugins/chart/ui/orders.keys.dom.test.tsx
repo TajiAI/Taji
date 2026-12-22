@@ -96,7 +96,7 @@ test("a chip's keys: Enter places its ghost at the nearest price, the arrows mov
 });
 
 test("a stop the kernel would hold itself asks again with its reason; that confirm arms with held: true, Keep arms nothing", async () => {
-  const reason = "1 legs would be held by Taji (SL1 · StandaloneStop); they trip only while Taji runs with a live feed; arm with held: true to accept";
+  const reason = "Taji would hold SL1: it works only while Taji runs with a live feed";
   const verbs: { path: string; body: { held?: boolean; [field: string]: unknown } }[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -132,7 +132,7 @@ test("a stop the kernel would hold itself asks again with its reason; that confi
 });
 
 test("a staged bracket the kernel would hold the pair of asks again with its reason; that confirm places the same revs with held: true", async () => {
-  const reason = "2 legs would be held by Taji (TP1, SL1 · DepthExhausted); they trip only while Taji runs with a live feed; place with held: true to accept";
+  const reason = "Taji would hold TP1, SL1: they work only while Taji runs with a live feed";
   const rev = "01a1d1b3-aa55-76d7-a9a4-000000000002";
   const draft = { rev, symbol: "equity:AAPL", price: "185.00", spot: "185.22", qty: "10", side: "Buy", order_type: "limit", trail: null, pairs: [{ take: "190.00", stop: "180.00", qty: "10" }], risk_budget: null, notional: null, tif: "DAY", session: "regular" };
   const ticket = {

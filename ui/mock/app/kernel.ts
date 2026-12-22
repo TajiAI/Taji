@@ -78,7 +78,7 @@ const tradingLayout = (chart: LayoutNode["panes"][number], sync: LayoutNode["syn
   layout: {
     kind: "tree",
     value: {
-      root: { split: { id: 3, dir: "row", at: 19, a: { split: { id: 7, dir: "col", at: 16, a: stackNode(1), b: stackNode(6) } }, b: { stack: { panes: [2, 4, 5], active: 2 } } } },
+      root: { split: { id: 3, dir: "row", at: 19, a: { split: { id: 7, dir: "col", at: 14, a: stackNode(1), b: stackNode(6) } }, b: { stack: { panes: [2, 4, 5], active: 2 } } } },
       focused: 1,
     },
   },

@@ -423,7 +423,6 @@ export default function Trading({ chart, place }: { chart: string | null; place:
     acctCol(),
     { head: "Time", cell: (l) => at(l.at) },
     { head: "Text", cell: (l) => l.text },
-    { head: "", cell: () => null },
   ];
 
   const cut = ordersCut(orderData);
