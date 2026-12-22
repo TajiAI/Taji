@@ -145,6 +145,7 @@ test("Stay on top starts as the window is and turns that pane's window", async (
 
 test("reloaded under other windows, Stay on top reads off", async () => {
   await open("desk=d&pane=3&top=0");
+  await until(() => at("body.watchlist") !== null);
   expect(at("monitor.top")!.getAttribute("aria-pressed")).toBe("false");
 });
 
