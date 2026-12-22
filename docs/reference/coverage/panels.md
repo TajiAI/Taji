@@ -213,11 +213,13 @@ Off the hub's routing (`hub/source.rs` `order`), `details`' composition (`hub/de
 
 ## Option chain (`option-chain`)
 
-`plugins/options/ui/ChainMode.tsx`, `plugins/options/ui/chain.tsx`, `plugins/options/ui/fork.tsx`, `plugins/options/ui/BuilderEditor.tsx`, `plugins/options/ui/Stats.tsx`
+`plugins/options/ui/ChainMode.tsx`, `plugins/options/ui/chain.tsx`, `plugins/options/ui/fork.tsx`, `plugins/options/ui/BuilderEditor.tsx`, `plugins/options/ui/BuilderDialogs.tsx`, `plugins/options/ui/Stats.tsx`
 
 | Product | Class | Default | Linked | Plan-gated |
 |---|---|---|---|---|
 | chains | option | answers off yahoo | tradestation (history/live), robinhood-agentic (history/live), massive (history), unusual-whales (history), schwab (history), ibkr (history/live), alpaca (history), databento (history), yahoo (history) | tradestation · massive · schwab · ibkr · alpaca |
+| quotes | equity | answers off yahoo | massive (history/live/realtime), tradestation (live/realtime), robinhood-agentic (live/realtime), ibkr (history/live/realtime), schwab (live/realtime), alpaca (history/live/realtime), yahoo (live/realtime) | massive · tradestation · ibkr · schwab · alpaca |
+| quotes | index | answers off yahoo | massive (live/realtime), tradestation (live/realtime), robinhood-agentic (live/realtime), ibkr (live/realtime), schwab (live/realtime), yahoo (live/realtime) | massive · tradestation · ibkr · schwab |
 | statistics | equity | `edgar: reads no equity statistics; cboe-daily: reads no equity statistics; ssga: reads no equity statistics; coinbase: reads no equity statistics; kraken: reads no equity statistics; bitstamp: reads no equity statistics; yahoo: reads no equity statistics` | databento (history), alpaca (history), ibkr (history), massive (history), unusual-whales (history), tradestation (history), robinhood-agentic (history/live) · rows: union | databento · alpaca · ibkr · massive · tradestation |
 | statistics | index | answers off cboe-daily | cboe-daily (history), tradestation (history) · rows: union | tradestation |
 

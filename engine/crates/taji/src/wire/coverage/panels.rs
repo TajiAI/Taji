@@ -283,10 +283,12 @@ pub const PANELS: &[Panel] = &[
             "../../plugins/options/ui/chain.tsx",
             "../../plugins/options/ui/fork.tsx",
             "../../plugins/options/ui/BuilderEditor.tsx",
+            "../../plugins/options/ui/BuilderDialogs.tsx",
             "../../plugins/options/ui/Stats.tsx",
         ],
         reads: &[
             (DataProduct::Chains, &[Opt]),
+            (DataProduct::Quotes, &[Equity, Index]),
             (DataProduct::Statistics, &[Equity, Index]),
         ],
         page: Some(("Option chain", &[DataProduct::Chains])),

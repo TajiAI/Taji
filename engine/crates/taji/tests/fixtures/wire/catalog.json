@@ -50833,10 +50833,6 @@
         {
           "product": "chains",
           "span": "history"
-        },
-        {
-          "product": "quotes",
-          "span": "live"
         }
       ],
       "origin": "taji",
@@ -50844,13 +50840,13 @@
         {
           "class": "equity",
           "missing": [],
-          "sentence": "Ready: option chains and quotes from Yahoo Finance",
+          "sentence": "Ready: option chains from Yahoo Finance",
           "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: option chains and quotes from Yahoo Finance",
+          "sentence": "Ready: option chains from Yahoo Finance",
           "short": "Ready · Yahoo Finance"
         },
         {
@@ -50871,34 +50867,9 @@
         },
         {
           "class": "option",
-          "missing": [
-            {
-              "product": "quotes",
-              "providers": [
-                "alpaca",
-                "ibkr",
-                "massive",
-                "robinhood-agentic",
-                "schwab",
-                "tradestation"
-              ],
-              "span": "live"
-            }
-          ],
-          "sentence": "Needs quotes on options: link Alpaca, Interactive Brokers, Massive, Robinhood, Schwab or TradeStation",
-          "short": "Needs a source · Alpaca, Interactive Brokers +4"
-        },
-        {
-          "class": "crypto",
-          "missing": [
-            {
-              "product": "chains",
-              "providers": [],
-              "span": "history"
-            }
-          ],
-          "sentence": "Needs option chains on crypto: no provider serves it",
-          "short": "Not available"
+          "missing": [],
+          "sentence": "Ready: option chains from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future_option",
@@ -50911,19 +50882,10 @@
                 "tradovate"
               ],
               "span": "history"
-            },
-            {
-              "product": "quotes",
-              "providers": [
-                "ibkr",
-                "schwab",
-                "tradestation"
-              ],
-              "span": "live"
             }
           ],
-          "sentence": "Needs option chains on future options: link Interactive Brokers, TradeStation or Tradovate; Needs quotes on future options: link Interactive Brokers, Schwab or TradeStation",
-          "short": "Needs a source · Interactive Brokers, TradeStation +2"
+          "sentence": "Needs option chains on future options: link Interactive Brokers, TradeStation or Tradovate",
+          "short": "Needs a source · Interactive Brokers, TradeStation +1"
         }
       ],
       "title": "Option chain",
@@ -50931,6 +50893,10 @@
         {
           "product": "statistics",
           "span": "history"
+        },
+        {
+          "product": "quotes",
+          "span": "live"
         }
       ]
     },

@@ -772,10 +772,10 @@ mod tests {
         step("Wire", Some("/read/ui"), 0, 99);
         assert_eq!(watch.held(after(99)), Vec::<String>::new());
 
-        step("Wire", Some("/read/data/bars?q=x"), 100, 250);
+        step("Wire", Some("/read/desks?q=x"), 100, 250);
         assert_eq!(
             watch.held(after(350)),
-            ["loop: held 250 ms by Wire /read/data/bars, the worst of 1"]
+            ["loop: held 250 ms by Wire /read/desks, the worst of 1"]
         );
         step("Wire", Some("/verb/a"), 400, 100);
         step("Wire", Some("/verb/b"), 600, 700);
