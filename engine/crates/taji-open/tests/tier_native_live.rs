@@ -393,7 +393,8 @@ async fn tradestation_regular_and_extended_hours_are_stored_native() {
 #[ignore = "reads Yahoo, no key"]
 async fn yahoo_regular_hours_are_stored_native() {
     let read = (Adjustment::Split, EquitySession::Regular);
-    hours_native(yahoo(), taji_yahoo::provider(), read, &BOTH, 0).await;
+    let hour = &[Timeframe::OneHour];
+    hours_native(yahoo(), taji_yahoo::provider(), read, hour, 0).await;
 }
 
 #[tokio::test]

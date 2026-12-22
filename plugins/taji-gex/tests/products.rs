@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use taji_gex::model::{self, Contract, Right};
 use taji_gex::{
-    Priced, curve, expiries, history, levels, live_close, opts, price_batch, price_snapshots,
+    Day, Priced, curve, expiries, history, levels, live_close, opts, price_batch, price_snapshots,
     prior_close, read_day, strikes,
 };
 use taji_sdk::Refusal;
@@ -219,7 +219,13 @@ fn a_delayed_live_batchs_rows_are_marked_a_held_days_are_not() {
     };
     let live = price_batch(&b, &o).expect("a priced batch");
     assert_eq!(marks(&live), [(Some(true), Some(900)); 4]);
-    let held = price_snapshots(&b, |_| unreachable!("every row states its spot"), &o).unwrap();
+    let held = price_snapshots(
+        &mut Day::default(),
+        b.clone(),
+        |_| unreachable!("every row states its spot"),
+        &o,
+    )
+    .unwrap();
     assert_eq!(marks(&held[0]), [(None, None); 4]);
     b.delay_s = None;
     let live = price_batch(&b, &o).expect("a priced batch");
@@ -236,7 +242,13 @@ fn a_read_of_two_held_snapshots_is_two_rows_stamped_by_their_own_time() {
     // The kernel stamps a read's `knowable_utc` with its own clock.
     let b = batch(rows, now_utc + 86_400 * 30, None);
 
-    let priced = price_snapshots(&b, |_| unreachable!("every row states its spot"), &o).unwrap();
+    let priced = price_snapshots(
+        &mut Day::default(),
+        b,
+        |_| unreachable!("every row states its spot"),
+        &o,
+    )
+    .unwrap();
     assert_eq!(
         priced.iter().map(|p| p.ts_utc).collect::<Vec<_>>(),
         [now_utc - 3_600, now_utc]
@@ -267,7 +279,13 @@ fn two_snapshots_held_in_one_second_are_two_each_at_its_own_spot() {
     // The batch's own spot is no snapshot's.
     let b = batch(rows, now_utc + 86_400, Some(price(5000.0)));
 
-    let priced = price_snapshots(&b, |_| unreachable!("every row states its spot"), &o).unwrap();
+    let priced = price_snapshots(
+        &mut Day::default(),
+        b,
+        |_| unreachable!("every row states its spot"),
+        &o,
+    )
+    .unwrap();
     assert_eq!(priced.len(), 2);
     assert_eq!(
         priced.iter().map(|p| p.ts_utc).collect::<Vec<_>>(),
@@ -288,7 +306,13 @@ fn snapshots_in_different_seconds_are_priced_each_at_its_own_spot() {
     rows.extend(chain_rows(&fixture, now_utc, Some("6050")));
     let b = batch(rows, now_utc + 86_400, Some(price(5000.0)));
 
-    let priced = price_snapshots(&b, |_| unreachable!("every row states its spot"), &o).unwrap();
+    let priced = price_snapshots(
+        &mut Day::default(),
+        b,
+        |_| unreachable!("every row states its spot"),
+        &o,
+    )
+    .unwrap();
     assert_eq!(priced.len(), 2);
     assert_eq!(
         priced[0].snapshot,
@@ -328,6 +352,158 @@ fn a_day_of_two_pages_is_read_whole() {
         *asked.borrow(),
         [None, Some(now_utc - 59), Some(now_utc + 1)]
     );
+}
+
+/// 10:00 in New York on Monday 2026-11-30.
+const TEN: i64 = 1_796_050_800;
+
+/// A whole chain read at [`TEN`], then an hour later a read of the 4 December expiry's 6000
+/// strike alone, each at its own spot.
+fn a_whole_read_then_one_expiry() -> [Vec<Chain>; 2] {
+    let row = |at: i64,
+               spot: &str,
+               root: &str,
+               expiry: &str,
+               strike: &str,
+               right: &str,
+               oi: &str,
+               iv: &str| {
+        serde_json::from_value::<Chain>(json!({
+            "underlying": "$SPX", "snapshot_dt": at * US,
+            "contract": format!("{root} {expiry} {right} {strike}"),
+            "root": root, "expiry": expiry, "strike": strike, "right": right, "listed": true,
+            "settlement": "PM", "multiplier": "100", "spot": spot, "open_interest": oi, "iv": iv,
+            "computed": [],
+        }))
+        .unwrap()
+    };
+    let later = TEN + 3_600;
+    [
+        vec![
+            row(
+                TEN,
+                "6000",
+                "SPXW",
+                "2026-12-04",
+                "6000",
+                "call",
+                "1000",
+                "0.2",
+            ),
+            row(
+                TEN,
+                "6000",
+                "SPXW",
+                "2026-12-04",
+                "5900",
+                "put",
+                "2000",
+                "0.22",
+            ),
+            row(
+                TEN,
+                "6000",
+                "SPX",
+                "2026-12-18",
+                "6100",
+                "call",
+                "3000",
+                "0.18",
+            ),
+        ],
+        vec![row(
+            later,
+            "6010",
+            "SPXW",
+            "2026-12-04",
+            "6000",
+            "call",
+            "1500",
+            "0.21",
+        )],
+    ]
+}
+
+/// What the day holds an hour after [`TEN`], at 6010 and 4%: phi(d1) / (S sigma sqrt(T)) x OI x
+/// 100 x S^2 x 0.01 of the newer 6000 call (1500 at 0.21), less the 5900 put's (2000 at 0.22),
+/// plus the 18 December 6100 call's (3000 at 0.18), worked outside this crate.
+const CALL_6000: f64 = 158_608_829.950_074_82;
+const PUT_5900: f64 = -145_830_025.590_983_54;
+const CALL_6100: f64 = 171_042_135.750_489_74;
+
+fn assert_the_whole_day(p: &Priced) {
+    let close = |got: f64, want: f64| {
+        assert!((got / want - 1.0).abs() < 1e-9, "{got} vs {want}");
+    };
+    assert_eq!((p.ts_utc, p.spot), (TEN + 3_600, price(6010.0)));
+    let net = CALL_6000 + PUT_5900 + CALL_6100;
+    let l = levels(p);
+    close(l.net, net);
+    close(l.calls, CALL_6000 + CALL_6100);
+    close(l.puts, PUT_5900);
+    assert_eq!(
+        (l.call_wall, l.put_wall),
+        (Some(price(6100.0)), Some(price(5900.0)))
+    );
+    let s = strikes(p);
+    assert_eq!(s.price, [price(5900.0), price(6000.0), price(6100.0)]);
+    for (got, want) in s.value.iter().zip([PUT_5900, CALL_6000, CALL_6100]) {
+        close(*got, want);
+    }
+    let c = curve(p);
+    let at_spot = c.price.iter().position(|s| *s == price(6010.0)).unwrap();
+    close(c.value[at_spot], net);
+    let e = expiries(p);
+    assert_eq!(e.net.len(), 2);
+    close(e.net[0], CALL_6000 + PUT_5900);
+    close(e.net[1], CALL_6100);
+}
+
+#[test]
+fn a_read_of_one_expiry_leaves_the_rest_of_its_day_in_the_row() {
+    let [whole, one] = a_whole_read_then_one_expiry();
+    let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
+    let end = TEN + 7_200;
+    // Both snapshots on one page, then one a page.
+    let priced = read_day(
+        end,
+        |_, from| {
+            let rows = if from.is_none() {
+                [&whole[..], &one[..]].concat()
+            } else {
+                vec![]
+            };
+            Ok(batch(rows, end, None))
+        },
+        &o,
+    )
+    .unwrap();
+    assert_eq!(priced.len(), 2);
+    assert_the_whole_day(&priced[1]);
+    let priced = read_day(
+        end,
+        |_, from| {
+            let rows = match from {
+                None => whole.clone(),
+                Some(from) if from == TEN + 1 => one.clone(),
+                Some(_) => vec![],
+            };
+            Ok(batch(rows, end, None))
+        },
+        &o,
+    )
+    .unwrap();
+    assert_eq!(priced.len(), 2);
+    assert_the_whole_day(&priced[1]);
+}
+
+/// Where no source streams chains, a live batch is every snapshot Taji holds of today.
+#[test]
+fn a_live_batch_of_several_snapshots_counts_each_contract_once() {
+    let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
+    let rows = a_whole_read_then_one_expiry().concat();
+    let live = price_batch(&batch(rows, TEN + 3_600, None), &o).expect("a priced batch");
+    assert_the_whole_day(&live);
 }
 
 #[test]

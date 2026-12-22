@@ -59,7 +59,8 @@ pub async fn chain_vendor(bids: [f64; 2]) -> MockServer {
         let contract = |right: &str| {
             serde_json::json!([{"symbol": format!("SPXW  {expiry}{right}05800000"),
                 "bidPrice": bid, "askPrice": bid + 0.2, "lastPrice": bid + 0.1,
-                "openInterest": 1_200, "volatility": 18.0, "delta": 0.5, "multiplier": 100}])
+                "openInterest": 1_200, "volatility": 18.0, "delta": 0.5, "multiplier": 100,
+                "quoteTimeInLong": 1_790_000_000_000_i64}])
         };
         serde_json::json!({"underlyingPrice": 5_801.5,
             "callExpDateMap": {"e": {"5800.0": contract("C")}},

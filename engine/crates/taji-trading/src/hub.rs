@@ -109,7 +109,9 @@ pub use plugin::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use read::{bars_answer, held_bars_at, native_answer, netted, priced_answer, read_over};
-pub use read::{class_of, held_bars, net_book_ts, read_net, reason, sole_body, sole_part, unit};
+pub use read::{
+    class_of, held_bars, net_book_ts, read_net, reason, sole_body, sole_part, stated_gaps, unit,
+};
 pub(crate) use read::{facts, instrument};
 pub use stream::{
     Composed, Feed, TickEvent, TickRx, TickTx, WeakTickTx, conflates, schema as stream_schema,
@@ -617,6 +619,19 @@ pub fn aggregate_session(
     taji_types::aggregate_from(rows, tf, session_opens(symbol, class, session))
 }
 
+/// [`aggregate_session`] of a read's `rows` from `from`, less the bar `from`
+/// falls inside: that one began before the rows do.
+pub(crate) fn whole_from(
+    rows: &[OHLCV],
+    from: i64,
+    tf: Timeframe,
+    (symbol, class, session): On<'_>,
+) -> Vec<OHLCV> {
+    let mut bars = aggregate_session(rows, tf, symbol, class, session);
+    bars.retain(|bar| bar.time >= from);
+    bars
+}
+
 /// The start of the `tf` bar of `symbol` that `time` falls in, an intraday one
 /// counted from its [`chart_session`]'s open.
 #[must_use]
@@ -631,6 +646,16 @@ pub fn bar_start(
         Some((open, _)) => taji_types::bar_start_from(time, tf, open),
         None => taji_types::bar_start(time, tf),
     }
+}
+
+/// The start of the bar after the `tf` one, no intraday size, starting at
+/// `start`: [`Timeframe::seconds`] is a month's or a year's nominal length.
+pub(crate) fn next_start(start: i64, tf: Timeframe) -> i64 {
+    let mut next = start + tf.seconds();
+    while taji_types::bar_start(next, tf) == start {
+        next += 86_400;
+    }
+    taji_types::bar_start(next, tf)
 }
 
 /// Whether `symbol` trades at `now` ([`feed::trade_live`]).
@@ -1071,7 +1096,7 @@ pub async fn serve<F: Future<Output = Result<Vec<OHLCV>, TradingError>>>(
     let rows = if ask.timeframe == tier {
         rows
     } else {
-        aggregate_session(&rows, ask.timeframe, &ask.item.key(), class, ask.session)
+        whole_from(&rows, ask.from, ask.timeframe, on)
     };
     if let Some(p) = &mut last {
         store.pulled(p);
