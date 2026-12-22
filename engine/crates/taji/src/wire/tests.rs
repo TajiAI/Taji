@@ -1216,7 +1216,11 @@ fn a_drafts_keep_with_no_room_writes_nothing() {
         "{body}"
     );
     let asked = format!("{layout}/keepable");
-    assert_eq!(*heard.lock().unwrap(), [asked.clone()], "nothing written");
+    assert_eq!(
+        *heard.lock().unwrap(),
+        std::slice::from_ref(&asked),
+        "nothing written"
+    );
 
     *full.lock().unwrap() = false;
     heard.lock().unwrap().clear();
@@ -1247,7 +1251,7 @@ fn a_drafts_keep_refuses_the_plain_page_alone() {
     assert!(heard.lock().unwrap().is_empty(), "the app was asked no act");
     let (status, body) = post_as(addr, "test-page", &keep, r#"{"pane": 8}"#);
     assert_eq!(status, 200, "{body}");
-    assert_eq!(*heard.lock().unwrap(), [keep.clone()]);
+    assert_eq!(*heard.lock().unwrap(), std::slice::from_ref(&keep));
     for token in [TOKEN, AGENT, HAND] {
         let (status, body) = post_as(addr, token, &keep, r#"{"pane": 7}"#);
         assert_eq!(status, 200, "{token}: {body}");

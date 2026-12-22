@@ -6030,7 +6030,7 @@ impl Chat {
         *self.held.failed.lock().expect("failed lock") = None;
         *self.held.last.lock().expect("last lock") = None;
         let question = self.telling(question);
-        let id = uuid::Uuid::new_v4();
+        let id = taji_types::ids::mint("request");
         *self.held.request.lock().expect("request lock") = Some(id);
         let mut framed = question.framed();
         framed["request"] = json!(id);

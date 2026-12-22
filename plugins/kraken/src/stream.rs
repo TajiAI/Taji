@@ -30,7 +30,7 @@ enum End {
     /// No consumer is left.
     Gone,
     /// The ask's own end: send it and stop.
-    Final(TickEvent),
+    Final(Box<TickEvent>),
     /// The socket failed; dial again.
     Dropped(String),
 }
@@ -43,7 +43,7 @@ pub async fn run(product: DataProduct, symbol: String, tx: TickTx) {
         match session(crate::URL, product, &symbol, &tx).await {
             End::Gone => return,
             End::Final(event) => {
-                let _ = tx.send(event);
+                let _ = tx.send(*event);
                 return;
             }
             End::Dropped(why) => {
@@ -131,11 +131,11 @@ async fn session(url: &str, product: DataProduct, symbol: &str, tx: &TickTx) -> 
                 if frame.method == Some("subscribe") && frame.success == Some(false) {
                     let why = format!("kraken: {}", frame.error.unwrap_or("subscribe refused"));
                     let lacks = frame.error.is_some_and(|e| e.to_lowercase().contains("not supported"));
-                    return End::Final(if lacks {
+                    return End::Final(Box::new(if lacks {
                         TickEvent::Refused { status: 404, why }
                     } else {
                         TickEvent::Lapsed(why)
-                    });
+                    }));
                 }
                 let (Some(kind), Some(data)) = (frame.kind, frame.data) else { continue };
                 match frame.channel {

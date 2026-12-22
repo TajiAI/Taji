@@ -9301,7 +9301,7 @@ impl App {
                 let props = write.over(&word(&kind), &held).map_err(|why| match why {
                     Unwritten::Changed(path) => {
                         let mut untold = held.clone();
-                        let known = known.as_deref_mut().unwrap_or(&mut untold);
+                        let known = known.unwrap_or(&mut untold);
                         props_changed([tell(known, &held, &path)].into_iter().collect())
                     }
                     Unwritten::Refused(refused) => {
