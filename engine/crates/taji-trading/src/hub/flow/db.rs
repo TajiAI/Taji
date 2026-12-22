@@ -485,23 +485,21 @@ impl Flow {
         tx.commit().map_err(words)
     }
 
-    /// The newest recorded segment's end (UTC s); `None` where none is held,
-    /// or the read failed (logged).
+    /// The UTC days, counted from the epoch, a recorded segment is held of;
+    /// none where the read failed (logged).
     #[must_use]
-    pub fn newest_recorded(&self) -> Option<i64> {
+    pub fn recorded_days(&self) -> Vec<i64> {
         self.read(|c| {
-            c.query_row(
-                "SELECT max(to_ms) FROM segments WHERE origin = 'recorded'",
-                [],
-                |r| r.get::<_, Option<i64>>(0),
-            )
+            c.prepare(&format!(
+                "SELECT DISTINCT from_ms / {DAY_MS} FROM segments WHERE origin = 'recorded'"
+            ))
+            .and_then(|mut days| days.query_map([], |r| r.get(0))?.collect())
             .map_err(words)
         })
         .unwrap_or_else(|why| {
             log::warn!("{why}");
-            None
+            Vec::new()
         })
-        .map(|ms| ms.div_euclid(1_000))
     }
 
     /// The recorded and the bought bytes held: each segment's `size`.

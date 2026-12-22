@@ -223,7 +223,7 @@ TAJI_BUNDLED="$PWD/target/bundled" TAJI_HEADLESS=1 taji
 
 ### `TAJI_PLUGINS`
 
-A directory of process plugins, each with a `taji-plugin.toml` holding a `[process]` table ([plugins](../plugins/README.md)). A plugin here whose id a shipped one holds ([`TAJI_BUNDLED`](#taji_bundled)) loads instead of the shipped copy, unless the package's own `plugins/` beside the kernel's `bin/` holds that id: then it is a refused row naming the package. One whose `taji-plugin.toml` does not parse is a refused row under its directory's name, `reason` the parser's sentence.
+A directory of process plugins, each with a `taji-plugin.toml` holding a `[process]` table ([plugins](../plugins/README.md)). A plugin here whose id a shipped one holds ([`TAJI_BUNDLED`](#taji_bundled)) loads instead of the shipped copy, unless the package's own `plugins/` beside the kernel's `bin/` holds that id: then it is a refused row naming the package. One whose `taji-plugin.toml` does not parse is a refused row under its directory's name, `reason` the parser's sentence, and holds no id: a shipped or installed plugin of that id loads.
 
 Default: unset: no plugin loads from a directory.
 
@@ -383,7 +383,7 @@ Default: unset, so nothing is taped.
 
 ### `recorder_tape_days`
 
-The days of tape kept, a positive integer; older rows and recorded flow-store days are pruned at the recorder's first pass and at each session close. A row's age is counted from the newest row recorded where the clock is past it, so a clock set ahead deletes nothing.
+The days of tape kept, a positive integer: the newest UTC day recorded and this many recorded before it. Older rows and recorded flow-store days are pruned at the recorder's first pass and at each session close. A day with nothing recorded does not count, so neither time away nor a clock set to a wrong date deletes your tape.
 
 Default: unset, so 30; any value that is no positive integer reads as 30.
 

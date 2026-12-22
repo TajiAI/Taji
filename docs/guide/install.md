@@ -155,7 +155,7 @@ On Windows, do [Windows](#windows) first.
 
 Stop Taji ([below](#stop-and-reset)), `git pull` and build again; the state dir is kept.
 
-Before 1.0 an upgrade can change the store's layout: the next start rebuilds an older store from `pulls.db`, and refuses one a newer Taji wrote (run that Taji, or delete the store dir's `taji.duckdb` to rebuild it). A damaged `taji.duckdb` or `catalog.db` is rebuilt the same way, the damaged file kept beside it as `<file>.bad`. Never `make reset` for this: it deletes the state, store and home. What a version may change: [Compatibility](../reference/compatibility.md).
+Before 1.0 an upgrade can change the store's layout: the next start keeps the older `taji.duckdb` beside the new one as `taji.duckdb.bad`, the quotes and prints you recorded in it, and rebuilds what you fetched from `pulls.db`. It refuses a store a newer Taji wrote: run that Taji, or rename the store dir's `taji.duckdb` to rebuild it. A damaged `taji.duckdb` or `catalog.db` is kept and rebuilt the same way, a second one as `<file>.bad-2`. Never `make reset` for this: it deletes the state, store and home. What a version may change: [Compatibility](../reference/compatibility.md).
 
 ## Stop and reset
 

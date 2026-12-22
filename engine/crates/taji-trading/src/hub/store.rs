@@ -2703,38 +2703,43 @@ impl Store {
     /// The bytes of row text the tape holds, uncompressed.
     #[must_use]
     pub fn tape_bytes(&self) -> u64 {
-        let bytes = self.over_tape("CAST(sum(strlen(\"row\")) AS BIGINT)");
-        u64::try_from(bytes.unwrap_or_default()).unwrap_or_default()
+        let bytes = self.over_tape("coalesce(CAST(sum(strlen(\"row\")) AS BIGINT), 0)");
+        u64::try_from(bytes.into_iter().sum::<i64>()).unwrap_or_default()
     }
 
-    /// The tape's newest row (UTC s).
+    /// The UTC days, counted from the epoch, the tape holds a row of.
     #[must_use]
-    pub fn newest_tape(&self) -> Option<i64> {
-        self.over_tape("max(ts_utc)")
+    pub fn tape_days(&self) -> std::collections::BTreeSet<i64> {
+        self.over_tape("DISTINCT ts_utc // 86400")
+            .into_iter()
+            .collect()
     }
 
-    /// The aggregate `sql` over the tape's rows; `None` where it holds none,
-    /// or the read failed (logged).
-    fn over_tape(&self, sql: &'static str) -> Option<i64> {
+    /// `sql` selected over the tape's rows; empty where it holds none, or the
+    /// read failed (logged).
+    fn over_tape(&self, sql: &'static str) -> Vec<i64> {
         let answer = self.tape_datasets().and_then(|datasets| {
             if datasets.is_empty() {
-                return Ok(None);
+                return Ok(Vec::new());
             }
             let within = (datasets.iter().map(i64::to_string))
                 .collect::<Vec<_>>()
                 .join(", ");
             db::read(&self.root, move |c| {
-                c.query_row(
-                    &format!("SELECT {sql} FROM products WHERE dataset IN ({within})"),
-                    [],
-                    |r| r.get(0),
-                )
-                .map_err(|e| e.to_string())
+                let mut rows = c
+                    .prepare(&format!(
+                        "SELECT {sql} FROM products WHERE dataset IN ({within})"
+                    ))
+                    .map_err(|e| e.to_string())?;
+                rows.query_map([], |r| r.get(0))
+                    .map_err(|e| e.to_string())?
+                    .collect::<Result<_, _>>()
+                    .map_err(|e| e.to_string())
             })
         });
         answer.unwrap_or_else(|why| {
             log::warn!("store: the tape's {sql} ({why})");
-            None
+            Vec::new()
         })
     }
 
@@ -4928,8 +4933,15 @@ mod tests {
         }
     }
 
-    /// The rows' file or the catalog's, damaged, is set aside once and rebuilt
-    /// from the log: the series reads to the bit and the spend stands.
+    /// `root`'s `file` overwritten, its logs gone.
+    fn junk(root: &Path, file: &str) {
+        unlogged(root, file);
+        fs::write(root.join(file), "not a database\n".repeat(1_000)).expect("damaged");
+    }
+
+    /// The rows' file or the catalog's, damaged, is set aside and rebuilt from the
+    /// log, each time beside those before it: the series reads to the bit and the
+    /// spend stands.
     #[test]
     fn a_damaged_rows_or_catalog_file_is_set_aside_and_rebuilt() {
         for file in [FILE, catalog::FILE] {
@@ -4956,6 +4968,7 @@ mod tests {
             assert_eq!(spent, Decimal::new(1, 2));
             drop(store);
 
+            let mut aside = Vec::new();
             for (how, bytes) in damaged(&root.join(file)) {
                 unlogged(&root, file);
                 fs::write(root.join(file), &bytes).expect("damaged");
@@ -4972,11 +4985,248 @@ mod tests {
                 again.checkpoint().expect("folded");
                 drop(again);
                 if !bytes.is_empty() {
-                    let aside = fs::read(root.join(format!("{file}.bad")));
-                    assert_eq!(aside.ok(), Some(bytes), "{how} {file}");
+                    aside.push(bytes);
                 }
             }
+            let kept =
+                ["bad", "bad-2"].map(|as_| fs::read(root.join(format!("{file}.{as_}"))).ok());
+            assert_eq!(
+                kept.to_vec(),
+                aside.into_iter().map(Some).collect::<Vec<_>>()
+            );
         }
+    }
+
+    /// A damaged catalog is rebuilt beside the rows, those the log keeps no
+    /// answer for among them: a pruned tape across a gap, a plugin's pushes, a
+    /// vendor's and a stream's bars, a chain, a now history, a restated product.
+    #[test]
+    fn a_damaged_catalog_is_rebuilt_beside_the_rows() {
+        let (_tmp, store) = store();
+        let root = store.root.clone();
+        let quotes = tape("catalog-lost-toy", DataProduct::Quotes);
+        let settled = || store.settled().expect("landed");
+        store.keep(&quotes, &seconds(100, 110), 110).expect("kept");
+        settled();
+        store.keep(&quotes, &seconds(500, 510), 510).expect("kept");
+        settled();
+        store.prune_tape(105).expect("pruned");
+        let own = ProductKey {
+            provider: quotes.provider,
+            product: DataProduct::register(
+                "catalog-lost-toy.prints",
+                "",
+                &[],
+                Arc::new(arrow::datatypes::Schema::new(vec![
+                    arrow::datatypes::Field::new(
+                        "ts_utc",
+                        arrow::datatypes::DataType::Int64,
+                        false,
+                    ),
+                ])),
+            )
+            .expect("registered"),
+            ..quotes.clone()
+        };
+        // As the host claims them: from the first held to now, and nothing beside a `history`.
+        let answered = ProductKey {
+            symbol: Some("QQQ".into()),
+            ..own.clone()
+        };
+        for (from, to) in [(10, 20), (40, 50)] {
+            for (key, span) in [(&own, (10, to + 5)), (&answered, (0, 0))] {
+                (store.extend_rows(key, &seconds(from, to), span, to)).expect("pushed");
+                settled();
+            }
+        }
+        let news = ProductKey {
+            product: DataProduct::News,
+            ..quotes.clone()
+        };
+        store
+            .write(&news, &seconds(100, 110), (100, 110), 110)
+            .expect("written");
+        settled();
+        store.forget_restated(&news).expect("forgotten");
+        settled();
+        store
+            .write(&news, &seconds(100, 104), (100, 110), 120)
+            .expect("written");
+        let piece = (JAN_2_2024, JAN_2_2024 + 2 * DAY);
+        answered_pull(&store, &named("FETCHED"), piece, 2);
+        for symbol in ["FETCHED", "STREAMED"] {
+            let bars = [bar(piece.0), bar(piece.0 + DAY)];
+            let write =
+                Piece::new(named(symbol), &bars, piece, piece.1, None, None).expect("a piece");
+            store.extend(write).expect("queued");
+        }
+        let chain = Chain {
+            provider: quotes.provider,
+            ..spy_chain(Some(2))
+        };
+        store.put_chain(&chain, &spy()).expect("held");
+        for at in [100, 200] {
+            (store.append(&instrument(Some("kind=x")), at, &json!({"n": at}))).expect("appended");
+            settled();
+        }
+        store.checkpoint().expect("folded");
+        let held = store.contents();
+        drop(store);
+        junk(&root, catalog::FILE);
+
+        let again = Store::new(root.clone());
+        let rebuilt = again.contents();
+        for (table, rows) in &held {
+            assert_eq!(rebuilt.get(table), Some(rows), "{table}");
+        }
+        assert!(root.join(format!("{}.bad", catalog::FILE)).exists());
+        assert!(!root.join(format!("{FILE}.bad")).exists());
+    }
+
+    /// A pull whose rows never landed, its catalog damaged with it, is not held
+    /// on the rows of an earlier one in its span: its range is to fetch.
+    #[test]
+    fn a_lost_write_is_not_held_by_the_rows_around_it() {
+        let (_tmp, store) = store();
+        let root = store.root.clone();
+        let day = (JAN_2_2024, JAN_2_2024 + DAY);
+        let write =
+            Piece::new(named("AAPL"), &[bar(day.0)], day, day.1, None, None).expect("a piece");
+        store.extend(write).expect("queued");
+        store.settled().expect("landed");
+        answered_pull(&store, &named("AAPL"), (day.0, day.1 + 2 * DAY), 3);
+        store.checkpoint().expect("folded");
+        drop(store);
+        junk(&root, catalog::FILE);
+
+        let again = Store::new(root.clone());
+        again.settled().expect("open");
+        let held = find_id(&root, &series_id(&named("AAPL"))).expect("its first day");
+        assert_eq!((held.held(), held.rows), (&[][..], 1));
+    }
+
+    /// A damaged WAL is set aside alone: the rows it was to land in stay, the
+    /// recorder's tape among them, held as far as they reach.
+    #[test]
+    fn a_damaged_wal_leaves_the_rows_beside_it() {
+        let (tmp, store) = store();
+        let quotes = tape("wal-lost-toy", DataProduct::Quotes);
+        store.keep(&quotes, &seconds(100, 110), 110).expect("kept");
+        store.checkpoint().expect("folded");
+        store.keep(&quotes, &seconds(110, 120), 120).expect("kept");
+        store.settled().expect("landed");
+        // As a crash leaves them: a close would fold the WAL.
+        let root = tmp.path().join("crashed");
+        fs::create_dir(&root).expect("a root");
+        for file in fs::read_dir(&store.root).expect("the store") {
+            let file = file.expect("a file");
+            fs::copy(file.path(), root.join(file.file_name())).expect("copied");
+        }
+        let wal = root.join(format!("{FILE}.wal"));
+        let mut bytes = fs::read(&wal).expect("the WAL");
+        bytes[100..].fill(0xA5);
+        fs::write(&wal, &bytes).expect("damaged");
+
+        let again = Store::new(root.clone());
+        assert_eq!(again.load(&quotes, 0, i64::MAX), Ok(seconds(100, 110)));
+        assert_eq!(
+            fs::read(root.join(format!("{FILE}.bad.wal"))).ok(),
+            Some(bytes)
+        );
+        assert!(!root.join(format!("{FILE}.bad")).exists());
+    }
+
+    /// An older layout's rows are set aside whole, the recorder's tape, which the
+    /// log cannot give back, among them.
+    #[test]
+    fn a_schema_upgrade_keeps_the_old_rows_aside() {
+        let (_tmp, store) = store();
+        let root = store.root.clone();
+        let quotes = tape("upgrade-toy", DataProduct::Quotes);
+        store.keep(&quotes, &seconds(100, 110), 110).expect("kept");
+        store.checkpoint().expect("folded");
+        drop(store);
+        set_schema(&root, db::SCHEMA - 1);
+
+        let again = Store::new(root.clone());
+        assert!(again.load(&quotes, 0, i64::MAX).expect("read").is_empty());
+        drop(again);
+        let aside =
+            duckdb::Connection::open(root.join(format!("{FILE}.bad"))).expect("the old rows");
+        let rows: i64 = aside
+            .query_row("SELECT count(*) FROM products", [], |r| r.get(0))
+            .expect("a count");
+        assert_eq!(rows, 10);
+    }
+
+    /// Nothing is set aside to be rebuilt from a log that does not open.
+    #[test]
+    fn a_damaged_log_sets_no_file_aside() {
+        type Spoil = fn(&Path);
+        let ways: [(&str, Spoil); 3] = [
+            ("rows", |root| junk(root, FILE)),
+            ("catalog", |root| junk(root, catalog::FILE)),
+            ("an older layout", |root| set_schema(root, db::SCHEMA - 1)),
+        ];
+        for (how, spoil) in ways {
+            let (_tmp, store) = store();
+            let root = store.root.clone();
+            let piece = (JAN_2_2024, JAN_2_2024 + 2 * DAY);
+            answered_pull(&store, &named("AAPL"), piece, 0);
+            store.checkpoint().expect("folded");
+            drop(store);
+            spoil(&root);
+            junk(&root, pulls::FILE);
+            let read = |file: &str| fs::read(root.join(file)).ok();
+            let before = [FILE, catalog::FILE].map(read);
+            let Err(Open::Failed(why)) = Store::new(root.clone()).connect() else {
+                panic!("{how}: opened");
+            };
+            assert!(why.contains("pulls.db is damaged"), "{how}: {why}");
+            assert!([FILE, catalog::FILE].map(read) == before, "{how}: moved");
+        }
+    }
+
+    /// A new log starts with nothing applied: a purchase it records, lost before
+    /// its rows were written, is replayed though the old log's pull of that
+    /// number was applied.
+    #[test]
+    fn a_new_log_starts_with_nothing_applied() {
+        let (_tmp, store) = store();
+        let root = store.root.clone();
+        let piece = (JAN_2_2024, JAN_2_2024 + 2 * DAY);
+        for symbol in ["OLD1", "OLD2", "OLD3"] {
+            answered_pull(&store, &named(symbol), piece, 0);
+        }
+        drop(store);
+        let old = Store::new(root.clone());
+        assert_eq!(applied_errors(&old, &series_id(&named("OLD1"))), [None]);
+        old.checkpoint().expect("folded");
+        drop(old);
+        fs::rename(root.join(pulls::FILE), root.join("pulls.db.old")).expect("replaced");
+        unlogged(&root, pulls::FILE);
+        let new = Store::new(root.clone());
+        new.settled().expect("a new log");
+        drop(new);
+        let log = Pulls::open_for_test(&root);
+        log.seed_body(
+            &named("BOUGHT"),
+            piece,
+            Timeframe::Daily,
+            pulls::Body::of(
+                taji_alpaca::BARS_FORMAT,
+                &[bytes::Bytes::from_static(
+                    br#"{"bars":{"BOUGHT":[{"t":"2024-01-02T05:00:00Z","o":10,"h":11,"l":9,"c":10.5,"v":100,"n":5,"vw":10}]}}"#,
+                )],
+            )
+            .expect("a body"),
+        );
+        drop(log);
+
+        let again = Store::new(root.clone());
+        again.settled().expect("open");
+        let held = find_id(&root, &series_id(&named("BOUGHT"))).expect("applied");
+        assert_eq!((held.held(), held.rows), (&[piece][..], 1));
     }
 
     /// A damaged log is the person's to replace: the open names it, says what
