@@ -1231,6 +1231,11 @@ async function bookFixture(page: Page) {
     return route.fulfill({ status: answer?.status ?? 404, contentType: "application/json", body: JSON.stringify(answer?.body ?? null) });
   });
 }
+/** A pair Taji holds, as an order row states its legs. */
+const heldPair = (side: "BUY" | "SELL", take: string, stop: string) => [
+  { adjust: null, exec: "LMT", leg: "take", price: take, side, tranche: null },
+  { adjust: null, exec: "STP", leg: "stop", price: stop, side, tranche: null },
+];
 const ORDERS = [
   {
     intent_id: "i1",
@@ -1243,7 +1248,7 @@ const ORDERS = [
     stop_now: null,
     price_now: "214.20",
     resting_qty: "500",
-    held: { take: "214.20", stop: "211.50" },
+    held: heldPair("BUY", "214.20", "211.50"),
     answer: null,
   },
   {
@@ -1257,7 +1262,7 @@ const ORDERS = [
     stop_now: null,
     price_now: "660.00",
     resting_qty: "25",
-    held: { take: "666.00", stop: "655.00" },
+    held: heldPair("SELL", "666.00", "655.00"),
     answer: null,
   },
   {
@@ -3497,6 +3502,7 @@ async function sliceT(browser: Browser) {
   const line = (id: string) => pane.locator(`.orders .ol[data-id="${id}"]`);
   const tab = (name: string) => panel.getByRole("tab", { name, exact: true }).click();
   /** A press on `at`, dragged `dy` pixels, released; `mid` runs before the release. */
+  // `mid` takes no screenshot: headed Chrome then moves the pointer to the machine's own cursor and the drag loses it.
   const drag = async (at: Locator, dy: number, mid?: () => Promise<unknown>) => {
     const box = (await at.boundingBox())!;
     const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
@@ -3543,7 +3549,6 @@ async function sliceT(browser: Browser) {
   let ghostQty = "";
   await drag(chip, -30, async () => {
     ghostQty = (await pane.locator(".orders .ol.ghost.o-tp .q").textContent({ timeout: 2000 }).catch(() => null)) ?? "none";
-    await shoot(page, "t2-drag-pair");
   });
   is("t2 the ghost pill shows its share", "50", ghostQty);
   const two = await until(async () => ((await line("tp2").getAttribute("data-qty", { timeout: 1000 }).catch(() => null)) === "50" ? true : null));
@@ -3557,7 +3562,7 @@ async function sliceT(browser: Browser) {
   const entry = (await ticketOf())!.prices.entry;
   const entryY = (await line("entry").boundingBox())!.y;
   const slY = (await line("sl1").boundingBox())!.y;
-  await drag(pane.locator('[data-eid="ch.pill.sl1"]'), entryY - slY - 40, () => shoot(page, "t3-clamp"));
+  await drag(pane.locator('[data-eid="ch.pill.sl1"]'), entryY - slY - 40);
   const clamped = await until(async () => {
     const stop = (await ticketOf())?.prices.pairs[0]?.stop;
     return stop !== undefined && Math.abs(stop - (entry - 0.01)) < 1e-6 ? stop : null;
