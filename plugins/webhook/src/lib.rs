@@ -1,4 +1,4 @@
-//! A POST to the user's own URL, out only.
+//! A POST to your own URL, out only.
 
 #![forbid(unsafe_code)]
 

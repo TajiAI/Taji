@@ -1,4 +1,4 @@
-//! A direct message with the user's own Slack app over Socket Mode, both ways.
+//! A direct message with your own Slack app over Socket Mode, both ways.
 
 #![forbid(unsafe_code)]
 

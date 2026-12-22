@@ -1,4 +1,4 @@
-//! A direct message with the user's own Discord bot, both ways. Out is REST
+//! A direct message with your own Discord bot, both ways. Out is REST
 //! (`send`), in is the Gateway (`gateway.rs`); the owner pairs by code, so `link`
 //! names no owner.
 

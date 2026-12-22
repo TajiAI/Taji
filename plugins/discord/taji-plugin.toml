@@ -1,7 +1,7 @@
 id = "discord"
 name = "Discord"
 version = "0.1.0"
-about = "A direct message with the user's own Discord bot, both ways."
+about = "A direct message with your own Discord bot, both ways."
 mark = { file = "ui/mark.svg" }
 
 [[link]]

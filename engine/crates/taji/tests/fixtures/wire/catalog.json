@@ -60348,7 +60348,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "A direct message with the user's own Discord bot, both ways.",
+      "about": "A direct message with your own Discord bot, both ways.",
       "id": "discord",
       "kind": "plugin",
       "needs": [],
@@ -60360,7 +60360,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "A direct message with the user's own Slack app over Socket Mode, both ways.",
+      "about": "A direct message with your own Slack app over Socket Mode, both ways.",
       "id": "slack",
       "kind": "plugin",
       "needs": [],
@@ -60372,7 +60372,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "A POST to the user's own URL, out only.",
+      "about": "A POST to your own URL, out only.",
       "id": "webhook",
       "kind": "plugin",
       "needs": [],
