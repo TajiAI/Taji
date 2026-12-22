@@ -15,6 +15,7 @@ from html import unescape
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import taji
 from edgar import Company, configure_http, get_filings, search_filings
 from edgar.config import SEC_ARCHIVE_URL
 from edgar.current_filings import iter_current_filings_pages
@@ -107,7 +108,7 @@ def latest(forms, limit, before):
                     r.get("accepted"), None, [], None,
                 )
 
-    today = datetime.now(ZoneInfo("America/New_York")).date()
+    today = datetime.fromtimestamp(taji.now(), ZoneInfo("America/New_York")).date()
     try:
         if before is None:
             for form in forms:

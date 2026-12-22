@@ -21,7 +21,7 @@ import taji
 
 ITEM = "TOY/USD"
 UNDERLYING = "TOY"
-STARTED = datetime.datetime.now(datetime.timezone.utc).date()
+STARTED = datetime.datetime.fromtimestamp(taji.now(), datetime.timezone.utc).date()
 STEP = {"1m": 60, "D": 86_400}
 p = taji.plugin()
 
@@ -45,7 +45,7 @@ def bars(ask):
         raise taji.Refused(404, "not_listed", f"pyfeed lists {ITEM} alone")
     step = STEP[ask["words"]["timeframe"]]
     # Closed bars only: one closes at its open plus its step.
-    last = min(ask["to"], int(time.time()) - step + 1)
+    last = min(ask["to"], int(taji.now()) - step + 1)
     first = -(-ask["from"] // step) * step
     return [bar(t) for t in range(first, last, step)]
 
@@ -128,7 +128,7 @@ async def serve(sub):
         return p.end(sub["sub"], 404, "pyfeed streams 1m bars alone")
     minute = None
     while True:
-        now = int(time.time()) // 60 * 60
+        now = int(taji.now()) // 60 * 60
         if now != minute:
             minute = now
             p.push(sub["sub"], [{**bar(now - 60), "closed": True}])

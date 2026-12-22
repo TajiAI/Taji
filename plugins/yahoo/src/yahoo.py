@@ -4,9 +4,9 @@ import datetime
 import json
 import math
 import re
-import time
 import warnings
 
+import taji
 import yfinance
 from yfinance.calendars import _CALENDAR_URL_ as CALENDAR_URL, PREDEFINED_CALENDARS, CalendarQuery
 from yfinance.const import _QUERY1_URL_ as QUERY1_URL
@@ -150,7 +150,7 @@ def settled(ticker, session_end, session_day):
     if price is None or not hasattr(at, "date") or session_day is None:
         return {}
     day = midnight(at.date())
-    return {day: price} if day < session_day or time.time() >= session_end else {}
+    return {day: price} if day < session_day or taji.now() >= session_end else {}
 
 
 def candle(row):
@@ -194,7 +194,7 @@ def bars(symbol, interval, start, end, prepost):
         last = utc_day(end - 1) + datetime.timedelta(days=1)
         frames.append(history(interval, utc_day(start).isoformat(), last.isoformat()))
     else:
-        at = max(start, int(time.time()) - REACH[interval] + 60)
+        at = max(start, int(taji.now()) - REACH[interval] + 60)
         while at < end:
             frames.append(history(interval, at, min(at + PIECE[interval], end)))
             at += PIECE[interval]
@@ -209,7 +209,7 @@ def bars(symbol, interval, start, end, prepost):
                 continue  # a stamp's first priced row
             *prices, close, volume = candle(row)
             rows[at] = (*prices, closed.get(at) if close is None else close, volume)
-    empty = [at for at, row in rows.items() if None in row and at > time.time() - REACH["30m"] + 60]
+    empty = [at for at, row in rows.items() if None in row and at > taji.now() - REACH["30m"] + 60]
     if interval == "60m" and empty:
         frame = history("30m", min(empty), max(empty) + HOUR)
         halves = {int(stamp.timestamp()): candle(row) for stamp, row in frame.iterrows()}

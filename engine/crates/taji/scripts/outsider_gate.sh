@@ -470,6 +470,8 @@ streams() {
 import json, os, signal, sys, time
 scripts, port, token_file, home = sys.argv[1:]
 sys.path.insert(0, scripts)
+sys.path.insert(0, f"{scripts}/../../../../packages/taji-py/src")
+import taji
 import wirearrow, wslive
 port, token = int(port), open(token_file).read().strip()
 def said(ok, what): print(f"{0 if ok else 1}|{what}", flush=True)
@@ -500,7 +502,7 @@ said(frames(3)(ra, 0) and frames(3)(rb, 0) and len(first) == 1 and len(first[0])
 
 killed = int(open(f"{home}/pid").read().split()[0])
 os.kill(killed, signal.SIGKILL)
-since = time.time_ns()
+since = int(taji.now() * 1e9)
 (ra, oa), (rb, _) = heard(a, 15, frames(1, since)), heard(b, 15, frames(1, since))
 lines = subs()
 said(frames(1, since)(ra, 0) and frames(1, since)(rb, 0) and lines[-1] == lines[0],
@@ -508,7 +510,7 @@ said(frames(1, since)(ra, 0) and frames(1, since)(rb, 0) and lines[-1] == lines[
 
 c = dial("index:$BAD")
 _, oc = heard(c, 15, lambda _, others: any("row 0" in str(h["error"]) for h in errors(others)))
-since = time.time_ns()
+since = int(taji.now() * 1e9)
 (ra, _), (rb, _) = heard(a, 15, frames(1, since)), heard(b, 15, frames(1, since))
 bad = [h["error"] for h in errors(oc)]
 said(any("row 0" in str(e) for e in bad) and frames(1, since)(ra, 0) and frames(1, since)(rb, 0),
@@ -1130,6 +1132,8 @@ import datetime, io, json, sys, time, urllib.error, urllib.parse, urllib.request
 import pyarrow as pa
 scripts, port, state = sys.argv[1:]
 sys.path.insert(0, scripts)
+sys.path.insert(0, f"{scripts}/../../../../packages/taji-py/src")
+import taji
 import wslive
 token = open(f"{state}/wire-token").read().strip()
 ITEM = urllib.parse.quote("index:$GEX")
@@ -1205,10 +1209,10 @@ watch = watches[0] if len(watches) == 1 else {}
 pinned = ((watch.get("of") or {}).get("indicator") or {}).get("name")
 said(added == 200 and pinned == "toy_ratio@0.1.0", f"watches/add crosses 1 of toy_ratio's put_call: {added} {said_add[:200]!r}; the row's indicator {pinned}")
 
-today = datetime.datetime.now(datetime.timezone.utc).date()
+today = datetime.datetime.fromtimestamp(taji.now(), datetime.timezone.utc).date()
 code, raw = http(f"/read/calendar/index?from={today - datetime.timedelta(days=1)}&to={today}")
 sessions = json.loads(raw)["sessions"] if code == 200 else []
-if not any(s["open_utc"] <= time.time() < s["close_utc"] for s in sessions):
+if not any(s["open_utc"] <= taji.now() < s["close_utc"] for s in sessions):
     print(f"skip|the watch fires on the regime flip: needs a regular US session (a script's figures on an index chart need its session's bars); /read/calendar/index {code} {[(s['date'], s['open_utc'], s['close_utc']) for s in sessions]}", flush=True)
     sys.exit()
 # A crossing needs a side first: flip only once the watch has read put_call below 1.
@@ -1398,6 +1402,8 @@ said=$("$PY" - "$ROOT/engine/crates/taji/scripts" "$PORT" "$STATE" 2>&1 <<'PY'
 import json, sys, time, urllib.error, urllib.parse, urllib.request
 scripts, port, state = sys.argv[1:]
 sys.path.insert(0, scripts)
+sys.path.insert(0, f"{scripts}/../../../../packages/taji-py/src")
+import taji
 import wirearrow
 token = open(f"{state}/wire-token").read().strip()
 ITEM = urllib.parse.quote("index:$GEX")
@@ -1413,7 +1419,7 @@ code, chain = http(f"/get/chains?symbols={ITEM}&provider=gexfeed")
 # The hub holds a now read's chain on a queued store write, after its answer.
 end = time.time() + 30
 while True:
-    levels_code, levels = http(f"/get/taji-gex.levels?symbols={ITEM}&from={int(time.time()) - 3600}")
+    levels_code, levels = http(f"/get/taji-gex.levels?symbols={ITEM}&from={int(taji.now()) - 3600}")
     if rows(levels) or time.time() > end: break
     time.sleep(1)
 spots = sorted({float(r["spot"]) for r in rows(levels)})
