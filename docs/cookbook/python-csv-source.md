@@ -252,6 +252,8 @@ The bars, decoded from Arrow to JSON:
 
 ## Change it
 
+Taji keeps the bars it has read, so after changing the handler raise `version`, and after changing the data read once with `&refresh=1`.
+
 Read a CSV whose headers are capitalised, `Date,Open,High,Low,Close,Volume`:
 
 ```diff

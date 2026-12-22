@@ -4769,6 +4769,17 @@ hint = "a symbol"
     }
 
     #[test]
+    fn pack_names_the_manifest_a_directory_lacks() {
+        let rig = Rig::new();
+        let dir = rig.root.path().join("bare");
+        std::fs::create_dir(&dir).unwrap();
+        let key = rig.root.path().join("key");
+        let why = pack::pack(&rig.reg(), &key, "Acme", std::slice::from_ref(&dir)).unwrap_err();
+        let named = format!("{}: ", dir.join("taji-plugin.toml").display());
+        assert!(why.starts_with(&named), "{why}");
+    }
+
+    #[test]
     fn pack_leaves_out_venv_node_modules_and_ui_sources() {
         let rig = Rig::new();
         let files = [

@@ -103,7 +103,7 @@ use taji_indicators_host::{
     Calendars, Found, IndicatorBinding, IndicatorHost, Session, SessionSpec, Sessions, nests,
     settings,
 };
-use taji_script::{FaultKind, InstanceId, Lane, NO_DRAWINGS};
+use taji_script::{FaultKind, InstanceId, Lane, NO_DRAWINGS, faulted_at};
 use taji_types::{BarSnapshot, INTERVAL_WORDS, OHLCV, Timeframe, px};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -801,8 +801,8 @@ impl std::fmt::Display for Fault {
             (Some("compile"), _) => write!(f, "compile: {}", self.message)?,
             (Some("threw"), Some(t)) => write!(f, "threw at {t}: {}", self.message)?,
             (Some("threw"), None) => write!(f, "threw in setup: {}", self.message)?,
-            (Some(_), Some(t)) => write!(f, "{} at {t}", self.message)?,
-            (Some(_), None) => write!(f, "{} in setup", self.message)?,
+            (Some(_), Some(t)) => f.write_str(&faulted_at(&self.message, &format!("at {t}")))?,
+            (Some(_), None) => f.write_str(&faulted_at(&self.message, "in setup"))?,
         }
         if let (Some(line), Some(column)) = (self.line, self.column) {
             write!(f, " (line {line}:{column})")?;
@@ -6848,6 +6848,35 @@ pub(crate) mod tests {
     use taji_indicators_host::SessionSpec;
 
     use super::*;
+
+    /// A budget fault reads as the lane's own: its time ends the first sentence
+    /// and the advice is the next; one of a single sentence ends on its time.
+    #[test]
+    fn a_budget_fault_says_when_before_its_advice() {
+        for (message, at, said) in [
+            (
+                "ran past (5 bars). Do less",
+                Some(60),
+                "ran past (5 bars) at 1970-01-01T00:01:00Z. Do less",
+            ),
+            (
+                "memory past 4 MiB",
+                Some(60),
+                "memory past 4 MiB at 1970-01-01T00:01:00Z",
+            ),
+            ("ran past (1 bar)", None, "ran past (1 bar) in setup"),
+        ] {
+            let fault = taji_script::Fault {
+                kind: FaultKind::Budget,
+                message: message.into(),
+                at,
+                line: None,
+                column: None,
+            };
+            assert_eq!(fault.to_string(), said);
+            assert_eq!(Fault::from(fault).to_string(), said);
+        }
+    }
 
     /// A calc series' drawings on 5, 2 and 1 chart bars 300 s apart: an x on a chart bar loses its `off`, one before the
     /// first or past the last counts the chart's bars on the head or end spacing, polyline points by index; `first` and

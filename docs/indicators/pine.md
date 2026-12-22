@@ -209,7 +209,7 @@ def bars(ask):
 
 The same moving-average cross in each. The Pine is TradingView's own strategy example, verbatim;[^strategies] its two `strategy.entry` orders have no counterpart in an indicator, so the Taji version draws the cross as markers instead:
 
-```rust tab={"label":"Taji"} file="examples/pine/ma_cross.rs"
+```rust tab={"label":"Taji"} file="examples/pine/simple_ma_cross.rs"
 // Taji
 use taji::*;
 

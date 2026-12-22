@@ -14042,7 +14042,10 @@ fn heavy_indicator_write_refuses_what_does_not_compile_or_check() {
         let (status, body) = write(name, RSI_RS);
         assert_eq!(status, 400, "{name}: {body}");
         assert!(
-            body["reason"].as_str().unwrap().starts_with("name "),
+            body["reason"].as_str().unwrap().starts_with(match name {
+                "rsi" => "rsi is a built-in indicator's name",
+                _ => "name is ",
+            }),
             "{body}"
         );
     }
@@ -14107,7 +14110,8 @@ fn heavy_indicator_write_refuses_a_looping_source_with_its_report_and_fault() {
     assert_eq!((status, &body["error"]), (422, &json!("check")), "{body}");
     let fault = body["report"]["fault"].as_str().expect("a fault");
     assert!(
-        fault.starts_with("ran past its budget (25,000 fuel a bar over 1,024 bars): heavier per-bar work is a Python plugin with a layer"),
+        fault.starts_with("ran past its budget (25,000 fuel a bar over 1,024 bars) at ")
+            && fault.ends_with("Z. Heavier per-bar work is a Python plugin with a layer"),
         "{body}"
     );
     assert_eq!(body["reason"], fault, "{body}");

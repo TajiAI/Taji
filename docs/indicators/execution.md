@@ -279,7 +279,7 @@ Wasmtime meters each call in fuel and caps each instance's linear memory:
 | A history run | `134,000,000` fuel plus `25,000` fuel per history bar (`25,000` per bar in a fixture check) |
 | Linear memory | `4 MiB` per symbol's instance |
 
-A runaway loop burns through its fuel and traps with a `budget` fault; the message names the fuel it ran out of (`ran past its budget (134,000,000 fuel on one bar)` for a step or `new`, or `ran past its budget (25,000 fuel a bar over <N> bars): heavier per-bar work is a Python plugin with a layer` for history). Fuel counts instructions, not time, so the fault comes at the same instruction on every machine and under any load. Set `origin` or a coarser `calc` to compute over fewer bars.
+A runaway loop burns through its fuel and traps with a `budget` fault; the message names the fuel it ran out of (`ran past its budget (134,000,000 fuel on one bar)` for a step or `new`, or `ran past its budget (25,000 fuel a bar over <N> bars). Heavier per-bar work is a Python plugin with a layer` for history). Fuel counts instructions, not time, so the fault comes at the same instruction on every machine and under any load. Set `origin` or a coarser `calc` to compute over fewer bars.
 
 A runaway allocation crosses the `4 MiB` cap and traps with a `memory` fault (`memory past 4 MiB`); a forming bar's allocations count on top of what the last close holds. Static data past the cap fails at the compile, with one error.
 

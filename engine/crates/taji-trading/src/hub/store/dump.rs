@@ -89,6 +89,36 @@ impl Store {
         Ok(())
     }
 
+    /// `provider`'s source is seated at `version` of its plugin: where it was
+    /// last seated at another, each dataset it holds of `products` is dumped, so
+    /// the next read asks it again, but one with a pull that cost money. The
+    /// first version seen dumps nothing.
+    ///
+    /// # Errors
+    /// Why a dataset still stands, a fetch of it in flight included: `version`
+    /// is not recorded, so the next seat dumps what is left.
+    pub fn reread(&self, provider: &str, version: &str, products: &[&str]) -> Result<(), String> {
+        let pulls = db::pulls(&self.root).map_err(|e| e.to_string())?;
+        let was = pulls.seated(provider)?;
+        if was.as_deref() == Some(version) {
+            return Ok(());
+        }
+        if was.is_some() {
+            let of = provider.to_owned();
+            let held = db::catalog(&self.root)
+                .map_err(|e| e.to_string())?
+                .read(move |c| catalog::datasets_of(c, &of))?;
+            let mut left = Ok(());
+            for (dataset, product) in held {
+                if products.contains(&product.as_str()) && !pulls.paid(dataset)? {
+                    left = left.and(self.dump(dataset).map_err(|e| format!("{product}: {e}")));
+                }
+            }
+            left?;
+        }
+        pulls.seat(provider, version)
+    }
+
     /// Whether a claim on a series of `dataset`, or a product's fetch of it, is held.
     fn claimed(&self, dataset: i64) -> bool {
         let ours = |root: &std::path::Path, id: &str| {

@@ -12,8 +12,8 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use taji_indicators::manifest::Manifest;
+use taji_indicators_host::Found;
 use taji_indicators_host::customs::{Customs, Version};
-use taji_indicators_host::{Found, Missing};
 use taji_script::{DefId, Diagnostic, Lane, Report};
 use taji_types::DeskId;
 
@@ -110,7 +110,8 @@ fn compile_refusal(errors: Vec<Diagnostic>) -> Reply {
 /// Why `name` cannot name a Desk's custom: it must be
 /// [`desks_dir::is_indicator_name`]'s, one path segment
 /// ([`desks_dir::valid_name`]) and no registered indicator's,
-/// enabled or not, but one `desk` already holds as its own.
+/// enabled or not, but one `desk` already holds as its own. A taken name is
+/// refused naming who has it.
 ///
 /// # Errors
 /// The sentence `indicators/write` refuses it with.
@@ -119,14 +120,23 @@ pub(crate) fn named(
     desk: DeskId,
     name: &str,
 ) -> Result<(), String> {
-    let registered = !matches!(
-        host.resolve(Some(desk), name),
-        Err(Missing::Unknown) | Ok(Found::Script(Some(_), _))
-    );
-    if !desks_dir::is_indicator_name(name) || !desks_dir::valid_name(name) || registered {
-        return Err("name is [a-z][a-z0-9_], 64 at most, and no registered indicator's".into());
+    if !desks_dir::is_indicator_name(name) || !desks_dir::valid_name(name) {
+        return Err("name is [a-z][a-z0-9_]*, 64 at most, and no Windows device name".into());
     }
-    Ok(())
+    if let Ok(Found::Script(Some(_), _)) = host.resolve(Some(desk), name) {
+        return Ok(());
+    }
+    let native = (host.defs()).find_map(|(def, plugin)| (def.name == name).then_some(plugin));
+    let script = host.script(name).map(|(_, plugin)| plugin);
+    match native.or(script.as_deref()) {
+        None => Ok(()),
+        Some("indicators") => Err(format!(
+            "{name} is a built-in indicator's name: choose another"
+        )),
+        Some(plugin) => Err(format!(
+            "{name} is an indicator of the plugin {plugin}: choose another"
+        )),
+    }
 }
 
 /// What `indicators/check` found; nothing is stored.
@@ -474,8 +484,48 @@ pub(crate) mod tests {
         );
         assert_eq!(named(&host, desk, "ema"), Ok(()));
         assert_eq!(named(&host, desk, "pulse"), Ok(()));
-        for (desk, name) in [(desk, "rsi"), (DeskId::new(), "ema"), (desk, "Pulse")] {
-            assert!(named(&host, desk, name).is_err(), "{name}");
+        let taken = |name| {
+            Err(format!(
+                "{name} is a built-in indicator's name: choose another"
+            ))
+        };
+        assert_eq!(named(&host, desk, "rsi"), taken("rsi"));
+        assert_eq!(named(&host, DeskId::new(), "ema"), taken("ema"));
+        for name in ["Pulse", "2x", "a-b", "con"] {
+            assert_eq!(
+                named(&host, desk, name),
+                Err("name is [a-z][a-z0-9_]*, 64 at most, and no Windows device name".into()),
+                "{name}"
+            );
+        }
+    }
+
+    /// A name a plugin's script has is refused naming the plugin, switched off
+    /// or not.
+    #[test]
+    fn a_plugins_indicator_name_is_refused_naming_the_plugin() {
+        let script = Version {
+            name: "hello_rsi".into(),
+            n: 1,
+            source: "".into(),
+            manifest: Some(manifest()),
+            held: None,
+        };
+        for enabled in [Ok(()), Err("disabled".to_string())] {
+            let owner = taji_indicators_host::Owner {
+                plugin: "hello".into(),
+                version: "0.1.0".into(),
+                enabled: std::sync::Arc::new(move || enabled.clone()),
+            };
+            let host = taji_indicators_host::IndicatorHost::new(
+                Vec::new(),
+                vec![(script.clone(), owner)],
+                Vec::new(),
+            );
+            assert_eq!(
+                named(&host, DeskId::new(), "hello_rsi"),
+                Err("hello_rsi is an indicator of the plugin hello: choose another".into())
+            );
         }
     }
 

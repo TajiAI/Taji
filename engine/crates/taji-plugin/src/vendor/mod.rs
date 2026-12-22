@@ -220,6 +220,10 @@ pub struct Facts {
     /// Whether a plugin's process serves it: a live-only stream, a Taji-held
     /// exit's, never rides it.
     pub process: bool,
+    /// The version of the plugin whose process serves it, `None` for one that
+    /// ships with Taji: at another, the hub asks again for the `history` rows
+    /// it holds of this source.
+    pub version: Option<&'static str>,
     /// The depth book scope it states per instrument class.
     pub book: &'static [(InstrumentClass, BookScope)],
     /// The classes whose live `depth` it sends as order events
@@ -333,6 +337,7 @@ impl Facts {
         offer: None,
         releases: None,
         process: false,
+        version: None,
         book: &[],
         by_order: &[],
     };

@@ -1431,7 +1431,8 @@ mod heavy_tests {
         let r = lane.check(def, &Value::Null, &Value::Null);
         let fault = r.fault.expect("the check's fuel stops it");
         assert!(
-            fault.starts_with("ran past its budget (25,000 fuel a bar over 1,024 bars): heavier per-bar work is a Python plugin with a layer"),
+            fault.starts_with("ran past its budget (25,000 fuel a bar over 1,024 bars) at ")
+                && fault.ends_with("Z. Heavier per-bar work is a Python plugin with a layer"),
             "{fault}"
         );
         let light = lane.compile(&looping(100)).unwrap().def;

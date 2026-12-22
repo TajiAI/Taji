@@ -189,13 +189,22 @@ impl fmt::Display for Fault {
         match (self.kind, self.at) {
             (FaultKind::Threw, Some(t)) => write!(f, "threw at {}: {}", utc(t), self.message)?,
             (FaultKind::Threw, None) => write!(f, "threw in setup: {}", self.message)?,
-            (_, Some(t)) => write!(f, "{} at {}", self.message, utc(t))?,
-            (_, None) => write!(f, "{} in setup", self.message)?,
+            (_, Some(t)) => f.write_str(&faulted_at(&self.message, &format!("at {}", utc(t))))?,
+            (_, None) => f.write_str(&faulted_at(&self.message, "in setup"))?,
         }
         if let (Some(line), Some(column)) = (self.line, self.column) {
             write!(f, " (line {line}:{column})")?;
         }
         Ok(())
+    }
+}
+
+/// `message`, its first sentence ending on where it happened.
+#[must_use]
+pub fn faulted_at(message: &str, place: &str) -> String {
+    match message.split_once(". ") {
+        Some((what, advice)) => format!("{what} {place}. {advice}"),
+        None => format!("{message} {place}"),
     }
 }
 
