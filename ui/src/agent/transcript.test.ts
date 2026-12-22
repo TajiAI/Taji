@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { until } from "@taji/kit/test/until";
 import wire from "../../../schema/wire.json";
-import { asked, contentOf, diffLines, EMPTY, fold, follow, lastPick, messages, orderWords, output, panesNamed, pend, postedOf, questionAt, replayed, retired, said, taken, tokens, toolName, unpend, type Artifact, type CardOrder, type Output, type Phase, type Tool, type Transcript } from "./transcript";
+import { asked, contentOf, diffLines, drawingOf, EMPTY, fold, follow, lastPick, messages, orderWords, output, panesNamed, pend, postedOf, questionAt, replayed, retired, said, taken, tokens, toolName, unpend, type Artifact, type CardOrder, type Output, type Phase, type Tool, type Transcript } from "./transcript";
 import { workOf } from "./work";
 
 const update = (update: object) => ({ sessionId: "s", update });
@@ -952,4 +952,35 @@ test("every order verb's card says what it sends: a reverse's two market orders,
   expect(orderWords({ ...ORDER, act: "cancel_all", legs: [], tif: null }).what).toBe("Cancel all");
   expect(orderWords({ ...ORDER, act: "arm", legs: [], tif: null, item: "equity:AAPL" }).what).toBe("Arm · the plan on equity:AAPL");
   expect(orderWords({ ...ORDER, act: "adopt", legs: [], tif: null, item: "AAPL" }).what).toBe("Adopt · the venue's position on AAPL");
+});
+
+test("the desk's drawing is the running turn's first provisional view not answered yet, until its call fails or the turn ends", () => {
+  const props = { title: "Gap days", root: { type: "stack", children: [] } };
+  const body = { kind: "taji.view", provisional: true, props };
+  const call = (toolCallId: string, more: object): [string, unknown] => ["update", { update: { sessionUpdate: "tool_call", toolCallId, title: "mcp__taji__call", status: "pending", ...more } }];
+  const written = (toolCallId: string, over: object = {}, route = "verb/desk/d1/layout/add_pane") => call(toolCallId, { rawInput: { route, body: { ...body, ...over } } });
+  const drawn = (frames: [string, unknown][], held: string | null = null, answered: string[] = []) =>
+    drawingOf(frames.reduce((at, [event, data]) => fold(at, event, data), asked(EMPTY, "Show me gap days")), "d1", held, (id) => answered.includes(id));
+  expect(drawn([written("t1"), written("t2")])).toEqual({ call: "t1", title: "Gap days", props });
+  expect(drawn([written("t1"), written("t2")], null, ["t1"])?.call).toBe("t2");
+  expect(drawn([written("t1", {}, "/verb/desk/d1/layout/add_pane")])?.call).toBe("t1");
+
+  const others: [string, unknown][] = [
+    written("t1", {}, "verb/desk/d2/layout/add_pane"),
+    written("t1", {}, "verb/desk/d1/layout/popup"),
+    written("t1", { kind: "taji.table" }),
+    written("t1", { provisional: undefined }),
+    written("t1", { props: undefined }),
+    // Codex sends its input whole, wrapped: its view opens as its answer alone.
+    call("t1", { rawInput: { server: "taji", tool: "call", arguments: { route: "verb/desk/d1/layout/add_pane", body } } }),
+  ];
+  for (const one of others) expect(drawn([one])).toBeNull();
+
+  const moved = (status: string, text: string): [string, unknown] => ["update", { update: { sessionUpdate: "tool_call_update", toolCallId: "t1", status, content: [{ type: "content", content: { type: "text", text } }] } }];
+  expect(drawn([written("t1"), moved("failed", "{}")], "t1")).toBeNull();
+  expect(drawn([written("t1"), ["done", { stopReason: "end_turn" }]], "t1")).toBeNull();
+  expect(drawn([written("t1"), ["prompt", { text: "Another" }]], "t1")).toBeNull();
+  expect(drawn([written("t1"), moved("completed", '{"pane_ids":[10]}')], "t1")).toEqual({ call: "t1", title: "Gap days", props, panes: [10] });
+  expect(drawn([written("t1"), moved("completed", '{"pane_ids":[10]}')])).toBeNull();
+  expect(drawn([written("t1"), moved("completed", "Refused")], "t1")).toBeNull();
 });

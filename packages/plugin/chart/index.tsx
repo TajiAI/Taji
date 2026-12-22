@@ -45,7 +45,7 @@ function Tip({ lines, box, beside, plot, pinned, el }: { lines: Line[]; box: Box
 }
 
 /** A pane's plot: `shapes(size, tokens)`'s rects as boxes, its marks as SVG and its labels as text, run when the rows, the plot's size or
- *  the tokens change. A rect or scatter point is a button named by its tooltip's lines (`tip`'s columns, else every column); arrow keys
+ *  the tokens change. A rect or scatter point is a button, or with no `onPick` an image, named by its tooltip's lines (`tip`'s columns, else every column); arrow keys
  *  move between rects, or between points (`step`), and Enter, Space or a click calls `onPick(row)`. On a coarse pointer a tap focuses one and a tap on the focused
  *  one picks. A line, area or band with a `label` is an image of that name. */
 function Chart<R>(p: {
@@ -104,14 +104,15 @@ function Chart<R>(p: {
   const offered = !ok ? null : hover ? { at: hover.at, box: { x0: hover.x, y0: hover.y, x1: hover.x, y1: hover.y }, beside: false } : focused !== null && focused < ok.tiles.length ? { at: focused, box: ok.tiles[focused]!, beside: true } : null;
   const hold = useTipHold(tipEl, offered !== null);
   const shown = hold.hidden ? null : offered;
+  const role = p.onPick ? "button" : "img";
   const tiles = useMemo(
     () =>
       ok?.tiles.map((t, i) =>
         t.dot ? null : (
-          <div aria-label={ok.names[i]} className="chart-tile" data-tile={i} key={i} role="button" style={{ left: t.x0, top: t.y0, width: t.x1 - t.x0, height: t.y1 - t.y0, background: cssOf(t.rgba) }} tabIndex={i === rectStop ? 0 : -1} />
+          <div aria-label={ok.names[i]} className="chart-tile" data-tile={i} key={i} role={role} style={{ left: t.x0, top: t.y0, width: t.x1 - t.x0, height: t.y1 - t.y0, background: cssOf(t.rgba) }} tabIndex={i === rectStop ? 0 : -1} />
         ),
       ),
-    [ok, rectStop],
+    [ok, rectStop, role],
   );
   const marks = useMemo(
     () =>
@@ -121,11 +122,11 @@ function Chart<R>(p: {
             <path aria-label={path.label} className={path.dashed ? "chart-path dashed" : "chart-path"} d={path.d} fill={path.fill ?? "none"} key={i} role={path.label ? "img" : undefined} stroke={path.stroke} strokeWidth={path.width} />
           ))}
           {ok.tiles.map((t, i) =>
-            t.dot ? <circle aria-label={ok.names[i]} className="chart-dot" cx={(t.x0 + t.x1) / 2} cy={(t.y0 + t.y1) / 2} data-tile={i} fill={cssOf(t.rgba)} key={i} r={(t.x1 - t.x0) / 2} role="button" tabIndex={i === dotStop ? 0 : -1} /> : null,
+            t.dot ? <circle aria-label={ok.names[i]} className="chart-dot" cx={(t.x0 + t.x1) / 2} cy={(t.y0 + t.y1) / 2} data-tile={i} fill={cssOf(t.rgba)} key={i} r={(t.x1 - t.x0) / 2} role={role} tabIndex={i === dotStop ? 0 : -1} /> : null,
           )}
         </svg>
       ) : null,
-    [ok, dotStop],
+    [ok, dotStop, role],
   );
   const labels = useMemo(
     () =>
@@ -163,7 +164,7 @@ function Chart<R>(p: {
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const at = tileOf(e.target);
     if (!ok || at < 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    if (e.key === "Enter" || e.key === " ") {
+    if (p.onPick && (e.key === "Enter" || e.key === " ")) {
       e.preventDefault();
       return pick(at);
     }

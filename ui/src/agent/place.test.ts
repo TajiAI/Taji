@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { LayoutNode, Node } from "@taji/kit/shell/layout";
-import { drawnAgentOf, floatAt } from "./place";
+import { drawnAgentOf, firstLeft, floatAt } from "./place";
 
 const stack = (panes: number[], active = panes[0]!): Node => ({ stack: { panes, active } });
 const node = (root: Node | null, kinds: Record<number, string>, popup: number | null = null): LayoutNode =>
@@ -31,4 +31,15 @@ test("the float opens at its first place, then its kept one, either held to the 
   // A window smaller than the float keeps its top left in.
   expect(floatAt({ x: 300, y: 300 }, { x: 0, y: 0 }, size, { w: 400, h: 500 })).toEqual({ x: 0, y: 0 });
   for (const kept of ["", { x: 1 }, { x: "1", y: 2 }, 3]) expect(floatAt(kept, { x: 840, y: 60 }, size, view)).toEqual({ x: 840, y: 60 });
+});
+
+test("the first float stands on the chart card's centre, and beside an answer it would cover, as far as the card leaves room", () => {
+  const card = { left: 252, centre: 831, gap: 6 };
+  expect(firstLeft(card, 420, null)).toBe(621);
+  // An answer clear of it moves nothing.
+  expect(firstLeft(card, 420, 1100)).toBe(621);
+  // Midway between the card's left and the answer.
+  expect(firstLeft(card, 420, 918)).toBe(375);
+  // No room for both: against the card's left, over as little of the answer as can be.
+  expect(firstLeft(card, 420, 600)).toBe(258);
 });

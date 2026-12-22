@@ -1,12 +1,14 @@
 // The view pane over the kernel's reference specs: every part drawn off the reads its words name, a param set by posting the
 // pane's whole props and put back, with the kernel's words, where it refuses, the four actions and no order placed, and
 // Eject's post.
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { setProviders } from "@taji/kit/link/forms";
 import { answered, mountIn, press, registerDom, until } from "@taji/kit/test/dom";
+import type { RowsBody } from "@taji/plugin";
 import type { ViewNode, ViewProps } from "./spec";
-import { CONDOR, EARNINGS, GAMMA, LIKE_THIS, VALUATION } from "./view.fake";
+import { CONDOR, EARNINGS, GAMMA, LIKE_THIS, REPORT, VALUATION } from "./view.fake";
 
 registerDom();
 const { act } = await import("react");
@@ -24,6 +26,8 @@ globalThis.ResizeObserver = class {
   disconnect() {}
 };
 
+/** The clock the tests stand at: Mon, Sep 21 2026, 1:00 PM in New York. */
+const NOW = 1_790_010_000;
 const LAYOUT = "desk/d/layout";
 const CHART = "desk/d/chart/1";
 const posts: { path: string; body: Record<string, unknown> }[] = [];
@@ -52,9 +56,13 @@ beforeAll(() => {
 });
 afterAll(() => {
   globalThis.fetch = real;
+  setSystemTime();
+  setProviders([]);
 });
 beforeEach(() => {
   install();
+  setSystemTime(NOW * 1000);
+  setProviders([{ id: "yahoo", name: "Yahoo Finance" }, { id: "fred", name: "FRED" }, { id: "tradestation", name: "TradeStation" }]);
   for (const list of [posts, reads, notes, asked, sent]) list.length = 0;
   composer = "drafted";
   refusals.clear();
@@ -68,30 +76,41 @@ beforeEach(() => {
 });
 
 const node = (path: string, body: unknown) => queryClient.setQueryData(["read", path], body);
-/** `product`'s answer to `words`: its rows, served by Yahoo. */
-const serve = (product: string, words: Record<string, string>, rows: Record<string, unknown>[]) => {
+/** `product`'s answer to `words`: its rows, served by Yahoo, with what else its metadata states. */
+const serve = (product: string, words: Record<string, string>, rows: Record<string, unknown>[], more: Partial<RowsBody> = {}) => {
   const query = new URLSearchParams(words).toString();
-  node(`get/${product}${query && `?${query}`}`, { rows, provider: "yahoo", lapsed: null, lost: 0 });
+  node(`get/${product}${query && `?${query}`}`, { rows, provider: "yahoo", lapsed: null, lost: 0, ...more });
 };
+/** The refusal of the read last asked on the socket. */
+const refuse = (reason: string) => act(async () => live().frame({ type: "error", id: sent.findLast((one) => one.type === "get")!.id, status: 422, error: { error: "bad_ask", reason } }));
+const GAP = { fields: { gap_pct: { unit: "percent", doc: "The open over the prior close, less one." } } };
+/** An implied move as the kernel derives it off a late chain, after the symbol's own settlement. */
+const implied = (symbol: string, price: string) => [
+  { symbol, ts_event: 1.7903e18, stat: "settlement", price: "181.5", provider: "yahoo", delayed: null, delay_s: null },
+  { symbol, ts_event: 1.7904e18, stat: "implied_move", price, provider: "yahoo", delayed: true, delay_s: 900 },
+];
 
 function Host({ Body, answer }: { Body: typeof View; answer: boolean }) {
   const layout = useNode<{ panes: { paneId: number; props: unknown }[]; answers: { pane_id: number; props: unknown }[] }>(LAYOUT).data;
   const props = answer ? layout?.answers[0]?.props : layout?.panes[0]?.props;
   return <Body deskId="d" chart={CHART} place="d/7" paneId={7} props={props} active maximized={false} onMaximize={null} linked={false} />;
 }
-async function mount(props: ViewProps, { Body = View as typeof View, answer = false } = {}) {
+/** The view drawn and its reads answered; `unread`, some never are. */
+async function mount(props: ViewProps, { Body = View as typeof View, answer = false, unread = false } = {}) {
   node(LAYOUT, answer ? { panes: [], answers: [{ pane_id: 7, kind: "taji.view", props }] } : { panes: [{ paneId: 7, kind: "taji.view", props }], answers: [] });
   const host = await mountIn(
     <QueryClientProvider client={queryClient}>
       <Host Body={Body} answer={answer} />
     </QueryClientProvider>,
   );
-  await answered(queryClient);
+  if (!unread) await answered(queryClient);
   return host;
 }
 const root = (node: ViewNode): ViewProps => ({ root: node });
 const eid = (host: HTMLElement, name: string) => host.querySelector<HTMLInputElement>(`[data-eid="${name}"]`)!;
 const stat = (host: HTMLElement, label: string) => [...host.querySelectorAll(".vw-stat")].find((one) => one.querySelector("dt")!.textContent === label)!.querySelector(".vw-stat-v")!.textContent;
+/** The line under each part that says whose it is. */
+const whose = (host: HTMLElement) => [...host.querySelectorAll('[data-eid="view.by"]')].map((line) => line.textContent);
 const curves = (host: HTMLElement) => [...host.querySelectorAll("path[aria-label]")].map((path) => path.getAttribute("aria-label"));
 /** The control moved to `to` and let go. */
 async function set(input: HTMLInputElement, to: number) {
@@ -102,9 +121,9 @@ async function set(input: HTMLInputElement, to: number) {
   await press(input, "Enter");
 }
 /** The day's quote of the one symbol streamed. */
-async function quote(symbol: string, last: string) {
+async function quote(symbol: string, last: string, own: Record<string, string> = {}) {
   await until(() => sent.some((one) => one.type === "stream"));
-  const day = { symbol, last, as_of: 1_790_000_000, prev_close: null, change: null, change_pct: null, session: "regular", session_change: null, session_change_pct: null, next: null, bid: null, ask: null, bid_size: null, ask_size: null } as const;
+  const day = { symbol, last, as_of: 1_790_000_000, prev_close: null, change: null, change_pct: null, session: "regular", session_change: null, session_change_pct: null, next: null, bid: null, ask: null, bid_size: null, ask_size: null, ...own } as const;
   await act(async () => live().frame({ type: "rows", id: sent.findLast((one) => one.type === "stream")!.id, history: false }, dayQuotesArrow([day as never])));
 }
 
@@ -114,7 +133,7 @@ test("UC1: a gamma desk's figure, streamed price, levels high to low and profile
   const host = await mount(GAMMA);
   await quote("$SPX", "6000.25");
   expect(stat(host, "Net GEX")).toBe("+$1.84B");
-  expect(host.querySelector(".vw-stat-by")!.textContent).toBe("yahoo");
+  expect(whose(host)).toEqual(["Quote · 10:13 AM, Yahoo Finance"]);
   expect(host.querySelector(".tick")!.textContent).toBe("6,000.25");
   expect([...host.querySelectorAll('[data-eid="stock.levels.row"]')].map((row) => [...row.children].map((cell) => cell.textContent))).toEqual([
     ["Call wall", "+99.75", "6,100.00"],
@@ -137,16 +156,16 @@ test("a price whose feed lapsed says so beside the last known figure, and no ord
 
 test("UC5: two names side by side, each its move, its gaps in bins and its smile", async () => {
   for (const symbols of ["equity:NVDA", "equity:AMD"]) {
-    serve("statistics", { symbols }, [{ implied_move: "0.075" }]);
-    serve("taji.sessions", { symbols }, [-2, -1, 0, 1, 1.5, null].map((gap_pct) => ({ gap_pct })));
+    serve("statistics", { symbols, ...REPORT }, implied(symbols.slice(7), "0.075"));
+    serve("taji.sessions", { symbols }, [-2, -1, 0, 1, 1.5, null].map((gap_pct) => ({ gap_pct })), GAP);
   }
   const host = await mount(EARNINGS);
-  await until(() => curves(host).length === 2);
   expect(host.querySelectorAll(".vw-grid article")).toHaveLength(2);
-  expect(stat(host, "Implied move")).toBe("+7.50%");
-  expect(host.textContent).toContain("gap_pct, 5 rows");
-  expect(host.querySelectorAll(".chart-tile")).toHaveLength(8);
-  expect(curves(host)).toEqual(["2026-10-23 SPY", "2026-10-23 SPY"]);
+  expect(stat(host, "Implied move")).toBe("7.50%");
+  expect(host.textContent).toContain("The open over the prior close, less one, 5 sessions");
+  expect(host.querySelectorAll(".chart-tile")).toHaveLength(10);
+  expect(host.textContent).toContain("Implied volatility by strike, Oct 23 · 15d");
+  expect(curves(host)).toEqual(["Spot 501.25", "Oct 23 · 15d", "Spot 501.25", "Oct 23 · 15d"]);
   expect(reads).toContain("options/surface?symbols=equity%3ANVDA");
 });
 
@@ -208,8 +227,8 @@ test("UC9: the payoff under its what-if, the surface by strike and by expiry, an
   const host = await mount(CONDOR);
   await until(() => curves(host).length >= 6);
   expect(reads.filter((path) => path.startsWith("options/payoff"))[0]).toContain("what_if=7%3A-8");
-  expect(curves(host).slice(0, 5)).toEqual(["At expiry", "Now", "+5d, IV 0 pts", "0d, IV +10 pts", "0d, IV -10 pts"]);
-  expect([stat(host, "Max gain"), stat(host, "Max loss"), stat(host, "Break-even")]).toEqual(["+$50.00", "-$450.00", "499.5"]);
+  expect(curves(host).slice(0, 5)).toEqual(["At expiry", "Now", "+5d, IV 0 pts", "0d, IV +10 pts", "0d, IV −10 pts"]);
+  expect([stat(host, "Max gain"), stat(host, "Max loss"), stat(host, "Break-even")]).toEqual(["+$50.00", "−$450.00", "499.5"]);
   expect(host.textContent).toContain("Indicative prices, not the market");
   // The surface asks again for the expiries the first answer lists.
   await until(() => reads.some((path) => path.includes("expiries=2026-10-16%2C2026-10-23")));
@@ -273,6 +292,236 @@ test("a draft's own price stands, a refused one says why, and a question your dr
   await press(eid(host, "view.ask_draft"));
   await until(() => notes.length === 2);
   expect(notes[1]).toBe("Your own draft stands: the question was not added");
+});
+
+const SPY = { symbols: "equity:SPY" };
+const gaps = (rows: (number | null)[]) => rows.map((gap_pct, i) => ({ ts_utc: 1_790_000_000 + i * 86_400, gap_pct }));
+const HISTOGRAM = root({ type: "histogram", source: { product: "taji.sessions", words: SPY }, column: "gap_pct" });
+const tiles = (host: HTMLElement) => [...host.querySelectorAll(".chart-tile")].map((tile) => tile.getAttribute("aria-label"));
+/** What the axes print: the count's, then the values'. */
+const axes = (host: HTMLElement) => [...host.querySelectorAll('[data-eid="view.axis"]')].map((axis) => [...axis.children].map((tick) => tick.textContent));
+
+test("one line under every chart and table says who served it, from when, how late and what is missing", async () => {
+  const late = { ts_utc: 1_790_000_000, delayed: true, delay_s: 900 };
+  const missing = { missing: [{ symbol: "equity:AMD", reason: "Nobody states it" }] };
+  serve("taji.sessions", SPY, [{ gap_pct: 1, ...late, ts_utc: 1_780_000_000 }, { gap_pct: 2, ...late }], missing);
+  serve("a.strikes", SPY, [{ price: [1, 2], calls: [1, 2], ...late }], missing);
+  const of = { product: "taji.sessions", words: SPY };
+  const host = await mount(
+    root({ type: "stack", children: [{ type: "table", source: of, columns: [] }, { type: "paths", source: of, columns: [{ column: "gap_pct" }] }, { type: "histogram", source: of, column: "gap_pct" }, { type: "profile", source: { product: "a.strikes", words: SPY }, columns: ["calls"] }] }),
+  );
+  expect(whose(host)).toEqual(Array(4).fill("Yahoo Finance · 10:13 AM · 15 min late Not served: AMD"));
+  expect(host.querySelector("tbody [data-tip]")!.getAttribute("data-tip")).not.toContain("yahoo");
+});
+
+test("an options answer's line carries its own time: the surface's as_of, the payoff's newest leg", async () => {
+  const host = await mount(root({ type: "stack", children: [{ type: "smile", source: { product: "options/surface", words: SPY } }, { type: "payoff", source: { product: "options/payoff", words: SPY } }] }));
+  expect(whose(host)).toEqual(["TradeStation · Indicative prices, not the market · Oct 8", "TradeStation · Indicative prices, not the market · Oct 8 · delayed"]);
+});
+
+test("a figure off a late row says who and how late, and an implied move nobody could state is no other statistic", async () => {
+  const [first] = (EARNINGS.root as { children: { children: ViewNode[] }[] }).children;
+  const only = root(first!.children[0]!);
+  const words = { symbols: "equity:NVDA", ...REPORT };
+  serve("statistics", words, implied("NVDA", "0.075"));
+  const host = await mount(only);
+  expect(host.querySelector(".vw-stat-by")!.textContent).toBe("Yahoo Finance · Sep 26 · 15 min late");
+  serve("statistics", words, implied("NVDA", "0.075").slice(0, 1));
+  expect(stat(await mount(only), "Implied move")).toBe("—");
+});
+
+test("a column with no format prints in its unit under its name in words", async () => {
+  serve("taji.sessions", SPY, [{ gap_pct: 1.25, net: "1840000000", open: "412.3", n: 9 }], { fields: { ...GAP.fields, net: { unit: "usd" }, open: { unit: "price" } } });
+  const host = await mount(root({ type: "table", source: { product: "taji.sessions", words: SPY }, columns: [] }));
+  expect([...host.querySelectorAll("th")].map((th) => th.textContent)).toEqual(["Gap %", "Net", "Open", "N"]);
+  expect([...host.querySelectorAll("tbody td")].map((td) => td.textContent)).toEqual(["1.25%", "$1.84B", "412.30", "9"]);
+});
+
+test("a histogram's bins are round with 0 on an edge, its axes print the unit and label the tallest bar", async () => {
+  serve("taji.sessions", SPY, gaps([-2.4, -1.2, -0.3, 0, 0.3, 0.4, 0.9, 1.7, 3.1, null]), GAP);
+  const host = await mount(HISTOGRAM);
+  expect(tiles(host)).toEqual(["Range −3% to −2%, Rows 1", "Range −2% to −1%, Rows 1", "Range −1% to 0%, Rows 1", "Range 0% to 1%, Rows 4", "Range 1% to 2%, Rows 1", "Range 3% to 4%, Rows 1"]);
+  expect(axes(host)).toEqual([["0", "1", "2", "3", "4"], ["−2%", "0%", "2%", "4%"]]);
+  const [a, b] = [...host.querySelectorAll<HTMLElement>(".chart-tile")].map((tile) => ({ from: Number.parseFloat(tile.style.left), wide: Number.parseFloat(tile.style.width) }));
+  expect(b!.from - a!.from - a!.wide).toBeCloseTo(2);
+});
+
+test("a histogram two percent a bin still names three of its edges", async () => {
+  serve("taji.sessions", SPY, gaps([-5.8, -3, -1, -0.5, 0.2, 0.4, 1, 1.5, 2.5, 5.9]), GAP);
+  expect(axes(await mount(HISTOGRAM))[1]).toEqual(["−4%", "0%", "4%"]);
+});
+
+test("lines name their first and last times, and the middle one where there is one", async () => {
+  const paths = root({ type: "paths", source: { product: "taji.sessions", words: SPY }, columns: [{ column: "gap_pct" }] });
+  serve("taji.sessions", SPY, gaps([1, 2, 3, 4, 5, 6]), GAP);
+  expect(axes(await mount(paths))[1]).toEqual(["Sep 21", "Sep 26"]);
+  serve("taji.sessions", SPY, gaps([1, 2, 3, 4, 5]), GAP);
+  expect(axes(await mount(paths))[1]).toEqual(["Sep 21", "Sep 23", "Sep 25"]);
+});
+
+test("a histogram whose product states no meaning is captioned by the column in words", async () => {
+  serve("mine.gaps", SPY, gaps([1, 2]));
+  const host = await mount(root({ type: "histogram", source: { product: "mine.gaps", words: SPY }, column: "gap_pct" }));
+  expect(host.textContent).toContain("Gap %, 2 rows");
+});
+
+test("a reread keeps the old drawing, dimmed, until the new words are answered; a refusal replaces it", async () => {
+  valued();
+  const host = await mount(VALUATION);
+  const dim = () => [host.querySelector(".vw-stat")!.classList.contains("vw-held"), host.querySelector(".vw-drawn")?.getAttribute("aria-busy") ?? null];
+  expect(dim()).toEqual([false, null]);
+  await set(eid(host, "view.param.discount"), 8);
+  await until(() => sent.some((one) => one.type === "get" && one.query!.includes("discount=8")));
+  expect([stat(host, "Fair value"), curves(host), dim()]).toEqual(["41.5", ["Fair"], [true, "true"]]);
+  await refuse("discount is under growth");
+  await answered(queryClient);
+  expect([host.querySelector(".vw-stat"), curves(host)]).toEqual([null, []]);
+  expect(host.textContent).toContain("Discount is under growth");
+});
+
+test("words that change the symbol keep nothing of the last one's", async () => {
+  serve("taji.sessions", SPY, gaps([1, 2]), GAP);
+  const picked = (symbols: string): ViewProps => ({ params: { of: { type: "select", default: symbols, options: [{ value: "equity:SPY" }, { value: "equity:NVDA" }] } }, root: { type: "stack", children: [{ type: "segmented", param: "of" }, { type: "histogram", source: { product: "taji.sessions", words: { symbols: "$of" } }, column: "gap_pct" }] } });
+  const host = await mount(picked("equity:SPY"));
+  expect(tiles(host).length).toBeGreaterThan(0);
+  await press([...host.querySelectorAll('[aria-label="of"] *')].find((one) => one.textContent === "equity:NVDA")!);
+  await until(() => sent.some((one) => one.type === "get" && one.query!.includes("NVDA")));
+  expect(tiles(host)).toEqual([]);
+  // The first read stands at the chart's own height.
+  expect(host.querySelector<HTMLElement>('.stv [role="status"]')!.style.minHeight).toContain("180px");
+});
+
+const late = { ts_utc: NOW - 900, delayed: true, delay_s: 900 };
+const of = (product: string) => ({ product, words: SPY });
+
+test("a card draws one line for all its parts, a provider once, and keeps what is missing by its part", async () => {
+  serve("a.quote", SPY, [{ last: 5, ...late }]);
+  serve("taji.sessions", SPY, gaps([1, 2]).map((row, i) => ({ ...row, ts_utc: NOW - (9 - i) * 86_400 })), { missing: [{ symbol: "equity:AMD", reason: "Nobody states it" }] });
+  serve("b.rates", SPY, [{ rate: 4, ts_utc: NOW - 5 * 86_400 }], { provider: "fred" });
+  const parts: ViewNode[] = [
+    { type: "table", source: of("b.rates"), columns: [] },
+    { type: "stat", label: "Last", value: { ...of("a.quote"), column: "last" } },
+    { type: "histogram", source: of("taji.sessions"), column: "gap_pct" },
+  ];
+  const card = await mount(root({ type: "card", title: "SPY", children: parts }));
+  expect(whose(card)).toEqual(["Not served: AMD", "Yahoo Finance · 12:45 PM · 15 min late, FRED · Sep 16"]);
+  expect(card.querySelector(".vw-card-in")!.lastElementChild!.getAttribute("data-eid")).toBe("view.by");
+  expect(card.querySelector(".vw-stat-by")).toBeNull();
+  expect(whose(await mount(root({ type: "stack", children: parts })))).toEqual(["FRED · Sep 16", "Yahoo Finance · 12:45 PM · 15 min late", "Yahoo Finance · Sep 13 Not served: AMD"]);
+});
+
+test("a card's line stands while its parts are read, and a row's card with nothing to say has none", async () => {
+  const host = await mount(root({ type: "card", children: [{ type: "histogram", source: of("taji.sessions"), column: "gap_pct" }] }), { unread: true });
+  expect(whose(host)).toEqual([""]);
+  // The next test's reads are its own.
+  await refuse("Nobody serves it");
+  await answered(queryClient);
+  expect(whose(host)).toEqual([]);
+  serve("movers", {}, [{ symbol: "equity:QRV", last: 1 }]);
+  const repeat = await mount(root({ type: "repeat", source: { product: "movers" }, template: { type: "card", children: [{ type: "stat", label: "Last", value: { column: "last" } }] } }));
+  expect(repeat.querySelectorAll("article [data-eid='view.by']")).toHaveLength(0);
+});
+
+test("the late mark is one piece, a streamed quote's its provider's", async () => {
+  const host = await mount(root({ type: "card", children: [{ type: "tick", value: { product: "quotes", words: { symbols: "equity:QRV" }, column: "last" } }] }));
+  await quote("QRV", "10.25");
+  await act(async () => live().frame({ type: "status", id: sent.findLast((one) => one.type === "stream")!.id, symbol: "equity:QRV", provider: "yahoo", liveness: "delayed", delay_s: 900, error: null }));
+  expect(whose(host)).toEqual(["Yahoo Finance · 10:13 AM · 15 min late"]);
+  expect([eid(host, "view.delayed").textContent, eid(host, "view.delayed").getAttribute("data-tip")]).toEqual(["15 min late", "Delayed data: Yahoo Finance is 15 min delayed"]);
+});
+
+test("a stat's last price is the one its day's change is of, the extended price and move under it", async () => {
+  const last = (column: string) => ({ product: "quotes", words: { symbols: "equity:QRV" }, column });
+  const host = await mount(root({ type: "card", children: [{ type: "stat", label: "Last", format: "price", value: last("last"), delta: last("change_pct"), delta_format: "percent" }] }));
+  await quote("QRV", "136.25", { session: "pre", session_close: "141.44", change: "0.22", change_pct: "0.16", session_change: "-5.19", session_change_pct: "-3.67" });
+  expect([...host.querySelectorAll(".vw-stat dd")].map((one) => one.textContent)).toEqual(["141.44", "+0.16%", "Pre-market 136.25 −3.67%"]);
+  await quote("QRV", "142.10", { session: "regular", change: "0.66", change_pct: "0.47" });
+  expect([...host.querySelectorAll(".vw-stat dd")].map((one) => one.textContent)).toEqual(["142.10", "+0.47%"]);
+});
+
+test("late figures are marked above what is drawn: beside a card's title, and over repeated rows", async () => {
+  serve("a.quote", SPY, [{ last: 5, ...late }]);
+  const stat: ViewNode = { type: "stat", label: "Last", value: { ...of("a.quote"), column: "last" } };
+  const marks = (host: Element) => [...host.querySelectorAll(".chip.delayed")].map((one) => [one.getAttribute("data-eid"), one.getAttribute("data-tip")]);
+  const words = "Delayed data: Yahoo Finance is 15 min delayed";
+  const card = await mount(root({ type: "card", title: "SPY", children: [stat, stat] }));
+  expect(marks(card.querySelector(".vw-head")!)).toEqual([["view.card.delayed", words]]);
+  serve("movers", {}, [{ symbol: "equity:QRV", last: 1, ...late }, { symbol: "equity:AMD", last: 2, ...late }]);
+  const repeat: ViewNode = { type: "repeat", source: { product: "movers" }, template: { type: "card", children: [{ type: "stat", label: "Last", value: { column: "last" } }] } };
+  expect(marks(await mount(root(repeat)))).toEqual([["view.rows.delayed", words]]);
+  expect(marks(await mount(root({ type: "card", title: "Movers", children: [repeat] })))).toEqual([["view.card.delayed", words]]);
+  serve("a.now", SPY, [{ last: 5, ts_utc: NOW }]);
+  expect(marks(await mount(root({ type: "card", title: "SPY", children: [{ ...stat, value: { ...of("a.now"), column: "last" } }] })))).toEqual([]);
+});
+
+test("only a direction carries a plus, and every minus is the price axis's", async () => {
+  serve("a.quote", SPY, [{ move: 0.0714, change: -1.5, open: "-3.25", net: -2_500_000 }]);
+  const at = (column: string, format?: "fraction" | "percent" | "price" | "dollars"): ViewNode => ({ type: "stat", label: column, value: { ...of("a.quote"), column }, format });
+  const host = await mount(root({ type: "stack", children: [at("move", "fraction"), at("change", "fraction"), at("change", "percent"), at("open", "price"), at("open"), at("net", "dollars")] }));
+  expect([...host.querySelectorAll(".vw-stat-v")].map((one) => one.textContent)).toEqual(["7.14%", "−150.00%", "−1.50%", "−3.25", "−3.25", "−$2.50M"]);
+});
+
+test("a card titled with an item reads its symbol, any other title as written", async () => {
+  const host = await mount(root({ type: "stack", children: ["equity:NVDA", "index:$SPX", "Rates: high", "note:this"].map((title): ViewNode => ({ type: "card", title, children: [] })) }));
+  expect([...host.querySelectorAll("h3")].map((one) => one.textContent)).toEqual(["NVDA", "$SPX", "Rates: high", "note:this"]);
+});
+
+test("a stat in a card is large, and one in a grid inside it a small tile, by the tree alone", async () => {
+  serve("a.quote", SPY, [{ last: 5 }]);
+  const at = (label: string): ViewNode => ({ type: "stat", label, value: { ...of("a.quote"), column: "last" } });
+  const host = await mount(root({ type: "stack", children: [at("bare"), { type: "grid", children: [at("loose"), { type: "card", children: [at("large"), { type: "grid", children: [at("tile"), { type: "card", children: [at("nested")] }] }] }] }] }));
+  const css = readFileSync(join(import.meta.dir, "../../../packages/kit/ui/view/view.css"), "utf8");
+  const matched = (rule: RegExp) => [...host.querySelectorAll(rule.exec(css)?.[1] ?? "none")].map((one) => (one.closest(".vw-stat") ?? one).querySelector("dt")!.textContent);
+  expect(matched(/^([^@{}\n]+)\{font-size:var\(--fs-quote\)/m)).toEqual(["large", "tile", "nested"]);
+  expect(matched(/^([^@{}\n]+)\{[^}]*background:var\(--well\);[^}]*\}/m)).toEqual(["tile"]);
+});
+
+test("a table of the one symbol asked has no Symbol column, and one of others keeps it", async () => {
+  const heads = (host: HTMLElement) => [...host.querySelectorAll("th")].map((th) => th.textContent);
+  serve("taji.sessions", SPY, [{ symbol: "SPY", n: 1 }, { symbol: "SPY", n: 2 }]);
+  expect(heads(await mount(root({ type: "table", source: of("taji.sessions"), columns: [{ column: "symbol" }, { column: "n" }] })))).toEqual(["N"]);
+  serve("constituents", SPY, [{ symbol: "NVDA", n: 1 }, { symbol: "AMD", n: 2 }]);
+  expect(heads(await mount(root({ type: "table", source: of("constituents"), columns: [] })))).toEqual(["Symbol", "N"]);
+});
+
+test("dates at one clock time print the day alone, a daily bar's the day it is stamped; any other its time too", async () => {
+  const cells = async (start: number[]) => {
+    serve("bars", SPY, start.map((start_dt) => ({ start_dt })));
+    return [...(await mount(root({ type: "table", source: of("bars"), columns: [{ column: "start_dt", format: "date" }] }))).querySelectorAll("tbody td")].map((td) => td.textContent);
+  };
+  const midnight = Date.UTC(2026, 8, 21) / 1000;
+  expect(await cells([midnight - 3 * 86_400, midnight])).toEqual(["Sep 18", "Sep 21"]);
+  expect(await cells([NOW - 86_400, NOW])).toEqual(["Sep 20", "Sep 21"]);
+  expect(await cells([NOW - 400 * 86_400, NOW])).toEqual(["Aug 17, 2025", "Sep 21"]);
+  expect(await cells([NOW - 86_460, NOW])).toEqual(["Sun, Sep 20 · 12:59 PM", "Mon, Sep 21 · 1:00 PM"]);
+});
+
+test("a line of daily closes says what it is over which days, dotted at its last alone", async () => {
+  const midnight = Date.UTC(2026, 8, 21) / 1000;
+  serve("bars", SPY, Array.from({ length: 40 }, (_, i) => ({ start_dt: midnight - (39 - i) * 86_400, knowable: midnight - (39 - i) * 86_400 + 72_000, provider: "yahoo", close: String(180 + i) })), { provider: null });
+  const host = await mount(root({ type: "paths", source: of("bars"), columns: [{ column: "close", format: "price" }] }));
+  expect(host.querySelector(".vw-drawn p")!.textContent).toBe("Close, Aug 13 to Sep 21");
+  expect(axes(host)).toEqual([["180", "190", "200", "210", "220"], ["Aug 13", "Sep 2", "Sep 21"]]);
+  const seen = [...host.querySelectorAll(".chart-dot")].map((dot) => !/, 0\)$|\/ 0\)$|00$/.test(dot.getAttribute("fill")!));
+  expect([seen.length, seen.filter(Boolean).length, seen.at(-1)]).toEqual([40, 1, true]);
+  // Today's bar is known at the close, still to come.
+  expect(whose(host)).toEqual(["Yahoo Finance · Sep 20"]);
+});
+
+test("a figure of a symbol's details is its one row's, by the source of that column", async () => {
+  node(`get/details?${new URLSearchParams(SPY)}`, { symbol: "SPY", knowable_utc: NOW - 60, high_52w: "212.19", market_cap: "4560000000000", sources: [{ column: "high_52w", provider: "yahoo" }, { column: "market_cap", provider: "fred" }] });
+  const at = (column: string, format: "price" | "dollars"): ViewNode => ({ type: "stat", label: column, format, value: { ...of("details"), column } });
+  const host = await mount(root({ type: "stack", children: [at("high_52w", "price"), at("market_cap", "dollars")] }));
+  expect([stat(host, "high_52w"), stat(host, "market_cap")]).toEqual(["212.19", "$4.56T"]);
+  expect([...host.querySelectorAll(".vw-stat-by")].map((one) => one.textContent)).toEqual(["Yahoo Finance · 12:59 PM", "FRED · 12:59 PM"]);
+});
+
+test("an empty answer names what was asked", async () => {
+  serve("taji.sessions", { symbols: "equity:NVDA" }, []);
+  serve("movers", {}, []);
+  const of = { product: "taji.sessions", words: { symbols: "equity:NVDA" } };
+  const host = await mount(root({ type: "stack", children: [{ type: "histogram", source: of, column: "gap_pct" }, { type: "table", source: of, columns: [] }, { type: "table", source: { product: "movers" }, columns: [] }] }));
+  expect([...host.querySelectorAll('.stv [role="status"]')].map((line) => line.textContent)).toEqual(["No sessions for NVDA", "No sessions for NVDA", "No rows in movers"]);
 });
 
 test("a read nothing serves says so in the figure's place", async () => {

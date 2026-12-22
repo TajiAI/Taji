@@ -3,14 +3,15 @@
 // order they opened, so a chip never moves, from the frame's left edge and clear of a chart's price axis; a chip recalls its answer (`focus_pane`). Collapsing is the window's alone:
 // Escape and the shown chip hide the frame and post nothing, so a passing look costs nothing, and an answer an installed or written
 // plugin draws stays mounted, inert, while hidden, so it comes back as it was (`installed.tsx` `KEPT_MAX`); Ask mentions it, as a pane head does; Dismiss ends the answer,
-// Keep docks it. A faulted answer over a written product draws the kept pane's fault view (`Fault.tsx`), a framed one's frame its own (`FrameFault`). The rectangle is
+// Keep docks it. A view its agent is still writing (`agent/drawing.ts`) floats there over any answer, its chip last, its body
+// inert and its head without Ask, Keep and Dismiss; its answer then takes its place in the same elements. A faulted answer over a written product draws the kept pane's fault view (`Fault.tsx`), a framed one's frame its own (`FrameFault`). The rectangle is
 // this component's, gone with a reload. On the phone the chips follow the pane strip's (`Phone.tsx`) and an answer opens
 // in a sheet carrying Keep and Dismiss.
 import { Minus, X } from "lucide-react";
 import { useReducedMotion } from "motion/react";
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { say, usePaneShown } from "@taji/plugin";
-import { panes, PaneShown } from "@taji/plugin/host";
+import { panes, PaneShown, useRegistry } from "@taji/plugin/host";
 import { tipKeys } from "@taji/kit/shell/keymap";
 import type { Answer, LayoutNode } from "@taji/kit/shell/layout";
 import Act from "@taji/kit/ui/Act";
@@ -20,6 +21,8 @@ import { grabbed } from "@taji/kit/ui/drag";
 import Float, { grow } from "@taji/kit/ui/Float";
 import IconAct from "@taji/kit/ui/IconAct";
 import PhoneSheet, { type Height } from "@taji/kit/ui/Sheet";
+import { callOf, useDrawing } from "../agent/drawing";
+import { publishAnswerEdge } from "../agent/place";
 import { Reloadable } from "../failed";
 import Fault, { storedTable, tabled, useTabled } from "./Fault";
 import PaneState, { hidesBody } from "./PaneState";
@@ -29,8 +32,8 @@ import { installedName, writtenBy } from "./installed";
 import { boxPx, closePaneAct, focusPane, followedChartOf, intoView, keepAnswer, moveBox, popupBox, refusedLine, wordOf, type Box } from "./layout";
 import "./answers.css";
 
-/** The frame's first width; its height is as much of the canvas as `popupBox` gives a popup. */
-const FIRST: Size = { w: 480, h: Infinity };
+/** The frame's first width, at which two columns each take a figure at full size (`view.css`'s 240px); its height is as much of the canvas as `popupBox` gives a popup. */
+const FIRST: Size = { w: 528, h: Infinity };
 /** The least a corner leaves the strip and the frame under it. */
 const LEAST: Size = { w: 280, h: 200 };
 
@@ -39,7 +42,7 @@ const told = (post: Promise<string | null>) => void post.then((line) => line && 
 const keep = (deskId: string, paneId: number) => told(keepAnswer(deskId, paneId));
 const dismiss = (deskId: string, paneId: number) => told(closePaneAct(deskId, paneId).then(refusedLine));
 
-/** The shown answer's frame on screen; null while it is collapsed or there is none. */
+/** The shown answer's frame on screen; null while it is collapsed, under a drawing or there is none. */
 export const openAnswer = () => document.querySelector<HTMLElement>('[data-eid="answer"]');
 
 /** The answers open on screen, as `<desk>/<pane>`: the conversation's card draws a view only where its answer does not already. */
@@ -64,9 +67,11 @@ function useOpened(key: string | null) {
 const paneOf = (answer: Answer) => ({ paneId: answer.pane_id, kind: answer.kind, props: answer.props, title: answer.title, origin: answer.origin, state: answer.state, sentence: answer.sentence });
 
 /** The answer's pane body, as the canvas draws a pane's: its condition's line (`PaneState`), a fault's view, or with Show as
- *  table its stored rows. The shown answer's frame is open here, so its keys act on it: each act names its key. */
-function Body({ deskId, node, answer, shown }: { deskId: string; node: LayoutNode; answer: Answer; shown: boolean }) {
+ *  table its stored rows. The shown answer's frame is open here, so its keys act on it: each act names its key. Memoised:
+ *  a drawing's growth renders no other answer. */
+const Body = memo(function Body({ deskId, node, answer, shown, inert = false }: { deskId: string; node: LayoutNode; answer: Answer; shown: boolean; inert?: boolean }) {
   useTabled();
+  useRegistry();
   const pane = paneOf(answer);
   const fault = answer.state === "fault";
   const stored = fault && tabled(deskId, answer.pane_id) ? storedTable(pane) : null;
@@ -82,7 +87,7 @@ function Body({ deskId, node, answer, shown }: { deskId: string; node: LayoutNod
   return (
     <>
       <PaneState deskId={deskId} pane={pane} kind={kind} bare={false} stored={!!stored} here />
-      {!hidesBody(pane, kind, false) && <div className="pane-body">
+      {!hidesBody(pane, kind, false) && <div className="pane-body" inert={inert} data-writing={inert || undefined}>
         {!one ? (
           <NotBuilt kind={kind} />
         ) : (
@@ -105,45 +110,79 @@ function Body({ deskId, node, answer, shown }: { deskId: string; node: LayoutNod
       </div>}
     </>
   );
-}
+});
+
+/** The strip's chip of the answer in front. */
+const frontChip = (strip: HTMLElement | null) => strip?.querySelector<HTMLElement>('[aria-current="true"]') ?? null;
 
 /** Whether a frame draws the answer, which it keeps while hidden. */
 const framed = ({ kind, state }: Answer) => state !== "fault" && (installedName(kind) !== null || writtenBy(kind) !== null);
 
-/** The window's answers over a `canvas`-sized canvas: the strip, and the shown answer's frame unless collapsed. */
+/** The window's answers over a `canvas`-sized canvas: the strip, and the shown answer's frame unless collapsed; a drawing as
+ *  the last of them, in no layout and under no pane id yet (0). */
 export default function Answers({ deskId, node, canvas }: { deskId: string; node: LayoutNode; canvas: Size }) {
+  const { drawing, landed } = useDrawing(deskId, node.answers);
+  const pending = useMemo(
+    (): Answer | null => drawing && { pane_id: 0, kind: "taji.view", props: drawing.props, title: drawing.title, chat: null, at_utc: 0, last_focus_utc: 0, lease: null, badge: null, origin: null, state: null, sentence: null },
+    [drawing],
+  );
   const answers = [...(node.answers ?? [])].sort((a, b) => a.at_utc - b.at_utc);
+  // One key from a call's first part to its answer, so what is drawn stays mounted as it lands.
+  const keyOf = (answer: Answer) => (answer === pending ? drawing!.call : ((landed?.paneId === answer.pane_id ? landed.call : callOf(deskId, answer.pane_id)) ?? String(answer.pane_id)));
+  const focusOf = (answer: Answer) => `${answer.pane_id}@${answer.last_focus_utc}`;
   const shown = answers.find((one) => one.pane_id === node.shown) ?? null;
   // The focus collapsed: a newly shown answer opens, and one focused again (the conversation's Pop out).
   const [collapsed, setCollapsed] = useState<string | null>(null);
-  const focus = shown && `${shown.pane_id}@${shown.last_focus_utc}`;
+  // The drawing collapsed, or left for another answer; its answer lands as collapsed as it was.
+  const [left, setLeft] = useState<{ call: string; to: "chip" | "answer" } | null>(null);
+  const arrived = left && answers.find((one) => keyOf(one) === left.call);
+  if (arrived) {
+    setLeft(null);
+    if (left.to === "chip") setCollapsed(focusOf(arrived));
+  }
+  const away = pending !== null && left?.call === drawing!.call ? left.to : null;
+  const front = pending && away !== "answer" ? pending : shown;
   const [rect, setRect] = useState<Box | null>(null);
-  const open = shown !== null && collapsed !== focus;
+  const open = front !== null && (front === pending ? away === null : collapsed !== focusOf(front));
   const onScreen = usePaneShown();
   const still = useReducedMotion() ?? false;
+  const root = useRef<HTMLDivElement>(null);
   const strip = useRef<HTMLElement>(null);
   const frame = useRef<HTMLElement>(null);
   const glass = useRef<HTMLDivElement>(null);
   // The frame opens out of its chip, its pane and its glass as one, as the popup opens out of its dock app.
-  const from = open ? shown.pane_id : null;
-  useOpened(open && canvas.w > 0 ? `${deskId}/${shown.pane_id}` : null);
+  const from = open ? keyOf(front) : null;
+  useOpened(open && front !== pending && canvas.w > 0 ? `${deskId}/${front.pane_id}` : null);
   useLayoutEffect(() => {
     if (from === null) return;
-    const chip = strip.current?.querySelector(`[data-answer="${from}"]`) ?? null;
-    const moving = grow([frame.current, glass.current], chip, still);
+    const moving = grow([frame.current, glass.current], frontChip(strip.current), still);
     return () => moving.forEach((one) => one.complete());
   }, [from, still]);
-  if (answers.length === 0 || canvas.w === 0) return null;
+  // Where the frame opens, not where it is dragged: the conversation stands clear of the first and never chases the second.
+  const edge = open && canvas.w > 0 ? popupBox(null, FIRST, canvas, LEAST).x : null;
+  useLayoutEffect(() => {
+    if (edge === null) return;
+    publishAnswerEdge(root.current!.parentElement!.getBoundingClientRect().left + edge);
+    return () => publishAnswerEdge(null);
+  }, [edge]);
+  const all = pending ? [...answers, pending] : answers;
+  if (all.length === 0 || canvas.w === 0) return null;
 
   const at = popupBox(rect, FIRST, canvas, LEAST);
   const collapse = (focusChip: boolean) => {
-    if (!shown) return;
-    setCollapsed(focus);
-    if (focusChip) strip.current?.querySelector<HTMLElement>(`[data-answer="${shown.pane_id}"]`)?.focus();
+    if (!front) return;
+    if (front === pending) setLeft({ call: drawing!.call, to: "chip" });
+    else setCollapsed(focusOf(front));
+    if (focusChip) frontChip(strip.current)?.focus();
   };
   const onChip = (answer: Answer) => {
-    if (answer.pane_id !== shown?.pane_id) return void focusPane(deskId, answer.pane_id);
-    setCollapsed(open ? focus : null);
+    if (answer === front) return open ? collapse(false) : answer === pending ? setLeft(null) : setCollapsed(null);
+    if (answer === pending) return setLeft(null);
+    if (pending) {
+      setLeft({ call: drawing!.call, to: "answer" });
+      setCollapsed(null);
+    }
+    if (answer !== shown) void focusPane(deskId, answer.pane_id);
   };
   // After any menu open in the frame: a menu is portalled, so its Escape reaches here from outside and is its own.
   const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -154,21 +193,20 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
   const press = (start: ReactPointerEvent<HTMLDivElement>) => {
     if (start.button === 0 && grabbed(start.target as Element)) moveBox(start, at, canvas, setRect, () => {});
   };
-  const word = shown ? wordFor(shown) : "";
-  const drawn = answers.filter((answer) => (open && answer.pane_id === shown.pane_id) || framed(answer));
+  const drawn = all.filter((answer) => (open && answer === front) || framed(answer));
 
   return (
-    <div className="ans" data-eid="answers" style={boxPx(at)} onKeyDown={onKey}>
+    <div ref={root} className="ans" data-eid="answers" style={boxPx(at)} onKeyDown={onKey}>
       <nav className="ans-strip" aria-label="Answers" ref={strip}>
-        {answers.map((answer) => {
-          const current = answer.pane_id === shown?.pane_id;
+        {all.map((answer) => {
+          const current = answer === front;
           return (
             <button
-              key={answer.pane_id}
+              key={keyOf(answer)}
               type="button"
               className="ans-chip"
-              data-eid={`answers.chip.${answer.pane_id}`}
-              data-answer={answer.pane_id}
+              data-eid={`answers.chip.${answer === pending ? "drawing" : answer.pane_id}`}
+              data-answer={answer === pending ? undefined : answer.pane_id}
               aria-current={current}
               aria-expanded={current ? open : undefined}
               aria-controls={current && open ? `${deskId}-answer` : undefined}
@@ -184,33 +222,39 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
         <div className="ans-room" inert={!open}>
           {open && <Float ref={glass} className="ans-glass" corner="--r-glass-dialog" aria-hidden />}
           {drawn.map((answer) => {
-            const here = open && answer.pane_id === shown.pane_id;
-            if (!here)
+            if (!open || answer !== front)
               return (
-                <section key={answer.pane_id} className="pane ans-frame" inert>
+                <section key={keyOf(answer)} className="pane ans-frame" inert>
                   {/* In the head's place, so the body keeps its own and is not mounted again. */}
                   {null}
                   <Body deskId={deskId} node={node} answer={answer} shown={false} />
                 </section>
               );
+            const word = wordFor(answer);
+            const writing = answer === pending;
             return (
-              <section key={answer.pane_id} className="pane ans-frame" ref={frame} id={`${deskId}-answer`} data-eid="answer" data-pane-id={answer.pane_id} data-kind={answer.kind} aria-label={word}>
+              // A drawing is no answer yet: the window's keys (`openAnswer`) and a picture of pane 0 find none.
+              <section key={keyOf(answer)} className="pane ans-frame" ref={frame} id={`${deskId}-answer`} data-eid={writing ? "answer.drawing" : "answer"} data-pane-id={writing ? undefined : answer.pane_id} data-kind={answer.kind} aria-label={word}>
                 <div className="pane-head" data-drag="" onPointerDown={press}>
                   <WrittenMark kind={answer.kind} />
                   <span className="ph-kind" data-eid="answer.title">
                     {word}
                   </span>
-                  <Badge badge={answer.badge} />
-                  <Reach deskId={deskId} kind={answer.kind} props={answer.props} origin={answer.origin} here onSaid={say} />
+                  {writing ? <span className="badge">Drawing</span> : <Badge badge={answer.badge} />}
+                  {!writing && <Reach deskId={deskId} kind={answer.kind} props={answer.props} origin={answer.origin} here onSaid={say} />}
                   <span className="ans-gap" />
-                  <AskPane deskId={deskId} pane={paneOf(answer)} word={word} here onSaid={say} />
+                  {!writing && <AskPane deskId={deskId} pane={paneOf(answer)} word={word} here onSaid={say} />}
                   <IconAct label="Collapse" eid="answer.collapse" icon={Minus} onClick={() => collapse(true)} />
-                  <Act eid="answer.keep" data-tip="Dock it in this layout" {...tipKeys("keep")} onClick={() => keep(deskId, answer.pane_id)}>
-                    Keep
-                  </Act>
-                  <IconAct label="Dismiss" eid="answer.dismiss" icon={X} onClick={() => dismiss(deskId, answer.pane_id)} />
+                  {!writing && (
+                    <>
+                      <Act eid="answer.keep" data-tip="Dock it in this layout" {...tipKeys("keep")} onClick={() => keep(deskId, answer.pane_id)}>
+                        Keep
+                      </Act>
+                      <IconAct label="Dismiss" eid="answer.dismiss" icon={X} onClick={() => dismiss(deskId, answer.pane_id)} />
+                    </>
+                  )}
                 </div>
-                <Body deskId={deskId} node={node} answer={answer} shown={onScreen} />
+                <Body deskId={deskId} node={node} answer={answer} shown={onScreen} inert={writing} />
                 <Corner
                   eid="answer.resize"
                   name={`Resize ${word}`}

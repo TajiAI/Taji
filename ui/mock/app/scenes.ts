@@ -49,7 +49,7 @@ import { priced, shares } from "./ticket";
 import { filing, FILINGS, filingScenes, type Kit } from "./filings";
 import { holdingsScenes } from "./holdings";
 import { ownershipScenes } from "./ownership";
-import { VIEW_READS, VIEWS } from "./views";
+import { VIEW_LATE, VIEW_READS, VIEWS } from "./views";
 import { secDepthScenes } from "./secdepth";
 import { APPS_OFFERS, APPS_ROWS, APPS_STATES, featureSheet, OFFERS, PLUGIN_ROWS, pluginScenes, writtenRow } from "./plugins";
 import { featureCatalog, featureRows, SSGA_OFF_READINESS } from "./readiness";
@@ -17701,10 +17701,18 @@ const viewScene = (of: keyof typeof VIEWS, title: string, shown: number | null =
   const tree = canvasScene(stackOf([1]), [AAPL_5M], 1);
   const layout = tree[`desk/${DESK}/layout`] as LayoutNode;
   const answer = { pane_id: 10, kind: "taji.view", props: VIEWS[of], title, chat: null, at_utc: NOW - 60, last_focus_utc: NOW - 60, lease: null };
-  return { ...tree, ...VIEW_READS, [`desk/${DESK}/layout`]: { ...layout, answers: [answer], shown } };
+  return { ...tree, ...VIEW_READS, plugins: [...pluginRows, pluginRow("yahoo")], [`desk/${DESK}/layout`]: { ...layout, answers: [answer], shown } };
 };
 const VALUE_TITLE = "RKLB: what it is worth";
 SCENES.push(
+  {
+    id: "view-quotes",
+    title: "A view answering over the chart: NVDA and AMD side by side, each its price over its day's change, its year in tiles, its daily line and its last ten closes",
+    url: "?view=desk",
+    book: PAPER,
+    quoteLate: VIEW_LATE,
+    get tree() { return viewScene("quotes", "NVDA and AMD"); },
+  },
   {
     id: "view-earnings",
     title: "A view answering over the chart: NVDA and AMD side by side, each its implied move, its past gaps and its smile",
@@ -17744,6 +17752,20 @@ SCENES.push(
     };
   })(),
 );
+
+/** The turn that writes the earnings view, stopped as its first side is whole and the second has yet to begin: the kernel's frame of
+ *  the call so far, which no layout holds. */
+const drawingScene = (id: string, title: string) => {
+  const root = VIEWS.earnings.root as { children: unknown[] };
+  const props = { title: "Earnings: NVDA and AMD", ...VIEWS.earnings, root: { ...root, children: root.children.slice(0, 1) } };
+  const scene = asking([
+    ...THINKING,
+    call("t3", "mcp__taji__call", "pending"),
+    acp({ sessionUpdate: "tool_call_update", toolCallId: "t3", rawInput: { route: `verb/desk/${DESK}/layout/add_pane`, body: { kind: "taji.view", provisional: true, props } } }),
+  ]);
+  return { id, title, ...scene, get tree() { return { ...scene.tree, ...viewScene("earnings", "", null), [`desk/${DESK}/layout`]: canvasScene(stackOf([1]), [AAPL_5M], 1)[`desk/${DESK}/layout`] }; } };
+};
+SCENES.push(drawingScene("view-drawing", "A view while the agent writes it: its first side live over the chart where the answer will stand, Drawing in its head and Collapse alone, its name in the conversation"));
 
 /** AAPL's 1m session to NOW, opened at 13:30 UTC on a gap up from a 184.10 prior close. */
 const GAP_BARS = walk(376, 60, 187, 1.6, 0.01);

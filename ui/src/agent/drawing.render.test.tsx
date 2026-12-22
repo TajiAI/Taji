@@ -1,0 +1,302 @@
+// A view drawn while its agent writes it, from the chat's frames to the answer: the parts drawn stay the same mounted parts,
+// each read asked once and the frame opened once; what fails or stops leaves nothing; a part added renders nothing else.
+import { answered, mountIn, press, registerDom, until } from "@taji/kit/test/dom";
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { useEffect } from "react";
+import type { Answer, LayoutNode } from "@taji/kit/shell/layout";
+
+registerDom("http://localhost/app/");
+let compact = false;
+window.matchMedia = ((media: string) => ({ media, matches: compact && media.includes("max-width"), addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+Object.assign(globalThis, { visualViewport: Object.assign(new EventTarget(), { height: 844, offsetTop: 0 }) });
+globalThis.ResizeObserver = class {
+  observe() {}
+  disconnect() {}
+  unobserve() {}
+} as unknown as typeof ResizeObserver;
+
+type Frames = (event: string, data: unknown) => void;
+let hear!: Frames;
+const host = await import("@taji/plugin/host");
+mock.module("@taji/plugin/host", () => ({ ...host, agentFrames: (_session: string, onFrame: Frames) => void (hear = onFrame) }));
+/** The parts each opening of a frame grew. */
+const grown: number[] = [];
+const float = await import("@taji/kit/ui/Float");
+mock.module("@taji/kit/ui/Float", () => ({ ...float, grow: (parts: unknown[]) => (grown.push(parts.length), []) }));
+// `mine.levels` is a written plugin's pane, which a hidden answer keeps mounted.
+const installed = await import("../shell/installed");
+mock.module("../shell/installed", () => ({ ...installed, writtenBy: (kind: string) => (kind === "mine.levels" ? "mine" : null) }));
+
+const { act } = await import("react");
+const { QueryClientProvider } = await import("@tanstack/react-query");
+const { useNode } = await import("@taji/plugin");
+const { queryClient } = await import("@taji/plugin/window");
+const { default: Answers } = await import("../shell/Answers");
+const { default: Agent } = await import("./Agent");
+const { default: Chat, useChat } = await import("./Chat");
+
+type Shape = { title?: string; root: { type: string; children: { label: string }[] } };
+const mounts: string[] = [];
+let written = 0;
+let icons = 0;
+/** A part of a view: its mount counted, its read asked by its name. */
+function Part({ label }: { label: string }) {
+  const read = useNode<{ said: string }>(`part/${label}`).data;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a mount is counted once, whatever the part is then drawn with
+  useEffect(() => void mounts.push(label), []);
+  return <p data-part={label}>{read?.said}</p>;
+}
+host.register([
+  {
+    id: "drawing-stub",
+    panes: [
+      { kind: "taji.view", label: "View", Icon: () => <svg />, Body: ({ props }) => (props as Shape).root.children.map((child, n) => <Part key={n} label={child.label} />) },
+      { kind: "mine.levels", label: "Levels", Icon: () => <svg />, Body: () => (written++, (<p data-eid="mine.body">Levels</p>)) },
+      { kind: "chain", label: "Option chain", Icon: () => (icons++, (<svg />)), Body: () => null },
+    ],
+  },
+]);
+
+const LAYOUT = "desk/d1/layout";
+const node = (answers: Answer[] = [], shown: number | null = answers.at(-1)?.pane_id ?? null): LayoutNode => ({
+  layout: { kind: "tree", value: { root: { stack: { panes: [1, 7], active: 1 } }, focused: 1 } },
+  popup: null,
+  chart_pane_id: 1,
+  sync: { symbol: false, interval: false, crosshair: false },
+  panes: [
+    { paneId: 1, kind: "chart", symbol: "equity:NVDA", timeframe: "D" },
+    { paneId: 7, kind: "chain" },
+  ],
+  answers,
+  shown,
+});
+const answer = (pane_id: number, kind: string, props: unknown, title: string): Answer => ({ pane_id, kind, props, title, chat: null, at_utc: pane_id, last_focus_utc: pane_id, lease: null, badge: null, origin: null, state: null, sentence: null });
+const view = (...labels: string[]): Shape => ({ title: "Gap days", root: { type: "stack", children: labels.map((label) => ({ label })) } });
+const landed = (pane = 10, props = view("a", "b", "c")) => answer(pane, "taji.view", props, props.title!);
+
+const update = (one: object): [string, unknown] => ["update", { sessionId: "s1", update: one }];
+const begun = (id: string) => update({ sessionUpdate: "tool_call", toolCallId: id, title: "mcp__taji__call", status: "pending", rawInput: {}, _meta: { claudeCode: { toolName: "mcp__taji__call" } } });
+/** The kernel's frame of call `id` as far as it is written. */
+const grew = (id: string, props: Shape) => update({ sessionUpdate: "tool_call_update", toolCallId: id, rawInput: { route: `verb/${LAYOUT}/add_pane`, body: { kind: "taji.view", provisional: true, props } } });
+const ended = (id: string, status: "completed" | "failed", pane = 10) =>
+  update({ sessionUpdate: "tool_call_update", toolCallId: id, status, content: [{ type: "content", content: { type: "text", text: JSON.stringify(status === "failed" ? { error: "bad_props" } : { node: LAYOUT, pane_ids: [pane] }) } }] });
+
+const asked: string[] = [];
+globalThis.fetch = window.fetch = (async (url: string) => {
+  const path = String(url).replace(/^\/(read|verb)\//, "");
+  if (path.startsWith("part/")) return asked.push(path.slice(5)), Response.json({ said: `read ${path.slice(5)}` });
+  if (path === "agent/start") return Response.json({ session: "s1", agent: "claude", config: [] });
+  return Response.json({}, { status: String(url).startsWith("/verb/") ? 200 : 404 });
+}) as unknown as typeof fetch;
+
+/** The window's desk: its answers over the canvas, which the phone has none of. */
+function Desk() {
+  const read = useNode<LayoutNode>(LAYOUT).data;
+  return read && !compact ? <Answers deskId="d1" node={read} canvas={{ w: 1200, h: 800 }} /> : null;
+}
+
+const find = (eid: string) => document.querySelector<HTMLElement>(`[data-eid="${eid}"]`);
+const all = (eid: string) => [...document.querySelectorAll<HTMLElement>(`[data-eid="${eid}"]`)];
+const part = (label: string) => document.querySelectorAll<HTMLElement>(`[data-part="${label}"]`);
+/** The frame on show: the drawing's, an answer's pane id, or none. Plain values alone reach an `expect`: a node printed by a failing one is the whole document. */
+const front = () => (find("answer.drawing") ? "drawing" : (find("answer")?.dataset.paneId ?? null));
+const drawingChip = () => find("answers.chip.drawing")?.getAttribute("aria-expanded");
+const said = () => find("agent.drawing.said")!.textContent;
+
+const send = async (...frames: [string, unknown][]) => {
+  await act(async () => frames.forEach(([event, data]) => hear(event, data)));
+  await answered(queryClient);
+};
+const lay = async (next: LayoutNode) => {
+  await act(async () => void queryClient.setQueryData(["read", LAYOUT], next));
+  await until(() => true);
+};
+
+/** A chat whose turn runs over `at`'s answers; on the window both the desk and the conversation are drawn. */
+async function open(at: LayoutNode = node()) {
+  document.body.appendChild(document.createElement("div")).className = "fr-center";
+  queryClient.setQueryData(["read", "agent/adapters"], [{ id: "claude", name: "Claude Code", installed: true, why: null, last: false }]);
+  queryClient.setQueryData(["read", "events"], { seq: 1, rows: [{ kind: "acted", call: "t0", desk: "d1", node: LAYOUT }] });
+  queryClient.setQueryData(["read", "desk/d1/layouts"], [{ id: 1, name: "Layout 1", active: true, symbol: null, timeframe: null, panes: [1, 7] }]);
+  queryClient.setQueryData(["read", LAYOUT], at);
+  let chat!: ReturnType<typeof useChat>;
+  const Probe = () => ((chat = useChat()), null);
+  await mountIn(
+    <QueryClientProvider client={queryClient}>
+      <Chat deskId="d1">
+        <Desk />
+        <Probe />
+        <Agent at={compact ? "sheet" : "float"} shown onAt={() => {}} onClose={() => {}} />
+      </Chat>
+    </QueryClientProvider>,
+  );
+  await act(async () => void (await chat.start("claude")));
+  await send(["open", {}], ["replayed", {}], ["prompt", { text: "Show me gap days" }]);
+  // The conversation's own opening.
+  grown.length = 0;
+}
+
+let calls = 0;
+/** A call id of this test's own: one answered is never drawn again. */
+let t: string;
+beforeEach(() => {
+  t = `c${++calls}`;
+  queryClient.clear();
+  compact = false;
+  written = icons = 0;
+  for (const list of [mounts, asked, grown]) list.length = 0;
+});
+// The surfaces portalled past the mounted root's own div.
+afterEach(() => {
+  for (const left of document.querySelectorAll(".fr-center")) left.remove();
+});
+
+test("three growing updates, then the answer: each part mounts once and its read is asked once, in one frame that opened once", async () => {
+  await open();
+  await send(begun(t));
+  expect(front()).toBeNull();
+  await send(grew(t, view("a")));
+  const [frame, a, chip] = [find("answer.drawing")!, part("a")[0]!, find("answers.chip.drawing")!];
+  expect([a.textContent, frame.querySelector(".pane-body")!.hasAttribute("inert"), chip.textContent]).toEqual(["read a", true, "Gap days"]);
+  expect(frame.querySelector(".pane-head")!.textContent).toBe("Gap daysDrawing");
+  expect(["answer", "answer.keep", "answer.dismiss", "pane.ask", "answer.collapse"].map((eid) => !!find(eid))).toEqual([false, false, false, false, true]);
+  await send(grew(t, view("a", "b")));
+  await send(grew(t, view("a", "b", "c")));
+  const card = all("agent.pane.card").map((one) => one.textContent);
+  expect(card).toEqual(["Gap days"]);
+  // The kernel hands the props back with their keys in its own order.
+  await lay(node([landed(10, { root: view("a", "b", "c").root, title: "Gap days" })]));
+  await send(ended(t, "completed"));
+
+  expect([find("answer") === frame, part("a")[0] === a, find("answers.chip.10") === chip]).toEqual([true, true, true]);
+  expect([front(), drawingChip(), frame.querySelector(".pane-body")!.hasAttribute("inert"), !!find("answer.keep")]).toEqual(["10", undefined, false, true]);
+  expect({ mounts, asked, grown: grown.length }).toEqual({ mounts: ["a", "b", "c"], asked: ["a", "b", "c"], grown: 1 });
+  expect(all("agent.pane.card").map((one) => one.textContent)).toEqual(["Gap daysShow"]);
+});
+
+test("the call completing before the layout is read holds the drawing until the answer is there, by its pane id where its props differ", async () => {
+  await open();
+  await send(begun(t), grew(t, view("a")));
+  const a = part("a")[0];
+  await send(ended(t, "completed", 12));
+  expect(part("a")[0] === a).toBe(true);
+  await lay(node([landed(12, view("a", "b"))]));
+  expect([front(), part("a")[0] === a]).toEqual(["12", true]);
+  expect(mounts).toEqual(["a", "b"]);
+});
+
+test("a failed call and a stopped turn each leave no frame, and the answer shown before comes back", async () => {
+  await open(node([answer(8, "mine.levels", {}, "Levels")]));
+  const stopped: [string, unknown] = ["done", { stopReason: "cancelled" }];
+  for (const [call, last] of [[`${t}-failed`, ended(`${t}-failed`, "failed")], [`${t}-stopped`, stopped]] as const) {
+    await send(["prompt", { text: "Again" }], begun(call), grew(call, view("a")));
+    expect(front()).toBe("drawing");
+    expect([...document.querySelectorAll(".ans-chip")].map((chip) => [chip.textContent, chip.getAttribute("aria-current")])).toEqual([["Levels", "false"], ["Gap days", "true"]]);
+    await send(last);
+    expect([front(), drawingChip(), part("a").length]).toEqual(["8", undefined, 0]);
+    expect(said()).toBe("");
+  }
+});
+
+test("a drawing collapsed stays collapsed as it lands, and its chip opens the answer", async () => {
+  await open();
+  await send(begun(t), grew(t, view("a")));
+  await press(find("answer.collapse")!);
+  expect([front(), drawingChip()]).toEqual([null, "false"]);
+  await send(grew(t, view("a", "b", "c")));
+  expect(front()).toBeNull();
+  await lay(node([landed()]));
+  expect([front(), find("answers.chip.10")!.getAttribute("aria-expanded")]).toEqual([null, "false"]);
+  await press(find("answers.chip.10")!);
+  expect(front()).toBe("10");
+});
+
+test("another answer's chip shows it over the drawing, whose own chip brings it back", async () => {
+  await open(node([answer(8, "mine.levels", {}, "Levels")]));
+  await send(begun(t), grew(t, view("a")));
+  await press(find("answers.chip.8")!);
+  expect(front()).toBe("8");
+  await press(find("answers.chip.drawing")!);
+  expect(front()).toBe("drawing");
+});
+
+test("a call answered is never drawn again, and one of equal props opened before is not its answer", async () => {
+  await open(node([landed(9)]));
+  await send(begun(t), grew(t, view("a", "b", "c")));
+  expect(front()).toBe("drawing");
+  await lay(node([landed(9), landed(10)]));
+  expect(front()).toBe("10");
+  // Dismissed while the call still runs.
+  await lay(node([landed(9)]));
+  await send(grew(t, view("a", "b", "c", "d")));
+  expect([front(), drawingChip()]).toEqual(["9", undefined]);
+});
+
+test("two calls written in one turn are drawn in their order, the second once the first has its answer", async () => {
+  await open();
+  const next = `${t}-next`;
+  await send(begun(t), grew(t, view("a")), begun(next), grew(next, view("b")));
+  // On the desk alone: an answer covered there draws in its own chat card.
+  const desk = () => [...document.querySelectorAll<HTMLElement>('[data-eid="answers"] [data-part]')].map((one) => one.dataset.part);
+  expect([front(), desk()]).toEqual(["drawing", ["a"]]);
+  await lay(node([landed(10, view("a"))]));
+  expect([front(), desk(), !!find("answers.chip.10")]).toEqual(["drawing", ["b"], true]);
+  await lay(node([landed(10, view("a")), landed(11, view("b"))]));
+  expect([front(), desk()]).toEqual(["11", ["b"]]);
+  expect(mounts.filter((one) => one === "b")).toHaveLength(1);
+});
+
+test("a pane id a restarted kernel gives again is the new answer's", async () => {
+  await open();
+  for (const call of [t, `${t}-again`]) {
+    await send(["prompt", { text: "Again" }], begun(call), grew(call, view("a")));
+    await lay(node([landed(10, view("a"))]));
+    expect(front()).toBe("10");
+    await send(["done", { stopReason: "end_turn" }]);
+    await lay(node());
+  }
+});
+
+test("a part added renders no other call's card and no answer kept under the drawing", async () => {
+  await open(node([answer(8, "mine.levels", {}, "Levels")]));
+  await send(begun("t0"), update({ sessionUpdate: "tool_call_update", toolCallId: "t0", status: "completed", rawInput: { route: `verb/${LAYOUT}/add_pane`, body: { kind: "chain" } } }), begun(t), grew(t, view("a")));
+  expect([all("agent.pane.card").length, icons > 0, written > 0]).toEqual([2, true, true]);
+  const before = { icons, written };
+  await send(grew(t, view("a", "b")));
+  await send(grew(t, view("a", "b", "c")));
+  expect(mounts).toEqual(["a", "b", "c"]);
+  expect({ icons, written }).toEqual(before);
+});
+
+test("a screen reader hears the drawing once, however it grows, then its title as it lands", async () => {
+  await open();
+  const heard: string[] = [];
+  const region = find("agent.drawing.said")!;
+  const watch = new MutationObserver(() => void heard.push(region.textContent!));
+  watch.observe(region, { childList: true, subtree: true, characterData: true });
+  await send(begun(t), grew(t, view("a")));
+  await send(grew(t, view("a", "b")));
+  await send(grew(t, view("a", "b", "c")));
+  await lay(node([landed()]));
+  watch.disconnect();
+  expect(region.getAttribute("role")).toBe("status");
+  expect(heard).toEqual(["Drawing Gap days", "Gap days"]);
+});
+
+test("on the phone the chat card draws it, inert, and the answer's card is the same mounted parts", async () => {
+  compact = true;
+  await open();
+  await send(begun(t), grew(t, view("a")));
+  const [box, a] = [document.querySelector(".cp-pane-view")!, part("a")[0]!];
+  expect([box.hasAttribute("inert"), a.textContent, find("agent.pane.card")!.textContent]).toEqual([true, "read a", "Gap days"]);
+  await send(grew(t, view("a", "b")));
+  await send(grew(t, view("a", "b", "c")));
+  await lay(node([landed()]));
+  await send(ended(t, "completed"));
+  expect([document.querySelector(".cp-pane-view") === box, part("a")[0] === a, box.hasAttribute("inert"), find("agent.pane.card")!.textContent]).toEqual([true, true, false, "Gap daysKeepPop out"]);
+  expect({ mounts, asked }).toEqual({ mounts: ["a", "b", "c"], asked: ["a", "b", "c"] });
+
+  const next = `${t}-next`;
+  await send(begun(next), grew(next, view("a")), ended(next, "failed"));
+  expect(all("agent.pane.view")).toHaveLength(1);
+});

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Field, Schema, Table, tableFromArrays, tableFromIPC, Utf8 } from "apache-arrow";
+import { Field, Schema, Table, tableFromArrays, tableFromIPC, tableToIPC, Utf8 } from "apache-arrow";
 import chains from "../../../engine/crates/taji/tests/fixtures/wire/data-chains.json";
 import actionsFixture from "../../../engine/crates/taji/tests/fixtures/wire/data-corporate_actions.json";
 import depthFixture from "../../../engine/crates/taji/tests/fixtures/wire/data-depth.json";
@@ -13,7 +13,7 @@ import { SCENES } from "../../../ui/mock/app/scenes";
 import details from "../../../engine/crates/taji/tests/fixtures/wire/data-details.json";
 import { barsFromArrow, chainFromArrow, chainMeta, getProduct, rereadChain, rowsBodyOf, rowsFromArrow, type SearchRow } from "./data";
 import { queryClient } from "./store";
-import type { DetailsRow, FundamentalRow } from "@taji/kit/state/rows";
+import type { DetailsRow, FundamentalRow, RowsBody } from "@taji/kit/state/rows";
 import { quoteFromArrow } from "./quotes";
 import { until } from "@taji/kit/test/until";
 import { live, sent } from "./market.fake";
@@ -249,4 +249,32 @@ test("rowsBodyOf reads provider metadata before source: one provider word, multi
   expect(of([["provider", multi], ["source", JSON.stringify({ "equity:SPY": "store" })]])).toBe(multi);
   expect(of([["provider", JSON.stringify({ "series:vix1d": null })], ["source", JSON.stringify({ "series:vix1d": "store" })]])).toBeNull();
   expect(of([["source", JSON.stringify({ "equity:SPY": "store" })]])).toBe("store");
+});
+
+/** `rows` of statistics as the kernel's Arrow, `missing` naming the symbols it refused. */
+const partly = (symbols: string[], missing: string[]) => {
+  const rows = tableFromArrays({ symbol: symbols, price: Float64Array.from(symbols, () => 0.07) });
+  const meta = new Map([["missing", JSON.stringify(missing.map((symbol) => ({ symbol, status: 501, error: { error: "not_served", reason: `nobody states ${symbol}` } })))]]);
+  return tableToIPC(new Table(new Schema(rows.schema.fields, meta), rows.batches));
+};
+const readStatistics = async (arrow: Uint8Array) => {
+  const asked = sent.filter((one) => one.type === "get").length;
+  const read = getProduct<RowsBody>("statistics", "symbols=equity:NVDA,equity:AMD");
+  await until(() => sent.filter((one) => one.type === "get").length > asked);
+  live().frame({ type: "rows", id: sent.filter((one) => one.type === "get").at(-1)!.id, cursor: null }, arrow);
+  return read;
+};
+
+test("a partly served answer is its rows, `missing` only the symbols with none; one with no row is the refusal", async () => {
+  const body = await readStatistics(partly(["NVDA"], ["equity:AMD"]));
+  expect([body.rows.map((row) => row.symbol), body.missing]).toEqual([["NVDA"], [{ symbol: "equity:AMD", reason: "Nobody states equity:AMD" }]]);
+  // An implied move off the chain beside the symbol's other statistics, which nobody states.
+  expect(await readStatistics(partly(["NVDA", "equity:AMD"], ["equity:NVDA", "equity:AMD"]))).not.toHaveProperty("missing");
+  expect(await readStatistics(partly([], ["equity:AMD"])).catch((error) => error.status)).toBe(501);
+});
+
+test("rowsBodyOf keeps what each column counts and means, and names no column that states neither", () => {
+  const fields = [new Field("gap_pct", new Utf8(), true, new Map([["unit", "percent"], ["doc", "The open over the prior close, less one."]])), new Field("net", new Utf8(), true, new Map([["unit", "usd"]])), new Field("note", new Utf8())];
+  expect(rowsBodyOf(new Table(new Schema(fields))).fields).toEqual({ gap_pct: { unit: "percent", doc: "The open over the prior close, less one." }, net: { unit: "usd" } });
+  expect(rowsBodyOf(new Table(new Schema([new Field("note", new Utf8())])))).not.toHaveProperty("fields");
 });
