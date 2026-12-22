@@ -39939,6 +39939,7 @@ mod tests {
     /// sized after it: never over the share the exit sold.
     #[tokio::test]
     async fn a_close_waits_for_an_exit_in_flight_and_sizes_after_it() {
+        use stadium::journal::Journal;
         let dir = tempfile::tempdir().unwrap();
         let (model, _) = held_pairs(dir.path(), crate::arms::Refuses::Nothing).await;
         let exits = model.root.exits().clone();
@@ -39965,7 +39966,10 @@ mod tests {
         model.settle().await;
 
         // The journal's order: an id's is its time's only on a clock no test runs on.
-        let events = (stadium::journal::Journal::events_since(model.root.journal(), ACCOUNT, None))
+        let events = model
+            .root
+            .journal()
+            .events_since(ACCOUNT, None)
             .await
             .unwrap();
         let sold: Vec<_> = (events.iter())
