@@ -3781,7 +3781,7 @@ pub(crate) mod tests {
     }
 
     /// The hub's batch read (`Hub::many_on`'s `get_bars_many_raw`) of a pair beside an equity leaves the pair out, so
-    /// the hub reads it alone, through the window.
+    /// the hub reads it alone, through the window; so it does at 1s, an interval the tool has no word for.
     #[tokio::test]
     async fn a_batch_leaves_a_pair_out_for_the_hub_to_read_alone() {
         use crate::mcp::session::tests::{mount_grant, mount_handshake, session_at};
@@ -3819,6 +3819,16 @@ pub(crate) mod tests {
             .expect("answered");
         let answered: Vec<usize> = many.iter().map(|(i, _)| *i).collect();
         assert_eq!(answered, [1], "the equity alone; the pair is read alone");
+        let second = taji_plugin::vendor::types::Timeframe::OneSecond;
+        let many =
+            (bars.get_bars_many_raw(&items[..1], second, from, to, Adjustment::SplitSpinoff))
+                .expect("a batch wire")
+                .await;
+        assert!(
+            matches!(&many, Ok(many) if many.is_empty()),
+            "{:?}",
+            many.err()
+        );
     }
 
     /// A down window's refusal of an uncarried future's bars history is at once, needs nothing, and reaches the hub as
