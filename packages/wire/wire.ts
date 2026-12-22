@@ -3890,7 +3890,7 @@ export interface components {
         };
         /** A Rust indicator, checked and stored on a Desk. */
         CustomIndicator: {
-            /** `[a-z][a-z0-9_]`, 64 at most, and no registered indicator's, but one the Desk already holds. */
+            /** `[a-z][a-z0-9_]*`, 64 at most, and no registered indicator's, but one the Desk already holds. */
             name: string;
             /** What this version changes, kept with it: 1 KiB at most. */
             note: (string | null);

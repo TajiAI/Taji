@@ -8208,7 +8208,7 @@ pub struct VenueUnlink {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CustomIndicator {
-    /// `[a-z][a-z0-9_]`, 64 at most, and no registered indicator's, but one the Desk already holds.
+    /// `[a-z][a-z0-9_]*`, 64 at most, and no registered indicator's, but one the Desk already holds.
     pub name: String,
     /// A Rust indicator: one file, `use taji::*;`, compiled on this machine to wasm, 256 KiB at most.
     pub source: String,

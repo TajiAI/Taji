@@ -12256,7 +12256,7 @@
         "description": "A Rust indicator, checked and stored on a Desk.",
         "properties": {
           "name": {
-            "description": "`[a-z][a-z0-9_]`, 64 at most, and no registered indicator's, but one the Desk already holds.",
+            "description": "`[a-z][a-z0-9_]*`, 64 at most, and no registered indicator's, but one the Desk already holds.",
             "type": "string"
           },
           "note": {
