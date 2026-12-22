@@ -129,7 +129,7 @@ flowchart LR
 - the commit is an ancestor of `origin/main`;
 - for a tag, its signature verifies against `.github/allowed_signers` as `main` holds it, so a tag cannot bring its own signers, and the version in the root `Cargo.toml`, in `package.json` and in a `## [<version>] - ` section of `CHANGELOG.md` equals the tag's;
 - the Electron pin is its line's latest release;
-- a `ci.yml` run and a `platforms.yml` run of this repository passed on the same SHA.
+- a `ci.yml` run and a `platforms.yml` run of this repository passed on the same SHA, neither a push's: a push to `main` runs no test, so a commit merged past the queue needs `gh workflow run ci.yml --ref main`.
 
 No job here builds or tests again: each sign job downloads the package that `platforms.yml` run built and gated, by the run's id. The package jobs run the toolchains and every dependency's build scripts, and hold no secret, environment or token; the sign jobs hold the keys and run no toolchain (`package.sh`'s `build` and `sign` steps). Packages expire after 7 days: for an older commit, dispatch `platforms.yml` again.
 
