@@ -125,7 +125,7 @@ fn remove_desk_inactive_idx_bumps_epoch() {
     assert_eq!(
         stack.layout_epoch(),
         epoch_before + 1,
-        "layout_epoch bumps on every structural mutation (R16)"
+        "layout_epoch bumps on every structural mutation"
     );
 }
 
@@ -173,7 +173,7 @@ fn set_active_idempotent_no_epoch_bump_no_timestamp_update() {
     assert_eq!(
         stack.layout_epoch(),
         epoch_before,
-        "idempotent set_active MUST NOT bump layout_epoch (R17)"
+        "idempotent set_active MUST NOT bump layout_epoch"
     );
     assert_eq!(
         stack.all()[0].last_active_at,

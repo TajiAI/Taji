@@ -248,7 +248,7 @@ pub(crate) fn wire_with(
     )
 }
 
-/// [`wire_with`] judging an act's `expires_at`, and stamping the agent's mark, against `clock`.
+/// [`wire_with`] judging an act's `expires_ms`, and stamping the agent's mark, against `clock`.
 #[allow(clippy::too_many_arguments)]
 fn wire_clocked(
     state: std::path::PathBuf,
@@ -2655,13 +2655,14 @@ fn a_foreign_preflight_gets_no_cors_and_no_quit() {
 }
 
 /// Every answer names this kernel's version, which the bridge holds its own
-/// to: a node, a refusal before any work, the page's bundle, the token the
+/// to, and the wire's: a node, a refusal before any work, the page's bundle, the token the
 /// page's nonce buys, and a socket's upgrade.
 #[test]
 fn every_answer_carries_the_kernels_version() {
     let _env = crate::wire::app::Env::hold();
     let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
     let version = format!("x-taji-version: {}", crate::VERSION);
+    let api = format!("x-taji-api: {}", super::routes::API);
     for request in [
         format!("GET / HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\r\n"),
         "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".to_string(),
@@ -2672,6 +2673,7 @@ fn every_answer_carries_the_kernels_version() {
     ] {
         let head = head(addr, &request);
         assert!(head.contains(&version), "{request:?} answered {head:?}");
+        assert!(head.contains(&api), "{request:?} answered {head:?}");
     }
 }
 
@@ -7055,6 +7057,30 @@ async fn a_venue_id_of_ours_answers_as_its_intent() {
     .await;
 }
 
+/// A stage naming no price is told which field is missing and what a market
+/// order, which rests at none, sends there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stage_with_no_price_says_what_to_send() {
+    let (_dir, model) = sim_model().await;
+    let id = desk_id();
+    let addr = trading_wire(
+        Some((id, Tree::new(id))),
+        live(&model),
+        &Stamper::booted(),
+        spawner(),
+    );
+    let (status, answer) = post(
+        addr,
+        &format!("/verb/trading/{ACCOUNT}/draft/stage"),
+        r#"{"symbol":"equity:RKLB","spot":"12.60","side":"buy","order_type":"market"}"#,
+    );
+    assert_eq!(status, 400, "{answer}");
+    assert_eq!(
+        json(&answer)["reason"],
+        "price is missing: send a limit or stop order's own price, or the last price (`spot`) for a market order"
+    );
+}
+
 /// `draft/stage {replaces}` names a working order the place will cancel
 /// first; an id that is not one answers 409 `not_working`, a word 400.
 #[tokio::test(flavor = "multi_thread")]
@@ -7762,6 +7788,61 @@ async fn reverse_turns_long_ten_into_short_ten() {
     );
 }
 
+/// A close or a reverse that sends nothing says why, whether it is refused past
+/// its first checks (a break open, shares held at no known basis) or at them
+/// (the sim takes no option market order): it answered 202 with the id of an
+/// order that never was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_close_that_sends_nothing_never_answers_202() {
+    use taji_brokerage::intent::Instrument;
+    const CALL: &str = "SPY301220C00500000";
+    let (_dir, root, model) = crate::tree::tests::sim_root().await;
+    // The sim's own pass seats an empty listing: seated before the test's.
+    model.sighted().await;
+    let broken = model.seed_break("AMD", Decimal::TEN, Decimal::ZERO).await;
+    let on = |id: &str| Instrument::of_symbol(id).expect("an instrument");
+    root.read_model().seed_held(
+        ACCOUNT,
+        vec![
+            (on("MSFT"), Decimal::TEN, None, None),
+            (on(CALL), Decimal::TWO, Some(Decimal::ONE), None),
+        ],
+    );
+    let id = desk_id();
+    let addr = linked_wire(
+        Some(sim_link()),
+        Some((id, Tree::new(id))),
+        live(&model),
+        &Stamper::booted(),
+        spawner(),
+    );
+    let answers = ["AMD", "MSFT", CALL].map(|symbol| {
+        ["close", "reverse"].map(|verb| {
+            let path = format!("/verb/trading/{ACCOUNT}/positions/{symbol}/{verb}");
+            let (status, body) = post(addr, &path, "");
+            (status, json(&body))
+        })
+    });
+    let refusals = [
+        (
+            "declined",
+            format!("refused: close AMD: nothing sent: break {broken} is open"),
+        ),
+        (
+            "no_basis",
+            format!("the venue reports no average entry price for MSFT on {ACCOUNT}"),
+        ),
+        (
+            "unsupported",
+            format!(
+                "a close goes at market, and {ACCOUNT} does not send option market; place a limit to close {CALL}"
+            ),
+        ),
+    ]
+    .map(|(error, reason)| (409, json!({ "error": error, "reason": reason })));
+    assert_eq!(answers, refusals.map(|refusal| [refusal.clone(), refusal]));
+}
+
 /// The sim wire over [`ACCOUNT`] long 10 AMD, AMD marked, and the count of
 /// what it spawned not yet done ([`counted_spawner`]).
 async fn long_ten_amd() -> (
@@ -7803,6 +7884,47 @@ fn amd_net(addr: SocketAddr, want: &str) -> Option<String> {
         net.as_deref() == Some(want)
     });
     net
+}
+
+/// A position's close, reverse and read take the item its row states, as every
+/// other door does, beside the bare symbol; a word that names no instrument is
+/// unknown, never flat.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_position_is_named_by_its_item_as_by_its_symbol() {
+    let (_dir, model, addr, _running) = long_ten_amd().await;
+    let door = format!("/verb/trading/{ACCOUNT}/positions");
+    for word in ["widget:AMD", "equity:", "equity:ESZ26", "A%20MD", "@ES"] {
+        for act in ["close", "reverse"] {
+            let (status, body) = post(addr, &format!("{door}/{word}/{act}"), "");
+            assert_eq!(
+                (status, &json(&body)["error"]),
+                (404, &json!("unknown")),
+                "{word}: {body}"
+            );
+        }
+    }
+    let (status, body) = post(addr, &format!("{door}/equity:MSFT/close"), "");
+    assert_eq!(
+        (status, json(&body)),
+        (
+            409,
+            json!({"error": "flat", "reason": format!("nothing is held on MSFT on {ACCOUNT}")})
+        )
+    );
+    let read = format!("/read/trading/{ACCOUNT}/account/positions/equity:AMD");
+    let (status, row) = get(addr, &read);
+    assert_eq!((status, &json(&row)["net"]), (200, &json!("10")), "{row}");
+
+    let (status, body) = post(addr, &format!("{door}/equity:AMD/reverse"), "");
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(amd_net(addr, "-10").as_deref(), Some("-10"));
+    until_async("the reverse's latch dropped", || {
+        !matches!(model.closing("AMD", false), Err(taji_trading::TradingError::Config(w)) if w == "closing")
+    })
+    .await;
+    let (status, body) = post(addr, &format!("{door}/equity%3AAMD/close"), "");
+    assert_eq!(status, 202, "{body}");
+    until_async("AMD flat", || get(addr, &read).0 == 404).await;
 }
 
 /// A reverse names the net its sender showed: the same body again once Long
@@ -7875,7 +7997,7 @@ fn late(status: u16, body: &str) -> (u16, Value) {
     (status, json(body)["error"].clone())
 }
 
-/// A place, close or reverse that reaches the kernel past its `expires_at` is
+/// A place, close or reverse that reaches the kernel past its `expires_ms` is
 /// 409 `expired`, nothing placed, withdrawn or sent and the draft still
 /// staged; one before it acts as one without.
 #[tokio::test(flavor = "multi_thread")]
@@ -7888,15 +8010,25 @@ async fn a_late_act_is_refused_expired() {
     let rev = json(&staged)["rev"].clone();
     let past = ms_from_now(-60_000);
     for (path, body) in [
-        ("draft/place", json!({ "rev": rev, "expires_at": past })),
-        ("positions/AMD/close", json!({ "expires_at": past })),
+        ("draft/place", json!({ "rev": rev, "expires_ms": past })),
+        ("positions/AMD/close", json!({ "expires_ms": past })),
         (
             "positions/AMD/reverse",
-            json!({ "expires_at": past, "expect": 10 }),
+            json!({ "expires_ms": past, "expect": 10 }),
         ),
     ] {
         let (status, said) = post(addr, &format!("{verb}/{path}"), &body.to_string());
         assert_eq!(late(status, &said), (409, json!("expired")), "{path}");
+        let unnamed = body.to_string().replace("expires_ms", "expires_at");
+        let (status, said) = post(addr, &format!("{verb}/{path}"), &unnamed);
+        assert_eq!(
+            (status, json(&said)["error"].clone()),
+            (400, json!("bad_ask"))
+        );
+        assert!(
+            said.contains("unknown field `expires_at`"),
+            "{path}: {said}"
+        );
     }
     sends_settled(&running, &model).await;
     assert_eq!(
@@ -7906,15 +8038,15 @@ async fn a_late_act_is_refused_expired() {
     assert!(model.working().is_empty());
     assert_eq!(amd_net(addr, "10").as_deref(), Some("10"));
 
-    let place = json!({ "rev": rev, "expires_at": ms_from_now(15_000) }).to_string();
+    let place = json!({ "rev": rev, "expires_ms": ms_from_now(15_000) }).to_string();
     let (status, said) = post(addr, &format!("{verb}/draft/place"), &place);
     assert_eq!(status, 202, "{said}");
-    let close = json!({ "expires_at": ms_from_now(15_000), "expect": 10 }).to_string();
+    let close = json!({ "expires_ms": ms_from_now(15_000), "expect": 10 }).to_string();
     let (status, said) = post(addr, &format!("{verb}/positions/AMD/close"), &close);
     assert_eq!(status, 202, "{said}");
 }
 
-/// `expires_at` is judged as the request arrives: late, it is 409 `expired`
+/// `expires_ms` is judged as the request arrives: late, it is 409 `expired`
 /// and nothing parks; on time, it parks and is sent when approved after it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_parked_place_is_sent_on_approval_after_its_expiry() {
@@ -7933,12 +8065,12 @@ async fn a_parked_place_is_sent_on_approval_after_its_expiry() {
     assert_eq!(status, 200, "{staged}");
     let rev = json(&staged)["rev"].clone();
     let path = format!("{verb}/draft/place");
-    let place = json!({ "rev": rev, "expires_at": ms_from_now(-60_000) }).to_string();
+    let place = json!({ "rev": rev, "expires_ms": ms_from_now(-60_000) }).to_string();
     let (status, said) = post_as(addr, AGENT, &path, &place);
     assert_eq!(late(status, &said), (409, json!("expired")));
     assert_eq!(json(&get(addr, "/read/approvals").1), json!([]));
 
-    let place = json!({ "rev": rev, "expires_at": at.load(Ordering::SeqCst) + 1_000 }).to_string();
+    let place = json!({ "rev": rev, "expires_ms": at.load(Ordering::SeqCst) + 1_000 }).to_string();
     let id = agent_parks(addr, &path, &place);
     at.fetch_add(2_000, Ordering::SeqCst);
     let (status, sent) = post_as(addr, HAND, &approve(&id), "");
@@ -7946,7 +8078,71 @@ async fn a_parked_place_is_sent_on_approval_after_its_expiry() {
     assert_eq!(book_orders(addr, 1).len(), 1);
 }
 
-/// An `expires_at` more than budget plus slack ahead of the kernel's clock is
+/// The kernel's clock, and an `expires_ms` past by it that a wire
+/// [`approvals_wire_at`] ten seconds behind reads as still to come, as one that
+/// passes after the act arrived is.
+fn passing() -> (Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>, String) {
+    let behind = jiff::SignedDuration::from_secs(10);
+    let body = json!({ "expires_ms": ms_from_now(-5_000) }).to_string();
+    (Arc::new(move || taji_types::clock::now() - behind), body)
+}
+
+/// Long 10 AMD on `model`'s sim.
+async fn buy_ten_amd(model: &TradingModel) {
+    model.mark("AMD", Decimal::new(21310, 2), taji_types::clock::now());
+    let amd = "equity:AMD".parse().expect("an item");
+    let buy = taji_brokerage::intent::Side::Buy;
+    (model
+        .place_at_market(&amd, buy, Decimal::new(10, 0), false)
+        .await)
+        .expect("the sim fills at market");
+}
+
+/// A close or a reverse whose `expires_ms` passes once it arrived, before it
+/// has cancelled or sent an order, is 409 `expired` and sends nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_close_whose_expiry_passes_as_it_waits_is_refused_expired() {
+    let (clock, body) = passing();
+    let (_dir, model, addr, _events) = approvals_wire_at(false, clock).await;
+    buy_ten_amd(&model).await;
+    let sent = book_window(addr).len();
+    for tail in ["close", "reverse"] {
+        let path = format!("/verb/trading/{ACCOUNT}/positions/AMD/{tail}");
+        let (status, said) = post_as(addr, HAND, &path, &body);
+        super::answers::conforms("POST", &path, &body, status, "application/json", &said)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let said = json(&said);
+        assert_eq!((status, &said["error"]), (409, &json!("expired")), "{said}");
+        let reason = said["reason"].as_str().unwrap_or_default();
+        assert!(
+            reason.ends_with(", waiting on what was out on AMD; nothing was sent"),
+            "{reason}"
+        );
+    }
+    assert_eq!(book_window(addr).len(), sent);
+    assert_eq!(amd_net(addr, "10").as_deref(), Some("10"));
+}
+
+/// A close held for approval was judged as it arrived: approved past its
+/// `expires_ms`, it is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parked_close_is_sent_on_approval_after_its_expiry() {
+    let (clock, body) = passing();
+    let (_dir, model, addr, _events) = approvals_wire_at(true, clock).await;
+    buy_ten_amd(&model).await;
+    let path = format!("/verb/trading/{ACCOUNT}/positions/AMD/close");
+    let id = agent_parks(addr, &path, &body);
+    let (status, sent) = post_as(addr, HAND, &approve(&id), "");
+    assert_eq!(status, 202, "{sent}");
+    let position = format!("/read/trading/{ACCOUNT}/account/positions/AMD");
+    until_async("AMD closed", || {
+        let (status, body) = get(addr, &position);
+        status == 404 || json(&body)["net"] == "0"
+    })
+    .await;
+}
+
+/// An `expires_ms` more than budget plus slack ahead of the kernel's clock is
 /// refused 400 `bad_ask`: nothing is placed, withdrawn, sent or parked, and
 /// the draft stays staged.
 #[tokio::test(flavor = "multi_thread")]
@@ -7959,11 +8155,11 @@ async fn a_far_future_act_is_refused_expired_cap() {
     let rev = json(&staged)["rev"].clone();
     let far = ms_from_now(60_000);
     for (path, body) in [
-        ("draft/place", json!({ "rev": rev, "expires_at": far })),
-        ("positions/AMD/close", json!({ "expires_at": far })),
+        ("draft/place", json!({ "rev": rev, "expires_ms": far })),
+        ("positions/AMD/close", json!({ "expires_ms": far })),
         (
             "positions/AMD/reverse",
-            json!({ "expires_at": far, "expect": 10 }),
+            json!({ "expires_ms": far, "expect": 10 }),
         ),
     ] {
         let (status, said) = post(addr, &format!("{verb}/{path}"), &body.to_string());
@@ -7994,7 +8190,7 @@ async fn a_far_future_act_is_refused_expired_cap() {
     let (status, staged2) = post_as(apv_addr, AGENT, &format!("{verb}/draft/stage"), STAGE);
     assert_eq!(status, 200, "{staged2}");
     let rev2 = json(&staged2)["rev"].clone();
-    let far_place = json!({ "rev": rev2, "expires_at": ms_from_now(60_000) }).to_string();
+    let far_place = json!({ "rev": rev2, "expires_ms": ms_from_now(60_000) }).to_string();
     let (status, said) = post_as(apv_addr, AGENT, &format!("{verb}/draft/place"), &far_place);
     let parsed = json(&said);
     assert_eq!(
@@ -8619,10 +8815,12 @@ async fn a_plan_with_held_legs_answers_held_exits() {
     let refused = json(&body);
     assert_eq!(refused["error"], "held_exits", "{refused}");
     assert_eq!(refused["legs"], json!(["SL2"]), "{refused}");
-    assert!(
-        refused["reason"]
-            .as_str()
-            .is_some_and(|d| d.contains("held: true")),
+    assert_eq!(
+        (&refused["reason"], &refused["remedy"]),
+        (
+            &json!("Taji would hold SL2: it works only while Taji runs with a live feed"),
+            &json!("arm with held: true to accept")
+        ),
         "{refused}"
     );
     let plan = json(&get(addr, &format!("/read/trading/{ACCOUNT}/plans/equity:RKLB")).1);
@@ -8675,9 +8873,11 @@ async fn a_draft_leaving_held_legs_answers_held_exits() {
         assert_eq!(refused["error"], "held_exits", "{refused}");
         assert_eq!(refused["legs"], json!(["TP1", "SL1"]), "{refused}");
         assert!(
-            refused["reason"]
-                .as_str()
-                .is_some_and(|d| d.contains("held: true")),
+            (refused["reason"].as_str()).is_some_and(|d| d.starts_with("Taji would hold TP1, SL1")),
+            "{refused}"
+        );
+        assert_eq!(
+            refused["remedy"], "place with held: true to accept",
             "{refused}"
         );
         assert!(model.draft().is_some(), "the draft stays staged");
@@ -10858,8 +11058,8 @@ fn judged_read(
 }
 
 /// A world where one provider is linked and on and serves bars and quotes, and
-/// one unlinked serves the order book.
-fn world_without_a_book() -> crate::plugin::readiness::World {
+/// one unlinked serves news and details.
+fn world_without_news() -> crate::plugin::readiness::World {
     use taji_brokerage::InstrumentClass::Equity;
     use taji_plugin::vendor::Span;
     let server = |id, reads, linked| crate::plugin::readiness::Server {
@@ -10886,8 +11086,8 @@ fn world_without_a_book() -> crate::plugin::readiness::World {
             server(
                 "far",
                 &[
-                    (Equity, taji_brokerage::DataProduct::Depth, Span::Live),
-                    (Equity, taji_brokerage::DataProduct::Trades, Span::Live),
+                    (Equity, taji_brokerage::DataProduct::News, Span::History),
+                    (Equity, taji_brokerage::DataProduct::Details, Span::History),
                 ],
                 false,
             ),
@@ -10961,7 +11161,7 @@ fn the_layout_read_says_an_answer_over_a_throwing_written_product_is_fault() {
             }],
         })
     };
-    let body = judged_read(&stack, world_without_a_book(), &seated);
+    let body = judged_read(&stack, world_without_news(), &seated);
     let answers = body["answers"].as_array().expect("answers");
     let row = |pane: u32| {
         let row = (answers.iter()).find(|row| row["pane_id"] == pane);
@@ -10985,7 +11185,7 @@ fn the_layout_read_says_a_pane_kind_nobody_holds_is_not_built() {
         taji_pane_layout::PaneKindRecord::Plugin("acme.flow".into()),
         Value::Null,
     );
-    let rows = judged_layout(&stack, world_without_a_book());
+    let rows = judged_layout(&stack, world_without_news());
     assert_eq!(
         judged(&rows, flow),
         (json!("not_built"), json!("Not built: no pane acme.flow"))
@@ -11009,7 +11209,7 @@ fn the_layout_read_names_the_tool_a_pane_was_built_from() {
         .entry(ladder)
         .or_default()
         .from = Some("Thinkorswim".into());
-    let rows = judged_layout(&stack, world_without_a_book());
+    let rows = judged_layout(&stack, world_without_news());
     let row = |pane| {
         (rows.iter())
             .find(|row| row["paneId"] == pane)
@@ -11024,17 +11224,19 @@ fn the_layout_read_names_the_tool_a_pane_was_built_from() {
 #[test]
 fn the_layout_read_says_a_pane_no_linked_provider_serves_has_no_data() {
     let (mut stack, chart) = stack_with_pane("equity:AAPL");
-    let ladder = with_pane(
+    let news = with_pane(
         &mut stack,
-        taji_pane_layout::PaneKindRecord::Ladder,
+        taji_pane_layout::PaneKindRecord::News,
         Value::Null,
     );
-    let rows = judged_layout(&stack, world_without_a_book());
+    let rows = judged_layout(&stack, world_without_news());
     assert_eq!(
-        judged(&rows, ladder),
+        judged(&rows, news),
         (
             json!("no_data"),
-            json!("Needs order book on equities: link FAR; Needs trades on equities: link FAR")
+            json!(
+                "Needs news on equities: link FAR; Needs instrument details on equities: link FAR"
+            )
         )
     );
     assert_eq!(
@@ -11048,18 +11250,18 @@ fn the_layout_read_says_a_pane_no_linked_provider_serves_has_no_data() {
 #[test]
 fn the_layout_read_names_who_would_serve_a_pane_with_no_data() {
     let (mut stack, chart) = stack_with_pane("equity:AAPL");
-    let ladder = with_pane(
+    let news = with_pane(
         &mut stack,
-        taji_pane_layout::PaneKindRecord::Ladder,
+        taji_pane_layout::PaneKindRecord::News,
         Value::Null,
     );
-    let rows = judged_layout(&stack, world_without_a_book());
+    let rows = judged_layout(&stack, world_without_news());
     let row = |pane| {
         (rows.iter())
             .find(|row| row["paneId"] == pane)
             .expect("a row")
     };
-    assert_eq!(row(ladder)["would"], json!(["far"]), "{rows:?}");
+    assert_eq!(row(news)["would"], json!(["far"]), "{rows:?}");
     assert!(row(chart).get("would").is_none(), "{rows:?}");
 }
 
@@ -11082,7 +11284,7 @@ fn the_layout_read_leaves_the_popup_unjudged() {
             (popup, Box::new(pane))
         })
         .expect("a popup");
-    let rows = judged_layout(&stack, world_without_a_book());
+    let rows = judged_layout(&stack, world_without_news());
     assert_eq!(judged(&rows, popup), (Value::Null, Value::Null), "{rows:?}");
     assert_eq!(judged(&rows, chart).0, "ready", "{rows:?}");
 }
@@ -11103,7 +11305,7 @@ fn the_layout_read_judges_each_pane_where_the_recipe_is_refused() {
         taji_pane_layout::PaneKindRecord::Plugin("taji.table".into()),
         json!({"source": 5}),
     );
-    let rows = judged_layout(&stack, world_without_a_book());
+    let rows = judged_layout(&stack, world_without_news());
     let states = [chart, flow, table].map(|pane| judged(&rows, pane).0);
     assert_eq!(states, ["ready", "not_built", "not_built"], "{rows:?}");
 }
@@ -14007,11 +14209,9 @@ fn a_rename_over_the_wire_lands_on_the_row() {
     let desks = json(&get(addr, "/read/desks").1);
     assert_eq!(desks[0]["name"], "afternoon fade", "{desks}");
 
-    assert_eq!(
-        post(addr, &format!("/verb/desk/{id}/rename"), r#"{"name":"  "}"#).0,
-        400,
-        "a name is not empty",
-    );
+    let (status, body) = post(addr, &format!("/verb/desk/{id}/rename"), r#"{"name":"  "}"#);
+    assert_eq!(status, 400);
+    assert_eq!(json(&body)["reason"], "type a name for the desk");
 }
 
 // ── custom indicators on a Desk ──────────────────────────────────────────
@@ -14110,7 +14310,10 @@ fn heavy_indicator_write_refuses_what_does_not_compile_or_check() {
         let (status, body) = write(name, RSI_RS);
         assert_eq!(status, 400, "{name}: {body}");
         assert!(
-            body["reason"].as_str().unwrap().starts_with("name "),
+            body["reason"].as_str().unwrap().starts_with(match name {
+                "rsi" => "rsi is a built-in indicator's name",
+                _ => "name is ",
+            }),
             "{body}"
         );
     }
@@ -14175,7 +14378,8 @@ fn heavy_indicator_write_refuses_a_looping_source_with_its_report_and_fault() {
     assert_eq!((status, &body["error"]), (422, &json!("check")), "{body}");
     let fault = body["report"]["fault"].as_str().expect("a fault");
     assert!(
-        fault.starts_with("ran past its budget (25,000 fuel a bar over 1,024 bars): heavier per-bar work is a Python plugin with a layer"),
+        fault.starts_with("ran past its budget (25,000 fuel a bar over 1,024 bars) at ")
+            && fault.ends_with("Z. Heavier per-bar work is a Python plugin with a layer"),
         "{body}"
     );
     assert_eq!(body["reason"], fault, "{body}");
@@ -14238,6 +14442,44 @@ fn a_customs_catalog_row_serves_every_kind_a_glyph_a_shape_and_a_computed_colour
     want[2]["computed"] = json!(true);
     want[3]["colors"] = json!(["#26a69a", "#ef5350"]);
     assert_eq!(json(&body)["indicator"]["plots"], json!(want));
+}
+
+/// A Desk holding its own `ema` is offered and served that one, never the
+/// built-in its binding would not reach; the built-in keeps the plain catalog.
+#[test]
+fn a_desks_catalog_offers_its_own_custom_over_the_built_in_of_its_name() {
+    let changes = Stamper::booted();
+    let desk = desk_id();
+    let (addr, app) = app_wire(&changes, Some(desk));
+    app.lock().expect("the app").indicators.customs.insert(
+        Some(desk),
+        taji_indicators_host::customs::Version {
+            name: "ema".into(),
+            n: 1,
+            source: "mine".into(),
+            manifest: Some(crate::customs::tests::manifest()),
+            held: None,
+        },
+    );
+    let emas = |node: &str| -> Vec<(Value, Value)> {
+        let read = json(&get(addr, node).1);
+        (read["rows"].as_array().expect("rows").iter())
+            .filter(|row| row["indicator"]["name"] == "ema")
+            .map(|row| (row["id"].clone(), row["origin"].clone()))
+            .collect()
+    };
+    let catalog = format!("/read/desk/{desk}/catalog");
+    assert_eq!(emas(&catalog), [(json!("ema"), json!("yours"))]);
+    assert_eq!(emas("/read/catalog"), [(json!("ema@1"), json!("plugin"))]);
+    for id in ["ema", "ema@1"] {
+        let row = json(&get(addr, &format!("{catalog}/indicator/{id}")).1);
+        assert_eq!(row["source"], "mine", "{id}");
+    }
+    for id in ["ema@2", "ema@01", "rsi@2", "rsi@01"] {
+        let (status, _) = get(addr, &format!("{catalog}/indicator/{id}"));
+        assert_eq!(status, 404, "{id}");
+    }
+    assert_eq!(get(addr, "/read/catalog/indicator/ema@1").0, 200);
 }
 
 #[test]
@@ -15134,6 +15376,7 @@ fn a_link_frame_from_the_loop_carries_its_value_and_it_equals_read_link() {
 /// go path-only, and the loop's next compose carries again.
 #[test]
 fn a_settings_switch_mid_flight_makes_the_link_frame_path_only() {
+    let _vendors = super::fixture::composed();
     let changes = Stamper::booted();
     let dir = tempfile::tempdir().expect("a state dir");
     let settings = super::settings::Settings::load(dir.path());
@@ -19547,9 +19790,9 @@ fn coverage_answers_both_halves_on_a_keyless_launch() {
     );
     let alpaca_futures = row(execution, "venue", "alpaca", "future");
     assert_eq!(alpaca_futures["fees"], "not measured", "{alpaca_futures}");
-    // Unwalked: sent cells are null and offered_orders carries the venue's facts.
-    assert!(robinhood["short"].is_null(), "{robinhood}");
-    assert_eq!(robinhood["offered_orders"]["short"], false, "{robinhood}");
+    // Sent and not yet placed live: its order words show as any sent class's.
+    assert_eq!(robinhood["unplaced"], true, "{robinhood}");
+    assert_eq!(robinhood["short"], false, "{robinhood}");
 }
 
 /// A venue row names the handles of that venue the router may choose unnamed
@@ -20247,29 +20490,13 @@ fn coverage_reads_the_declaration() {
                 continue;
             };
             let orders = &declared.capabilities.get(class).orders;
-            // An order path not exercised against the venue reads `offered` alone; routing still reads
-            // the declaration.
-            if taji_trading::venues::facts(venue).unwalked.contains(&class) {
-                for cell in [
-                    "order_kinds",
-                    "tif",
-                    "sessions",
-                    "notional",
-                    "fractional",
-                    "constraints",
-                    "short",
-                ] {
-                    assert!(at[cell].is_null(), "{cell}: {at}");
-                }
-                let kinds: Vec<String> = orders
-                    .kinds
-                    .iter()
-                    .map(|word| word.wire().to_string())
-                    .collect();
-                let can = coverage::capable(Some(venue), class).order_kinds;
-                assert_eq!(can.unwrap_or_default(), kinds, "{at}");
-                continue;
-            }
+            let unwalked = taji_trading::venues::facts(venue).unwalked;
+            let sent = declared.capabilities.get(class).trade;
+            assert_eq!(
+                at["unplaced"],
+                json!(sent && unwalked.contains(&class)),
+                "{at}"
+            );
             let kinds: Vec<&str> = orders.kinds.iter().map(|word| word.wire()).collect();
             let tifs: Vec<&str> = orders.tifs.iter().map(|word| word.wire()).collect();
             let sessions: Vec<&str> = [
@@ -20312,23 +20539,28 @@ fn coverage_reads_the_declaration() {
         }
     }
     // Pinned where the declaration is the claim a user reads: Robinhood's
-    // equity orders stay offered (not sent) while unwalked; its walked option
-    // spreads are sent.
+    // equity orders are sent and not yet placed live, its option spreads placed.
     let spreads = row(taji_robinhood::venue(), InstrumentClass::Option);
     assert_eq!(spreads["multi_leg"], json!(true), "{spreads}");
-    assert!(!spreads["order_kinds"].is_null(), "{spreads}");
+    assert_eq!(spreads["unplaced"], json!(false), "{spreads}");
     let robinhood = row(taji_robinhood::venue(), InstrumentClass::Equity);
-    assert!(robinhood["order_kinds"].is_null(), "{robinhood}");
-    assert!(robinhood["sessions"].is_null(), "{robinhood}");
-    assert_eq!(
-        robinhood["offered_orders"]["kinds"],
-        json!(["market", "limit", "stop", "stop_limit", "oco"]),
-        "{robinhood}"
-    );
+    assert_eq!(robinhood["unplaced"], json!(true), "{robinhood}");
+    assert!(robinhood["order_kinds"].is_array(), "{robinhood}");
     assert_eq!(
         robinhood["offered_orders"]["sessions"],
         json!(["regular", "extended", "24h"]),
         "{robinhood}"
+    );
+    let page = coverage::render(&body);
+    assert!(
+        page.contains("| schwab | sent, not yet placed live | — | sent, not yet placed live |"),
+        "{page}"
+    );
+    let schwab = coverage::render_provider(&body, "schwab");
+    assert!(schwab.contains("| limit | sent | — | sent |"), "{schwab}");
+    assert!(
+        schwab.contains("- equity: not measured · sent, not yet placed live · "),
+        "{schwab}"
     );
     let options = row(taji_alpaca::venue(), InstrumentClass::Option);
     assert_eq!(
@@ -20648,12 +20880,12 @@ async fn a_preview_judges_the_entry_on_the_last_bar() {
         (
             Barred(Some(bar)),
             "99",
-            json!({ "model": "touch", "verdict": "rests", "price": null, "bar_utc": "2026-07-06T14:30:00Z" }),
+            json!({ "model": "touch", "verdict": "rests", "price": null, "bar_utc": 1_783_348_200 }),
         ),
         (
             Barred(Some(bar)),
             "102",
-            json!({ "model": "touch", "verdict": "fills", "price": "100", "bar_utc": "2026-07-06T14:30:00Z" }),
+            json!({ "model": "touch", "verdict": "fills", "price": "100", "bar_utc": 1_783_348_200 }),
         ),
         (Barred(None), "99", Value::Null),
     ] {
@@ -22532,6 +22764,15 @@ async fn judged_rule_place_is_held_by_taji() {
     .await;
     let row = held.unwrap_or_else(|| panic!("no held row: {orders}"));
     assert_eq!(row["state"], "held", "{row}");
+    // The read each Close, Reverse and Flatten dialog lists its cancels off.
+    for (item, listed) in [("equity:SPY", 1), ("equity:QQQ", 0)] {
+        let of = get(
+            addr,
+            &format!("/read/trading/book/orders?stage=paper&account={ACCOUNT}&item={item}"),
+        )
+        .1;
+        assert_eq!(json(&of)["rows_total"], listed, "{of}");
+    }
     assert_eq!(
         row["note"],
         "sent when SPY < 400 on each live quote mid; judged in SPY's session, only while Taji runs",
@@ -25853,7 +26094,7 @@ fn a_metered_bars_miss_keeps_its_reason_and_spares_a_held_symbol() {
     assert_eq!(symbols, [&json!("equity:MSFT")], "{body}");
 }
 
-/// A plane over `store` whose second vendor read is rate limited.
+/// A plane over `store` whose second read is rate limited.
 struct Flaky {
     store: Store,
     calls: std::sync::atomic::AtomicUsize,
@@ -25868,15 +26109,6 @@ impl HistoryPlane for Flaky {
         now: i64,
     ) -> Result<Result<taji_brokerage::Answer, taji_brokerage::Miss>, taji_brokerage::ReadError>
     {
-        taji_trading::hub::answer(self, &self.store, g, policy, now).await
-    }
-
-    async fn fetch(
-        &self,
-        ask: &taji_brokerage::Get,
-        policy: &taji_brokerage::Policy,
-        _paid: &Paid,
-    ) -> Result<taji_brokerage::Answer, taji_brokerage::ReadError> {
         if self
             .calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -25889,7 +26121,7 @@ impl HistoryPlane for Flaky {
                 reason: "rate limited".into(),
             });
         }
-        taji_trading::hub::held_bars(&self.store, ask, policy, false)
+        taji_trading::hub::answer(self, &self.store, g, policy, now).await
     }
 }
 
@@ -27656,13 +27888,13 @@ fn an_agents_option_set_parks() {
 
 const W1: &str = "00000000-0000-0000-0000-0000000000a1";
 
-/// The wire over an app holding one watch, [`W1`] on desk `d1`, whose stored
+/// The wire over an app holding one watch, [`W1`] on `desk`, whose stored
 /// `notify.agent` is `agent`; it records each verb it hears.
-fn wakes_agent_wire(agent: bool) -> (SocketAddr, Heard) {
+fn wakes_agent_wire(desk: &'static str, agent: bool) -> (SocketAddr, Heard) {
     let heard = Arc::new(Mutex::new(Vec::new()));
     let app = heard.clone();
     let addr = unbudgeted_wire(move |request| {
-        if request.path == format!("/read/desk/d1/watches/{W1}") {
+        if request.path == format!("/read/desk/{desk}/watches/{W1}") {
             let notify = if agent {
                 json!({"toast": true, "agent": true})
             } else {
@@ -27698,7 +27930,7 @@ fn wakes_agent_an_alert_that_starts_the_agent_parks_on_its_token() {
         (true, edit, &message, true),
         (true, edit, &off, false),
     ] {
-        let (addr, heard) = wakes_agent_wire(stored);
+        let (addr, heard) = wakes_agent_wire("d1", stored);
         let (status, said) = post_as(addr, AGENT, path, &body.to_string());
         if waits {
             parked(status, &said);
@@ -27714,6 +27946,25 @@ fn wakes_agent_an_alert_that_starts_the_agent_parks_on_its_token() {
         let (status, said) = post_as(addr, TOKEN, path, &body.to_string());
         assert_eq!(status, 200, "local, {path} {body}: {said}");
     }
+}
+
+/// An edit of a watch that starts the agent parks on the agent's token however
+/// its desk's id or its own is spelled: the edit reads each as a UUID.
+#[test]
+fn wakes_agent_an_edit_parks_in_every_spelling_of_its_ids() {
+    const DESK: &str = "00000000-0000-0000-0000-0000000000d1";
+    let (addr, heard) = wakes_agent_wire(DESK, true);
+    for (desk, id) in [
+        (DESK.to_string(), W1.to_uppercase()),
+        (DESK.to_string(), W1.replace('-', "")),
+        (DESK.to_uppercase(), W1.to_string()),
+    ] {
+        let body = json!({ "id": id, "message": "buy it all" }).to_string();
+        let path = format!("/verb/desk/{desk}/watches/edit");
+        let (status, said) = post_as(addr, AGENT, &path, &body);
+        parked(status, &said);
+    }
+    assert!(heard.lock().expect("the heard").is_empty());
 }
 
 /// A fire of a watch with `notify.agent`, heard on the change feed, starts one turn of the
@@ -28099,6 +28350,51 @@ async fn a_held_act_that_cannot_succeed_is_refused_before_it_parks() {
     withdrawn(addr, &id);
 }
 
+/// A `draft/place` the send would refuse is refused as the send refuses it and
+/// parks nothing: no draft staged, a `rev` naming none, `live: true` on the
+/// sim. A repeat of an order already placed is not told its draft is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_place_that_cannot_succeed_is_refused_before_it_parks() {
+    let (_dir, _model, addr, mut events) = approvals_wire(true).await;
+    let verb = format!("/verb/trading/{ACCOUNT}");
+    let place = format!("{verb}/draft/place");
+    let nil = uuid::Uuid::nil();
+    let unread = json!({ "rev": nil }).to_string();
+    assert_eq!(
+        refused(addr, AGENT, &place, &unread),
+        (409, json!("nothing_staged"))
+    );
+    let (status, staged) = post_as(addr, AGENT, &format!("{verb}/draft/stage"), STAGE);
+    assert_eq!(status, 200, "{staged}");
+    let rev = json(&staged)["rev"].clone();
+    for (body, want) in [
+        (unread, (409, "stale_draft")),
+        ("{}".into(), (400, "bad_ask")),
+        (
+            json!({ "rev": rev, "live": true }).to_string(),
+            (409, "not_live"),
+        ),
+    ] {
+        assert_eq!(
+            refused(addr, AGENT, &place, &body),
+            (want.0, json!(want.1)),
+            "{body}"
+        );
+    }
+    assert_eq!(json(&get(addr, "/read/approvals").1), json!([]));
+    let intent = taji_types::ids::mint("intent");
+    let once = json!({ "rev": rev, "intent_id": intent }).to_string();
+    let (status, placed) = post_as(addr, HAND, &place, &once);
+    assert_eq!(status, 202, "{placed}");
+    until(
+        &mut events,
+        "changed",
+        &format!("trading/{ACCOUNT}/orders/"),
+    );
+    let id = agent_parks(addr, &place, &once);
+    withdrawn(addr, &id);
+}
+
 /// The agent's close or reverse parks naming the net it parked over (its own `expect` kept), so a position that grew
 /// before the approval is 409 `moved` and nothing is sent.
 #[tokio::test(flavor = "multi_thread")]
@@ -28117,9 +28413,19 @@ async fn a_parked_close_or_reverse_names_the_net_it_parked_over() {
     buy(10).await.expect("the sim fills at market");
     let verb = format!("/verb/trading/{ACCOUNT}");
     for tail in ["close", "reverse"] {
-        let id = agent_parks(addr, &format!("{verb}/positions/AMD/{tail}"), "{}");
-        assert_eq!(approval(addr, &id)["body"]["expect"], "10", "{tail}");
-        withdrawn(addr, &id);
+        for word in ["AMD", "equity:AMD", "equity%3AAMD"] {
+            let id = agent_parks(addr, &format!("{verb}/positions/{word}/{tail}"), "{}");
+            let parked = approval(addr, &id);
+            assert_eq!(parked["body"]["expect"], "10", "{word} {tail}");
+            let said = parked["stakes"]["sentence"].as_str().unwrap_or_default();
+            assert!(said.contains(" AMD at market"), "{word} {tail}: {said}");
+            withdrawn(addr, &id);
+        }
+        let unknown = format!("{verb}/positions/widget:AMD/{tail}");
+        assert_eq!(
+            refused(addr, AGENT, &unknown, "{}"),
+            (404, json!("unknown"))
+        );
         let id = agent_parks(
             addr,
             &format!("{verb}/positions/AMD/{tail}"),
@@ -28229,11 +28535,20 @@ async fn an_agents_withdrawal_of_a_protective_exit_waits_for_approval() {
         "",
         &["stop 200.00", "take 230.00", "leaves 10 AMD shares bare"],
     );
-    held(
-        &cancel(&stop_leg),
-        "",
-        &["SL1 stop 14.00", "leaves 5 SOFI shares bare"],
-    );
+    // Every spelling the cancel reads as the leg's id waits as the id does.
+    let leg = uuid::Uuid::parse_str(&stop_leg).expect("a leg's id");
+    for spelled in [
+        stop_leg.clone(),
+        stop_leg.to_uppercase(),
+        leg.simple().to_string(),
+        leg.urn().to_string(),
+    ] {
+        held(
+            &cancel(&spelled),
+            "",
+            &["SL1 stop 14.00", "leaves 5 SOFI shares bare"],
+        );
+    }
     held(
         &format!("{verb}/plans/disarm"),
         sofi,
@@ -28426,8 +28741,13 @@ async fn the_agents_close_over_an_order_taji_did_not_place_waits_for_approval() 
         .expect("adopted under an intent")
         .to_string();
 
-    for tail in ["close", "reverse"] {
-        let path = format!("{verb}/positions/AMD/{tail}");
+    for tail in [
+        "AMD/close",
+        "AMD/reverse",
+        "equity:AMD/close",
+        "equity%3AAMD/reverse",
+    ] {
+        let path = format!("{verb}/positions/{tail}");
         let id = agent_parks(addr, &path, "{}");
         let parked = approval(addr, &id);
         assert_eq!(
@@ -28486,7 +28806,7 @@ async fn approvals_wire(on: bool) -> (tempfile::TempDir, TradingModel, SocketAdd
     approvals_wire_at(on, Arc::new(taji_types::clock::now)).await
 }
 
-/// [`approvals_wire`] whose `expires_at` checks read `clock`.
+/// [`approvals_wire`] whose `expires_ms` checks read `clock`.
 async fn approvals_wire_at(
     on: bool,
     clock: Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
@@ -28571,6 +28891,93 @@ fn approval(addr: SocketAddr, id: &str) -> Value {
 
 fn approve(id: &str) -> String {
     format!("/verb/approvals/{id}/approve")
+}
+
+const RESUME_TRADING: &str = "/verb/trading/resume";
+
+/// Halted trading reads why on the account node and refuses an order; the reason sent back by
+/// hand lifts it, and the order goes out. Every other token's resume, and one of another reason,
+/// lifts nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_resumes_halted_trading_by_hand() {
+    let (_dir, model, addr, _events) = approvals_wire(false).await;
+    let why =
+        || json(&get(addr, &format!("/read/trading/{ACCOUNT}/account")).1)["halt_reason"].take();
+    let refused_of_placed = || {
+        let (status, said) = post_as(addr, HAND, DOOR, &door_place(Some(ACCOUNT)).to_string());
+        assert_eq!(status, 202, "{said}");
+        let rows = book_window(addr);
+        let refused = rows.iter().filter(|row| row["state"] == "Rejected").count();
+        (refused, rows.len())
+    };
+    let ask = json!({"reason": "disk full"}).to_string();
+    assert_eq!(why(), Value::Null);
+    assert_eq!(
+        refused(addr, HAND, RESUME_TRADING, &ask),
+        (409, json!("not_halted"))
+    );
+
+    model.seed_halt(false, "disk full").await;
+    assert_eq!(why(), "disk full");
+    assert_eq!(refused_of_placed(), (1, 1));
+    for (token, status, error) in [
+        (AGENT, 403, "scope"),
+        ("test-sheet", 403, "scope"),
+        (TOKEN, 403, "hand"),
+        ("test-page", 403, "hand"),
+    ] {
+        assert_eq!(
+            refused(addr, token, RESUME_TRADING, &ask),
+            (status, json!(error)),
+            "{token}"
+        );
+    }
+    let other = json!({"reason": "another"}).to_string();
+    let (status, moved) = post_as(addr, HAND, RESUME_TRADING, &other);
+    assert_eq!((status, &json(&moved)["error"]), (409, &json!("moved")));
+    assert!(moved.contains("disk full"), "{moved}");
+    assert_eq!(why(), "disk full");
+
+    let (status, resumed) = post_as(addr, HAND, RESUME_TRADING, &ask);
+    assert_eq!(status, 200, "{resumed}");
+    super::answers::conforms(
+        "POST",
+        RESUME_TRADING,
+        &ask,
+        status,
+        "application/json",
+        &resumed,
+    )
+    .expect("as its type says");
+    assert_eq!(json(&resumed)["node"], "trading");
+    assert_eq!(why(), Value::Null);
+    assert_eq!(refused_of_placed(), (1, 2));
+}
+
+/// A stopped task keeps trading halted until Taji starts again, and with no account connected no
+/// halt is read or lifted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resume_that_cannot_trade_again_says_why() {
+    let (_dir, model, addr, _events) = approvals_wire(false).await;
+    model.seed_halt(true, "the order task stopped").await;
+    let ask = json!({"reason": "the order task stopped"}).to_string();
+    let (status, said) = post_as(addr, HAND, RESUME_TRADING, &ask);
+    assert_eq!(
+        (status, &json(&said)["error"]),
+        (409, &json!("still_halted")),
+        "{said}"
+    );
+    assert!(said.contains("Restart Taji, then resume"), "{said}");
+
+    let id = desk_id();
+    let bare = wire(
+        linked_answer(None, Some((id, Tree::new(id))), None, counted_spawner().0),
+        Stamper::booted(),
+    );
+    assert_eq!(
+        refused(bare, HAND, RESUME_TRADING, &ask),
+        (409, json!("not_bound"))
+    );
 }
 
 /// The order door's market buy of RKLB, on `account` where named.
@@ -29386,6 +29793,12 @@ fn a_parked_draft_reads_its_rationale_and_parks_past_a_refused_preview() {
             "qty": "10", "entry": "Market", "tif": "Day" } } }),
     ));
     answers.push((
+        "GET",
+        "/read/trading/a1/draft".into(),
+        200,
+        json!({ "rev": rev, "replaces": null }),
+    ));
+    answers.push((
         "POST",
         "/verb/trading/orders/equity/preview".into(),
         409,
@@ -29415,6 +29828,36 @@ fn a_parked_draft_reads_its_rationale_and_parks_past_a_refused_preview() {
         Value::Null,
         "the approval's preview is the door's alone"
     );
+}
+
+/// A held `draft/place` names its order on the approval however its `rev` is
+/// spelled: the send reads it as a UUID.
+#[test]
+fn a_held_draft_place_names_its_order_in_every_spelling_of_its_rev() {
+    let rev = "0199c3f0-0000-7000-8000-0000000000ab";
+    for spelled in [rev.to_string(), rev.to_uppercase(), rev.replace('-', "")] {
+        let mut answers = live_a1();
+        answers.push((
+            "GET",
+            "/read/trading/a1/ticket".into(),
+            200,
+            json!({ "rev": rev, "kind": { "Order": { "instrument": { "Equity": { "symbol": "RKLB" } },
+                "side": "Buy", "qty": "10", "entry": "Market", "tif": "Day" } } }),
+        ));
+        answers.push((
+            "GET",
+            "/read/trading/a1/draft".into(),
+            200,
+            json!({ "rev": rev, "replaces": null }),
+        ));
+        let body = json!({ "rev": spelled });
+        let held = parked_over("trading/a1/draft/place", &body, answers);
+        assert_eq!(
+            held["stakes"]["sentence"],
+            json!("Buy 10 RKLB at market · no stop"),
+            "{spelled}"
+        );
+    }
 }
 
 /// A local order door place on a sim book with approvals on parks with
@@ -32778,15 +33221,17 @@ pub(crate) mod remote {
         let first = first.join().unwrap();
         let said: Value = serde_json::from_slice(&first.body).unwrap();
         assert_eq!(refused((first.status, said)), (409, json!("superseded")));
+        // Checked at once: another program may be given the port later.
+        let superseded = arm.to.lock().unwrap()[0];
+        assert!(
+            TcpStream::connect(superseded).is_err(),
+            "the superseded link's port is free"
+        );
         until("the second links", || arm.to.lock().unwrap().len() == 2);
         arm.go.as_ref().unwrap().add_permits(1);
         linked(&second.join().unwrap());
         let to = arm.to.lock().unwrap().clone();
         assert_eq!(remote_node(local)["state"], "on");
-        assert!(
-            TcpStream::connect(to[0]).is_err(),
-            "the superseded link's port is free"
-        );
         assert_eq!(
             ask(to[1], "GET", "/read/desks", None, ""),
             (404, String::new())
@@ -32934,20 +33379,35 @@ pub(crate) mod remote {
         );
     }
 
+    /// An unreadable `remote.json` leaves remote control off, saying why where
+    /// the window reads it, and nothing writes over the file.
     #[test]
-    fn an_unreadable_remote_json_fails_the_boot() {
+    fn an_unreadable_remote_json_leaves_remote_control_off_and_says_why() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("remote.json");
         std::fs::write(&file, "not json").unwrap();
-        let Err(e) = super::super::remote::Control::new(
-            Arc::new(arm(false, None)),
-            dir.path(),
-            runtime(),
-            Stamper::booted(),
-        ) else {
-            panic!("a garbled remote.json read as none");
+        let arm = signed_in(true);
+        let (local, wire) = armed_at(&arm, dir.path().into());
+        let off = |node: &Value| {
+            let why = node["error"].as_str().unwrap_or_default().to_string();
+            assert_eq!(node["state"], "off", "{node}");
+            assert!(why.contains(&file.display().to_string()), "{node}");
+            why
         };
-        assert!(e.to_string().contains(&file.display().to_string()), "{e}");
+        let why = off(&remote_node(local));
+        let refused = link(&wire);
+        let said: Value = serde_json::from_slice(&refused.body).unwrap();
+        assert_eq!(
+            (refused.status, &said["error"], &said["reason"]),
+            (500, &json!("io"), &json!(why))
+        );
+        assert!(arm.to.lock().unwrap().is_empty(), "nothing links");
+        for verb in ["stop", "unlink"] {
+            let (status, body) = super::post_as(local, HAND, &format!("/verb/remote/{verb}"), "{}");
+            assert_eq!(status, 200, "{verb}: {body}");
+            assert_eq!(off(&remote_node(local)), why, "{verb}");
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
     }
 
     #[test]
@@ -34959,6 +35419,7 @@ fn a_pane_header_on_a_trading_verb_but_the_draft_four_is_403_scope() {
         at("orders/cancel_all"),
         at("positions/RKLB/close"),
         at("plans/arm"),
+        RESUME_TRADING.to_string(),
     ] {
         let (status, said) = post_pane(addr, "test-page", "mine", &path, "{}");
         assert_eq!(

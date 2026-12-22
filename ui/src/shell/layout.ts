@@ -94,6 +94,17 @@ export function rects(tree: Tree): { panes: Map<number, Rect>; splits: Map<numbe
   return { panes: paneRects, splits: splitRects };
 }
 
+/** The pane whose foot holds the agent's orb (prompt.css), of `tiles`, the panes drawn: the bottom chart nearest the
+ *  canvas's middle, whose bar has free space, else the bottom pane under the middle (a split there gives the right one),
+ *  which leaves the orb a row. `aside`, the orb at the canvas's right quarter, takes the pane under it. */
+export function footPane(tiles: { paneId: number; chart: boolean; rect: Rect }[], aside: boolean): number | null {
+  const at = aside ? (LINES * 3) / 4 : LINES / 2;
+  const off = ({ rect }: { rect: Rect }) => Math.abs(rect.x + rect.w / 2 - at);
+  const foot = tiles.filter(({ rect }) => rect.y + rect.h > LINES - 1);
+  const charts = aside ? [] : foot.filter((one) => one.chart).sort((a, b) => off(a) - off(b));
+  return (charts[0] ?? foot.find(({ rect }) => rect.x <= at && rect.x + rect.w > at))?.paneId ?? null;
+}
+
 /** Drop zone for `point` (in canvas lines) over `rect`: `"tab"` over the top `head` lines, `"left"`/`"right"` in the outer thirds, else `"above"`/`"below"` by half. */
 export function zoneAt(rect: Rect, point: { x: number; y: number }, head: number): Zone {
   if (point.y < rect.y + head) return "tab";

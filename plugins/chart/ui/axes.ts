@@ -31,13 +31,19 @@ function format(timeZone: string, shape: keyof typeof SHAPES): Intl.DateTimeForm
   return one;
 }
 /**
- * A daily, weekly or monthly bar is a session date, whatever the display zone: the kernel stamps it at that date's
+ * A daily or longer bar is a session date, whatever the display zone: the kernel stamps it at that date's
  * UTC midnight (`hub/feed.rs`), so it reads in UTC, as the 1D reads `Tue 11 Aug '26` in UTC, New York and
  * Tokyo alike.
  */
 const DAY_ZONE = "UTC";
 
-const DAILY = new Set(["D", "W", "M"]);
+/** A daily or longer timeframe's count and unit (`D`, `2D`, `W`, `3M`, `Y`); null for an intraday one, or none. */
+const longer = (timeframe: string | null) => {
+  const [, count, unit] = /^(\d*)([DWMY])$/.exec(timeframe ?? "") ?? [];
+  return unit ? { n: Number(count || 1), unit } : null;
+};
+/** Whether a timeframe's bars are session dates, by its unit: a day's, a week's, a month's or a year's, or any number of them. */
+export const isDaily = (timeframe: string | null): boolean => longer(timeframe) !== null;
 
 /** One label's own width, near enough: the mono face is about 6 px a glyph. */
 const widthOf = (label: string) => label.length * 6 + 10;
@@ -60,7 +66,7 @@ export function timeTicks(
   ahead: number[] = [],
   bricks = false,
 ): TimeTick[] {
-  const daily = DAILY.has(timeframe ?? "");
+  const daily = isDaily(timeframe);
   const lo = Math.max(0, Math.ceil(i0));
   const past = Math.floor(i1) - (rows.length - 1);
   const slots = !daily && past > 0 ? slotsAfter(rows, past) : [];
@@ -291,17 +297,19 @@ function dailyTicks(tOf: (i: number) => number, lo: number, hi: number, plotW: n
  * Bar `i`'s session date, past the last bar the one it would take, as `events.tsx`'s `barOf` counts: D by the
  * calendar's sessions `ahead`, past them by
  * weekdays, or by calendar days for a series with weekend bars; W by
- * weeks, M by months.
+ * weeks, M by months, Y by years; a multiple by its count of them.
  */
 function tAt(rows: Row[], i: number, timeframe: string, ahead: number[]): number {
   const last = rows.length - 1;
   if (i <= last) return rows[i]!.t;
-  if (timeframe === "D" && i - last <= ahead.length) return ahead[i - last - 1]!;
-  const t = timeframe === "D" && ahead.length ? ahead.at(-1)! : rows[last]!.t;
-  const steps = i - last - (timeframe === "D" ? ahead.length : 0);
-  if (timeframe === "W") return t + steps * (WEEK_MS / 1000);
+  const { n, unit } = longer(timeframe)!;
+  const on = (i - last) * n;
+  if (unit === "D" && on <= ahead.length) return ahead[on - 1]!;
+  const t = unit === "D" && ahead.length ? ahead.at(-1)! : rows[last]!.t;
+  const steps = on - (unit === "D" ? ahead.length : 0);
+  if (unit === "W") return t + steps * (WEEK_MS / 1000);
   const when = new Date(t * 1000);
-  if (timeframe === "M") return Date.UTC(when.getUTCFullYear(), when.getUTCMonth() + steps, 1) / 1000;
+  if (unit !== "D") return Date.UTC(when.getUTCFullYear(), when.getUTCMonth() + steps * (unit === "Y" ? 12 : 1), 1) / 1000;
   // A series with weekend bars (crypto) runs on by calendar days.
   if (rows.slice(-7).some((row) => [0, 6].includes(new Date(row.t * 1000).getUTCDay()))) return t + steps * 86_400;
   // Monday 0 .. Friday 4.

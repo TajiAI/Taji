@@ -41,19 +41,22 @@ export function stateDir(host: Host = HERE): string {
   return posix.join(xdg && posix.isAbsolute(xdg) ? xdg : posix.join(home, ".local/share"), "taji");
 }
 
-/** `TAJI_WIRE`'s port (7780 unset); `0` asks the kernel for a free one, which it wrote to `<state dir>/wire-port`. Throws one line for stderr, a `NotListening` while the kernel has written none. */
+/** `TAJI_WIRE`'s port, `taji ui`'s own rule: unset, the one the kernel wrote to `<state dir>/wire-port`, else 7780; `0`, the written one alone. Throws one line for stderr, a `NotListening` for a `0` while the kernel has written none. */
 export function wirePort(host: Host = HERE): number {
-  const asked = host.env.TAJI_WIRE || "7780";
-  if (!/^\d{1,5}$/.test(asked) || Number(asked) > 65535) throw new Error("TAJI_WIRE is not a port");
-  if (Number(asked) !== 0) return Number(asked);
+  const asked = host.env.TAJI_WIRE;
+  if (asked && !isPort(asked)) throw new Error("TAJI_WIRE is not a port");
+  if (asked && Number(asked) !== 0) return Number(asked);
   let written = "";
   try {
     written = readFileSync(join(stateDir(host), "wire-port"), "utf8").trim();
   } catch {}
-  if (!/^\d{1,5}$/.test(written) || Number(written) > 65535) {
-    throw new NotListening("TAJI_WIRE=0 picks a free port: start the kernel first; it writes the port to <state dir>/wire-port");
-  }
-  return Number(written);
+  if (isPort(written)) return Number(written);
+  if (!asked) return 7780;
+  throw new NotListening("TAJI_WIRE=0 picks a free port: start the kernel first; it writes the port to <state dir>/wire-port");
+}
+
+function isPort(text: string): boolean {
+  return /^\d{1,5}$/.test(text) && Number(text) <= 65535;
 }
 
 /** Taji mints a new token into `<state dir>/<file>` on every launch; `""` when none is there. */
@@ -106,7 +109,7 @@ export interface Wire {
   root(): Promise<Root>;
   /**
    * Asks with no token whether the listener holds this client's: a fresh nonce out, the kernel's
-   * `x-taji-proof` of it back. Throws `NotTaji` when what answers does not prove it.
+   * `x-taji-proof` of it back. Throws `NotTaji` when what listens does not prove it.
    */
   prove(): Promise<void>;
   /** `<path>` is the tree path verbatim, query and all. */
@@ -133,7 +136,7 @@ export interface Wire {
  * How a tool blocks on `/ws/live`: the server's own waiter set (`server.ts`),
  * which the 202 outcome wait shares — a wait never opens a second socket.
  * `timeout` (or `undefined`) is the bound running out before a frame came;
- * `reread` is a change the socket may have missed. Given `since`, a frame the
+ * `reread` is a change the socket may have missed; `stopped` is Taji gone. Given `since`, a frame the
  * bridge heard after that `seq` answers at once, and one given before any `hello` waits for the first.
  */
 export type Wait = (
@@ -466,11 +469,15 @@ export function wire(
     async prove() {
       const port = at();
       const nonce = randomBytes(32).toString("hex");
-      const response = await send(port, "/", { headers: { "x-taji-nonce": nonce } });
-      await response.body?.cancel().catch(() => undefined);
+      // A listener that drops the nonce's request has proved nothing, and no request was lost.
+      const response = await send(port, "/", { headers: { "x-taji-nonce": nonce } }).catch((err: unknown) => {
+        if (err instanceof Interrupted) return undefined;
+        throw err;
+      });
+      await response?.body?.cancel().catch(() => undefined);
       // The kernel proves under each token a file holds; this client holds one of them.
       const own = createHmac("sha256", token()).update(`${port}:${nonce}`).digest("hex");
-      const proofs = (response.headers.get("x-taji-proof") ?? "").split(",").map((one) => one.trim());
+      const proofs = (response?.headers.get("x-taji-proof") ?? "").split(",").map((one) => one.trim());
       if (!proofs.includes(own)) {
         throw new NotTaji(`what answers on 127.0.0.1:${port} is not this Taji: it does not prove it holds the token in ${stateDir()}`);
       }

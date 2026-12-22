@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Frame, Said, Smiles, smilesWords, termWords } from "./Volatility";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { surfacePath } from "@taji/kit/options/surface";
+import Volatility, { Frame, Said, Smiles, smilesWords, termWords } from "./Volatility";
 
 test("a plot is an image named by its curves, not hidden: each expiry's IV range, each tenor's IV", () => {
   const curves = [
@@ -32,4 +34,21 @@ test("a surface off a delayed chain carries its D; off a live one, none", () => 
   const answer = (feed: string | null) => ({ underlying: "SPY", provider: "yahoo", feed, spot: "600", smiles: [], atm: [], tenors: [], volume: [] });
   expect(renderToStaticMarkup(<Said answer={answer("delayed")} error={null} />)).toContain('data-eid="options.delayed"');
   expect(renderToStaticMarkup(<Said answer={answer(null)} error={null} />)).toBe("");
+});
+
+test("the tab says it is reading, then in one sentence that no implied volatility came, with no empty chart", () => {
+  const shown = (answer?: object) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+    if (answer) client.setQueryData(["read", surfacePath("equity:SPY", [])], answer);
+    return renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <Volatility underlying="equity:SPY" onUnderlying={() => {}} />
+      </QueryClientProvider>,
+    );
+  };
+  expect(shown()).toContain("Reading the volatility of SPY…");
+  const none = shown({ underlying: "SPY", provider: "yahoo", feed: "delayed", spot: "600", smiles: [{ expiry: "2027-01-15", root: "SPY", dte: 24, points: [] }], atm: [], tenors: [{ tenor: "1M", iv: null }], volume: [] });
+  expect(none).toContain("No implied volatility for SPY right now.");
+  expect(none).not.toContain("ATM IV term structure");
+  expect(none).not.toContain("Reading");
 });

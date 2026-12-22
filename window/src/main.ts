@@ -694,7 +694,7 @@ function crashLoop() {
 async function recover(why: string) {
   if (crashLoop()) {
     failed = true;
-    win?.loadURL(said(`Taji's page stopped: ${why}. Open Taji from the menu bar to try again.`));
+    win?.loadURL(said(`Taji's page stopped: ${why}. Open Taji from the ${process.platform === "darwin" ? "menu bar" : "system tray"} to try again.`));
     return;
   }
   console.error(`taji ui: ${why}, reopening`);
@@ -727,7 +727,7 @@ async function quitTaji(stopExits: boolean): Promise<string[] | null> {
 let held: string[] = [];
 let slept: { at: number; held: number } | null = null;
 const shown = new Set<Notification>();
-/** The suspensions an OS notification has told. */
+/** The suspensions of the last look, each told by an OS notification. */
 const told = new Set<string>();
 
 /** An OS notification, kept until it is clicked or closed; its click opens or fronts the window. */

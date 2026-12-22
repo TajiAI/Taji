@@ -263,7 +263,7 @@ test("two columns: dragging A onto B's right third previews 12-24 (after A leave
 
 test("a refused drag move (409) shows the kernel's sentence, not its code, on the dragged pane's head and clears on a 200 action", async () => {
   moveStatus = 409;
-  moveBody = { error: "no_room", reason: "a pane there would sit under its least size" };
+  moveBody = { error: "no_room", reason: "a pane there would be too small to use" };
 
   await press(headOf(2), 600, 100);
   await move(440, 200);
@@ -271,7 +271,7 @@ test("a refused drag move (409) shows the kernel's sentence, not its code, on th
 
   const said = () => host.querySelector('section.pane[data-pane-id="2"] .ph-said')?.textContent ?? null;
   await until(() => said() !== null);
-  expect(said()).toBe("A pane there would sit under its least size");
+  expect(said()).toBe("A pane there would be too small to use");
 
   moveStatus = 200;
   moveBody = { node: "desk/d/layout" };

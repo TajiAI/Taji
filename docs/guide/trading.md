@@ -10,7 +10,7 @@ You pick the account your orders go to, place an order from the ticket, the char
 
 Every launch starts on the paper stage. The paper stage holds every account that is not live, `taji_sim` included.
 
-`taji_sim` is a simulated broker inside Taji, made the first time Taji starts, for equities, options, futures and crypto. It keeps its book and journal across restarts, and no order it takes leaves your machine. It refuses a market order on one option contract and a resting equity order on a symbol with no quote stream; a limit order on one option contract fills only where that contract has bars. [Orders](../architecture/orders.md#how-does-taji_sim-fill-an-order) holds its fill rules.
+`taji_sim` is a simulated broker inside Taji, made the first time Taji starts, for equities, options, futures and crypto. It keeps its book and journal across restarts, and no order it takes leaves your machine. It refuses a market order on one option contract, a futures market order outside the contract's Globex session, and a resting equity order on a symbol with no quote stream; with no brokerage linked it refuses every option order, since Yahoo streams no option bars and dates no option quote. Once one is linked, a limit order on one contract fills only where that contract has bars. [Orders](../architecture/orders.md#how-does-taji_sim-fill-an-order) holds its fill rules.
 
 ## Place an order
 
@@ -26,7 +26,7 @@ Other ways to stage one:
 - ⇧B and ⇧S stage a market order at the quoted side, ask or bid; with no quote on that side they send nothing and say so. A ladder click stages a limit. With One-click trading on, each places at once.
 - Click the chart's price-axis + or right-click the plot to stage a limit or stop there.
 
-Dragging a working order's line to a new price asks to confirm unless One-click trading is on. Orders are tested on paper, sim and demo accounts only.
+Dragging a working order's line to a new price asks to confirm unless One-click trading is on. Orders are tested on paper, sim and demo accounts only, apart from one Robinhood option spread.
 
 ## Let the limit price follow the quote
 
@@ -212,7 +212,7 @@ The ticket while it follows:
     ],
     [
       "notional",
-      "$1,426.20",
+      "$1,412.80",
       ""
     ],
     [
@@ -343,9 +343,9 @@ The ticket while it follows:
       "value": "$0.01"
     },
     {
-      "basis": "10 × the 142.62 you saw",
+      "basis": "10 × 141.28",
       "label": "Notional",
-      "value": "$1,426.20"
+      "value": "$1,412.80"
     }
   ],
   "ticks": [
@@ -389,6 +389,16 @@ A stop you send rests at the venue. Taji holds a stop itself, only while Taji ru
 ## Read how an order ended
 
 An ended order's Status is the venue's word: Filled, Cancelled, Expired or Rejected, and the Filled column says how much executed. An order the venue ended with part filled by neither word reads Partially filled. A filled order whose fills the venue busts (cancels after the fact) is filled no longer: with part left it reads Partially filled, with none Cancelled, and the notice says it was busted.
+
+## Resume trading after a halt
+
+Taji halts trading when it can no longer be sure of your orders: the disk is full, its own record of them does not answer, or a part of Taji that trades has stopped. Until you resume, on every account and after a restart too, it sends no order of yours, your agent's or a strategy's, and no exit it holds itself. You can still cancel, and a stop that rests at the venue still works there.
+
+1. Read why on the account's card or in the ticket: `Trading is halted:` and the reason. Fix the cause, such as a full disk.
+2. Check your positions and open orders at your brokerage.
+3. Click **Resume trading…**, then **Resume trading**. Taji first tests that it can record an order again. If it cannot, trading stays halted and the dialog says why; where a part of Taji has stopped, quit Taji, open it again and resume.
+
+Only you can resume, in Taji's window; your agent cannot.
 
 ## Decide what your agent's orders do
 

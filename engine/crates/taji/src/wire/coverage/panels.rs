@@ -173,6 +173,7 @@ pub const PANELS: &[Panel] = &[
         files: &[
             "../../plugins/reference/ui/Financials.tsx",
             "../../plugins/reference/ui/Executives.tsx",
+            "../../plugins/reference/ui/Empty.tsx",
         ],
         reads: &[
             (DataProduct::Fundamentals, EQUITY),

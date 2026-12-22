@@ -62,6 +62,7 @@ test("a refused notes read says the kernel's words, not a frame forever", () => 
 
 test("No notes yet once the notes and the watches answered empty", () => {
   expect(shown([], [])).toContain("No notes yet");
+  expect(shown([], [])).not.toContain("notes/add");
 });
 
 test("answered notes draw their days", () => {

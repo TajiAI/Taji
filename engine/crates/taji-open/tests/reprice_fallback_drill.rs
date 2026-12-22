@@ -124,7 +124,7 @@ async fn the_reprice_fallback_drill() {
     let dir = tempfile::tempdir().expect("a tempdir state dir");
     link_operator_credential(dir.path());
     read_paper_account(dir.path()).await;
-    let account = paper_account();
+    let account = taji_trading::accounts::tail(paper_account());
     let venue = Arc::new(Venue::open(dir.path()));
     let ledger = Arc::new(Mutex::new(Ledger::default()));
 
@@ -230,7 +230,8 @@ async fn fallback_cell(cfg: TradingConfig, venue: Arc<Venue>, ledger: Arc<Mutex<
         .await
         .expect("the journal reads")
     {
-        println!("  journal {:?}", row.kind);
+        let kind = format!("{:?}", row.kind);
+        println!("  journal {}", taji_brokerage::number::masked(&kind));
     }
 }
 
@@ -411,7 +412,7 @@ impl Venue {
         let (status, body) = self.get("/v2/account").await;
         format!(
             "{} (status {}, HTTP {status})",
-            body["account_number"].as_str().unwrap_or("<unknown>"),
+            taji_trading::accounts::tail(body["account_number"].as_str().unwrap_or("<unknown>")),
             body["status"].as_str().unwrap_or("<unknown>")
         )
     }

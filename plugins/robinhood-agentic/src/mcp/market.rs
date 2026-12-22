@@ -27,6 +27,7 @@ use crate::mcp::calls::{
     Bounds, CryptoQuotes, CurrencyPairs, DataCall, EquityTradability, Financials, FinancialsPeriod,
     IndexHistoricals, Indexes, InstrumentIds, Interval, McpError, One, OptionChains,
     OptionHistoricals, OptionInstruments, QuoteRequest, SymbolsRequest, data_of, decode_quotes,
+    masked,
 };
 use crate::mcp::session::McpSession;
 
@@ -333,8 +334,7 @@ pub async fn currency_pair_raw(session: &McpSession, symbol: &str) -> Result<Raw
 /// No agentic account, the venue's refusal, or [`McpError::Shape`].
 pub async fn equity_tradability_raw(session: &McpSession, symbol: &str) -> Result<Raw, McpError> {
     let account = session.agentic_account().await?;
-    let number = account.as_str();
-    let masked = format!("****{}", &number[number.len().saturating_sub(4)..]);
+    let masked = masked(account.as_str());
     let call = EquityTradability::new(account.clone(), &[symbol.to_uppercase()])
         .map_err(McpError::Vendor)?;
     let mut raw = raw_of(INSTRUMENT_FORMAT);

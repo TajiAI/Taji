@@ -21,8 +21,8 @@ pub mod strategy;
 mod wasm;
 pub use check::{Drawn, Invariant, PlotStats, Report, TICKED, fixture, fixture_feeds};
 pub use lane::{
-    Batch, Compiled, DefId, Fault, FaultKind, InstanceId, Lane, NO_DRAWINGS, Seal, Stepped, lay,
-    set_cache,
+    Batch, Compiled, DefId, Fault, FaultKind, InstanceId, Lane, NO_DRAWINGS, Seal, Stepped,
+    faulted_at, lay, set_cache,
 };
 pub use rustc::Diagnostic;
 pub use rustc::compiler;

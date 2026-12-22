@@ -11,7 +11,7 @@ export const TICKET = "taji:ticket";
 export const paneWho = (pane: { plugin: string; version: string; written: boolean }) => `${pane.plugin}${pane.written ? "@" : " "}${pane.version}`;
 
 /** A preview's `fill`, the entry judged on the newest stored 1m bar. */
-export type Fill = { model: string; verdict: "fills" | "rests" | "expires"; price: string | null; bar_utc: string };
+export type Fill = { model: string; verdict: "fills" | "rests" | "expires"; price: string | null; bar_utc: number };
 
 /** The order door's preview body (`trading/orders/<class>/preview`), the parts the Confirm draws. */
 export type Preview = {
@@ -25,6 +25,8 @@ export type Preview = {
   warnings: string[];
   /** Each leg's figures and their net per combo; `null` off a single leg. */
   greeks?: Greeks | null;
+  /** The provider's feed that quoted `net`: `delayed`, `indicative`, `opra`; `null` with one feed. */
+  feed?: string | null;
 };
 
 export type Figure = string | null;

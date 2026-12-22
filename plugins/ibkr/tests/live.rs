@@ -1085,7 +1085,7 @@ async fn held_future_option_lookups() {
         let o = &p.contract;
         println!(
             "POSITION {} net {}: conid {} symbol {:?} local {:?} ltd {:?} strike {:?} right {:?} multiplier {:?} exchange {:?} primary {:?} currency {:?} class {:?} sec {:?}",
-            p.account,
+            tails(std::slice::from_ref(&p.account))[0],
             p.position,
             o.contract_id,
             o.symbol,

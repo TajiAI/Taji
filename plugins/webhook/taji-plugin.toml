@@ -1,7 +1,7 @@
 id = "webhook"
 name = "Webhook"
 version = "0.1.0"
-about = "A POST to the user's own URL, out only."
+about = "A POST to your own URL, out only."
 mark = { file = "ui/mark.svg" }
 
 [[link]]

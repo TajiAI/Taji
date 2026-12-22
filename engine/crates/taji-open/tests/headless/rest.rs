@@ -151,27 +151,27 @@ fn settings() {
     assert_eq!(read(), defaults);
 
     let set = |body: Value| kernel.json("POST", "/verb/ui/settings/set", &body.to_string());
-    let (code, said) = set(json!({ "key": "ui.theme", "value": { "dark": true } }));
+    let (code, said) = set(json!({ "key": "taji.theme", "value": { "dark": true } }));
     assert_eq!(code, 200, "{said}");
-    assert_eq!(said["key"], "ui.theme", "{said}");
+    assert_eq!(said["key"], "taji.theme", "{said}");
     assert!(said["seq"].is_u64(), "{said}");
     let mut themed = defaults.clone();
-    themed["ui.theme"] = json!({ "dark": true });
+    themed["taji.theme"] = json!({ "dark": true });
     assert_eq!(read(), themed);
-    assert_eq!(set(json!({ "key": "ui.theme", "value": "light" })).0, 200);
-    assert_eq!(read()["ui.theme"], "light");
+    assert_eq!(set(json!({ "key": "taji.theme", "value": "light" })).0, 200);
+    assert_eq!(read()["taji.theme"], "light");
 
-    assert_eq!(set(json!({ "key": "ui.theme", "value": null })).0, 200);
+    assert_eq!(set(json!({ "key": "taji.theme", "value": null })).0, 200);
     assert_eq!(read(), defaults);
 
     for bad in [
         json!({ "key": "Bad Key", "value": 1 }),
-        json!({ "key": "ui.theme" }),
+        json!({ "key": "taji.theme" }),
     ] {
         let (code, said) = set(bad);
         assert_eq!((code, &said["error"]), (400, &json!("bad_ask")), "{said}");
     }
-    let (code, said) = set(json!({ "key": "ui.big", "value": "x".repeat(300 * 1024) }));
+    let (code, said) = set(json!({ "key": "taji.big", "value": "x".repeat(300 * 1024) }));
     assert_eq!((code, &said["error"]), (413, &json!("too_large")), "{said}");
     assert_eq!(read(), defaults);
 }

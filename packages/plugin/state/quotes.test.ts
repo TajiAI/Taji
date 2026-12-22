@@ -5,6 +5,7 @@ import { dayQuotesArrow, type DayJson } from "../test/data";
 import { mockModule } from "@taji/kit/test/mockModule";
 import { install, live, sent } from "./market.fake";
 import { reopen } from "./reopen.fake";
+import { held, hold } from "./timers.fake";
 
 /** One hook mounted outside React: its hooks by call order, effects run after each render, and a store's wake rendering
  *  again only when its snapshot moved, as React does; `wakes` counts the store's calls of the wake. */
@@ -239,6 +240,99 @@ test("a stream's why carries into its book: a seed answered after a lapse is sti
   rows(ask.id, day("5", "regular", "META"));
   await turn();
   expect(book.out!.lapsed).toBeUndefined();
+});
+
+/** `run` with the retry timers held. */
+async function holding(run: () => Promise<void>) {
+  const release = hold();
+  try {
+    await run();
+  } finally {
+    release();
+  }
+}
+const MES = "future:MESH27";
+const newest = () => sent.findLast((one) => one.type === "stream")!.id;
+const lapse = (id: string) => live().frame({ type: "status", id, symbol: "MESH27", provider: "robinhood-agentic", liveness: "disconnected", error: "Robinhood's window closed" });
+
+test("a lapsed quote is asked again under a fresh id, its figures and its lapse standing through every retry until a row, and is live again", async () => {
+  await holding(async () => {
+    const day = mount(() => useDayQuote(MES));
+    await turn();
+    const first = askOf(MES).id;
+    rows(first, day0("MESH27"));
+    lapse(first);
+    await turn();
+    const marked = { last: "254.63", lapsed: "Robinhood's window closed" };
+    expect(day.out).toMatchObject(marked);
+    const renders = day.renders;
+
+    sent.length = 0;
+    expect(held.map((one) => one.ms)).toEqual([1000]);
+    held[0]!.fn();
+    const second = newest();
+    expect(sent.map((one) => [one.type, one.id])).toEqual([["unsubscribe", first], ["stream", second]]);
+    // Its opening status is no row, a refusal while the feed comes back no news, and the old id is no longer heard.
+    live().frame({ type: "status", id: second, symbol: "MESH27", provider: "robinhood-agentic", liveness: "live" });
+    rows(first, { ...day0("MESH27"), change: "9" });
+    lapse(second);
+    held.at(-1)!.fn();
+    live().frame({ type: "error", id: newest(), status: 501, error: { error: "not_served", reason: "Robinhood's window is starting" } });
+    held.at(-1)!.fn();
+    live().frame({ type: "status", id: newest(), symbol: "MESH27", provider: "failed", liveness: null, error: "no data" });
+    expect(held.map((one) => one.ms)).toEqual([1000, 2000, 4000, 8000]);
+    await turn();
+    expect(day.out).toMatchObject(marked);
+    expect(day.renders).toBe(renders);
+
+    held.at(-1)!.fn();
+    held.length = 0;
+    rows(newest(), { ...day0("MESH27"), change: "5" });
+    await turn();
+    expect(day.out).toMatchObject({ change: "5" });
+    expect(day.out!.lapsed).toBeUndefined();
+    lapse(newest());
+    expect(held.map((one) => one.ms)).toEqual([1000]);
+    // A feed that only paused sends its next row on the same stream, which is then left alone.
+    rows(newest(), day0("MESH27"));
+    expect(held).toEqual([]);
+    await turn();
+  });
+});
+
+test("a quote refused with nothing shown is asked again in half a minute, its seed with it; its last reader gone, never", async () => {
+  await holding(async () => {
+    const stop = watchQuote(MES, true);
+    await turn();
+    live().frame({ type: "error", id: newest(), status: 501, error: { error: "not_served", reason: "Robinhood's window is starting" } });
+    expect(quoteOf(MES)).toMatchObject({ last: null, refused: "Robinhood's window is starting" });
+    expect(held.map((one) => one.ms)).toEqual([30_000]);
+    sent.length = 0;
+    held.pop()!.fn();
+    expect(sent.map((one) => one.type)).toEqual(["unsubscribe", "stream", "get"]);
+    live().frame({ type: "error", id: newest(), status: 501, error: { error: "not_served", reason: "still starting" } });
+    expect(held).toHaveLength(1);
+    stop();
+    await turn();
+    expect(held).toEqual([]);
+  });
+});
+
+test("a socket reopened while a lapsed quote waits asks it once", async () => {
+  await holding(async () => {
+    stops.push(watchQuote(MES));
+    await turn();
+    rows(newest(), day0("MESH27"));
+    lapse(newest());
+    live().onclose?.({ code: 1006 });
+    // The lapse's retry and the socket's own.
+    expect(held).toHaveLength(2);
+    sent.length = 0;
+    held.pop()!.fn();
+    await turn();
+    expect(sent.filter((one) => one.type === "stream").map((one) => one.symbols)).toEqual([[MES]]);
+    expect(held).toEqual([]);
+  });
 });
 
 /** The one stream asked for `item`. */

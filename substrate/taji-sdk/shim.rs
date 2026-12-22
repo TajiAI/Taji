@@ -214,16 +214,8 @@ pub extern "C" fn __step(
     phase: i32,
     flags: i32,
 ) -> i32 {
-    let bar = taji::Bar {
-        time: time as i64,
-        open,
-        high,
-        low,
-        close,
-        volume,
-        date,
-        phase,
-    };
+    let phase = f64::from(phase);
+    let bar = rt::bar_of(&[time, open, high, low, close, volume, date, phase]);
     run().step(&bar, flags)
 }
 

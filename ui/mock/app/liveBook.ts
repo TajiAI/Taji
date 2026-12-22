@@ -96,6 +96,7 @@ export function liveNodes(): Tree {
       arm: row.arm,
       positions: held,
       halt: false,
+      halt_reason: null,
       day: { since_utc: book.since_utc, fills: fills.length, venue_fills: 0, unpriced: row.day.unpriced, realized: row.day.realized, unrealized: null, fees: "0", fee_rows: [], pnl: row.day.pnl, pct: row.day.pct },
       open_risk: row.open_risk,
       money: { cash: row.cash, equity: row.equity, buying_power: row.buying_power },

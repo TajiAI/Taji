@@ -94,11 +94,70 @@ impl BrokerageError {
     pub fn unsent(venue: &str, shape: &str) -> Self {
         Self::Unsupported(format!("{venue} does not send {shape}"))
     }
+
+    /// Itself, met before a write's one send: the venue holds nothing, so what
+    /// would read as possibly live is [`Self::NotSent`].
+    #[must_use]
+    pub fn before_send(self) -> Self {
+        match self {
+            Self::AckedUnconfirmed(words) | Self::Network(words) | Self::Provider(words) => {
+                Self::NotSent(words)
+            }
+            e @ (Self::Auth(_) | Self::NotFound(_) | Self::NotConnected) => {
+                Self::NotSent(e.to_string())
+            }
+            e => e,
+        }
+    }
+
+    /// Itself, its words [`crate::number::masked`].
+    #[must_use]
+    pub fn masked(self) -> Self {
+        let cut = |words: String| crate::number::masked(&words).into_owned();
+        match self {
+            Self::Auth(words) => Self::Auth(cut(words)),
+            Self::NotFound(words) => Self::NotFound(cut(words)),
+            Self::OrderRejected(words) => Self::OrderRejected(cut(words)),
+            Self::Refused { status, body } => Self::Refused {
+                status,
+                body: cut(body),
+            },
+            Self::NotSent(words) => Self::NotSent(cut(words)),
+            Self::AckedUnconfirmed(words) => Self::AckedUnconfirmed(cut(words)),
+            Self::NotInPlace(words) => Self::NotInPlace(cut(words)),
+            Self::Network(words) => Self::Network(cut(words)),
+            Self::Provider(words) => Self::Provider(cut(words)),
+            Self::Unsupported(words) => Self::Unsupported(cut(words)),
+            Self::NoContinuous(words) => Self::NoContinuous(cut(words)),
+            Self::RateLimited { .. } | Self::RateLimitedPart { .. } | Self::NotConnected => self,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::BrokerageError;
+
+    /// Before its one send a write left nothing, so no failure there may read as
+    /// possibly live; a refusal or a wait keeps its meaning.
+    #[test]
+    fn a_failure_before_the_send_is_not_sent() {
+        type E = BrokerageError;
+        for e in [
+            E::Auth("a".into()),
+            E::NotFound("a".into()),
+            E::AckedUnconfirmed("a".into()),
+            E::Network("a".into()),
+            E::Provider("a".into()),
+            E::NotConnected,
+        ] {
+            assert!(matches!(e.before_send(), E::NotSent(_)));
+        }
+        let wait = E::RateLimited { retry_after_ms: 1 };
+        assert!(matches!(wait.before_send(), E::RateLimited { .. }));
+        let refused = E::Unsupported("a".into());
+        assert!(matches!(refused.before_send(), E::Unsupported(_)));
+    }
 
     /// A 429's hint reads whole seconds, never "retry after 30000ms".
     #[test]

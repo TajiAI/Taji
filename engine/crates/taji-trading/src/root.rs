@@ -184,10 +184,10 @@ pub enum Known {
     Reused(String),
 }
 
-/// What a hold of a seat found on every account this root brings up, and did
-/// ([`TradingRoot::hold_as_person`] and its kin): each of `working` is in `cancelled` with the
-/// venue's answer or in `left` with why it still works.
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+/// What a hold of a seat found on every account this root brings up, and did:
+/// each of `working` is in `cancelled` with the venue's answer or in `left`
+/// with why it still works.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub struct Held {
     /// The seat's own positions, by account.
     pub positions: Vec<(String, taji_brokerage::Position)>,
@@ -1154,6 +1154,32 @@ impl TradingRoot {
     /// The strategy door's sights ([`crate::strategy::Door::sight`]).
     pub(crate) fn sights(&self) -> &crate::strategy::Sights {
         &self.sights
+    }
+
+    /// A person's act: lift every halt that stops their orders, on every
+    /// account, by [`HaltController::resume`].
+    ///
+    /// # Errors
+    /// `Break` `not_halted`, `moved` or `still_halted`, nothing lifted.
+    pub(crate) async fn resume(&self, shown: &str) -> Result<(), TradingError> {
+        use stadium::halt::Unresumed;
+        let journal = async { self.journal.answers().await.map_err(|e| e.to_string()) };
+        let human = HaltScope::Source(source_key(&OrderSource::Human));
+        (self.halt.resume(&human, shown, journal).await).map_err(|refused| {
+            let (word, detail) = match refused {
+                Unresumed::NotHalted => (Word::NotHalted, "trading is not halted".into()),
+                Unresumed::Moved(why) => (
+                    Word::Moved,
+                    format!("trading is halted for another reason now: {why}"),
+                ),
+                Unresumed::StillHalted(why) => {
+                    (Word::StillHalted, format!("trading is still halted: {why}"))
+                }
+            };
+            TradingError::Break { word, detail }
+        })?;
+        self.journal.wake(stadium::halt::HALT_STREAM);
+        Ok(())
     }
 
     /// The halt plane, for an [`OwnerFeed`]'s halt state.
@@ -2250,6 +2276,10 @@ impl<J: Journal> crate::read_model::HaltReads for HaltController<J> {
     fn halt_of(&self, scope: &HaltScope) -> Option<HaltRecord> {
         HaltController::halt_of(self, scope)
     }
+
+    fn halt_reason(&self, scope: &HaltScope) -> Option<String> {
+        HaltController::halt_reason(self, scope)
+    }
 }
 
 /// A carry a test arms with no venue behind it.
@@ -2420,9 +2450,9 @@ async fn build_brokers(config: &TradingConfig, hub: &Arc<Hub>) -> Result<BrokerS
 /// How long a probe waits on its arm and its two reads before it fails.
 const PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Why `venue`'s arm would not bind, as `unbound` says it after `bind: `.
+/// Why `venue`'s arm would not bind, as `unbound` says it after `bind: `, naming an account by its last four alone.
 fn bind_reason(venue: taji_types::Venue, e: VendorError) -> String {
-    match e {
+    let why = match e {
         VendorError::Config(why) => why,
         VendorError::SignIn(why) => {
             log::warn!("{} refused the stored sign-in: {why}", venue.wire());
@@ -2430,7 +2460,8 @@ fn bind_reason(venue: taji_types::Venue, e: VendorError) -> String {
                 .replace("{title}", crate::venues::facts(venue).name)
         }
         e => e.to_string(),
-    }
+    };
+    taji_brokerage::number::masked(&why).into_owned()
 }
 
 /// The cadence while an order works and the venue pushes nothing.
@@ -3134,7 +3165,8 @@ async fn seat_venue_orders(
         }
     };
     let owner = journaled_owner(&events, |intent| ops.expected_ref(intent));
-    let (mine, theirs): (Vec<_>, Vec<_>) = listed
+    let (mine, theirs): (Vec<_>, Vec<_>) = stadium::reconcile::regrouped(&listed, &events)
+        .into_owned()
         .into_iter()
         .partition(|order| owner(&order.order_id, order.ref_id.as_deref()).is_some());
     let foreign: Vec<_> = theirs.into_iter().filter(venue_holds).collect();
@@ -4777,6 +4809,54 @@ pub(crate) mod tests {
         root.adopt_break(ACCOUNT, row.break_id, "the venue is right", None)
             .await
             .expect("the seated read still matches the sighting");
+    }
+
+    /// A venue that echoes no ref lists a fan-out of ours as its members: they
+    /// seat as the one order its ack names, never as orders placed elsewhere.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_fan_out_listed_as_its_members_is_ours() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Arc::new(NotifyingJournal::in_memory());
+        let (_sim, ops) = crate::arms::sim_arm(None, None).unwrap();
+        let root = TradingRoot::boot_with(
+            &sim_config(dir.path(), ACCOUNT),
+            BTreeMap::from([(ACCOUNT.to_string(), ops.clone())]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            journal.clone(),
+        )
+        .await
+        .unwrap();
+        journal
+            .append_money(&[stadium::event::NewEvent::new(
+                ACCOUNT,
+                taji_types::clock::now(),
+                stadium::event::EventKind::OrderAcked {
+                    intent_id: taji_types::ids::mint("intent"),
+                    broker: "sim".into(),
+                    order_id: "fan:A,B".into(),
+                    native_id: None,
+                },
+            )])
+            .await
+            .unwrap();
+        let member = |id: &str| OrderSnapshot {
+            order_id: id.into(),
+            native_id: Some(id.into()),
+            ref_id: None,
+            state: "new".into(),
+            cancelable: true,
+            legs: Vec::new(),
+            asked: None,
+            why: None,
+        };
+        let view = stadium::reconcile_ops::ReconcileView::new(ops);
+        let listed = vec![member("A"), member("B"), member("C")];
+        seat_venue_orders(ACCOUNT, listed, &view, root.read_model(), &journal).await;
+        let foreign: Vec<_> = (root.read_model().venue_orders(ACCOUNT).iter())
+            .map(|o| o.order_id.clone())
+            .collect();
+        assert_eq!(foreign, ["C"]);
     }
 
     /// An order of ours the venue lists between its place and its ack (intent
@@ -8774,6 +8854,87 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_restart_keeps_a_settlement_overdue_halt() {
         keeps_a_settlement_overdue_halt(false).await;
+    }
+
+    /// The wire word and sentence `root` refuses a resume of `shown` with.
+    async fn unresumed(root: &TradingRoot, shown: &str) -> (Word, String) {
+        match root.resume(shown).await {
+            Err(TradingError::Break { word, detail }) => (word, detail),
+            other => panic!("resumed: {other:?}"),
+        }
+    }
+
+    /// A person's market buy goes out on `root`'s sim account.
+    async fn accepted(root: &TradingRoot) {
+        let outcome = root
+            .handle("taji_sim")
+            .unwrap()
+            .submit_working(human_equity_intent("taji_sim"))
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, stadium::actor::SubmitOutcome::Accepted { .. }),
+            "{outcome:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_resume_lifts_a_restored_halt_and_the_next_restart_keeps_it_lifted() {
+        let dir = tempfile::tempdir().unwrap();
+        let taxonomy = HaltTaxonomy::JournalUnavailable;
+        let second = rebooted_after(dir.path(), false, HaltScope::Global, taxonomy).await;
+        assert_eq!(
+            unresumed(&second, "another").await,
+            (
+                Word::Moved,
+                "trading is halted for another reason now: latched".into()
+            )
+        );
+        refused_under_global(&second, taxonomy).await;
+
+        second.resume("latched").await.expect("resumed");
+        assert_eq!(unresumed(&second, "latched").await.0, Word::NotHalted);
+        accepted(&second).await;
+        second.quiesce().await;
+        drop(second);
+
+        let third = TradingRoot::boot(&sim_config(dir.path(), "taji_sim"))
+            .await
+            .unwrap();
+        assert!(!third.read_model().halt(&HaltScope::Global).is_halted());
+        accepted(&third).await;
+    }
+
+    /// A journal that takes no write, and a task that died, each keep the halt until Taji starts
+    /// again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_resume_is_refused_while_the_cause_stands() {
+        for (taxonomy, says) in [
+            (HaltTaxonomy::JournalUnavailable, "journal append"),
+            (HaltTaxonomy::ActorTaskDied, "Restart Taji, then resume"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = sim_config(dir.path(), "taji_sim");
+            let root = TradingRoot::boot(&config).await.unwrap();
+            if taxonomy == HaltTaxonomy::JournalUnavailable {
+                let ledger = dir.path().join("journal/taji_sim.jsonl");
+                (root.journal).swap_file("taji_sim", std::fs::File::open(ledger).unwrap());
+            }
+            root.halt
+                .halt(HaltScope::Global, taxonomy, "the cause")
+                .await;
+            let (word, detail) = unresumed(&root, "the cause").await;
+            assert_eq!(word, Word::StillHalted);
+            assert!(detail.contains(says), "{detail}");
+            refused_under_global(&root, taxonomy).await;
+            root.quiesce().await;
+            drop(root);
+
+            let next = TradingRoot::boot(&config).await.unwrap();
+            refused_under_global(&next, taxonomy).await;
+            next.resume("the cause").await.expect("resumed");
+            accepted(&next).await;
+        }
     }
 
     /// A command an actor of a root being reseated still runs after its

@@ -4978,6 +4978,27 @@ fn a_resting_spread_with_streaming_legs_reads_no_vendor() {
     );
 }
 
+/// Legs a vendor quotes with no time (Yahoo) still net, for a payoff; the sim,
+/// which fills a spread on its net's minute, is given the net undated and
+/// refuses the spread.
+#[test]
+fn legs_quoted_with_no_time_net_undated() {
+    use stadium::sim::Marks;
+    const UNDATED: &str = r#"{"snapshots":{
+        "SPY261016P00500000":{"latestQuote":{"bp":2.1,"ap":2.2}},
+        "SPY261016P00495000":{"latestQuote":{"bp":1.1,"ap":1.2}}}}"#;
+    let legs = resting_legs();
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let (base, _lines) = fake_vendor(100, |_| (200, UNDATED));
+    let hub = hub_on(&rt, &base);
+    let net = read_net(&*hub, &legs)
+        .block()
+        .expect("both legs are quoted");
+    assert_eq!((net.net.mid, net.net.ts), (d(-1.0), None));
+    let (net, _) = rt.block_on(HubMarks::new(hub).net(&legs)).expect("a net");
+    assert_eq!(net.ts, None, "the simulator is told it is undated");
+}
+
 /// A leg's stream lapsing unprices it: the net falls back to the legs' read
 /// until a fresh quote arrives on the reopened stream, then reads no vendor.
 #[test]
@@ -8061,6 +8082,231 @@ fn a_weekly_tail_has_no_partial_oldest_bar() {
     );
 }
 
+/// A read starting inside a bar folded from a finer tier leaves that bar out:
+/// every bar answered is its whole period's, off the vendor and off the store.
+#[test]
+fn a_folded_read_leaves_out_the_bar_it_starts_inside() {
+    let on = (SYMBOL, InstrumentClass::Equity, EquitySession::Regular);
+    let fold = |rows: &[OHLCV], tf| super::aggregate_session(rows, tf, on.0, on.1, on.2);
+    let utc = |y, m, d| super::store::knowable::utc_midnight(jiff::civil::date(y, m, d));
+    let days: Vec<OHLCV> = calendar::sessions(
+        SessionCalendar::UsEquities,
+        jiff::civil::date(2024, 1, 2),
+        jiff::civil::date(2026, 3, 31),
+    )
+    .iter()
+    .enumerate()
+    .map(|(i, s)| {
+        daily(
+            super::store::knowable::utc_midnight(s.date),
+            100.0 + i as f64,
+        )
+    })
+    .collect();
+    // 09:30 ET Monday 2026-02-09, and Tuesday's.
+    let open = utc(2026, 2, 9) + 14 * 3_600 + 1_800;
+    let minutes: Vec<OHLCV> = (0..2)
+        .flat_map(|day| (0..390).map(move |m| open + day * DAY + m * 60))
+        .map(|t| minute_at(t, 100.0 + ((t - open) / 60) as f64))
+        .collect();
+    let end = utc(2026, 4, 1);
+    let two_hours = Timeframe::multi(2, taji_types::BaseUnit::Hour);
+    let cases = [
+        (&days, Timeframe::Weekly, utc(2026, 2, 11), utc(2026, 2, 16)),
+        (&days, Timeframe::Monthly, utc(2026, 2, 11), utc(2026, 3, 1)),
+        (&days, Timeframe::Yearly, utc(2025, 12, 22), utc(2026, 1, 1)),
+        (&days, Timeframe::Weekly, utc(2026, 2, 9), utc(2026, 2, 9)),
+        (&minutes, Timeframe::FifteenMinute, open + 420, open + 900),
+        (&minutes, two_hours, open + 3_600, open + 7_200),
+        (&minutes, two_hours, open, open),
+    ];
+    for (rows, timeframe, from, first) in cases {
+        let to = rows[rows.len() - 1].time + 60;
+        let whole: Vec<OHLCV> = fold(rows, timeframe)
+            .into_iter()
+            .filter(|bar| bar.time >= from)
+            .collect();
+        assert_eq!(whole[0].time, first, "{timeframe} from {from}");
+        let ask = |from| HistoryAsk {
+            timeframe,
+            ..daily_ask(from, to)
+        };
+        let fetch = |tf, from: i64, to: i64| {
+            Ok(fold(rows, tf)
+                .into_iter()
+                .filter(|bar| (from..to).contains(&bar.time))
+                .collect())
+        };
+        let read = |store: &Store, ask: &HistoryAsk| {
+            serve(
+                ask,
+                taji_alpaca::provider(),
+                store,
+                &Paid::default(),
+                end,
+                (None, None),
+                false,
+                &fetch,
+            )
+            .expect("an answer")
+        };
+        let (_tmp, fresh) = store();
+        let vendor = read(&fresh, &ask(from));
+        assert_eq!(vendor.source, "alpaca");
+        assert_eq!(vendor.rows, whole, "{timeframe} from {from}: the vendor's");
+        let (_tmp, held) = store();
+        read(&held, &ask(rows[0].time));
+        let stored = read(&held, &ask(from));
+        assert_eq!(stored.source, "cache");
+        assert_eq!(stored.rows, whole, "{timeframe} from {from}: the store's");
+        let page = read(
+            &held,
+            &HistoryAsk {
+                limit: Some(1),
+                ..ask(from)
+            },
+        );
+        let kept = whole.len().min(2);
+        assert_eq!(page.rows, whole[..kept], "{timeframe} from {from}: a page");
+    }
+}
+
+/// Pages of one bar each across years, months and weeks of every length
+/// answer each bar once, the running one too, each page after the first
+/// asked a minute past the read's `to`.
+#[test]
+fn a_page_of_grouped_bars_neither_repeats_nor_loses_the_bar_at_its_edge() {
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let (_tmp, store) = store();
+    let first = jiff::civil::date(2023, 11, 1);
+    let rows: Vec<OHLCV> = calendar::sessions(
+        SessionCalendar::UsEquities,
+        first,
+        jiff::civil::date(2026, 3, 31),
+    )
+    .iter()
+    .map(|s| daily(super::store::knowable::utc_midnight(s.date), 100.0))
+    .collect();
+    let to = super::store::knowable::utc_midnight(jiff::civil::date(2026, 4, 1));
+    seed_alpaca(&store, Interval::Daily, &rows, to);
+    let hub = stored_hub(&runtime, &store);
+    hub.clock_at(to);
+    let quarter = Timeframe::multi(3, taji_types::BaseUnit::Month);
+    for timeframe in [
+        Timeframe::Monthly,
+        quarter,
+        Timeframe::Yearly,
+        Timeframe::Weekly,
+    ] {
+        let from = rows[0].time;
+        let want: Vec<i64> = taji_types::aggregate_from(&rows, timeframe, |_| None)
+            .iter()
+            .map(|bar| bar.time)
+            .filter(|t| *t >= from)
+            .collect();
+        let g = Get {
+            timeframe: Some(timeframe),
+            limit: Some(1),
+            from: Some(from),
+            ..Get::new(DataProduct::Bars, vec![item(SYMBOL)], to)
+        };
+        let mut page = super::page(&*hub, &g, &store_only(), to)
+            .block()
+            .expect("a page")
+            .expect("rows");
+        let mut got: Vec<i64> = Vec::new();
+        loop {
+            got.extend(bars_of(&page.answer.parts[0]).iter().map(|bar| bar.time));
+            assert!(got.len() <= want.len(), "{timeframe}: {got:?}");
+            let Some(cursor) = &page.cursor else { break };
+            hub.clock_at(to + 60);
+            page = super::next_page(&*hub, cursor)
+                .block()
+                .expect("the cursor")
+                .expect("a page")
+                .expect("rows");
+        }
+        assert_eq!(got, want, "{timeframe}");
+    }
+}
+
+/// An hour read's in-session hours with no bar are its `gaps`, neighbours one
+/// span: a half day's last hour, and hours at an open and running to a close.
+/// None are stated where none are missing, nor for hours its fetch was too
+/// early to hold.
+#[test]
+fn an_hour_reads_empty_hours_are_its_gaps() {
+    // 09:30 ET Friday 2026-11-27, a half day, and the Monday after it.
+    let half = 1_795_789_800;
+    let monday = half + 3 * DAY;
+    let close = monday + 390 * 60;
+    let day = |open: i64, n: i64| (0..n).map(move |h| open + h * 3_600);
+    let full: Vec<i64> = day(half, 4).chain(day(monday, 7)).collect();
+    let gaps = |lacking: &[i64], fetched_at: i64, from: Option<i64>| {
+        let bars: Vec<OHLCV> = (full.iter())
+            .filter(|t| !lacking.contains(t))
+            .map(|&t| minute_at(t, 100.0))
+            .collect();
+        let series = Series {
+            interval: Interval::Hour,
+            ..daily_series()
+        };
+        let fetch = Fetch {
+            at_utc: fetched_at,
+            from: half,
+            to: close,
+            rows: bars.len(),
+            cost_usd: Decimal::ZERO,
+        };
+        let (_tmp, store) = store();
+        store
+            .seed(&series, &bars, (half, close), false, fetch, None, None)
+            .expect("the series");
+        let ask = Get {
+            timeframe: Some(Timeframe::OneHour),
+            from,
+            limit: from.is_none().then_some(3),
+            ..Get::new(DataProduct::Bars, vec![item(SYMBOL)], close)
+        };
+        let (none, now) = (Grants::default(), close + DAY);
+        let answer = super::read::held_bars_at(&store, &ask, &store_only(), true, &none, now)
+            .expect("an answer");
+        let batch = answer.parts[0].rows.batch().expect("a batch").clone();
+        (batch.schema().metadata().get("gaps"))
+            .map(|said| serde_json::from_str::<Value>(said).expect("json"))
+    };
+    let span = |from: i64, to: i64| json!({"from_utc": from, "to_utc": to});
+    let last = half + 3 * 3_600;
+    let later = close + 3_600;
+    assert_eq!(
+        gaps(&[last], later, Some(half)),
+        Some(json!([span(last, last + 1_800)])),
+        "a half day's last hour"
+    );
+    let out = [last, monday, monday + 3_600, monday + 6 * 3_600];
+    assert_eq!(
+        gaps(&out, later, Some(half)),
+        Some(json!([
+            span(last, last + 1_800),
+            span(monday, monday + 7_200),
+            span(monday + 6 * 3_600, close),
+        ])),
+        "neighbours are one span"
+    );
+    assert_eq!(
+        gaps(&[last, monday + 5 * 3_600], later, None),
+        Some(json!([span(monday + 5 * 3_600, monday + 6 * 3_600)])),
+        "a tail's, from its first bar"
+    );
+    assert_eq!(gaps(&[], later, Some(half)), None, "none missing");
+    let unread: Vec<i64> = day(monday, 7).skip(2).collect();
+    assert_eq!(
+        gaps(&unread, monday + 2 * 3_600 + 60, Some(half)),
+        None,
+        "hours after the fetch"
+    );
+}
+
 /// A W and an M tail read while their last bucket runs (Tue 2026-10-13 14:00
 /// ET: Monday held, Tuesday forming) answer it uncut as forming, folded from
 /// the days held, its `knowable` past now; cut, it is no bar and the bucket
@@ -9911,6 +10157,165 @@ async fn a_sim_future_limit_fills_off_the_live_feed() {
     })
     .await;
     assert_eq!(status().await.state, "filled");
+}
+
+/// The simulator's quote for a coin is asked of the crypto book, so a market
+/// order on one waits for that quote and fills on its side of it.
+#[tokio::test]
+async fn a_sim_crypto_market_fills_off_the_coins_own_quote() {
+    use taji_brokerage::EquitySession;
+    use taji_brokerage::intent::{
+        Exec, Instrument, OrderIntent, OrderKind, OrderSource, Side, Tif,
+    };
+    use taji_brokerage::traits::ExecutionOps;
+
+    const COIN: &str = "ETH/USD";
+    let (hub, slot) = hub_serving_ticks(taji_alpaca::provider());
+    let marks = Arc::new(HubMarks::new(hub));
+    let mut wakes = marks.wakes();
+    let open: jiff::Timestamp = "2026-07-06T14:30:00Z".parse().unwrap();
+    let clock = Arc::new(stadium::clock::VirtualClock::new(open));
+    let sim = stadium::sim::SimBroker::with_marks(
+        stadium::clock::Clock::Virtual(clock.clone()),
+        marks.clone(),
+    );
+    let market = OrderIntent {
+        hedge_ref: None,
+        intent_id: taji_types::ids::mint("intent"),
+        account: "taji_sim".into(),
+        source: OrderSource::Human,
+        ref_price: Decimal::new(3000, 0),
+        ref_price_asof: open,
+        kind: OrderKind::Order {
+            instrument: Instrument::of_symbol(COIN).expect("a pair"),
+            side: Side::Buy,
+            qty: Decimal::ONE,
+            entry: Some(Exec::Market),
+            exits: vec![],
+            tif: Tif::Gtc,
+            session: EquitySession::Regular,
+            notional: None,
+            effect: None,
+            constraints: None,
+            chase: None,
+        },
+    };
+    let placed = sim.place_order("tok", &market).await.expect("placed");
+    assert!(
+        lock(&marks.held)
+            .get(COIN)
+            .is_some_and(|held| held.pump.is_some()),
+        "the coin's own quote stream is held from its placing"
+    );
+    let tx = opened(&slot).await;
+    let at = open + jiff::SignedDuration::from_secs(1);
+    tx.send(TickEvent::Quote(taji_brokerage::QuoteTick {
+        volume: None,
+        symbol: COIN.into(),
+        class: InstrumentClass::Crypto,
+        provider: taji_alpaca::provider(),
+        bid_price: Some(Decimal::new(2900, 0)),
+        ask_price: Some(Decimal::new(3100, 0)),
+        bid_size: None,
+        ask_size: None,
+        ts_event: Some(i64::try_from(at.as_nanosecond()).unwrap()),
+        ts_init: 0,
+        delayed: Some(false),
+        halted: None,
+        session: None,
+    }))
+    .expect("the upstream holds");
+    tokio::time::timeout(fake::HANG, wakes.recv())
+        .await
+        .expect("the quote woke the marks")
+        .expect("a wake");
+    clock.set(at);
+    let snap = sim
+        .order_status("tok", &placed.order_id)
+        .await
+        .expect("status");
+    assert_eq!(snap.state, "filled", "{snap:?}");
+    assert_eq!(snap.legs[0].executions[0].price, Decimal::new(3100, 0));
+}
+
+/// With no provider streaming a coin's bars, a coin bought at market on a
+/// kernel's own simulator fills off the keyless provider's quotes, at the ask.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_coin_bought_at_market_fills_off_the_keyless_quotes_alone() {
+    const ACCOUNT: &str = "taji_sim";
+    const COIN: &str = "BTC/USD";
+    let dir = tempfile::tempdir().expect("a state dir");
+    let (hub, slot) = hub_serving_ticks(taji_yahoo::provider());
+    let marks = Arc::new(HubMarks::new(hub));
+    let wake = marks.wakes();
+    let clock = open_clock();
+    let venue = stadium::clock::Clock::Virtual(clock.clone());
+    let sim: Arc<dyn taji_brokerage::traits::ExecutionOps> = Arc::new(
+        stadium::sim::SimBroker::with_marks(venue.clone(), marks.clone()),
+    );
+    let root = crate::TradingRoot::boot_clocked(
+        &TradingConfig {
+            carry: None,
+            state_dir: dir.path().to_path_buf(),
+            vault: None,
+            egress: taji_brokerage::egress::Egress::new(),
+            accounts: vec![crate::AccountConfig {
+                account: ACCOUNT.into(),
+                arm: Arm::Sim,
+                hash: String::new(),
+                tail: String::new(),
+            }],
+            reconcile_cadence: Duration::from_secs(3600),
+            seat_gates: Vec::new(),
+            signed_holds: Vec::new(),
+        },
+        BTreeMap::from([(ACCOUNT.to_string(), sim)]),
+        BTreeMap::new(),
+        BTreeMap::from([(ACCOUNT.to_string(), wake)]),
+        Arc::new(crate::journal::NotifyingJournal::in_memory()),
+        venue,
+    )
+    .await
+    .expect("a root over the sim");
+    let model = crate::TradingModel::boot(&root, ACCOUNT);
+    model.mark(COIN, Decimal::new(100_000, 0), clock.now());
+    let mut appends = root.subscribe();
+    let buying = {
+        let model = model.clone();
+        let coin = it("crypto:BTC/USD");
+        tokio::spawn(async move {
+            let side = taji_brokerage::intent::Side::Buy;
+            (model.place_at_market(&coin, side, Decimal::ONE, false)).await
+        })
+    };
+    let tx = opened(&slot).await;
+    tx.send(TickEvent::Quote(taji_brokerage::QuoteTick {
+        volume: None,
+        symbol: COIN.into(),
+        class: InstrumentClass::Crypto,
+        provider: taji_yahoo::provider(),
+        bid_price: Some(Decimal::new(99_990, 0)),
+        ask_price: Some(Decimal::new(100_010, 0)),
+        bid_size: None,
+        ask_size: None,
+        ts_event: Some(i64::try_from(clock.now().as_nanosecond()).unwrap()),
+        ts_init: 0,
+        delayed: Some(false),
+        halted: None,
+        session: None,
+    }))
+    .expect("the upstream holds");
+    buying.await.expect("no panic").expect("the order is taken");
+    let read_model = root.read_model();
+    while read_model.refolded(ACCOUNT).await.is_none() || read_model.fills(ACCOUNT).is_empty() {
+        let appended = tokio::time::timeout(fake::HANG, appends.recv()).await;
+        assert!(appended.is_ok(), "no fill off the quote");
+    }
+    let fill = read_model.fills(ACCOUNT).remove(0);
+    assert_eq!(
+        (fill.instrument.id().as_str(), fill.qty, fill.price),
+        (COIN, Decimal::ONE, Decimal::new(100_010, 0))
+    );
 }
 
 /// An equity's resting limit on the sim fills off the hub's live quote with
@@ -12081,6 +12486,151 @@ async fn a_source_swapped_in_serves_a_running_hub() {
         matches!(got, Some(Update::Closed { bar, .. }) if bar.t == MINUTE),
         "{got:?}"
     );
+}
+
+/// A plugin's daily bars, each closing at `close`, its asks counted in `asked`.
+#[derive(Clone)]
+struct Closing {
+    facts: &'static plugin::Facts,
+    close: f64,
+    asked: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl HistoricalData for Closing {
+    fn get_bars(
+        &self,
+        _: &Subject,
+        _: Timeframe,
+        start: i64,
+        _: i64,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Vec<OHLCV>, BrokerageError>> + Send + '_>,
+    > {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move { Ok(vec![daily(start, self.close)]) })
+    }
+}
+
+#[async_trait::async_trait]
+impl plugin::Source for Closing {
+    fn facts(&self) -> &'static plugin::Facts {
+        self.facts
+    }
+
+    fn seat(&self, _: &plugin::Cx) -> Option<plugin::Seated> {
+        Some(plugin::Seated {
+            history: Some(Arc::new(self.clone())),
+            live: None,
+            kept: true,
+        })
+    }
+
+    async fn probe(&self, _: &plugin::Cx) -> Option<plugin::Plan> {
+        None
+    }
+
+    async fn read(&self, _: &plugin::Cx, _: &Unit) -> Result<Value, VendorError> {
+        Err(VendorError::NoSource("bars alone".into()))
+    }
+}
+
+/// `id`'s facts at `version` of its plugin, reading daily bars at history.
+const fn versioned(id: &'static str, version: Option<&'static str>) -> plugin::Facts {
+    plugin::Facts {
+        id,
+        reads: &[(
+            InstrumentClass::Equity,
+            DataProduct::Bars,
+            products::Span::History,
+        )],
+        permits: 2,
+        process: true,
+        version,
+        ..plugin::Facts::NONE
+    }
+}
+
+/// The closes a daily read pinned to `facts`' source answers, on the hub `seat`
+/// makes over it closing at `close`, and how often the source was asked.
+async fn closes(
+    seat: impl FnOnce(plugin::Make) -> Arc<Hub>,
+    facts: &'static plugin::Facts,
+    close: f64,
+) -> (Vec<Decimal>, usize) {
+    let asked: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+    let source = Closing {
+        facts,
+        close,
+        asked: asked.clone(),
+    };
+    let hub = seat(Arc::new(move || Arc::new(source.clone())));
+    let p = ProviderId::from_wire(facts.id).expect("registered");
+    let unit = products::Unit {
+        product: DataProduct::Bars,
+        class: InstrumentClass::Equity,
+        asked: Some(item(SYMBOL)),
+        from: Some(D0),
+        to: Some(D0 + DAY),
+        limit: None,
+        words: BTreeMap::from([("timeframe".into(), "D".into())]),
+        refresh: false,
+    };
+    let part = wire_bars(&*hub, &unit, Some(p)).await.expect("read");
+    // Its rows are held once their queued write lands, not at the answer.
+    hub.settled().expect("the bars are stored");
+    let closes = bars_of(&part).iter().map(|bar| bar.close).collect();
+    (closes, asked.load(Ordering::SeqCst))
+}
+
+/// A process source's held bars outlive a seat at the version of its plugin
+/// they were read at, unasked; a seat at another, by a swap or by the next
+/// boot, asks the plugin again and serves what it answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_source_seated_at_a_new_version_is_asked_again() {
+    const ID: &str = "toy-reread";
+    static FIRST: plugin::Facts = versioned(ID, Some("0.1.0"));
+    static SECOND: plugin::Facts = versioned(ID, Some("0.2.0"));
+    static THIRD: plugin::Facts = versioned(ID, Some("0.3.0"));
+    let dir = tempfile::tempdir().expect("a state dir");
+    let config = config_on(dir.path(), None, &[], Egress::new());
+    let vendors = Vendors::default();
+    let hub = Hub::boot(&config, tokio::runtime::Handle::current(), &vendors);
+    let swap = |make| {
+        assert_eq!(vendors.swap(&[ID], vec![make]), Ok(()));
+        hub.clone()
+    };
+    assert_eq!(closes(swap, &FIRST, 10.0).await, (vec![d(10.0)], 1));
+    assert_eq!(closes(swap, &FIRST, 1.0).await, (vec![d(10.0)], 0));
+    assert_eq!(closes(swap, &SECOND, 1.0).await, (vec![d(1.0)], 1));
+    assert_eq!(closes(swap, &SECOND, 2.0).await, (vec![d(1.0)], 0));
+    assert_eq!(vendors.swap(&[ID], Vec::new()), Ok(()));
+    let boot = |make| {
+        let mut vendors = Vendors::default();
+        vendors
+            .add(vec![make], Vec::new(), Vec::new())
+            .expect("a fresh id");
+        Hub::boot(&config, tokio::runtime::Handle::current(), &vendors)
+    };
+    assert_eq!(closes(boot, &THIRD, 3.0).await, (vec![d(3.0)], 1));
+}
+
+/// A source of no stated version, one that ships with Taji, keeps its held
+/// bars whatever is seated.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_that_ships_with_taji_keeps_its_held_bars() {
+    const ID: &str = "toy-kept";
+    static FIRST: plugin::Facts = versioned(ID, None);
+    static SECOND: plugin::Facts = versioned(ID, None);
+    let dir = tempfile::tempdir().expect("a state dir");
+    let config = config_on(dir.path(), None, &[], Egress::new());
+    let vendors = Vendors::default();
+    let hub = Hub::boot(&config, tokio::runtime::Handle::current(), &vendors);
+    let swap = |make| {
+        assert_eq!(vendors.swap(&[ID], vec![make]), Ok(()));
+        hub.clone()
+    };
+    assert_eq!(closes(swap, &FIRST, 10.0).await, (vec![d(10.0)], 1));
+    assert_eq!(closes(swap, &SECOND, 1.0).await, (vec![d(10.0)], 0));
 }
 
 /// A live 15 s future folds off a 1 s wire: a source preferred over another that streams 1m
@@ -22404,6 +22954,48 @@ fn a_cursor_page_stays_on_its_first_pages_provider() {
     );
 }
 
+/// A read that asks no adjustment pages on the basis its first page was
+/// answered on: off Yahoo alone, which states split and no other, the pages
+/// join with no refusal and no bar twice.
+#[test]
+fn an_unasked_basis_holds_across_pages() {
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let (_tmp, store) = store();
+    let hub = stored_hub(&runtime, &store);
+    hold_daily(
+        &store,
+        SYMBOL,
+        taji_yahoo::provider(),
+        Adjustment::Split,
+        (D0, D0 + 12 * DAY),
+    );
+    hub.seat(taji_yahoo::provider(), Arc::new(FakeHistory::new()));
+    *lock(&hub.wanted) = vec![taji_yahoo::provider()];
+    let unasked = Get {
+        adjustment: None,
+        limit: Some(5),
+        ..bars_get(&[daily_ask(D0, D0 + 12 * DAY)])
+    };
+    let now = D0 + 30 * DAY;
+    let (parts, pages) = paged_whole(&*hub, &unasked, &Policy::default(), now);
+    assert!(pages > 1, "{pages} page");
+    let days: Vec<i64> = (parts.iter().flat_map(bars_of))
+        .map(|bar| bar.time)
+        .collect();
+    assert!(days.windows(2).all(|two| two[0] < two[1]), "{days:?}");
+    let whole = Get {
+        limit: None,
+        ..unasked
+    };
+    let whole = (hub.get(&whole, &Policy::default(), now).block())
+        .expect("an answer")
+        .expect("rows");
+    let whole = sole_part(Ok(whole)).expect("one part");
+    let expected: Vec<i64> = bars_of(&whole).iter().map(|bar| bar.time).collect();
+    assert_eq!(days, expected);
+    assert!(parts.iter().all(|part| stated(part).1 == Some("split")));
+}
+
 const NS: i64 = 1_000_000_000;
 
 /// Every page of `g` off `plane` at `now`, each cursor followed: the parts in
@@ -24938,8 +25530,9 @@ fn the_fetched_size_is_native_where_the_probe_passed() {
 /// The vendor table (each bars row's `native`), one row a cell whose starts are Taji's:
 /// the hour tiers asked native, every other (provider, class, session) folded
 /// from the vendor's 30m size, Databento's equity extended and futures 4h,
-/// Massive's and Yahoo's futures and forex 4h, Alpaca's and IBKR's equity
-/// extended 4h and Robinhood's 4h from their native 1h.
+/// Massive's and Yahoo's futures and forex 4h, Yahoo's equity and index 4h,
+/// Alpaca's and IBKR's equity extended 4h and Robinhood's 4h from their native
+/// 1h.
 #[test]
 fn an_hour_tier_is_native_exactly_in_the_vendor_tables_cells() {
     use EquitySession as S;
@@ -24966,12 +25559,10 @@ fn an_hour_tier_is_native_exactly_in_the_vendor_tables_cells() {
         (taji_massive::provider(), C::Crypto, S::Regular, H4),
         (taji_massive::provider(), C::Forex, S::Regular, H1),
         (taji_yahoo::provider(), C::Equity, S::Regular, H1),
-        (taji_yahoo::provider(), C::Equity, S::Regular, H4),
         (taji_yahoo::provider(), C::Future, S::Regular, H1),
         (taji_yahoo::provider(), C::Crypto, S::Regular, H1),
         (taji_yahoo::provider(), C::Crypto, S::Regular, H4),
         (taji_yahoo::provider(), C::Index, S::Regular, H1),
-        (taji_yahoo::provider(), C::Index, S::Regular, H4),
         (taji_yahoo::provider(), C::Forex, S::Regular, H1),
         (taji_ibkr::provider(), C::Equity, S::Extended, H1),
         (taji_ibkr::provider(), C::Future, S::Regular, H1),

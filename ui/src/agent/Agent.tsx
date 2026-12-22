@@ -521,7 +521,15 @@ const PARTS: ThreadComponents = {
   Welcome,
 };
 
-/** No agent chosen (`ensure` starts a chosen one): one sentence, Connect on the first installed agent, the rest behind Other apps. */
+/** Where to get the agents that run on a CLI of your own; Taji carries the other two's. */
+const GET: Record<string, string> = {
+  antigravity: "https://antigravity.google/docs/cli/install",
+  grok: "https://x.ai/cli",
+  cursor: "https://cursor.com/cli",
+  muse: "https://dev.meta.ai/",
+};
+
+/** No agent chosen (`ensure` starts a chosen one): one sentence, Connect on the first installed agent, the rest behind Other apps, each with why it cannot start under its name. */
 function Pick({ agents, error, start }: { agents: Offer[] | null; error: Error | null; start: (id: string) => void }) {
   const [more, setMore] = useState(false);
   const first = agents?.find((one) => one.installed);
@@ -543,19 +551,23 @@ function Pick({ agents, error, start }: { agents: Offer[] | null; error: Error |
       )}
       {listed &&
         rest.map((agent) => (
-          <button key={agent.id} type="button" className="cp-chip" data-eid={`agent.agent.${agent.id}`} disabled={!agent.installed} onClick={() => start(agent.id)}>
-            <Sparkle size={16} strokeWidth={1.75} />
-            {agent.name}
-          </button>
+          <div key={agent.id} className="cp-offer">
+            <button type="button" className="cp-chip" data-eid={`agent.agent.${agent.id}`} disabled={!agent.installed} onClick={() => start(agent.id)}>
+              <Sparkle size={16} strokeWidth={1.75} />
+              {agent.name}
+            </button>
+            {agent.why && (
+              <p className="cp-why" data-eid={`agent.why.${agent.id}`}>
+                {agent.why}{" "}
+                {!agent.installed && GET[agent.id] && (
+                  <a href={GET[agent.id]} target="_blank" rel="noreferrer">
+                    Get {agent.name}
+                  </a>
+                )}
+              </p>
+            )}
+          </div>
         ))}
-      {listed &&
-        rest
-          .filter((agent) => agent.why)
-          .map((agent) => (
-            <p key={agent.id} className="cp-why">
-              {agent.why}
-            </p>
-          ))}
     </>
   );
 }

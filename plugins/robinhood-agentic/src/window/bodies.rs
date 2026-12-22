@@ -1,4 +1,4 @@
-//! What Legend's page loaded with a symbol it shows, read off the tap's kept bodies (RH7 X3): an equity's instrument
+//! What Legend's page loaded with a symbol it shows, read off the tap's kept bodies: an equity's instrument
 //! row, borrow and short-sale restriction, each received within 5 minutes, and the front contract of the future the
 //! chart shows: its exchange off the page's dxLink spelling (`/MESH27:XCME`), its roll row and its sessions, each received
 //! on the current CME trading day ([`futures_day`]). A symbol the page has not loaded is refused for that ask alone
@@ -472,7 +472,7 @@ mod tests {
         );
     }
 
-    /// RH7's body reads through the source, over the fake page on a paused clock: a ready window whose chart holds
+    /// The body reads through the source, over the fake page on a paused clock: a ready window whose chart holds
     /// `/MES` (its button `/MESH27`), each body put in its tap as the page's load would.
     mod read {
         use std::sync::Arc;

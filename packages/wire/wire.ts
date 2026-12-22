@@ -351,6 +351,7 @@ export interface paths {
     "/verb/trading/orders/{class}/place": {};
     "/verb/trading/orders/{class}/preview": {};
     "/verb/trading/orders/{class}/route": {};
+    "/verb/trading/resume": {};
     "/verb/trading/{acct}/account/market": {};
     "/verb/trading/{acct}/breaks/{break_id}/adopt": {};
     "/verb/trading/{acct}/draft/clear": {};
@@ -422,6 +423,8 @@ export interface components {
             day: components["schemas"]["Day"];
             /** The human halt is on: nothing of ours sends. */
             halt: boolean;
+            /** Why the halt is on, kept across a restart; `null` while none is. */
+            halt_reason: (string | null);
             /** The venue's own margin and liquidation state, `null` from a venue that states none. */
             margin: (components["schemas"]["Margin"] | null);
             /** The venue's own money, `null` until the venue first answers and forever on an arm with none to ask. */
@@ -1637,6 +1640,8 @@ export interface components {
         };
         /** A client's first message on every socket. */
         Auth: {
+            /** The wire's version the client speaks (`info.version`, `x-taji-api`): any but this kernel's closes 4400, saying both. */
+            api: (string | null);
             /** `/ws/live`'s only: `true` on the never-shown capture page, whose socket hears capture asks but is no window. */
             hidden: (boolean | null);
             /** `/ws/live`'s only: the last `seq` a reconnecting client heard, answered by `hello`'s `paths` or `resync`. */
@@ -3386,7 +3391,7 @@ export interface components {
         /** The side a `touches` close is judged on. */
         Closes: ("below" | "above");
         /** A refusal's code: one condition, answered with one status. */
-        Code: ("action" | "alias" | "approved" | "at_utc" | "bad_agent" | "bad_args" | "bad_ask" | "bad_column" | "bad_config" | "bad_desk" | "bad_device" | "bad_props" | "bad_recipe" | "bad_session" | "class" | "content" | "continuous" | "current" | "data_budget" | "edit" | "env" | "fields" | "hours" | "id" | "ids" | "images" | "kind" | "lookahead" | "mentions" | "name" | "no_props" | "on" | "option" | "password" | "q" | "reads" | "source" | "target_from" | "text" | "title" | "too_many" | "upgrade" | "url" | "value" | "venue" | "wrong_class" | "code" | "login" | "passkey" | "token" | "unauthorized" | "budget" | "hand" | "not_forkable" | "origin" | "plugin_disabled" | "reports_off" | "scope" | "secret" | "state_dir" | "account" | "chat" | "desk" | "device" | "field" | "flow" | "layout" | "list" | "no_approval" | "no_binding" | "no_capture" | "no_channel" | "no_code" | "no_dataset" | "no_expiry" | "no_group" | "no_node" | "no_pane" | "no_plan" | "no_product" | "no_verb" | "not_found" | "not_listed" | "note" | "pane" | "proposal" | "provider" | "queued" | "report" | "request" | "series" | "session" | "sound" | "step" | "symbol" | "task" | "unknown" | "unknown_pane" | "unknown_route" | "unknown_split" | "version" | "wake" | "watch" | "not_a_proxy" | "account_required" | "already_sealed" | "ambiguous" | "arming" | "base" | "bounds" | "budget_unset" | "busy" | "callback" | "cancelled" | "captcha" | "claim" | "class_required" | "class_unsupported" | "client_id" | "closing" | "consent" | "declined" | "denied" | "device_invalid" | "device_unavailable" | "duplicate" | "editing" | "env_mismatch" | "exchange" | "expired" | "extended_bracket" | "fetch_first" | "fetching" | "flat" | "full" | "gateway" | "halted" | "held" | "held_exits" | "history_loading" | "holds_exits" | "holds_secret" | "idle" | "in_flight" | "incapable" | "installed" | "invalid_key" | "journal" | "key" | "last_layout" | "linking" | "list_full" | "list_shown" | "live_closed" | "live_grant" | "live_intent" | "locked" | "manifest" | "many_agentic" | "method" | "move_first" | "moved" | "no_accounts" | "no_agent" | "no_agentic" | "no_basis" | "no_desk" | "no_device" | "no_feed" | "no_images" | "no_multiplier" | "no_room" | "no_route" | "no_sessions" | "no_source" | "no_spot" | "no_window" | "node" | "not_active" | "not_adoptable" | "not_bound" | "not_by_hand" | "not_confirmed" | "not_installed" | "not_live" | "not_open" | "not_reopenable" | "not_running" | "not_sealed" | "not_sighted" | "not_signed_in" | "not_working" | "parked" | "partly_filled" | "nothing_staged" | "one_click_off" | "penalized" | "popup_open" | "port" | "queue" | "reach" | "reason_required" | "record" | "redirect" | "refused" | "register_refused" | "rejected" | "report_url" | "rev" | "seam" | "sent" | "settling" | "stale_draft" | "starting" | "state" | "stateless" | "stopped" | "storage_failed" | "stored_older" | "superseded" | "through_market" | "unlinked" | "unsealed" | "unsupported" | "vault" | "vault_busy" | "vault_locked" | "venue_closed" | "write" | "wrong_agent" | "wrong_password" | "agent_quit" | "cursor_expired" | "lapsed" | "image" | "mention" | "too_large" | "not_text" | "host" | "check" | "compile" | "intent_id_reused" | "no_replay" | "not_linked" | "not_macos" | "too_many_rows" | "approvals_full" | "rate_limited" | "head_too_large" | "checker" | "internal" | "io" | "no_window_build" | "panicked" | "registration" | "restore" | "rows" | "spawn" | "store" | "unknowable" | "unsaved" | "no_bundle" | "no_register" | "not_served" | "agent" | "artifact" | "channel" | "config" | "mode" | "no_chain" | "register" | "registry" | "remote" | "send_failed" | "signature" | "start" | "unreachable" | "vendor" | "voice" | "app_gone" | "network" | "no_answer" | "no_registry" | "not_ready" | "capture" | "start_timeout" | "timeout");
+        Code: ("action" | "alias" | "approved" | "at_utc" | "bad_agent" | "bad_args" | "bad_ask" | "bad_column" | "bad_config" | "bad_desk" | "bad_device" | "bad_props" | "bad_recipe" | "bad_session" | "class" | "content" | "continuous" | "current" | "data_budget" | "edit" | "env" | "fields" | "hours" | "id" | "ids" | "images" | "kind" | "lookahead" | "mentions" | "name" | "no_props" | "on" | "option" | "password" | "q" | "reads" | "source" | "target_from" | "text" | "title" | "too_many" | "upgrade" | "url" | "value" | "venue" | "wrong_class" | "code" | "login" | "passkey" | "token" | "unauthorized" | "budget" | "hand" | "not_forkable" | "origin" | "plugin_disabled" | "reports_off" | "scope" | "secret" | "state_dir" | "account" | "chat" | "desk" | "device" | "field" | "flow" | "layout" | "list" | "no_approval" | "no_binding" | "no_capture" | "no_channel" | "no_code" | "no_dataset" | "no_expiry" | "no_group" | "no_node" | "no_pane" | "no_plan" | "no_product" | "no_verb" | "not_found" | "not_listed" | "note" | "pane" | "proposal" | "provider" | "queued" | "report" | "request" | "series" | "session" | "sound" | "step" | "symbol" | "task" | "unknown" | "unknown_pane" | "unknown_route" | "unknown_split" | "version" | "wake" | "watch" | "not_a_proxy" | "account_required" | "already_sealed" | "ambiguous" | "arming" | "base" | "bounds" | "budget_unset" | "busy" | "callback" | "cancelled" | "captcha" | "claim" | "class_required" | "class_unsupported" | "client_id" | "closing" | "consent" | "declined" | "denied" | "device_invalid" | "device_unavailable" | "duplicate" | "editing" | "env_mismatch" | "exchange" | "expired" | "extended_bracket" | "fetch_first" | "fetching" | "flat" | "full" | "gateway" | "halted" | "held" | "held_exits" | "history_loading" | "holds_exits" | "holds_secret" | "idle" | "in_flight" | "incapable" | "installed" | "invalid_key" | "journal" | "key" | "last_layout" | "linking" | "list_full" | "list_shown" | "live_closed" | "live_grant" | "live_intent" | "locked" | "manifest" | "many_agentic" | "method" | "move_first" | "moved" | "no_accounts" | "no_agent" | "no_agentic" | "no_basis" | "no_desk" | "no_device" | "no_feed" | "no_images" | "no_multiplier" | "no_room" | "no_route" | "no_sessions" | "no_source" | "no_spot" | "no_window" | "node" | "not_active" | "not_adoptable" | "not_bound" | "not_by_hand" | "not_confirmed" | "not_halted" | "not_installed" | "not_live" | "not_open" | "not_reopenable" | "not_running" | "not_sealed" | "not_sighted" | "not_signed_in" | "not_working" | "parked" | "partly_filled" | "nothing_staged" | "one_click_off" | "penalized" | "popup_open" | "port" | "queue" | "reach" | "reason_required" | "record" | "redirect" | "refused" | "register_refused" | "rejected" | "report_url" | "rev" | "seam" | "sent" | "settling" | "stale_draft" | "starting" | "state" | "stateless" | "still_halted" | "stopped" | "storage_failed" | "stored_older" | "superseded" | "through_market" | "unlinked" | "unsealed" | "unsupported" | "vault" | "vault_busy" | "vault_locked" | "venue_closed" | "write" | "wrong_agent" | "wrong_password" | "agent_quit" | "cursor_expired" | "lapsed" | "image" | "mention" | "too_large" | "not_text" | "host" | "check" | "compile" | "intent_id_reused" | "no_replay" | "not_linked" | "not_macos" | "too_many_rows" | "approvals_full" | "rate_limited" | "head_too_large" | "checker" | "internal" | "io" | "no_window_build" | "panicked" | "registration" | "restore" | "rows" | "spawn" | "store" | "unknowable" | "unsaved" | "no_bundle" | "no_register" | "not_served" | "agent" | "artifact" | "channel" | "config" | "mode" | "no_chain" | "register" | "registry" | "remote" | "send_failed" | "signature" | "start" | "unreachable" | "vendor" | "voice" | "app_gone" | "network" | "no_answer" | "no_registry" | "not_ready" | "capture" | "start_timeout" | "timeout");
         /** One key of a product's row objects. */
         ColumnDecl: {
             /** One sentence on what the column holds. */
@@ -3837,8 +3842,11 @@ export interface components {
             /** `Bid`, `Mid`, `Ask` posting `bid`, `mid`, `ask` as `track`, `on` the one the price follows, never disabled; `[]` on a draft that is neither a limit nor a spread. */
             track: components["schemas"]["Chip"][];
         };
-        /** What a provider's bars cost to ask. */
-        Cost: ("free" | "metered");
+        /**
+         * What a provider charges to be asked: `free` nothing, `plan` a paid subscription and then nothing a read,
+         * `metered` each read.
+         */
+        Cost: ("free" | "plan" | "metered");
         /** Where each source serves and where each venue trades, linked or not. */
         Coverage: {
             /** Every instrument class, in order: `equity`, `index`, `future`, `option`, `crypto`, `future_option`, `forex`. */
@@ -3887,7 +3895,7 @@ export interface components {
         };
         /** A Rust indicator, checked and stored on a Desk. */
         CustomIndicator: {
-            /** `[a-z][a-z0-9_]`, 64 at most, and no registered indicator's. */
+            /** `[a-z][a-z0-9_]*`, 64 at most, and no registered indicator's, but one the Desk already holds. */
             name: string;
             /** What this version changes, kept with it: 1 KiB at most. */
             note: (string | null);
@@ -4094,13 +4102,13 @@ export interface components {
             fills: number;
             /** `pnl` over the equity the day started on (the venue's equity less `pnl`); `null` until the venue answers its equity. */
             pct: (string | null);
-            /** `closed`, `unrealized` and `fees` together; `null` with no fill, fee or open row. */
+            /** `closed`, `unrealized` and `fees` together; `null` with no fill, fee or open row, and while an open row has no mark. */
             pnl: (string | null);
             /** What the executions booked against the average cost each met, Taji's fills and the venue's own folded in time order by one rule, gross of money fees (a buy's fee in kind is in the cost). */
             realized: string;
             /** Midnight America/New_York. */
             since_utc: number;
-            /** How many of today's executions closed a lot whose basis Taji cannot state (opened outside Taji before today, or added to since midnight), which book no `realized`, or closed a part held into the day with no prior close, which adds nothing to `closed`; plus how many open rows hold a part into the day with no prior close, which adds no `unrealized`. */
+            /** How many of today's executions closed a lot whose basis Taji cannot state (opened outside Taji before today, or added to since midnight), which book no `realized`, or closed a part held into the day with no prior close, which adds nothing to `closed`; plus how many open rows have no mark, or hold a part into the day with no prior close, which add no `unrealized`. */
             unpriced: number;
             /** What the open rows made today by the same rule: the part held into the day from its prior close, the rest from today's entry. `null` where no row has one. */
             unrealized: (string | null);
@@ -4449,7 +4457,7 @@ export interface components {
         /** The staged draft placed, as its sender was shown it. */
         DraftPlacing: {
             /** The sender's Unix millisecond past which the act is not sent: reaching the kernel later, 409 `expired`, `expired at <hh:mm:ss>, arrived <n> s late; nothing was sent`. Judged as it arrives, so an act held for approval is sent when approved, however late. */
-            expires_at: (number | null);
+            expires_ms: (number | null);
             /** The opt-in to the legs Taji holds itself (`trading/exits`): the draft's `exits`, or pairs its row would not seat on the entry; absent `false`, 409 `held_exits` naming them, as `plans/arm`'s. */
             held: (boolean | null);
             /** A UUIDv7 the sender mints (RFC 9562 §5.7): the order goes out under it, and a repeat places nothing. Omitted, the kernel mints one. */
@@ -5885,8 +5893,8 @@ export interface components {
          * at `bar_utc`.
          */
         FillPreview: {
-            /** The open of the bar the order was read on, RFC-3339 UTC. */
-            bar_utc: string;
+            /** The open of the bar the order was read on, Unix seconds. */
+            bar_utc: number;
             /** A spread's `net_mid`, on its net bar. */
             model: components["schemas"]["FillModel"];
             /** What it fills at; a spread's signed, a credit negative. */
@@ -6384,8 +6392,9 @@ export interface components {
         /** What `GET /read/trading/exits` answers. */
         HeldExits: {
             /**
-             * What boot found in `exits.json` and could not resume, one line each,
-             * kept for the run: nothing this run does resumes what one names.
+             * What boot found on disk and could not resume (an entry of `exits.json`, a plan, a staged
+             * draft, an account), one line each, kept for the run: nothing this run does resumes what one
+             * names.
              * `[]` with none.
              */
             notices: string[];
@@ -7002,7 +7011,7 @@ export interface components {
         });
         /** What `draft/place`, `account/market` and a position's `close` and `reverse` answer, and an order door's repeat of an `intent_id`: the node, and the id the order goes out under. */
         IntentSent: {
-            /** The id the order goes out under, whatever comes of it: one refused after the 202 reads at `orders/<intent_id>`, and a close that sends nothing frames `failed` there. A modify the venue replaces keeps the replaced order's, and a reverse's is its closing order's. */
+            /** The id the order goes out under, whatever comes of it: one refused after the 202 reads at `orders/<intent_id>`. A modify the venue replaces keeps the replaced order's, and a reverse's is its closing order's, or its opening one's where another order had closed the position first. */
             intent_id: string;
             /** The path of the node the verb acted on. */
             node: string;
@@ -7103,8 +7112,8 @@ export interface components {
         LastLink: {
             /** The handles of the record it sealed. */
             accounts: (string[] | null);
-            /** When it ended, an ISO 8601 UTC time. */
-            at_utc: (string | null);
+            /** When it ended, Unix seconds. */
+            at_utc: (number | null);
             /** Its refusal word, `cancelled` included, `null` when it linked. */
             err: (string | null);
             /** Whether it linked. */
@@ -7488,8 +7497,8 @@ export interface components {
         LinkInFlight: {
             /** The record it links. */
             record: (string | null);
-            /** When it began, an ISO 8601 UTC time. */
-            since_utc: (string | null);
+            /** When it began, Unix seconds. */
+            since_utc: (number | null);
             /** The sign-in page the kernel opened, `null` for a probe and until the page is known. */
             url: (string | null);
             /** The ceremony verb, `venue/link`, `venue/oauth`, `venue/start` or `data/link`. */
@@ -8051,8 +8060,8 @@ export interface components {
             bid: string;
             /** Halfway between `bid` and `ask`. */
             mid: string;
-            /** The oldest of the legs' quote times. */
-            ts: string;
+            /** The oldest of the legs' quote times; `null` where a leg's quote carries none (Yahoo's). */
+            ts: (string | null);
         };
         /** A drawing added to a chart pane. */
         NewAnnotation: {
@@ -8646,8 +8655,10 @@ export interface components {
                 chase?: (components["schemas"]["Chase"] | null);
                 constraints?: (components["schemas"]["Constraints"] | null);
                 /**
-                 * `None` = the venue infers it; `Open` on a `Sell` is a short, `Close`
-                 * on a `Buy` a cover.
+                 * Left out on an option, `Close` where the account holds the contract
+                 * on the other side, else `Open`, refused while what it holds is
+                 * unknown; on any other instrument, the venue's plain buy or sell.
+                 * `Open` on a `Sell` is a short, `Close` on a `Buy` a cover.
                  */
                 effect?: (components["schemas"]["PositionIntentEffect"] | null);
                 /** `None`: an exit pair over a held position (an OCO). */
@@ -8705,8 +8716,10 @@ export interface components {
                 chase?: (components["schemas"]["ChaseAsk"] | null);
                 constraints?: (components["schemas"]["ConstraintsAsk"] | null);
                 /**
-                 * `None` = the venue infers it; `Open` on a `Sell` is a short, `Close`
-                 * on a `Buy` a cover.
+                 * Left out on an option, `Close` where the account holds the contract
+                 * on the other side, else `Open`, refused while what it holds is
+                 * unknown; on any other instrument, the venue's plain buy or sell.
+                 * `Open` on a `Sell` is a short, `Close` on a `Buy` a cover.
                  */
                 effect?: (components["schemas"]["PositionIntentEffect"] | null);
                 /** `None`: an exit pair over a held position (an OCO). */
@@ -8808,7 +8821,7 @@ export interface components {
         OrderRouted: {
             /** The handle of the row the route chose. */
             account: string;
-            /** The id the order goes out under, whatever comes of it: one refused after the 202 reads at `orders/<intent_id>`, and a close that sends nothing frames `failed` there. A modify the venue replaces keeps the replaced order's, and a reverse's is its closing order's. */
+            /** The id the order goes out under, whatever comes of it: one refused after the 202 reads at `orders/<intent_id>`. A modify the venue replaces keeps the replaced order's, and a reverse's is its closing order's, or its opening one's where another order had closed the position first. */
             intent_id: string;
             /** The path of the node the verb acted on. */
             node: string;
@@ -8871,7 +8884,7 @@ export interface components {
             instrument: (components["schemas"]["InstrumentSpec"] | null);
             /** The order `draft/place` sends, which the window's live Confirm previews at `trading/orders/<class>/preview`. */
             kind: components["schemas"]["OrderKind"];
-            /** The bracket row, and what the click actually sends; a spread's `+1 <contract> · −1 <contract>`. */
+            /** The bracket row, and what the click actually sends, or where the venue does not take every leg with the entry the words `draft/place` is refused `held_exits` with; a spread's `+1 <contract> · −1 <contract>`. */
             legs: string;
             /** A stop limit's limit the same way; `null` off a stop limit. */
             limit_against: (string | null);
@@ -8895,7 +8908,7 @@ export interface components {
             spread: (string | null);
             /** `true`. */
             staged: boolean;
-            /** Every figure with the basis it was derived from: `Quantity`; `Risk to stop` Σ qtyᵢ·|anchor − stopᵢ| (a spread's Σ qtyᵢ·|stopᵢ − net|·multiplier in dollars, none without a multiplier); `Reward to take`; `R multiple`; `Cost` qty × price × point value (none without a point value; a future's is `Notional`, no margin guessed; a pair's names its dollars); `Breakeven` a single leg's strike ± premium; `Tick` dollars per tick at the anchor's rung, per contract or share; `Notional` an equity's at the price seen. A pair's units print as the draft carries them. */
+            /** Every figure with the basis it was derived from: `Quantity`; `Risk to stop` Σ qtyᵢ·|anchor − stopᵢ| (a spread's Σ qtyᵢ·|stopᵢ − net|·multiplier in dollars, none without a multiplier); `Reward to take`; `R multiple`; `Cost` qty × price × point value (none without a point value; a future's is `Notional`, no margin guessed; a pair's names its dollars); `Breakeven` a single leg's strike ± premium; `Tick` dollars per tick at the anchor's rung, per contract or share; `Notional` an equity's at its limit, else its stop, else the price seen. A pair's units print as the draft carries them. */
             stats: components["schemas"]["Stat"][];
             /** The ladder the price, a spread's net, moves on: what the row's venue states for the contract once its read answers, Taji's table until then; `null` where neither knows one. */
             ticks: (components["schemas"]["Ticks"] | null);
@@ -10529,7 +10542,7 @@ export interface components {
         };
         /** One row of the book: a symbol held, its cost and what it is worth. */
         Position: {
-            /** When `mark` is as of, an ISO 8601 UTC time: a closed bar's end, a forming bar's start, the store's newest bar with no live feed, or the venue read or quote that priced it. `null` with no mark. */
+            /** When `mark` is as of, an ISO 8601 UTC time: a closed bar's end, a forming bar's start, the store's newest bar with no live feed, or the print, venue read or quote that priced it. `null` with no mark. */
             as_of: (string | null);
             /** What the open position cost; `null` on a lot whose basis Taji cannot state (see `day.unpriced`). */
             basis: (string | null);
@@ -10541,7 +10554,7 @@ export interface components {
             item: string;
             /** `delayed` off a feed that states a lag, the venue's position read or the refresh pass's quote; `stale` five minutes past a feed's lag or off the store; else `live`. */
             liveness: (components["schemas"]["MarkState"] | null);
-            /** A held non-option symbol's newest 1m close off the hub whether or not a pane shows it, or a held option's mid off the newest uncrossed tick of its contract's `quotes` stream (the one side quoted, else), while it is not `stale`; else the venue's current price off its last position read; else a held option's mid off the refresh pass's quote; else that stale close. Never a fill's price; `null` where nothing priced it. */
+            /** A held non-option symbol's newest 1m close off the hub whether or not a pane shows it (on the simulator its last print where that is newer), or a held option's mid off the newest uncrossed tick of its contract's `quotes` stream (the one side quoted, else), while it is not `stale`; else the venue's current price off its last position read; else a held option's mid off the refresh pass's quote; else that stale close. Never a fill's price; `null` where nothing priced it. */
             mark: (string | null);
             /** Signed, long positive. */
             net: string;
@@ -10574,8 +10587,8 @@ export interface components {
         PositionAct: {
             /** The signed net the sender was shown (`100` long 100, `-1` short 1): 409 `moved`, `<symbol> on <acct> is now <net>, not <expect> as shown; nothing was sent`, when the position's is not it as the act is sent (after any approval), nothing withdrawn. The agent's act parked for approval with none is parked with the net as it reads then. */
             expect: (string | number | null);
-            /** The sender's Unix millisecond past which the act is not sent: reaching the kernel later, 409 `expired`, `expired at <hh:mm:ss>, arrived <n> s late; nothing was sent`. Judged as it arrives, so an act held for approval is sent when approved, however late. */
-            expires_at: (number | null);
+            /** The sender's Unix millisecond past which the act is not sent: reaching the kernel later, 409 `expired`, `expired at <hh:mm:ss>, arrived <n> s late; nothing was sent`; passing while the act waits on an order already going out, before it has cancelled or sent one, 409 `expired`, `expired at <hh:mm:ss>, waiting on what was out on <symbol>; nothing was sent`. An act held for approval is judged as it arrives alone, so it is sent when approved, however late. */
+            expires_ms: (number | null);
             /** The live-intent rule, per order: `true` acts on a live account, 409 `not_live` on a paper or sim one; absent or `null` is `false`, 409 `live_intent` on a live one. */
             live: (boolean | null);
             /** `true`: the user was shown no confirmation (One-click trading), refused 409 `one_click_off` while the setting is off; absent or `false` a confirmed send. */
@@ -10702,7 +10715,7 @@ export interface components {
              * one feed, or no quote.
              */
             feed: (string | null);
-            /** How the rule the simulator fills by reads the order on the newest closed 1m bar as if placed at its open (the store's, else the bars `get/bars` would answer); `null` for an OCO or where no provider answers bars, a fact beside the venue's and never a refusal. */
+            /** How the rule the simulator fills by reads the order on the newest closed 1m bar as if placed at its open (the store's, else the bars `get/bars` would answer); `null` for an OCO, where no provider answers bars or where a spread's `net` has no `ts`, a fact beside the venue's and never a refusal. */
             fill: (components["schemas"]["FillPreview"] | null);
             /**
              * A spread's legs' figures off their quoted rows; `null` on one contract
@@ -10719,7 +10732,7 @@ export interface components {
             payoff: (components["schemas"]["Payoff"] | null);
             /** The routed row's own estimate. */
             venue: components["schemas"]["VenuePreview"];
-            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, `no provider answers 1m bars for <symbol>: no fill`, `no net quote: <why>`). */
+            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, `no provider answers 1m bars for <symbol>: no fill`, `the simulator fills no spread off <provider>'s quotes: they carry no time`, `no net quote: <why>`). */
             warnings: string[];
         };
         /** Why the last evaluation answered no preview. */
@@ -10745,7 +10758,7 @@ export interface components {
              * one feed, or no quote.
              */
             feed: (string | null);
-            /** How the rule the simulator fills by reads the order on the newest closed 1m bar as if placed at its open (the store's, else the bars `get/bars` would answer); `null` for an OCO or where no provider answers bars, a fact beside the venue's and never a refusal. */
+            /** How the rule the simulator fills by reads the order on the newest closed 1m bar as if placed at its open (the store's, else the bars `get/bars` would answer); `null` for an OCO, where no provider answers bars or where a spread's `net` has no `ts`, a fact beside the venue's and never a refusal. */
             fill: (components["schemas"]["FillPreview"] | null);
             /**
              * A spread's legs' figures off their quoted rows; `null` on one contract
@@ -10771,7 +10784,7 @@ export interface components {
             rule: components["schemas"]["RouteRule"];
             /** The routed row's own estimate. */
             venue: components["schemas"]["VenuePreview"];
-            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, `no provider answers 1m bars for <symbol>: no fill`, `no net quote: <why>`). */
+            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, `no provider answers 1m bars for <symbol>: no fill`, `the simulator fills no spread off <provider>'s quotes: they carry no time`, `no net quote: <why>`). */
             warnings: string[];
             /** The deciding rule's words alone. */
             why: string;
@@ -11701,7 +11714,10 @@ export interface components {
         /** `GET /read/remote`: the arm and the phones paired through it; never a code. */
         RemoteNode: {
             devices: components["schemas"]["RemoteDevice"][];
-            /** Why the arm last failed, its sentence or else its refusal word; `null` once it links. */
+            /**
+             * Why the arm last failed, its sentence or else its refusal word, or why
+             * `remote.json` does not read, which keeps it `off`; `null` once it links.
+             */
             error: (string | null);
             /** UTC seconds the arm's sign-in lapses at, where it does. */
             expires_utc: (number | null);
@@ -11804,8 +11820,8 @@ export interface components {
         };
         /** One row of the report list. */
         ReportEntry: {
-            /** When it was written, RFC 3339 UTC. */
-            at_utc: string;
+            /** When it was written, Unix seconds. */
+            at_utc: number;
             /** What its directory holds. */
             bytes: number;
             /** The report's id, its directory's name. */
@@ -11881,6 +11897,11 @@ export interface components {
         RestingProtective: (("No" | "Unverified") | "Yes" | {
             Scoped: components["schemas"]["ProtectiveScope"];
         });
+        /** Halted trading resumed. */
+        Resuming: {
+            /** The account node's `halt_reason` the user was shown; another in force is 409 `moved`. */
+            reason: string;
+        };
         /** What `data/cache/set` answered: the quote of a dry run, else the handle with its target written. */
         Retained: (components["schemas"]["RetentionQuote"] | components["schemas"]["Handle"]);
         /** How far back a handle is kept. */
@@ -11945,7 +11966,7 @@ export interface components {
             update: (components["schemas"]["Release"] | null);
             /**
              * This kernel's own (`taji::VERSION`), which every answer's head also
-             * carries as `x-taji-version`.
+             * carries as `x-taji-version`, beside the wire's as `x-taji-api`.
              */
             version: string;
         } & { [key: string]: unknown });
@@ -12460,9 +12481,9 @@ export interface components {
         };
         /** One window setting to set. */
         Setting: {
-            /** The setting's name. */
+            /** The setting's name: one the kernel reads, or the window's own, under `taji.`, `voice.` or `plugin.`. */
             key: string;
-            /** Any JSON; `null` removes the key. */
+            /** What the kernel reads under `key`, any JSON under the window's own; `null` removes the key. */
             value: unknown;
         };
         /** What `ui/settings/set` answers: the key set. */
@@ -12904,8 +12925,8 @@ export interface components {
              * from zero; `null` where a leg has none.
              */
             theo: (string | null);
-            /** The oldest of the legs' quote times. */
-            ts: string;
+            /** The oldest of the legs' quote times; `null` where a leg's quote carries none (Yahoo's). */
+            ts: (string | null);
         };
         /** A spread draft's face: one combo price, the legs in place of pairs, no budget or bracket. */
         SpreadTicket: {
@@ -12928,7 +12949,7 @@ export interface components {
             header: string;
             /** The order `draft/place` sends, which the window's live Confirm previews at `trading/orders/<class>/preview`. */
             kind: components["schemas"]["OrderKind"];
-            /** The bracket row, and what the click actually sends; a spread's `+1 <contract> · −1 <contract>`. */
+            /** The bracket row, and what the click actually sends, or where the venue does not take every leg with the entry the words `draft/place` is refused `held_exits` with; a spread's `+1 <contract> · −1 <contract>`. */
             legs: string;
             /** While the clock is outside the regular session, `<open>` the next regular open as `Mon 09:30 ET` (the date beside the weekday when it is more than six days away, `Mon Dec 28 09:30 ET`): for an extended-hours entry carrying pairs, which goes in the regular session, `<venue> can't attach take-profit/stop-loss to extended-hours orders. This bracket goes live at the open, <open>.`; for a stop or a stop limit on an equity or an option sent in the regular session, `<venue> holds this stop until the open, <open>; it can't trigger before then.`; for a limit, a market or a spread sent there, `<venue> takes this order in the regular session only. It queues for the open, <open>.`, or `It queues for the open, <open>.` alone where the draft chose the regular session. Then, while Taji's record of the account and its venue disagree on the drafted instrument (an open break, a crypto fee's excepted), after a space, `Taji shows <expected> <symbol>, <venue> shows <actual>. Your order still goes to <venue>; the position and P&L shown here may be off until they agree.` (an order break's: `Taji's book and <venue> disagree on <symbol>. Your order still goes to <venue>; ...`). Else `null`. A spread's is the session one, then, with exits, after a space, `Taji holds this spread's exits itself, at every venue, and only while Taji runs; <venue> rests the entry only.` */
             notice: (string | null);
@@ -12945,7 +12966,7 @@ export interface components {
             send: string;
             /** `true`. */
             staged: boolean;
-            /** Every figure with the basis it was derived from: `Quantity`; `Risk to stop` Σ qtyᵢ·|anchor − stopᵢ| (a spread's Σ qtyᵢ·|stopᵢ − net|·multiplier in dollars, none without a multiplier); `Reward to take`; `R multiple`; `Cost` qty × price × point value (none without a point value; a future's is `Notional`, no margin guessed; a pair's names its dollars); `Breakeven` a single leg's strike ± premium; `Tick` dollars per tick at the anchor's rung, per contract or share; `Notional` an equity's at the price seen. A pair's units print as the draft carries them. */
+            /** Every figure with the basis it was derived from: `Quantity`; `Risk to stop` Σ qtyᵢ·|anchor − stopᵢ| (a spread's Σ qtyᵢ·|stopᵢ − net|·multiplier in dollars, none without a multiplier); `Reward to take`; `R multiple`; `Cost` qty × price × point value (none without a point value; a future's is `Notional`, no margin guessed; a pair's names its dollars); `Breakeven` a single leg's strike ± premium; `Tick` dollars per tick at the anchor's rung, per contract or share; `Notional` an equity's at its limit, else its stop, else the price seen. A pair's units print as the draft carries them. */
             stats: components["schemas"]["Stat"][];
             /** The ladder the price, a spread's net, moves on: what the row's venue states for the contract once its read answers, Taji's table until then; `null` where neither knows one. */
             ticks: (components["schemas"]["Ticks"] | null);
@@ -14630,6 +14651,8 @@ export interface components {
             tif: (string[] | null);
             /** Whether Taji sends orders in the class; `null` on the `index` row, which routes no order, as is every cell that reads the declaration. */
             trade: (boolean | null);
+            /** Whether Taji sends orders in the class and nobody has placed one live yet. */
+            unplaced: boolean;
             /** The venue's word. */
             venue: string;
         };

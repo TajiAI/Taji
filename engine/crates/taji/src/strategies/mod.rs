@@ -33,6 +33,8 @@
 pub mod arm;
 pub mod armed;
 mod callers;
+#[cfg(test)]
+pub(crate) mod contract;
 pub mod halt;
 pub mod lane;
 pub mod lines;

@@ -318,7 +318,8 @@ pub struct RemoteNode {
     pub state: RemoteState,
     /// The arm's name (`Tailscale`).
     pub via: &'static str,
-    /// Why the arm last failed, its sentence or else its refusal word; `null` once it links.
+    /// Why the arm last failed, its sentence or else its refusal word, or why
+    /// `remote.json` does not read, which keeps it `off`; `null` once it links.
     pub error: Option<String>,
     /// The public host the phone opens, once linked.
     pub host: Option<String>,
@@ -451,8 +452,9 @@ pub struct Control {
     arm: Arc<dyn Arm>,
     /// `<state dir>/remote.json`.
     file: PathBuf,
-    /// The install's one user handle, kept in `file`.
-    user: Uuid,
+    /// The install's one user handle, kept in `file`, or why that did not
+    /// read: then nothing links, and nothing is written over it.
+    user: Result<Uuid, String>,
     runtime: tokio::runtime::Handle,
     changes: Stamper,
     held: Mutex<Standing>,
@@ -480,19 +482,43 @@ struct Standing {
     awake: Awake,
 }
 
+/// The row with nothing linked: `off` with why `remote.json` did not read,
+/// where it did not.
+fn at_rest(user: &Result<Uuid, String>) -> (RemoteState, Option<String>) {
+    match user {
+        Ok(_) => (RemoteState::Unset, None),
+        Err(why) => (RemoteState::Off, Some(why.clone())),
+    }
+}
+
 impl Control {
-    /// What `<state>/remote.json` kept; an unreadable one is an error naming it.
+    /// What `<state>/remote.json` kept; an unreadable one leaves the row `off`,
+    /// its `error` naming the file, until a boot reads it.
     pub fn new(
         arm: Arc<dyn Arm>,
         state: &Path,
         runtime: tokio::runtime::Handle,
         changes: Stamper,
-    ) -> io::Result<Arc<Self>> {
+    ) -> Arc<Self> {
         let file = state.join("remote.json");
-        let kept = load(&file)?;
+        let (user, kept, serving) = match load(&file) {
+            Ok(kept) => {
+                let host = kept.host.map(|host| (host, kept.devices.into_owned()));
+                (Ok(kept.user), host, kept.serving)
+            }
+            Err(e) => {
+                let why =
+                    format!("{e}: correct it, or move it away to pair again, then restart Taji");
+                log::warn!("remote control is off: {why}");
+                (Err(why), None, false)
+            }
+        };
+        let (state, error) = at_rest(&user);
         let held = Standing {
-            kept: kept.host.map(|host| (host, kept.devices.into_owned())),
-            serving: kept.serving,
+            kept,
+            serving,
+            state,
+            error,
             awake: if cfg!(test) {
                 Awake::none(AWAKE, "-s")
             } else {
@@ -500,14 +526,14 @@ impl Control {
             },
             ..Standing::default()
         };
-        Ok(Arc::new(Self {
+        Arc::new(Self {
             arm,
             file,
-            user: kept.user,
+            user,
             runtime,
             changes,
             held: Mutex::new(held),
-        }))
+        })
     }
 
     /// At boot, once `wire` exists: if `file` said serving, the arm links in
@@ -629,6 +655,9 @@ impl Control {
     /// reaches its host the phone's door opens there, the arm keeps serving,
     /// and a code is minted. Blocks the connection until then.
     pub(super) fn link(self: &Arc<Self>, wire: &Arc<Wire>) -> Reply {
+        if let Err(why) = &self.user {
+            return Reply::refusal(Code::Io, why);
+        }
         let (rx, mine, listener, to) = loop {
             let stale = {
                 let mut held = self.held();
@@ -760,7 +789,8 @@ impl Control {
         let remote = match &held.remote {
             Some(remote) if same => remote.clone(),
             _ => {
-                let remote = Remote::new(host, &this_computer(), self.user).map_err(|_| {
+                let user = self.user.clone().map_err(|why| (Code::Io, why))?;
+                let remote = Remote::new(host, &this_computer(), user).map_err(|_| {
                     let why = format!(
                         "{} reached {host}, which no passkey can name",
                         self.arm.name()
@@ -855,8 +885,7 @@ impl Control {
                     let remote = remote.lock().expect("never poisoned");
                     (remote.rp_id.clone(), remote.devices.clone())
                 });
-                held.state = RemoteState::Unset;
-                held.error = None;
+                (held.state, held.error) = at_rest(&self.user);
                 None
             }
             Err(failed) => {
@@ -2588,8 +2617,7 @@ pub(crate) mod tests {
             dir.path(),
             rt.handle().clone(),
             Stamper::booted(),
-        )
-        .unwrap();
+        );
         let remote = Arc::new(Mutex::new(inner));
         control.held().remote = Some(remote.clone());
 
@@ -2677,8 +2705,7 @@ pub(crate) mod tests {
             dir.path(),
             rt.handle().clone(),
             Stamper::booted(),
-        )
-        .unwrap();
+        );
         let to = SocketAddr::from(([127, 0, 0, 1], 0));
         let report = control.report(None);
         {

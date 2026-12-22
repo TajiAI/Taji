@@ -258,3 +258,15 @@ test("the header's price carries the D while its quote is delayed, named by who 
   await act(async () => live().frame({ type: "status", id, symbol: "future:ESZ26", provider: "yahoo", liveness: "disconnected", error: "the feed closed" }));
   expect(host.querySelector(".cf-px")?.textContent).toMatch(/^6699\.75as of /);
 });
+
+test("the header's price is the one its change is of: past the close the session's, not the overnight last", async () => {
+  const { dayQuotesArrow, live, sent } = await import("@taji/plugin/test");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(["read", "desk/d/chart/1/view"], { symbol: "equity:QQQ" });
+  await act(async () => root.render(<QueryClientProvider client={client}><Header deskId="d" desks={DESKS} layouts={[]} chart="desk/d/chart/1" props={{} as never} /></QueryClientProvider>));
+  const stream = () => sent.findLast((one) => one.type === "stream" && one.product === "quotes" && JSON.stringify(one).includes("QQQ"));
+  await until(() => stream() !== undefined);
+  const night = { symbol: "QQQ", last: "672.27", prev_close: "677.90", change: "0.07", change_pct: "0.0103", session_close: "677.97", session: "overnight", session_change: "-5.70", session_change_pct: "-0.8407", next: null };
+  await act(async () => live().frame({ type: "rows", id: stream()!.id, history: false }, dayQuotesArrow([night])));
+  expect(host.querySelector(".cf-px")?.textContent).toBe("677.970.01%");
+});

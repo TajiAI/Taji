@@ -531,11 +531,7 @@ impl<'a> Held<'a> {
             (start, (start + tf.seconds()).min(close))
         } else {
             let start = taji_types::bar_start(t, tf);
-            // A month's bar ends within 31 days, a year's within 366.
-            let next = (1..=400)
-                .map(|days| taji_types::bar_start(start + days * DAY, tf))
-                .find(|&next| next != start)?;
-            (start, next)
+            (start, super::next_start(start, tf))
         };
         (start != t).then_some((start, end))
     }
@@ -860,7 +856,8 @@ fn forming_of(g: &Get, symbol: &Subject, part: &Part, to: i64) -> Option<Part> {
     let first = taji_brokerage::read::ohlcv(batch).iter().position(|bar| {
         super::shown_forming(&key, class, timeframe, g.session_for(class), bar.time, to)
     })?;
-    let batch = batch.slice(first, batch.num_rows() - first);
+    // The hours it lacks are its stored run's to state.
+    let batch = super::read::with_gaps(batch.slice(first, batch.num_rows() - first), Vec::new());
     Some(Part {
         count: batch.num_rows(),
         rows: Rows::Batch(batch),
@@ -904,7 +901,23 @@ fn coalesced(
 /// One member's answer to a gap: a [`fetch`]'s.
 type Asked = (Member, Result<Option<Part>, ReadError>);
 
-/// `gap` fetched off `first`, and past [`gate::first_page`] off `next` too,
+/// Whether `[from, to)` of `g` lies inside one bar begun before it, so the
+/// read holds no bar whole and lacks nothing.
+pub(super) fn inside_a_bar(
+    store: &Store,
+    grants: &super::grants::Grants,
+    g: &Get,
+    policy: &Policy,
+    symbol: &Subject,
+    to: i64,
+) -> bool {
+    Held::of(store, grants, g, policy, symbol, &[])
+        .straddled(from(g))
+        .is_some_and(|(_, end)| to <= end)
+}
+
+/// `gap`, from the start of the bar it opens inside where the read holds that
+/// bar whole, fetched off `first`, and past [`gate::first_page`] off `next` too,
 /// `first` then hushed ([`silent`]): the first answer with rows wins and the
 /// other is dropped; its call is cancelled and it is not `refused`, what it
 /// stored stays, and a dropped `first` is [`Store::hedge`]d over its span for
@@ -923,8 +936,12 @@ async fn race<P: HistoryPlane + ?Sized>(
     first: Member,
     next: Option<Member>,
 ) -> Vec<Asked> {
+    let grants = &plane.grants();
+    let held = Held::of(store, grants, g, policy, symbol, &[]);
+    let start = held.straddled(gap.0).map_or(gap.0, |(start, _)| start);
+    let start = if start < from(g) { gap.0 } else { start };
     let asked = |m: Member| {
-        let span = (gap.0.max(m.floor), gap.1);
+        let span = (start.max(m.floor), gap.1);
         fetch(plane, store, g, policy, symbol, m, span, refresh)
     };
     let (Some(next), Some(page)) = (next, gate::first_page()) else {
@@ -1104,6 +1121,22 @@ struct Run {
     part: Part,
 }
 
+impl Run {
+    /// Its bars from `end` on dropped.
+    fn end_at(&mut self, end: i64) {
+        let Rows::Batch(batch) = &self.part.rows else {
+            return;
+        };
+        if self.span.1 <= end {
+            return;
+        }
+        let bars = taji_brokerage::read::ohlcv(batch);
+        self.part.count = bars.partition_point(|bar| bar.time < end);
+        self.part.rows = Rows::Batch(batch.slice(0, self.part.count));
+        self.span.1 = end;
+    }
+}
+
 /// `symbol`'s composed read `g` off the store as at `now`: each run of its
 /// plan read in turn, `g`'s `limit` across them all, then each of its plan's
 /// joins at an instant in `policy.joins` checked ([`check`]), else in the
@@ -1142,9 +1175,17 @@ pub(super) async fn answer<P: HistoryPlane + ?Sized>(
             (&filled.forming, plan.lacking.last(), clamped)
             && end == g.to
         {
+            // A forming bar is the fetch's whole, never the stored part of it.
+            let forming = part.rows.batch().map(taji_brokerage::read::ohlcv);
+            let first = forming.and_then(|bars| Some(bars.first()?.time));
+            let start = first.map_or(from_utc, |first| first.min(from_utc));
+            runs.retain_mut(|run| {
+                run.end_at(start);
+                run.part.count > 0
+            });
             runs.push(Run {
                 provider: *provider,
-                span: (from_utc, g.to),
+                span: (start, g.to),
                 part: part.clone(),
             });
         }
@@ -1669,7 +1710,11 @@ fn composed(
         );
     }
     schema = std::sync::Arc::new(schema.as_ref().clone().with_metadata(metadata));
+    let gaps = (batches.iter())
+        .flat_map(|batch| super::read::stated_gaps(batch))
+        .collect();
     let batch = arrow::compute::concat_batches(&schema, batches).expect("one product's schema");
+    let batch = super::read::with_gaps(batch, gaps);
     let last = runs.last().map(|run| &run.part);
     Part {
         tried: Vec::new(),
@@ -3228,6 +3273,33 @@ mod tests {
         assert_eq!(part.segments[1].from_utc, day(1));
     }
 
+    /// Each run's hours with no bar are the composed part's `gaps`, in order.
+    #[tokio::test]
+    async fn a_composed_hour_read_states_every_runs_gaps() {
+        let (ts, alpaca) = (Tape::of(&[], 100), Tape::of(&[], 100));
+        let (hub, _tmp) = rig(&ts, &alpaca);
+        let hour = |n: i64, h: i64| (day(n) + h * 3_600, day(n) + (h + 1) * 3_600);
+        let (early, late) = (hour(0, 3), hour(1, 2));
+        let less = |days, (from, to): (i64, i64)| -> Vec<i64> {
+            (minutes(days).into_iter())
+                .filter(|t| !(from..to).contains(t))
+                .collect()
+        };
+        let (first, both) = (less(0..1, early), less(0..2, late));
+        let tier = Interval::Hour;
+        stored_tier(&hub, taji_tradestation::provider(), tier, &first, day(1));
+        stored_tier(&hub, taji_alpaca::provider(), tier, &both, day(2));
+        let g = Get {
+            timeframe: Some(Timeframe::OneHour),
+            ..ask(day(0), day(1) + SESSION, None)
+        };
+        let part = read(&hub, &g).await.expect("two days");
+        assert_eq!(part.segments.len(), 2, "{:?}", part.segments);
+        let stated = super::super::stated_gaps(part.rows.batch().expect("a batch"));
+        let gap = |(from, to): (i64, i64)| serde_json::json!({"from_utc": from, "to_utc": to});
+        assert_eq!(stated, [gap(early), gap(late)]);
+    }
+
     /// TradeStation, ranked first, rate limited and Alpaca refused, holding
     /// day 2 alone: the read answers Alpaca's day, the rest `missing` as
     /// TradeStation's rate limit.
@@ -3553,6 +3625,59 @@ mod tests {
         let stored = read(held).await;
         assert!(stored.missing.is_empty(), "{:?}", stored.missing);
         assert_eq!(stored.parts.first().map(times), Some(days), "final, stored");
+    }
+
+    /// A composed weekly read on a Friday mid-session answers the running week
+    /// once, all five days of it, first off the vendors and then with its
+    /// closed days stored, by either member; one starting inside a week leaves
+    /// that week out, and one inside the running week answers no bar and lacks
+    /// nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_composed_weekly_read_answers_whole_weeks() {
+        let midnight = |n: i64| day(n) - day(n).rem_euclid(DAY);
+        let days: Vec<i64> = (-7..5)
+            .filter(|n| !(-2..0).contains(n))
+            .map(midnight)
+            .collect();
+        for refusing in [false, true] {
+            let (ts, alpaca) = (Tape::of(&days, 100), Tape::of(&days, 100));
+            let (hub, _tmp) = rig(&ts, &alpaca);
+            hub.clock_at(day(4) + 6 * 3_600);
+            let now = hub.wall();
+            let weeks = |from: i64| {
+                let g = Get {
+                    timeframe: Some(Timeframe::Weekly),
+                    ..ask(from, now, None)
+                };
+                let hub = hub.clone();
+                async move {
+                    let answer = (hub.get(&g, &Policy::default(), now).await)
+                        .expect("answered")
+                        .expect("no miss");
+                    hub.store.settled().expect("landed");
+                    assert!(answer.missing.is_empty(), "{:?}", answer.missing);
+                    let [part] = answer.parts.as_slice() else {
+                        panic!("{answer:?}");
+                    };
+                    (part.rows.batch().map(taji_brokerage::read::ohlcv))
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|bar| (bar.time, bar.volume))
+                        .collect::<Vec<_>>()
+                }
+            };
+            let whole = |n| (midnight(n), Decimal::from(5_000));
+            for n in 0..3 {
+                if n == 1 {
+                    // The running day's own member changes: its week is still one bar.
+                    ts.limited.store(refusing, Ordering::Relaxed);
+                }
+                let what = format!("read {n}, TradeStation limited {refusing}");
+                assert_eq!(weeks(midnight(-7)).await, [whole(-7), whole(0)], "{what}");
+                assert_eq!(weeks(midnight(-5)).await, [whole(0)], "{what}");
+                assert_eq!(weeks(midnight(2)).await, [], "{what}");
+            }
+        }
     }
 
     /// A composed daily read whose whole span is the forming day answers it,

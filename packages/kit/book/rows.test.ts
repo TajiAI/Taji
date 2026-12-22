@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { avgPrice, cents, etClock, hue, etDay, etTime, fixed, money, percent, orderRow, positionName, price, qty, signed, signedMoney, size, sum, dollars } from "./rows";
+import { avgPrice, cents, exitConfirm, withdrawnLines, etClock, hue, etDay, etTime, fixed, money, percent, orderRow, positionName, price, qty, signed, signedMoney, size, sum, dollars } from "./rows";
+import { order } from "./trades";
 
 test("money is the venue's decimal, or a dash", () => {
   expect(money("100000.35")).toBe("$100,000.35");
@@ -86,6 +87,7 @@ test("an equity limit of ours", () => {
     side: "SELL",
     qty: "500",
     type: "LIMIT",
+    trail: null,
     price: "214.20",
     tif: "DAY",
     state: "working",
@@ -250,4 +252,25 @@ test("size: short sizes", () => {
 
 test("size: a size rounding to a thousand thousands rolls to 1M", () => {
   expect([size(999_499), size(999_500), size(999_999), size(999.5)]).toEqual(["999K", "1M", "1M", "999.5"]);
+});
+
+test("a close or a reverse names every order it cancels, none said with none", () => {
+  const limit = { side: "Buy", type: "Limit", qty: "100", limit: "180", stop: null } as const;
+  const stop = { side: "Sell", type: "Stop limit", qty: "5", limit: "174", stop: "175" } as const;
+  expect(withdrawnLines([])).toEqual([]);
+  expect(withdrawnLines([], [limit])).toEqual(["Cancels 1 order:", "Buy Limit 100 @ 180.00"]);
+  expect(withdrawnLines([], [limit, stop])).toEqual(["Cancels 2 orders:", "Buy Limit 100 @ 180.00", "Sell Stop limit 5 @ 174.00 (stop 175.00)"]);
+  expect(withdrawnLines([], [{ side: "Sell", type: "Trailing stop (2%)", qty: "3", limit: null, stop: null }])[1]).toBe("Sell Trailing stop (2%) 3");
+});
+
+test("a close's and a reverse's dialogs list an order Taji holds for a rule beside the venue's, one that ended not", () => {
+  const kind = (side: string, price: string) => ({ Order: { instrument: { Equity: { symbol: "SPY" } }, side, qty: "3", entry: { Limit: price }, tif: "Day" } });
+  const rows = [
+    { intent_id: "a", intent: { kind: kind("Sell", "510") }, state: "Acked", line_state: "WORKING", resting_qty: "1" },
+    { intent_id: "b", account: "taji_sim", symbol: "SPY", kind: kind("Sell", "400"), state: "held", held_by: "taji" },
+    { intent_id: "c", account: "taji_sim", symbol: "SPY", kind: kind("Buy", "390"), state: "cancelled", held_by: "taji" },
+    { order_id: "v", venue_held: true, symbol: "SPY", side: "sell", qty: "5", exec: "LMT", limit: "520", stop: null, state: "new", cancelable: true },
+  ].map(order);
+  for (const which of ["close", "reverse"] as const)
+    expect(exitConfirm(which, "SPY", "4", "500", rows).lines.slice(1)).toEqual(["Cancels 2 orders:", "Sell Limit 1 @ 510.00", "Sell Limit 3 @ 400.00, held by Taji"]);
 });

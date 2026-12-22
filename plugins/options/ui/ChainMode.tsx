@@ -16,6 +16,7 @@ import { INDICATIVE } from "@taji/kit/options/surface";
 import Act from "@taji/kit/ui/Act";
 import DelayedChip from "@taji/kit/ui/DelayedChip";
 import { ChainTable, itmOf, keyOf, useChainView } from "./chain";
+import { draftRefusal } from "./door";
 import { byStrike, clicked, clickVerb, draftLegs, legLine, legsPost, structureName } from "./draft";
 import LegTicket from "./LegTicket";
 import { occOf, signedNet } from "./legs";
@@ -111,7 +112,7 @@ export default function ChainMode({ underlying: item, onUnderlying }: { underlyi
     setSaid(null);
     const answer = await verb(`trading/${rule.id}/${posted[0]}`, posted[1]);
     setBusy(false);
-    if (answer.status !== 200) setSaid(refusalLine(answer.status, answer.body));
+    if (answer.status !== 200) setSaid(draftRefusal(answer.status, answer.body));
   };
 
   // The latest pick, read when a quote is pressed: a memoised row is handed the same function every render.

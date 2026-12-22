@@ -1,5 +1,5 @@
 # taji-edgar's edgartools calls for a 13F-HR's positions and SEC's Form 13F data sets, answered as plain dicts of str,
-# int, bool and None, a report naming its accession. Line cites are edgartools 6.5.0, the lock's pin. Its environment is its
+# int, bool and None, a report naming its accession. Line cites are edgartools 6.7.0, the lock's pin. Its environment is its
 # worker's (filings.py says which); this module never calls set_identity.
 import csv
 import math

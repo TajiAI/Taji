@@ -49,6 +49,7 @@
 //! fills to the declared legs (by id, or through the resolver) detects it; the
 //! atomic branch does not. Accepted: this is a broker-catastrophic-bug class.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -313,6 +314,32 @@ pub fn run(
     )
 }
 
+/// `listed` with each fan-out of ours folded into the one order its journaled
+/// ack names, where the venue lists every member as an order of its own: one
+/// that echoes no ref cannot say which composite a row belongs to.
+#[must_use]
+pub fn regrouped<'a>(listed: &'a [OrderSnapshot], events: &[Event]) -> Cow<'a, [OrderSnapshot]> {
+    use taji_brokerage::execution::fan_out;
+    let mut listed = Cow::Borrowed(listed);
+    for e in events {
+        let EventKind::OrderAcked { order_id, .. } = &e.kind else {
+            continue;
+        };
+        let Some(ids) = fan_out::members(order_id) else {
+            continue;
+        };
+        let found: Option<Vec<OrderSnapshot>> = (ids.iter())
+            .map(|id| listed.iter().find(|o| o.order_id == *id).cloned())
+            .collect();
+        if let Some(members) = found {
+            let rows = listed.to_mut();
+            rows.retain(|o| !ids.contains(&o.order_id.as_str()));
+            rows.push(fan_out::fan_in(order_id.clone(), None, members));
+        }
+    }
+    listed
+}
+
 /// [`run`] with `replacements` (a listed order's id -> the id of the order it
 /// replaced, [`ReconcileOps::replaced_order_of`]) as DATA, the `expected_refs`
 /// pattern: a replacement of an order of ours that no `OrderReplaced` names --
@@ -369,6 +396,7 @@ pub fn run_with_replacements(
     fill_source: FillSource,
     now: jiff::Timestamp,
 ) -> ReconcileResult {
+    let broker_orders = &*regrouped(broker_orders, local_events);
     let mut synthetic_events: Vec<NewEvent> = Vec::new();
     let mut patches_applied = 0u32;
 
@@ -7548,6 +7576,28 @@ mod tests {
                 res.synthetic_events
             );
         }
+    }
+
+    /// A venue that echoes no ref lists a fan-out of ours as its members, each
+    /// an order of its own: the parent its acked id names is still listed.
+    #[test]
+    fn a_fan_out_listed_as_its_members_never_ages_out() {
+        let iid = taji_brokerage::ids::mint("intent");
+        let local = acked_native(iid, "fan:A,B", Some("fan:A,B"));
+        let member = |id: &str, state: &str| snapshot(id, None, state, vec![]);
+        let ended = |listed: &[OrderSnapshot]| -> Vec<TerminalState> {
+            (pass(&local, listed).synthetic_events.iter())
+                .filter_map(|e| match &e.kind {
+                    EventKind::OrderTerminated { state, .. } => Some(*state),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(ended(&[member("B", "new"), member("A", "filled")]), []);
+        assert_eq!(
+            ended(&[member("A", "canceled"), member("B", "canceled")]),
+            [TerminalState::Canceled]
+        );
     }
 
     #[test]

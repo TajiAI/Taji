@@ -26,7 +26,7 @@ act = "Link"
 brief = { why = "The economic calendar: each release's time and what it said.", reads = "Taji reads economic series only.", never = "FRED is data, not a brokerage: this key places no orders and reads no account.", need = "A free FRED API key from the St. Louis Fed." }
 steps = [
   { id = "account", yours = true, title = "Make a FRED account", say = "Open the Create New Account tab, complete the form, and press Create Account.", open = "https://fredaccount.stlouisfed.org/login/secure/" },
-  { id = "context", title = "Answer FRED's question", say = "In the user's browser, the New Account Created modal asks In what context do you use FRED?\nAsk the user in chat, pick their answer and press Okay." },
+  { id = "context", yours = true, title = "Answer FRED's question", say = "Once your account is made, FRED asks In what context do you use FRED?\nPick your answer and press Okay." },
   { id = "keys", title = "Copy your API key", say = "In your FRED account menu, open API Keys.\nRequest an API key and copy it.", open = "https://fredaccount.stlouisfed.org/apikeys" },
 ]
 fields = [

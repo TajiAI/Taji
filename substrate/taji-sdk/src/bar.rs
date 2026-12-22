@@ -1,7 +1,9 @@
 use crate::feeds::Reads;
 
-/// One bar. Prices and volume are `f64`.
+/// One bar. Prices and volume are `f64`. A release may add a field, so a
+/// script reads one and builds none.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct Bar {
     /// UTC seconds of the bar's open (not milliseconds).
     pub time: i64,
@@ -13,7 +15,7 @@ pub struct Bar {
     /// The trading day (session date) the bar belongs to, as `yyyymmdd`,
     /// e.g. `20240304.0`; na when unknown.
     pub date: f64,
-    /// `0` premarket, `1` regular hours, `2` postmarket; `0` also when unknown.
+    /// `0` premarket, `1` regular hours, `2` postmarket; `-1` when unknown.
     pub phase: i32,
 }
 

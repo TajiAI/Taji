@@ -2074,7 +2074,7 @@
                   ]
                 },
                 "effect": {
-                  "description": "`None` = the venue infers it; `Open` on a `Sell` is a short, `Close`\non a `Buy` a cover.",
+                  "description": "Left out on an option, `Close` where the account holds the contract\non the other side, else `Open`, refused while what it holds is\nunknown; on any other instrument, the venue's plain buy or sell.\n`Open` on a `Sell` is a short, `Close` on a `Buy` a cover.",
                   "enum": [
                     "Open",
                     "Close",
@@ -7214,7 +7214,7 @@
                   ]
                 },
                 "effect": {
-                  "description": "`None` = the venue infers it; `Open` on a `Sell` is a short, `Close`\non a `Buy` a cover.",
+                  "description": "Left out on an option, `Close` where the account holds the contract\non the other side, else `Open`, refused while what it holds is\nunknown; on any other instrument, the venue's plain buy or sell.\n`Open` on a `Sell` is a short, `Close` on a `Buy` a cover.",
                   "enum": [
                     "Open",
                     "Close",
@@ -12354,7 +12354,7 @@
                   ]
                 },
                 "effect": {
-                  "description": "`None` = the venue infers it; `Open` on a `Sell` is a short, `Close`\non a `Buy` a cover.",
+                  "description": "Left out on an option, `Close` where the account holds the contract\non the other side, else `Open`, refused while what it holds is\nunknown; on any other instrument, the venue's plain buy or sell.\n`Open` on a `Sell` is a short, `Close` on a `Buy` a cover.",
                   "enum": [
                     "Open",
                     "Close",
@@ -17494,7 +17494,7 @@
                   ]
                 },
                 "effect": {
-                  "description": "`None` = the venue infers it; `Open` on a `Sell` is a short, `Close`\non a `Buy` a cover.",
+                  "description": "Left out on an option, `Close` where the account holds the contract\non the other side, else `Open`, refused while what it holds is\nunknown; on any other instrument, the venue's plain buy or sell.\n`Open` on a `Sell` is a short, `Close` on a `Buy` a cover.",
                   "enum": [
                     "Open",
                     "Close",
@@ -22634,7 +22634,7 @@
                   ]
                 },
                 "effect": {
-                  "description": "`None` = the venue infers it; `Open` on a `Sell` is a short, `Close`\non a `Buy` a cover.",
+                  "description": "Left out on an option, `Close` where the account holds the contract\non the other side, else `Open`, refused while what it holds is\nunknown; on any other instrument, the venue's plain buy or sell.\n`Open` on a `Sell` is a short, `Close` on a `Buy` a cover.",
                   "enum": [
                     "Open",
                     "Close",

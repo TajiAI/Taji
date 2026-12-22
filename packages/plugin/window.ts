@@ -1,12 +1,13 @@
 // The names only the window's own realm may import: each reads or writes the host's DOM, holds module state other
 // window surfaces observe, draws a window-wide surface, or ends in a write a framed pane is always refused.
 export { bookRows, chooseBook, rowsState, routeBook, stageBook, stageState, useBookAccount, useBookPick, useRouted } from "./state/account";
+export { useHalted, type Halt } from "./state/halt";
 export { LIMITS } from "./state/limits";
 export { market } from "./state/market";
 export { liveClient, queryClient } from "./state/store";
 export { hold } from "./state/settings";
 export { displayTzPost, setDisplayTz } from "./state/zone";
-export { approvalPost, asOneClick, cancelOrder, closePosition, oneClickOff, PLACE_BUDGET_MS, reversePosition, send, stageOrder, type Draft, type Place, type Post } from "./trade/acts";
+export { approvalPost, asOneClick, cancelOrder, closePosition, oneClickOff, PLACE_BUDGET_MS, resumeTrading, reversePosition, send, stageOrder, type Draft, type Place, type Post } from "./trade/acts";
 export { legTicketDrawn, markDomDraft } from "./trade/float";
 export { trade } from "./trade/oneclick";
 export { markSending, stopSending, useSending } from "./trade/sending";

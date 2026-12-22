@@ -101,7 +101,7 @@ export async function open(gate: string | null, entering: Promise<boolean>): Pro
     forceWebGL(query.get("gl") === "1");
     draw();
   } else if (opened.page === "window") {
-    root.render(<p className="empty">Open Taji from your agent: ui_open</p>);
+    root.render(<p className="empty">This page is no longer connected to Taji. To open Taji again, ask your agent to open it, or run taji ui in a terminal.</p>);
   } else {
     root.render(contained(<Realm>{opened.page === "pair" ? <Pair code={opened.code} entered={entered} /> : <Unlock entered={entered} />}</Realm>));
   }

@@ -37,15 +37,15 @@ pub struct SettingValues(pub Map<String, Value>);
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Setting {
-    /// The setting's name.
+    /// The setting's name: one the kernel reads, or the window's own, under `taji.`, `voice.` or `plugin.`.
     #[schemars(pattern(r"^[a-z0-9._-]{1,128}$"))]
     pub key: String,
-    /// Any JSON; `null` removes the key.
+    /// What the kernel reads under `key`, any JSON under the window's own; `null` removes the key.
     pub value: Value,
 }
 
 const FILE: &str = "settings.json";
-/// Where an unparsable [`FILE`] is kept; a later one replaces it.
+/// Where a [`FILE`] that does not read is kept; a later one replaces it.
 const BAD: &str = "settings.json.bad";
 const MAX_VALUE: usize = 256 * 1024;
 const MAX_MAP: usize = 4 * 1024 * 1024;
@@ -177,8 +177,8 @@ impl Settings {
 
     /// [`Self::keep`] unpushed, for a writer that pushes once for several keys.
     pub fn put(&self, key: &str, value: Value) -> bool {
-        match self.set(json!({ "key": key, "value": value }).to_string().as_bytes()) {
-            Ok(_) => true,
+        match self.write(key, value) {
+            Ok(()) => true,
             Err(reply) => {
                 log::warn!("settings: {key} was not kept ({})", reply.status);
                 false
@@ -237,34 +237,28 @@ impl Settings {
         }
     }
 
-    /// An unreadable or unparsable file is one log line and an empty map; an
-    /// unparsable one is first moved to [`BAD`], so the next write cannot
-    /// overwrite it.
+    /// An unreadable or unparsable file is one log line and an empty map, the
+    /// file first moved to [`BAD`], so the next write cannot overwrite it.
     #[must_use]
     pub fn load(state: &Path) -> Self {
         let path = state.join(FILE);
-        let map = match behind::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-                let bad = state.join(BAD);
-                let kept = match std::fs::rename(&path, &bad) {
-                    Ok(()) => format!("kept as {}", bad.display()),
-                    Err(why) => format!("not kept aside: {why}"),
-                };
-                log::warn!(
-                    "settings: {} is not a JSON object ({e}), {kept}; starting empty",
-                    path.display()
-                );
-                Map::new()
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
-            Err(e) => {
-                log::warn!(
-                    "settings: {} unreadable ({e}); starting empty",
-                    path.display()
-                );
-                Map::new()
-            }
+        let read = match behind::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
+            Err(e) => Err(e.to_string()),
         };
+        let map = read.unwrap_or_else(|e| {
+            let bad = state.join(BAD);
+            let kept = match std::fs::rename(&path, &bad) {
+                Ok(()) => format!("kept as {}", bad.display()),
+                Err(why) => format!("not kept aside: {why}"),
+            };
+            log::warn!(
+                "settings: {} does not read as a JSON object ({e}), {kept}; starting empty",
+                path.display()
+            );
+            Map::new()
+        });
         Self {
             path,
             map: Mutex::new(map),
@@ -280,11 +274,31 @@ impl Settings {
         )
     }
 
-    /// `null` removes the key. Refused, changing nothing, while the disk refuses
-    /// the file. The key set.
+    /// `ui/settings/set`'s `body` written. The key set.
     fn set(&self, body: &[u8]) -> Result<String, Reply> {
-        let Setting { key, mut value } = answers::ask(body)?;
-        if !well_formed(&key) {
+        let Setting { key, value } = answers::ask(body)?;
+        let takes = takes(&key, &value);
+        let held = || {
+            let map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
+            map.contains_key(&key)
+        };
+        match takes {
+            Some((what, false)) if !value.is_null() => {
+                return Err(bad_ask(format_args!("{key} takes {what}")));
+            }
+            None if !(value.is_null() && held()) => {
+                return Err(bad_ask(format_args!("no setting is named {key}")));
+            }
+            _ => {}
+        }
+        self.write(&key, value)?;
+        Ok(key)
+    }
+
+    /// `null` removes the key. Refused, changing nothing, while the disk refuses
+    /// the file.
+    fn write(&self, key: &str, mut value: Value) -> Result<(), Reply> {
+        if !well_formed(key) {
             return Err(bad_ask("key is 1 to 128 of [a-z0-9._-]"));
         }
         if key == "recorder_tape" {
@@ -305,9 +319,9 @@ impl Settings {
         let mut map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
         let mut next = map.clone();
         if value.is_null() {
-            next.remove(&key);
+            next.remove(key);
         } else {
-            next.insert(key.clone(), value);
+            next.insert(key.to_string(), value);
         }
         if let Some(id) = plugin {
             let prefix = format!("plugin.{id}.");
@@ -336,8 +350,68 @@ impl Settings {
             return Err(Reply::refusal(Code::Io, format!("settings.json: {why}")));
         }
         *map = next;
-        Ok(key)
+        Ok(())
     }
+}
+
+/// What `key` takes and whether `value` is that: a key the kernel reads its
+/// type, one under the window's own prefixes anything; `None` for a name
+/// neither has.
+fn takes(key: &str, value: &Value) -> Option<(&'static str, bool)> {
+    let strings = |value: &Value| {
+        (value.as_array()).is_some_and(|entries| entries.iter().all(Value::is_string))
+    };
+    let object = |members: &[&str], is: &dyn Fn(&Value) -> bool| {
+        (value.as_object()).is_some_and(|map| members.iter().all(|m| map.get(*m).is_none_or(is)))
+    };
+    Some(match key {
+        "recorder_off" => ("true or false", value.is_boolean()),
+        "recorder_tape" => ("an array of items' names", strings(value)),
+        "recorder_tape_days" => (
+            "a whole number above 0",
+            (value.as_u64()).is_some_and(|days| days > 0 && u32::try_from(days).is_ok()),
+        ),
+        "recorder_tape_gb" => (
+            "a number above 0",
+            value.as_f64().is_some_and(|gb| gb > 0.0),
+        ),
+        crate::update::URL_SETTING
+        | crate::report::SETTING
+        | crate::install::SETTING
+        | crate::restore_plan::KV_DISPLAY_TZ
+        | crate::restore_plan::KV_ACTIVE_DESK
+        | crate::restore_plan::KV_DESK_ORDER => ("a string", value.is_string()),
+        "chart.session.equity" | "chart.session.future" => (
+            "\"regular\", \"extended\" or \"24h\"",
+            (value.as_str()).is_some_and(|word| EquitySession::of_wire(word).is_some()),
+        ),
+        "taji.trading" => (
+            "an object whose one_click is true or false",
+            object(&["one_click"], &Value::is_boolean),
+        ),
+        "taji.agent.wakes" => (
+            "an object whose plugins and strategies are arrays of strings",
+            object(&["plugins", "strategies"], &strings),
+        ),
+        _ if ["taji.", "voice.", "plugin."]
+            .iter()
+            .any(|own| key.starts_with(own)) =>
+        {
+            ("anything", true)
+        }
+        _ => {
+            let source = (key.strip_prefix("data."))
+                .is_some_and(|provider| ProviderId::from_wire(provider).is_some());
+            let option = || {
+                (taji_trading::hub::declared_options().iter())
+                    .any(|(p, option)| option_key(*p, option.key) == key)
+            };
+            if !source && !option() {
+                return None;
+            }
+            ("true or false", value.is_boolean())
+        }
+    })
 }
 
 /// Whether Taji reads `provider`'s data: its `data.<provider>` setting is
@@ -659,7 +733,7 @@ mod tests {
         );
         assert_eq!(settings.chosen_session(InstrumentClass::Future), None);
         set("chart.session.future", json!("regular"));
-        set("chart.session.equity", json!("nonsense"));
+        set("chart.session.equity", json!(null));
         assert_eq!(
             settings.chosen_session(InstrumentClass::Future),
             Some(EquitySession::Regular)
@@ -752,6 +826,7 @@ mod tests {
     /// or `link`'s after it for a provider's switch.
     #[test]
     fn a_set_answers_the_seq_of_its_last_frame() {
+        let _vendors = crate::wire::fixture::composed();
         let dir = tempfile::tempdir().unwrap();
         let changes = Stamper::booted();
         let mut heard = changes.subscribe();
@@ -799,6 +874,92 @@ mod tests {
         );
     }
 
+    /// A key the kernel reads takes the type it reads, `null` removing it; one
+    /// the page alone keeps takes anything; a name neither has is refused,
+    /// unless a `null` clears one an older Taji kept.
+    #[test]
+    fn a_kernels_key_is_type_checked_and_an_unknown_one_refused_by_name() {
+        let _vendors = crate::wire::fixture::composed();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(FILE), r#"{"old_key": 1}"#).unwrap();
+        let settings = Settings::load(dir.path());
+        let set = |key: &str, value: Value| {
+            let set = post(json!({"key": key, "value": value}));
+            intercept(&set, &settings, &Stamper::booted(), &Default::default()).unwrap()
+        };
+        let option = taji_trading::hub::declared_options()
+            .first()
+            .map(|(p, option)| option_key(*p, option.key))
+            .expect("a provider declares an option");
+        for (key, good, bad) in [
+            ("recorder_off", json!(true), json!("true")),
+            ("recorder_tape", json!(["equity:SPY"]), json!("equity:SPY")),
+            ("recorder_tape_days", json!(7), json!("7")),
+            ("recorder_tape_gb", json!(2.5), json!(-1)),
+            ("update_url", json!(""), json!(false)),
+            ("report_url", json!(""), json!(3)),
+            ("taji.plugins.registry", json!("https://x"), json!(1)),
+            ("ui.display_tz", json!("America/New_York"), json!(5)),
+            ("desks.active", json!("d1"), json!(5)),
+            ("desks.order", json!("d1,d2"), json!(5)),
+            ("chart.session.equity", json!("24h"), json!("nonsense")),
+            ("chart.session.future", json!("regular"), json!(true)),
+            (
+                "taji.trading",
+                json!({"one_click": false, "sound": true}),
+                json!({"one_click": "no"}),
+            ),
+            (
+                "taji.agent.wakes",
+                json!({"plugins": ["a"], "strategies": []}),
+                json!({"plugins": "a"}),
+            ),
+            ("data.yahoo", json!(false), json!("off")),
+            (&option, json!(true), json!(1)),
+        ] {
+            assert_eq!(set(key, good.clone()).status, 200, "{key} {good}");
+            let refused = set(key, bad.clone());
+            let said = body(&refused);
+            assert_eq!(
+                (refused.status, &said["error"]),
+                (400, &json!("bad_ask")),
+                "{key} {bad}"
+            );
+            assert!(
+                said["reason"].as_str().unwrap().starts_with(key),
+                "{key}: {said}"
+            );
+            assert_eq!(settings.read().0[key], good, "{key} kept");
+            assert_eq!(set(key, Value::Null).status, 200, "{key} removed");
+        }
+        for page in ["taji.dock.edge", "voice.speed", "plugin.screener.k"] {
+            assert_eq!(set(page, json!([1, "x"])).status, 200, "{page}");
+        }
+        for unknown in [
+            "recorder_offf",
+            "desk.active",
+            "data.nobody",
+            "data.yahoo.nothing",
+        ] {
+            for value in [json!(true), Value::Null] {
+                let refused = set(unknown, value);
+                let said = body(&refused);
+                assert_eq!(
+                    (refused.status, &said["error"]),
+                    (400, &json!("bad_ask")),
+                    "{unknown}"
+                );
+                assert!(
+                    said["reason"].as_str().unwrap().contains(unknown),
+                    "{unknown}: {said}"
+                );
+            }
+        }
+        assert_eq!(set("old_key", json!(2)).status, 400);
+        assert_eq!(set("old_key", Value::Null).status, 200);
+        assert_eq!(settings.read().0.get("old_key"), None);
+    }
+
     #[test]
     fn a_bad_key_is_400_an_oversized_value_413_and_a_set_is_framed() {
         let dir = tempfile::tempdir().unwrap();
@@ -819,7 +980,7 @@ mod tests {
                 400
             );
         }
-        let huge = json!({"key": "big", "value": "x".repeat(MAX_VALUE)});
+        let huge = json!({"key": "taji.big", "value": "x".repeat(MAX_VALUE)});
         assert_eq!(
             intercept(&post(huge), &settings, &changes, &Default::default())
                 .unwrap()
@@ -1112,6 +1273,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(FILE), "not json").unwrap();
         assert!(Settings::load(dir.path()).read().0.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_file_is_kept_aside_before_the_first_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (file, bad) = (dir.path().join(FILE), dir.path().join(BAD));
+        std::fs::write(&file, "{\"recorder_off\":true}").unwrap();
+        mode(&file, 0o000);
+        if std::fs::read(&file).is_ok() {
+            return; // root reads any file
+        }
+        let settings = Settings::load(dir.path());
+        assert!(settings.keep("ui.display_tz", json!("UTC"), &Stamper::booted()));
+        mode(&bad, 0o600);
+        assert_eq!(
+            std::fs::read_to_string(&bad).unwrap(),
+            "{\"recorder_off\":true}"
+        );
     }
 
     #[test]

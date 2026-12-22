@@ -157,7 +157,7 @@ The levels, one row per chain snapshot:
 
 - `spot` is the recording's price when the chain was priced, 6,200, at `ts_utc`. Every figure but `spot`, `max_pain` and `oi_date` is an estimate.
 - With the `gamma` lens and `usd` units, each exposure is in dollars per 1% move in the index, as the product's `model` states. `net` is about −$65 million, the sum of `calls` (+$31 million) and `puts` (−$96 million), dealers assumed long calls and short puts. `same_day` is the part from the expiries ending today, `above_spot` and `below_spot` the parts from the strikes on each side.
-- `flip`, about 6,110, is the price where net exposure crosses zero, found by repricing the chain at hypothetical spots: the zero of the curve dock. Spot is above it, so net exposure is negative.
+- `flip`, about 6,110, is the price where net exposure crosses zero, found by repricing the chain at hypothetical spots: the zero of the curve dock. In this made-up chain net exposure is negative above it; on a usual chain, dealers long calls and short puts, it is positive above the flip.
 - `call_wall` is `null`: the recording has no strike at or above spot, so `above_spot` is 0 and the whole net sits below it. `put_wall`, 6,150, is the strike at or below spot with the most negative net. `magnet` is the strike of the largest absolute net, also 6,150. `max_pain`, 6,050, is the front expiry's strike of least payout to option holders.
 - `oi_date`, the date of the open interest, is `null`: the recording states none.
 - The kernel adds `knowable_utc`, `recorded`, `version` and `stated` to every plugin row ([the protocol](../plugins/protocol.md)); `version` names the plugin version that computed it, and `stated` is false: Taji observed when the row became known.
@@ -263,8 +263,8 @@ Read vanna instead of gamma; `lens` also takes `delta`, `charm`, `vega`, `iv_oi`
 Read only the strikes within 1% of spot:
 
 ```diff
--  {"name": "strikes", "method": "GET", "route": "/get/taji-gex.strikes?symbols=index:$SPX&lens=gamma", "until": "length >= 1", "shot": true}
-+  {"name": "strikes", "method": "GET", "route": "/get/taji-gex.strikes?symbols=index:$SPX&lens=gamma&window_pct=1", "until": "length >= 1", "shot": true}
+-  {"name": "strikes", "method": "GET", "route": "/get/taji-gex.strikes?symbols=index:$SPX&lens=gamma", "until": "length >= 1", "shot": true, "clean": true}
++  {"name": "strikes", "method": "GET", "route": "/get/taji-gex.strikes?symbols=index:$SPX&lens=gamma&window_pct=1", "until": "length >= 1", "shot": true, "clean": true}
 ```
 
 ## Next

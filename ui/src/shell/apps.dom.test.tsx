@@ -462,7 +462,7 @@ test("a refused list or index says the kernel's sentence; no registry set up say
   await settle();
   await click("tab", "Discover");
   await click("tab", "Tools");
-  expect(text("apps.foot")).toBe("No plugin registry is set up. Ask your agent to write a plugin.");
+  expect(text("apps.foot")).toBe("Need something else? Ask your agent to write a plugin.");
   expect(has("alert", /./)).toBe(false);
 });
 

@@ -5,15 +5,16 @@
 import { useReducedMotion } from "motion/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { rereadWhere, useNode, usePaneShown } from "@taji/plugin";
+import { onSettings, rereadWhere, useNode, usePaneShown } from "@taji/plugin";
 import { panes, PaneShown, useRegistry } from "@taji/plugin/host";
 import { useCompact } from "@taji/kit/shell/compact";
 import { grabbed } from "@taji/kit/ui/drag";
 import Corner, { type Size } from "@taji/kit/ui/Corner";
 import Float, { grow } from "@taji/kit/ui/Float";
 import Sash from "@taji/kit/ui/Sash";
-import { askedPopup, atSplit, boxPx, clampAt, closePaneAct, focusedPaneOf, focusPane, heldDesk, holdNode, keepPopupAct, layoutAct, layoutOf, LINES, moveBox, movePane, onAhead, picking, POPUP_LEAST, popupBox, presetOf, rects, resizeAct, stackOf, tabWord, wordOf, type Box, type Drop } from "./layout";
+import { askedPopup, atSplit, boxPx, clampAt, closePaneAct, focusedPaneOf, focusPane, footPane, heldDesk, holdNode, keepPopupAct, layoutAct, layoutOf, LINES, moveBox, movePane, onAhead, picking, POPUP_LEAST, popupBox, presetOf, rects, resizeAct, stackOf, tabWord, wordOf, type Box, type Drop } from "./layout";
 import type { DeskRow, Dir, LayoutNode, LayoutRow, Node, PaneKind, Rect, Tree } from "@taji/kit/shell/layout";
+import { COMPOSER_HIDE, dockAtFoot, hides } from "./hiding";
 import { pickLayout } from "./LayoutTabs";
 import { boxStyle, dragPane, drawDrop, pct } from "./dragPane";
 import Answers from "./Answers";
@@ -222,6 +223,8 @@ export default function Canvas({
   useEffect(() => {
     if (drag?.up && (line === null || line === drag.at)) setDrag(null);
   }, [drag, line]);
+  const orbs = useSyncExternalStore(onSettings, () => hides(COMPOSER_HIDE)) && !compact;
+  const orbAside = useSyncExternalStore(onSettings, dockAtFoot);
   // A card's Enter in an empty layout's gallery unmounts the gallery: focus goes to the new pane's head, not `<body>`.
   const wasEmpty = useRef(false);
   useLayoutEffect(() => {
@@ -351,6 +354,12 @@ export default function Canvas({
     paneId !== popupId && (compact ? paneId === front : activeTabs.has(paneId) && (!maximized || active === null || paneId === active)) && (compact || (maximized && paneId === active) || boxes.has(paneId));
   // Two or more panes side by side, an attribute and not a `.grid:has()`: Chromium re-checks such a rule on every insertion in any pane and restyles the whole grid.
   const several = shownIds.filter(tiled).length > 1;
+  const foot = orbs
+    ? footPane(
+        shownIds.filter(tiled).map((paneId) => ({ paneId, chart: kindIn(data!, paneId) === "chart", rect: maximized && paneId === active ? FULL_RECT : boxes.get(paneId)! })),
+        orbAside,
+      )
+    : null;
   const focus = (paneId: number) => {
     if (!compact && paneId !== active && paneId !== popupId) void focusPane(deskId, paneId);
   };
@@ -393,9 +402,6 @@ export default function Canvas({
         // Refused until the pick lands, a chart's reads, and those of a pane that follows one, are not begun before it.
         const wait = waits && !away && (kind === "chart" || !!one?.link) && !seen.current?.bodies.has(paneId);
         if (drawn && !wait) bodies.add(paneId);
-        // The bottom-row pane under the canvas's middle (a split there gives the right one) holds the agent's orb in its
-        // foot (prompt.css), clear of the corners a two-up desk puts at the middle.
-        const foot = !isPopup && shown && rect!.y + rect!.h > LINES - 1 && rect!.x * 2 <= LINES && (rect!.x + rect!.w) * 2 > LINES;
         const style: CSSProperties = {
           ...(isPopup ? boxPx(away ? popupOf(of.node, kind, box).at : popupAt) : boxStyle(rect!)),
           zIndex: isPopup ? 20 : maximized && paneId === active ? 2 : 1,
@@ -413,7 +419,7 @@ export default function Canvas({
             data-popup={isPopup || undefined}
             data-state={record?.state ?? undefined}
             data-enter={enters(paneId) || undefined}
-            data-foot={foot || undefined}
+            data-foot={(!away && paneId === foot) || undefined}
             inert={!shown}
             key={paneId}
             style={style}

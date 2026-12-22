@@ -179,7 +179,8 @@ async fn orders() {
         hedge_ref: None,
     };
     let placed = broker.place_order("", &limit).await.expect("placed");
-    let reprice = ReplaceRequest::new(None, Some(Decimal::new(2_100_050, 2)), None).unwrap();
+    let mut reprice = ReplaceRequest::new(None, Some(Decimal::new(2_100_050, 2)), None).unwrap();
+    reprice.source = Some(OrderSource::Human);
     broker
         .replace_order("", &placed.order_id, &reprice)
         .await

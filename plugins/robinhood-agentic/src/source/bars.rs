@@ -17,7 +17,7 @@ use taji_plugin::vendor::types::{Adjustment, OHLCV, Timeframe};
 use super::FACTS;
 use crate::mcp::history::RhAgenticBars;
 use crate::window::Shared;
-use crate::window::stream::{HISTORY_WAIT, INTERVAL_WAIT};
+use crate::window::stream::HISTORY_WAIT;
 
 type Bars<'a> = Pin<Box<dyn Future<Output = Result<Vec<OHLCV>, BrokerageError>> + Send + 'a>>;
 
@@ -145,7 +145,7 @@ impl HistoricalData for WindowBars {
 /// `interval` in `[from, to)`, as its deep series holds them: at once where carried, else a need of a chart's under
 /// `class_capacity` for `(class, product)` and a read at that interval
 /// ([`WindowStream::read`](crate::window::stream::WindowStream::read), which passes it over while no chart can take
-/// it), awaited for at most [`HISTORY_WAIT`] at 1m and [`INTERVAL_WAIT`] at another, and refused then with the
+/// it), awaited for at most [`HISTORY_WAIT`], and refused then with the
 /// chart's cause; refused at once with its down sentence while the window is not ready. Each refusal is
 /// [`BrokerageError::Unsupported`], the hub's no source (`RobinhoodAgentic::error`). None while the window has no
 /// stream or for a symbol it cannot chart.
@@ -187,11 +187,7 @@ async fn carried_bars(
         )
     };
     let shown = symbol.split(':').next().unwrap_or(&symbol);
-    let wait = match interval {
-        Interval::OneMinute => HISTORY_WAIT,
-        _ => INTERVAL_WAIT,
-    };
-    let by = tokio::time::Instant::now() + wait;
+    let by = tokio::time::Instant::now() + HISTORY_WAIT;
     let capacity = (FACTS.class_capacity.iter())
         .find(|&&(c, p, _)| c == class && p == product)
         .map_or(usize::MAX, |&(_, _, n)| n);
@@ -217,7 +213,7 @@ async fn carried_bars(
                     format!(
                         "Robinhood Legend's chart did not load {shown}'s {} history in {} s",
                         interval.wire(),
-                        wait.as_secs()
+                        HISTORY_WAIT.as_secs()
                     )
                 }))
             }),

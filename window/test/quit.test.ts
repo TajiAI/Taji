@@ -45,6 +45,18 @@ test("each suspension is told once: a level's and a held order's", () => {
   expect(suspensions(rows, told)).toEqual([]);
 });
 
+test("a suspension is told again once its level was watched between, and on each account that holds it", () => {
+  const held = (account: string, suspended: string | null) => ({ account, legs: [{ leg: "stop", level: "182.50", suspended }] });
+  const rows = (...owners: ReturnType<typeof held>[]) => [{ symbol: "AAPL", owners }];
+  const told = new Set<string>();
+  const line = "AAPL stop 182.50: the venue refused it";
+  const why = "the venue refused it";
+  expect(suspensions(rows(held("a", why)), told)).toEqual([line]);
+  expect(suspensions(rows(held("a", why), held("b", why)), told)).toEqual([line]);
+  expect(suspensions(rows(held("a", null), held("b", why)), told)).toEqual([]);
+  expect(suspensions(rows(held("a", why), held("b", why)), told)).toEqual([line]);
+});
+
 test("only a last exit line of ui/quit is a quit someone asked for", () => {
   const line = (what: string) => `[2026-10-09T12:00:00Z INFO  taji::exit_trace] taji pid=42 ${what}\n`;
   expect(quitVerdict(line("exiting: ui/quit")).asked).toBe(true);

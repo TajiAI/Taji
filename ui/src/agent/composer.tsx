@@ -192,7 +192,7 @@ export async function perform(command: Run, at: At): Promise<string | null> {
     const rows = (await read(`desk/${deskId}/layouts`)) as LayoutRow[];
     const want = arg.toLowerCase();
     const one = want ? (rows.find((row) => row.name.toLowerCase() === want) ?? rows.find((row) => row.name.toLowerCase().startsWith(want))) : undefined;
-    return one ? pickLayout(deskId, one.id) : `${arg ? `No layout "${arg}"` : "/layout takes a name"}: ${rows.map((row) => row.name).join(", ")}.`;
+    return one ? pickLayout(deskId, one.id) : `${arg ? `No layout is named "${arg}". This desk has` : "/layout takes a name:"} ${rows.map((row) => row.name).join(", ")}.`;
   }
   if (!chart) return "No chart on this desk";
   if (!arg) return "/symbol takes a ticker";

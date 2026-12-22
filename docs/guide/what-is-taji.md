@@ -1,6 +1,6 @@
 # What is Taji
 
-Taji is a free, open source trading terminal that runs on your machine, built for you and your AI agent. Your agent reads every figure and takes every action you can, and an order waits for your approval. The [quickstart](first-session.md) puts a chart on your screen with no account and no key.
+Taji is a free, open source trading terminal that runs on your machine, built for you and your AI agent. Your agent reads every figure and takes every action you can, and a live order waits for your approval. The [quickstart](first-session.md) puts a chart on your screen with no account and no key.
 
 ## What can Taji do?
 
@@ -46,7 +46,7 @@ Your 110 built-in indicators are compiled in, a live tick advances only the form
 
 ### Private and secure
 
-Nothing leaves your machine except toward what you link, and your agent never holds a key.
+Beyond [what Taji contacts before you link a key](../architecture/security.md#what-does-taji-contact-before-you-link-a-key), data leaves your machine only toward what you link, and your agent never holds a key.
 
 Keys are sealed in a vault on your device, plugins run sandboxed, and live orders wait for you ([Security](../architecture/security.md)).
 

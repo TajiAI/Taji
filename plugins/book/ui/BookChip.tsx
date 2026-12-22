@@ -11,7 +11,7 @@ import { Menu } from "@base-ui/react/menu";
 import { Check } from "lucide-react";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { type LinkNode, useBook, useNodes, useStage, type BookAccount, type Stage, type View } from "@taji/plugin";
-import { chooseBook, setStage, useBookAccount, useBookPick, unlockAgain, bookRows, stageState } from "@taji/plugin/window";
+import { chooseBook, setStage, useHalted, useBookAccount, useBookPick, unlockAgain, bookRows, stageState } from "@taji/plugin/window";
 import { useCompact } from "@taji/kit/shell/compact";
 import { MenuPop } from "@taji/kit/ui/Pop";
 import { Item } from "@taji/kit/ui/bar";
@@ -29,6 +29,12 @@ const STAGES: readonly Stage[] = ["paper", "live"];
 /** What a row can still spend: its buying power, or on a futures row the share of its equity its margin holds. */
 export function spendWords(row: Pick<BookAccount, "buying_power" | "margin_used_pct">): string {
   return row.margin_used_pct !== null ? `margin ${row.margin_used_pct}%` : money(row.buying_power);
+}
+
+/** A row's state, or that its trading is halted, why on its tip. */
+function State({ row }: { row: BookAccount }) {
+  const halted = useHalted(row.id);
+  return halted ? <span className="down" data-eid="toolbar.book.halted" tabIndex={0} data-tip={halted.line}>Trading halted</span> : <span className="ink2">{stateWords(row).word}</span>;
 }
 
 export default function BookChip({ link, refused, onView }: { link: LinkNode | undefined; refused: Error | null; onView: (view: View) => void }) {
@@ -222,7 +228,7 @@ export default function BookChip({ link, refused, onView }: { link: LinkNode | u
                         <span className="n num">{money(row.equity)}</span>
                         <span className={`n num ${hue(row.day?.pnl ?? null) ?? ""}`} tabIndex={0} data-tip={TODAY_TIP}>{signedMoney(row.day?.pnl)}</span>
                         <span className="n num">{spendWords(row)}</span>
-                        <span className="ink2">{stateWords(row).word}</span>
+                        <State row={row} />
                       </Menu.RadioItem>
                     ))}
                     {stageTotals && (

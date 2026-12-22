@@ -37,6 +37,7 @@ pub trait IndicatorRegistry: Send {
     ///
     /// # Errors
     /// - [`RegistryError::HandleMissing`] — no registered indicator names `definition`.
+    /// - [`RegistryError::VersionMissing`] — one does, at another version.
     fn get_or_build(
         &self,
         definition: &str,
@@ -69,6 +70,11 @@ pub enum RegistryError {
     /// definition from the catalog before retrying.
     #[error("indicator handle not found for definition={definition}")]
     HandleMissing { definition: String },
+
+    /// The definition's name is registered or held, and not at the version
+    /// asked: `message` names the ones it has.
+    #[error("{message}")]
+    VersionMissing { message: String },
 
     /// `obj` passed to [`IndicatorRegistry::apply_update_params`] is not the
     /// host's recognized indicator-binding type (downcast failed). Caller

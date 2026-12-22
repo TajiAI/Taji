@@ -245,6 +245,28 @@ async fn an_image_send_answers_the_texts_ts_else_the_file_id() {
     );
 }
 
+/// The upload URL is signed: whoever holds it can post the file.
+#[tokio::test]
+async fn a_failed_upload_does_not_say_its_url() {
+    let server = MockServer::start().await;
+    api(
+        "conversations.open",
+        ok(json!({ "channel": { "id": "D1" } })),
+        &server,
+    )
+    .await;
+    let slot = json!({ "upload_url": "http://127.0.0.1:1/upload?sig=signed", "file_id": "F1" });
+    api("files.getUploadURLExternal", ok(slot), &server).await;
+    let msg = Outbound {
+        text: String::new(),
+        image: Some(b"\x89PNG".to_vec()),
+    };
+    let failed = Slack::at(&server.uri()).send(&secret(), "U1", &msg).await;
+    let why = format!("{:?}", failed.unwrap_err());
+    assert!(why.contains("Slack upload"), "{why}");
+    assert!(!why.contains("signed"), "{why}");
+}
+
 #[tokio::test]
 async fn send_framed_posts_markdown_and_actions_blocks_and_omits_actions_when_empty() {
     let server = MockServer::start().await;

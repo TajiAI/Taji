@@ -3742,7 +3742,7 @@
       "adjustments": [],
       "by_order": false,
       "class": "equity",
-      "cost": "free",
+      "cost": "plan",
       "depth": {},
       "fills": {
         "statistics": [
@@ -3801,7 +3801,7 @@
       "adjustments": [],
       "by_order": false,
       "class": "index",
-      "cost": "free",
+      "cost": "plan",
       "depth": {},
       "fills": {},
       "grant": null,
@@ -3839,7 +3839,7 @@
       "adjustments": [],
       "by_order": false,
       "class": "future",
-      "cost": "free",
+      "cost": "plan",
       "depth": {},
       "fills": {},
       "grant": null,
@@ -3879,7 +3879,7 @@
       "adjustments": [],
       "by_order": false,
       "class": "option",
-      "cost": "free",
+      "cost": "plan",
       "depth": {},
       "fills": {
         "chains": [
@@ -3948,7 +3948,7 @@
       "adjustments": [],
       "by_order": false,
       "class": "crypto",
-      "cost": "free",
+      "cost": "plan",
       "depth": {},
       "fills": {},
       "grant": null,
@@ -3976,7 +3976,7 @@
       "adjustments": [],
       "by_order": false,
       "class": "future_option",
-      "cost": "free",
+      "cost": "plan",
       "depth": {},
       "fills": {},
       "grant": null,
@@ -4004,7 +4004,7 @@
       "adjustments": [],
       "by_order": false,
       "class": "forex",
-      "cost": "free",
+      "cost": "plan",
       "depth": {},
       "fills": {},
       "grant": null,
@@ -5512,7 +5512,7 @@
       "adjustments": [],
       "by_order": false,
       "class": "equity",
-      "cost": "free",
+      "cost": "plan",
       "depth": {},
       "fills": {},
       "grant": null,
@@ -5540,7 +5540,7 @@
       "adjustments": [],
       "by_order": false,
       "class": "index",
-      "cost": "free",
+      "cost": "plan",
       "depth": {},
       "fills": {},
       "grant": null,
@@ -5568,7 +5568,7 @@
       "adjustments": [],
       "by_order": false,
       "class": "future",
-      "cost": "free",
+      "cost": "plan",
       "depth": {},
       "fills": {
         "details": [
@@ -5647,7 +5647,7 @@
       "adjustments": [],
       "by_order": false,
       "class": "option",
-      "cost": "free",
+      "cost": "plan",
       "depth": {},
       "fills": {},
       "grant": null,
@@ -5675,7 +5675,7 @@
       "adjustments": [],
       "by_order": false,
       "class": "crypto",
-      "cost": "free",
+      "cost": "plan",
       "depth": {},
       "fills": {},
       "grant": null,
@@ -5703,7 +5703,7 @@
       "adjustments": [],
       "by_order": false,
       "class": "future_option",
-      "cost": "free",
+      "cost": "plan",
       "depth": {},
       "fills": {
         "chains": [
@@ -5747,7 +5747,7 @@
       "adjustments": [],
       "by_order": false,
       "class": "forex",
-      "cost": "free",
+      "cost": "plan",
       "depth": {},
       "fills": {},
       "grant": null,
@@ -8145,6 +8145,7 @@
         "fok"
       ],
       "trade": true,
+      "unplaced": false,
       "venue": "alpaca"
     },
     {
@@ -8170,6 +8171,7 @@
       "short": null,
       "tif": null,
       "trade": null,
+      "unplaced": false,
       "venue": "alpaca"
     },
     {
@@ -8205,6 +8207,7 @@
       "short": null,
       "tif": [],
       "trade": false,
+      "unplaced": false,
       "venue": "alpaca"
     },
     {
@@ -8267,6 +8270,7 @@
         "gtc"
       ],
       "trade": true,
+      "unplaced": false,
       "venue": "alpaca"
     },
     {
@@ -8324,6 +8328,7 @@
         "ioc"
       ],
       "trade": true,
+      "unplaced": false,
       "venue": "alpaca"
     },
     {
@@ -8349,6 +8354,7 @@
       "short": null,
       "tif": [],
       "trade": false,
+      "unplaced": false,
       "venue": "alpaca"
     },
     {
@@ -8374,6 +8380,7 @@
       "short": null,
       "tif": null,
       "trade": null,
+      "unplaced": false,
       "venue": "alpaca"
     },
     {
@@ -8485,6 +8492,7 @@
         "fok"
       ],
       "trade": true,
+      "unplaced": false,
       "venue": "tradestation"
     },
     {
@@ -8510,6 +8518,7 @@
       "short": null,
       "tif": null,
       "trade": null,
+      "unplaced": false,
       "venue": "tradestation"
     },
     {
@@ -8596,6 +8605,7 @@
         "fok"
       ],
       "trade": true,
+      "unplaced": false,
       "venue": "tradestation"
     },
     {
@@ -8666,6 +8676,7 @@
         "fok"
       ],
       "trade": true,
+      "unplaced": false,
       "venue": "tradestation"
     },
     {
@@ -8701,6 +8712,7 @@
       "short": null,
       "tif": [],
       "trade": false,
+      "unplaced": false,
       "venue": "tradestation"
     },
     {
@@ -8726,6 +8738,7 @@
       "short": null,
       "tif": [],
       "trade": false,
+      "unplaced": false,
       "venue": "tradestation"
     },
     {
@@ -8751,12 +8764,13 @@
       "short": null,
       "tif": null,
       "trade": null,
+      "unplaced": false,
       "venue": "tradestation"
     },
     {
       "approved": [],
       "class": "equity",
-      "constraints": null,
+      "constraints": [],
       "data": true,
       "fees": {
         "as_of": "2026-09-17",
@@ -8766,13 +8780,13 @@
         "per_share": "0",
         "source": "cdn.robinhood.com/assets/robinhood/legal/RHF+Fee+Schedule.pdf"
       },
-      "fractional": null,
+      "fractional": true,
       "index_underlyings": false,
       "linked": false,
       "live": true,
       "measured": "plugins/robinhood-agentic/README.md",
       "multi_leg": false,
-      "notional": null,
+      "notional": true,
       "offered": true,
       "offered_multi_leg": null,
       "offered_orders": {
@@ -8799,13 +8813,27 @@
           "gtc"
         ]
       },
-      "order_kinds": null,
+      "order_kinds": [
+        "market",
+        "limit",
+        "stop",
+        "stop_limit",
+        "oco"
+      ],
       "paper": false,
       "protection": "native_pair",
-      "sessions": null,
-      "short": null,
-      "tif": null,
+      "sessions": [
+        "regular",
+        "extended",
+        "24h"
+      ],
+      "short": false,
+      "tif": [
+        "day",
+        "gtc"
+      ],
       "trade": true,
+      "unplaced": true,
       "venue": "robinhood-agentic"
     },
     {
@@ -8831,6 +8859,7 @@
       "short": null,
       "tif": null,
       "trade": null,
+      "unplaced": false,
       "venue": "robinhood-agentic"
     },
     {
@@ -8866,6 +8895,7 @@
       "short": null,
       "tif": [],
       "trade": false,
+      "unplaced": false,
       "venue": "robinhood-agentic"
     },
     {
@@ -8930,21 +8960,22 @@
         "gtc"
       ],
       "trade": true,
+      "unplaced": false,
       "venue": "robinhood-agentic"
     },
     {
       "approved": [],
       "class": "crypto",
-      "constraints": null,
+      "constraints": [],
       "data": false,
       "fees": "not measured",
-      "fractional": null,
+      "fractional": true,
       "index_underlyings": false,
       "linked": false,
       "live": true,
       "measured": "not measured",
       "multi_leg": false,
-      "notional": null,
+      "notional": true,
       "offered": true,
       "offered_multi_leg": null,
       "offered_orders": {
@@ -8966,13 +8997,22 @@
           "gtc"
         ]
       },
-      "order_kinds": null,
+      "order_kinds": [
+        "market",
+        "limit",
+        "stop",
+        "stop_limit"
+      ],
       "paper": false,
       "protection": "unverified",
-      "sessions": null,
-      "short": null,
-      "tif": null,
+      "sessions": [],
+      "short": false,
+      "tif": [
+        "day",
+        "gtc"
+      ],
       "trade": true,
+      "unplaced": true,
       "venue": "robinhood-agentic"
     },
     {
@@ -8998,6 +9038,7 @@
       "short": null,
       "tif": [],
       "trade": false,
+      "unplaced": false,
       "venue": "robinhood-agentic"
     },
     {
@@ -9033,6 +9074,7 @@
       "short": null,
       "tif": null,
       "trade": null,
+      "unplaced": false,
       "venue": "robinhood-agentic"
     },
     {
@@ -9198,6 +9240,7 @@
         "dtc"
       ],
       "trade": true,
+      "unplaced": false,
       "venue": "ibkr"
     },
     {
@@ -9223,6 +9266,7 @@
       "short": null,
       "tif": null,
       "trade": null,
+      "unplaced": false,
       "venue": "ibkr"
     },
     {
@@ -9338,6 +9382,7 @@
         "ioc"
       ],
       "trade": true,
+      "unplaced": false,
       "venue": "ibkr"
     },
     {
@@ -9463,6 +9508,7 @@
         "dtc"
       ],
       "trade": true,
+      "unplaced": false,
       "venue": "ibkr"
     },
     {
@@ -9514,6 +9560,7 @@
         "minutes"
       ],
       "trade": true,
+      "unplaced": false,
       "venue": "ibkr"
     },
     {
@@ -9628,6 +9675,7 @@
         "ioc"
       ],
       "trade": true,
+      "unplaced": false,
       "venue": "ibkr"
     },
     {
@@ -9653,21 +9701,33 @@
       "short": null,
       "tif": null,
       "trade": null,
+      "unplaced": false,
       "venue": "ibkr"
     },
     {
       "approved": [],
       "class": "equity",
-      "constraints": null,
+      "constraints": [
+        "all_or_none",
+        "do_not_reduce",
+        "trigger",
+        "route",
+        "activate_at",
+        "tax_lot",
+        "activation_price",
+        "stop_link",
+        "limit_link",
+        "all_shares"
+      ],
       "data": false,
       "fees": "not measured",
-      "fractional": null,
+      "fractional": false,
       "index_underlyings": false,
       "linked": false,
       "live": true,
       "measured": "not measured",
       "multi_leg": false,
-      "notional": null,
+      "notional": true,
       "offered": true,
       "offered_multi_leg": null,
       "offered_orders": {
@@ -9714,13 +9774,36 @@
           "fok"
         ]
       },
-      "order_kinds": null,
+      "order_kinds": [
+        "market",
+        "limit",
+        "stop",
+        "stop_limit",
+        "trailing_stop",
+        "trailing_stop_limit",
+        "moc",
+        "loc",
+        "bracket",
+        "oto",
+        "oco"
+      ],
       "paper": false,
       "protection": "unverified",
-      "sessions": null,
-      "short": null,
-      "tif": null,
+      "sessions": [
+        "regular",
+        "extended",
+        "pre",
+        "post"
+      ],
+      "short": true,
+      "tif": [
+        "day",
+        "gtc",
+        "gtd",
+        "fok"
+      ],
       "trade": true,
+      "unplaced": true,
       "venue": "schwab"
     },
     {
@@ -9746,21 +9829,22 @@
       "short": null,
       "tif": null,
       "trade": null,
+      "unplaced": false,
       "venue": "schwab"
     },
     {
       "approved": [],
       "class": "future",
-      "constraints": null,
+      "constraints": [],
       "data": false,
       "fees": "not measured",
-      "fractional": null,
+      "fractional": false,
       "index_underlyings": false,
       "linked": false,
       "live": true,
       "measured": "not measured",
       "multi_leg": false,
-      "notional": null,
+      "notional": false,
       "offered": false,
       "offered_multi_leg": null,
       "offered_orders": {
@@ -9774,28 +9858,39 @@
         "source": "developer.schwab.com order examples and request schema; github.com/alexgolec/schwab-py schwab/orders/; github.com/tom-hirt/schwaby schwaby/orders/",
         "tifs": []
       },
-      "order_kinds": null,
+      "order_kinds": [],
       "paper": false,
       "protection": "unverified",
-      "sessions": null,
+      "sessions": [],
       "short": null,
-      "tif": null,
+      "tif": [],
       "trade": false,
+      "unplaced": false,
       "venue": "schwab"
     },
     {
       "approved": [],
       "class": "option",
-      "constraints": null,
+      "constraints": [
+        "all_or_none",
+        "do_not_reduce",
+        "trigger",
+        "route",
+        "activate_at",
+        "tax_lot",
+        "activation_price",
+        "stop_link",
+        "all_shares"
+      ],
       "data": false,
       "fees": "not measured",
-      "fractional": null,
+      "fractional": false,
       "index_underlyings": false,
       "linked": false,
       "live": true,
       "measured": "not measured",
-      "multi_leg": false,
-      "notional": null,
+      "multi_leg": true,
+      "notional": false,
       "offered": true,
       "offered_multi_leg": true,
       "offered_orders": {
@@ -9839,28 +9934,50 @@
           "next_end_of_month"
         ]
       },
-      "order_kinds": null,
+      "order_kinds": [
+        "market",
+        "limit",
+        "stop",
+        "stop_limit",
+        "trailing_stop",
+        "bracket",
+        "oto",
+        "oco",
+        "multi_leg"
+      ],
       "paper": false,
       "protection": "unverified",
-      "sessions": null,
-      "short": null,
-      "tif": null,
+      "sessions": [
+        "regular"
+      ],
+      "short": true,
+      "tif": [
+        "day",
+        "gtc",
+        "gtd",
+        "fok",
+        "ioc",
+        "end_of_week",
+        "end_of_month",
+        "next_end_of_month"
+      ],
       "trade": true,
+      "unplaced": true,
       "venue": "schwab"
     },
     {
       "approved": [],
       "class": "crypto",
-      "constraints": null,
+      "constraints": [],
       "data": false,
       "fees": "not measured",
-      "fractional": null,
+      "fractional": false,
       "index_underlyings": false,
       "linked": false,
       "live": true,
       "measured": "not measured",
       "multi_leg": false,
-      "notional": null,
+      "notional": false,
       "offered": false,
       "offered_multi_leg": null,
       "offered_orders": {
@@ -9874,28 +9991,29 @@
         "source": "developer.schwab.com order examples and request schema; github.com/alexgolec/schwab-py schwab/orders/; github.com/tom-hirt/schwaby schwaby/orders/",
         "tifs": []
       },
-      "order_kinds": null,
+      "order_kinds": [],
       "paper": false,
       "protection": "unverified",
-      "sessions": null,
+      "sessions": [],
       "short": null,
-      "tif": null,
+      "tif": [],
       "trade": false,
+      "unplaced": false,
       "venue": "schwab"
     },
     {
       "approved": [],
       "class": "future_option",
-      "constraints": null,
+      "constraints": [],
       "data": false,
       "fees": "not measured",
-      "fractional": null,
+      "fractional": false,
       "index_underlyings": false,
       "linked": false,
       "live": true,
       "measured": "not measured",
       "multi_leg": false,
-      "notional": null,
+      "notional": false,
       "offered": false,
       "offered_multi_leg": null,
       "offered_orders": {
@@ -9909,13 +10027,14 @@
         "source": "developer.schwab.com order examples and request schema; github.com/alexgolec/schwab-py schwab/orders/; github.com/tom-hirt/schwaby schwaby/orders/",
         "tifs": []
       },
-      "order_kinds": null,
+      "order_kinds": [],
       "paper": false,
       "protection": "unverified",
-      "sessions": null,
+      "sessions": [],
       "short": null,
-      "tif": null,
+      "tif": [],
       "trade": false,
+      "unplaced": false,
       "venue": "schwab"
     },
     {
@@ -9951,6 +10070,7 @@
       "short": null,
       "tif": null,
       "trade": null,
+      "unplaced": false,
       "venue": "schwab"
     },
     {
@@ -9976,6 +10096,7 @@
       "short": null,
       "tif": [],
       "trade": false,
+      "unplaced": false,
       "venue": "tradovate"
     },
     {
@@ -10001,6 +10122,7 @@
       "short": null,
       "tif": null,
       "trade": null,
+      "unplaced": false,
       "venue": "tradovate"
     },
     {
@@ -10076,6 +10198,7 @@
         "fok"
       ],
       "trade": true,
+      "unplaced": false,
       "venue": "tradovate"
     },
     {
@@ -10101,6 +10224,7 @@
       "short": null,
       "tif": [],
       "trade": false,
+      "unplaced": false,
       "venue": "tradovate"
     },
     {
@@ -10126,6 +10250,7 @@
       "short": null,
       "tif": [],
       "trade": false,
+      "unplaced": false,
       "venue": "tradovate"
     },
     {
@@ -10151,6 +10276,7 @@
       "short": null,
       "tif": [],
       "trade": false,
+      "unplaced": false,
       "venue": "tradovate"
     },
     {
@@ -10176,6 +10302,7 @@
       "short": null,
       "tif": null,
       "trade": null,
+      "unplaced": false,
       "venue": "tradovate"
     }
   ],

@@ -45,6 +45,11 @@ CREATE TABLE IF NOT EXISTS bodies(
     body BLOB NOT NULL,
     body_len INTEGER NOT NULL
 ) STRICT;
+-- The version of its plugin each process source was last seated at.
+CREATE TABLE IF NOT EXISTS seated(
+    provider TEXT PRIMARY KEY,
+    version TEXT NOT NULL
+) STRICT;
 -- The plugin whose buy a pull is, and the desk of the verb call it bought
 -- inside: one row per such pull, none for any other.
 CREATE TABLE IF NOT EXISTS buyers(

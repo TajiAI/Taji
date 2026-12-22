@@ -347,7 +347,7 @@ Stop the kernel with Ctrl-C.
 ## If it fails
 
 - **`FAIL hello`:** `[process] run` names no built binary, because `check` builds nothing. Run `cargo build`.
-- **`FAIL rows` naming a product, row and column:** a pushed row does not fit the manifest's column. It also fires on an ask refused `403 not_granted` (the product is not in `[grants] reads`), a `live` that ends refused, and a shaped product that pushes no row.
+- **`FAIL rows` naming a product, row and column:** a pushed row does not fit the manifest's column. It also fires on an ask refused `403 not_granted` (the product is not in `[grants] reads`) or as the live hub refuses it (`400 bad_ask`: `get/bars needs from`), a `live` that ends refused, and a shaped product that pushes no row.
 - **`FAIL determinism`:** a clock, randomness or state kept across runs. Compute each row from its batch alone.
 - **`FAIL prefix`:** a row depends on a later batch. A `SKIP prefix` means nothing was compared: widen the fixture.
 - **`FAIL scripts`:** the script does not compile, fails an invariant, or draws the same with your rows as without.

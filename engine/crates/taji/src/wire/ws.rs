@@ -212,9 +212,10 @@ pub(super) fn upgrade(
         ending.upgraded.store(true, Ordering::SeqCst);
     }
     let head = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\nx-taji-version: {}\r\n\r\n",
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\nx-taji-version: {}\r\nx-taji-api: {}\r\n\r\n",
         accept(key),
         crate::VERSION,
+        super::routes::API,
     );
     if stream
         .write_all(head.as_bytes())
@@ -333,7 +334,11 @@ pub struct Auth {
     #[schemars(extend("const" = "auth"))]
     kind: String,
     /// One of this run's tokens.
+    #[expect(dead_code, reason = "`authed` reads it before the rest")]
     token: super::answers::Secret,
+    /// The wire's version the client speaks (`info.version`, `x-taji-api`): any but this kernel's closes 4400, saying both.
+    #[serde(default)]
+    api: Option<String>,
     /// `/ws/live`'s only: the last `seq` a reconnecting client heard, answered by `hello`'s `paths` or `resync`.
     #[serde(default)]
     since: Option<u64>,
@@ -342,9 +347,34 @@ pub struct Auth {
     hidden: Option<bool>,
 }
 
+impl Auth {
+    /// # Errors
+    /// Serde's words for a member off the schema, or what `type` or `api` is not.
+    fn read(said: Value) -> Result<Self, String> {
+        let auth = serde_json::from_value::<Self>(said).map_err(|e| e.to_string())?;
+        if auth.kind != "auth" {
+            return Err(format!(
+                "a socket's first message is `auth`, not `{}`",
+                auth.kind
+            ));
+        }
+        match &auth.api {
+            Some(api) if api != super::routes::API => Err(format!(
+                "`api` is {api}; this kernel speaks {}",
+                super::routes::API
+            )),
+            _ => Ok(auth),
+        }
+    }
+}
+
+/// The most bytes a close frame's reason holds (RFC 6455 §5.5, less its code).
+const REASON_MAX: usize = 123;
+
 /// The first message, within `within` ([`AUTH_WITHIN`]), is an [`Auth`] holding a token `door`
 /// hears; the token's scope and the message, or `None` when the socket is
-/// closed 4401, or 4400 for one over [`CLIENT_MAX`].
+/// closed: 4401 without such a token, whatever else it says, else 4400 naming
+/// what [`Auth::read`] refuses, or for a message over [`CLIENT_MAX`].
 pub(super) async fn authed(
     ws: &mut Socket,
     tokens: &Tokens,
@@ -356,24 +386,30 @@ pub(super) async fn authed(
         close(ws, 4400, "unparseable").await;
         return None;
     }
-    let authed = match &first {
-        Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<Auth>(text)
-            .ok()
-            .filter(|auth| auth.kind == "auth")
-            .and_then(|auth| {
-                let (scope, _) = door.scope(tokens, auth.token.as_str())?;
-                Some((scope, auth))
-            }),
+    let admitted = match &first {
+        Ok(Some(Ok(Message::Text(text)))) => {
+            serde_json::from_str::<Value>(text).ok().and_then(|said| {
+                let (scope, _) = door.scope(tokens, said["token"].as_str()?)?;
+                Some((scope, said))
+            })
+        }
         _ => None,
     };
-    if authed.is_none() {
+    let Some((scope, said)) = admitted else {
         if door.revoked() {
             close_revoked(ws).await;
         } else {
             close(ws, 4401, "unauthorized").await;
         }
+        return None;
+    };
+    match Auth::read(said) {
+        Ok(auth) => Some((scope, auth)),
+        Err(why) => {
+            close(ws, 4400, &why[..why.floor_char_boundary(REASON_MAX)]).await;
+            None
+        }
     }
-    authed
 }
 
 /// What a client's message is to a socket's loop.
@@ -6000,6 +6036,40 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(closed(&mut same_length), (4401, "unauthorized".into()));
+    }
+
+    /// The token is read first: a good one whose message the kernel does not
+    /// read is closed 4400 naming what is wrong, a bad one 4401 whatever else
+    /// it says.
+    #[test]
+    fn a_good_token_with_a_wrong_member_is_closed_4400_naming_it() {
+        let addr = quiet();
+        let closes = |auth: Value| {
+            let mut socket = dial(addr, None).unwrap();
+            socket.send(Message::text(auth.to_string())).unwrap();
+            closed(&mut socket)
+        };
+        let long = "m".repeat(200);
+        for (member, value, named) in [
+            ("sinse", json!(4), "unknown field `sinse`"),
+            ("since", json!("4"), "invalid type"),
+            ("api", json!("0.99.0"), "0.99.0"),
+            ("api", json!("newest"), "newest"),
+            ("type", json!("stream"), "stream"),
+            (long.as_str(), json!(1), "unknown field `mmm"),
+        ] {
+            let mut auth = json!({ "type": "auth", "token": TOKEN });
+            auth[member] = value;
+            let (code, reason) = closes(auth.clone());
+            assert_eq!(code, 4400, "{auth}: {reason}");
+            assert!(reason.contains(named), "{auth}: {reason}");
+            auth["token"] = json!("nope");
+            assert_eq!(closes(auth), (4401, "unauthorized".into()));
+        }
+        let mut socket = dial(addr, None).unwrap();
+        let auth = json!({ "type": "auth", "token": TOKEN, "api": super::super::routes::API });
+        socket.send(Message::text(auth.to_string())).unwrap();
+        assert_eq!(next(&mut socket)["type"], "hello");
     }
 
     /// A socket that sends nothing within `within` is closed 4401, not before.

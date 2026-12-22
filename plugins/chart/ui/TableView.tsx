@@ -53,19 +53,24 @@ export function copiesLit({ key, metaKey, ctrlKey }: Pick<KeyboardEvent, "key" |
 
 const cellId = ({ at, k }: Lit) => `tvt-${at}-${k}`;
 
+const OHLC = [["o", "Open"], ["h", "High"], ["l", "Low"], ["c", "Close"]] as const;
+const seriesOf = (f: Pick<Focused, "symbol" | "exchange">) => [f.symbol, f.exchange].filter(Boolean).join(" · ");
+/** The Volume indicator, whose values are the bars' own. */
+const bandedOf = (f: Pick<Focused, "groups">) => f.groups.find((group) => group.outputs[0]?.format === "volume");
+
 type Column = { group: string; name: string; text: (at: number) => string };
 
 /** The table's columns after Date: the series' OHLC, change and Vol, then the Volume indicator as the Vol, then each plot. */
 export function columnsOf(f: Pick<Focused, "rows" | "groups" | "price" | "symbol" | "exchange">): { groups: { title: string; span: number }[]; columns: Column[] } {
   const { rows, price } = f;
-  const series = [f.symbol, f.exchange].filter(Boolean).join(" · ");
+  const series = seriesOf(f);
   const columns: Column[] = [
-    ...(["o", "h", "l", "c"] as const).map((key, k) => ({ group: series, name: ["Open", "High", "Low", "Close"][k]!, text: (at: number) => price(rows[at]![key]) })),
+    ...OHLC.map(([key, name]) => ({ group: series, name, text: (at: number) => price(rows[at]![key]) })),
     { group: series, name: "Change", text: (at) => (at > 0 ? changeWords(rows[at]!.c, rows[at - 1]!.c, price) : "") },
     { group: series, name: "Vol", text: (at) => volume(rows[at]!.v) },
   ];
   const plots = (group: Group) => group.outputs.map((one) => ({ group: group.title, name: one.name, text: (at: number) => cell(one.v[at], one.format, price) }));
-  const banded = f.groups.find((group) => group.outputs[0]?.format === "volume");
+  const banded = bandedOf(f);
   if (banded) columns.push({ group: "Vol", name: "Volume", text: (at) => volume(rows[at]!.v) });
   for (const group of f.groups) if (group !== banded) columns.push(...plots(group));
   const groups: { title: string; span: number }[] = [];
@@ -87,14 +92,25 @@ const FORMATS: { id: TimeFormat; name: string }[] = [
   { id: "unix", name: "UNIX timestamp" },
 ];
 
-/** Every row as CSV, oldest first, its time ISO 8601 or UNIX seconds in UTC: what Download data saves. */
-export function csvOf(f: Pick<Focused, "rows" | "groups" | "price" | "symbol" | "exchange">, format: TimeFormat): string {
-  const { columns } = columnsOf(f);
+/** A difference without the binary noise a subtraction leaves: 0.03, not 0.030000000000001137. */
+const exact = (v: number) => Number(v.toFixed(10));
+
+/** Every row as CSV, oldest first, its time ISO 8601 or UNIX seconds in UTC and its values the raw numbers: what Download data saves. */
+export function csvOf(f: Pick<Focused, "rows" | "groups" | "symbol" | "exchange">, format: TimeFormat): string {
+  const { rows } = f;
+  const series = seriesOf(f);
+  const change = (at: number) => rows[at]!.c - rows[at - 1]!.c;
+  const columns: { name: string; value: (at: number) => number | null | undefined }[] = [
+    ...OHLC.map(([key, name]) => ({ name: `${series} ${name}`, value: (at: number) => rows[at]![key] })),
+    { name: `${series} Change`, value: (at) => (at > 0 ? exact(change(at)) : null) },
+    { name: `${series} Change %`, value: (at) => (at > 0 && rows[at - 1]!.c !== 0 ? exact((change(at) / rows[at - 1]!.c) * 100) : null) },
+    { name: `${series} Volume`, value: (at) => rows[at]!.v },
+    ...f.groups.filter((group) => group !== bandedOf(f)).flatMap((group) => group.outputs.map((one) => ({ name: one.name === group.title ? one.name : `${group.title} ${one.name}`, value: (at: number) => one.v[at] }))),
+  ];
   const quote = (text: string) => (/[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text);
   const time = (t: number) => (format === "unix" ? String(t) : new Date(t * 1000).toISOString().replace(".000Z", "Z"));
-  const lines = [["time", ...columns.map((one) => (one.group === "Vol" || one.name === one.group ? one.name : `${one.group} ${one.name}`))].map(quote).join(",")];
-  for (let at = 0; at < f.rows.length; at++) lines.push([time(f.rows[at]!.t), ...columns.map((one) => one.text(at))].map(quote).join(","));
-  return `${lines.join("\n")}\n`;
+  const lines = [["time", ...columns.map((one) => quote(one.name))], ...rows.map((row, at) => [time(row.t), ...columns.map((one) => one.value(at) ?? "")])];
+  return `${lines.map((line) => line.join(",")).join("\n")}\n`;
 }
 
 const dateOf = (f: Pick<Focused, "rows" | "daily" | "zone">, at: number) => stampOf(f.rows[at]!.t, f.daily, f.zone).replace(/\s{2,}/, " ");
@@ -132,7 +148,7 @@ function DownloadData({ f }: { f: Focused }) {
     setOpen(true);
     wantDownload(false);
   }, [asked]);
-  const [format, setFormat] = useState<TimeFormat>("unix");
+  const [format, setFormat] = useState<TimeFormat>("iso");
   // The chart is named by its resolution: minutes bare, hours as minutes.
   const resolution = (tf: string) => {
     const [, n, unit] = /^(\d+)([mh])$/.exec(tf) ?? [];

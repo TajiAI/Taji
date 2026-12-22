@@ -324,6 +324,25 @@ export function unhinted(files: { file: string; src: string }[], rows: Record<st
     .map(([id]) => id);
 }
 
+/** The one-word classes a window's sheet and a plugin's share on purpose: the kit's parts, and the frame a plugin places itself in. */
+const SHARED_WORDS = ["act", "badge", "float", "grid", "pane", "pv", "rangebar", "select", "settings", "sheet", "trade"];
+
+/** The one-word classes `src` names, a class of two or more words (`dm-cell`) none. */
+const words = (selector: string) => [...selector.matchAll(/\.([a-z]+)(?![\w-])/g)].map((m) => m[1]!);
+
+/** A window sheet's selector that starts at a one-word class a plugin's sheet names too, no longer class beside it: it
+ *  styles the pane's element as well. */
+export function loose(file: string, src: string, plugins: Set<string>): Hit[] {
+  return rules(src).flatMap(({ full, line }) =>
+    each(full)
+      .filter((one) => {
+        const first = one.replace(/\([^()]*\)/g, "").match(/^\s*[^\s>+~]+/)![0].replace(/\[[^\]]*\]/g, "");
+        return !/\.[a-z]+-/.test(first) && words(first).some((word) => plugins.has(word) && !SHARED_WORDS.includes(word));
+      })
+      .map((one) => ({ file, line, rule: "loose", text: one })),
+  );
+}
+
 /** Hits kept on purpose; each must still match a hit, so a cleared one is deleted with its fix. */
 const EXCEPTIONS: { file: string; has: string; why: string }[] = [
   { file: "shell/compact.css", has: "font-size:max(16px,1em)", why: "iOS Safari zooms the page into a focused field under 16px" },
@@ -357,6 +376,15 @@ test("every greppable row of ui.md § Parts holds, but its listed exceptions", (
   const hits = scan();
   const open = hits.filter((hit) => !EXCEPTIONS.some((one) => matches(hit, one))).map((hit) => `${hit.file}:${hit.line}: ${hit.rule}: ${hit.text}`);
   expect(open).toEqual([]);
+});
+
+test("no window sheet styles a pane's one-word class from its own root", () => {
+  const sheets = sources().filter(([, file]) => file.endsWith(".css") && !foreign(file)).map(([root, file]) => ({ root, file, src: readFileSync(join(root, file), "utf8") }));
+  const plugins = new Set(sheets.filter(({ file }) => /^[^/]+\/ui\//.test(file)).flatMap(({ src }) => rules(src).flatMap(({ full }) => words(full))));
+  expect(plugins.has("ask")).toBe(true);
+  const window = sheets.filter(({ root }) => root.endsWith("/ui/src/") || root.endsWith("\\ui\\src\\"));
+  expect(window.length).toBeGreaterThan(0);
+  expect(window.flatMap(({ file, src }) => loose(file, src, plugins)).map((hit) => `${hit.file}:${hit.line}: ${hit.text}`)).toEqual([]);
 });
 
 test("every exception still names a hit", () => {

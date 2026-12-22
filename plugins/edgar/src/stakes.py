@@ -1,5 +1,5 @@
 # taji-edgar's edgartools call for Schedule 13D and 13G, answered as plain dicts of str, int, bool and None, each naming its accession. Line cites are
-# edgartools 6.5.0, the lock's pin. Its environment (EDGAR_IDENTITY) is its worker's; this module never
+# edgartools 6.7.0, the lock's pin. Its environment (EDGAR_IDENTITY) is its worker's; this module never
 # calls set_identity.
 import os
 

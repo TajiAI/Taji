@@ -22,7 +22,10 @@ impl RhsAccount {
     pub fn new(number: &str) -> Result<Self, String> {
         let number = number.trim();
         if number.is_empty() || !number.chars().all(|c| c.is_ascii_digit()) {
-            return Err(format!("{number:?} is not an rhs_account_number"));
+            return Err(format!(
+                "{} is not an rhs_account_number",
+                super::masked(number)
+            ));
         }
         Ok(Self(number.to_string()))
     }
@@ -376,7 +379,10 @@ mod tests {
     /// is a silent mis-route the type refuses.
     #[test]
     fn an_rhs_account_is_digits() {
-        assert!(RhsAccount::new("RH1EXAMPLE01").is_err());
+        assert_eq!(
+            RhsAccount::new("RH1EXAMPLE01").unwrap_err(),
+            "****LE01 is not an rhs_account_number"
+        );
         assert!(RhsAccount::new("").is_err());
         assert_eq!(account().as_str(), "999000006");
     }

@@ -8,4 +8,4 @@
 .needs-key{color:var(--ink-3);font-size:var(--fs-micro)}
 .needs-foot{margin:var(--sp-4) 0 0;padding:var(--sp-8) var(--sp-8) var(--sp-4);border-top:1px solid var(--line);color:var(--ink-3);font-size:var(--fs-caption)}
 .needs-buttons{display:flex;flex-wrap:wrap;justify-content:center;gap:var(--sp-8)}
-.act.needs-provider{height:auto;min-width:200px}
+.act.needs-provider{height:auto;width:200px;max-width:100%}

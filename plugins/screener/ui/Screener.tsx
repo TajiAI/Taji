@@ -30,7 +30,7 @@ import Said, { useSaid } from "@taji/kit/ui/Said";
 import { sortLine } from "@taji/kit/ui/sortLine";
 import { Dropdown, Updown } from "@taji/kit/ui/Select";
 import { FIELDS, GROUPS, PILLS, SETS, type Field, type Group } from "@taji/kit/screener/fields";
-import { amountOf, COLUMNS, compactOf, rowsOf, screenWords, shown, type Filter, type Row, type Value } from "@taji/kit/screener/rows";
+import { amountOf, COLUMNS, compactOf, rowsOf, screenWords, shown, sorts, type Filter, type Row, type Value } from "@taji/kit/screener/rows";
 import "@taji/kit/ui/page.css";
 import "./screener.css";
 import { QUERY, readOf } from "./query";
@@ -48,7 +48,7 @@ const DEFAULTS: Settings = { name: false, logo: true, type: false, currency: tru
 type ScreenerSort = { field: string; dir: "asc" | "desc" };
 type ScreenerState = { set: string; sort: ScreenerSort; filters: Filter[]; settings: Settings };
 
-const DEFAULT_SORT: ScreenerSort = { field: "perf3m", dir: "desc" };
+const DEFAULT_SORT: ScreenerSort = { field: "chg", dir: "desc" };
 const defaultFilters = (): Filter[] => PILLS.map((field) => ({ field, op: FIELDS[field]!.kind === "text" ? "=" : ">", value: null }));
 
 function shaped(raw: unknown): ScreenerState | null {
@@ -64,7 +64,7 @@ function shaped(raw: unknown): ScreenerState | null {
   })) return null;
   const s = r.settings as Record<string, unknown> | undefined;
   if (!s || typeof s !== "object" || typeof s.name !== "boolean" || typeof s.logo !== "boolean" || typeof s.type !== "boolean" || typeof s.currency !== "boolean") return null;
-  return { set: r.set, sort: { field: sort.field, dir: sort.dir }, filters: r.filters as Filter[], settings: { name: s.name, logo: s.logo, type: s.type, currency: s.currency } };
+  return { set: r.set, sort: sorts(sort.field) ? { field: sort.field, dir: sort.dir } : DEFAULT_SORT, filters: r.filters as Filter[], settings: { name: s.name, logo: s.logo, type: s.type, currency: s.currency } };
 }
 
 function Cell({ field, v, currency }: { field: Field; v: Value; currency: boolean }) {
@@ -373,7 +373,7 @@ export default function Screener({ chart, place = "" }: { chart: string | null; 
   };
   const head = (id: string, label: string, sub: string | undefined, cls: string) => (
     <th key={id} className={cls} aria-sort={sort.field === id ? (sort.dir === "asc" ? "ascending" : "descending") : undefined}>
-      <button type="button" className="scr-th" onClick={() => sortBy(id, sub ? `${label} ${sub}` : label)}>
+      <button type="button" className="scr-th" disabled={!sorts(id)} data-tip={sorts(id) ? undefined : LATER} onClick={() => sortBy(id, label)}>
         {sort.field === id && (sort.dir === "asc" ? <ArrowUp size={14} strokeWidth={1.75} /> : <ArrowDown size={14} strokeWidth={1.75} />)}
         <span className="scr-th-words">
           <span>{label}</span>

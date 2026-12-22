@@ -16,7 +16,6 @@
   "correctness/useExhaustiveDependencies plugins/chart/ui/orders.tsx": 4,
   "correctness/useExhaustiveDependencies plugins/chart/ui/toasts.tsx": 8,
   "correctness/useExhaustiveDependencies plugins/options/ui/Builder.tsx": 1,
-  "correctness/useExhaustiveDependencies plugins/options/ui/Options.tsx": 1,
   "correctness/useExhaustiveDependencies plugins/options/ui/Volume.tsx": 1,
   "correctness/useExhaustiveDependencies plugins/watchlist/ui/Watchlist.tsx": 3,
   "correctness/useExhaustiveDependencies ui/src/agent/Agent.tsx": 2,

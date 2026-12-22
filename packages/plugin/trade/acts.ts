@@ -14,6 +14,7 @@ export const PLACE_BUDGET_MS = 15_000;
 export const ORDER_UNKNOWN = "Order status unknown. Check Positions.";
 export const APPROVAL_UNKNOWN = "Approval status unknown. Check Positions.";
 export const DECLINE_UNKNOWN = "Decline status unknown.";
+export const RESUME_UNKNOWN = "Taji did not answer. Check whether trading is still halted.";
 
 /**
  * `path` posted under `answerMs` (excluding any step-up wait). An unknown outcome (`NO_ANSWER`, a rejected fetch, or
@@ -37,16 +38,20 @@ const EXPIRING = /^(draft\/place|positions\/[^/]+\/(close|reverse))$/;
 /** An order act posted to `account`'s `path`; an unknown outcome re-reads its orders, plans and `account` (positions) and says `ORDER_UNKNOWN`. */
 export function orderPost(account: string, path: string, body: unknown, answerMs = PLACE_BUDGET_MS): Promise<Answer> {
   const node = `trading/${account}`;
-  // A place, close or reverse lands no later than the budget the window waits for its answer: the kernel refuses it
-  // `expired` after, so one this window has given up on never acts. Stamped per post: the resend after a Face ID gets
-  // its own budget.
-  const sent = EXPIRING.test(path) ? () => ({ ...(body as object), expires_at: kernelNow() + PLACE_BUDGET_MS }) : body;
+  // Past the budget the window waits for its answer, the kernel refuses a place that reaches it, and a close or reverse
+  // that has cancelled or sent no order yet, `expired`; one that has goes through, though this window has given up on
+  // it. Stamped per post: the resend after a Face ID gets its own budget.
+  const sent = EXPIRING.test(path) ? () => ({ ...(body as object), expires_ms: kernelNow() + PLACE_BUDGET_MS }) : body;
   return postWithin(`${node}/${path}`, sent, answerMs, ORDER_UNKNOWN, (read) => read === `${node}/account` || read.startsWith(`${node}/orders`) || read.startsWith(`${node}/plans`));
 }
 
 /** A parked act approved or declined; an unknown outcome re-reads the approvals and every account's orders and positions. */
 export const approvalPost = (id: string, act: "approve" | "decline", answerMs = PLACE_BUDGET_MS): Promise<Answer> =>
   postWithin(`approvals/${id}/${act}`, {}, answerMs, act === "approve" ? APPROVAL_UNKNOWN : DECLINE_UNKNOWN, (read) => read === "approvals" || /^trading\/[^/]+\/(account$|orders)/.test(read));
+
+/** Halted trading resumed, `reason` the one the user read; an unknown outcome re-reads every account. */
+export const resumeTrading = (reason: string, answerMs = PLACE_BUDGET_MS): Promise<Answer> =>
+  postWithin("trading/resume", { reason }, answerMs, RESUME_UNKNOWN, (read) => /^trading\/[^/]+\/account$/.test(read));
 
 /** `account` names an order act's account: its post goes under the order budget. */
 export type Post = { path: string; body: unknown; patches?: Patch[]; account?: string };

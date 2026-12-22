@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use taji_plugin::Manifest;
 
-use super::draw::{bun, last_line, products_row, source_root};
+use super::draw::{bun, last_line, products_row, source_root, unpacked};
 use super::{Played, With, fail};
 
 /// What the harness saw of one pane: its `PANE <json>` line.
@@ -81,13 +81,10 @@ fn pane(dir: &Path, m: &Manifest, with: &With, played: Option<&Played>) -> Resul
     let command = format!("bun {}", argv.join(" "));
     let output = crate::block_on(bun("pane", &root, &argv, &command))?;
     if !output.status.success() {
-        return Err(fail(
+        return Err(unpacked(
             "pane",
-            &format!(
-                "packing ui/plugin.tsx failed: {}",
-                last_line(&String::from_utf8_lossy(&output.stderr))
-            ),
-            &format!("run it by hand from Taji's source tree: {command}"),
+            "ui/plugin.tsx",
+            &String::from_utf8_lossy(&output.stderr),
         ));
     }
 

@@ -20,7 +20,7 @@
 .scr-pill.split>button.scr-pill-x{justify-content:center;width:var(--h-select);padding:0;color:var(--ink-2)}
 .scr-pill-x:hover{color:var(--ink)}
 
-.scr-views{flex:none;display:flex;align-items:center;gap:var(--sp-8);height:50px;padding:0 20px 0 var(--sp-12)}
+.scr-views{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-8);min-height:50px;padding:0 20px 0 var(--sp-12)}
 .scr-tabs{display:none;align-items:center;gap:var(--sp-4);min-width:0;overflow:hidden;padding-left:var(--sp-8);border-left:1px solid var(--line-strong)}
 /* A pane 720px wide or more (Maximize): every filter shows, and the column sets are a row of buttons */
 @container pane (width >= 720px){
@@ -40,7 +40,8 @@
   font-weight:400;color:var(--ink-2);text-align:right;vertical-align:middle}
 .scr-th{display:inline-flex;align-items:center;justify-content:flex-end;gap:var(--sp-4);width:100%;height:50px;padding:0 var(--sp-12) 0 20px;border:0;background:none;
   color:inherit;font:inherit;text-align:right;cursor:pointer}
-.scr-th:hover{color:var(--ink)}
+.scr-th:hover:not(:disabled){color:var(--ink)}
+.scr-th:disabled{cursor:default}
 .scr-th-words{display:flex;flex-direction:column;align-items:flex-end}
 .scr-th-sub{font-size:var(--fs-micro);line-height:13px;color:var(--ink-2)}
 .scr-word .scr-th{justify-content:flex-start}

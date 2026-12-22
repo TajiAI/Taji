@@ -1,4 +1,4 @@
-# taji-edgar's CUSIP lookup, off edgartools' bundled table (no request). Line cites are edgartools 6.5.0, the lock's pin.
+# taji-edgar's CUSIP lookup, off edgartools' bundled table (no request). Line cites are edgartools 6.7.0, the lock's pin.
 import os
 
 if not os.environ.get("EDGAR_IDENTITY"):

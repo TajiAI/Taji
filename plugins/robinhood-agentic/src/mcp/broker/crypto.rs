@@ -12,8 +12,8 @@ use taji_plugin::vendor::brokerage::{
 };
 
 use super::{
-    BROKER_ID, WORKING_STATES, cumulative, decimal, equity_side, field, order_failure,
-    read_failure, side_of, stated,
+    BROKER_ID, WORKING_STATES, book_word, cumulative, decimal, equity_side, field, order_failure,
+    read_failure, side_of, stated, terminal_word,
 };
 use crate::mcp::calls::crypto::{CryptoKind, CryptoOrder, CryptoSize, RhsAccount};
 use crate::mcp::calls::{data_of, maybe_text, next_of, rows_of, tool_payload};
@@ -239,12 +239,19 @@ fn snapshot(row: &Value) -> Result<OrderSnapshot, BrokerageError> {
         }),
         None => None,
     };
+    let word = terminal_word(
+        &order_id,
+        book_word(&state, !filled.is_zero()),
+        filled,
+        stated(row, "quantity")?,
+        !executions.is_empty(),
+    )?;
     Ok(OrderSnapshot {
         cancelable: WORKING_STATES.contains(&state.as_str()),
         native_id: Some(order_id.clone()),
         order_id,
         ref_id: None,
-        state,
+        state: word,
         legs: vec![LegState {
             instrument_id,
             side,
@@ -356,7 +363,7 @@ mod tests {
     use rust_decimal::Decimal;
     use taji_plugin::vendor::brokerage::{EquitySession, OrderSource, Side};
 
-    /// A crypto row's leg states its `cumulative_quantity`, at 0 too.
+    /// A crypto row's leg states its `cumulative_quantity`, at 0 too, and a `failed` row reads as finished.
     #[test]
     fn a_crypto_leg_states_its_cumulative() {
         let row = |filled: &str| {
@@ -372,6 +379,25 @@ mod tests {
         let leg = snapshot(&row("0.002")).expect("decodes").legs[0].clone();
         assert_eq!(leg.filled, Some(Decimal::new(2, 3)));
         assert_eq!(leg.executions.len(), 1);
+        let failed = |filled: &str| {
+            let mut row = row(filled);
+            row["state"] = "failed".into();
+            snapshot(&row).expect("decodes").state
+        };
+        assert_eq!(failed("0"), "rejected");
+        assert_eq!(failed("0.001"), "cancelled");
+    }
+
+    /// A cancelled order whose part fill has no price keeps its mark, as an equity's does.
+    #[test]
+    fn a_cancelled_crypto_order_with_an_unpriced_part_fill_is_a_terminal_partial() {
+        let row = serde_json::json!({"id": "C", "state": "cancelled", "side": "buy",
+            "currency_code": "BTC", "cumulative_quantity": "0.001", "average_price": null,
+            "type": "market", "quantity": "0.002"});
+        assert_eq!(
+            snapshot(&row).expect("decodes").state,
+            crate::mcp::broker::TERMINAL_PARTIAL_STATE
+        );
     }
 
     /// The 2026-11-19 walk: 50.123456789 DOGE previewed as 50.12 with

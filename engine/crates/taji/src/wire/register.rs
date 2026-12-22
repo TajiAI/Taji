@@ -296,16 +296,19 @@ fn outside_state(path: &Path, state: &Path, desks: Option<&Path>) -> Result<Path
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, Reply> {
-    let size = std::fs::metadata(path)
-        .map_err(|e| bad_ask(format!("{}: {e}", path.display())))?
-        .len();
+    let failed = |e| bad_ask(format!("{}: {e}", path.display()));
+    let meta = std::fs::metadata(path).map_err(failed)?;
+    if !meta.is_file() {
+        return Err(bad_ask(format!("{} is not a file", path.display())));
+    }
+    let size = meta.len();
     if size > MAX_BYTES {
         return Err(bad_ask(format!(
             "{} is {size} bytes; {MAX_BYTES} at most",
             path.display()
         )));
     }
-    std::fs::read(path).map_err(|e| bad_ask(format!("{}: {e}", path.display())))
+    std::fs::read(path).map_err(failed)
 }
 
 /// The rows, off a CSV or a parquet: the FIRST column is the timestamp and the
@@ -952,6 +955,13 @@ mod tests {
     /// The refusals an agent acts on: a timestamp in no accepted spelling names
     /// its line, a relative path never leaves the desk, and an availability
     /// column that is not there is refused at registration.
+    /// A device or a pipe says 0 bytes and may never end.
+    #[cfg(unix)]
+    #[test]
+    fn a_device_is_not_a_file_to_register() {
+        assert!(read(Path::new("/dev/null")).is_err());
+    }
+
     #[test]
     fn a_registration_refuses_in_words_that_say_what_to_fix() {
         let at = Registered::new();

@@ -1,88 +1,17 @@
 # Changelog
 
-Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. Each release is a signed tag, and its GitHub release carries the same text. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
+Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. From 0.5.0, each release is a signed tag, and its GitHub release carries the same text; the versions before it predate this repository and have no public tag. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
 
 ## [Unreleased]
 
 ### Added
 
-- Plugin API 0.4.0, additive: a process source's `bars` table may carry `clip_s`, how many seconds behind now its history bars publish; the hub stops each history read that far short of now, as it does for Yahoo.
-- Wire 0.11.0, additive: a `link.venues` entry (`LinkedVenue`) carries `plans`, whether the venue has a plan the kernel probes (`LinkFacts.plans`, Alpaca's), so a `null` `tier` is not detected rather than none; Connections draws Alpaca's Plan row as Not detected with Check again.
-- Plugin API 0.4.0 and wire 0.11.0, additive: a manifest's `[details]` (`Details`, `Shot` in taji.json) carries a plugin's longer description, 1 to 2,000 characters of plain text, and at most 6 screenshots, each `ui/<name>.png` of at most 1 MiB with a caption. A `GET /read/plugins` row carries it as `details` (`PluginDetails`: `text`, `shots` of `PluginShot`: `src`, `caption`), an offer carries `details_text`, and `GET /plugin/<id>/shot/<n>` serves a seated plugin's `<n>`th screenshot, enabled or not. GEX declares one.
-- TradeStation live: a funded TradeStation account links from its own form in Connections or `taji link tradestation-live`, and your agent's link picker offers it, opening the form only after your yes. It is TradeStation sim's sign-in, so one sign-in links both.
-- Link a brokerage, the empty desk's starter, opens a picker of the brokerages Connections lists, each opening its link form.
-- Wire 0.10.0, additive: `data/freshness` carries `delays` (`ClassDelay`: `class`, `lag_s`), each linked source's classes a minute or more late; Connections' Delayed chip reads it and names the late classes of a provider late on only some (Yahoo `D · Futures 10m`, Alpaca `D · Equities 15m`, its crypto being real-time).
-- Plugin SDK, unversioned while 0.x: `Facts::now_only` names `(class, product)` pairs rather than products, and `Facts::named_lists` names the slugs of a provider's own lists, asked as `screener?list=<id>:<slug>`.
-- Plugin SDK, unversioned while 0.x: `@taji/plugin`'s `Unserved` takes `cls`, the class whose coverage it names, and `View` may be `settings`.
-- Wire 0.10.0, additive: `POST /verb/link/data/reopen` (`DataReopened`, `Reopening`, refusal `not_reopenable`) starts a provider's feed again; a bars `status` frame's `down` (`DownProvider`: provider, reason, `reopen`) names a provider whose feed is down, and the chart's status card offers Reopen.
-- Plugin SDK, unversioned while 0.x: `@taji/plugin` exports `DownProvider`, and a chart's bars state carries `down`.
-- Robinhood's Legend window is the "Robinhood Legend" switch on the Robinhood card in Connections (or `ui/settings/set data.robinhood-agentic.window`): off on a new install; on, Taji opens its own Chrome for your Robinhood sign-in, parks it in a screen corner and keeps it running, and the switch off closes Chrome. What it does not serve comes through Robinhood's official MCP, and an ask it cannot serve goes to your other providers, naming why. Not officially supported by Robinhood; it can stop without notice.
-- With the Legend window on, Robinhood serves futures (quotes, trades, book, bars live and as history at every interval, day range and open interest, search, exchange, the last day a contract trades as the front, and sessions), a crypto pair's book and bars, an equity's book (one venue) while it is the first chart's main, and equity, index and crypto prints and equity quotes off Taji's two "Taji" watchlists. Taji keeps three Legend charts, each a main symbol and up to 9 comparisons (up to 15 futures' and 12 pairs' bars, 8,000 rows a symbol and interval), with Level 2 on the first, and a "Taji futures" watchlist for up to 25 more futures' quotes and trades.
-- With the Legend window on, Robinhood streams a live option chain: the contracts Legend's chain draws (one equity's expiry, about 70 contracts) push their quotes, prints, greeks and open interest, and the rest poll the MCP, as every chain does with the window off. Option prints and a contract's day range and open interest come from the drawn contracts; an equity's live implied volatility, call and put volume, expiry IV and day range from the chain; its daily implied volatility history from a chart at D.
-- With the Legend window on, Robinhood serves an equity's news (Legend's 10 latest stories) and fills a pair's market cap, 52-week range and description, an equity's earnings call time, link and report time, and, from what Legend loaded for a symbol, an equity's short-sale restriction, borrow fee rate, marginability and list date.
-- The Legend window switches its charts, option chain and asset insights widget at most 20 times a minute and 1000 a day together, stops steering after ten steer-backs in 30 minutes until Reopen, reloads a page silent for 120 s once, retries a full layout list, shows the sign-in again after a sign-out, stops as needing you at a dialog that survives Escape, parks again after a move, hands a page Legend opens in a new tab to your own Chrome, and logs each launch's Chrome version and Legend build; hidden, it keeps streaming what it holds and refuses only a new symbol, naming why.
-- Robinhood serves a stock's political trades (its first 25 disclosures), its SEC filings and their sections after EDGAR, Robinhood's curated stock lists as screener lists (`list=robinhood-agentic:<slug>`), analysts' buy, hold and sell counts and high and low targets, and a saved scan's name, last, change, percent change and volume.
-- Wire 0.11.0, additive: the `political_trades` product (`GET /get/political_trades`), a row per trade a member of Congress disclosed, its amount the disclosed range; a `screener` `list=<provider>:<slug>` asks a list that provider names, refused naming its slugs when it names none; a `chains` row carries `bid_size`, `ask_size`, `last_size` and `breakeven`, and its `probability` `be_short_iv` (`p_be_short_iv` on the Arrow row); `earnings` rows carry `call_utc`, `call_url` and `report_time`, and `news` rows `category`, `kind`, `popularity` and `reactions`.
-- Wire 0.11.0, additive: `get/quotes` and `/ws/market` `quotes` rows carry `volume`, the day's volume so far as the vendor states it, null where it states none.
-- Wire 0.11.0, additive: `data/liveness` carries `down` (`DownProvider`: provider, reason, `reopen` and `state`, one of `starting`, `sign_in`, `retrying` or `stopped`, who acts) for each linked provider whose feed is down, and a bars `status` frame's `down` carries `state`; Connections shows a provider's reason under its row with Reopen, and the chart's card is titled by `state`.
-- Wire 0.11.0, breaking: `robinhood-web` leaves the provider word (`x-taji` words `provider`, and the `x-taji.only` provider lists; it was in no request `enum`) and its link form leaves `GET /read/link/forms`; `link/venue/start` no longer starts a captured provider's sign-in and answers `VenueLinked` (`WebStarted` and its 500 `spawn` are gone), `link/data/link` takes no `secret`, and a link form carries no `handoff`; additive: `link/data/reopen`'s 409 `not_reopenable` also names a provider that is off or not seated, `link.data` rows carry `options` (`LinkedOption`: key, label, caption, on, `state` as `LinkedOptionState`), a provider with options is always a row, a tick stream's `status` names `down` for an option's products, and a coverage row carries `with_option`.
-- Wire 0.11.0, additive: `POST /verb/link/data/sign_out` (`SigningOut` `{provider, option}`, `DataSignedOut`, refusal `not_signed_in`) switches a provider's option off, then its source forgets the sign-in the option keeps; `LinkedOption` carries `signed_in`, and its `state` is `null` while the option is off.
-- Plugin SDK, unversioned while 0.x: `Source::switch` (the hub tells a source whether it is read now), `Cx::moved` (a source tells the hub its `down` changed), and `Source::option_signed_in` and `Source::option_sign_out` (whether an option keeps a sign-in, and forgetting it).
-- A `24h` stock chart no provider has overnight history for shows its extended hours, the overnight as a gap, and streams.
-- Wire 0.10.0, additive: each class of a `readiness` carries `short`, the sentence in a list's few words (`Ready · Yahoo Finance`, `Needs a source · Alpaca, Databento +2`, `Not available`); the Catalog shows it, the sentence in its tip.
-- Plugin API 0.4.0, additive: a `[[ui.panes]]` row may carry `description`, one sentence of at most 200 characters, the catalog's line under its label (`UiPane.description` in taji.json).
-- Wire 0.10.0, additive: an approval carries `stakes` (`Stakes`: the act's verb, one sentence, side, cost, share of buying power, stops, risk, fee and rows), a strategy's arm and resume too; an agent permission's `acts` carries `stakes` and `waits`, and where `waits` names a later approval the kernel answers the permission `allow_once` unframed; `GET /read/trading/<acct>/awaiting` lists the orders waiting for approval on an account (`AwaitingOrders`), framed `changed trading/<acct>/awaiting`.
-- Plugin SDK, unversioned while 0.x: `@taji/plugin` exports `AwaitingOrder` and `AwaitingOrders`, and a pane with `[ui] trades` may read `trading/<acct>/awaiting`; the chart draws an order waiting for approval faded at its prices, each pill `Awaiting approval`.
-- Wire 0.10.0, additive: an alert's fire, a fault of a tool your agent wrote and a strategy Taji held can each start a turn of your agent on a chat of its own, only where you opted in (`notify.agent` on a watch; the setting `taji.agent.wakes`), which on the agent's token waits for your approval. `GET /read/agent/wakes` lists those turns (`WakeLog`) and `POST /verb/agent/wakes/read` marks them read; the refusal code `wake` is new.
-- Wire 0.10.0, additive: the store keeps each held chain snapshot's `feed`, so a `get/chains` page read off the store carries Yahoo's `delayed` feed and its `delay_s` as a live read does; a plugin's `chains` stream frame carries `delay_s` the same way.
-- Plugin SDK, unversioned while 0.x: a `chains` batch off a delayed feed carries `delay_s`, its seconds late, on a `get` and a `stream`: `taji-sdk`'s `Batch.delay_s`, `@taji/process`'s `Batch.delay_s`, the Python answer's `delay_s`.
-- GEX's `levels`, `strikes`, `curve` and `expiries` carry nullable `delayed` and `delay_s`, set on a live row priced off a delayed chain feed and null on one off held chain days.
-- Wire 0.10.0, additive: a `get/quotes` and `get/trades` row carries `delay_s` beside `delayed`, how many seconds late a delayed row runs (keyless Yahoo's futures 600), null where its provider states none.
-- Wire 0.10.0, additive: figures the kernel derives off a delayed read say so as a quote row does: `read/options/payoff` carries `delayed` and `delay_s`; a `get/statistics` row carries nullable `delayed` and `delay_s`, set on an `implied_move` off a delayed chain; a `get/chains` page's metadata carries `delay_s` by underlying beside a delayed `feed` (keyless Yahoo's options declare 900).
-- Plugin SDK, unversioned while 0.x: `ChainBody.delay_s`, the kernel's seconds late of a delayed chain.
-- Plugin SDK, unversioned while 0.x: a delayed `DayQuote` carries `delay`, `{provider, delay_s}`, the kernel's who and how late, beside `delayed`; `Ticks` carries `delay` the same way; `ChainBody.feed` may be `delayed` and `ChainBody.provider` names who served it; `DelayedChip` is the D a pane draws for them.
-- Wire 0.10.0, additive: `wire.json` gives every operation an `operationId`, its route's segments joined by `.` with a binding `<x>` as `by_x` (`verb.trading.orders.by_class.place`); each route's refusals as `responses` by status over the shared `Refusal` schema; `enum` on the order doors' `{class}`, the words they already took (any other was and is 404); and examples: a request for the order doors' place and preview, the draft's stage, edit and place, cancel, `get/bars`, `get/quotes`, `get/chains`, `desks/new`, `studies/run` and `watches/add`, and a response for each core JSON route whose answer a wire fixture or docs example captures.
-- Wire 0.10.0, additive: a chain's row and a spread's leg carry `last_ts`, the last print's vendor time where the vendor dates only that (Yahoo's), beside `ts`, the quote's.
-- Wire 0.10.0, additive: the `ui` node carries `floor` (`FloorGap` or `null`), the Windows update this machine lacks to run a process plugin or Python source, and the welcome board names it on first run.
-- At Robinhood an equity bracket's entry goes plain, its OCO seats when the entry is done, and until then Taji holds the exits over the filled shares.
-- A pane your agent writes can sit beside its Python backend (`[[ui.panes]]` with `[process.python]`), with npm packages in `package.json`, and a write checks both languages.
-- Plugin SDK, unversioned while 0.x: the Python (`taji`) and TypeScript (`@taji/process`) SDKs offer every plugin verb the Rust SDK does.
-- Plugin API 0.4.0, additive: a child's socket answers on macOS. A `child` ask's answer carries `sockets` (`taji.json`), where its process connects: on macOS the kernel's mirror in its `tmp`, relaying each connection to a process in the child's group, so there a socket is reached while the process that last bound or listened on it is alive; elsewhere the child's directory. `taji-sdk`'s `ChildId::connect` follows it.
-- The macOS and Windows packages ship Taji's Rust compiler (`bin/taji-rustc/`), so an indicator your agent writes, or a plugin brings, compiles there as on Linux, with no Command Line Tools or MSVC to install.
-- Plugin API 0.4.0 and wire 0.10.0, additive: a `[[ui.panes]]` row with `page = true` (at most 4 a plugin) opens from the left bar on the active desk under its own icon and label, and installing asks consent to it (`UiPane.page` in taji.json; `PluginPane.page` and `PluginPaneSummary.page` in wire.json).
-- Plugin SDK, unversioned while 0.x: a pane reads every hub product but the private roots (orders and accounts, keys and links, the agent, plugin admin, desks, devices, run logs and `recorder`), streams included.
-- Plugin SDK, unversioned while 0.x: `@taji/plugin/kit` gives a pane Taji's own parts (`Dropdown`, `Float`, `Table`, `Said`, `Switch`, `Segmented`, `TabBar`, Base UI's `Dialog`, `Tabs`, `Menu` and `Popover`, and the lucide icons it uses), each held by the type check to the real component.
-- Plugin SDK, unversioned while 0.x: a written pane takes npm packages, declared in `package.json` and bundled at the write, and its own CSS sheets.
-- Plugin API 0.4.0 and wire 0.10.0, additive: `[ui] trades = true` lets a pane read every account's trading and stage drafts in Taji's ticket, and ask to place one: each place waits for the person's approval, one pending place per plugin; a pane never approves or arms. An approval and a proposal name the pane that asked (`pane`, a `PaneRef`).
-- Plugin API 0.4.0, breaking by `docs/reference/compatibility.md`'s table (a raised bound), unbumped as the window answers the frame's calls from the same build: `usePickedAccount(cls)` in `@taji/plugin` follows the account picked for one class, and the frame's `picked` call beneath it takes the class as a second argument.
-- The chain fork carries every mode (Chain, Builder, Finder, Volatility, Volume), and its Bid and Ask stage a one-leg draft in your ticket, which you send there.
-- Wire 0.10.0, additive: a plugin's row carries `orders`, whether it declares `[orders]` and so may opt in to trade live.
-- Each account on Connections lists its strategies: state, capital, caps, who holds it and why, its conditions and a red LIVE mark on a live row; Halt and Disarm post from the page, Arm and Resume open the sheet (`form=resume&target=<desk>/<id>/<name>` resumes a held row), and the phone draws neither
-- An `order-flow` playbook: the agent draws order flow's layers, keeps a symbol's book and prints with no pane open, reads their history off the store, and studies the trades tape, quoting where recorded history starts
-- The sheet's arm form (`form=arm&target=<desk>/<id>/<name>`): a strategy's arm lines as the kernel wrote them, any refusal above a disabled Arm, Arm posting the digest of what it drew, then the plugin's own words in a bordered block below it; a 409 `consent` redraws the new lines
-- Wire 0.9.0, additive: `/get/depth` takes `composite=1` on a live crypto book held with `hold`: one book summed across every linked venue's, its rows stating `venues` and `missing` (nullable columns); a part silent 15 s leaves the frame and is named in `missing`. Order flow's `depth` takes `composite`, and the Liquidity legend names the venues and `without <venue>`. The Ladder never reads a composite.
-- Order flow: five studies from the book, `book_imbalance`, `book_outside`, `book_walls`, `book_lots` and `book_strength`, each a product and a chart layer, each column an alert operand; the README states each rule and what it misses.
-- Plugin API 0.4.0, additive: a plugin holds up to 32 rows in each `[ui]` table and 32 open feeds (was 16).
-- Plugin API 0.4.0, additive: `[orders]` (`classes`, `kinds`, `reprice`, `runs`) declares what the strategies a process plugin proposes may place. Its consent line names them, a plugin shipped with Taji declaring it waits for your consent by hand, and a compiled-in or written plugin is refused it. Nothing acts on it yet beyond consent.
-- Wire 0.9.0, additive: a study tally carries `interval`, the Wilson 95% interval on `hits / n` as `[lo, hi]`, absent where `n` is 0; the study card shows it beside each count.
-- Wire 0.9.0, additive: the recorder keeps a tape of the items `recorder_tape` names (`recorder_tape_days`, default 30): each one's quote and prints, a row a second with no window. `tape=1s` on `get/quotes`, `get/depth` and `get/trades` reads it off the store, and a quote tail at a recorded second is answered off it unbilled. `Recordings` carries `tape_bytes` and `tape_days`.
-- Wire 0.9.0, additive: `get/depth?tape=<width>`, a multiple of 100 ms from `100ms` to `1d`, reads the recorded whole book off the kernel's flow store, `flow.db`, in frames with `levels` (1 to 1000), `ticks` and a `peak` per level, and `spans` naming each recorded run; `get/trades?tape=ticks` reads each recorded print. `Recordings` carries `flow_bytes` and `tape_gb`.
-- The recorder tapes the whole book and the prints of each pane's order-flow symbol, active or shelved, as well as `recorder_tape`'s, in 100 ms columns that survive a restart and lose at most the open minute to a kill; `recorder_tape_gb` (default 20) caps the recorded days across symbols.
-- Order flow's heatmap reads its history off the kernel's book tape at the zoom's width, `span_ms` up to an hour, and hatches the spans not recorded.
-- Wire 0.9.0, additive: `layout/keep` takes `due`, `close` (absent, as before) or `pre_open`: a kept study or table runs again at 09:00 New York on each US equities session day, ready at the open. `StudyRun` and `Table` carry it as `due`.
-- The trading root's strategy door (`TradingRoot::door`): a strategy's decision, place, cancel, reprice and discrepancy table. A place names a decision journaled first and stays inside the row's declared orders and its side; a held row cancels and reprices nothing, and no strategy cancels a protected entry that filled. No route or lane reaches it yet.
-- The strategy door's reads: a row's `facts` and its `feed` from a mark, a `sight` of the venue's positions on the underlyings it lists (from a pass begun within 10 s, else one pass shared by every waiting sight), and `bars` only where the row declares them, off the store and the live stream, buying nothing.
-- Plugin API 0.4.0 and wire 0.9.0, additive: `taji.marks`, a stock renderer of a `values` or `marks` product, draws a `[[ui.layers]]` row's `marks` (`LayerMark`: rects, bands, segments, circles and labels), every position a column the product declares, checked at parse; a written plugin may draw with it.
-- Plugin API 0.4.0, breaking by `docs/reference/compatibility.md`'s table (a new `oneOf` branch), unbumped as the window answers the frame's calls from the same build: `usePaneState` in `@taji/plugin`, and the frame's `state` call beneath it, keep a pane's declared state and a labelled `useScrollRegion`'s offset across its next version. The window replaces a pane's frame once the next has drawn, so a new version shows no blank pane.
-- Order flow: `prints`, `delta` and `footprint` answer history a day back (`reach_s`), in 5-minute pieces (`piece_s`) fed through the same folds as the live rows, so a fresh BTC-USD chart fills its view progressively with delta counted from the session start. `delta` and `footprint` gain nullable `tape` (the provider whose prints a row counts) and `sampled` columns; the legend shows "via <provider>" and a Sampled pill.
-- Plugin API 0.4.0, additive: a `[[products]]` row takes `piece_s` and `reach_s`: the host walks a history read in pieces, newest first, never past `reach_s`, and live keeps its own seconds.
-- Wire 0.9.0, additive: a trades feed frame and a `get` with `rows: true` carry `provider` and `sampled`. Coinbase and Kraken read trade history over REST; crypto trades history follows the live venue.
-- A Robinhood equity tape is sized and ranks after every whole tape as a sample (`Facts.sampled`); the recorder leaves a sampled second's volume null.
-- Your agent can put a new pane in front of you before anything is stored: a draft floats over the desk from one call, takes each revision in place with the state you left in it, and is checked and stored only when you press Keep. Wire 0.11.0, additive: `POST /verb/plugins/<id>/provisional` (`TsxPane`, `ProvisionalPane`) and `POST /verb/plugins/<id>/dismiss`.
+- Your agent can put a new pane in front of you before anything is stored: a draft floats over the desk from one call, takes each revision in place with the state you left in it, and is checked and stored only when you press Keep. Wire 0.12.0, additive: `POST /verb/plugins/<id>/provisional` (`TsxPane`, `ProvisionalPane`) and `POST /verb/plugins/<id>/dismiss`.
 - A view: your agent lays out figures, tables, sliders and Taji's own charts from data alone, with no code, as a pane, an answer or a card in the chat (`taji.view`). A slider you move reads again at the new value, and **Eject to TSX** opens the same view as code of yours.
 - A view draws while Claude writes it: each part lands as it is written and reads its data at once, in the same frame the finished answer takes over; another agent's view appears once written. A chat inside Taji opens knowing how to draw one, where its agent takes a system prompt, so the first figure no longer waits on the agent reading the skill.
 - **Pop out** in a pane's head opens that pane alone in a small window that stays on top.
 - Plugin SDK, unversioned while 0.x: `@taji/plugin/kit` carries the layout and trading parts a view is drawn with (`Stack`, `Grid`, `Card`, `Section`, `Stat`, `Slider`, `Listing`, `Payoff`, `Smile` and the rest of `agent/skills/taji/references/view-kit.md`), and `@taji/plugin/chart`'s `Chart` draws lines, areas, bands and scatter.
+- The Plugins sheet is two tabs under one search: Discover, by category, each tool with a page of its own, and Yours, what you have; **Add** puts a tool's layer on the focused chart.
 
 ### Changed
 
@@ -90,9 +19,114 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - Your message is in the chat as you send it, Stop says it is stopping, and a tool's row says its work ("Building Gap scanner"); a streamed word redraws its own message alone.
 - Popovers open on the press, `@taji/plugin/kit`'s `Popover` too; the search keeps its rows while you type on.
 - A symbol change no longer flies the old legend's figures to the new one's.
-- The window opens where you left it and draws its outline at once; a kernel that stops answering offers Restart.
+- The window draws its outline at once, before its page; a kernel that stops answering offers Restart.
 - The kernel answers your clicks between its own jobs: the recorder's upkeep and the settings' and desks' files are written off its loop, and what holds it over 100 ms leaves a line in the log.
-- Wire 0.11.0, additive: a chat's `/ws/agent` replay ends with a `replayed` frame.
+- Wire 0.12.0, additive: a chat's `/ws/agent` replay ends with a `replayed` frame.
+
+### Fixed
+
+- Losing the network or waking from sleep no longer drops the window's link to the kernel, blocks an order or empties a chart.
+- The ladder scrolls by wheel and by hand, and the option chain's spot moves with the market.
+- A refused act nobody waited on is said, where it was silent.
+- The option chain's and the ladder's Ask cells sit level with their Bids: the approval card's style reached them and set them 8 px high.
+- A chat you move to another desk is told so with your next question, so what it opens lands there: it went on opening panes on the desk it came from.
+- A signal keeps one count of its tries whether a study or a playbook asks it: one tuned over many tries read as a first try through a playbook. A question asked through a playbook starts its count over once with this version.
+
+## [0.5.0] - 2026-12-22
+
+The first public release of Taji: a trading terminal that runs on your machine, with two equal clients, you in its window and your AI agent over MCP. It installs on macOS 27 or later (Apple Silicon), Windows 11 24H2 or later (x64), and Debian 13 or Ubuntu 26.04 or later (x64).
+
+- **With no account and no key**: charts with 110 indicators, watchlists, option chains, SEC filings and live crypto books, and orders on a simulated broker.
+- **With your brokerage**: Alpaca, Interactive Brokers, Robinhood, Schwab, TradeStation and Tradovate, each trading real money where you link a live account. Not every order type has been placed live yet: [Coverage](https://docs.taji.is/reference/coverage/) marks each one that has not. Read Known limits below, and place your first live orders small.
+- **With your agent**: Claude Code, Codex, Cursor, Antigravity, Grok or Muse reads your charts, backtests an idea, writes indicators and plugins, and stages orders. A live order it sends waits for your approval unless you turn approvals off.
+
+Versions 0.1 to 0.4 were private. What follows is every change since 0.4.0; in each group, changes to the wire and the plugin SDKs come last.
+
+### Added
+
+- TradeStation live: a funded TradeStation account links from its own form in Connections or `taji link tradestation-live`, and your agent's link picker offers it, opening the form only after your yes. It is TradeStation sim's sign-in, so one sign-in links both.
+- Link a brokerage, the empty desk's starter, opens a picker of the brokerages Connections lists, each opening its link form.
+- Robinhood's Legend window is the "Robinhood Legend" switch on the Robinhood card in Connections (or `ui/settings/set data.robinhood-agentic.window`): off on a new install; on, Taji opens its own Chrome for your Robinhood sign-in, parks it in a screen corner and keeps it running, and the switch off closes Chrome. What it does not serve comes through Robinhood's official MCP, and an ask it cannot serve goes to your other providers, naming why. Not officially supported by Robinhood; it can stop without notice.
+- With the Legend window on, Robinhood serves futures (quotes, trades, book, bars live and as history at every interval, day range and open interest, search, exchange, the last day a contract trades as the front, and sessions), a crypto pair's book and bars, an equity's book (one venue) while it is the first chart's main, and equity, index and crypto prints and equity quotes off Taji's two "Taji" watchlists. Taji keeps three Legend charts, each a main symbol and up to 9 comparisons (up to 15 futures' and 12 pairs' bars, 8,000 rows a symbol and interval), with Level 2 on the first, and a "Taji futures" watchlist for up to 25 more futures' quotes and trades.
+- With the Legend window on, Robinhood streams a live option chain: the contracts Legend's chain draws (one equity's expiry, about 70 contracts) push their quotes, prints, greeks and open interest, and the rest poll the MCP, as every chain does with the window off. Option prints and a contract's day range and open interest come from the drawn contracts; an equity's live implied volatility, call and put volume, expiry IV and day range from the chain; its daily implied volatility history from a chart at D.
+- With the Legend window on, Robinhood serves an equity's news (Legend's 10 latest stories) and fills a pair's market cap, 52-week range and description, an equity's earnings call time, link and report time, and, from what Legend loaded for a symbol, an equity's short-sale restriction, borrow fee rate, marginability and list date.
+- The Legend window switches its charts, option chain and asset insights widget at most 20 times a minute and 1000 a day together, stops steering after ten steer-backs in 30 minutes until Reopen, reloads a page silent for 120 s once, retries a full layout list, shows the sign-in again after a sign-out, stops as needing you at a dialog that survives Escape, parks again after a move, hands a page Legend opens in a new tab to your own Chrome, and logs each launch's Chrome version and Legend build; hidden, it keeps streaming what it holds and refuses only a new symbol, naming why.
+- Robinhood serves a stock's political trades (its first 25 disclosures), its SEC filings and their sections after EDGAR, Robinhood's curated stock lists as screener lists (`list=robinhood-agentic:<slug>`), analysts' buy, hold and sell counts and high and low targets, and a saved scan's name, last, change, percent change and volume.
+- A `24h` stock chart no provider has overnight history for shows its extended hours, the overnight as a gap, and streams.
+- GEX's `levels`, `strikes`, `curve` and `expiries` carry nullable `delayed` and `delay_s`, set on a live row priced off a delayed chain feed and null on one off held chain days.
+- At Robinhood an equity bracket's entry goes plain, its OCO seats when the entry is done, and until then Taji holds the exits over the filled shares.
+- A pane your agent writes can sit beside its Python backend (`[[ui.panes]]` with `[process.python]`), with npm packages in `package.json`, and a write checks both languages.
+- The macOS and Windows packages ship Taji's Rust compiler (`bin/taji-rustc/`), so an indicator your agent writes, or a plugin brings, compiles there as on Linux, with no Command Line Tools or MSVC to install.
+- The chain fork carries every mode (Chain, Builder, Finder, Volatility, Volume), and its Bid and Ask stage a one-leg draft in your ticket, which you send there.
+- Each account on Connections lists its strategies: state, capital, caps, who holds it and why, its conditions and a red LIVE mark on a live row; Halt and Disarm post from the page, Arm and Resume open the sheet (`form=resume&target=<desk>/<id>/<name>` resumes a held row), and the phone draws neither
+- An `order-flow` playbook: the agent draws order flow's layers, keeps a symbol's book and prints with no pane open, reads their history off the store, and studies the trades tape, quoting where recorded history starts
+- The sheet's arm form (`form=arm&target=<desk>/<id>/<name>`): a strategy's arm lines as the kernel wrote them, any refusal above a disabled Arm, Arm posting the digest of what it drew, then the plugin's own words in a bordered block below it; a 409 `consent` redraws the new lines
+- Order flow: five studies from the book, `book_imbalance`, `book_outside`, `book_walls`, `book_lots` and `book_strength`, each a product and a chart layer, each column an alert operand; the README states each rule and what it misses.
+- The recorder tapes the whole book and the prints of each pane's order-flow symbol, active or shelved, as well as `recorder_tape`'s, in 100 ms columns that survive a restart and lose at most the open minute to a kill; `recorder_tape_gb` (default 20) caps the recorded days across symbols.
+- Order flow's heatmap reads its history off the kernel's book tape at the zoom's width, `span_ms` up to an hour, and hatches the spans not recorded.
+- Order flow: `prints`, `delta` and `footprint` answer history a day back (`reach_s`), in 5-minute pieces (`piece_s`) fed through the same folds as the live rows, so a fresh BTC-USD chart fills its view progressively with delta counted from the session start. `delta` and `footprint` gain nullable `tape` (the provider whose prints a row counts) and `sampled` columns; the legend shows "via <provider>" and a Sampled pill.
+- A Robinhood equity tape is sized and ranks after every whole tape as a sample (`Facts.sampled`); the recorder leaves a sampled second's volume null.
+- Wire 0.12.0, breaking: the last instant a draft's place (`DraftPlacing`) or a position's act (`PositionAct`) may arrive, Unix milliseconds, is `expires_ms`, not `expires_at`, which is refused 400 `bad_ask`.
+- Wire 0.12.0, breaking: `LinkInFlight.since_utc`, `LastLink.at_utc`, `ReportEntry.at_utc` and `FillPreview.bar_utc` are Unix seconds, integers, not RFC 3339 strings.
+- Wire 0.12.0, breaking: a spread's net (`NetQuote.ts`, `net_ts` on `get/quotes`) carries a null time where a leg's quote has none (Yahoo's), where the read was refused 409 `no_source`.
+- Wire 0.12.0, additive: every answer and socket upgrade carries `x-taji-api`, the wire's version, beside `x-taji-version`, the release.
+- Wire 0.12.0, additive: a socket's `Auth` may carry `api`, the wire's version its client was written for; a good token beside another version than the kernel's, or beside a member `Auth` lacks, closes 4400 naming it, not 4401.
+- Plugin API 0.4.0, additive: `taji.json` holds the strategy lane as `Strategy*` `$defs`: what a lane asks (`StrategyMessage`), what the kernel sends it (`StrategyKernelMessage`), and the `taji-automation/1` hello and its answer (`StrategyHello`, `StrategyHelloAnswer`).
+- Plugin API 0.4.0, additive: `taji.json` names every query word and column the kernel keeps for itself, each refused already, and an unknown field in a manifest is refused naming the contract version this kernel speaks.
+- Plugin API 0.4.0, additive: a process source's `bars` table may carry `clip_s`, how many seconds behind now its history bars publish; the hub stops each history read that far short of now, as it does for Yahoo.
+- Wire 0.11.0, additive: a `link.venues` entry (`LinkedVenue`) carries `plans`, whether the venue has a plan the kernel probes (`LinkFacts.plans`, Alpaca's), so a `null` `tier` is not detected rather than none; Connections draws Alpaca's Plan row as Not detected with Check again.
+- Plugin API 0.4.0 and wire 0.11.0, additive: a manifest's `[details]` (`Details`, `Shot` in taji.json) carries a plugin's longer description, 1 to 2,000 characters of plain text, and at most 6 screenshots, each `ui/<name>.png` of at most 1 MiB with a caption. A `GET /read/plugins` row carries it as `details` (`PluginDetails`: `text`, `shots` of `PluginShot`: `src`, `caption`), an offer carries `details_text`, and `GET /plugin/<id>/shot/<n>` serves a seated plugin's `<n>`th screenshot, enabled or not. GEX declares one.
+- Wire 0.10.0, additive: `data/freshness` carries `delays` (`ClassDelay`: `class`, `lag_s`), each linked source's classes a minute or more late; Connections' Delayed chip reads it and names the late classes of a provider late on only some (Yahoo `D · Futures 10m`, Alpaca `D · Equities 15m`, its crypto being real-time).
+- Plugin SDK, unversioned while 0.x: `Facts::now_only` names `(class, product)` pairs rather than products, and `Facts::named_lists` names the slugs of a provider's own lists, asked as `screener?list=<id>:<slug>`.
+- Plugin SDK, unversioned while 0.x: `@taji/plugin`'s `Unserved` takes `cls`, the class whose coverage it names, and `View` may be `settings`.
+- Wire 0.10.0, additive: `POST /verb/link/data/reopen` (`DataReopened`, `Reopening`, refusal `not_reopenable`) starts a provider's feed again; a bars `status` frame's `down` (`DownProvider`: provider, reason, `reopen`) names a provider whose feed is down, and the chart's status card offers Reopen.
+- Plugin SDK, unversioned while 0.x: `@taji/plugin` exports `DownProvider`, and a chart's bars state carries `down`.
+- Wire 0.11.0, additive: the `political_trades` product (`GET /get/political_trades`), a row per trade a member of Congress disclosed, its amount the disclosed range; a `screener` `list=<provider>:<slug>` asks a list that provider names, refused naming its slugs when it names none; a `chains` row carries `bid_size`, `ask_size`, `last_size` and `breakeven`, and its `probability` `be_short_iv` (`p_be_short_iv` on the Arrow row); `earnings` rows carry `call_utc`, `call_url` and `report_time`, and `news` rows `category`, `kind`, `popularity` and `reactions`.
+- Wire 0.11.0, additive: `get/quotes` and `/ws/market` `quotes` rows carry `volume`, the day's volume so far as the vendor states it, null where it states none.
+- Wire 0.11.0, additive: `data/liveness` carries `down` (`DownProvider`: provider, reason, `reopen` and `state`, one of `starting`, `sign_in`, `retrying` or `stopped`, who acts) for each linked provider whose feed is down, and a bars `status` frame's `down` carries `state`; Connections shows a provider's reason under its row with Reopen, and the chart's card is titled by `state`.
+- Wire 0.11.0, breaking: `robinhood-web` leaves the provider word (`x-taji` words `provider`, and the `x-taji.only` provider lists; it was in no request `enum`) and its link form leaves `GET /read/link/forms`; `link/venue/start` no longer starts a captured provider's sign-in and answers `VenueLinked` (`WebStarted` and its 500 `spawn` are gone), `link/data/link` takes no `secret`, and a link form carries no `handoff`; additive: `link/data/reopen`'s 409 `not_reopenable` also names a provider that is off or not seated, `link.data` rows carry `options` (`LinkedOption`: key, label, caption, on, `state` as `LinkedOptionState`), a provider with options is always a row, a tick stream's `status` names `down` for an option's products, and a coverage row carries `with_option`.
+- Wire 0.11.0, additive: `POST /verb/link/data/sign_out` (`SigningOut` `{provider, option}`, `DataSignedOut`, refusal `not_signed_in`) switches a provider's option off, then its source forgets the sign-in the option keeps; `LinkedOption` carries `signed_in`, and its `state` is `null` while the option is off.
+- Plugin SDK, unversioned while 0.x: `Source::switch` (the hub tells a source whether it is read now), `Cx::moved` (a source tells the hub its `down` changed), and `Source::option_signed_in` and `Source::option_sign_out` (whether an option keeps a sign-in, and forgetting it).
+- Wire 0.10.0, additive: each class of a `readiness` carries `short`, the sentence in a list's few words (`Ready · Yahoo Finance`, `Needs a source · Alpaca, Databento +2`, `Not available`); the Catalog shows it, the sentence in its tip.
+- Plugin API 0.4.0, additive: a `[[ui.panes]]` row may carry `description`, one sentence of at most 200 characters, the catalog's line under its label (`UiPane.description` in taji.json).
+- Wire 0.10.0, additive: an approval carries `stakes` (`Stakes`: the act's verb, one sentence, side, cost, share of buying power, stops, risk, fee and rows), a strategy's arm and resume too; an agent permission's `acts` carries `stakes` and `waits`, and where `waits` names a later approval the kernel answers the permission `allow_once` unframed; `GET /read/trading/<acct>/awaiting` lists the orders waiting for approval on an account (`AwaitingOrders`), framed `changed trading/<acct>/awaiting`.
+- Plugin SDK, unversioned while 0.x: `@taji/plugin` exports `AwaitingOrder` and `AwaitingOrders`, and a pane with `[ui] trades` may read `trading/<acct>/awaiting`; the chart draws an order waiting for approval faded at its prices, each pill `Awaiting approval`.
+- Wire 0.10.0, additive: an alert's fire, a fault of a tool your agent wrote and a strategy Taji held can each start a turn of your agent on a chat of its own, only where you opted in (`notify.agent` on a watch; the setting `taji.agent.wakes`), which on the agent's token waits for your approval. `GET /read/agent/wakes` lists those turns (`WakeLog`) and `POST /verb/agent/wakes/read` marks them read; the refusal code `wake` is new.
+- Wire 0.10.0, additive: the store keeps each held chain snapshot's `feed`, so a `get/chains` page read off the store carries Yahoo's `delayed` feed and its `delay_s` as a live read does; a plugin's `chains` stream frame carries `delay_s` the same way.
+- Plugin SDK, unversioned while 0.x: a `chains` batch off a delayed feed carries `delay_s`, its seconds late, on a `get` and a `stream`: `taji-sdk`'s `Batch.delay_s`, `@taji/process`'s `Batch.delay_s`, the Python answer's `delay_s`.
+- Wire 0.10.0, additive: a `get/quotes` and `get/trades` row carries `delay_s` beside `delayed`, how many seconds late a delayed row runs (keyless Yahoo's futures 600), null where its provider states none.
+- Wire 0.10.0, additive: figures the kernel derives off a delayed read say so as a quote row does: `read/options/payoff` carries `delayed` and `delay_s`; a `get/statistics` row carries nullable `delayed` and `delay_s`, set on an `implied_move` off a delayed chain; a `get/chains` page's metadata carries `delay_s` by underlying beside a delayed `feed` (keyless Yahoo's options declare 900).
+- Plugin SDK, unversioned while 0.x: `ChainBody.delay_s`, the kernel's seconds late of a delayed chain.
+- Plugin SDK, unversioned while 0.x: a delayed `DayQuote` carries `delay`, `{provider, delay_s}`, the kernel's who and how late, beside `delayed`; `Ticks` carries `delay` the same way; `ChainBody.feed` may be `delayed` and `ChainBody.provider` names who served it; `DelayedChip` is the D a pane draws for them.
+- Wire 0.10.0, additive: `wire.json` gives every operation an `operationId`, its route's segments joined by `.` with a binding `<x>` as `by_x` (`verb.trading.orders.by_class.place`); each route's refusals as `responses` by status over the shared `Refusal` schema; `enum` on the order doors' `{class}`, the words they already took (any other was and is 404); and examples: a request for the order doors' place and preview, the draft's stage, edit and place, cancel, `get/bars`, `get/quotes`, `get/chains`, `desks/new`, `studies/run` and `watches/add`, and a response for each core JSON route whose answer a wire fixture or docs example captures.
+- Wire 0.10.0, additive: a chain's row and a spread's leg carry `last_ts`, the last print's vendor time where the vendor dates only that (Yahoo's), beside `ts`, the quote's.
+- Wire 0.10.0, additive: the `ui` node carries `floor` (`FloorGap` or `null`), the Windows update this machine lacks to run a process plugin or Python source, and the welcome board names it on first run.
+- Plugin SDK, unversioned while 0.x: the Python (`taji`) and TypeScript (`@taji/process`) SDKs offer every plugin verb the Rust SDK does.
+- Plugin API 0.4.0, additive: a child's socket answers on macOS. A `child` ask's answer carries `sockets` (`taji.json`), where its process connects: on macOS the kernel's mirror in its `tmp`, relaying each connection to a process in the child's group, so there a socket is reached while the process that last bound or listened on it is alive; elsewhere the child's directory. `taji-sdk`'s `ChildId::connect` follows it.
+- Plugin API 0.4.0 and wire 0.10.0, additive: a `[[ui.panes]]` row with `page = true` (at most 4 a plugin) opens from the left bar on the active desk under its own icon and label, and installing asks consent to it (`UiPane.page` in taji.json; `PluginPane.page` and `PluginPaneSummary.page` in wire.json).
+- Plugin SDK, unversioned while 0.x: a pane reads every hub product but the private roots (orders and accounts, keys and links, the agent, plugin admin, desks, devices, run logs and `recorder`), streams included.
+- Plugin SDK, unversioned while 0.x: `@taji/plugin/kit` gives a pane Taji's own parts (`Dropdown`, `Float`, `Table`, `Said`, `Switch`, `Segmented`, `TabBar`, Base UI's `Dialog`, `Tabs`, `Menu` and `Popover`, and the lucide icons it uses), each held by the type check to the real component.
+- Plugin SDK, unversioned while 0.x: a written pane takes npm packages, declared in `package.json` and bundled at the write, and its own CSS sheets.
+- Plugin API 0.4.0 and wire 0.10.0, additive: `[ui] trades = true` lets a pane read every account's trading and stage drafts in Taji's ticket, and ask to place one: each place waits for the person's approval, one pending place per plugin; a pane never approves or arms. An approval and a proposal name the pane that asked (`pane`, a `PaneRef`).
+- Plugin API 0.4.0, breaking by `docs/reference/compatibility.md`'s table (a raised bound), unbumped as the window answers the frame's calls from the same build: `usePickedAccount(cls)` in `@taji/plugin` follows the account picked for one class, and the frame's `picked` call beneath it takes the class as a second argument.
+- Wire 0.10.0, additive: a plugin's row carries `orders`, whether it declares `[orders]` and so may opt in to trade live.
+- Wire 0.9.0, additive: `/get/depth` takes `composite=1` on a live crypto book held with `hold`: one book summed across every linked venue's, its rows stating `venues` and `missing` (nullable columns); a part silent 15 s leaves the frame and is named in `missing`. Order flow's `depth` takes `composite`, and the Liquidity legend names the venues and `without <venue>`. The Ladder never reads a composite.
+- Plugin API 0.4.0, additive: a plugin holds up to 32 rows in each `[ui]` table and 32 open feeds (was 16).
+- Plugin API 0.4.0, additive: `[orders]` (`classes`, `kinds`, `reprice`, `runs`) declares what the strategies a process plugin proposes may place. Its consent line names them, a plugin shipped with Taji declaring it waits for your consent by hand, and a compiled-in or written plugin is refused it. Nothing acts on it yet beyond consent.
+- Wire 0.9.0, additive: a study tally carries `interval`, the Wilson 95% interval on `hits / n` as `[lo, hi]`, absent where `n` is 0; the study card shows it beside each count.
+- Wire 0.9.0, additive: the recorder keeps a tape of the items `recorder_tape` names (`recorder_tape_days`, default 30): each one's quote and prints, a row a second with no window. `tape=1s` on `get/quotes`, `get/depth` and `get/trades` reads it off the store, and a quote tail at a recorded second is answered off it unbilled. `Recordings` carries `tape_bytes` and `tape_days`.
+- Wire 0.9.0, additive: `get/depth?tape=<width>`, a multiple of 100 ms from `100ms` to `1d`, reads the recorded whole book off the kernel's flow store, `flow.db`, in frames with `levels` (1 to 1000), `ticks` and a `peak` per level, and `spans` naming each recorded run; `get/trades?tape=ticks` reads each recorded print. `Recordings` carries `flow_bytes` and `tape_gb`.
+- Wire 0.9.0, additive: `layout/keep` takes `due`, `close` (absent, as before) or `pre_open`: a kept study or table runs again at 09:00 New York on each US equities session day, ready at the open. `StudyRun` and `Table` carry it as `due`.
+- The trading root's strategy door (`TradingRoot::door`): a strategy's decision, place, cancel, reprice and discrepancy table. A place names a decision journaled first and stays inside the row's declared orders and its side; a held row cancels and reprices nothing, and no strategy cancels a protected entry that filled. No route or lane reaches it yet.
+- The strategy door's reads: a row's `facts` and its `feed` from a mark, a `sight` of the venue's positions on the underlyings it lists (from a pass begun within 10 s, else one pass shared by every waiting sight), and `bars` only where the row declares them, off the store and the live stream, buying nothing.
+- Plugin API 0.4.0 and wire 0.9.0, additive: `taji.marks`, a stock renderer of a `values` or `marks` product, draws a `[[ui.layers]]` row's `marks` (`LayerMark`: rects, bands, segments, circles and labels), every position a column the product declares, checked at parse; a written plugin may draw with it.
+- Plugin API 0.4.0, breaking by `docs/reference/compatibility.md`'s table (a new `oneOf` branch), unbumped as the window answers the frame's calls from the same build: `usePaneState` in `@taji/plugin`, and the frame's `state` call beneath it, keep a pane's declared state and a labelled `useScrollRegion`'s offset across its next version. The window replaces a pane's frame once the next has drawn, so a new version shows no blank pane.
+- Plugin API 0.4.0, additive: a `[[products]]` row takes `piece_s` and `reach_s`: the host walks a history read in pieces, newest first, never past `reach_s`, and live keeps its own seconds.
+- Wire 0.9.0, additive: a trades feed frame and a `get` with `rows: true` carry `provider` and `sampled`. Coinbase and Kraken read trade history over REST; crypto trades history follows the live venue.
+
+### Changed
+
+- An account's approval settings belong to that exact brokerage account. After this update every account's approvals are on and each live account needs approving once more.
 - An option chain's `breakeven` is the vendor's where it states one, else strike ± the mid (was ± the model's theo), and its `time_value` and `to_breakeven_pct` follow the mid.
 - Connections is a directory: Your agent at its head, cards for Brokerages, Market data and Channels, a page for every provider, linked or not, with its coverage, and Compare coverage. Each card is one tab stop, and ↑/↓, Home and End move between rows. Settings (⌘,) is a page of its own: Vault, Recorder, Startup and Voice.
 - On the phone every touch target is at least 44 px.
@@ -111,18 +145,28 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - Robinhood Agentic places option spreads of up to 4 legs (options level 3 on a margin account), and its bars read 75 symbols a call, was 10.
 - The packages carry ruff, ty, tsc and Biome, so a written plugin declaring no packages is checked at its first write without reaching PyPI or npm; the installed size grows 163 MB on macOS and 206 MB on Windows.
 - The Agent panel runs Claude Code and Codex on the Bun Taji ships, so neither needs Node, npm, `claude` or `codex` installed.
-- Wire 0.10.0, breaking: automations are strategies: `/read/strategies` and `/verb/strategies/…` replace `/read/automations` and `/verb/automations/…`, the `Automation*` types are `Strategy*`, the event kind `automation_held` is `strategy_held`, a link account's `automations` is `strategies`, and the frame's change path is `strategies`. Armed rows stay armed; the plugin lane, the child's hello and the Rust SDK's `automation` module keep their names.
 - O4 (decision 0013 replaces 0012): a pane may stage an order draft into Taji's ticket and ask to place it; a pane's place always waits for the person's approval, whatever the account's approvals setting, and the approval names the pane. A pane never approves its own order.
-- Wire 0.10.0, breaking: a draft's `actor` may be a pane's (`Actor` gains `Pane`); its proposal names the pane in `pane`, its `chip` reads `STAGED · <who>'s pane` and its `verbatim` `<who>'s pane staged this; sending is yours.`, and a chart's staged line wears `pane`.
-- Plugin SDK, unversioned while 0.x: a written plugin's write takes 96 files and 1 MiB of text (was 256 KiB), and a pane's bundle is at most 8 MiB.
-- Wire 0.10.0, breaking: a strategy's `arm` and `resume` are the agent's too, effect `asks` (the MCP `commit` tool) where it was `write`. The agent arms and resumes a paper or sim row on an account whose approvals are off, within its proposal's caps, and that row trades on after the agent's session ends until it is halted, disarmed or expired, or approvals are turned on; a live row or one whose approvals are on stays yours by hand: the agent's arm or resume of one parks for your approval (202), one per strategy (409 `busy` for a second), and only where your approval could make it succeed, its `preview` the whole arm form or the row. The agent's resume lifts its own hold alone, and where you hold the row it parks for your approval; its disarm of a row you held keeps your reason, and its arm of that key parks until you arm it. Your approval arms or resumes by hand after measuring it all again: a form changed, a row armed again, or a hold or condition moved since the agent asked is 409 `consent`. A phone inside its by-hand window arms and resumes as the by-hand sheet token does, and past it is 401 `passkey`.
 - Order flow's hour heatmap answers in about 1.5 s, was 3.7 s: a book tape page reads only its own frames and builds its rows straight into Arrow, the host writes a plugin's `rows: true` answer once off the Arrow, and the Rust SDK reads an answer's rows typed.
 - Order flow's `taji-orderflow.depth` is no longer `store = true`: its history is the kernel's book tape, and rows it stored before stay where they are.
 - A study's costs read one quote per event, a tail at the entry bar's end, honoured by Massive, Alpaca and IBKR; Databento reads its last 10 s.
+- **Breaking** Written indicators: `text::format` and `d.time` take UTC seconds, as `bar.time` is, and `bar.phase` is -1 where it is unknown. A script that multiplies `bar.time` by 1000 for `text::format` must stop. A stored version that no longer compiles is named in the log at start and on its chart.
+- A patch release can be rolled back: an older patch starts on a newer patch's folder.
+- `taji quit` exits 3 when it refuses because Taji holds exits.
+- The agent's bridge finds Taji by the port it wrote when `TAJI_WIRE` is unset.
+- An agent that is not installed says why under its own name, with a link to get it, and Try again retries only what failed.
+- TradeStation's and Interactive Brokers' two buttons name the account they open, paper or live.
+- A new desk gives the column beside its chart more width, so the watchlist's columns fit.
+- Wire 0.10.0, breaking: automations are strategies: `/read/strategies` and `/verb/strategies/…` replace `/read/automations` and `/verb/automations/…`, the `Automation*` types are `Strategy*`, the event kind `automation_held` is `strategy_held`, a link account's `automations` is `strategies`, and the frame's change path is `strategies`. Armed rows stay armed; the plugin lane, the child's hello and the Rust SDK's `automation` module keep their names.
+- Wire 0.10.0, breaking: a draft's `actor` may be a pane's (`Actor` gains `Pane`); its proposal names the pane in `pane`, its `chip` reads `STAGED · <who>'s pane` and its `verbatim` `<who>'s pane staged this; sending is yours.`, and a chart's staged line wears `pane`.
+- Plugin SDK, unversioned while 0.x: a written plugin's write takes 96 files and 1 MiB of text (was 256 KiB), and a pane's bundle is at most 8 MiB.
+- Wire 0.10.0, breaking: a strategy's `arm` and `resume` are the agent's too, effect `asks` (the MCP `commit` tool) where it was `write`. The agent arms and resumes a paper or sim row on an account whose approvals are off, within its proposal's caps, and that row trades on after the agent's session ends until it is halted, disarmed or expired, or approvals are turned on; a live row or one whose approvals are on stays yours by hand: the agent's arm or resume of one parks for your approval (202), one per strategy (409 `busy` for a second), and only where your approval could make it succeed, its `preview` the whole arm form or the row. The agent's resume lifts its own hold alone, and where you hold the row it parks for your approval; its disarm of a row you held keeps your reason, and its arm of that key parks until you arm it. Your approval arms or resumes by hand after measuring it all again: a form changed, a row armed again, or a hold or condition moved since the agent asked is 409 `consent`. A phone inside its by-hand window arms and resumes as the by-hand sheet token does, and past it is 401 `passkey`.
 - Wire 0.9.0, breaking: a study's net `points` are on the bars' split basis, and `points` (with `usd`) is omitted where a symbol's corporate actions are refused.
 - Wire 0.9.0: a `get/quotes` with `limit` and no `from` reads a history tail.
 - `TradingRoot::cancel_as` and `replace_as` refuse a strategy (`OrderSource::Seat`), which acts through the strategy door; `place_seat`, `declare_policy` and `journal_decision` are no longer public.
 - Rust SDK, breaking for a hand-built `Batch`: `Batch.clamped` gives way to `Batch.cursor`, beside new `Batch.provider` and `Batch.sampled`.
+- Wire: `POST /verb/ui/settings/set` refuses a name neither Taji nor the window has, and a value of the wrong type. A venue's coverage row says `unplaced` where Taji sends the class's orders and nobody has placed one live yet.
+- Wire: a provider's `cost` may be `plan`, a paid subscription and then nothing a read, and a `fields` refusal of `channels/link` and `voice/link` carries `field`, the first field missing.
+- Wire: a refusal `held_exits` carries `remedy`, how to accept the exits, apart from `reason`; `positions/<symbol>/close` and `/reverse` take an item (`equity:SPY`) too, and a word that names no instrument is `404 unknown`.
 
 ### Removed
 
@@ -131,10 +175,20 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Fixed
 
-- Losing the network or waking from sleep no longer drops the window's link to the kernel, blocks an order or empties a chart.
-- The ladder scrolls by wheel and by hand, and the option chain's spot moves with the market.
-- A refused act nobody waited on is said, where it was silent.
-- The option chain's and the ladder's Ask cells sit level with their Bids: the approval card's style reached them and set them 8 px high.
+- A draft left on the ticket is judged and priced again after a restart: it stood at "ASKING", a spread at "Pricing the spread", until it was edited.
+- With no brokerage linked, the Strategy builder draws an option's or a spread's payoff, prices its 33 setups and a ticket shows a spread's mid off Yahoo's delayed chain, marked D: all were refused, as Yahoo dates no quote. The simulator refuses a spread off a quote with no time, which it left working with nothing to fill it, and the ticket says so first. A live spread draft never rests at a delayed mid: state its net.
+- On Windows a first start could open a window that never loaded until Taji was restarted: the check of the plugin sandbox waited on a pipe the window held open.
+- On macOS a plugin process started at low priority always runs there: one start in about twelve ran at normal priority, where the renice landed while its shell was starting.
+- A pane closed as the picked account changes raises no error in the window.
+- Robinhood's curated lists read as rows (`GET /get/screener?list=robinhood-agentic:<slug>`): each was refused, "does not take list". The wire's screener `list` names `robinhood-agentic` among its providers, additive.
+- A Robinhood Legend order book asked before its chart settled on another market is refused, or served by the next provider, instead of staying live and empty.
+- A live Robinhood Legend option chain opens any expiry you pick, near or far, and keeps the one already open; before, asking again closed it and another could restart the Legend window.
+- Changing a Robinhood Legend chart's interval no longer restarts the Legend window when the page is still drawing its charts.
+- A crypto pair's 1-second bars from Robinhood load; each read was refused.
+- A live quote whose feed ended comes back by itself, its last figure staying up marked until then: it was never asked again, so a future's quote stayed Disconnected after the Robinhood Legend window restarted.
+- A Robinhood order that ends `failed` shows as finished, and one whose row states no fill count no longer reads as 0 filled, which could reverse fills already booked.
+- A Robinhood sell whose holdings could not be read says it was not sent, not that it may have landed, and an equity order refused in words Taji does not know is checked against Robinhood's order list before it counts as refused.
+- On the phone the chart's source chip no longer overlaps a layer's error marks.
 - A failed account whose retry finds its sign-in expired says "Sign in again" and is not retried again: it was retried on a timer, its reason saying when.
 - On an x64 Windows PC a plugin's process is told its processor (`PROCESSOR_ARCHITECTURE`), so `polars` imports: it ended on `unknown feature flag: 'sse3'`.
 - The kernel no longer hangs at boot on Windows where reused process ids form a parent cycle: the compiler watch walked each process's parents upward, forever, at the first compile.
@@ -155,7 +209,6 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - The macOS package ships the Touch ID helper (`taji-unlock`), so an installed Taji can unlock the vault with Touch ID.
 - An armed strategy reads the bars the store holds from its `from` even where the store stops short of now, then one `missing` line; it was sent none of them unless the store was held a second past now, which a fetch never leaves.
 - Order flow: a live `delta` or `footprint` second closes 250 ms past its end, as its README says: it closed on the batch's receipt, so a print arriving within the grace reopened its second, whose second row was dropped with the print in it.
-- `taji-sdk` answers a call whose answer is over 16 MiB as one line `413 too_large`, where it sent the line and the kernel ended the process; `Product::narrow` says how to narrow a read, and `taji-orderflow`'s `depth` asks a coarser `row`.
 - A compiled-in source's `permits` is held to at least 2, as a process source's is, and SSGA's is 2 (was 1, which left its bulk lane none: a bulk or run read waited out its 30 s)
 - A plugin's `get` with `rows: true` of a clamped page carries its `cursor`, and `taji-sdk`'s `Query::cursor` sends `cursor` alone, as the kernel asks: a read past its `limit` was taken for the whole span, and its next page was refused.
 - A position counts the stop of an OCO the venue works over its shares (`stops`, `stopped`); it read none.
@@ -165,25 +218,126 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - GEX with no chain day held says so: a `taji-gex` read of a symbol holding none is refused `409 not_held` (a span before its first held day answers no rows) and a desk's watched symbol carries that `missing`, each saying a `get/chains` read of the symbol holds today's chain; both answered empty with no reason.
 - The recorder holds the chain of every symbol a desk watches for GEX at each US session close, as a watchlist's, across restarts (`Cx::record`, the `record` message, kept in the plugin's state dir): a watched symbol off every watchlist never had a chain day recorded.
 - A keyless (Yahoo) option chain says `feed: delayed` (Yahoo's options are 15 minutes late), an option's quote off it says `delayed`, and a bid or ask of 0 is empty; nothing said they were delayed, and an empty side read as a price of 0.
-- Wire 0.10.0, breaking: Taji refuses your agent `orders/<class>/place` and `account/market` (403 `scope`, naming the draft's stage and place): only the MCP bridge refused them, so an agent posting the wire itself placed with no draft.
-
 - An armed bracket whose entry fills at a venue that rests no pair on it (options and crypto at Alpaca and Robinhood, futures at Alpaca) now has Taji hold its exits over the filled shares, and at a venue that brackets the entry Taji holds the legs the venue does not rest; before, nothing held them.
+- A daily, weekly, monthly or yearly chart holds every day once: after a switch of symbol or timeframe it could hold about a thousand days twice, and it missed the day its first year starts in, which cut that week's, month's and year's bar short.
+- The watchlist's Last and Chg% are one session's: outside regular hours an overnight price stood beside the regular session's change. The extended price keeps its own column.
+- A watchlist Taji cannot read says so under its column heads, not at the foot of the pane.
+- The Alerts pane's Log tab keeps its word beside its unread count; its menus' rows fill the menu and their ticks fit their boxes.
+- An exit suspended, watched again and suspended again is told again, and one level suspended on two accounts is told for each.
+- The backup password is shown before the vault is sealed, and only "I saved it" seals it: a window reloaded while it was on screen lost it for good.
+- On Schwab and TradeStation a bracket, OTO or OCO that asks for a condition, all-or-none or a hidden size is refused before anything is sent: it went out without it, at once.
+- On Alpaca and TradeStation, undoing a bracket the venue refused in part leaves the exits of an entry that already filled: it cancelled them.
+- On TradeStation, canceling an OCO whose first leg has ended cancels the other: it answered done and left it working. A rule's And or Or joins the rule it was written for, and an order set to start on another day is refused, since TradeStation reads the time alone.
+- On Interactive Brokers, a stop or price the venue refuses to move reads at its old price, and an order edited in TWS keeps those terms at the next reprice. A stock or option held in another currency reads `SHOP.CAD`, never the US listing. A refused exercise reads as refused, and one whose answer was lost as unconfirmed.
+- On Alpaca a spread of SPX and SPXW legs sends each leg's own contract, and a reprice or an exercise that timed out at the venue reads as unconfirmed, not refused.
+- On Tradovate an order with exits asked as IOC or FOK is refused before it is sent, and an order, a fill or a side the answer does not state is an error, never a guess.
+- On Schwab an answer that lists no positions reads as flat only where the balances say so, and an order replaced at Schwab reads canceled.
+- An order that fails before it leaves Taji says "not sent" on every brokerage, where it could read as possibly live, and each order waiting its turn on a shared login gets the venue's whole answer time.
+- Cancelling a bracket or a multi-target order on Alpaca, Schwab, TradeStation or Tradovate tries every order in it, even when one fails.
+- On Interactive Brokers a bracket, OTO or OCO with a condition Taji cannot send is refused, an OCO's take-profit keeps the session you chose, and a future quoted in cents shows no cost basis, since IB does not say which unit it is in. A Gateway signed in as another user is an error, not an empty account, and trading resumes once a restarted Gateway reaches IB.
+- On Schwab a spread or a group's entry is no longer repriced in place, which could change its other orders, and a bracket, OTO or OCO outside regular hours is refused before anything is sent.
+- On TradeStation a multi-target bracket is still one working order after a restart, and a change or cancel TradeStation refuses no longer reads as done.
+- On TradeStation and Robinhood an order whose answer was lost is no longer taken to be another order like it.
+- On Tradovate a fill the exchange took back no longer counts, a market-if-touched order sends its trigger where Tradovate reads it, and a multi-target order whose start times out reads as unconfirmed, not rejected.
+- On Debian and Ubuntu the package brings `slirp4netns`, `iptables` and `iproute2`: without them every plugin that reads the network was refused, Yahoo's quotes included.
+- An approval card cut short on a phone offers only No.
+- Your agent's reprice answers with the price the venue took: it could answer with the old one.
+- A chart no provider streams (every chart with no key) gets each minute's bar as it closes. It stopped at the bar it opened on.
+- On Schwab exits asked for the extended or overnight session are refused before anything is sent: they went out as regular-session orders.
+- A desk whose layout cannot be read opens with the rest of it: the panes start empty, the file is kept beside it and a note on the desk names it. The desk used to disappear from the list.
+- A damaged `remote.json` no longer stops Taji from starting: remote control stays off and says why.
+- Your own indicator keeps its name on its desk when a built-in or a plugin's script comes to have the same one, and a version nobody has (`rsi@2`) is refused with the versions there are.
+- `taji --help` and `taji --version` answer on stdout and exit 0, and a refused plugin's row says what its manifest got wrong. A plugin folder whose manifest does not read no longer keeps the shipped or installed plugin of that name from loading.
+- On Tradovate an order your agent or a strategy places, moves or exits is sent as automated.
+- A chart read that starts inside a week, month or other folded bar leaves that bar out; it was served cut short as if whole, and paging monthly bars could repeat one without end. A weekly chart across two sources shows the running week once.
+- Yahoo's hourly bars fill the hours Yahoo lists with no price from its 30-minute bars, 4h bars fold from them, and an hour still missing is named in the read's `gaps`.
+- An index option chain read while the index is shut is priced off its own quotes (put-call parity), with the price used as its `spot`. IV, greeks and probabilities were figured against the last cash close.
+- GEX keeps the newest row of each contract of the day: reading one expiry no longer changes the day's totals or flips their sign.
+- The Fed decision's `prior` on Yahoo is the decision before it, never the effective rate.
+- The chart's range buttons draw the range they name, also after a zoom or an interval change, and All starts at the first bar there is. A compared symbol shows its newest price.
+- Chart data downloads as a CSV of plain numbers with ISO 8601 times, each column once, and "as of" is what the last bar covers, not when it was read.
+- A trailing stop shows its trail on the chart, in the order lists and in the Close and Reverse dialogs.
+- The ticket names a cost and frees Buy only for a size and price it holds: an edit not yet taken, or refused, holds the button and says why beside the field. A price off the tick is shown rounded before Buy frees, and a stop limit's button names both prices.
+- An account whose trading Taji has halted says so, and why, on its card, its menu and its ticket, with a notice that stays until you close it or trading resumes; after a restart too.
+- You resume halted trading in Taji's window with **Resume trading…**, once Taji can record orders again. A halt could only be lifted by editing a file while Taji was closed.
+- Every Close, Reverse and Flatten dialog names the orders it cancels, those Taji holds for a price rule among them.
+- Closing, reversing or flattening a position also withdraws the orders Taji was holding for a price rule on that symbol, and until it is done no reprice, plan, bracket, rule or strategy sends an order it would leave behind.
+- A close or reverse whose time runs out while it waits is refused with nothing sent. Once it has cancelled an order it goes through.
+- The ladder says how long the book has had no update, though its feed reads live.
+- An order's rejection is one notice with its reason, and no notice covers a Buy or Sell button.
+- The option chain follows the chart's symbol until you pick one.
+- The screener opens on Price, Chg % and Volume; panes that read nothing say so in a sentence; narrow panes no longer clip their buttons and sizes.
+- Closing or reversing a position answers once its order is recorded, and says why where nothing was sent. A close could answer sent, cancel a bracket's exits and send nothing.
+- A close and a sell of the same position sent together never flip it: whichever comes second waits or is refused.
+- An option order that does not say open or close is sent as a close where the account holds the contract on the other side. It went out as an open.
+- Closing an option on the simulator is refused before its exits are cancelled, with what to place instead.
+- An agent's cancel of a protective exit waits for approval however its id is written.
+- The simulator never fills at an old fill's price or an old chart price, refuses a futures market order outside the Globex session, and fills a coin at the coin's own quote.
+- A fill reported as a running total books each addition at what it cost, so the average price and realized P&L are right.
+- A filled bracket is one row of the order history, and an agent's draft that cannot be placed is refused before it asks you.
+- Taji starts without waiting for a chart's data source. A source that never answered held the whole start.
+- A damaged price store is kept beside as `.bad` (a second one as `.bad-2`) and rebuilt from the record of what you fetched, and where only its catalog is damaged your prices and recorded quotes and prints stay. A full disk, one that cannot be read or written, or a damaged record stops the start with one sentence that says what to do.
+- An upgrade that changes the store's layout keeps the old file, your recorded tape in it, as `taji.duckdb.bad`. It was deleted.
+- Unlocking where the vault's file is missing or damaged says so. Any password opened a new empty vault.
+- A desk or settings file that does not read is named and kept. The desk went missing without a word, and the first save replaced the settings.
+- A computer clock set wrong no longer deletes the recorded tape: `recorder_tape_days` counts days recorded, not days gone by.
+- Paging through bars with no `adjustment` named works past the first page where the source serves split-adjusted bars alone.
+- A ticket's notional is at the order's own limit or stop price. It was at the last price, so a limit away from the market read wrong.
+- A ticket your agent stages says which of a bracket's exits Taji will hold itself, before the order is sent.
+- `taji plugin check`, and the check on a plugin your agent writes, refuse a `get` the running kernel would refuse, such as bars with no `from`.
+- A study that names an unknown indicator, parameter or plot is refused at the start, with the accepted names. It ran and answered nothing.
+- A chart's pane header follows its symbol and interval at once, whoever changed them.
+- Connections says Unusual Whales and Tradovate need a paid plan, where it said Free.
+- The Tradovate, FRED and iMessage link steps speak to you, and leave the account type and FRED's question to you.
+- A link form says each refusal in words, on the field it is about.
+- A chart whose older bars land beside a live tick draws all of them: it could show one bar until the next zoom.
+- Pivot Points stand on daily, weekly and monthly charts, relative volume leaves out a first session it holds only part of, and implied volatility's description says what it lags.
+- A position nothing quotes can be closed on a brokerage account: its last fill, however old, is the price the order is checked against.
+- Today's P&L is left blank while an open position has no price. It counted that position as zero.
+- A `taji_sim` position is marked at its last trade where that is newer than its last minute bar, and a crypto market order there fills with nothing linked.
+- Coinbase's order book sends its best 1,000 levels a side, not the whole book ten times a second.
+- The Sector heatmap opens beside a stock's chart, and the Ladder opens on a symbol with quotes and no order book, showing the best bid and ask sizes.
+- A symbol's day volume is the vendor's own where it serves one. A feed whose minutes carry a running total doubled it. Where the daily bar cannot be read it is summed from the minutes, and the bar is asked again less and less often.
+- Symbol search finds a pair typed without its slash: `btcusd`, `btc-usd`, `ethusdt`, `eurusd`.
+- Closing or reversing a position no longer warns that the venue dropped the exits Taji itself withdrew.
+- When the disk fills, an order or a close is refused because trading is halted. It was accepted, then vanished until a restart.
+- A trading halt's event says why trading stopped.
+- A position plan or staged draft that does not read at launch is kept beside where it was and named in a notice, where it was deleted; an account file that does not read is named too.
+- The question before Taji holds an order's exits is a sentence a person reads: which exits, and that they work only while Taji runs with a live feed.
+- An exit pair reads as an OCO with both its prices in Positions and orders, where it read as a market order with none, and a spread by its legs and net, where it read `?`.
+- Raising a source plugin's `version` makes Taji ask it again for the bars it had kept, and never drops an answer you paid for.
+- `taji plugin check` says which file and line stopped a pane from packing, and why.
+- An indicator name that is already taken is refused by saying whether a built-in or a plugin has it.
+- An indicator that runs past its budget says when it did, then what to do instead.
+- Two plugin directories with the same id are refused naming both, `taji registry pack` names a missing `taji-plugin.toml`, and `taji plugin dev` says why it failed once.
+- `taji-sdk` answers a call whose answer is over 16 MiB as one line `413 too_large`, where it sent the line and the kernel ended the process; `Product::narrow` says how to narrow a read, and `taji-orderflow`'s `depth` asks a coarser `row`.
+- Wire 0.10.0, breaking: Taji refuses your agent `orders/<class>/place` and `account/market` (403 `scope`, naming the draft's stage and place): only the MCP bridge refused them, so an agent posting the wire itself placed with no draft.
 
 ### Security
 
 - A sign-in on any venue with a live record asks your device (Touch ID or Windows Hello) first: TradeStation's one sign-in lists funded and simulated accounts, so its funded accounts linked with no check.
 - A plugin that replaces its data directory with a link can no longer grant a child write access outside it: the child's spawn is refused, `500 spawn`.
-- Electron 45.8.1, its line's latest Chromium security fixes.
+- A brokerage's full account number no longer reaches `taji.log`, an account's `reason`, the journal's refusals or a problem report: a TradeStation, Interactive Brokers, Schwab, Tradovate, Alpaca or Robinhood error that named one names its last four digits.
+- Electron 45.8.2, its line's latest Chromium security fixes.
+- edgartools 6.7.0, which no longer brings in `orjson` and its four open advisories.
 
 ### Known limits
 
 - On Windows a plugin your agent writes has a Python backend and a pane without npm packages: `[process.bun]`, a `runtime = "bun"` sidecar of a process plugin and `package.json` `dependencies` are refused with a sentence saying so, since Windows' sandbox refuses Bun's reads of a read-only directory ([oven-sh/bun#48581](https://github.com/oven-sh/bun/issues/48581)).
 - If you linked Robinhood Web before, it is gone: its sign-in leaves the vault at the next unlock, and Robinhood's data comes through the Robinhood card (its MCP), its Legend window the card's Robinhood Legend switch. Taji's removal of the sign-in does not end that session at Robinhood: Robinhood's own device list does.
+- With the Legend window on, opening more than about five futures or crypto charts at once that Legend has not charted before can leave some without live bars until reopened: Taji adds one about every 5 s and each waits 30 s. Legend remembers them, so the next open is usually immediate. A pair Legend does not chart (ETC, for one) is refused after the same wait.
+- With the Robinhood Legend window on, Taji restarts that window when it reaches 4 GiB of memory, about every five hours in one long run; its live figures pause for about a minute and come back by themselves.
+- On a wide live option chain at Robinhood, the contracts Legend's own chain does not draw are polled 20 at a time: with about 350 contracts each refreshes about every 17 s.
+- With no brokerage linked, the simulator refuses option orders: Yahoo streams no option bars and dates no option quote. Chains, payoffs and setups still price, delayed 15 minutes.
+- If Robinhood refuses an option, crypto or take-profit/stop-loss (OCO) order with an error Taji does not recognise, Taji takes the refusal as final: check Robinhood's own order list before sending it again. A stock order is checked for you.
 - Robinhood Legend's Chrome listens for DevTools on a fixed loopback port with no authentication (a pipe would set `navigator.webdriver`, and Chrome offers no token), so another user account on the same Mac could drive the signed-in Robinhood page; Taji's own client is held to its closed method list.
 - A fresh chart's order-flow history walks Coinbase's trades five minutes at a time, one piece after another at 4 to 12 s each: the newest minutes draw first, the last hour fills in about 3 minutes and a day in about 15. A span already recorded reads in seconds. A session study over it (Cumulative delta from the session start) shows no value until its whole span has landed.
 - A written indicator reading `taji-orderflow.delta` draws on a fresh chart only once that history has filled to its first bar, about 11 minutes for BTC-USD.
+- Order types no one has placed at a venue read `sent, not yet placed live` in `docs/reference/coverage/`: try a small one first.
+- On Interactive Brokers a futures stop is sent without `outsideRth`: whether it triggers outside regular hours is IB's to say, so do not rely on one overnight.
+- On Windows a first start can take 5 to 7 seconds before the window draws.
 
-## [0.4.0] - 2026-12-14
+## 0.4.0 - 2026-12-14
 
 ### Added
 
@@ -206,7 +360,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - On Linux Taji's kernel can no longer be read or attached to by other programs running as you (`/proc/<pid>/mem`, `ptrace`, `pidfd_getfd`), which keeps an unlocked vault's keys out of their reach; root still can. It writes no core dump. macOS and Windows are unchanged.
 - An automation's bars from the store are never a plugin's process's: the door's stored read skips a series only a process plugin holds, as its stream already did, and a span only one holds is `missing` to it.
 
-## [0.3.0] - 2026-12-14
+## 0.3.0 - 2026-12-14
 
 ### Added
 
@@ -338,7 +492,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - Plugins and data: no source sells a past chain day, so GEX's backfill stops 502 `not_landed` at its first buy, paid at its quote, with no day bought. A budget of $0 still admits a $0 buy. The budgets hold a buy's gated quote; a later quote or a vendor's bill can pass them. A process `get` of a span Taji lacks on a metered source still asks the vendor's price on your key outside any call, and its reads of `quotes`, `trades` and `news` reach the vendor outside any call. A plugin's spend is kept by its id, a previous publisher's included. Scan frames and `held` rows name no dataset version. A plugin's root fields, event rows, notices, search `found` and products carry no label, and an order your agent stages after reading only those names no plugin. The Python and TypeScript SDKs serve none of the desk, history or purchase surface, and the Rust SDK has no `document` ask.
 - An indicator your agent writes, or a plugin brings, compiles on the Linux package alone: the macOS and Windows packages ship no Rust compiler yet. There a write answers `no Rust compiler at …`, and a plugin's indicator is held with that sentence where it is bound; the plugin itself runs.
 
-## [0.2.0] - 2026-12-10
+## 0.2.0 - 2026-12-10
 
 ### Added
 
@@ -367,7 +521,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 - On stock Ubuntu, a kernel started from a terminal rather than the app menu refuses Yahoo, EDGAR and any plugin that declares hosts: AppArmor denies it the network namespace a sandboxed plugin needs.
 
-## [0.1.2] - 2026-12-09
+## 0.1.2 - 2026-12-09
 
 _Initial release: a signed macOS installer, a signed Windows installer, and Linux builds from source. Wire 0.5.0, plugin contract 0.1.0._
 
@@ -413,7 +567,4 @@ _Initial release: a signed macOS installer, a signed Windows installer, and Linu
 - On Ubuntu 24.04 CI runs the workspace tests, but no installed build has been walked there, and the Windows installer has not been run on a Windows machine.
 - A source build needs six toolchains and about 10 GB, with no preflight check.
 
-[0.4.0]: https://github.com/TajiAI/Taji/releases/tag/v0.4.0
-[0.3.0]: https://github.com/TajiAI/Taji/releases/tag/v0.3.0
-[0.2.0]: https://github.com/TajiAI/Taji/releases/tag/v0.2.0
-[0.1.2]: https://github.com/TajiAI/Taji/releases/tag/v0.1.2
+[0.5.0]: https://github.com/TajiAI/Taji/releases/tag/v0.5.0

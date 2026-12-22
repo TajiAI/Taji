@@ -212,7 +212,7 @@ The kernel's nodes, each at a string path: `GET /read/<node>` answers its body a
 
 ## Store
 
-The market data on your machine, three files under `TAJI_STORE_DIR`: `pulls.db`, `taji.duckdb` and `catalog.db` (`engine/crates/taji-trading/src/hub/store.rs`). [Where are the rows kept?](../architecture/data.md#where-are-the-rows-kept)
+The market data on your machine, four files under `TAJI_STORE_DIR`: `pulls.db`, `taji.duckdb` and `catalog.db` (`engine/crates/taji-trading/src/hub/store.rs`), and `flow.db`, the order-flow history (`engine/crates/taji-trading/src/hub/flow/db.rs`). [Where are the rows kept?](../architecture/data.md#where-are-the-rows-kept)
 
 ## Taji home
 

@@ -47,7 +47,7 @@ async fn stream(product: &str, channel: Channel) -> Vec<TickEvent> {
     events
 }
 
-/// The whole book, sent every 100 ms at most, bids below asks.
+/// The book's best levels, sent every 100 ms at most, bids below asks.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "streams advanced-trade-ws.coinbase.com"]
 async fn depth() {

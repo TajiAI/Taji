@@ -51,7 +51,7 @@ use taji_trading::hub::sources::economic;
 use taji_trading::hub::store::{self, Buyer, Paid, Store};
 use taji_trading::hub::{
     DEFAULT_LIMIT, HistoryPlane, MAX_LIMIT, Page, Upstream, UpstreamStatus, conflates, got,
-    held_through, next_page, page, sole_body, sole_part, streamed,
+    held_through, next_page, page, sole_body, sole_part, stated_gaps, streamed,
 };
 use taji_types::{Adjustment, Timeframe, Venue};
 
@@ -1405,7 +1405,7 @@ fn whole_refusal(answer: &Answer) -> Option<Reply> {
 
 /// A typed page as one Arrow IPC stream of `product`'s schema, its metadata
 /// the contract's: `source` and `provider` by symbol ([`by_item`]), `cursor` on a clamped page, bars' `timeframe`,
-/// `adjustment`, `dataset_id` and `segments`, chains' `expiries`, `spot` and `feed` keyed
+/// `adjustment`, `dataset_id`, `segments` and `gaps`, chains' `expiries`, `spot` and `feed` keyed
 /// by underlying, any product's `summary` by symbol ([`summary_meta`]), economic's `providers` (its parts', in order), and `missing` beside served rows, each one of [`entries`].
 /// A [`Miss`] is 409: a `fetch_first` body
 /// over its hull, plus `gaps` and `quote_usd`.
@@ -1601,8 +1601,8 @@ fn by_item(answer: &Answer, word: impl Fn(&Part) -> Value) -> Value {
 /// A bars page's `timeframe` (the serde word), `adjustment` (`raw` when no
 /// part is an equity, else the basis its rows are on, else the one asked, else
 /// the default), `dataset_id` (a
-/// one-part page's), off its parts' batches' [`meta`], and `segments` keyed
-/// by symbol (a composed part's).
+/// one-part page's), off its parts' batches' [`meta`], and `segments` (a
+/// composed part's) and `gaps` ([`stated_gaps`]) keyed by symbol.
 fn bars_meta(answer: &Answer, meta: &Meta) -> Vec<(String, String)> {
     let said = |key: &str| -> Vec<Option<&str>> {
         answer
@@ -1648,16 +1648,21 @@ fn bars_meta(answer: &Answer, meta: &Meta) -> Vec<(String, String)> {
     if let [Some(id)] = said(read_meta::DATASET_ID).as_slice() {
         out.push(("dataset_id".to_string(), (*id).to_string()));
     }
-    let segments: serde_json::Map<String, Value> = (answer.parts.iter())
-        .filter(|part| !part.segments.is_empty())
-        .map(|part| {
-            let symbol = part.symbol.as_ref().map(ToString::to_string);
-            (symbol.unwrap_or_default(), json!(part.segments))
-        })
-        .collect();
-    if !segments.is_empty() {
-        out.push(("segments".to_string(), Value::Object(segments).to_string()));
-    }
+    let by_symbol = |said: &dyn Fn(&Part) -> Vec<Value>| -> Option<String> {
+        let by: serde_json::Map<String, Value> = (answer.parts.iter())
+            .map(|part| (part, said(part)))
+            .filter(|(_, said)| !said.is_empty())
+            .map(|(part, said)| {
+                let symbol = part.symbol.as_ref().map(ToString::to_string);
+                (symbol.unwrap_or_default(), Value::Array(said))
+            })
+            .collect();
+        (!by.is_empty()).then(|| Value::Object(by).to_string())
+    };
+    let segments = by_symbol(&|part| part.segments.iter().map(|s| json!(s)).collect());
+    out.extend(segments.map(|said| ("segments".to_string(), said)));
+    let gaps = by_symbol(&|part| part.rows.batch().map_or_else(Vec::new, stated_gaps));
+    out.extend(gaps.map(|said| ("gaps".to_string(), said)));
     out
 }
 
@@ -2037,6 +2042,17 @@ fn product(
         return reply;
     }
     screen.answer(reply)
+}
+
+/// What [`product`] refuses `query` 400 for its words, `None` where the hub
+/// would read it: asked of a hub that links nothing, on a thread of its own, as
+/// a read blocks its thread and this is called on a runtime's.
+pub(super) fn refusal(asked: DataProduct, query: &str, now: i64) -> Option<Reply> {
+    struct Unlinked;
+    impl HistoryPlane for Unlinked {}
+    let read = || product(asked, query, &Unlinked, now, None).settled();
+    let reply = std::thread::scope(|scope| scope.spawn(read).join()).expect("a read answers");
+    (reply.status == 400).then_some(reply)
 }
 
 /// [`product`]'s answer, a plugin product's not yet screened.
@@ -3789,6 +3805,13 @@ pub fn stream_refusal_words(refused: &ReadError) -> String {
             "no linked provider streams quotes".into()
         }
         ReadError::NotServed { skipped, .. } => {
+            let first = &skipped[0].reason;
+            if skipped.len() > 1
+                && let Some(product) = first.strip_prefix("streams no ")
+                && skipped.iter().all(|s| s.reason == *first)
+            {
+                return format!("no linked provider streams {product}");
+            }
             let each: Vec<String> = skipped
                 .iter()
                 .map(|s| format!("{} {}", s.provider.wire(), s.reason))
@@ -5424,23 +5447,35 @@ pub(super) mod tests {
     }
 
     /// A stream's refusal in words a person reads (a ticket's hold, a level
-    /// feed's): each provider passed over and why, no wire code before them.
+    /// feed's): each provider passed over and why, no wire code before them;
+    /// one line where none of several streams the product.
     #[test]
     fn a_stream_refusal_reads_as_words() {
-        let refused = ReadError::NotServed {
+        let refused = |reasons: &[(&'static str, &str)]| ReadError::NotServed {
             tried: Vec::new(),
             product: DataProduct::Quotes,
             class: Some(InstrumentClass::Option),
-            skipped: vec![taji_brokerage::read::Skipped {
-                provider: ProviderId::register("wordsfeed").unwrap(),
-                reason: "streams no option quotes".into(),
-                continuous: false,
-            }],
+            skipped: (reasons.iter())
+                .map(|(provider, reason)| taji_brokerage::read::Skipped {
+                    provider: ProviderId::register(provider).unwrap(),
+                    reason: (*reason).into(),
+                    continuous: false,
+                })
+                .collect(),
             reason: String::new(),
         };
+        let none = "streams no option quotes";
         assert_eq!(
-            stream_refusal_words(&refused),
+            stream_refusal_words(&refused(&[("wordsfeed", none)])),
             "wordsfeed streams no option quotes"
+        );
+        assert_eq!(
+            stream_refusal_words(&refused(&[("wordsfeed", none), ("wordsfeed-b", none)])),
+            "no linked provider streams option quotes"
+        );
+        assert_eq!(
+            stream_refusal_words(&refused(&[("wordsfeed", none), ("wordsfeed-b", "is off")])),
+            "wordsfeed streams no option quotes; wordsfeed-b is off"
         );
     }
 
@@ -6069,6 +6104,58 @@ pub(super) mod tests {
         let batch = taji_brokerage::read::decode_ipc(&reply.body).unwrap();
         let said: Value = serde_json::from_str(&batch.schema().metadata()["segments"]).unwrap();
         assert_eq!(said, json!({ "equity:AAPL": segments }));
+    }
+
+    /// Each part's `gaps` are its page's metadata, keyed by symbol; a part
+    /// stating none is left out.
+    #[test]
+    fn each_parts_gaps_are_in_its_pages_metadata() {
+        let part = |symbol: &str, gaps: Option<&str>| {
+            let stated: std::collections::HashMap<String, String> = (gaps.into_iter())
+                .map(|said| ("gaps".to_string(), said.to_string()))
+                .collect();
+            let schema = taji_brokerage::read::bars_schema().as_ref().clone();
+            let schema = schema.with_metadata(stated);
+            Part {
+                tried: Vec::new(),
+                symbol: Some(crate::it(symbol)),
+                class: Some(InstrumentClass::Equity),
+                provider: Some(taji_alpaca::provider()),
+                source: Source::Store,
+                fetched_at_utc: None,
+                through_utc: None,
+                count: 0,
+                clamped: false,
+                rows: Rows::Batch(RecordBatch::new_empty(std::sync::Arc::new(schema))),
+                error: None,
+                cost_usd: None,
+                segments: Vec::new(),
+            }
+        };
+        let answer = |parts| Answer {
+            product: DataProduct::Bars,
+            parts,
+            missing: Vec::new(),
+        };
+        let said = |answer: &Answer| -> Option<Value> {
+            let meta = Meta {
+                asked: Some((Some(Timeframe::OneHour), None)),
+                basis: Adjustment::SplitSpinoff,
+            };
+            (bars_meta(answer, &meta).into_iter())
+                .find(|(key, _)| key == "gaps")
+                .map(|(_, said)| serde_json::from_str(&said).expect("json"))
+        };
+        let hour = r#"[{"from_utc":3600,"to_utc":5400}]"#;
+        let two = answer(vec![
+            part("equity:AAPL", Some(hour)),
+            part("equity:MSFT", None),
+        ]);
+        assert_eq!(
+            said(&two),
+            Some(json!({ "equity:AAPL": [{ "from_utc": 3_600, "to_utc": 5_400 }] }))
+        );
+        assert_eq!(said(&answer(vec![part("equity:MSFT", None)])), None);
     }
 
     /// The span `query` asks of `get/bars`.

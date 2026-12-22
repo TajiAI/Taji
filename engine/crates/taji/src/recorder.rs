@@ -18,10 +18,10 @@
 //!   folded into a row a second in the store ([`tape`]); its book and its
 //!   prints recorded into `flow.db` by the minute ([`book`]), whose hour and
 //!   day tiers are rolled on the first pass and each minute after. On the
-//!   first pass and at each close, rows and recorded days older than
-//!   `recorder_tape_days` are pruned, then `flow.db`'s oldest recorded days
-//!   until it fits `recorder_tape_gb`. Both run on one blocking thread, one
-//!   pass at a time ([`Upkeep`]), never on the loop.
+//!   first pass and at each close, rows older than the `recorder_tape_days`
+//!   recorded before the newest day are pruned, then `flow.db`'s oldest
+//!   recorded days until it fits `recorder_tape_gb`. Both run on one blocking
+//!   thread, one pass at a time ([`Upkeep`]), never on the loop.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -287,8 +287,8 @@ pub struct Recorder {
 /// One pass of the store's own upkeep, which reads and deletes for seconds.
 struct Upkeep {
     store: Store,
-    /// Where due: the instant the tape is pruned before, UTC seconds, and `flow.db`'s cap in bytes.
-    prune: Option<(i64, u64)>,
+    /// Where due: the UTC day now, the days kept before the newest, and `flow.db`'s cap in bytes.
+    prune: Option<(i64, usize, u64)>,
     /// What `flow.db` holds whole: its windows closed by then are rolled.
     sealed_ms: i64,
     /// [`Recorder::rolled`].
@@ -297,11 +297,19 @@ struct Upkeep {
 
 impl Upkeep {
     fn run(self) {
-        if let Some((before, cap)) = self.prune {
+        if let Some((today, kept, cap)) = self.prune {
+            let flow = self.store.flow();
+            let mut days = self.store.tape_days();
+            days.extend(flow.iter().flat_map(|flow| flow.recorded_days()));
+            // Counted in days recorded, not off a clock that may be wrong: a day
+            // under a wrong date is one day, not the age of every other.
+            let before = (days.range(..=today).rev())
+                .nth(kept)
+                .map_or(0, |day| day * 86_400);
             if let Err(why) = self.store.prune_tape(before) {
                 log::warn!("recorder: the tape not pruned: {why}");
             }
-            if let Err(why) = (self.store.flow()).and_then(|flow| flow.prune(before * 1_000, cap)) {
+            if let Err(why) = flow.and_then(|flow| flow.prune(before * 1_000, cap)) {
                 log::warn!("recorder: flow not pruned: {why}");
             }
         }
@@ -414,8 +422,8 @@ impl Recorder {
             let upkeep = Upkeep {
                 store: store.clone(),
                 prune: std::mem::take(&mut self.unpruned).then(|| {
-                    let before = now.as_second() - i64::from(ask.tape.days) * 86_400;
-                    (before, bytes_of(ask.tape.gb))
+                    let today = now.as_second().div_euclid(86_400);
+                    (today, ask.tape.days as usize, bytes_of(ask.tape.gb))
                 }),
                 // A window's last minute seals after the minute ends; roll a minute behind so it has landed.
                 sealed_ms: now.as_millisecond() - 60_000,
@@ -557,7 +565,7 @@ fn open_tape(
     let serving = |policy: &Policy| {
         let feed = plane
             .stream(&ask, policy)
-            .map_err(|why| format!("{why:?}"))?;
+            .map_err(|why| taji_trading::hub::reason(&why).to_string())?;
         let provider =
             (feed.provider_of(item)).ok_or_else(|| "no provider streams it".to_string())?;
         if metered(provider) {
@@ -956,6 +964,8 @@ mod tests {
 
     use taji_brokerage::{Answer, InstrumentClass, ReadError};
     use taji_pane_layout::Listed;
+    use taji_trading::hub::flow::codec::{Body, Delta};
+    use taji_trading::hub::flow::db::{Origin, Run, Segment};
 
     use super::*;
 
@@ -1609,12 +1619,14 @@ mod tests {
         let rows = tape_rows(&listed.rows);
         assert_eq!(rows[0], ("quotes", "equity:SPY", Some("fake"), None, 3));
         assert_eq!(listed.rows[0].since, ny_date(base));
+        // A refusal's own words, as every read serves them.
+        let why = Some("none streams it");
         assert!(
-            rows[1].0 == "depth" && rows[1].2.is_none() && rows[1].3.is_some(),
+            rows[1].0 == "depth" && rows[1].2.is_none() && rows[1].3 == why,
             "{rows:?}"
         );
         assert!(
-            rows[2].0 == "trades" && rows[2].2.is_none() && rows[2].3.is_some(),
+            rows[2].0 == "trades" && rows[2].2.is_none() && rows[2].3 == why,
             "{rows:?}"
         );
         assert_eq!(rows[3], ("quotes", "??", None, Some("not an item"), 0));
@@ -1696,7 +1708,8 @@ mod tests {
         );
     }
 
-    /// The first pass prunes tape rows older than the days kept.
+    /// The first pass prunes the tape to the newest day and the days kept before
+    /// it, counted as recorded.
     #[test]
     fn the_first_pass_prunes_the_tape() {
         let rt = runtime();
@@ -1707,8 +1720,10 @@ mod tests {
             .expect("a key");
         let day = 86_400;
         let rows = [
+            (CLOSE - 9 * day, "{}".to_string()),
+            (CLOSE - 6 * day, "{}".to_string()),
             (CLOSE - 3 * day, "{}".to_string()),
-            (CLOSE - day, "{}".to_string()),
+            (CLOSE - 100, "{}".to_string()),
         ];
         store.keep(&key, &rows, CLOSE).expect("queued");
         store.settled().expect("landed");
@@ -1724,28 +1739,12 @@ mod tests {
             .into_iter()
             .map(|(at, _)| at)
             .collect();
-        assert_eq!(held, [CLOSE - day]);
+        assert_eq!(held, [CLOSE - 6 * day, CLOSE - 3 * day, CLOSE - 100]);
     }
 
-    /// The first pass prunes the flow store's recorded days older than the
-    /// days kept, then its oldest days until it fits `recorder_tape_gb`.
-    #[test]
-    fn the_first_pass_prunes_the_flow_store_to_the_days_and_the_cap() {
-        use taji_trading::hub::flow::codec::{Body, Delta};
-        use taji_trading::hub::flow::db::{Origin, Run, Segment};
-        let rt = runtime();
-        let fake = ProviderId::register("fake").expect("a provider id");
-        let plane: Arc<dyn HistoryPlane> = Taping::new(fake);
-        let store = Store::temp();
-        let flow = store.flow().expect("flow.db");
-        let ds = flow.dataset(DataProduct::Depth, &spy()).expect("a dataset");
-        let run = Run {
-            provider: fake,
-            origin: Origin::Recorded,
-            pull: None,
-        };
-        let day_ms = 86_400_000;
-        let minute = |from_ms: i64| Segment {
+    /// A minute of recorded depth from `from_ms`.
+    fn minute(from_ms: i64) -> Segment {
+        Segment {
             tier_ms: 100,
             from_ms,
             to_ms: from_ms + 60_000,
@@ -1761,7 +1760,78 @@ mod tests {
                     })
                     .collect(),
             ),
+        }
+    }
+
+    /// A clock set far ahead prunes nothing, on its first start or on a later
+    /// one, once rows were recorded under its date.
+    #[test]
+    fn a_clock_set_ahead_prunes_nothing() {
+        let rt = runtime();
+        let fake = ProviderId::register("fake").expect("a provider id");
+        let plane: Arc<dyn HistoryPlane> = Taping::new(fake);
+        let store = Store::temp();
+        let key = taji_plugin::vendor::ProductKey::tape(fake, DataProduct::Quotes, &spy())
+            .expect("a key");
+        let rows = [(CLOSE - 100, "{}".to_string())];
+        store.keep(&key, &rows, CLOSE).expect("queued");
+        store.settled().expect("landed");
+        let flow = store.flow().expect("flow.db");
+        let ds = flow.dataset(DataProduct::Depth, &spy()).expect("a dataset");
+        let run = Run {
+            provider: fake,
+            origin: Origin::Recorded,
+            pull: None,
         };
+        let from_ms = (CLOSE - 600).div_euclid(60) * 60_000;
+        flow.seal(ds, &run, &[minute(from_ms)]).expect("sealed");
+        let ahead = CLOSE + 400 * 86_400;
+        let mut recorder = Recorder::new(at(ahead - 10), Listing::default(), Stamper::booted());
+        let tape = Tape {
+            days: 2,
+            gb: 1.0,
+            ..Tape::default()
+        };
+        tape_poll(&mut recorder, ahead, false, &tape, &plane, &store, &rt);
+        kept_up(&mut recorder, &rt);
+        store.settled().expect("landed");
+        assert_eq!(store.load(&key, 0, i64::MAX).as_deref(), Ok(&rows[..]));
+        assert_eq!(flow.covered(ds, 0, i64::MAX).map(|runs| runs.len()), Ok(1));
+
+        let misdated = [(ahead, "{}".to_string())];
+        store.keep(&key, &misdated, ahead).expect("queued");
+        flow.seal(ds, &run, &[minute(ahead.div_euclid(60) * 60_000)])
+            .expect("sealed");
+        store.settled().expect("landed");
+        let later = ahead + 120;
+        let mut recorder = Recorder::new(at(later - 10), Listing::default(), Stamper::booted());
+        tape_poll(&mut recorder, later, false, &tape, &plane, &store, &rt);
+        kept_up(&mut recorder, &rt);
+        store.settled().expect("landed");
+        assert_eq!(
+            store.load(&key, 0, i64::MAX),
+            Ok([rows, misdated].concat()),
+            "the tape"
+        );
+        assert_eq!(flow.covered(ds, 0, i64::MAX).map(|runs| runs.len()), Ok(2));
+    }
+
+    /// The first pass prunes the flow store's recorded days older than the
+    /// days kept, then its oldest days until it fits `recorder_tape_gb`.
+    #[test]
+    fn the_first_pass_prunes_the_flow_store_to_the_days_and_the_cap() {
+        let rt = runtime();
+        let fake = ProviderId::register("fake").expect("a provider id");
+        let plane: Arc<dyn HistoryPlane> = Taping::new(fake);
+        let store = Store::temp();
+        let flow = store.flow().expect("flow.db");
+        let ds = flow.dataset(DataProduct::Depth, &spy()).expect("a dataset");
+        let run = Run {
+            provider: fake,
+            origin: Origin::Recorded,
+            pull: None,
+        };
+        let day_ms = 86_400_000;
         let start = |at: i64| at * 1_000 - (at * 1_000).rem_euclid(60_000);
         let (old, yesterday, today) = (
             start(CLOSE - 3 * 86_400),
@@ -1814,8 +1884,12 @@ mod tests {
         };
         let day = 86_400;
         let hour = |at: i64| (at - at.rem_euclid(3_600)) * 1_000;
-        let (old, today) = (hour(CLOSE - 3 * day), hour(CLOSE - 7_200));
-        for from_ms in [old, today] {
+        let (old, yesterday, today) = (
+            hour(CLOSE - 3 * day),
+            hour(CLOSE - day),
+            hour(CLOSE - 7_200),
+        );
+        for from_ms in [old, yesterday, today] {
             let segment = |tier_ms| Segment {
                 tier_ms,
                 from_ms,
@@ -1844,16 +1918,16 @@ mod tests {
         };
         poll(&mut recorder, CLOSE - 90, 30);
         let first = recorder.upkeep.as_ref().expect("an upkeep").id();
-        poll(&mut recorder, CLOSE + 60, 2);
+        poll(&mut recorder, CLOSE + 60, 1);
         assert_eq!(rolled(), [0; 0], "rolled on the polling thread");
         assert_eq!(recorder.upkeep.as_ref().map(|run| run.id()), Some(first));
 
         free.send(()).expect("the thread waits");
         kept_up(&mut recorder, &rt);
-        assert_eq!(rolled(), [old, today]);
-        poll(&mut recorder, CLOSE + 70, 2);
+        assert_eq!(rolled(), [old, yesterday, today]);
+        poll(&mut recorder, CLOSE + 70, 1);
         kept_up(&mut recorder, &rt);
-        assert_eq!(rolled(), [today], "the close's prune");
+        assert_eq!(rolled(), [yesterday, today], "the close's prune");
     }
 
     /// The order-flow manifest: a heatmap's `cells` and a `values` product,

@@ -214,7 +214,7 @@ fn account_node(
         "account": id,
         "arm": "live",
         "positions": positions,
-        "halt": false,
+        "halt": false, "halt_reason": null,
         "day": {
             "since_utc": SINCE,
             "fills": fills,

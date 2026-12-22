@@ -22,7 +22,7 @@ Paste this to have an agent read one page:
 
 ## 3. Hand over everything
 
-`https://docs.taji.is/llms-full.txt` is every page in one file, each under a comment naming its URL. It is about 1.5 MB: use it for a tool that reads files, not for a chat.
+`https://docs.taji.is/llms-full.txt` is every page in one file, each under a comment naming its URL. It is about 3 MB: use it for a tool that reads files, not for a chat.
 
 ## 4. Use the menus
 

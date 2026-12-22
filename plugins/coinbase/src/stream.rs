@@ -12,7 +12,7 @@ use crate::feed::{Feed, Step};
 
 pub const URL: &str = "wss://advanced-trade-ws.coinbase.com";
 
-/// How often a changed book is sent whole: a frame per `level2` message is too many rows to build.
+/// How often a changed book is sent: a frame per `level2` message is too many rows to build.
 pub const EMIT: Duration = Duration::from_millis(100);
 
 /// `heartbeats` arrive every second; a socket this quiet is half-open.

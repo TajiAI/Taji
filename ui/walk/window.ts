@@ -133,7 +133,7 @@ const main = async () => {
   where = "w4 the reload dead end";
   await page.reload({ waitUntil: "domcontentloaded" });
   const dead = (await page.locator(".empty").textContent()) ?? "";
-  dead.includes("ui_open") ? pass("w4 a reload names ui_open", dead) : fail("w4 a reload names ui_open", "text naming ui_open", dead || "no .empty text");
+  dead.includes("taji ui") ? pass("w4 a reload says how to open Taji again", dead) : fail("w4 a reload says how to open Taji again", "text naming taji ui", dead || "no .empty text");
 
   // ── w5. the CSP ────────────────────────────────────────────────────────────
   where = "w5 the CSP";

@@ -71,7 +71,6 @@ impl Track {
 
 #[cfg(test)]
 mod tests {
-    use jiff::Timestamp;
     use rust_decimal::Decimal;
     use taji_brokerage::Subject;
     use taji_brokerage::intent::Side;
@@ -95,7 +94,7 @@ mod tests {
     }
 
     fn quote(bid: &str, ask: &str) -> NetQuote {
-        NetQuote::new(d(bid), d(ask), Timestamp::UNIX_EPOCH)
+        NetQuote::new(d(bid), d(ask), None)
     }
 
     #[test]

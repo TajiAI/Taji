@@ -109,7 +109,7 @@ Off the hub's routing (`hub/source.rs` `order`), `details`' composition (`hub/de
 
 ## Financials (`financials`)
 
-`plugins/reference/ui/Financials.tsx`, `plugins/reference/ui/Executives.tsx`
+`plugins/reference/ui/Financials.tsx`, `plugins/reference/ui/Executives.tsx`, `plugins/reference/ui/Empty.tsx`
 
 | Product | Class | Default | Linked | Plan-gated |
 |---|---|---|---|---|

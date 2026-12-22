@@ -452,7 +452,7 @@ impl Checking<'_> {
                 self.refuse(path, "a second custom of this name".into());
                 continue;
             }
-            if let Err(why) = crate::customs::named(&self.host, &custom.name) {
+            if let Err(why) = crate::customs::named(&self.host, self.desk, &custom.name) {
                 self.refuse(path, why);
                 continue;
             }
@@ -1354,11 +1354,24 @@ fn followed<'a>(
     }
 }
 
+/// Whether a read of `product` can name a chart's symbol: not a core product
+/// that takes none, nor one that takes an index alone.
+fn reads_a_charts(product: &str) -> bool {
+    use DataProduct::{Constituents, IndexDaily, Registered};
+    match DataProduct::of_wire(product) {
+        None | Some(Registered(_)) => true,
+        Some(Constituents | IndexDaily) => false,
+        Some(core) => core.takes().contains(&"symbols"),
+    }
+}
+
 /// `pane`'s item at `path` in layout `i`, on the symbol it is judged on
 /// ([`followed`]); a table or card over a tool of `tools` on that tool's
 /// needs, `not_built` where the recipe holds none by its name; a table or
 /// card over a plugin's product ([`stock_panes::product`]) on that product:
 /// `not_built` where no enabled plugin owns it, else on the needs it declares.
+/// A plugin pane's read that cannot name the chart's symbol
+/// ([`reads_a_charts`]) is judged on any class it is served for.
 fn pane_item(
     world: &World,
     charts: &[Vec<(Option<Link>, Subject)>],
@@ -1463,15 +1476,12 @@ fn pane_item(
             .expect("a held pane is declared");
         let needs = (decl.reads.iter())
             .filter_map(|route| world.routed(route))
+            .flat_map(|need| {
+                let symbol = followed.filter(|_| reads_a_charts(&need.product));
+                self::on(world, Some(m), &[need], symbol)
+            })
             .collect();
-        ready(
-            world,
-            path,
-            ItemKind::Pane,
-            word,
-            decl.label.clone(),
-            on(Some(m), needs),
-        )
+        ready(world, path, ItemKind::Pane, word, decl.label.clone(), needs)
     }
 }
 
@@ -1506,7 +1516,8 @@ fn node_items(view: &ViewProps, world: &World, path: &str) -> Vec<Item> {
 /// chart, then each table and study tool, alert, added watchlist column,
 /// custom and saved playbook, every need resolved by [`World::plan`]. A pane
 /// is judged on the class of its chart, another pane on the chart it
-/// follows: its link group's, else its layout's first, else the recipe's.
+/// follows: its link group's, else its layout's first, else the recipe's; a
+/// plugin pane's read that takes no chart symbol, on any class it is served for.
 #[must_use]
 pub fn plan(checked: &Checked, world: &World) -> Vec<Item> {
     let recipe = &checked.recipe;
@@ -2118,14 +2129,18 @@ pub(crate) mod tests {
 
     #[test]
     fn a_customs_name_is_one_path_segment_and_no_registered_indicators() {
-        for name in ["../../x", "sma", "con"] {
+        let shape = "name is [a-z][a-z0-9_]*, 64 at most, and no Windows device name";
+        for (name, why) in [
+            ("../../x", shape),
+            ("con", shape),
+            ("sma", "sma is a built-in indicator's name: choose another"),
+        ] {
             let mut recipe = desk();
             recipe["customs"] = json!([{"name": name, "source": MA_SRC}]);
+            let refused = refused(recipe);
             assert!(
-                refused(recipe).contains(&format!(
-                    "customs.{name}: name is [a-z][a-z0-9_], 64 at most, and no registered indicator's"
-                )),
-                "{name}"
+                refused.contains(&format!("customs.{name}: {why}")),
+                "{refused:?}"
             );
         }
     }
@@ -2404,7 +2419,7 @@ pub(crate) mod tests {
 
 #[cfg(test)]
 mod plan {
-    use taji_brokerage::InstrumentClass::Equity;
+    use taji_brokerage::InstrumentClass::{Equity, Index};
     use taji_plugin::vendor::Span;
 
     use serde_json::json;
@@ -2414,9 +2429,9 @@ mod plan {
     use crate::plugin::readiness::Server;
 
     type Reads = &'static [(taji_brokerage::InstrumentClass, DataProduct, Span)];
-    const BOOK: Reads = &[
-        (Equity, DataProduct::Depth, Span::Live),
-        (Equity, DataProduct::Trades, Span::Live),
+    const NEWS: Reads = &[
+        (Equity, DataProduct::News, Span::History),
+        (Equity, DataProduct::Details, Span::History),
     ];
 
     fn server(id: &'static str, reads: Reads, linked: bool, on: bool) -> Server {
@@ -2432,8 +2447,8 @@ mod plan {
         }
     }
 
-    /// One provider linked and on serving bars and quotes; the order
-    /// book served only by one linked and off and one unlinked.
+    /// One provider linked and on serving bars and quotes; news
+    /// and details served only by one linked and off and one unlinked.
     fn world() -> World {
         World {
             servers: vec![
@@ -2447,21 +2462,21 @@ mod plan {
                     true,
                     true,
                 ),
-                server("off", BOOK, true, false),
-                server("far", BOOK, false, false),
+                server("off", NEWS, true, false),
+                server("far", NEWS, false, false),
             ],
             ..super::tests::world()
         }
     }
 
-    /// A chart, a ladder, a pane kind nobody holds and a table pane;
+    /// A chart, a news pane, a pane kind nobody holds and a table pane;
     /// one tool, alert, added column, custom and saved playbook.
     fn sheet() -> Vec<Item> {
         let recipe = json!({
             "layouts": [{"name": "Main", "tree": {"split": {"dir": "col", "at": 14,
                 "a": {"stack": {"panes": [{"kind": "chart", "indicators": [{"definition": "sma"}]}]}},
                 "b": {"stack": {"panes": [
-                    {"kind": "ladder"},
+                    {"kind": "news"},
                     {"kind": "acme.flow"},
                     {"kind": "taji.table", "props": {"source": {"table": "t"}}}]}}}}}],
             "tools": [{"table": {"as": "t", "universe": {"list": ["equity:SIMA"]}, "columns": ["last"]}}],
@@ -2570,19 +2585,19 @@ mod plan {
         );
     }
 
-    /// The ladder follows the chart's class and names both who would serve.
+    /// The news pane follows the chart's class and names both who would serve.
     #[test]
     fn heavy_a_pane_only_the_off_and_unlinked_providers_serve_names_both() {
         let items = sheet();
-        let ladder = at(&items, "layouts[0].pane[1]");
-        assert_eq!(ladder.state, State::NoData);
-        for plan in &ladder.needs {
+        let news = at(&items, "layouts[0].pane[1]");
+        assert_eq!(news.state, State::NoData);
+        for plan in &news.needs {
             assert!(plan.asks.is_empty(), "{plan:?}");
             assert_eq!(plan.would, ["far", "off"]);
         }
         assert_eq!(
-            ladder.sentence,
-            "Needs order book on equities: link FAR or turn on OFF; Needs trades on equities: link FAR or turn on OFF"
+            news.sentence,
+            "Needs news on equities: link FAR or turn on OFF; Needs instrument details on equities: link FAR or turn on OFF"
         );
     }
 
@@ -2618,6 +2633,71 @@ mod plan {
         let items = plan(&checked, &world);
         let chain = at(&items, "layouts[0].pane[1]");
         assert_eq!(chain.state, State::Ready, "{}", chain.sentence);
+    }
+
+    /// Beside a chart of `SIMA`, `kind`, declared by the plugin `toml`, where one
+    /// provider serves an equity's bars, and an index's members and quotes.
+    fn beside_a_stock(kind: &str, toml: &str) -> Item {
+        let world = World {
+            servers: vec![server(
+                "on",
+                &[
+                    (Equity, DataProduct::Bars, Span::History),
+                    (Index, DataProduct::Constituents, Span::History),
+                    (Index, DataProduct::Quotes, Span::Now),
+                ],
+                true,
+                true,
+            )],
+            plugins: vec![taji_plugin::Manifest::parse(toml)],
+            ..super::tests::world()
+        };
+        let recipe = json!({
+            "layouts": [{"name": "Main", "tree": {"stack": {"panes": [
+                {"kind": "chart"}, {"kind": kind}]}}}],
+        });
+        let host = IndicatorHost::of(taji_indicators::defs::DEFS);
+        let ground = Ground {
+            world: &world,
+            host: &host,
+            chart: ("equity:SIMA".parse().unwrap(), Timeframe::Daily),
+            settings: None,
+            now: NOW,
+        };
+        let checked = check(&serde_json::from_value(recipe).unwrap(), &ground).expect("checks");
+        let items = plan(&checked, &world);
+        at(&items, "layouts[0].pane[1]").clone()
+    }
+
+    #[test]
+    fn a_pane_over_an_indexs_members_is_ready_beside_a_stock() {
+        let sectors = include_str!("../../../../plugins/taji-sectors/taji-plugin.toml");
+        let map = beside_a_stock("taji-sectors.map", sectors);
+        assert_eq!(map.state, State::Ready, "{}", map.sentence);
+        assert_eq!(map.needs[0].asks, ["on"]);
+    }
+
+    #[test]
+    fn a_pane_over_the_charts_symbol_is_judged_on_its_class() {
+        let tape = beside_a_stock(
+            "acme.tape",
+            r#"id = "acme"
+name = "Acme"
+version = "0.1.0"
+taji = ">=0.4, <0.5"
+
+[grants]
+reads = ["quotes"]
+
+[[ui.panes]]
+kind = "acme.tape"
+label = "Tape"
+description = "The chart's quote."
+reads = ["/get/quotes"]
+"#,
+        );
+        assert_eq!(tape.state, State::NoData, "{}", tape.sentence);
+        assert_eq!(tape.needs[0].class, Some("equity"));
     }
 
     /// A built-in indicator reads its chart's bars.

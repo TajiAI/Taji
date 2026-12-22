@@ -1,13 +1,14 @@
 //! A leg set's net quote: a `legs` read ([`super::read_net`]). The hub quotes
 //! exactly the legs, one listing each ([`listings`]), on the first option
 //! quoter that prices them; no chain is read. Every row the
-//! hub answers, a leg's at now or a chain's at its stamp ([`complete_chain`]), is
-//! [`option_model::complete`]d.
+//! hub answers is completed: a leg's at now ([`option_model::complete`]), a
+//! chain's at its stamp ([`complete_chain`]).
 
 use std::collections::BTreeMap;
 
 use arrow::array::RecordBatch;
 use rust_decimal::prelude::ToPrimitive;
+use serde::Deserialize;
 use serde_json::Value;
 use taji_brokerage::chain::{Chain, ChainRow, underlying_of, with_atm};
 use taji_brokerage::intent::{Instrument, Leg};
@@ -21,23 +22,30 @@ use super::store::Store;
 use super::store::chain::{ChainKeep, chain_window, keep};
 use super::store::db::price_places;
 
-/// A `chains` body's rows, each [`option_model::complete`]d at
-/// the body's `spot`; a row of another shape is left as it is.
+/// A `chains` body's rows completed together ([`option_model::complete_all`]), and its `spot` the
+/// price their figures are at; a row of another shape is left as it is.
 pub(crate) fn complete_chain(body: &mut Value, now: jiff::Timestamp) {
     let spot = serde_json::from_value(body["spot"].clone()).ok().flatten();
     let Some(rows) = body["rows"].as_array_mut() else {
         return;
     };
-    for row in rows {
-        let Ok(mut typed) = serde_json::from_value::<ChainRow>(row.clone()) else {
-            continue;
-        };
-        option_model::complete(&mut typed, spot, now);
-        if !typed.computed.is_empty()
-            && let Ok(completed) = serde_json::to_value(typed)
-        {
-            *row = completed;
+    let (slots, mut typed): (Vec<&mut Value>, Vec<ChainRow>) = rows
+        .iter_mut()
+        .filter_map(|slot| {
+            let row = ChainRow::deserialize(&*slot).ok()?;
+            Some((slot, row))
+        })
+        .unzip();
+    let priced = option_model::complete_all(&mut typed, spot, now);
+    for (slot, row) in slots.into_iter().zip(typed) {
+        if let Ok(completed) = serde_json::to_value(row) {
+            *slot = completed;
         }
+    }
+    if priced != spot
+        && let Ok(priced) = serde_json::to_value(priced)
+    {
+        body["spot"] = priced;
     }
 }
 
@@ -220,7 +228,7 @@ pub(crate) fn unpriced(legs: &[Leg], rows: &[ChainRow]) -> ReadError {
     let id = legs.iter().map(|leg| leg.instrument.id()).find(|id| {
         rows.iter()
             .find(|r| &r.contract == id)
-            .is_none_or(|r| r.bid.is_none() || r.ask.is_none() || r.ts.is_none())
+            .is_none_or(|r| r.bid.is_none() || r.ask.is_none())
     });
     no_source(id.map_or_else(
         || "no provider priced the legs".into(),
@@ -284,6 +292,118 @@ mod tests {
         assert_eq!(rows[1], full);
         assert!(rows[2].computed.is_empty());
         assert_eq!(rows[2].theo, None);
+    }
+
+    /// `contract` quoted a nickel either side of `mid` cents, its vendor's IV and delta stated.
+    fn quoted(contract: &str, mid: i64) -> ChainRow {
+        let mut row = ChainRow::listing("SPX", contract).unwrap();
+        row.bid = Some(Decimal::new(mid - 5, 2));
+        row.ask = Some(Decimal::new(mid + 5, 2));
+        (row.iv, row.delta) = (Some(Decimal::new(63, 3)), Some(Decimal::new(795, 3)));
+        row.with_mid()
+    }
+
+    /// `rows` completed at `now` off a spot of 7349.16, and the spot the chain then states.
+    fn completed(rows: &[ChainRow], now: &str) -> (Vec<ChainRow>, Decimal) {
+        let mut body = serde_json::json!({ "spot": "7349.16", "rows": rows });
+        complete_chain(&mut body, now.parse().unwrap());
+        (
+            serde_json::from_value(body["rows"].clone()).unwrap(),
+            serde_json::from_value(body["spot"].clone()).unwrap(),
+        )
+    }
+
+    fn near(got: Option<Decimal>, want: f64, tol: f64) {
+        let got = got.and_then(|v| v.to_f64()).expect("a figure");
+        assert!((got - want).abs() < tol, "{got} vs {want}");
+    }
+
+    /// 03:11 ET, SPX shut at 7349.16 the evening before. The mids are Black-Scholes at 7332.75, σ
+    /// 0.174, 4.34% and 12h49m, to the cent, and each delta N(d1) or N(d1) - 1 there. 7345's put
+    /// is 3.00 rich, which moves that strike's parity and not the median.
+    #[test]
+    fn an_index_chain_quoted_while_the_index_is_shut_is_priced_at_the_parity_spot() {
+        let strikes = [
+            (7325, 2384, 1562, 0.5682),
+            (7330, 2111, 1789, 0.5276),
+            (7335, 1859, 2037, 0.4867),
+            (7340, 1627, 2305, 0.4460),
+            (7345, 1415, 2894, 0.4059),
+        ];
+        let rows: Vec<ChainRow> = (strikes.iter())
+            .flat_map(|(k, call, put, _)| {
+                [
+                    quoted(&format!("SPXW261222C0{k}000"), *call),
+                    quoted(&format!("SPXW261222P0{k}000"), *put),
+                ]
+            })
+            .collect();
+        let (rows, spot) = completed(&rows, "2026-12-22T08:11:00Z");
+        near(Some(spot), 7332.75, 0.02);
+        for (pair, (k, .., delta)) in rows.chunks(2).zip(strikes).take(4) {
+            for (row, delta) in pair.iter().zip([delta, delta - 1.0]) {
+                near(row.iv, 0.174, 0.0005);
+                near(row.delta, delta, 0.001);
+                for name in ["iv", "delta", "probability"] {
+                    assert!(row.computed.contains(&name.to_string()), "{k} {name}");
+                }
+            }
+        }
+        // N(d2) of the 7335 call.
+        let itm = rows[4].probability.as_ref().and_then(|p| p.itm_iv);
+        near(itm, 0.4841, 0.001);
+    }
+
+    /// A call at one strike and a put at another imply no underlying price: no figure is served,
+    /// the vendor's off the stale spot neither.
+    #[test]
+    fn an_index_chain_with_no_strike_quoted_both_ways_overnight_has_no_figures() {
+        let rows = [
+            quoted("SPXW261222C07335000", 1859),
+            quoted("SPXW261222P07340000", 2305),
+        ];
+        let (rows, spot) = completed(&rows, "2026-12-22T08:11:00Z");
+        assert_eq!(spot, Decimal::new(734_916, 2));
+        for row in rows {
+            assert_eq!((row.iv, row.bid_iv, row.delta), (None, None, None));
+            assert_eq!((row.theo, row.std_dev, row.probability), (None, None, None));
+            assert_eq!(row.computed, ["breakeven"]);
+        }
+    }
+
+    /// The index's own print prices its options in session and those quoted by its 16:10 ET close,
+    /// and a stock option's hours are its stock's: the vendor's figures and spot stand.
+    #[test]
+    fn a_chain_no_newer_than_its_underlyings_print_keeps_its_spot() {
+        let pair = |contract: &str, ts: Option<&str>| {
+            let of = |right: &str, mid| {
+                let mut row = quoted(&contract.replace('_', right), mid);
+                row.ts = ts.map(|ts| ts.parse().unwrap());
+                row
+            };
+            [of("C", 1859), of("P", 2037)]
+        };
+        let night = "2026-12-22T08:11:00Z";
+        for (rows, now) in [
+            (pair("SPXW261222_07335000", None), "2026-12-22T15:00:00Z"),
+            (
+                pair("SPXW261222_07335000", Some("2026-12-21T21:09:00Z")),
+                night,
+            ),
+            (pair("SPY261222_07335000", None), night),
+        ] {
+            let (after, spot) = completed(&rows, now);
+            assert_eq!(spot, Decimal::new(734_916, 2));
+            for (row, was) in after.iter().zip(&rows) {
+                assert_eq!((row.iv, row.delta), (was.iv, was.delta), "{}", row.contract);
+                assert!(row.theo.is_some(), "{}", row.contract);
+            }
+        }
+        // VIX's options are priced off its futures, which trade then.
+        let rows = pair("VIXW261222_00020000", None);
+        let (after, spot) = completed(&rows, night);
+        assert_eq!(spot, Decimal::new(734_916, 2));
+        assert_eq!((after[0].iv, after[0].delta), (rows[0].iv, rows[0].delta));
     }
 
     /// A Schwab SPY chain part off `source` of one call, `rows` false none.

@@ -109,7 +109,9 @@ pub use plugin::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use read::{bars_answer, held_bars_at, native_answer, netted, priced_answer, read_over};
-pub use read::{class_of, held_bars, net_book_ts, read_net, reason, sole_body, sole_part, unit};
+pub use read::{
+    class_of, held_bars, net_book_ts, read_net, reason, sole_body, sole_part, stated_gaps, unit,
+};
 pub(crate) use read::{facts, instrument};
 pub use stream::{
     Composed, Feed, TickEvent, TickRx, TickTx, WeakTickTx, conflates, schema as stream_schema,
@@ -617,6 +619,19 @@ pub fn aggregate_session(
     taji_types::aggregate_from(rows, tf, session_opens(symbol, class, session))
 }
 
+/// [`aggregate_session`] of a read's `rows` from `from`, less the bar `from`
+/// falls inside: that one began before the rows do.
+pub(crate) fn whole_from(
+    rows: &[OHLCV],
+    from: i64,
+    tf: Timeframe,
+    (symbol, class, session): On<'_>,
+) -> Vec<OHLCV> {
+    let mut bars = aggregate_session(rows, tf, symbol, class, session);
+    bars.retain(|bar| bar.time >= from);
+    bars
+}
+
 /// The start of the `tf` bar of `symbol` that `time` falls in, an intraday one
 /// counted from its [`chart_session`]'s open.
 #[must_use]
@@ -631,6 +646,16 @@ pub fn bar_start(
         Some((open, _)) => taji_types::bar_start_from(time, tf, open),
         None => taji_types::bar_start(time, tf),
     }
+}
+
+/// The start of the bar after the `tf` one, no intraday size, starting at
+/// `start`: [`Timeframe::seconds`] is a month's or a year's nominal length.
+pub(crate) fn next_start(start: i64, tf: Timeframe) -> i64 {
+    let mut next = start + tf.seconds();
+    while taji_types::bar_start(next, tf) == start {
+        next += 86_400;
+    }
+    taji_types::bar_start(next, tf)
 }
 
 /// Whether `symbol` trades at `now` ([`feed::trade_live`]).
@@ -1071,7 +1096,7 @@ pub async fn serve<F: Future<Output = Result<Vec<OHLCV>, TradingError>>>(
     let rows = if ask.timeframe == tier {
         rows
     } else {
-        aggregate_session(&rows, ask.timeframe, &ask.item.key(), class, ask.session)
+        whole_from(&rows, ask.from, ask.timeframe, on)
     };
     if let Some(p) = &mut last {
         store.pulled(p);
@@ -3238,19 +3263,44 @@ impl Hub {
         held.hubs.retain(|hub| hub.strong_count() > 0);
         held.hubs.push(Arc::downgrade(&hub));
         drop(held);
+        for source in hub.sources() {
+            hub.reread(source.facts());
+        }
         hub.probe_seated(|_| true, &seating);
         drop(seating);
         hub
     }
 
-    /// `source` registered on this running hub, behind a gate of its own,
-    /// then checked locked and probed as boot does ([`Hub::probe_seated`]),
-    /// its facts admitted and any old source of its id unseated already
-    /// ([`Vendors::swap`]).
+    /// What the store holds of `facts`' source that a `history` read can ask
+    /// it for again, dumped where it is seated at another version of its plugin
+    /// ([`Store::reread`]): not its chain snapshots, nor what its plugin records.
+    fn reread(&self, facts: &plugin::Facts) {
+        let Some(version) = facts.version else { return };
+        let products: Vec<&str> = (facts.reads.iter())
+            .filter(|(_, product, span)| {
+                *span == products::Span::History
+                    && *product != DataProduct::Chains
+                    && product.own().is_none()
+            })
+            .map(|(_, product, _)| product.wire())
+            .collect();
+        if let Err(why) = self.store.reread(facts.id, version, &products) {
+            log::warn!(
+                "hub: {} keeps rows read at another version of its plugin until it is next seated: {why}",
+                facts.id
+            );
+        }
+    }
+
+    /// `source` registered on this running hub, behind a gate of its own, its
+    /// rows of another version dropped ([`Hub::reread`]), then checked locked
+    /// and probed as boot does ([`Hub::probe_seated`]), its facts admitted and
+    /// any old source of its id unseated already ([`Vendors::swap`]).
     fn seat_source(&self, source: Arc<dyn plugin::Source>) {
         let facts = source.facts();
         let p = ProviderId::from_wire(facts.id).expect("a swap registers its sources' ids");
         let seating = lock(&self.seating);
+        self.reread(facts);
         (self.sources.write())
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(source);
@@ -4609,8 +4659,8 @@ pub(crate) fn one_bar(dir: &Path, symbol: &str, bar: OHLCV) -> Store {
 
 /// The `taji_sim` row's prices: the newest stored 1m bar of a symbol, a
 /// watched symbol's live closed bars and its minute forming, its last print
-/// off those or its quote stream, and the hub's live quote of an equity or a
-/// spread's leg where a linked provider streams one.
+/// off those or its quote stream, and the hub's live quote of an equity, a coin
+/// or a spread's leg where a provider streams one.
 #[derive(Debug)]
 pub struct HubMarks {
     hub: Arc<Hub>,
@@ -4993,7 +5043,7 @@ impl stadium::sim::Marks for HubMarks {
     }
 
     fn quote(&self, symbol: &str) -> Option<stadium::sim::Quote> {
-        self.hold_quote(InstrumentClass::Equity, symbol)
+        self.hold_quote(InstrumentClass::of_symbol(symbol), symbol)
     }
 
     /// The newer of the 1m upstream's print and the quote stream's.
@@ -5021,12 +5071,13 @@ impl stadium::sim::Marks for HubMarks {
             .collect()
     }
 
-    /// Opens `symbol`'s 1m upstream, and an equity's quotes, or keeps the
-    /// ones held; a hold detaches once neither this nor a read has asked for
+    /// Opens `symbol`'s 1m upstream, and an equity's or a coin's quotes, or keeps
+    /// the ones held; a hold detaches once neither this nor a read has asked for
     /// `QUOTE_IDLE`.
     fn watch(&self, symbol: &str) {
-        if InstrumentClass::of_symbol(symbol) == InstrumentClass::Equity {
-            self.hold_quote(InstrumentClass::Equity, symbol);
+        let class = InstrumentClass::of_symbol(symbol);
+        if matches!(class, InstrumentClass::Equity | InstrumentClass::Crypto) {
+            self.hold_quote(class, symbol);
         }
         let now = std::time::Instant::now();
         let mut live = lock(&self.live);
@@ -5124,7 +5175,7 @@ fn quote_of(tick: &QuoteTick) -> Option<stadium::sim::Quote> {
 
 /// A print at the vendor's time, else when Taji took it; a delayed print
 /// without its own time is none, as in [`quote_of`].
-fn print_of(tick: &TradeTick) -> Option<stadium::sim::Print> {
+pub(crate) fn print_of(tick: &TradeTick) -> Option<stadium::sim::Print> {
     if tick.delayed == Some(true) && tick.ts_event.is_none() {
         return None;
     }
@@ -5140,7 +5191,7 @@ fn print_of(tick: &TradeTick) -> Option<stadium::sim::Print> {
 /// A `spread:` quotes row as its net, by [`priced`]'s rule.
 #[must_use]
 pub fn net_quote(tick: &QuoteTick) -> Option<taji_brokerage::spread::NetQuote> {
-    priced(tick).map(|(bid, ask, at)| taji_brokerage::spread::NetQuote::new(bid, ask, at))
+    priced(tick).map(|(bid, ask, at)| taji_brokerage::spread::NetQuote::new(bid, ask, Some(at)))
 }
 
 /// A tick's two-sided quote by [`quote_of`]'s rule on its sides and time: both

@@ -41,7 +41,7 @@ await check("the seal goes through the link sheet's view at the first Link", "li
   await view.getByRole("button", { name: "Seal with Touch ID" }).click();
   const shown = await view.locator('[data-eid="link.sheet.saved.password"]').innerText();
   if (await pageHolds(page, shown)) return "the page holds the password or a password field";
-  if ((await vaultOf(page)) !== "unlocked") return "the vault did not open on the seal";
+  if ((await vaultOf(page)) !== "unsealed") return "the vault was sealed before the password was saved";
   await view.getByRole("button", { name: "I saved it" }).click();
   await view.locator('[data-eid="link.sheet.key"]').waitFor();
   return null;

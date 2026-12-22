@@ -71,6 +71,12 @@
 .first-plug-made{display:flex;align-items:center;gap:7px;color:var(--up-list);font-size:var(--fs-dense);white-space:nowrap;opacity:0;transition:opacity var(--dur-slow)}
 .first-plug-made[data-on="true"]{opacity:1}
 @media (prefers-reduced-motion:reduce){.first-plug-made{transition:none}}
+/* a narrow window: the demo under the words, its pane made under the ask, both the card's width */
+@media (max-width:700px){
+  .first-plug-write{grid-template-columns:auto minmax(0,1fr)}
+  .first-plug-run{grid-column:1/-1;flex-direction:column;align-items:stretch}
+  .first-plug-demo{flex:none;display:block;align-content:center;height:52px;white-space:normal}
+}
 /* the Accounts step: head, two panels side by side to 1024 wide, each scrolling its own list, then the foot */
 .first-accounts{flex:1;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:clamp(var(--sp-12),2.4vh,var(--sp-24));width:min(1200px,100%);margin:0 auto;padding:clamp(var(--sp-16),3.2vh,var(--sp-32)) clamp(var(--sp-16),4vw,64px) 0}
 .first-accounts h1{margin:0;font-size:var(--fs-page-title);font-weight:500;letter-spacing:-0.01em}

@@ -49,7 +49,7 @@ use taji_brokerage::intent::{
 /// Whether `VenueRefused` reaches the two surfaces above depends on WHICH of its producers
 /// minted it -- its own doc says which and why. Read this enum's
 /// name as "why an intent produced no position", not "what the gate decided".
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub enum RejectReason {
     SourceKill {
         source: String,
@@ -57,6 +57,7 @@ pub enum RejectReason {
     /// Rule 1: the gate's `now` is at or past the row's [`SourceConfig::expires`].
     Expired {
         source: String,
+        #[schemars(with = "String")]
         at: jiff::Timestamp,
     },
     NotAllowlisted {

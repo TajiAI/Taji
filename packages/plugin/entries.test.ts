@@ -71,13 +71,13 @@ const INDEX = [
 ];
 
 const WINDOW = [
-    "Answer", "BookStrip", "Draft", "HeldAsk", "LIMITS", "PLACE_BUDGET_MS", "Place", "Post", "Refusal", "Slot", "Stats", "SymbolSearch", "TRADING", "Track", "TrackChip", "UNPOSTED",
+    "Answer", "BookStrip", "Draft", "Halt", "HeldAsk", "LIMITS", "PLACE_BUDGET_MS", "Place", "Post", "Refusal", "Slot", "Stats", "SymbolSearch", "TRADING", "Track", "TrackChip", "UNPOSTED",
     "Undoable", "approvalPost", "asOneClick", "bookRows", "cancelOrder", "chooseBook", "closePosition", "displayTzPost", "draftPost",
     "flipped", "heldAsk", "heldWhy", "hold", "inflight", "keepTrading", "legTicketDrawn", "linePost", "liveClient", "markDomDraft",
     "markSending", "market", "offered", "oneClickOff", "openLink", "openPane", "openView", "placeDraft", "pressSend", "previewTrading",
-    "queryClient", "refuse", "reversePosition", "routeBook", "rowsState", "sayLine", "sayNote", "sayRefused", "send", "sendDraft", "setDisplayTz", "setStage",
+    "queryClient", "refuse", "resumeTrading", "reversePosition", "routeBook", "rowsState", "sayLine", "sayNote", "sayRefused", "send", "sendDraft", "setDisplayTz", "setStage",
     "sideHeld", "stageBook", "stageOrder", "stageState", "stopSending", "trackKey", "trade", "undoChart", "unlockAgain", "useBookAccount",
-    "useBookPick", "useRouted", "useSending", "useUndoNote",
+    "useBookPick", "useHalted", "useRouted", "useSending", "useUndoNote",
 ];
 
 test("index.ts exports exactly the listed names", () => {

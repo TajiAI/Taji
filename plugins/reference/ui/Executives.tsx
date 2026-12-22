@@ -3,8 +3,9 @@
 import { useMemo } from "react";
 import { rowsOf } from "@taji/kit/filings/rows";
 import { symbolsWord } from "@taji/kit/state/item";
-import { Unserved, useRows } from "@taji/plugin";
+import { useRows } from "@taji/plugin";
 import Table, { type Columns } from "@taji/kit/table/Table";
+import Empty from "./Empty";
 
 /** A `get/executive_comp` row (`taji_brokerage::reference` `executive_comp`): dollars as exact text. */
 export type Comp = {
@@ -72,6 +73,6 @@ export default function Executives({ item }: { item: string }) {
   const rows = useMemo(() => compOf(rowsOf<Comp>(answer.data)), [answer.data]);
   // Its head over an empty row while the proxies are read.
   if (answer.pending) return <Table columns={COLUMNS} rows={[]} rowKey={compKey} empty={null} label="Executive compensation" />;
-  if (!rows.length) return <Unserved label="Executives" product="executive_comp" error={answer.error} eid="financials.unserved" />;
+  if (!rows.length) return <Empty item={item} label="Executives" product="executive_comp" error={answer.error} eid="financials.unserved" />;
   return <Table columns={COLUMNS} rows={rows} rowKey={compKey} empty={null} label="Executive compensation" group={(row) => (row.year === null ? "Fiscal year unstated" : `Fiscal ${row.year}`)} />;
 }

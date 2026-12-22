@@ -23,13 +23,17 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub enum HaltScope {
     Global,
     Source(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub enum HaltTaxonomy {
     /// The durable journal would not answer -- a read that failed, a write that failed, or a fold
     /// that timed out. Raised by the actor's durability escalation (`src/actor.rs`).
@@ -419,8 +423,9 @@ pub struct HaltRecord {
 }
 
 /// The on-disk `HALTED` body: EVERY scope currently halted, in scope-key order, and what the next
-/// controller over its directory holds. At runtime only [`HaltController::lift`] of one `Source`
-/// discharges a halt. A person discharges any halt by removing its record while Taji is stopped:
+/// controller over its directory holds. At runtime [`HaltController::lift`] discharges one `Source`
+/// halt, and [`HaltController::resume`], a person's act, the halts that stop their orders, `Global`
+/// among them. A person discharges any other by removing its record while Taji is stopped:
 /// a running controller rewrites the file whole from memory at its next latch or lift. A write
 /// that fails leaves the file empty, which the next controller reads as a `Global` halt.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -429,11 +434,30 @@ pub struct Sentinel {
     pub halts: Vec<HaltRecord>,
 }
 
+/// Why [`HaltController::resume`] lifted nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unresumed {
+    NotHalted,
+    /// The reason in force, which is not the one the person was shown.
+    Moved(String),
+    /// Why the cause still stands.
+    StillHalted(String),
+}
+
 /// Who holds a source ([`HaltController::hold`]); each release lifts only its own holder's
 /// hold. Closed: `Kernel` is a hold the kernel makes when it cannot know, as for an
 /// unreadable `holds.json`.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Holder {
@@ -530,7 +554,22 @@ impl Chain<'_> {
             })
             .sum()
     }
+
+    /// What the booked fills cost: each one's quantity at its price.
+    fn cost(&self) -> rust_decimal::Decimal {
+        (self.fills.iter())
+            .filter_map(|(_, k)| match k {
+                EventKind::LegFilled {
+                    quantity, price, ..
+                } => Some(*quantity * *price),
+                _ => None,
+            })
+            .sum()
+    }
 }
+
+/// The places a growth's price is rounded to, half to even.
+const GROWTH_PLACES: u32 = 12;
 
 fn stem(id: &str) -> &str {
     id.split_once('@').map_or(id, |(s, _)| s)
@@ -610,7 +649,11 @@ pub fn chains(on_file: &[crate::event::Event]) -> Chains<'_> {
 /// - Reported MORE than booked: the growth is a real fill nothing else will
 ///   write, journaled as its own execution, `"{execution_id}@{quantity}"` (with
 ///   `~{rows in the chain}` when a correction left that id on file), whose
-///   quantity is the reported cumulative minus what the chain books. A working
+///   quantity is the reported cumulative minus what the chain books, and whose
+///   price is what that growth cost: the report's price is the average of the
+///   whole, so (reported x average - [`Chain::cost`]) / growth, rounded to
+///   [`GROWTH_PLACES`]. Not above zero, the venue re-averaged what is booked,
+///   and the growth keeps the average. A working
 ///   order grows through several of these and its terminal adds only what is
 ///   left; a writer that re-derives a growth id already on file dedupes.
 /// - Reported LESS (a bust or a correction, FIX ExecType H/G): `FillCorrected`
@@ -624,6 +667,7 @@ pub fn cumulative_increments(submitted: &[NewEvent], chains: &Chains<'_>) -> Vec
     for ne in submitted {
         let EventKind::LegFilled {
             broker,
+            price: average,
             quantity,
             fee_in_kind,
             execution_id,
@@ -644,6 +688,7 @@ pub fn cumulative_increments(submitted: &[NewEvent], chains: &Chains<'_>) -> Vec
             let grown = format!("{execution_id}@{quantity}");
             let mut row = ne.clone();
             if let EventKind::LegFilled {
+                price,
                 quantity: q,
                 fee_in_kind: f,
                 execution_id: id,
@@ -656,6 +701,10 @@ pub fn cumulative_increments(submitted: &[NewEvent], chains: &Chains<'_>) -> Vec
                     grown
                 };
                 *q = *quantity - booked;
+                let each = (*quantity * *average - chain.cost()) / *q;
+                if each > rust_decimal::Decimal::ZERO {
+                    *price = each.round_dp(GROWTH_PLACES);
+                }
                 *f = match (fee_in_kind, booked_fee) {
                     (None, None) => None,
                     (total, on_file) => {
@@ -856,6 +905,10 @@ pub struct HaltController<J: Journal> {
     /// Set by a restore that found `holds.json` unreadable: its reason, and every seat given
     /// since, each held once ([`Self::hold_unrestored`]).
     unrestored: Mutex<Option<(String, BTreeSet<String>)>>,
+    /// The first task of this controller's root that died, by its halt's reason: nothing starts
+    /// one again but a new root, which has a new controller. Kept apart from `halted`, where a
+    /// scope already halted keeps no second reason.
+    died: Mutex<Option<String>>,
     changes: tokio::sync::watch::Sender<u64>,
 }
 
@@ -864,6 +917,20 @@ fn scope_key(scope: &HaltScope) -> String {
         HaltScope::Global => "__global__".into(),
         HaltScope::Source(s) => s.clone(),
     }
+}
+
+/// Every halt in `halted` that refuses `scope`'s orders, the `Global` one first.
+fn refusing(halted: &BTreeMap<String, HaltRecord>, scope: &HaltScope) -> Vec<HaltRecord> {
+    let own = (*scope != HaltScope::Global).then(|| scope_key(scope));
+    std::iter::once(scope_key(&HaltScope::Global))
+        .chain(own)
+        .filter_map(|key| halted.get(&key).cloned())
+        .collect()
+}
+
+fn reasons(halts: &[HaltRecord]) -> String {
+    let each: Vec<&str> = halts.iter().map(|r| r.reason.as_str()).collect();
+    each.join("; ")
 }
 
 impl<J: Journal> HaltController<J> {
@@ -881,6 +948,7 @@ impl<J: Journal> HaltController<J> {
             writes: Mutex::new(false),
             holds: Mutex::new(BTreeMap::new()),
             unrestored: Mutex::new(None),
+            died: Mutex::new(None),
             changes: tokio::sync::watch::Sender::new(0),
         };
         controller.restore();
@@ -962,6 +1030,13 @@ impl<J: Journal> HaltController<J> {
         self.halted.lock().unwrap().get(&scope_key(scope)).cloned()
     }
 
+    /// The reason of every halt that refuses `scope`'s orders, the `Global` one's first; `None`
+    /// while none does.
+    pub fn halt_reason(&self, scope: &HaltScope) -> Option<String> {
+        let on = refusing(&self.halted.lock().unwrap(), scope);
+        (!on.is_empty()).then(|| reasons(&on))
+    }
+
     /// The sync half of a halt: latches the scope in memory (first-writer-wins), appends the JSONL
     /// history row, writes the `HALTED` record, the last two unless [`Self::retire`]d. Returns
     /// `true` iff THIS call latched the scope; `false` means the scope was already halted and
@@ -974,6 +1049,12 @@ impl<J: Journal> HaltController<J> {
     /// under load -- a race on the money path. Such a caller latches here, synchronously, and
     /// pairs this with a spawned [`Self::append_halt_event`].
     pub fn latch(&self, scope: HaltScope, taxonomy: HaltTaxonomy, reason: &str) -> bool {
+        if matches!(
+            taxonomy,
+            HaltTaxonomy::ActorTaskDied | HaltTaxonomy::VenueRelayStopped
+        ) {
+            (self.died.lock().unwrap()).get_or_insert_with(|| reason.to_string());
+        }
         // First-writer-wins per scope. A live reconcile
         // driver keeps ticking read-only and may re-halt an
         // already-halted scope with a DIFFERENT taxonomy (e.g.
@@ -1004,14 +1085,14 @@ impl<J: Journal> HaltController<J> {
             return true;
         }
         if let Err(e) = self.append_jsonl(&scope, taxonomy, reason, now) {
-            eprintln!(
-                "ERROR: halt JSONL append failed at {}: {e} -- the halt IS in force in memory; \
+            tracing::error!(
+                "halt JSONL append failed at {}: {e} -- the halt IS in force in memory; \
                  its history row is missing",
                 self.dir.display()
             );
         }
         if let Err(e) = self.record(&writes) {
-            eprintln!("ERROR: {e} -- the halt IS in force in memory");
+            tracing::error!("{e} -- the halt IS in force in memory");
         }
         true
     }
@@ -1051,8 +1132,7 @@ impl<J: Journal> HaltController<J> {
 
     /// Release one `Source` halt: the entry leaves the map, and unless [`Self::retire`]d,
     /// `HALTED` is rewritten and a `"kind": "lift"` row joins the history. `false` when nothing
-    /// was latched there, and for
-    /// `Global`, which only its removal from `HALTED` while Taji is stopped discharges.
+    /// was latched there, and for `Global`, which only [`Self::resume`] lifts.
     pub fn lift(&self, scope: &HaltScope) -> bool {
         if *scope == HaltScope::Global {
             return false;
@@ -1060,26 +1140,91 @@ impl<J: Journal> HaltController<J> {
         let Some(rec) = self.halted.lock().unwrap().remove(&scope_key(scope)) else {
             return false;
         };
-        self.changes.send_modify(|n| *n += 1);
+        self.lifted(&self.writes.lock().unwrap(), &[rec]);
+        true
+    }
+
+    /// A person's act, and the only one that lifts a `Global` halt: lift every halt that refuses
+    /// `scope`'s orders, as [`Self::lift`] does one. `shown` is the [`Self::halt_reason`] the
+    /// person read, and `journal` answers `Ok` once the journal took a write and answered a read.
+    ///
+    /// # Errors
+    /// Nothing was lifted: [`Unresumed`].
+    pub async fn resume(
+        &self,
+        scope: &HaltScope,
+        shown: &str,
+        journal: impl Future<Output = Result<(), String>>,
+    ) -> Result<(), Unresumed> {
+        self.resumable(&self.halted.lock().unwrap(), scope, shown)?;
+        journal.await.map_err(Unresumed::StillHalted)?;
         let writes = self.writes.lock().unwrap();
         if *writes {
-            return true;
+            return Err(Unresumed::StillHalted(
+                "Taji is connecting this account again; try once it has".into(),
+            ));
         }
-        let row = serde_json::json!({
-            "kind": "lift", "scope": scope, "taxonomy": rec.taxonomy.as_str(),
-            "reason": rec.reason, "recorded_at": self.clock.now().to_string(),
-        });
-        if let Err(e) = self.append_history(&row) {
-            eprintln!(
-                "ERROR: lift JSONL append failed at {}: {e} -- the lift IS in force; its history \
-                 row is missing",
-                self.dir.display()
-            );
+        let lifted = {
+            // Asked again under the lock that removes: a halt or a death since the journal answered
+            // refuses here, and one after it latches anew.
+            let mut g = self.halted.lock().unwrap();
+            let lifted = self.resumable(&g, scope, shown)?;
+            for r in &lifted {
+                g.remove(&scope_key(&r.scope));
+            }
+            lifted
+        };
+        self.lifted(&writes, &lifted);
+        Ok(())
+    }
+
+    /// The halts [`Self::resume`] would lift out of `halted`.
+    fn resumable(
+        &self,
+        halted: &BTreeMap<String, HaltRecord>,
+        scope: &HaltScope,
+        shown: &str,
+    ) -> Result<Vec<HaltRecord>, Unresumed> {
+        let on = refusing(halted, scope);
+        if on.is_empty() {
+            return Err(Unresumed::NotHalted);
         }
-        if let Err(e) = self.record(&writes) {
-            eprintln!("ERROR: {e} -- the lift of {scope:?} IS in force");
+        let reason = reasons(&on);
+        if reason != shown {
+            return Err(Unresumed::Moved(reason));
         }
-        true
+        if let Some(why) = &*self.died.lock().unwrap() {
+            return Err(Unresumed::StillHalted(format!(
+                "a task that trading needs stopped and starts again only with Taji. Restart Taji, then resume ({why})"
+            )));
+        }
+        Ok(on)
+    }
+
+    /// What follows `halts` leaving the map: the wake, and unless [`Self::retire`]d a history row
+    /// each and `HALTED` rewritten.
+    fn lifted(&self, writes: &std::sync::MutexGuard<'_, bool>, halts: &[HaltRecord]) {
+        self.changes.send_modify(|n| *n += 1);
+        if **writes {
+            return;
+        }
+        let now = self.clock.now().to_string();
+        for r in halts {
+            let row = serde_json::json!({
+                "kind": "lift", "scope": r.scope, "taxonomy": r.taxonomy.as_str(),
+                "reason": r.reason, "recorded_at": now,
+            });
+            if let Err(e) = self.append_history(&row) {
+                tracing::error!(
+                    "lift JSONL append failed at {}: {e} -- the lift IS in force; its history \
+                     row is missing",
+                    self.dir.display()
+                );
+            }
+        }
+        if let Err(e) = self.record(writes) {
+            tracing::error!("{e} -- the lift IS in force");
+        }
     }
 
     /// Hold `seat`'s source as `holder`. The key is `seat:<seat>`, built here so that no
@@ -1143,8 +1288,8 @@ impl<J: Journal> HaltController<J> {
         self.hold_row(&writes, "release", &key, holder, &reason);
         // A release the file does not show leaves the hold on disk: a restart holds again.
         if let Err(e) = self.write_holds(&writes) {
-            eprintln!(
-                "ERROR: {}/{HOLDS_FILE} write failed: {e} -- the release IS in force in memory; \
+            tracing::error!(
+                "{}/{HOLDS_FILE} write failed: {e} -- the release IS in force in memory; \
                  the file still shows the hold",
                 self.dir.display()
             );
@@ -1259,8 +1404,8 @@ impl<J: Journal> HaltController<J> {
             "recorded_at": self.clock.now().to_string(),
         });
         if let Err(e) = self.append_history(&row) {
-            eprintln!(
-                "ERROR: {kind} JSONL append failed at {}: {e} -- the {kind} IS in force; its \
+            tracing::error!(
+                "{kind} JSONL append failed at {}: {e} -- the {kind} IS in force; its \
                  history row is missing",
                 self.dir.display()
             );
@@ -1974,6 +2119,134 @@ mod tests {
         );
     }
 
+    fn human() -> HaltScope {
+        HaltScope::Source("human".into())
+    }
+
+    /// The `"kind": "lift"` rows of the history under `dir`, each its scope and reason.
+    fn lift_rows(dir: &Path) -> Vec<(serde_json::Value, String)> {
+        std::fs::read_to_string(dir.join("stadium_halts.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .filter(|r| r["kind"] == "lift")
+            .map(|r| (r["scope"].clone(), r["reason"].as_str().unwrap().into()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_resume_lifts_what_stops_the_persons_orders_and_nothing_else() {
+        let dir = fresh("resume");
+        let journal = Arc::new(MemJournal::new());
+        let hc = HaltController::new(journal.clone(), dir.clone(), Clock::Wall);
+        let seat = HaltScope::Source("seat:beta".into());
+        hc.latch(human(), HaltTaxonomy::Other, "mine");
+        hc.latch(seat.clone(), HaltTaxonomy::HumanFlatten, "the seat's");
+        hc.latch(
+            HaltScope::Global,
+            HaltTaxonomy::JournalUnavailable,
+            "disk full",
+        );
+        hc.hold("beta", Holder::Person, "lunch").await.unwrap();
+        assert_eq!(hc.halt_reason(&human()).as_deref(), Some("disk full; mine"));
+
+        let resumed = hc
+            .resume(&human(), "disk full; mine", async { Ok(()) })
+            .await;
+        assert_eq!(resumed, Ok(()));
+
+        assert_eq!(hc.halt_reason(&human()), None);
+        assert_eq!(hc.blocking(&human()), None);
+        assert_eq!(hc.halt_of(&seat).unwrap().reason, "the seat's");
+        assert_eq!(hc.held("seat:beta").len(), 1, "the hold stands");
+        let rows = lift_rows(&dir);
+        assert_eq!(
+            rows,
+            [
+                (serde_json::json!("Global"), "disk full".to_string()),
+                (serde_json::json!({"Source": "human"}), "mine".to_string()),
+            ]
+        );
+        let next = HaltController::new(journal, dir.clone(), Clock::Wall);
+        assert_eq!(next.halt_reason(&human()), None);
+        assert!(next.halt_of(&seat).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_refused_resume_says_why_and_lifts_nothing() {
+        let dir = fresh("resume_refused");
+        let hc = HaltController::new(Arc::new(MemJournal::new()), dir.clone(), Clock::Wall);
+        let asked = async || panic!("the journal is asked only for a halt that could lift");
+        assert_eq!(
+            hc.resume(&human(), "disk full", asked()).await,
+            Err(Unresumed::NotHalted)
+        );
+        hc.latch(
+            HaltScope::Global,
+            HaltTaxonomy::JournalUnavailable,
+            "disk full",
+        );
+        assert_eq!(
+            hc.resume(&human(), "an older reason", asked()).await,
+            Err(Unresumed::Moved("disk full".into()))
+        );
+        let full = async { Err("no space left".to_string()) };
+        assert_eq!(
+            hc.resume(&human(), "disk full", full).await,
+            Err(Unresumed::StillHalted("no space left".into()))
+        );
+        // A halt the person never read, latched while the journal was asked.
+        let late = async {
+            hc.latch(human(), HaltTaxonomy::Other, "mine");
+            Ok(())
+        };
+        assert_eq!(
+            hc.resume(&human(), "disk full", late).await,
+            Err(Unresumed::Moved("disk full; mine".into()))
+        );
+        assert_eq!(on_disk(&dir).halts.len(), 2);
+        assert_eq!(lift_rows(&dir), []);
+
+        hc.retire();
+        let resumed = hc
+            .resume(&human(), "disk full; mine", async { Ok(()) })
+            .await;
+        assert!(matches!(resumed, Err(Unresumed::StillHalted(_))));
+        assert_eq!(hc.halt_reason(&human()).as_deref(), Some("disk full; mine"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A task that dies under a halt already in force latches nothing, so its death is asked
+    /// apart from it; the next controller's root starts every task again.
+    #[tokio::test]
+    async fn no_resume_after_a_task_died_until_the_next_controller() {
+        for died in [HaltTaxonomy::ActorTaskDied, HaltTaxonomy::VenueRelayStopped] {
+            let dir = fresh("resume_died");
+            let journal = Arc::new(MemJournal::new());
+            let hc = HaltController::new(journal.clone(), dir.clone(), Clock::Wall);
+            hc.latch(
+                HaltScope::Global,
+                HaltTaxonomy::JournalUnavailable,
+                "disk full",
+            );
+            assert!(!hc.latch(HaltScope::Global, died, "the actor panicked"));
+
+            let Err(Unresumed::StillHalted(why)) =
+                hc.resume(&human(), "disk full", async { Ok(()) }).await
+            else {
+                panic!("resumed over a dead task")
+            };
+            assert!(why.contains("the actor panicked"), "{why}");
+            assert!(why.contains("Restart Taji, then resume"), "{why}");
+
+            let next = HaltController::new(journal, dir.clone(), Clock::Wall);
+            let resumed = next.resume(&human(), "disk full", async { Ok(()) }).await;
+            assert_eq!(resumed, Ok(()));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     /// A lift rewrites the record, so the next controller holds what is left and no more.
     #[tokio::test]
     async fn a_lifted_halt_stays_lifted_on_the_next_controller() {
@@ -2658,6 +2931,50 @@ mod tests {
                     && *fee_in_kind == Some(rust_decimal::Decimal::new(1915, 9)))),
             "{rows:?}"
         );
+    }
+
+    /// A cumulative states its whole average, so the growth is priced at what it
+    /// cost over what is booked: the chain's fills always sum to the report's money.
+    #[test]
+    fn a_cumulative_increment_is_priced_at_what_the_growth_cost() {
+        let d = rust_decimal::Decimal::new;
+        let at = |execution_id: &str, quantity: i64, average: rust_decimal::Decimal| {
+            let mut row = bare_fill(execution_id, quantity);
+            if let EventKind::LegFilled { price, .. } = &mut row.kind {
+                *price = average;
+            }
+            row
+        };
+        let grown = |on_file: &[&NewEvent], report: NewEvent| {
+            let rows = cumulative_increments(&[report], &chains(&filed(on_file)));
+            match &rows[..] {
+                [row] => row.clone(),
+                _ => panic!("one growth: {rows:?}"),
+            }
+        };
+        let priced = |row: &NewEvent| match &row.kind {
+            EventKind::LegFilled {
+                quantity, price, ..
+            } => (*quantity, *price),
+            other => panic!("{other:?}"),
+        };
+
+        // 100 at 10.00, then 200 at an average of 10.50: the second 100 cost 11.00.
+        let first = at("O", 100, d(1000, 2));
+        let second = grown(&[&first], at("O", 200, d(1050, 2)));
+        assert_eq!(priced(&second), (d(100, 0), d(1100, 2)));
+        // Then 400 at 10.75: 4,300 less the 2,100 booked, over 200.
+        let third = grown(&[&first, &second], at("O", 400, d(1075, 2)));
+        assert_eq!(priced(&third), (d(200, 0), d(1100, 2)));
+
+        // 4 at 10.10 over 1 at 10.00 is 30.40 / 3, half to even at twelve places.
+        let one = at("O", 1, d(1000, 2));
+        let rest = grown(&[&one], at("O", 4, d(1010, 2)));
+        assert_eq!(priced(&rest), (d(3, 0), d(10_133_333_333_333, 12)));
+
+        // 110 at 9.00 over 100 at 10.00 would cost the 10 less than nothing.
+        let lowered = grown(&[&first], at("O", 110, d(900, 2)));
+        assert_eq!(priced(&lowered), (d(10, 0), d(900, 2)));
     }
 
     /// A cumulative leg whose executions sum to its `filled` busts every chain it

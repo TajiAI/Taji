@@ -161,7 +161,7 @@ test("a sign-in hears the URL the kernel opened once `linking` names its own rec
   const heard: string[] = [];
   const { taji } = fake(
     { status: 504, body: { error: "timeout", record: "tradestation" } },
-    { verb: "venue/oauth", record: "tradestation", url, since_utc: "2026-09-30T00:00:00Z" },
+    { verb: "venue/oauth", record: "tradestation", url, since_utc: 1790726400 },
     true,
   );
   await sign(taji, (said) => heard.push(said));
@@ -169,7 +169,7 @@ test("a sign-in hears the URL the kernel opened once `linking` names its own rec
   // Another record's link in flight is not this sign-in's page.
   const other = fake(
     { status: 200, body: { accounts: [] } },
-    { verb: "venue/link", record: "alpaca", url: null, since_utc: "2026-09-30T00:00:00Z" },
+    { verb: "venue/link", record: "alpaca", url: null, since_utc: 1790726400 },
   );
   const none: string[] = [];
   await sign(other.taji, (said) => none.push(said));

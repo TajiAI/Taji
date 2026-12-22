@@ -1,5 +1,5 @@
 //! Taji's [`CHARTS`] chart widgets on its Legend layout, each a [`Chart`] with its own `Candle` series on the page's
-//! one socket (RH4 X7 (a)). Pure: [`Charts::want`] places each held bars symbol on the chart that carries it, else the
+//! one socket. Pure: [`Charts::want`] places each held bars symbol on the chart that carries it, else the
 //! first with a free slot, else the first that evicts a comparison, and gives a history read at another interval than
 //! 1m, an equity's daily implied volatility among them, a chart no live hold rides, kept while its needs last. A
 //! future's quotes, trades and book and a book's main ride chart 1 alone, the chart Level 2 is on. One steer a tick:
@@ -13,7 +13,7 @@ use taji_plugin::vendor::brokerage::data_request::Interval;
 use super::chart::{Chart, ChartHolds, Steer};
 use super::refusals::Cause;
 
-/// The chart widgets Taji's layout carries: chart 1 and two more for history and further mains (X7 (a) cost: ~17 MB
+/// The chart widgets Taji's layout carries: chart 1 and two more for history and further mains (cost: ~17 MB
 /// heap a chart, 120 frames a second at 3).
 pub(crate) const CHARTS: usize = 3;
 
@@ -193,6 +193,22 @@ impl Charts {
             return reading;
         }
         (!self.placed.get(i)?.is_empty()).then_some(Interval::OneMinute)
+    }
+
+    /// The next chart to set to the interval it wants, its main and that interval: one `shown` at another that `draws`
+    /// its symbol, a live hold's 1m before a read's.
+    pub(crate) fn due(
+        &self,
+        reading: Option<Interval>,
+        shown: &[Option<Interval>],
+        draws: impl Fn(usize) -> bool,
+    ) -> Option<(usize, String, Interval)> {
+        (0..self.len())
+            .filter_map(|i| {
+                let (want, main) = (self.wanted(i, reading)?, self.main(i)?);
+                (shown[i] != Some(want) && draws(i)).then(|| (i, main.to_string(), want))
+            })
+            .min_by_key(|(_, _, want)| *want != Interval::OneMinute)
     }
 
     /// Whether a read at another interval than 1m has a chart: the read's, or one no live hold rides.
@@ -475,6 +491,36 @@ mod tests {
         assert!(!page.charts.free(), "every chart ridden");
     }
 
+    /// A chart live bars ride is set back to 1m before a lower chart is set to a read's interval, and one that cannot
+    /// draw its symbol is never set.
+    #[test]
+    fn a_live_charts_interval_is_set_before_a_reads() {
+        let mut page = Page::default();
+        let read = ChartHolds {
+            reads: set(&["BTC/USD:CXBITS"]),
+            ..ChartHolds::default()
+        };
+        page.settle(&read, 0);
+        let holds = ChartHolds {
+            bars: set(&["/MES"]),
+            ..read
+        };
+        page.settle(&holds, 1_000);
+        let mains = [0, 1].map(|i| page.charts.main(i));
+        assert_eq!(mains, [Some("BTC/USD:CXBITS"), Some("/MES")]);
+
+        let (day, minute) = (Some(Interval::Daily), Some(Interval::OneMinute));
+        let due = |shown: [_; CHARTS], draws: fn(usize) -> bool| {
+            (page.charts.due(day, &shown, draws)).map(|(i, _, want)| (i, want))
+        };
+        let live = Some((1, Interval::OneMinute));
+        assert_eq!(due([minute, day, None], |_| true), live);
+        let read = Some((0, Interval::Daily));
+        assert_eq!(due([minute, minute, None], |_| true), read);
+        assert_eq!(due([minute, day, None], |i| i != 1), read);
+        assert_eq!(due([day, minute, None], |_| true), None);
+    }
+
     /// An equity's implied volatility need is a read at D: it takes a chart no live hold rides, never chart 1's live
     /// holds, and leaves chart 1 for another once a future's quotes need chart 1.
     #[test]
@@ -570,8 +616,8 @@ mod tests {
         assert_eq!(stream.reading(), None);
     }
 
-    /// A layout listing one chart has the other two added through Add Widgets, each unlinked as it comes up linked
-    /// (X7 (a)), before the window is ready.
+    /// A layout listing one chart has the other two added through Add Widgets, each unlinked as it comes up linked,
+    /// before the window is ready.
     #[tokio::test(start_paused = true)]
     async fn the_missing_charts_are_added_and_unlinked_at_build() {
         use super::super::legend::tests::{Look, node, within};

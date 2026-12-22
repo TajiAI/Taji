@@ -10,54 +10,54 @@ Adapter: built · paper credential record: no · live: yes
 
 | Order | equity | future | option | crypto | future_option | forex |
 |---|---|---|---|---|---|---|
-| market | offered | — | offered | — | — | — |
-| limit | offered | — | offered | — | — | — |
-| stop | offered | — | offered | — | — | — |
-| stop_limit | offered | — | offered | — | — | — |
-| trailing_stop | offered | — | offered | — | — | — |
-| moc | offered | — | — | — | — | — |
+| market | sent | — | sent | — | — | — |
+| limit | sent | — | sent | — | — | — |
+| stop | sent | — | sent | — | — | — |
+| stop_limit | sent | — | sent | — | — | — |
+| trailing_stop | sent | — | sent | — | — | — |
+| moc | sent | — | — | — | — | — |
 | moo | — | — | — | — | — | — |
 | loo | — | — | — | — | — | — |
-| loc | offered | — | — | — | — | — |
-| bracket | offered | — | offered | — | — | — |
-| oto | offered | — | offered | — | — | — |
-| oco | offered | — | offered | — | — | — |
-| trailing_stop_limit | offered | — | — | — | — | — |
+| loc | sent | — | — | — | — | — |
+| bracket | sent | — | sent | — | — | — |
+| oto | sent | — | sent | — | — | — |
+| oco | sent | — | sent | — | — | — |
+| trailing_stop_limit | sent | — | — | — | — | — |
 | mit | — | — | — | — | — | — |
 | lit | — | — | — | — | — | — |
 | mtl | — | — | — | — | — | — |
 | auction | — | — | — | — | — | — |
 | vol | — | — | — | — | — | — |
 | multi_bracket | — | — | — | — | — | — |
-| day | offered | — | offered | — | — | — |
-| gtc | offered | — | offered | — | — | — |
-| gtd | offered | — | offered | — | — | — |
-| ioc | — | — | offered | — | — | — |
-| fok | offered | — | offered | — | — | — |
+| day | sent | — | sent | — | — | — |
+| gtc | sent | — | sent | — | — | — |
+| gtd | sent | — | sent | — | — | — |
+| ioc | — | — | sent | — | — | — |
+| fok | sent | — | sent | — | — | — |
 | dtc | — | — | — | — | — | — |
 | gtx | — | — | — | — | — | — |
 | minutes | — | — | — | — | — | — |
-| end_of_week | — | — | offered | — | — | — |
-| end_of_month | — | — | offered | — | — | — |
-| next_end_of_month | — | — | offered | — | — | — |
-| regular | offered | — | offered | — | — | — |
-| extended | offered | — | — | — | — | — |
+| end_of_week | — | — | sent | — | — | — |
+| end_of_month | — | — | sent | — | — | — |
+| next_end_of_month | — | — | sent | — | — | — |
+| regular | sent | — | sent | — | — | — |
+| extended | sent | — | — | — | — | — |
 | 24h | — | — | — | — | — | — |
-| pre | offered | — | — | — | — | — |
-| post | offered | — | — | — | — | — |
-| notional | offered | — | — | — | — | — |
+| pre | sent | — | — | — | — | — |
+| post | sent | — | — | — | — | — |
+| notional | sent | — | — | — | — | — |
 | fractional | — | — | — | — | — | — |
-| all_or_none | offered | — | offered | — | — | — |
+| all_or_none | sent | — | sent | — | — | — |
 | activate | — | — | — | — | — | — |
 | activate_volume | — | — | — | — | — | — |
 | activate_change | — | — | — | — | — | — |
 | activate_margin | — | — | — | — | — | — |
 | activate_fill | — | — | — | — | — | — |
-| activate_at | offered | — | offered | — | — | — |
-| trigger | offered | — | offered | — | — | — |
+| activate_at | sent | — | sent | — | — | — |
+| trigger | sent | — | sent | — | — | — |
 | rules_cancel | — | — | — | — | — | — |
 | rules_outside_rth | — | — | — | — | — | — |
-| route | offered | — | offered | — | — | — |
+| route | sent | — | sent | — | — | — |
 | peg | — | — | — | — | — | — |
 | peg_offset | — | — | — | — | — | — |
 | peg_offset_half | — | — | — | — | — | — |
@@ -87,19 +87,19 @@ Adapter: built · paper credential record: no · live: yes
 | delta_hedge | — | — | — | — | — | — |
 | adjust | — | — | — | — | — | — |
 | oca | — | — | — | — | — | — |
-| do_not_reduce | offered | — | offered | — | — | — |
-| tax_lot | offered | — | offered | — | — | — |
-| activation_price | offered | — | offered | — | — | — |
-| stop_link | offered | — | offered | — | — | — |
-| limit_link | offered | — | — | — | — | — |
-| all_shares | offered | — | offered | — | — | — |
+| do_not_reduce | sent | — | sent | — | — | — |
+| tax_lot | sent | — | sent | — | — | — |
+| activation_price | sent | — | sent | — | — | — |
+| stop_link | sent | — | sent | — | — | — |
+| limit_link | sent | — | — | — | — | — |
+| all_shares | sent | — | sent | — | — | — |
 | cross_expiry | — | — | — | — | — | — |
-| short | offered | not measured | offered | not measured | not measured | not measured |
-| multi_leg | — | — | offered | — | — | — |
+| short | sent | not measured | sent | not measured | not measured | not measured |
+| multi_leg | — | — | sent | — | — | — |
 
-- equity: not measured · offered off `developer.schwab.com order examples and request schema; github.com/alexgolec/schwab-py schwab/orders/; github.com/tom-hirt/schwaby schwaby/orders/` as of 2026-10-01 · protection unverified · fees not measured
+- equity: not measured · sent, not yet placed live · offered off `developer.schwab.com order examples and request schema; github.com/alexgolec/schwab-py schwab/orders/; github.com/tom-hirt/schwaby schwaby/orders/` as of 2026-10-01 · protection unverified · fees not measured
 - future: not measured · offered off `developer.schwab.com order examples and request schema; github.com/alexgolec/schwab-py schwab/orders/; github.com/tom-hirt/schwaby schwaby/orders/` as of 2026-10-01 · protection unverified · fees not measured
-- option: not measured · offered off `developer.schwab.com order examples and request schema; github.com/alexgolec/schwab-py schwab/orders/; github.com/tom-hirt/schwaby schwaby/orders/` as of 2026-10-01 · protection unverified · fees not measured
+- option: not measured · sent, not yet placed live · offered off `developer.schwab.com order examples and request schema; github.com/alexgolec/schwab-py schwab/orders/; github.com/tom-hirt/schwaby schwaby/orders/` as of 2026-10-01 · protection unverified · fees not measured
 - crypto: not measured · offered off `developer.schwab.com order examples and request schema; github.com/alexgolec/schwab-py schwab/orders/; github.com/tom-hirt/schwaby schwaby/orders/` as of 2026-10-01 · protection unverified · fees not measured
 - future_option: not measured · offered off `developer.schwab.com order examples and request schema; github.com/alexgolec/schwab-py schwab/orders/; github.com/tom-hirt/schwaby schwaby/orders/` as of 2026-10-01 · protection unverified · fees not measured
 - forex: not measured · offered off `developer.schwab.com order examples and request schema; github.com/alexgolec/schwab-py schwab/orders/; github.com/tom-hirt/schwaby schwaby/orders/` as of 2026-10-01 · fees not measured

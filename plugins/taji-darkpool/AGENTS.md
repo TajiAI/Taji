@@ -11,8 +11,6 @@ A Taji feature plugin serving `taji-darkpool.prints`, `.levels` and `.share` ove
 
 ## Build and check
 
-Until `taji-sdk` is on crates.io, add `--config 'patch.crates-io.taji-sdk.path="<repo>/packages/taji-rs"'` to every `cargo`.
-
 ```sh
 cargo build
 cargo test

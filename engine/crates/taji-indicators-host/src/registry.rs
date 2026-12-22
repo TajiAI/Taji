@@ -41,6 +41,8 @@ pub enum Found {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Missing {
     Unknown,
+    /// Its name is held, and not at the `@<version>` asked: the ones it has.
+    Version(Vec<String>),
     Disabled {
         plugin: Arc<str>,
         reason: String,
@@ -58,6 +60,10 @@ impl Missing {
     pub fn why(&self, definition: &str) -> String {
         match self {
             Self::Unknown => format!("no indicator {definition}"),
+            Self::Version(has) => {
+                let (name, at) = definition.split_once('@').unwrap_or((definition, ""));
+                format!("{name} has no version {at}: it has {}", has.join(", "))
+            }
             Self::Disabled { plugin, reason } => format!("{plugin} is disabled: {reason}"),
             Self::Off { plugin } => format!("{plugin} is not enabled"),
         }
@@ -208,7 +214,8 @@ pub fn taken(word: &Word, v: &Value) -> Result<(), String> {
 }
 
 /// The registered definitions, in registration order, and the Desks' and
-/// plugins' scripts. A registered name resolves to its registration.
+/// plugins' scripts. A name a Desk holds is its own there, else its
+/// registration's ([`IndicatorHost::resolve`]).
 #[derive(Clone, Default)]
 pub struct IndicatorHost {
     defs: Arc<[(&'static Def, Owner)]>,
@@ -220,14 +227,11 @@ pub struct IndicatorHost {
     pub customs: Arc<Customs>,
 }
 
-/// `name` of `name` or `name@<u32>`; any `@N` binds a registered native.
-fn bare(definition: &str) -> Option<&str> {
-    match definition.split_once('@') {
-        None => Some(definition),
-        Some((name, version)) => {
-            (!version.starts_with('+') && version.parse::<u32>().is_ok()).then_some(name)
-        }
-    }
+/// `definition`'s name, and the version it pins.
+fn split_pin(definition: &str) -> (&str, Option<&str>) {
+    definition
+        .split_once('@')
+        .map_or((definition, None), |(name, at)| (name, Some(at)))
 }
 
 fn enabled(owner: &Owner) -> Result<(), Missing> {
@@ -282,14 +286,14 @@ impl IndicatorHost {
         }
     }
 
-    /// The registered native `definition` names (`name` or `name@<u32>`),
-    /// enablement not read.
+    /// The registered native `definition` names (`name`, or `name@N` at its
+    /// version), enablement not read.
     #[must_use]
     pub fn def(&self, definition: &str) -> Option<&'static Def> {
-        let name = bare(definition)?;
+        let (name, at) = split_pin(definition);
         self.defs
             .iter()
-            .find(|(d, _)| d.name == name)
+            .find(|(d, _)| d.name == name && at.is_none_or(|at| at == d.version.to_string()))
             .map(|(d, _)| *d)
     }
 
@@ -309,9 +313,7 @@ impl IndicatorHost {
     /// The registered script by its bare name, or at its plugin's version
     /// (`name@<version>`), and its owner.
     fn registered(&self, definition: &str) -> Option<(Arc<Version>, Owner)> {
-        let (name, at) = definition
-            .split_once('@')
-            .map_or((definition, None), |(name, at)| (name, Some(at)));
+        let (name, at) = split_pin(definition);
         (self.scripts().iter())
             .find(|(v, owner)| v.name == name && at.is_none_or(|at| at == &*owner.version))
             .map(|(v, owner)| (v.clone(), owner.clone()))
@@ -343,29 +345,48 @@ impl IndicatorHost {
             .map(|(layer, _)| layer.clone())
     }
 
-    /// A registered native, else a registered script by its bare name or at
-    /// its plugin's version (`name@<semver>`), else a registered layer, else
-    /// `desk`'s custom, bare or at an integer `@N`, which never names a
-    /// plugin's script.
+    /// `desk`'s own custom of the name, bare or at an integer `@N`; else a
+    /// registered script at its plugin's version (`name@<semver>`), which no
+    /// custom's `@N` equals; else, where `desk` holds none of that name, a
+    /// registered native or script; else a registered layer. So a name
+    /// registered after a Desk wrote its own never takes the Desk's over.
     ///
     /// # Errors
-    /// [`Missing::Disabled`] for a registered name whose plugin is disabled
-    /// now; [`Missing::Off`] for any `<plugin>.<word>` but an enabled layer's
-    /// (no custom's name holds a `.`).
+    /// [`Missing::Version`] for a held name at a version it does not have, or
+    /// one not written as it is (`@01`); [`Missing::Disabled`] for a
+    /// registered name whose plugin is disabled now; [`Missing::Off`] for any
+    /// `<plugin>.<word>` but an enabled layer's (no custom's name holds a `.`).
     pub fn resolve(&self, desk: Option<DeskId>, definition: &str) -> Result<Found, Missing> {
-        if let Some(name) = bare(definition)
+        let (name, at) = split_pin(definition);
+        if let Some(version) = desk.and_then(|d| self.customs.resolve(Some(d), definition)) {
+            return Ok(Found::Script(desk, version));
+        }
+        let mut has: Vec<String> = (desk.iter())
+            .flat_map(|d| self.customs.versions(Some(*d), name))
+            .map(|n| n.to_string())
+            .collect();
+        if has.is_empty()
             && let Some((def, owner)) = self.defs.iter().find(|(d, _)| d.name == name)
         {
             enabled(owner)?;
-            return Ok(Found::Def(def));
+            let version = def.version.to_string();
+            if at.is_none_or(|at| at == version) {
+                return Ok(Found::Def(def));
+            }
+            has.push(version);
         }
         if let Some((version, owner)) = self.registered(definition) {
             enabled(&owner)?;
             return Ok(Found::Script(None, version));
         }
-        let name = definition
-            .split_once('@')
-            .map_or(definition, |(name, _)| name);
+        if has.is_empty()
+            && let Some((_, owner)) = self.registered(name)
+        {
+            has.push(owner.version.to_string());
+        }
+        if !has.is_empty() {
+            return Err(Missing::Version(has));
+        }
         if let Some((plugin, _)) = name.split_once('.') {
             let layers = self.layers();
             return match layers.iter().find(|(l, _)| l.decl.id == definition) {
@@ -377,9 +398,7 @@ impl IndicatorHost {
                 }),
             };
         }
-        desk.and_then(|d| self.customs.resolve(Some(d), definition))
-            .map(|version| Found::Script(desk, version))
-            .ok_or(Missing::Unknown)
+        Err(Missing::Unknown)
     }
 
     /// The definition that resolves to `version` alone: a Desk custom's
@@ -412,7 +431,8 @@ impl IndicatorHost {
 impl IndicatorRegistry for IndicatorHost {
     /// Resolve `definition` (`name` or `name@version`) and wrap it in a
     /// fresh [`IndicatorBinding`], a native named `Def::id()`;
-    /// [`RegistryError::HandleMissing`] when none matches, and
+    /// [`RegistryError::HandleMissing`] when none matches,
+    /// [`RegistryError::VersionMissing`] when its name has other versions, and
     /// [`RegistryError::InvalidParams`] naming a disabled plugin. Params are
     /// validated here, so a bad-params add is a structured rejection naming
     /// the field.
@@ -474,11 +494,14 @@ impl IndicatorRegistry for IndicatorHost {
 }
 
 /// `missing` as the verb refuses it: a disabled plugin's definition is
-/// refused as its verbs are, an unknown one is missing.
+/// refused as its verbs are, an unknown one or version is missing.
 fn refusal(missing: Missing, definition: &str) -> RegistryError {
     match missing {
         Missing::Unknown => RegistryError::HandleMissing {
             definition: definition.to_string(),
+        },
+        Missing::Version(_) => RegistryError::VersionMissing {
+            message: missing.why(definition),
         },
         Missing::Disabled { .. } | Missing::Off { .. } => RegistryError::InvalidParams {
             message: missing.why(definition),
@@ -677,10 +700,6 @@ mod tests {
             Err(RegistryError::HandleMissing { .. })
         ));
         assert!(matches!(
-            bound(&host, desk, "foo@3", json!({})),
-            Err(RegistryError::HandleMissing { .. })
-        ));
-        assert!(matches!(
             bound(&host, DeskId::new(), "foo", json!({})),
             Err(RegistryError::HandleMissing { .. })
         ));
@@ -708,29 +727,91 @@ mod tests {
         assert_eq!(binding.params, json!({ "length": 7 }));
     }
 
+    /// A Desk that held `ema` before a built-in of that name existed keeps its
+    /// own, bare and pinned; another Desk's `ema` is the built-in.
     #[test]
-    fn a_built_in_name_resolves_to_the_built_in() {
+    fn a_desks_own_custom_wins_over_a_built_in_of_its_name_bare_and_pinned() {
         let desk = DeskId::new();
         let host = with_foo(desk);
-        host.customs.insert(
-            Some(desk),
-            Version {
-                name: "ema".into(),
-                ..version(1, "window")
-            },
+        let ema = |n| Version {
+            name: "ema".into(),
+            ..version(n, "window")
+        };
+        host.customs.insert(Some(desk), ema(1));
+        host.customs.insert(Some(desk), ema(2));
+        for (definition, n) in [("ema", 2), ("ema@1", 1), ("ema@2", 2)] {
+            let Ok(Found::Script(Some(held), own)) = host.resolve(Some(desk), definition) else {
+                panic!("{definition}: the desk's own");
+            };
+            assert_eq!((held, own.n), (desk, n), "{definition}");
+            let obj = bound(&host, desk, definition, json!({ "window": 9 })).expect("binds");
+            assert_eq!(definition_of(obj.as_ref()), definition);
+        }
+        assert_eq!(
+            why(&host, desk, "ema@3"),
+            "ema has no version 3: it has 1, 2"
         );
-        let obj = bound(&host, desk, "ema", json!({ "period": 9 })).expect("binds");
-        assert_eq!(definition_of(obj.as_ref()), "ema@1");
+        assert!(matches!(
+            host.resolve(Some(DeskId::new()), "ema@1"),
+            Ok(Found::Def(def)) if def.name == "ema"
+        ));
+        assert!(matches!(host.resolve(None, "ema"), Ok(Found::Def(_))));
     }
 
-    /// `host` with the plugin script `foo` at `version`.
-    fn plug(host: &IndicatorHost, version_word: &str) {
+    /// Why `definition` resolves to nothing on `desk`.
+    fn why(host: &IndicatorHost, desk: DeskId, definition: &str) -> String {
+        match host.resolve(Some(desk), definition) {
+            Ok(_) => format!("{definition} resolved"),
+            Err(missing) => missing.why(definition),
+        }
+    }
+
+    #[test]
+    fn a_version_nothing_has_or_not_written_as_it_is_is_refused_naming_those_there_are() {
+        let desk = DeskId::new();
+        let host = with_foo(desk);
+        plug(&host, "plug", "0.1.0");
+        for (definition, name, at, has) in [
+            ("ema@999", "ema", "999", "1"),
+            ("ema@0", "ema", "0", "1"),
+            ("ema@01", "ema", "01", "1"),
+            ("ema@+1", "ema", "+1", "1"),
+            ("ema@", "ema", "", "1"),
+            ("foo@3", "foo", "3", "1, 2"),
+            ("foo@01", "foo", "01", "1, 2"),
+            ("plug@1", "plug", "1", "0.1.0"),
+        ] {
+            let said = format!("{name} has no version {at}: it has {has}");
+            assert_eq!(why(&host, desk, definition), said);
+            let refused = bound(&host, desk, definition, json!({})).err();
+            assert_eq!(refused.map(|e| e.to_string()), Some(said), "{definition}");
+            assert!(host.def(definition).is_none(), "{definition}");
+        }
+        for definition in [
+            "ema",
+            "ema@1",
+            "foo",
+            "foo@1",
+            "foo@2",
+            "plug",
+            "plug@0.1.0",
+        ] {
+            assert!(host.resolve(Some(desk), definition).is_ok(), "{definition}");
+        }
+    }
+
+    /// `host` with the plugin script `name` at `version`.
+    fn plug(host: &IndicatorHost, name: &str, version_word: &str) {
         let owner = Owner {
             plugin: "p".into(),
             version: version_word.into(),
             enabled: Arc::new(|| Ok(())),
         };
-        host.replug(vec![(version(1, "plug"), owner)], Vec::new());
+        let script = Version {
+            name: name.into(),
+            ..version(1, "plug")
+        };
+        host.replug(vec![(script, owner)], Vec::new());
     }
 
     /// What `definition` resolves to on `desk`: `Ok(true)` the plugin's
@@ -743,59 +824,41 @@ mod tests {
         }
     }
 
+    /// On a Desk holding its own `foo` at 1 and 2, a bare `foo` and an
+    /// integer `@N` reach the custom alone, and the plugin's pin the plugin's
+    /// script alone.
     #[test]
-    fn an_at_n_naming_a_custom_reaches_it_and_a_plugins_pin_holds_its_version() {
+    fn a_desks_own_custom_wins_over_a_plugins_script_and_the_plugins_pin_reaches_the_script() {
         let desk = DeskId::new();
         let host = with_foo(desk);
         let pinned = |definition: &str| match host.resolve(Some(desk), definition) {
             Ok(Found::Script(desk, version)) => host.pinned(desk, &version),
             _ => None,
         };
-        plug(&host, "0.1.0");
+        plug(&host, "foo", "2.0.0");
         for (definition, pin) in [
-            ("foo@2", "foo@2"),
-            ("foo", "foo@0.1.0"),
-            ("foo@0.1.0", "foo@0.1.0"),
+            ("foo", "foo@2"),
+            ("foo@1", "foo@1"),
+            ("foo@2.0.0", "foo@2.0.0"),
         ] {
             assert_eq!(pinned(definition).as_deref(), Some(pin), "{definition}");
         }
-        assert_eq!(
-            reached(&host, desk, "foo@7"),
-            Err("no indicator foo@7".into())
-        );
-        plug(&host, "0.2.0");
-        assert_eq!(pinned("foo").as_deref(), Some("foo@0.2.0"));
-        assert_eq!(
-            host.resolve(Some(desk), "foo@0.1.0").err(),
-            Some(Missing::Unknown)
-        );
-    }
-
-    /// On a Desk holding its own `foo` at 1 and 2, the plugin's pin reaches
-    /// the plugin's script alone, and an integer `@N` the custom alone.
-    #[test]
-    fn a_plugins_pin_never_reaches_a_desk_custom_nor_an_integer_at_n_the_plugin() {
-        let desk = DeskId::new();
-        let host = with_foo(desk);
-        plug(&host, "2.0.0");
-        let Ok(Found::Script(None, script)) = host.resolve(Some(desk), "foo") else {
-            panic!("the plugin's script");
-        };
-        assert_eq!(host.pinned(None, &script).as_deref(), Some("foo@2.0.0"));
-        assert_eq!(reached(&host, desk, "foo@2.0.0"), Ok(true));
+        assert_eq!(reached(&host, desk, "foo"), Ok(false));
         assert_eq!(reached(&host, desk, "foo@2"), Ok(false));
+        assert_eq!(reached(&host, desk, "foo@2.0.0"), Ok(true));
+        assert_eq!(reached(&host, DeskId::new(), "foo"), Ok(true));
         assert_eq!(
             reached(&host, desk, "foo@3"),
-            Err("no indicator foo@3".into())
+            Err("foo has no version 3: it has 1, 2".into())
         );
-        plug(&host, "3.0.0");
+        plug(&host, "foo", "3.0.0");
         assert_eq!(
             reached(&host, desk, "foo@2.0.0"),
-            Err("no indicator foo@2.0.0".into())
+            Err("foo has no version 2.0.0: it has 1, 2".into())
         );
         assert_eq!(
-            reached(&host, desk, "foo@3"),
-            Err("no indicator foo@3".into())
+            reached(&host, DeskId::new(), "foo@2.0.0"),
+            Err("foo has no version 2.0.0: it has 3.0.0".into())
         );
     }
 

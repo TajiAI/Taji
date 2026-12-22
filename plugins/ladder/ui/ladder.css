@@ -51,7 +51,7 @@
   .dm-stepper{order:1;flex-basis:100%;justify-content:center}
 }
 .dm-said{flex:none;margin:0 var(--sp-12) var(--sp-4);font-size:var(--fs-dense);color:var(--over)}
-.dm-said[data-feed="behind"]{color:var(--ink-2)}
+.dm-said:is([data-feed="behind"],[data-feed="quiet"]){color:var(--ink-2)}
 .dm-rows[data-stale] :is(.dm-bar,.dm-size){opacity:.4}
 .dm-rows{position:relative;flex:1;min-height:0;overflow:hidden}
 .dm-row{display:grid;grid-template-columns:minmax(0,1fr) 96px minmax(0,1fr);height:24px}
@@ -75,14 +75,15 @@
 .dm-cell[data-hover].ask{outline:1px dashed var(--dom-ask);outline-offset:-1px}
 .dm-cell:focus-visible{outline-offset:-2px}
 /* --f, the row's size (--n) against the largest shown (--peak, on the rows): the run, a full bar and the size past its
-   outer end, slides under the price column by what the row lacks, so a new size moves it with no layout */
-.dm-run{--f:calc(var(--n) / var(--peak));--cut:min(100% - var(--sp-6),100% * (1 - var(--f)));flex:none;display:flex;align-items:center;gap:var(--sp-4);
-  width:calc(100% - var(--dom-size-w));min-width:var(--sp-6);height:100%}
+   outer end, slides under the price column by what the row lacks, so a new size moves it with no layout; a size longer
+   than its room shortens the bar */
+.dm-run{--f:calc(var(--n) / var(--peak));--bar:calc(100% - var(--dom-size-w));--cut:min(var(--bar) - var(--sp-6),var(--bar) * (1 - var(--f)));flex:none;display:flex;align-items:center;gap:var(--sp-4);
+  width:100%;height:100%}
 .dm-cell.bid .dm-run{flex-direction:row-reverse;translate:var(--cut)}
 .dm-cell.ask .dm-run{translate:calc(-1 * var(--cut))}
 /* a slim pill, faint at the price column (its tint sized to the length shown), its hue at its outer end under a
    brighter 1px cap */
-.dm-bar{flex:none;width:100%;height:var(--dom-pill-h);border-radius:var(--r-pill);background:0 0/max(var(--sp-6),100% * var(--f)) 100% no-repeat}
+.dm-bar{flex:0 1 auto;width:var(--bar);min-width:var(--sp-6);height:var(--dom-pill-h);border-radius:var(--r-pill);background:0 0/max(var(--sp-6),100% * var(--f)) 100% no-repeat}
 .dm-cell.bid .dm-bar{background-image:linear-gradient(to left,rgb(from var(--h) r g b/var(--dom-pill-tint)),var(--h));box-shadow:inset 1px 0 color-mix(in srgb,var(--h),var(--ink-white) var(--dom-cap-lift))}
 .dm-cell.ask .dm-bar{background-position:right;background-image:linear-gradient(to right,rgb(from var(--h) r g b/var(--dom-pill-tint)),var(--h));box-shadow:inset -1px 0 color-mix(in srgb,var(--h),var(--ink-white) var(--dom-cap-lift))}
 .dm-size{flex:none}

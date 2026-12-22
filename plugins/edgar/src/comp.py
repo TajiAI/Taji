@@ -1,5 +1,5 @@
 # taji-edgar's edgartools call for a DEF 14A's summary compensation table, answered as plain dicts of str, int and None, each naming its accession. Line
-# cites are edgartools 6.5.0, the lock's pin. Its environment (EDGAR_IDENTITY) is its worker's; this module never calls
+# cites are edgartools 6.7.0, the lock's pin. Its environment (EDGAR_IDENTITY) is its worker's; this module never calls
 # set_identity.
 import math
 import numbers

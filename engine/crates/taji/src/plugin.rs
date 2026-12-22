@@ -306,6 +306,9 @@ struct Tables {
     workers: Vec<JoinHandle<()>>,
     /// Plugins refused at boot, each a row `enabled: false` of its source.
     refused: Vec<(Manifest, String, PluginSource)>,
+    /// Each `TAJI_PLUGINS` directory whose manifest does not parse, and why: a
+    /// refused row under its folder's name, which holds no id ([`Registry::boots`]).
+    unread: Vec<(Manifest, String)>,
     /// Each bundled plugin whose grant is widened, by its id: seated once
     /// you consent to it, a row `reason: "consent"` while not.
     consents: BTreeMap<String, Bundled>,
@@ -753,6 +756,18 @@ pub(crate) fn first_party(id: &str) -> bool {
         })
 }
 
+/// The manifest of the directory `dir` whose own does not parse: its name, and
+/// nothing declared.
+fn unread(dir: String) -> Manifest {
+    Manifest {
+        id: dir.clone(),
+        name: dir,
+        version: String::new(),
+        claims: Vec::new(),
+        ..Manifest::parse("id = \"unread\"\nname = \"unread\"\nversion = \"0.0.0\"")
+    }
+}
+
 /// A process source under a first-party provider's id, refused.
 fn taken_source(m: &Manifest) -> Result<(), String> {
     match m.sources.iter().find(|s| first_party_provider(&s.id)) {
@@ -924,10 +939,15 @@ impl Tables {
         (self.plugins.iter().enumerate()).filter_map(|(i, p)| Some((i, p.as_ref()?)))
     }
 
-    /// `register`'s checks of `manifest` against every plugin but the one
-    /// `seat` put under its id, which a `seated` one replaces: that one's
-    /// index.
-    fn admits(&self, manifest: &Manifest, seated: bool) -> Result<Option<usize>, String> {
+    /// `register`'s checks of `manifest`, whose package directory is `code`,
+    /// against every plugin but the one `seat` put under its id, which a
+    /// `seated` one replaces: that one's index.
+    fn admits(
+        &self,
+        manifest: &Manifest,
+        code: Option<&Path>,
+        seated: bool,
+    ) -> Result<Option<usize>, String> {
         // A core row wins any overlap in `admits`, so such a verb could
         // never be called; refused first, before any claim is weighed.
         for verb in &manifest.verbs {
@@ -940,7 +960,13 @@ impl Tables {
         }
         let replaced = match self.added().find(|(_, p)| p.manifest.id == manifest.id) {
             Some((i, p)) if seated && p.seated => Some(i),
-            Some(_) => return Err(format!("plugin {}: added twice", manifest.id)),
+            Some(_) => {
+                let held = self.processes.get(&manifest.id).map(|held| held.code());
+                let by = held.zip(code).map_or(String::new(), |(held, code)| {
+                    format!(", by {} and {}", held.display(), code.display())
+                });
+                return Err(format!("plugin {}: added twice{by}", manifest.id));
+            }
             None => None,
         };
         let others = || {
@@ -1248,6 +1274,7 @@ fn register(
     entry: Entry<'_>,
 ) -> Result<Option<taji_host::Process>, String> {
     let ui = framed(&manifest, code)?;
+    let package = code;
     let code = (manifest.ui.is_some() || manifest.details.is_some())
         .then_some(code)
         .flatten()
@@ -1257,7 +1284,7 @@ fn register(
         Entry::Seat(process, vendors) => (None, None, Some(vendors), process, None),
     };
     let seated = boot_vendors.is_none();
-    let weigh = |t: &Tables| t.admits(&manifest, seated);
+    let weigh = |t: &Tables| t.admits(&manifest, package, seated);
     weigh(&read(tables))?;
     // Its own slot from here, which no later plugin takes: the `Post` below
     // may outlive a refusal.
@@ -1697,7 +1724,8 @@ impl Registry {
     /// without the plugin it replaces; then, under one write lock, the old
     /// plugin's rows, sources and process leave and the new one's enter.
     /// `Err` leaves the registry and vendors as they were. Refused: an id
-    /// `add`, `admit` or `host` put there ("plugin <id>: added twice"), and a
+    /// `add`, `admit` or `host` put there ("plugin <id>: added twice", and by
+    /// which directories where both are process plugins'), and a
     /// `Build` holding a venue arm ("plugin <id>: a venue arm seats at boot").
     /// `process` is a `Hosted`'s, `None` for a manifest-only plugin; `code`
     /// its package directory, which a `[ui]` manifest needs. Answers
@@ -1791,7 +1819,7 @@ impl Registry {
     /// # Errors
     /// The sentence of the rule it breaks.
     pub fn beside(&self, m: &Manifest) -> Result<(), String> {
-        read(&self.tables).admits(m, true).map(drop)
+        read(&self.tables).admits(m, None, true).map(drop)
     }
 
     /// Removes the plugin `seat` put under `id`, whole; its sources and
@@ -2059,9 +2087,9 @@ impl Registry {
     }
 
     /// `TAJI_PLUGINS`: admits each process plugin in `dir` with its
-    /// `sandbox` row key, or refuses its row, a copy of a reserved id or a
-    /// plugin claiming a reserved plugin's routes ([`Self::reserve`]) among
-    /// them; `gate` runs only when `dir` holds
+    /// `sandbox` row key, or refuses its row, a copy of a reserved id, a
+    /// plugin claiming a reserved plugin's routes ([`Self::reserve`]) and one
+    /// whose manifest does not parse ([`unread`]) among them; `gate` runs only when `dir` holds
     /// one; a Python row runs on `python`; `asks` answers their asks.
     pub fn host(
         &mut self,
@@ -2086,14 +2114,18 @@ impl Registry {
                     }
                 }
                 // A reserved id or claim, then a taken provider id, is named before what building the source found wrong with it.
-                Err((Some(manifest), why)) => {
+                Err((Ok(manifest), why)) => {
                     let why = (self.shadows(&manifest, "TAJI_PLUGINS"))
                         .or_else(|| taken_source(&manifest).err())
                         .unwrap_or(why);
                     (*manifest, why)
                 }
-                Err((None, why)) => {
-                    log::warn!("plugins: {why}");
+                Err((Err(dir), why)) => {
+                    log::warn!("plugin {dir}: refused: {why}");
+                    (self.tables.get_mut())
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .unread
+                        .push((unread(dir), why));
                     continue;
                 }
             };
@@ -2368,7 +2400,10 @@ impl Registry {
     #[must_use]
     pub fn any(&self) -> bool {
         let t = read(&self.tables);
-        !t.plugins.is_empty() || !t.refused.is_empty() || !t.consents.is_empty()
+        !t.plugins.is_empty()
+            || !t.refused.is_empty()
+            || !t.unread.is_empty()
+            || !t.consents.is_empty()
     }
 
     /// The manifest of the bundled plugin `id` names whose grant is widened,
@@ -3150,7 +3185,9 @@ impl Registry {
             });
         // A refused or left plugin runs nothing, so it lists no helper.
         let refused = (t.refused.iter())
-            .map(|(m, reason, source)| (m, reason.clone(), *source, None, Vec::new(), None));
+            .map(|(m, reason, source)| (m, reason, *source))
+            .chain((t.unread.iter()).map(|(m, reason)| (m, reason, PluginSource::Dev)))
+            .map(|(m, reason, source)| (m, reason.clone(), source, None, Vec::new(), None));
         // A left plugin lists what its manifest declares, as declared: none of it is seated.
         let left = (t.left.values()).map(|l| {
             let (m, source) = (&l.manifest, PluginSource::Build);
@@ -3224,7 +3261,7 @@ impl Registry {
                 .count();
             (
                 plugins,
-                t.refused.len() + t.left.len() + waiting,
+                t.refused.len() + t.unread.len() + t.left.len() + waiting,
                 t.verbs.len(),
             )
         };
@@ -3985,13 +4022,14 @@ schema = { type = "object" }
             |_| Ok(taji_host::Backend::Unsandboxed),
             crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
         );
-        let [Err((None, why))] = found.as_slice() else {
+        let [Err((Err(dir), why))] = found.as_slice() else {
             panic!(
                 "admitted or listed: {:?}",
                 found.iter().map(Result::is_ok).collect::<Vec<_>>()
             )
         };
         assert!(why.ends_with(SHADOW_REFUSED), "{why}");
+        assert_eq!(dir, "shadow");
         let mut registry = Registry::default();
         registry.host(
             plugins.path(),
@@ -4001,7 +4039,7 @@ schema = { type = "object" }
             |_| Ok(taji_host::Backend::Unsandboxed),
             crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
         );
-        assert_eq!(registry.line(), "0 plugins, 0 enabled, 0 verbs");
+        assert_eq!(registry.line(), "1 plugins, 0 enabled, 0 verbs");
         assert!(call(&registry, "link/venue/link", b"{}").is_none());
     }
 
@@ -4307,6 +4345,7 @@ description = "the last text"
                         taji_plugin::API
                     ))
                 ),
+                ("unread".into(), false, rows[4]["reason"].clone()),
             ]
         );
         assert_eq!(rows[0]["sandbox"], "unsandboxed (dev)");
@@ -4315,7 +4354,7 @@ description = "the last text"
             (rows[1]["verbs"].clone(), rows[1].get("sandbox")),
             (json!([]), None)
         );
-        assert_eq!(registry.line(), "4 plugins, 1 enabled, 1 verbs");
+        assert_eq!(registry.line(), "5 plugins, 1 enabled, 1 verbs");
         assert_eq!(
             value(&registry, "echo"),
             Some(Value::Null),
@@ -4324,6 +4363,58 @@ description = "the last text"
         assert!(
             !state.path().join("plugins").exists(),
             "nothing started at boot"
+        );
+    }
+
+    /// A `TAJI_PLUGINS` directory whose manifest does not parse is a refused
+    /// row under its own name, with the parser's sentence.
+    #[test]
+    fn a_dev_plugin_whose_manifest_does_not_parse_is_a_refused_row() {
+        let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let toml = plugins.path().join("torn").join("taji-plugin.toml");
+        std::fs::create_dir(toml.parent().unwrap()).unwrap();
+        std::fs::write(&toml, "id = \"mine\"\n").unwrap();
+        let (wake, _) = crate::data::wake_lanes();
+        let mut registry = Registry::default();
+        registry.host(
+            plugins.path(),
+            state.path(),
+            &Err(String::new()),
+            &wake,
+            |_| Ok(taji_host::Backend::Unsandboxed),
+            crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
+        );
+        let why = Manifest::try_parse("id = \"mine\"\n").unwrap_err();
+        let rows = rows_of(&registry);
+        assert_eq!(rows.as_array().map(Vec::len), Some(1), "{rows}");
+        let row = &rows[0];
+        assert_eq!(
+            (&row["id"], &row["source"], &row["enabled"], &row["claims"]),
+            (&json!("torn"), &json!("dev"), &json!(false), &json!([]))
+        );
+        assert_eq!(row["reason"], format!("{}: {why}", toml.display()));
+    }
+
+    /// A `TAJI_PLUGINS` directory whose manifest does not parse holds no id: the
+    /// bundled plugin its folder is named for loads, and the folder is a refused row.
+    #[test]
+    fn a_manifest_that_does_not_parse_holds_no_id() {
+        let empty = tempfile::tempdir().unwrap();
+        let (plugins, bundled) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::create_dir(plugins.path().join("sect")).unwrap();
+        std::fs::write(plugins.path().join("sect/taji-plugin.toml"), "id = \n").unwrap();
+        let files = ["ui/index.js", "ui/levels.svg"];
+        package(bundled.path(), "sect", &windowed("sect", ""), &files);
+        let rows = rows_booted(empty.path(), plugins.path(), bundled.path());
+        let said: Vec<[&Value; 3]> = (rows.iter())
+            .map(|[id, source, enabled, _]| [id, source, enabled])
+            .collect();
+        assert_eq!(
+            said,
+            [
+                [&json!("sect"), &json!("build"), &json!(true)],
+                [&json!("sect"), &json!("dev"), &json!(false)],
+            ]
         );
     }
 
@@ -4622,7 +4713,7 @@ hosts = ["127.0.0.1:9"]
     }
 
     /// A verb whose `schema` is no JSON Schema object refuses its manifest, so
-    /// the plugins read never meets it.
+    /// the plugin's refused row declares no verb.
     #[test]
     fn a_verb_schema_that_is_no_object_refuses_the_manifest() {
         let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -4646,7 +4737,7 @@ hosts = ["127.0.0.1:9"]
             |_| Ok(taji_host::Backend::Unsandboxed),
             crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
         );
-        assert_eq!(said(&registry), []);
+        assert_eq!(registry.line(), "3 plugins, 0 enabled, 0 verbs");
         for (id, _) in schemas {
             let refused = hosted(&plugins.path().join(id), state.path()).err();
             let why = format!("[[kernel.verbs]] `{id}/go`: `schema` must be a JSON Schema object");
@@ -5077,11 +5168,13 @@ reads = [{{ class = "index", product = "owner.daily", span = "history" }}]
                 )
             })
             .collect();
+        let (unread, shut_out) = said.split_last().unwrap();
         assert_eq!(
-            said,
+            shut_out,
             ["echo", "echo_clash", "echo_native", "echo_range"].map(|id| (id, false, shut))
         );
-        assert_eq!(registry.line(), "4 plugins, 0 enabled, 0 verbs");
+        assert_eq!((unread.0, unread.1), ("unread", false));
+        assert_eq!(registry.line(), "5 plugins, 0 enabled, 0 verbs");
         assert!(!state.path().join("plugins").exists(), "no child spawned");
     }
 
@@ -5820,6 +5913,45 @@ fields = [{{ name = "key", label = "API key", kind = "secret" }}]
         assert_eq!(
             call(&registry, "hello/wave", b"{}").expect("hello").status,
             200
+        );
+    }
+
+    /// Two directories holding one id: the second's row names both.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_plugin_added_twice_names_both_directories() {
+        let (plugins, state) = (plugins_dir(), tempfile::tempdir().unwrap());
+        let root = plugins.path().canonicalize().unwrap();
+        let (first, again) = (root.join("echo"), root.join("echo_again"));
+        std::fs::create_dir(&again).unwrap();
+        for file in ["taji-plugin.toml", "bin"] {
+            std::fs::copy(first.join(file), again.join(file)).unwrap();
+        }
+        let (wake, _) = crate::data::wake_lanes();
+        let mut registry = Registry::default();
+        registry.host(
+            plugins.path(),
+            state.path(),
+            &Err(String::new()),
+            &wake,
+            |_| Ok(taji_host::Backend::Unsandboxed),
+            crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
+        );
+        let rows = rows_of(&registry);
+        let reasons: Vec<&Value> = (rows.as_array().unwrap().iter())
+            .filter(|row| row["id"] == "echo")
+            .map(|row| &row["reason"])
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                &Value::Null,
+                &json!(format!(
+                    "plugin echo: added twice, by {} and {}",
+                    first.display(),
+                    again.display()
+                ))
+            ]
         );
     }
 

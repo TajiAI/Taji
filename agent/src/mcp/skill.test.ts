@@ -150,6 +150,13 @@ test("the skill routes every agent order placement through draft/place with its 
   expect(skill).toContain("account/market");
 });
 
+test("the sim bracket is placed with `held: true`, which the skill explains, and an unconfirmed symbol is read back", () => {
+  const skill = skillText();
+  expect(skill).toMatch(/draft\/place", body: \{rev: [^}]*, held: true\}/);
+  expect(skill).toMatch(/`held: true` accepts exits Taji holds[^\n]*only while Taji runs/);
+  expect(skill).toMatch(/read the view only after a symbol you have not confirmed[^\n]*empty chart/);
+});
+
 /** Every public name of the indicator SDK, read off `substrate/taji-sdk/src/lib.rs`: its re-exports (`ta`'s among them), its own items and each public module's, all but `#[doc(hidden)]` ones. */
 function sdkNames(): Set<string> {
   const src = join(import.meta.dir, "../../../substrate/taji-sdk/src");
@@ -180,6 +187,17 @@ test("references/indicators.md documents every public name of the SDK's lib.rs",
   const doc = readFileSync(join(SKILL_DIR, "references/indicators.md"), "utf8");
   const missing = [...names].filter((name) => !new RegExp(`\\b${name}\\b`).test(doc));
   expect(missing).toEqual([]);
+});
+
+test("references/indicators.md declares no input by a name the SDK reserves", () => {
+  const declare = readFileSync(join(import.meta.dir, "../../../substrate/taji-sdk/src/declare.rs"), "utf8");
+  const reserved = [.../^const RESERVED: [^=]*= \[([^\]]*)\];/m.exec(declare)![1]!.matchAll(/"(\w+)"/g)].map((m) => m[1]!);
+  expect(reserved).toContain("offset");
+  const doc = readFileSync(join(SKILL_DIR, "references/indicators.md"), "utf8");
+  const inputs = /\bd\.(?:length|int|float|bool|choice|text|session|interval|symbol|color_input|time|price|source|anchor)\("(\w+)"/g;
+  const taught = [...doc.matchAll(inputs)].map((m) => m[1]!);
+  expect(taught).toContain("length");
+  expect(taught.filter((name) => reserved.includes(name))).toEqual([]);
 });
 
 // The Python SDK's protocol plumbing, which `worker.py` imports and no plugin calls.
@@ -233,6 +251,16 @@ test("references/written.md passes the sub's id to push, end and shut", () => {
   expect(calls(typescript)).toHaveLength(3);
   expect(calls(typescript).filter((id) => id !== "sub.sub")).toEqual([]);
   expect(calls(writtenSection("The check")).filter((id) => !['sub["sub"]', "sub.sub"].includes(id))).toEqual([]);
+});
+
+test("references/written.md's bars loop asks the `from` the live hub refuses a read without", () => {
+  const asks = [...writtenSection("The check").matchAll(/p\.get\("bars", ([^)]*)\)/g)].map((m) => m[1]!);
+  expect(asks).toHaveLength(1);
+  expect(asks[0]).toContain("&from=");
+});
+
+test("references/written.md's pane section states the `kind` and `icon` a write takes", () => {
+  expect(writtenSection("A pane")).toContain("`kind` `<id>.<word>`, `label`, `icon` a `ui/<name>.svg|png` file or left out");
 });
 
 test("references/written.md's pane section names every function and class a pane may import", () => {

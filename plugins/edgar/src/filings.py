@@ -1,5 +1,5 @@
 # taji-edgar's edgartools calls for the filings index and its full-text search, answered as plain dicts of str, list and None. Line cites are
-# edgartools 6.5.0, the lock's pin. Its environment (EDGAR_IDENTITY, EDGAR_RATE_LIMIT_PER_SEC) is its
+# edgartools 6.7.0, the lock's pin. Its environment (EDGAR_IDENTITY, EDGAR_RATE_LIMIT_PER_SEC) is its
 # worker's, read at import, and its cache edgartools' default `~/.edgar`, under the worker's data; this module never calls
 # set_identity.
 import math
@@ -52,7 +52,7 @@ def text(v):
 
 
 def entry(accession, cik, company, form, filed, accepted, period, items, description, fiscal_year_end=None):
-    # The filing's index page, edgartools' Filing.url (_filings.py:2356).
+    # The filing's index page, edgartools' Filing.url (_filings.py:2457).
     folder = f"{SEC_ARCHIVE_URL}/data/{cik}/{accession.replace('-', '')}"
     return {
         "accession": accession,

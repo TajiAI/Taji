@@ -1492,7 +1492,7 @@ pub fn chains_schema() -> SchemaRef {
 
 /// A leg set's net (`quotes` with `legs`), a row per leg in leg order: the
 /// set's own `provider`, `feed` and net (`net_bid`, `net_ask`, `net_mid`,
-/// under zero a credit, and `net_ts`, the oldest leg's quote) on every row,
+/// under zero a credit, and `net_ts`, the oldest leg's quote, null where a leg's has no time) on every row,
 /// then the leg as `kind.Spread.legs` takes it (`instrument` its item, `side`
 /// `Buy` or `Sell`, `ratio`) and its quoted row: `underlying`, then
 /// [`chain_fields`], `spot` the underlying's live last trade the rows were
@@ -1505,7 +1505,7 @@ pub fn legs_schema() -> SchemaRef {
         Field::new("net_bid", DEC, false),
         Field::new("net_ask", DEC, false),
         Field::new("net_mid", DEC, false),
-        utc_micros("net_ts"),
+        utc_micros("net_ts").with_nullable(true),
         Field::new("instrument", DataType::Utf8, false),
         Field::new("side", DataType::Utf8, false),
         Field::new("ratio", DataType::UInt32, false),
@@ -2669,7 +2669,7 @@ pub fn legs_batch(net: &crate::spread::Net) -> Result<RecordBatch, String> {
         figure("net_ask", net.net.ask)?,
         figure("net_mid", net.net.mid)?,
         Arc::new(
-            TimestampMicrosecondArray::from(vec![net.net.ts.as_microsecond(); n])
+            TimestampMicrosecondArray::from(vec![net.net.ts.map(|ts| ts.as_microsecond()); n])
                 .with_timezone("UTC"),
         ),
         Arc::new(StringArray::from_iter_values((net.legs.iter()).map(

@@ -5,6 +5,7 @@ trustPolicy: no-downgrade
 # Docusaurus 3.10.2, the latest, still pins these below their advisories' patched versions (css-what through css-select 5).
 overrides:
   css-what: 8.1.0
+  parse5: 8.1.1
   serialize-javascript: 7.1.5
   tinypool: 2.2.0
   uuid: 14.0.3

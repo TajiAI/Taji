@@ -68,13 +68,13 @@ Names are `[a-z_][a-z0-9_]*`, at most 64 characters, one namespace across inputs
 | Call | Returns |
 |---|---|
 | `d.length("length", 14)` | `usize`, a whole number of bars, at least 1: pass it straight to a `ta` primitive |
-| `d.int("offset", 0)` | `i64` |
+| `d.int("lookback", 0)` | `i64` |
 | `d.float("mult", 2.0)` | `f64` |
 | `d.bool("show", true)` | `bool` |
 | `d.choice("ma", "sma", &["sma", "ema", "rma"])` | `&'static str`, one of the options |
 | `d.text(name, def)`, `d.session(name, "0930-1600")`, `d.interval(name, "1h")`, `d.symbol(name, "equity:SPY")` | `String` |
 | `d.color_input("up", Color::GREEN)` | `Color` |
-| `d.time("start", None)`, `d.price("level", None)` | `Option<i64>` (UTC milliseconds), `Option<f64>`; `None` while unset |
+| `d.time("start", None)`, `d.price("level", None)` | `Option<i64>` (UTC seconds, as `bar.time` is, the default too; `params` bind it as UTC ms), `Option<f64>`; `None` while unset |
 | `d.source("src", "close")` | `Source`, read per bar with `ctx.source(s)`; words `open high low close volume hl2 hlc3 ohlc4 hlcc4`, or another indicator's plot when bound |
 | `d.anchor("anchor", "session")` | `Anchor`: `ctx.starts(a)` is true on the bar a period opens, `ctx.period_start(a)` its date `yyyymmdd`; words `session week month quarter year decade century` (an event restart is `ctx.event_changed`), or `time` followed by `d.at("<time input>")` |
 
@@ -105,7 +105,7 @@ Each setter acts on the input declared last and chains: `d.min(1)`, `d.max(100)`
 
 ## Each bar (in `next`)
 
-- `bar`: `time: i64` (UTC seconds of the open, not ms), `open`, `high`, `low`, `close`, `volume: f64`, `date: f64` (the session date `yyyymmdd`, na when unknown), `phase: i32` (0 premarket, 1 regular, 2 postmarket); `bar.hl2()`, `bar.hlc3()`, `bar.ohlc4()`.
+- `bar`: `time: i64` (UTC seconds of the open, not ms), `open`, `high`, `low`, `close`, `volume: f64`, `date: f64` (the session date `yyyymmdd`, na when unknown), `phase: i32` (0 premarket, 1 regular, 2 postmarket, -1 when unknown); `bar.hl2()`, `bar.hlc3()`, `bar.ohlc4()`.
 - `ctx`: `index: usize` (0 on the first bar), `first`, `closed` (false on a forming bar's tick), `live` (a bar that arrived after the history), `last` (the history's last bar and every live one: fill tables and cards there); `ctx.syminfo()` (`Syminfo`: `tickerid`, `kind` (Pine's `type`), `currency`, `timezone`, `session` as `Option<String>`, `mintick`, `pointvalue` as `f64`, na where unknown).
 - `out.set(p, v)` writes this bar's value: `f64`, `f32`, `i32`, `u32`, `bool` and smaller; `usize` and `i64` take `as f64`. **A plot not set on a bar is na there.** Every plot must be set on some bar, even to `NA`, or the write is refused (`declared`).
 - `out.log("…")` keeps a line on closed bars only, the newest 200.
@@ -174,7 +174,7 @@ Made on `out` in `next`. They are state: committed on a close, rolled back with 
 - `out.table(Position::TopRight, columns, rows, TableOpts::default()) -> TableId` (1–20 columns, 1–100 rows; `Position::{TopLeft, TopCenter, TopRight, MiddleLeft, MiddleCenter, MiddleRight, BottomLeft, BottomCenter, BottomRight}`; `TableOpts { bg, frame, frame_width, border }`); `out.cell(t, col, row, Cell { text, ..Cell::default() })` (`color`, `bg`, `halign`, `size`); `out.clear(t)`; `out.delete_table(t)`. One table or card per position.
 - `out.card(Position::TopRight, Some(Card { values, ..Card::default() }))`: 1–12 `CardValue { label, value, unit, signed }`, `pill: Option<Pill { text, tone }>` (`Tone::{Positive, Negative, Neutral}`), `caption`, `estimate`; `None` removes it.
 - `out.bars_panel(Some(BarsPanel { caption, unit, signed, estimate, categories }))`: 1–50 `BarsCategory { label, value, sub }`, in a `Pane::Own` indicator with no plots; `None` removes it.
-- Text, in the `text` module (not the prelude): `text::to_string(x, text::Fmt::Mintick, ctx.syminfo().mintick)` (`Fmt::{Shortest, Grouped, Mintick, Percent, Volume, Pattern("0.00")}`, Pine's `str.tostring`); `text::format("{0} at {1,number,0.00}", &[text::Arg::from("RSI"), text::Arg::from(r)])` (Pine's `str.format`; `{n,date}`, `{n,time}` over UTC ms). A label's `text` is a `String`: `s.into()` or `format!`.
+- Text, in the `text` module (not the prelude): `text::to_string(x, text::Fmt::Mintick, ctx.syminfo().mintick)` (`Fmt::{Shortest, Grouped, Mintick, Percent, Volume, Pattern("0.00")}`, Pine's `str.tostring`); `text::format("{0} at {1,number,0.00}", &[text::Arg::from("RSI"), text::Arg::from(r)])` (Pine's `str.format`; `{n,date}`, `{n,time}` over UTC seconds, so `bar.time` as it is). A label's `text` is a `String`: `s.into()` or `format!`.
 
 ## Inputs from the kernel
 
@@ -205,7 +205,7 @@ Passing the fixture is not the user's chart: bind it and read it back.
 
 ## Faults and budgets
 
-- Fuel: 134,000,000 per live step, `new` or declaration (`ran past its budget (134,000,000 fuel on one bar)`), 25,000 a bar in a history (`ran past its budget (25,000 fuel a bar over <N> bars): heavier per-bar work is a Python plugin with a layer`). The write refuses a source past either on the fixture.
+- Fuel: 134,000,000 per live step, `new` or declaration (`ran past its budget (134,000,000 fuel on one bar)`), 25,000 a bar in a history (`ran past its budget (25,000 fuel a bar over <N> bars). Heavier per-bar work is a Python plugin with a layer`). The write refuses a source past either on the fixture.
 - Memory: 4 MiB per symbol's instance (`memory past 4 MiB`).
 - A `threw`, `budget`, `memory` or `compile` fault clears that indicator's rows alone (sibling indicators keep theirs), shows `!` in the legend and sets `meta.fault` `{kind, message, at, line, column}` (`line` and `column` in your file for a panic). The next history rebuilds it; fix the source.
 

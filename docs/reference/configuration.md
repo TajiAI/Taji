@@ -81,7 +81,7 @@ TAJI_STATELESS=1 TAJI_HEADLESS=1 taji
 
 The wire's port. `0` takes a free port and writes it to `<state dir>/wire-port`, which every client reads.
 
-Default: unset: a headless kernel opens no listener, and `taji ui` and `taji quit` use the state dir's `wire-port` when it exists, else 7780; the bridge uses 7780. A value that is no port, or a port already taken, ends the boot.
+Default: unset: a headless kernel opens no listener, and `taji ui`, `taji quit` and the bridge use the state dir's `wire-port` when it exists, else 7780. A value that is no port, or a port already taken, ends the boot.
 
 ```sh
 TAJI_WIRE=0 TAJI_HEADLESS=1 taji
@@ -223,7 +223,7 @@ TAJI_BUNDLED="$PWD/target/bundled" TAJI_HEADLESS=1 taji
 
 ### `TAJI_PLUGINS`
 
-A directory of process plugins, each with a `taji-plugin.toml` holding a `[process]` table ([plugins](../plugins/README.md)). A plugin here whose id a shipped one holds ([`TAJI_BUNDLED`](#taji_bundled)) loads instead of the shipped copy, unless the package's own `plugins/` beside the kernel's `bin/` holds that id: then it is a refused row naming the package.
+A directory of process plugins, each with a `taji-plugin.toml` holding a `[process]` table ([plugins](../plugins/README.md)). A plugin here whose id a shipped one holds ([`TAJI_BUNDLED`](#taji_bundled)) loads instead of the shipped copy, unless the package's own `plugins/` beside the kernel's `bin/` holds that id: then it is a refused row naming the package. One whose `taji-plugin.toml` does not parse is a refused row under its directory's name, `reason` the parser's sentence, and holds no id: a shipped or installed plugin of that id loads.
 
 Default: unset: no plugin loads from a directory.
 
@@ -332,7 +332,7 @@ os.environ["TAJI_SITE"]
 
 `<state dir>/settings.json` is one JSON object, read with `GET /read/ui/settings` and written with `POST /verb/ui/settings/set {"key", "value"}`; `null` removes a key. Each snippet is the key as the file holds it.
 
-A key is 1 to 128 of `a-z 0-9 . _ -`; a value is at most 256 KiB, the file 4 MiB. An unparsable file moves to `settings.json.bad` and the kernel starts empty. The window keeps its own memory (panel sizes, favourites, templates) under other `taji.` keys.
+A key is 1 to 128 of `a-z 0-9 . _ -`; a value is at most 256 KiB, the file 4 MiB. A file that does not read or parse moves to `settings.json.bad` and the kernel starts empty. The window keeps its own memory (panel sizes, favourites, templates) under other `taji.` and `voice.` keys. A set whose value is not what a key below takes, or whose key is neither below nor under `taji.`, `voice.` or `plugin.`, is refused 400 `bad_ask`, naming the key.
 
 ### `data.<id>`
 
@@ -342,6 +342,16 @@ Default: unset, so the source is on; `true` and `null` turn it on.
 
 ```json
 {"data.yahoo": false}
+```
+
+### `data.robinhood-agentic.window`
+
+`true` turns on [Robinhood Legend](../../plugins/robinhood-agentic/README.md#the-robinhood-legend-window), read in a Chrome window Taji keeps.
+
+Default: unset, so it is off.
+
+```json
+{"data.robinhood-agentic.window": true}
 ```
 
 ### `recorder_off`
@@ -373,7 +383,7 @@ Default: unset, so nothing is taped.
 
 ### `recorder_tape_days`
 
-The days of tape kept, a positive integer; older rows and recorded flow-store days are pruned at the recorder's first pass and at each session close.
+The days of tape kept, a positive integer: the newest UTC day recorded and this many recorded before it. Older rows and recorded flow-store days are pruned at the recorder's first pass and at each session close. A day with nothing recorded does not count, so neither time away nor a clock set to a wrong date deletes your tape.
 
 Default: unset, so 30; any value that is no positive integer reads as 30.
 
@@ -525,11 +535,14 @@ Default: unset.
 
 The state dir holds:
 
+- `robinhood-window/`, once Robinhood Legend was turned on: `profile/` (Chrome's profile, a signed-in Robinhood session), `layout`, `lists`. A backup or sync of the state dir copies that session
 - `taji.lock`, `version`, `wire-port`, `wire-token` and `agent-token` (new each launch), `taji.log`, `ui.log`, `boot.err` (the stderr of a kernel `taji ui` started, new each start: why one that left before its log opened did), `settings.json`
 - `agent.json` (when the first MCP request came), `agent-panel.json` (each desk's Agent chats, titles and pins), `agent-text/` (each kept chat's text, for the left bar's search; deleted with its chat or desk), `vault.json` (the vault's lock timer)
 - `plugins.json` (the installed plugins' records), `plugins/<id>/` (an installed plugin's package and a process plugin's home), `sources/` (each source's records), `python/` (locked Python environments)
-- `secrets/vault.taji`, `accounts/`, `journal/<account>.jsonl`, `sim/` (the `taji_sim` book), `halt/`, `exits.json`, `reports/`
-- `desks/<slug>/`: `desk.json`, `layout.json`, `notes.jsonl`, `DESK.md`, `documents/`, `indicators/`, `playbooks/` (the playbooks saved on the desk), `studies/` (each study run), `tables/` (each table computed)
+- `secrets/vault.taji`, `accounts/`, `journal/<account>.jsonl`, `sim/` (the `taji_sim` book), `halt/`, `exits.json`, `reports/`, `draft/<account>.json`, `groups/<account>.json`, `plans/<account>/` (a draft or plan that did not read is kept as `<file>.unread-<ms>`, an account that did not is left in place, and a notice names each)
+- `strategies/<desk>/<id>/<name>/` (each strategy's row, its proposal's snapshot and its state)
+- `channels.json`, `flows.json`, `voice.json`, `agent-wakes.json`, `prefer.json` (what you set for each), `indicators/cache/` (compiled indicators), `bun/envs/` (locked npm environments), `run/` (the process ids of Taji's helpers)
+- `desks/<slug>/`: `desk.json`, `layout.json` (one that did not read is kept as `layout.json.unread-<ms>`, the desk opens empty and a note on it says so; a desk whose `desk.json` does not read stays closed with its files as they are, and a note on the open desk names it), `notes.jsonl`, `DESK.md`, `documents/`, `indicators/`, `playbooks/` (the playbooks saved on the desk), `studies/` (each study run), `tables/` (each table computed)
 - `electron/`, the window's profile; `electron/starting/`, the profile of the page a packaged Taji opened the normal way shows while its kernel boots, its newest step read off `taji.log`
 - `remote.json` (the paired phones' passkeys), `tailscale/` (the node session), `install-id`, `loopback-cert.pem` and `loopback-key.pem` (the sign-in callback's certificate), `taji.log.1` (the last run's log), `window.log`, `vault.create.lock`
 - `reports/<id>/`: a problem report's `report.json`, and `sent.json` once it is sent

@@ -2,7 +2,7 @@
    gap and pane head, anchored to the card; without CSS anchors, the window's top centre.
    The approvals column (approvals.css) takes the same spot and the stack starts under it, unless the column is docked
    in the conversation (`.cp-gates`), where it has no anchor and the stack stays at the top. `--nt-dx` steps it off the
-   agent's proposal card (Notices.tsx). */
+   agent's proposal card and the Buy and Sell buttons (Notices.tsx). */
 .fr-center{anchor-name:--chart-card}
 .notices,.apv{--apv-top:var(--sp-32);position:absolute;z-index:45;width:min(380px,calc(100vw - 4 * var(--frame-gap)));pointer-events:none;
   top:calc(var(--frame-gap) + var(--frame-toolbar) + var(--frame-gap) + var(--pane-head));left:50%;translate:-50% 0}
@@ -17,13 +17,14 @@
 /* Close all and Show more beside the top toast, which sits at the viewport's top (12px) */
 .nt-acts{position:absolute;top:12px;right:calc(100% + var(--sp-8));display:flex;flex-direction:column;align-items:flex-end;
   gap:var(--sp-8);pointer-events:auto}
+.notices[data-left] .nt-acts{right:auto;left:calc(100% + var(--sp-8));align-items:flex-start}
 
 /* An order notice: the words, a title (`Limit order placed on AAPL`, a fill's ✓ else the kind's dot), then
    the side and qty as a chip and its price, the account and who acted, the kernel's words */
 .nt-head,.af-head{display:flex;align-items:center;gap:var(--sp-6);min-width:0}
 .nt-head .dot{background:var(--ink-3)}
 .nt-head:is([data-kind="placed"],[data-kind="modified"]) .dot{background:var(--accent)}
-.nt-head:is([data-kind="rejected"],[data-kind="failed"],[data-kind="refused"]) .dot{background:var(--danger)}
+.nt-head:is([data-kind="rejected"],[data-kind="failed"],[data-kind="refused"],[data-kind="trading_halted"]) .dot{background:var(--danger)}
 .nt-done{flex:none;color:var(--ok)}
 /* An agent's act: its mark before its name, Undo at the end of the toast */
 .nt-mark{flex:none;width:16px;height:16px}

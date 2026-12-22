@@ -217,13 +217,10 @@ fn draw(dir: &Path, m: &Manifest, with: &With, played: Option<&Played>) -> Resul
         let command = format!("bun {}", argv.join(" "));
         let output = crate::block_on(bun("draw", &root, &argv, &command))?;
         if !output.status.success() {
-            return Err(fail(
+            return Err(unpacked(
                 "draw",
-                &format!(
-                    "packing its custom layers failed: {}",
-                    last_line(&String::from_utf8_lossy(&output.stderr))
-                ),
-                &format!("run it by hand from Taji's source tree: {command}"),
+                "its custom layers",
+                &String::from_utf8_lossy(&output.stderr),
             ));
         }
     }
@@ -527,6 +524,25 @@ fn parse_output(
     )
 }
 
+/// The `step` line of a pack of `what` that failed.
+pub(super) fn unpacked(step: &str, what: &str, stderr: &str) -> String {
+    fail(
+        step,
+        &format!("packing {what} failed: {}", packer_said(stderr)),
+        "fix what it names",
+    )
+}
+
+/// The packer's own text after its `Build failed with` line: each error's
+/// reason, file and line; [`last_line`] where it never built.
+fn packer_said(stderr: &str) -> &str {
+    (stderr.split_once("Build failed with"))
+        .and_then(|(_, rest)| rest.split_once('\n'))
+        .map(|(_, said)| said.trim())
+        .filter(|said| !said.is_empty())
+        .unwrap_or_else(|| last_line(stderr))
+}
+
 /// The error a run's stderr ends on: Bun closes a throw with its stack and its own version line, so the last line naming
 /// an error, else the last line.
 pub(super) fn last_line(text: &str) -> &str {
@@ -729,6 +745,29 @@ mod tests {
 
     fn parsed(stdout: &str, wants: &BTreeMap<String, Want>) -> Lines {
         parse_output(CMD, true, stdout, "", wants)
+    }
+
+    /// A failed pack's line holds the packer's reason, file and line, not the
+    /// box corner it ends on; a packer that never built, its last line.
+    #[test]
+    fn plugin_check_draw_says_why_a_pack_failed() {
+        let said = "[builtin:vite-transform] Unexpected token\n    ╭─[ plugin.tsx:10:11 ]\n    │\n 10 │ const x = ;\n    │           ┬  \n    │           ╰── \n────╯";
+        assert_eq!(
+            unpacked(
+                "pane",
+                "ui/plugin.tsx",
+                &format!("✗ Build failed in 101ms\nBuild failed with 1 error:\n\n{said}\n\n")
+            ),
+            format!("FAIL pane: packing ui/plugin.tsx failed: {said} — fix what it names")
+        );
+        assert_eq!(
+            unpacked(
+                "draw",
+                "its custom layers",
+                "error: Cannot find module 'vite'\n\nBun v1.4.4\n"
+            ),
+            "FAIL draw: packing its custom layers failed: error: Cannot find module 'vite' — fix what it names"
+        );
     }
 
     #[test]

@@ -5,12 +5,19 @@
 //! option is not modelled: its model is Black-76 on the VIX future of its
 //! expiry, a price no caller holds. [`complete`] fills each figure a vendor
 //! left out of a [`ChainRow`] and names it in `computed`; a vendor's figure is
-//! never overwritten. Which figures, from which, is [`crate::derived::DERIVED`].
+//! never overwritten but by [`complete_all`], which prices an index's options
+//! quoted since the index shut off their own put-call parity. Which figures,
+//! from which, is [`crate::derived::DERIVED`].
 
-use jiff::Timestamp;
+use std::collections::BTreeMap;
+
+use jiff::civil::Date;
+use jiff::{Timestamp, ToSpan};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 
+use crate::InstrumentClass;
+use crate::calendar::{SessionCalendar, close_lag};
 use crate::chain::{ChainRow, Probability};
 use crate::facts::{Settlement, Style, is_european_root};
 use crate::intent::{Instrument, OptionRight};
@@ -43,6 +50,10 @@ pub struct Inputs {
     pub american: bool,
 }
 
+fn is_vix(root: &str) -> bool {
+    root == "VIX" || root == "VIXW"
+}
+
 /// `row` at `spot`, `t_years` from expiry, at [`RISK_FREE`] under its class's
 /// model; American as the vendor states, else an equity option alone.
 /// `None` for a VIX option and a strike no `f64` holds.
@@ -50,7 +61,7 @@ pub struct Inputs {
 pub fn inputs(row: &ChainRow, spot: f64, t_years: f64) -> Option<Inputs> {
     let (model, equity) = match row.instrument() {
         Instrument::FutureOption { .. } => (Model::Black76, false),
-        Instrument::Option { root, .. } if root == "VIX" || root == "VIXW" => return None,
+        Instrument::Option { root, .. } if is_vix(&root) => return None,
         Instrument::Option { root, .. } => (Model::BlackScholes, !is_european_root(&root)),
         _ => return None,
     };
@@ -261,11 +272,7 @@ fn fill(slot: &mut Option<Decimal>, value: f64, name: &str, computed: &mut Vec<S
 /// settlement, 13:00 ET on an early close, 16:00 ET otherwise), the time every
 /// figure here is priced to; `None` past it.
 #[must_use]
-pub fn years_to(
-    expiry: jiff::civil::Date,
-    settlement: Option<Settlement>,
-    now: Timestamp,
-) -> Option<f64> {
+pub fn years_to(expiry: Date, settlement: Option<Settlement>, now: Timestamp) -> Option<f64> {
     let expires = match settlement {
         Some(Settlement::Am) => expiry
             .at(9, 30, 0, 0)
@@ -285,13 +292,113 @@ pub fn years_to(
     (t_years > 0.0).then_some(t_years)
 }
 
+/// The US indices between two sessions: when they shut, and the date they next open.
+#[derive(Clone, Copy)]
+struct Shut {
+    at: Timestamp,
+    next: Date,
+}
+
+/// The [`Shut`] `now` is in; `None` in the indices' session.
+fn index_shut(now: Timestamp) -> Option<Shut> {
+    let session = |date| {
+        let lag = close_lag(InstrumentClass::Index, "");
+        SessionCalendar::UsEquities.session_lagging(date, lag)
+    };
+    let today = now.in_tz("America/New_York").ok()?.date();
+    let mut before = today.series((-1).days()).take(10).filter_map(session);
+    let last = before.find(|session| session.open <= now)?;
+    let mut after = last.date.series(1.day()).skip(1).take(10);
+    let next = after.find_map(session)?.date;
+    (last.close <= now).then_some(Shut {
+        at: last.close,
+        next,
+    })
+}
+
+/// Whether `row` is a modelled index's option quoted since `shut`, so no price of the index is as
+/// new; a row that states no `ts` is quoted now, but for a series settled at the next open, whose
+/// last trade was before.
+fn outlives(row: &ChainRow, shut: Option<Shut>) -> bool {
+    let Some(shut) = shut else { return false };
+    is_european_root(&row.root)
+        && !is_vix(&row.root)
+        && (row.facts.settlement != Some(Settlement::Am) || row.expiry > shut.next)
+        && row.ts.is_none_or(|ts| ts > shut.at)
+}
+
+/// How many strikes' parity [`parity_spot`] takes the median of.
+const PARITY_STRIKES: usize = 5;
+
+/// The underlying's price `rows` imply to the cent, K·e^(-rT) + C - P: the median over the strikes
+/// nearest the money, where call and put are closest, of the nearest expiry with both quoted at one.
+fn parity_spot<'a>(rows: impl Iterator<Item = &'a ChainRow>, now: Timestamp) -> Option<Decimal> {
+    let mut expiries: BTreeMap<_, Vec<&ChainRow>> = BTreeMap::new();
+    for row in rows {
+        expiries
+            .entry((row.expiry, &row.root))
+            .or_default()
+            .push(row);
+    }
+    expiries.into_values().find_map(|rows| {
+        let t_years = years_to(rows[0].expiry, rows[0].facts.settlement, now)?;
+        let mids = |right| {
+            rows.iter()
+                .filter(move |r| r.right == right)
+                .filter_map(|r| Some((r.strike, r.mid?.to_f64()?)))
+        };
+        let puts: BTreeMap<Decimal, f64> = mids(OptionRight::Put).collect();
+        let mut pairs: Vec<(f64, f64)> = mids(OptionRight::Call)
+            .filter_map(|(strike, call)| {
+                let over = call - puts.get(&strike)?;
+                Some((
+                    over.abs(),
+                    strike.to_f64()? * (-RISK_FREE * t_years).exp() + over,
+                ))
+            })
+            .collect();
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        pairs.truncate(PARITY_STRIKES);
+        pairs.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let (_, low) = *pairs.get(pairs.len().checked_sub(1)? / 2)?;
+        let (_, high) = pairs[pairs.len() / 2];
+        Decimal::from_f64((low + high) / 2.0).map(|spot| spot.round_dp(2))
+    })
+}
+
+/// One underlying's `rows`, each [`complete`]d at `spot`; answers the price their figures are at.
+/// An index's options quoted since the index shut are instead all priced at their
+/// [`parity_spot`], a vendor's own IV and what follows from it, solved at the last close, dropped;
+/// with no such price those figures are empty.
+pub fn complete_all(
+    rows: &mut [ChainRow],
+    spot: Option<Decimal>,
+    now: Timestamp,
+) -> Option<Decimal> {
+    let shut = index_shut(now);
+    let implied = parity_spot(rows.iter().filter(|r| outlives(r, shut)), now);
+    for row in rows {
+        if outlives(row, shut) {
+            (row.iv, row.bid_iv, row.ask_iv) = (None, None, None);
+            (row.delta, row.gamma, row.theta) = (None, None, None);
+            (row.vega, row.rho, row.theo) = (None, None, None);
+            (row.std_dev, row.probability) = (None, None);
+            model(row, implied, now);
+        } else {
+            model(row, spot, now);
+        }
+        complete_spotless(row);
+    }
+    implied.or(spot)
+}
+
 /// `row`'s missing figures off its [`inputs`] at `spot`, to [`years_to`] its
 /// expiry, σ the row's IV else solved from its mid (then `theo` is the mid);
 /// `bid_iv` and `ask_iv` solved from each side. Without a spot, a model, a σ
-/// or time left, no model figure is written; the [`complete_spotless`] fill
-/// follows either way.
+/// or time left, or for an index's option quoted since the index shut, no
+/// model figure is written; the [`complete_spotless`] fill follows either way.
 pub fn complete(row: &mut ChainRow, spot: Option<Decimal>, now: Timestamp) {
-    model(row, spot, now);
+    model(row, spot.filter(|_| !outlives(row, index_shut(now))), now);
     complete_spotless(row);
 }
 
@@ -668,7 +775,7 @@ mod tests {
     /// least; SPX's, European, less.
     #[test]
     fn an_american_option_is_never_worth_less_than_intrinsic() {
-        let now: Timestamp = "2026-10-10T15:00:00Z".parse().unwrap();
+        let now: Timestamp = "2026-10-09T15:00:00Z".parse().unwrap();
         let deep = |contract: &str| {
             let mut row = ChainRow::listing("SPY", contract).unwrap();
             row.iv = Some(Decimal::new(15, 2));
@@ -677,6 +784,48 @@ mod tests {
         };
         close(deep("SPY261120P00600000"), 100.0, 1e-9);
         assert!(deep("SPX261120P00600000") < 100.0);
+    }
+
+    /// One SPX row alone, quoted while the index is shut, implies no price of it: Taji's figures
+    /// stay empty rather than read the last close.
+    #[test]
+    fn a_lone_index_option_quoted_past_the_close_is_left_unmodelled() {
+        let mut row = ChainRow::listing("SPX", "SPXW261222C07335000").unwrap();
+        row.mid = Some(Decimal::new(1859, 2));
+        let mut before = row.clone();
+        before.breakeven = Some(Decimal::new(735_359, 2));
+        before.computed = vec!["breakeven".into()];
+        let spot = Some(Decimal::new(734_916, 2));
+        complete(&mut row, spot, "2026-12-22T08:11:00Z".parse().unwrap());
+        assert_eq!(row, before);
+        complete(&mut row, spot, "2026-12-22T15:00:00Z".parse().unwrap());
+        assert!(row.iv.is_some());
+    }
+
+    /// 03:11 ET on a third Friday: SPX's monthly, settled at the open, last traded the day before.
+    /// Its frozen quotes, at parity 7349.47, price nothing, and its vendor's IV stands; the
+    /// SPXW mids are Black-Scholes at 7332.75, σ 0.174, 4.34% and 12h49m.
+    #[test]
+    fn a_series_that_settles_at_the_next_open_implies_no_price() {
+        let quoted = |contract: &str, mid: i64, settlement| {
+            let mut row = ChainRow::listing("SPX", contract).unwrap();
+            row.facts.settlement = Some(settlement);
+            row.mid = Some(Decimal::new(mid, 2));
+            row.iv = Some(Decimal::new(63, 3));
+            row
+        };
+        let mut rows = [
+            quoted("SPX261218C07335000", 2600, Settlement::Am),
+            quoted("SPX261218P07335000", 1130, Settlement::Am),
+            quoted("SPXW261218C07335000", 1859, Settlement::Pm),
+            quoted("SPXW261218P07335000", 2037, Settlement::Pm),
+        ];
+        let now = "2026-12-18T08:11:00Z".parse().unwrap();
+        let spot = complete_all(&mut rows, Some(Decimal::new(734_916, 2)), now);
+        close(spot.unwrap().to_f64().unwrap(), 7332.75, 0.02);
+        for (row, iv) in rows.iter().zip([0.063, 0.063, 0.174, 0.174]) {
+            close(row.iv.unwrap().to_f64().unwrap(), iv, 0.0005);
+        }
     }
 
     /// VIX's model is Black-76 on its expiry's VIX future, a price `complete`

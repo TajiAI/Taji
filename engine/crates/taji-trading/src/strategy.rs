@@ -33,18 +33,20 @@ use taji_brokerage::{
 use taji_types::Timeframe;
 use uuid::Uuid;
 
-pub use crate::owner::Mark;
+pub use crate::owner::{Fact, Mark};
+pub use crate::read_model::Facts;
 pub use stadium::actor::{CancelOutcome, ReplaceOutcome};
 pub use stadium::discrepancy::DiscrepancyPolicy;
 pub use stadium::gate::SourceConfig;
 pub use stadium::halt::Holder;
+pub use stadium::hours::Hours;
 
 use crate::config::{Arm, Env};
 use crate::error::{TradingError, core};
 use crate::hub::history::{History, HistoryAsk, HistoryError};
 use crate::hub::{Feed, Hub};
 use crate::owner::OwnerFeed;
-use crate::read_model::{Facts, lists};
+use crate::read_model::lists;
 use crate::{Held, Placed, SeatOrder, TradingRoot, Unwritten};
 
 /// A row its caller verified and put in force: who sends, on which account,
@@ -143,10 +145,11 @@ pub const SIGHT_REUSE: jiff::SignedDuration = jiff::SignedDuration::from_secs(10
 #[derive(Default)]
 pub(crate) struct Sights(std::sync::Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>);
 
-/// What [`Door::sight`] answers: the venue's positions on the row's listed
-/// underlyings, as the pass begun at `listed_at` listed them.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+/// The venue's positions on the row's listed underlyings, as the pass begun
+/// at `listed_at` listed them.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub struct Sight {
+    #[schemars(with = "String")]
     pub listed_at: jiff::Timestamp,
     pub positions: Vec<Position>,
 }
@@ -160,8 +163,8 @@ pub struct BarsAsk {
     pub from: Option<i64>,
 }
 
-/// One line of [`Bars`]; `bars` counts the lines from 1.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+/// One line of a row's bars; `bars` counts the lines from 1 at the door, and is its ask's number on a lane.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum BarsLine {
     /// A stored or a streamed bar; `lag_ms` past its window's end, read at
@@ -179,9 +182,9 @@ pub enum BarsLine {
     },
 }
 
-/// Why [`Bars`] stopped serving a part: refused (a span the store lacks is
+/// Why bars stopped serving a part: refused (a span the store lacks is
 /// `missing`), or its stream lapsed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BarsState {
     Refused,

@@ -63,13 +63,13 @@ Adapter: built
 | chains live strike_max | — | — | — | — | not measured | not measured | not measured |
 | filings text | — | — | — | — | not measured | not measured | not measured |
 
-- equity: not measured · offered off `https://api.unusualwhales.com/docs` as of 2026-12-11 · cost free · rate_per_min 0
-- index: not measured · offered off `https://api.unusualwhales.com/docs` as of 2026-12-11 · an index's quote and bars answer 422; its prices need Cboe approval · cost free · rate_per_min 0
-- future: not measured · offered off `https://api.unusualwhales.com/docs` as of 2026-12-11 · cost free · rate_per_min 0
-- option: not measured · offered off `https://api.unusualwhales.com/docs` as of 2026-12-11 · cost free · rate_per_min 0
-- crypto: not measured · cost free · rate_per_min 0
-- future_option: not measured · cost free · rate_per_min 0
-- forex: not measured · cost free · rate_per_min 0
+- equity: not measured · offered off `https://api.unusualwhales.com/docs` as of 2026-12-11 · cost plan · rate_per_min 0
+- index: not measured · offered off `https://api.unusualwhales.com/docs` as of 2026-12-11 · an index's quote and bars answer 422; its prices need Cboe approval · cost plan · rate_per_min 0
+- future: not measured · offered off `https://api.unusualwhales.com/docs` as of 2026-12-11 · cost plan · rate_per_min 0
+- option: not measured · offered off `https://api.unusualwhales.com/docs` as of 2026-12-11 · cost plan · rate_per_min 0
+- crypto: not measured · cost plan · rate_per_min 0
+- future_option: not measured · cost plan · rate_per_min 0
+- forex: not measured · cost plan · rate_per_min 0
 
 ## Fields
 

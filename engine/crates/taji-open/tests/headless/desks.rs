@@ -172,7 +172,7 @@ fn desk_life() {
     let root = &trading["layout"]["value"]["root"]["split"];
     assert_eq!(
         (&root["at"], &root["a"]["split"]["at"]),
-        (&json!(19), &json!(16))
+        (&json!(19), &json!(14))
     );
     assert_eq!(focused(&trading), chart);
     assert_eq!(root["b"]["stack"]["active"], stacks(&trading)[2][0]);

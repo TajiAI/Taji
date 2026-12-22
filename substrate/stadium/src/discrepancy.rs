@@ -80,21 +80,28 @@ pub struct QuietMark {
     pub in_flight: Decimal,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub enum Action {
     Adopt,
     Halt,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub enum PageSeverity {
     None,
     Info,
     Critical,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
+#[schemars(rename = "DiscrepancyRule")]
 pub struct Rule {
     pub action: Action,
     pub page: PageSeverity,
@@ -102,7 +109,9 @@ pub struct Rule {
 
 /// One field per kind: decode IS the completeness check. No serde default, ever.
 /// `CryptoFee` has no field: it is the venue's fee, never an owner's call ([`CRYPTO_FEE_RULE`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct DiscrepancyPolicy {
     pub sign_flipped: Rule,

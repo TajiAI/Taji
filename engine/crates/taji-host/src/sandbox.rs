@@ -11,7 +11,7 @@
 //! Either way it must start a child ([`SPAWN`]), as a plugin's runtime does.
 
 use std::ffi::OsStr;
-use std::io::{Read, Write};
+use std::io::{BufRead as _, BufReader, Read, Write};
 use std::net::{
     IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket,
 };
@@ -26,6 +26,7 @@ use mxc_sdk::v1::{
     WaitResult,
 };
 use serde_json::{Map, Value, json};
+use tokio::sync::mpsc;
 
 use crate::process::{clip, private_dir, real};
 use crate::proxy::{self, Hosts};
@@ -418,14 +419,7 @@ async fn run(
     // `reap` kills it at the next boot if this kernel dies first; `gate` removes the file with `root` when the run ends.
     let _pid = crate::supervise::PidFile::write(root.join("pid"), child.pid);
     drop(child.stdin);
-    let drain = |mut from: Box<dyn Read + Send>| {
-        tokio::task::spawn_blocking(move || {
-            let mut text = String::new();
-            let _ = from.read_to_string(&mut text);
-            text
-        })
-    };
-    let (out, err) = (drain(child.stdout), drain(child.stderr));
+    let (out, err) = (lines(child.stdout), lines(child.stderr));
     let mut proc = child.proc;
     let deadline = tokio::time::Instant::now() + CANARY_WAIT;
     let exit = loop {
@@ -441,15 +435,16 @@ async fn run(
             Err(e) => break e.to_string(),
         }
     };
-    let (out, err) = (out.await.unwrap_or_default(), err.await.unwrap_or_default());
-    let answer: Map<String, Value> = out
-        .lines()
+    let answer = |line: &String| serde_json::from_str::<Map<String, Value>>(line).ok();
+    let Some(answer) = said(out, |line| answer(line).is_some())
+        .await
         .last()
-        .and_then(|line| serde_json::from_str(line).ok())
-        .ok_or_else(|| {
-            let last = err.lines().last().unwrap_or_default();
-            format!("gave no answer ({exit}): {}", clip(last))
-        })?;
+        .and_then(answer)
+    else {
+        let err = said(err, |_| false).await;
+        let last = err.last().map(String::as_str).unwrap_or_default();
+        return Err(format!("gave no answer ({exit}): {}", clip(last)));
+    };
     // `root` was made fresh above, so an `escape` there is the canary's own.
     let escaped = root.join("escape").symlink_metadata().is_ok();
     let checks: &[&str] = if network { &CHECKS } else { &LOCAL };
@@ -477,12 +472,48 @@ async fn run(
         return spawned(answer.get(SPAWN).and_then(Value::as_str), &host());
     }
     // The descriptors by number and kind, as the canary named them.
-    let named = err
-        .lines()
+    let named = said(err, |_| false)
+        .await
+        .iter()
         .rfind(|l| l.starts_with("__canary: "))
         .map(|l| format!(" ({})", clip(l)))
         .unwrap_or_default();
     Err(format!("was not refused {}{named}", open.join(", ")))
+}
+
+/// How long an exited canary's words are waited for while its pipe stays open.
+const LAST_WORDS: Duration = Duration::from_secs(1);
+
+/// `from`'s lines, read on a thread of its own, which no runtime waits out.
+fn lines(from: Box<dyn Read + Send>) -> mpsc::UnboundedReceiver<String> {
+    let (line, heard) = mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for read in BufReader::new(from).lines().map_while(Result::ok) {
+            if line.send(read).is_err() {
+                break;
+            }
+        }
+    });
+    heard
+}
+
+/// What an exited canary said: its lines up to the first `enough`, else to
+/// its pipe's end, waited [`LAST_WORDS`] at most, as another program holding
+/// a copy of the pipe keeps it open for as long as it runs ([`start`]).
+async fn said(
+    mut heard: mpsc::UnboundedReceiver<String>,
+    enough: impl Fn(&String) -> bool,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let until = tokio::time::Instant::now() + LAST_WORDS;
+    while let Ok(Some(line)) = tokio::time::timeout_at(until, heard.recv()).await {
+        let done = enough(&line);
+        lines.push(line);
+        if done {
+            break;
+        }
+    }
+    lines
 }
 
 /// `Ok` when the canary answered [`SPAWN`] `open`, else why it could not
@@ -1173,14 +1204,21 @@ const NICE: [&str; 4] = ["/usr/bin/nice", "-n", "10", "--"];
 
 /// What a low start's shell runs first under Seatbelt, which refuses
 /// `setpriority` inside its sandbox, so `nice` there warns and lowers
-/// nothing: a wait for one line on its stdin, its program not yet run,
-/// while its pid is lowered from outside (P1, as [`NICE`] is).
-const HELD: &str = "read -r go || exit 1; ";
+/// nothing: a line on its stdout, then a wait for one on its stdin, its
+/// program not yet run, while its pid is lowered from outside (P1, as
+/// [`NICE`] is). macOS drops a renice that lands while the pid execs, as
+/// `sandbox-exec` does into this shell; the line says those are past.
+const HELD: &str = "echo; read -r go || exit 1; ";
 
-/// The held shell of `pid` lowered to [`supervise::lowered`], then let on
-/// past [`HELD`] by a line on its `stdin`.
+/// The held shell of `pid`, once its line is on `stdout`, lowered to
+/// [`supervise::lowered`], then let on past [`HELD`] by a line on its `stdin`.
 #[cfg(unix)]
-fn released(pid: u32, mut stdin: Box<dyn Write + Send>) -> std::io::Result<Box<dyn Write + Send>> {
+fn released(
+    pid: u32,
+    mut stdin: Box<dyn Write + Send>,
+    stdout: &mut (dyn Read + Send),
+) -> std::io::Result<Box<dyn Write + Send>> {
+    stdout.read_exact(&mut [0])?;
     let nice = supervise::lowered();
     // SAFETY: setpriority(2) on the pid just spawned, its shell held at
     // `HELD`: the program it execs, and all that starts, inherit the nice.
@@ -1199,6 +1237,25 @@ fn unsandboxed(debug: bool) -> Result<(), String> {
     } else {
         Err("no sandbox: a release build starts no process unconfined".into())
     }
+}
+
+/// Read while mxc starts a program, written while std does.
+#[cfg(windows)]
+static STARTING: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// `command` started, on Windows never while mxc starts a confined program: a
+/// program std starts inherits every inheritable handle open at that moment,
+/// and mxc opens its program's pipe ends inheritable outside std's own lock.
+/// The copy would hold that pipe open for as long as `command` runs.
+///
+/// # Errors
+/// As [`std::process::Command::spawn`].
+pub fn start(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    #[cfg(windows)]
+    let _starting = STARTING
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    command.spawn()
 }
 
 /// `argv` started in `cwd` under `policy`, on Unix at lowered priority where
@@ -1287,12 +1344,23 @@ pub(crate) fn spawn(
             command(argv)
         })
     };
+    #[cfg(windows)]
+    let starting = STARTING
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut child =
         v1::spawn(request, v1::SpawnOptions::default()).map_err(|e| format!("{program}: {e}"))?;
+    #[cfg(windows)]
+    drop(starting);
     let stdin = child.take_stdin().ok_or_else(missing)?;
+    #[cfg_attr(
+        not(unix),
+        expect(unused_mut, reason = "read here under Seatbelt alone")
+    )]
+    let mut stdout = child.take_stdout().ok_or_else(missing)?;
     #[cfg(unix)]
     let stdin = if held {
-        match released(child.id(), stdin) {
+        match released(child.id(), stdin, &mut *stdout) {
             Ok(stdin) => stdin,
             Err(why) => {
                 let _ = Proc::end(&mut child);
@@ -1305,7 +1373,7 @@ pub(crate) fn spawn(
     Ok(Child {
         pid: child.id(),
         stdin,
-        stdout: child.take_stdout().ok_or_else(missing)?,
+        stdout,
         stderr: child.take_stderr().ok_or_else(missing)?,
         proc: Box::new(child),
     })
@@ -1314,6 +1382,35 @@ pub(crate) fn spawn(
 #[cfg(test)]
 mod tests {
     use super::{Backend, Gate, Kept, Policy, environment, silent, windows_command};
+
+    /// macOS drops a renice that lands while the pid execs, so none is made before the held shell's line.
+    #[cfg(unix)]
+    #[test]
+    fn heavy_a_held_shell_is_lowered_only_after_its_line() {
+        struct Line(u32);
+        fn nice(pid: u32) -> i32 {
+            // SAFETY: getpriority(2) on a running pid reads its nice and writes nothing.
+            unsafe { libc::getpriority(libc::PRIO_PROCESS, pid) }
+        }
+        impl std::io::Read for Line {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                assert_eq!(nice(self.0), nice(0), "lowered before its line");
+                buf[0] = b'\n';
+                Ok(1)
+            }
+        }
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let done = super::released(pid, Box::new(std::io::sink()), &mut Line(pid));
+        let lowered = nice(pid);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        done.unwrap();
+        assert_eq!(lowered, crate::supervise::lowered());
+    }
 
     /// A host lacks the floor unless `ProcessContainer` reaches `base-container`;
     /// none off Windows.
@@ -1325,6 +1422,28 @@ mod tests {
         }
         #[cfg(not(windows))]
         assert_eq!(super::floor_gap(), None);
+    }
+
+    /// A canary's answer is its line, never its pipes' end: a program that
+    /// outlives it holding a copy of them holds up no gate.
+    #[cfg(all(unix, debug_assertions))]
+    #[tokio::test]
+    async fn heavy_a_gate_waits_for_no_program_left_holding_its_canarys_pipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let canary = ["/bin/sh", "-c", "sleep 20 & echo '{}'"].map(String::from);
+        let (root, sentinel) = (dir.path().join("canary"), dir.path().join("sentinel"));
+        let run = super::run(
+            Backend::Unsandboxed,
+            &canary,
+            &[],
+            dir.path(),
+            &root,
+            &sentinel,
+            false,
+        );
+        let held = tokio::time::timeout(std::time::Duration::from_secs(10), run).await;
+        let why = held.expect("decided while its pipes are held").unwrap_err();
+        assert!(why.starts_with("was not refused "), "{why}");
     }
 
     /// A canary that started its child passes; one that could not fails with

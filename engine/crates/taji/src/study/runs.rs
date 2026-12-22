@@ -1666,6 +1666,41 @@ mod tests {
         );
     }
 
+    /// A parameter a trigger's indicator does not take, in the events or in a
+    /// feature, is 400 naming those it takes: nothing is read or held.
+    #[test]
+    fn a_study_of_an_unknown_parameter_never_starts() {
+        let (desk, dir) = (DeskId::new(), tempfile::tempdir().unwrap());
+        let sma = |params: Value| {
+            json!({"symbol": "equity:SIMA", "when": "crosses_up", "session": "regular",
+                   "of": "price", "price": {"indicator": {"name": "sma", "params": params, "plot": "sma"}}})
+        };
+        let typo = sma(json!({"length": 200}));
+        let events = json!({"trigger": sma(json!({"period": 200}))});
+        for body in [
+            json!({"events": {"trigger": typo}, "horizons": [1]}),
+            json!({"events": events, "horizons": [1], "only": [{"of": {"trigger": typo}, "above": 0}]}),
+        ] {
+            let spec: Spec = serde_json::from_value(body).expect("a spec");
+            let runs = Runs::default();
+            let read = |_: &SubscriptionKey, _, _| Err(Unread::from("read".to_owned()));
+            let reply = runs.start(setup(desk, dir.path(), 1_765_000_000, Box::new(read)), spec);
+            let reply = reply.settled();
+            let said: Value = serde_json::from_slice(&reply.body).expect("json");
+            assert_eq!(
+                (reply.status, &said["error"]),
+                (400, &json!("bad_ask")),
+                "{said}"
+            );
+            let why = said["reason"].as_str().expect("a reason");
+            assert!(
+                why.contains("unknown field `length`") && why.contains("`period`"),
+                "{why}"
+            );
+            assert!(runs.list(desk, None).0.is_empty());
+        }
+    }
+
     /// A one-symbol study revising `revises`.
     fn listed(at: i64, revises: Option<&str>) -> Spec {
         serde_json::from_value(json!({

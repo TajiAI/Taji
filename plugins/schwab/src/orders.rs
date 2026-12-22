@@ -676,6 +676,23 @@ fn constrained(
     })
 }
 
+/// A bracket, OTO or OCO writes no constraint word, so any asked is refused.
+fn unconstrained(constraints: Option<&Constraints>) -> Result<(), BrokerageError> {
+    let words: Vec<&str> = constraints
+        .map(Constraints::words)
+        .unwrap_or_default()
+        .into_iter()
+        .map(taji_plugin::vendor::brokerage::ConstraintWord::wire)
+        .collect();
+    if words.is_empty() {
+        return Ok(());
+    }
+    Err(unsent(&format!(
+        "constraint {} on a bracket, OTO or OCO",
+        words.join(", ")
+    )))
+}
+
 /// The constraint words [`constrained`] sends.
 pub const SENT: [taji_plugin::vendor::brokerage::ConstraintWord; 10] = [
     taji_plugin::vendor::brokerage::ConstraintWord::AllOrNone,
@@ -1060,6 +1077,9 @@ pub fn order_body(intent: &OrderIntent) -> Result<Value, BrokerageError> {
             ..
         } => {
             let effect = intent.kind.option_effect();
+            if !exits.is_empty() {
+                unconstrained(constraints.as_ref())?;
+            }
             match (entry, exits.first()) {
                 (Some(exec), None) => {
                     let mut extra = Map::new();
@@ -1080,21 +1100,22 @@ pub fn order_body(intent: &OrderIntent) -> Result<Value, BrokerageError> {
                     if effect != PositionIntentEffect::Open {
                         return Err(unsent("an option group entry that does not open, ratio 1"));
                     }
+                    let session = session(*asked, false)?;
                     let (open, close, fields) = option_group(instrument, *side, *qty, entry)?;
-                    let entry = single(fields, "NORMAL", *tif, vec![open])?;
+                    let entry = single(fields, session, *tif, vec![open])?;
                     let child = match exit_.take {
                         Some(take) => pair(
                             take,
                             &exit_.stop,
                             exit_.oca.is_cancel(),
                             flip(*side),
-                            "NORMAL",
+                            session,
                             *tif,
                             &close,
                         )?,
                         None => single(
                             exit(Some(&exit_.stop), None, flip(*side))?,
-                            "NORMAL",
+                            session,
                             *tif,
                             vec![close],
                         )?,
@@ -1119,7 +1140,7 @@ pub fn order_body(intent: &OrderIntent) -> Result<Value, BrokerageError> {
                         &exit_.stop,
                         exit_.oca.is_cancel(),
                         *side,
-                        "NORMAL",
+                        session(*asked, false)?,
                         *tif,
                         &close,
                     )
@@ -1141,6 +1162,9 @@ pub fn order_body(intent: &OrderIntent) -> Result<Value, BrokerageError> {
             chase: _,
         } => {
             let symbol = equity_symbol(instrument)?;
+            if !exits.is_empty() {
+                unconstrained(constraints.as_ref())?;
+            }
             match (entry, exits.first()) {
                 (Some(exec), None) => {
                     let mut extra = Map::new();
@@ -1168,8 +1192,11 @@ pub fn order_body(intent: &OrderIntent) -> Result<Value, BrokerageError> {
                     single(fields, session(*asked, limit)?, *tif, vec![leg])
                 }
                 (Some(entry), Some(exit_)) => {
-                    let (fields, limit) = bracket_entry(entry, *side)?;
-                    let session = session(*asked, limit)?;
+                    if *effect == Some(PositionIntentEffect::Close) {
+                        return Err(unsent("a group entry that closes"));
+                    }
+                    let fields = bracket_entry(entry, *side)?;
+                    let session = session(*asked, false)?;
                     let qty = quantity(*qty)?;
                     let open = leg(
                         equity_instruction(*side, opening(*side)),
@@ -1199,6 +1226,9 @@ pub fn order_body(intent: &OrderIntent) -> Result<Value, BrokerageError> {
                     Ok(trigger(entry, child))
                 }
                 (None, Some(exit_)) => {
+                    if *effect == Some(PositionIntentEffect::Open) {
+                        return Err(unsent("an OCO that opens"));
+                    }
                     let Some(take) = exit_.take else {
                         return Err(unsent("an OCO without a take"));
                     };
@@ -1212,7 +1242,7 @@ pub fn order_body(intent: &OrderIntent) -> Result<Value, BrokerageError> {
                         &exit_.stop,
                         exit_.oca.is_cancel(),
                         *side,
-                        "NORMAL",
+                        session(*asked, false)?,
                         *tif,
                         &close,
                     )
@@ -1224,9 +1254,9 @@ pub fn order_body(intent: &OrderIntent) -> Result<Value, BrokerageError> {
 }
 
 /// A group's entry: a market or a limit.
-fn bracket_entry(entry: &Exec, side: Side) -> Result<(Map<String, Value>, bool), BrokerageError> {
+fn bracket_entry(entry: &Exec, side: Side) -> Result<Map<String, Value>, BrokerageError> {
     match entry {
-        Exec::Market | Exec::Limit(_) => equity_exec(entry, side, &Asked::default()),
+        Exec::Market | Exec::Limit(_) => Ok(equity_exec(entry, side, &Asked::default())?.0),
         other => Err(unsent(&format!(
             "a group entry of {}",
             other.order_word().wire()

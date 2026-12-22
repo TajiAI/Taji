@@ -654,7 +654,7 @@
           "link": "massive"
         },
         {
-          "cost": "free",
+          "cost": "plan",
           "from": null,
           "history": "range",
           "link": "unusual-whales"

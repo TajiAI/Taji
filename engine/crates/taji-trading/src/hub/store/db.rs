@@ -11,7 +11,10 @@
 //! ([`Touches`], [`Writes`]), and the writer raises `ended` past it once it has
 //! ended: a [`super::Window`] tells a read whether a write raced it. The last
 //! [`super::Store`] at a root waits out the writes queued at it as it drops; the
-//! root's connections, workers and writer close with their last hold.
+//! root's connections, workers and writer close with their last hold. An open
+//! that finds the rows' file or the catalog damaged sets that one aside
+//! ([`set_aside`]) and refills it from the log; a damaged log, and a file the
+//! disk will not give, are refused and left ([`failed`]).
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -38,8 +41,8 @@ pub const FILE: &str = "taji.duckdb";
 const SCHEMA_SQL: &str = include_str!("schema.sql");
 
 /// `meta.schema`: bumped by a change to `schema.sql` that alters or drops a
-/// table or column, so a file of an older layout is deleted and rebuilt from
-/// the log, and one of a newer layout is refused.
+/// table or column, so a file of an older layout is set aside and what the log
+/// holds is rebuilt, and one of a newer layout is refused.
 /// A new table is not: `schema.sql` runs on every open and creates it.
 pub(super) const SCHEMA: i64 = 16;
 
@@ -789,10 +792,121 @@ pub(super) fn held(root: &Path) -> Result<Arc<Held>, Open> {
     Ok(held)
 }
 
+/// Whether `words`, SQLite's or DuckDB's, are of a disk with no room left.
+fn is_full(words: &str) -> bool {
+    [
+        "No space left",
+        "not enough space",
+        "database or disk is full",
+    ]
+    .iter()
+    .any(|full| words.contains(full))
+}
+
+/// Whether `words`, SQLite's or DuckDB's, are of a file that is no database or
+/// a damaged one: a read past its end and a WAL of another file among them, any
+/// other failed read not.
+pub(super) fn is_damage(words: &str) -> bool {
+    [
+        "file is not a database",
+        "database disk image is malformed",
+        "malformed database schema",
+        "not a valid DuckDB database file",
+        "Data Corruption Error",
+        "data may be corrupt",
+        "does not match",
+        "Could not read enough bytes",
+        "Could not read all bytes",
+    ]
+    .iter()
+    .any(|damage| words.contains(damage))
+}
+
+/// What a start ends with where `path`'s disk is full.
+#[must_use]
+pub fn disk_full(path: &Path) -> String {
+    format!(
+        "{} could not be written because the disk is full: free some space and start Taji again",
+        path.display()
+    )
+}
+
+/// The refusal to open `root`'s store over `words`, SQLite's or DuckDB's: one
+/// sentence naming the file and what to do where its disk is full, it will not
+/// open, or it is the log and damaged.
+fn failed(root: &Path, words: &dyn std::fmt::Display) -> Open {
+    let words = words.to_string();
+    let file = [super::pulls::FILE, catalog_db::FILE, FILE]
+        .into_iter()
+        .find(|file| words.contains(file));
+    let path = file.map_or_else(|| root.to_path_buf(), |file| root.join(file));
+    let says = |any: &[&str]| any.iter().any(|said| words.contains(said));
+    Open::Failed(if is_full(&words) {
+        disk_full(&path)
+    } else if says(&[
+        // SQLite's only words where the disk has no room for a file it must make.
+        "unable to open database file",
+        "disk I/O error",
+        "readonly database",
+        "Cannot open file",
+        "Could not read from file",
+        "Could not read file",
+        "Could not write",
+    ]) {
+        format!(
+            "{} could not be read or written: check that its disk is connected and has room and \
+                 that you may write to it and its folder, then start Taji again",
+            path.display()
+        )
+    } else if file == Some(super::pulls::FILE) && is_damage(&words) {
+        format!(
+            "{} is damaged, and it is the only record of the data you paid for: restore it \
+                 from a backup, or rename it and any pulls.db-wal beside it to start a new one",
+            path.display()
+        )
+    } else {
+        format!("{}: {words}", root.display())
+    })
+}
+
+/// A database's file and its logs, by their suffix. The file last: DuckDB
+/// deletes a WAL it finds beside no file.
+const WHOLE: [&str; 4] = [".wal", "-wal", "-shm", ""];
+
+/// `root`'s `file` with each of `suffixes`, which `why` says are of no use,
+/// renamed to the first of `<file>.bad`, `<file>.bad-2`, … not taken, once the
+/// log it is refilled from opens.
+fn set_aside(root: &Path, file: &str, suffixes: &[&str], why: &str) -> Result<(), Open> {
+    Pulls::open(root, false).map_err(|e| failed(root, &e))?;
+    let aside = (1..)
+        .map(|n| match n {
+            1 => format!("{file}.bad"),
+            n => format!("{file}.bad-{n}"),
+        })
+        .find(|aside| {
+            WHOLE
+                .iter()
+                .all(|end| !root.join(format!("{aside}{end}")).exists())
+        })
+        .expect("a free name");
+    for end in suffixes {
+        let to = root.join(format!("{aside}{end}"));
+        match std::fs::rename(root.join(format!("{file}{end}")), to) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(root, &e)),
+            _ => {}
+        }
+    }
+    log::warn!(
+        "store: {} {why}: it is kept as {aside}, and what pulls.db holds of it is rebuilt",
+        root.join(file).display()
+    );
+    Ok(())
+}
+
 /// The [`Held`] of `root`'s files, the open one where there is one, else
 /// opened once the last open's threads are gone.
 fn open_shared(root: &Path) -> Result<Arc<Held>, Open> {
-    let failed = |e: &dyn std::fmt::Display| Open::Failed(format!("{}: {e}", root.display()));
+    let failed = |e: &dyn std::fmt::Display| failed(root, e);
     let memory = in_memory(root);
     let key = if memory {
         root.to_path_buf()
@@ -814,10 +928,16 @@ fn open_shared(root: &Path) -> Result<Arc<Held>, Open> {
             .unwrap_or_else(PoisonError::into_inner)
             .0;
     }
+    // First: its lock is what says no other Taji writes the log below.
     let conn = open(&key, memory)?;
     let pulls = Pulls::open(&key, memory).map_err(|e| failed(&e))?;
     let mut writing = catalog_db::connect(&key, memory).map_err(|e| failed(&e))?;
-    let dumped = pulls.dumped().map_err(|e| failed(&e))?;
+    (pulls.newest())
+        .and_then(|newest| catalog_db::unapply_past(&writing, newest))
+        .map_err(|e| failed(&e))?;
+    let dumped = pulls
+        .dumped()
+        .map_err(|e| failed(&format!("{}: {e}", super::pulls::FILE)))?;
     dump::redo(&conn, &mut writing, &dumped).map_err(|e| failed(&e))?;
     let mut replaying = clone(&conn).map_err(|e| failed(&e))?;
     catalog_db::replay(&mut writing, &mut replaying, &pulls, &dumped).map_err(|e| failed(&e))?;
@@ -865,7 +985,7 @@ pub(super) fn opened(root: &Path) -> bool {
 }
 
 fn open(root: &Path, memory: bool) -> Result<Connection, Open> {
-    let failed = |e: &dyn std::fmt::Display| Open::Failed(format!("{}: {e}", root.display()));
+    let failed = |e: &dyn std::fmt::Display| failed(root, e);
     let config = Config::default()
         .with("autoinstall_known_extensions", "false")
         .and_then(|c| c.with("autoload_known_extensions", "false"));
@@ -881,19 +1001,29 @@ fn open(root: &Path, memory: bool) -> Result<Connection, Open> {
     } else {
         root.join(FILE).display().to_string().replace('\'', "''")
     };
-    c.execute_batch(&format!(
+    if let Err(e) = c.execute_batch(&format!(
         "ATTACH '{file}' AS {CATALOG} (ROW_GROUP_SIZE {ROW_GROUP_SIZE}); USE {CATALOG}"
-    ))
-    .map_err(|e| {
+    )) {
         let words = e.to_string();
         // DuckDB's words for a file another process holds: POSIX's lock, Windows' sharing refusal.
         if words.contains("Could not set lock on file") || words.contains("File is already open in")
         {
-            Open::Held(words)
-        } else {
-            failed(&words)
+            return Err(Open::Held(words));
         }
-    })?;
+        if !memory && is_damage(&words) {
+            drop(c);
+            if words.contains("replaying WAL") {
+                // The file is sound: its catalog names the rows the WAL loses.
+                Pulls::open(root, false).map_err(|e| failed(&e))?;
+                catalog_db::remove(root).map_err(|e| failed(&e))?;
+                set_aside(root, FILE, &[".wal"], "has a damaged WAL")?;
+            } else {
+                set_aside(root, FILE, &WHOLE, "is damaged")?;
+            }
+            return open(root, memory);
+        }
+        return Err(failed(&words));
+    }
     c.execute_batch("CREATE TABLE IF NOT EXISTS meta(schema BIGINT NOT NULL)")
         .map_err(|e| failed(&e))?;
     let held: Option<i64> = c
@@ -902,19 +1032,16 @@ fn open(root: &Path, memory: bool) -> Result<Connection, Open> {
     if let Some(held) = held.filter(|held| *held > SCHEMA) {
         return Err(Open::Failed(format!(
             "{} is store schema {held}, newer than this kernel's {SCHEMA}: run the Taji that wrote it, \
-             or delete the file and it is rebuilt from pulls.db",
+             or rename the file and what pulls.db holds is rebuilt",
             root.join(FILE).display()
         )));
     }
+    if !memory && catalog_db::damaged(root) {
+        set_aside(root, catalog_db::FILE, &WHOLE, "is damaged")?;
+    }
     if held.is_some_and(|held| held < SCHEMA) {
-        // Derived from the log: reopened as a new file, which the replay refills.
         drop(c);
-        for suffix in ["", ".wal"] {
-            match std::fs::remove_file(root.join(format!("{FILE}{suffix}"))) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(&e)),
-                _ => {}
-            }
-        }
+        set_aside(root, FILE, &WHOLE, "is of an older layout")?;
         return open(root, memory);
     }
     c.execute_batch(SCHEMA_SQL).map_err(|e| failed(&e))?;
@@ -983,6 +1110,117 @@ mod tests {
         std::fs::set_permissions(&found, std::fs::Permissions::from_mode(0o755)).unwrap();
         let _found = open_shared(&found).expect("opened");
         assert_eq!(mode(&found), 0o700);
+    }
+
+    /// A full disk, in either database's words, and a file that will not open or
+    /// read, SQLite's only words where the disk has no room to make one, each end
+    /// a start in one sentence naming the file.
+    #[test]
+    fn a_file_the_disk_will_not_take_is_named_with_what_to_do() {
+        let root = Path::new("/store");
+        for (words, file) in [
+            (
+                "IO Error: Could not write file \"/store/taji.duckdb\": No space left on device",
+                "taji.duckdb",
+            ),
+            ("/store/pulls.db: database or disk is full", "pulls.db"),
+        ] {
+            assert!(!is_damage(words), "{words}");
+            assert_eq!(
+                failed(root, &words),
+                Open::Failed(format!(
+                    "{} could not be written because the disk is full: free some space and \
+                     start Taji again",
+                    root.join(file).display()
+                ))
+            );
+        }
+        let tmp = tempfile::tempdir().expect("a temp dir");
+        let log = tmp.path().join(super::super::pulls::FILE);
+        std::fs::create_dir(&log).expect("a dir in the log's place");
+        assert_eq!(
+            open_shared(tmp.path()).err(),
+            Some(Open::Failed(format!(
+                "{} could not be read or written: check that its disk is connected and has room \
+                 and that you may write to it and its folder, then start Taji again",
+                log.display()
+            )))
+        );
+    }
+
+    /// What the databases themselves say of a file that is damaged is damage; of
+    /// one that will not be read is not: the start ends in one sentence naming
+    /// it, and no file moves.
+    #[test]
+    fn only_damage_is_damage() {
+        type Spoil = fn(&Path);
+        const WAL: &str = "taji.duckdb.wal";
+        fn cut(path: PathBuf, to: u64) {
+            let file = std::fs::File::options().write(true).open(path);
+            file.and_then(|f| f.set_len(to)).expect("cut");
+        }
+        fn over(path: PathBuf, at: usize) {
+            let mut bytes = std::fs::read(&path).expect("the file");
+            bytes[at..].fill(0xA5);
+            std::fs::write(path, bytes).expect("overwritten");
+        }
+        fn shut(path: PathBuf) {
+            std::fs::remove_file(&path).expect("removed");
+            std::fs::create_dir(path).expect("a dir in its place");
+        }
+        let ways: [(&str, bool, Spoil); 8] = [
+            ("junk", true, |root| {
+                std::fs::write(root.join(FILE), "not a database\n".repeat(1_000)).expect("junk");
+            }),
+            ("overwritten", true, |root| over(root.join(FILE), 12_288)),
+            ("cut short", true, |root| cut(root.join(FILE), 20_000)),
+            ("a WAL's head", true, |root| over(root.join(WAL), 16)),
+            ("a WAL's entry", true, |root| over(root.join(WAL), 100)),
+            ("another file's WAL", true, |root| {
+                std::fs::remove_file(root.join(FILE)).expect("removed");
+                let c = Connection::open(root.join(FILE)).expect("another file");
+                c.execute_batch("CREATE TABLE meta(schema BIGINT); CHECKPOINT")
+                    .expect("made");
+                std::fs::copy(root.join("kept.wal"), root.join(WAL)).expect("the WAL");
+            }),
+            ("not to be read", false, |root| shut(root.join(FILE))),
+            ("a WAL not to be read", false, |root| shut(root.join(WAL))),
+        ];
+        for (how, damage, spoil) in ways {
+            let tmp = tempfile::tempdir().expect("a temp dir");
+            let live = open_shared(&tmp.path().join("live")).expect("opened");
+            let fill = "INSERT INTO products SELECT 1, 0, range, 'a row ' || range \
+                        FROM range(200000)";
+            (live.conn.lock().expect("the rows"))
+                .execute_batch(&format!("{fill}; CHECKPOINT; {fill}"))
+                .expect("filled");
+            // As a crash leaves them: a close would fold the WAL.
+            let root = dunce::canonicalize(tmp.path()).expect("a root");
+            for (file, to) in [(FILE, FILE), (WAL, WAL), (WAL, "kept.wal")] {
+                std::fs::copy(root.join("live").join(file), root.join(to)).expect("copied");
+            }
+            spoil(&root);
+            let words = Connection::open_in_memory()
+                .and_then(|c| {
+                    c.execute_batch(&format!("ATTACH '{}' AS x", root.join(FILE).display()))
+                })
+                .expect_err(how)
+                .to_string();
+            assert_eq!(is_damage(&words), damage, "{how}: {words}");
+            if damage {
+                continue;
+            }
+            assert_eq!(
+                open_shared(&root).err(),
+                Some(Open::Failed(format!(
+                    "{} could not be read or written: check that its disk is connected and has \
+                     room and that you may write to it and its folder, then start Taji again",
+                    root.join(FILE).display()
+                ))),
+                "{how}"
+            );
+            assert!(!root.join(format!("{FILE}.bad")).exists(), "{how}");
+        }
     }
 
     /// A writer that died ends the wait of a read on a write it never ran.

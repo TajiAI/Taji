@@ -3,23 +3,20 @@ import { turn } from "@taji/kit/test/until";
 
 import { chainsArrow, ROW_ARROWS } from "../test/data";
 import { install, live, sent, sockets } from "./market.fake";
+import { held, hold } from "./timers.fake";
 const { heldRows, ticksOf, watchTicks } = await import("./ticks");
 
-/** The retry timers (half a second or more: a socket's reopen is jittered), held for the test to fire; shorter ones run as they are. */
-const held: { fn: () => void; ms: number }[] = [];
-const real = globalThis.setTimeout;
-
 const stops: (() => void)[] = [];
+let release: () => void;
 beforeEach(() => {
   install();
-  globalThis.setTimeout = ((fn: () => void, ms?: number, ...args: unknown[]) => (ms !== undefined && ms >= 500 ? (held.push({ fn, ms }), 0) : real(fn, ms, ...args))) as unknown as typeof setTimeout;
+  release = hold();
 });
 afterEach(async () => {
-  held.length = 0;
   for (const stop of stops.splice(0)) stop();
   await turn();
   sent.length = 0;
-  globalThis.setTimeout = real;
+  release();
 });
 
 const book = (...prices: string[]) => ROW_ARROWS["get/depth"]({ rows: prices.map((price, level) => ({ symbol: "SPY", side: "bid", level, price, size: "1" })) });
@@ -163,9 +160,7 @@ test("a lapsed book whose last reader stopped is never asked again", async () =>
   expect(held.map((one) => one.ms)).toEqual([1000]);
   stop();
   await turn();
-  sent.length = 0;
-  held[0]!.fn();
-  expect(sent).toEqual([]);
+  expect(held).toEqual([]);
 });
 
 test("a refusal or a failed feed shows no rows and no lapse, and is asked again after half a minute; a stop cancels the retry", async () => {

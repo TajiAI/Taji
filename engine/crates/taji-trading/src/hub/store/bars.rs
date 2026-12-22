@@ -184,7 +184,8 @@ enum Order {
 /// `want` rows nearest its end: base rows are asked `LIMIT k`, `k` doubled
 /// until the answer holds `want` whole bars or the span runs out. A bucket a
 /// `LIMIT` cut is partial, so one more than `want` is asked where bars
-/// aggregate. `cut` false keeps every minute held, any session. `landed`, the
+/// aggregate, the one `from` falls inside left out
+/// ([`crate::hub::whole_from`]). `cut` false keeps every minute held, any session. `landed`, the
 /// reader's own pieces still queued, lie over the rows in the order queued; one
 /// touching the span reads it whole, unbounded. The base rows read, beside.
 fn bounded(
@@ -298,13 +299,8 @@ fn bounded(
             }
         }
         if folds && let Some(class) = request.item.class() {
-            rows = crate::hub::aggregate_session(
-                &rows,
-                timeframe,
-                &request.item.key(),
-                class,
-                request.session,
-            );
+            let on = (request.item.key(), class, request.session);
+            rows = crate::hub::whole_from(&rows, from, timeframe, (&on.0, on.1, on.2));
         }
         rows.retain(|bar| {
             held.iter()

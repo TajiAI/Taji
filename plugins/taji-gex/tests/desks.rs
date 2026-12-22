@@ -577,6 +577,51 @@ fn a_flip_is_told_once() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// A day whose newest read was one expiry's: the row prices every expiry held that day, so its
+/// sign is the whole chain's and no flip is told. At 500 on 16 June's close, 20% and 4%,
+/// phi(d1) / (S sigma sqrt(T)) x OI x 100 x S^2 x 0.01 of 5000 calls 31 days out, less 1000 puts
+/// 10 days out, is 11,028,007.97; the puts alone are -6,018,123.21.
+#[test]
+fn a_read_of_one_expiry_flips_no_sign() {
+    let home = home("one-expiry", &["D1"]);
+    std::fs::write(
+        home.join("desks/D1/watch.json"),
+        r#"{"symbols":["equity:SPY"]}"#,
+    )
+    .unwrap();
+    let mut k = Kernel::started(&home, &["D1"]);
+    let mut store = Store::new(&[("equity:SPY", &[MON, TUE])], |_, day| {
+        let calls = |at: i64| {
+            let mut row = chain_row(at, true);
+            row["open_interest"] = json!("5000");
+            row
+        };
+        let puts = |at: i64| {
+            let mut row = chain_row(at, false);
+            row["expiry"] = json!("2026-06-26");
+            row
+        };
+        if day == MON {
+            vec![calls(close(MON))]
+        } else {
+            let eleven = close(TUE) - 5 * 3600;
+            vec![calls(eleven), puts(eleven), puts(close(TUE))]
+        }
+    });
+    let id = k.call(
+        "node",
+        json!({ "path": LEVELS, "bindings": { "desk": "D1" }, "query": {} }),
+    );
+    let seen = k.until_answered(id, |ask| store.answer(ask));
+    let levels = &seen.last().unwrap()["ok"]["symbols"][0]["levels"];
+    assert_eq!(levels["ts_utc"], close(TUE), "{levels}");
+    let net = levels["net"].as_f64().unwrap();
+    assert!((net / 11_028_007.968_100_548 - 1.0).abs() < 1e-9, "{net}");
+    assert!(seen.iter().all(|l| l.get("event").is_none()), "{seen:?}");
+    k.finish();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// `backfill` is an `answers = "changes"` verb, so the kernel answers it 202
 /// and holds it open while the process works: it quotes each weekday from
 /// `from` up to the newest day held that the store does not hold, then buys

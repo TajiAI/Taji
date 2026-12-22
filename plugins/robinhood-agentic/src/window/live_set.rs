@@ -35,7 +35,7 @@ pub(crate) enum Item {
     Crypto { pair_id: String },
 }
 
-/// One list write; an `Add` or `Remove` carries one [`Item`] kind (E17).
+/// One list write; an `Add` or `Remove` carries one [`Item`] kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Write {
     Create { slot: usize },

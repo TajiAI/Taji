@@ -650,6 +650,7 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
         "Preview an order",
     ),
     ("POST /verb/trading/orders/{class}/route", "Route an order"),
+    ("POST /verb/trading/resume", "Resume halted trading"),
     (
         "POST /verb/trading/{acct}/account/market",
         "Place a market order",

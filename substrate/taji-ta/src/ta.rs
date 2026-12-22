@@ -982,7 +982,8 @@ pub struct Session {
     open: bool,
     /// Sessions begun so far, 1 in the first.
     pub count: usize,
-    /// Every phase in the session so far is finite.
+    /// Every phase in the session so far is known: neither NaN nor a written
+    /// indicator's -1.
     pub clean: bool,
 }
 
@@ -998,7 +999,7 @@ impl Session {
             (self.date, self.open, self.clean) = (date, true, true);
             self.count += 1;
         }
-        self.clean &= phase.is_finite();
+        self.clean &= phase >= 0.0;
         Some(opens)
     }
 }

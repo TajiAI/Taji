@@ -254,6 +254,17 @@ impl RhAgenticBars {
         span: (i64, i64),
         adjustment: Adjustment,
     ) -> Result<Vec<(usize, Raw)>, BrokerageError> {
+        let stocks: Vec<(usize, String)> = items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| match item {
+                Subject::Instrument(Instrument::Equity { symbol }) => Some((i, symbol.clone())),
+                _ => None,
+            })
+            .collect();
+        if stocks.is_empty() {
+            return Ok(Vec::new());
+        }
         if adjustment != Adjustment::SplitSpinoff {
             return Err(BrokerageError::Provider(format!(
                 "robinhood-agentic serves split+spinoff bars only, not {adjustment:?}"
@@ -270,17 +281,6 @@ impl RhAgenticBars {
                 "robinhood-agentic spells no interval for {timeframe:?}"
             ))
         })?;
-        let stocks: Vec<(usize, String)> = items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, item)| match item {
-                Subject::Instrument(Instrument::Equity { symbol }) => Some((i, symbol.clone())),
-                _ => None,
-            })
-            .collect();
-        if stocks.is_empty() {
-            return Ok(Vec::new());
-        }
         let asked: Vec<String> = stocks.iter().map(|(_, s)| s.clone()).collect();
         let named = asked.join(",");
         let window = MAX_BARS_PER_SYMBOL * timeframe.seconds();

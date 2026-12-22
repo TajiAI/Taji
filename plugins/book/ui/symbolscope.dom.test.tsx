@@ -26,7 +26,7 @@ afterEach(async () => {
   document.body.innerHTML = "";
 });
 
-async function scope(rows: unknown[], asked: unknown[][]): Promise<HTMLElement> {
+async function scope(rows: unknown[], asked: unknown[][], book?: unknown): Promise<HTMLElement> {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, staleTime: Infinity } } });
   client.setQueryData(["read", bookPath("paper", "orders", { item: "equity:NIO" })], { rows, rows_total: rows.length });
   const host = document.body.appendChild(document.createElement("div"));
@@ -34,7 +34,7 @@ async function scope(rows: unknown[], asked: unknown[][]): Promise<HTMLElement> 
   await act(async () =>
     root.render(
       <QueryClientProvider client={client}>
-        <SymbolScope stage="paper" item="equity:NIO" symbol="NIO" link={LINK as never} book={undefined} refused={null} zone="America/New_York" onAsk={(...args) => void asked.push(args)} />
+        <SymbolScope stage="paper" item="equity:NIO" symbol="NIO" link={LINK as never} book={book as never} refused={null} zone="America/New_York" onAsk={(...args) => void asked.push(args)} />
       </QueryClientProvider>,
     ),
   );
@@ -62,4 +62,14 @@ test("a row that is not working draws no Cancel button", async () => {
   const host = await scope([done], []);
   expect(working(host).querySelectorAll("tbody tr")).toHaveLength(1);
   expect(working(host).querySelector("button")).toBeNull();
+});
+
+test("Flatten's confirm lists the orders it cancels, one Taji holds for a rule among them", async () => {
+  const waits = { account: ACCOUNT, intent_id: "i-held", symbol: "NIO", state: "held", held_by: "taji", kind: { Order: { ...NIO, entry: { Limit: "4" } } } };
+  const leg = { account: ACCOUNT, net: "10", basis: "5" };
+  const book = { stage: "paper", accounts: [], positions: [{ symbol: "NIO", item: "equity:NIO", net: "10", legs: [leg] }], placed: [], totals: {} };
+  const host = await scope([queued, waits, done], [], book);
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-eid="trading.flatten"]')!.click());
+  const said = document.querySelector('[data-eid="trading.flatten.confirm"]')!.textContent;
+  expect(said).toContain("Cancels 2 orders:Sell Market 1Sell Limit 1 @ 4.00, held by Taji");
 });

@@ -41,6 +41,10 @@ pub(crate) fn lay(id: &str, dir: &Path) -> PathBuf {
 /// workspace) and laid in `dir/<id>` with its program.
 pub(crate) fn lay_built(id: &str, dir: &Path) {
     let code = Path::new(env!("TAJI_CHECKOUT")).join("plugins").join(id);
+    // Held to the copy: a build replaces its program even where nothing changed.
+    let turn = std::env::temp_dir().join(format!("taji-lay-{id}.lock"));
+    let turn = std::fs::File::create(turn).unwrap();
+    turn.lock().unwrap();
     let built = Command::new(env!("CARGO"))
         .args([
             "build",

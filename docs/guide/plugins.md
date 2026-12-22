@@ -23,7 +23,7 @@ In a kernel built from a source checkout (`make dev`), a copy of the same id in 
   - **The search** looks through every category by name, line and category. Its last row, **Ask your agent to make it**, puts the words you typed into your desk's composer, before any draft of yours, and sends nothing; when nothing matches, Return does it.
   - **A tool's page**, opened from its tile or its row, shows its picture, its state and its acts. **On your chart** lists its chart layers: **Add** puts one on the focused chart, a layer that lacks a source says so with a **Link** to one that serves it, and one already there reads `On your chart`. Each pane has **Open**. Below are what it is, what it may do (its helpers, hosts, trades grant and data budget) and its id, version and publisher.
 
-  With no registry set up, **Tools** says so. **Robinhood** is under Ships with Taji too, since it runs a helper program outside Taji's sandbox, which its page names (`Helper outside Taji's sandbox, with your access: window`). A bundled plugin that runs from boot (none of the four does) reads `Off` and `Waits for your consent` until you turn it on.
+  **Robinhood** is under Ships with Taji too, since it runs a helper program outside Taji's sandbox, which its page names (`Its window helper runs outside Taji's sandbox, with your access`). A bundled plugin that runs from boot (none of the four does) reads `Off` and `Waits for your consent` until you turn it on.
 
 ![A 1-minute chart of the replayed S&P 500 with GEX's three layers bound: the legend lists GEX levels, GEX profile and GEX curve, the levels drawn as lines tagged on the price axis and the profile and curve docked at the right](../cookbook/examples/gex-profile/shot.png)
 
@@ -237,10 +237,11 @@ Every surface reads the same rows over the wire. On a keyless Taji with GEX in i
 On the Plugins sheet's **Yours**, an installed plugin has **Turn off** or **Turn on** on its row, and **Remove** beside it on its page; each opens a list of your plugins, where **Turn off**, **Turn on** and **Uninstall…** post `plugins/disable`, `plugins/enable` and `plugins/uninstall`. A plugin your agent wrote has **Turn off** or **Turn on** alone: it cannot be removed. Without the window, post the same verb with the `local` token ([Wire](../reference/wire.md#token-scopes)):
 
 ```sh
-curl -s -H "x-taji-token: $(cat "$TAJI_STATE_DIR/wire-token")" -d '{"id":"<plugin id>"}' "http://127.0.0.1:$(cat "$TAJI_STATE_DIR/wire-port")/verb/plugins/disable"
+STATE="$HOME/Library/Application Support/Taji"
+curl -s -H "x-taji-token: $(cat "$STATE/wire-token")" -d '{"id":"<plugin id>"}' "http://127.0.0.1:$(cat "$STATE/wire-port")/verb/plugins/disable"
 ```
 
-`$STATE` is the state directory ([Find your data](app.md#find-your-data)).
+`STATE` is the state directory, here macOS's ([Find your data](app.md#find-your-data) has each system's).
 
 - **Off** stops the plugin's process and takes its verbs, nodes, link forms and skill out. Its row stays, `enabled` false with `reason` `disabled`. The choice is written to `plugins.json` in the state dir and a launch seats only enabled records, so it holds across restarts until you turn it on.
 - **On** seats it again, if what its package says is still what you agreed to; otherwise it answers `409 consent` and you install it again.

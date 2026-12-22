@@ -139,8 +139,8 @@ pub struct ReportEntry {
     /// The report's id, its directory's name.
     pub id: String,
     pub kind: ReportKind,
-    /// When it was written, RFC 3339 UTC.
-    pub at_utc: String,
+    /// When it was written, Unix seconds.
+    pub at_utc: i64,
     /// What its directory holds.
     pub bytes: u64,
     /// When the site took it, `null` until `report/send` lands it.
@@ -258,7 +258,11 @@ fn fill(
     fs::write(dir.join("report.json"), pretty(report))?;
     for log in LOGS {
         if let Some(text) = tail(&state.join(log), TAIL_LINES) {
-            fs::write(dir.join(log), text)?;
+            // A log an earlier release wrote may hold a full number.
+            fs::write(
+                dir.join(log),
+                taji_brokerage::number::masked(&text).as_ref(),
+            )?;
             files.push(log.to_string());
         }
     }
@@ -364,7 +368,9 @@ fn send(state: &Path, body: &[u8], var: impl Fn(&str) -> Option<String>) -> Repl
     };
     let read = |file: &str| fs::read_to_string(state.join(file)).unwrap_or_default();
     let (local, agent) = (read("wire-token"), read("agent-token"));
-    let held = [("wire_token", local.trim()), ("agent_token", agent.trim())];
+    let numbers = taji_brokerage::number::known();
+    let mut held = vec![("wire_token", local.trim()), ("agent_token", agent.trim())];
+    held.extend(numbers.iter().map(|n| ("account_number", n.as_str())));
     match scan(&dir, &files, &held) {
         Ok(None) => {}
         Ok(Some(found)) => return found.answer(),
@@ -521,8 +527,9 @@ impl Found {
 
 /// The send's refusal rule, over every file in order: `vault` or
 /// `account_record` for a file that is one by name; each of `held`'s rules
-/// (`wire_token` and `agent_token` this run's `local` and `agent` tokens) for
-/// its value anywhere in a file; in a `.json` or `.jsonl` file,
+/// (`wire_token` and `agent_token` this run's `local` and `agent` tokens,
+/// `account_number` each account number this run's venues listed) for its
+/// value anywhere in a file; in a `.json` or `.jsonl` file,
 /// `secret_field` for a text field named like a secret holding a value of
 /// [`SECRET_FLOOR`] characters or more, and `account_number` for an account
 /// field holding five digits in a row, which only a venue's own number does
@@ -673,11 +680,12 @@ fn list(reports: &Path) -> Reports {
                 .filter_map(|entry| {
                     let id = entry.file_name().into_string().ok()?;
                     let report = read(reports, &id)?;
+                    let at = chrono::DateTime::parse_from_rfc3339(&report.at_utc).ok()?;
                     let held = sent(&entry.path());
                     Some(ReportEntry {
                         id,
                         kind: report.kind,
-                        at_utc: report.at_utc,
+                        at_utc: at.timestamp(),
                         bytes: size(&entry.path()),
                         sent_at: held.sent_at,
                         receipt: held.receipt,
@@ -686,7 +694,8 @@ fn list(reports: &Path) -> Reports {
                 .collect()
         })
         .unwrap_or_default();
-    rows.sort_by(|a, b| (&b.at_utc, &b.id).cmp(&(&a.at_utc, &a.id)));
+    // An id opens with its millisecond, which `at_utc` drops.
+    rows.sort_by(|a, b| b.id.cmp(&a.id));
     Reports(rows)
 }
 
@@ -1068,6 +1077,7 @@ mod tests {
         let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
         assert_eq!(ids, [second["id"].as_str().unwrap(), id], "newest first");
         assert_eq!(rows[0]["bytes"], second["bytes"]);
+        assert_eq!(rows[1]["at_utc"], 1, "written at 1.001 s");
     }
 
     #[test]
@@ -1203,6 +1213,22 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn a_report_of_an_older_log_names_an_account_by_its_last_four() {
+        let state = booted();
+        taji_brokerage::number::know("OLDLOG1234567");
+        fs::write(
+            state.path().join("taji.log.1"),
+            "/accounts/OLDLOG1234567/orders\n",
+        )
+        .unwrap();
+        let dir = state.path().join("reports").join(written(state.path()));
+        assert_eq!(
+            fs::read_to_string(dir.join("taji.log.1")).unwrap(),
+            "/accounts/****4567/orders\n"
+        );
     }
 
     #[test]
@@ -1784,6 +1810,10 @@ mod tests {
         .unwrap();
         refused("tree/extra.json", "account_number", Some("AccountID"));
         fs::remove_file(dir.join("tree/extra.json")).unwrap();
+        taji_brokerage::number::know("REPORT1234567");
+        fs::write(dir.join("older.log"), "/accounts/REPORT1234567/orders\n").unwrap();
+        refused("older.log", "account_number", None);
+        fs::remove_file(dir.join("older.log")).unwrap();
 
         fs::create_dir_all(dir.join("secrets")).unwrap();
         fs::write(dir.join("secrets/vault.taji"), "sealed").unwrap();

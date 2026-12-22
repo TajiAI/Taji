@@ -16,6 +16,37 @@ test("an order of ours reads its status, prices and exits off its intent", () =>
   expect([done("Filled"), done("Canceled"), done("Expired"), done("Rejected"), done("Unknown")]).toEqual(["Filled", "Cancelled", "Expired", "Rejected", "Unknown"]);
 });
 
+test("an exit pair is an OCO at the prices the venue holds now", () => {
+  const row = {
+    intent_id: "a",
+    item: "equity:SPY",
+    intent: { kind: { Order: { instrument: { Equity: { symbol: "SPY" } }, side: "Sell", qty: "10", exits: [{ qty: "10", take: "143.90", stop: { price: "142.90" } }], tif: "Day" } } },
+    state: "Acked",
+    line_state: "WORKING",
+  };
+  expect(order(row)).toMatchObject({ symbol: "SPY", side: "Sell", type: "OCO", limit: "143.90", stop: "142.90" });
+  const held = [
+    { leg: "take", price: "144.10" },
+    { leg: "stop", price: "143.00" },
+  ];
+  expect(order({ ...row, held })).toMatchObject({ limit: "144.10", stop: "143.00", take: "144.10", loss: "143.00" });
+});
+
+test("a spread is named by its legs, bought for a debit and sold for a credit", () => {
+  const spread = (net: unknown) =>
+    order({
+      intent_id: "a",
+      item: "spread:buy:1:SPY261023P00490000,sell:1:SPY261023P00495000",
+      intent: { kind: { Spread: { legs: [], qty: "2", net, tif: "Day" } } },
+      state: "Acked",
+      line_state: "WORKING",
+    });
+  expect(spread({ Credit: "1.85" })).toMatchObject({ symbol: "SPY 490/495 P", side: "Sell", type: "Spread", qty: "2", limit: "1.85", cancelable: true });
+  expect(spread({ Debit: "2.15" })).toMatchObject({ side: "Buy", limit: "2.15" });
+  expect(spread("Even")).toMatchObject({ side: "Buy", limit: "0" });
+  expect(move(spread({ Debit: "2.15" }), "2.00")).toBeNull();
+});
+
 test("an order's resting quantity is what is unfilled; a venue's order rests whole", () => {
   const row = {
     intent_id: "a",
@@ -98,4 +129,18 @@ test("an order the venue ended says its word, expired apart from cancelled, part
   expect(order({ ...row, state: "TerminalPartial", ended: "Canceled", filled_qty: "40" })).toMatchObject({ status: "cancelled", word: "Cancelled", filled: "40" });
   expect(order({ ...row, state: "Expired", ended: null, filled_qty: "0" })).toMatchObject({ status: "cancelled", word: "Expired", filled: "0" });
   expect(order({ venue_held: true, order_id: "v1", symbol: "MSFT", side: "sell", exec: "LMT", price: "400", limit: "400", stop: null, qty: "5", cancelable: false, state: "expired" }).word).toBe("Expired");
+});
+
+test("a trailing stop's type says its trail, an amount, a percent or ticks", () => {
+  const type = (entry: unknown) => order({ intent_id: "a", line_state: "WORKING", intent: { kind: { Order: { instrument: { Equity: { symbol: "AAPL" } }, side: "Sell", qty: "10", entry } } } }).type;
+  expect([type({ TrailingStop: { Amount: "1.5" } }), type({ TrailingStop: { Percent: "2.0" } }), type({ TrailingStop: { Ticks: "8" } })]).toEqual(["Trailing stop (1.50)", "Trailing stop (2%)", "Trailing stop (8 ticks)"]);
+  expect(type({ TrailingStopLimit: { trail: { Percent: "2" }, limit_offset: "0.10" } })).toBe("Trailing stop limit (2%)");
+});
+
+test("an order Taji holds for a rule reads its own kind, held until it is sent", () => {
+  const kind = { Order: { instrument: { Equity: { symbol: "SPY" } }, side: "Sell", qty: "3", entry: { Limit: "400" }, tif: "Day" } };
+  const row = { intent_id: "h", account: "taji_sim", symbol: "SPY", kind, state: "held", held_by: "taji" };
+  expect(order(row)).toMatchObject({ key: "h", symbol: "SPY", side: "Sell", type: "Limit", qty: "3", limit: "400", status: "working", word: "Held", cancelable: false });
+  expect(order({ ...row, state: "sending" })).toMatchObject({ status: "working", word: "Sending" });
+  expect(order({ ...row, state: "expired" })).toMatchObject({ status: "cancelled", word: "Expired" });
 });

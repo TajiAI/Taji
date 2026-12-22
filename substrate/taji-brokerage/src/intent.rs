@@ -148,8 +148,10 @@ pub enum OrderKind {
         /// Dollars instead of shares, an equity or a pair with no exits.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notional: Option<Decimal>,
-        /// `None` = the venue infers it; `Open` on a `Sell` is a short, `Close`
-        /// on a `Buy` a cover.
+        /// Left out on an option, `Close` where the account holds the contract
+        /// on the other side, else `Open`, refused while what it holds is
+        /// unknown; on any other instrument, the venue's plain buy or sell.
+        /// `Open` on a `Sell` is a short, `Close` on a `Buy` a cover.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effect: Option<PositionIntentEffect>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3535,6 +3537,43 @@ impl OrderKind {
     #[must_use]
     pub fn class(&self) -> InstrumentClass {
         self.instrument().class()
+    }
+
+    /// Names `Close` on each option this kind trades with no effect of its
+    /// own, an entry's or a spread leg's, against the signed net `held` answers
+    /// for it: every adapter reads one left out as `Open`, a second position
+    /// beside the held one.
+    ///
+    /// # Errors
+    /// `held`'s, the options after it left as they are.
+    pub fn name_closes<E>(
+        &mut self,
+        mut held: impl FnMut(&Instrument) -> Result<Decimal, E>,
+    ) -> Result<(), E> {
+        let mut name = |on: &Instrument, side: Side, effect: &mut Option<PositionIntentEffect>| {
+            if effect.is_none() && on.class() == InstrumentClass::Option {
+                let net = held(on)?;
+                let closes = match side {
+                    Side::Buy => net < Decimal::ZERO,
+                    Side::Sell => net > Decimal::ZERO,
+                };
+                *effect = closes.then_some(PositionIntentEffect::Close);
+            }
+            Ok(())
+        };
+        match self {
+            OrderKind::Order {
+                instrument,
+                side,
+                entry: Some(_),
+                effect,
+                ..
+            } => name(instrument, *side, effect),
+            OrderKind::Order { .. } => Ok(()),
+            OrderKind::Spread { legs, .. } => legs
+                .iter_mut()
+                .try_for_each(|leg| name(&leg.instrument, leg.side, &mut leg.effect)),
+        }
     }
 
     /// An option order's effect: its own, else `Open` with an entry and

@@ -546,9 +546,7 @@ fn refused(
         return None;
     }
     let word = last["err"].as_str().filter(|w| *w != "cancelled")?;
-    let at = (last["at_utc"].as_str())
-        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-        .map(|at| at.timestamp());
+    let at = last["at_utc"].as_i64();
     if mark.zip(at).is_some_and(|(mark, at)| mark > at) {
         return None;
     }
@@ -1532,7 +1530,7 @@ invalid_key = "Refused."
     fn with_last(record: &str, err: Option<&str>, reason: Option<&str>) -> Value {
         let mut link = unlocked();
         link["last"] = json!({
-            "verb": "data/link", "record": record, "at_utc": "2026-11-18T12:00:00Z",
+            "verb": "data/link", "record": record, "at_utc": failed_at(),
             "ok": err.is_none(), "err": err, "reason": reason, "accounts": [],
         });
         link
@@ -1733,9 +1731,7 @@ rejected = "Refused."
 
     /// The second `with_last` fails at.
     fn failed_at() -> i64 {
-        chrono::DateTime::parse_from_rfc3339("2026-11-18T12:00:00Z")
-            .unwrap()
-            .timestamp()
+        1_795_003_200
     }
 
     #[test]

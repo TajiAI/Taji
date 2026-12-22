@@ -1,10 +1,14 @@
 // The DOM's arithmetic: the kernel's folded `depth` rows as a size per price, the rows shown around a centre, and the
 // price a row's bar places at.
+import { size } from "@taji/kit/book/rows";
 import { orderTick, type Spec } from "@taji/kit/chart/instrument";
 import type { ArrowRow } from "@taji/kit/state/rows";
 import { decimalsOf } from "@taji/kit/trade/ticks";
 
 export type Book = { bids: Map<number, number>; asks: Map<number, number> };
+
+/** A row's size as its narrow column holds it: `2.2K`; under one, to four decimals. */
+export const sizeText = (n: number): string => (n >= 1 || n === 0 ? size(n) : n < 0.0001 ? "<0.0001" : String(Number(n.toFixed(4))));
 
 /** A price on the tick grid, rid of float residue so it keys a Map. */
 export const snap = (px: number, tick: number) => Number((Math.round(px / tick) * tick).toFixed(10));

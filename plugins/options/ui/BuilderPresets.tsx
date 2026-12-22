@@ -172,7 +172,11 @@ export default function BuilderPresets({
                       data-tip={why ?? undefined}
                       onClick={() => void stage(preset)}
                     >
-                      <span className="ob-thumb-box">{preset.payoff && <Thumb id={preset.id} vertices={preset.payoff.vertices} spot={Number(answer.spot)} />}</span>
+                      {preset.payoff && (
+                        <span className="ob-thumb-box">
+                          <Thumb id={preset.id} vertices={preset.payoff.vertices} spot={Number(answer.spot)} />
+                        </span>
+                      )}
                       <b className="ob-card-name">{preset.name}</b>
                       {DESCRIPTIONS[preset.id] && <span className="ob-card-line">{DESCRIPTIONS[preset.id]}</span>}
                       <span className={`ob-tag ${tone(preset.outlook)}`}>{OUTLOOKS.find((o) => o.id === preset.outlook)?.name ?? preset.outlook}</span>

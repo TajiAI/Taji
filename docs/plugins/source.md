@@ -40,6 +40,8 @@ A source may serve a core product instead (`index_daily`, `bars`, `quotes`, `dep
 
 A source reading `bars` declares a `bars` table: `bars = { timeframes = ["1m", "D"] }`. Where its history bars publish later than its trades, add `clip_s`, that lateness in seconds (`clip_s = 660`): the hub stops each history read that far short of now, as it does for a compiled-in provider.
 
+Taji keeps the bars it has read, so after changing the handler raise `version`, and after changing the data read once with `&refresh=1`.
+
 A read of a core product also lists `fills`, the product's optional columns its rows hold a value of: `{ class = "future", product = "trades", span = "live", delay_s = 0, fills = ["size", "aggressor"] }` says each print carries its size and the side that initiated it. Readiness reads it: a feature whose [need](manifest.md#needs) names `fields`, as order flow's prints need `trades` with `size`, is served by your source only where it lists each one, so a source that lists none serves no such need. `taji plugin dev` holds every source it runs to its list: once its fixtures have played one loop, a listed column that no served row of the product holds fails the run, its `error` naming the source, product and column.
 
 ## 2. Answer the read

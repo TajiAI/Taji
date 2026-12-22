@@ -294,8 +294,8 @@ pub(crate) fn set_hold(over: Option<Duration>) {
     TEST_HOLD.with(|h| h.set(over));
 }
 
-/// The kernel loop's step now (each event, each step of `turn()`) and since
-/// when, shared with one watchdog thread ([`LoopWatch::watch`]) that logs
+/// The kernel loop's step now (its start, each event, each step of `turn()`) and
+/// since when, shared with one watchdog thread ([`LoopWatch::watch`]) that logs
 /// `loop: stuck <N> s in <kind> <path>` once per step held past [`STUCK`]:
 /// a loop that never returns writes no "held the loop" line of its own.
 #[derive(Clone, Default)]

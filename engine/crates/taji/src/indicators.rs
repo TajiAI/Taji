@@ -103,7 +103,7 @@ use taji_indicators_host::{
     Calendars, Found, IndicatorBinding, IndicatorHost, Session, SessionSpec, Sessions, nests,
     settings,
 };
-use taji_script::{FaultKind, InstanceId, Lane, NO_DRAWINGS};
+use taji_script::{FaultKind, InstanceId, Lane, NO_DRAWINGS, faulted_at};
 use taji_types::{BarSnapshot, INTERVAL_WORDS, OHLCV, Timeframe, px};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -801,8 +801,8 @@ impl std::fmt::Display for Fault {
             (Some("compile"), _) => write!(f, "compile: {}", self.message)?,
             (Some("threw"), Some(t)) => write!(f, "threw at {t}: {}", self.message)?,
             (Some("threw"), None) => write!(f, "threw in setup: {}", self.message)?,
-            (Some(_), Some(t)) => write!(f, "{} at {t}", self.message)?,
-            (Some(_), None) => write!(f, "{} in setup", self.message)?,
+            (Some(_), Some(t)) => f.write_str(&faulted_at(&self.message, &format!("at {t}")))?,
+            (Some(_), None) => f.write_str(&faulted_at(&self.message, "in setup"))?,
         }
         if let (Some(line), Some(column)) = (self.line, self.column) {
             write!(f, " (line {line}:{column})")?;
@@ -6849,6 +6849,35 @@ pub(crate) mod tests {
 
     use super::*;
 
+    /// A budget fault reads as the lane's own: its time ends the first sentence
+    /// and the advice is the next; one of a single sentence ends on its time.
+    #[test]
+    fn a_budget_fault_says_when_before_its_advice() {
+        for (message, at, said) in [
+            (
+                "ran past (5 bars). Do less",
+                Some(60),
+                "ran past (5 bars) at 1970-01-01T00:01:00Z. Do less",
+            ),
+            (
+                "memory past 4 MiB",
+                Some(60),
+                "memory past 4 MiB at 1970-01-01T00:01:00Z",
+            ),
+            ("ran past (1 bar)", None, "ran past (1 bar) in setup"),
+        ] {
+            let fault = taji_script::Fault {
+                kind: FaultKind::Budget,
+                message: message.into(),
+                at,
+                line: None,
+                column: None,
+            };
+            assert_eq!(fault.to_string(), said);
+            assert_eq!(Fault::from(fault).to_string(), said);
+        }
+    }
+
     /// A calc series' drawings on 5, 2 and 1 chart bars 300 s apart: an x on a chart bar loses its `off`, one before the
     /// first or past the last counts the chart's bars on the head or end spacing, polyline points by index; `first` and
     /// `last` are the chart's, and one bar has no spacing to count on. Drawings with no `off` pass through untouched.
@@ -9319,7 +9348,7 @@ taji::export!(Blank);
         store.pass(&[], &[], Instant::now());
         assert_eq!(
             store.watched(nil, 0, "rsi"),
-            Some(Err("no indicator rsi_plug@0.1.0".into()))
+            Some(Err("rsi_plug has no version 0.1.0: it has 0.2.0".into()))
         );
     }
 
@@ -11136,8 +11165,13 @@ taji::export!(Boom);
             |store: &mut Store, engine: &ChartEngine, watch: &mut taji_pane_layout::Watch, now| {
                 spy_pass(store, engine);
                 let plots = crate::watches::slots(store, watch);
-                let (why, closes) =
-                    crate::watches::replot(watch, plots, Some(1.0), &IndicatorHost::of(defs::DEFS));
+                let (why, closes) = crate::watches::replot(
+                    watch,
+                    plots,
+                    Some(1.0),
+                    &IndicatorHost::of(defs::DEFS),
+                    DeskId::new(),
+                );
                 (why, crate::watches::trip(watch, 1.0, &closes, now, &zone))
             };
         let no_value = Some(crate::watches::Unready::Waiting(
@@ -14522,6 +14556,76 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
         assert_eq!(p[monday], week(17, 21), "{p:?}");
     }
 
+    /// On a daily and a weekly chart Pivot Points at their defaults draw the
+    /// calendar month's before, off the symbol's daily bars, though a week
+    /// straddles two months; the first month, begun part way in, serves none.
+    #[test]
+    fn default_pivots_on_daily_and_weekly_charts_are_the_month_before() {
+        let utc = |date: jiff::civil::Date| {
+            let at = date.to_zoned_datetime(jiff::tz::TimeZone::UTC).unwrap();
+            at.timestamp().as_second()
+        };
+        // Weekdays from Monday 2025-08-18 through Friday 2025-11-14.
+        let dates: Vec<jiff::civil::Date> = jiff::civil::date(2025, 8, 18)
+            .series(jiff::Span::new().days(1))
+            .take(89)
+            .filter(|d| d.weekday().to_monday_zero_offset() < 5)
+            .collect();
+        let daily: Vec<OHLCV> = (dates.iter().zip(ohlcv(dates.len())))
+            .map(|(&date, o)| OHLCV {
+                time: utc(date),
+                ..o
+            })
+            .collect();
+        let weekly: Vec<OHLCV> = daily
+            .chunks(5)
+            .map(|week| OHLCV {
+                high: week.iter().map(|o| o.high).max().unwrap(),
+                low: week.iter().map(|o| o.low).min().unwrap(),
+                close: week[4].close,
+                ..week[0]
+            })
+            .collect();
+        let pivot = |month: i8| {
+            let days = || (dates.iter().zip(&daily)).filter(|(d, _)| d.month() == month);
+            let h = days()
+                .map(|(_, o)| px::to_f64(o.high))
+                .fold(f64::MIN, f64::max);
+            let l = days()
+                .map(|(_, o)| px::to_f64(o.low))
+                .fold(f64::MAX, f64::min);
+            (h + l + px::to_f64(days().next_back().unwrap().1.close)) / 3.0
+        };
+        let days = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::Daily);
+        for (tf, bars) in [(Timeframe::Daily, &daily), (Timeframe::Weekly, &weekly)] {
+            let series = SubscriptionKey::new(crate::it("equity:SPY"), tf);
+            let (engine, ids) = engine(bars, &[("pivot_point_levels", "{}")]);
+            let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+            store.set_subscriber(crate::data::Subscriber::none());
+            pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+            if let Some(id) = store.held_request(&days) {
+                assert!(store.hear(&loaded_on(&days, id, &daily)));
+                pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+            }
+            let read = store.read(ids[0]).unwrap();
+            assert_eq!(read.fault, None, "{tf}");
+            for (o, p) in bars.iter().zip(read.columns[0]) {
+                let date = dates[daily.iter().position(|d| d.time == o.time).unwrap()];
+                let want = match date.month() {
+                    8 | 9 => f64::NAN,
+                    month => pivot(month - 1),
+                };
+                assert!(
+                    p.to_bits() == want.to_bits(),
+                    "{tf} {date}: {p}, not {want}"
+                );
+            }
+            let drawn = read.drawings.as_deref().expect("drawings");
+            let october = format!("P ({:.2})", pivot(10));
+            assert!(drawn.contains(&october), "{tf}: {drawn}");
+        }
+    }
+
     /// Prior Day Levels over `bars` on `series`, its daily holder fed
     /// `daily` (`(day, high, low, close)` at 2025-11-`day`'s UTC midnight):
     /// its pdh, pdl and pdc columns.
@@ -14842,8 +14946,13 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
         let poll = |store: &mut Store, watch: &mut taji_pane_layout::Watch, spot: f64, now| {
             store.pass(&[], &[], Instant::now());
             let plots = crate::watches::slots(store, watch);
-            let (why, closes) =
-                crate::watches::replot(watch, plots, Some(spot), &IndicatorHost::of(defs::DEFS));
+            let (why, closes) = crate::watches::replot(
+                watch,
+                plots,
+                Some(spot),
+                &IndicatorHost::of(defs::DEFS),
+                DeskId::new(),
+            );
             assert_eq!(why, None);
             crate::watches::trip(watch, spot, &closes, now, &zone)
         };
@@ -14991,7 +15100,8 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
                 pass(store, &[(1, engine)], Instant::now());
                 let spot = px::to_f64(all[k].close);
                 let plots = crate::watches::slots(store, &mut watch);
-                let (_, closes) = crate::watches::replot(&mut watch, plots, Some(spot), &host);
+                let (_, closes) =
+                    crate::watches::replot(&mut watch, plots, Some(spot), &host, desk);
                 crate::watches::trip(&mut watch, spot, &closes, k as i64 * 60, &zone).is_some()
             };
             assert!(!poll(&mut store, &engine, 49), "the first poll seeds");
@@ -15030,8 +15140,8 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
                 .iter()
                 .map(|(one, col)| (one, col.as_slice()))
                 .collect();
-            let replayed =
-                crate::watches::replay(&watch.trigger, &operands, &bars, &host).expect("replays");
+            let replayed = crate::watches::replay(&watch.trigger, &operands, &bars, &host, desk)
+                .expect("replays");
             let replayed: Vec<_> = replayed.into_iter().filter(|&k| k >= 50).collect();
             assert_eq!(replayed, live);
         }
@@ -15046,7 +15156,8 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
         let (watch, _) = bound_watch(
             json!({"symbol": "equity:AAPL", "when": "crosses", "price": 0, "of": chikou}),
         );
-        let why = crate::watches::replay(&watch.trigger, &[], &[], &host).unwrap_err();
+        let why =
+            crate::watches::replay(&watch.trigger, &[], &[], &host, DeskId::new()).unwrap_err();
         assert!(why.starts_with("C4: "), "{why}");
         let mut trigger = watch.trigger;
         if let taji_pane_layout::Trigger::Level { condition, .. } = &mut trigger {
@@ -15056,7 +15167,7 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
                 shape: taji_pane_layout::desk::Shape::TrendLine,
             };
         }
-        let why = crate::watches::replay(&trigger, &[], &[], &host).unwrap_err();
+        let why = crate::watches::replay(&trigger, &[], &[], &host, DeskId::new()).unwrap_err();
         assert!(why.ends_with("not yet"), "{why}");
     }
 
@@ -15108,8 +15219,13 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
                     now| {
             pass(store, &[(1, engine)], Instant::now());
             let plots = crate::watches::slots(store, watch);
-            let (why, closes) =
-                crate::watches::replot(watch, plots, Some(spot), &IndicatorHost::of(defs::DEFS));
+            let (why, closes) = crate::watches::replot(
+                watch,
+                plots,
+                Some(spot),
+                &IndicatorHost::of(defs::DEFS),
+                DeskId::new(),
+            );
             assert_eq!(why, None);
             crate::watches::trip(watch, spot, &closes, now, &zone)
         };
@@ -15249,8 +15365,13 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
     ) -> Option<taji_pane_layout::Fired> {
         pass(store, &[(1, engine)], Instant::now());
         let plots = crate::watches::slots(store, watch);
-        let (why, closes) =
-            crate::watches::replot(watch, plots, Some(1.0), &IndicatorHost::of(defs::DEFS));
+        let (why, closes) = crate::watches::replot(
+            watch,
+            plots,
+            Some(1.0),
+            &IndicatorHost::of(defs::DEFS),
+            DeskId::new(),
+        );
         assert_eq!(why, None);
         crate::watches::trip(watch, 1.0, &closes, now, zone)
     }
@@ -15392,8 +15513,13 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
         let poll = |store: &mut Store, watch: &mut taji_pane_layout::Watch, now| {
             spy_pass(store, &engine);
             let plots = crate::watches::slots(store, watch);
-            let (why, closes) =
-                crate::watches::replot(watch, plots, Some(1.0), &IndicatorHost::of(defs::DEFS));
+            let (why, closes) = crate::watches::replot(
+                watch,
+                plots,
+                Some(1.0),
+                &IndicatorHost::of(defs::DEFS),
+                DeskId::new(),
+            );
             assert_eq!(why, None);
             crate::watches::trip(watch, 1.0, &closes, now, &zone)
         };
@@ -15641,7 +15767,8 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
             |store: &mut Store, engine: &ChartEngine, watch: &mut taji_pane_layout::Watch, at| {
                 pass_on(store, &series, &[(1, engine)], now);
                 let plots = crate::watches::slots(store, watch);
-                let (why, closes) = crate::watches::replot(watch, plots, Some(1.0), &store.host);
+                let (why, closes) =
+                    crate::watches::replot(watch, plots, Some(1.0), &store.host, DeskId::new());
                 assert_eq!(why, None);
                 crate::watches::trip(watch, 1.0, &closes, at, &zone)
             };
@@ -15860,7 +15987,8 @@ wall: NumberColumn = d.number(p, "call_wall");"#,
             |store: &mut Store, engine: &ChartEngine, watch: &mut taji_pane_layout::Watch, at| {
                 pass_on(store, &series, &[(1, engine)], now);
                 let plots = crate::watches::slots(store, watch);
-                let (why, closes) = crate::watches::replot(watch, plots, Some(1.0), &store.host);
+                let (why, closes) =
+                    crate::watches::replot(watch, plots, Some(1.0), &store.host, DeskId::new());
                 assert_eq!(why, None);
                 crate::watches::trip(watch, 1.0, &closes, at, &zone)
             };

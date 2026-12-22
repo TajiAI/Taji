@@ -2,7 +2,8 @@
 // there (bytes / 4), so an answer is at most ANSWER_BYTES. A span is re-read at the `limit` that
 // fits, so the kernel's own `meta.cursor` continues it; what is still over is cut into pages the
 // bridge holds under `meta.cursor`, with the kernel's cursor rules (read once, gone after 60 s): by
-// its `rows`, or by its top-level keys where it has none (the root grows with every plugin and Desk).
+// its `rows`, a bare list's entries as `rows`, or by its top-level keys where it has neither (the root grows with
+// every plugin and Desk), a list too long for a page going on under its key.
 export const ANSWER_BYTES = 24_000;
 const IDLE_MS = 60_000;
 /** A re-ask aims under the budget: rows are uneven. */
@@ -10,8 +11,8 @@ const HEADROOM = 0.9;
 
 export type Body = { meta?: Record<string, unknown>; rows?: unknown[]; [key: string]: unknown };
 type Ask = (args: Record<string, unknown>) => Promise<Body>;
-/** A row (`key` absent) or a top-level key of a body without rows. */
-type Item = { key?: string; value: unknown };
+/** A row (`key` absent), a top-level key of a body without rows, or (`entry`) one entry of the list under that key. */
+type Item = { key?: string; value: unknown; entry?: true };
 type Held = { body: Body; rest: Item[]; touched: number };
 
 const held = new Map<string, Held>();
@@ -41,11 +42,19 @@ function cut(body: Body, items: Item[]): string {
     const meta = { ...body.meta };
     if (more) meta.cursor = id;
     const head = more || body.meta ? { meta } : {};
-    return shown[0]!.key === undefined
-      ? { ...body, ...head, rows: shown.map((item) => item.value) }
-      : { ...Object.fromEntries(shown.map((item) => [item.key, item.value])), ...head };
+    if (shown[0]!.key === undefined) return { ...body, ...head, rows: shown.map((item) => item.value) };
+    const keyed: Record<string, unknown> = {};
+    for (const { key, value, entry } of shown) {
+      if (entry) ((keyed[key!] ??= []) as unknown[]).push(value);
+      else keyed[key!] = value;
+    }
+    return { ...keyed, ...head };
   };
   const fits = (shown: Item[]) => size(JSON.stringify(page(shown, shown.length < items.length))) <= ANSWER_BYTES;
+  const { key, value: list, entry } = items[0]!;
+  if (key !== undefined && !entry && Array.isArray(list) && list.length > 0 && !fits(items.slice(0, 1))) {
+    items = [...list.map((value): Item => ({ key, value, entry: true })), ...items.slice(1)];
+  }
   if (!fits(items.slice(0, 1))) {
     const text = JSON.stringify(items[0]!.value);
     const stand = (head: number) => ({ ...items[0], value: { truncated: true, bytes: size(text), head: text.slice(0, head) } });
@@ -89,8 +98,9 @@ export async function fit(
   let body = await ask(args);
   const text = JSON.stringify(body);
   if (size(text) <= ANSWER_BYTES) return text;
+  if (Array.isArray(body)) return cut({}, body.map((value) => ({ value })));
   if (!Array.isArray(body.rows) || body.rows.length === 0) {
-    if (body === null || typeof body !== "object" || Array.isArray(body)) return text;
+    if (body === null || typeof body !== "object") return text;
     const keys = Object.entries(body).filter(([key]) => key !== "meta");
     return keys.length === 0 ? text : cut(body, keys.map(([key, value]) => ({ key, value })));
   }

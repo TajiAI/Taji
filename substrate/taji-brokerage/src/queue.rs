@@ -22,10 +22,13 @@ use crate::amend::{ReplaceAck, ReplaceRequest};
 use crate::capabilities::{CapabilityMatrix, ProtectionMatrix, Tri};
 use crate::error::BrokerageError;
 use crate::execution::{InstrumentPosition, OrderSnapshot};
-use crate::groups::Regroup;
+use crate::groups::{Membership, Regroup};
 use crate::intent::OrderIntent;
 use crate::preview::{ExerciseRequest, OrderPreview};
-use crate::traits::ExecutionOps;
+use crate::traits::{
+    ExecutionOps, Fee, Margin, Money, VENUE_CALL_WAIT, VenueClock, VenueFill, VenueReads,
+    VenueRoute,
+};
 
 /// Tokio's mutex grants waiters in arrival order: writes are FIFO.
 #[derive(Default)]
@@ -42,7 +45,8 @@ impl WriteSlot {
     }
 }
 
-/// An adapter whose every write holds its login's [`WriteSlot`].
+/// An adapter whose every write holds its login's [`WriteSlot`] and whose every error is
+/// [masked](BrokerageError::masked).
 pub struct Queued<T: ?Sized> {
     inner: Arc<T>,
     slot: Arc<WriteSlot>,
@@ -57,9 +61,39 @@ impl<T: ?Sized> Queued<T> {
 
 type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, BrokerageError>> + Send + 'a>>;
 
+impl Queued<dyn ExecutionOps> {
+    /// `call` at its turn on the slot, [`VENUE_CALL_WAIT`] counted from there. A turn that
+    /// does not come in as long, the most the write ahead may take, sends nothing.
+    async fn write<T>(&self, call: Fut<'_, T>) -> Result<T, BrokerageError> {
+        let (broker, wait) = (self.inner.broker_id(), VENUE_CALL_WAIT.as_secs());
+        let Ok(_slot) = tokio::time::timeout(VENUE_CALL_WAIT, self.slot.take()).await else {
+            return Err(BrokerageError::NotSent(format!(
+                "{broker} has not answered an earlier order on this login in {wait} s"
+            )));
+        };
+        tokio::time::timeout(VENUE_CALL_WAIT, call)
+            .await
+            .unwrap_or_else(|_| {
+                Err(BrokerageError::AckedUnconfirmed(format!(
+                    "{broker} did not answer in {wait} s; reconcile will settle it"
+                )))
+            })
+            .map_err(BrokerageError::masked)
+    }
+}
+
+/// `call`, its error [masked](BrokerageError::masked).
+fn said<'a, T: 'a>(call: Fut<'a, T>) -> Fut<'a, T> {
+    Box::pin(async move { call.await.map_err(BrokerageError::masked) })
+}
+
 impl ExecutionOps for Queued<dyn ExecutionOps> {
     fn broker_id(&self) -> &'static str {
         self.inner.broker_id()
+    }
+
+    fn write_wait(&self) -> Duration {
+        2 * VENUE_CALL_WAIT
     }
 
     fn capabilities(&self) -> CapabilityMatrix {
@@ -83,15 +117,11 @@ impl ExecutionOps for Queued<dyn ExecutionOps> {
     }
 
     fn place_order(&self, token: &str, intent: &OrderIntent) -> Fut<'_, OrderSnapshot> {
-        let call = self.inner.place_order(token, intent);
-        Box::pin(async move {
-            let _slot = self.slot.take().await;
-            call.await
-        })
+        Box::pin(self.write(self.inner.place_order(token, intent)))
     }
 
     fn order_status(&self, token: &str, order_id: &str) -> Fut<'_, OrderSnapshot> {
-        self.inner.order_status(token, order_id)
+        said(self.inner.order_status(token, order_id))
     }
 
     fn orders_since(
@@ -100,19 +130,15 @@ impl ExecutionOps for Queued<dyn ExecutionOps> {
         account: &str,
         since: jiff::Timestamp,
     ) -> Fut<'_, Vec<OrderSnapshot>> {
-        self.inner.orders_since(token, account, since)
+        said(self.inner.orders_since(token, account, since))
     }
 
     fn positions(&self, token: &str, account: &str) -> Fut<'_, Vec<InstrumentPosition>> {
-        self.inner.positions(token, account)
+        said(self.inner.positions(token, account))
     }
 
     fn cancel_order(&self, token: &str, order_id: &str) -> Fut<'_, ()> {
-        let call = self.inner.cancel_order(token, order_id);
-        Box::pin(async move {
-            let _slot = self.slot.take().await;
-            call.await
-        })
+        Box::pin(self.write(self.inner.cancel_order(token, order_id)))
     }
 
     fn supports_replace(&self, class: InstrumentClass) -> Tri {
@@ -125,22 +151,18 @@ impl ExecutionOps for Queued<dyn ExecutionOps> {
         order_id: &str,
         req: &ReplaceRequest,
     ) -> Fut<'_, ReplaceAck> {
-        let call = self.inner.replace_order(token, order_id, req);
-        Box::pin(async move {
-            let _slot = self.slot.take().await;
-            call.await
-        })
+        Box::pin(self.write(self.inner.replace_order(token, order_id, req)))
     }
 
     fn preview_order(&self, token: &str, intent: &OrderIntent) -> Fut<'_, OrderPreview> {
-        self.inner.preview_order(token, intent)
+        said(self.inner.preview_order(token, intent))
     }
 
     fn exercise(&self, token: &str, req: &ExerciseRequest) -> Fut<'_, ()> {
         let call = self.inner.exercise(token, req);
         Box::pin(async move {
             let _slot = self.slot.take().await;
-            call.await
+            call.await.map_err(BrokerageError::masked)
         })
     }
 
@@ -148,8 +170,45 @@ impl ExecutionOps for Queued<dyn ExecutionOps> {
         let call = self.inner.regroup(token, req);
         Box::pin(async move {
             let _slot = self.slot.take().await;
-            call.await
+            call.await.map_err(BrokerageError::masked)
         })
+    }
+}
+
+/// A venue's reads, whose every error is [masked](BrokerageError::masked).
+pub struct Masked(pub Arc<dyn VenueReads>);
+
+impl VenueReads for Masked {
+    fn money(&self, account: &str) -> Fut<'_, Money> {
+        said(self.0.money(account))
+    }
+
+    fn clock(&self) -> Fut<'_, Option<VenueClock>> {
+        said(self.0.clock())
+    }
+
+    fn margin(&self, account: &str) -> Fut<'_, Option<Margin>> {
+        said(self.0.margin(account))
+    }
+
+    fn fees(&self, account: &str, since_utc: i64) -> Fut<'_, Option<Vec<Fee>>> {
+        said(self.0.fees(account, since_utc))
+    }
+
+    fn fills(&self, account: &str, since_utc: i64) -> Fut<'_, Option<Vec<VenueFill>>> {
+        said(self.0.fills(account, since_utc))
+    }
+
+    fn routes(&self) -> Fut<'_, Option<Vec<VenueRoute>>> {
+        said(self.0.routes())
+    }
+
+    fn groups(&self, account: &str) -> Fut<'_, Option<Vec<Membership>>> {
+        said(self.0.groups(account))
+    }
+
+    fn multiplier(&self, contract: &str) -> Fut<'_, Option<rust_decimal::Decimal>> {
+        said(self.0.multiplier(contract))
     }
 }
 
@@ -791,7 +850,11 @@ mod tests {
             })
         }
         fn order_status(&self, _: &str, _: &str) -> Fut<'_, OrderSnapshot> {
-            Box::pin(async { Err(BrokerageError::Network("unused".into())) })
+            Box::pin(async {
+                Err(BrokerageError::NotFound(
+                    "order O is not on account QUEUE1234567".into(),
+                ))
+            })
         }
         fn orders_since(
             &self,
@@ -890,6 +953,17 @@ mod tests {
         place.await.unwrap().unwrap_err();
         cancel.await.unwrap().unwrap();
         assert_eq!(*venue.log.lock().unwrap(), ["place", "cancel"]);
+    }
+
+    #[tokio::test]
+    async fn an_error_names_an_account_by_its_last_four() {
+        let (_, ops) = queued();
+        crate::number::know("QUEUE1234567");
+        let e = ops.order_status("t", "O").await.unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "not found: order O is not on account ****4567"
+        );
     }
 
     #[tokio::test]

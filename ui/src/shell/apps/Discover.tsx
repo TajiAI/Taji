@@ -153,7 +153,7 @@ export default function Discover({ reads, category }: { reads: Reads; category: 
         {tools && reads.indexRefused && <Refusal eid="apps.index.refused">The plugin index could not be read: {reasonOf(reads.indexRefused)}</Refusal>}
         {tools && reads.unset && !all && (
           <p className="pl-none" data-eid="apps.foot">
-            No plugin registry is set up. Ask your agent to write a plugin.
+            Need something else? Ask your agent to write a plugin.
           </p>
         )}
       </Part>

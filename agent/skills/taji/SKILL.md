@@ -5,7 +5,7 @@ description: Drives Taji, the user's local trading terminal, through its `taji` 
 
 # Taji
 
-Taji is one local process that owns the user's charts, desks and trading book. Its nine `taji` MCP tools each say what they post and answer; the first call boots Taji headless if none runs. Tool names below are the `taji` server's, whatever prefix your platform adds: `read` is never your file reader.
+Taji is one local process that owns the user's charts, desks and trading book. Its nine `taji` MCP tools each say what they post and answer; the first call boots Taji headless if none runs. Tool names are the `taji` server's, whatever your platform's prefix: `read` is never your file reader.
 
 The loop: `describe {q}` → `read`, `call`, `commit`, `stage` or `order` the route it names, ids filled in (`verb/desk/<id>/watches/add`) → `read` it back. `describe {route}` before a route's first post: `schema` is the body, each `$ref` one `describe {schema}` call, `refusals` its codes. Never poll: read, then `wait` for the user's next change with the answer's `seq` as `since`. A refusal is the kernel's `{error, reason}`: fix what it names. A 429 `rate_limited` is your budget spent (600 reads and 120 writes a minute): ask nothing until `rest_after` (UTC seconds). Say when an act waits in Taji's window.
 
@@ -45,7 +45,7 @@ A desk is the unit of work: a directory holding `DESK.md` (goals, in the user's 
 2. Otherwise `read {route: "read/desks", query: {q: "<words from the request>"}}`; a hit: `read read/desk/<id>` and its `DESK.md` before acting.
 3. No hit: a new desk, from screenshots too: `references/desks.md`.
 
-`call verb/desk/<id>/notes/add {text}` records a judgment worth keeping. `call verb/desk/<id>/switch {}` makes a desk the one the window shows.
+`call verb/desk/<id>/notes/add {text}` records a judgment worth keeping. `call verb/desk/<id>/switch {}` shows a desk in the window.
 
 ## The tree
 
@@ -53,27 +53,27 @@ A desk is the unit of work: a directory holding `DESK.md` (goals, in the user's 
 - `read/ui/cursor`: the user's crosshair and selection: `{desk, pane, time, price, selection, at_utc}`, `time` and `price` `null` off the plot, every field `null` headless.
 - `read/desk/<id>` and its `{meta,layout,notes,instructions,documents,chart,watches}`.
 - `read/trading/<acct>/...`: the book; `read/trading/book?stage=live|paper` every account of a stage in one read (buying power stays per account, never summed; money is assumed USD), `read/trading/book/{trades,orders,fills}` the lists across them.
-- Market data is `read {route: "get/bars" | "get/quotes" | "get/search", query}`; `references/data.md` says what, which and when, and what a read costs. On a 402 `budget`, `ui_open {form: "budget"}` opens the data budget for the user; never edit `data_budget.json`. Stating a price, name its `provider` and time (`last_ts` for the last, `book_ts` for the bid and ask, `ts` where that is `null`) and say delayed exactly where `delayed` is true ("delayed N min", N = `delay_s` / 60, where set) and of a chain whose `feed` is `delayed` and every figure from it; a `taji_sim` fill is simulated, so say so, and its row's `why` names the price it took.
+- Market data is `read {route: "get/bars" | "get/quotes" | "get/search", query}`; `references/data.md` says what, which and when, and what a read costs. On a 402 `budget`, `ui_open {form: "budget"}` opens the data budget for the user; never edit `data_budget.json`. Stating a price, name its `provider` and time (`last_ts` for the last, `book_ts` for the bid and ask, `ts` where that is `null`) and say delayed exactly where `delayed` is true ("delayed N min", N = `delay_s` / 60, where set) and of a chain whose `feed` is `delayed` and every figure from it; say a `taji_sim` fill is simulated, its row's `why` naming the price it took.
 - `read/data/coverage`: one row per provider or venue × instrument class, linked or not: read it before choosing an account or a source.
-- `read/calendar/<class>?from&to`: session days and half days; whether a market is open, its hours and holidays: from it, never memory.
+- `read/calendar/<class>?from&to`: session and half days; whether a market is open, its hours and holidays: from it, never memory.
 - `read/plugins`: one row per plugin, yours `written`; a plugin's routes are in `describe` like Taji's own, refused `plugin_disabled` with the reason while it is off. Where an install laid this skill, `references/plugins.md` carries each plugin's routes and skill files.
 - With a shell in a source checkout, `bun run <repo>/agent/src/mcp/cli.ts read <route> <key>=<value>... --out <file>` writes every page to a file (`{out, bytes, rows}`); `describe`, `call`, `commit`, `stage`, `order` and `wait` are there too, a held act exiting 3.
 
 ## Working on a chart with the user
 
-"Show me", "on the chart", "this", "here": the user and you work over one chart, and what you change is on their screen at once. Window closed: `call verb/desk/<id>/switch {}`, then `ui_open` with no `form`. A pane's routes are `verb/desk/<id>/chart/<pane>/<verb>`; leave `/<pane>` out for the desk's chart pane, whose id (for `scope.pane_id`) is `layout.chart_pane_id`. `describe {under: "verb/desk/<id>/chart"}` lists them.
+"Show me", "on the chart", "this", "here": you and the user share one chart, your changes on their screen at once. Window closed: `call verb/desk/<id>/switch {}`, then `ui_open` with no `form`. A pane's routes are `verb/desk/<id>/chart/<pane>/<verb>`; leave `/<pane>` out for the desk's chart pane, whose id (for `scope.pane_id`) is `layout.chart_pane_id`. `describe {under: "verb/desk/<id>/chart"}` lists them.
 
 1. Where they are. Read before speaking of it: `read/ui/cursor` (their desk, pane, bar `time`, `price`, `selection`), `read/desk/<id>/layout` for the pane ids, `read/desk/<id>/chart/<pane>/view` (symbol, `instrument`, timeframe, visible range, `scale`, `style`, `box`, `compare`, `profile`), `.../indicators` the bound indicators. The bars on screen are `get/bars {symbols: view.symbol, timeframe: view.timeframe, from: view.visible_range.start_utc, to: view.visible_range.end_utc}`; an indicator's values `get/indicators {chart: "desk/<id>/chart/<pane>", binding: "<its id>"}`, a row per bar joined to the bars on `start_dt`.
 2. Follow them. `wait {path: "ui/cursor"}` hears their next hover or selection; `wait {path: "desk/<id>/chart/<pane>/objects"}` a drawing they add or move; `read/desk/<id>/chart/<pane>/objects/<id>` its anchors.
 3. Point. `call {route: "verb/ui/point", body: {desk, pane, time, price, label}}` is a 30 s glance, no drawing and no camera move (`{}` clears it). Point at what they discuss, and whenever they say not to draw; draw only what they asked to keep. `time` and `price` are numbers you hold, never a placeholder: `time` the cursor's (a bar's open, in view) or a bar's `start_dt` off `get/bars`; `price` a level a chart drawing names (a position's `stop`, `target`) or one you reasoned from the bars.
-4. Change the view. Every symbol is an item (`equity:AAPL`; `references/data.md`). One post per verb, each field the user asked for in it, and these persist. Its success confirms it: read the view neither before nor after.
+4. Change the view. Every symbol is an item (`equity:AAPL`; `references/data.md`). One post per verb, each asked-for field in it; these persist. Its success confirms it: read the view only after a symbol you have not confirmed (an unknown one leaves an empty chart).
    ```
    call {route: "verb/desk/<id>/chart/set_symbol", body: {symbol: "equity:MSFT"}}
    call {route: "verb/desk/<id>/chart/set_timeframe", body: {timeframe: "1h"}}
    call {route: "verb/desk/<id>/chart/set_visible_range", body: {from: 1790000000, to: 1790600000}}
    call {route: "verb/desk/<id>/chart/set_view", body: {scale: "log", compare: ["equity:SPY"]}}
    ```
-   `set_visible_range` past the loaded data is refused with the loaded extent, never clamped; an earlier window answers 202 and loads history. `set_view` takes `scale`, `style`, `box`, `compare` (≤ 3 items, replacing it), `profile` and more: `describe` it. An older day is its own pane, `call verb/desk/<id>/layout/add_pane {anchor_pane_id, position: "right", symbol, timeframe, window: {start_utc, end_utc}}`; a pane's kind is one of `describe`'s `AgentPaneKind`, and a desk holds named layouts (`verb/desk/<id>/layouts/{add,pick}`).
+   `set_visible_range` past the loaded data is refused with the loaded extent; an earlier window answers 202 and loads history. `set_view` takes `scale`, `style`, `box`, `compare` (≤ 3 items, replacing it), `profile` and more: `describe` it. An older day is its own pane, `call verb/desk/<id>/layout/add_pane {anchor_pane_id, position: "right", symbol, timeframe, window: {start_utc, end_utc}}`; a pane's kind is one of `describe`'s `AgentPaneKind`, and a desk holds named layouts (`verb/desk/<id>/layouts/{add,pick}`).
 5. Draw. One object per post, labelled (entry, stop, target, or the user's words) and coloured (entry amber, stop red, targets green); `describe {route: "verb/desk/<id>/chart/add_annotation"}` once for the primitives and the `DrawingTool` list. With `layout.chart_pane_id` 2:
    ```
    call {route: "verb/desk/<id>/chart/add_annotation", body: {"primitive": {"kind": "horizontal", "payload": {"anchor": {"kind": "price_only", "price": 210.00}}}, "style": {"color": "#f59e0b", "opacity": 1, "width": "thin", "line_style": "dashed"}, "label": "entry 210.00", "scope": {"kind": "pane", "pane_id": 2}}}
@@ -81,7 +81,7 @@ A desk is the unit of work: a directory holding `DESK.md` (goals, in the user's 
    ```
    Entry to exit: `"kind": "trendline"`, payload `{a, b, extend_left: false, extend_right: false}`, each point `{"kind": "time_price", time, price}`. The other tools are `"kind": "drawing"`, payload `{tool, points, levels?}`: a parallel channel `{"tool": "parallel_channel", "points": [<start>, <end>, <a point on the far side>]}`. `update_annotation {id, patch}` restyles, relabels or groups one, `set_anchors {id, anchors}` moves it, `delete_object {id}` removes it, `verb/desk/<id>/chart/undo` undoes.
    - Say what you drew only after reading it back under `objects`.
-   - Leave the user's drawings unless asked: `objects/<id>` says whose, `source.owner`. Removing a drawing an alert rides disarms that alert: ask first.
+   - Leave the user's drawings unless asked: `objects/<id>` says whose, `source.owner`. Removing a drawing disarms an alert riding it: ask first.
    - The camera is theirs: move the range only when asked or after telling them.
 
 ## Indicators
@@ -121,22 +121,22 @@ read {route: "read/desk/<id>/watches"}
 
 ## Orders
 
-`stage` stages, edits and clears the draft, drafts a plan, routes and previews: no venue hears it. `order` places through `draft/place` with its `rev` alone (Taji refuses `orders/<class>/place` and `account/market`), reprices, cancels, arms/disarms plans, closes and groups positions (`references/groups.md`); `describe {under: "verb/trading"}` lists them. Every order names its account handle and `live: true` only on live after the user's yes. While that row's `approvals` on `link.accounts` is true (default on live) a place waits in Taji's window, and so does a cancel, `cancel_all` or disarm stripping an exit over held shares; read that row before saying one waits. Always name `order_type`, or Taji infers one. `spot` is the last price read (`get/quotes`), used only without a mark. `track: "mid"` (bid, ask) keeps a limit or spread on that quote until placed; a stated price ends it. Staging a drawing (`position` from `read/desk/<id>/chart/<pane>/objects/<id>`): `object` is its id, `price` its entry, and each exit is a pair `{take, stop}`; leave none out; without one, a pair may be `{stop}`. A sim order from a drawing, then a reprice:
+`stage` stages, edits and clears the draft, drafts a plan, routes and previews: no venue hears it. `order` places through `draft/place` with its `rev` (Taji refuses `orders/<class>/place` and `account/market`), reprices, cancels, arms/disarms plans, closes and groups positions (`references/groups.md`); `describe {under: "verb/trading"}` lists them. Every order names its account handle and `live: true` only on live after the user's yes. While that row's `approvals` on `link.accounts` is true (default on live) a place waits in Taji's window, and so does a cancel, `cancel_all` or disarm stripping an exit over held shares; read that row before saying one waits. Always name `order_type`, or Taji infers one. `spot` is the last price read (`get/quotes`), used only without a mark. `track: "mid"` (bid, ask) keeps a limit or spread on that quote until placed; a stated price ends it. Staging a drawing (`position` from `read/desk/<id>/chart/<pane>/objects/<id>`): `object` is its id, `price` its entry, and each exit is a pair `{take, stop}`; leave none out; without one, a pair may be `{stop}`. The place's `held: true` accepts exits Taji holds, which trip only while Taji runs. A sim order from a drawing, repriced:
 
 ```
 describe {route: "verb/trading/taji_sim/draft/stage"}
 stage {route: "verb/trading/taji_sim/draft/stage", body: {symbol: "equity:AAPL", side: "buy", qty: 10, price: 190, spot: 190.4, order_type: "limit", object: "<the drawing's id>", pairs: [{take: 195, stop: 186}]}}
 read {route: "read/trading/taji_sim/ticket"}
-order {route: "verb/trading/taji_sim/draft/place", body: {rev: "<the stage's rev>"}}
+order {route: "verb/trading/taji_sim/draft/place", body: {rev: "<the stage's rev>", held: true}}
 order {route: "verb/trading/taji_sim/orders/<intent_id>/reprice", body: {price: 189.5}}
 ```
 
-Read the ticket's `send` line and `can_send` before the place; tell the user what it says. The place's answer carries its `intent_id`, the `<id>` of `orders/<id>/{reprice,cancel}` (also on `read/trading/<acct>/orders`); `cancel_all` cancels them all. On a lost answer, retry with its `intent_id`: Taji places once. An answer `pending` or `sent; no answer` is not a fill: never say it went through or place again; `read` the order's row and say its state. A cancel's answer is the order's final state: if it reads `Filled`, tell the user it filled first.
+Before the place, tell the user the ticket's `send` line and `can_send`. The place's answer carries its `intent_id`, the `<id>` of `orders/<id>/{reprice,cancel}` (also on `read/trading/<acct>/orders`); `cancel_all` cancels all. On a lost answer, retry with its `intent_id`: Taji places once. An answer `pending` or `sent; no answer` is not a fill: never say it went through or place again; `read` the order's row and say its state. A cancel's answer is the order's final state: on `Filled`, tell the user it filled first.
 
 Compare a study's idea at `desk/<id>/instruments/compare` before staging; stage with its `compare`.
 
-Changing a hotkey, only when the user asks: `references/keymap.md`.
+A hotkey, only when the user asks: `references/keymap.md`.
 
 ## When something is wrong
 
-When the user reports a bug or wish, file it as `references/bugs.md` says: never on a hunch, and sent only on their yes.
+File a user's bug or wish as `references/bugs.md` says: never on a hunch, sent only on their yes.

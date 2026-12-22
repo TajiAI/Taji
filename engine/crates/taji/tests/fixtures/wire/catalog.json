@@ -16700,7 +16700,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "The underlying's implied volatility off its options, in percent, with its historical volatility beside it.",
+      "about": "The underlying's implied volatility off its options, in percent, with its historical volatility beside it. A daily bar carries the value published before it, one session behind Cboe's own chart.",
       "id": "iv@1",
       "indicator": {
         "category": "Volatility",
@@ -17192,7 +17192,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "The share of the past 252 sessions whose implied volatility closed below the day's, in percent.",
+      "about": "The share of the past 252 sessions whose implied volatility closed below the last published, in percent. A daily bar carries the value published before it, one session behind Cboe's own chart.",
       "id": "iv_percentile@1",
       "indicator": {
         "category": "Volatility",
@@ -17598,7 +17598,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "Where implied volatility sits between its 52-week low and high, 0 to 100.",
+      "about": "Where implied volatility sits between its 52-week low and high, 0 to 100. A daily bar carries the value published before it, one session behind Cboe's own chart.",
       "id": "iv_rank@1",
       "indicator": {
         "category": "Volatility",
@@ -26992,7 +26992,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "Pivot Points Standard — support/resistance levels (P, R1-R5, S1-S5 by type) from the prior day, week, month or longer period, drawn as lines and labels; daily-based reads the vendor's daily bars, off the chart's own bars, extended hours included. P, R1-R3 and S1-S3 are its plots, hidden. Requires an intraday chart.",
+      "about": "Pivot Points Standard — support/resistance levels (P, R1-R5, S1-S5 by type) from the prior day, week, month or longer period, drawn as lines and labels; daily-based reads the vendor's daily bars, off the chart's own bars, extended hours included, on a chart up to a day. Auto is daily on bars up to 15 minutes, weekly on longer intraday ones and monthly from a day. P, R1-R3 and S1-S3 are its plots, hidden.",
       "id": "pivot_point_levels@1",
       "indicator": {
         "category": "Session",
@@ -50507,11 +50507,7 @@
       "kind": "pane",
       "needs": [
         {
-          "product": "depth",
-          "span": "live"
-        },
-        {
-          "product": "trades",
+          "product": "quotes",
           "span": "live"
         }
       ],
@@ -50519,78 +50515,62 @@
       "readiness": [
         {
           "class": "equity",
-          "missing": [
-            {
-              "product": "depth",
-              "providers": [
-                "ibkr",
-                "robinhood-agentic",
-                "schwab",
-                "tradestation"
-              ],
-              "span": "live"
-            }
-          ],
-          "sentence": "Needs order book on equities: link Interactive Brokers, Robinhood, Schwab or TradeStation",
-          "short": "Needs a source · Interactive Brokers, Robinhood +2"
+          "missing": [],
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "index",
-          "missing": [
-            {
-              "product": "depth",
-              "providers": [],
-              "span": "live"
-            }
-          ],
-          "sentence": "Needs order book on indexes: no provider serves it",
-          "short": "Not available"
+          "missing": [],
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "future",
-          "missing": [
-            {
-              "product": "depth",
-              "providers": [
-                "ibkr",
-                "robinhood-agentic",
-                "tradestation"
-              ],
-              "span": "live"
-            }
-          ],
-          "sentence": "Needs order book on futures: link Interactive Brokers, Robinhood or TradeStation",
-          "short": "Needs a source · Interactive Brokers, Robinhood +1"
+          "missing": [],
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         },
         {
           "class": "option",
           "missing": [
             {
-              "product": "depth",
+              "product": "quotes",
               "providers": [
+                "alpaca",
+                "ibkr",
+                "massive",
+                "robinhood-agentic",
                 "schwab",
                 "tradestation"
               ],
               "span": "live"
-            },
-            {
-              "product": "trades",
-              "providers": [
-                "alpaca",
-                "massive",
-                "robinhood-agentic"
-              ],
-              "span": "live"
             }
           ],
-          "sentence": "Needs order book on options: link Schwab or TradeStation; Needs trades on options: link Alpaca, Massive or Robinhood",
-          "short": "Needs a source · Schwab, TradeStation +3"
+          "sentence": "Needs quotes on options: link Alpaca, Interactive Brokers, Massive, Robinhood, Schwab or TradeStation",
+          "short": "Needs a source · Alpaca, Interactive Brokers +4"
         },
         {
           "class": "crypto",
           "missing": [],
-          "sentence": "Ready: order book from Bitstamp, Coinbase or Kraken; trades from Bitstamp, Coinbase, Kraken or Yahoo Finance",
-          "short": "Ready · Bitstamp, Coinbase +2"
+          "sentence": "Ready: quotes from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
+        },
+        {
+          "class": "future_option",
+          "missing": [
+            {
+              "product": "quotes",
+              "providers": [
+                "ibkr",
+                "schwab",
+                "tradestation"
+              ],
+              "span": "live"
+            }
+          ],
+          "sentence": "Needs quotes on future options: link Interactive Brokers, Schwab or TradeStation",
+          "short": "Needs a source · Interactive Brokers, Schwab +1"
         }
       ],
       "title": "Ladder",
@@ -50600,8 +50580,12 @@
           "span": "history"
         },
         {
-          "product": "quotes",
-          "span": "now"
+          "product": "depth",
+          "span": "live"
+        },
+        {
+          "product": "trades",
+          "span": "live"
         }
       ]
     },
@@ -61371,7 +61355,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "Coinbase's public market data, with no account: a coin's whole order book and its trades, live off Coinbase Advanced Trade.",
+      "about": "Coinbase's public market data, with no account: a coin's order book and its trades, live off Coinbase Advanced Trade.",
       "id": "coinbase",
       "kind": "plugin",
       "needs": [],
@@ -61551,7 +61535,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "A direct message with the user's own Discord bot, both ways.",
+      "about": "A direct message with your own Discord bot, both ways.",
       "id": "discord",
       "kind": "plugin",
       "needs": [],
@@ -61563,7 +61547,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "A direct message with the user's own Slack app over Socket Mode, both ways.",
+      "about": "A direct message with your own Slack app over Socket Mode, both ways.",
       "id": "slack",
       "kind": "plugin",
       "needs": [],
@@ -61575,7 +61559,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "A POST to the user's own URL, out only.",
+      "about": "A POST to your own URL, out only.",
       "id": "webhook",
       "kind": "plugin",
       "needs": [],

@@ -11,12 +11,16 @@ export const stateOf = (row: { enabled: boolean; reason: string | null }) =>
 
 /** The helper programs a plugin runs: those outside Taji's sandbox, which run with your access, first; null for none. */
 export const helpersOf = (sidecars: Sidecar[] | undefined) => {
-  const said = (confined: boolean, one: string, many: string) => {
-    const names = (sidecars ?? []).filter((row) => row.confined === confined).map((row) => row.name);
-    return names.length === 0 ? null : `${names.length === 1 ? one : many}: ${names.join(", ")}`;
-  };
-  const outside = said(false, "Helper outside Taji's sandbox, with your access", "Helpers outside Taji's sandbox, with your access");
-  return [outside, said(true, "Sandboxed helper", "Sandboxed helpers")].filter(Boolean).join(" · ") || null;
+  const named = (confined: boolean) => (sidecars ?? []).filter((row) => row.confined === confined).map((row) => row.name);
+  const [outside, inside] = [named(false), named(true)];
+  return (
+    [
+      outside.length > 0 && `Its ${outside.join(", ")} ${outside.length === 1 ? "helper runs" : "helpers run"} outside Taji's sandbox, with your access`,
+      inside.length > 0 && `Sandboxed ${inside.length === 1 ? "helper" : "helpers"}: ${inside.join(", ")}`,
+    ]
+      .filter(Boolean)
+      .join(" · ") || null
+  );
 };
 
 /** A `GET /read/plugins` row, as far as a plugin shipped with Taji is drawn and switched by it. */

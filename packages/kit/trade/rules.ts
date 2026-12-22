@@ -49,12 +49,6 @@ export async function placeAfter<T extends { status: number }>(edit: Promise<T |
   return unposted() ? "unposted" : place(answer);
 }
 
-/** A field's commit settled: refused, the field shows the node's value again, so it never shows what the draft does not hold. */
-export async function settleField(commit: unknown, node: () => string, reset: (text: string) => void): Promise<void> {
-  const answer = await commit;
-  if (typeof answer === "object" && answer !== null && "status" in answer && Number(answer.status) >= 400) reset(node());
-}
-
 /** The ticket's mounted fields, each answering whether it shows text no commit posted: one guard per mounted field, so
  *  two of one eid (a ticket remounting) never drop each other's. */
 export function fieldsHeld() {

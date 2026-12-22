@@ -16,6 +16,8 @@ Taji reads `$SPX`, `$VIX`, `$VIX1D` and `$VVIX` as the keyless source `cboe-dail
 
 Measured 2026-11-11: `cdn.cboe.com` answers each file `307` with `location` on `cdn-api.cboe.com`, which answers `200` for VIX, SPX, VIX1D and VVIX in the same CSV shape.
 
+Cboe's [Terms](https://www.cboe.com/terms) (dated 2022-11-16) allow one copy "for your personal non-commercial use", forbid storing it "in an electronic retrieval system" without Cboe's consent, and say the data "are not intended for trading purposes". Taji keeps each file it reads in your local store; the source can be turned off in Connections.
+
 VIX history reaches 1990; VIX9D, VIX3M, VIX6M, VVIX, VXN, RVX and VIXEQ are shorter. **In the CSV, SPX, VVIX and VIXEQ are close-only;** the `delayed_quotes` JSON (`.../delayed_quotes/charts/historical/_<SYM>.json`) carries OHLC (measured 2026-08-01). Indices carry no volume.
 
 Measured 2026-09-25 (03:25 UTC), `curl -sI` and one GET each: `200`, `text/csv`, `cache-control: max-age=60, s-maxage=900`, `last-modified` 2026-09-23 01:51 UTC (09/22's row posted 21:51 EDT, so `cboe-daily` declares a row knowable 100,800 s after its midnight stamp: 00:00 EDT / 23:00 EST), LF endings, dates `MM/DD/YYYY`.

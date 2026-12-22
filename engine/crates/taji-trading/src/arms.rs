@@ -28,6 +28,7 @@ use taji_alpaca::exec::http::AlpacaHttpClient;
 use taji_alpaca::venue::HTTP_TIMEOUT_SECS;
 use taji_brokerage::OrderCoverage;
 use taji_brokerage::capabilities::{AssetCapability, ProtectionMatrix, RestingProtective, Tri};
+use taji_brokerage::queue::Masked;
 use taji_brokerage::traits::ExecutionOps;
 use taji_brokerage::{DataProduct, InstrumentClass, ProviderId};
 use taji_brokerage::{Queued, WriteSlot};
@@ -316,12 +317,12 @@ fn write_slot(login: &str) -> Arc<WriteSlot> {
         .clone()
 }
 
-/// `bound`'s arm, its every write holding its login's write slot; reads pass.
+/// `bound`'s arm, its every write holding its login's write slot, and no error naming a full account number.
 fn queued(bound: Bound) -> BoundArm {
     let (ops, reads, wake) = bound.arm;
     (
         Arc::new(Queued::new(ops, write_slot(&bound.login))),
-        reads,
+        Arc::new(Masked(reads)),
         wake,
     )
 }
@@ -1090,6 +1091,49 @@ mod tests {
         );
     }
 
+    /// A venue's refusal that names the account, by number and by the hash its
+    /// path carries, reaches the kernel with the last four of each.
+    #[tokio::test]
+    async fn a_bound_arms_error_names_an_account_by_its_last_four() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/trader/v1/accounts/accountNumbers"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"accountNumber": "55501234", "hashValue": "HASHOFTHEACCOUNT"},
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(403)
+                    .set_body_string("account 55501234 at /accounts/HASHOFTHEACCOUNT is closed"),
+            )
+            .with_priority(9)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let pass = schwab_sealed(dir.path(), "named-refresh");
+        let hub = schwab_hub(&server).await;
+        let bound = schwab_bound(&hub, (dir.path(), &pass), "55501234", &server)
+            .await
+            .expect("the arm binds");
+        let (ops, reads, _) = queued(bound);
+        for e in [
+            ops.positions("t", "schwab_live_1234").await.map(|_| ()),
+            ops.order_status("t", "1").await.map(|_| ()),
+            reads.money("schwab_live_1234").await.map(|_| ()),
+        ] {
+            let e = e.expect_err("the venue refuses").to_string();
+            assert!(
+                e.contains("account ****1234 at /accounts/****OUNT is closed"),
+                "{e}"
+            );
+        }
+    }
+
     /// Two Schwab rows off one sign-in hold its one write slot (wiremock,
     /// never the vendor).
     #[tokio::test]
@@ -1666,6 +1710,9 @@ pub(crate) enum Refuses {
     NotInPlaceAndPairAt(rust_decimal::Decimal),
     /// Nothing refused; the venue's order words lack `oco` in every class.
     NoOco,
+    /// The venue declares an option market order, which the sim under it still
+    /// refuses.
+    OptionMarket,
     /// The PATCH lost on the network: the venue's outcome is unknown
     /// (`Unresolved`).
     LostReplace,
@@ -1901,6 +1948,8 @@ pub(crate) struct Gate {
     pub(crate) cancels_land: std::sync::atomic::AtomicBool,
     /// Set, the next place is answered this error, the venue taking it when `true`.
     pub(crate) next_place: std::sync::Mutex<Option<(bool, taji_brokerage::error::BrokerageError)>>,
+    /// Set, a place panics, which ends the account's order task.
+    pub(crate) dies: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(test)]
@@ -1935,6 +1984,7 @@ impl Refusing {
             pending_cancels: std::sync::Mutex::default(),
             cancels_land: std::sync::atomic::AtomicBool::default(),
             next_place: std::sync::Mutex::default(),
+            dies: std::sync::atomic::AtomicBool::default(),
         });
         (gate.clone(), Arc::new(Self(sim, refuses, Some(gate))))
     }
@@ -1983,6 +2033,9 @@ impl ExecutionOps for Refusing {
                     .kinds
                     .retain(|kind| *kind != taji_brokerage::intent::OrderWord::Oco);
             }
+        }
+        if self.1 == Refuses::OptionMarket {
+            (matrix.option.orders.kinds).push(taji_brokerage::intent::OrderWord::Market);
         }
         matrix
     }
@@ -2045,6 +2098,10 @@ impl ExecutionOps for Refusing {
     > {
         if let Some(gate) = &self.2 {
             gate.sent.lock().unwrap().push(intent.kind.clone());
+            assert!(
+                !gate.dies.load(std::sync::atomic::Ordering::SeqCst),
+                "the venue call dies"
+            );
             if let Some((taken, err)) = gate.next_place.lock().unwrap().take() {
                 let placed = taken.then(|| self.0.place_order(token, intent));
                 return Box::pin(async move {

@@ -161,13 +161,12 @@ p = taji.plugin()
 SPAN = 7 * 86_400
 
 
-async def bars(item, first=None, to=None):
+async def bars(item, first=0, to=None):
     """Every 1m bar of `item` in `[first, to)`, walked back one answer at a time."""
     frames, floor = [], None
-    since = "" if first is None else f"&from={first}"
     until = "" if to is None else f"&to={to}"
     while True:
-        answer = await p.get("bars", f"symbols={item}&timeframe=1m{since}{until}")
+        answer = await p.get("bars", f"symbols={item}&timeframe=1m&from={first}{until}")
         frame = pl.read_ipc_stream(io.BytesIO(base64.b64decode(answer["body_b64"])))
         if frame.height == 0:
             return frames
@@ -419,7 +418,7 @@ An edit with `base: 1` changed `SPAN` to one day, `{"file": "main.py", "old": "S
   "versions": [
     {
       "version": 1,
-      "sha256": "0b68edbfbec60423b5d0d8a0d3cd62e686438e1bcd2d60f2602d2c55cd99758a",
+      "sha256": "b9a7cc71173275eb77ca3cd5b2d7ec8259a250423a38380b0756aa7cec2aecff",
       "note": "Where each minute closed in its range",
       "at_utc": 1796398200,
       "hosts": [],
@@ -427,7 +426,7 @@ An edit with `base: 1` changed `SPAN` to one day, `{"file": "main.py", "old": "S
     },
     {
       "version": 2,
-      "sha256": "4aed2288b05b92c4a1205ece3eafc848dd55bb9b980a884e15a00e9909216cf2",
+      "sha256": "674dbc806d0a9143f889647b1332afea901857254f099f30e1917a4024f95194",
       "note": "Read a day back, not a week",
       "at_utc": 1796398200,
       "hosts": [],
@@ -515,13 +514,12 @@ type Bar = { ts_utc: number; knowable: number; close: number; high: number; low:
 type Scored = { ts_utc: number; score: number };
 
 /** Every 1m bar of `item` in `[first, to)`, walked back one answer at a time. */
-async function bars(item: string, first?: number, to?: number): Promise<Bar[]> {
+async function bars(item: string, first = 0, to?: number): Promise<Bar[]> {
   const found: Bar[] = [];
-  const since = first === undefined ? "" : `&from=${first}`;
   let until = to === undefined ? "" : `&to=${to}`;
   let floor: number | undefined;
   for (;;) {
-    const answer = await p.get("bars", `symbols=${item}&timeframe=1m${since}${until}`);
+    const answer = await p.get("bars", `symbols=${item}&timeframe=1m&from=${first}${until}`);
     const bytes = Uint8Array.from(atob(answer.body_b64), (c) => c.charCodeAt(0));
     // flechette decodes a timestamp as milliseconds.
     const frame: Bar[] = tableFromIPC(bytes)
@@ -1194,7 +1192,7 @@ On top of [what any process plugin cannot do](README.md#what-can-a-process-plugi
 - It runs in the OS sandbox and reads only its version's directory, its runtime (for TypeScript in a package, Taji's whole `bin/`, every file of which the release ships publicly) and its environment. On a host with no sandbox it is refused, with the sandbox's sentence.
 - A written source reaches a plain-HTTP host only through a tunnel: its proxy admits `CONNECT` alone, so `fetch` and other HTTP clients reach https hosts, and `socket()` or `taji.net.open_connection` tunnels to a declared host.
 - Your agent's token reads a written product over HTTP, where the read is marked for its next order, and not over the market socket (`403 scope`).
-- A written pane imports nothing beyond Taji's four entries, its declared packages and its own files, and a bundle is at most 8 MiB: no directory under `ui/`.
+- A written pane imports nothing beyond `react`, Taji's three entries, its declared packages and its own files, and a bundle is at most 8 MiB: no directory under `ui/`.
 - A written pane places no order unasked: it stages in your ticket or asks you to approve, and it never cancels, flattens or approves ([what a pane may do with orders](#what-can-a-written-pane-do-with-orders)).
 - An environment no stored version needs is not removed yet, and versions cannot be deleted.
 

@@ -141,7 +141,7 @@ export const FIELDS: Record<string, Field> = Object.fromEntries(LIST.map((one) =
 
 /** The column sets, each after Symbol; Custom is the screen's own. */
 export const SETS: [string, string[]][] = [
-  ["Custom", ["perf3m", "adr", "chg", "vola1w", "pxvol", "vol", "revgq", "relvol1m", "sector", "avgvol"]],
+  ["Custom", ["price", "chg", "vol"]],
   ["Overview", ["price", "chg", "vol", "relvol", "mktcap", "pe", "epsdil", "epsdilg", "divy", "sector", "rating"]],
   ["Performance", ["price", "chg", "perf1w", "perf1m", "perf3m", "perf6m", "perfytd", "perf1y", "perf5y", "perf10y", "perfall", "vola1w", "vola1m"]],
   ["Technicals", ["techr", "mar", "osr", "rsi", "mom", "ao", "cci", "stochk", "stochd", "pattern"]],

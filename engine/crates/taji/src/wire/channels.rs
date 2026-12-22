@@ -22,8 +22,8 @@ use tokio::sync::broadcast::error::RecvError;
 use super::capture::Capture;
 use super::data::bad_ask;
 use super::markup::{chunk, code, fence, render};
-pub use super::sealed::Vault;
-use super::sealed::{Sealed, vault_locked};
+pub use super::sealed::{FormWords, Vault};
+use super::sealed::{Sealed, takes_no, vault_locked};
 use super::ws::{Stamped, Stamper};
 use super::{Reply, Request, answers, in_process, now};
 use crate::agent::{Now, Origin, Pick, STOPPED, Said};
@@ -137,14 +137,6 @@ struct Slot {
     run: Option<tokio::task::JoinHandle<()>>,
     linking: Option<tokio::task::JoinHandle<()>>,
     seen: HashSet<String>,
-}
-
-/// What a channel's manifest form tells the kernel: its `refusals` (word to sentence) and the names of its
-/// `on` fields, typed beside the link, handed to `link`, never sealed.
-#[derive(Default)]
-pub struct FormWords {
-    pub refusals: BTreeMap<String, String>,
-    pub asides: Vec<String>,
 }
 
 impl Slot {
@@ -415,12 +407,15 @@ pub(super) fn letters(n: usize) -> String {
     out
 }
 
-pub(super) fn card_text(value: &Value) -> String {
-    let raw = match value {
+fn raw_text(value: &Value) -> String {
+    match value {
         Value::String(text) => text.clone(),
         other => other.to_string(),
-    };
-    cut(&raw, DETAIL_CHARS)
+    }
+}
+
+pub(super) fn card_text(value: &Value) -> String {
+    cut(&raw_text(value), DETAIL_CHARS)
 }
 
 /// `text` in at most `max` characters: cut at its last whitespace, so never
@@ -447,8 +442,6 @@ fn no_channel(id: &str) -> Reply {
 pub struct Channels {
     arms: Vec<Arc<dyn Arm>>,
     sealed: Sealed,
-    /// Each arm's form's `on` fields: typed beside the link, handed to `link`, never sealed.
-    asides: HashMap<&'static str, Vec<String>>,
     seams: Seams,
     capture: Arc<Capture>,
     runtime: tokio::runtime::Handle,
@@ -468,22 +461,14 @@ impl Channels {
     /// holds it.
     pub fn new(
         arms: Vec<Arc<dyn Arm>>,
-        mut forms: HashMap<String, FormWords>,
+        forms: HashMap<String, FormWords>,
         state: &Path,
         seams: Seams,
         capture: Arc<Capture>,
         runtime: tokio::runtime::Handle,
         changes: Stamper,
     ) -> Arc<Self> {
-        let mut arm_refusals = HashMap::new();
-        let mut arm_asides = HashMap::new();
-        for arm in &arms {
-            if let Some(words) = forms.remove(arm.id()) {
-                arm_refusals.insert(arm.id(), words.refusals);
-                arm_asides.insert(arm.id(), words.asides);
-            }
-        }
-        let sealed = Sealed::new("channel_", FILE, state.to_path_buf(), arm_refusals);
+        let sealed = Sealed::new("channel_", FILE, state.to_path_buf(), forms);
         let file = sealed.load();
         let mut held = Held::default();
         for arm in &arms {
@@ -503,7 +488,6 @@ impl Channels {
         Arc::new(Self {
             arms,
             sealed,
-            asides: arm_asides,
             seams,
             capture,
             runtime,
@@ -941,7 +925,8 @@ impl Channels {
 
     /// A card's Markdown text and its [`Frame`]: `Allow `<name>`?` as title,
     /// stage/account and bounded input entries as body, and the offered replies
-    /// (or `Open Taji to answer.` when a pick names none).
+    /// (or `Open Taji to answer.` when a pick names none). A card that cannot show
+    /// the whole request takes a no alone.
     #[allow(clippy::too_many_arguments)]
     fn card(
         &self,
@@ -952,9 +937,16 @@ impl Channels {
         title: &str,
         input: &Value,
         acts: &Value,
-        picks: Vec<Pick>,
+        mut picks: Vec<Pick>,
     ) -> (String, Frame) {
         let name: String = title.chars().take(CARD_TITLE_CHARS).collect();
+        let mut whole = name == title;
+        let mut shown = |value: &Value| {
+            let raw = raw_text(value);
+            let text = cut(&raw, DETAIL_CHARS);
+            whole &= text == raw;
+            text
+        };
         let title = format!("Allow {}?", code(&name));
         let mut body = Vec::new();
         let mut act = String::new();
@@ -970,15 +962,17 @@ impl Channels {
         if !act.is_empty() {
             body.push(act);
         }
+        let mut skipped = false;
         match input {
             Value::Null => {}
             Value::Object(map) => {
                 for (key, value) in map {
                     if body.join("\n").chars().count() > CARD_BODY_CHARS {
                         body.push("…".to_string());
+                        skipped = true;
                         break;
                     }
-                    let text = card_text(value);
+                    let text = shown(value);
                     if !text.contains(['\n', '\r']) && text.chars().count() <= CARD_INLINE_CHARS {
                         body.push(format!("{key}: {}", code(&text)));
                     } else {
@@ -986,8 +980,9 @@ impl Channels {
                     }
                 }
             }
-            other => body.push(fence(&card_text(other))),
+            other => body.push(fence(&shown(other))),
         }
+        let whole = whole && !skipped;
         let choices = [
             ("allow_once", "Yes", "yes", Tone::Yes),
             ("allow_always", "Always", "always", Tone::Plain),
@@ -996,6 +991,9 @@ impl Channels {
         let replied = picks
             .iter()
             .all(|p| choices.iter().any(|(kind, _, _, _)| p.kind == *kind));
+        if !whole {
+            picks.retain(|p| p.kind == "reject_once");
+        }
         if !replied || picks.is_empty() {
             body.push("Open Taji to answer.".to_string());
             let body = body.join("\n");
@@ -1008,6 +1006,9 @@ impl Channels {
                     replies: Vec::new(),
                 },
             );
+        }
+        if !whole {
+            body.push("Too long to show here: open Taji to allow it.".to_string());
         }
         let token = letters(TOKEN_LEN);
         let mut replies = Vec::new();
@@ -1349,23 +1350,24 @@ impl Channels {
         };
         let id = arm.id();
         let fields = arm.fields();
-        let asides = self.asides.get(id).map_or(&[][..], Vec::as_slice);
+        let asides = self.sealed.asides(id);
         let filled = |name: &str| {
             (typed.get(name))
                 .map(answers::Secret::as_str)
                 .filter(|v| !v.is_empty())
         };
+        if let Some(stray) =
+            (typed.keys()).find(|k| !(fields.contains(&k.as_str()) || asides.contains(k)))
+        {
+            return takes_no(arm.name(), stray, fields);
+        }
         let given: Vec<Option<&str>> = fields.iter().map(|f| filled(f)).collect();
-        let strays = (typed.keys()).any(|k| !(fields.contains(&k.as_str()) || asides.contains(k)));
-        let blank = given.iter().all(Option::is_none);
-        let takes = || {
-            Reply::refusal(
-                Code::Fields,
-                format_args!("{} takes {:?}", arm.name(), fields),
-            )
-        };
-        if strays || !(blank || given.iter().all(Option::is_some)) {
-            return takes();
+        let missing: Vec<&str> = (fields.iter().copied())
+            .filter(|f| filled(f).is_none())
+            .collect();
+        let blank = missing.len() == fields.len();
+        if !(blank || missing.is_empty()) {
+            return self.sealed.needs(id, arm.name(), &missing);
         }
         let vault = (self.seams.vault)();
         if !fields.is_empty() && vault.is_none() {
@@ -1377,7 +1379,7 @@ impl Channels {
                 Ok(secret) => secret,
                 Err(reply) => return reply,
             }) else {
-                return takes();
+                return self.sealed.needs(id, arm.name(), &missing);
             };
             secret
         } else {
@@ -1991,7 +1993,11 @@ mod tests {
                 Arc::new(Fake {
                     id,
                     inbound,
-                    fields: if id == "keyed" { &["token"] } else { &[] },
+                    fields: match id {
+                        "keyed" => &["token"],
+                        "two_keyed" => &["app_token", "url"],
+                        _ => &[],
+                    },
                     owner,
                     sent: Mutex::new(sent_tx.clone()),
                     runs: AtomicUsize::new(0),
@@ -2148,6 +2154,13 @@ mod tests {
             .map(|arm| {
                 let words = FormWords {
                     refusals: refusals.remove(arm.id()).unwrap_or_default(),
+                    labels: [
+                        ("token", "Bot token"),
+                        ("app_token", "App-level token"),
+                        ("url", "URL"),
+                    ]
+                    .map(|(name, label)| (name.to_string(), label.to_string()))
+                    .into(),
                     asides: vec!["phone".to_string()],
                 };
                 (arm.id().to_string(), words)
@@ -2984,10 +2997,39 @@ mod tests {
                 .body
                 .contains(&format!("{}…", "a".repeat(DETAIL_CHARS - 1)))
         );
-        assert!(frame.body.ends_with("\n…"));
+        assert!(
+            frame
+                .body
+                .ends_with("\n…\nToo long to show here: open Taji to allow it.")
+        );
         assert!(!frame.body.contains("skipped"));
-        assert!(text.ends_with(&format!("Reply `yes {t}` or `no {t}`")));
-        assert_eq!(frame.replies.len(), 2);
+        assert!(text.ends_with(&format!("Reply `no {t}`")));
+        assert_eq!(frame.replies.len(), 1);
+        assert_eq!(rig.channels.held().cards[&t].picks.len(), 1);
+
+        for (name, input) in [
+            (long_name.as_str(), json!({})),
+            ("Bash", json!({ "command": long_val })),
+            ("Bash", json!(long_val)),
+        ] {
+            let picks = vec![
+                pick("allow_once"),
+                pick("allow_always"),
+                pick("reject_once"),
+            ];
+            let (_, cut) = rig.channels.card(
+                "chat",
+                1,
+                "s1".into(),
+                "r3".into(),
+                name,
+                &input,
+                &Value::Null,
+                picks,
+            );
+            let labels: Vec<_> = cut.replies.iter().map(|r| r.label.as_str()).collect();
+            assert_eq!(labels, ["No"], "{name}");
+        }
 
         let (plan_text, plan_frame) = rig.channels.card(
             "chat",
@@ -3218,6 +3260,55 @@ mod tests {
         );
         assert_eq!(card_reply("yes abcle"), None);
         assert_eq!(card_reply("yes abcde now"), None);
+    }
+
+    /// A form short of a field names each one missing by its label, and `field` is the first of them; a key it does
+    /// not take is named too.
+    #[test]
+    fn a_short_link_names_the_field_it_lacks() {
+        let rig = rig(
+            &[("keyed", true, None), ("two_keyed", true, None)],
+            no_script,
+        );
+        let vault = tempfile::tempdir().unwrap();
+        *rig.vault.lock().unwrap() = Some(Arc::new(
+            taji_secrets::VaultHandle::open(vault.path())
+                .and_then(|h| h.unlock(&SecretBytes::from_slice(b"a-test-vault")))
+                .unwrap(),
+        ));
+        for (body, reason, field) in [
+            (
+                json!({ "channel": "keyed" }),
+                "Fake needs a bot token",
+                json!("token"),
+            ),
+            (
+                json!({ "channel": "two_keyed" }),
+                "Fake needs an app-level token and a URL",
+                json!("app_token"),
+            ),
+            (
+                json!({ "channel": "two_keyed", "app_token": "x", "url": "" }),
+                "Fake needs a URL",
+                json!("url"),
+            ),
+            (
+                json!({ "channel": "keyed", "token": "x", "more": "y" }),
+                "Fake takes no `more`; it takes `token`",
+                Value::Null,
+            ),
+        ] {
+            let (status, answer) = post(&rig, "link", body);
+            assert_eq!(
+                (status, &answer["error"]),
+                (400, &json!("fields")),
+                "{answer}"
+            );
+            assert_eq!(
+                (&answer["reason"], &answer["field"]),
+                (&json!(reason), &field)
+            );
+        }
     }
 
     #[test]

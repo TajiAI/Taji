@@ -1005,7 +1005,7 @@ pub fn core_pane(kind: &PaneKindRecord) -> Option<CorePane> {
             "Ladder",
             "The order book by price, with prints and orders at each level.",
             &[],
-            &["depth", "trades"],
+            &["quotes"],
         ),
         K::Book => (
             "Positions and orders",
@@ -1085,7 +1085,7 @@ pub fn core_pane(kind: &PaneKindRecord) -> Option<CorePane> {
             &["quotes"],
         ),
         K::Chain => (&["statistics"], &["quotes"]),
-        K::Ladder => (&["bars", "quotes"], &[]),
+        K::Ladder => (&["bars"], &["depth", "trades"]),
         K::Details => (&["quotes"], &[]),
         K::Ticket => (&["bars"], &["depth"]),
         _ => (&[], &[]),
@@ -1308,7 +1308,7 @@ mod tests {
         }
     }
 
-    /// M12 D10: a core pane's row says whether a write can fork it; a plugin's never.
+    /// A core pane's row says whether a write can fork it; a plugin's never.
     #[test]
     fn a_core_panes_row_says_whether_it_forks() {
         let registry = registry();
@@ -1391,10 +1391,10 @@ mod tests {
         assert!(Asked::of("kind=indicator,widget").is_err());
     }
 
-    /// A chart stores the catalog's `definition`: a plugin's script's, bare, keeps
-    /// reaching the plugin once the Desk saves a custom of its name.
+    /// A plugin's script's row answers at its bare name and at its plugin's version,
+    /// which reaches it on a Desk whose own custom has its name too.
     #[test]
-    fn the_catalogs_plugin_script_row_reaches_the_plugin_past_a_custom_of_its_name() {
+    fn the_catalogs_plugin_script_row_is_reached_at_its_version_past_a_custom_of_its_name() {
         let host = taji_indicators_host::IndicatorHost::default();
         let script = || taji_indicators_host::customs::Version {
             name: "gex_net".into(),
@@ -1429,9 +1429,9 @@ mod tests {
             world,
         };
         let rows = parts.rows(&[Kind::Indicator]);
-        let row = rows.iter().find(|r| r.id == "gex_net").expect("listed");
+        assert!(rows.iter().any(|r| r.id == "gex_net"));
         assert!(matches!(
-            host.resolve(Some(desk), &row.id),
+            host.resolve(Some(desk), "gex_net@0.1.0"),
             Ok(taji_indicators_host::Found::Script(None, _))
         ));
         // An alert's pin, and a binding added at it, reads the same row.
@@ -1594,6 +1594,45 @@ mod tests {
             "{missing}"
         );
         assert_eq!(missing.as_array().unwrap().len(), 1, "{missing}");
+    }
+
+    /// The ladder draws a quote's best bid and ask sizes where no book is served.
+    #[test]
+    fn a_ladder_with_only_quotes_served_is_ready_and_names_the_book_a_use() {
+        use taji_brokerage::{DataProduct::Quotes, InstrumentClass::Equity};
+        let registry = registry();
+        let world = crate::plugin::readiness::World {
+            shipped: Vec::new(),
+            servers: vec![crate::plugin::readiness::Server {
+                id: "toy",
+                name: "Toy".into(),
+                reads: &[(Equity, Quotes, taji_plugin::vendor::Span::Live)],
+                fills: &[],
+                unclassed: &[],
+                metered: false,
+                linked: true,
+                on: true,
+            }],
+            plugins: Vec::new(),
+            written: Vec::new(),
+        };
+        let parts = Parts {
+            host: &registry.1,
+            registry: &registry.0,
+            world,
+        };
+        let ladder = parts.one(Kind::Pane, "ladder").unwrap();
+        for product in ["depth", "trades"] {
+            assert!(
+                (ladder.uses.iter()).any(|need| need.product == product && need.span == "live"),
+                "{product}: {:?}",
+                ladder.uses
+            );
+        }
+        let equity = (ladder.readiness.iter())
+            .find(|r| r.class == "equity")
+            .expect("an equity row");
+        assert!(equity.missing.is_empty(), "{}", equity.sentence);
     }
 
     /// The chain pane is judged on the class a chart is, but reads option chains.

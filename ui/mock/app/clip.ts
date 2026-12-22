@@ -237,7 +237,7 @@ async function hero() {
   at = [780, 250];
   await load("clip-link");
   await shot(900);
-  await press('[data-eid="first.robinhood-agentic.robinhood-agentic"]');
+  await press('[data-eid="prov.robinhood-agentic.link"]');
   const sheet = page.frameLocator("iframe.mock-sheet");
   await sheet.getByRole("button", { name: "Continue" }).waitFor();
   await shot(1300);

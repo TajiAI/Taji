@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { registerDom } from "@taji/kit/test/dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -52,4 +53,12 @@ test("the agent app connected writes new ones by name, the ask typed toward the 
   const none = write(shown([row("taji-gex")], agents.map((one) => ({ ...one, current: false }))));
   expect(none.querySelector("b")!.textContent).toBe("Your agent writes new ones");
   expect(none.querySelector(".first-plug-sub")!.textContent).toBe("Connect an agent, then describe what you want.");
+});
+
+test("in a narrow window the writing card's demo goes under its words, across the card, its ask whole and its pane one under the other", () => {
+  const css = readFileSync(new URL("./first.css", import.meta.url), "utf8");
+  const narrow = /@media \(max-width:700px\)\{\n([\s\S]*?)\n\}/.exec(css)?.[1];
+  expect(narrow).toContain(".first-plug-write{grid-template-columns:auto minmax(0,1fr)}");
+  expect(narrow).toContain(".first-plug-run{grid-column:1/-1;flex-direction:column;align-items:stretch}");
+  expect(narrow).toContain(".first-plug-demo{flex:none;display:block;align-content:center;height:52px;white-space:normal}");
 });

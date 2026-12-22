@@ -9,7 +9,7 @@ node's value, `seq` that failed to rise, and the serialized sizes of `read/link`
 value-carrying push may hold. Then it reconnects with `since` its last `seq` (after a `ui/settings/set` with `--verbs`)
 and prints the `hello`'s `paths` count, or `resync`, which FAILs.
 The exit code is the count of FAIL lines.
-`--verbs` posts `ui/settings/set` on the key `ws_gate.probe` (its prior value set back after) and an `add_annotation`
+`--verbs` posts `ui/settings/set` on the key `taji.ws_gate` (its prior value set back after) and an `add_annotation`
 then `delete_object` on the active Desk's chart, its first chart pane when it has several (a Desk made, then deleted,
 when none is), ROUNDS times each, and prints each one's reply and first-frame latency. `CONTEND` as `contend.py` takes it. `--out` writes the run as
 `{gate, date, build, mode, port, seconds, budgets: [{name, p50, p99, max, n}], …}` (`build` from `GATE_BUILD`).
@@ -20,7 +20,7 @@ import contend, wslive
 WINDOW_S = 0.016
 NODE_LIMIT = 8192
 ROUNDS = 5
-PROBE = "ws_gate.probe"
+PROBE = "taji.ws_gate"
 
 
 def window_counts(times, window=WINDOW_S):

@@ -11,7 +11,7 @@ Install the app ([Install Taji](app.md)), or build it from source ([Build from s
 The window opens on the welcome. Click **Get started**.
 
 - Taji's kernel, `taji`, is now running on your machine. It owns your desks, accounts, orders and market data; the window is one of its clients.
-- It made `taji_sim`, a simulated broker for equities, options, futures and crypto, with no key.
+- It made `taji_sim`, a simulated broker for equities, futures and crypto with no key, and for options once a brokerage is linked.
 
 ## 2. Open the chart
 
@@ -118,8 +118,8 @@ The chart draws bars the kernel serves, here its newest five from `GET /get/bars
   | Cboe | Daily history of SPX, VIX, VIX1D and VVIX (`index_daily`) | `cdn-api.cboe.com` |
   | SEC EDGAR | Filings, financial statements, insider trades, fund holdings | `data.sec.gov`, `www.sec.gov`, `efts.sec.gov` |
   | SSGA | The S&P 500's members and their weights (`constituents`) | `www.ssga.com` |
-  | Coinbase | A coin's live order book and trades | `advanced-trade-ws.coinbase.com` |
-  | Kraken | A coin's live order book, to 1,000 levels, and trades | `ws.kraken.com` |
+  | Coinbase | A coin's live order book and trades, and its trade history | `advanced-trade-ws.coinbase.com`, `api.exchange.coinbase.com` |
+  | Kraken | A coin's live order book, to 1,000 levels, and trades, and its trade history | `ws.kraken.com`, `api.kraken.com` |
   | Bitstamp | A coin's live orders one by one, and trades | `ws.bitstamp.net`, `www.bitstamp.net` |
   | Robinhood Legend window | Futures' quotes, trades, book and bars, a crypto pair's book and bars, equity prints and books, a live option chain, statistics and news, once you switch on the Robinhood plugin's `window` option in Connections | Robinhood Legend in Taji's own Chrome window (`LEGEND` in `plugins/robinhood-agentic/src/window/mod.rs`) |
 
@@ -230,7 +230,7 @@ Your agent stages and places the order on the same account the ticket uses, and 
 
 ## 5. Your vault
 
-You sealed it in the first run's **Vault** step: **Seal with Touch ID** on a Mac that has it, **Seal with Windows Hello** on Windows 11 24H2 or later that has it, else **Seal vault**. Taji then showed the backup password once, which it cannot recover, and you clicked **I saved it**. To change the backup password later, open **Settings**, click **Manage** on the **Vault** row, then **New backup password**.
+You sealed it in the first run's **Vault** step: **Seal with Touch ID** on a Mac that has it, **Seal with Windows Hello** on Windows 11 24H2 or later that has it, else **Seal vault**. Taji showed the backup password once, which it cannot recover, and sealed the vault under it when you clicked **I saved it**. To change the backup password later, open **Settings**, click **Manage** on the **Vault** row, then **New backup password**.
 
 The vault holds the keys you link. It lives in `<state dir>`: `~/Library/Application Support/Taji` on macOS, `%LOCALAPPDATA%\Taji` on Windows, `~/.local/share/taji` on Linux.
 

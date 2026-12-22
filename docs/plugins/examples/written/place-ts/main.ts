@@ -8,13 +8,12 @@ type Bar = { ts_utc: number; knowable: number; close: number; high: number; low:
 type Scored = { ts_utc: number; score: number };
 
 /** Every 1m bar of `item` in `[first, to)`, walked back one answer at a time. */
-async function bars(item: string, first?: number, to?: number): Promise<Bar[]> {
+async function bars(item: string, first = 0, to?: number): Promise<Bar[]> {
   const found: Bar[] = [];
-  const since = first === undefined ? "" : `&from=${first}`;
   let until = to === undefined ? "" : `&to=${to}`;
   let floor: number | undefined;
   for (;;) {
-    const answer = await p.get("bars", `symbols=${item}&timeframe=1m${since}${until}`);
+    const answer = await p.get("bars", `symbols=${item}&timeframe=1m&from=${first}${until}`);
     const bytes = Uint8Array.from(atob(answer.body_b64), (c) => c.charCodeAt(0));
     // flechette decodes a timestamp as milliseconds.
     const frame: Bar[] = tableFromIPC(bytes)

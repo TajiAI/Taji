@@ -605,8 +605,8 @@ fn with_linked(
 ///   names the transient condition. (`set_visible_range` has no such limit —
 ///   it only touches the pane's own engine.)
 /// - **`set_visible_range` on a pane that has not revealed → `pane_not_ready`.**
-///   A pre-reveal pane has no AUTHORITATIVE extent (cold-boot pre-loads can
-///   hold bars the reveal's `zoom_to_latest_day` will re-anchor); answering
+///   A pre-reveal pane has no AUTHORITATIVE extent (the reveal's
+///   `zoom_to_latest_day` will re-anchor it); answering
 ///   "applied" for a window the reveal then clobbers would be a lie.
 /// - **`set_symbol` re-validates via [`parse_item`]** — the gate already
 ///   validated; same dual-point defense as color — one item, its canonical
@@ -1528,6 +1528,12 @@ fn apply_error_rejection(kind: &str, err: &ChartCommandError) -> IngestRejection
                 "/definition",
                 format!("no catalog indicator named {definition}"),
                 Some("pick a definition from the catalog".to_string()),
+            ),
+            RegistryError::VersionMissing { message } => (
+                ViolationCode::UnknownIndicator,
+                "/definition",
+                message.clone(),
+                None,
             ),
             RegistryError::InvalidParams { message } => (
                 ViolationCode::InvalidParams,

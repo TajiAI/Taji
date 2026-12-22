@@ -450,9 +450,9 @@ test("a refused Window command keeps the draft and says the kernel's words in th
     await enter(field(), "/layout nope");
     await settle();
     expect(words()).toBe("/layout nope");
-    expect(said()).toBe('No layout "nope": Main, Two.');
+    expect(said()).toBe('No layout is named "nope". This desk has Main, Two.');
     // The same words are drawn above the composer's row, and typing clears them.
-    expect(document.querySelector('[data-eid="agent.refusal"]')!.textContent).toBe('No layout "nope": Main, Two.');
+    expect(document.querySelector('[data-eid="agent.refusal"]')!.textContent).toBe('No layout is named "nope". This desk has Main, Two.');
     await act(async () => void field().dispatchEvent(new Event("input", { bubbles: true })));
     expect(document.querySelector('[data-eid="agent.refusal"]')).toBeNull();
     expect(verbs.map((one) => one.path)).toEqual([]);

@@ -570,6 +570,8 @@ function Desk({
             aria-expanded={unfolded}
             aria-controls={body}
             data-tip={nameOf(desk)}
+            data-tip-cut=""
+            data-tip-side="bottom"
             ref={naming.refocus}
             onClick={onSwitch}
             onPointerDown={onPress}

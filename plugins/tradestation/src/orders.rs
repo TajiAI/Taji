@@ -193,7 +193,8 @@ pub const CONSTRAINTS: [taji_plugin::vendor::brokerage::ConstraintWord; 11] = {
 
 /// `Constraints` as `AdvancedOptions` fields: `AllOrNone`, one
 /// `MarketActivationRules` row per price rule (`RuleType: Price`, its
-/// `trigger` as the `TriggerKey`, `STT` when none), `TimeActivationRules`,
+/// `trigger` as the `TriggerKey`, `STT` when none, its `LogicOperator` the
+/// `join` of the rule before it), `TimeActivationRules`,
 /// `PegValue` (`BEST`/`MID`), `ShowOnlyQuantity`, `NonDisplay`,
 /// `AddLiquidity`, `BookOnly`, `DiscretionaryPrice`; `route` rides the
 /// order's `Route`. Echoed on the row as `AON;`, `CND=SPY>2000(STT);`,
@@ -205,11 +206,14 @@ pub const CONSTRAINTS: [taji_plugin::vendor::brokerage::ConstraintWord; 11] = {
 /// # Errors
 /// `Unsupported` naming what TradeStation has no key for: a word outside
 /// [`CONSTRAINTS`], a trigger on the order's own stop, a `last_or_bid_ask`
-/// or `midpoint` trigger.
+/// or `midpoint` trigger, an `activate_at` on another UTC day than `now`'s:
+/// the venue reads its time of day alone (OpenAPI `TimeActivationRules`), so
+/// tomorrow's would activate today.
 pub fn advanced_options(
     c: &taji_plugin::vendor::brokerage::intent::Constraints,
+    now: jiff::Timestamp,
 ) -> Result<serde_json::Value, taji_plugin::vendor::brokerage::BrokerageError> {
-    use taji_plugin::vendor::brokerage::intent::{Rule, Trigger};
+    use taji_plugin::vendor::brokerage::intent::{Join, Rule, Trigger};
     let unsent =
         |word: &str| taji_plugin::vendor::brokerage::BrokerageError::unsent("tradestation", word);
     let other: Vec<&str> = c
@@ -230,6 +234,8 @@ pub fn advanced_options(
     }
     if !c.activate.is_empty() {
         let mut rules = Vec::with_capacity(c.activate.len());
+        // The venue ignores the first rule's.
+        let mut joined = Join::And;
         for rule in &c.activate {
             // Every other kind is a word outside `CONSTRAINTS`, refused above.
             let Rule::Price(r) = rule else {
@@ -249,12 +255,18 @@ pub fn advanced_options(
                 "Predicate": r.predicate,
                 "TriggerKey": key,
                 "Price": r.price.normalize().to_string(),
-                "LogicOperator": r.join,
+                "LogicOperator": std::mem::replace(&mut joined, r.join),
             }));
         }
         options.insert("MarketActivationRules".into(), rules.into());
     }
     if let Some(at) = c.activate_at {
+        let day = |t: jiff::Timestamp| t.in_tz("UTC").map(|z| z.date()).ok();
+        if day(at) != day(now) {
+            return Err(unsent(
+                "activate_at on another UTC day: the venue reads its time of day alone",
+            ));
+        }
         options.insert(
             "TimeActivationRules".into(),
             serde_json::json!([{"TimeUtc": at.to_string()}]),
@@ -617,10 +629,6 @@ pub fn placement_members(resp: &serde_json::Value) -> Vec<(Option<&str>, Option<
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice)
     };
-    let refusal = |m: &Value, error: &str| {
-        let message = m.get("Message").and_then(Value::as_str);
-        format!("{error}: {}", message.unwrap_or("<no Message>"))
-    };
     let placed = members("Orders").iter().map(|m| {
         let error = m.get("Error").and_then(Value::as_str);
         let id = m.get("OrderID").and_then(Value::as_str);
@@ -635,6 +643,41 @@ pub fn placement_members(resp: &serde_json::Value) -> Vec<(Option<&str>, Option<
         (id, Some(refusal(m, error)))
     });
     placed.chain(refused).collect()
+}
+
+/// The venue's refusal of a PUT or a DELETE inside a 2xx: an `Error` on the
+/// answer itself or on a member [`placement_members`] reads.
+#[must_use]
+pub fn change_refusal(resp: &serde_json::Value) -> Option<String> {
+    match resp.get("Error").and_then(serde_json::Value::as_str) {
+        Some(error) => Some(refusal(resp, error)),
+        None => placement_members(resp).into_iter().find_map(|m| m.1),
+    }
+}
+
+/// `answer`'s refusal in the venue's words, `error` its `Error`.
+fn refusal(answer: &serde_json::Value, error: &str) -> String {
+    let message = answer.get("Message").and_then(serde_json::Value::as_str);
+    format!("{error}: {}", message.unwrap_or("<no Message>"))
+}
+
+/// The orders a place of this adapter was already answered with: a read-back
+/// for another place adopts none of them.
+#[derive(Default)]
+pub(crate) struct Placed(std::sync::Mutex<std::collections::HashSet<String>>);
+
+impl Placed {
+    pub(crate) fn add(&self, order_id: &str) {
+        let mut ids = self.0.lock().expect("never poisoned");
+        ids.insert(order_id.to_string());
+    }
+
+    /// Whether a read-back may adopt `order`. A rejected one it may not: it may
+    /// be an earlier attempt's, and the one hunted live.
+    pub(crate) fn may_adopt(&self, order: &TsOrder) -> bool {
+        !order.status.eq_ignore_ascii_case("REJ")
+            && !(self.0.lock().expect("never poisoned")).contains(&order.order_id)
+    }
 }
 
 /// Parse the ORIGINAL order's id out of a duplicate-`OrderConfirmID`
@@ -758,6 +801,7 @@ pub fn parse_orders_by_id(body: &serde_json::Value) -> Result<Vec<TsOrder>, TsEr
 /// | 4xx | it ANSWERED, and the answer was no (bad request, bad credential, unsupported) | DEFINITE non-placement -- `Err` |
 /// | 5xx | it did not answer: the request may have reached order execution and been processed with the response lost | **UNKNOWN** |
 /// | 429 | a throttle; the vendor never says it precedes order entry, and a proxy's could follow a landed order | **UNKNOWN** |
+/// | 408 | the request timed out at the venue or a proxy, which does not say how far it got | **UNKNOWN** |
 /// | 3xx | the request was not processed at this URL at all (the order clients follow no redirects) | DEFINITE non-placement -- `Err` |
 ///
 /// # This is NOT a licence to retry
@@ -771,7 +815,7 @@ pub fn parse_orders_by_id(body: &serde_json::Value) -> Result<Vec<TsOrder>, TsEr
 /// `OrderConfirmID` section). The only recovery is the read-back QUERY.
 #[must_use]
 pub fn placement_outcome_unknown(status: u16) -> bool {
-    status >= 500 || status == 429
+    status >= 500 || matches!(status, 408 | 429)
 }
 
 /// A `Legs[]` entry inside a `TsOrder` -- the per-contract fill/quantity
@@ -3169,7 +3213,7 @@ pub fn price_matches(sent: Option<&str>, row: Option<&str>) -> bool {
 /// | [`readback_direction`] on both sides | the matcher and [`to_side`] read the SAME field on the SAME row, and an exact-case comparison disagreeing with a case-insensitive decoder is a false `NoMatch` on this adapter's OWN order |
 /// | [`price_matches`] | when the legs are identical by construction the price is the only field separating one submission from the next; a Market placement `(None, None)` also cannot adopt a foreign LIMIT row sharing its contract, direction and size |
 ///
-/// A 5xx or a 429 on the placement POST reaches this read-back
+/// A 5xx, 408 or 429 on the placement POST reaches this read-back
 /// ([`placement_outcome_unknown`]).
 ///
 /// # The unparseable `OpenedDateTime` is checked LAST
@@ -3247,6 +3291,11 @@ mod tests {
     /// would let a future read silently drop one.
     fn parse_env(body: &serde_json::Value) -> Result<TsOrdersEnvelope, TsError> {
         TsOrdersEnvelope::parse_page(body).map(|(env, _)| env)
+    }
+
+    /// The instant every `advanced_options` here reads as now.
+    fn noon() -> jiff::Timestamp {
+        "2026-10-01T12:00:00Z".parse().unwrap()
     }
 
     // ------------------------------------------------- TsOrderRequest --
@@ -5729,8 +5778,8 @@ mod tests {
     /// drift alarm rather than a delegation. If a future change moves one, this
     /// fails and the other must be re-examined deliberately.
     ///
-    /// **Exhaustive, not a curated sample.** Both `status >= 500 || status ==
-    /// 429` ([`placement_outcome_unknown`]) and `TsError::is_recoverable`'s
+    /// **Exhaustive, not a curated sample.** Both [`placement_outcome_unknown`]
+    /// and `TsError::is_recoverable`'s
     /// `Api` arm are the IDENTICAL total-function expression over the whole
     /// `u16` domain, so an exhaustive loop is neither slow nor a change in what
     /// is being asserted.
@@ -5751,7 +5800,7 @@ mod tests {
         }
     }
 
-    /// The half that must never move: a 4xx is the venue ANSWERING, and the
+    /// The half that must never move: a 4xx but 408 and 429 is the venue ANSWERING, and the
     /// answer was no. Reading it as "may have landed" would send the read-back
     /// hunting for an order that does not exist, on an adapter whose read-back
     /// matches by ATTRIBUTE -- which is how an order Taji did not place gets adopted.
@@ -5763,7 +5812,7 @@ mod tests {
                 "HTTP {status} must stay definite"
             );
         }
-        for status in [500u16, 502, 503, 504, 429] {
+        for status in [500u16, 502, 503, 504, 429, 408] {
             assert!(
                 placement_outcome_unknown(status),
                 "HTTP {status} must stay UNKNOWN"
@@ -6131,7 +6180,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            advanced_options(&c).unwrap(),
+            advanced_options(&c, noon()).unwrap(),
             serde_json::json!({"PegValue": "MID", "ShowOnlyQuantity": "100", "NonDisplay": true})
         );
         let best = taji_plugin::vendor::brokerage::Constraints {
@@ -6139,7 +6188,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            advanced_options(&best).unwrap(),
+            advanced_options(&best, noon()).unwrap(),
             serde_json::json!({"PegValue": "BEST"})
         );
     }
@@ -6169,7 +6218,7 @@ mod tests {
                 peg: Some(peg),
                 ..Default::default()
             };
-            let err = advanced_options(&c).unwrap_err();
+            let err = advanced_options(&c, noon()).unwrap_err();
             assert!(err.to_string().ends_with(word), "{err}");
         }
     }
@@ -6201,7 +6250,7 @@ mod tests {
             discretionary_price: Some(Decimal::new(5, 2)),
             ..Default::default()
         };
-        let options = advanced_options(&c).unwrap();
+        let options = advanced_options(&c, noon()).unwrap();
         let keys: Vec<&String> = options.as_object().unwrap().keys().collect();
         assert_eq!(keys.len(), 9, "{keys:?}");
         assert!(options.get("Route").is_none());
@@ -6232,7 +6281,7 @@ mod tests {
             ..Default::default()
         };
         let key = |trigger| {
-            advanced_options(&rule(trigger)).unwrap()["MarketActivationRules"][0]["TriggerKey"]
+            advanced_options(&rule(trigger), noon()).unwrap()["MarketActivationRules"][0]["TriggerKey"]
                 .clone()
         };
         for (trigger, want) in [
@@ -6245,7 +6294,7 @@ mod tests {
             assert_eq!(key(trigger), want, "{trigger:?}");
         }
         let refused = |c: &taji_plugin::vendor::brokerage::Constraints| {
-            advanced_options(c).unwrap_err().to_string()
+            advanced_options(c, noon()).unwrap_err().to_string()
         };
         for (trigger, word) in [
             (Trigger::LastOrBidAsk, "last_or_bid_ask"),
@@ -6270,6 +6319,68 @@ mod tests {
         assert!(refused(&flags).contains("activate_volume, min_qty, not_held"));
     }
 
+    /// `LogicOperator` is a rule's relation to the one before it, ignored on the
+    /// first (OpenAPI `MarketActivationRules`); `join` is to the one after.
+    #[test]
+    fn a_rules_join_is_the_next_rules_logic_operator() {
+        use taji_plugin::vendor::brokerage::Join::{And, Or};
+        let c = taji_plugin::vendor::brokerage::Constraints {
+            activate: [Or, And, Or]
+                .into_iter()
+                .map(|join| {
+                    taji_plugin::vendor::brokerage::intent::Rule::Price(
+                        taji_plugin::vendor::brokerage::PriceRule {
+                            symbol: "SPY".into(),
+                            predicate: taji_plugin::vendor::brokerage::Predicate::Gte,
+                            price: Decimal::from(600),
+                            join,
+                            trigger: None,
+                            judge: None,
+                        },
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let options = advanced_options(&c, noon()).unwrap();
+        let operators: Vec<&serde_json::Value> = options["MarketActivationRules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|rule| &rule["LogicOperator"])
+            .collect();
+        assert_eq!(operators, ["And", "Or", "And"]);
+    }
+
+    /// The venue reads `TimeUtc`'s time of day alone (OpenAPI
+    /// `TimeActivationRules`), so another day's instant would activate today.
+    #[test]
+    fn an_activation_on_another_utc_day_is_refused() {
+        let at = |at: &str| {
+            advanced_options(
+                &taji_plugin::vendor::brokerage::Constraints {
+                    activate_at: Some(at.parse().unwrap()),
+                    ..Default::default()
+                },
+                noon(),
+            )
+        };
+        for today in ["2026-10-01T23:59:59Z", "2026-10-01T09:00:00Z"] {
+            assert_eq!(
+                at(today).unwrap()["TimeActivationRules"],
+                serde_json::json!([{"TimeUtc": today}])
+            );
+        }
+        for other in [
+            "2026-10-02T00:30:00Z",
+            "2026-10-02T14:00:00Z",
+            "2026-09-30T20:00:00Z",
+        ] {
+            let err = at(other).unwrap_err().to_string();
+            assert!(err.contains("activate_at on another UTC day"), "{err}");
+        }
+    }
+
     /// `AdvancedOptions` types per the OpenAPI: two booleans and a string.
     #[test]
     fn book_only_add_liquidity_and_discretion_are_advanced_options() {
@@ -6280,7 +6391,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            advanced_options(&c).unwrap(),
+            advanced_options(&c, noon()).unwrap(),
             serde_json::json!({"AddLiquidity": true, "BookOnly": true, "DiscretionaryPrice": "0.05"})
         );
     }

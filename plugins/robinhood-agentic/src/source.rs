@@ -484,6 +484,7 @@ const WORDS: &[(DataProduct, Span, &str)] = &[
     (DataProduct::Fundamentals, Span::History, "kind"),
     (DataProduct::Statistics, Span::History, "kind"),
     (DataProduct::Screener, Span::History, "scan"),
+    (DataProduct::Screener, Span::History, "list"),
     (DataProduct::Chains, Span::Live, "expiry"),
     (DataProduct::Chains, Span::Live, "right"),
     (DataProduct::Chains, Span::Live, "strike_min"),
@@ -510,7 +511,7 @@ static CAP: ProviderCap = ProviderCap {
     // per `get_index_historicals`' schema, unmeasured.
     intervals: &Interval::FROM_MINUTE,
     first: &[],
-    // The window's chart is written to every hub interval (RH7 X1); its live hold rides 1m alone.
+    // The window's chart is written to every hub interval; its live hold rides 1m alone.
     narrowed: &[
         (InstrumentClass::Crypto, &Interval::ALL),
         (InstrumentClass::Future, &Interval::ALL),
@@ -559,7 +560,7 @@ static CAP: ProviderCap = ProviderCap {
     rate_per_min: 960,
     // 5m and 30m for the classes its adapter serves at 1m, its bars taken as
     // given where a probe disagreed with the 1m fold, a future's and a pair's
-    // the window's chart set to it (RH7 X1, T2); equity 1h on extended and 24h.
+    // the window's chart set to it; equity 1h on extended and 24h.
     // The window's 1h and 4h starts are unmeasured, so they fold.
     native: &[
         (
@@ -625,13 +626,13 @@ const WINDOW: plugin::SourceOption = plugin::SourceOption {
     ],
 };
 
-/// Trades holds a class: the rows Taji's two watchlists draw, a third each class's (E19).
+/// Trades holds a class: the rows Taji's two watchlists draw, a third each class's.
 const WINDOW_TRADES: usize = 20;
 
-/// A future's quote or trades holds, 25 including the first chart's main: the rows Taji's futures list draws with no scroll (X7 b).
+/// A future's quote or trades holds, 25 including the first chart's main: the rows Taji's futures list draws with no scroll.
 const FUTURE_ROWS: usize = crate::window::list_rows::CAP;
 
-/// The contracts the chain widget shows with all strikes (X1).
+/// The contracts the chain widget shows with all strikes.
 const CHAIN_CONTRACTS: usize = 70;
 
 /// The window's products, `Realtime` while it is ready, else `Refused`, which routing passes over unasked. Each class
@@ -697,7 +698,7 @@ pub static FACTS: plugin::Facts = plugin::Facts {
     capacity: &[
         (DataProduct::Bars, crate::mcp::MAX_SYMBOLS_PER_CALL),
         (DataProduct::Quotes, crate::mcp::MAX_QUOTE_HOLDS),
-        // ⌊66 rows ÷ 3⌋ on Taji's layout (E19).
+        // ⌊66 rows ÷ 3⌋ on Taji's layout.
         (DataProduct::Trades, WINDOW_TRADES),
         (DataProduct::Depth, crate::mcp::MAX_SYMBOLS_PER_BOOK),
     ],
@@ -2210,7 +2211,7 @@ fn shut_in(class: InstrumentClass, product: DataProduct, windows: Windows) -> Op
     let (open, hours) = match class {
         InstrumentClass::Crypto | InstrumentClass::Future => return None,
         InstrumentClass::Equity => (windows.h24, "Sun 20:00 to Fri 20:00 ET"),
-        _ => (windows.regular, "09:30 to 16:00 ET on trading days"),
+        _ => (windows.regular, "09:30 to 16:15 ET on trading days"),
     };
     let what = if product == DataProduct::Depth {
         "books"
@@ -2226,7 +2227,7 @@ fn shut(rh: &RobinhoodAgentic, ask: &TickAsk) -> Option<String> {
     shut_in(ask.class, ask.product, windows)
 }
 
-/// The chain widget's target a live chain holds while it lives: its underlying on its expiry (T6).
+/// The chain widget's target a live chain holds while it lives: its underlying on its expiry.
 fn chain_target(window: Option<&Shared>, ask: &TickAsk) -> Option<crate::window::ChainHold> {
     let e = ask.expiry?;
     let expiry = chrono::NaiveDate::from_ymd_opt(
@@ -3587,10 +3588,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// A history ask the chart does not load within 15 s is refused with the chart's cause and its need lapses; one
+    /// A history ask the chart does not load in time is refused with the chart's cause and its need lapses; one
     /// past the class's capacity is refused at once.
     #[tokio::test(start_paused = true)]
-    async fn a_history_ask_unanswered_in_15_s_is_refused_with_the_charts_cause() {
+    async fn a_history_ask_unanswered_in_time_is_refused_with_the_charts_cause() {
         use std::time::Duration;
 
         use taji_plugin::vendor::types::Timeframe;
@@ -3638,7 +3639,7 @@ pub(crate) mod tests {
             matches!(&refused, VendorError::NoSource(why) if why == cause),
             "{refused:?}"
         );
-        assert_eq!(asked.elapsed(), Duration::from_secs(15));
+        assert_eq!(asked.elapsed(), crate::window::stream::HISTORY_WAIT);
         assert!(window.chart_holds().bars.is_empty(), "its need lapses");
 
         let mnq = "continuous:@MNQ".parse().unwrap();
@@ -3780,7 +3781,7 @@ pub(crate) mod tests {
     }
 
     /// The hub's batch read (`Hub::many_on`'s `get_bars_many_raw`) of a pair beside an equity leaves the pair out, so
-    /// the hub reads it alone, through the window.
+    /// the hub reads it alone, through the window; so it does at 1s, an interval the tool has no word for.
     #[tokio::test]
     async fn a_batch_leaves_a_pair_out_for_the_hub_to_read_alone() {
         use crate::mcp::session::tests::{mount_grant, mount_handshake, session_at};
@@ -3818,6 +3819,16 @@ pub(crate) mod tests {
             .expect("answered");
         let answered: Vec<usize> = many.iter().map(|(i, _)| *i).collect();
         assert_eq!(answered, [1], "the equity alone; the pair is read alone");
+        let second = taji_plugin::vendor::types::Timeframe::OneSecond;
+        let many =
+            (bars.get_bars_many_raw(&items[..1], second, from, to, Adjustment::SplitSpinoff))
+                .expect("a batch wire")
+                .await;
+        assert!(
+            matches!(&many, Ok(many) if many.is_empty()),
+            "{:?}",
+            many.err()
+        );
     }
 
     /// A down window's refusal of an uncarried future's bars history is at once, needs nothing, and reaches the hub as

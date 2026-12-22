@@ -7,18 +7,6 @@ use std::path::{Path, PathBuf};
 
 use taji_types::DeskId;
 
-/// Whether boot issues the initial pipeline subscription. `snapshot` mirrors
-/// `std::env::var_os("TAJI_SNAPSHOT")`; `restored` is whether a restored desk
-/// names a chart pane to pre-load.
-///
-/// Only a restored pane is waiting for those bars. A snapshot boot carries its
-/// own, and a fresh boot has no desk: asking for the default symbol there
-/// answers a keyless user with "No data for RKLB" for a symbol they never chose.
-#[must_use]
-pub fn subscribes_at_boot(snapshot: Option<&OsStr>, restored: bool) -> bool {
-    snapshot.is_none() && restored
-}
-
 /// Whether boot opens the hub store and reads the Desks and the kept globals.
 /// `snapshot` mirrors `std::env::var_os("TAJI_SNAPSHOT")`.
 ///
@@ -118,20 +106,6 @@ mod tests {
                 .join("swing")
                 .exists()
         );
-    }
-
-    #[test]
-    fn a_snapshot_boot_subscribes_to_nothing() {
-        assert!(!subscribes_at_boot(
-            Some(OsStr::new("/tmp/snap-rklb")),
-            true
-        ));
-        assert!(subscribes_at_boot(None, true));
-    }
-
-    #[test]
-    fn a_fresh_boot_subscribes_to_nothing() {
-        assert!(!subscribes_at_boot(None, false));
     }
 
     #[test]
