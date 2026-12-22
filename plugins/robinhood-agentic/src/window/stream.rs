@@ -405,6 +405,8 @@ struct Inner {
     free: Mutex<bool>,
     /// Each history ask's bars need, as the window's tap spells it, at its interval, held until the instant.
     needs: Mutex<HashMap<(String, Interval), Instant>>,
+    /// Until when the chart of the last read answered at another interval than 1m is kept from a live hold.
+    kept: Mutex<Option<Instant>>,
     /// Told when a deep snapshot ends.
     loaded: Notify,
     /// Lapsed and not up since: held across each delivery and the lapse, so a frame the pump read as ready before a
@@ -585,6 +587,7 @@ impl WindowStream {
             reading: Mutex::default(),
             free: Mutex::new(true),
             needs: Mutex::default(),
+            kept: Mutex::default(),
             loaded: Notify::new(),
             lapsed: Mutex::default(),
         })
@@ -999,6 +1002,7 @@ impl WindowStream {
             ..ChartHolds::default()
         };
         let now = Instant::now();
+        holds.kept = locked(&self.0.kept).is_some_and(|until| until > now);
         // An equity's need is its implied volatility history alone, a read that steers its chart last.
         for ((symbol, interval), until) in locked(&self.0.needs).iter() {
             if *until > now {
@@ -1205,8 +1209,8 @@ impl WindowStream {
     }
 
     /// `item`'s carried bars at `interval` as [`WindowStream::history`] answers them, awaited until `by`, its need
-    /// then kept [`HISTORY_KEPT`] where a live 1m hold may follow, a future's or a pair's, else ended: an equity's is
-    /// its implied volatility read alone; `None` once `by` passes first, its need is taken
+    /// then ended; where a live 1m hold may follow, a future's or a pair's (an equity's is its implied volatility read
+    /// alone), a 1m need is kept [`HISTORY_KEPT`], and another's chart is ([`ChartHolds::kept`]); `None` once `by` passes first, its need is taken
     /// ([`WindowStream::lapse_unlisted`]) or the window goes down.
     pub(crate) async fn history_by(
         &self,
@@ -1227,10 +1231,14 @@ impl WindowStream {
             loaded.as_mut().enable();
             if let Some(bars) = self.history(item, interval, from, to) {
                 if let Ok(symbol) = spell(item) {
-                    if windowed(item) {
-                        self.need(&symbol, interval, Instant::now() + HISTORY_KEPT, usize::MAX);
+                    let kept = Instant::now() + HISTORY_KEPT;
+                    if windowed(item) && interval == LIVE {
+                        self.need(&symbol, interval, kept, usize::MAX);
                     } else {
                         locked(&self.0.needs).remove(&(symbol, interval));
+                    }
+                    if windowed(item) && interval != LIVE {
+                        *locked(&self.0.kept) = Some(kept);
                     }
                 }
                 return Some(bars);

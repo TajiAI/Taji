@@ -19,8 +19,9 @@ const DEEP: i64 = 10_000_000_000;
 /// Groups-poll times kept.
 const POLLS: usize = 16;
 const POLL_SPAN_MS: u64 = 30_000;
-/// 5.03-5.17 s visible, 6.00 s hidden (R12).
-const VISIBLE_UNDER_MS: u64 = 5_600;
+/// The page polls 5.0 s after an answer while visible (5.2 s at most over 22 polls); hidden, its timer waits for the next
+/// whole second, 5.8 s after an answer that took 0.2 s.
+const VISIBLE_UNDER_MS: u64 = 5_500;
 
 /// A kept body's age past which no reader takes it: twice the 5 minutes most ask, and a CME trading day for a roll
 /// or a session row.
@@ -83,6 +84,17 @@ pub(crate) struct Subscribed {
     pub(crate) last_row: HashMap<(Kind, String), u64>,
 }
 
+/// Where the page's groups poll stands.
+#[derive(Default)]
+enum Poll {
+    #[default]
+    Unseen,
+    /// The request in flight.
+    Asked(String),
+    /// When the last was answered.
+    Answered(u64),
+}
+
 #[derive(Default)]
 pub(crate) struct Tap {
     sockets: HashSet<String>,
@@ -94,7 +106,10 @@ pub(crate) struct Tap {
     /// attached to live `Order` rows that omit `source`.
     order_sources: HashMap<(String, u64, String), String>,
     last_row: HashMap<(Kind, String), u64>,
-    polls: VecDeque<u64>,
+    /// The groups poll in flight, or when the last was answered.
+    poll: Poll,
+    /// When each groups poll was asked, and how long after the last was answered.
+    polls: VecDeque<(u64, u64)>,
     /// When the last md rows or keepalive were received.
     heard: Option<u64>,
     /// `host/path` of each robinhood.com script requested.
@@ -142,10 +157,13 @@ impl Tap {
                         self.scripts.insert(format!("{host}{path}"));
                     }
                     Some(("api.robinhood.com", path)) if path.starts_with("/hippo/bw/groups") => {
-                        if self.polls.len() == POLLS {
-                            self.polls.pop_front();
+                        if let Poll::Answered(at) = self.poll {
+                            if self.polls.len() == POLLS {
+                                self.polls.pop_front();
+                            }
+                            self.polls.push_back((now_ms, now_ms.saturating_sub(at)));
                         }
-                        self.polls.push_back(now_ms);
+                        self.poll = Poll::Asked(rid.to_string());
                     }
                     _ => {}
                 }
@@ -162,6 +180,7 @@ impl Tap {
                 }
             }
             "Network.loadingFinished" => {
+                self.poll_ended(rid, now_ms);
                 if let Some((prefix, key, answer)) = self.finishing.remove(rid) {
                     return vec![Out::WantBody {
                         request_id: rid.to_string(),
@@ -173,6 +192,7 @@ impl Tap {
                 }
             }
             "Network.loadingFailed" => {
+                self.poll_ended(rid, now_ms);
                 self.finishing.remove(rid);
             }
             _ => {}
@@ -303,29 +323,28 @@ impl Tap {
         Some(format!("{hash:016x}"))
     }
 
-    /// Whether the page is visible by the groups poll's median gap over the last 30 s; `None` with fewer than
-    /// three gaps over 1 s.
+    fn poll_ended(&mut self, rid: &str, now_ms: u64) {
+        if matches!(&self.poll, Poll::Asked(asked) if asked == rid) {
+            self.poll = Poll::Answered(now_ms);
+        }
+    }
+
+    /// Whether the page is visible by its groups poll's median wait after an answer, over the last 30 s: the page's own
+    /// timer, whatever its answers take. `None` with fewer than three waits over 1 s.
     pub(crate) fn visible(&self, now_ms: u64) -> Option<bool> {
-        let recent: Vec<u64> = self
-            .polls
-            .iter()
-            .copied()
-            .filter(|t| now_ms.saturating_sub(*t) <= POLL_SPAN_MS)
+        let mut waits: Vec<u64> = (self.polls.iter())
+            .filter(|(at, wait)| now_ms.saturating_sub(*at) <= POLL_SPAN_MS && *wait > 1_000)
+            .map(|(_, wait)| *wait)
             .collect();
-        let mut gaps: Vec<u64> = recent
-            .windows(2)
-            .map(|w| w[1].saturating_sub(w[0]))
-            .filter(|gap| *gap > 1_000)
-            .collect();
-        if gaps.len() < 3 {
+        if waits.len() < 3 {
             return None;
         }
-        gaps.sort_unstable();
-        let n = gaps.len();
+        waits.sort_unstable();
+        let n = waits.len();
         let median = if n % 2 == 1 {
-            gaps[n / 2]
+            waits[n / 2]
         } else {
-            u64::midpoint(gaps[n / 2 - 1], gaps[n / 2])
+            u64::midpoint(waits[n / 2 - 1], waits[n / 2])
         };
         Some(median < VISIBLE_UNDER_MS)
     }
@@ -1111,27 +1130,41 @@ mod tests {
         )
     }
 
+    /// `n` polls, each asked `wait` ms after the last was answered, `answer` ms after it was asked, and when the last was
+    /// asked.
+    fn polled(n: u64, wait: u64, answer: u64) -> (Tap, u64) {
+        let (mut tap, mut now) = (Tap::default(), 0);
+        for i in 0..n {
+            now += if i == 0 { 0 } else { answer + wait };
+            let rid = format!("g{i}");
+            poll(&mut tap, "GET", "/hippo/bw/groups/?x=1", &rid, now);
+            let done = ev("Network.loadingFinished", json!({"requestId": rid}));
+            assert!(tap.event(&done, now + answer).is_empty());
+        }
+        (tap, now)
+    }
+
     #[test]
-    fn visibility_reads_the_groups_poll_spacing() {
-        let spaced = |gap: u64, n: u64| {
-            let mut tap = Tap::default();
-            for i in 0..n {
-                poll(&mut tap, "GET", "/hippo/bw/groups/?x=1", "g", i * gap);
-            }
-            (tap, (n - 1) * gap)
-        };
-        let (tap, now) = spaced(5_100, 5);
+    fn visibility_reads_the_groups_poll_wait() {
+        let (tap, now) = polled(5, 5_000, 100);
         assert_eq!(tap.visible(now), Some(true));
-        let (tap, now) = spaced(6_000, 5);
+        let (tap, now) = polled(5, 5_900, 100);
         assert_eq!(tap.visible(now), Some(false));
-        let (tap, now) = spaced(5_100, 3);
-        assert_eq!(tap.visible(now), None, "two gaps");
-        let (tap, now) = spaced(5_100, 5);
+        let (tap, now) = polled(3, 5_000, 100);
+        assert_eq!(tap.visible(now), None, "two waits");
+        let (tap, now) = polled(5, 5_000, 100);
         assert_eq!(tap.visible(now + 31_000), None, "older than 30 s");
 
-        let (mut tap, now) = spaced(6_000, 3);
+        let (mut tap, now) = polled(3, 5_000, 100);
         poll(&mut tap, "PATCH", "/hippo/bw/groups/", "p", now + 5_100);
         assert_eq!(tap.visible(now + 5_100), None, "a PATCH is no poll");
+    }
+
+    /// The page waits 5 s after each answer, so a slow one spaces its polls as a hidden page's timer would.
+    #[test]
+    fn a_visible_page_whose_polls_are_answered_slowly_is_visible() {
+        let (tap, now) = polled(5, 5_000, 1_200);
+        assert_eq!(tap.visible(now), Some(true));
     }
 
     #[test]

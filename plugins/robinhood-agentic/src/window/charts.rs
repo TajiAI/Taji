@@ -1,7 +1,8 @@
 //! Taji's [`CHARTS`] chart widgets on its Legend layout, each a [`Chart`] with its own `Candle` series on the page's
 //! one socket. Pure: [`Charts::want`] places each held bars symbol on the chart that carries it, else the
 //! first with a free slot, else the first that evicts a comparison, and gives a history read at another interval than
-//! 1m, an equity's daily implied volatility among them, a chart no live hold rides, kept while its needs last. A
+//! 1m, an equity's daily implied volatility among them, a chart no live hold rides, kept while its needs last and
+//! a minute past its answer. A
 //! future's quotes, trades and book and a book's main ride chart 1 alone, the chart Level 2 is on. One steer a tick:
 //! the first chart's, in order, that has one.
 
@@ -23,6 +24,8 @@ pub(crate) struct Charts {
     charts: Vec<Chart>,
     /// The chart a read at another interval than 1m rides while its needs last.
     read: Option<usize>,
+    /// The symbols read on the read's chart at the last want.
+    reads: BTreeSet<String>,
     /// The live bars symbols placed on each chart at the last want.
     placed: Vec<BTreeSet<String>>,
     /// A chart other than the read's takes another bars symbol.
@@ -60,6 +63,7 @@ impl Charts {
         Self {
             charts: (0..n).map(|_| Chart::default()).collect(),
             read: None,
+            reads: BTreeSet::new(),
             placed: vec![BTreeSet::new(); n],
             room: true,
             free: true,
@@ -114,12 +118,11 @@ impl Charts {
         let ridden: Vec<bool> = (self.charts.iter().enumerate())
             .map(|(i, chart)| chart.ridden(live) || (i == 0 && ticks))
             .collect();
-        self.read = match holds.reads.is_empty() && holds.implied.is_empty() {
-            true => None,
-            false => (self.read)
-                .filter(|&i| i != 0 || !ticks)
-                .or_else(|| ridden.iter().position(|ridden| !ridden)),
-        };
+        let reads = holds.kept || !holds.reads.is_empty() || !holds.implied.is_empty();
+        self.read = (self.read)
+            .filter(|&i| i != 0 || !ticks)
+            .or_else(|| ridden.iter().position(|ridden| !ridden))
+            .filter(|_| reads);
         self.free = self.read.is_some() || ridden.contains(&false);
         self.idle = ridden.iter().position(|ridden| !ridden).unwrap_or(0);
         let open: Vec<usize> = (0..self.charts.len())
@@ -139,6 +142,7 @@ impl Charts {
         }
         self.room = (open.iter().copied())
             .any(|i| self.charts[i].free() > taken[i] || self.charts[i].evicts(live, now_ms));
+        self.reads = &holds.reads | &holds.implied;
         self.placed = placed;
     }
 
@@ -195,8 +199,8 @@ impl Charts {
         (!self.placed.get(i)?.is_empty()).then_some(Interval::OneMinute)
     }
 
-    /// The next chart to set to the interval it wants, its main and that interval: one `shown` at another that `draws`
-    /// its symbol, a live hold's 1m before a read's.
+    /// The next chart to set to the interval it wants, a symbol it carries for that and the interval: one `shown` at
+    /// another that `draws` its main, a live hold's 1m before a read's.
     pub(crate) fn due(
         &self,
         reading: Option<Interval>,
@@ -205,8 +209,13 @@ impl Charts {
     ) -> Option<(usize, String, Interval)> {
         (0..self.len())
             .filter_map(|i| {
-                let (want, main) = (self.wanted(i, reading)?, self.main(i)?);
-                (shown[i] != Some(want) && draws(i)).then(|| (i, main.to_string(), want))
+                let want = self.wanted(i, reading)?;
+                let held = match self.read == Some(i) {
+                    true => &self.reads,
+                    false => &self.placed[i],
+                };
+                let symbol = held.iter().find(|symbol| self.charts[i].carries(symbol))?;
+                (shown[i] != Some(want) && draws(i)).then(|| (i, symbol.clone(), want))
             })
             .min_by_key(|(_, _, want)| *want != Interval::OneMinute)
     }
@@ -221,7 +230,7 @@ impl Charts {
         self.idle
     }
 
-    /// Chart `i`'s main, once chosen.
+    /// Chart `i`'s main, while something holds it.
     pub(crate) fn main(&self, i: usize) -> Option<&str> {
         self.charts.get(i)?.main()
     }
@@ -246,7 +255,9 @@ mod tests {
     use taji_plugin::vendor::brokerage::data_request::Interval;
     use tokio::time::{Instant, sleep};
 
-    use super::super::deep_history::{asked, live, serve, times, until_reloads};
+    use super::super::deep_history::{
+        asked, intervals, live, reloads, serve, times, until_reloads,
+    };
     use super::super::stream::{WindowStream, locked};
     use super::super::tests::{
         Chrome, LAYOUT, Legend, clicks, faked, keep_layout, md_add, md_open, poll, start, tajis,
@@ -491,6 +502,51 @@ mod tests {
         assert!(!page.charts.free(), "every chart ridden");
     }
 
+    /// An answered read keeps its chart for the live hold that follows, which so rides another, and asks no step: the
+    /// next read takes the main in one, whatever the chart still compares.
+    #[test]
+    fn a_read_after_an_answered_one_takes_one_step() {
+        let mut page = Page::default();
+        let mut holds = bars(&["/MES".into()]);
+        page.settle(&holds, 0);
+        holds.reads = set(&["/NG"]);
+        page.settle(&holds, 0);
+        assert_eq!(page.charts.main(1), Some("/NG"));
+        for n in 0..9 {
+            page.charts.adopt(1, vec![format!("/C{n}")], 0);
+        }
+
+        holds.reads.clear();
+        holds.kept = true;
+        holds.bars.insert("/NG".into());
+        let live = [(0, Steer::Compare("/NG".into()))];
+        assert_eq!(page.settle(&holds, 1_000), live, "chart 2 is the reads'");
+
+        holds.reads = set(&["/HG"]);
+        let steps = page.settle(&holds, 2_000);
+        assert_eq!(steps, [(1, Steer::Main("/HG".into()))]);
+        let half = Some(Interval::HalfHour);
+        let due = page
+            .charts
+            .due(half, &[Some(Interval::OneMinute); 3], |_| true);
+        assert_eq!(due, Some((1, "/HG".into(), Interval::HalfHour)));
+
+        holds.reads.clear();
+        assert_eq!(page.settle(&holds, 60_000), []);
+        holds.kept = false;
+        assert_eq!(page.settle(&holds, 70_000), []);
+    }
+
+    /// The symbol a chart is set to an interval for is one it streams for a hold: a comparison, where nothing holds the main.
+    #[test]
+    fn a_chart_is_set_to_1m_for_a_comparison_a_live_hold_rides() {
+        let mut page = Page::default();
+        page.charts.adopt(0, vec!["/NQ".into()], 0);
+        assert_eq!(page.settle(&bars(&["/NQ".into()]), 0), []);
+        let due = page.charts.due(None, &[Some(Interval::Daily); 3], |_| true);
+        assert_eq!(due, Some((0, "/NQ".into(), Interval::OneMinute)));
+    }
+
     /// A chart live bars ride is set back to 1m before a lower chart is set to a read's interval, and one that cannot
     /// draw its symbol is never set.
     #[test]
@@ -684,6 +740,29 @@ mod tests {
             assert!(Instant::now() < by, "no click past {before}");
             sleep(Duration::from_millis(100)).await;
         }
+    }
+
+    /// A chart that lists a comparison the page streams at another interval alone is not on the one it was taken to be
+    /// on: it is set anew, once.
+    #[tokio::test(start_paused = true)]
+    async fn a_chart_whose_comparison_streams_at_another_interval_is_set_anew() {
+        let r = rig("/MESH27").await;
+        let _mes = live(&r.stream, "continuous:@MES").await;
+        sleep(Duration::from_secs(6)).await;
+        let (reloaded, before) = (reloads(&r.chrome), clicks(&r.chrome));
+        *r.chrome.row.lock().unwrap() = Some("BTC Bitcoin".into());
+        let _btc = live(&r.stream, "crypto:BTC/USD").await;
+        until_clicked(&r.chrome, before).await;
+        md_add(&r.chrome, "BTC/USD:CXBITS{=5m,a=m}");
+        r.chrome.compared.lock().unwrap().push("BTC".into());
+        until_reloads(&r.chrome, reloaded + 1).await;
+        assert_eq!(intervals(r.legend), [Interval::OneMinute]);
+        for series in ["/MES:XCME{=m,tho=false}", "BTC/USD:CXBITS{=m,a=m}"] {
+            md_add(&r.chrome, series);
+        }
+        sleep(Duration::from_secs(60)).await;
+        assert!(r.shared.ready(), "{:?}", r.shared.down());
+        assert_eq!(reloads(&r.chrome), reloaded + 1);
     }
 
     /// Ten futures' 1m bars fill chart 1, its main and nine comparisons; the eleventh is placed on chart 2, its main,

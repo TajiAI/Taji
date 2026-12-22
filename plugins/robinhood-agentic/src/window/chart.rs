@@ -31,6 +31,8 @@ pub(crate) struct ChartHolds {
     pub(crate) equity_depth: BTreeSet<String>,
     /// The bars needs of a history read at another interval than 1m, which a chart no live hold rides takes.
     pub(crate) reads: BTreeSet<String>,
+    /// Such a read was answered of late: its chart is kept from the live hold that follows, which would set it to 1m.
+    pub(crate) kept: bool,
     /// An equity whose daily implied volatility history is asked, a read like `reads`: the last its chart is steered
     /// to.
     pub(crate) implied: BTreeSet<String>,
@@ -68,6 +70,8 @@ struct Comparison {
 #[derive(Debug, Default)]
 pub(crate) struct Chart {
     main: Option<String>,
+    /// Something holds the main; else it stays, streaming, until a hold needs its place.
+    held: bool,
     comparisons: Vec<Comparison>,
     refused: Vec<(DataProduct, String, Cause)>,
     /// The comparison the last `Uncompare` took, put back if that step missed.
@@ -83,13 +87,8 @@ impl Chart {
             }
         }
 
-        if let Some(main) = &self.main
-            && !main_kept(main, holds)
-        {
-            self.main = None;
-        }
-
-        if self.main.is_none()
+        self.held = (self.main.as_deref()).is_some_and(|main| main_kept(main, holds));
+        if !self.held
             && let Some(target) = self.pick_main(holds)
         {
             if let Some(pos) = self.comparisons.iter().position(|c| c.symbol == target) {
@@ -98,6 +97,7 @@ impl Chart {
                 return Some(Steer::Uncompare(target));
             }
             self.main = Some(target.clone());
+            self.held = true;
             self.refused = self.compute_refused(holds, now_ms);
             return Some(Steer::Main(target));
         }
@@ -133,9 +133,9 @@ impl Chart {
         None
     }
 
-    /// The symbol the chart's main shows, once chosen.
+    /// The symbol the chart's main shows, while something holds it.
     pub(crate) fn main(&self) -> Option<&str> {
-        self.main.as_deref()
+        self.main.as_deref().filter(|_| self.held)
     }
 
     /// `step`, which [`Chart::want`] returned, did not land: a comparison it added or took is undone, so the next
@@ -174,9 +174,9 @@ impl Chart {
         held.iter().any(|symbol| self.carries(symbol))
     }
 
-    /// The bars symbols it takes with no eviction: its main while none, and each comparison not yet added.
+    /// The bars symbols it takes with no eviction: its main while nothing holds it, and each comparison not yet added.
     pub(crate) fn free(&self) -> usize {
-        usize::from(self.main.is_none()) + MAX_COMPARISONS - self.comparisons.len()
+        usize::from(!self.held) + MAX_COMPARISONS - self.comparisons.len()
     }
 
     /// Whether a comparison nothing in `held` holds has been there 60 s, so a new bars symbol evicts it.
@@ -189,6 +189,7 @@ impl Chart {
         self.refused.clone()
     }
 
+    /// The main `holds` need: a bars symbol only while no comparison streams it.
     fn pick_main(&self, holds: &ChartHolds) -> Option<String> {
         if let Some(root) = first_future_root(holds) {
             return Some(root);
@@ -197,7 +198,6 @@ impl Chart {
             .bars
             .iter()
             .find(|sym| !self.comparisons.iter().any(|c| &c.symbol == *sym))
-            .or_else(|| holds.bars.iter().next())
         {
             return Some(bar.clone());
         }
@@ -225,21 +225,19 @@ impl Chart {
         holds: &ChartHolds,
         now_ms: u64,
     ) -> Vec<(DataProduct, String, Cause)> {
-        let Some(main) = &self.main else {
-            return Vec::new();
-        };
         let mut out = Vec::new();
-        let bars_full =
-            self.comparisons.len() >= MAX_COMPARISONS && !self.evicts(&holds.bars, now_ms);
+        let bars_full = self.held
+            && self.comparisons.len() >= MAX_COMPARISONS
+            && !self.evicts(&holds.bars, now_ms);
 
-        if is_equity(main) {
-            out.push((DataProduct::Depth, main.clone(), Cause::Held));
-        } else {
+        if let Some(main) = self.main().filter(|main| is_equity(main)) {
+            out.push((DataProduct::Depth, main.to_string(), Cause::Held));
+        } else if let Some(main) = self.main() {
             let front = holds.front_contract.as_deref().filter(|fc| {
                 is_future(main) && future_parts(fc).is_some_and(|(r, d)| d && r == *main)
             });
             for product in [DataProduct::Quotes, DataProduct::Trades, DataProduct::Depth] {
-                out.push((product, main.clone(), Cause::Held));
+                out.push((product, main.to_string(), Cause::Held));
                 if let Some(fc) = front {
                     out.push((product, fc.to_string(), Cause::Held));
                 }
@@ -252,7 +250,7 @@ impl Chart {
         } else {
             Cause::Carried
         };
-        for symbol in std::iter::once(main).chain(self.comparisons.iter().map(|c| &c.symbol)) {
+        for symbol in (self.main.iter()).chain(self.comparisons.iter().map(|c| &c.symbol)) {
             out.push((DataProduct::Bars, symbol.clone(), bars));
         }
         out
@@ -575,7 +573,7 @@ mod tests {
         c.missed(&compare);
         assert_eq!(c.want(&holds, 2_000), Some(compare.clone()), "added again");
 
-        holds.equity_depth.clear();
+        holds.future_quotes = set(&["/MES"]);
         let uncompare = c.want(&holds, 3_000).unwrap();
         assert_eq!(uncompare, Steer::Uncompare("/MES".into()));
         c.missed(&uncompare);
@@ -587,8 +585,9 @@ mod tests {
         assert_eq!(c.main(), Some("/MES"), "a main stays chosen");
     }
 
+    /// A comparison streams its bars as the main does, so nothing moves it there but a hold only a main serves.
     #[test]
-    fn comparison_promoted_to_main_is_uncompared_first_then_steered() {
+    fn a_comparison_moves_to_the_main_only_for_a_hold_a_main_alone_serves() {
         let mut c = Chart::default();
         let mut holds = ChartHolds {
             equity_depth: set(&["AAPL"]),
@@ -598,24 +597,43 @@ mod tests {
         holds.bars = set(&["/MES"]);
         assert_eq!(c.want(&holds, 1_000), Some(Steer::Compare("/MES".into())));
 
-        // Equity depth drops -> /MES promotes from comparison to main: Uncompare first, then Main.
         holds.equity_depth.clear();
-        assert_eq!(c.want(&holds, 2_000), Some(Steer::Uncompare("/MES".into())));
-        assert_eq!(c.want(&holds, 2_000), Some(Steer::Main("/MES".into())));
-        assert_eq!(c.want(&holds, 2_000), None);
+        assert_eq!(c.want(&holds, 2_000), None, "/MES rides on");
+        assert_eq!(c.main(), None, "nothing holds AAPL");
+        let r = Refusals::default();
+        r.chart(c.refused());
+        assert_eq!(
+            r.why(DataProduct::Depth, "/MES"),
+            None,
+            "nor refuses for it"
+        );
 
-        // Also when yielding equity depth directly to a future quote on an already-compared symbol.
+        holds.future_quotes = set(&["/MES"]);
+        assert_eq!(c.want(&holds, 3_000), Some(Steer::Uncompare("/MES".into())));
+        assert_eq!(c.want(&holds, 3_000), Some(Steer::Main("/MES".into())));
+        assert_eq!(c.want(&holds, 3_000), None);
+    }
+
+    /// A new bars symbol takes a main nothing holds, though all nine comparisons are held and none can leave.
+    #[test]
+    fn a_new_bars_symbol_takes_a_main_nothing_holds() {
         let mut c = Chart::default();
         let mut holds = ChartHolds {
-            equity_depth: set(&["AAPL"]),
+            bars: set(&["/M0"]),
             ..Default::default()
         };
-        assert_eq!(c.want(&holds, 0), Some(Steer::Main("AAPL".into())));
-        holds.bars = set(&["/MES"]);
-        assert_eq!(c.want(&holds, 1_000), Some(Steer::Compare("/MES".into())));
-        holds.future_quotes = set(&["/MES"]);
-        assert_eq!(c.want(&holds, 2_000), Some(Steer::Uncompare("/MES".into())));
-        assert_eq!(c.want(&holds, 2_000), Some(Steer::Main("/MES".into())));
+        assert_eq!(c.want(&holds, 0), Some(Steer::Main("/M0".into())));
+        for n in 1..=9 {
+            holds.bars.insert(format!("/C{n}"));
+            assert_eq!(c.want(&holds, n), Some(Steer::Compare(format!("/C{n}"))));
+        }
+        assert_eq!(c.free(), 0);
+        holds.bars.remove("/M0");
+        assert_eq!(c.want(&holds, 10), None);
+        assert_eq!(c.free(), 1);
+        holds.bars.insert("/N0".into());
+        assert_eq!(c.want(&holds, 11), Some(Steer::Main("/N0".into())));
+        assert_eq!(c.free(), 0);
     }
 
     #[test]
@@ -653,13 +671,15 @@ mod tests {
         // Dated front contract drops; back month alone does NOT match and releases main.
         holds.future_quotes = set(&["/MESM27"]);
         assert_eq!(c.want(&holds, 2_000), None);
-        assert_eq!(c.main, None);
-        assert!(c.refused().is_empty());
+        assert_eq!(c.main(), None);
+        r.chart(c.refused());
+        assert_eq!(r.why(DataProduct::Quotes, "/MNQ"), None);
 
         // Without front_contract, dated contract does not match even if same root.
         holds.future_quotes = set(&["/MES", "/MESH27"]);
         holds.front_contract = None;
-        assert_eq!(c.want(&holds, 3_000), Some(Steer::Main("/MES".into())));
+        assert_eq!(c.want(&holds, 3_000), None, "shown already");
+        assert_eq!(c.main(), Some("/MES"));
         r.chart(c.refused());
         assert_eq!(
             r.why(DataProduct::Quotes, "/MESH27").as_deref(),

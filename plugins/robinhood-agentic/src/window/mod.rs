@@ -2347,7 +2347,11 @@ async fn flow(
             last.map_or(0, |at| at.elapsed().as_millis())
         );
         match steered {
-            Ok(Outcome::Landed) => {
+            Ok(landed @ (Outcome::Landed | Outcome::OffInterval)) => {
+                if landed == Outcome::OffInterval {
+                    // Set anew once the steps are done, which reads it back.
+                    intervals[on] = None;
+                }
                 stepped = true;
                 if let Steer::Main(want) = &step {
                     stepped = confirmed[on].replace(want.clone()).as_ref() != Some(want);
@@ -3191,36 +3195,26 @@ async fn build(
     Ok(id)
 }
 
-/// The drift of chart `chart` showing `symbol` while the page streams it at other intervals than its `interval` alone.
-fn off_interval(chart: usize, symbol: &str, interval: Interval) -> Health {
-    let on = match interval {
-        Interval::OneMinute => "1 minute",
-        other => other.wire(),
-    };
-    Health::Drift(format!(
-        "Taji's chart {} is not on {on}: the page streams {symbol} at another",
-        chart + 1
-    ))
-}
-
 /// How a chart step ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Outcome {
     Landed,
+    /// Landed on a chart the page streams at another interval than the one it was taken to be on.
+    OffInterval,
     /// Tried again; [`MISSES`] in a row is drift.
     Missed,
     /// Legend's search answered without the step's symbol.
     Unlisted,
 }
 
-/// How a step on chart `chart` to `symbol` ended, read each 500 ms for up to [`CONFIRM`]: landed once the chart shows
-/// it, as `shown` reads the tree, and the page streams it at the chart's `interval`, any where not known. Read off the
-/// page's state, never off an add: the page adds each chart's series anew for a second or so after a reload, and an
-/// add does not say which chart it is for. A chart showing a symbol the page still streams at other intervals alone is drift.
+/// How a step on a chart to `symbol` ended, read each 500 ms for up to [`CONFIRM`]: landed once the chart shows it, as
+/// `shown` reads the tree, and the page streams it at the chart's `interval`, any where not known. Read off the page's
+/// state, never off an add: the page adds each chart's series anew for a second or so after a reload, and an add does
+/// not say which chart it is for.
 async fn confirmed(
     life: &Life,
     p: &Page<'_>,
-    (chart, symbol): (usize, &str),
+    symbol: &str,
     interval: Option<Interval>,
     shown: impl Fn(&[legend::Node], Option<bool>) -> bool,
 ) -> Result<Outcome, Health> {
@@ -3233,10 +3227,10 @@ async fn confirmed(
             return Ok(Outcome::Landed);
         }
         if Instant::now() >= end {
-            return match (shown, interval) {
-                (true, Some(interval)) => Err(off_interval(chart, symbol, interval)),
-                _ => Ok(Outcome::Missed),
-            };
+            return Ok(match shown {
+                true => Outcome::OffInterval,
+                false => Outcome::Missed,
+            });
         }
         sleep(Duration::from_millis(500)).await;
     }
@@ -3261,7 +3255,7 @@ async fn steer(
     let shown = |nodes: &[legend::Node], _: Option<bool>| {
         legend::symbol_button(nodes, chart).is_ok_and(|(_, b)| legend::shows(&b.name, want))
     };
-    let steered = confirmed(life, p, (chart, want), interval, shown).await?;
+    let steered = confirmed(life, p, want, interval, shown).await?;
     if steered == Outcome::Missed {
         p.escape().await?;
     }
@@ -3286,7 +3280,7 @@ async fn compare(
     let shown = |nodes: &[legend::Node], streams: Option<bool>| {
         streams.is_some() && !legend::comparisons(nodes, chart, &only).is_empty()
     };
-    let compared = confirmed(life, p, (chart, symbol), interval, shown).await?;
+    let compared = confirmed(life, p, symbol, interval, shown).await?;
     if compared == Outcome::Missed {
         log::info!("robinhood: chart {} never listed {symbol}", chart + 1);
     }
@@ -4207,11 +4201,17 @@ pub(crate) mod tests {
         chrome.say(Say::Event(json!({"method": method, "params": params})));
     }
 
-    /// One poll of Legend's groups, the page's sign of being visible, then 5.1 s.
-    pub(crate) async fn poll(chrome: &Chrome, n: usize) {
-        let poll = json!({"requestId": format!("G{n}"), "request": {"method": "GET",
+    /// A poll of Legend's groups, answered.
+    fn polled(chrome: &Chrome, rid: &str) {
+        let poll = json!({"requestId": rid, "request": {"method": "GET",
             "url": "https://api.robinhood.com/hippo/bw/groups/?x=1"}});
         event(chrome, "Network.requestWillBeSent", poll);
+        event(chrome, "Network.loadingFinished", json!({"requestId": rid}));
+    }
+
+    /// One poll of Legend's groups, the page's sign of being visible, then 5.1 s.
+    pub(crate) async fn poll(chrome: &Chrome, n: usize) {
+        polled(chrome, &format!("G{n}"));
         sleep(Duration::from_millis(5_100)).await;
     }
 
@@ -4786,44 +4786,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// A chart that lists a comparison the page streams at another interval alone is not on the interval it was read on.
-    #[tokio::test(start_paused = true)]
-    async fn a_comparison_streamed_at_another_interval_alone_is_drift() {
-        let chrome = Chrome::at(LAYOUT);
-        *chrome.symbol.lock().unwrap() = "/MESH27".into();
-        *chrome.row.lock().unwrap() = Some("BTC Bitcoin".into());
-        let (shared, dir) = rig(&chrome);
-        keep_layout(&dir);
-        to_ready(&chrome).await;
-        let stream = Arc::new(WindowStream::window(shared.end()));
-        shared.seat(&stream);
-        md_open(&chrome);
-        let mut held = Vec::new();
-        for (n, text) in (5..).zip(["continuous:@MES", "crypto:BTC/USD"]) {
-            let item: Subject = text.parse().unwrap();
-            held.push(
-                (stream
-                    .subscribe_bars(&item, Timeframe::OneMinute, None)
-                    .await)
-                    .unwrap(),
-            );
-            poll(&chrome, n).await;
-        }
-        md_add(&chrome, "BTC/USD:CXBITS{=5m,a=m}");
-        chrome.compared.lock().unwrap().push("BTC".into());
-        let mut n = 7;
-        while reason(&shared).is_none() && n < 12 {
-            poll(&chrome, n).await;
-            n += 1;
-        }
-        assert_eq!(
-            reason(&shared).as_deref(),
-            Some(
-                "Robinhood Legend changed: Taji's chart 1 is not on 1 minute: the page streams BTC/USD:CXBITS at another"
-            )
-        );
-    }
-
     /// The layout saves comparisons, so a run can start on a page that lists and streams one an earlier run added: its
     /// hold rides it with no click. Adding it again brings no add from the page, which read as drift.
     #[tokio::test(start_paused = true)]
@@ -5373,9 +5335,7 @@ pub(crate) mod tests {
 
     /// One groups poll 6 s apart, as a hidden page polls.
     async fn hidden_poll(chrome: &Chrome, n: usize) {
-        let poll = json!({"requestId": format!("H{n}"), "request": {"method": "GET",
-            "url": "https://api.robinhood.com/hippo/bw/groups/?x=1"}});
-        event(chrome, "Network.requestWillBeSent", poll);
+        polled(chrome, &format!("H{n}"));
         sleep(Duration::from_secs(6)).await;
     }
 
@@ -6552,9 +6512,7 @@ pub(crate) mod tests {
             async move {
                 let mut n = 100;
                 loop {
-                    let poll = json!({"requestId": format!("G{n}"), "request": {"method": "GET",
-                        "url": "https://api.robinhood.com/hippo/bw/groups/?x=1"}});
-                    event(&chrome, "Network.requestWillBeSent", poll);
+                    polled(&chrome, &format!("G{n}"));
                     keepalive(&chrome);
                     n += 1;
                     sleep(gap).await;
@@ -6885,6 +6843,8 @@ pub(crate) mod tests {
                 let poll = json!({"requestId": format!("G{n}"), "request": {"method": "GET",
                     "url": "https://api.robinhood.com/hippo/bw/groups/?x=1"}});
                 tap_event(&tapped, "Network.requestWillBeSent", poll);
+                let answered = json!({"requestId": format!("G{n}")});
+                tap_event(&tapped, "Network.loadingFinished", answered);
                 sleep(Duration::from_millis(5_100)).await;
             }
         });

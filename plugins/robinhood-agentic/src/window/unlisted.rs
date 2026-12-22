@@ -92,6 +92,8 @@ async fn an_unlisted_comparison_is_refused_alone_for_5_minutes() {
     assert_eq!(zzz.try_recv().err(), Some(TryRecvError::Closed), "lapsed");
     assert_eq!(mes.try_recv().err(), Some(TryRecvError::Empty), "held on");
     assert_eq!(clicks(&r.chrome), 3, "one search, no row pressed");
+    let keys = || r.chrome.of("Input.dispatchKeyEvent").len();
+    let once = keys();
 
     sleep(Duration::from_secs(300)).await;
     assert_eq!(why("ZZZ/USD:CXBITS"), None, "free to ask again");
@@ -99,7 +101,7 @@ async fn an_unlisted_comparison_is_refused_alone_for_5_minutes() {
     sleep(Duration::from_secs(60)).await;
     assert!(r.shared.ready(), "{:?}", r.shared.down());
     assert_eq!(zzz.try_recv().err(), Some(TryRecvError::Closed), "again");
-    assert_eq!(clicks(&r.chrome), 6, "searched once more");
+    assert_eq!(keys(), 2 * once, "searched once more");
 }
 
 /// The trades of an unlisted underlying's option contracts end with its chain; another's are held on.
@@ -107,8 +109,8 @@ async fn an_unlisted_comparison_is_refused_alone_for_5_minutes() {
 async fn an_unlisted_underlyings_option_trades_lapse() {
     let r = rig(true).await;
     let hold = |item: &str| r.stream.hold_ticks(&subject(item), DataProduct::Trades);
-    let mut zzzz = hold("option:ZZZZ261224C500").unwrap();
-    let mut spy = hold("option:SPY261224C500").unwrap();
+    let mut zzzz = hold("option:ZZZZ261224C00500000").unwrap();
+    let mut spy = hold("option:SPY261224C00500000").unwrap();
     r.shared.refusals.unlist("ZZZZ".into());
     sleep(Duration::from_secs(6)).await;
     assert_eq!(zzzz.try_recv().err(), Some(TryRecvError::Closed));
