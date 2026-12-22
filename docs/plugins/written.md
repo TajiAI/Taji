@@ -840,7 +840,7 @@ A vendor that needs a key streams to a source over its HTTP stream (SSE or chunk
 A draft puts a pane in front of you before anything is stored. Your agent sends the pane's TSX to `POST /verb/plugins/<id>/provisional` with the desk to show it on; the kernel writes the manifest itself, bundles the code and floats the pane over the desk. No checker runs, so a pane with no new npm package shows in well under a second.
 
 - **Revising** sends the TSX again under the same id. The open pane takes the new code in place and keeps the state it declared ([how a pane keeps its state](#how-does-a-pane-keep-its-state-across-versions)).
-- **Keep** runs the full check, stores the pane as version 1 and docks it in your layout. If the check refuses it, the draft goes on floating. Nothing but Keep docks a draft.
+- **Keep** runs the full check, stores the pane as version 1 and docks it in your layout. If the check refuses it, or your layout has no room for the pane, nothing is stored and the draft goes on floating. Nothing but Keep docks a draft.
 - **Dismiss** removes it and leaves nothing behind. So does a day without a look, a ninth answer opening, deleting its desk, or restarting Taji.
 
 A draft runs in the same sandboxed frame as a stored pane and is marked as written by your agent. With `trades: true` in the call it may stage orders in the ticket, as [a pane that trades](pane.md#trade-from-a-pane) does.

@@ -21947,7 +21947,7 @@
             "type": "string"
           },
           {
-            "description": "Price traded through `level` within the horizon, in most of the\nperiod's events. Its base rate is the same test at every session open,\nat the events' mean level under a level column.",
+            "description": "Price traded through `level` within the horizon, in most of the\nperiod's events. Its base rate is the same test at every session open,\nat the mean level of its symbol's events under a level column.",
             "properties": {
               "touches": {
                 "properties": {
@@ -22004,7 +22004,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Price traded through `level` within the horizon, in most of the\nperiod's events. Its base rate is the same test at every session open,\nat the events' mean level under a level column.",
+            "description": "Price traded through `level` within the horizon, in most of the\nperiod's events. Its base rate is the same test at every session open,\nat the mean level of its symbol's events under a level column.",
             "properties": {
               "touches": {
                 "properties": {
@@ -45828,7 +45828,7 @@
             "type": "number"
           },
           {
-            "description": "A column of the event's own row, a fraction; the base rate takes the\nevents' mean.",
+            "description": "A column of the event's own row, a fraction; the base rate takes\nthe mean of its symbol's events.",
             "properties": {
               "column": {
                 "description": "The row's column.",
