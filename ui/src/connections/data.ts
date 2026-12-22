@@ -77,7 +77,7 @@ export function dataSheet(rows: DataRow[], cov: Coverage | undefined, fresh: Fre
     fresh.find((one) => one.class === cls && one.product === product)?.sources.find((one) => one.source === row.provider)?.lag_s;
 
   const access = [
-    facet("cost", "Cost", (row) => (row.cost === "free" ? "Free" : row.cost === "metered" ? "Pay per use" : row.cost)),
+    facet("cost", "Cost", (row) => (row.cost === "free" ? "Free" : row.cost === "plan" ? "Paid plan" : "Pay per use")),
     facet("rate", "Requests", (row) => (row.rate_per_min ? `${row.rate_per_min.toLocaleString("en-US")} / min` : null)),
   ];
   const history = HISTORY.map(([label, product, granularity]) =>

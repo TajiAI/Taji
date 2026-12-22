@@ -23,7 +23,7 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 use super::channels::{Answer, CARD_BODY_CHARS, card_text, cut};
 pub use super::sealed::Vault;
-use super::sealed::{Sealed, vault_locked};
+use super::sealed::{FormWords, Sealed, takes_no, vault_locked};
 use super::ws::{self, Socket, Stamped, Stamper};
 use super::{Door, Reply, Request, Tokens, answers, in_process};
 use crate::agent::{Agent, Cancellation, Relay, STOPPED, Said};
@@ -151,21 +151,17 @@ pub struct Voices {
 }
 
 impl Voices {
-    /// The arms, each voice form's refusal words (`refusals`, by arm id), and each linked one as
+    /// The arms, each voice form's words (`forms`, by arm id), and each linked one as
     /// `<state>/voice.json` holds it.
     pub fn new(
         arms: Vec<Arc<dyn Arm>>,
-        mut refusals: HashMap<String, BTreeMap<String, String>>,
+        forms: HashMap<String, FormWords>,
         state: &Path,
         vault: Vault,
         runtime: tokio::runtime::Handle,
         changes: Stamper,
     ) -> Arc<Self> {
-        let arm_refusals = arms
-            .iter()
-            .filter_map(|arm| Some((arm.id(), refusals.remove(arm.id())?)))
-            .collect();
-        let sealed = Sealed::new("voice_", FILE, state.to_path_buf(), arm_refusals);
+        let sealed = Sealed::new("voice_", FILE, state.to_path_buf(), forms);
         let file = sealed.load();
         let mut held = Held::default();
         for arm in &arms {
@@ -331,13 +327,15 @@ impl Voices {
                 .map(answers::Secret::as_str)
                 .filter(|v| !v.is_empty())
         };
+        if let Some(stray) = typed.keys().find(|k| !fields.contains(&k.as_str())) {
+            return takes_no(arm.name(), stray, fields);
+        }
         let given: Vec<Option<&str>> = fields.iter().map(|f| filled(f)).collect();
-        let strays = typed.keys().any(|k| !fields.contains(&k.as_str()));
-        if strays || !given.iter().all(Option::is_some) {
-            return Reply::refusal(
-                Code::Fields,
-                format_args!("{} takes {:?}", arm.name(), fields),
-            );
+        let missing: Vec<&str> = (fields.iter().copied())
+            .filter(|f| filled(f).is_none())
+            .collect();
+        if !missing.is_empty() {
+            return self.sealed.needs(id, arm.name(), &missing);
         }
         let vault = (self.vault)();
         if !fields.is_empty() && vault.is_none() {
@@ -2624,10 +2622,7 @@ mod tests {
     }
 
     impl Rig {
-        fn new(
-            arms: Vec<Arc<dyn Arm>>,
-            refusals: HashMap<String, BTreeMap<String, String>>,
-        ) -> Self {
+        fn new(arms: Vec<Arc<dyn Arm>>, forms: HashMap<String, FormWords>) -> Self {
             let runtime = tokio::runtime::Runtime::new().unwrap();
             let state = tempfile::tempdir().unwrap();
             let vault_dir = tempfile::tempdir().unwrap();
@@ -2636,7 +2631,7 @@ mod tests {
             let changes = Stamper::booted();
             let voices = Voices::new(
                 arms,
-                refusals,
+                forms,
                 state.path(),
                 Arc::new(move || held_vault.lock().unwrap().clone()),
                 runtime.handle().clone(),
@@ -2771,15 +2766,14 @@ mod tests {
 
     #[test]
     fn a_refused_key_answers_the_arms_refusal_and_seals_nothing() {
-        let mut refusals = HashMap::new();
-        refusals.insert(
-            "alpha".to_string(),
-            BTreeMap::from([(
-                "invalid_key".to_string(),
-                "That key was not accepted.".to_string(),
-            )]),
-        );
-        let rig = Rig::new(vec![scripted("alpha", "Alpha")], refusals);
+        let words = |pair: (&str, &str)| BTreeMap::from([(pair.0.to_string(), pair.1.to_string())]);
+        let form = FormWords {
+            refusals: words(("invalid_key", "That key was not accepted.")),
+            labels: words(("key", "API key")),
+            asides: Vec::new(),
+        };
+        let forms = HashMap::from([("alpha".to_string(), form)]);
+        let rig = Rig::new(vec![scripted("alpha", "Alpha")], forms);
         let vault = rig.open_vault();
         let mut feed = rig.changes.subscribe();
 
@@ -2830,8 +2824,8 @@ mod tests {
             404
         );
         assert_eq!(
-            post(&rig.voices, "link", json!({ "provider": "alpha" })).1["error"],
-            "fields"
+            post(&rig.voices, "link", json!({ "provider": "alpha" })).1,
+            json!({ "error": "fields", "reason": "Alpha needs an API key", "field": "key" })
         );
         assert_eq!(
             post(

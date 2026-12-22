@@ -82,8 +82,8 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::data::{
-    ARROW, DELAY_S, DepthFold, Words, bad_ask, chain_late, live_ask, live_shape, live_words,
-    read_refusal,
+    ARROW, DELAY_S, DepthFold, Words, asked_product, bad_ask, chain_late, live_ask, live_shape,
+    live_words, read_refusal,
 };
 use super::ws::{Wired, get_reply};
 use super::{Reply, Request};
@@ -173,6 +173,40 @@ fn utc_ns() -> u128 {
 /// where it opens: `taji plugin check` replays each ask through it.
 pub(crate) fn refusal(product: &str, query: &str, every: Option<Duration>) -> Option<Refusal> {
     input(product, query, every).err()
+}
+
+/// What the hub refuses a plugin's `get` for its words, `None` where it reads
+/// it: `taji plugin check` asks it of each. A stored product's is read off the
+/// store alone, as [`taji_host`] asks it. Its `provider` is not judged, the
+/// plugin's own source, which a check does not seat. The clock is `newest`, the
+/// fixture's last batch, or today's for an ask naming a later instant; a span
+/// ending before its `from`, where a walk back over fixtures ends, is judged as
+/// a second's.
+pub(crate) fn get_refusal(product: &str, query: &str, newest: i64) -> Option<Refusal> {
+    let asked = asked_product(product)?;
+    let words = Words::new(query);
+    let [from, to, at] = ["from", "to", "at"].map(|key| words.seconds(key).ok().flatten());
+    let ended = from.filter(|from| to.into_iter().chain(at).any(|end| end <= *from));
+    let now = match ended {
+        Some(from) => from + 1,
+        None if [from, to, at].into_iter().flatten().any(|t| t >= newest) => {
+            newest.max(taji_types::clock::now().as_second())
+        }
+        None => newest,
+    };
+    let mut judged: Vec<&str> = (query.split('&'))
+        .filter(|pair| match pair.split_once('=').map(|(key, _)| key) {
+            Some("provider") => false,
+            Some("to" | "at") => ended.is_none(),
+            _ => true,
+        })
+        .collect();
+    if matches!(asked, DataProduct::Bars | DataProduct::Chains)
+        && words.field("store_only").is_none()
+    {
+        judged.push("store_only=1");
+    }
+    super::data::refusal(asked, &judged.join("&"), now).map(|reply| refused(&reply))
 }
 
 /// A plugin's input ask read as the kernel reads it before any hub: its kind,

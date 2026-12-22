@@ -142,7 +142,7 @@ static CAP: ProviderCap = ProviderCap {
     depth: &[],
     adjustments: &[],
     volumeless: &[],
-    cost: CostClass::Free,
+    cost: CostClass::Plan,
     // Unmeasured; it ranks no bars ask.
     rate_per_min: 0,
     // None: its demo serves no chart.

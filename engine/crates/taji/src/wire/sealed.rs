@@ -6,12 +6,21 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use taji_plugin::channel::Secret;
 use taji_plugin::report::Failed;
 use taji_secrets::{ProviderId, SecretBytes, UnlockedVault};
 
 use super::{Reply, owner_only};
+
+/// 400 `fields`: a key `name`'s form does not hold, beside those it does.
+pub(super) fn takes_no(name: &str, stray: &str, fields: &[&str]) -> Reply {
+    let mut words = format!("{name} takes no `{stray}`");
+    if !fields.is_empty() {
+        words.push_str(&format!("; it takes `{}`", fields.join("` and `")));
+    }
+    Reply::refusal(Code::Fields, words)
+}
 
 /// The session's open vault, `None` while it is locked.
 pub type Vault = Arc<dyn Fn() -> Option<Arc<UnlockedVault>> + Send + Sync>;
@@ -23,12 +32,33 @@ pub(super) fn vault_locked() -> Reply {
     )
 }
 
-/// Sealed-slot storage and manifest refusal words for one arm family.
+/// What an arm's manifest form tells the kernel: its `refusals` (word to sentence), each field's `labels` (name to
+/// caption) and the names of its `on` fields, typed beside the link, handed to `link`, never sealed.
+#[derive(Clone, Default)]
+pub struct FormWords {
+    pub refusals: BTreeMap<String, String>,
+    pub labels: BTreeMap<String, String>,
+    pub asides: Vec<String>,
+}
+
+/// `label` inside a sentence, with its article: `Bot token` is `a bot token`, `URL` stays `a URL`.
+fn an(label: &str) -> String {
+    let word = label.split(' ').next().unwrap_or_default();
+    let label = if word.chars().skip(1).any(char::is_uppercase) {
+        label.to_string()
+    } else {
+        word.to_lowercase() + &label[word.len()..]
+    };
+    let vowel = label.starts_with(['a', 'e', 'i', 'o', 'A', 'E', 'I', 'O']);
+    format!("{} {label}", if vowel { "an" } else { "a" })
+}
+
+/// Sealed-slot storage and manifest form words for one arm family.
 pub(super) struct Sealed {
     prefix: &'static str,
     file: &'static str,
     state: PathBuf,
-    refusals: HashMap<&'static str, BTreeMap<String, String>>,
+    forms: HashMap<String, FormWords>,
 }
 
 impl Sealed {
@@ -36,13 +66,13 @@ impl Sealed {
         prefix: &'static str,
         file: &'static str,
         state: PathBuf,
-        refusals: HashMap<&'static str, BTreeMap<String, String>>,
+        forms: HashMap<String, FormWords>,
     ) -> Self {
         Self {
             prefix,
             file,
             state,
-            refusals,
+            forms,
         }
     }
 
@@ -106,6 +136,28 @@ impl Sealed {
         }
     }
 
+    /// `id`'s `on` fields.
+    pub(super) fn asides(&self, id: &str) -> &[String] {
+        self.forms.get(id).map_or(&[], |form| &form.asides)
+    }
+
+    /// 400 `fields`: what `name`'s form still needs, each of `missing` by its label, `field` the first.
+    pub(super) fn needs(&self, id: &str, name: &str, missing: &[&str]) -> Reply {
+        let labels = self.forms.get(id).map(|form| &form.labels);
+        let named: Vec<String> = (missing.iter())
+            .map(|field| {
+                an(labels
+                    .and_then(|l| l.get(*field))
+                    .map_or(field, String::as_str))
+            })
+            .collect();
+        Reply::refusal_with(
+            Code::Fields,
+            format_args!("{name} needs {}", named.join(" and ")),
+            json!({ "field": missing.first() }),
+        )
+    }
+
     pub(super) fn sentence(&self, id: &str, failed: Failed) -> String {
         match failed {
             Failed::Refused(why) | Failed::Unreached(why) => why,
@@ -114,7 +166,7 @@ impl Sealed {
     }
 
     pub(super) fn word_sentence(&self, id: &str, word: &str) -> String {
-        (self.refusals.get(id).and_then(|words| words.get(word)))
+        (self.forms.get(id).and_then(|form| form.refusals.get(word)))
             .cloned()
             .unwrap_or_else(|| word.to_string())
     }

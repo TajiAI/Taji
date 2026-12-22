@@ -152,7 +152,7 @@ pub fn verb_of(target: &str, body: &Value) -> &'static str {
 
 /// The price an order's size is figured at: its limit, a stop order's stop;
 /// `None` for one the venue prices.
-fn sized_at(exec: &Exec) -> Option<Decimal> {
+pub(super) fn sized_at(exec: &Exec) -> Option<Decimal> {
     match *exec {
         Exec::Limit(p) | Exec::Loo(p) | Exec::Loc(p) | Exec::Auction(p) => Some(p),
         Exec::StopLimit { limit, .. } | Exec::Lit { limit, .. } => Some(limit),

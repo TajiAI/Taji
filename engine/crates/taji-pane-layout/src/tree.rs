@@ -105,7 +105,7 @@ pub enum Preset {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum TreeError {
-    #[error("a pane there would sit under its least size")]
+    #[error("a pane there would be too small to use")]
     NoRoom,
     #[error("unknown pane {0}")]
     UnknownPane(PaneId),

@@ -701,6 +701,8 @@ impl ProviderId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CostClass {
     Free,
+    /// A subscription the vendor charges for first, then nothing a read.
+    Plan,
     Metered,
 }
 

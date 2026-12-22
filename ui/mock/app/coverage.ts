@@ -10,7 +10,7 @@ export function equityLanes(lanes: Coverage, flat: { data: DataRow[] }): Coverag
   const extend = (product: string) =>
     unlinked
       .filter((row) => row.reads?.history.includes(product))
-      .map((row) => ({ link: row.provider, from: null, cost: row.cost as "free" | "metered", history: "range" as const, ...(product === "fundamentals" ? { kinds: row.kinds ?? [] } : {}) }));
+      .map((row) => ({ link: row.provider, from: null, cost: row.cost as "free" | "plan" | "metered", history: "range" as const, ...(product === "fundamentals" ? { kinds: row.kinds ?? [] } : {}) }));
   const products = [...new Set([...lanes.rows.map((row) => row.product), ...unlinked.flatMap((row) => row.reads?.history ?? [])])].filter((product) => product !== "bars");
   const held = lanes.rows.filter((row) => row.product === "bars");
   const rows = products.map((product): CoverageRow => {

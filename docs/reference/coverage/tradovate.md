@@ -161,13 +161,13 @@ Adapter: built · paper credential record: yes · live: yes
 | chains live strike_max | not measured | not measured | — | not measured | not measured | — | not measured |
 | filings text | not measured | not measured | — | not measured | not measured | — | not measured |
 
-- equity: not measured · cost free · rate_per_min 0
-- index: not measured · cost free · rate_per_min 0
-- future: not measured · offered off `api.tradovate.com embedded OpenAPI (assets/index-<hash>.js)` as of 2026-10-20 · bars, quotes, depth and trades ride the md socket, which needs a CME sub-vendor agreement Taji has not signed · cost free · rate_per_min 0
-- option: not measured · cost free · rate_per_min 0
-- crypto: not measured · cost free · rate_per_min 0
-- future_option: not measured · offered off `api.tradovate.com embedded OpenAPI (assets/index-<hash>.js)` as of 2026-10-26 · the chain is structure only: strikes and ticks, measured on the demo host · cost free · rate_per_min 0
-- forex: not measured · cost free · rate_per_min 0
+- equity: not measured · cost plan · rate_per_min 0
+- index: not measured · cost plan · rate_per_min 0
+- future: not measured · offered off `api.tradovate.com embedded OpenAPI (assets/index-<hash>.js)` as of 2026-10-20 · bars, quotes, depth and trades ride the md socket, which needs a CME sub-vendor agreement Taji has not signed · cost plan · rate_per_min 0
+- option: not measured · cost plan · rate_per_min 0
+- crypto: not measured · cost plan · rate_per_min 0
+- future_option: not measured · offered off `api.tradovate.com embedded OpenAPI (assets/index-<hash>.js)` as of 2026-10-26 · the chain is structure only: strikes and ticks, measured on the demo host · cost plan · rate_per_min 0
+- forex: not measured · cost plan · rate_per_min 0
 
 ## Fields
 

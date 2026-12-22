@@ -855,13 +855,12 @@ import taji
 p = taji.plugin()
 
 
-async def ranges(item, first=None, to=None):
+async def ranges(item, first=0, to=None):
     """Each daily bar of `item` in `[first, to)`, walked back one answer at a time, as its range."""
     frames, floor = [], None
-    since = "" if first is None else f"&from={first}"
     until = "" if to is None else f"&to={to}"
     while True:
-        answer = await p.get("bars", f"symbols={item}&timeframe=D{since}{until}")
+        answer = await p.get("bars", f"symbols={item}&timeframe=D&from={first}{until}")
         frame = pl.read_ipc_stream(io.BytesIO(base64.b64decode(answer["body_b64"])))
         if frame.height == 0:
             break
@@ -911,13 +910,12 @@ const p = plugin();
 type Bar = { ts_utc: number; open: number; close: number };
 
 /** Each daily bar of `item` in `[first, to)`, walked back one answer at a time. */
-async function bars(item: string, first?: number, to?: number): Promise<Bar[]> {
+async function bars(item: string, first = 0, to?: number): Promise<Bar[]> {
   const once = new Map<number, Bar>();
-  const since = first === undefined ? "" : `&from=${first}`;
   let until = to === undefined ? "" : `&to=${to}`;
   let floor: number | undefined;
   for (;;) {
-    const answer = await p.get("bars", `symbols=${item}&timeframe=D${since}${until}`);
+    const answer = await p.get("bars", `symbols=${item}&timeframe=D&from=${first}${until}`);
     const bytes = Uint8Array.from(atob(answer.body_b64), (c) => c.charCodeAt(0));
     // flechette decodes a timestamp as milliseconds.
     const frame = tableFromIPC(bytes).toArray();

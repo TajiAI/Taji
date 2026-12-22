@@ -149,10 +149,10 @@ test("arrows move by the cards' boxes: across a row, to the nearest card a row a
 test("a click posts add_pane with the kind alone; a refusal is the kernel's sentence in gallery.said", async () => {
   await act(async () => cards()[2]!.click());
   expect(posted).toEqual([{ path: "/verb/desk/d1/layout/add_pane", body: { kind: "ladder" } }]);
-  answer = { status: 409, body: { error: "no_room", reason: "a pane there would sit under its least size" } };
+  answer = { status: 409, body: { error: "no_room", reason: "a pane there would be too small to use" } };
   await act(async () => cards()[0]!.click());
   await until(() => find("gallery.said") !== null);
-  expect(find("gallery.said")!.textContent).toBe("A pane there would sit under its least size");
+  expect(find("gallery.said")!.textContent).toBe("A pane there would be too small to use");
 });
 
 test("Get more plugins opens the Plugins sheet", async () => {

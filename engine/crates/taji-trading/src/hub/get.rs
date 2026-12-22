@@ -1921,11 +1921,18 @@ pub struct Page {
 
 /// Where the page after a clamped part starts: its symbol (`None`, a part
 /// keyed by none: the market's news), the provider it is pinned to, the
-/// `from` it starts at and whether the store answered its bars, so every
-/// later page reads there. A composed part (one with segments) is neither
+/// `from` it starts at, whether the store answered its bars, so every
+/// later page reads there, and the basis its bars state, so a read asking
+/// none stays on its first page's. A composed part (one with segments) is neither
 /// pinned nor stored: its next page is read on the first's policy, so it may
 /// fetch the windows of the joins it checks from its `from` on.
-pub(super) type Resume = (Option<Subject>, Option<ProviderId>, i64, bool);
+pub(super) type Resume = (
+    Option<Subject>,
+    Option<ProviderId>,
+    i64,
+    bool,
+    Option<Adjustment>,
+);
 
 /// Where the page after `part` of `g` starts; `None` where `part` was not
 /// clamped.
@@ -1938,6 +1945,9 @@ pub(super) fn resume(g: &Get, part: &Part) -> Option<Resume> {
         part.pin(),
         part.through_utc?,
         g.product == DataProduct::Bars && part.source == Source::Store && part.segments.is_empty(),
+        (part.rows.batch())
+            .and_then(|batch| meta::of(batch, meta::ADJUSTMENT))
+            .and_then(taji_brokerage::adjustment_of_word),
     ))
 }
 
@@ -1946,8 +1956,12 @@ pub(super) fn resume(g: &Get, part: &Part) -> Option<Resume> {
 pub(super) fn resumed(
     get: &Get,
     policy: &Policy,
-    (asked, provider, from, stored): Resume,
+    (asked, provider, from, stored, basis): Resume,
 ) -> (Get, Policy) {
+    let get = &Get {
+        adjustment: get.adjustment.or(basis),
+        ..get.clone()
+    };
     let (g, pinned) = match &asked {
         Some(asked) => on_provider(get, policy, asked, provider),
         None => (
