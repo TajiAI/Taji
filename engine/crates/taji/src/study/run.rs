@@ -182,7 +182,7 @@ pub struct Study {
 }
 
 /// What a study carries from outside its spec: a re-run's id and Keep
-/// instant, the id and question of the playbook it ran from.
+/// instant, the question of the playbook it ran from.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Carried {
     /// A re-run's: the id it runs under again; a fresh run mints one.
@@ -194,14 +194,12 @@ pub struct Carried {
     pub due: super::runs::Due,
     #[serde(default)]
     pub question: Option<String>,
-    #[serde(default)]
-    pub playbook: Option<String>,
 }
 
 /// The question a study asks, which a run with no `revises` is the next
-/// variant of: its playbook's id, else its events' kind and what they
-/// name, a trigger's numbers aside, so another threshold asks it again.
-fn asks(spec: &Spec, playbook: Option<&str>) -> String {
+/// variant of: its events' kind and what they name, a trigger's numbers
+/// aside, so another threshold asks it again, by a playbook or not.
+fn asks(spec: &Spec) -> String {
     fn unnumbered(value: &mut serde_json::Value) {
         match value {
             serde_json::Value::Number(_) => *value = serde_json::Value::Null,
@@ -209,9 +207,6 @@ fn asks(spec: &Spec, playbook: Option<&str>) -> String {
             serde_json::Value::Object(values) => values.values_mut().for_each(unnumbered),
             _ => {}
         }
-    }
-    if let Some(id) = playbook {
-        return format!("playbook {id}");
     }
     match &spec.events {
         Events::Trigger { trigger, .. } => {
@@ -240,8 +235,6 @@ struct Record<'a> {
     symbols: &'a [Subject],
     #[serde(skip_serializing_if = "Option::is_none")]
     question: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    playbook: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     asks: Option<&'a str>,
     played: &'a [Assumed],
@@ -293,7 +286,6 @@ pub fn plant(
         carried,
         symbols: &symbols,
         question,
-        playbook: None,
         asks: None,
         played,
         format: card::FORMAT,
@@ -676,7 +668,7 @@ pub fn run_as(spec: Spec, carried: &Carried, cx: &Context) -> Result<Study, Stri
     let mut stored = stored(cx.dir);
     stored.retain(|study| study.id != id);
     let named = spec.symbols();
-    let asks = asks(&spec, carried.playbook.as_deref());
+    let asks = asks(&spec);
     let (me, held) = (cx.hold)(&|held| {
         let alike = |s: &&Lineage| {
             // A re-run never revises its own revisions.
@@ -729,7 +721,6 @@ pub fn run_as(spec: Spec, carried: &Carried, cx: &Context) -> Result<Study, Stri
             carried: Some(me.carried).filter(|n| *n > 0),
             symbols,
             question: carried.question.as_deref(),
-            playbook: carried.playbook.as_deref(),
             asks: Some(&asks),
             played: cx.assumed,
             format: card::FORMAT,

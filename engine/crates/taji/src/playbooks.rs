@@ -811,13 +811,13 @@ pub fn read_back(
 /// 404 for no playbook of that id, the Desk's or shipped; 400 for a recipe [`check`] refuses
 /// or a param with no default left out.
 pub fn run(runs: &Runs, setup: Setup, asked: Asked, opens: Opens) -> Result<Reply, Reply> {
-    let (recipe, given, question, playbook) = match asked {
+    let (recipe, given, question) = match asked {
         Asked::Named { id, params } => {
             let (named, _) = found(Some(&setup.dir), &id)
                 .ok_or_else(|| Reply::refusal(Code::NotFound, format!("no playbook {id}")))?;
-            (named.recipe, params, Some(named.question), Some(id))
+            (named.recipe, params, Some(named.question))
         }
-        Asked::Inline(InlineRecipe { recipe, params }) => (recipe, params, None, None),
+        Asked::Inline(InlineRecipe { recipe, params }) => (recipe, params, None),
     };
     let layer = |layer: &LeaseLayer| leasable(&setup.host, setup.desk, layer);
     let (bound, assumed) = bound(&recipe, &given, setup.now, &layer)?;
@@ -850,7 +850,6 @@ pub fn run(runs: &Runs, setup: Setup, asked: Asked, opens: Opens) -> Result<Repl
             let started = |id: &str| drop(notes.send(Note::Started(id.to_owned())));
             let carried = Carried {
                 question,
-                playbook,
                 ..Carried::default()
             };
             let ended = steps(
@@ -2584,49 +2583,62 @@ mod tests {
         assert!(ran["card"]["rows"][0]["events"].as_u64() > Some(0), "{ran}");
     }
 
+    /// AAPL up `pct`% in a bar, as `is-this-real` takes it for `when` and a study for its `events`.
+    fn jumps(pct: u32) -> Value {
+        json!({"trigger": {"symbol": "equity:AAPL", "when": "moving_up_pct",
+                           "value": pct, "bars": 1, "session": "regular"}})
+    }
+
+    /// The card of `is-this-real` run on [`jumps`] over `bars`, stored under `dir`.
+    fn is_it_real(dir: &Path, bars: &[taji_types::OHLCV], pct: u32) -> Value {
+        let mut setup = refusing(dir);
+        setup.now = bars.last().expect("bars").time + 86_400;
+        let bars = bars.to_vec();
+        setup.reads.bars =
+            Box::new(move |_: &crate::data::SubscriptionKey, _, _| Ok(bars.clone().into()));
+        let opens = Opens {
+            chart: None,
+            add: Box::new(|_| Err("no window".into())),
+        };
+        let asked = Asked::Named {
+            id: "is-this-real".to_owned(),
+            params: BTreeMap::from([("when".to_owned(), jumps(pct))]),
+        };
+        let answered = run(&Runs::default(), setup, asked, opens)
+            .expect("runs")
+            .settled();
+        let ran: Value = serde_json::from_slice(&answered.body).expect("a run");
+        ran["card"].clone()
+    }
+
     #[test]
     fn a_playbook_asked_again_on_its_symbols_is_its_next_variant_and_divides_the_bar() {
         let dir = tempfile::tempdir().unwrap();
         let bars = crate::study::run::tests::walk(500, Some(0.01));
-        let setup = || {
-            let mut setup = refusing(dir.path());
-            setup.now = bars.last().expect("bars").time + 86_400;
-            let bars = bars.clone();
-            setup.reads.bars =
-                Box::new(move |_: &crate::data::SubscriptionKey, _, _| Ok(bars.clone().into()));
-            setup
-        };
-        let opens = || Opens {
-            chart: None,
-            add: Box::new(|_| Err("no window".into())),
-        };
-        let runs = Runs::default();
-        let cards: Vec<Value> = [3, 4, 5]
-            .into_iter()
-            .map(|pct| {
-                let when = json!({"trigger": {"symbol": "equity:AAPL", "when": "moving_up_pct",
-                                              "value": pct, "bars": 1, "session": "regular"}});
-                let asked = Asked::Named {
-                    id: "is-this-real".to_owned(),
-                    params: BTreeMap::from([("when".to_owned(), when)]),
-                };
-                let answered = run(&runs, setup(), asked, opens()).expect("runs").settled();
-                let ran: Value = serde_json::from_slice(&answered.body).expect("a run");
-                ran["card"].clone()
-            })
-            .collect();
-        let read: Vec<(u64, u64)> = (cards.iter())
-            .map(|card| {
-                (
-                    card["variant"].as_u64().unwrap(),
-                    card["variants"].as_u64().unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(read, [(1, 1), (2, 2), (3, 3)]);
+        let cards = [3, 4, 5].map(|pct| is_it_real(dir.path(), &bars, pct));
+        let read =
+            (cards.each_ref()).map(|card| (card["variant"].clone(), card["variants"].clone()));
+        assert_eq!(read, [1, 2, 3].map(|n| (json!(n), json!(n))));
         let bar = |card: &Value| card["rows"][0]["all"]["test"]["bar"].as_f64();
         let first = bar(&cards[0]).expect("over the floor");
         assert_eq!(bar(&cards[2]), Some(first / 3.0), "{}", cards[2]);
+    }
+
+    /// A question tried by `studies/run` is the same question asked of a
+    /// playbook, and the other way round: neither starts its count again.
+    #[test]
+    fn a_playbook_and_a_study_asking_one_question_share_its_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let bars = crate::study::run::tests::walk(500, Some(0.01));
+        let studied = |pct| {
+            let spec = json!({"events": jumps(pct), "horizons": [5, 20]});
+            let spec = serde_json::from_value(spec).expect("a spec");
+            let ran = crate::study::run::tests::run_on(spec, &bars, dir.path()).expect("runs");
+            ran.card.variant
+        };
+        assert_eq!([studied(2), studied(3)], [1, 2]);
+        assert_eq!(is_it_real(dir.path(), &bars, 3)["variant"], 3);
+        assert_eq!(studied(4), 4);
     }
 
     /// The questions of the Desk's own playbooks, as the index lists them.
