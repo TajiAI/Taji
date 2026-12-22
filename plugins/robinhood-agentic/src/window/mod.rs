@@ -2612,8 +2612,9 @@ struct ChainView {
 }
 
 impl ChainView {
-    /// The target kept while a want needs it (a statistics target taking the expiry of a chain on its underlying),
-    /// else the first chain want's, else the first statistics want's underlying on its nearest expiry.
+    /// The target kept while a chain want holds it; while a statistics want holds its underlying, that underlying on a
+    /// chain want's expiry, else its own; else the first chain want's, else the first statistics want's underlying on
+    /// its nearest expiry.
     fn retarget(&mut self, wants: &[Want]) {
         let chain = |u: &str| {
             wants.iter().find_map(|w| match w {
@@ -2624,16 +2625,18 @@ impl ChainView {
                 _ => None,
             })
         };
-        let needs = |t: &ChainTarget| {
-            wants.iter().any(|w| match w {
-                Want::Chain(u, e) => *u == t.underlying && t.expiry == Some(*e),
-                Want::Statistics(u) => *u == t.underlying,
-            })
+        let held = |t: &ChainTarget| {
+            (wants.iter()).any(
+                |w| matches!(w, Want::Chain(u, e) if *u == t.underlying && t.expiry == Some(*e)),
+            )
         };
-        let next = match self.target.as_ref().filter(|t| needs(t)) {
-            Some(t) if t.expiry.is_none() => chain(&t.underlying).or_else(|| Some(t.clone())),
-            Some(t) => Some(t.clone()),
-            None => chain("").or_else(|| {
+        let stated = |t: &ChainTarget| {
+            (wants.iter()).any(|w| matches!(w, Want::Statistics(u) if *u == t.underlying))
+        };
+        let next = match &self.target {
+            Some(t) if held(t) => Some(t.clone()),
+            Some(t) if stated(t) => chain(&t.underlying).or_else(|| Some(t.clone())),
+            _ => chain("").or_else(|| {
                 wants.iter().find_map(|w| match w {
                     Want::Statistics(u) => Some(ChainTarget {
                         underlying: u.clone(),
@@ -7031,9 +7034,15 @@ pub(crate) mod tests {
             target("QQQ", Some(dec24())),
             "kept for the statistics"
         );
+        let dec31 = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        view.retarget(&[qqq_stats.clone(), Want::Chain("QQQ".into(), dec31)]);
+        assert_eq!(
+            view.target,
+            target("QQQ", Some(dec31)),
+            "no chain holds the last expiry"
+        );
         view.retarget(std::slice::from_ref(&spy));
         assert_eq!(view.target, target("SPY", Some(dec24())));
-        let dec31 = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
         view.retarget(&[Want::Chain("SPY".into(), dec31), spy.clone()]);
         assert_eq!(view.target, target("SPY", Some(dec24())), "kept");
         view.retarget(&[]);
