@@ -61125,18 +61125,18 @@
       "kind": "playbook",
       "needs": [
         {
-          "class": "equity",
+          "class": "index",
           "product": "statistics",
           "span": "history"
         },
         {
-          "class": "equity",
+          "class": "index",
           "fresh": "close",
           "product": "bars",
           "span": "history"
         },
         {
-          "class": "equity",
+          "class": "index",
           "fresh": "close",
           "product": "statistics",
           "span": "history"
@@ -61145,24 +61145,10 @@
       "origin": "taji",
       "readiness": [
         {
-          "class": "equity",
-          "missing": [
-            {
-              "product": "statistics",
-              "providers": [
-                "alpaca",
-                "databento",
-                "ibkr",
-                "massive",
-                "robinhood-agentic",
-                "tradestation",
-                "unusual-whales"
-              ],
-              "span": "history"
-            }
-          ],
-          "sentence": "Needs option statistics on equities: link Alpaca, Databento, Interactive Brokers, Massive, Robinhood, TradeStation or Unusual Whales",
-          "short": "Needs a source · Alpaca, Databento +5"
+          "class": "index",
+          "missing": [],
+          "sentence": "Ready: option statistics from Cboe; bars from Yahoo Finance",
+          "short": "Ready · Cboe, Yahoo Finance"
         }
       ],
       "schema": {
@@ -61175,7 +61161,7 @@
             "description": "Sessions after each like day"
           },
           "symbol": {
-            "default": "equity:SPY",
+            "default": "index:$SPX",
             "description": "The underlying"
           },
           "within": {
