@@ -213,6 +213,50 @@ test("a series left and joined again holds its rows before any frame, claiming n
   expect(back.node()!.epoch).not.toBe(epoch);
 });
 
+const REFUSED = { type: "status", symbol: "equity:AAPL", provider: "failed", liveness: "disconnected", delay_s: null, last_tick_utc: null, session: null, adjusted: null, error: "not linked", code: "not_served" };
+
+test("kept rows are marked kept until their own load's first history frame, a live row and a clean status before it included", async () => {
+  const first = await joined("equity:AAPL");
+  live().frame({ type: "rows", id: first.id, history: true, load: true }, batch([1_791_878_400]));
+  expect(first.pair.node()?.kept).toBeUndefined();
+  first.pair.leave();
+  sent.length = 0;
+  const back = joinPair("equity:AAPL", "5m", undefined, "extended", undefined, () => {});
+  leaves.push(back.leave);
+  const id = sent.find((ask) => ask.type === "stream")!.id;
+  expect(back.node()?.kept).toBe(true);
+  live().frame({ ...REFUSED, id, provider: "alpaca", liveness: "live", error: null, code: null });
+  live().frame({ type: "rows", id, history: false }, batchOf(1_791_878_700, false));
+  expect(back.node()?.kept).toBe(true);
+  live().frame({ type: "rows", id, history: true, load: true }, batch([1_791_878_700]));
+  expect(back.node()?.kept).toBeUndefined();
+});
+
+test("a load refused while its rows are kept drops them, bricks too, and says the refusal; one refused after its load keeps its rows", async () => {
+  const first = await joined("equity:AAPL");
+  live().frame({ type: "rows", id: first.id, history: true, load: true }, batch([1_791_878_400]));
+  live().frame({ ...REFUSED, id: first.id });
+  expect([first.pair.node()?.rows?.length, first.pair.node()?.error]).toEqual([1, "not linked"]);
+  const view = { symbol: "equity:AAPL", timeframe: "5m", session: "extended" as const };
+  const words = { style: "heikin" };
+  const styled = joinStyled(view, words, () => {})!;
+  await turn();
+  live().frame({ type: "rows", id: sent.findLast((ask) => ask.type === "stream")!.id, history: true }, batch([1_791_878_400]));
+  first.pair.leave();
+  styled.leave();
+  sent.length = 0;
+
+  const back = joinPair("equity:AAPL", "5m", undefined, "extended", undefined, () => {});
+  const id = sent.find((ask) => ask.type === "stream")!.id;
+  const bricks = joinStyled(view, words, () => {})!;
+  leaves.push(back.leave, bricks.leave);
+  expect([back.node()?.rows?.length, bricks.node()?.rows.length]).toEqual([1, 1]);
+  live().frame({ ...REFUSED, id });
+  expect(back.node()).toMatchObject({ rows: [], error: "not linked", code: "not_served", whole: true });
+  expect(back.node()?.kept).toBeUndefined();
+  expect(bricks.node()?.rows).toEqual([]);
+});
+
 test("the last 8 left series are kept, the oldest left dropped first", async () => {
   const names = Array.from({ length: 9 }, (_, i) => `equity:KEPT${i}`);
   for (const name of names) {

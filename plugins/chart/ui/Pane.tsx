@@ -584,6 +584,10 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
 
   // ── the tail, which the live stream writes in place ──────────────────────
   const base = holdingOld ? inFlight.rows : liveBase;
+  /** The rows last drawn of a left series (`BarsNode.kept`), which a switch may hold on after its bars are another's. */
+  const keptRows = useRef<Row[] | null>(null);
+  if (bars.data?.kept) keptRows.current = liveBase;
+  const kept = base === keptRows.current;
   if (held.current !== base) {
     held.current = base;
     tail.current = base.slice();
@@ -2727,12 +2731,14 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   const upAt = (k: number) => timeRows[k]!.c >= (againstPrev && k > 0 ? timeRows[k - 1]!.c : timeRows[k]!.o);
   /** The last close, read live: a tick rewrites the tail in place and renders no pane (`onBar`), so a render's `last` is as old as the render. */
   const lastC = () => timeRows.at(-1)?.c ?? 0;
+  /** The last close as a price of now, which an order takes: null while the bars drawn are kept ones. */
+  const lastNow = () => (kept ? null : lastC());
   const band = useMemo(() => {
     const series = toSeries(indicators, hidden, strips);
     const one = bandOf(series);
     return one && !one.hidden ? { values: one.values, colors: one.colors, top: (i0: number, i1: number) => bandTop(series, i0, i1), strip: one.strip } : null;
   }, [indicators, hidden, strips]);
-  const chartOrders = useChartOrders(item ?? "", spec, digits, lastC);
+  const chartOrders = useChartOrders(item ?? "", spec, digits, lastNow);
   const [orderSaid, setOrderSaid] = useSaid();
   /** What the axis + follows (`plusAt`): the crosshair's y on the price pane, the + held, the last's y. */
   const plusFollow = (): Follow => {
@@ -2971,7 +2977,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     // No overlapping labels off: each tag at its own price.
     if (look.no_overlap) stackTags(
       stacking.map(({ tag, tie }) => ({ at: tag.at, tie })),
-      priced && look.last_value ? lastY : null,
+      priced && look.last_value && !kept ? lastY : null,
       counting,
       layout.price.top,
       layout.price.top + layout.price.h,
@@ -2984,7 +2990,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
       ...stacking.map(({ tag }) => tagSpan(tag.tagAt)),
       ...(vol && band!.strip >= 0 ? [tagSpan(vol.tagAt)] : []),
       ...studyTags.map(({ at }) => tagSpan(at)),
-      ...(priced && last && lastY !== null && look.last_value && !seriesHidden ? [tagSpan(lastY, counting)] : []),
+      ...(priced && last && lastY !== null && look.last_value && !seriesHidden && !kept ? [tagSpan(lastY, counting)] : []),
       ...orderTags.map(({ price, lift }) => tagSpan(Math.round(y(price)) + lift)),
     ];
     const drawn = clearOfTags(prices, y, spans);
@@ -3490,7 +3496,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   /** ⇧T: the ticket on Market, a buy, placing nothing whatever One-click trading says; an open one shut. */
   const ticketKey = () => {
     if (chartOrders.open) void chartOrders.shut();
-    else if (last && chartOrders.kinds.length > 0) void chartOrders.order("market", sidePrice(quote, "buy") ?? lastC(), "Buy", "none").then(setOrderSaid);
+    else if (last && chartOrders.kinds.length > 0) void chartOrders.order("market", sidePrice(quote, "buy") ?? lastNow(), "Buy", "none").then(setOrderSaid);
   };
   const ticketHeard = useEffectEvent(ticketKey);
   useEffect(() => {
@@ -3625,7 +3631,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
           else if (typeof act === "object" && "limit" in act) {
             // At the crosshair, else the side's natural price; at the axis + while it is held, as its tag reads.
             const plus = last && plusAt(plusFollow(), y, inPrice, identity, spec, digits);
-            if (plus) void chartOrders.order("limit", limitAt(plus, quote, act.limit), act.limit).then(setOrderSaid);
+            if (plus) void chartOrders.order("limit", limitAt(plus, quote, act.limit, lastNow()), act.limit).then(setOrderSaid);
           }
           else if (act === "alert") {
             // A selected drawing that takes one is the alert's source, else the crosshair's price.
@@ -3787,7 +3793,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
         {compact === "compact"
           ? chartOrders.inst !== null && (
               // The ticket on that side at Market, placing nothing, as ⇧T opens it on a buy.
-              <Sides bid={quote.bid} ask={quote.ask} price={(px) => fmtPrice(px, spec, digits)} onSide={(side) => last && void chartOrders.order("market", sidePrice(quote, side === "Buy" ? "buy" : "sell") ?? lastC(), side, "none").then(setOrderSaid)} />
+              <Sides bid={quote.bid} ask={quote.ask} price={(px) => fmtPrice(px, spec, digits)} onSide={(side) => last && void chartOrders.order("market", sidePrice(quote, side === "Buy" ? "buy" : "sell") ?? lastNow(), side, "none").then(setOrderSaid)} />
             )
           : active && !compact && <LeftStrip />}
       </Legend>
@@ -4216,7 +4222,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
                     {vol.text}
                   </span>
                 )}
-                {priced && last && lastY !== null && look.last_value && !seriesHidden && (
+                {priced && last && lastY !== null && look.last_value && !seriesHidden && !kept && (
                   <span
                     className={`lasttag ${up ? "u" : "d"}${counting ? " cd" : ""}`}
                     data-eid="pane.last"
@@ -4228,7 +4234,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
                     {counting && <Countdown end={barEnd} />}
                   </span>
                 )}
-                {priced && last && lastY !== null && paneDelay && !seriesHidden && (
+                {priced && last && lastY !== null && paneDelay && !seriesHidden && !kept && (
                   <span className="last-delayed" style={{ top: Math.round(lastY) }}>
                     <DelayedChip eid="pane.last.delayed" delay={paneDelay} short />
                   </span>
@@ -4336,7 +4342,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
           symbol={symbol}
           follow={plusFollow}
           cursor={cursor}
-          last={lastC}
+          last={lastNow}
           scale={y}
           inPrice={inPrice}
           on={identity}
@@ -4476,14 +4482,13 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
                           <Sep />
                           <Item icon={AlertGlyph} keys="alert" eid="pane.menu.alert" onClick={() => alertAt(onGrid(menu.price))}>{`Add alert on ${symbol} at ${fmtPrice(onGrid(menu.price), spec, digits)}…`}</Item>
                           {chartOrders.kinds.map((kind) => {
-                            const word = chartOrders.word(kind, onGrid(menu.price));
-                            const buy = word.startsWith("Buy");
+                            const side = chartOrders.sideOf(kind, onGrid(menu.price));
                             return (
                               <Item
                                 key={kind}
-                                icon={buy ? BuyRow : SellRow}
+                                icon={side === null ? OrderAdd : side === "Buy" ? BuyRow : SellRow}
                                 // Only the limit row is keyed.
-                                keys={kind === "limit" ? (buy ? "buyLimit" : "sellLimit") : undefined}
+                                keys={kind === "limit" && side ? (side === "Buy" ? "buyLimit" : "sellLimit") : undefined}
                                 eid={`pane.menu.${kind}`}
                                 disabled={chartOrders.wait !== null}
                                 title={chartOrders.wait ?? undefined}
@@ -4492,7 +4497,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
                                   setOrderSaid(await chartOrders.order(kind, onGrid(menu.price)));
                                 }}
                               >
-                                {word}
+                                {chartOrders.word(kind, onGrid(menu.price))}
                               </Item>
                             );
                           })}
@@ -4823,7 +4828,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
                   entry: picked.entry.price,
                   stop: picked.stop,
                   target: picked.target,
-                  spot: last.c,
+                  spot: kept ? picked.entry.price : last.c,
                   digits,
                   orderable: spec.trades_as != null,
                 }

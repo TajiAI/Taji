@@ -41,6 +41,8 @@ export type BarsNode = {
   instrument?: WireSpec | null;
   /** The load's status frame came, after its last history frame: its rows are all here. */
   whole?: boolean;
+  /** The rows are a left series', drawn until its new load's first history frame: their last close is no price of now. */
+  kept?: true;
   /** Moves on each history frame, the one change of `rows` beyond the last bar's: a derivation over the history keys on it. */
   epoch?: number;
 };
@@ -72,7 +74,7 @@ function useBarsView(chart: string | null) {
 export const DIVIDENDS = "split-dividend-spinoff";
 
 /** `node` is rebuilt when the bars' shape changes (history, status, a new or closed bar), never on a tick that rewrites the last row in place; `epoch` moves per history frame. */
-type Pair = { rows: Row[]; status: BarStatus | null; epoch: number; node: BarsNode | undefined; heard: Set<() => void>; stop: () => void };
+type Pair = { rows: Row[]; status: BarStatus | null; epoch: number; kept: boolean; node: BarsNode | undefined; heard: Set<() => void>; stop: () => void };
 const pairs = new Map<string, Pair>();
 
 const row = ({ t, o, h, l, c, v, closed }: BarFrame): Row => (closed ? { t, o, h, l, c, v } : { t, o, h, l, c, v, closed });
@@ -101,6 +103,7 @@ function publish(pair: Pair): void {
     prev_close: decimalNumber(status?.prev_close),
     whole: status !== null,
     epoch: pair.epoch,
+    ...(pair.kept && { kept: true }),
   };
   for (const wake of pair.heard) wake();
 }
@@ -132,13 +135,14 @@ function taken<T>(held: Map<string, T>, key: string): T | undefined {
 
 /**
  * The pair at `key` while any reader is on it, opened by `open`, whose stop the last `leave` calls. The last `leave`
- * keeps its rows, and a pair opened on kept rows holds them, claiming no liveness, until its own load replaces them.
+ * keeps its rows, and a pair opened on kept rows holds them, claiming no liveness and marked `kept`, until its own load
+ * replaces them or is refused.
  */
 function join(key: string, wake: () => void, open: (pair: Pair) => () => void): { node(): BarsNode | undefined; leave(): void } {
   let pair = pairs.get(key);
   if (!pair) {
     const node = taken(kept, key);
-    const held: Pair = { rows: node?.rows ?? [], status: null, epoch: 0, node, heard: new Set(), stop: () => {} };
+    const held: Pair = { rows: node?.rows ?? [], status: null, epoch: 0, kept: node !== undefined, node, heard: new Set(), stop: () => {} };
     pairs.set(key, held);
     held.stop = open(held);
     pair = held;
@@ -153,7 +157,7 @@ function join(key: string, wake: () => void, open: (pair: Pair) => () => void): 
       pairs.delete(key);
       joined.stop();
       // `whole` stays: the rows are all here, so a switch lands on them at once. Epoch 0, so the next load's 1 is another.
-      if (joined.node?.rows?.length) keep(kept, key, { ...joined.node, liveness: null, error: null, code: null, down: [], epoch: 0 });
+      if (joined.node?.rows?.length) keep(kept, key, { ...joined.node, liveness: null, error: null, code: null, down: [], epoch: 0, kept: true });
     },
   };
 }
@@ -187,10 +191,12 @@ export function mergeHistory(held: Row[], rows: Row[]): Row[] {
  * but the rows a return finds kept ([`join`]). The last `leave` unsubscribes.
  */
 export function joinPair(item: string, timeframe: string, adjustment: string | undefined, session: Session | undefined, pin: string | undefined, wake: () => void): { node(): BarsNode | undefined; leave(): void } {
-  return join(pairKey(item, timeframe, adjustment, session, pin), wake, (held) =>
+  const key = pairKey(item, timeframe, adjustment, session, pin);
+  return join(key, wake, (held) =>
     feedBars(item, timeframe, adjustment, session, pin, {
       history: (frames, load) => {
         held.rows = load ? frames.map(row) : mergeHistory(held.rows, frames.map(row));
+        held.kept &&= !load;
         held.epoch++;
         publish(held);
       },
@@ -217,6 +223,12 @@ export function joinPair(item: string, timeframe: string, adjustment: string | u
       },
       status: (status) => {
         held.status = status;
+        if (status.error != null && held.kept) {
+          held.rows = [];
+          held.kept = false;
+        }
+        // With no bars the refusal shows in their place, which kept bricks would cover.
+        if (status.error != null && held.rows.length === 0) dropStyles(key);
         publish(held);
       },
       from: () => held.rows[0]?.t,
@@ -230,6 +242,7 @@ export function joinSpan(item: string, timeframe: string, span: Span, wake: () =
     const query = new URLSearchParams({ symbols: item, timeframe, from: String(span.from), to: String(span.to), store_only: "1", limit: "10000" });
     return getBars(item, timeframe, query.toString(), (frames, error, got) => {
       held.rows = frames?.map(row) ?? [];
+      held.kept = false;
       held.epoch++;
       // A past window off the store: no tape, and the page names no session; a hole in it is the refusal's gaps.
       const adjusted = got.adjustment ? got.adjustment !== "raw" : null;
@@ -304,7 +317,8 @@ export type StyledRow = Row & { up?: boolean; back?: number };
  */
 export type StyledNode = { rows: StyledRow[]; refused: string | null; epoch: number; from: number };
 
-type Styled = { node: StyledNode | undefined; heard: Set<() => void>; stop: () => void };
+/** `kept` while its rows are a left series', its own load's not yet framed. */
+type Styled = { node: StyledNode | undefined; kept: boolean; heard: Set<() => void>; stop: () => void };
 const styles = new Map<string, Styled>();
 
 const styledRow = ({ t, o, h, l, c, v, closed, up, back }: StyledFrame): StyledRow => ({
@@ -338,10 +352,12 @@ export function foldStyled(held: StyledRow[], frames: StyledFrame[], at: { histo
 function holdStyled(key: string, wake: () => void, open: (held: Styled, publish: (node: StyledNode) => void) => () => void): { node(): StyledNode | undefined; leave(): void } {
   let held = styles.get(key);
   if (!held) {
-    const one: Styled = { node: taken(keptStyles, key), heard: new Set(), stop: () => {} };
+    const node = taken(keptStyles, key);
+    const one: Styled = { node, kept: node !== undefined, heard: new Set(), stop: () => {} };
     styles.set(key, one);
     one.stop = open(one, (node) => {
       one.node = node;
+      one.kept = false;
       for (const hear of one.heard) hear();
     });
     held = one;
@@ -358,6 +374,18 @@ function holdStyled(key: string, wake: () => void, open: (held: Styled, publish:
       if (joined.node?.rows.length) keep(keptStyles, key, { ...joined.node, epoch: 0 });
     },
   };
+}
+
+/** The styled rows kept of the pair at `pair` go, its load refused: a held series' to none, a left one's altogether. */
+function dropStyles(pair: string): void {
+  for (const key of keptStyles.keys()) if (key.startsWith(`${pair}|`)) keptStyles.delete(key);
+  for (const [key, one] of styles) {
+    if (!one.kept || !key.startsWith(`${pair}|`)) continue;
+    // An epoch no load has: the next one's is another.
+    one.node = { rows: [], refused: null, epoch: -1, from: 0 };
+    one.kept = false;
+    for (const hear of one.heard) hear();
+  }
 }
 
 const styledKey = (view: View, words: StyleWords) => `${keyOf(view)}|${JSON.stringify(styleQuery(words))}`;
