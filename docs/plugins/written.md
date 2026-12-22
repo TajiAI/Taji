@@ -418,7 +418,7 @@ An edit with `base: 1` changed `SPAN` to one day, `{"file": "main.py", "old": "S
   "versions": [
     {
       "version": 1,
-      "sha256": "0b68edbfbec60423b5d0d8a0d3cd62e686438e1bcd2d60f2602d2c55cd99758a",
+      "sha256": "b9a7cc71173275eb77ca3cd5b2d7ec8259a250423a38380b0756aa7cec2aecff",
       "note": "Where each minute closed in its range",
       "at_utc": 1796398200,
       "hosts": [],
@@ -426,7 +426,7 @@ An edit with `base: 1` changed `SPAN` to one day, `{"file": "main.py", "old": "S
     },
     {
       "version": 2,
-      "sha256": "4aed2288b05b92c4a1205ece3eafc848dd55bb9b980a884e15a00e9909216cf2",
+      "sha256": "674dbc806d0a9143f889647b1332afea901857254f099f30e1917a4024f95194",
       "note": "Read a day back, not a week",
       "at_utc": 1796398200,
       "hosts": [],

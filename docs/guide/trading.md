@@ -212,7 +212,7 @@ The ticket while it follows:
     ],
     [
       "notional",
-      "$1,426.20",
+      "$1,412.80",
       ""
     ],
     [
@@ -343,9 +343,9 @@ The ticket while it follows:
       "value": "$0.01"
     },
     {
-      "basis": "10 × the 142.62 you saw",
+      "basis": "10 × 141.28",
       "label": "Notional",
-      "value": "$1,426.20"
+      "value": "$1,412.80"
     }
   ],
   "ticks": [
