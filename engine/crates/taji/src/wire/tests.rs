@@ -248,7 +248,7 @@ pub(crate) fn wire_with(
     )
 }
 
-/// [`wire_with`] judging an act's `expires_at`, and stamping the agent's mark, against `clock`.
+/// [`wire_with`] judging an act's `expires_ms`, and stamping the agent's mark, against `clock`.
 #[allow(clippy::too_many_arguments)]
 fn wire_clocked(
     state: std::path::PathBuf,
@@ -2525,13 +2525,14 @@ fn a_foreign_preflight_gets_no_cors_and_no_quit() {
 }
 
 /// Every answer names this kernel's version, which the bridge holds its own
-/// to: a node, a refusal before any work, the page's bundle, the token the
+/// to, and the wire's: a node, a refusal before any work, the page's bundle, the token the
 /// page's nonce buys, and a socket's upgrade.
 #[test]
 fn every_answer_carries_the_kernels_version() {
     let _env = crate::wire::app::Env::hold();
     let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
     let version = format!("x-taji-version: {}", crate::VERSION);
+    let api = format!("x-taji-api: {}", super::routes::API);
     for request in [
         format!("GET / HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\r\n"),
         "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".to_string(),
@@ -2542,6 +2543,7 @@ fn every_answer_carries_the_kernels_version() {
     ] {
         let head = head(addr, &request);
         assert!(head.contains(&version), "{request:?} answered {head:?}");
+        assert!(head.contains(&api), "{request:?} answered {head:?}");
     }
 }
 
@@ -7824,7 +7826,7 @@ fn late(status: u16, body: &str) -> (u16, Value) {
     (status, json(body)["error"].clone())
 }
 
-/// A place, close or reverse that reaches the kernel past its `expires_at` is
+/// A place, close or reverse that reaches the kernel past its `expires_ms` is
 /// 409 `expired`, nothing placed, withdrawn or sent and the draft still
 /// staged; one before it acts as one without.
 #[tokio::test(flavor = "multi_thread")]
@@ -7837,15 +7839,25 @@ async fn a_late_act_is_refused_expired() {
     let rev = json(&staged)["rev"].clone();
     let past = ms_from_now(-60_000);
     for (path, body) in [
-        ("draft/place", json!({ "rev": rev, "expires_at": past })),
-        ("positions/AMD/close", json!({ "expires_at": past })),
+        ("draft/place", json!({ "rev": rev, "expires_ms": past })),
+        ("positions/AMD/close", json!({ "expires_ms": past })),
         (
             "positions/AMD/reverse",
-            json!({ "expires_at": past, "expect": 10 }),
+            json!({ "expires_ms": past, "expect": 10 }),
         ),
     ] {
         let (status, said) = post(addr, &format!("{verb}/{path}"), &body.to_string());
         assert_eq!(late(status, &said), (409, json!("expired")), "{path}");
+        let unnamed = body.to_string().replace("expires_ms", "expires_at");
+        let (status, said) = post(addr, &format!("{verb}/{path}"), &unnamed);
+        assert_eq!(
+            (status, json(&said)["error"].clone()),
+            (400, json!("bad_ask"))
+        );
+        assert!(
+            said.contains("unknown field `expires_at`"),
+            "{path}: {said}"
+        );
     }
     sends_settled(&running, &model).await;
     assert_eq!(
@@ -7855,15 +7867,15 @@ async fn a_late_act_is_refused_expired() {
     assert!(model.working().is_empty());
     assert_eq!(amd_net(addr, "10").as_deref(), Some("10"));
 
-    let place = json!({ "rev": rev, "expires_at": ms_from_now(15_000) }).to_string();
+    let place = json!({ "rev": rev, "expires_ms": ms_from_now(15_000) }).to_string();
     let (status, said) = post(addr, &format!("{verb}/draft/place"), &place);
     assert_eq!(status, 202, "{said}");
-    let close = json!({ "expires_at": ms_from_now(15_000), "expect": 10 }).to_string();
+    let close = json!({ "expires_ms": ms_from_now(15_000), "expect": 10 }).to_string();
     let (status, said) = post(addr, &format!("{verb}/positions/AMD/close"), &close);
     assert_eq!(status, 202, "{said}");
 }
 
-/// `expires_at` is judged as the request arrives: late, it is 409 `expired`
+/// `expires_ms` is judged as the request arrives: late, it is 409 `expired`
 /// and nothing parks; on time, it parks and is sent when approved after it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_parked_place_is_sent_on_approval_after_its_expiry() {
@@ -7882,12 +7894,12 @@ async fn a_parked_place_is_sent_on_approval_after_its_expiry() {
     assert_eq!(status, 200, "{staged}");
     let rev = json(&staged)["rev"].clone();
     let path = format!("{verb}/draft/place");
-    let place = json!({ "rev": rev, "expires_at": ms_from_now(-60_000) }).to_string();
+    let place = json!({ "rev": rev, "expires_ms": ms_from_now(-60_000) }).to_string();
     let (status, said) = post_as(addr, AGENT, &path, &place);
     assert_eq!(late(status, &said), (409, json!("expired")));
     assert_eq!(json(&get(addr, "/read/approvals").1), json!([]));
 
-    let place = json!({ "rev": rev, "expires_at": at.load(Ordering::SeqCst) + 1_000 }).to_string();
+    let place = json!({ "rev": rev, "expires_ms": at.load(Ordering::SeqCst) + 1_000 }).to_string();
     let id = agent_parks(addr, &path, &place);
     at.fetch_add(2_000, Ordering::SeqCst);
     let (status, sent) = post_as(addr, HAND, &approve(&id), "");
@@ -7895,7 +7907,7 @@ async fn a_parked_place_is_sent_on_approval_after_its_expiry() {
     assert_eq!(book_orders(addr, 1).len(), 1);
 }
 
-/// An `expires_at` more than budget plus slack ahead of the kernel's clock is
+/// An `expires_ms` more than budget plus slack ahead of the kernel's clock is
 /// refused 400 `bad_ask`: nothing is placed, withdrawn, sent or parked, and
 /// the draft stays staged.
 #[tokio::test(flavor = "multi_thread")]
@@ -7908,11 +7920,11 @@ async fn a_far_future_act_is_refused_expired_cap() {
     let rev = json(&staged)["rev"].clone();
     let far = ms_from_now(60_000);
     for (path, body) in [
-        ("draft/place", json!({ "rev": rev, "expires_at": far })),
-        ("positions/AMD/close", json!({ "expires_at": far })),
+        ("draft/place", json!({ "rev": rev, "expires_ms": far })),
+        ("positions/AMD/close", json!({ "expires_ms": far })),
         (
             "positions/AMD/reverse",
-            json!({ "expires_at": far, "expect": 10 }),
+            json!({ "expires_ms": far, "expect": 10 }),
         ),
     ] {
         let (status, said) = post(addr, &format!("{verb}/{path}"), &body.to_string());
@@ -7943,7 +7955,7 @@ async fn a_far_future_act_is_refused_expired_cap() {
     let (status, staged2) = post_as(apv_addr, AGENT, &format!("{verb}/draft/stage"), STAGE);
     assert_eq!(status, 200, "{staged2}");
     let rev2 = json(&staged2)["rev"].clone();
-    let far_place = json!({ "rev": rev2, "expires_at": ms_from_now(60_000) }).to_string();
+    let far_place = json!({ "rev": rev2, "expires_ms": ms_from_now(60_000) }).to_string();
     let (status, said) = post_as(apv_addr, AGENT, &format!("{verb}/draft/place"), &far_place);
     let parsed = json(&said);
     assert_eq!(
@@ -20612,12 +20624,12 @@ async fn a_preview_judges_the_entry_on_the_last_bar() {
         (
             Barred(Some(bar)),
             "99",
-            json!({ "model": "touch", "verdict": "rests", "price": null, "bar_utc": "2026-07-06T14:30:00Z" }),
+            json!({ "model": "touch", "verdict": "rests", "price": null, "bar_utc": 1_783_348_200 }),
         ),
         (
             Barred(Some(bar)),
             "102",
-            json!({ "model": "touch", "verdict": "fills", "price": "100", "bar_utc": "2026-07-06T14:30:00Z" }),
+            json!({ "model": "touch", "verdict": "fills", "price": "100", "bar_utc": 1_783_348_200 }),
         ),
         (Barred(None), "99", Value::Null),
     ] {
@@ -28514,7 +28526,7 @@ async fn approvals_wire(on: bool) -> (tempfile::TempDir, TradingModel, SocketAdd
     approvals_wire_at(on, Arc::new(taji_types::clock::now)).await
 }
 
-/// [`approvals_wire`] whose `expires_at` checks read `clock`.
+/// [`approvals_wire`] whose `expires_ms` checks read `clock`.
 async fn approvals_wire_at(
     on: bool,
     clock: Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,

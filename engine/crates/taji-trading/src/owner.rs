@@ -27,10 +27,11 @@ use crate::read_model::lists;
 use crate::root::TradingRoot;
 
 /// A place in one account's stream: after its first `n` rows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Mark {
     pub n: u64,
-    /// Row `n`'s `ts`; `None` iff `n` is 0.
+    /// Row `n`'s `ts`; `null` where `n` is 0 alone.
+    #[schemars(with = "Option<String>")]
     pub at: Option<jiff::Timestamp>,
 }
 
@@ -46,8 +47,8 @@ impl Mark {
     }
 }
 
-/// One thing an [`OwnerFeed`] tells its source.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// One thing a feed tells its source.
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub enum Fact {
     /// A `LegFilled` row of one of the source's orders, its held exits'
     /// included.

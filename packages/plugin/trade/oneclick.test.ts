@@ -22,7 +22,7 @@ afterEach(() => {
 });
 
 /** A place's deadline, `send.test.ts`'s to check. */
-const EXPIRES = { expires_at: expect.any(Number) };
+const EXPIRES = { expires_ms: expect.any(Number) };
 
 /** What the pane's ⇧B asks of `useChartOrders`: a market buy of the ticket's size at the ask. */
 const buy = (live: boolean): Draft => ({ symbol: "SPY", price: "100.05", spot: "100.05", side: "buy", order_type: "market", live, qty: "1" });

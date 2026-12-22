@@ -9,7 +9,7 @@ import { cancelOrder, closePosition, PLACE_BUDGET_MS, reversePosition, send } fr
 /** The rev of the ticket the press rendered. */
 const SHOWN = "0193a6f0-0000-7000-8000-00000000000a";
 /** A place's deadline, checked by the test that names it. */
-const EXPIRES = { expires_at: expect.any(Number) };
+const EXPIRES = { expires_ms: expect.any(Number) };
 
 /** The device clock, pinned to a whole second so the kernel's `Date` header can name an exact offset from it. */
 const NOW = 1_790_000_000_000;
@@ -46,17 +46,17 @@ test("a place, close and reverse expire with their answer's budget, a close or r
   setSystemTime(new Date(NOW));
   await sendDraft("taji_sim", SHOWN, SHOWN, false);
   for (const post of [closePosition("taji_sim", "AAPL", false, "100"), reversePosition("taji_sim", "AAPL", true, "-1"), cancelOrder("taji_sim", "o1")]) await send(post);
-  const at = (n: number) => (posts[n]!.body as { expires_at: number }).expires_at;
+  const at = (n: number) => (posts[n]!.body as { expires_ms: number }).expires_ms;
   for (const n of [0, 1, 2]) expect(at(n)).toBe(NOW + PLACE_BUDGET_MS);
   expect(posts.map((one) => one.body)).toEqual([
-    { rev: SHOWN, expires_at: at(0) },
-    { live: false, expect: "100", expires_at: at(1) },
-    { live: true, expect: "-1", expires_at: at(2) },
+    { rev: SHOWN, expires_ms: at(0) },
+    { live: false, expect: "100", expires_ms: at(1) },
+    { live: true, expect: "-1", expires_ms: at(2) },
     {},
   ]);
 });
 
-test("order expires_at follows the kernel's Date header when the device clock is skewed", async () => {
+test("order expires_ms follows the kernel's Date header when the device clock is skewed", async () => {
   const skewMs = 60_000;
   setSystemTime(new Date(NOW));
   const kernelMs = NOW + skewMs;
@@ -72,7 +72,7 @@ test("order expires_at follows the kernel's Date header when the device clock is
   try {
     await read("desks");
     await sendDraft("taji_sim", SHOWN, SHOWN, false);
-    const expiresAt = (posts[0]!.body as { expires_at: number }).expires_at;
+    const expiresAt = (posts[0]!.body as { expires_ms: number }).expires_ms;
     expect(expiresAt).toBe(kernelMs + PLACE_BUDGET_MS);
   } finally {
     // Reset the observed offset back to local time for following tests.

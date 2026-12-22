@@ -34,7 +34,7 @@ pub struct InFlight {
     pub verb: String,
     pub record: String,
     pub url: Option<String>,
-    pub since_utc: String,
+    pub since_utc: i64,
     answer: mpsc::SyncSender<Reply>,
 }
 
@@ -49,7 +49,7 @@ pub enum Outcome {
 struct Last {
     verb: String,
     record: String,
-    at_utc: String,
+    at_utc: i64,
     err: Option<String>,
     reason: Option<String>,
     accounts: Vec<String>,
@@ -69,9 +69,8 @@ fn busy(record: &str, verb: &str) -> Reply {
     )
 }
 
-fn now() -> String {
-    chrono::DateTime::<chrono::Utc>::from(taji_types::clock::system_now())
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+fn now() -> i64 {
+    taji_types::clock::now().as_second()
 }
 
 /// The record and accept instant of the link in flight, read by [`stage`] from
@@ -235,7 +234,7 @@ impl Linking {
                 verb: Some(held.verb.clone()),
                 record: Some(held.record.clone()),
                 url: held.url.clone(),
-                since_utc: Some(held.since_utc.clone()),
+                since_utc: Some(held.since_utc),
             });
         let last = self
             .last
@@ -243,7 +242,7 @@ impl Linking {
             .map_or_else(LastLink::default, |last| LastLink {
                 verb: Some(last.verb.clone()),
                 record: Some(last.record.clone()),
-                at_utc: Some(last.at_utc.clone()),
+                at_utc: Some(last.at_utc),
                 ok: Some(last.err.is_none()),
                 err: last.err.clone(),
                 reason: last.reason.clone(),
@@ -262,8 +261,8 @@ pub struct LinkInFlight {
     pub record: Option<String>,
     /// The sign-in page the kernel opened, `null` for a probe and until the page is known.
     pub url: Option<String>,
-    /// When it began, an ISO 8601 UTC time.
-    pub since_utc: Option<String>,
+    /// When it began, Unix seconds.
+    pub since_utc: Option<i64>,
 }
 
 /// The last link this run ended, every member `null` before one: what a client whose call dropped reads for its verdict.
@@ -273,8 +272,8 @@ pub struct LastLink {
     pub verb: Option<String>,
     /// The record it linked.
     pub record: Option<String>,
-    /// When it ended, an ISO 8601 UTC time.
-    pub at_utc: Option<String>,
+    /// When it ended, Unix seconds.
+    pub at_utc: Option<i64>,
     /// Whether it linked.
     pub ok: Option<bool>,
     /// Its refusal word, `cancelled` included, `null` when it linked.
@@ -614,7 +613,7 @@ mod tests {
                 &json!("rejected")
             )
         );
-        assert!(last["at_utc"].is_string());
+        assert!(last["at_utc"].is_i64(), "{last}");
         assert!(linking.refusal().is_none(), "no lock is taken");
     }
 
@@ -634,7 +633,7 @@ mod tests {
         assert_eq!(held["record"], "tradestation");
         assert_eq!(held["verb"], "venue/oauth");
         assert_eq!(held["url"], "https://signin.example/authorize");
-        assert!(held["since_utc"].is_string());
+        assert!(held["since_utc"].is_i64(), "{held}");
         assert_eq!(last["record"], Value::Null);
         linking.finish(Outcome::Refused(Code::Denied));
         let (held, last) = linking.node();

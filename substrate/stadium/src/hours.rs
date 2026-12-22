@@ -8,7 +8,9 @@ use taji_brokerage::intent::{Exec, OrderKind};
 
 /// When a seat may act: `all` is every minute its class trades, a crypto
 /// pair's or a future's Globex session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Hours {
     Rth,

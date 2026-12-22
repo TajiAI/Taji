@@ -1635,6 +1635,8 @@ export interface components {
         };
         /** A client's first message on every socket. */
         Auth: {
+            /** The wire's version the client speaks (`info.version`, `x-taji-api`): any but this kernel's closes 4400, saying both. */
+            api: (string | null);
             /** `/ws/live`'s only: `true` on the never-shown capture page, whose socket hears capture asks but is no window. */
             hidden: (boolean | null);
             /** `/ws/live`'s only: the last `seq` a reconnecting client heard, answered by `hello`'s `paths` or `resync`. */
@@ -4450,7 +4452,7 @@ export interface components {
         /** The staged draft placed, as its sender was shown it. */
         DraftPlacing: {
             /** The sender's Unix millisecond past which the act is not sent: reaching the kernel later, 409 `expired`, `expired at <hh:mm:ss>, arrived <n> s late; nothing was sent`. Judged as it arrives, so an act held for approval is sent when approved, however late. */
-            expires_at: (number | null);
+            expires_ms: (number | null);
             /** The opt-in to the legs Taji holds itself (`trading/exits`): the draft's `exits`, or pairs its row would not seat on the entry; absent `false`, 409 `held_exits` naming them, as `plans/arm`'s. */
             held: (boolean | null);
             /** A UUIDv7 the sender mints (RFC 9562 §5.7): the order goes out under it, and a repeat places nothing. Omitted, the kernel mints one. */
@@ -5886,8 +5888,8 @@ export interface components {
          * at `bar_utc`.
          */
         FillPreview: {
-            /** The open of the bar the order was read on, RFC-3339 UTC. */
-            bar_utc: string;
+            /** The open of the bar the order was read on, Unix seconds. */
+            bar_utc: number;
             /** A spread's `net_mid`, on its net bar. */
             model: components["schemas"]["FillModel"];
             /** What it fills at; a spread's signed, a credit negative. */
@@ -7104,8 +7106,8 @@ export interface components {
         LastLink: {
             /** The handles of the record it sealed. */
             accounts: (string[] | null);
-            /** When it ended, an ISO 8601 UTC time. */
-            at_utc: (string | null);
+            /** When it ended, Unix seconds. */
+            at_utc: (number | null);
             /** Its refusal word, `cancelled` included, `null` when it linked. */
             err: (string | null);
             /** Whether it linked. */
@@ -7489,8 +7491,8 @@ export interface components {
         LinkInFlight: {
             /** The record it links. */
             record: (string | null);
-            /** When it began, an ISO 8601 UTC time. */
-            since_utc: (string | null);
+            /** When it began, Unix seconds. */
+            since_utc: (number | null);
             /** The sign-in page the kernel opened, `null` for a probe and until the page is known. */
             url: (string | null);
             /** The ceremony verb, `venue/link`, `venue/oauth`, `venue/start` or `data/link`. */
@@ -10580,7 +10582,7 @@ export interface components {
             /** The signed net the sender was shown (`100` long 100, `-1` short 1): 409 `moved`, `<symbol> on <acct> is now <net>, not <expect> as shown; nothing was sent`, when the position's is not it as the act is sent (after any approval), nothing withdrawn. The agent's act parked for approval with none is parked with the net as it reads then. */
             expect: (string | number | null);
             /** The sender's Unix millisecond past which the act is not sent: reaching the kernel later, 409 `expired`, `expired at <hh:mm:ss>, arrived <n> s late; nothing was sent`. Judged as it arrives, so an act held for approval is sent when approved, however late. */
-            expires_at: (number | null);
+            expires_ms: (number | null);
             /** The live-intent rule, per order: `true` acts on a live account, 409 `not_live` on a paper or sim one; absent or `null` is `false`, 409 `live_intent` on a live one. */
             live: (boolean | null);
             /** `true`: the user was shown no confirmation (One-click trading), refused 409 `one_click_off` while the setting is off; absent or `false` a confirmed send. */
@@ -11802,8 +11804,8 @@ export interface components {
         };
         /** One row of the report list. */
         ReportEntry: {
-            /** When it was written, RFC 3339 UTC. */
-            at_utc: string;
+            /** When it was written, Unix seconds. */
+            at_utc: number;
             /** What its directory holds. */
             bytes: number;
             /** The report's id, its directory's name. */
@@ -11943,7 +11945,7 @@ export interface components {
             update: (components["schemas"]["Release"] | null);
             /**
              * This kernel's own (`taji::VERSION`), which every answer's head also
-             * carries as `x-taji-version`.
+             * carries as `x-taji-version`, beside the wire's as `x-taji-api`.
              */
             version: string;
         } & { [key: string]: unknown });

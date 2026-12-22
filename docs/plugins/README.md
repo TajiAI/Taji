@@ -139,7 +139,7 @@ A read that names no provider falls past every source that is unlinked, off (`da
 
 ## What do you build against?
 
-Outside Taji's tree you hold this guide, `schema/taji.json` and an SDK, for the kinds [above](#which-kinds-can-you-build-outside-a-taji-checkout). `schema/taji.json` is the contract, version `0.4.0` (`taji_plugin::API`): the manifest and every message but the strategy lane's ([not yet recorded](../reference/compatibility.md#not-yet-recorded)) are its `$defs`, the only surface Taji promises, versioned by [the compatibility rules](../reference/compatibility.md). The SDKs carry no promise while that version is `0.x`.
+Outside Taji's tree you hold this guide, `schema/taji.json` and an SDK, for the kinds [above](#which-kinds-can-you-build-outside-a-taji-checkout). `schema/taji.json` is the contract, version `0.4.0` (`taji_plugin::API`): the manifest and every message are its `$defs`, the only surface Taji promises, versioned by [the compatibility rules](../reference/compatibility.md). The SDKs carry no promise while that version is `0.x`.
 
 | SDK | Serves | From |
 |---|---|---|

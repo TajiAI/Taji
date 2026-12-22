@@ -96,7 +96,7 @@ test("each form posts its own verb", () => {
 
 test("a link settles off its own record's last outcome since the post, once it is no longer in flight", () => {
   const posted = Date.parse("2026-09-25T23:01:30Z");
-  const last = (record: string, err: string | null = null, at_utc = "2026-09-25T23:01:40Z") =>
+  const last = (record: string, err: string | null = null, at_utc = posted / 1000 + 10) =>
     link({ last: { verb: "venue/link", record, at_utc, ok: err === null, err, reason: null, accounts: [] } });
   expect(settled(at("alpaca-paper").record, last("alpaca"), posted)).toEqual({ ok: true, err: null });
   expect(settled(at("tradestation-sim").record, last("tradestation", "cancelled"), posted)).toEqual({ ok: false, err: "cancelled" });
@@ -107,12 +107,12 @@ test("a link settles off its own record's last outcome since the post, once it i
   expect(settled(at("tradovate-live").record, last("tradovate"), posted)).toBeNull();
   expect(settled(at("tradovate-live").record, last("tradovate-live"), posted)).toEqual({ ok: true, err: null });
   // An outcome from before the post is an earlier link's; the post's own second counts.
-  expect(settled(at("ibkr-paper").record, last("ibkr", null, "2026-09-25T23:00:00Z"), posted)).toBeNull();
-  expect(settled(at("ibkr-paper").record, last("ibkr", null, "2026-09-25T23:01:30Z"), posted + 600)).toEqual({ ok: true, err: null });
+  expect(settled(at("ibkr-paper").record, last("ibkr", null, posted / 1000 - 90), posted)).toBeNull();
+  expect(settled(at("ibkr-paper").record, last("ibkr", null, posted / 1000), posted + 600)).toEqual({ ok: true, err: null });
   // Still in flight: no verdict yet, whatever `last` says.
   const flying = link({
-    linking: { verb: "venue/oauth", record: "tradestation", url: null, since_utc: "2026-09-25T23:01:30Z" },
-    last: { verb: "venue/oauth", record: "tradestation", at_utc: "2026-09-25T23:01:40Z", ok: false, err: "denied", reason: null, accounts: [] },
+    linking: { verb: "venue/oauth", record: "tradestation", url: null, since_utc: posted / 1000 },
+    last: { verb: "venue/oauth", record: "tradestation", at_utc: posted / 1000 + 10, ok: false, err: "denied", reason: null, accounts: [] },
   });
   expect(settled(at("tradestation-sim").record, flying, posted)).toBeNull();
   expect(settled(at("tradestation-sim").record, link({}), posted)).toBeNull();

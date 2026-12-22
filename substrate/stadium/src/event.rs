@@ -11,13 +11,33 @@ use uuid::Uuid;
 
 /// Commit cursor. Commit order (`id` ASC) != business time (`ts`).
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
 )]
 pub struct EventId(pub i64);
 
 /// Provenance of a terminal — synthesized truth is NEVER mistaken for wire
 /// truth. 4 variants, so a Correction and a LostIntent stay distinct.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
 pub enum TerminalSource {
     /// The wire dispatch call site in `AccountActor::handle`: a broker-delivered
     /// terminal (REST poll / WS) -- see [`crate::gate::RejectReason::VenueRefused`]
@@ -61,7 +81,17 @@ pub enum TerminalSource {
 /// `deny_unknown_fields` on its containers, additive changes only: 0.1.0
 /// retains journals. `OrderState` carries no serde at all and is
 /// permanently outside that law.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
 pub enum TerminalState {
     Filled,
     Canceled,
@@ -103,16 +133,20 @@ pub enum TerminalState {
 /// is expressed as a new variant with a semantic name, with the old variant
 /// kept in this enum, decoded only and never constructed. A reader older than
 /// the journal refuses it loudly at the first variant it does not know.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+///
+/// Its `JsonSchema` is of the kinds a strategy's feed is told alone.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", deny_unknown_fields)]
 // The journal's public event type, built and matched at some 400 sites; boxing `intent` changes them all.
 #[allow(clippy::large_enum_variant)]
 pub enum EventKind {
     /// Durably committed BEFORE any broker POST (intent-before-wire).
+    #[schemars(skip)]
     IntentReceived { intent: OrderIntent },
     /// Broker acknowledged; `order_id` assigned. `native_id` is the venue's own
     /// id for the order (`OrderSnapshot::native_id`), `None` until the venue
     /// named one; a later [`EventKind::NativeIdLearned`] then records it.
+    #[schemars(skip)]
     OrderAcked {
         intent_id: Uuid,
         broker: String,
@@ -122,6 +156,7 @@ pub enum EventKind {
     /// The venue's own id for an acked order whose ack carried none. Once per
     /// order (dedupe `(broker, "native:{order_id}")`). Fold contract: a NO-OP on
     /// every position store; [`native_ids`] reads it.
+    #[schemars(skip)]
     NativeIdLearned {
         intent_id: Uuid,
         broker: String,
@@ -134,6 +169,7 @@ pub enum EventKind {
     /// authority for `order_id` in place of the ref the adapter would stake.
     /// Once per order (dedupe `(broker, "adopted:{order_id}")`). Fold contract:
     /// a NO-OP on every position store.
+    #[schemars(skip)]
     OrderAdopted {
         intent_id: Uuid,
         broker: String,
@@ -185,6 +221,7 @@ pub enum EventKind {
     /// execution of its chain) with `execution_id`: its price, quantity and fee
     /// replace that fill's in every position store, never adding a second.
     /// Dedupe `(broker, execution_id)`, the fills' namespace.
+    #[schemars(skip)]
     FillCorrected {
         intent_id: Uuid,
         broker: String,
@@ -225,6 +262,7 @@ pub enum EventKind {
         why: Option<String>,
     },
     /// Risk-gate rejection (carries the taxonomy tag).
+    #[schemars(skip)]
     IntentRejected {
         intent_id: Uuid,
         reason: crate::gate::RejectReason,
@@ -232,17 +270,20 @@ pub enum EventKind {
     /// A reconcile pass sighted a per-leg break no open break covers
     /// ([`crate::discrepancy`]). Fold contract for this and the four lifecycle kinds below: a
     /// NO-OP on every position store; [`crate::discrepancy::open_breaks`] is their one fold.
+    #[schemars(skip)]
     DiscrepancyOpened {
         discrepancy: crate::discrepancy::Discrepancy,
         quiet: crate::discrepancy::QuietMark,
     },
     /// An open, unconfirmed break was sighted again with something changed.
+    #[schemars(skip)]
     DiscrepancySighted {
         discrepancy: crate::discrepancy::Discrepancy,
         quiet: crate::discrepancy::QuietMark,
         n: u32,
     },
     /// An identical sighting on a quiet account: the break is real and `applied` was taken.
+    #[schemars(skip)]
     DiscrepancyConfirmed {
         break_id: Uuid,
         account: String,
@@ -257,6 +298,7 @@ pub enum EventKind {
         page: crate::discrepancy::PageSeverity,
     },
     /// A break open `age_secs` (>= `PENDING_AGE_BOUND_SECS`) on an account that never went quiet.
+    #[schemars(skip)]
     DiscrepancyOverdue {
         break_id: Uuid,
         account: String,
@@ -269,6 +311,7 @@ pub enum EventKind {
     },
     /// A pass no longer sighted the break (`Converged`), an adopt closed it (`Adopted`), or an
     /// operator did (`Operator`, carrying the operator's reason).
+    #[schemars(skip)]
     DiscrepancyResolved {
         break_id: Uuid,
         account: String,
@@ -278,12 +321,14 @@ pub enum EventKind {
     /// A seat's discrepancy table, journaled at admission in its account's stream; the last row
     /// per `source` is the rule a confirming break on that source's book applies. Fold contract: a
     /// NO-OP on every position store; [`crate::discrepancy::declared_policies`] is its one fold.
+    #[schemars(skip)]
     PolicyDeclared {
         /// `projection::source_key` form, the string `Discrepancy.owner` carries.
         source: String,
         policy: crate::discrepancy::DiscrepancyPolicy,
     },
     /// Halt (global or per-source), taxonomy-tagged.
+    #[schemars(skip)]
     Halted {
         scope: crate::halt::HaltScope,
         taxonomy: crate::halt::HaltTaxonomy,
@@ -349,6 +394,7 @@ pub enum EventKind {
     ///
     /// Fold contract: a NO-OP on `filled`, `held`, `open` and `owners`. It moves no position and
     /// claims no key; it lands only in the `declared` store the audit reads.
+    #[schemars(skip)]
     OwnershipDeclared {
         /// The account declared. Redundant with the stream, kept so a row lifted out of its
         /// stream still names its own subject.
@@ -374,6 +420,7 @@ pub enum EventKind {
     /// fail-closed direction, load-bearing for the backstop); folds as
     /// `OrderLifecycle::Disposition::Ignored`; reconcile ignores it in every
     /// phase; `provenance` = `"system"` (`source()` returns `None`).
+    #[schemars(skip)]
     CancelRequested {
         /// The intent whose order is being canceled (journal-fold resolved).
         intent_id: Uuid,
@@ -396,6 +443,7 @@ pub enum EventKind {
     /// `CancelRequested` takes); folds as `OrderLifecycle::Disposition::Ignored`;
     /// reconcile ignores it in every phase; `provenance` = `"system"`
     /// (`source()` returns `None`).
+    #[schemars(skip)]
     ReplaceRequested {
         intent_id: Uuid,
         /// The acked venue order ADDRESSED -- the GROUP PARENT when `leg` is
@@ -442,6 +490,7 @@ pub enum EventKind {
     /// protects against double-count); a later TERMINAL on one is benign
     /// and folds to nothing -- it must never close the intent and never read as
     /// a contradiction.
+    #[schemars(skip)]
     OrderReplaced {
         intent_id: Uuid,
         /// The id actually RETIRED -- the child id when a leg was addressed, so
@@ -516,6 +565,7 @@ pub enum EventKind {
     /// None of this weakens the opacity contract: stadium still never parses, validates
     /// or dispatches on `decision`/`detail`. It only records that the CLOSED SET is
     /// closed per PRODUCER, and that the producer of a `trigger_*` row is the venue.
+    #[schemars(skip)]
     SeatDecision {
         /// The deciding seat — the SAME [`OrderSource`] its intents carry, so
         /// the journal's `provenance` column attributes the decision to the seat
@@ -576,6 +626,7 @@ pub enum EventKind {
     /// no venue order, and `source()` returns `None`, so the journal's
     /// `provenance` column reads `system`: the venue observed this, no seat
     /// decided it.
+    #[schemars(skip)]
     AccountMarked {
         /// The account marked. Redundant with the stream the row is filed
         /// under, and kept so a row lifted out of its stream still names its
@@ -595,6 +646,7 @@ pub enum EventKind {
     /// Keyed by the venue's contract, not an intent: the position it changes
     /// reconciles in like any other. Fold contract: a NO-OP on every store and
     /// in every reconcile phase; `source()` is the asker.
+    #[schemars(skip)]
     ExerciseRequested {
         request_id: Uuid,
         /// The asking seat or the human, as an intent's `source`.
@@ -611,6 +663,7 @@ pub enum EventKind {
     /// `request_id`: `refused` its words, `None` when it took the ask. No row
     /// follows an ask whose answer never came. Fold contract: a NO-OP
     /// everywhere, as its request.
+    #[schemars(skip)]
     ExerciseAnswered {
         request_id: Uuid,
         refused: Option<String>,
@@ -648,7 +701,7 @@ pub enum Owner {
 /// tagged (`"adjustment"`) + `deny_unknown_fields` so each JSONB body is
 /// self-contained and a corrupted row loud-fails (the standing single-version
 /// norm -- no `#[serde(default)]`).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(tag = "adjustment", deny_unknown_fields)]
 pub enum AdjustmentBody {
     /// HumanReported: one leg's filled-net offset -- the reconciler's semantics
@@ -702,6 +755,7 @@ pub enum AdjustmentBody {
         underlying: String,
         /// NYSE session date of the expiry (ET-derived, never a UTC date --
         /// project_taji_date_convention_traps).
+        #[schemars(with = "String")]
         settlement_date: jiff::civil::Date,
         /// Gross held combo contracts released; = the `held`-fold value for
         /// (account, underlying) at synthesis ("release-to-zero"). `>= 0`;
@@ -732,7 +786,7 @@ impl AdjustmentBody {
 
 /// One expired leg's filled offset inside a [`AdjustmentBody::ComboSettlement`]
 /// (same three fields as `LegOffset`, at combo-vector granularity).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SettledLeg {
     /// The expired leg's broker-opaque instrument id (the Phase-D string key).
@@ -1573,11 +1627,13 @@ impl NewEvent {
 }
 
 /// Read-side row. Both clocks present (`ts` business, `committed_at` commit).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub struct Event {
     pub id: EventId,
     pub stream_id: String,
+    #[schemars(with = "String")]
     pub ts: jiff::Timestamp,
+    #[schemars(with = "String")]
     pub committed_at: jiff::Timestamp,
     pub kind: EventKind,
 }

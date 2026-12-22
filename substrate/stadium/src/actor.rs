@@ -111,7 +111,7 @@ impl Default for AccountSignals {
 /// | `Accepted` | yes (or the intent short-circuited to a replay guard) | yes, until its terminal | `OrderAcked` |
 /// | `Rejected` | **no** -- refused above `ops.place_order` | no | `IntentRejected` |
 /// | `WireRejected` | **not always** -- see below | no | `OrderTerminated{Rejected, BrokerWire}` |
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub enum SubmitOutcome {
     Accepted {
         intent_id: uuid::Uuid,
@@ -171,7 +171,7 @@ pub enum SubmitOutcome {
 /// before the caller observes the reply — the walk's synchronization barrier
 /// ("journaled wire-confirmed terminal before rung N+1" is a property of the
 /// command, not caller politeness).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub enum CancelOutcome {
     /// Wire-confirmed `Canceled` terminal JOURNALED before this reply.
     Canceled,
@@ -202,7 +202,7 @@ pub enum CancelOutcome {
 /// The outcome of [`StadiumHandle::replace_and_resolve`], mirroring
 /// [`CancelOutcome`]: every non-`Unresolved` `Ok` implies the row that states it
 /// is DURABLY JOURNALED before the caller observes the reply.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub enum ReplaceOutcome {
     /// `OrderReplaced` JOURNALED before this reply (the barrier). The new
     /// order's fills and terminal are the refresh pass's to journal.

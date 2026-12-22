@@ -318,7 +318,7 @@
       "additionalProperties": false
     },
     "Orders": {
-      "description": "[orders]: what the automations a process plugin proposes may place, shown at consent; a plugin shipped with Taji declaring it waits for your consent, and a plugin your agent writes may not declare it. Absent, it proposes none. A compiled-in plugin may not declare it. No ask acts on it yet.",
+      "description": "[orders]: what the automations a process plugin proposes may place, shown at consent; a plugin shipped with Taji declaring it waits for your consent, and a plugin your agent writes may not declare it. Absent, it proposes none. A compiled-in plugin may not declare it.",
       "type": "object",
       "properties": {
         "classes": {
@@ -1407,7 +1407,7 @@
       "additionalProperties": false
     },
     "Product": {
-      "description": "A [[products]] row: the product <manifest id>.<name>, its rows objects of its columns and no other key. Without shape: a product a source reads at history declares ts_utc, a non-nullable int of epoch seconds; one that declares knowable_utc, the second a row became known, declares it the same type, and a read at a past instant sees only rows known by then (else stamped by then). With shape, a feature product: no column knowable_utc or forming (the kernel's); ts_utc a non-nullable int; ts_ms, epoch milliseconds, optional on cells and marks alone and then a non-nullable int; values declares one or more int, float or decimal columns besides ts_utc, profile price: list<decimal> and value: list<float>, cells span_ms: int, price: list<decimal> and value: list<float>, marks price: decimal and size: float. A product with an estimated column declares model.",
+      "description": "A [[products]] row: the product <manifest id>.<name>, its rows objects of its columns and no other key. Without shape: a product a source reads at history declares ts_utc, a non-nullable int of epoch seconds; the kernel stamps each row with knowable_utc, the second it became known, and a read at a past instant sees only rows known by then. With shape, a feature product: ts_utc a non-nullable int; ts_ms, epoch milliseconds, optional on cells and marks alone and then a non-nullable int; values declares one or more int, float or decimal columns besides ts_utc, profile price: list<decimal> and value: list<float>, cells span_ms: int, price: list<decimal> and value: list<float>, marks price: decimal and size: float. A product with an estimated column declares model.",
       "type": "object",
       "properties": {
         "name": {
@@ -1492,7 +1492,12 @@
                     "one_step_back",
                     "ticks",
                     "levels",
-                    "every"
+                    "every",
+                    "running",
+                    "min_size",
+                    "grid",
+                    "where",
+                    "sort_by"
                   ]
                 }
               }
@@ -1540,7 +1545,16 @@
         "name": {
           "type": "string",
           "pattern": "^[a-z0-9_]+$",
-          "description": "The key in each row object; never knowable_utc, recorded, version or stated, which the kernel serves on every row."
+          "description": "The key in each row object; never knowable_utc, recorded, version or stated, which the kernel serves on every row, or forming, which a folded read adds.",
+          "not": {
+            "enum": [
+              "knowable_utc",
+              "recorded",
+              "version",
+              "stated",
+              "forming"
+            ]
+          }
         },
         "type": {
           "type": "string",
@@ -3065,7 +3079,7 @@
       "additionalProperties": false
     },
     "KernelMessage": {
-      "description": "A line the kernel sends: its hello answer, a call, answered by the process under the same id, the answer to the process's ask of that number, or a frame or the end of its feed or scan of that number. A call of a kind the process does not know is answered with a 400 unknown_kind refusal. Each line, either way, is at most 16 MiB (16777216 bytes) before its newline; a longer one ends the session as the reader's exit.",
+      "description": "A line the kernel sends: its hello answer, a call, answered by the process under the same id, the answer to the process's ask of that number, or a frame or the end of its feed or scan of that number. A call of a kind the process does not know is answered with a 400 unknown_kind refusal. Each line, either way, is at most 16 MiB (16777216 bytes) before its newline; a longer one ends the session as the reader's exit. What it is told of a strategy is StrategyKernelMessage's.",
       "oneOf": [
         {
           "$ref": "#/$defs/HelloAnswer"
@@ -3930,7 +3944,7 @@
       ]
     },
     "PluginMessage": {
-      "description": "A line the process sends: its hello, an answer to a call (ok, or a refusal answered with its status), unasked a declared node's new value, a bound node's change, a field, a desk's search texts, an event row or its busy items, a sub's rows or its order events, its end or its shut, an ask the kernel answers under its number, or a scan's more or stop. A message the process sends unasked never carries a top-level id.",
+      "description": "A line the process sends: its hello, an answer to a call (ok, or a refusal answered with its status), unasked a declared node's new value, a bound node's change, a field, a desk's search texts, an event row or its busy items, a sub's rows or its order events, its end or its shut, an ask the kernel answers under its number, or a scan's more or stop. A message the process sends unasked never carries a top-level id. What it asks for a strategy is StrategyMessage's.",
       "oneOf": [
         {
           "$ref": "#/$defs/Hello"
@@ -5623,6 +5637,6410 @@
         "error"
       ],
       "additionalProperties": false
+    },
+    "StrategyAction": {
+      "enum": [
+        "Adopt",
+        "Halt"
+      ],
+      "type": "string"
+    },
+    "StrategyAdjust": {
+      "additionalProperties": false,
+      "description": "Once `at` trades, the stop leg becomes `to`.",
+      "properties": {
+        "at": {
+          "description": "The price that, once it trades, applies `to`.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "to": {
+          "$ref": "#/$defs/StrategyAdjustTo",
+          "description": "What the stop leg becomes."
+        }
+      },
+      "required": [
+        "at",
+        "to"
+      ],
+      "type": "object"
+    },
+    "StrategyAdjustTo": {
+      "description": "What an adjusted stop leg becomes once its price trades.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "Stop": {
+              "description": "The stop price.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "Stop"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A stop-limit.",
+          "properties": {
+            "StopLimit": {
+              "properties": {
+                "limit": {
+                  "description": "The limit it rests at once triggered.",
+                  "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "stop": {
+                  "description": "The price that triggers it.",
+                  "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                }
+              },
+              "required": [
+                "stop",
+                "limit"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "StopLimit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A trailing stop.",
+          "properties": {
+            "TrailingStop": {
+              "properties": {
+                "stop": {
+                  "description": "The stop price it starts from.",
+                  "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "trail": {
+                  "$ref": "#/$defs/StrategyTrail"
+                }
+              },
+              "required": [
+                "stop",
+                "trail"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "TrailingStop"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyAdjustmentBody": {
+      "oneOf": [
+        {
+          "properties": {
+            "adjustment": {
+              "const": "LegOffset",
+              "type": "string"
+            },
+            "instrument": {
+              "$ref": "#/$defs/StrategyInstrument"
+            },
+            "instrument_id": {
+              "type": "string"
+            },
+            "quantity_delta": {
+              "pattern": "^-?\\d+(\\.\\d+)?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "adjustment",
+            "instrument_id",
+            "instrument",
+            "quantity_delta"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "adjustment": {
+              "const": "VenueAdopted",
+              "type": "string"
+            },
+            "instrument": {
+              "$ref": "#/$defs/StrategyInstrument"
+            },
+            "instrument_id": {
+              "type": "string"
+            },
+            "quantity_delta": {
+              "pattern": "^-?\\d+(\\.\\d+)?$",
+              "type": "string"
+            },
+            "venue_avg": {
+              "pattern": "^-?\\d+(\\.\\d+)?$",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "adjustment",
+            "instrument_id",
+            "instrument",
+            "quantity_delta",
+            "venue_avg"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "adjustment": {
+              "const": "Split",
+              "type": "string"
+            },
+            "instrument": {
+              "$ref": "#/$defs/StrategyInstrument"
+            },
+            "instrument_id": {
+              "type": "string"
+            },
+            "quantity_delta": {
+              "pattern": "^-?\\d+(\\.\\d+)?$",
+              "type": "string"
+            },
+            "ratio_from": {
+              "pattern": "^-?\\d+(\\.\\d+)?$",
+              "type": "string"
+            },
+            "ratio_to": {
+              "pattern": "^-?\\d+(\\.\\d+)?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "adjustment",
+            "instrument_id",
+            "instrument",
+            "quantity_delta",
+            "ratio_from",
+            "ratio_to"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "adjustment": {
+              "const": "ComboSettlement",
+              "type": "string"
+            },
+            "held_release": {
+              "pattern": "^-?\\d+(\\.\\d+)?$",
+              "type": "string"
+            },
+            "legs": {
+              "items": {
+                "$ref": "#/$defs/StrategySettledLeg"
+              },
+              "type": "array"
+            },
+            "settlement_date": {
+              "type": "string"
+            },
+            "underlying": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "adjustment",
+            "underlying",
+            "settlement_date",
+            "held_release",
+            "legs"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyAlgo": {
+      "description": "An algo working a limit, and its parameters. A member left out is the\nvenue's default. A time is a UTC second, today's where the venue takes a\ntime of day alone; a share of volume a fraction of the market's volume\n(the venue validates its range); a size the order's\nunits.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Smart routing at a chosen urgency.",
+          "properties": {
+            "priority": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StrategyAlgoPriority"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "strategy": {
+              "const": "adaptive",
+              "type": "string"
+            }
+          },
+          "required": [
+            "strategy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The volume-weighted average price over the window.",
+          "properties": {
+            "allow_past_end": {
+              "description": "It keeps working past `end_utc` until filled.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "end_utc": {
+              "description": "When the algo ends, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "max_volume_share": {
+              "description": "The most of the market's volume it takes, a fraction.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "no_take_liquidity": {
+              "description": "It never takes liquidity.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "speed_up": {
+              "description": "It speeds up when the market moves its way.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "start_utc": {
+              "description": "When the algo starts, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "strategy": {
+              "const": "vwap",
+              "type": "string"
+            }
+          },
+          "required": [
+            "strategy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The time-weighted average price over the window.",
+          "properties": {
+            "allow_past_end": {
+              "description": "It keeps working past `end_utc` until filled.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "end_utc": {
+              "description": "When the algo ends, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "pricing": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StrategyTwapPricing"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "start_utc": {
+              "description": "When the algo starts, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "strategy": {
+              "const": "twap",
+              "type": "string"
+            }
+          },
+          "required": [
+            "strategy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A steady share of the market's volume.",
+          "properties": {
+            "end_utc": {
+              "description": "When the algo ends, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "no_take_liquidity": {
+              "description": "It never takes liquidity.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "start_utc": {
+              "description": "When the algo starts, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "strategy": {
+              "const": "percent_of_volume",
+              "type": "string"
+            },
+            "volume_share": {
+              "description": "The share of the market's volume it works, a fraction.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "strategy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The midpoint at the order's arrival.",
+          "properties": {
+            "allow_past_end": {
+              "description": "It keeps working past `end_utc` until filled.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "end_utc": {
+              "description": "When the algo ends, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "force_completion": {
+              "description": "It tries to fill by the end of the day.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "max_volume_share": {
+              "description": "The most of the market's volume it takes, a fraction.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "risk_aversion": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StrategyRiskAversion"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "start_utc": {
+              "description": "When the algo starts, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "strategy": {
+              "const": "arrival_price",
+              "type": "string"
+            }
+          },
+          "required": [
+            "strategy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The closing auction's price.",
+          "properties": {
+            "force_completion": {
+              "description": "It tries to fill by the end of the day.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "max_volume_share": {
+              "description": "The most of the market's volume it takes, a fraction.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "risk_aversion": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StrategyRiskAversion"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "start_utc": {
+              "description": "When the algo starts, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "strategy": {
+              "const": "close_price",
+              "type": "string"
+            }
+          },
+          "required": [
+            "strategy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Hidden, a randomized `display_size` shown.",
+          "properties": {
+            "allow_past_end": {
+              "description": "It keeps working past `end_utc` until filled.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "display_size": {
+              "description": "The size shown, randomized by the venue.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "end_utc": {
+              "description": "When the algo ends, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "start_utc": {
+              "description": "When the algo starts, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "strategy": {
+              "const": "dark_ice",
+              "type": "string"
+            }
+          },
+          "required": [
+            "strategy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Accumulate/distribute: `component_size` slices `interval_secs` apart.",
+          "properties": {
+            "catch_up": {
+              "description": "It catches up when behind its schedule.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "component_size": {
+              "description": "The size of each slice.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "end_utc": {
+              "description": "When the algo ends, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "give_up": {
+              "description": "The clearing's give-up number.",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "interval_secs": {
+              "description": "Seconds between slices.",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "randomize_size": {
+              "description": "The slice size varies by up to 55%.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "randomize_time": {
+              "description": "The interval varies by up to 20%.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "start_utc": {
+              "description": "When the algo starts, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "strategy": {
+              "const": "ad",
+              "type": "string"
+            },
+            "wait_for_fill": {
+              "description": "Each slice waits for the last to fill.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "strategy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The venue's other accumulate/distribute.",
+          "properties": {
+            "component_size": {
+              "description": "The size of each slice.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "end_utc": {
+              "description": "When the algo ends, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "interval_secs": {
+              "description": "Seconds between slices.",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "slice_order": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StrategySliceOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The order each slice goes out as."
+            },
+            "start_utc": {
+              "description": "When the algo starts, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "strategy": {
+              "const": "accu_distr",
+              "type": "string"
+            }
+          },
+          "required": [
+            "strategy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A share of volume that moves with the price: `volume_share`, changed\nby `volume_share_change`, held between the bounds.",
+          "properties": {
+            "end_utc": {
+              "description": "When the algo ends, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "max_volume_share": {
+              "description": "The most of the market's volume it takes, a fraction.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "min_volume_share": {
+              "description": "The least share of volume it works, a fraction.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "no_take_liquidity": {
+              "description": "It never takes liquidity.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "start_utc": {
+              "description": "When the algo starts, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "strategy": {
+              "const": "pct_vol_px",
+              "type": "string"
+            },
+            "volume_share": {
+              "description": "The share of the market's volume it works, a fraction.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "volume_share_change": {
+              "description": "How much `volume_share` changes as the price moves.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "strategy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A share of volume from `start_volume_share` to `end_volume_share` as\nthe order fills.",
+          "properties": {
+            "end_utc": {
+              "description": "When the algo ends, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "end_volume_share": {
+              "description": "The share of volume it ends at, a fraction.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "no_take_liquidity": {
+              "description": "It never takes liquidity.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "start_utc": {
+              "description": "When the algo starts, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "start_volume_share": {
+              "description": "The share of volume it starts at, a fraction.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "strategy": {
+              "const": "pct_vol_sz",
+              "type": "string"
+            }
+          },
+          "required": [
+            "strategy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A share of volume from `start_volume_share` to `end_volume_share`\nover the window.",
+          "properties": {
+            "end_utc": {
+              "description": "When the algo ends, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "end_volume_share": {
+              "description": "The share of volume it ends at, a fraction.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "no_take_liquidity": {
+              "description": "It never takes liquidity.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "start_utc": {
+              "description": "When the algo starts, in Unix seconds (UTC).",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "start_volume_share": {
+              "description": "The share of volume it starts at, a fraction.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "strategy": {
+              "const": "pct_vol_tm",
+              "type": "string"
+            }
+          },
+          "required": [
+            "strategy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An option's market impact against its risk of moving.",
+          "properties": {
+            "force_completion": {
+              "description": "It tries to fill by the end of the day.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "max_volume_share": {
+              "description": "The most of the market's volume it takes, a fraction.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "risk_aversion": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StrategyRiskAversion"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "strategy": {
+              "const": "balance_impact_risk",
+              "type": "string"
+            }
+          },
+          "required": [
+            "strategy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An option at the market's average, at the least impact.",
+          "properties": {
+            "max_volume_share": {
+              "description": "The most of the market's volume it takes, a fraction.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number",
+                "null"
+              ]
+            },
+            "strategy": {
+              "const": "min_impact",
+              "type": "string"
+            }
+          },
+          "required": [
+            "strategy"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyAlgoPriority": {
+      "description": "An adaptive algo's urgency.",
+      "enum": [
+        "urgent",
+        "normal",
+        "patient"
+      ],
+      "type": "string"
+    },
+    "StrategyBar": {
+      "description": "A stream bar: `t` epoch seconds, `o`..`v` exact decimal strings.",
+      "properties": {
+        "c": {
+          "type": "string"
+        },
+        "h": {
+          "type": "string"
+        },
+        "l": {
+          "type": "string"
+        },
+        "o": {
+          "type": "string"
+        },
+        "t": {
+          "type": "integer"
+        },
+        "v": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "t",
+        "o",
+        "h",
+        "l",
+        "c",
+        "v"
+      ],
+      "type": "object"
+    },
+    "StrategyBars": {
+      "additionalProperties": false,
+      "description": "The bars of one symbol the row reads.",
+      "properties": {
+        "automation": {
+          "description": "On a plugin's lane alone: the row, `<desk>/<name>`.",
+          "type": "string"
+        },
+        "from": {
+          "default": null,
+          "description": "Unix seconds: stored bars from here first; absent, live bars alone.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "symbol": {
+          "description": "`<kind>:<text>`, as `equity:SPY`.",
+          "type": "string"
+        },
+        "timeframe": {
+          "description": "`1m`, `5m`, `1h`, `D`: a timeframe's word.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "symbol",
+        "timeframe"
+      ],
+      "type": "object"
+    },
+    "StrategyBarsLine": {
+      "anyOf": [
+        {
+          "description": "A stored or a streamed bar; `lag_ms` past its window's end, read at\nthe hub's clock.",
+          "properties": {
+            "bar": {
+              "$ref": "#/$defs/StrategyBar"
+            },
+            "bars": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "forming": {
+              "type": "boolean"
+            },
+            "lag_ms": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "bars",
+            "bar",
+            "forming",
+            "lag_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "bars": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "state": {
+              "$ref": "#/$defs/StrategyBarsState"
+            },
+            "why": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "bars",
+            "state",
+            "why"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "One line of a row's bars; `bars` counts the lines from 1 at the door, and is its ask's number on a lane."
+    },
+    "StrategyBarsState": {
+      "description": "Why bars stopped serving a part: refused (a span the store lacks is\n`missing`), or its stream lapsed.",
+      "enum": [
+        "refused",
+        "lapsed"
+      ],
+      "type": "string"
+    },
+    "StrategyCancel": {
+      "additionalProperties": false,
+      "description": "A working order of the row's, withdrawn.",
+      "properties": {
+        "automation": {
+          "description": "On a plugin's lane alone: the row, `<desk>/<name>`.",
+          "type": "string"
+        },
+        "intent": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "type": "object"
+    },
+    "StrategyCancelOutcome": {
+      "oneOf": [
+        {
+          "const": "Canceled",
+          "type": "string"
+        },
+        {
+          "const": "FilledInstead",
+          "type": "string"
+        },
+        {
+          "const": "ExitsWithdrawn",
+          "type": "string"
+        },
+        {
+          "properties": {
+            "AlreadyTerminal": {
+              "$ref": "#/$defs/StrategyTerminalState"
+            }
+          },
+          "required": [
+            "AlreadyTerminal"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "Unresolved": {
+              "properties": {
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Unresolved"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "Refused": {
+              "properties": {
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Refused"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyCaps": {
+      "description": "A strategy's caps: 2b's per-source gate rules.",
+      "properties": {
+        "max_contracts": {
+          "description": "The most shares or contracts an order.",
+          "pattern": "^-?\\d+(\\.\\d+)?$",
+          "type": "string"
+        },
+        "max_future_contracts": {
+          "description": "The most futures contracts an order.",
+          "pattern": "^-?\\d+(\\.\\d+)?$",
+          "type": "string"
+        },
+        "max_intents_per_minute": {
+          "description": "The most orders a minute.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_ref_price_age_ms": {
+          "description": "The oldest reference price an order may price against, in milliseconds.",
+          "type": "integer"
+        },
+        "notional_cap": {
+          "description": "The most dollars an order: its quantity at its reference price.",
+          "pattern": "^-?\\d+(\\.\\d+)?$",
+          "type": "string"
+        },
+        "position_limits": {
+          "additionalProperties": {
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "type": "string"
+          },
+          "description": "By underlying: the most of it the row may hold.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "notional_cap",
+        "max_contracts",
+        "max_future_contracts",
+        "max_intents_per_minute",
+        "max_ref_price_age_ms",
+        "position_limits"
+      ],
+      "type": "object"
+    },
+    "StrategyCapsAsk": {
+      "additionalProperties": false,
+      "description": "A strategy's caps: 2b's per-source gate rules.",
+      "properties": {
+        "max_contracts": {
+          "description": "The most shares or contracts an order.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "max_future_contracts": {
+          "description": "The most futures contracts an order.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "max_intents_per_minute": {
+          "description": "The most orders a minute.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_ref_price_age_ms": {
+          "description": "The oldest reference price an order may price against, in milliseconds.",
+          "type": "integer"
+        },
+        "notional_cap": {
+          "description": "The most dollars an order: its quantity at its reference price.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "position_limits": {
+          "additionalProperties": {
+            "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          "description": "By underlying: the most of it the row may hold.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "notional_cap",
+        "max_contracts",
+        "max_future_contracts",
+        "max_intents_per_minute",
+        "max_ref_price_age_ms",
+        "position_limits"
+      ],
+      "type": "object"
+    },
+    "StrategyChangeRule": {
+      "additionalProperties": false,
+      "description": "The symbol's percent change since the last close against `percent`.",
+      "properties": {
+        "join": {
+          "$ref": "#/$defs/StrategyJoin",
+          "default": "And"
+        },
+        "percent": {
+          "description": "What the symbol's percent change is compared with, `2` for 2 %.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "predicate": {
+          "$ref": "#/$defs/StrategyPredicate"
+        },
+        "symbol": {
+          "description": "The symbol whose change is watched.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "symbol",
+        "predicate",
+        "percent"
+      ],
+      "type": "object"
+    },
+    "StrategyChase": {
+      "additionalProperties": false,
+      "description": "A bounded reprice walk the kernel runs on a working limit or spread: every\n`every_secs` the price moves `step` toward `cap`, both in the order's own\nwords (a buy's or a debit's cap above the start, a sell's or a credit's\nbelow; an even spread walks into a debit), then `then`.",
+      "properties": {
+        "cap": {
+          "description": "The price the walk stops at: above the start for a buy or a debit,\nbelow for a sell or a credit.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "every_secs": {
+          "description": "Seconds between reprices.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "step": {
+          "description": "How far each reprice moves the price toward `cap`.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "then": {
+          "$ref": "#/$defs/StrategyChaseEnd",
+          "default": "hold"
+        }
+      },
+      "required": [
+        "every_secs",
+        "step",
+        "cap"
+      ],
+      "type": "object"
+    },
+    "StrategyChaseEnd": {
+      "description": "What a chase does at its cap: rest there, cancel one interval later, or\ncross: one interval past the cap, reprice to its legs' natural (a\ndebit pays the asks and takes the bids, a credit the reverse) until it fills.",
+      "enum": [
+        "hold",
+        "cancel",
+        "cross"
+      ],
+      "type": "string"
+    },
+    "StrategyChecked": {
+      "description": "`check`'s answer: why an arm would be refused now, empty where it would not.",
+      "properties": {
+        "refusals": {
+          "items": {
+            "$ref": "#/$defs/StrategyUnmet"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "refusals"
+      ],
+      "type": "object"
+    },
+    "StrategyConstraints": {
+      "additionalProperties": false,
+      "description": "The fill, activation, routing and pricing conditions a venue holds on an\norder. Each field set is one constraint word; an order carrying one the\naccount's venue does not declare (`read/trading/<acct>/capability`) is\nrefused. A time the order is good until is a `Gtd` time in force, not a\nconstraint.",
+      "properties": {
+        "activate": {
+          "description": "The order activates once these rules hold, each joined to the next by\nits `join`.",
+          "items": {
+            "$ref": "#/$defs/StrategyRule"
+          },
+          "type": "array"
+        },
+        "activate_at": {
+          "description": "The order activates at this instant.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "activation_price": {
+          "description": "The price at which the order activates, > 0.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
+        },
+        "active": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrategyWindow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A good-till-cancelled scale or `ad` algo order works only inside this\nwindow."
+        },
+        "add_liquidity": {
+          "description": "Only adds liquidity on the route; needs `book_only`.",
+          "type": "boolean"
+        },
+        "algo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrategyAlgo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A venue execution algorithm works the limit."
+        },
+        "all_or_none": {
+          "default": false,
+          "description": "Fills whole or not at all.",
+          "type": "boolean"
+        },
+        "all_shares": {
+          "description": "A closing order for the whole position, whatever `qty` says.",
+          "type": "boolean"
+        },
+        "block": {
+          "description": "An option order of 50 contracts or more sent as a block; an option alone.",
+          "type": "boolean"
+        },
+        "book_only": {
+          "description": "Never re-routed off the route named.",
+          "type": "boolean"
+        },
+        "delta_hedge": {
+          "description": "The venue delta-hedges each fill with a market order on the\nunderlying; a single-leg option alone.",
+          "type": "boolean"
+        },
+        "discretionary_price": {
+          "description": "Shown this far inside the price actually willing to pay.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
+        },
+        "discretionary_to_limit": {
+          "description": "A primary-peg order takes its discretion up to its limit.",
+          "type": "boolean"
+        },
+        "do_not_reduce": {
+          "description": "Not reduced for an ex-dividend date.",
+          "type": "boolean"
+        },
+        "duration_secs": {
+          "description": "Seconds the order works, > 0, on a Gtd, whose date it replaces.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "imbalance_only": {
+          "description": "An auction order that only offsets the imbalance; a Moc, Loc, Moo or Loo.",
+          "type": "boolean"
+        },
+        "inactive": {
+          "description": "Placed deactivated: held at the venue, not worked.",
+          "type": "boolean"
+        },
+        "limit_link": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrategyPriceLink"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What a trailing stop limit's `limit_offset` is offset from, and in\nwhat unit."
+        },
+        "marketable_to_bbo": {
+          "description": "A marketable order routes to the best bid or offer.",
+          "type": "boolean"
+        },
+        "min_qty": {
+          "description": "No fill smaller than this many shares, 1 up to `qty`; a whole `qty`.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "non_display": {
+          "description": "Shown to no one.",
+          "type": "boolean"
+        },
+        "not_held": {
+          "description": "The venue works it at its own discretion in time and price.",
+          "type": "boolean"
+        },
+        "peg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrategyPeg"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the order's price is pegged to."
+        },
+        "peg_compete_size": {
+          "description": "The least size a `best` peg competes against, on an alternative\ntrading system route.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "peg_min_qty": {
+          "description": "The least a pegged order trades at once, on an alternative trading\nsystem route.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "peg_offset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrategyOffset"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The peg's offset: an amount, or a percent on a `best` peg on an\nalternative trading system route."
+        },
+        "peg_offset_half": {
+          "description": "A `mid` peg's offset when the spread is an odd number of cents wide, on\nan alternative trading system route.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
+        },
+        "post_to_ats": {
+          "description": "Seconds parked on the venue's own ATS before it routes out, > 0.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "price_mgmt": {
+          "description": "The venue's price-management algorithm prices it.",
+          "type": "boolean"
+        },
+        "randomize_price": {
+          "description": "The venue randomizes the order's price; a volatility order alone takes it.",
+          "type": "boolean"
+        },
+        "randomize_size": {
+          "description": "The venue randomizes the order's size; a volatility order alone takes it.",
+          "type": "boolean"
+        },
+        "route": {
+          "description": "A venue route id off `trading/<acct>/account.routes`; `None` is the\nvenue's default.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rules_cancel": {
+          "description": "The rules, `activate_at` among them (a cancel-at), cancel the order\ninstead of activating it.",
+          "type": "boolean"
+        },
+        "rules_outside_rth": {
+          "description": "The rules are also watched outside regular hours.",
+          "type": "boolean"
+        },
+        "scale": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrategyScale"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A ladder of limits below (a buy) or above (a sell) the first; a limit\nalone."
+        },
+        "show_only": {
+          "description": "Shares shown of the order, a positive whole number; a limit or\nstop-limit only.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
+        },
+        "stop_link": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrategyLinkBasis"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What a trailing stop's trail is offset from."
+        },
+        "sweep_to_fill": {
+          "description": "Takes every price on the book at once rather than routing.",
+          "type": "boolean"
+        },
+        "tax_lot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrategyTaxLot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which lots a closing order sells."
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrategyTrigger"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What prices the order's own stop."
+        }
+      },
+      "type": "object"
+    },
+    "StrategyDataProduct": {
+      "anyOf": [
+        {
+          "enum": [
+            "bars",
+            "trades",
+            "quotes",
+            "depth",
+            "chains",
+            "corporate_actions",
+            "news",
+            "screener",
+            "fundamentals",
+            "earnings"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "filings",
+          "description": "A filer's SEC filings index: one row per accession.",
+          "type": "string"
+        },
+        {
+          "const": "filing_sections",
+          "description": "One filing's sections and text, and what changed from the filer's\nprior filing of the form: one row per section.",
+          "type": "string"
+        },
+        {
+          "const": "insider_trades",
+          "description": "Form 3, 4 and 5 transactions: one row per Table I or II line.",
+          "type": "string"
+        },
+        {
+          "const": "holdings",
+          "description": "13F-HR holdings: one row per position of a filer's quarter.",
+          "type": "string"
+        },
+        {
+          "const": "ownership_stakes",
+          "description": "Schedule 13D and 13G stakes: one row per reporting person.",
+          "type": "string"
+        },
+        {
+          "const": "executive_comp",
+          "description": "The proxy statement's summary compensation table: one row per\nexecutive and fiscal year.",
+          "type": "string"
+        },
+        {
+          "const": "political_trades",
+          "description": "Trades a member of Congress disclosed: one row per trade, its amount\nthe disclosed range.",
+          "type": "string"
+        },
+        {
+          "const": "search",
+          "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
+          "type": "string"
+        },
+        {
+          "const": "statistics",
+          "description": "A venue's published statistics: settlement, open interest, session\nhigh and low, auction prints.",
+          "type": "string"
+        },
+        {
+          "const": "imbalance",
+          "description": "The auction imbalance a venue publishes before an open or close.",
+          "type": "string"
+        },
+        {
+          "const": "status",
+          "description": "A symbol's trading state as the venue publishes it: halts, pauses,\nresumptions. Every row is an event.",
+          "type": "string"
+        },
+        {
+          "const": "instrument",
+          "description": "What one instrument allows an order: tick, point value, quantity step\nand minimum, tradability, halt, and what a typed item trades as\n(`trades_as`).",
+          "type": "string"
+        },
+        {
+          "const": "details",
+          "description": "One instrument's identity, profile, contract and key statistics,\ncomposed off the linked sources' `instrument` and `fundamentals`.",
+          "type": "string"
+        },
+        {
+          "const": "series",
+          "description": "A registered table's rows, its symbols the table names: the store's\nalone, so no provider serves it and it is in no class's product list.",
+          "type": "string"
+        },
+        {
+          "const": "economic",
+          "description": "The economic calendar over a span, Taji's headline US events on the\nrelease provider's values at each release's own vintage where one is\nlinked: no class or symbol, so it is in no class's product list.",
+          "type": "string"
+        },
+        {
+          "const": "ipos",
+          "description": "The market's offerings by listing day, each as last revised: every\nrow an equity listing, no class or symbol asked, so in no class's\nproduct list.",
+          "type": "string"
+        },
+        {
+          "const": "index_daily",
+          "description": "The daily SPX, VIX, VIX1D and VVIX history: one row per index and\nday, a close and where stated the open, high and low.",
+          "type": "string"
+        },
+        {
+          "const": "constituents",
+          "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+          "type": "string"
+        },
+        {
+          "const": "option_flow",
+          "description": "An underlying's option prints over a span, each with the consolidated\nquote that stood before it: one row per print, the kernel's side and\npremium on it.",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/StrategyProductSlot",
+          "description": "A plugin's own product, `<id>.<name>`, known once the plugin registers\nit: in no class's product list."
+        }
+      ],
+      "description": "One data product a provider may serve, in the words `data/coverage` renders.\nAccount reads (fills, balances, watchlists, alerts) are not data products."
+    },
+    "StrategyDecide": {
+      "additionalProperties": false,
+      "description": "A decision journaled before any of its orders is placed.",
+      "properties": {
+        "automation": {
+          "description": "On a plugin's lane alone: the row, `<desk>/<name>`.",
+          "type": "string"
+        },
+        "decision": {
+          "description": "What was decided, in the strategy's words.",
+          "type": "string"
+        },
+        "detail": {
+          "description": "Whatever the strategy keeps beside it."
+        },
+        "id": {
+          "description": "The decision's id: asked again with the same intents, it answers its first stamp.",
+          "type": "string"
+        },
+        "intents": {
+          "description": "The intents its places name, each a UUID the lane mints.",
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "intents",
+        "decision",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "StrategyDiscrepancyPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "order_missing": {
+          "$ref": "#/$defs/StrategyDiscrepancyRule"
+        },
+        "position_missing": {
+          "$ref": "#/$defs/StrategyDiscrepancyRule"
+        },
+        "quantity_excess": {
+          "$ref": "#/$defs/StrategyDiscrepancyRule"
+        },
+        "quantity_short": {
+          "$ref": "#/$defs/StrategyDiscrepancyRule"
+        },
+        "sign_flipped": {
+          "$ref": "#/$defs/StrategyDiscrepancyRule"
+        },
+        "unconfirmed_quantity": {
+          "$ref": "#/$defs/StrategyDiscrepancyRule"
+        }
+      },
+      "required": [
+        "sign_flipped",
+        "position_missing",
+        "quantity_short",
+        "quantity_excess",
+        "order_missing",
+        "unconfirmed_quantity"
+      ],
+      "type": "object"
+    },
+    "StrategyDiscrepancyRule": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/StrategyAction"
+        },
+        "page": {
+          "$ref": "#/$defs/StrategyPageSeverity"
+        }
+      },
+      "required": [
+        "action",
+        "page"
+      ],
+      "type": "object"
+    },
+    "StrategyEmpty": {
+      "additionalProperties": false,
+      "description": "The body of an ask that takes no member.",
+      "properties": {
+        "automation": {
+          "description": "On a plugin's lane alone: the row, `<desk>/<name>`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "StrategyEquitySession": {
+      "description": "The equity sessions a venue's day is read in -- a CLOSED set.\nIt says when a SEATED protective can execute, never when one can be seated:\na stop rests at the venue around the clock\nand is merely dormant outside its session set. An option order's\nsession too. A bars read's view: a future's `regular` is its calendar's\nRTH and `extended` its Globex session; an option's `extended` runs 07:30\nto 16:15 ET; any other non-equity has one session, `regular`.",
+      "oneOf": [
+        {
+          "enum": [
+            "regular",
+            "extended"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "24h",
+          "description": "Every hour of the 24/5 week: pre, regular, post and the night.",
+          "type": "string"
+        },
+        {
+          "const": "pre",
+          "description": "The pre-market alone, 08:00-09:30 ET.",
+          "type": "string"
+        },
+        {
+          "const": "post",
+          "description": "The post-market alone, 16:00-20:00 ET.",
+          "type": "string"
+        }
+      ]
+    },
+    "StrategyEvent": {
+      "properties": {
+        "committed_at": {
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/StrategyEventId"
+        },
+        "kind": {
+          "$ref": "#/$defs/StrategyEventKind"
+        },
+        "stream_id": {
+          "type": "string"
+        },
+        "ts": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "stream_id",
+        "ts",
+        "committed_at",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "StrategyEventId": {
+      "type": "integer"
+    },
+    "StrategyEventKind": {
+      "oneOf": [
+        {
+          "properties": {
+            "broker": {
+              "type": "string"
+            },
+            "execution_id": {
+              "type": "string"
+            },
+            "fee": {
+              "pattern": "^-?\\d+(\\.\\d+)?$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fee_in_kind": {
+              "pattern": "^-?\\d+(\\.\\d+)?$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fill_source": {
+              "$ref": "#/$defs/StrategyFillSource"
+            },
+            "instrument_id": {
+              "type": "string"
+            },
+            "intent_id": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "kind": {
+              "const": "LegFilled",
+              "type": "string"
+            },
+            "order_id": {
+              "type": "string"
+            },
+            "price": {
+              "pattern": "^-?\\d+(\\.\\d+)?$",
+              "type": "string"
+            },
+            "quantity": {
+              "pattern": "^-?\\d+(\\.\\d+)?$",
+              "type": "string"
+            },
+            "role": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StrategyLegRole"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "side": {
+              "$ref": "#/$defs/StrategyOrderSide"
+            },
+            "tranche": {
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "intent_id",
+            "broker",
+            "order_id",
+            "instrument_id",
+            "side",
+            "price",
+            "quantity",
+            "fee",
+            "execution_id",
+            "fill_source"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "broker": {
+              "type": "string"
+            },
+            "intent_id": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "kind": {
+              "const": "OrderTerminated",
+              "type": "string"
+            },
+            "order_id": {
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/StrategyTerminalState"
+            },
+            "terminal_source": {
+              "$ref": "#/$defs/StrategyTerminalSource"
+            },
+            "why": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "intent_id",
+            "order_id",
+            "state",
+            "terminal_source",
+            "broker"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "adjustment_id": {
+              "type": "string"
+            },
+            "body": {
+              "$ref": "#/$defs/StrategyAdjustmentBody"
+            },
+            "kind": {
+              "const": "PositionAdjusted",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "source": {
+              "$ref": "#/$defs/StrategyTerminalSource"
+            }
+          },
+          "required": [
+            "kind",
+            "source",
+            "reason",
+            "adjustment_id",
+            "body"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyExec": {
+      "description": "How an order executes, one vocabulary for every class; a word the\norder's class does not take is refused.",
+      "oneOf": [
+        {
+          "enum": [
+            "Market",
+            "Moc",
+            "Moo"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Rests at a limit price.",
+          "properties": {
+            "Limit": {
+              "description": "The limit price.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "Limit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Standalone resting stop (order_class simple): triggers at the stop price,\nthen executes as a market order. The RESTING-ONLY tier's crash floor.",
+          "properties": {
+            "Stop": {
+              "description": "The stop price.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "Stop"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Standalone resting stop-limit: triggers at `stop`, rests as a limit at\n`limit`.",
+          "properties": {
+            "StopLimit": {
+              "properties": {
+                "limit": {
+                  "description": "The limit it rests at once triggered.",
+                  "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "stop": {
+                  "description": "The price that triggers the order.",
+                  "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                }
+              },
+              "required": [
+                "stop",
+                "limit"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "StopLimit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Trails the market by an amount or a percent, then executes at market.",
+          "properties": {
+            "TrailingStop": {
+              "$ref": "#/$defs/StrategyTrail"
+            }
+          },
+          "required": [
+            "TrailingStop"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Limit-priced opening auction.",
+          "properties": {
+            "Loo": {
+              "description": "The limit price.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "Loo"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Limit-priced closing auction.",
+          "properties": {
+            "Loc": {
+              "description": "The limit price.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "Loc"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Trails as `TrailingStop` does, then rests as a limit `limit_offset`\nfrom the stop.",
+          "properties": {
+            "TrailingStopLimit": {
+              "properties": {
+                "limit_offset": {
+                  "description": "How far the limit rests from the stop.",
+                  "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "trail": {
+                  "$ref": "#/$defs/StrategyTrail"
+                }
+              },
+              "required": [
+                "trail",
+                "limit_offset"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "TrailingStopLimit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Market if touched: a market order once the trigger trades.",
+          "properties": {
+            "Mit": {
+              "description": "The price that triggers the market order.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "Mit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Limit if touched: a limit at `limit` once `trigger` trades.",
+          "properties": {
+            "Lit": {
+              "properties": {
+                "limit": {
+                  "description": "The limit it rests at once triggered.",
+                  "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "trigger": {
+                  "description": "The price that triggers the limit order.",
+                  "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                }
+              },
+              "required": [
+                "trigger",
+                "limit"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Lit"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "Mtl",
+          "description": "Market to limit: fills at the market, the rest resting at that price.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The venue's pre-open auction at a limit; `Tif::Day` alone.",
+          "properties": {
+            "Auction": {
+              "description": "The limit price.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "Auction"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The gateway venue's volatility order, an option alone: priced at `volatility`, a\nfraction (`0.25` is 25 %) per `per`, the venue computing the limit off\nthe underlying's `reference` price, re-computed as it moves when\n`continuous`, cancelled when the underlying leaves `stock_range`, each\nfill delta-hedged on the underlying by `hedge`.",
+          "properties": {
+            "Vol": {
+              "properties": {
+                "continuous": {
+                  "default": false,
+                  "description": "The venue re-computes the limit as the underlying moves.",
+                  "type": "boolean"
+                },
+                "hedge": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/StrategyVolHedge"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "per": {
+                  "$ref": "#/$defs/StrategyVolPer"
+                },
+                "reference": {
+                  "$ref": "#/$defs/StrategyVolReference",
+                  "default": "nbbo_average"
+                },
+                "stock_range": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/StrategyStockRange"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "volatility": {
+                  "description": "The volatility to price at, a fraction (`0.25` is 25 %) per `per`.",
+                  "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                }
+              },
+              "required": [
+                "volatility",
+                "per"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Vol"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyFact": {
+      "description": "One thing a feed tells its source.",
+      "oneOf": [
+        {
+          "description": "A `LegFilled` row of one of the source's orders, its held exits'\nincluded.",
+          "properties": {
+            "Filled": {
+              "$ref": "#/$defs/StrategyEvent"
+            }
+          },
+          "required": [
+            "Filled"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An `OrderTerminated` row of one of them.",
+          "properties": {
+            "Ended": {
+              "$ref": "#/$defs/StrategyEvent"
+            }
+          },
+          "required": [
+            "Ended"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A `PositionAdjusted` row on a position the source owned as it was\njournaled.",
+          "properties": {
+            "Adjusted": {
+              "$ref": "#/$defs/StrategyEvent"
+            }
+          },
+          "required": [
+            "Adjusted"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The source's halt state now: the halt latched on it (a `Global` one\nincluded), every hold on it by holder, and the breaks a reconcile halt\nof it stands on among the underlyings its row lists.",
+          "properties": {
+            "Halt": {
+              "properties": {
+                "breaks": {
+                  "items": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "held": {
+                  "properties": {
+                    "agent": {
+                      "type": "string"
+                    },
+                    "kernel": {
+                      "type": "string"
+                    },
+                    "person": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "latched": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/StrategyHaltTaxonomy"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "latched",
+                "held",
+                "breaks"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Halt"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyFacts": {
+      "description": "What one source stands on in one account.",
+      "properties": {
+        "claims": {
+          "description": "`(claim_key, owner)` of every other owner.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "positions": {
+          "items": {
+            "$ref": "#/$defs/StrategyPosition"
+          },
+          "type": "array"
+        },
+        "through": {
+          "$ref": "#/$defs/StrategyMark",
+          "description": "The mark after the last of the account's rows read: a feed from it\ndelivers every later fact, none of these again."
+        },
+        "unowned": {
+          "items": {
+            "$ref": "#/$defs/StrategyPosition"
+          },
+          "type": "array"
+        },
+        "working": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "positions",
+        "working",
+        "claims",
+        "unowned",
+        "through"
+      ],
+      "type": "object"
+    },
+    "StrategyFeed": {
+      "additionalProperties": false,
+      "description": "The row's own facts, in the order its account's journal holds them.",
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrategyMarkAsk"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The mark of the last fact read; absent, from the journal's start."
+        },
+        "automation": {
+          "description": "On a plugin's lane alone: the row, `<desk>/<name>`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "StrategyFillRule": {
+      "additionalProperties": false,
+      "description": "Holds once any order of the account fills in `symbol` of `class`.",
+      "properties": {
+        "class": {
+          "$ref": "#/$defs/StrategyInstrumentClass"
+        },
+        "join": {
+          "$ref": "#/$defs/StrategyJoin",
+          "default": "And"
+        },
+        "symbol": {
+          "description": "The symbol whose fill holds the rule.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "symbol",
+        "class"
+      ],
+      "type": "object"
+    },
+    "StrategyFillSource": {
+      "description": "Who observed a fill: kept apart from the broker, which names the venue.",
+      "oneOf": [
+        {
+          "const": "BrokerWire",
+          "description": "The venue's own answer carried the execution.",
+          "type": "string"
+        },
+        {
+          "const": "ReconcilerDiscovery",
+          "description": "Reconcile discovered it in the venue's order history (filled while down).",
+          "type": "string"
+        },
+        {
+          "const": "Replay",
+          "description": "A simulated fill.",
+          "type": "string"
+        }
+      ]
+    },
+    "StrategyGoodTill": {
+      "description": "YYYY-MM-DD (through that date's close) or a datetime with an offset",
+      "type": "string"
+    },
+    "StrategyHaltScope": {
+      "oneOf": [
+        {
+          "enum": [
+            "Global"
+          ],
+          "type": "string"
+        },
+        {
+          "properties": {
+            "Source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "Source"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyHaltTaxonomy": {
+      "oneOf": [
+        {
+          "enum": [
+            "AuthFailure",
+            "Other"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "JournalUnavailable",
+          "type": "string"
+        },
+        {
+          "const": "ReconcileIrreconcilable",
+          "type": "string"
+        },
+        {
+          "const": "ReconcileStalled",
+          "type": "string"
+        },
+        {
+          "const": "TelemetryBufferOverflow",
+          "type": "string"
+        },
+        {
+          "const": "SeatBookDesync",
+          "type": "string"
+        },
+        {
+          "const": "HumanFlatten",
+          "type": "string"
+        },
+        {
+          "const": "ProtocolContradiction",
+          "type": "string"
+        },
+        {
+          "const": "SettlementOverdue",
+          "type": "string"
+        },
+        {
+          "const": "ActorTaskDied",
+          "type": "string"
+        },
+        {
+          "const": "SeatProtocolViolation",
+          "type": "string"
+        },
+        {
+          "const": "FeedStale",
+          "type": "string"
+        },
+        {
+          "const": "UnconfirmedVenueState",
+          "type": "string"
+        },
+        {
+          "const": "VenueRelayStopped",
+          "type": "string"
+        },
+        {
+          "const": "Requested",
+          "type": "string"
+        }
+      ]
+    },
+    "StrategyHeard": {
+      "description": "One fact of an open feed.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/StrategyMark",
+          "description": "Where the fact stands: the next `feed`'s `after`."
+        },
+        "fact": {
+          "$ref": "#/$defs/StrategyFact"
+        }
+      },
+      "required": [
+        "at",
+        "fact"
+      ],
+      "type": "object"
+    },
+    "StrategyHeld": {
+      "description": "What a hold of a seat found on every account this root brings up, and did:\neach of `working` is in `cancelled` with the venue's answer or in `left`\nwith why it still works.",
+      "properties": {
+        "cancelled": {
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/StrategyCancelOutcome"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "left": {
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "positions": {
+          "description": "The seat's own positions, by account.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/StrategyPosition"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "working": {
+          "description": "The seat's own working orders, one sent with no answer yet included;\nthe exits Taji holds for it are not among them, and still fire.",
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "positions",
+        "working",
+        "cancelled",
+        "left"
+      ],
+      "type": "object"
+    },
+    "StrategyHello": {
+      "description": "An armed child's first line. A plugin's lane says Hello.",
+      "properties": {
+        "hello": {
+          "const": "taji-automation/1"
+        }
+      },
+      "required": [
+        "hello"
+      ],
+      "type": "object"
+    },
+    "StrategyHelloAnswer": {
+      "description": "The kernel's answer to a StrategyHello: seated where a trading root is.",
+      "properties": {
+        "hello": {
+          "const": "taji-automation/1"
+        },
+        "params": {
+          "description": "The row's parameters as armed.",
+          "type": "object"
+        },
+        "seated": {
+          "$ref": "#/$defs/StrategySeated"
+        },
+        "taji": {
+          "description": "The kernel's contract version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hello",
+        "taji",
+        "params"
+      ],
+      "type": "object"
+    },
+    "StrategyHold": {
+      "additionalProperties": false,
+      "description": "The row held as its source.",
+      "properties": {
+        "automation": {
+          "description": "On a plugin's lane alone: the row, `<desk>/<name>`.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why, at most 40 bytes.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "type": "object"
+    },
+    "StrategyHours": {
+      "description": "When a seat may act: `all` is every minute its class trades, a crypto\npair's or a future's Globex session.",
+      "enum": [
+        "rth",
+        "extended",
+        "all"
+      ],
+      "type": "string"
+    },
+    "StrategyInstrument": {
+      "description": "What an order trades, identity only: side, effect and ratio stay on the\norder.",
+      "oneOf": [
+        {
+          "description": "A stock or fund by its symbol.",
+          "properties": {
+            "Equity": {
+              "properties": {
+                "symbol": {
+                  "description": "The ticker.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "symbol"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Equity"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`root` the OCC series (`SPXW`); its underlying (`SPX`) is `Instrument::underlying`.",
+          "properties": {
+            "Option": {
+              "properties": {
+                "expiry": {
+                  "description": "The expiration date.",
+                  "type": "string"
+                },
+                "right": {
+                  "$ref": "#/$defs/StrategyOptionRight"
+                },
+                "root": {
+                  "description": "The OCC series, which can differ from the underlying's symbol.",
+                  "type": "string"
+                },
+                "strike": {
+                  "description": "The strike price per share.",
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "root",
+                "expiry",
+                "strike",
+                "right"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Option"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A dated contract by its fields (`ESZ26`: `ES`, 2026, 12), so every vendor's spelling of\nit is one key.",
+          "properties": {
+            "Future": {
+              "properties": {
+                "month": {
+                  "description": "The contract's month, 1 to 12.",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "root": {
+                  "description": "The futures root, `ES` of `ESZ26`.",
+                  "type": "string"
+                },
+                "year": {
+                  "description": "The four-digit year of the contract's month.",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "root",
+                "year",
+                "month"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Future"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An option on a future.",
+          "properties": {
+            "FutureOption": {
+              "properties": {
+                "contract": {
+                  "description": "The contract as `NQZ26 C30750`: the future, the right and the strike,\nthen a trading class where it differs from the root.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "contract"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "FutureOption"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A crypto pair.",
+          "properties": {
+            "Crypto": {
+              "properties": {
+                "pair": {
+                  "description": "The pair as `BTC/USD`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "pair"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Crypto"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A currency pair of two ISO 4217 codes.",
+          "properties": {
+            "Forex": {
+              "properties": {
+                "pair": {
+                  "description": "The pair as `EUR/USD`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "pair"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Forex"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An index, which is not tradable itself.",
+          "properties": {
+            "Index": {
+              "properties": {
+                "symbol": {
+                  "description": "The symbol with its `$`, `$SPX`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "symbol"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Index"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyInstrumentAsk": {
+      "description": "What an order trades, identity only: side, effect and ratio stay on the\norder.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A stock or fund by its symbol.",
+          "properties": {
+            "Equity": {
+              "properties": {
+                "symbol": {
+                  "description": "The ticker.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "symbol"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Equity"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`root` the OCC series (`SPXW`); its underlying (`SPX`) is `Instrument::underlying`.",
+          "properties": {
+            "Option": {
+              "properties": {
+                "expiry": {
+                  "description": "The expiration date.",
+                  "type": "string"
+                },
+                "right": {
+                  "$ref": "#/$defs/StrategyOptionRight"
+                },
+                "root": {
+                  "description": "The OCC series, which can differ from the underlying's symbol.",
+                  "type": "string"
+                },
+                "strike": {
+                  "description": "The strike price per share.",
+                  "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                }
+              },
+              "required": [
+                "root",
+                "expiry",
+                "strike",
+                "right"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Option"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A dated contract by its fields (`ESZ26`: `ES`, 2026, 12), so every vendor's spelling of\nit is one key.",
+          "properties": {
+            "Future": {
+              "properties": {
+                "month": {
+                  "description": "The contract's month, 1 to 12.",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "root": {
+                  "description": "The futures root, `ES` of `ESZ26`.",
+                  "type": "string"
+                },
+                "year": {
+                  "description": "The four-digit year of the contract's month.",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "root",
+                "year",
+                "month"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Future"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An option on a future.",
+          "properties": {
+            "FutureOption": {
+              "properties": {
+                "contract": {
+                  "description": "The contract as `NQZ26 C30750`: the future, the right and the strike,\nthen a trading class where it differs from the root.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "contract"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "FutureOption"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A crypto pair.",
+          "properties": {
+            "Crypto": {
+              "properties": {
+                "pair": {
+                  "description": "The pair as `BTC/USD`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "pair"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Crypto"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A currency pair of two ISO 4217 codes.",
+          "properties": {
+            "Forex": {
+              "properties": {
+                "pair": {
+                  "description": "The pair as `EUR/USD`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "pair"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Forex"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An index, which is not tradable itself.",
+          "properties": {
+            "Index": {
+              "properties": {
+                "symbol": {
+                  "description": "The symbol with its `$`, `$SPX`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "symbol"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Index"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyInstrumentClass": {
+      "description": "What a symbol is, for both halves of the coverage map: which provider can\nserve its bars, and which venue will trade it. Wider than the classes an\norder routes as: an index trades nothing itself and still has data.",
+      "oneOf": [
+        {
+          "enum": [
+            "Equity",
+            "Index",
+            "Future",
+            "Option",
+            "Crypto"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "FutureOption",
+          "description": "An option on a dated future, the venue's own spelling (`NQZ26 C30750`).",
+          "type": "string"
+        },
+        {
+          "const": "Forex",
+          "description": "A currency pair, `EUR/USD`.",
+          "type": "string"
+        }
+      ]
+    },
+    "StrategyJoin": {
+      "description": "How a rule joins the next in `activate`: `And` both must hold, `Or` either.",
+      "enum": [
+        "And",
+        "Or"
+      ],
+      "type": "string"
+    },
+    "StrategyJudge": {
+      "description": "Wire form: \"tick\" | {\"quote\": \"bid\"|\"ask\"|\"mid\"} (externally tagged).",
+      "oneOf": [
+        {
+          "enum": [
+            "tick"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "quote": {
+              "$ref": "#/$defs/StrategyQuoteSide"
+            }
+          },
+          "required": [
+            "quote"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyKernelMessage": {
+      "anyOf": [
+        {
+          "description": "The answer to propose.",
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ok": {
+              "$ref": "#/$defs/StrategyProposed"
+            }
+          },
+          "required": [
+            "ask",
+            "ok"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to check.",
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ok": {
+              "$ref": "#/$defs/StrategyChecked"
+            }
+          },
+          "required": [
+            "ask",
+            "ok"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to hold.",
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ok": {
+              "$ref": "#/$defs/StrategyHeld"
+            }
+          },
+          "required": [
+            "ask",
+            "ok"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to release.",
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ok": {
+              "$ref": "#/$defs/StrategyReleased"
+            }
+          },
+          "required": [
+            "ask",
+            "ok"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to decide.",
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ok": {
+              "$ref": "#/$defs/StrategyStamped"
+            }
+          },
+          "required": [
+            "ask",
+            "ok"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to place.",
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ok": {
+              "$ref": "#/$defs/StrategyPlaced"
+            }
+          },
+          "required": [
+            "ask",
+            "ok"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to cancel.",
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ok": {
+              "$ref": "#/$defs/StrategyCancelOutcome"
+            }
+          },
+          "required": [
+            "ask",
+            "ok"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to reprice.",
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ok": {
+              "$ref": "#/$defs/StrategyReplaceOutcome"
+            }
+          },
+          "required": [
+            "ask",
+            "ok"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to policy.",
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ok": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "ask",
+            "ok"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to feed.",
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ok": {
+              "properties": {
+                "feed": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "feed"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "ask",
+            "ok"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to facts.",
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ok": {
+              "$ref": "#/$defs/StrategyFacts"
+            }
+          },
+          "required": [
+            "ask",
+            "ok"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to sight.",
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ok": {
+              "$ref": "#/$defs/StrategySight"
+            }
+          },
+          "required": [
+            "ask",
+            "ok"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to bars.",
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ok": {
+              "properties": {
+                "bars": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "bars"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "ask",
+            "ok"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/StrategyHelloAnswer"
+        },
+        {
+          "properties": {
+            "id": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "park": {
+              "$ref": "#/$defs/StrategyPark"
+            }
+          },
+          "required": [
+            "id",
+            "park"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "id": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "seated": {
+              "$ref": "#/$defs/StrategySeated"
+            }
+          },
+          "required": [
+            "id",
+            "seated"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "refusal": {
+              "$ref": "#/$defs/StrategyRefusal"
+            }
+          },
+          "required": [
+            "ask",
+            "refusal"
+          ],
+          "type": "object"
+        },
+        {
+          "allOf": [
+            {
+              "properties": {
+                "feed": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "feed"
+              ],
+              "type": "object"
+            },
+            {
+              "$ref": "#/$defs/StrategyHeard"
+            }
+          ],
+          "description": "A line of an open feed, under its ask's number."
+        },
+        {
+          "$ref": "#/$defs/StrategyBarsLine"
+        },
+        {
+          "properties": {
+            "end": {
+              "$ref": "#/$defs/StrategyRefusal"
+            },
+            "feed": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "feed",
+            "end"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "bars": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "end": {
+              "$ref": "#/$defs/StrategyRefusal"
+            }
+          },
+          "required": [
+            "bars",
+            "end"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A line the kernel sends a strategy's lane: an armed child's hello answer; park or seated, each answered under its id; an ask's answer or refusal; an open feed's or bars' line, or its end. An armed child's lane also hears KernelMessage's ping."
+    },
+    "StrategyLeg": {
+      "additionalProperties": false,
+      "description": "One leg of a spread order.",
+      "properties": {
+        "effect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrategyPositionIntentEffect"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "instrument": {
+          "description": "The leg's item, `kind:text` (`option:SPY261016P00500000`).",
+          "type": "string"
+        },
+        "ratio": {
+          "description": ">= 1.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "side": {
+          "$ref": "#/$defs/StrategyOrderSide"
+        }
+      },
+      "required": [
+        "instrument",
+        "side",
+        "ratio"
+      ],
+      "type": "object"
+    },
+    "StrategyLegRole": {
+      "description": "A leg's part in its venue group.",
+      "enum": [
+        "entry",
+        "take",
+        "stop"
+      ],
+      "type": "string"
+    },
+    "StrategyLinkBasis": {
+      "description": "The price a linked price is offset from: a manual one, the order's base,\nits trigger, the last print, the bid, the ask, the bid or ask on the\norder's side, the mark, the average.",
+      "enum": [
+        "manual",
+        "base",
+        "trigger",
+        "last",
+        "bid",
+        "ask",
+        "ask_bid",
+        "mark",
+        "average"
+      ],
+      "type": "string"
+    },
+    "StrategyLinkUnit": {
+      "description": "What a linked offset is counted in.",
+      "enum": [
+        "value",
+        "percent",
+        "tick"
+      ],
+      "type": "string"
+    },
+    "StrategyMarginRule": {
+      "additionalProperties": false,
+      "description": "The account's margin cushion against `cushion`, 0 to 100 percent. Its own\nkey, so a change rule missing its symbol never reads as one.",
+      "properties": {
+        "cushion": {
+          "description": "What the account's margin cushion is compared with, 0 to 100.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "join": {
+          "$ref": "#/$defs/StrategyJoin",
+          "default": "And"
+        },
+        "predicate": {
+          "$ref": "#/$defs/StrategyPredicate"
+        }
+      },
+      "required": [
+        "predicate",
+        "cushion"
+      ],
+      "type": "object"
+    },
+    "StrategyMark": {
+      "description": "A place in one account's stream: after its first `n` rows.",
+      "properties": {
+        "at": {
+          "description": "Row `n`'s `ts`; `null` where `n` is 0 alone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "n": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "n",
+        "at"
+      ],
+      "type": "object"
+    },
+    "StrategyMarkAsk": {
+      "description": "A place in one account's stream: after its first `n` rows.",
+      "properties": {
+        "at": {
+          "description": "Row `n`'s `ts`; `null` where `n` is 0 alone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "n": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "n"
+      ],
+      "type": "object"
+    },
+    "StrategyMessage": {
+      "description": "A line a strategy's lane sends: an armed child's hello, or an ask under a number of its own. A plugin's lane sends the asks beside its PluginMessage lines; propose, check, hold and release are its alone. Its answer to park or seated is PluginMessage's {id, ok} or {id, refusal}.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/StrategyHello"
+        },
+        {
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "propose": {
+              "$ref": "#/$defs/StrategyProposal"
+            }
+          },
+          "required": [
+            "ask",
+            "propose"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "check": {
+              "$ref": "#/$defs/StrategyProposal"
+            }
+          },
+          "required": [
+            "ask",
+            "check"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "hold": {
+              "$ref": "#/$defs/StrategyHold"
+            }
+          },
+          "required": [
+            "ask",
+            "hold"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "release": {
+              "$ref": "#/$defs/StrategyEmpty"
+            }
+          },
+          "required": [
+            "ask",
+            "release"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "decide": {
+              "$ref": "#/$defs/StrategyDecide"
+            }
+          },
+          "required": [
+            "ask",
+            "decide"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "place": {
+              "$ref": "#/$defs/StrategyPlace"
+            }
+          },
+          "required": [
+            "ask",
+            "place"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cancel": {
+              "$ref": "#/$defs/StrategyCancel"
+            }
+          },
+          "required": [
+            "ask",
+            "cancel"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reprice": {
+              "$ref": "#/$defs/StrategyReprice"
+            }
+          },
+          "required": [
+            "ask",
+            "reprice"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "policy": {
+              "$ref": "#/$defs/StrategyPolicy"
+            }
+          },
+          "required": [
+            "ask",
+            "policy"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "feed": {
+              "$ref": "#/$defs/StrategyFeed"
+            }
+          },
+          "required": [
+            "ask",
+            "feed"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "facts": {
+              "$ref": "#/$defs/StrategyEmpty"
+            }
+          },
+          "required": [
+            "ask",
+            "facts"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sight": {
+              "$ref": "#/$defs/StrategyEmpty"
+            }
+          },
+          "required": [
+            "ask",
+            "sight"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "ask": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "bars": {
+              "$ref": "#/$defs/StrategyBars"
+            }
+          },
+          "required": [
+            "ask",
+            "bars"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyNetPrice": {
+      "description": "A spread's net price: a credit it receives or a debit it pays, each a\npositive amount, or even.",
+      "oneOf": [
+        {
+          "enum": [
+            "Even"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "Credit": {
+              "description": "The amount received, > 0.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "Credit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "Debit": {
+              "description": "The amount paid, > 0.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "Debit"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyOcaMode": {
+      "description": "What a fill of one member of an exit pair does to the other: cancels it,\nor cuts it by the filled qty; \"block\" routes one member at a time, so the\npair never fills twice.",
+      "enum": [
+        "cancel_with_block",
+        "reduce_with_block",
+        "reduce_non_block"
+      ],
+      "type": "string"
+    },
+    "StrategyOffset": {
+      "description": "A peg's offset from its reference price.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "Amount": {
+              "description": "A price amount.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "Amount"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "Percent": {
+              "description": "A percent of the price, `2` for 2 %.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "Percent"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyOpenDecision": {
+      "description": "A decision whose intents are not all placed.",
+      "properties": {
+        "decision": {
+          "type": "string"
+        },
+        "placed": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unplaced": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "decision",
+        "placed",
+        "unplaced"
+      ],
+      "type": "object"
+    },
+    "StrategyOptionRight": {
+      "description": "What an option gives its holder: a `Call` the right to buy the underlying\nat the strike, a `Put` the right to sell it.",
+      "enum": [
+        "Call",
+        "Put"
+      ],
+      "type": "string"
+    },
+    "StrategyOrderKind": {
+      "description": "What the order does, in one of two shapes: one instrument with an\noptional entry and its exits, or a net-priced spread. The order's word is\nderived from the shape, never sent. An unknown field is refused.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "One instrument with an optional entry and its exits.",
+          "properties": {
+            "Order": {
+              "additionalProperties": false,
+              "properties": {
+                "chase": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/StrategyChase"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "A reprice walk on a working limit entry."
+                },
+                "constraints": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/StrategyConstraints"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "effect": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/StrategyPositionIntentEffect"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "`None` = the venue infers it; `Open` on a `Sell` is a short, `Close`\non a `Buy` a cover."
+                },
+                "entry": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/StrategyExec"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "`None`: an exit pair over a held position (an OCO)."
+                },
+                "exits": {
+                  "description": "One tranche is a bracket (or an OTO without a take), several a\nmultibracket; each exits its own `qty` on the closing side.",
+                  "items": {
+                    "$ref": "#/$defs/StrategyTranche"
+                  },
+                  "type": "array"
+                },
+                "instrument": {
+                  "$ref": "#/$defs/StrategyInstrumentAsk"
+                },
+                "notional": {
+                  "description": "Dollars instead of shares, an equity or a pair with no exits.",
+                  "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                },
+                "qty": {
+                  "description": "Shares or contracts; 0 beside `notional`.",
+                  "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "session": {
+                  "$ref": "#/$defs/StrategyEquitySession",
+                  "description": "Off `regular`, a limit only, on an equity or an option."
+                },
+                "side": {
+                  "$ref": "#/$defs/StrategyOrderSide",
+                  "description": "The entry's; with no entry the exits' (the side that closes)."
+                },
+                "tif": {
+                  "$ref": "#/$defs/StrategyTif"
+                }
+              },
+              "required": [
+                "instrument",
+                "side",
+                "qty",
+                "tif"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Order"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Legs of one class as one venue order at a net price: options on one\nunderlying (1..=4), or dated futures on one root (2..=4, both sides).",
+          "properties": {
+            "Spread": {
+              "additionalProperties": false,
+              "properties": {
+                "chase": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/StrategyChase"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "A reprice walk on the net."
+                },
+                "constraints": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/StrategyConstraints"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "exits": {
+                  "description": "Tranches Taji supervises on the net from the entry's first fill\n(`fill::Model::SpreadStop`), closing with the reversed spread at\nits natural. `take` and `stop.price` are positive amounts in the\nentry's word: a credit's stop above it and take below, a debit's\nthe other way.",
+                  "items": {
+                    "$ref": "#/$defs/StrategyTranche"
+                  },
+                  "type": "array"
+                },
+                "legs": {
+                  "items": {
+                    "$ref": "#/$defs/StrategyLeg"
+                  },
+                  "type": "array"
+                },
+                "net": {
+                  "$ref": "#/$defs/StrategyNetPrice",
+                  "description": "The spread's price as a net credit or debit."
+                },
+                "qty": {
+                  "description": "Combos.",
+                  "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "session": {
+                  "$ref": "#/$defs/StrategyEquitySession",
+                  "description": "`extended` is the venue's curb session and `24h` is curb plus the\nnight; a limit only."
+                },
+                "tif": {
+                  "$ref": "#/$defs/StrategyTif"
+                }
+              },
+              "required": [
+                "legs",
+                "qty",
+                "net",
+                "tif"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Spread"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyOrderSide": {
+      "description": "Which way an order or one of a spread's legs trades.",
+      "enum": [
+        "Buy",
+        "Sell"
+      ],
+      "type": "string"
+    },
+    "StrategyOrderWord": {
+      "description": "The one spelling of an order's shape that coverage, routing and refusals\nshare.",
+      "oneOf": [
+        {
+          "enum": [
+            "market",
+            "limit",
+            "stop",
+            "stop_limit",
+            "trailing_stop",
+            "moc",
+            "moo",
+            "loo",
+            "loc",
+            "bracket",
+            "oto",
+            "oco",
+            "multi_leg",
+            "trailing_stop_limit",
+            "mit",
+            "lit",
+            "mtl",
+            "auction",
+            "vol"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "multi_bracket",
+          "description": "Several brackets on one entry, as one venue order.",
+          "type": "string"
+        },
+        {
+          "const": "spread_stop",
+          "description": "A spread's exit tranche, held by Taji on the net and never sent.",
+          "type": "string"
+        }
+      ]
+    },
+    "StrategyOrders": {
+      "description": "What a strategy may place, in `[orders]`' words.",
+      "properties": {
+        "classes": {
+          "description": "The instrument classes it may place.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kinds": {
+          "description": "The order kinds it may place.",
+          "items": {
+            "$ref": "#/$defs/StrategyOrderWord"
+          },
+          "type": "array"
+        },
+        "reprice": {
+          "description": "Whether it may reprice its working orders.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "classes",
+        "kinds",
+        "reprice"
+      ],
+      "type": "object"
+    },
+    "StrategyOrdersAsk": {
+      "additionalProperties": false,
+      "description": "What a strategy may place, in `[orders]`' words.",
+      "properties": {
+        "classes": {
+          "description": "The instrument classes it may place.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kinds": {
+          "description": "The order kinds it may place.",
+          "items": {
+            "$ref": "#/$defs/StrategyOrderWord"
+          },
+          "type": "array"
+        },
+        "reprice": {
+          "description": "Whether it may reprice its working orders.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "classes",
+        "kinds",
+        "reprice"
+      ],
+      "type": "object"
+    },
+    "StrategyPageSeverity": {
+      "enum": [
+        "None",
+        "Info",
+        "Critical"
+      ],
+      "type": "string"
+    },
+    "StrategyPark": {
+      "description": "A `park` call: answered once the lane's asks in flight have ended.",
+      "properties": {
+        "automation": {
+          "description": "On a plugin's lane alone: the row, `<desk>/<name>`.",
+          "type": "string"
+        },
+        "deadline_ms": {
+          "description": "How long every lane together has to park.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "deadline_ms"
+      ],
+      "type": "object"
+    },
+    "StrategyPeg": {
+      "description": "The unit pegs keep their strings (`\"best\"`); `bench` is tagged\n(`{\"bench\": {…}}`).",
+      "oneOf": [
+        {
+          "const": "best",
+          "description": "The same side's best, more aggressive by the offset.",
+          "type": "string"
+        },
+        {
+          "const": "mid",
+          "description": "The midpoint.",
+          "type": "string"
+        },
+        {
+          "const": "market",
+          "description": "The other side's best, less aggressive by the offset.",
+          "type": "string"
+        },
+        {
+          "const": "best_passive",
+          "description": "The same side's best, less aggressive by the offset.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Starts at `start` and moves `change` for every `reference_change`\n`symbol` moves off `reference`, down with it when `decrease`.",
+          "properties": {
+            "bench": {
+              "additionalProperties": false,
+              "properties": {
+                "change": {
+                  "description": "How far the peg moves for each `reference_change`.",
+                  "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "decrease": {
+                  "default": false,
+                  "description": "The pegged price decreases by `change` instead of increasing.",
+                  "type": "boolean"
+                },
+                "reference": {
+                  "description": "The benchmark's price the moves are measured from.",
+                  "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "reference_change": {
+                  "description": "The benchmark's move that moves the peg by `change`.",
+                  "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "start": {
+                  "description": "The peg's starting price.",
+                  "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "symbol": {
+                  "description": "The benchmark the peg follows.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "symbol",
+                "start",
+                "reference",
+                "change",
+                "reference_change"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "bench"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyPlace": {
+      "additionalProperties": false,
+      "description": "One intent of a journaled decision, placed.",
+      "properties": {
+        "automation": {
+          "description": "On a plugin's lane alone: the row, `<desk>/<name>`.",
+          "type": "string"
+        },
+        "decision": {
+          "description": "The id of a decision naming `intent`.",
+          "type": "string"
+        },
+        "intent": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "order": {
+          "$ref": "#/$defs/StrategyOrderKind"
+        }
+      },
+      "required": [
+        "decision",
+        "intent",
+        "order"
+      ],
+      "type": "object"
+    },
+    "StrategyPlaced": {
+      "description": "What a place command answers with. The id is carried beside the outcome\nbecause `SubmitOutcome::Rejected` does not name one, and a ticket needs the\nid on every arm to query or cancel.",
+      "properties": {
+        "held": {
+          "description": "Taji holds it until its `activate` rule passes; nothing was sent.",
+          "type": "boolean"
+        },
+        "intent_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/StrategySubmitOutcome"
+        }
+      },
+      "required": [
+        "intent_id",
+        "outcome",
+        "held"
+      ],
+      "type": "object"
+    },
+    "StrategyPolicy": {
+      "additionalProperties": false,
+      "description": "What a reconcile does with each kind of break on the row's positions.",
+      "properties": {
+        "automation": {
+          "description": "On a plugin's lane alone: the row, `<desk>/<name>`.",
+          "type": "string"
+        },
+        "policy": {
+          "$ref": "#/$defs/StrategyDiscrepancyPolicy"
+        }
+      },
+      "required": [
+        "policy"
+      ],
+      "type": "object"
+    },
+    "StrategyPosition": {
+      "description": "A position: signed quantity, long positive.",
+      "properties": {
+        "basis": {
+          "description": "What the open position cost, where known.",
+          "pattern": "^-?\\d+(\\.\\d+)?$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "instrument": {
+          "$ref": "#/$defs/StrategyInstrument"
+        },
+        "mark": {
+          "description": "The last price observed, where known.",
+          "pattern": "^-?\\d+(\\.\\d+)?$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "qty": {
+          "pattern": "^-?\\d+(\\.\\d+)?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instrument",
+        "qty",
+        "basis",
+        "mark"
+      ],
+      "type": "object"
+    },
+    "StrategyPositionIntentEffect": {
+      "description": "Whether an order opens a position or closes one: `Open` on a sell is a\nshort, `Close` on a buy a cover.",
+      "enum": [
+        "Open",
+        "Close"
+      ],
+      "type": "string"
+    },
+    "StrategyPredicate": {
+      "description": "How a rule compares the watched value with its threshold: `Lt` below,\n`Lte` at or below, `Gt` above, `Gte` at or above.",
+      "enum": [
+        "Lt",
+        "Lte",
+        "Gt",
+        "Gte"
+      ],
+      "type": "string"
+    },
+    "StrategyPriceLink": {
+      "additionalProperties": false,
+      "description": "A price set as an offset from `basis`, counted in `unit`.",
+      "properties": {
+        "basis": {
+          "$ref": "#/$defs/StrategyLinkBasis"
+        },
+        "unit": {
+          "$ref": "#/$defs/StrategyLinkUnit"
+        }
+      },
+      "required": [
+        "basis",
+        "unit"
+      ],
+      "type": "object"
+    },
+    "StrategyPriceRule": {
+      "additionalProperties": false,
+      "description": "The symbol's price against `price`; `trigger` names what prices it (the\nvenue's default when `None`).",
+      "properties": {
+        "join": {
+          "$ref": "#/$defs/StrategyJoin",
+          "default": "And"
+        },
+        "judge": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrategyJudge"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Taji's judge, as an `on` stop's: set, Taji holds the rule on any venue and never sends it."
+        },
+        "predicate": {
+          "$ref": "#/$defs/StrategyPredicate"
+        },
+        "price": {
+          "description": "What the symbol's price is compared with.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "symbol": {
+          "description": "The symbol whose price is watched.",
+          "type": "string"
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrategyTrigger"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "symbol",
+        "predicate",
+        "price"
+      ],
+      "type": "object"
+    },
+    "StrategyProductSlot": {
+      "description": "A plugin's own product, <id>.<name>",
+      "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$",
+      "type": "string"
+    },
+    "StrategyProposal": {
+      "additionalProperties": false,
+      "description": "A `propose` (or `check`) body, as the plugin sent it and `proposal/`\nkeeps it. No member names a plugin, a key, a version or a line.",
+      "properties": {
+        "account": {
+          "description": "The account's handle.",
+          "type": "string"
+        },
+        "capital_usd": {
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "caps": {
+          "$ref": "#/$defs/StrategyCapsAsk"
+        },
+        "desk": {
+          "description": "The desk's id.",
+          "type": "string"
+        },
+        "expires": {
+          "description": "RFC 3339: it stands disarmed from then.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hours": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrategyHours"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`rth`, `extended` or `all`."
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "type": "string"
+        },
+        "orders": {
+          "$ref": "#/$defs/StrategyOrdersAsk"
+        },
+        "params": {
+          "additionalProperties": true,
+          "description": "What its program or process is run with, at most 64 KiB of JSON.",
+          "type": "object"
+        },
+        "program": {
+          "description": "`code/<path>` or `data/<path>` of the plugin's; a `child` row's alone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reads": {
+          "description": "The data products it reads, each one its plugin's `[grants] reads` names.",
+          "items": {
+            "$ref": "#/$defs/StrategyDataProduct"
+          },
+          "type": "array"
+        },
+        "runner": {
+          "$ref": "#/$defs/StrategyRunner"
+        },
+        "says": {
+          "description": "The plugin's own words, at most 4 KiB, shown last on the arm form.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "desk",
+        "name",
+        "account",
+        "runner",
+        "params",
+        "caps",
+        "capital_usd",
+        "reads",
+        "orders",
+        "says"
+      ],
+      "type": "object"
+    },
+    "StrategyProposed": {
+      "description": "`propose`'s answer.",
+      "properties": {
+        "digest": {
+          "description": "The sha256 of the arm form measured from the copy, which an arm names.",
+          "type": "string"
+        },
+        "key": {
+          "description": "`seat:<desk>/<plugin>/<name>`.",
+          "type": "string"
+        },
+        "state": {
+          "const": "proposed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "state",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "StrategyQuoteSide": {
+      "description": "The side of a quote a judge reads: `bid`, `ask` or `mid`, halfway between them.",
+      "enum": [
+        "bid",
+        "ask",
+        "mid"
+      ],
+      "type": "string"
+    },
+    "StrategyRefusal": {
+      "description": "Why the kernel refused an ask or ended a feed.",
+      "properties": {
+        "error": {
+          "pattern": "^[a-z_]+$",
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "status": {
+          "maximum": 599,
+          "minimum": 400,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "status",
+        "error",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "StrategyRejectReason": {
+      "oneOf": [
+        {
+          "enum": [
+            "ProjectionUnavailable"
+          ],
+          "type": "string"
+        },
+        {
+          "properties": {
+            "SourceKill": {
+              "properties": {
+                "source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "SourceKill"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "Expired": {
+              "properties": {
+                "at": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source",
+                "at"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Expired"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "NotAllowlisted": {
+              "properties": {
+                "account": {
+                  "type": "string"
+                },
+                "class": {
+                  "$ref": "#/$defs/StrategyInstrumentClass"
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source",
+                "account",
+                "class"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "NotAllowlisted"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "RateLimited": {
+              "properties": {
+                "max_per_minute": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source",
+                "max_per_minute"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "RateLimited"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "StaleRefPrice": {
+              "properties": {
+                "age_ms": {
+                  "type": "integer"
+                },
+                "max_age_ms": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "age_ms",
+                "max_age_ms"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "StaleRefPrice"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "NotionalCap": {
+              "properties": {
+                "cap": {
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                },
+                "notional": {
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notional",
+                "cap"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "NotionalCap"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "ArithmeticOverflow": {
+              "properties": {
+                "detail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "detail"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "ArithmeticOverflow"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "OptionShapeUnrecognized": {
+              "properties": {
+                "detail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "detail"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "OptionShapeUnrecognized"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "RefPriceUnderstatesMaxLoss": {
+              "properties": {
+                "max_loss": {
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                },
+                "ref_price": {
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ref_price",
+                "max_loss"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "RefPriceUnderstatesMaxLoss"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "RefPriceNotDollarsPerContract": {
+              "properties": {
+                "limit": {
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                },
+                "ref_price": {
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ref_price",
+                "limit"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "RefPriceNotDollarsPerContract"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "DefinedRiskCap": {
+              "properties": {
+                "cap": {
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                },
+                "exposure": {
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                },
+                "max_loss_per_contract": {
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "max_loss_per_contract",
+                "exposure",
+                "cap"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "DefinedRiskCap"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "MaxContracts": {
+              "properties": {
+                "max": {
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                },
+                "requested": {
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "requested",
+                "max"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "MaxContracts"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "PositionLimit": {
+              "properties": {
+                "limit": {
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                },
+                "projected": {
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "projected",
+                "limit"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "PositionLimit"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "NoPositionLimit": {
+              "properties": {
+                "key": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "NoPositionLimit"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "Hours": {
+              "properties": {
+                "hours": {
+                  "$ref": "#/$defs/StrategyHours"
+                }
+              },
+              "required": [
+                "hours"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Hours"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "CloseExceedsPosition": {
+              "properties": {
+                "capacity": {
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                },
+                "requested": {
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                },
+                "working_close": {
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "requested",
+                "working_close",
+                "capacity"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "CloseExceedsPosition"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "OwnershipConflict": {
+              "properties": {
+                "claim_key": {
+                  "type": "string"
+                },
+                "owner": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "claim_key",
+                "owner"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "OwnershipConflict"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "AttributionContradiction": {
+              "properties": {
+                "account": {
+                  "type": "string"
+                },
+                "leg": {
+                  "type": "string"
+                },
+                "underlyings": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "account",
+                "leg",
+                "underlyings"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "AttributionContradiction"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "Validation": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "Validation"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "Halted": {
+              "properties": {
+                "scope": {
+                  "$ref": "#/$defs/StrategyHaltScope"
+                },
+                "taxonomy": {
+                  "$ref": "#/$defs/StrategyHaltTaxonomy"
+                }
+              },
+              "required": [
+                "scope",
+                "taxonomy"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Halted"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "InstrumentPending": {
+              "properties": {
+                "break_id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "instrument": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "instrument",
+                "break_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "InstrumentPending"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "IntentUnconfirmed": {
+              "properties": {
+                "instrument": {
+                  "type": "string"
+                },
+                "intent_id": {
+                  "format": "uuid",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "instrument",
+                "intent_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "IntentUnconfirmed"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "AlreadyTerminal": {
+              "properties": {
+                "broker": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "terminal_source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "state",
+                "terminal_source",
+                "broker"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "AlreadyTerminal"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "IntentIdTaken": {
+              "properties": {
+                "intent_id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "journaled_source": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "submitted_source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "intent_id",
+                "journaled_source",
+                "submitted_source"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "IntentIdTaken"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "IntentIdOnAnotherAccount": {
+              "properties": {
+                "account": {
+                  "type": "string"
+                },
+                "intent_id": {
+                  "format": "uuid",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "intent_id",
+                "account"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "IntentIdOnAnotherAccount"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "IntentIdReused": {
+              "properties": {
+                "intent_id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "journaled": {
+                  "type": "string"
+                },
+                "submitted": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "intent_id",
+                "journaled",
+                "submitted"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "IntentIdReused"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "VenueRefused": {
+              "properties": {
+                "broker": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "broker",
+                "detail"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "VenueRefused"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "Cutoff": {
+              "properties": {
+                "detail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "detail"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Cutoff"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "ReplaceTargetUnknown": {
+              "properties": {
+                "detail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "detail"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "ReplaceTargetUnknown"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "ReplaceTargetTerminal": {
+              "properties": {
+                "detail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "detail"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "ReplaceTargetTerminal"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "ReplaceUnsupported": {
+              "properties": {
+                "detail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "detail"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "ReplaceUnsupported"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyReleased": {
+      "description": "`release`'s answer.",
+      "properties": {
+        "released": {
+          "description": "Whether the source held the row.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "released"
+      ],
+      "type": "object"
+    },
+    "StrategyReplaceOutcome": {
+      "oneOf": [
+        {
+          "properties": {
+            "Replaced": {
+              "properties": {
+                "new_order_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "new_order_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Replaced"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "AlreadyTerminal": {
+              "$ref": "#/$defs/StrategyTerminalState"
+            }
+          },
+          "required": [
+            "AlreadyTerminal"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "NotReplaced": {
+              "properties": {
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "NotReplaced"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "NotReplaceable": {
+              "properties": {
+                "detail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "detail"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "NotReplaceable"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "Unresolved": {
+              "properties": {
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Unresolved"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyReprice": {
+      "additionalProperties": false,
+      "description": "A working order of the row's, moved.",
+      "properties": {
+        "at": {
+          "default": null,
+          "description": "An exit's tranche from 0 and its leg, `take` or `stop`; absent, the entry.",
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "automation": {
+          "description": "On a plugin's lane alone: the row, `<desk>/<name>`.",
+          "type": "string"
+        },
+        "intent": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "price": {
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        }
+      },
+      "required": [
+        "intent",
+        "price"
+      ],
+      "type": "object"
+    },
+    "StrategyRiskAversion": {
+      "description": "How far an algo trades price for speed.",
+      "enum": [
+        "get_done",
+        "aggressive",
+        "neutral",
+        "passive"
+      ],
+      "type": "string"
+    },
+    "StrategyRule": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StrategyPriceRule"
+        },
+        {
+          "$ref": "#/$defs/StrategyVolumeRule"
+        },
+        {
+          "$ref": "#/$defs/StrategyChangeRule"
+        },
+        {
+          "$ref": "#/$defs/StrategyMarginRule"
+        },
+        {
+          "$ref": "#/$defs/StrategyFillRule"
+        }
+      ],
+      "description": "One activation rule. Untagged: its keys pick its kind, so a price rule\nwritten before the others reads as one; no kind's keys are a subset of\nanother's, so a rule missing a key is an error, never another kind."
+    },
+    "StrategyRunner": {
+      "description": "What trades a row: a program the kernel starts, or the plugin's own process.",
+      "enum": [
+        "child",
+        "process"
+      ],
+      "type": "string"
+    },
+    "StrategyScale": {
+      "additionalProperties": false,
+      "description": "A scale ladder: `level_size` shares at the limit, then each next level\n`increment` further off; the other fields are the venue's extended scale.",
+      "properties": {
+        "adjust_interval_secs": {
+          "description": "Seconds between price adjustments.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "adjust_value": {
+          "description": "The amount the ladder's price adjusts by every `adjust_interval_secs`.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
+        },
+        "auto_reset": {
+          "description": "The ladder restarts once all of it has filled and been taken off.",
+          "type": "boolean"
+        },
+        "increment": {
+          "description": "How far each level is from the one before it.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "init_fill_qty": {
+          "description": "The initial quantity to fill, in shares.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "init_position": {
+          "description": "The ladder's initial position, in shares.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "level_size": {
+          "description": "Shares at the first level.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "profit_offset": {
+          "description": "A filled level's profit-taking order this far off its price.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
+        },
+        "random_percent": {
+          "description": "The venue adjusts the position by a random percent.",
+          "type": "boolean"
+        },
+        "sub_level_size": {
+          "description": "Each level after the first; `level_size` when `None`.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "level_size",
+        "increment"
+      ],
+      "type": "object"
+    },
+    "StrategySeated": {
+      "description": "What a lane is told of its row once a trading root is seated: a `seated`\ncall, and `seated` in the answer to an armed child's hello.",
+      "properties": {
+        "account": {
+          "description": "The account's handle.",
+          "type": "string"
+        },
+        "automation": {
+          "description": "On a plugin's lane alone: the row, `<desk>/<name>`.",
+          "type": "string"
+        },
+        "bound": {
+          "description": "Whether the row trades now; `why` says why not.",
+          "type": "boolean"
+        },
+        "caps": {
+          "$ref": "#/$defs/StrategyCaps"
+        },
+        "desk": {
+          "type": "string"
+        },
+        "key": {
+          "description": "`seat:<desk>/<plugin>/<name>`.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "open": {
+          "description": "Each decision journaled and not all placed: place the rest under its id, or decide anew.",
+          "items": {
+            "$ref": "#/$defs/StrategyOpenDecision"
+          },
+          "type": "array"
+        },
+        "orders": {
+          "$ref": "#/$defs/StrategyOrders"
+        },
+        "reads": {
+          "description": "The data products it may read.",
+          "items": {
+            "$ref": "#/$defs/StrategyDataProduct"
+          },
+          "type": "array"
+        },
+        "side": {
+          "$ref": "#/$defs/StrategySide"
+        },
+        "through": {
+          "$ref": "#/$defs/StrategyMark",
+          "description": "Where the row's facts stood at this seat."
+        },
+        "why": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "desk",
+        "name",
+        "account",
+        "side",
+        "bound",
+        "why",
+        "orders",
+        "reads",
+        "caps",
+        "through",
+        "open"
+      ],
+      "type": "object"
+    },
+    "StrategySettledLeg": {
+      "properties": {
+        "instrument": {
+          "$ref": "#/$defs/StrategyInstrument"
+        },
+        "instrument_id": {
+          "type": "string"
+        },
+        "quantity_delta": {
+          "pattern": "^-?\\d+(\\.\\d+)?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instrument_id",
+        "instrument",
+        "quantity_delta"
+      ],
+      "type": "object"
+    },
+    "StrategySide": {
+      "description": "Which side of the paper/live line a row was armed on.",
+      "enum": [
+        "paper",
+        "sim",
+        "live"
+      ],
+      "type": "string"
+    },
+    "StrategySight": {
+      "description": "The venue's positions on the row's listed underlyings, as the pass begun\nat `listed_at` listed them.",
+      "properties": {
+        "listed_at": {
+          "type": "string"
+        },
+        "positions": {
+          "items": {
+            "$ref": "#/$defs/StrategyPosition"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "listed_at",
+        "positions"
+      ],
+      "type": "object"
+    },
+    "StrategySliceOrder": {
+      "description": "The order an algo's slice goes out as.",
+      "enum": [
+        "limit",
+        "market",
+        "relative"
+      ],
+      "type": "string"
+    },
+    "StrategyStamped": {
+      "description": "`decide`'s answer.",
+      "properties": {
+        "at": {
+          "description": "The decision's stamp in the account's journal, RFC 3339.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "type": "object"
+    },
+    "StrategyStockRange": {
+      "additionalProperties": false,
+      "description": "The underlying's range a volatility order works inside, `0 < lower <\nupper`.",
+      "properties": {
+        "lower": {
+          "description": "The range's floor, > 0.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "upper": {
+          "description": "The range's ceiling.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        }
+      },
+      "required": [
+        "lower",
+        "upper"
+      ],
+      "type": "object"
+    },
+    "StrategySubmitOutcome": {
+      "oneOf": [
+        {
+          "properties": {
+            "Accepted": {
+              "properties": {
+                "intent_id": {
+                  "format": "uuid",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "intent_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Accepted"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "Rejected": {
+              "$ref": "#/$defs/StrategyRejectReason"
+            }
+          },
+          "required": [
+            "Rejected"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "WireRejected": {
+              "properties": {
+                "intent_id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "reason": {
+                  "$ref": "#/$defs/StrategyRejectReason"
+                }
+              },
+              "required": [
+                "intent_id",
+                "reason"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "WireRejected"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyTaxLot": {
+      "description": "Which lots a closing order sells.",
+      "enum": [
+        "fifo",
+        "lifo",
+        "high_cost",
+        "low_cost",
+        "average_cost",
+        "specific_lot",
+        "loss_harvester"
+      ],
+      "type": "string"
+    },
+    "StrategyTerminalSource": {
+      "oneOf": [
+        {
+          "const": "BrokerWire",
+          "type": "string"
+        },
+        {
+          "const": "ReconcilerCorrection",
+          "type": "string"
+        },
+        {
+          "const": "ReconcilerLostIntent",
+          "type": "string"
+        },
+        {
+          "const": "HumanReported",
+          "type": "string"
+        },
+        {
+          "const": "Settlement",
+          "type": "string"
+        }
+      ]
+    },
+    "StrategyTerminalState": {
+      "oneOf": [
+        {
+          "enum": [
+            "Filled",
+            "Canceled",
+            "Rejected",
+            "Expired",
+            "Unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "PartiallyFilled",
+          "type": "string"
+        }
+      ]
+    },
+    "StrategyTif": {
+      "description": "How long an order works in a continuous market. Auction participation is\nnot a time in force: it is the `Moc`, `Moo`, `Loo` or `Loc` exec, and an\nauction exec with any time in force but `Day` is refused.",
+      "oneOf": [
+        {
+          "enum": [
+            "Day",
+            "Gtc",
+            "Ioc",
+            "Fok"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "Gtd": {
+              "$ref": "#/$defs/StrategyGoodTill"
+            }
+          },
+          "required": [
+            "Gtd"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "Dtc",
+          "description": "Day till cancelled: a day order the venue deactivates, not cancels, at\nthe close.",
+          "type": "string"
+        },
+        {
+          "const": "Gtx",
+          "description": "Good till crossing.",
+          "type": "string"
+        },
+        {
+          "const": "Minutes",
+          "description": "The gateway venue's crypto limit life: cancelled unfilled after five minutes.",
+          "type": "string"
+        },
+        {
+          "const": "EndOfWeek",
+          "description": "A brokerage's: good till the week's close.",
+          "type": "string"
+        },
+        {
+          "const": "EndOfMonth",
+          "description": "A brokerage's: good till the month's close.",
+          "type": "string"
+        },
+        {
+          "const": "NextEndOfMonth",
+          "description": "A brokerage's: good till the next month's close.",
+          "type": "string"
+        }
+      ]
+    },
+    "StrategyTrail": {
+      "description": "How far a trailing stop trails the market: a price amount, a percent or a\nnumber of ticks.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "Amount": {
+              "description": "A price amount.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "Amount"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "Percent": {
+              "description": "A percent of the price, `2` for 2 %.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "Percent"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A whole number of the instrument's ticks (a brokerage's `TICK`).",
+          "properties": {
+            "Ticks": {
+              "description": "The tick count.",
+              "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+              "type": [
+                "string",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "Ticks"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrategyTranche": {
+      "additionalProperties": false,
+      "description": "One exit of a single-instrument order: the qty it exits, a take-profit limit\nand a stop, both on the closing side. Prices are venue prices; the venue\nmints the leg orders.",
+      "properties": {
+        "oca": {
+          "$ref": "#/$defs/StrategyOcaMode",
+          "description": "What a fill of one exit does to the other."
+        },
+        "qty": {
+          "description": "What this exit closes, in the order's units.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "stop": {
+          "$ref": "#/$defs/StrategyTrancheStop"
+        },
+        "take": {
+          "description": "The take-profit limit price; `None` is a stop alone.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "qty",
+        "stop"
+      ],
+      "type": "object"
+    },
+    "StrategyTrancheStop": {
+      "additionalProperties": false,
+      "description": "A tranche's stop: a stop, or a stop-limit with `limit`.",
+      "properties": {
+        "adjust": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrategyAdjust"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "description": "Makes the stop a stop-limit: once triggered it rests at this limit.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
+        },
+        "price": {
+          "description": "The price the stop triggers at.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        }
+      },
+      "required": [
+        "price"
+      ],
+      "type": "object"
+    },
+    "StrategyTrigger": {
+      "description": "What prices a stop or a price rule: the last print or the quote, once or\ntwice in a row, or the midpoint.",
+      "enum": [
+        "double_bid_ask",
+        "last",
+        "double_last",
+        "bid_ask",
+        "last_or_bid_ask",
+        "midpoint"
+      ],
+      "type": "string"
+    },
+    "StrategyTwapPricing": {
+      "description": "The price a TWAP's slices take.",
+      "enum": [
+        "marketable",
+        "matching_midpoint",
+        "matching_same_side",
+        "matching_last"
+      ],
+      "type": "string"
+    },
+    "StrategyUnmet": {
+      "description": "One reason not to arm a proposal.",
+      "properties": {
+        "error": {
+          "description": "Its word.",
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "error",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "StrategyVolHedge": {
+      "additionalProperties": false,
+      "description": "The delta-neutral order a volatility order's fill sends on the underlying.",
+      "properties": {
+        "exec": {
+          "$ref": "#/$defs/StrategyExec",
+          "description": "A `Market` or a `Limit`."
+        }
+      },
+      "required": [
+        "exec"
+      ],
+      "type": "object"
+    },
+    "StrategyVolPer": {
+      "description": "What a volatility order's volatility is per.",
+      "enum": [
+        "daily",
+        "annual"
+      ],
+      "type": "string"
+    },
+    "StrategyVolReference": {
+      "description": "The underlying's price a volatility order is computed off: the NBBO's\naverage or its own side's.",
+      "enum": [
+        "nbbo_average",
+        "nbbo"
+      ],
+      "type": "string"
+    },
+    "StrategyVolumeRule": {
+      "additionalProperties": false,
+      "description": "The symbol's volume today against `volume` shares.",
+      "properties": {
+        "join": {
+          "$ref": "#/$defs/StrategyJoin",
+          "default": "And"
+        },
+        "predicate": {
+          "$ref": "#/$defs/StrategyPredicate"
+        },
+        "symbol": {
+          "description": "The symbol whose volume is watched.",
+          "type": "string"
+        },
+        "volume": {
+          "description": "What the symbol's volume is compared with, in shares.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "symbol",
+        "predicate",
+        "volume"
+      ],
+      "type": "object"
+    },
+    "StrategyWindow": {
+      "additionalProperties": false,
+      "description": "`start` to `end`.",
+      "properties": {
+        "end": {
+          "description": "When the window closes.",
+          "type": "string"
+        },
+        "start": {
+          "description": "When the window opens.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
     }
   }
 }

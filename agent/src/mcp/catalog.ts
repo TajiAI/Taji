@@ -481,15 +481,15 @@ export function catalogTools(wait: Wait, act: Act, scope: Scope): Tool[] {
     ),
     writer(
       "commit",
-      "As `call`, for a route whose effect is `asks`, which is exactly: `/fetch` (buys data) and `data/dump`; deleting " +
+      "As `call`, for a route with effect `asks`, exactly: `/fetch` (buys data) and `data/dump`; deleting " +
         "a desk; removing, closing or changing the kind of a pane; removing a layout, series, watch, watchlist row or " +
         "list, symbol note or sound; clearing a watchlist, its flags or a watch log; `report/send`; `ui/quit`; linking " +
-        "or unlinking a venue, data source or channel; unlinking voice; `remote/{stop,unlink,forget,sign_out}`; a " +
-        "routing or data preference; locking the vault or its lock hours; renaming or " +
-        "approving an account; cancelling or re-detecting a venue sign-in; finding, connecting or disconnecting an " +
-        "agent; arming or resuming a strategy; and every plugin's verb. A chart drawing or indicator is removed " +
-        "with `call`; removing a drawing disarms its alert. An act Taji holds answers `{approval, expires_at, window, " +
-        "summary}`: the user approves it in Taji's window; `wait` on `approvals`, then `read` `read/approvals/<id>`.",
+        "or unlinking a venue or data source; `link/data/{reopen,sign_out}`; unlinking a channel or voice; " +
+        "`remote/{stop,unlink,forget,sign_out}`; a routing or data preference; locking the vault or its lock hours; " +
+        "renaming or approving an account; cancelling or re-detecting a venue sign-in; finding, connecting or " +
+        "disconnecting an agent; arming or resuming a strategy; every plugin's verb. `call` removes a chart drawing " +
+        "or indicator; removing a drawing disarms its alert. A held act answers `{approval, expires_at, window, " +
+        "summary}`: the user approves in Taji's window; `wait` on `approvals`, then `read` `read/approvals/<id>`.",
       { destructiveHint: true, readOnlyHint: false },
       act,
     ),

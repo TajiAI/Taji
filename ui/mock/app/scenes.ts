@@ -699,7 +699,7 @@ const aaplAwaiting = (approval: string, stops: string[], takes: string[]) => ({
   rows: [{ approval, draft_rev: null, order_type: "limit", price: "185.00", qty: "10", side: "buy", stops, takes, symbol: "equity:AAPL" }],
 });
 
-const AAPL_PREVIEW = { venue: null, fill: { model: "last", verdict: "fills", price: "185.22", bar_utc: "" }, net: null, natural: null, payoff: null, contract: null, warnings: [] };
+const AAPL_PREVIEW = { venue: null, fill: { model: "last", verdict: "fills", price: "185.22", bar_utc: NOW }, net: null, natural: null, payoff: null, contract: null, warnings: [] };
 
 /** The live-stage desk with the agent's two parked acts: an equity buy on the live account, a plan arm on the paper one. */
 function approvalsScene(): Tree {
@@ -5263,7 +5263,7 @@ export const SCENES: Scene[] = [
     id: "connections-linking",
     title: "Alpaca's page while IBKR links: every act disabled",
     url: "?view=connections&provider=alpaca",
-    get tree() { return { ...CONNECTIONS, link: linked({ linking: { verb: "link/venue/link", record: "ibkr", url: null, since_utc: "2026-09-30T19:44:00Z" } }) }; },
+    get tree() { return { ...CONNECTIONS, link: linked({ linking: { verb: "link/venue/link", record: "ibkr", url: null, since_utc: Date.UTC(2026, 8, 30, 19, 44) / 1000 } }) }; },
   },
   { id: "settings", title: "Settings: Vault, Recorder and Startup (Open Taji at login, in Taji's window) in one card, each under its h2; then Voice mode's own card (OpenAI linked, Gemini not)", url: "?view=settings", get tree() { return { ...CONNECTIONS, recorder: RECORDER, voice: VOICE_ROWS }; }, height: 1200 },
   { id: "settings-narrow", title: "Settings at 800: the card and Voice mode's in one column, nothing cut", url: "?view=settings", get tree() { return { ...CONNECTIONS, recorder: RECORDER, voice: VOICE_ROWS }; }, width: 800, height: 1200 },
@@ -17075,7 +17075,7 @@ function clipAgent() {
   const order = equity("SPY", "Sell", "10", { Limit: limit });
   const body = { account: CLIP_RH, symbol: "SPY", side: "sell", qty: "10", type: "limit", limit };
   const act = `SPY · SELL · LIMIT ${limit} · 10 shares · DAY`;
-  const preview = { venue: null, fill: { model: "last", verdict: "rests", price: null, bar_utc: "" }, net: null, natural: null, payoff: null, contract: null, warnings: [] };
+  const preview = { venue: null, fill: { model: "last", verdict: "rests", price: null, bar_utc: NOW }, net: null, natural: null, payoff: null, contract: null, warnings: [] };
   return {
     zone: {
       [`${chart}/objects`]: [{ id, kind: "rectangle", node: `${chart}/objects/${id}` }],

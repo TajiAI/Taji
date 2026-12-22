@@ -1030,17 +1030,16 @@ impl MoneyTable {
     }
 }
 
-/// [`ReadModel::facts`]: what one source stands on in one account.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+/// What one source stands on in one account.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub struct Facts {
     pub positions: Vec<Position>,
     pub working: Vec<Uuid>,
     /// `(claim_key, owner)` of every other owner.
     pub claims: Vec<(String, String)>,
     pub unowned: Vec<Position>,
-    /// The mark after the last of the account's rows read:
-    /// [`crate::TradingRoot::owner_feed`] from it delivers every later fact,
-    /// none of these again.
+    /// The mark after the last of the account's rows read: a feed from it
+    /// delivers every later fact, none of these again.
     pub through: Mark,
 }
 
