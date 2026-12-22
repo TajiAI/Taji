@@ -10,13 +10,16 @@ export type StatProps = {
   unit?: ReactNode;
   /** The change, served signed: `"-1.25%"`, `0.4`. */
   delta?: number | string | null;
+  /** Where `value` is a session's close: the session trading now, its price and its signed move. */
+  extended?: { session: string; price: ReactNode; move: string | null } | null;
   source?: ReactNode;
   asOf?: ReactNode;
   className?: string;
 };
 
-export default function Stat({ label, value, unit, delta, source, asOf, className }: StatProps) {
+export default function Stat({ label, value, unit, delta, extended, source, asOf, className }: StatProps) {
   const change = delta == null || delta === "" ? null : changeOf(delta);
+  const move = extended?.move ? changeOf(extended.move) : null;
   const none = value == null || value === "";
   return (
     <dl className={["vw-stat", className].filter(Boolean).join(" ")}>
@@ -28,6 +31,11 @@ export default function Stat({ label, value, unit, delta, source, asOf, classNam
       {change && (
         <dd className="num vw-stat-d" data-direction={change.direction}>
           {change.text}
+        </dd>
+      )}
+      {extended && (
+        <dd className="num vw-stat-x">
+          {extended.session} {extended.price} {move && <span data-direction={move.direction}>{move.text}</span>}
         </dd>
       )}
       {(source != null || asOf != null) && (
