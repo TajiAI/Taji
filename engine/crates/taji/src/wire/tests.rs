@@ -7730,6 +7730,47 @@ fn amd_net(addr: SocketAddr, want: &str) -> Option<String> {
     net
 }
 
+/// A position's close, reverse and read take the item its row states, as every
+/// other door does, beside the bare symbol; a word that names no instrument is
+/// unknown, never flat.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_position_is_named_by_its_item_as_by_its_symbol() {
+    let (_dir, model, addr, _running) = long_ten_amd().await;
+    let door = format!("/verb/trading/{ACCOUNT}/positions");
+    for word in ["widget:AMD", "equity:", "equity:ESZ26", "A%20MD", "@ES"] {
+        for act in ["close", "reverse"] {
+            let (status, body) = post(addr, &format!("{door}/{word}/{act}"), "");
+            assert_eq!(
+                (status, &json(&body)["error"]),
+                (404, &json!("unknown")),
+                "{word}: {body}"
+            );
+        }
+    }
+    let (status, body) = post(addr, &format!("{door}/equity:MSFT/close"), "");
+    assert_eq!(
+        (status, json(&body)),
+        (
+            409,
+            json!({"error": "flat", "reason": format!("nothing is held on MSFT on {ACCOUNT}")})
+        )
+    );
+    let read = format!("/read/trading/{ACCOUNT}/account/positions/equity:AMD");
+    let (status, row) = get(addr, &read);
+    assert_eq!((status, &json(&row)["net"]), (200, &json!("10")), "{row}");
+
+    let (status, body) = post(addr, &format!("{door}/equity:AMD/reverse"), "");
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(amd_net(addr, "-10").as_deref(), Some("-10"));
+    until_async("the reverse's latch dropped", || {
+        !matches!(model.closing("AMD", false), Err(taji_trading::TradingError::Config(w)) if w == "closing")
+    })
+    .await;
+    let (status, body) = post(addr, &format!("{door}/equity%3AAMD/close"), "");
+    assert_eq!(status, 202, "{body}");
+    until_async("AMD flat", || get(addr, &read).0 == 404).await;
+}
+
 /// A reverse names the net its sender showed: the same body again once Long
 /// 10 has flipped to Short 10 is 409 `moved`, and nothing flips it back.
 #[tokio::test(flavor = "multi_thread")]
@@ -10778,8 +10819,8 @@ fn judged_read(
 }
 
 /// A world where one provider is linked and on and serves bars and quotes, and
-/// one unlinked serves the order book.
-fn world_without_a_book() -> crate::plugin::readiness::World {
+/// one unlinked serves news and details.
+fn world_without_news() -> crate::plugin::readiness::World {
     use taji_brokerage::InstrumentClass::Equity;
     use taji_plugin::vendor::Span;
     let server = |id, reads, linked| crate::plugin::readiness::Server {
@@ -10806,8 +10847,8 @@ fn world_without_a_book() -> crate::plugin::readiness::World {
             server(
                 "far",
                 &[
-                    (Equity, taji_brokerage::DataProduct::Depth, Span::Live),
-                    (Equity, taji_brokerage::DataProduct::Trades, Span::Live),
+                    (Equity, taji_brokerage::DataProduct::News, Span::History),
+                    (Equity, taji_brokerage::DataProduct::Details, Span::History),
                 ],
                 false,
             ),
@@ -10879,7 +10920,7 @@ fn the_layout_read_says_an_answer_over_a_throwing_written_product_is_fault() {
             }],
         })
     };
-    let body = judged_read(&stack, world_without_a_book(), &seated);
+    let body = judged_read(&stack, world_without_news(), &seated);
     let answers = body["answers"].as_array().expect("answers");
     let row = |pane: u32| {
         let row = (answers.iter()).find(|row| row["pane_id"] == pane);
@@ -10903,7 +10944,7 @@ fn the_layout_read_says_a_pane_kind_nobody_holds_is_not_built() {
         taji_pane_layout::PaneKindRecord::Plugin("acme.flow".into()),
         Value::Null,
     );
-    let rows = judged_layout(&stack, world_without_a_book());
+    let rows = judged_layout(&stack, world_without_news());
     assert_eq!(
         judged(&rows, flow),
         (json!("not_built"), json!("Not built: no pane acme.flow"))
@@ -10927,7 +10968,7 @@ fn the_layout_read_names_the_tool_a_pane_was_built_from() {
         .entry(ladder)
         .or_default()
         .from = Some("Thinkorswim".into());
-    let rows = judged_layout(&stack, world_without_a_book());
+    let rows = judged_layout(&stack, world_without_news());
     let row = |pane| {
         (rows.iter())
             .find(|row| row["paneId"] == pane)
@@ -10942,17 +10983,19 @@ fn the_layout_read_names_the_tool_a_pane_was_built_from() {
 #[test]
 fn the_layout_read_says_a_pane_no_linked_provider_serves_has_no_data() {
     let (mut stack, chart) = stack_with_pane("equity:AAPL");
-    let ladder = with_pane(
+    let news = with_pane(
         &mut stack,
-        taji_pane_layout::PaneKindRecord::Ladder,
+        taji_pane_layout::PaneKindRecord::News,
         Value::Null,
     );
-    let rows = judged_layout(&stack, world_without_a_book());
+    let rows = judged_layout(&stack, world_without_news());
     assert_eq!(
-        judged(&rows, ladder),
+        judged(&rows, news),
         (
             json!("no_data"),
-            json!("Needs order book on equities: link FAR; Needs trades on equities: link FAR")
+            json!(
+                "Needs news on equities: link FAR; Needs instrument details on equities: link FAR"
+            )
         )
     );
     assert_eq!(
@@ -10966,18 +11009,18 @@ fn the_layout_read_says_a_pane_no_linked_provider_serves_has_no_data() {
 #[test]
 fn the_layout_read_names_who_would_serve_a_pane_with_no_data() {
     let (mut stack, chart) = stack_with_pane("equity:AAPL");
-    let ladder = with_pane(
+    let news = with_pane(
         &mut stack,
-        taji_pane_layout::PaneKindRecord::Ladder,
+        taji_pane_layout::PaneKindRecord::News,
         Value::Null,
     );
-    let rows = judged_layout(&stack, world_without_a_book());
+    let rows = judged_layout(&stack, world_without_news());
     let row = |pane| {
         (rows.iter())
             .find(|row| row["paneId"] == pane)
             .expect("a row")
     };
-    assert_eq!(row(ladder)["would"], json!(["far"]), "{rows:?}");
+    assert_eq!(row(news)["would"], json!(["far"]), "{rows:?}");
     assert!(row(chart).get("would").is_none(), "{rows:?}");
 }
 
@@ -11000,7 +11043,7 @@ fn the_layout_read_leaves_the_popup_unjudged() {
             (popup, Box::new(pane))
         })
         .expect("a popup");
-    let rows = judged_layout(&stack, world_without_a_book());
+    let rows = judged_layout(&stack, world_without_news());
     assert_eq!(judged(&rows, popup), (Value::Null, Value::Null), "{rows:?}");
     assert_eq!(judged(&rows, chart).0, "ready", "{rows:?}");
 }
@@ -11021,7 +11064,7 @@ fn the_layout_read_judges_each_pane_where_the_recipe_is_refused() {
         taji_pane_layout::PaneKindRecord::Plugin("taji.table".into()),
         json!({"source": 5}),
     );
-    let rows = judged_layout(&stack, world_without_a_book());
+    let rows = judged_layout(&stack, world_without_news());
     let states = [chart, flow, table].map(|pane| judged(&rows, pane).0);
     assert_eq!(states, ["ready", "not_built", "not_built"], "{rows:?}");
 }
@@ -28119,9 +28162,19 @@ async fn a_parked_close_or_reverse_names_the_net_it_parked_over() {
     buy(10).await.expect("the sim fills at market");
     let verb = format!("/verb/trading/{ACCOUNT}");
     for tail in ["close", "reverse"] {
-        let id = agent_parks(addr, &format!("{verb}/positions/AMD/{tail}"), "{}");
-        assert_eq!(approval(addr, &id)["body"]["expect"], "10", "{tail}");
-        withdrawn(addr, &id);
+        for word in ["AMD", "equity:AMD", "equity%3AAMD"] {
+            let id = agent_parks(addr, &format!("{verb}/positions/{word}/{tail}"), "{}");
+            let parked = approval(addr, &id);
+            assert_eq!(parked["body"]["expect"], "10", "{word} {tail}");
+            let said = parked["stakes"]["sentence"].as_str().unwrap_or_default();
+            assert!(said.contains(" AMD at market"), "{word} {tail}: {said}");
+            withdrawn(addr, &id);
+        }
+        let unknown = format!("{verb}/positions/widget:AMD/{tail}");
+        assert_eq!(
+            refused(addr, AGENT, &unknown, "{}"),
+            (404, json!("unknown"))
+        );
         let id = agent_parks(
             addr,
             &format!("{verb}/positions/AMD/{tail}"),
@@ -28437,8 +28490,13 @@ async fn the_agents_close_over_an_order_taji_did_not_place_waits_for_approval() 
         .expect("adopted under an intent")
         .to_string();
 
-    for tail in ["close", "reverse"] {
-        let path = format!("{verb}/positions/AMD/{tail}");
+    for tail in [
+        "AMD/close",
+        "AMD/reverse",
+        "equity:AMD/close",
+        "equity%3AAMD/reverse",
+    ] {
+        let path = format!("{verb}/positions/{tail}");
         let id = agent_parks(addr, &path, "{}");
         let parked = approval(addr, &id);
         assert_eq!(

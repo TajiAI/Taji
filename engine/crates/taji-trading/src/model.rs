@@ -3701,6 +3701,9 @@ struct State {
     /// Each symbol a `close_position` is in flight on, and the side it trades:
     /// one close per symbol.
     closing: BTreeMap<String, Side>,
+    /// Each order the close in flight on a symbol is withdrawing, by symbol:
+    /// its end is the close's, not the venue's.
+    withdrawing: BTreeMap<String, BTreeSet<Uuid>>,
     /// The legs of each order a door is sending, from its ask until it lands:
     /// a close waits until the book reads the ones that trade its side.
     outgoing: BTreeMap<Uuid, Vec<(String, Side)>>,
@@ -3729,9 +3732,10 @@ struct State {
     /// stamped `quoted_at`; a refused quote is absent.
     options: BTreeMap<String, (ProviderId, taji_brokerage::chain::ChainRow)>,
     quoted_at: Option<jiff::Timestamp>,
-    /// Each held option's mid off its newest priced quote tick, while
-    /// [`TradingModel::run`] streams its contract.
-    option_marks: BTreeMap<String, crate::marks::Mark>,
+    /// Each held option's mid off its newest priced quote tick, and on the
+    /// simulator every other held symbol's last print, while
+    /// [`TradingModel::run`] streams it.
+    stream_marks: BTreeMap<String, crate::marks::Mark>,
     /// How many rows the fills node last held — what `changed …/fills` announces on,
     /// so a wake that executed nothing frames nothing.
     fills: usize,
@@ -3966,18 +3970,18 @@ fn chain_end(links: &BTreeMap<Uuid, Uuid>, id: Uuid) -> Option<Uuid> {
 /// The window a held mark's ticks coalesce over into one `account` change.
 const MARKS_ANNOUNCE: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// How long a held option's quote stream waits before it is opened again after
-/// a refusal or a lapse; the refresh pass marks it meanwhile. A stream that
-/// delivered no tick doubles the wait to [`OPTION_REOPEN_MAX`].
-const OPTION_REOPEN: std::time::Duration = std::time::Duration::from_secs(60);
-const OPTION_REOPEN_MAX: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// How long a held symbol's quote stream waits before it is opened again after
+/// a refusal or a lapse; the refresh pass marks an option meanwhile. A stream that
+/// delivered no tick doubles the wait to [`STREAM_REOPEN_MAX`].
+const STREAM_REOPEN: std::time::Duration = std::time::Duration::from_secs(60);
+const STREAM_REOPEN_MAX: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// The wait after a stream ends, given the last wait and whether its stream delivered a tick.
-fn option_reopen(wait: std::time::Duration, delivered: bool) -> std::time::Duration {
+fn stream_reopen(wait: std::time::Duration, delivered: bool) -> std::time::Duration {
     if delivered {
-        OPTION_REOPEN
+        STREAM_REOPEN
     } else {
-        (wait * 2).min(OPTION_REOPEN_MAX)
+        (wait * 2).min(STREAM_REOPEN_MAX)
     }
 }
 
@@ -4009,9 +4013,16 @@ fn option_tick_mark(tick: &taji_brokerage::QuoteTick) -> Option<(Decimal, jiff::
     ))
 }
 
-/// A held option's stream word: its newest mid, or `None` once the stream is
-/// down and the row falls back to the refresh pass's mark.
-type OptionTick = (String, Option<crate::marks::Mark>);
+/// A print's price and its instant; one its provider says sets no last sale,
+/// or an untimed delayed one, has none.
+fn print_tick_mark(tick: &taji_brokerage::TradeTick) -> Option<(Decimal, jiff::Timestamp)> {
+    let print = crate::hub::print_of(tick).filter(|_| tick.last_eligible != Some(false))?;
+    Some((print.price, print.at))
+}
+
+/// A held symbol's stream word: its newest mark, or an option's `None` once the
+/// stream is down and the row falls back to the refresh pass's mark.
+type StreamTick = (String, Option<crate::marks::Mark>);
 
 /// One account's whole trading subtree.
 ///
@@ -4229,14 +4240,14 @@ impl TradingModel {
     /// Wake on every committed append: refold, land whatever the venue answered,
     /// and tell the subscriber the account changed; and announce `account` once
     /// [`MARKS_ANNOUNCE`] after a held symbol's mark ticks, however many ticks
-    /// land inside it; a held option's mark ticks off its contract's quote
-    /// stream ([`Self::sync_option_feeds`]). Spawned by whoever booted the
+    /// land inside it; a held option's mark, and on the simulator every held
+    /// symbol's, ticks off its own quote stream ([`Self::sync_quote_feeds`]). Spawned by whoever booted the
     /// model, the way `ReadModel::run` is.
     pub async fn run(self, mut appends: broadcast::Receiver<JournalAppend>) {
         let mut ticks = self.root.marks().subscribe();
-        let (option_tx, mut option_ticks) = tokio::sync::mpsc::unbounded_channel();
-        let mut option_feeds = BTreeMap::new();
-        self.sync_option_feeds(&mut option_feeds, &option_tx);
+        let (stream_tx, mut stream_ticks) = tokio::sync::mpsc::unbounded_channel();
+        let mut quote_feeds = BTreeMap::new();
+        self.sync_quote_feeds(&mut quote_feeds, &stream_tx);
         let mut due: Option<tokio::time::Instant> = None;
         loop {
             tokio::select! {
@@ -4248,7 +4259,7 @@ impl TradingModel {
                         self.root.marks().sync();
                         self.changed("account");
                         self.quote_options();
-                        self.sync_option_feeds(&mut option_feeds, &option_tx);
+                        self.sync_quote_feeds(&mut quote_feeds, &stream_tx);
                         // The reconcile driver wakes this loop with no append behind
                         // it when the venue's OWN rows move, and `orders` is the node
                         // that carries them.
@@ -4272,17 +4283,17 @@ impl TradingModel {
                     }
                     Err(broadcast::error::RecvError::Closed) => return,
                 },
-                Some((symbol, mark)) = option_ticks.recv() => {
+                Some((symbol, mark)) = stream_ticks.recv() => {
                     // A word queued before its position closed, or a mark on a
                     // contract with no stated multiplier, changes nothing.
-                    if option_feeds.contains_key(&symbol)
+                    if quote_feeds.contains_key(&symbol)
                         && (mark.is_none()
                             || Instrument::of_symbol(&symbol)
                                 .is_some_and(|i| self.root.read_model().per_point(&i).is_some()))
                     {
                         match mark {
-                            Some(mark) => self.write().option_marks.insert(symbol, mark),
-                            None => self.write().option_marks.remove(&symbol),
+                            Some(mark) => self.write().stream_marks.insert(symbol, mark),
+                            None => self.write().stream_marks.remove(&symbol),
                         };
                         due.get_or_insert_with(|| tokio::time::Instant::now() + MARKS_ANNOUNCE);
                     }
@@ -4297,13 +4308,13 @@ impl TradingModel {
         }
     }
 
-    /// Opens a quote stream for each option contract the book holds and closes
-    /// the rest, its mark with it. The set is read off the book each call,
-    /// never counted.
-    fn sync_option_feeds(
+    /// Opens a quote stream for each option contract the book holds, on the
+    /// simulator for every symbol it holds, and closes the rest, its mark with
+    /// it. The set is read off the book each call, never counted.
+    fn sync_quote_feeds(
         &self,
         feeds: &mut BTreeMap<String, tokio::task::AbortHandle>,
-        ticks: &tokio::sync::mpsc::UnboundedSender<OptionTick>,
+        ticks: &tokio::sync::mpsc::UnboundedSender<StreamTick>,
     ) {
         let wanted: BTreeSet<String> = self
             .root
@@ -4313,10 +4324,11 @@ impl TradingModel {
             .filter(|row| !row.net.is_zero())
             .map(|row| row.symbol())
             .filter(|symbol| {
-                matches!(
-                    Instrument::of_symbol(symbol),
-                    Some(Instrument::Option { .. })
-                )
+                self.arm == Arm::Sim
+                    || matches!(
+                        Instrument::of_symbol(symbol),
+                        Some(Instrument::Option { .. })
+                    )
             })
             .collect();
         feeds.retain(|symbol, feed| {
@@ -4327,30 +4339,34 @@ impl TradingModel {
             keep
         });
         self.write()
-            .option_marks
+            .stream_marks
             .retain(|symbol, _| wanted.contains(symbol));
         for symbol in wanted {
             if let Entry::Vacant(slot) = feeds.entry(symbol) {
-                let feed = self.spawn_option_feed(slot.key(), ticks.clone());
+                let feed = self.spawn_quote_feed(slot.key(), ticks.clone());
                 slot.insert(feed);
             }
         }
     }
 
-    /// `symbol`'s quote stream, the one a staged spread's legs hold: each
-    /// tick is a [`crate::marks::Mark`] at [`option_tick_mark`]; a crossed,
-    /// sideless or untimed delayed tick sends nothing. A
-    /// refusal or lapse sends the stream's word `None` and reopens after
-    /// [`option_reopen`]'s wait; the task ends with the receiver.
-    fn spawn_option_feed(
+    /// `symbol`'s quote stream, the one a staged spread's legs hold: each tick
+    /// that prices it is a [`crate::marks::Mark`], an option's quote at
+    /// [`option_tick_mark`], any other's print at [`print_tick_mark`]. A refusal
+    /// or lapse reopens after [`stream_reopen`]'s wait, an option's sending the
+    /// stream's word `None` first, where a print stands, dated; the task ends
+    /// with the receiver.
+    fn spawn_quote_feed(
         &self,
         symbol: &str,
-        ticks: tokio::sync::mpsc::UnboundedSender<OptionTick>,
+        ticks: tokio::sync::mpsc::UnboundedSender<StreamTick>,
     ) -> tokio::task::AbortHandle {
         let (plane, symbol) = (self.quotes.clone(), symbol.to_string());
+        let class = Instrument::of_symbol(&symbol)
+            .map_or(InstrumentClass::Equity, |instrument| instrument.class());
+        let option = class == InstrumentClass::Option;
         let ask = taji_brokerage::StreamAsk {
             product: taji_brokerage::DataProduct::Quotes,
-            symbols: taji_brokerage::Subject::of_row(InstrumentClass::Option, &symbol)
+            symbols: taji_brokerage::Subject::of_row(class, &symbol)
                 .into_iter()
                 .collect(),
             timeframe: None,
@@ -4360,7 +4376,7 @@ impl TradingModel {
             words: BTreeMap::new(),
         };
         tokio::spawn(async move {
-            let mut wait = OPTION_REOPEN;
+            let mut wait = STREAM_REOPEN;
             loop {
                 let mut delivered = false;
                 if let Ok(mut feed) = plane.stream(&ask, &crate::hub::quote_policy()) {
@@ -4370,40 +4386,44 @@ impl TradingModel {
                             () = ticks.closed() => return,
                             update = feed.recv() => update,
                         };
-                        match update {
-                            Some(taji_brokerage::Update::Quote(tick)) => {
-                                let Some((close, at)) = option_tick_mark(&tick) else {
-                                    continue;
-                                };
-                                delivered = true;
-                                let mark = crate::marks::Mark {
-                                    symbol: symbol.clone(),
-                                    close,
-                                    as_of: at.as_second(),
-                                    stored: false,
-                                    delay_s,
-                                };
-                                if ticks.send((symbol.clone(), Some(mark))).is_err() {
-                                    return;
-                                }
+                        let priced = match &update {
+                            Some(taji_brokerage::Update::Quote(tick)) if option => {
+                                option_tick_mark(tick)
+                            }
+                            Some(taji_brokerage::Update::Trade(tick)) if !option => {
+                                print_tick_mark(tick)
                             }
                             Some(
                                 taji_brokerage::Update::Lapsed { .. }
                                 | taji_brokerage::Update::Refused(_),
                             )
                             | None => break,
-                            Some(_) => {}
+                            Some(_) => None,
+                        };
+                        let Some((close, at)) = priced else {
+                            continue;
+                        };
+                        delivered = true;
+                        let mark = crate::marks::Mark {
+                            symbol: symbol.clone(),
+                            close,
+                            as_of: at.as_second(),
+                            stored: false,
+                            delay_s,
+                        };
+                        if ticks.send((symbol.clone(), Some(mark))).is_err() {
+                            return;
                         }
                     }
                 }
-                if ticks.send((symbol.clone(), None)).is_err() {
+                if option && ticks.send((symbol.clone(), None)).is_err() {
                     return;
                 }
                 tokio::select! {
                     () = ticks.closed() => return,
                     () = tokio::time::sleep(wait) => {}
                 }
-                wait = option_reopen(wait, delivered);
+                wait = stream_reopen(wait, delivered);
             }
         })
         .abort_handle()
@@ -5588,9 +5608,9 @@ impl TradingModel {
         })
     }
 
-    /// A future option's dollars per contract: its quote's mid × its
-    /// multiplier off the venue's facts, the one venue that trades one, dated at
-    /// the mid.
+    /// A future option's dollars per contract: its quote's mid, else
+    /// [`Self::venue_fill`], × its multiplier off the venue's facts, the one
+    /// venue that trades one, dated at that price.
     ///
     /// # Errors
     /// `Refused` naming `ref_price` when either is unknown.
@@ -5602,7 +5622,8 @@ impl TradingModel {
             .quote_of(contract)
             .await
             .ok()
-            .and_then(|quote| quote.mid().map(|(mid, at)| (mid, quote.dated(at))));
+            .and_then(|quote| quote.mid().map(|(mid, at)| (mid, quote.dated(at))))
+            .or_else(|| self.venue_fill(contract));
         let instrument = Instrument::FutureOption {
             contract: contract.to_string(),
         };
@@ -5894,7 +5915,7 @@ impl TradingModel {
     /// Quote each held option off a refresh pass, the one that stamps
     /// `account.as_of`, at most once a minute, off its own task: the `option`
     /// node's figures, and the only refresh of a contract no quote stream
-    /// serves ([`Self::sync_option_feeds`] marks the rest per tick). The floor
+    /// serves ([`Self::sync_quote_feeds`] marks the rest per tick). The floor
     /// because `as_of` moves every second while an order works and on every
     /// venue push, one vendor read per option each time.
     fn quote_options(&self) {
@@ -8550,6 +8571,7 @@ impl TradingModel {
             .into_iter()
             .filter(|(id, _)| self.venue_live(*id))
         {
+            latch.withdraws(id);
             let why = match self.cancel_outcome(id).await {
                 Ok(CancelOutcome::AlreadyTerminal(_)) => continue,
                 Ok(CancelOutcome::Unresolved { reason } | CancelOutcome::Refused { reason }) => {
@@ -8564,6 +8586,7 @@ impl TradingModel {
                 }
                 Err(err) => err.to_string(),
             };
+            latch.unconfirmed(id);
             let err = format!("close {symbol}: {id} not confirmed cancelled ({why}); nothing sent");
             self.failed("account", &err);
             let left = self
@@ -8572,6 +8595,7 @@ impl TradingModel {
             return Err(unprotected(TradingError::Refused(err), left));
         }
         if let Some(id) = self.unended(&ending).await {
+            latch.unconfirmed(id);
             let err = format!(
                 "close {symbol}: {id} not confirmed cancelled (the venue has not listed it ended in {} s); nothing sent",
                 END_WAIT.as_secs()
@@ -10844,7 +10868,8 @@ impl TradingModel {
 
     /// The whole book: this root's own positions, then whatever the venue holds
     /// that it did not place, each marked at its stream's newest price
-    /// ([`crate::Marks`]' close off a feed, an option's [`option_mark`] off its
+    /// ([`crate::Marks`]' close off a feed, or on the simulator its last print
+    /// where that is newer, an option's [`option_mark`] off its
     /// quote stream) while that is not stale, else the venue's current price
     /// off the last pass ([`crate::read_model::ReadModel::book`]), else an
     /// option's [`option_mark`] off the refresh pass's quote, both
@@ -10861,16 +10886,17 @@ impl TradingModel {
                     Some((symbol.clone(), option_mark(row.bid, row.ask, row.last)?))
                 })
                 .collect();
-            (state.option_marks.clone(), refreshed, state.quoted_at)
+            (state.stream_marks.clone(), refreshed, state.quoted_at)
         };
         let marks = self.root.marks();
         let now = taji_types::clock::now().as_second();
         let mut rows = self.root.read_model().book(&self.account);
         for row in &mut rows {
             let symbol = row.symbol();
-            let stream = marks
-                .get(&symbol)
-                .or_else(|| streamed.get(&symbol).cloned());
+            let stream = [marks.get(&symbol), streamed.get(&symbol).cloned()]
+                .into_iter()
+                .flatten()
+                .max_by_key(|mark| mark.as_of);
             let fresh = (stream.as_ref())
                 .is_some_and(|m| m.liveness(now) != taji_types::LivenessState::Stale);
             if !fresh && row.mark.is_some() {
@@ -11277,7 +11303,8 @@ impl TradingModel {
                 .ok()?
             }
             _ if tail.starts_with("account/positions/") => {
-                let row = self.position(tail.trim_start_matches("account/positions/"))?;
+                let word = unescape(tail.trim_start_matches("account/positions/"));
+                let row = self.position(&word)?;
                 let now = taji_types::clock::now();
                 let view = self.root.read_model().account(&self.account);
                 let day_pnl = day_pnl(
@@ -11777,7 +11804,8 @@ impl TradingModel {
     /// Say once each exit the venue stopped holding, as the shares it leaves
     /// unprotected, on the plan holding its order, else on the order: of an
     /// order working or holding its exits, or of one whose fill is the newest
-    /// on a symbol still held, which its exits ending left bare.
+    /// on a symbol still held, which its exits ending left bare. Those the
+    /// close in flight withdrew are its own to say.
     fn say_lost_legs(&self) {
         let Some(view) = self.root.read_model().account(&self.account) else {
             return;
@@ -11801,6 +11829,9 @@ impl TradingModel {
                 if lost.insert((*id, t, leg)) && !self.read_state().lost.contains(&(*id, t, leg)) {
                     let qty = order.intent.kind.tranches()[t].qty;
                     let symbol = symbol_of(&order.intent.kind).unwrap_or_default();
+                    if self.withdrawing(&symbol, *id) {
+                        continue;
+                    }
                     let tail = self
                         .read_state()
                         .plans
@@ -12308,7 +12339,8 @@ impl TradingModel {
     }
 
     /// Each of `orders` dead unfilled — its own cancel, or the venue's — leaves
-    /// its tranches' shares bare: unbound, and said.
+    /// its tranches' shares bare: unbound, and said, but for one the close in
+    /// flight withdrew, which says itself what it leaves unprotected.
     fn unbind_lost_seats(&self, plan: &Plan, orders: &[Uuid]) {
         let legs = plan.legs();
         let symbol = plan.symbol.key();
@@ -12321,6 +12353,9 @@ impl TradingModel {
             else {
                 continue;
             };
+            if self.withdrawing(&symbol, *id) {
+                continue;
+            }
             let mut labels = Vec::new();
             let mut qty = Decimal::ZERO;
             for tranche in &tranches {
@@ -12337,6 +12372,11 @@ impl TradingModel {
                 ),
             );
         }
+    }
+
+    /// Whether the close in flight on `symbol` is withdrawing order `id`.
+    fn withdrawing(&self, symbol: &str, id: Uuid) -> bool {
+        (self.read_state().withdrawing.get(symbol)).is_some_and(|orders| orders.contains(&id))
     }
 
     /// `id` reached a terminal state and nothing filled on it. `Unknown` is not
@@ -12607,8 +12647,9 @@ impl TradingModel {
     /// the spot a pane marks the symbol at, dated at its own instant, else the
     /// venue's own quote, else the newest fill while it is no older than a quote
     /// the simulator fills at ([`stadium::sim::QUOTE_STALE`]), else the newest
-    /// close the device's store holds, dated at its bar's start. A price read
-    /// here marks nothing: the next order reads again.
+    /// close the device's store holds, dated at its bar's start, else
+    /// [`Self::venue_fill`]. A price read here marks nothing: the next order
+    /// reads again.
     ///
     /// # Errors
     /// [`TradingError::Refused`] when nothing prices the symbol: no mark, no
@@ -12641,6 +12682,7 @@ impl TradingModel {
         };
         let (px, at) = quoted
             .filter(|(px, _)| *px > Decimal::ZERO)
+            .or_else(|| self.venue_fill(symbol))
             .ok_or_else(|| TradingError::Refused(format!("no price for {symbol}")))?;
         Ok((px, at))
     }
@@ -12723,6 +12765,13 @@ impl TradingModel {
             .max_by_key(|fill| fill.at)?;
         let at = jiff::Timestamp::from_second(newest.at).ok()?;
         Some((newest.price, at))
+    }
+
+    /// [`Self::last_fill`] of any age on a venue, where a price only gates the
+    /// order; `None` on the simulator, which fills at it.
+    fn venue_fill(&self, symbol: &str) -> Option<(Decimal, jiff::Timestamp)> {
+        self.last_fill(symbol)
+            .filter(|(px, _)| self.arm != Arm::Sim && *px > Decimal::ZERO)
     }
 
     /// Signed net held on `symbol`, long positive.
@@ -12814,10 +12863,41 @@ impl TradingModel {
         self.state.write().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The book row `account/positions/<symbol>` names.
-    fn position(&self, symbol: &str) -> Option<crate::read_model::BookRow> {
+    /// The book row `account/positions/<symbol>` names ([`Self::position_symbol`]).
+    fn position(&self, word: &str) -> Option<crate::read_model::BookRow> {
+        let symbol = self.position_symbol(word)?;
         self.book().into_iter().find(|row| row.symbol() == symbol)
     }
+
+    /// The symbol of the position `word` names: a held row's whose symbol or
+    /// item it is, else [`position_symbol`]'s.
+    #[must_use]
+    pub fn position_symbol(&self, word: &str) -> Option<String> {
+        (self.root.read_model().book(&self.account).into_iter())
+            .find(|row| {
+                row.symbol() == word
+                    || Subject::Instrument(row.instrument.clone()).to_string() == word
+            })
+            .map(|row| row.symbol())
+            .or_else(|| position_symbol(word))
+    }
+}
+
+/// The symbol a book keys a position in `word` by, an item (`equity:SPY`) or a
+/// bare symbol (`SPY`); `None` where it names no one instrument.
+#[must_use]
+pub fn position_symbol(word: &str) -> Option<String> {
+    let item = if word.contains(':') {
+        word.to_string()
+    } else {
+        Subject::Instrument(Instrument::of_symbol(word)?).to_string()
+    };
+    let Subject::Instrument(instrument) = item.parse().ok()? else {
+        return None;
+    };
+    let symbol = instrument.id();
+    // `equity:ESZ26` spells the future's symbol: closing by it would close that.
+    (Instrument::of_symbol(&symbol) == Some(instrument)).then_some(symbol)
 }
 
 /// One line about a `trading/<account>` node, read off the node's own body:
@@ -14266,7 +14346,7 @@ pub struct Position {
     pub venue_held: bool,
     /// A venue-held row an unresolved order or intent of Taji's names (an order lost while Taji was down, its fill not tied back); `false` once it is tied back, the venue lists that order finished unfilled, or the claim lapses at the next session open.
     pub unconfirmed: bool,
-    /// A held non-option symbol's newest 1m close off the hub whether or not a pane shows it, or a held option's mid off the newest uncrossed tick of its contract's `quotes` stream (the one side quoted, else), while it is not `stale`; else the venue's current price off its last position read; else a held option's mid off the refresh pass's quote; else that stale close. Never a fill's price; `null` where nothing priced it.
+    /// A held non-option symbol's newest 1m close off the hub whether or not a pane shows it (on the simulator its last print where that is newer), or a held option's mid off the newest uncrossed tick of its contract's `quotes` stream (the one side quoted, else), while it is not `stale`; else the venue's current price off its last position read; else a held option's mid off the refresh pass's quote; else that stale close. Never a fill's price; `null` where nothing priced it.
     pub mark: Option<Decimal>,
     /// In dollars on the fills' multiplier; `null` where it is not known.
     pub unrealized: Option<Decimal>,
@@ -14280,7 +14360,7 @@ pub struct Position {
     pub pnl_per_point: Option<Decimal>,
     /// The increment at the mark off Taji's table; `null` where it states none (a coin's).
     pub tick: Option<Decimal>,
-    /// When `mark` is as of, an ISO 8601 UTC time: a closed bar's end, a forming bar's start, the store's newest bar with no live feed, or the venue read or quote that priced it. `null` with no mark.
+    /// When `mark` is as of, an ISO 8601 UTC time: a closed bar's end, a forming bar's start, the store's newest bar with no live feed, or the print, venue read or quote that priced it. `null` with no mark.
     pub as_of: Option<String>,
     /// `delayed` off a feed that states a lag, the venue's position read or the refresh pass's quote; `stale` five minutes past a feed's lag or off the store; else `live`.
     pub liveness: Option<MarkState>,
@@ -14336,7 +14416,7 @@ pub struct Day {
     pub fills: usize,
     /// How many of those the venue reports of an order placed outside Taji.
     pub venue_fills: usize,
-    /// How many of today's executions closed a lot whose basis Taji cannot state (opened outside Taji before today, or added to since midnight), which book no `realized`, or closed a part held into the day with no prior close, which adds nothing to `closed`; plus how many open rows hold a part into the day with no prior close, which adds no `unrealized`.
+    /// How many of today's executions closed a lot whose basis Taji cannot state (opened outside Taji before today, or added to since midnight), which book no `realized`, or closed a part held into the day with no prior close, which adds nothing to `closed`; plus how many open rows have no mark, or hold a part into the day with no prior close, which add no `unrealized`.
     pub unpriced: usize,
     /// What the executions booked against the average cost each met, Taji's fills and the venue's own folded in time order by one rule, gross of money fees (a buy's fee in kind is in the cost).
     pub realized: Decimal,
@@ -14348,7 +14428,7 @@ pub struct Day {
     pub fees: Option<Decimal>,
     /// The fees the venue charged since, booked against the day and never a fill (the key-and-secret venue's `FEE` and `CFEE` activities, posted end of day, asked every ten minutes); `[]` and `fees` `"0"` when it charged none, both `null` from a venue that states none.
     pub fee_rows: Option<Vec<Fee>>,
-    /// `closed`, `unrealized` and `fees` together; `null` with no fill, fee or open row.
+    /// `closed`, `unrealized` and `fees` together; `null` with no fill, fee or open row, and while an open row has no mark.
     pub pnl: Option<Decimal>,
     /// `pnl` over the equity the day started on (the venue's equity less `pnl`); `null` until the venue answers its equity.
     pub pct: Option<Decimal>,
@@ -14411,12 +14491,13 @@ fn position_node(
 /// fills and the venue's `outside` ones alike. `unpriced` counts today's
 /// executions that closed a lot whose basis the fold cannot state
 /// (`fold_unpriced`; nothing into `realized`) or closed a held lot with no
-/// prior close (nothing into `closed`), and each row held into the day with no
-/// prior close (nothing into `unrealized`); `prior` is each symbol's prior
-/// close.
+/// prior close (nothing into `closed`), and each open row with no mark or held
+/// into the day with no prior close (nothing into `unrealized`); `prior` is
+/// each symbol's prior close.
 ///
 /// `null` rather than a confident zero wherever there is nothing to state — no
-/// fill of either set, fee or marked row today is no P&L, a venue that states
+/// fill of either set, fee or marked row today is no P&L, nor is a day whose
+/// open row has no mark, a venue that states
 /// no fees has `fees` `null`, and a venue that has not answered its equity
 /// gives no percentage.
 #[allow(clippy::too_many_arguments)]
@@ -14464,15 +14545,17 @@ fn day_node(
         )
         .map(|instrument| (instrument.id(), since(instrument)))
         .collect();
-    let (mut closed, mut open, mut held_unpriced) = (Decimal::ZERO, Vec::new(), 0);
+    let (mut closed, mut open) = (Decimal::ZERO, Vec::new());
+    let (mut held_unpriced, mut unmarked) = (0, 0);
     for (symbol, start) in &symbols {
         let walk = DayWalk::of(symbol, steps, *start, prior.get(symbol).copied());
         closed += walk.closed;
         unpriced.extend(walk.unpriced.iter().copied());
         if let Some(row) = book.iter().find(|row| row.symbol() == *symbol) {
             let (made, held) = day_unrealized(row, &walk, prior.get(symbol).copied());
-            open.extend(made);
             held_unpriced += usize::from(held);
+            unmarked += usize::from(made.is_none() && !held && !row.net.is_zero());
+            open.extend(made);
         }
     }
     let unrealized = (!open.is_empty()).then(|| open.iter().sum::<Decimal>());
@@ -14489,10 +14572,11 @@ fn day_node(
     let fee_total = fee_rows
         .as_ref()
         .map(|rows| rows.iter().map(|f| f.amount).sum::<Decimal>());
-    let pnl = (!today.is_empty()
-        || !today_outside.is_empty()
-        || unrealized.is_some()
-        || fee_rows.as_ref().is_some_and(|r| !r.is_empty()))
+    let pnl = (unmarked == 0
+        && (!today.is_empty()
+            || !today_outside.is_empty()
+            || unrealized.is_some()
+            || fee_rows.as_ref().is_some_and(|r| !r.is_empty())))
     .then(|| closed + unrealized.unwrap_or_default() + fee_total.unwrap_or_default());
     let pct = pnl.and_then(|pnl| {
         // The equity the day STARTED on: what the venue holds now less what
@@ -14504,7 +14588,7 @@ fn day_node(
         since_utc,
         fills: today.len() + today_outside.len(),
         venue_fills: today_outside.len(),
-        unpriced: unpriced.len() + held_unpriced,
+        unpriced: unpriced.len() + held_unpriced + unmarked,
         realized: realized.normalize(),
         closed: closed.normalize(),
         unrealized,
@@ -14670,8 +14754,8 @@ fn nothing_to_cancel(id: Uuid, state: TerminalState) -> String {
     )
 }
 
-/// `symbol`'s seat in `State::closing` for one `close_position`, released,
-/// and the levels the close parked unparked, on every exit, a panic included.
+/// `symbol`'s seat in `State::closing` for one `close_position`, released
+/// with what it was withdrawing, and the levels the close parked unparked, on every exit, a panic included.
 struct ClosingLatch {
     model: TradingModel,
     symbol: String,
@@ -14689,11 +14773,28 @@ impl ClosingLatch {
             symbol: symbol.to_string(),
         })
     }
+
+    /// The close is about to cancel `id`.
+    fn withdraws(&self, id: Uuid) {
+        let mut state = self.model.write();
+        (state.withdrawing.entry(self.symbol.clone()).or_default()).insert(id);
+    }
+
+    /// The venue did not confirm `id` cancelled: its end is the venue's to say.
+    fn unconfirmed(&self, id: Uuid) {
+        if let Some(orders) = self.model.write().withdrawing.get_mut(&self.symbol) {
+            orders.remove(&id);
+        }
+    }
 }
 
 impl Drop for ClosingLatch {
     fn drop(&mut self) {
-        self.model.write().closing.remove(&self.symbol);
+        {
+            let mut state = self.model.write();
+            state.closing.remove(&self.symbol);
+            state.withdrawing.remove(&self.symbol);
+        }
         (self.model.root.exits()).unpark(&self.model.account, &self.symbol);
     }
 }
@@ -19296,6 +19397,66 @@ mod tests {
         assert!(row.as_of.is_some(), "the tick's instant");
     }
 
+    /// On the simulator a held row is marked at the newer of its last minute bar
+    /// and its stream's last print; a print that sets no last sale marks nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_sim_position_is_marked_at_the_newer_of_its_bar_and_its_print() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model(dir.path()).await;
+        let plane = Arc::new(OptionTicks(std::sync::Mutex::default()));
+        model.quotes = plane.clone();
+        model
+            .place_at_market(&item("equity:AMD"), Side::Buy, d(3, 0), false)
+            .await
+            .expect("the sim fills at market");
+        model.settle().await;
+        model.marks().sync();
+        tokio::spawn(model.clone().run(model.root.subscribe()));
+        until_async("the held symbol's quote stream opened", || {
+            !plane.0.lock().unwrap().is_empty()
+        })
+        .await;
+        let print = |at: i64, cents: i64, eligible: bool| {
+            let tick = taji_brokerage::TradeTick {
+                symbol: "AMD".into(),
+                class: InstrumentClass::Equity,
+                provider: taji_alpaca::provider(),
+                price: d(cents, 2),
+                size: None,
+                exchange: None,
+                conditions: vec![],
+                ts_event: Some(at * 1_000_000_000),
+                ts_init: 0,
+                delayed: Some(false),
+                last_eligible: Some(eligible),
+                aggressor: None,
+                off_exchange: None,
+                bid: None,
+                ask: None,
+                side: None,
+            };
+            for tx in plane.0.lock().unwrap().iter() {
+                let _ = tx.send(crate::hub::TickEvent::Trade(tick.clone()));
+            }
+        };
+        let marked = || {
+            let row = model.book().remove(0);
+            (row.mark, row.as_of)
+        };
+        let bar = 1_790_000_000;
+        model.marks().set("AMD", d(9_277, 2), bar, true);
+        assert_eq!(marked(), (Some(d(9_277, 2)), Some(bar)));
+
+        print(bar + 60, 9_100, false);
+        print(bar + 30, 9_389, true);
+        until_async("the newer print marked the row", || {
+            marked() == (Some(d(9_389, 2)), Some(bar + 30))
+        })
+        .await;
+        model.marks().tick("AMD", d(9_400, 2), bar + 60);
+        assert_eq!(marked(), (Some(d(9_400, 2)), Some(bar + 60)));
+    }
+
     /// A crossed tick moves nothing; a one-sided tick marks at its side.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_crossed_option_tick_moves_nothing_and_a_one_sided_marks_its_side() {
@@ -19404,12 +19565,12 @@ mod tests {
     /// A stream that delivers nothing backs off to the cap; a tick resets it.
     #[test]
     fn a_silent_option_stream_backs_off_to_the_cap() {
-        let mut wait = OPTION_REOPEN;
+        let mut wait = STREAM_REOPEN;
         for _ in 0..12 {
-            wait = option_reopen(wait, false);
+            wait = stream_reopen(wait, false);
         }
-        assert_eq!(wait, OPTION_REOPEN_MAX);
-        assert_eq!(option_reopen(wait, true), OPTION_REOPEN);
+        assert_eq!(wait, STREAM_REOPEN_MAX);
+        assert_eq!(stream_reopen(wait, true), STREAM_REOPEN);
     }
 
     /// The money the book computes answers on the nodes: the stream's mark,
@@ -19625,7 +19786,8 @@ mod tests {
     /// fill of an order no journal of ours names lists, marked `Venue` with no
     /// intent; the venue's report of our own fill does not list twice. The
     /// outside close books against the average it met and the day counts it;
-    /// a sell of a lot held before the window books nothing and counts unpriced.
+    /// a sell of a lot held before the window books nothing and counts unpriced,
+    /// as does our open row, which nothing marks.
     #[tokio::test]
     async fn a_venue_fill_of_an_order_not_ours_lists_marked_venue() {
         let dir = tempfile::tempdir().unwrap();
@@ -19722,7 +19884,7 @@ mod tests {
                 &day["unpriced"],
                 &day["realized"]
             ),
-            (&json!(3), &json!(2), &json!(1), &json!("100")),
+            (&json!(3), &json!(2), &json!(2), &json!("100")),
             "{day}"
         );
     }
@@ -20178,6 +20340,47 @@ mod tests {
             (&day["unrealized"], &day["pnl"], &day["unpriced"]),
             (&Value::Null, &Value::Null, &json!(1)),
             "{day}"
+        );
+    }
+
+    /// A held row nothing marks leaves the day unstated and is counted, whatever
+    /// today booked beside it; a flat one is no part of it.
+    #[test]
+    fn a_held_row_with_no_mark_leaves_the_day_unstated() {
+        let now = today().as_second();
+        let bought = [aapl_fill(Side::Buy, 3, 94, None)];
+        let row = |net: i64| BookRow {
+            mark: None,
+            ..aapl_held(net, 9_400)
+        };
+        let day = day_of(
+            &bought,
+            &row(3),
+            &[aapl_step(now, 0, 3, 94)],
+            Some(95),
+            Some(10_000),
+        );
+        assert_eq!(
+            (
+                &day["unrealized"],
+                &day["pnl"],
+                &day["pct"],
+                &day["unpriced"]
+            ),
+            (&Value::Null, &Value::Null, &Value::Null, &json!(1)),
+            "{day}"
+        );
+        let flat = day_of(
+            &[bought[0].clone(), aapl_fill(Side::Sell, 3, 96, Some(6))],
+            &row(0),
+            &[aapl_step(now, 0, 3, 94), aapl_step(now, 3, -3, 96)],
+            Some(95),
+            None,
+        );
+        assert_eq!(
+            (&flat["pnl"], &flat["unpriced"]),
+            (&json!("6"), &json!(0)),
+            "{flat}"
         );
     }
 
@@ -22318,6 +22521,78 @@ mod tests {
             said,
             [
                 "the venue no longer holds TP1's pair; 1 AMD shares are unprotected — draw a new stop or take to cover them again, or disarm the plan to release the rest"
+            ]
+        );
+    }
+
+    /// Each failure `heard` said of exits or a pair the venue stopped holding.
+    fn no_longer_held(heard: &mut broadcast::Receiver<ModelEvent>) -> Vec<String> {
+        std::iter::from_fn(|| heard.try_recv().ok())
+            .filter_map(|event| match event {
+                ModelEvent::Failed { err, .. } if err.contains("no longer holds") => Some(err),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The pair a close or a reverse withdraws went on Taji's ask: nothing says
+    /// the venue dropped it, nor a filled bracket's exits.
+    #[tokio::test(start_paused = true)]
+    async fn a_close_or_reverse_never_says_the_venue_dropped_what_it_withdrew() {
+        for reverse in [false, true] {
+            for planned in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let model = if planned {
+                    let model = model(dir.path()).await;
+                    held_plan(&model).await;
+                    (model.arm_plan("AMD", false, false).await).expect("the plan arms");
+                    model
+                } else {
+                    bracketed(dir.path(), true).await.0
+                };
+                let held = model.held("AMD");
+                let mut heard = model.subscribe();
+                let id = taji_types::ids::mint("intent");
+                if reverse {
+                    (model
+                        .reverse_position("AMD", false, &Actor::Human, id)
+                        .await)
+                        .expect("it reverses");
+                } else {
+                    (model.close_position("AMD", false, &Actor::Human, id).await)
+                        .expect("it closes");
+                }
+                model.settle().await;
+                let left = if reverse { -held } else { Decimal::ZERO };
+                assert_eq!(model.held("AMD"), left);
+                let said = no_longer_held(&mut heard);
+                assert_eq!(said, [""; 0], "reverse {reverse}, planned {planned}");
+            }
+        }
+    }
+
+    /// The venue dropping an armed plan's pair on its own is said.
+    #[tokio::test]
+    async fn a_pair_the_venue_drops_on_its_own_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
+        let model = launch(dir.path(), &ops).await;
+        held_plan(&model).await;
+        (model.arm_plan("AMD", false, false).await).expect("the plan arms");
+        let (seat, _) = live_ocos(&model)[0];
+        let order = (model.order_view(seat))
+            .and_then(|view| view.lifecycle.order_id().map(str::to_string))
+            .expect("the venue's order");
+        let mut heard = model.subscribe();
+        ops.cancel_order("taji", &order)
+            .await
+            .expect("the venue ends it");
+        model.pass().await;
+        model.settle().await;
+        assert_eq!(
+            no_longer_held(&mut heard),
+            [
+                "the venue no longer holds TP1's pair; 100 AMD shares are unprotected — draw a new stop or take to cover them again, or disarm the plan to release the rest"
             ]
         );
     }
@@ -30913,6 +31188,45 @@ mod tests {
         unpriced(again.ref_price("ESZ26").await);
     }
 
+    /// A close nothing prices now goes out on a venue at its newest fill's price
+    /// and instant, however old; the simulator would fill at that price, so it
+    /// refuses.
+    #[tokio::test]
+    async fn a_close_nothing_prices_goes_out_on_a_venue_and_is_refused_on_the_sim() {
+        let paper = Arm::Venue {
+            venue: taji_alpaca::venue(),
+            env: crate::config::Env::Paper,
+        };
+        for arm in [Arm::Sim, paper] {
+            let dir = tempfile::tempdir().unwrap();
+            let clock = crate::hub::tests::open_clock();
+            let mut model = model_at(dir.path(), Clock::Virtual(clock.clone())).await;
+            model.arm = arm;
+            model
+                .place_at_market(&item("equity:AMD"), Side::Buy, d(10, 0), false)
+                .await
+                .expect("the sim fills at market");
+            model.settle().await;
+            let fill = (model.root.read_model().fills(ACCOUNT).pop()).expect("a fill");
+            clock.advance(3600);
+            model.write().spots.clear();
+            model.quotes = Quoting::nothing();
+
+            let id = taji_types::ids::mint("intent");
+            let closed = model.close_position("AMD", false, &Actor::Human, id).await;
+            if arm == Arm::Sim {
+                let refused = closed.expect_err("nothing prices it").to_string();
+                assert!(refused.contains("no price for AMD"), "{refused}");
+                assert_eq!(model.held("AMD"), d(10, 0));
+            } else {
+                closed.expect("the close goes out");
+                let sent = model.order_view(id).expect("sent").intent;
+                let at = jiff::Timestamp::from_second(fill.at).unwrap();
+                assert_eq!((sent.ref_price, sent.ref_price_asof), (fill.price, at));
+            }
+        }
+    }
+
     /// A pane mark rounds by class: a coin and a forex pair keep their digits,
     /// a share is cut to cents.
     #[tokio::test]
@@ -34573,6 +34887,30 @@ mod tests {
                 "{refused}"
             );
         }
+    }
+
+    /// A future option no book quotes is priced off its newest fill on a venue,
+    /// in dollars per contract; the simulator refuses it.
+    #[tokio::test]
+    async fn an_unquoted_future_option_is_priced_off_its_fill_on_a_venue() {
+        const CONTRACT: &str = "NQZ26 C30750";
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let mut model = model(dir.path()).await;
+        model.quotes = Arc::new(Fop(None, Some(json!({"multiplier": 20.0}))));
+        let id = taji_types::ids::mint("intent");
+        (model.seed_fill(id, CONTRACT, d(1, 0), d(120, 0), "x-open")).await;
+        model.settle().await;
+        let fill = (model.root.read_model().fills(ACCOUNT).pop()).expect("a fill");
+        let refused = model.future_option_price(CONTRACT).await;
+        assert!(refused.is_err(), "the sim: {refused:?}");
+        model.arm = Arm::Venue {
+            venue: taji_ibkr::venue(),
+            env: crate::config::Env::Paper,
+        };
+        assert_eq!(
+            model.future_option_price(CONTRACT).await.expect("priced"),
+            (d(2_400, 0), jiff::Timestamp::from_second(fill.at).unwrap())
+        );
     }
 
     /// A close places the class's own market kind: a future option's

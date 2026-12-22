@@ -1,6 +1,6 @@
 # Coinbase: how it works
 
-Coinbase Advanced Trade publishes market data on a public WebSocket, and Coinbase Exchange the same prints on a public REST endpoint. Taji takes two socket channels for crypto pairs: `level2`, folded into the whole book and served as the hub product `depth`, and `market_trades`, served as live `trades`; and the REST prints, served as `trades` history. The plugin is one crate, `plugins/coinbase` (`taji-coinbase`), with one keyless data source and no venue or link form.
+Coinbase Advanced Trade publishes market data on a public WebSocket, and Coinbase Exchange the same prints on a public REST endpoint. Taji takes two socket channels for crypto pairs: `level2`, folded into the whole book, whose best 1,000 levels a side are served as the hub product `depth`, and `market_trades`, served as live `trades`; and the REST prints, served as `trades` history. The plugin is one crate, `plugins/coinbase` (`taji-coinbase`), with one keyless data source and no venue or link form.
 
 ## The vendor
 
@@ -54,7 +54,7 @@ What Taji reads, down to each field it fills, is [`docs/reference/coverage/coinb
 |---|---|---|
 | `reads` | `(Crypto, Depth, Live)`, `(Crypto, Trades, Live)`, `(Crypto, Trades, History)` | routes those asks here |
 | `fills` | depth `side`, `price`, `size`; trades `size`, `delayed`, `aggressor` | held by `feed.rs`'s decode tests through `assert_fills` |
-| `book` | crypto, `levels: None`, `venues: None` | the whole book; Coinbase has no ISO 10383 MIC in the docs read |
+| `book` | crypto, `levels: 1000`, `venues: None` | `LEVELS`, as deep as Kraken's book; Coinbase has no ISO 10383 MIC in the docs read |
 | `bars_cap` | `CAP`, no classes | no bars: the walk never asks it |
 | `offer` | `OFFER` | `data/coverage` |
 
@@ -65,11 +65,12 @@ What Taji reads, down to each field it fills, is [`docs/reference/coverage/coinb
 | `get/trades` of `crypto:BTC/USD` over a span | `GET /products/BTC-USD/trades?limit=1000&after=<id>`, each page of the span | `source.rs`, `rest.rs` |
 | any other class or product | none: `NoSource` | `source.rs` |
 
-**One message's path.** A `depth` stream of `crypto:BTC/USD`: the hub calls `open_ticks`, which builds a `Feed` on `level2` and spawns `run`. `session` dials the host, subscribes `level2` of `BTC-USD` and `heartbeats`, and reads. Each text frame goes to `Feed::take`: an `l2_data` snapshot clears and fills the `PriceBook` (`taji_plugin::vendor::book`), each update sets a level, a zero removes one. Every 100 ms `Feed::flush` sends the whole book as one `TickEvent::Batch` of `depth` rows, best level first, stamped with the last message's `timestamp`, if it changed since the last flush.
+**One message's path.** A `depth` stream of `crypto:BTC/USD`: the hub calls `open_ticks`, which builds a `Feed` on `level2` and spawns `run`. `session` dials the host, subscribes `level2` of `BTC-USD` and `heartbeats`, and reads. Each text frame goes to `Feed::take`: an `l2_data` snapshot clears and fills the `PriceBook` (`taji_plugin::vendor::book`), each update sets a level, a zero removes one. Every 100 ms `Feed::flush` sends the best 1,000 levels of each side as one `TickEvent::Batch` of `depth` rows, best level first, stamped with the last message's `timestamp`, if it changed since the last flush.
 
 ## Why it is built this way
 
-- **A frame per 100 ms, not per message.** A whole-book frame per `level2` message at Coinbase's message rate is too many rows to build; BTC-USD's book held 38,830 levels (README § Socket). A changed book is sent whole at most every 100 ms, an unchanged one not at all.
+- **A frame per 100 ms, not per message.** A frame per `level2` message at Coinbase's message rate is too many rows to build. A changed book is sent at most every 100 ms, an unchanged one not at all.
+- **The best 1,000 levels a side, not the whole book.** BTC-USD's book held 38,830 levels (README § Socket), too many rows to send ten times a second. The `PriceBook` keeps them all, so the next level is there when a better one goes.
 - **A gap resubscribes the book.** A dropped `level2` message leaves the book wrong at an unknown level, so a `sequence_num` past the last + 1 clears it, sends nothing until a new snapshot, and resubscribes. A lower number is dropped, as the overview allows. A gap on `market_trades` loses its prints, which nothing re-sends; it is logged.
 - **The aggressor is the side opposite `side`.** The docs call `side` the maker's, and the probe measured it so (README § Aggressor).
 - **A snapshot's prints are not streamed.** They traded before the stream opened; `trades` live is what happens next.
@@ -101,7 +102,7 @@ coinbase side probe, 60 s of BTC-USD: BUY: 21 above mid, 0 at mid, 259 below mid
 
 ## Testing
 
-- **Offline:** `cargo test -p taji-coinbase` decodes frames shaped as the level2 and market-trades schemas, figures made up: the snapshot and updates as one whole-book frame per change, an update before a snapshot dropped, a sequence gap resubscribing, prints with their aggressor, a snapshot's and another pair's prints dropped, the fills held to `FACTS`. Against a local server paging a made-up tape: a span answered ascending and whole in six requests, the next piece back in four, a span past 10,000 rows answered `clamped`, a span ending within 6 s waiting for the cache, a 429 retried.
+- **Offline:** `cargo test -p taji-coinbase` decodes frames shaped as the level2 and market-trades schemas, figures made up: the snapshot and updates as one frame per change, a deep book cut to its best levels and refilled as one goes, an update before a snapshot dropped, a sequence gap resubscribing, prints with their aggressor, a snapshot's and another pair's prints dropped, the fills held to `FACTS`. Against a local server paging a made-up tape: a span answered ascending and whole in six requests, the next piece back in four, a span past 10,000 rows answered `clamped`, a span ending within 6 s waiting for the cache, a 429 retried.
 - **Against Coinbase, keyless:** `cargo test -p taji-coinbase --test live -- --ignored --test-threads=1` streams BTC-USD's `depth` and `trades` for 10 s each through `stream::run`, `side_probe` measures the aggressor, `trade_history_reach` how far and fast the REST prints page (README § Trade history reach; some minutes and several hundred requests), and `trade_history_read` reads a 5-minute span an hour ago through `Rest` and holds it equal to the endpoint walked page by page (`cargo test -p taji-coinbase --test live trade_history_read -- --ignored --exact`); SKIP when the host is unreachable.
 
 ## References

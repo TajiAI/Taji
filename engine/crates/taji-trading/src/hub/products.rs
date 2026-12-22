@@ -1981,10 +1981,10 @@ fn pieces(
 /// `contracts`, the stored contracts matching it, and `held`, the symbols the
 /// store charts, which its rows lead with in that order
 /// ([`super::reference`]); `held` its provider series, those of `ask.class`
-/// holding the search, case-blind, exact then prefix then the rest, up to
-/// `limit` (25). Nothing linked serving search, they are the whole answer, as
-/// listings and contracts are on any refusal; with none listed, kept or held
-/// the refusal stands.
+/// holding the search, case-blind, a pair's separator aside, exact then prefix
+/// then the rest, up to `limit` (25). Nothing linked serving search, they are
+/// the whole answer, as listings and contracts are on any refusal; with none
+/// listed, kept or held the refusal stands.
 pub(super) fn held_first(
     ask: &Unit,
     store: &Store,
@@ -1992,24 +1992,19 @@ pub(super) fn held_first(
     contracts: Vec<Value>,
     answered: Result<Value, Refused>,
 ) -> Result<Value, Refused> {
-    let bare = super::listings::bare;
+    use super::listings::{bare, closeness};
     let search = bare(ask.words.get("search").map_or("", String::as_str));
     let mut held: Vec<String> = super::store::list(&store.root)
         .into_iter()
         .filter_map(|p| p.request().cloned())
         .filter(|request| {
-            request.item.class() == Some(ask.class) && bare(&request.item.key()).contains(&search)
+            let key = request.item.key();
+            request.item.class() == Some(ask.class)
+                && (bare(&key).contains(&search) || closeness(&key, &search) < 2)
         })
         .map(|request| request.item.key())
         .collect();
-    let rank = |symbol: &str| {
-        let symbol = bare(symbol);
-        (
-            u8::from(symbol != search) + u8::from(!symbol.starts_with(&search)),
-            symbol,
-        )
-    };
-    held.sort_by_key(|symbol| rank(symbol));
+    held.sort_by_key(|symbol| (closeness(symbol, &search), bare(symbol)));
     held.dedup();
     held.truncate(ask.limit.unwrap_or(25));
     let mut body = match answered {
