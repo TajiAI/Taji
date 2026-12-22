@@ -45,3 +45,11 @@ test("wantDownload opens the export dialog on mount and clears the flag, and als
 
   await act(async () => root.unmount());
 });
+
+test("Download chart data offers ISO 8601 times first", async () => {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  wantDownload();
+  await act(async () => root.render(<TableView />));
+  expect(document.querySelector('[data-eid="table.export"]')!.textContent).toContain("ISO time");
+  await act(async () => root.unmount());
+});

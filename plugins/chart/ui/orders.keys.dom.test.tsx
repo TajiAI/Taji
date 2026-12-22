@@ -31,15 +31,15 @@ const y = Object.assign((price: number) => 400 - price, { invert: (px: number) =
 const key = (el: HTMLElement, name: string, shiftKey = false) => act(async () => void el.dispatchEvent(new KeyboardEvent("keydown", { key: name, shiftKey, bubbles: true, cancelable: true })));
 const ghost = (cls: string) => document.querySelector(`[data-ghost="${cls}"]`)?.textContent;
 
-/** AAPL long 100 at 182.10 on the chart, One-click trading off, `draft` and `ticket` staged. */
-async function charted(draft: unknown = null, ticket?: unknown) {
+/** AAPL long 100 at 182.10 on the chart, One-click trading off, `draft` and `ticket` staged, `orders` working and `legs` the plan's. */
+async function charted(draft: unknown = null, ticket?: unknown, orders: object[] = [], legs: object[] = []) {
   const client = new QueryClient();
   const reads = {
     ui: { stage: "paper" },
     link: { accounts: [{ id: ACCOUNT, brokerage: "alpaca", live: false, bound: true, classes: ["equity"] }] },
-    [`trading/${ACCOUNT}/orders?working=1`]: { rows: [] },
+    [`trading/${ACCOUNT}/orders?working=1`]: { rows: orders },
     [`trading/${ACCOUNT}/draft`]: draft,
-    [`trading/${ACCOUNT}/plans`]: [],
+    [`trading/${ACCOUNT}/plans`]: legs.length ? [{ symbol: "equity:AAPL", side: "Buy", basis: "182.10", held: false, legs }] : [],
     ...(ticket ? { [`trading/${ACCOUNT}/ticket`]: ticket } : {}),
   };
   for (const [path, answer] of Object.entries(reads)) client.setQueryData(["read", path], answer);
@@ -172,5 +172,25 @@ test("a staged bracket the kernel would hold the pair of asks again with its rea
     [rev, true],
   ]);
   expect(at("ch.confirm.held")).toBeNull();
+  await done();
+});
+
+test("Reverse and Close say which working orders they cancel: the account's own on the symbol and its plan's at the venue", async () => {
+  const own = (intent_id: string, symbol: string, side: string, entry: object, price_now: string | null) => ({ intent_id, line_state: "WORKING", filled_qty: "0", resting_qty: "10", price_now, intent: { kind: { Order: { instrument: { Equity: { symbol } }, side, qty: "10", entry, tif: "Day" } } } });
+  const theirs = { venue_held: true, order_id: "v1", symbol: "AAPL", side: "BUY", exec: "LMT", price: "150", limit: "150", stop: null, qty: "7", state: "accepted", cancelable: true };
+  const leg = (label: string, kind: string, price: string, state: string) => ({ id: `AAPL:tp1:${kind}`, symbol: "AAPL", label, leg: kind, price, qty: "100", state, seat: null });
+  const orders = [own("o1", "AAPL", "Buy", { Limit: "170" }, "170"), own("o2", "AAPL", "Sell", { TrailingStop: { Percent: "2" } }, null), own("o3", "MSFT", "Buy", { Limit: "300" }, "300"), theirs];
+  const done = await charted(null, undefined, orders, [leg("TP1", "Take", "190", "WORKING"), leg("SL1", "Stop", "175", "SUPERVISED")]);
+  for (const open of ["ch.rev", "ch.pill.pos.x"]) {
+    await act(async () => at(open)!.click());
+    expect([...at("ch.confirm.pos")!.querySelectorAll(".cf-lines > *")].map((one) => one.textContent)).toEqual([
+      "AAPL · Long 100 @ 182.10",
+      "Cancels 3 working orders:",
+      "Buy Limit 10 @ 170.00",
+      "Sell Trailing stop (2%) 10",
+      "Sell Limit 100 @ 190.00",
+    ]);
+    await act(async () => at("ch.confirm.pos.keep")!.click());
+  }
   await done();
 });

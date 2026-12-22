@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { avgPrice, cents, etClock, hue, etDay, etTime, fixed, money, percent, orderRow, positionName, price, qty, signed, signedMoney, size, sum, dollars } from "./rows";
+import { avgPrice, cancelsLines, cents, etClock, hue, etDay, etTime, fixed, money, percent, orderRow, positionName, price, qty, signed, signedMoney, size, sum, dollars } from "./rows";
 
 test("money is the venue's decimal, or a dash", () => {
   expect(money("100000.35")).toBe("$100,000.35");
@@ -86,6 +86,7 @@ test("an equity limit of ours", () => {
     side: "SELL",
     qty: "500",
     type: "LIMIT",
+    trail: null,
     price: "214.20",
     tif: "DAY",
     state: "working",
@@ -250,4 +251,13 @@ test("size: short sizes", () => {
 
 test("size: a size rounding to a thousand thousands rolls to 1M", () => {
   expect([size(999_499), size(999_500), size(999_999), size(999.5)]).toEqual(["999K", "1M", "1M", "999.5"]);
+});
+
+test("a close or a reverse names every order it cancels, none said with none", () => {
+  const limit = { side: "Buy", type: "Limit", qty: "100", limit: "180", stop: null } as const;
+  const stop = { side: "Sell", type: "Stop limit", qty: "5", limit: "174", stop: "175" } as const;
+  expect(cancelsLines([])).toEqual([]);
+  expect(cancelsLines([limit])).toEqual(["Cancels 1 working order:", "Buy Limit 100 @ 180.00"]);
+  expect(cancelsLines([limit, stop])).toEqual(["Cancels 2 working orders:", "Buy Limit 100 @ 180.00", "Sell Stop limit 5 @ 174.00 (stop 175.00)"]);
+  expect(cancelsLines([{ side: "Sell", type: "Trailing stop (2%)", qty: "3", limit: null, stop: null }])[1]).toBe("Sell Trailing stop (2%) 3");
 });

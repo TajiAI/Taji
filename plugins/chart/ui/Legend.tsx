@@ -13,7 +13,7 @@ import { lagWords } from "@taji/kit/connections/fresh";
 import type { Delay } from "@taji/kit/state/quote";
 import type { FreshRow } from "@taji/kit/connections/fresh";
 import { named as providerName } from "@taji/kit/link/forms";
-import { asOfIn, clockIn } from "@taji/kit/state/time";
+import { asOfIn } from "@taji/kit/state/time";
 import { textOf } from "@taji/kit/state/item";
 import { mention, runsBefore, say, seatSaid, useDisplayTz, useNode, verb, Versions, type Candidate, type DayQuote, type DownProvider, type Draw, type Segment, type Row, setView } from "@taji/plugin";
 import { openView, sayLine, send } from "@taji/plugin/window";
@@ -27,6 +27,7 @@ import Said, { useSaid } from "@taji/kit/ui/Said";
 import { FlagTab, type Flag } from "@taji/kit/desk/flags";
 import { removeIndicator } from "./acts";
 import { changeAt } from "./compare";
+import { coveredTo } from "./countdown";
 import type { Signal } from "./frames";
 import IndicatorSettings, { editIndicator } from "./IndicatorSettings";
 import { wordsOf } from "./InputRows";
@@ -35,6 +36,7 @@ import { refusalLine } from "@taji/kit/trade/refusal";
 import { contractHead, fmtPrice, named, spreadOf, type Spec } from "@taji/kit/chart/instrument";
 import type { Style } from "@taji/kit/shell/tbglyphs";
 import { bandIds, brickTitle, byBinding, cssOf, ohlcOf, unitFormat, valueColour, volume, type Fault, type Indicator } from "./marks";
+import { intradaySeconds } from "./sync";
 import { cellText } from "@taji/plugin/layer";
 import { spanText, staleAfter } from "./layers";
 import type { Drawn } from "./PluginLayers";
@@ -227,9 +229,16 @@ export default function Legend({
   const day = market && calendar ? dayLine(now, spec.class, calendar, listing.exchange) : null;
   // When the pane last was live: its last tick, else its last bar.
   const ticked = lastTick ?? rows.at(-1)?.t ?? null;
+  /** `covered` by the clock, its day before it on another than today's; a day bar's or longer, over, by its day alone. */
+  const coveredWords = (t: number) => {
+    const over = intradaySeconds(timeframe ?? "") === null && t !== lastTick;
+    const [day, clock] = asOf(over ? t - 43_200 : t).split(" · ");
+    return over ? day : asOf(now).startsWith(day!) ? clock : `${day} · ${clock}`;
+  };
   // In session a feed that streams nothing is said in words, not left to the card; so is a delayed feed, at any hour.
-  const notLive = !simulated && liveness === "historical" && market?.market === "open" && ticked !== null;
-  const words = simulated ? "Simulated" : notLive ? `Not live · as of ${clockIn(zone)(ticked * 1000)}` : late ? `Delayed ${late.replace(/ min delayed$/, "m").replace(/ delayed$/, "")}` : liveness ? sentence(liveness) : "";
+  const covered = coveredTo(rows, timeframe, lastTick);
+  const notLive = !simulated && liveness === "historical" && market?.market === "open" && covered !== null;
+  const words = simulated ? "Simulated" : notLive ? `Not live · as of ${coveredWords(covered)}` : late ? `Delayed ${late.replace(/ min delayed$/, "m").replace(/ delayed$/, "")}` : liveness ? sentence(liveness) : "";
   // No quotes row names its overnight venue (Alpaca's quotes are SIP's; BOATS feeds only its overnight bars): claim none.
   // The rate-limit card shows who served the bars whenever there is a source; the status card says it only without one.
   const carded = source !== null;
@@ -626,8 +635,9 @@ export default function Legend({
           {compares.map(({ item, symbol, color, refused, closes }) => {
             const id = compareKey(item);
             const off = hidden.has(id);
-            const reads = (at: number) => {
-              const change = closes ? changeAt(closes, zeroAt, at) : null;
+            // At rest, its newest close: the chart's forming bar has none of it yet.
+            const reads = (at: number, rest: boolean) => {
+              const change = closes ? changeAt(closes, zeroAt, rest ? closes.findLastIndex((close) => close !== null) : at) : null;
               return change === null ? "—" : `${change < 0 ? MINUS : "+"}${Math.abs(change).toFixed(2)}%`;
             };
             return (
@@ -637,14 +647,14 @@ export default function Legend({
                 data-eid="pane.compare.row"
                 data-symbol={item}
                 data-tip={refused ?? undefined} data-tip-side="bottom"
-                ref={paints((el, at) => !refused && (el.dataset.tip = `${symbol} ${reads(at)}`))}
+                ref={paints((el, at, rest) => !refused && (el.dataset.tip = `${symbol} ${reads(at, rest)}`))}
               >
                 <span className="lg-t">
                   <Logo symbol={symbol} cls={spec.class} size={18} />
                   <span className="nm">{symbol}</span>
                 </span>
                 <span className="lg-v">
-                  {!refused && <span className="iv" style={{ color }} ref={paints((el, at) => (el.textContent = reads(at)))} />}
+                  {!refused && <span className="iv" style={{ color }} ref={paints((el, at, rest) => (el.textContent = reads(at, rest)))} />}
                   <span className="lg-acts">
                     <button type="button" className="lg-act" data-eid="pane.compare.eye" aria-label={`${off ? "Show" : "Hide"} ${symbol}`} data-tip={off ? "Show" : "Hide"} data-tip-side="top" aria-pressed={off} onClick={() => onHide(id)}>
                       {off ? <G.EyeOff size={18} strokeWidth={1.5} /> : <G.Eye size={18} strokeWidth={1.5} />}

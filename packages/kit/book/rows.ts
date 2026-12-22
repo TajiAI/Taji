@@ -192,6 +192,8 @@ export type OrderRow = {
   side: string;
   qty: string;
   type: string;
+  /** `trailOf` its exec; a venue's order states none. */
+  trail: string | null;
   price: string;
   tif: string;
   state: string;
@@ -207,6 +209,16 @@ const word = (value: unknown): string => (typeof value === "string" ? value.toUp
 
 /** The kernel's glyphs for a venue-held order's execution. */
 export const GLYPHS: Record<string, string> = { LMT: "Limit", STP: "Stop", "STP LMT": "Stop limit", MKT: "Market" };
+
+type Trail = { Amount?: string; Percent?: string; Ticks?: string };
+
+/** What a trailing exec trails by: `1.50`, `2%`, `8 ticks`; null on any other exec. */
+export function trailOf(exec: unknown): string | null {
+  const one = exec as { TrailingStop?: Trail; TrailingStopLimit?: { trail: Trail } } | null;
+  const trail = one?.TrailingStop ?? one?.TrailingStopLimit?.trail;
+  if (!trail) return null;
+  return trail.Percent ? `${qty(trail.Percent)}%` : trail.Ticks ? `${qty(trail.Ticks)} ticks` : price(trail.Amount);
+}
 
 /** `Market` is a unit variant (a bare string); `Limit`/`Stop` carry a price. */
 function execWord(exec: unknown): string {
@@ -236,13 +248,23 @@ export function exitConfirm(which: "close" | "reverse", symbol: string, net: str
   return { title: word, keep: "Cancel", act: word, tone: "danger", lines: [`${positionName(symbol)} · ${side} ${qty(net.replace(/^-/, ""))} @ ${price(basis)}`] };
 }
 
+type Said = Pick<Order, "side" | "type" | "qty" | "limit" | "stop">;
+const orderLine = (o: Said) => {
+  const at = orderAt(o);
+  return `${o.side} ${o.type} ${qty(o.qty)}${at === DASH ? "" : ` @ ${at}`}`;
+};
+
+/** What a Close or Reverse position dialog adds: every order the kernel withdraws with the position (`close_position`). */
+export const cancelsLines = (orders: Said[]): string[] =>
+  orders.length === 0 ? [] : [`Cancels ${orders.length} working order${orders.length === 1 ? "" : "s"}:`, ...orders.map(orderLine)];
+
 /** The Cancel order dialog: the order's one line. */
-export const cancelConfirm = (o: Pick<Order, "symbol" | "side" | "type" | "qty" | "limit" | "stop">): Asking => ({
+export const cancelConfirm = (o: Said & Pick<Order, "symbol">): Asking => ({
   title: "Cancel order",
   keep: "Keep order",
   act: "Cancel order",
   tone: "danger",
-  lines: [`${o.symbol} / ${o.side} ${o.type} ${qty(o.qty)} @ ${orderAt(o)}`],
+  lines: [`${o.symbol} / ${orderLine(o)}`],
 });
 
 /** The symbol an `Instrument`'s JSON names, `Instrument::id`'s spelling. */
@@ -267,6 +289,7 @@ export function orderRow(row: Record<string, unknown>): OrderRow {
       side: word(row.side),
       qty: qty(text(row.qty)),
       type: word(GLYPHS[text(row.exec) ?? ""] ?? row.exec),
+      trail: null,
       price: text(row.limit) === null && text(row.stop) === null ? price(text(row.price)) : orderAt({ limit: text(row.limit), stop: text(row.stop) }),
       tif: word(row.tif),
       state: text(row.state) ?? DASH,
@@ -286,7 +309,7 @@ export function orderRow(row: Record<string, unknown>): OrderRow {
   const exec = body?.entry;
 
   if (!body || exec === undefined) {
-    return { key, symbol: "?", label: "?", side: DASH, qty: DASH, type: name, price: DASH, tif: DASH, state, oco: false, venueHeld: false, adopted: false, cancelable };
+    return { key, symbol: "?", label: "?", side: DASH, qty: DASH, type: name, trail: null, price: DASH, tif: DASH, state, oco: false, venueHeld: false, adopted: false, cancelable };
   }
   const named = body.instrument as KernelInstrument | undefined;
   const symbol = symbolOf(named);
@@ -298,6 +321,7 @@ export function orderRow(row: Record<string, unknown>): OrderRow {
     side: word(body.side),
     qty: pairQty(named !== undefined && "Crypto" in named, text(row.resting_qty) ?? text(row.filled_qty)),
     type: execWord(exec),
+    trail: trailOf(exec),
     price: text(row.limit_now) !== null && text(row.stop_now) !== null ? orderAt({ limit: text(row.limit_now), stop: text(row.stop_now) }) : price(text(row.price_now) ?? text(row.limit_now) ?? text(row.stop_now)),
     tif: word(body.tif),
     state,

@@ -127,9 +127,18 @@ test("a position's P&L in each Trading settings unit is the kernel's figure as s
 test("a stop limit, a trailing stop and a venue's stop limit draw as stops, with their words", () => {
   const own = (entry: unknown) => ({ ...limit("a", "Sell", "99"), intent: { kind: { Order: { instrument: { Equity: { symbol: "AAPL" } }, side: "Sell", qty: "10", entry, tif: "Day" } as { entry: unknown } } } });
   const venue = { acct: "taji_sim", venue_held: true, order_id: "v1", symbol: "AAPL", side: "SELL", exec: "STP LMT", price: "99", limit: "98", stop: "99", qty: "10", state: "accepted", cancelable: true } as unknown as OrderWire & { acct: string };
-  const [a, b, c] = workingLines([own({ StopLimit: { stop: "99", limit: "98" } }), own({ TrailingStop: { amount: "1" } }), venue]);
+  const [a, b, c] = workingLines([own({ StopLimit: { stop: "99", limit: "98" } }), own({ TrailingStop: { Amount: "1" } }), venue]);
   expect([a!.cls, b!.cls, c!.cls]).toEqual(["sl", "sl", "sl"]);
-  expect([a!.word, b!.word, c!.word]).toEqual(["Sell stop limit", "Sell trailing stop", "Sell stop limit"]);
+  expect([a!.word, b!.word, c!.word]).toEqual(["Sell stop limit", "Sell trailing stop (1.00)", "Sell stop limit"]);
+});
+
+test("a trailing stop with no price yet has no line of its own: its pill sits at the spot as a market order's, saying its trail", () => {
+  const unpriced = (entry: unknown) => ({ ...limit("a", "Sell", "99"), price_now: null, intent: { kind: { Order: { instrument: { Equity: { symbol: "AAPL" } }, side: "Sell", qty: "10", entry, tif: "Day" } as { entry: unknown } } } });
+  const lines = workingLines([unpriced({ TrailingStop: { Percent: "2" } }), unpriced("Market")], 185);
+  expect(lines.map((line) => [line.word, line.px, line.fixed])).toEqual([
+    ["Sell trailing stop (2%)", 185, true],
+    ["Sell market", 185, true],
+  ]);
 });
 
 test("a pill group in the legend's band moves right of its keys; one under or past them stays", () => {

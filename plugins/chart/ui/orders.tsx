@@ -27,7 +27,7 @@ import { Popover } from "@base-ui/react/popover";
 import { X } from "lucide-react";
 import { AnimatePresence, motion, useIsPresent, type HTMLMotionProps } from "motion/react";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { cancelConfirm, cents, hue, orderRow, positionName, qty, signedMoney, type Asking } from "@taji/kit/book/rows";
+import { cancelConfirm, cancelsLines, cents, hue, orderRow, positionName, qty, signedMoney, type Asking } from "@taji/kit/book/rows";
 import { order as orderOf } from "@taji/kit/book/trades";
 import { textOf } from "@taji/kit/state/item";
 import { useRefused } from "@taji/kit/state/link";
@@ -60,7 +60,7 @@ export type Line = {
   qty: string;
   state: State;
   word: string;
-  /** A market entry sits at the spot with no line to drag. */
+  /** An entry at no price of its own, a market's: its pill sits at the spot with no line to drag. */
   fixed: boolean;
   /** Why a held leg is suspended, shown on hover; the line and its tag dim. */
   suspended?: string;
@@ -163,22 +163,23 @@ export function heldLegs(accounts: string[], held: ({ rows: PositionRow[] } | un
 /**
  * One line per order, `id` `entry:` and its key, `node` its order node on its own row: an intent of
  * ours, or a venue-held order by the venue's id, which its first reprice or cancel adopts. One with no
- * price of its own (a market order) sits at `spot`.
+ * price of its own (a market order, a trailing stop) sits at `spot`.
  */
 export function workingLines(mine: (OrderWire & { acct: string })[], spot = 0): (Line & { node: string })[] {
   return mine.map((one) => {
     const row = orderRow(one);
+    const own = one.price_now ?? one.price ?? null;
     const filled = Number(one.filled_qty ?? 0);
     const tranches = new Set((one.held ?? []).map((leg) => leg.tranche)).size;
     return {
       id: `entry:${row.key}`,
       node: `trading/${one.acct}/orders/${row.key}`,
       cls: STOPS.has(row.type) ? "sl" : "entry",
-      px: Number(one.price_now ?? one.price ?? spot),
+      px: Number(own ?? spot),
       qty: String(Number(one.resting_qty ?? one.qty)),
       state: one.line_state === "PENDING" ? "sending" : filled > 0 ? "partial" : "working",
-      word: `${row.side === "BUY" ? "Buy" : "Sell"} ${EXEC[row.type] ?? row.type.toLowerCase()}${tranches > 1 ? ` · ${tranches} tranches` : ""}${filled > 0 ? ` · ${filled} filled` : ""}`,
-      fixed: row.type === "MARKET",
+      word: `${row.side === "BUY" ? "Buy" : "Sell"} ${EXEC[row.type] ?? row.type.toLowerCase()}${row.trail ? ` (${row.trail})` : ""}${tranches > 1 ? ` · ${tranches} tranches` : ""}${filled > 0 ? ` · ${filled} filled` : ""}`,
+      fixed: own === null,
     };
   });
 }
@@ -866,14 +867,24 @@ export default function Orders({
     const n = Number(id.slice(2)) - 1;
     await edit(id, { pairs: pairsBody(pairs.filter((_, i) => i !== n)) });
   };
+  /** A plan leg as the exit order it is. */
+  const legOrder = (leg: Leg) => {
+    const take = leg.leg === "Take";
+    return { side: plan?.side.toLowerCase() === "buy" ? ("Sell" as const) : ("Buy" as const), type: take ? "Limit" : "Stop", qty: leg.qty, limit: take ? leg.price : null, stop: take ? null : leg.price };
+  };
   /** A sent line's cancel in Positions' words: a working order's own; a plan leg's, the exit it would be. */
   const cancelWords = (id: string): Asking | null => {
     const wire = mine.find((one) => `entry:${orderRow(one).key}` === id);
     if (wire) return cancelConfirm(orderOf(wire));
     const leg = plan?.legs.find((one) => one.label === id.toUpperCase());
     if (!plan || !leg) return null;
-    const take = leg.leg === "Take";
-    return cancelConfirm({ symbol: symbol ?? leg.symbol, side: plan.side.toLowerCase() === "buy" ? "Sell" : "Buy", type: take ? "Limit" : "Stop", qty: leg.qty, limit: take ? leg.price : null, stop: take ? null : leg.price });
+    return cancelConfirm({ symbol: symbol ?? leg.symbol, ...legOrder(leg) });
+  };
+  /** What a close or a reverse at `at` withdraws: its orders on the symbol, and at the plan's account the legs the venue works. */
+  const withdrawn = (at: string) => {
+    const planned = at === posAccount ? (plan?.legs ?? []) : [];
+    const ours = unseated(mine, planned).filter((one) => one.acct === at).map((one) => orderOf(one)).filter((one) => !one.venueHeld);
+    return cancelsLines([...ours.map((one) => ({ ...one, qty: one.resting })), ...planned.filter((leg) => leg.state !== "SUPERVISED").map(legOrder)]);
   };
   /** The bar's Cancel: a sent line's behind its confirm, the draft's line at once. */
   const askCancel = (id: string) => {
@@ -1176,10 +1187,11 @@ export default function Orders({
                 role="group"
                 tabIndex={0}
                 data-eid="ch.pill.pos"
+                data-side={Number(position.net) > 0 ? "long" : "short"}
                 aria-label={`${Number(position.net) > 0 ? "Long" : "Short"} ${Math.abs(Number(position.net))} at ${position.basis}`}
                 onClick={touch ? () => tapBar("pos") : undefined}
               >
-                <span className="q">{count(position.net.replace(/^-/, ""))}</span>
+                <span className="q">{`${Number(position.net) > 0 ? "Long" : "Short"} ${count(position.net.replace(/^-/, ""))}`}</span>
                 {posPnl && (
                   <span className={`pl${posPnl.sign > 0 ? " up" : posPnl.sign < 0 ? " dn" : ""}`} data-liveness={markNote(position)?.liveness}>
                     {posPnl.text}
@@ -1560,7 +1572,11 @@ export default function Orders({
           act={asked.how === "close" ? "Close position" : "Reverse position"}
           tone="danger"
         >
-          <div className="num">{asked.words}</div>
+          {[asked.words, ...withdrawn(asked.account)].map((line, n) => (
+            <div key={n} className="num">
+              {line}
+            </div>
+          ))}
           {tagFor(asked.account) !== null && <AccountAt row={faceOf(asked.account)} eid="ch.confirm.pos.account" />}
         </OrderConfirm>
       )}
