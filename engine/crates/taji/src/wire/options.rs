@@ -192,26 +192,9 @@ pub struct VolatilitySurface {
     pub volume: Vec<Volume>,
 }
 
-/// The routes this module answers, `None` for any other.
-#[must_use]
-pub fn intercept(request: &super::Request, hub: &dyn HistoryPlane, now: i64) -> Option<Reply> {
-    let now = jiff::Timestamp::from_second(now).unwrap_or_else(|_| taji_types::clock::now());
-    if request.method != "GET" {
-        return None;
-    }
-    let (route, query) = request
-        .path
-        .split_once('?')
-        .unwrap_or((request.path.as_str(), ""));
-    let words = Words::new(query);
-    if let Some((word, item)) =
-        (super::data::REPLACED.iter()).find(|(word, _)| words.field(word).is_some())
-    {
-        return Some(bad_ask(format!(
-            "{word} is no word: the item names it, as {item}"
-        )));
-    }
-    let takes: &[&str] = match route {
+/// The words one of this module's routes takes, `None` for any other route.
+fn takes(route: &str) -> Option<&'static [&'static str]> {
+    Some(match route {
         "/read/options/payoff" => &["symbols", "qty", "net", "what_if", "greek"],
         "/read/options/presets" => &["symbols", "expiry", "width", "provider"],
         "/read/options/finder" => &[
@@ -232,17 +215,43 @@ pub fn intercept(request: &super::Request, hub: &dyn HistoryPlane, now: i64) -> 
         ],
         "/read/options/surface" => &["symbols", "provider", "expiries", "dte_to", "strikes"],
         _ => return None,
-    };
-    if let Some((key, _)) = query
-        .split('&')
-        .filter_map(|pair| pair.split_once('='))
-        .find(|(key, _)| !takes.contains(key))
+    })
+}
+
+/// Why `route` refuses the first of `words` it does not take, `None` when it takes each.
+pub(crate) fn refused<'a>(route: &str, mut words: impl Iterator<Item = &'a str>) -> Option<String> {
+    let takes = takes(route)?;
+    let word = words.find(|word| !takes.contains(word))?;
+    Some(format!(
+        "{} takes {}; not {word}",
+        &route[1..],
+        takes.join(", ")
+    ))
+}
+
+/// The routes this module answers, `None` for any other.
+#[must_use]
+pub fn intercept(request: &super::Request, hub: &dyn HistoryPlane, now: i64) -> Option<Reply> {
+    let now = jiff::Timestamp::from_second(now).unwrap_or_else(|_| taji_types::clock::now());
+    if request.method != "GET" {
+        return None;
+    }
+    let (route, query) = request
+        .path
+        .split_once('?')
+        .unwrap_or((request.path.as_str(), ""));
+    let words = Words::new(query);
+    if let Some((word, item)) =
+        (super::data::REPLACED.iter()).find(|(word, _)| words.field(word).is_some())
     {
         return Some(bad_ask(format!(
-            "{} takes {}; not {key}",
-            &route[1..],
-            takes.join(", ")
+            "{word} is no word: the item names it, as {item}"
         )));
+    }
+    takes(route)?;
+    let asked = (query.split('&')).filter_map(|pair| Some(pair.split_once('=')?.0));
+    if let Some(why) = refused(route, asked) {
+        return Some(bad_ask(why));
     }
     Some(
         match route {

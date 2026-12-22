@@ -755,6 +755,12 @@ impl ViewProps {
                 _ => None,
             };
             admitted(read.product, drawn)?;
+            if let Some(why) = drawn.and_then(|drawn| {
+                let words = read.words.keys().map(String::as_str);
+                crate::wire::options::refused(&format!("/read/{drawn}"), words)
+            }) {
+                return Err(why);
+            }
             for (word, value) in read.words {
                 self.substituted(value)
                     .map_err(|why| format!("words.{word}: {why}"))?;
@@ -1618,9 +1624,9 @@ mod tests {
                 "{name} is not in {path}"
             );
         }
-        // A node that draws one route alone is refused any other, so the guide says which.
+        // A node that draws one route alone is refused any other, so the guide says which, and the word other reads spell `expiry`.
         for name in (named("ViewAction").into_iter())
-            .chain(["options/payoff", "options/surface"].map(str::to_owned))
+            .chain(["options/payoff", "options/surface", "`expiries`"].map(str::to_owned))
         {
             assert!(guide.contains(&name), "{name} is not in {path}");
         }
@@ -2053,6 +2059,24 @@ mod tests {
 
     fn stat(value: &Value) -> Value {
         view(json!({"type": "stat", "label": "x", "value": value}))
+    }
+
+    #[test]
+    fn an_options_part_is_refused_a_word_its_read_refuses() {
+        let source = |words: Value| json!({"product": "options/surface", "words": words});
+        let one = |words| view(json!({"type": "smile", "source": source(words)}));
+        assert_eq!(
+            bad(
+                VIEW,
+                one(json!({"symbols": "equity:SPY", "expiry": "2027-01-15"}))
+            ),
+            "root: read/options/surface takes symbols, provider, expiries, dte_to, strikes; not expiry"
+        );
+        check(
+            VIEW,
+            &one(json!({"symbols": "equity:SPY", "expiries": "2027-01-15"})),
+        )
+        .unwrap();
     }
 
     /// Every root the frame floor denies a written pane, a view is denied, in
