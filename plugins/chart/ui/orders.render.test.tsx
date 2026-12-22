@@ -86,12 +86,12 @@ test("a sent line's word is not clickable", () => {
   expect(html({ [`trading/${ACCOUNT}/ticket`]: { staged: false }, [`trading/${ACCOUNT}/draft`]: null })).not.toContain("data-flip");
 });
 
-/** AAPL long 100 at 182.10 on the account's positions stream, as the kernel frames it; the stream's stop. The ask is
+/** AAPL `net` at 182.10 on the account's positions stream, as the kernel frames it; the stream's stop. The ask is
  *  taken out of `sent`, so a test's own reads start clean. */
-async function held(): Promise<() => Promise<void>> {
+async function held(net = "100"): Promise<() => Promise<void>> {
   const stop = watchPositions(ACCOUNT);
   const ask = await positionsAsk(ACCOUNT);
-  const row = { account: ACCOUNT, symbol: "AAPL", item: "equity:AAPL", net: "100", basis: "182.10", mark: "185.22", unrealized: "312.00", day_pnl: "312.00", pct: "1.71", ticks: "312", pnl_per_point: "100", tick: "0.01", as_of: null, liveness: "live", unconfirmed: false };
+  const row = { account: ACCOUNT, symbol: "AAPL", item: "equity:AAPL", net, basis: "182.10", mark: "185.22", unrealized: "312.00", day_pnl: "312.00", pct: "1.71", ticks: "312", pnl_per_point: "100", tick: "0.01", as_of: null, liveness: "live", unconfirmed: false };
   live().frame({ type: "rows", id: ask.id, view: "positions", rows: [{ id: `${ACCOUNT}/AAPL`, body: row }] });
   sent.length = 0;
   return async () => {
@@ -119,6 +119,16 @@ test("an open position's pill carries TP and SL; one with a stop TP only; one wi
   expect(posChips(html(managed([leg("SL1", "Stop", "180.50")])))).toEqual(["tp"]);
   expect(posChips(html(managed([leg("TP1", "Take", "186.00"), leg("SL1", "Stop", "180.50")])))).toEqual([]);
   await stop();
+});
+
+test("a position's pill says its side and wears it: Short 2 is not Long 2", async () => {
+  for (const [net, side, words] of [["-2", "short", "Short 2"], ["2", "long", "Long 2"]] as const) {
+    const stop = await held(net);
+    const markup = html({ [`trading/${ACCOUNT}/ticket`]: { staged: false }, [`trading/${ACCOUNT}/draft`]: null });
+    await stop();
+    expect(markup.match(/<div[^>]*data-eid="ch\.pill\.pos"[^>]*>/)?.[0]).toContain(`data-side="${side}"`);
+    expect(markup).toContain(`<span class="q">${words}</span>`);
+  }
 });
 
 test("a TP or SL chip's name holds its word (WCAG 2.5.3): a voice user says what they see", async () => {

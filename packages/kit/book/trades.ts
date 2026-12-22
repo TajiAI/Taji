@@ -1,7 +1,7 @@
 // The trading panel's rows off the wire's orders, fills and trades: an order's
 // Order status words and prices, the kernel's own figures. Decimals stay wire text.
 import { spell, type KernelInstrument } from "../chart/instrument";
-import { GLYPHS, sentence } from "./rows";
+import { GLYPHS, sentence, trailOf } from "./rows";
 
 export type Status = "working" | "filled" | "cancelled" | "rejected" | "other";
 
@@ -77,15 +77,16 @@ function statusWord(word: string): Status {
   return "other";
 }
 
-const TYPES: Record<string, string> = { Market: "Market", Limit: "Limit", Stop: "Stop", StopLimit: "Stop limit", TrailingStop: "Trailing stop" };
+const TYPES: Record<string, string> = { Market: "Market", Limit: "Limit", Stop: "Stop", StopLimit: "Stop limit", TrailingStop: "Trailing stop", TrailingStopLimit: "Trailing stop limit" };
 
 /** `Market` is a bare word; every other exec an object of one key. */
 function execOf(exec: unknown): { type: string; limit: string | null; stop: string | null } {
   if (typeof exec === "string") return { type: TYPES[exec] ?? sentence(exec), limit: null, stop: null };
   const [name, value] = Object.entries((exec ?? {}) as Record<string, unknown>)[0] ?? ["?", null];
   const both = value as { stop?: unknown; limit?: unknown } | null;
+  const trail = trailOf(exec);
   return {
-    type: TYPES[name] ?? sentence(name),
+    type: `${TYPES[name] ?? sentence(name)}${trail ? ` (${trail})` : ""}`,
     limit: name === "StopLimit" ? text(both?.limit) : ["Limit", "Loo", "Loc"].includes(name) ? text(value) : null,
     stop: name === "StopLimit" ? text(both?.stop) : name === "Stop" ? text(value) : null,
   };

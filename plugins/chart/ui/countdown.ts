@@ -13,6 +13,12 @@ export function timeLeft(end: number, now: number): string {
   return h > 0 ? `${two(h)}:${two(m)}:${two(s)}` : `${two(m)}:${two(s)}`;
 }
 
+/** The time the last bar covers through: its end once that has passed, else `lastTick`, the last that changed it; null with no bar. */
+export function coveredTo(rows: { t: number }[], timeframe: string | null, lastTick: number | null): number | null {
+  const end = barSpan(rows, rows.length - 1, timeframe)?.[1];
+  return end === undefined ? null : Math.min(lastTick ?? end, end);
+}
+
 /** Until the intraday bar opened at `t` closes; `null` off an intraday timeframe. */
 export function countdown(t: number, timeframe: string | null, now: number): string | null {
   return intraday(timeframe) ? timeLeft(barSpan([{ t }], 0, timeframe)![1], now) : null;

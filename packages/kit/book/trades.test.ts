@@ -99,3 +99,9 @@ test("an order the venue ended says its word, expired apart from cancelled, part
   expect(order({ ...row, state: "Expired", ended: null, filled_qty: "0" })).toMatchObject({ status: "cancelled", word: "Expired", filled: "0" });
   expect(order({ venue_held: true, order_id: "v1", symbol: "MSFT", side: "sell", exec: "LMT", price: "400", limit: "400", stop: null, qty: "5", cancelable: false, state: "expired" }).word).toBe("Expired");
 });
+
+test("a trailing stop's type says its trail, an amount, a percent or ticks", () => {
+  const type = (entry: unknown) => order({ intent_id: "a", line_state: "WORKING", intent: { kind: { Order: { instrument: { Equity: { symbol: "AAPL" } }, side: "Sell", qty: "10", entry } } } }).type;
+  expect([type({ TrailingStop: { Amount: "1.5" } }), type({ TrailingStop: { Percent: "2.0" } }), type({ TrailingStop: { Ticks: "8" } })]).toEqual(["Trailing stop (1.50)", "Trailing stop (2%)", "Trailing stop (8 ticks)"]);
+  expect(type({ TrailingStopLimit: { trail: { Percent: "2" }, limit_offset: "0.10" } })).toBe("Trailing stop limit (2%)");
+});

@@ -202,18 +202,26 @@ export default function RangeBar({
 }) {
   useKeymap();
   const [all, setAll] = useState<All>("M");
-  // Read when a load fails, after this render: the latest extent, not this render's.
   const first = useBarsPick(chart, (node) => node?.extent?.first_utc);
-  const firstUtc = useRef<number | undefined>(undefined);
-  firstUtc.current = first;
   const cls = useBarsPick(chart, (_, wire) => specOf(wire).class);
   const sessions = useNode<CalendarNode>(rows?.length ? calendarPath(rows, cls, symbol ?? "") : null).data?.sessions;
   const on = rows ? pressed(timeframe, range, rows, all, sessions, cls) : null;
   /**
    * All's window from 0 loads every bar the sources hold (202), and the kernel
    * never clamps it, so once the load answers `range_unavailable` the window
-   * goes again from the first bar it reached.
+   * goes again from the first bar it reached: `ended`, the series that load was of and the window's end. The oldest
+   * bars can land after that answer, so it goes again as they do.
    */
+  const series = `${symbol}|${timeframe}`;
+  const shows = useRef({ series, onRange });
+  shows.current = { series, onRange };
+  const [ended, setEnded] = useState<{ series: string; last: number } | null>(null);
+  useEffect(() => {
+    if (!ended || first === undefined) return;
+    if (ended.series !== series) return setEnded(null);
+    const window = setVisibleRange(chart, first, ended.last);
+    void verb(window.path, window.body).then((answer) => shows.current.onRange(answer.status, first));
+  }, [chart, ended, first, series]);
   const frame = async (preset: Preset, last: number) => {
     const view = `${chart}/view`;
     let stop = () => {};
@@ -222,7 +230,7 @@ export default function RangeBar({
       const unhear = onFrame((event, { path, err }) => {
         if (event !== "failed" || path !== view) return;
         stop();
-        if (err === "range_unavailable") void fromFirst(last);
+        if (err === "range_unavailable") setEnded({ series: shows.current.series, last });
       });
       stop = () => (clearTimeout(timer), unhear());
     }
@@ -231,14 +239,9 @@ export default function RangeBar({
     if (status !== 202) stop();
     onRange(status, (window.body as { from: number }).from);
   };
-  const fromFirst = async (last: number) => {
-    const first = firstUtc.current;
-    if (first === undefined) return;
-    const window = setVisibleRange(chart, first, last);
-    onRange((await verb(window.path, window.body)).status, first);
-  };
   /**
-   * A preset on another timeframe, posted and waiting for its bars and its 200: the window goes once both land
+   * A preset on another timeframe, posted and waiting for its bars, all of them (a load's first frames can end before the
+   * newest), and its 200: the window goes once both land, as
    * the pane frames an echoed window on the bars it holds. The timeframe shows before the kernel switches (`send`),
    * so bars the window already holds for it can land first, and a window posted then could reach the kernel before
    * the switch.
@@ -246,13 +249,15 @@ export default function RangeBar({
   const waiting = useRef<Waiting | null>(null);
   /** The wait whose switch the kernel answered 200. */
   const [switched, setSwitched] = useState<Waiting | null>(null);
+  const whole = useBarsPick(chart, (node) => node?.whole ?? false);
   useEffect(() => {
-    if (!switched || waiting.current !== switched || timeframe !== switched.timeframe || rows === switched.rows || !rows?.length) return;
+    if (!switched || waiting.current !== switched || timeframe !== switched.timeframe || rows === switched.rows || !rows?.length || !whole) return;
     waiting.current = null;
     setSwitched(null);
     void frame(switched.preset, rows.at(-1)!.t);
-  }, [timeframe, rows, switched]);
+  }, [timeframe, rows, whole, switched]);
   const go = async (preset: Preset) => {
+    setEnded(null);
     const last = rows?.at(-1)?.t;
     if (last === undefined) return;
     const to = preset === "All" && symbol ? await allOf(symbol, cls) : "M";

@@ -268,6 +268,8 @@ input.text-note{color:var(--ink);background:var(--ground);box-shadow:0 0 0 1px v
 .orders .o-entry,.orders .o-pos{--c:var(--accent);--c-ink:var(--on-accent)} .orders .o-tp{--c:var(--up);--c-ink:var(--ink-on-mark)} .orders .o-sl{--c:var(--down);--c-ink:var(--ink-on-mark)}
 /* held across accounts (merged or loose legs), Brief B's: the line wears its P&L's hue; flat or unstated keeps the gold */
 .orders .o-pos[data-pl="up"]{--c:var(--up);--c-ink:var(--ink-on-mark)} .orders .o-pos[data-pl="down"]{--c:var(--down);--c-ink:var(--ink-on-mark)}
+/* one account's position: a short's capsule wears its side, as a long's the gold */
+.orders .pill[data-side="short"]{--c:var(--down)}
 /* The line recedes and the capsule carries the hue; hovered, dragged or focused the line takes it whole */
 .orders .ol,.orders .tag{--lit:0 0 0 1px color-mix(in oklch,var(--c) 55%,transparent);--c-line:color-mix(in oklch,var(--c) 45%,transparent)}
 .orders .ol:is(:has(.pill:hover),:has(.hit:hover),:focus-within,.dragging){--c-line:var(--c)}
