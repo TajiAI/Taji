@@ -402,6 +402,22 @@ fn pane_position(position: taji_chart_objects::AgentPanePosition) -> taji_pane_l
     }
 }
 
+/// Where `layout/keep` docks its answer: `right` where the ask names none.
+fn keep_position(keeping: &crate::wire::PaneKeeping) -> taji_pane_layout::Position {
+    pane_position(
+        keeping
+            .position
+            .unwrap_or(taji_chart_objects::AgentPanePosition::Right),
+    )
+}
+
+/// `layout/keep`'s refusal where the layout refuses the pane, in `add_pane`'s words.
+fn keep_refusal(e: &taji_pane_layout::PaneLayoutError) -> crate::wire::Reply {
+    let tool = taji_chart_objects::agent_command::TOOL_ADD_PANE;
+    let rejection = crate::agent_dispatch::pane_layout_rejection(tool, e);
+    crate::wire::layout_refusal(&pane_refusal(&rejection))
+}
+
 /// Default `(item, timeframe)` — `TAJI_SYMBOL` (one item, `equity:AAPL`) and
 /// `TAJI_TIMEFRAME` (an interval word, `Timeframe::from_word`) env override,
 /// else `equity:SPY` / daily. The cold-boot fallback (no restore plan / no
@@ -8764,25 +8780,23 @@ impl App {
         }
     }
 
-    /// `layout/keep`: answer `keeping.pane` docked on the active Desk as
-    /// `add_pane` places a pane and focused, a card's study stamped kept,
-    /// each of its lease's layers bound on the lease's chart by
-    /// `add_indicator` where that is a chart of the active layout, else
-    /// released. Reads and writes no grant (Keep3).
-    fn keep(
-        &mut self,
+    /// Whether [`Self::keep`] would dock `keeping` now, its refusal else;
+    /// nothing changes. The placement is `PaneLayout::add_pane`'s.
+    fn keepable(
+        &self,
         desk: DeskId,
         keeping: &crate::wire::PaneKeeping,
-    ) -> Result<serde_json::Value, crate::wire::Reply> {
+    ) -> Result<(), crate::wire::Reply> {
         use crate::wire::Reply;
+        use taji_pane_layout::{TreeError, tree};
         let row = self.desks.all().iter().find(|row| row.id == desk);
         let row = row.ok_or_else(|| no_desk(desk))?;
-        if !row.answers.iter().any(|a| a.pane_id == keeping.pane) {
+        let Some(answer) = row.answers.iter().find(|a| a.pane_id == keeping.pane) else {
             return Err(Reply::refusal(
                 Code::Pane,
                 format!("no answer {}", keeping.pane),
             ));
-        }
+        };
         if Some(desk) != self.desks.active_id() {
             return Err(Reply::refusal(Code::NotActive, "not the active Desk"));
         }
@@ -8795,22 +8809,48 @@ impl App {
                 format!("pane {anchor} is not a pane of the routed desk"),
             ));
         }
-        let position = keeping
-            .position
-            .unwrap_or(taji_chart_objects::AgentPanePosition::Right);
+        let Some(grid) = grid else {
+            return Ok(());
+        };
+        let (pane, position) = (keeping.pane, keep_position(keeping));
+        let least = |id: taji_chart::PaneId| {
+            if id == pane {
+                answer.kind.least()
+            } else {
+                grid.least(id)
+            }
+        };
+        let placed = match (grid.tree(), keeping.anchor_pane_id) {
+            (Some(t), Some(anchor)) => {
+                tree::split(t, anchor, pane, position, || 0, least).map(drop)
+            }
+            (Some(t), None) => tree::place(t, pane, position, || 0, least).map(drop),
+            (None, Some(anchor)) => Err(TreeError::UnknownPane(anchor)),
+            (None, None) => Ok(()),
+        };
+        placed.map_err(|e| keep_refusal(&e.into()))
+    }
+
+    /// `layout/keep`: answer `keeping.pane` docked on the active Desk as
+    /// `add_pane` places a pane and focused, a card's study stamped kept,
+    /// each of its lease's layers bound on the lease's chart by
+    /// `add_indicator` where that is a chart of the active layout, else
+    /// released. Reads and writes no grant (Keep3).
+    fn keep(
+        &mut self,
+        desk: DeskId,
+        keeping: &crate::wire::PaneKeeping,
+    ) -> Result<serde_json::Value, crate::wire::Reply> {
+        self.keepable(desk, keeping)?;
         let answer = self
             .desks
             .answer_keep(
                 desk,
                 keeping.pane,
                 keeping.anchor_pane_id,
-                pane_position(position),
+                keep_position(keeping),
             )
-            .map_err(|e| {
-                let tool = taji_chart_objects::agent_command::TOOL_ADD_PANE;
-                let rejection = crate::agent_dispatch::pane_layout_rejection(tool, &e);
-                crate::wire::layout_refusal(&pane_refusal(&rejection))
-            })?;
+            .map_err(|e| keep_refusal(&e))?;
         if let Some(view) = crate::stock_panes::kept(&answer.kind, &answer.props)
             && let Some(dir) = self.desk_dir(desk)
             && let Err(why) = (self.studies).keep(desk, &dir, &view, now_utc_secs(), keeping.due)
@@ -8937,6 +8977,10 @@ impl App {
                 Ok(Changed::at(format!("desk/{desk}/layout")).into())
             }
             AppVerb::Keep { desk, keeping } => self.keep(desk, &keeping),
+            AppVerb::Keepable { desk, keeping } => {
+                self.keepable(desk, &keeping)?;
+                Ok(Changed::at(format!("desk/{desk}/layout")).into())
+            }
             AppVerb::DismissDraft { id } => {
                 self.dismiss_draft(&id)?;
                 Ok(Changed::at("plugins").into())
@@ -22992,6 +23036,75 @@ mod heavy_draft_tests {
         assert!(floats(&plugins));
         close(&mut rig, desk, first);
         assert!(!floats(&plugins));
+    }
+
+    /// Asked before a draft's Keep writes: each refusal the Keep would answer, nothing changed by it.
+    #[test]
+    fn a_keep_is_refused_before_it_docks_as_it_would_be_docking() {
+        let (mut rig, desk, plugins) = rig();
+        let draft = open(&mut rig, desk, "mine.pane", &Value::Null);
+        let asked = |rig: &mut app_fixture::Rig, verb: &str, body: &Value| {
+            let path = format!("/verb/desk/{desk}/layout/{verb}");
+            let reply = rig.answer(&ask("POST", &path, body)).settled();
+            let said: Value = serde_json::from_slice(&reply.body).expect("a JSON body");
+            (reply.status, said)
+        };
+        let docked = |rig: &app_fixture::Rig| {
+            let row = rig.app.desks.all().iter().find(|row| row.id == desk);
+            let row = row.expect("the Desk");
+            let tree = row.layout.as_grid().and_then(|grid| grid.tree().cloned());
+            (tree, row.answers.len())
+        };
+        let chart = {
+            let (tree, _) = docked(&rig);
+            u64::from(tree.expect("a tree").focused)
+        };
+        // Right of the chart, each halving the last: 12, 6, then 3 lines wide.
+        let mut last = chart;
+        for _ in 0..3 {
+            let body = json!({ "kind": "notes", "anchor_pane_id": last, "position": "right" });
+            let (status, added) = asked(&mut rig, "add_pane", &body);
+            assert_eq!(status, 200, "{added}");
+            last = added["pane_ids"][0].as_u64().expect("its id");
+        }
+        let before = docked(&rig);
+        for (body, refused) in [
+            (json!({ "pane": 999 }), (404, "pane")),
+            (
+                json!({ "pane": draft, "anchor_pane_id": 999 }),
+                (404, "unknown_pane"),
+            ),
+            (
+                json!({ "pane": draft, "anchor_pane_id": last }),
+                (409, "no_room"),
+            ),
+        ] {
+            for verb in ["keepable", "keep"] {
+                let (status, said) = asked(&mut rig, verb, &body);
+                let error = said["error"].as_str().unwrap_or_default();
+                assert_eq!((status, error), refused, "{verb} {body}: {said}");
+                assert_eq!(docked(&rig), before, "{verb} {body}");
+            }
+        }
+
+        let fits = json!({ "pane": draft, "anchor_pane_id": chart, "position": "left" });
+        let elsewhere = rig
+            .app
+            .desks
+            .add_below_active(taji_pane_layout::PaneLayout::create());
+        let elsewhere = elsewhere.expect("a second Desk");
+        rig.app.desks.set_active(elsewhere).expect("a held Desk");
+        let (status, said) = asked(&mut rig, "keepable", &fits);
+        assert_eq!((status, &said["error"]), (409, &json!("not_active")));
+        rig.app.desks.set_active(desk).expect("a held Desk");
+
+        let (status, said) = asked(&mut rig, "keepable", &fits);
+        assert_eq!(status, 200, "{said}");
+        assert_eq!(docked(&rig), before, "asked alone, it docks nothing");
+        assert!(floats(&plugins));
+        let (status, said) = asked(&mut rig, "keep", &fits);
+        assert_eq!(status, 200, "{said}");
+        assert_eq!(docked(&rig).1, before.1 - 1);
     }
 
     /// Dismissed by its route, its answers end with it on every Desk.

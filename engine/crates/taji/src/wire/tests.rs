@@ -1145,6 +1145,114 @@ fn heavy_a_drafts_answer_opens_closes_and_keeps_through_the_connection() {
     assert!(!home.exists());
 }
 
+/// The Desk whose answers [`keeps`] reads.
+const DRAFT_DESK: &str = "00000000-0000-0000-0000-000000000001";
+
+/// A registry holding `mine`, a draft, its package under `dir`.
+fn draft_held(dir: &std::path::Path) -> Arc<crate::plugin::Registry> {
+    use crate::plugin::tests::{of, package, windowed, written_at_two};
+    let (wake, _) = crate::data::wake_lanes();
+    let registry = crate::plugin::Registry::new(&wake, None);
+    let manifest = windowed("mine", "");
+    let code = package(dir, "mine", &manifest, &["ui/index.js", "ui/levels.svg"]);
+    let mut origin = written_at_two();
+    let row = origin.written.as_mut().expect("a written row");
+    (row.head, row.seated) = (None, None);
+    (registry.seat(of(&manifest), None, Some(&code), origin)).expect("seated");
+    assert!(registry.draft("mine").is_some());
+    Arc::new(registry)
+}
+
+/// An app whose Desk shows the draft as answer 7 and a note as 8, each `POST`
+/// path pushed to `heard`; with `full`, it has no room to dock either.
+fn keeps(
+    heard: Arc<Mutex<Vec<String>>>,
+    full: Arc<Mutex<bool>>,
+) -> impl Fn(Request) -> Reply + Send + Sync + 'static {
+    move |request| {
+        if request.method == "GET" {
+            let answers = json!([
+                { "pane_id": 7, "kind": "mine.levels" },
+                { "pane_id": 8, "kind": "notes" },
+            ]);
+            return Reply::json(200, &json!({ "answers": answers }));
+        }
+        heard.lock().unwrap().push(request.path.clone());
+        if *full.lock().unwrap() && request.path.ends_with("/layout/keepable") {
+            return Reply::refusal(Code::NoRoom, "no room for the pane");
+        }
+        Reply::json(200, &json!({}))
+    }
+}
+
+/// [`keeps`] behind a wire over [`draft_held`].
+fn keeping_wire(
+    dir: &std::path::Path,
+    heard: &Arc<Mutex<Vec<String>>>,
+    full: &Arc<Mutex<bool>>,
+) -> std::net::SocketAddr {
+    let state = std::path::PathBuf::from("/nonexistent/taji-wire-tests");
+    let agents = Arc::new(super::agents::Agents::boot(&state));
+    let answer = keeps(heard.clone(), full.clone());
+    let (changes, small) = (Stamper::booted(), Default::default());
+    let plugins = draft_held(dir);
+    wire_with(state, agents, || false, answer, changes, small, plugins).0
+}
+
+/// A draft's Keep the Desk has no room for is refused before its files are
+/// written, so nothing is stored; with room it is written, then docked.
+#[test]
+fn a_drafts_keep_with_no_room_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (heard, full) = (Arc::default(), Arc::new(Mutex::new(true)));
+    let addr = keeping_wire(dir.path(), &heard, &full);
+    let layout = format!("/verb/desk/{DRAFT_DESK}/layout");
+    let keep = format!("{layout}/keep");
+    let (status, body) = post(addr, &keep, r#"{"pane": 7}"#);
+    assert_eq!(
+        (status, &json(&body)["error"]),
+        (409, &json!("no_room")),
+        "{body}"
+    );
+    let asked = format!("{layout}/keepable");
+    assert_eq!(*heard.lock().unwrap(), [asked.clone()], "nothing written");
+
+    *full.lock().unwrap() = false;
+    heard.lock().unwrap().clear();
+    let (status, body) = post(addr, &keep, r#"{"pane": 7}"#);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        *heard.lock().unwrap(),
+        [asked, "/verb/plugins/mine/write".into(), keep]
+    );
+}
+
+/// The Keep that stores a draft refuses the plain page token 403 `hand`,
+/// however its Desk is spelled; one that stores nothing does not.
+#[test]
+fn a_drafts_keep_refuses_the_plain_page_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (heard, full) = (Arc::default(), Arc::default());
+    let addr = keeping_wire(dir.path(), &heard, &full);
+    let keep = format!("/verb/desk/{DRAFT_DESK}/layout/keep");
+    for path in [keep.clone(), keep.replace('-', "")] {
+        let (status, body) = post_as(addr, "test-page", &path, r#"{"pane": 7}"#);
+        assert_eq!(
+            (status, &json(&body)["error"]),
+            (403, &json!("hand")),
+            "{path}: {body}"
+        );
+    }
+    assert!(heard.lock().unwrap().is_empty(), "the app was asked no act");
+    let (status, body) = post_as(addr, "test-page", &keep, r#"{"pane": 8}"#);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(*heard.lock().unwrap(), [keep.clone()]);
+    for token in [TOKEN, AGENT, HAND] {
+        let (status, body) = post_as(addr, token, &keep, r#"{"pane": 7}"#);
+        assert_eq!(status, 200, "{token}: {body}");
+    }
+}
+
 /// A draft's body as the wire carries it.
 #[cfg(unix)]
 struct TsxDraft<'a>(&'a crate::written::provisional::TsxPane);
@@ -11956,6 +12064,10 @@ impl TestApp {
             }
             // An answer is a pane of the one list this double holds.
             AppVerb::Keep {
+                desk,
+                keeping: super::PaneKeeping { pane, .. },
+            }
+            | AppVerb::Keepable {
                 desk,
                 keeping: super::PaneKeeping { pane, .. },
             }
@@ -32182,18 +32294,28 @@ pub(crate) mod remote {
 
     /// [`phone`] over `plugins`.
     fn phone_over(plugins: Arc<crate::plugin::Registry>) -> Phone {
-        let heard = Arc::new(Mutex::new(0usize));
-        let app = heard.clone();
-        let state = std::path::PathBuf::from("/nonexistent/taji-wire-tests");
-        let agents = Arc::new(super::super::agents::Agents::boot(&state));
-        let answer = move |request: Request| {
-            if request.token.is_some() {
-                *app.lock().unwrap() += 1;
-            }
+        phone_answering(plugins, |request| {
             Reply::json(
                 200,
                 &json!({ "scope": request.scope.to_string(), "hand": request.hand }),
             )
+        })
+    }
+
+    /// [`phone_over`] whose app is `app`.
+    fn phone_answering(
+        plugins: Arc<crate::plugin::Registry>,
+        app: impl Fn(Request) -> Reply + Send + Sync + 'static,
+    ) -> Phone {
+        let heard = Arc::new(Mutex::new(0usize));
+        let count = heard.clone();
+        let state = std::path::PathBuf::from("/nonexistent/taji-wire-tests");
+        let agents = Arc::new(super::super::agents::Agents::boot(&state));
+        let answer = move |request: Request| {
+            if request.token.is_some() {
+                *count.lock().unwrap() += 1;
+            }
+            app(request)
         };
         let (local, wire) = wire_with(
             state,
@@ -34153,6 +34275,27 @@ pub(crate) mod remote {
         );
         assert_eq!((status, json(&held)), (200, json!([])), "nothing parked");
         assert_eq!(read(phone.door, &paired.token).0, 200, "reads stay open");
+    }
+
+    /// The Keep that stores a draft is a by-hand act; one that stores nothing is not.
+    #[test]
+    fn a_drafts_keep_past_five_minutes_asks_the_passkey() {
+        let dir = tempfile::tempdir().unwrap();
+        let heard = Arc::<Mutex<Vec<String>>>::default();
+        let app = keeps(heard.clone(), Arc::default());
+        let phone = phone_answering(draft_held(dir.path()), app);
+        let paired = pair(&phone, &mut SoftPasskey::new(true));
+        let path = format!("/verb/desk/{DRAFT_DESK}/layout/keep");
+        let keep = |pane: u32| {
+            let body = json!({ "pane": pane }).to_string();
+            post_on(phone.door, &paired.token, &path, &body)
+        };
+        assert_eq!(keep(7).0, 200, "within its by-hand minutes");
+        phone.remote.lock().unwrap().age(301);
+        heard.lock().unwrap().clear();
+        assert_eq!(refused(keep(7)), (401, json!("passkey")));
+        assert!(heard.lock().unwrap().is_empty(), "nothing asked or written");
+        assert_eq!(keep(8).0, 200, "it stores nothing");
     }
 
     #[test]

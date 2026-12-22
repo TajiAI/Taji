@@ -1009,3 +1009,18 @@ test("an ended answer closes with its question's request, stopped and failed one
   const reopened = run([["update", update({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "Mark the levels" } })], words, ["done", { stopReason: "end_turn" }]], EMPTY);
   expect(requests(reopened)).toEqual([[], []]);
 });
+
+test("a call cut off by the output limit leaves no half-drawn view, and the call sent again draws", () => {
+  const props = { title: "Gap days", root: { type: "stack", children: [{ type: "stat" }] } };
+  const input = (props: object) => ({ route: "verb/desk/d1/layout/add_pane", body: { kind: "taji.view", provisional: true, props } });
+  const moved = (rawInput: object): [string, unknown] => ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "t1", rawInput })];
+  const call = (toolCallId: string, rawInput: object): [string, unknown] => ["update", update({ sessionUpdate: "tool_call", toolCallId, title: "mcp__taji__call", status: "pending", rawInput })];
+  const drawn = (frames: [string, unknown][]) => drawingOf(run(frames), "d1", null, () => false);
+  // The kernel's update as the props are written; the block's stop frames nothing, its JSON being broken.
+  const cut = [call("t1", {}), moved(input(props))];
+  expect(drawn(cut)).toEqual({ call: "t1", title: "Gap days", props });
+  // The adapter's update then carries this marker for the input it could not parse, with no `body`.
+  const marker = moved({ __unparsedToolInput: { raw: JSON.stringify(input(props)).slice(0, -9), len: 120 } });
+  expect(drawn([...cut, marker])).toBeNull();
+  expect(drawn([...cut, marker, call("t2", input(props))])?.call).toBe("t2");
+});

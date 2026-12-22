@@ -32,6 +32,22 @@ export function quitAsk(busy: Busy | null): string | null {
 }
 
 /**
+ * The user's own quit: `agreed` on what it stops, asked first where `quitAsk` says so and again on the exits the kernel
+ * refused over, then `quit`, `ui/quit`'s, the held exits stopped too where the sentence agreed to said they are not sent.
+ */
+export async function askedQuit(busy: Busy | null, agreed: (said: string) => Promise<boolean>, quit: (stopExits: boolean) => Promise<string[] | null>): Promise<void> {
+  let said = quitAsk(busy);
+  let stopExits = busy === null || busy.held.length > 0;
+  for (;;) {
+    if (said !== null && !(await agreed(said))) return;
+    const refused = await quit(stopExits);
+    if (refused === null) return;
+    stopExits = true;
+    said = quitSaid(busy?.running ?? [], refused);
+  }
+}
+
+/**
  * Each level and held order the kernel suspended (a cross while Taji was closed among them) not in `told`, which then
  * holds what is suspended now, by account: one watched again and suspended again is told again. `<symbol> <leg> <level>: <why>`.
  */
