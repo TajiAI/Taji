@@ -31,7 +31,7 @@ Fixtures: `bars` (1,024 fifteen-minute bars of `equity:TOY` in eight batches of 
 
 ### A backend that reads history
 
-A `get` here answers one batch: the newest knowable at its `at` (no `at`, the newest), whatever its `from`, `to` or `limit`. A plugin that asks once computes from the last 128 bars in the full run and from batch four's in the `prefix` run, and fails `prefix: … row 0 … differs on the first half of the batches`. Walk back instead, each `get` asked `to` and `at` a second before the oldest bar you hold, until an answer is empty or brings nothing older; the live hub answers the same loop. Then:
+A `get` here answers one batch: the newest knowable at its `at` (no `at`, the newest), whatever its `from`, `to` or `limit`. A plugin that asks once computes from the last 128 bars in the full run and from batch four's in the `prefix` run, and fails `prefix: … row 0 … differs on the first half of the batches`. Walk back instead, each `get` asked `to` and `at` a second before the oldest bar you hold, until an answer is empty or brings nothing older; the live hub answers the same loop, and refuses a `get/bars` with neither `limit` nor `from`. Then:
 
 - `prefix` holds every row the full run pushed up to the half's last instant, in order: compute each from the bars at or before it.
 - `read` is asked `[from, to)` over the instants live pushed, its `get`s answered as live's are: at each of those instants its row must equal the one live pushed, and at least one must fall at one. Have `read` and `stream` call the same walk and filter to `[from, to)` after it.
@@ -40,7 +40,7 @@ A `get` here answers one batch: the newest knowable at its `at` (no `at`, the ne
 async def bars(item, to=None):  # every bar before `to`, oldest first, one polars frame
     frames, floor, until = [], None, "" if to is None else f"&to={to}"
     while True:
-        got = await p.get("bars", f"symbols={item}&timeframe=D{until}")
+        got = await p.get("bars", f"symbols={item}&timeframe=D&limit=5000{until}")
         frame = pl.read_ipc_stream(io.BytesIO(base64.b64decode(got["body_b64"])))
         oldest = min(frame["knowable"].dt.epoch("s").to_list(), default=None)
         if oldest is None or (floor is not None and oldest >= floor):

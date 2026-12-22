@@ -276,3 +276,10 @@ test("references/written.md tells the agent when and how to offer a source back,
   expect(offer).toContain("taji plugin check");
   expect(offer).toMatch(/no key, token, account handle, balance or position/);
 });
+
+test("every get/bars the skill shows names a from or a limit, which the live hub needs", () => {
+  const files = [join(SKILL_DIR, "SKILL.md"), ...readdirSync(join(SKILL_DIR, "references")).map((name) => join(SKILL_DIR, "references", name))].filter((file) => file.endsWith(".md"));
+  const asks = files.flatMap((file) => [...readFileSync(file, "utf8").matchAll(/(?:get\/bars\?|p\.get\("bars", f?["`])([^"`\s]*timeframe=[^"`\s]*)/g)].map((found) => found[1]!));
+  expect(asks.length).toBeGreaterThan(1);
+  expect(asks.filter((ask) => !/&(limit|from)=/.test(ask))).toEqual([]);
+});
