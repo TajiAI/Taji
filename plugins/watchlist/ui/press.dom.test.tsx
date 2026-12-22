@@ -165,10 +165,10 @@ test("a display change the kernel refuses goes back, in words", async () => {
   expect(node()).toMatchObject({ logo: true });
 });
 
-test("a hotlist's failed poll keeps its rows and says since when; the next good one clears it", async () => {
+test("a hotlist names its provider; its failed poll keeps its rows and says since when; the next good one clears it", async () => {
   await mount();
   const key = ["screener", queryOf("Percent Change Gainers", "US Exchanges")];
-  queryClient.setQueryData(key, { rows: [{ symbol: "ABCD", item: "equity:ABCD", price: 4.12 }] });
+  queryClient.setQueryData(key, { rows: [{ symbol: "ABCD", item: "equity:ABCD", price: 4.12 }], provider: "ranker" });
   await press(document.querySelector('[data-eid="watchlist.lists"]')!);
   await until(() => document.querySelector(".wl-menu") !== null);
   await press([...document.querySelectorAll(".wl-menu [role=menuitem]")].find((one) => one.textContent!.startsWith("Open list"))!);
@@ -177,6 +177,7 @@ test("a hotlist's failed poll keeps its rows and says since when; the next good 
   await press(document.querySelector('[data-name="Percent Change Gainers"]')!);
   await until(() => symbols().length > 0);
   const rows = symbols();
+  expect(document.querySelector('[data-eid="watchlist.source"]')?.textContent).toBe("ranker");
   const query = queryClient.getQueryCache().find({ queryKey: key })!;
   const stale = () => document.querySelector('[data-eid="watchlist.hot.stale"]')?.textContent ?? "";
   expect(stale()).toBe("");

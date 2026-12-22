@@ -14,6 +14,9 @@
 .dm-change{font-size:var(--fs-dense);color:var(--ink-2);white-space:nowrap}
 .dm-change.up,.dm-pnl dd.up{color:var(--up-list)}
 .dm-change.down,.dm-pnl dd.down{color:var(--down-detail)}
+/* Whose the book and the last are and how late: a line of its own, so a longer price never moves the rows. */
+.dm-source{display:flex;overflow:hidden;padding:0 var(--sp-8)}
+.dm-source:empty{display:none}
 .dm-status{display:flex;flex-wrap:wrap;align-items:flex-end;gap:var(--sp-6) var(--sp-8);padding:0 var(--sp-8)}
 .dm-pnl{display:flex;gap:var(--sp-16);margin:0;white-space:nowrap}
 .dm-pnl dt{font-size:var(--fs-micro);color:var(--ink-2)}
@@ -40,7 +43,7 @@
 @container ladder (height < 400px){.dm-status{display:none}}
 @container ladder (width < 280px){
   .dm-change,.dm-count{display:none}
-  .dm-status,.dm-exits{padding:0}
+  .dm-source,.dm-status,.dm-exits{padding:0}
   .dm-exits{flex-wrap:wrap}
   .dm-exits .acct-to{flex-basis:100%;margin-right:0}
   .dm-exits .act{flex:1 1 0;min-width:0}

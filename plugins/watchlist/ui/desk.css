@@ -150,6 +150,9 @@
 .wl-sw[data-highlighted]{background:var(--surface-2)}
 .wl-sw i{display:block;width:16px;height:16px;box-sizing:border-box;border-radius:50%;background:currentColor}
 .wl-sw[data-on="true"] i{padding:2px;border:2px solid currentColor;background:currentColor content-box}
+/* The providers of the rows above, one line, cut at the pane's edge. */
+.wl-foot{flex:none;padding:var(--sp-4) var(--sp-16) var(--sp-6);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wl-foot .source-mark{display:inline}
 .wl-said{margin:var(--sp-4) var(--sp-8);font-size:var(--fs-dense);color:var(--ink-2)}
 .wl-empty{padding:var(--sp-24) var(--sp-16);font-size:var(--fs-body);line-height:18px;color:var(--ink-2);text-align:center}
 .wl-empty p{margin:0 0 var(--sp-12);font-size:var(--fs-ui);line-height:21px;color:var(--ink)}

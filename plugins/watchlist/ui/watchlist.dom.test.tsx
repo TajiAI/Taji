@@ -3,6 +3,7 @@
 // in a cell's stamps.
 import { afterEach, expect, test } from "bun:test";
 import { fixture as kernel, install } from "@taji/plugin/test";
+import { setProviders } from "@taji/kit/link/forms";
 import { press, registerDom, until } from "@taji/kit/test/dom";
 
 registerDom();
@@ -19,6 +20,7 @@ const { queryClient } = await import("@taji/plugin/window");
 const { default: Watchlist } = await import("./Watchlist");
 const { dayQuotesArrow, live, sent } = await import("@taji/plugin/test");
 
+setProviders([{ id: "one", name: "One Data" }, { id: "two", name: "Two Data" }]);
 const PATH = "desk/d/watchlist";
 type Node = { columns: unknown[]; rows: { symbol: string; added?: unknown[] }[] };
 const FIXTURE = kernel("wire/desk-watchlist.json") as Node;
@@ -74,6 +76,21 @@ test("a list carrying added columns mounts and draws them after the figures, in 
   expect(product![0]).toBe("Call wall");
   expect(product).toContain("From toy");
   expect(tool!.slice(0, 2)).toEqual(["Movers · Gap", `Table ${TABLE}`]);
+});
+
+test("the foot names each provider its rows are read from, once, and a row's tip its own by name", async () => {
+  const by: Record<string, string> = { "equity:AAPL": "one", "crypto:BTC/USD": "two", "index:$SPX": "one" };
+  await mount({ ...FIXTURE, rows: FIXTURE.rows.map((one) => ("section" in one ? one : { ...one, refused: null, source: by[one.symbol] ?? null })) });
+  expect(document.querySelector('[data-eid="watchlist.source"]')?.textContent).toBe("One Data and Two Data");
+  expect(row("crypto:BTC/USD").querySelector(".wl-live")?.getAttribute("data-tip")).toBe("Live from Two Data");
+});
+
+test("an added cell's tip names its provider, and Taji where the kernel worked it out", async () => {
+  const cell = (provider: string) => ({ value: 1, provider, at_utc: 1_800_000_000 });
+  await mount({ ...FIXTURE, rows: FIXTURE.rows.map((one) => (one.symbol === "equity:AAPL" ? { ...one, added: [cell("one"), cell("taji")] } : one)) });
+  const [stated, worked] = added("equity:AAPL").map((one) => one.getAttribute("data-tip")!.split("\n"));
+  expect(stated).toContain("From One Data");
+  expect(worked).toContain("Worked out by Taji");
 });
 
 test("a null cell draws empty, never a dash or a zero", async () => {

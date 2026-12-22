@@ -237,7 +237,7 @@ test("a refused desk switch from the picker is said", async () => {
   expect(said).toEqual(["desk_busy: a replay holds it"]);
 });
 
-test("the header's price carries the D while its quote is delayed, named by who and how late; a live quote none, and one whose feed lapsed the time it was last seen", async () => {
+test("the header names who serves its delayed quote and how late; a live quote none, and one whose feed lapsed the time it was last seen", async () => {
   const { dayQuotesArrow, live, sent } = await import("@taji/plugin/test");
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(["read", "desk/d/chart/1/view"], { symbol: "future:ESZ26" });
@@ -245,13 +245,13 @@ test("the header's price carries the D while its quote is delayed, named by who 
   await until(() => sent.some((one) => one.type === "stream" && one.product === "quotes"));
   const id = sent.findLast((one) => one.type === "stream" && one.product === "quotes")!.id;
   const day = { symbol: "ESZ26", last: "6699.75", prev_close: "6687.25", change: "12.50", change_pct: "0.1869", session: "regular", session_change: null, session_change_pct: null, next: null };
-  const mark = () => host.querySelector<HTMLElement>('[data-eid="ph.header.delayed"]');
+  const mark = () => host.querySelector<HTMLElement>('[data-eid="ph.header.source"]');
   await act(async () => live().frame({ type: "rows", id, history: false }, dayQuotesArrow([day])));
   expect(host.querySelector(".cf-px")?.textContent).toContain("6699.75");
   expect(mark()).toBeNull();
   await act(async () => live().frame({ type: "status", id, symbol: "future:ESZ26", provider: "yahoo", liveness: "delayed", delay_s: 600 }));
-  expect(mark()?.textContent).toBe("D");
-  expect(mark()?.getAttribute("aria-label")).toMatch(/^Delayed data: .+ is 10 min delayed$/);
+  expect(mark()?.textContent).toBe("yahooD· Delayed 10m");
+  expect(mark()?.querySelector(".chip")?.getAttribute("data-tip")).toMatch(/^Delayed data: .+ is 10 min delayed$/);
   await act(async () => live().frame({ type: "status", id, symbol: "future:ESZ26", provider: "yahoo", liveness: "live", delay_s: null }));
   expect(mark()).toBeNull();
 

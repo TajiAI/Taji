@@ -19,7 +19,7 @@ import { order as orderOf, orderList, type Order } from "@taji/kit/book/trades";
 import { textOf } from "@taji/kit/state/item";
 import { EQUITY, fmtPrice, groupText, named, occOption, spell, units, type KernelInstrument } from "@taji/kit/chart/instrument";
 import Logo from "@taji/kit/ui/Logo";
-import { keep, Refused, setting, useChartBars, useDisplayTz, useNode, useQuote, useStage, useStageFailure, useTicks, verb, run, trackTerms, type ChainRow } from "@taji/plugin";
+import { keep, Refused, setting, SourceMark, useChartBars, useDisplayTz, useNode, useQuote, useStage, useStageFailure, useTicks, verb, run, trackTerms, type ChainRow } from "@taji/plugin";
 import { BookStrip, cancelOrder, refuse, routeBook, Stats, stageBook, useHalted, useBookAccount, useBookPick, useRouted, draftPost, heldAsk as heldOf, heldWhy, inflight, sendDraft, UNPOSTED, type HeldAsk, send, stageOrder, Track, trackKey } from "@taji/plugin/window";
 import { fields, heldReason, useChainShown, useOpensTicket } from "@taji/plugin/host";
 import { HeldConfirm, SheetConfirm, useConfirmGo } from "@taji/kit/trade/Confirm";
@@ -34,7 +34,6 @@ import { useOverlay } from "@taji/plugin";
 import { useCompact } from "@taji/kit/shell/compact";
 import { useRefused } from "@taji/kit/state/link";
 import PhoneSheet, { type Height } from "@taji/kit/ui/Sheet";
-import DelayedChip from "@taji/kit/ui/DelayedChip";
 import Float from "@taji/kit/ui/Float";
 import { MenuPop, PopoverTrigger } from "@taji/kit/ui/Pop";
 import Said, { useSaid } from "@taji/kit/ui/Said";
@@ -753,8 +752,8 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
     else void place();
   };
 
-  // Delayed, the mark follows the symbol in the head (on the phone, beside the sheet's title), its tip reached there.
-  const late = quote.delayed ? <DelayedChip eid="tk.delayed" delay={quote.delay} /> : null;
+  // The mark follows the symbol in the head (on the phone, beside the sheet's title), its tip reached there.
+  const source = <SourceMark eid="tk.source" product="quotes" item={draft.symbol} by={[]} delay={quote.delayed ? (quote.delay ?? { provider: null, delay_s: null }) : null} />;
   const body = (
     <>
       {!sheet && <div className="tk-head" data-eid="tk.head" data-drag={inPane ? undefined : ""}>
@@ -762,7 +761,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
         <span className="tk-sym" data-eid="tk.symbol" data-tip={name}>
           {draft.replaces ? (was ? `${name} · ${sentence(was.side.toLowerCase())} ${was.qty}${wasAt}` : `Modify ${name}`) : name}
         </span>
-        {late}
+        {source}
         <TicketMore chart={chart} />
         <button type="button" className="tk-ic" data-eid="tk.close" aria-label={inPane ? "Discard order" : "Close"} data-tip={inPane ? "Discard order" : "Close"} onClick={() => void post("draft/clear", {})}>
           <X size={16} strokeWidth={1.75} aria-hidden />
@@ -1171,7 +1170,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
           onClose={shut}
           held={placing || cancelGo.busy}
           title={came?.answer ? titled(answerTitle, came.row.live) : titled(reviewing ? (draft.replaces ? "Modify order" : "Review order") : draft.replaces ? `Modify ${name}` : `${Side} ${name}`, book!.live)}
-          head={late}
+          head={source}
         >
           {result}
           {came?.answer ? (
