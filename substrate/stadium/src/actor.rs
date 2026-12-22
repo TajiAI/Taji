@@ -38,6 +38,7 @@ use crate::journal::Journal;
 use crate::projection::Projections;
 use futures_util::future::join_all;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -611,12 +612,11 @@ impl StadiumHandle {
         ))
     }
 
-    /// Waits, with no deadline, until [`Self::filed`] is `Some`: the intent is journaled
-    /// (or refused) while the venue call is still to come.
-    pub async fn await_filed(&self, id: uuid::Uuid) -> Result<(), StadiumError> {
+    /// Waits, with no deadline, until [`Self::filed`] is `Some`, and answers it: the intent
+    /// is journaled (or refused) while the venue call is still to come.
+    pub async fn await_filed(&self, id: uuid::Uuid) -> Result<Filed, StadiumError> {
         self.await_record(None, |events| filed_in(events, id))
             .await?
-            .map(|_| ())
             .ok_or_else(|| StadiumError::Brokerage("journal feed closed".into()))
     }
 
@@ -1153,7 +1153,7 @@ impl AccountActor {
         journal: &Arc<J>,
         gate: &RiskGate,
         rate: &mut RateState,
-        intent: OrderIntent,
+        mut intent: OrderIntent,
         clock: &Clock,
         halt: &HaltController<J>,
     ) -> Result<SubmitAdmission, StadiumError> {
@@ -1460,6 +1460,12 @@ impl AccountActor {
                     )])
                     .await?;
                 return Ok(SubmitAdmission::Decided(SubmitOutcome::Rejected(reason)));
+            }
+            // A lone option order that left its effect out, by this book's net. A spread's legs
+            // stay as sent: rule 4a exempts one whose every leg says `Close`.
+            if matches!(intent.kind, OrderKind::Order { .. }) {
+                let Ok(()) = (intent.kind)
+                    .name_closes(|on| Ok::<_, Infallible>(proj.expected_qty(account, on)));
             }
             // 1. GATE (fail-closed). Reject => journal IntentRejected, no wire.
             if let Err(reason) = gate.evaluate(&intent, now, Some(&proj), rate) {
@@ -5110,6 +5116,75 @@ mod batch_command {
         );
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&restarted_dir);
+    }
+
+    /// Every adapter reads a missing effect as `Open`, so a strategy's sell of the calls it
+    /// holds, naming none, asked the venue for a short beside them.
+    #[tokio::test]
+    async fn an_option_sell_naming_no_effect_never_opens_a_short_beside_the_held_long() {
+        let option = |side| {
+            let mut intent = equity_intent("SPY");
+            intent.source = OrderSource::Seat("demo".into());
+            if let OrderKind::Order {
+                instrument,
+                side: on,
+                entry,
+                ..
+            } = &mut intent.kind
+            {
+                *instrument = Instrument::of_symbol("SPY301220C00500000").unwrap();
+                *on = side;
+                *entry = Some(Exec::Limit(Decimal::ONE));
+            }
+            intent
+        };
+        let journal = Arc::new(MemJournal::new());
+        let (handle, dir) = spawn_actor(&journal, ParkingBroker::new(), 100);
+        let (bought, sold) = (option(Side::Buy), option(Side::Sell));
+        let (first, last) = (bought.intent_id, sold.intent_id);
+        handle.submit_working(bought).await.unwrap();
+        let row = |kind| NewEvent::new(ACCOUNT, Clock::Wall.now(), kind);
+        journal
+            .append_money(&[
+                row(EventKind::LegFilled {
+                    intent_id: first,
+                    broker: "sim".into(),
+                    order_id: "seed".into(),
+                    instrument_id: "SPY301220C00500000".into(),
+                    side: Side::Buy,
+                    price: Decimal::ONE,
+                    quantity: Decimal::ONE,
+                    fee: None,
+                    fee_in_kind: None,
+                    execution_id: "x-seed".into(),
+                    fill_source: taji_brokerage::FillSource::BrokerWire,
+                    role: None,
+                    tranche: None,
+                }),
+                row(EventKind::OrderTerminated {
+                    intent_id: first,
+                    order_id: "seed".into(),
+                    state: TerminalState::Filled,
+                    terminal_source: TerminalSource::BrokerWire,
+                    broker: "sim".into(),
+                    why: None,
+                }),
+            ])
+            .await
+            .unwrap();
+        handle.submit_working(sold).await.unwrap();
+        let mut effects = Vec::new();
+        for id in [first, last] {
+            let Some(Filed::Received(intent)) = handle.filed(id).await.unwrap() else {
+                panic!("{id} is journaled");
+            };
+            effects.push(intent.kind.option_effect());
+        }
+        assert_eq!(
+            effects,
+            [PositionIntentEffect::Open, PositionIntentEffect::Close]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `reused` is the guard's rule: another source is taken, other legs are reused, and with
