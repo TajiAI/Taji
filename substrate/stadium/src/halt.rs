@@ -1029,14 +1029,14 @@ impl<J: Journal> HaltController<J> {
             return true;
         }
         if let Err(e) = self.append_jsonl(&scope, taxonomy, reason, now) {
-            eprintln!(
-                "ERROR: halt JSONL append failed at {}: {e} -- the halt IS in force in memory; \
+            tracing::error!(
+                "halt JSONL append failed at {}: {e} -- the halt IS in force in memory; \
                  its history row is missing",
                 self.dir.display()
             );
         }
         if let Err(e) = self.record(&writes) {
-            eprintln!("ERROR: {e} -- the halt IS in force in memory");
+            tracing::error!("{e} -- the halt IS in force in memory");
         }
         true
     }
@@ -1095,14 +1095,14 @@ impl<J: Journal> HaltController<J> {
             "reason": rec.reason, "recorded_at": self.clock.now().to_string(),
         });
         if let Err(e) = self.append_history(&row) {
-            eprintln!(
-                "ERROR: lift JSONL append failed at {}: {e} -- the lift IS in force; its history \
+            tracing::error!(
+                "lift JSONL append failed at {}: {e} -- the lift IS in force; its history \
                  row is missing",
                 self.dir.display()
             );
         }
         if let Err(e) = self.record(&writes) {
-            eprintln!("ERROR: {e} -- the lift of {scope:?} IS in force");
+            tracing::error!("{e} -- the lift of {scope:?} IS in force");
         }
         true
     }
@@ -1168,8 +1168,8 @@ impl<J: Journal> HaltController<J> {
         self.hold_row(&writes, "release", &key, holder, &reason);
         // A release the file does not show leaves the hold on disk: a restart holds again.
         if let Err(e) = self.write_holds(&writes) {
-            eprintln!(
-                "ERROR: {}/{HOLDS_FILE} write failed: {e} -- the release IS in force in memory; \
+            tracing::error!(
+                "{}/{HOLDS_FILE} write failed: {e} -- the release IS in force in memory; \
                  the file still shows the hold",
                 self.dir.display()
             );
@@ -1284,8 +1284,8 @@ impl<J: Journal> HaltController<J> {
             "recorded_at": self.clock.now().to_string(),
         });
         if let Err(e) = self.append_history(&row) {
-            eprintln!(
-                "ERROR: {kind} JSONL append failed at {}: {e} -- the {kind} IS in force; its \
+            tracing::error!(
+                "{kind} JSONL append failed at {}: {e} -- the {kind} IS in force; its \
                  history row is missing",
                 self.dir.display()
             );

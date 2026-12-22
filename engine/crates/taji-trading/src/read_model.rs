@@ -1440,6 +1440,12 @@ impl ReadModel {
         }
     }
 
+    /// The reason recorded for the halt admission would refuse `scope` on; `None` while none is on.
+    pub(crate) fn halt_reason(&self, scope: &HaltScope) -> Option<String> {
+        let (on, _) = self.halt.blocking(scope)?;
+        Some(self.halt.halt_of(&on)?.reason)
+    }
+
     /// The breaks a reconcile halt on `source` stands on, or `None` while none
     /// holds it: every confirmed break on its `account` that no other source
     /// owns, so an unattributable one, which halts every seat there, is

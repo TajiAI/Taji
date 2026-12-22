@@ -6382,8 +6382,9 @@ export interface components {
         /** What `GET /read/trading/exits` answers. */
         HeldExits: {
             /**
-             * What boot found in `exits.json` and could not resume, one line each,
-             * kept for the run: nothing this run does resumes what one names.
+             * What boot found on disk and could not resume (an entry of `exits.json`, a plan, a staged
+             * draft, an account), one line each, kept for the run: nothing this run does resumes what one
+             * names.
              * `[]` with none.
              */
             notices: string[];

@@ -11718,12 +11718,16 @@ impl TradingModel {
         let halted = self
             .root
             .read_model()
-            .halt(&stadium::halt::HaltScope::Source("human".into()))
-            .is_halted();
-        if say && halted && !outcomes.halted {
-            rows.push(said_row("trading_halted", "Trading halted".into()));
+            .halt_reason(&stadium::halt::HaltScope::Source("human".into()));
+        if say
+            && !outcomes.halted
+            && let Some(why) = &halted
+        {
+            let mut row = said_row("trading_halted", "Trading halted".into());
+            row["words"] = json!(why);
+            rows.push(row);
         }
-        outcomes.halted = halted;
+        outcomes.halted = halted.is_some();
         if reworded && rows.is_empty() {
             self.changed("outcomes");
         }
@@ -11859,10 +11863,25 @@ impl TradingModel {
         }
     }
 
-    /// Every plan the last launch left, back on the tree. An unreadable file
-    /// is deleted and the boot goes on without that plan: a plan nobody can
-    /// read is not a decision this app can act on, and keeping it would refuse
-    /// every boot after.
+    /// `path`, which holds `what` and was not resumed for `why`, moved aside beside itself, and a
+    /// notice naming where.
+    fn set_aside(&self, what: &str, path: &std::path::Path, why: &str) {
+        let stamp = taji_types::clock::now().as_millisecond();
+        let mut aside = path.as_os_str().to_os_string();
+        aside.push(format!(".unread-{stamp}"));
+        let kept = match std::fs::rename(path, &aside) {
+            Ok(()) => format!("kept as {}", std::path::Path::new(&aside).display()),
+            Err(e) => format!("not moved aside: {e}"),
+        };
+        self.root.exits().notice(format!(
+            "{what} in {} was not resumed ({why}); {kept}",
+            path.display()
+        ));
+    }
+
+    /// Every plan the last launch left, back on the tree. A file that does not
+    /// read is set aside ([`Self::set_aside`]) and the boot goes on without
+    /// that plan, its orders untouched.
     fn resume_plans(&self) {
         let Ok(files) = std::fs::read_dir(self.root.plans_dir(&self.account)) else {
             return;
@@ -11872,13 +11891,14 @@ impl TradingModel {
                 continue;
             }
             let resumed = std::fs::read(&path)
-                .map_err(|e| TradingError::Config(e.to_string()))
+                .map_err(|e| e.to_string())
                 .and_then(|bytes| {
-                    serde_json::from_slice::<SavedPlan>(&bytes)
-                        .map_err(|e| TradingError::Config(e.to_string()))
+                    serde_json::from_slice::<SavedPlan>(&bytes).map_err(|e| e.to_string())
                 })
                 .and_then(|saved| {
-                    let mut managed = Managed::of(saved.plan(&self.cap(&saved.symbol.key()))?);
+                    let plan =
+                        (saved.plan(&self.cap(&saved.symbol.key()))).map_err(|e| e.to_string())?;
+                    let mut managed = Managed::of(plan);
                     managed.orders = saved.orders;
                     managed.sent_by = saved.sent_by;
                     Ok(managed)
@@ -11891,10 +11911,7 @@ impl TradingModel {
                     let key = managed.plan.symbol.key();
                     self.write().plans.insert(key, managed);
                 }
-                Err(err) => {
-                    log::warn!("the written plan at {path:?} was not readable: {err}");
-                    let _ = std::fs::remove_file(&path);
-                }
+                Err(why) => self.set_aside("the plan", &path, &why),
             }
         }
     }
@@ -12007,22 +12024,21 @@ impl TradingModel {
     /// outlives the process unapproved. Through [`Self::stage_shaped`], so the
     /// size re-derives and the bracket becomes the plan seed again while the
     /// shape it was seated with stands; a file that will not parse or will not
-    /// seat is deleted, as an unreadable plan is.
+    /// seat is set aside, as an unreadable plan is.
     fn resume_draft(&self) {
         let path = self.root.draft_path(&self.account);
         let seated = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice::<SavedDraft>(&bytes)
-                .map_err(|e| TradingError::Config(e.to_string()))
+                .map_err(|e| e.to_string())
                 .and_then(|saved| {
                     self.stage_shaped(saved.draft())
-                        .map_err(|refusal| TradingError::Config(refusal.to_string()))
+                        .map_err(|refusal| refusal.to_string())
                 }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-            Err(e) => Err(TradingError::Config(e.to_string())),
+            Err(e) => Err(e.to_string()),
         };
-        if let Err(err) = seated {
-            log::warn!("the staged draft at {path:?} was not readable: {err}");
-            let _ = std::fs::remove_file(&path);
+        if let Err(why) = seated {
+            self.set_aside("the staged draft", &path, &why);
         }
     }
 
@@ -12449,7 +12465,7 @@ impl TradingModel {
                 self.changed(&path);
                 Err(TradingError::AmbiguousSubmit { intent_id, detail })
             }
-            Err(err) => self.place_failed(intent_id, err.into()).await,
+            Err(err) => self.unsent(intent_id, kind, err.into()).await,
         }
     }
 
@@ -33381,6 +33397,182 @@ mod tests {
         model.settle().await;
         assert_eq!(model.held("AMD"), d(10, 0));
         (model, gate)
+    }
+
+    /// With the account's order task dead, an order and a close it never had each end rejected and
+    /// said; the order it held as it died may be at the venue, so it is not.
+    #[tokio::test]
+    async fn an_order_or_a_close_to_a_dead_order_task_is_said_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let (model, gate) = long_ten_gated(dir.path()).await;
+        gate.dies.store(true, std::sync::atomic::Ordering::SeqCst);
+        let buy = async |id| {
+            model
+                .place_at_market_by(
+                    &item("equity:SPY"),
+                    Side::Buy,
+                    d(1, 0),
+                    false,
+                    &Actor::Human,
+                    id,
+                )
+                .await
+        };
+        let in_hand = taji_types::ids::mint("intent");
+        let died = buy(in_hand).await;
+        assert!(
+            matches!(died, Err(TradingError::AmbiguousSubmit { .. })),
+            "{died:?}"
+        );
+        until_async("the supervisor halts", || {
+            (model.root.read_model())
+                .halt(&stadium::halt::HaltScope::Global)
+                .is_halted()
+        })
+        .await;
+
+        let order = taji_types::ids::mint("intent");
+        let refused = buy(order).await;
+        assert!(
+            matches!(refused, Err(TradingError::Refused(_))),
+            "{refused:?}"
+        );
+        let close = taji_types::ids::mint("intent");
+        let closed = (model.close_position("AMD", false, &Actor::Human, close)).await;
+        assert!(
+            matches!(closed, Err(TradingError::Refused(_))),
+            "{closed:?}"
+        );
+
+        let rejected = |on: &str| {
+            vec![(
+                "rejected".to_string(),
+                format!("Market order rejected on {on}"),
+            )]
+        };
+        assert_eq!(said_for(&model, order), rejected("SPY"));
+        assert_eq!(said_for(&model, close), rejected("AMD"));
+        assert_eq!(said_for(&model, in_hand), []);
+        let node = model.read_tail(&format!("orders/{order}")).expect("a row");
+        assert_eq!(node["state"], "Rejected", "{node}");
+        assert_eq!(model.held("AMD"), d(10, 0));
+    }
+
+    /// The event carries the reason the halt recorded, whichever scope stops a person's orders.
+    #[tokio::test]
+    async fn a_halt_is_said_with_the_reason_it_recorded() {
+        for scope in [
+            stadium::halt::HaltScope::Global,
+            stadium::halt::HaltScope::Source("human".into()),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let model = model(dir.path()).await;
+            (model.root.halts())
+                .halt(
+                    scope,
+                    stadium::halt::HaltTaxonomy::JournalUnavailable,
+                    "journal unavailable: disk full",
+                )
+                .await;
+            model.settle().await;
+            let rows = outcomes_of(&model);
+            assert_eq!(
+                picked(rows.last().expect("said"), &["kind", "title", "words"]),
+                json!({"kind": "trading_halted", "title": "Trading halted", "words": "journal unavailable: disk full"})
+            );
+        }
+    }
+
+    /// Cuts `file` in half, as a crash or a disk fault leaves it.
+    fn cut(file: &std::path::Path) -> Vec<u8> {
+        let mut bytes = std::fs::read(file).expect("the file");
+        bytes.truncate(bytes.len() / 2);
+        std::fs::write(file, &bytes).expect("cut");
+        bytes
+    }
+
+    /// The file `file` was set aside as, once: its bytes, `bytes`, beside it and named by a
+    /// notice, and nothing left in its place.
+    fn assert_kept_aside(model: &TradingModel, file: &std::path::Path, bytes: &[u8]) {
+        assert!(!file.exists(), "{}", file.display());
+        let prefix = format!("{}.unread-", file.file_name().unwrap().to_string_lossy());
+        let aside: Vec<_> = std::fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                (path.file_name().unwrap().to_string_lossy()).starts_with(prefix.as_str())
+            })
+            .collect();
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert_eq!(std::fs::read(&aside[0]).unwrap(), bytes);
+        let node = model.root.exits().node();
+        let named = format!("kept as {}", aside[0].display());
+        assert!(
+            (node["notices"].as_array().unwrap().iter())
+                .any(|line| line.as_str().unwrap().contains(&named)),
+            "{}",
+            node["notices"]
+        );
+    }
+
+    /// A plan that does not read at a relaunch is kept beside itself and noticed, never deleted,
+    /// and the exits it placed still rest.
+    #[tokio::test]
+    async fn an_unreadable_plan_is_kept_aside_and_its_orders_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, ops) = crate::arms::Refusing::arm(crate::arms::Refuses::Pairs {
+            depth: 1,
+            refuse_at: None,
+        });
+        let (first, _) = disarmable_on(dir.path(), 2, &ops).await;
+        let resting = live_ocos(&first);
+        assert_eq!(resting.len(), 1);
+        let file = first.root.plans_dir(ACCOUNT).join(plan_file("AMD"));
+        drop(first);
+        let bytes = cut(&file);
+
+        let second = launch(dir.path(), &ops).await;
+        assert!(second.plan("AMD").is_none());
+        assert_kept_aside(&second, &file, &bytes);
+        second.settle().await;
+        assert_eq!(live_ocos(&second), resting);
+        assert_eq!(cancels_asked(&second).await, 0);
+    }
+
+    /// A staged draft that does not read at a relaunch is kept beside itself and noticed.
+    #[tokio::test]
+    async fn an_unreadable_draft_is_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
+        let first = launch(dir.path(), &ops).await;
+        first.stage(draft()).expect("staged");
+        let file = first.root.draft_path(ACCOUNT);
+        drop(first);
+        let bytes = cut(&file);
+
+        let second = launch(dir.path(), &ops).await;
+        assert!(second.draft().is_none());
+        assert_kept_aside(&second, &file, &bytes);
+    }
+
+    /// An account's file that does not read stays as it is, and a notice names it.
+    #[tokio::test]
+    async fn an_unreadable_account_is_left_in_place_and_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::accounts::ensure_sim(dir.path()).unwrap();
+        let bad = dir.path().join("accounts").join("alpaca_paper_0000.json");
+        std::fs::write(&bad, "{\"id\":\"alp").unwrap();
+
+        let (_, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
+        let model = launch(dir.path(), &ops).await;
+        assert_eq!(std::fs::read_to_string(&bad).unwrap(), "{\"id\":\"alp");
+        let node = model.root.exits().node();
+        let notices = node["notices"].as_array().unwrap();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(
+            (notices[0].as_str().unwrap()).contains(&bad.display().to_string()),
+            "{notices:?}"
+        );
     }
 
     /// Opens `gate` to every POST once whatever runs beside it waits.
