@@ -38,6 +38,7 @@ pub mod reach;
 pub mod recipe;
 pub mod recorder;
 pub mod report;
+pub mod requests;
 pub mod resources;
 pub mod restore_plan;
 pub mod seasonals;
