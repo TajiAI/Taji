@@ -3760,6 +3760,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
         error={bars.data?.error ?? null}
         code={bars.data?.code ?? null}
         segments={bars.data?.segments ?? []}
+        builtFrom={bars.data?.built_from ?? null}
         gaps={bars.data?.gaps ?? []}
         draws={bars.data?.draws ?? []}
         down={bars.data?.down ?? []}
@@ -4813,7 +4814,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
           ))}
           {pinRefused && (
             <PaneSource value={barsSource(chart, pin)}>
-              <SourceRefused error={new Refused("get/bars", bars.data?.code === "bad_ask" ? 400 : 422, { error: bars.data?.code })} />
+              <SourceRefused error={new Refused("stream/bars", bars.data?.code === "bad_ask" ? 400 : 422, { error: bars.data?.code })} />
             </PaneSource>
           )}
         </div>

@@ -249,13 +249,13 @@ test("the header names who serves its quote and, delayed, how late; one whose fe
   await act(async () => live().frame({ type: "rows", id, history: false }, dayQuotesArrow([day])));
   expect(host.querySelector(".cf-px")?.textContent).toContain("6699.75");
   expect(mark()?.textContent).toBe("alpaca");
-  await act(async () => live().frame({ type: "status", id, symbol: "future:ESZ26", provider: "yahoo", liveness: "delayed", delay_s: 600 }));
-  expect(mark()?.textContent).toBe("yahooD· Delayed 10m");
+  await act(async () => live().frame({ type: "status", id, symbol: "future:ESZ26", provider: "alpaca", liveness: "delayed", delay_s: 600 }));
+  expect(mark()?.textContent).toBe("alpacaD· Delayed 10m");
   expect(mark()?.querySelector(".chip")?.getAttribute("data-tip")).toMatch(/^Delayed data: .+ is 10 min delayed$/);
-  await act(async () => live().frame({ type: "status", id, symbol: "future:ESZ26", provider: "yahoo", liveness: "live", delay_s: null }));
+  await act(async () => live().frame({ type: "status", id, symbol: "future:ESZ26", provider: "alpaca", liveness: "live", delay_s: null }));
   expect(mark()?.textContent).toBe("alpaca");
 
-  await act(async () => live().frame({ type: "status", id, symbol: "future:ESZ26", provider: "yahoo", liveness: "disconnected", error: "the feed closed" }));
+  await act(async () => live().frame({ type: "status", id, symbol: "future:ESZ26", provider: "alpaca", liveness: "disconnected", error: "the feed closed" }));
   expect(host.querySelector(".cf-px")?.textContent).toMatch(/^6699\.75as of /);
 });
 

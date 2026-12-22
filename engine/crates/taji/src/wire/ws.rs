@@ -1613,6 +1613,10 @@ pub struct Sourcing {
     /// Which provider answers each stretch of a composed history, as `get/bars`' `segments`; absent when one series answers.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     segments: Vec<taji_brokerage::Segment>,
+    /// A bars stream's: the finer interval its history is built from (`1s`, `1m`, `5m`, `30m`, `1h`, `4h`, `D`); absent where the bars asked are the provider's own, and on a tick stream's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    built_from: Option<&'static str>,
     /// `none` once a read before the first row found nothing (a client stops asking), `refused` once one was refused; absent while older bars may exist.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
@@ -2247,6 +2251,7 @@ pub(crate) fn status(record: &Provenance) -> Sourcing {
         code: record.error.as_ref().map(ReadError::code),
         gaps: record.gaps.clone(),
         segments: record.segments.clone(),
+        built_from: None,
         older: record.older,
         older_error: record.older_error.clone(),
         partial: record.partial,
@@ -2272,7 +2277,7 @@ impl Sourced {
     fn status(&self, record: &Provenance) -> Sourcing {
         let hub = self.hub.as_deref();
         let class = self.key.symbol.class();
-        sourced(
+        let said = sourced(
             status(record),
             super::limits::draws(hub, &record.spent, "bars", class),
             hub.map(|hub| candidates(hub, &self.key))
@@ -2292,8 +2297,18 @@ impl Sourced {
                 })
                 .unwrap_or_default(),
             self.key.provider,
-        )
+        );
+        Sourcing {
+            built_from: built_from(&self.key),
+            ..said
+        }
     }
+}
+
+/// The finer interval `key`'s history is built from, as the store holds it; `None` where that is the interval asked.
+pub(super) fn built_from(key: &SubscriptionKey) -> Option<&'static str> {
+    let held = taji_brokerage::Interval::of_item(key.timeframe, &key.symbol);
+    (held.timeframe() != key.timeframe).then(|| held.wire())
 }
 
 /// A bars `status` with its `draws`, `providers`, `down` and `pin`.
@@ -10076,6 +10091,27 @@ mod tests {
                 .contains(&row["provider"].as_str().unwrap_or_default())),
             "{status}"
         );
+    }
+
+    /// A bars status names the finer interval its bars are built from, and
+    /// nothing where they are the provider's own.
+    #[test]
+    fn a_bars_status_names_the_interval_its_bars_are_built_from() {
+        use taji_types::{BaseUnit, Timeframe};
+        let of = |timeframe| {
+            let sourced = Sourced {
+                key: SubscriptionKey::new(crate::it("equity:SPY"), timeframe),
+                hub: None,
+            };
+            to_wire(sourced.status(&Provenance::default()))
+                .get("built_from")
+                .cloned()
+        };
+        assert_eq!(of(Timeframe::FifteenMinute), Some(json!("5m")));
+        assert_eq!(of(Timeframe::multi(2, BaseUnit::Hour)), Some(json!("1h")));
+        assert_eq!(of(Timeframe::Weekly), Some(json!("D")));
+        assert_eq!(of(Timeframe::FiveMinute), None);
+        assert_eq!(of(Timeframe::Daily), None);
     }
 
     /// A bars status carries each down provider as the hub names it,

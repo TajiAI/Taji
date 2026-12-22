@@ -82,6 +82,8 @@ type LegendProps = {
   code: string | null;
   /** Its status's `segments` and `gaps`: who supplied each stretch, and the spans no source vouches for. */
   segments: Segment[];
+  /** Its status's `built_from`. */
+  builtFrom?: string | null;
   gaps: [number, number][];
   /** Its status's `draws` and `pin`: the rate limits the series spends, the pane's pin. */
   draws: Draw[];
@@ -145,6 +147,7 @@ export default function Legend({
   error,
   code,
   segments,
+  builtFrom = null,
   gaps,
   draws,
   pin,
@@ -528,7 +531,7 @@ export default function Legend({
         )}
       </div>
       <Status sections={sections} words={words} shown={notLive || late !== null} />
-      <Limits chart={chart} item={item} source={source} liveness={liveness} segments={segments} gaps={gaps} draws={draws} pin={pin} zone={zone} />
+      <Limits chart={chart} item={item} source={source} liveness={liveness} segments={segments} builtFrom={builtFrom} gaps={gaps} draws={draws} pin={pin} zone={zone} />
       {rows.length > 0 && (look.ohlc || look.bar_change || look.volume || dayChange) && (
         <div className="lg-ohlc" data-eid="pane.legend.ohlc" ref={paints((el, at) => (el.dataset.dir = drawnAt(at).c < drawnAt(at).o ? "down" : "up"))}>
           {bricks && (

@@ -335,8 +335,8 @@ test("the ticket's side prices tip the time the vendor dated the quote, and dim 
     expect(sell()?.hasAttribute("data-off")).toBe(false);
     const mark = () => host.querySelector<HTMLElement>('[data-eid="tk.source"]');
     expect(mark()?.textContent).toBe("alpaca");
-    await act(async () => socket().frame({ type: "status", id: streamId(), symbol: "AAPL", provider: "massive", liveness: "delayed", delay_s: 900 }));
-    expect([mark()?.textContent, mark()?.querySelector(".chip")?.getAttribute("data-tip"), sell()?.hasAttribute("data-off")]).toEqual(["massiveD· Delayed 15m", "Delayed data: massive is 15 min delayed", true]);
+    await act(async () => socket().frame({ type: "status", id: streamId(), symbol: "AAPL", provider: "alpaca", liveness: "delayed", delay_s: 900 }));
+    expect([mark()?.textContent, mark()?.querySelector(".chip")?.getAttribute("data-tip"), sell()?.hasAttribute("data-off")]).toEqual(["alpacaD· Delayed 15m", "Delayed data: alpaca is 15 min delayed", true]);
     // In the head, the symbol's next word, where its tip is reached: not laid over the Sell and Buy halves.
     expect(mark()?.parentElement?.dataset.eid).toBe("tk.head");
     expect(mark()?.previousElementSibling?.getAttribute("data-eid")).toBe("tk.symbol");

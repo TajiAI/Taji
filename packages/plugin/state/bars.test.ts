@@ -267,6 +267,7 @@ test("a status frame fills the load's facts, and alone shows a pane with no rows
     source: "alpaca",
     error: null,
     code: null,
+    built_from: null,
     liveness: "delayed",
     delay_s: 900,
     last_tick_utc: 1_700_000_000,

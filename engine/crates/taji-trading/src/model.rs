@@ -37909,12 +37909,13 @@ mod tests {
         assert_eq!(limit_now(&model, id), None, "no replace while shut");
 
         clock.set(open);
-        seconds(25).await;
+        // Between two steps: the first is timed off the real clock, so it may land a moment early.
+        seconds(20).await;
         let capped = chase_of(&model, id);
         assert_eq!(capped["state"], "at_cap", "{capped}");
         assert_eq!(capped["note"], Value::Null, "{capped}");
         clock.set(closed);
-        seconds(25).await;
+        seconds(20).await;
         model.settle().await;
         assert!(model.is_working(id), "no cancel at the cap while shut");
         let held = chase_of(&model, id);

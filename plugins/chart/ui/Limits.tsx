@@ -176,10 +176,14 @@ export function shownSegments(source: string, segments: Segment[], gaps: [number
 /** Series hues the strip cycles through by provider. */
 const HUES = 5;
 
+const UNITS: Record<string, string> = { s: "second", m: "minute", h: "hour" };
+/** The held interval in words: `5m` "5-minute", `D` "daily". */
+const intervalWords = (held: string) => (held === "D" ? "daily" : `${parseInt(held)}-${UNITS[held.at(-1)!]}`);
+
 /** Who served the chart: one bar from its first bar to now, a block per segment by its time share, gaps hatched; under
  *  it each provider's dot once, in the order it first served, the last segment's pulsing with its feed's word while it
- *  answers now. */
-function Provenance({ source, liveness, segments, gaps, zone, now }: { source: string; liveness: string | null; segments: Segment[]; gaps: [number, number][]; zone: string; now: number }) {
+ *  answers now, then the finer bars the chart's are built from. */
+function Provenance({ source, liveness, segments, builtFrom, gaps, zone, now }: { source: string; liveness: string | null; segments: Segment[]; builtFrom: string | null; gaps: [number, number][]; zone: string; now: number }) {
   const stamp = stampIn(zone, now);
   const feed = liveness === "live" ? "Live" : liveness === "delayed" ? "Delayed" : null;
   const spans = shownSegments(source, segments, gaps, now);
@@ -207,6 +211,7 @@ function Provenance({ source, liveness, segments, gaps, zone, now }: { source: s
           );
         })}
       </div>
+      {builtFrom && <p className="rl-built">Built from {intervalWords(builtFrom)} bars</p>}
     </div>
   );
 }
@@ -302,6 +307,8 @@ type LimitsProps = {
   source: string | null;
   liveness: string | null;
   segments: Segment[];
+  /** The status's `built_from`. */
+  builtFrom?: string | null;
   gaps: [number, number][];
   draws: Draw[];
   pin: string | null;
@@ -309,7 +316,7 @@ type LimitsProps = {
   zone: string;
 };
 
-export default function Limits({ chart, item, source, liveness, segments, gaps, draws, pin, zone }: LimitsProps) {
+export default function Limits({ chart, item, source, liveness, segments, builtFrom = null, gaps, draws, pin, zone }: LimitsProps) {
   const node = useNode<LimitsNode>(draws.length > 0 ? LIMITS : null).data;
   const logins = drawnLogins(draws, node);
   const ticking = logins.some((login) => login.limits.some((one) => one.held_until_utc !== null || one.clears_utc !== null));
@@ -347,7 +354,7 @@ export default function Limits({ chart, item, source, liveness, segments, gaps, 
             <Popover.Popup className="rl-card" render={(props) => <Float {...props} />} data-eid="pane.legend.limits.card">
               <section className="rl-sec">
                 <div className="rl-head">This chart</div>
-                <Provenance source={source} liveness={liveness} segments={segments} gaps={gaps} zone={zone} now={now} />
+                <Provenance source={source} liveness={liveness} segments={segments} builtFrom={builtFrom} gaps={gaps} zone={zone} now={now} />
               </section>
               {logins.map((login) => {
                 // A basis every scope shares is said once, on the head.

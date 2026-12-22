@@ -27855,7 +27855,7 @@ fn heard_wire() -> (SocketAddr, Heard) {
 /// plain page, and 404 `account`
 /// on an account no row has; and the app hears exactly the admitted posts but
 /// the ones the connection thread answers itself (`ui/open`, `ui/sheet`,
-/// `ui/window`, `ui/captured`, `clock/start`, the Agent panel's and the approvals').
+/// `ui/window`, `ui/captured`, `clock/start`, the Agent panel's but `agent/undo` and the approvals').
 #[test]
 fn each_token_calls_only_its_scope() {
     use super::routes::Gate;
@@ -27900,7 +27900,8 @@ fn each_token_calls_only_its_scope() {
                     row.route,
                     "ui/open" | "ui/sheet" | "ui/window" | "ui/captured" | "clock/start"
                 ) || (row.route.starts_with("agent/")
-                    && row.scopes == super::routes::WINDOW)
+                    && row.scopes == super::routes::WINDOW
+                    && row.route != "agent/undo")
                     // The Agent panel's verb the sheet's tokens also stop it by.
                     || row.route == "agent/cancel"
                     || row.route.starts_with("channels/")

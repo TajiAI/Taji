@@ -15689,12 +15689,12 @@ SCENES.push(
       get tree() { return limitsScene({ draws: drawsOf(alpaca) }, [alpaca, databentoLogin(3)], "alpaca"); },
       book: PAPER,
       // The chip by the words that hold: its countdown runs on the page's clock through the settle before the press.
-      press: ["Alpaca 100%", "Source"],
+      press: ["Alpaca 100%", "Alpaca, source, pinned"],
     };
   })(),
   {
     id: "limits-no-limit",
-    title: "The chart pinned to Yahoo Finance, which states no rate limit: the chip names it with the pin glyph and no meter; its card holds the Source switch",
+    title: "The chart pinned to Yahoo Finance, which states no rate limit: the chip names it with the pin glyph and no meter; its card holds the source list",
     url: "?view=desk",
     get tree() { return limitsScene({ source: "yahoo", draws: [], providers: [{ provider: "yahoo", serves: true, tier: "delayed", basis: "split" }, ...CANDIDATES] }, [], "yahoo"); },
     book: PAPER,

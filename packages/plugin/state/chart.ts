@@ -23,6 +23,8 @@ export type BarsNode = {
   delay_s?: number | null;
   last_tick_utc?: number | null;
   segments?: Segment[];
+  /** The finer interval the history is built from (`5m`, `D`); null where the bars are the provider's own. */
+  built_from?: string | null;
   gaps?: [number, number][];
   draws?: Draw[];
   providers?: Candidate[];
@@ -92,6 +94,7 @@ function publish(pair: Pair): void {
     delay_s: status?.delay_s ?? null,
     last_tick_utc: status?.last_tick_utc ?? null,
     segments: status?.segments ?? [],
+    built_from: status?.built_from ?? null,
     gaps: status?.gaps ?? [],
     draws: status?.draws ?? [],
     providers: status?.providers ?? [],

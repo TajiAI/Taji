@@ -8448,6 +8448,8 @@ export interface components {
         NumberedStatus: {
             /** `true` off a venue fetch; `null` off the store, which does not say, and until a load stamps it. */
             adjusted: (boolean | null);
+            /** A bars stream's: the finer interval its history is built from (`1s`, `1m`, `5m`, `30m`, `1h`, `4h`, `D`); absent where the bars asked are the provider's own, and on a tick stream's. */
+            built_from?: string;
             /** The refusal's `ReadError` tag (`not_served`, `not_listed`, `fetch_first`, …); `null` while none. */
             code: (string | null);
             /** How many seconds late a `delayed` feed's rows arrive; `null` unless `delayed`. */

@@ -113,12 +113,13 @@ test("the rate-limit card's source is the shared list: the linked, one that cann
   queryClient.setQueryData(VIEW, { symbol: "equity:SPY", timeframe: "5m", pin: null });
   await mountIn(
     <QueryClientProvider client={queryClient}>
-      <Limits chart={CHART} item="equity:SPY" source="one" liveness="live" segments={[]} gaps={[]} draws={[]} pin={null} zone="America/New_York" />
+      <Limits chart={CHART} item="equity:SPY" source="one" liveness="live" segments={[]} builtFrom="5m" gaps={[]} draws={[]} pin={null} zone="America/New_York" />
     </QueryClientProvider>,
   );
   await press($("pane.legend.limits.chip")!);
   await until(() => $("pane.legend.limits.source") !== null);
   expect($("pane.legend.limits.source")!.textContent).toBe("One Data");
+  expect($("pane.legend.limits.provenance")!.textContent).toContain("Built from 5-minute bars");
   await press($("pane.legend.limits.source")!);
   await until(() => $("pane.legend.limits.source.link.far") !== null);
   const rows = [...document.querySelectorAll('[data-eid="pane.legend.limits.source.list"] :is([role="menuitemradio"],[role="menuitem"])')];

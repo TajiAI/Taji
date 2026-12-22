@@ -10763,7 +10763,7 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
             })
             .map(|row| row.route)
             .collect();
-        assert_eq!(rows.len(), 13, "{rows:?}");
+        assert_eq!(rows.len(), 14, "{rows:?}");
         for route in rows {
             let refused = (registry.admits(route, taji_plugin::Scope::Agent)).expect_err(route);
             assert_eq!(refused.status, 403, "{route}");

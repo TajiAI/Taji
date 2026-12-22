@@ -27703,6 +27703,10 @@
               "null"
             ]
           },
+          "built_from": {
+            "description": "A bars stream's: the finer interval its history is built from (`1s`, `1m`, `5m`, `30m`, `1h`, `4h`, `D`); absent where the bars asked are the provider's own, and on a tick stream's.",
+            "type": "string"
+          },
           "code": {
             "description": "The refusal's `ReadError` tag (`not_served`, `not_listed`, `fetch_first`, …); `null` while none.",
             "type": [
@@ -67887,6 +67891,15 @@
                       "change": "2.50",
                       "change_pct": "1.0952902519167579408543264",
                       "class": "equity",
+                      "computed": [
+                        "prev_close",
+                        "change",
+                        "change_pct",
+                        "volume",
+                        "session_close",
+                        "ext_change",
+                        "ext_change_pct"
+                      ],
                       "ext_change": "0.75",
                       "ext_change_pct": "0.325027085590465872156013",
                       "instrument": {
@@ -67938,6 +67951,7 @@
                       "change": null,
                       "change_pct": null,
                       "class": "future",
+                      "computed": [],
                       "ext_change": null,
                       "ext_change_pct": null,
                       "instrument": {
@@ -67977,6 +67991,7 @@
                       "change": null,
                       "change_pct": null,
                       "class": "crypto",
+                      "computed": [],
                       "ext_change": null,
                       "ext_change_pct": null,
                       "instrument": {
@@ -68012,6 +68027,7 @@
                       "change": null,
                       "change_pct": null,
                       "class": "option",
+                      "computed": [],
                       "ext_change": null,
                       "ext_change_pct": null,
                       "instrument": {
@@ -68070,6 +68086,7 @@
                       "change": null,
                       "change_pct": null,
                       "class": "index",
+                      "computed": [],
                       "ext_change": null,
                       "ext_change_pct": null,
                       "instrument": {
@@ -68430,8 +68447,11 @@
                   ],
                   "prefer": {
                     "data": {
+                      "crypto": [],
                       "equity": [],
+                      "forex": [],
                       "future": [],
+                      "future_option": [],
                       "index": [],
                       "option": []
                     },

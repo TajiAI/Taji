@@ -768,7 +768,6 @@ mod tests {
     /// product, and value, an alias's account and new name; the others carry none.
     #[test]
     fn a_parked_prefer_alias_lock_cancel_and_redetect_show_what_they_do() {
-        let approvals = Approvals::new(Stamper::booted());
         let t0 = 1_800_000_000;
         let cases = [
             (
@@ -791,6 +790,7 @@ mod tests {
             ("link/venue/redetect", json!({}), json!({})),
         ];
         for (route, asked, expected) in cases {
+            let approvals = Approvals::new(Stamper::booted());
             let parked = Parked {
                 route: route.into(),
                 body: asked,
