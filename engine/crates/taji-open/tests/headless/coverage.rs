@@ -31,6 +31,12 @@ pub const EXCLUDED: &[(&str, Why)] = &[
     ("agent/pin", Why::Agent),
     ("agent/move", Why::Agent),
     ("agent/sign_in", Why::Agent),
+    // A request is a turn of the user's agent.
+    (
+        "/read/agent/requests",
+        Why::Elsewhere("taji --lib request_undo"),
+    ),
+    ("agent/undo", Why::Elsewhere("taji --lib request_undo")),
     (
         "/read/agent/wakes",
         Why::Elsewhere("taji --lib wire::wakes"),

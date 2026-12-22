@@ -291,11 +291,13 @@
 //! | `GET /read/agent/chats/<desk>` | 200 `ChatSessions` — the desk's chats the kernel keeps in `<state dir>/agent-panel.json`, each running agent's own sessions of the desk's cwd (ACP's `session/list`) merged in first, pinned rows first in their rank order, then newest first; `pinned`; a chat passed here from another desk is listed here alone: `title` the one `agent/rename` gave, else the agent's as last listed, `at` its last update as last listed, else when the kernel opened it, a new chat once first asked, and only then listed (RFC 3339); listed with no agent running, a chat the agent no longer lists kept until deleted; none for a Desk deleted this run, whatever its cwd lists; 400 `bad_desk` for an id that is no plain name |
 //! | `GET /read/agent/clients/<desk>` | 200 `ClientSessions` — the outside MCP client sessions that acted on the desk, off the `acted` rows of `GET /read/events` that carry `client` and this `desk` (in memory, the last 500 events; none after a relaunch): sessions newest `last_at_utc` first, the client's fields from its newest act, `acts` newest first, each `seq` its event's, `undo` the event's while it is still the desk's newest `desk/<desk>/undo` frame, else `null`; any id answers, one with no acts `[]`. Framed `changed agent/clients/<desk>` on each such act |
 //! | `GET /read/agent/search?q=` | 200 `ChatMatches` — the kept chats whose prompts or replies (kept as `<state dir>/agent-text/<session>.txt`, written at each turn end and each load's replay, deleted with the chat or its desk) contain `q`, ASCII case-insensitive, newest first, at most 50, each `snippet` around the first match; `q` under 2 characters `[]`; 400 `q` absent. Not the `agent` token's (403 `scope`): a transcript may hold a key the user pasted |
+//! | `GET /read/agent/requests` | 200 `AgentRequests` — what each request to a chat's agent changed, one row a request that changed something, oldest first: the last 20, in memory (none after a relaunch). Its acts are the `POST`s its chat's bridge sent while it was the chat's last, a call landing after its turn ended included; an outside MCP client's name no request. `changed` holds what `POST /verb/agent/undo` can take back (drawings, indicators, a pane's or an answer's props, a chart's symbol and interval, a pane added), each compared with the desk as it stands when asked; `stays` names the rest (an alert, a watchlist row, a layout move, an order, one waiting for approval "Asked for"). Answers every token. Framed `changed agent/requests` whenever a row would differ, by whoever's hand |
 //! | `GET /read/agent/wakes` | 200 `WakeLog` — the turns Taji started of the user's agent on an event they opted in to (a fire of a watch with `notify.agent`; a fault of a plugin, or a Kernel hold of a strategy, `taji.agent.wakes` names), and those it did not start, newest first, the newest 100 kept in `<state dir>/agent-wakes.json`. Each is a new chat of its desk, never the desk's current one; one per subject while it runs or within 300 s of its last, 3 a day per fault or strategy, 6 an hour in all; more fold into the subject's newest row (`folded`), or are a `skipped` row with `why`. Answers every token. Framed `changed agent/wakes` at each change |
 //! | `POST /verb/agent/wakes/read` | `WakesRead` — the rows `ids` names marked read, every row with no `ids`; 200 `Changed`, framed `changed agent/wakes`; 404 `wake` for an id no row has, nothing marked |
 //! | `POST /verb/agent/start` | `ChatOpening` — the user's own agent with the kernel as its ACP client: its pinned ACP program under `npx -y` (Antigravity's own `agy acp`, Grok's own `grok agent stdio`) in its own process group on an allowlisted environment, spawned only when none of that agent's runs (Claude Code's is also started, initialized alone with no chat, when the run's first window page loads or a phone signs in with no agent running), as one agent process holds every chat as a session; the desk's current chat (kept in `<state dir>/agent-panel.json`), or `session`, one the agent lists for `desk`, or, given `new`, a new one. A chat the agent holds answers at once with no request, keeping its own options, every other chat running on, and one no desk shows that runs no turn and waits on no card is closed (ACP's `session/close`) and its frames dropped; else ACP's `session/resume` when the kernel still holds its frames (after a `stop`), which replays nothing, else `session/load`, whose replayed history is framed as the chat's first `update`s; `session/new` for `new`, a desk with no current chat, or one never asked, no longer listed or that the agent cannot resume; each with Taji's MCP server, on the desk's own cwd under the user's data dir's real path (`taji-agent`, so its "always" rules last; Codex lists a thread by its resolved cwd alone); Claude Code with none of the user's permissions, hooks, MCP servers, plugins or skills, only Taji's `taji` skill and Claude Code's project-local settings file in the desk cwd (where its "always" rules land), and Claude Code's full built-in tool preset (the agent still reads the user's Claude Code settings file for its effort, `apiKeyHelper` and default mode, which it then leaves, and its model until one is picked); Codex on `<state dir>/codex` as its `CODEX_HOME`, holding links to the user's `auth.json` and Taji's `taji` skill (so none of their `config.toml`, MCP servers, hooks, plugins or sessions), none of their skills, and its default features, shell included, in its own sandbox; Antigravity on `<state dir>/antigravity` as its `--gemini-dir`, empty (none of the user's `~/.gemini`: settings, rules, MCP servers, skills, plugins, conversations), its sign-in the CLI's own; Grok on `<state dir>/grok` as its `HOME`, holding links to the user's `.grok/auth.json` and Taji's `taji` skill under `.grok/skills` (so none of their Grok, Claude Code or Cursor setup at the session's start: skills, plugins, MCP servers, hooks, permissions, instructions; a skill beside a path it later touches still loads), its `always-approve` command never served; `config` `{<id>: <value>}`, the user's picks among the session's `configOptions`, each set by ACP's `session/set_config_option` and confirmed from the answer's `currentValue`: `mode` first, for an agent that has modes (the agent's auto when absent: its own classifier decides every call, Claude Code's `auto`, Codex's `agent`; a requested auto the agent clamps confirmed as its clamped mode, Claude Code's `acceptEdits`), a bypass or full-access mode never; then the rest in the session's own order (a model before its effort), one the session does not offer or take left at the agent's own with a `note` frame saying so. 200 `ChatStarted` once the agent holds one, `config` its options as `/ws/agent`'s `config` serves them, `edit` why `agent/edit` is refused on this agent (it cannot fork, or is not the version Taji pins) else `null`, `images` whether it takes images (its `initialize`'s `promptCapabilities.image`) (a first launch downloads the agent's ACP program, up to 5 min); 400 `bad_ask` for an `agent` not listed or a `desk` that is no desk's id, `config` for one naming a bypass or full-access mode; 404 `chat` for a `session` the agent does not list for `desk` or another desk files, and "the chat was deleted" when it was deleted while it opened, the chat closed; 404 `desk` "the desk was deleted" when the desk was deleted while the chat opened, the chat closed; 409 `starting` while another start runs, `stopped` when `stop` came first, and `node`; 401 `login`, the vendor's sign-in opened in a terminal window (macOS's Terminal; Linux's first of `x-terminal-emulator`, `gnome-terminal`, `konsole`, `xterm`), or the reason saying none opened and the command to run in one, or, for an agent whose sign-in opens in the browser, none opened and its `agent/adapters` row's `sign_in` `asked`, for `agent/sign_in`; 502 `agent` or `mode` (`mode` when the mode is not confirmed); 504 `start_timeout`; 500 `spawn` when its process does not start; 409 `node` where the agent would not start, 409 `stopped` when `stop` came first |
 //! | `POST /verb/agent/prompt` | `ChatQuestion` — each mention sent as an embedded text `resource` (ACP's), a text's `</context` escaped `<\/context`; each image as an ACP `image` block; the prompt the text (none when blank, which only images may leave it), the images, then the mentions. With no turn running, a turn (framed `prompt` `{text, mentions, images, request}`, `mentions` `[{uri, name}]`, `request` the id minted for the turn, a UUID, which the `acted` rows of its acts carry, then its frames and its end on `/ws/agent`), `when` ignored: 200 `Prompted`. With one running, `when` `now` (the default) is ACP's `_session/steering` of the same blocks (Antigravity's a second `session/prompt`, which is how its question tool takes the answer), which the agent takes into the running turn, framed `prompt` with `steer` `true`: 200 `Prompted` with `steer`; refused by the agent, or the turn ended before it landed, it is queued as `next` is; `next` is queued: the chat's queue, framed `queue` on every change, sends its first as the chat's next turn when the running one ends (`done`), but not after a cancelled one, which keeps the queue; eight at most: 200 `Prompted` with `queued` and `id`. 404 `session` for a chat not open on the running agent, 400 `bad_ask` for a blank `text` with no `images` or a mention whose `uri` names no path or whose `name` is empty, `images` for an image's `data` not base64 or any image to an agent that takes none, 409 `queue` past eight, `editing` while `agent/edit` forks the chat, 413 `mention` for a mention's `text` over 32 KiB, more than five, or over 64 KiB together, `image` for an image over a cap, 410 when the agent has quit; 400 `images` for an image whose data is not base64, 413 `image` for one too large, 410 `agent_quit` once the agent has quit |
 //! | `POST /verb/agent/unqueue` | `QueuedMessage` — the queued message `id` removed, framed `queue`; 200 `Unqueued`, 404 `session` or `queued` |
+//! | `POST /verb/agent/undo` | `TakingBack` — a request's changes that still stand as it left them put back, newest first, each by the edit a hand makes, so `chart/undo` afterwards steps through them; with `redo`, those an undo took back put again: a pane under its own id, in its old place while the layout is as the undo left it, else where `add_pane` puts one. A linked chart moves its group, as by hand; a draft's view closed is dismissed, with no redo. A change that moved since is left as it is, and one only the active Desk can make (a pane opened or closed, a chart's symbol or interval) waits for its Desk. 200 `Request`, the row as it now stands; 404 `not_found` for one no longer kept; 409 `changed` with nothing left to take back or put again, 409 `not_active` when what is left is all on Desks not shown, nothing changed on either. Not the `agent` token's (403 `scope`): an agent does not take back its own request |
 //! | `POST /verb/agent/{cancel,stop}` | `Cancellation` / no body — ACP's `session/cancel` with every open card answered `cancelled` and the queue emptied (framed empty; the removed messages are `ChatCancelled.queued`), or with `task`, one of the chat's subagents' sessions, `session/cancel` of that subagent alone (404 `task` for any other) / every chat framed `closed` (its queue emptied first), and a start still waiting, and the agent's process group killed (as on the kernel's exit), the kernel keeping each chat's frames for its next start; 200 `ChatCancelled` / `AgentStopped`, 404 `session` for a chat not open on the running agent, 410 when the agent has quit |
 //! | `POST /verb/agent/edit` | `QuestionEdit` — refused unless the agent is the version Taji pins (another may fork a chat whole); question `at` (0-based, as `/ws/agent`'s `prompt`s and replayed `user_message_chunk` runs count them) asked again as `text`, the chat going on from before it: `at` 0 a new chat on the desk; else ACP's `session/fork` of the chat through the last answer before that question (the `messageId` its `agent_message_chunk`s carry, the agent's `_meta.jetbrains.air.fork` cut), set to the original's options as `start` sets them, held with the frames kept up to there (no replay); the original taking no prompt until then (409 `editing`); either becomes the desk's current chat, the original kept in `agent/chats` and closed as any chat no desk shows, and `text` (with `mentions`, as `prompt` takes them) its first turn, a refusal of which is framed `error` on the new chat and answered with `session` beside it; the turns dropped having made acts (`chat.acted`), one `note` frame names them, which ran and are not undone, and leads `text` to the agent. 200 `ChatOpened`; 400 `text` or `mentions`, or `at` for no such question or one whose question before has no answer; 404 `session`, `desk` "the desk was deleted" when the desk was deleted while the fork opened, the fork closed; 409 `busy` or `starting`; 410; 413 as `prompt`; 502 `agent` for an agent not pinned or a failed fork, saying so, `mode` when the fork's mode is not confirmed (the fork deleted, ACP's `session/delete`) |
 //! | `POST /verb/agent/config` | `OptionPick` — one of the chat's options set to `value` by ACP's `session/set_config_option` and confirmed from the answer's `currentValue`, a requested auto the agent clamps confirmed as its clamped mode; no request when the option holds `value` already; taken while a turn runs or a card waits (both agents apply it from their next step), one set per chat at a time; framed `config` when the options move. 200 `ChatConfigured`; 400 `bad_config` for an id the chat does not offer, a value its options do not hold, a non-boolean for a boolean option, or a bypass or full-access mode; 404 `session`; 410; 502 `config` when the agent refuses or answers another value, `mode` when a mode is not confirmed or the agent is left in a bypass or full-access mode, ending the chat (framed `error` and `closed`) |
@@ -501,6 +503,28 @@ pub struct Asked {
     pub session: String,
     /// The turn's id, its `prompt` frame's `request` ([`crate::agent::Agent::request_of`]).
     pub request: Uuid,
+}
+
+/// The in-process `POST` that files its body, a line in words, under its
+/// `asked` request's Stays: no row of [`routes::CORE`], so no client reaches it.
+pub(crate) const STAYS: &str = "/verb/agent/requests/stay";
+
+/// What each request to a chat's agent changed (`GET /read/agent/requests`).
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+pub struct AgentRequests {
+    /// Oldest first.
+    pub rows: Vec<crate::requests::Request>,
+}
+
+/// One request's changes to take back, or to put again.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TakingBack {
+    /// The request's id, as `GET /read/agent/requests` and its `prompt` frame carry it.
+    pub request: Uuid,
+    /// `true` puts back what an undo of it took; absent `false`.
+    #[serde(default)]
+    pub redo: bool,
 }
 
 /// One answer, written back and the connection closed.
@@ -817,6 +841,13 @@ pub enum AppVerb {
     /// Cmd+Z on the Desk's chart, or ⌘⇧Z with `redo`.
     Undo {
         desk: DeskId,
+        redo: bool,
+    },
+    /// What each request to an agent changed ([`crate::requests`]).
+    Requests,
+    /// One request's changes taken back, or with `redo` put again.
+    TakeBack {
+        request: Uuid,
         redo: bool,
     },
     /// ⌘W on one pane by id, whoever opened it; an answer ends.
@@ -2736,6 +2767,7 @@ pub fn answer(
                     return refused;
                 }
                 if let Some(verb) = study_read(node)
+                    .or_else(|| (node == "agent/requests").then_some(AppVerb::Requests))
                     .or_else(|| recipe_read(node))
                     .or_else(|| takeaway_read(node))
                     .or_else(|| strategies::read(node))
@@ -3927,7 +3959,27 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
     // token admits the request, a refusal on a plugin's route names it too;
     // before then, nothing a refusal says tells an unheard caller what is installed.
     let past_token = std::cell::Cell::new(false);
+    let asking = (request.asked.clone())
+        .filter(|_| request.method == "POST")
+        .map(|asked| (asked, request.body.clone()));
+    // Whether the loop has filed the act under its request: it files what it answers at once.
+    let filed = std::cell::Cell::new(false);
     let finish = |mut reply: Reply, fields: &str| {
+        if let Some((asked, body)) = &asking
+            && !filed.get()
+            && (200..300).contains(&reply.status)
+            && let Some(line) = routes::stays(
+                path.strip_prefix("/verb/").unwrap_or(&path),
+                body,
+                &reply,
+                plugins,
+            )
+        {
+            let _ = answer(Request {
+                asked: Some(asked.clone()),
+                ..in_process("POST", STAYS.into(), line.into_bytes(), Scope::Local)
+            });
+        }
         let stamped = origin(&method, &path, &reply, plugins, past_token.get());
         reply.stamp(stamped);
         let _ = write_fields(stream, door, &reply, fields);
@@ -4471,7 +4523,9 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
         .filter(|target| strategies::asks(target))
         .map(|target| (target.to_string(), request.by.clone()));
     let route = served_route(&request, crate::telemetry::timing_on());
-    let reply = answer(request).settled();
+    let reply = answer(request);
+    filed.set(reply.pending.is_none());
+    let reply = reply.settled();
     let reply = match asks {
         Some((target, by)) => {
             strategies::parked(reply, &target, approvals, live.window(), by, now())
@@ -7451,6 +7505,8 @@ fn app_verb(
         (["ui"], "quit") => quitting(body, scope),
         (["ui"], "gone") => gone(body),
         (["report"], "write") => crate::report::asked(body).map(AppVerb::Report),
+        (["agent"], "undo") => answers::ask(body)
+            .map(|TakingBack { request, redo }| AppVerb::TakeBack { request, redo }),
         (["desk", id, "chart"], "undo" | "redo") => match Uuid::parse_str(id) {
             Ok(uuid) => answers::ask::<answers::Nothing>(body).map(|_| AppVerb::Undo {
                 desk: DeskId(uuid),
@@ -12739,6 +12795,182 @@ mod request_id_tests {
             );
         }
         assert_eq!(heard, [Some(by.clone()), Some(by)]);
+    }
+}
+
+/// What a request changed, read and taken back over the wire, and the line of
+/// an act the loop answers later.
+#[cfg(test)]
+mod agent_requests_tests {
+    use super::*;
+
+    const ONE: Uuid = Uuid::from_u128(1);
+    const DESK: DeskId = DeskId(Uuid::from_u128(7));
+    const READ: &str = "/read/agent/requests";
+    const UNDO: &str = "/verb/agent/undo";
+
+    /// [`ONE`]'s row, its level standing or taken back.
+    fn row(taken: bool) -> crate::requests::Request {
+        use crate::requests::{PartState, Request, RequestPart, RequestStay};
+        Request {
+            id: ONE,
+            session: "c1".into(),
+            undo: usize::from(!taken),
+            redo: usize::from(taken),
+            changed: vec![RequestPart {
+                text: "Drew a level at 142.30".into(),
+                state: if taken {
+                    PartState::Back
+                } else {
+                    PartState::Ours
+                },
+                why: None,
+                now: None,
+                desk: DESK,
+                pane: Some(3),
+            }],
+            stays: vec![RequestStay {
+                text: "Alert at 142.30".into(),
+            }],
+        }
+    }
+
+    type Pressed = Arc<Mutex<Vec<(Uuid, bool)>>>;
+
+    /// The wire over a double that holds [`ONE`], and the presses it heard.
+    fn wire() -> (SocketAddr, Pressed) {
+        let pressed = Pressed::default();
+        let heard = pressed.clone();
+        let double = move |request: super::Request| {
+            let mut app = |verb: AppVerb| -> Result<Value, Reply> {
+                match verb {
+                    AppVerb::Requests => Ok(to_wire(AgentRequests {
+                        rows: vec![row(false)],
+                    })),
+                    AppVerb::TakeBack { request, redo } => {
+                        heard.lock().unwrap().push((request, redo));
+                        Ok(to_wire(row(!redo)))
+                    }
+                    _ => panic!("no other verb expected"),
+                }
+            };
+            answer(
+                &tests::app_root(None),
+                &None::<&Tree>,
+                &|_| None,
+                &request,
+                &mut WireCtx {
+                    plugins: &crate::plugin::Registry::default(),
+                    installed: &crate::install::Installed::idle(
+                        tempfile::tempdir().unwrap().path(),
+                    ),
+                    spawn: &|_| panic!("no async verb expected"),
+                    chart: &mut |_| panic!("no chart verb expected"),
+                    layout: &mut |_, _| panic!("no layout verb expected"),
+                    app: &mut app,
+                },
+            )
+        };
+        (tests::wire(double, ws::Stamper::booted()), pressed)
+    }
+
+    #[test]
+    fn agent_requests_are_read_and_taken_back() {
+        let (addr, pressed) = wire();
+        let (status, read) = tests::get_as(addr, tests::TOKEN, READ);
+        answers::conforms("GET", READ, "", status, "application/json", &read)
+            .unwrap_or_else(|fault| panic!("{fault}"));
+        assert_eq!(status, 200, "{read}");
+        let read: Value = serde_json::from_str(&read).expect("json");
+        let one = json!({
+            "id": ONE, "session": "c1", "undo": 1, "redo": 0,
+            "changed": [{ "text": "Drew a level at 142.30", "state": "ours", "why": null,
+                          "now": null, "desk": DESK, "pane": 3 }],
+            "stays": [{ "text": "Alert at 142.30" }],
+        });
+        assert_eq!(read, json!({ "rows": [one] }));
+
+        for (body, redo) in [
+            (json!({ "request": ONE }), false),
+            (json!({ "request": ONE, "redo": true }), true),
+        ] {
+            let (status, answered) = tests::post(addr, UNDO, &body.to_string());
+            assert_eq!(status, 200, "{answered}");
+            let answered: Value = serde_json::from_str(&answered).expect("json");
+            assert_eq!(answered, to_wire(row(!redo)));
+        }
+        let (status, refused) = tests::post(addr, UNDO, r#"{"request":"level"}"#);
+        assert_eq!(status, 400, "{refused}");
+        assert_eq!(*pressed.lock().unwrap(), [(ONE, false), (ONE, true)]);
+    }
+
+    /// The window's and the phone's page alone: an agent does not take back its own request.
+    #[test]
+    fn agent_undo_is_the_windows_alone() {
+        let (addr, pressed) = wire();
+        let body = json!({ "request": ONE }).to_string();
+        for token in [tests::AGENT, "test-sheet"] {
+            let (status, refused) = tests::post_as(addr, token, UNDO, &body);
+            let refused: Value = serde_json::from_str(&refused).expect("json");
+            assert_eq!((status, &refused["error"]), (403, &json!("scope")));
+        }
+        assert!(pressed.lock().unwrap().is_empty());
+        assert_eq!(tests::post_as(addr, "test-page", UNDO, &body).0, 200);
+    }
+
+    /// The loop files what it answers at once. An answer it owes later files
+    /// its line when it is a 2xx, and none when it is refused.
+    #[test]
+    fn an_act_answered_later_files_its_line_by_its_request() {
+        let add = format!("/verb/desk/{DESK}/watches/add");
+        let run = format!("/verb/desk/{DESK}/studies/run");
+        let cancel = format!("/verb/desk/{DESK}/studies/s1/cancel");
+        let filed = Arc::new(Mutex::new(Vec::new()));
+        let (heard, at_once, refused) = (filed.clone(), add.clone(), cancel.clone());
+        let state = std::path::PathBuf::from("/nonexistent/taji-wire-tests");
+        let (addr, wire) = tests::wire_with(
+            state.clone(),
+            Arc::new(agents::Agents::boot(&state)),
+            || false,
+            move |request| {
+                if request.path == STAYS {
+                    let line = String::from_utf8(request.body).expect("words");
+                    heard.lock().unwrap().push((request.asked, line));
+                    return Reply::json(200, &json!({}));
+                }
+                if request.path == at_once {
+                    return Reply::json(200, &json!({}));
+                }
+                let (late, pending) = mpsc::channel();
+                let reply = match request.path == refused {
+                    true => Reply::refusal(Code::NotFound, "no study s1"),
+                    false => Reply::json(200, &json!({})),
+                };
+                late.send(reply).expect("its receiver is held");
+                Reply::later(pending)
+            },
+            ws::Stamper::booted(),
+            Default::default(),
+            Arc::default(),
+        );
+        wire.agent.hold_tagged("t1", "c1");
+        wire.agent.answering_request("c1", ONE);
+        for (path, status) in [(&add, 200), (&run, 200), (&cancel, 404)] {
+            let act = format!(
+                "POST {path} HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {}\r\nx-taji-chat: t1\r\nContent-Length: 2\r\n\r\n{{}}",
+                tests::AGENT,
+            );
+            let (answered, body) = tests::http(addr, &act);
+            assert_eq!(answered, status, "{path}: {body}");
+        }
+        let by = Asked {
+            session: "c1".into(),
+            request: ONE,
+        };
+        assert_eq!(
+            *filed.lock().unwrap(),
+            [(Some(by), "Ran a study".to_string())]
+        );
     }
 }
 

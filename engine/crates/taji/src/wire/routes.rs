@@ -4,6 +4,7 @@
 //! segment a literal, or the whole path of a `POST` outside `/verb/`; two
 //! rows that can bind one target carry the same scopes, gate and effect, but
 //! an order door, which binds first as the wire reads `trading/orders/`.
+//! Beside them [`LEAVES`], what each of the agent's leaves on its request's row.
 //! Also `GET /read/routes`, the catalog of every route, built off the header
 //! table atop `mod.rs`, these rows and the enabled plugins' manifests.
 
@@ -12,7 +13,7 @@ use std::sync::LazyLock;
 use schemars::{JsonSchema, Schema};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use taji_brokerage::DataProduct;
+use taji_brokerage::{DataProduct, Subject};
 use taji_plugin::Scope::{self, Agent, Local, Page, Sheet};
 
 use super::Code;
@@ -545,6 +546,8 @@ pub const CORE: &[Row] = &[
     row("agent/start", WINDOW),
     row("agent/prompt", WINDOW),
     row("agent/unqueue", WINDOW),
+    // An agent does not take back its own request.
+    row("agent/undo", WINDOW),
     row("agent/cancel", HUMAN),
     row("agent/stop", WINDOW),
     row("agent/edit", WINDOW),
@@ -576,6 +579,536 @@ pub const CORE: &[Row] = &[
     row("flow/take", HUMAN),
     row("flow/secret", KEYED),
 ];
+
+/// What an agent's `POST` leaves on the row of the request it was made for
+/// ([`crate::requests`]).
+#[derive(Debug, Clone, Copy)]
+pub enum Leaves {
+    /// The parts the desk's difference names; a view it opens later files its own.
+    Part,
+    /// No change the trader sees.
+    Nothing,
+    /// What Undo leaves alone, in words, where the act moved no part.
+    Line(&'static str),
+    /// A [`Self::Line`] worded by the act, `None` where this one changed nothing.
+    Says(fn(&Deed<'_>) -> Option<String>),
+}
+
+use Leaves::{Line, Nothing, Part, Says};
+
+/// One act and its answer, as its words read them.
+#[derive(Debug)]
+pub struct Deed<'a> {
+    /// The target's segments.
+    at: Vec<&'a str>,
+    body: Value,
+    answer: Value,
+}
+
+impl Deed<'_> {
+    /// `did` and the body's `key` in quotes; `None` where it names none.
+    fn named(&self, did: &str, key: &str) -> Option<String> {
+        let name = self.body[key].as_str()?.trim();
+        (!name.is_empty()).then(|| format!("{did} “{name}”"))
+    }
+
+    /// `did` and the item the body's `symbol` names.
+    fn on_symbol(&self, did: &str) -> Option<String> {
+        self.body["symbol"].as_str().map(|item| on(did, item))
+    }
+
+    /// `did` and the version the body seats.
+    fn to_version(&self, did: &str) -> Option<String> {
+        Some(format!("{did} to version {}", self.body["version"]))
+    }
+
+    /// The level the body's `price` holds; `None` for an indicator's plot.
+    fn price(&self) -> Option<String> {
+        self.body["price"]
+            .as_f64()
+            .map(taji_pane_layout::price_words)
+    }
+}
+
+/// `did AAPL`, its item spelled `equity:AAPL`.
+fn on(did: &str, item: &str) -> String {
+    let item = taji_trading::unescape(item);
+    let name = (item.parse::<Subject>()).map_or_else(|_| item.clone(), |item| item.key());
+    format!("{did} {name}")
+}
+
+/// A watchlist row's words: a section's name (`###Growth`), else its item.
+fn listed(deed: &Deed<'_>, did: &str, end: &str) -> Option<String> {
+    let row = deed.body["symbol"].as_str()?;
+    let said = match row.strip_prefix("###") {
+        Some(section) => format!("{did} the section “{}”", section.trim()),
+        None => on(did, row),
+    };
+    Some(format!("{said}{end}"))
+}
+
+/// Every `POST` the agent's token may make, first match first, and what it
+/// leaves; a plugin's verb is [`stays`]'s own.
+pub const LEAVES: &[(&str, Leaves)] = &[
+    ("/fetch", Nothing),
+    (
+        "data/register",
+        Says(|deed| deed.named("Added the dataset", "name")),
+    ),
+    ("data/dump", Line("Saved data to a file")),
+    (
+        "data/cache/set",
+        Says(|deed| {
+            (deed.body["dry_run"] != true).then(|| "Changed how long data is kept".to_string())
+        }),
+    ),
+    ("trading/orders/{class}/route", Nothing),
+    ("trading/orders/{class}/preview", Nothing),
+    (
+        "trading/{account}/breaks/{break_id}/adopt",
+        Line("Adopted a position"),
+    ),
+    (
+        "trading/{account}/draft/stage",
+        Says(|deed| deed.on_symbol("Drafted an order for")),
+    ),
+    (
+        "trading/{account}/draft/edit",
+        Line("Edited the order draft"),
+    ),
+    (
+        "trading/{account}/draft/clear",
+        Line("Cleared the order draft"),
+    ),
+    ("trading/{account}/draft/place", Line("Placed an order")),
+    (
+        "trading/{account}/plans/draft",
+        Says(|deed| deed.on_symbol("Drafted a plan for")),
+    ),
+    (
+        "trading/{account}/plans/open",
+        Says(|deed| deed.on_symbol("Opened a plan on")),
+    ),
+    (
+        "trading/{account}/plans/legs/create",
+        Says(|deed| deed.on_symbol("Added a leg to the plan on")),
+    ),
+    (
+        "trading/{account}/plans/arm",
+        Says(|deed| deed.on_symbol("Armed the plan on")),
+    ),
+    (
+        "trading/{account}/plans/disarm",
+        Says(|deed| deed.on_symbol("Disarmed the plan on")),
+    ),
+    (
+        "trading/{account}/plans/discard",
+        Says(|deed| deed.on_symbol("Discarded the plan on")),
+    ),
+    (
+        "trading/{account}/orders/{order}/reprice",
+        Says(|deed| {
+            let price = &deed.body["price"];
+            let price = (price.as_str()).map_or_else(|| price.to_string(), str::to_string);
+            Some(format!("Repriced an order to {price}"))
+        }),
+    ),
+    (
+        "trading/{account}/orders/{order}/cancel",
+        Line("Cancelled an order"),
+    ),
+    (
+        "trading/{account}/orders/cancel_all",
+        Line("Cancelled every order"),
+    ),
+    (
+        "trading/{account}/positions/{contract}/exercise",
+        Says(|deed| {
+            let did = match deed.body["action"] == "do_not_exercise" {
+                true => "Asked not to exercise",
+                false => "Exercised",
+            };
+            Some(on(did, deed.at[3]))
+        }),
+    ),
+    (
+        "trading/{account}/positions/{symbol}/close",
+        Says(|deed| Some(on("Sent an order to close", deed.at[3]))),
+    ),
+    (
+        "trading/{account}/positions/{symbol}/reverse",
+        Says(|deed| Some(on("Sent an order to reverse", deed.at[3]))),
+    ),
+    ("trading/{account}/groups/create", Line("Grouped positions")),
+    (
+        "trading/{account}/groups/update",
+        Line("Changed a position group"),
+    ),
+    (
+        "trading/{account}/groups/split",
+        Line("Split a position group"),
+    ),
+    (
+        "trading/{account}/groups/merge",
+        Line("Merged position groups"),
+    ),
+    (
+        "desk/{desk}/layout/set_layout",
+        Line("Rearranged the layout"),
+    ),
+    ("desk/{desk}/layout/add_pane", Part),
+    ("desk/{desk}/layout/remove_pane", Part),
+    ("desk/{desk}/layout/focus_pane", Nothing),
+    ("desk/{desk}/layout/set_kind", Part),
+    ("desk/{desk}/layout/close_pane", Part),
+    ("desk/{desk}/layout/keep", Line("Kept a view on the desk")),
+    ("desk/{desk}/layout/set_props", Part),
+    (
+        "desk/{desk}/layout/set_sync",
+        Line("Changed what the charts share"),
+    ),
+    (
+        "desk/{desk}/layout/set_link",
+        Says(|deed| {
+            let did = match deed.body["link"].is_null() {
+                true => "Unlinked a pane",
+                false => "Linked a pane",
+            };
+            Some(did.to_string())
+        }),
+    ),
+    ("desk/{desk}/layout/move_pane", Line("Moved a pane")),
+    ("desk/{desk}/layout/resize", Line("Resized the layout")),
+    ("desk/{desk}/layout/popup", Part),
+    (
+        "desk/{desk}/layouts/add",
+        Says(|deed| {
+            (deed.named("Added the layout", "name")).or_else(|| Some("Added a layout".to_string()))
+        }),
+    ),
+    (
+        "desk/{desk}/layouts/pick",
+        Line("Switched to another layout"),
+    ),
+    (
+        "desk/{desk}/layouts/rename",
+        Says(|deed| deed.named("Renamed a layout to", "name")),
+    ),
+    ("desk/{desk}/layouts/order", Line("Reordered the layouts")),
+    ("desk/{desk}/layouts/remove", Line("Removed a layout")),
+    ("desk/{desk}/layouts/copy", Line("Copied the layout")),
+    ("desk/{desk}/chart/set_view", Line("Changed a chart's view")),
+    (
+        "desk/{desk}/chart/{pane}/set_view",
+        Line("Changed a chart's view"),
+    ),
+    ("desk/{desk}/chart/set_width", Nothing),
+    ("desk/{desk}/chart/{pane}/set_width", Nothing),
+    (
+        "desk/{desk}/chart/set_provider",
+        Line("Changed a chart's data source"),
+    ),
+    (
+        "desk/{desk}/chart/{pane}/set_provider",
+        Line("Changed a chart's data source"),
+    ),
+    (
+        "desk/{desk}/chart/undo",
+        Says(|deed| stepped(deed, "Undid a chart edit")),
+    ),
+    (
+        "desk/{desk}/chart/redo",
+        Says(|deed| stepped(deed, "Redid a chart edit")),
+    ),
+    ("desk/{desk}/chart/{tool}", Says(charted)),
+    ("desk/{desk}/chart/{pane}/{tool}", Says(charted)),
+    (
+        "desks/new",
+        Says(|deed| (deed.named("Added the desk", "name")).filter(|_| deed.body["dry"] != true)),
+    ),
+    ("desks/order", Line("Reordered the desks")),
+    (
+        "desk/{desk}/write",
+        Says(|deed| {
+            let file = deed.body["file"].as_str()?;
+            Some(match file.strip_prefix("documents/") {
+                Some(document) => format!("Wrote the document “{document}”"),
+                None => "Wrote the desk's instructions".to_string(),
+            })
+        }),
+    ),
+    (
+        "desk/{desk}/indicators/write",
+        Says(|deed| deed.named("Wrote the indicator", "name")),
+    ),
+    ("desk/{desk}/indicators/check", Nothing),
+    (
+        "desk/{desk}/indicators/{name}/seat",
+        Says(|deed| deed.to_version(&format!("Set the indicator “{}”", deed.at[3]))),
+    ),
+    ("link/prefer", Line("Changed a routing preference")),
+    (
+        "desk/{desk}/series/add",
+        Says(|deed| {
+            let dataset = deed.body["dataset"].as_str()?;
+            let name = dataset.split_once(':').map_or(dataset, |(_, name)| name);
+            Some(format!("Added the series “{name}” to the chart"))
+        }),
+    ),
+    (
+        "desk/{desk}/series/remove",
+        Line("Removed a series from the chart"),
+    ),
+    (
+        "desk/{desk}/watches/add",
+        Says(|deed| {
+            (deed.price().map(|price| format!("Alert at {price}")))
+                .or_else(|| deed.named("Alert", "name"))
+                .or_else(|| deed.on_symbol("Alert on"))
+                .or_else(|| Some("Added an alert".to_string()))
+        }),
+    ),
+    (
+        "desk/{desk}/watches/edit",
+        Says(|deed| {
+            let to = deed.price().map(|price| format!(" to {price}"));
+            Some(format!("Changed an alert{}", to.unwrap_or_default()))
+        }),
+    ),
+    ("desk/{desk}/watches/pause", Line("Paused an alert")),
+    ("desk/{desk}/watches/remove", Line("Removed an alert")),
+    ("desk/{desk}/watches/clone", Line("Copied alerts")),
+    ("desk/{desk}/watches/read", Nothing),
+    (
+        "desk/{desk}/watches/clear_log",
+        Line("Cleared the alert log"),
+    ),
+    ("desk/{desk}/playbooks/run", Part),
+    ("desk/{desk}/playbooks/{playbook}/run", Part),
+    (
+        "desk/{desk}/playbooks/{playbook}/seat",
+        Says(|deed| deed.to_version(&format!("Set the playbook “{}”", deed.at[3]))),
+    ),
+    (
+        "desk/{desk}/playbooks/write",
+        Says(|deed| deed.named("Saved the playbook", "id")),
+    ),
+    ("desk/{desk}/instruments/compare", Nothing),
+    ("desk/{desk}/studies/run", Line("Ran a study")),
+    (
+        "desk/{desk}/studies/{study}/cancel",
+        Line("Stopped a study"),
+    ),
+    ("desk/{desk}/tables/{table}/cancel", Line("Stopped a table")),
+    (
+        "desk/{desk}/watchlist/add",
+        Says(|deed| listed(deed, "Added", " to the watchlist")),
+    ),
+    (
+        "desk/{desk}/watchlist/remove",
+        Says(|deed| listed(deed, "Removed", " from the watchlist")),
+    ),
+    (
+        "desk/{desk}/watchlist/set",
+        Line("Changed what the watchlist shows"),
+    ),
+    (
+        "desk/{desk}/watchlist/create",
+        Says(|deed| deed.named("Added the watchlist", "name")),
+    ),
+    (
+        "desk/{desk}/watchlist/rename",
+        Says(|deed| deed.named("Renamed a watchlist to", "name")),
+    ),
+    (
+        "desk/{desk}/watchlist/pick",
+        Says(|deed| deed.named("Switched to the watchlist", "name")),
+    ),
+    (
+        "desk/{desk}/watchlist/flag",
+        Says(|deed| {
+            deed.on_symbol(match deed.body["flag"].is_null() {
+                true => "Unflagged",
+                false => "Flagged",
+            })
+        }),
+    ),
+    (
+        "desk/{desk}/watchlist/unflag_all",
+        Line("Cleared every flag"),
+    ),
+    (
+        "desk/{desk}/watchlist/copy",
+        Says(|deed| deed.named("Copied a watchlist to", "name")),
+    ),
+    ("desk/{desk}/watchlist/clear", Line("Cleared the watchlist")),
+    (
+        "desk/{desk}/watchlist/delete",
+        Says(|deed| deed.named("Deleted the watchlist", "name")),
+    ),
+    (
+        "desk/{desk}/symbol_notes/add",
+        Says(|deed| {
+            (deed.on_symbol("Added a note on")).or_else(|| Some("Added a note".to_string()))
+        }),
+    ),
+    ("desk/{desk}/symbol_notes/edit", Line("Edited a note")),
+    ("desk/{desk}/symbol_notes/remove", Line("Removed a note")),
+    ("desk/{desk}/notes/add", Line("Added a note to the desk")),
+    ("desk/{desk}/switch", Line("Switched to another desk")),
+    (
+        "desk/{desk}/rename",
+        Says(|deed| deed.named("Renamed the desk to", "name")),
+    ),
+    ("desk/{desk}/delete", Line("Deleted a desk")),
+    (
+        "ui/display_tz",
+        Says(|deed| deed.named("Changed the time zone to", "display_tz")),
+    ),
+    (
+        "ui/stage",
+        Says(|deed| {
+            let stage = deed.body["stage"].as_str()?;
+            Some(format!("Switched the window to {stage}"))
+        }),
+    ),
+    ("ui/cursor", Nothing),
+    // The answer's own marks, which its next one replaces.
+    ("ui/point", Nothing),
+    ("ui/takeaway", Nothing),
+    ("ui/sources", Nothing),
+    (
+        "ui/settings/set",
+        Says(|deed| deed.named("Changed the setting", "key")),
+    ),
+    (
+        "ui/sounds/add",
+        Says(|deed| deed.named("Added the sound", "name")),
+    ),
+    (
+        "ui/sounds/remove",
+        Says(|deed| deed.named("Removed the sound", "name")),
+    ),
+    ("link/vault/lock", Line("Locked the vault")),
+    ("link/vault/ttl", Line("Changed when the vault locks")),
+    ("link/venue/link", Line("Linked an account")),
+    ("link/venue/oauth", Line("Linked an account")),
+    (ARM, Says(|deed| strategy(deed, "Armed"))),
+    (RESUME, Says(|deed| strategy(deed, "Resumed"))),
+    (
+        "strategies/{desk}/{id}/{name}/halt",
+        Says(|deed| strategy(deed, "Halted")),
+    ),
+    (
+        "strategies/{desk}/{id}/{name}/disarm",
+        Says(|deed| strategy(deed, "Disarmed")),
+    ),
+    ("plugins/{id}/write", Says(|deed| plugin(deed, "Wrote"))),
+    ("plugins/{id}/edit", Says(|deed| plugin(deed, "Edited"))),
+    ("plugins/{id}/check", Nothing),
+    ("plugins/{id}/dismiss", Line("Dismissed a draft view")),
+    ("plugins/{id}/provisional", Part),
+    (
+        "plugins/{id}/seat",
+        Says(|deed| deed.to_version(&format!("Set the plugin “{}”", deed.at[1]))),
+    ),
+    ("link/venue/redirect", Line("Finished a sign-in")),
+    ("link/venue/start", Line("Started a sign-in")),
+    ("link/venue/cancel", Line("Cancelled a sign-in")),
+    ("link/venue/unlink", Line("Unlinked an account")),
+    ("link/data/link", Line("Linked a data source")),
+    ("link/data/unlink", Line("Unlinked a data source")),
+    ("link/data/reopen", Line("Reopened a data source")),
+    ("link/data/sign_out", Line("Signed out of a data source")),
+    ("link/venue/redetect", Line("Looked for brokerages again")),
+    (
+        "link/accounts/{handle}/approve",
+        Line("Changed whether orders route to an account"),
+    ),
+    (
+        "link/account/alias",
+        Says(|deed| deed.named("Renamed an account to", "alias")),
+    ),
+    ("approvals/{id}/decline", Line("Declined a request")),
+    ("ui/snapshot", Line("Saved a recording of the desk")),
+    ("ui/quit", Nothing),
+    ("ui/gone", Nothing),
+    ("report/write", Line("Wrote a report")),
+    ("report/send", Line("Sent a report")),
+    ("agent/detect", Line("Looked for agents again")),
+    ("agent/connect", Line("Connected an agent")),
+    ("agent/disconnect", Line("Disconnected an agent")),
+    ("channels/unlink", Line("Unlinked a message channel")),
+    ("channels/send", Line("Sent a message")),
+    ("voice/unlink", Line("Unlinked the voice")),
+    ("remote/stop", Line("Stopped Remote Control")),
+    ("remote/unlink", Line("Unlinked Remote Control")),
+    ("remote/forget", Line("Forgot a phone")),
+    ("remote/sign_out", Line("Signed a phone out")),
+    // A guide's steps; what it links has a line of its own.
+    ("flow/open", Nothing),
+    ("flow/mark", Nothing),
+    ("flow/need", Nothing),
+    ("flow/pass", Nothing),
+    ("flow/secret", Nothing),
+];
+
+/// A chart tool that moved no part: a removal took a drawn series, which is
+/// none of the chart's own objects; any other left the chart as it was.
+fn charted(deed: &Deed<'_>) -> Option<String> {
+    matches!(
+        deed.at.last(),
+        Some(&("delete_object" | "remove_indicator"))
+    )
+    .then(|| "Removed a series from the chart".to_string())
+}
+
+/// ⌘Z or ⌘⇧Z, where a step was taken.
+fn stepped(deed: &Deed<'_>, did: &str) -> Option<String> {
+    (!deed.answer["act"].is_null()).then(|| did.to_string())
+}
+
+fn strategy(deed: &Deed<'_>, did: &str) -> Option<String> {
+    Some(format!("{did} the strategy “{}”", deed.at[3]))
+}
+
+fn plugin(deed: &Deed<'_>, did: &str) -> Option<String> {
+    Some(format!("{did} the plugin “{}”", deed.at[1]))
+}
+
+/// The line an agent's 2xx `POST` to `target` (its path past `/verb/`) leaves
+/// under Stays where it moved no part: "Asked for" where `reply` says it waits
+/// for the user, else [`LEAVES`]'s, else the plugin's whose verb it is.
+#[must_use]
+pub fn stays(
+    target: &str,
+    body: &[u8],
+    reply: &super::Reply,
+    plugins: &crate::plugin::Registry,
+) -> Option<String> {
+    let target = target.split('?').next().unwrap_or_default();
+    let read = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap_or_default();
+    if reply.status == 202 && read(&reply.body)["approval"].is_string() {
+        let verb = crate::trading::stakes::verb_of(target, &read(body)).to_lowercase();
+        return Some(format!("Asked for: {verb}"));
+    }
+    let leaves = (LEAVES.iter()).find(|(route, _)| taji_plugin::bind(route, target).is_some());
+    match leaves {
+        Some((_, Part | Nothing)) => None,
+        Some((_, Line(said))) => Some((*said).to_string()),
+        Some((_, Says(say))) => say(&Deed {
+            at: target.split('/').collect(),
+            body: read(body),
+            answer: read(&reply.body),
+        }),
+        None => {
+            let id = plugins.owner(target, true)?;
+            let named = (plugins.manifests().into_iter()).find(|m| m.id == id)?;
+            let verb = target.rsplit('/').next()?.replace('_', " ");
+            Some(format!("Used {}: {verb}", named.name))
+        }
+    }
+}
 
 /// `route` with every segment `open…close` written `{}`.
 pub(crate) fn erased(route: &str, open: char, close: char) -> String {
@@ -1741,6 +2274,166 @@ mod tests {
         }
     }
 
+    /// A registry holding one plugin, whose verb is `echo/{who}/say`.
+    fn echoing() -> crate::plugin::Registry {
+        let echo = r#"id = "echo"
+name = "Echo"
+version = "0.1.0"
+
+[[kernel.verbs]]
+route = "echo/{who}/say"
+scopes = ["local", "agent", "page"]
+description = "Says."
+schema = { type = "object" }
+"#;
+        let (wake, _) = crate::data::wake_lanes();
+        let mut registry = crate::plugin::Registry::new(&wake, None);
+        registry.add(crate::plugin::tests::of(echo), &wake, None);
+        registry
+    }
+
+    /// A route the agent may post that `LEAVES` does not sort would change what
+    /// the trader sees with no word of it on the request's row; one behind a
+    /// row that binds it first would be worded as another.
+    #[test]
+    fn request_files_sorts_every_post_the_agent_may_make() {
+        let made: BTreeSet<&str> = (CORE.iter())
+            .filter(|row| row.scopes.contains(&Agent))
+            .map(|row| row.route)
+            .collect();
+        let sorted: BTreeSet<&str> = LEAVES.iter().map(|(route, _)| *route).collect();
+        assert_eq!(sorted, made);
+        for (at, (route, _)) in LEAVES.iter().enumerate() {
+            let target = erased(route, '{', '}').replace("{}", "x");
+            let first =
+                (LEAVES.iter()).position(|(route, _)| taji_plugin::bind(route, &target).is_some());
+            assert_eq!(first, Some(at), "{route}");
+        }
+    }
+
+    /// Each kind of line: a fixed one, one that names its thing, a parked act,
+    /// a plugin's verb, and the acts that leave none.
+    #[test]
+    fn request_files_an_act_in_the_traders_words() {
+        let registry = echoing();
+        let desk = "desk/00000000-0000-0000-0000-000000000001";
+        let changed = json!({"node": "x"});
+        let parked = json!({"approval": "00000000-0000-0000-0000-000000000002",
+            "expires_at": 1, "window": true, "summary": "draft/place on taji_sim"});
+        for (target, body, status, answer, want) in [
+            (
+                format!("{desk}/watches/add"),
+                json!({"symbol": "equity:AAPL", "when": "crosses", "price": 142.3}),
+                200,
+                &changed,
+                Some("Alert at 142.30"),
+            ),
+            (
+                format!("{desk}/watches/add"),
+                json!({"symbol": "equity:AAPL", "when": "moving_up", "value": 2, "bars": 5}),
+                200,
+                &changed,
+                Some("Alert on AAPL"),
+            ),
+            (
+                format!("{desk}/watchlist/add"),
+                json!({"symbol": "equity:NVDA"}),
+                200,
+                &changed,
+                Some("Added NVDA to the watchlist"),
+            ),
+            (
+                format!("{desk}/watchlist/remove"),
+                json!({"symbol": "###Growth"}),
+                200,
+                &changed,
+                Some("Removed the section “Growth” from the watchlist"),
+            ),
+            (
+                format!("{desk}/studies/run"),
+                json!({}),
+                200,
+                &changed,
+                Some("Ran a study"),
+            ),
+            (
+                format!("{desk}/chart/7/delete_object"),
+                json!({"id": "00000000-0000-0000-0000-000000000003"}),
+                200,
+                &changed,
+                Some("Removed a series from the chart"),
+            ),
+            (
+                format!("{desk}/chart/undo"),
+                json!({}),
+                200,
+                &json!({"node": "x", "act": null}),
+                None,
+            ),
+            (
+                format!("{desk}/chart/7/set_symbol"),
+                json!({"symbol": "equity:AAPL"}),
+                200,
+                &changed,
+                None,
+            ),
+            (
+                format!("{desk}/layout/focus_pane"),
+                json!({"pane_id": 7}),
+                200,
+                &changed,
+                None,
+            ),
+            (
+                "desks/new".to_string(),
+                json!({"name": "Earnings", "dry": true}),
+                200,
+                &changed,
+                None,
+            ),
+            (
+                "trading/taji_sim/draft/stage".to_string(),
+                json!({"symbol": "equity:AAPL", "side": "buy", "qty": 10}),
+                200,
+                &changed,
+                Some("Drafted an order for AAPL"),
+            ),
+            (
+                "trading/taji_sim/draft/place".to_string(),
+                json!({"rev": "00000000-0000-0000-0000-000000000004"}),
+                202,
+                &json!({"node": "x", "intent_id": "00000000-0000-0000-0000-000000000005"}),
+                Some("Placed an order"),
+            ),
+            (
+                "trading/taji_sim/draft/place".to_string(),
+                json!({"rev": "00000000-0000-0000-0000-000000000004"}),
+                202,
+                &parked,
+                Some("Asked for: place order"),
+            ),
+            (
+                "trading/taji_sim/positions/equity:AAPL/close".to_string(),
+                json!({}),
+                202,
+                &changed,
+                Some("Sent an order to close AAPL"),
+            ),
+            (
+                "echo/me/say".to_string(),
+                json!({}),
+                200,
+                &changed,
+                Some("Used Echo: say"),
+            ),
+        ] {
+            let reply = super::super::Reply::json(status, answer);
+            let body = body.to_string();
+            let said = stays(&target, body.as_bytes(), &reply, &registry);
+            assert_eq!(said.as_deref(), want, "{target} {body}");
+        }
+    }
+
     /// A `POST` no row binds is 404 `unknown_route` under every token, and no
     /// handler hears it; a plugin's verb is bound under `/verb/` alone.
     #[test]
@@ -1764,20 +2457,7 @@ mod tests {
         }
         assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-        let echo = r#"id = "echo"
-name = "Echo"
-version = "0.1.0"
-
-[[kernel.verbs]]
-route = "echo/{who}/say"
-scopes = ["local", "agent", "page"]
-description = "Says."
-schema = { type = "object" }
-"#;
-        let (wake, _) = crate::data::wake_lanes();
-        let mut registry = crate::plugin::Registry::new(&wake, None);
-        registry.add(crate::plugin::tests::of(echo), &wake, None);
-        let addr = super::super::tests::wire_over(Arc::new(registry));
+        let addr = super::super::tests::wire_over(Arc::new(echoing()));
         let post = |path: &str| {
             refusal(super::super::tests::post_as(
                 addr,
