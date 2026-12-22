@@ -570,7 +570,7 @@ test("Show as table opens the binding's input bars, stored, by the chart's item 
 
 test("a fault card keeps a compiler's lines, spaces and carets as written, scrolled under its acts; a need's sentence wraps as prose", () => {
   const css = readFileSync(new URL("./chart.css", import.meta.url), "utf8");
-  const rule = (selector: string) => css.match(new RegExp(`(?:^|\\n)${selector.replace(/[.[\]]/g, "\\$&")}\\{([^}]*)\\}`))?.[1] ?? "";
+  const rule = (selector: string) => css.match(new RegExp(`(?:^|\\n)${selector.replace(/[\\.[\]]/g, "\\$&")}\\{([^}]*)\\}`))?.[1] ?? "";
   expect(rule(".lg-fault-msg")).toContain("white-space:pre-wrap");
   expect(rule(".lg-fault-msg")).toContain("max-height:240px");
   expect(rule(".lg-fault-msg")).toContain("overflow:auto");

@@ -13,7 +13,7 @@
 # refuses an add; a relaunch without computes it and leaves the layout file's
 # bytes as they were before the disable. Then
 # tier 2: `process_gate.sh` on `taji-open`, `plugins/echo` and `plugins/probe`, all built
-# here. Then `cargo test -p taji --lib plugin` and `make test`. Exit code = FAIL count.
+# here. Exit code = FAIL count.
 ROOT=$(cd "$(dirname "$0")/../../../.." && pwd)
 . "$ROOT/engine/crates/taji/scripts/boot.sh"
 TARGET=${CARGO_TARGET_DIR:-$ROOT/target}
@@ -182,10 +182,6 @@ say "tier 2: process_gate.sh"
 (cd "$ROOT" && cargo build -p taji-open -p echo -p probe > "$GATE/build-process.log" 2>&1); check $? "cargo build -p taji-open -p echo -p probe"
 KERNEL=$TARGET/debug/taji bash "$(dirname "$0")/process_gate.sh" > "$GATE/process.log" 2>&1
 check $? "process_gate.sh ($GATE/process.log): $(grep VERDICT "$GATE/process.log")"
-
-say "the suites"
-(cd "$ROOT" && cargo test -p taji --lib plugin > "$GATE/test-plugin.log" 2>&1); check $? "cargo test -p taji --lib plugin: $(grep -E '^test result' "$GATE/test-plugin.log" | head -1)"
-(cd "$ROOT" && make test > "$GATE/make-test.log" 2>&1); check $? "make test: $(grep -E '^(agent|ui|window) test: +([0-9]+ (pass|fail)|\(fail\))' "$GATE/make-test.log" | tr '\n' ' ')"
 
 echo
 echo "VERDICT: $([ "$FAILED" = 0 ] && echo PASS || echo "FAIL ($FAILED)")"

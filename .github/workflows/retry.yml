@@ -1,0 +1,38 @@
+name: retry
+
+# GitHub cancels a job no hosted runner took ("not acquired by Runner"), most often macOS's. This reruns such jobs of
+# platforms.yml and release.yml, and what waited on them, once their run ends. A run with a failed or timed-out job is
+# left as it is, so no failed test is ever retried, and so is one a person cancelled. It checks out and runs no code.
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [platforms, release]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  no-runner:
+    if: github.event.workflow_run.conclusion == 'cancelled' && github.event.workflow_run.run_attempt < 12
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          jobs="$(gh api "repos/$REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" --paginate --jq '.jobs[] | "\(.conclusion) \(.id)"')"
+          if grep -qE '^(failure|timed_out) ' <<< "$jobs"; then echo "a job failed: not retried"; exit 0; fi
+          none=0
+          while read -r conclusion job; do
+            [ "$conclusion" = cancelled ] || continue
+            said="$(gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message')"
+            if grep -q 'not acquired by Runner' <<< "$said"; then none=$((none + 1)); fi
+          done <<< "$jobs"
+          [ "$none" -gt 0 ] || { echo "no job lacked a runner: not retried"; exit 0; }
+          echo "$none jobs got no runner on attempt $ATTEMPT"
+          gh run rerun "$RUN" --failed --repo "$REPO"

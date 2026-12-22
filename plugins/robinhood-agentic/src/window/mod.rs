@@ -15,7 +15,7 @@
 //! ready, it streams on and refuses only asks for a symbol it does not hold. After a wait, or at once on Reopen ([`Shared::reopen`]), it runs
 //! the page again, or a new Chrome; ten steer-backs within 30 minutes wait for Reopen alone, a sign-out waits in the
 //! shown window, and Reopen while signed out brings it to the front. An md socket silent 120 s while ready reloads the
-//! page once, and 60 s more is not ready. Steers past 20 a minute or 1000 a day are refused,
+//! page once, and 60 s more is not ready. A symbol Legend's search answers without is refused alone for 5 minutes. Steers past 20 a minute or 1000 a day are refused,
 //! as hidden is, until the first counted ages out; the Level 2 reload waits it out, the starting window saying when
 //! it resumes. A futures search ask ([`Shared::futures_search`]) answers from a
 //! `bonfire` search body received within 10 s, else types its query into the search of the chart no live hold rides,
@@ -58,6 +58,8 @@ mod futures_search;
 mod live_tests;
 #[cfg(test)]
 mod ready_tests;
+#[cfg(test)]
+mod unlisted;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -92,7 +94,7 @@ use list_rows::{FutureList, RowPage, Ticking};
 use lists::{Applied, Lists};
 use live_set::{Item, LiveSet, Widget, Write};
 use refusals::{Blocked, ChainTarget, Refusals};
-use stream::{Control, WindowEnd, WindowStream, locked, series_key};
+use stream::{Control, WindowEnd, WindowStream, locked};
 use tap::{At, Out, Subscribed, Tap, at};
 
 const LEGEND: &str = "https://robinhood.com/legend";
@@ -111,7 +113,7 @@ const MISSES: u32 = 3;
 const LEVEL_TWO_CONFIRM: Duration = Duration::from_secs(30);
 /// A busy lane, a chart not listed yet or an `Order` not yet subscribed is looked at again after this.
 const LEVEL_TWO_POLL: Duration = Duration::from_secs(1);
-/// A chart interval's write and reload read back within this, its main's `Candle` at it subscribed (spec Safety).
+/// A chart interval's write and reload read back within this, a held symbol's `Candle` at it subscribed (spec Safety).
 const INTERVAL_CONFIRM: Duration = Duration::from_secs(10);
 /// Legend's built-in order-book indicator.
 const LEVEL_TWO: &str = "Level 2";
@@ -1363,6 +1365,11 @@ pub(crate) async fn run(shared: Arc<Shared>) {
                 tries = 0;
             }
             shared.set(health.clone());
+            // A window left open, hours for the person perhaps, keeps no tree either; one gone has none.
+            let left = locked(&life.page).clone();
+            if let Some(ids) = left {
+                let _ = life.let_go(&ids.session).await;
+            }
             // Closed while it waits for the person, it stays closed until Reopen.
             let watch = !matches!(
                 health,
@@ -1400,13 +1407,17 @@ struct Life {
     gone: watch::Sender<bool>,
     /// The tap is on: each child session attached is enabled too.
     net: AtomicBool,
-    /// The deep adds seen while a steer awaits its confirmation.
-    steering: Mutex<Option<Vec<(String, String)>>>,
     /// The left and top Chrome reported right after the last park; `None` while not parked.
     parked_at: Mutex<Option<(i64, i64)>>,
 }
 
 impl Life {
+    /// Lets go of the accessibility tree a read leaves in the page, to which Chrome queues every later change undrained.
+    async fn let_go(&self, session: &str) -> Result<Value, Health> {
+        self.call(Method::AccessibilityDisable, json!({}), Some(session))
+            .await
+    }
+
     /// The client over `run`: one task writes its lines to stdin, then feeds stdout's to the client and, at their
     /// end, reads the exit; another pumps the client's events. Both end with the returned set.
     fn begin(shared: &Arc<Shared>, run: Run, helper: Helper) -> (Arc<Life>, JoinSet<()>) {
@@ -1421,7 +1432,6 @@ impl Life {
             detached: watch::Sender::new(false),
             gone: watch::Sender::new(false),
             net: AtomicBool::new(false),
-            steering: Mutex::default(),
             parked_at: Mutex::default(),
         });
         let mut tasks = JoinSet::new();
@@ -1476,6 +1486,18 @@ impl Life {
         let tap = locked(&self.tap);
         let (body, at) = tap.loaded(prefix, id)?;
         (at >= since && now.saturating_sub(at) < within).then(|| (body.to_string(), at))
+    }
+
+    /// Whether what Legend's search answered for `symbol` within [`LOADED_MS`] does not list it; `false` where it
+    /// answered nothing, or in another shape, or while the page streams its candles.
+    fn unlists(&self, symbol: &str) -> bool {
+        if locked(&self.tap).carried().contains(symbol) {
+            return false;
+        }
+        let answer = (legend::typed(symbol).ok())
+            .and_then(|query| self.loaded(tap::SEARCH, &query, 0))
+            .and_then(|(body, _)| bodies::lists(&body, symbol));
+        answer == Some(false)
     }
 
     fn visible_now(&self) -> bool {
@@ -1739,6 +1761,11 @@ fn handed_over(answer: &Value) -> &'static str {
     }
 }
 
+/// `Network.enable`'s params. Without the total, Chrome keeps up to 200 MB of each session's response bodies.
+fn tapped() -> Value {
+    json!({"maxPostDataSize": 1, "maxTotalBufferSize": 32 << 20})
+}
+
 /// Each event through the tap: live rows and keepalives to the seated stream while ready, a child session enabled
 /// once the tap is on, the page's detach or crash noted.
 async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<Event>) {
@@ -1761,9 +1788,8 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                 if let Some(child) = session.map(str::to_string) {
                     let life = life.clone();
                     tokio::spawn(async move {
-                        let enable = json!({"maxPostDataSize": 1});
                         let _ = (life.cdp)
-                            .call(Method::NetworkEnable, enable, Some(&child))
+                            .call(Method::NetworkEnable, tapped(), Some(&child))
                             .await;
                     });
                 }
@@ -1800,11 +1826,6 @@ async fn pump(shared: Arc<Shared>, life: Arc<Life>, mut events: mpsc::Receiver<E
                 Out::Book(rows) => {
                     if let Some(stream) = shared.stream() {
                         stream.feed_book(&rows, shared.ready());
-                    }
-                }
-                Out::Added { symbol, period } => {
-                    if let Some(seen) = locked(&life.steering).as_mut() {
-                        seen.push((symbol, period));
                     }
                 }
                 Out::WantBody {
@@ -1902,7 +1923,6 @@ async fn flow(
     rows: &mut Rows,
 ) -> Result<Infallible, Health> {
     *locked(&life.tap) = Tap::default();
-    *locked(&life.steering) = None;
     let ids = life.ensure_page().await?;
     life.bounds(&ids, PARKED).await?;
     let session = Some(ids.session.as_str());
@@ -1932,12 +1952,7 @@ async fn flow(
     }
 
     // The tap from the first frame of a reloaded page.
-    life.call(
-        Method::NetworkEnable,
-        json!({"maxPostDataSize": 1}),
-        session,
-    )
-    .await?;
+    life.call(Method::NetworkEnable, tapped(), session).await?;
     life.net.store(true, Ordering::SeqCst);
     life.call(Method::PageReload, json!({}), session).await?;
     if life.layout(&ids, SIGN_IN, |_| true).await?.is_none() {
@@ -2088,7 +2103,10 @@ async fn flow(
     let mut view = ChainView::default();
     // A chart took a new step last tick: the next waits the steer gap alone, a steer-back the whole tick.
     let mut stepped = false;
+    // The page load Chrome last collected after.
+    let mut collected: Option<u64> = None;
     loop {
+        life.let_go(&ids.session).await?;
         let tick = match std::mem::take(&mut stepped) {
             true => Duration::ZERO,
             false => READY_TICK,
@@ -2105,6 +2123,13 @@ async fn flow(
         let stream = shared.stream();
         if let Some(stream) = &stream {
             stream.sweep();
+        }
+        // Until its next full collection Chrome keeps the page before a reload in memory, about 300 MB towards the 4 GiB
+        // at which the window is ended.
+        if collected != rows.reloaded {
+            life.call(Method::HeapProfilerCollectGarbage, json!({}), session)
+                .await?;
+            collected = rows.reloaded;
         }
         let (now, heard) = (life.now_ms(), locked(&life.tap).heard());
         let since = |t: u64| Duration::from_millis(now.saturating_sub(t));
@@ -2157,7 +2182,9 @@ async fn flow(
         }
         escaped = false;
         let mut noted = Vec::new();
+        let unlisted = shared.refusals.unlisted();
         if let Some(stream) = &stream {
+            stream.lapse_unlisted(&unlisted);
             let mut shown = lists::NAMES.map(|list| legend::shows_list(&nodes, list));
             let subs = locked(&life.tap).subscribed();
             stream.serve_books(ordered(&subs));
@@ -2179,7 +2206,9 @@ async fn flow(
                 .filter(|(class, _)| *class == InstrumentClass::Option)
                 .map(|(_, spelled)| spelled)
                 .collect();
-            let lapse = view.tick(&shared.wants(), &contracts, &subs, now);
+            let mut wants = shared.wants();
+            wants.retain(|want| !unlisted.contains(want.underlying()));
+            let lapse = view.tick(&wants, &contracts, &subs, now);
             // Refused before lapsed, so the re-ask a lapse brings is routed elsewhere.
             shared.refusals.chain(
                 view.target.clone(),
@@ -2198,7 +2227,8 @@ async fn flow(
             let holds = ChartHolds {
                 front_contract: button.clone().filter(|b| dated(b)),
                 ..stream.chart_holds()
-            };
+            }
+            .without(&unlisted);
             let carried = locked(&life.tap).carried();
             for i in 0..charts.len() {
                 charts.adopt(i, legend::comparisons(&nodes, i, &carried), now);
@@ -2317,7 +2347,11 @@ async fn flow(
             last.map_or(0, |at| at.elapsed().as_millis())
         );
         match steered {
-            Ok(true) => {
+            Ok(landed @ (Outcome::Landed | Outcome::OffInterval)) => {
+                if landed == Outcome::OffInterval {
+                    // Set anew once the steps are done, which reads it back.
+                    intervals[on] = None;
+                }
                 stepped = true;
                 if let Steer::Main(want) = &step {
                     stepped = confirmed[on].replace(want.clone()).as_ref() != Some(want);
@@ -2325,7 +2359,17 @@ async fn flow(
                 misses = (None, 0);
                 continue;
             }
-            Ok(false) => charts.missed(on, &step),
+            Ok(Outcome::Missed) => charts.missed(on, &step),
+            Ok(Outcome::Unlisted) => {
+                charts.missed(on, &step);
+                let (Steer::Main(symbol) | Steer::Compare(symbol) | Steer::Uncompare(symbol)) =
+                    step;
+                log::info!("robinhood: Legend's search does not list {symbol}");
+                shared.refusals.unlist(symbol);
+                stepped = true;
+                misses = (None, 0);
+                continue;
+            }
             Err(Health::Hidden) => {
                 shared.refusals.block(Some(Blocked::Hidden));
                 charts.missed(on, &step);
@@ -2498,6 +2542,14 @@ async fn search(
 enum Want {
     Chain(String, NaiveDate),
     Statistics(String),
+}
+
+impl Want {
+    fn underlying(&self) -> &str {
+        match self {
+            Want::Chain(underlying, _) | Want::Statistics(underlying) => underlying,
+        }
+    }
 }
 
 /// The wants held, in the order held, each by its id.
@@ -2719,7 +2771,8 @@ impl ChainView {
 
 /// One option chain steer to `target`, the page's other steers idle (`last` its last steer's time): after the steer gap,
 /// on a visible page, spent from the chart's budget; whether the tap confirmed it within [`CONFIRM`]
-/// ([`chain_confirmed`]), or the refusal naming the chain of what blocked it. Never a steer-back: the chain is Taji's
+/// ([`chain_confirmed`]), or the refusal of what blocked it, naming the chain, or of an underlying Legend's search does
+/// not list. Never a steer-back: the chain is Taji's
 /// alone.
 async fn chain(
     shared: &Shared,
@@ -2752,6 +2805,11 @@ async fn chain(
         Ok(steered) => steered,
         Err(Miss::NotThere(legend::VISIBLE)) => return blocked(Blocked::Hidden),
         Err(Miss::Cdp(e)) => return Err(e.into()),
+        Err(Miss::NotThere(legend::ROW)) if life.unlists(underlying) => {
+            log::info!("robinhood: Legend's search does not list {underlying}");
+            shared.refusals.unlist(underlying.clone());
+            return Ok(Err(refusals::unlisted(underlying)));
+        }
         Err(m) => {
             log::warn!(
                 "robinhood: the option chain did not switch to {underlying} {expiry:?}: {m:?}"
@@ -3137,132 +3195,114 @@ async fn build(
     Ok(id)
 }
 
-/// Whether the tap saw a deep add of `want` since chart `chart`'s steering began: drift on another period than its
-/// `interval`, any where it is not known; `None` before.
-fn added(
+/// How a chart step ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Outcome {
+    Landed,
+    /// Landed on a chart the page streams at another interval than the one it was taken to be on.
+    OffInterval,
+    /// Tried again; [`MISSES`] in a row is drift.
+    Missed,
+    /// Legend's search answered without the step's symbol.
+    Unlisted,
+}
+
+/// How a step on a chart to `symbol` ended, read each 500 ms for up to [`CONFIRM`]: landed once the chart shows it, as
+/// `shown` reads the tree, and the page streams it at the chart's `interval`, any where not known. Read off the page's
+/// state, never off an add: the page adds each chart's series anew for a second or so after a reload, and an add does
+/// not say which chart it is for.
+async fn confirmed(
     life: &Life,
-    chart: usize,
-    want: &str,
+    p: &Page<'_>,
+    symbol: &str,
     interval: Option<Interval>,
-) -> Option<Result<(), Health>> {
-    let steering = locked(&life.steering);
-    let (_, period) = steering
-        .iter()
-        .flatten()
-        .find(|(symbol, _)| symbol == want)?;
-    Some(match interval {
-        Some(i) if series_key(i).strip_prefix('=') != Some(period.as_str()) => {
-            Err(off_interval(chart, want, i))
+    shown: impl Fn(&[legend::Node], Option<bool>) -> bool,
+) -> Result<Outcome, Health> {
+    let end = Instant::now() + CONFIRM;
+    loop {
+        let nodes = p.nodes().await?;
+        let streams = locked(&life.tap).streams(symbol, interval);
+        let shown = shown(&nodes, streams);
+        if shown && streams != Some(false) {
+            return Ok(Outcome::Landed);
         }
-        _ => Ok(()),
-    })
+        if Instant::now() >= end {
+            return Ok(match shown {
+                true => Outcome::OffInterval,
+                false => Outcome::Missed,
+            });
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
 }
 
-/// The drift of chart `chart`'s deep add of `symbol` on another period than its `interval`.
-fn off_interval(chart: usize, symbol: &str, interval: Interval) -> Health {
-    let on = match interval {
-        Interval::OneMinute => "1 minute",
-        other => other.wire(),
-    };
-    Health::Drift(format!(
-        "Taji's chart {} is not on {on}: the page added {symbol} at another",
-        chart + 1
-    ))
-}
-
-/// One steer of chart `chart` to `want`: whether Legend confirmed it within 6 s. No row listed, a covered control or no
-/// confirmation is a miss; a deep add of `want` on another period than the chart's `interval`, where known, is drift.
+/// One steer of chart `chart` to `want`: landed once its symbol button shows it ([`confirmed`]). No row drawn for a
+/// symbol its search does not answer without, a covered control or no confirmation is a miss.
 async fn steer(
     life: &Life,
     p: &Page<'_>,
     chart: usize,
     want: &str,
     interval: Option<Interval>,
-) -> Result<bool, Health> {
-    *locked(&life.steering) = Some(Vec::new());
-    let steered = async {
-        match p.steer(chart, want, || life.visible_now()).await {
-            Ok(()) => {}
-            Err(Miss::NotThere(legend::ROW) | Miss::Covered(_)) => return Ok(false),
-            Err(m) => return Err(m.into()),
-        }
-        let end = Instant::now() + CONFIRM;
-        loop {
-            if let Some(added) = added(life, chart, want, interval) {
-                return added.map(|()| true);
-            }
-            let nodes = p.nodes().await?;
-            if legend::symbol_button(&nodes, chart).is_ok_and(|(_, b)| legend::shows(&b.name, want))
-            {
-                return Ok(true);
-            }
-            if Instant::now() >= end {
-                p.escape().await?;
-                return Ok(false);
-            }
-            sleep(Duration::from_millis(500)).await;
-        }
+) -> Result<Outcome, Health> {
+    match p.steer(chart, want, || life.visible_now()).await {
+        Ok(()) => {}
+        Err(Miss::NotThere(legend::ROW)) if life.unlists(want) => return Ok(Outcome::Unlisted),
+        Err(Miss::NotThere(legend::ROW) | Miss::Covered(_)) => return Ok(Outcome::Missed),
+        Err(m) => return Err(m.into()),
+    }
+    // Legend streams nothing for a symbol it cannot chart, which its button shows all the same.
+    let shown = |nodes: &[legend::Node], _: Option<bool>| {
+        legend::symbol_button(nodes, chart).is_ok_and(|(_, b)| legend::shows(&b.name, want))
     };
-    let r = steered.await;
-    *locked(&life.steering) = None;
-    r
+    let steered = confirmed(life, p, want, interval, shown).await?;
+    if steered == Outcome::Missed {
+        p.escape().await?;
+    }
+    Ok(steered)
 }
 
-/// `symbol` added to chart `chart`'s comparisons: whether the tap saw its add at the chart's `interval`, or the chart
-/// lists it while the page streams it, within 6 s.
-/// A control or row not there or covered, or no add, is a miss; an add on another period than a known `interval` is drift.
+/// `symbol` added to chart `chart`'s comparisons: landed once the chart lists it and the page streams it
+/// ([`confirmed`]). A control or row not there or covered, or no such confirmation, is a miss.
 async fn compare(
     life: &Life,
     p: &Page<'_>,
     chart: usize,
     symbol: &str,
     interval: Option<Interval>,
-) -> Result<bool, Health> {
-    *locked(&life.steering) = Some(Vec::new());
-    let compared = async {
-        if let Err(m) = p.compare(chart, symbol, || life.visible_now()).await {
-            return missed(chart, symbol, m);
-        }
-        let end = Instant::now() + CONFIRM;
-        loop {
-            if let Some(added) = added(life, chart, symbol, interval) {
-                return added.map(|()| true);
-            }
-            // The page adds nothing for a symbol it still streams: another chart's, or one compared before.
-            let streams = BTreeSet::from([symbol.to_string()]);
-            if locked(&life.tap).carried().contains(symbol)
-                && !legend::comparisons(&p.nodes().await?, chart, &streams).is_empty()
-            {
-                return Ok(true);
-            }
-            if Instant::now() >= end {
-                log::info!("robinhood: chart {} never listed {symbol}", chart + 1);
-                return Ok(false);
-            }
-            sleep(Duration::from_millis(500)).await;
-        }
+) -> Result<Outcome, Health> {
+    match p.compare(chart, symbol, || life.visible_now()).await {
+        Ok(()) => {}
+        Err(Miss::NotThere(legend::ROW)) if life.unlists(symbol) => return Ok(Outcome::Unlisted),
+        Err(m) => return missed(chart, symbol, m),
+    }
+    let only = BTreeSet::from([symbol.to_string()]);
+    let shown = |nodes: &[legend::Node], streams: Option<bool>| {
+        streams.is_some() && !legend::comparisons(nodes, chart, &only).is_empty()
     };
-    let r = compared.await;
-    *locked(&life.steering) = None;
-    r
+    let compared = confirmed(life, p, symbol, interval, shown).await?;
+    if compared == Outcome::Missed {
+        log::info!("robinhood: chart {} never listed {symbol}", chart + 1);
+    }
+    Ok(compared)
 }
 
-/// `symbol` removed from chart `chart`'s comparisons: whether its entry left the chart. A control not there
+/// `symbol` removed from chart `chart`'s comparisons: landed once its entry left the chart. A control not there
 /// or covered is a miss.
-async fn uncompare(p: &Page<'_>, chart: usize, symbol: &str) -> Result<bool, Health> {
+async fn uncompare(p: &Page<'_>, chart: usize, symbol: &str) -> Result<Outcome, Health> {
     match p.uncompare(chart, symbol).await {
-        Ok(()) => Ok(true),
+        Ok(()) => Ok(Outcome::Landed),
         Err(m) => missed(chart, symbol, m),
     }
 }
 
 /// A comparison step's `m`: tried again, unless the page is hidden or the miss is no control's.
-fn missed(chart: usize, symbol: &str, m: Miss) -> Result<bool, Health> {
+fn missed(chart: usize, symbol: &str, m: Miss) -> Result<Outcome, Health> {
     match m {
         Miss::NotThere(legend::VISIBLE) => Err(Health::Hidden),
         Miss::NotThere(_) | Miss::Covered(_) => {
             log::info!("robinhood: chart {} missed {symbol}: {m:?}", chart + 1);
-            Ok(false)
+            Ok(Outcome::Missed)
         }
         m => Err(m.into()),
     }
@@ -3605,8 +3645,15 @@ pub(crate) mod tests {
     const LAYOUT_ID: &str = "0f6e1c2a-7b3d-4e5f-8a9b-0c1d2e3f4a5b";
 
     /// Legend's tree with one unlinked chart on `symbol`, each of `more` another (its nodes from 30 + 10 × its number,
-    /// each chart in a container of its own), and a dialog when `dialog`; no tree for an empty one.
-    fn ax(symbol: &str, more: &[String], dialog: bool, row: Option<&str>) -> Value {
+    /// each chart in a container of its own), chart 1 listing `compared`, and a dialog when `dialog`; no tree for an
+    /// empty one.
+    fn ax(
+        symbol: &str,
+        more: &[String],
+        compared: &[String],
+        dialog: bool,
+        row: Option<&str>,
+    ) -> Value {
         let of = |id: i64, role: &str, name: &str| {
             json!({"nodeId": id.to_string(), "ignored": false, "backendDOMNodeId": id,
                 "role": {"type": "role", "value": role}, "name": {"type": "computedString", "value": name}})
@@ -3627,6 +3674,11 @@ pub(crate) mod tests {
             ns
         };
         let mut nodes = header(10, symbol);
+        nodes.extend(
+            (200..)
+                .zip(compared)
+                .map(|(id, name)| of(id, "StaticText", name)),
+        );
         if !more.is_empty() {
             let inside = |parent: &str, ns: Vec<Value>| -> Vec<Value> {
                 (ns.into_iter())
@@ -3657,10 +3709,15 @@ pub(crate) mod tests {
             ]);
             let field = nodes.len() - 2;
             nodes[field]["properties"] = json!([{"name": "focused", "value": {"type": "booleanOrUndefined", "value": true}}]);
+            nodes.push(of(16_000, "tooltip", ""));
             nodes.extend(
                 (17..)
                     .zip(["All", "Equities", "Futures", "Crypto"])
-                    .map(|(i, c)| node(i, c)),
+                    .map(|(i, c)| {
+                        let mut n = node(i, c);
+                        n["parentId"] = "16000".into();
+                        n
+                    }),
             );
         }
         if dialog {
@@ -3694,6 +3751,8 @@ pub(crate) mod tests {
         pub(crate) symbol: Arc<Mutex<String>>,
         /// The symbol buttons of the page's further charts, each unlinked.
         pub(crate) more: Arc<Mutex<Vec<String>>>,
+        /// The comparisons chart 1 lists.
+        pub(crate) compared: Arc<Mutex<Vec<String>>>,
         /// The search row its comparisons menu lists, open at once; none, no menu.
         pub(crate) row: Arc<Mutex<Option<String>>>,
         /// Programs whose stdin or stdout closed.
@@ -3739,6 +3798,7 @@ pub(crate) mod tests {
             let state = self.state.clone();
             let symbol = self.symbol.clone();
             let more = self.more.clone();
+            let compared = self.compared.clone();
             let row = self.row.clone();
             let ended = self.ended.clone();
             let dialog = self.dialog.clone();
@@ -3830,6 +3890,7 @@ pub(crate) mod tests {
                                 "Accessibility.getFullAXTree" => ax(
                                     &symbol.lock().unwrap(),
                                     &more.lock().unwrap(),
+                                    &compared.lock().unwrap(),
                                     dialog.is_some(),
                                     row.lock().unwrap().as_deref(),
                                 ),
@@ -3882,6 +3943,13 @@ pub(crate) mod tests {
                 .filter(|m| m["method"] == method)
                 .map(|m| (m["params"].clone(), m["sessionId"].clone()))
                 .collect()
+        }
+
+        /// Whether the page's last tree read was not let go of.
+        pub(crate) fn keeps_tree(&self) -> bool {
+            let methods = self.methods();
+            let last = |m: &str| methods.iter().rposition(|x| x == m);
+            last("Accessibility.getFullAXTree") > last("Accessibility.disable")
         }
 
         fn methods(&self) -> Vec<String> {
@@ -4138,11 +4206,17 @@ pub(crate) mod tests {
         chrome.say(Say::Event(json!({"method": method, "params": params})));
     }
 
-    /// One poll of Legend's groups, the page's sign of being visible, then 5.1 s.
-    pub(crate) async fn poll(chrome: &Chrome, n: usize) {
-        let poll = json!({"requestId": format!("G{n}"), "request": {"method": "GET",
+    /// A poll of Legend's groups, answered.
+    fn polled(chrome: &Chrome, rid: &str) {
+        let poll = json!({"requestId": rid, "request": {"method": "GET",
             "url": "https://api.robinhood.com/hippo/bw/groups/?x=1"}});
         event(chrome, "Network.requestWillBeSent", poll);
+        event(chrome, "Network.loadingFinished", json!({"requestId": rid}));
+    }
+
+    /// One poll of Legend's groups, the page's sign of being visible, then 5.1 s.
+    pub(crate) async fn poll(chrome: &Chrome, n: usize) {
+        polled(chrome, &format!("G{n}"));
         sleep(Duration::from_millis(5_100)).await;
     }
 
@@ -4291,7 +4365,10 @@ pub(crate) mod tests {
         assert_eq!(chrome.sent.lock().unwrap()[park]["params"], bounds(PARKED));
         assert_eq!(
             chrome.of("Network.enable"),
-            [(json!({"maxPostDataSize": 1}), json!("S1"))]
+            [(
+                json!({"maxPostDataSize": 1, "maxTotalBufferSize": 32 << 20}),
+                json!("S1")
+            )]
         );
         assert_eq!(chrome.of("Page.reload")[0].1, json!("S1"));
         assert!(
@@ -4306,7 +4383,10 @@ pub(crate) mod tests {
         sleep(Duration::from_secs(1)).await;
         assert_eq!(
             chrome.of("Network.enable").last(),
-            Some(&(json!({"maxPostDataSize": 1}), json!("S2"))),
+            Some(&(
+                json!({"maxPostDataSize": 1, "maxTotalBufferSize": 32 << 20}),
+                json!("S2")
+            )),
             "a child attached once the tap is on is enabled too"
         );
         assert_eq!(
@@ -4656,7 +4736,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_second_bars_symbol_rides_a_comparison_confirmed_by_its_1m_add() {
+    async fn a_second_bars_symbol_rides_a_comparison_the_chart_lists_and_streams_at_1m() {
         use taji_plugin::vendor::brokerage::DataProduct;
 
         let chrome = Chrome::at(LAYOUT);
@@ -4691,6 +4771,10 @@ pub(crate) mod tests {
             4,
             "Comparisons Menu, Add symbol, the class, the search row"
         );
+        // Another chart's own series, added anew just after a reload, says nothing of this chart.
+        md_add(&chrome, "BTC/USD:CXBITS{=5m,a=m}");
+        chrome.compared.lock().unwrap().push("BTC".into());
+        sleep(Duration::from_secs(1)).await;
         md_add(&chrome, "BTC/USD:CXBITS{=m,a=m}");
         poll(&chrome, 7).await;
         poll(&chrome, 8).await;
@@ -5256,9 +5340,7 @@ pub(crate) mod tests {
 
     /// One groups poll 6 s apart, as a hidden page polls.
     async fn hidden_poll(chrome: &Chrome, n: usize) {
-        let poll = json!({"requestId": format!("H{n}"), "request": {"method": "GET",
-            "url": "https://api.robinhood.com/hippo/bw/groups/?x=1"}});
-        event(chrome, "Network.requestWillBeSent", poll);
+        polled(chrome, &format!("H{n}"));
         sleep(Duration::from_secs(6)).await;
     }
 
@@ -5411,7 +5493,7 @@ pub(crate) mod tests {
         let (cdp, _log) = legend::tests::rig(look).await;
         assert_eq!(
             uncompare(&legend::tests::page(&cdp), 0, "QQQ").await,
-            Ok(false)
+            Ok(Outcome::Missed)
         );
     }
 
@@ -5589,6 +5671,12 @@ pub(crate) mod tests {
         assert_eq!(chrome.of("Page.reload").len(), 2);
         assert_eq!(chrome.of("Page.reload")[1], (json!({}), json!("S1")));
         assert!(shared.ready(), "{:?}", shared.down());
+        let collected = chrome.of("HeapProfiler.collectGarbage").len();
+        sleep(2 * READY_TICK).await;
+        assert_eq!(
+            chrome.of("HeapProfiler.collectGarbage").len(),
+            collected + 1
+        );
         let at = quiet + SILENCE + SILENCE_AFTER_RELOAD;
         sleep_until(at - Duration::from_secs(1)).await;
         assert!(shared.ready(), "not before 60 s more: {:?}", shared.down());
@@ -5698,6 +5786,7 @@ pub(crate) mod tests {
         sleep(READY_TICK * 3).await;
         assert_eq!(escapes(&chrome), 1);
         assert!(shared.ready(), "gone after Escape: {:?}", shared.down());
+        assert!(!chrome.keeps_tree(), "while ready");
         assert_eq!(fronted(), 0);
 
         *chrome.dialog.lock().unwrap() = Some(true);
@@ -5708,6 +5797,7 @@ pub(crate) mod tests {
         assert_eq!(fronted(), 1);
         let set = chrome.of("Browser.setWindowBounds");
         assert_eq!(set.last().map(|s| &s.0), Some(&bounds(SHOWN)));
+        assert!(!chrome.keeps_tree(), "while it needs you");
         let navigated = chrome.of("Page.navigate").len();
         sleep(Duration::from_secs(600)).await;
         assert_eq!(fronted(), 1, "brought to the front once");
@@ -6365,7 +6455,7 @@ pub(crate) mod tests {
     /// 81) opens the search, its classes and, once typed, every [`LISTED`] row; a row's click puts the chart on it when
     /// the chart's search is open, and closes the search, as Escape does. When `fickle`, someone puts the chart back on `SPY` after one tree read past the row's press.
     fn insights_page(fickle: bool) -> legend::tests::Look {
-        use legend::tests::{node, search_box, snapshotted};
+        use legend::tests::{node, popped, search_box, snapshotted};
         legend::tests::Look::of(move |sent| {
             let (mut chart, mut open, mut typed) = ("SPY".to_string(), None, String::new());
             let (mut reads, mut row) = (0, false);
@@ -6399,7 +6489,11 @@ pub(crate) mod tests {
             if open.is_some() {
                 ns.push(search_box(90));
                 let classes = ["All", "Equities", "Futures", "Crypto", "Indexes"];
-                ns.extend((classes.iter().zip(92..)).map(|(c, b)| node("button", c, b)));
+                ns.extend(popped(
+                    (classes.iter().zip(92..))
+                        .map(|(c, b)| node("button", c, b))
+                        .collect(),
+                ));
                 if !typed.is_empty() {
                     let rows = LISTED.iter().zip(ROW0..);
                     ns.extend(rows.map(|(s, b)| node("menuitem", &format!("{s} Example"), b)));
@@ -6427,9 +6521,7 @@ pub(crate) mod tests {
             async move {
                 let mut n = 100;
                 loop {
-                    let poll = json!({"requestId": format!("G{n}"), "request": {"method": "GET",
-                        "url": "https://api.robinhood.com/hippo/bw/groups/?x=1"}});
-                    event(&chrome, "Network.requestWillBeSent", poll);
+                    polled(&chrome, &format!("G{n}"));
                     keepalive(&chrome);
                     n += 1;
                     sleep(gap).await;
@@ -6746,7 +6838,6 @@ pub(crate) mod tests {
             detached: watch::Sender::new(false),
             gone: watch::Sender::new(false),
             net: AtomicBool::new(false),
-            steering: Mutex::default(),
             parked_at: Mutex::default(),
         });
         let tapped = life.clone();
@@ -6761,6 +6852,8 @@ pub(crate) mod tests {
                 let poll = json!({"requestId": format!("G{n}"), "request": {"method": "GET",
                     "url": "https://api.robinhood.com/hippo/bw/groups/?x=1"}});
                 tap_event(&tapped, "Network.requestWillBeSent", poll);
+                let answered = json!({"requestId": format!("G{n}")});
+                tap_event(&tapped, "Network.loadingFinished", answered);
                 sleep(Duration::from_millis(5_100)).await;
             }
         });
@@ -6895,6 +6988,44 @@ pub(crate) mod tests {
             .map(|(_, b)| *b)
             .collect();
         assert_eq!(ids, [48]);
+    }
+
+    /// An underlying Legend's search answers without is refused, no miss; one it never answered for is a miss.
+    #[tokio::test(start_paused = true)]
+    async fn a_chain_steer_to_an_unlisted_underlying_is_refused_naming_it() {
+        // The fake search draws a row for whatever is typed: here, none.
+        let mut look = legend::tests::chain_steer("AAPL", None);
+        let drawn = look.tree;
+        look.tree = Box::new(move |sent: &[Value]| {
+            let mut ns = drawn(sent);
+            ns.retain(|n| n.backend != 98);
+            ns
+        });
+        let (cdp, _log) = legend::tests::rig(look).await;
+        let life = chain_life(cdp, true);
+        let (shared, _dir) = window(&Arc::default());
+        sleep(Duration::from_secs(16)).await;
+        let p = Page {
+            cdp: &life.cdp,
+            session: "S1",
+        };
+        let zzzz = target("ZZZZ", Some(dec24())).unwrap();
+        let r = chain(&shared, &life, &p, &zzzz, &mut None).await;
+        assert_eq!(r, Ok(Ok(false)), "no answer");
+        let answer = futures_search::answer("zzzz");
+        let now = life.now_ms();
+        locked(&life.tap).body(tap::SEARCH, "zzzz".into(), 0, answer, now);
+        let refused = "Robinhood Legend does not list ZZZZ";
+        let r = chain(&shared, &life, &p, &zzzz, &mut None).await;
+        assert_eq!(r, Ok(Err(refused.into())));
+        assert_eq!(
+            (shared.refusals.why(DataProduct::Statistics, "ZZZZ")).as_deref(),
+            Some(refused)
+        );
+        let add = json!({"type": "FEED_SUBSCRIPTION", "channel": 2,
+            "add": [{"type": "Candle", "symbol": "ZZZZ{=m}", "fromTime": 10_000_000_000_i64}]});
+        tap_frame(&life, true, &add);
+        assert!(!life.unlists("ZZZZ"), "the page streams it");
     }
 
     #[tokio::test(start_paused = true)]

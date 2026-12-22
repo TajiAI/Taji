@@ -51,6 +51,21 @@ To turn it on you need Google Chrome and a Robinhood login:
 
 The window's profile is `<state dir>/robinhood-window/profile`, so the next start needs no sign-in. Taji holds no Robinhood password, cookie or token for it: the session is Chrome's, in that profile ([Security](../../docs/architecture/security.md)). Switch it off and Taji closes its Chrome; the session stays in the profile, and Robinhood's own device list ends it. Sign out of Legend in Connections, with the option off, deletes the profile once Taji's Chrome has exited (within 10 s, else it deletes nothing and says so), and the next start asks for a sign-in again and finds the same layout.
 
+What a pane or the Connections row says, and what happens next. A refused symbol goes to your other providers; the last three rows pause every pane.
+
+| It says | Why | Next |
+|---|---|---|
+| "Robinhood Legend does not list /ZN" | Legend's search has no such symbol | searched again after 5 minutes |
+| "Robinhood Legend's chart is showing /MES for another pane" | the first chart gives one symbol at a time its book, quotes and trades | free once that pane closes |
+| "Robinhood Legend's charts all hold live 1m bars" | history at another interval needs a chart with no live bars | free once enough bars panes close |
+| "Robinhood Legend's chart is reading 1h history" | history is read at one interval at a time, 1 minute aside | free once that read is answered, 30 s at most |
+| "Robinhood Legend is hidden and cannot switch symbols" | Chrome slowed the page | what is held streams on; a new symbol is refused until it is back |
+| "Robinhood Legend changed: …" | a switch missed three times in a row, a chart did not take its interval, or a control Taji may not press was in the way | Taji restarts the window after 5 s, 15 s, 60 s, then every 300 s |
+| "Robinhood Legend's market data went silent" | no row or keepalive for 120 s, and 60 s more after a reload | the same |
+| "A dialog in Robinhood Legend did not close on Escape: close it in Taji's Chrome window, then reopen" | Legend asks you something | you close it, then Reopen |
+
+How the three charts are shared is in [How it works](ARCHITECTURE.md#the-legend-window).
+
 - The window shows the sign-in at 80, 80 and 1280 by 900 while you are signed out, and parks at 100000, 100000 once a layout loads, and is parked again each tick if it moved. It is never minimized. A web page Legend opens in a new tab goes to your own Chrome and closes in Taji's window; any other (a `blob:`, `data:` or blank page) only closes.
 - Its words, on `data/liveness` `down` with a `state` that says who acts (`starting`, `sign_in`, `retrying`, `stopped`): "Robinhood's window is starting", "Sign in to Robinhood in Taji's Chrome window", "Robinhood's window is hidden, so Taji cannot switch symbols", "Taji's Robinhood Legend layout is not in front", "Robinhood Legend's market data went silent", "Taji steered Robinhood Legend's chart back 10 times in 30 minutes and stopped: reopen to steer again", "A dialog in Robinhood Legend did not close on Escape: close it in Taji's Chrome window, then reopen", "Robinhood Legend changed: <why>" and "Robinhood's window closed". The steer-backs and the dialog are `stopped`: they wait for Reopen alone.
 - Taji retries a closed or drifted window after 5 s, 15 s, 60 s, then every 300 s; a window ready for 600 s starts the waits over. Reopen, or `link/data/reopen`, retries at once; while you are signed out it brings the window forward. A page with no market-data row or keepalive for 120 s is reloaded once, and 60 s more of silence retries as above. A sign-out while running shows the sign-in again.

@@ -817,6 +817,8 @@ pub(super) fn is_damage(words: &str) -> bool {
         "does not match",
         "Could not read enough bytes",
         "Could not read all bytes",
+        // Windows', of a read that starts past the end.
+        "Reached the end of the file",
     ]
     .iter()
     .any(|damage| words.contains(damage))
@@ -1181,24 +1183,31 @@ mod tests {
                 let c = Connection::open(root.join(FILE)).expect("another file");
                 c.execute_batch("CREATE TABLE meta(schema BIGINT); CHECKPOINT")
                     .expect("made");
+                drop(c);
                 std::fs::copy(root.join("kept.wal"), root.join(WAL)).expect("the WAL");
             }),
             ("not to be read", false, |root| shut(root.join(FILE))),
             ("a WAL not to be read", false, |root| shut(root.join(WAL))),
         ];
+        // Windows' words for a read that starts past the end.
+        assert!(is_damage(
+            "IO Error: Could not read file \"C:\\store\\taji.duckdb\" (error in \
+             ReadFile(location: 274432, nr_bytes: 262144)): Reached the end of the file.\r\n"
+        ));
         for (how, damage, spoil) in ways {
             let tmp = tempfile::tempdir().expect("a temp dir");
-            let live = open_shared(&tmp.path().join("live")).expect("opened");
+            let root = dunce::canonicalize(tmp.path()).expect("a root");
+            let live = open_shared(&root).expect("opened");
             let fill = "INSERT INTO products SELECT 1, 0, range, 'a row ' || range \
                         FROM range(200000)";
+            // As a crash leaves it: a close would fold the WAL.
             (live.conn.lock().expect("the rows"))
-                .execute_batch(&format!("{fill}; CHECKPOINT; {fill}"))
+                .execute_batch(&format!(
+                    "{fill}; CHECKPOINT; {fill}; PRAGMA disable_checkpoint_on_shutdown"
+                ))
                 .expect("filled");
-            // As a crash leaves them: a close would fold the WAL.
-            let root = dunce::canonicalize(tmp.path()).expect("a root");
-            for (file, to) in [(FILE, FILE), (WAL, WAL), (WAL, "kept.wal")] {
-                std::fs::copy(root.join("live").join(file), root.join(to)).expect("copied");
-            }
+            drop(live);
+            std::fs::copy(root.join(WAL), root.join("kept.wal")).expect("the WAL");
             spoil(&root);
             let words = Connection::open_in_memory()
                 .and_then(|c| {

@@ -43,7 +43,7 @@ Each pane's controls are on its own page:
 
 ## Lay out a desk over the wire
 
-Each act above is a request to the kernel's wire, and the window and your agent send the same ones ([the wire](../reference/wire.md)). `calls.json` lists eight: it renames the desk, adds a layout named Compare, places a QQQ chart and a watchlist in it, syncs symbol and crosshair, lists QQQ on the watchlist and unlists it, and reads the layouts back. `{desk}` stands for the desk's id, which `GET /read/desks` lists. A layout's `panes` and a new pane's id are numbers the kernel hands out, so each request that needs one takes it from the answer before.
+Each act above is a request to the kernel's wire, and the window and your agent send the same ones ([the wire](../reference/wire.md)). `calls.json` lists eight: it renames the desk, adds a layout named Compare, places a QQQ chart and a watchlist in it, syncs symbol and crosshair, lists NVDA on the watchlist and unlists it, and reads the layouts back. `{desk}` stands for the desk's id, which `GET /read/desks` lists. A layout's `panes` and a new pane's id are numbers the kernel hands out, so each request that needs one takes it from the answer before.
 
 ```json file="examples/desks/calls.json" title="calls.json"
 [
@@ -52,8 +52,8 @@ Each act above is a request to the kernel's wire, and the window and your agent 
   {"name": "chart", "method": "POST", "route": "/verb/desk/{desk}/layout/add_pane", "body": {"kind": "chart", "symbol": "equity:QQQ", "position": "right"}},
   {"name": "watchlist", "method": "POST", "route": "/verb/desk/{desk}/layout/add_pane", "body": {"kind": "watchlist", "anchor_pane_id": "{chart.pane_ids[0]}", "position": "below"}},
   {"name": "sync", "method": "POST", "route": "/verb/desk/{desk}/layout/set_sync", "body": {"symbol": true, "crosshair": true}},
-  {"name": "listed", "method": "POST", "route": "/verb/desk/{desk}/watchlist/add", "body": {"symbol": "equity:QQQ"}},
-  {"method": "POST", "route": "/verb/desk/{desk}/watchlist/remove", "body": {"symbol": "equity:QQQ"}},
+  {"name": "listed", "method": "POST", "route": "/verb/desk/{desk}/watchlist/add", "body": {"symbol": "equity:NVDA"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/watchlist/remove", "body": {"symbol": "equity:NVDA"}},
   {"name": "layouts", "method": "GET", "route": "/read/desk/{desk}/layouts", "shot": "{chart.pane_ids[0]}"}
 ]
 ```

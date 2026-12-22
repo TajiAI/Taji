@@ -379,7 +379,8 @@ build() {
 # capture <example dir>: one example, in a subshell so its trap ends its own kernel.
 capture() (
   dir=$(cd "$1" && pwd) || exit 1
-  WORK=$(mktemp -d "${TMPDIR:-/tmp}/docs-capture.XXXXXX")
+  # Not under macOS's own TMPDIR: a helper's socket in it would pass the 104 bytes a socket's path may be.
+  WORK=$(mktemp -d /tmp/docs-capture.XXXXXX)
   PID=""
   DEV=""
   SETUP=""

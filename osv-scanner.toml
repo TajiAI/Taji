@@ -4,3 +4,28 @@
 id = "GHSA-rwwr-mcmf-whxp"
 effectiveUntil = 2027-03-21
 reason = "in plist's parseBinary, which 3.1.1 does not have; @electron/osx-sign and @electron/packager, which sign Taji.app, import the default export 5.0.1 dropped"
+
+[[IgnoredVulns]]
+id = "GHSA-42h4-gpjh-8xhf"
+effectiveUntil = 2027-03-21
+reason = "slow or overflowing on a deeply nested untrusted document; the docs site's build alone holds domutils and gives it only this repository's own pages, and no page it serves carries it"
+
+[[IgnoredVulns]]
+id = "GHSA-5pwf-qwq7-cwxj"
+effectiveUntil = 2027-03-21
+reason = "slow or overflowing on a deeply nested untrusted document; the docs site's build alone holds domutils and gives it only this repository's own pages, and no page it serves carries it"
+
+[[IgnoredVulns]]
+id = "GHSA-f3vc-4w2g-4762"
+effectiveUntil = 2027-03-21
+reason = "slow or overflowing on a deeply nested untrusted document; the docs site's build alone holds domutils and gives it only this repository's own pages, and no page it serves carries it"
+
+[[IgnoredVulns]]
+id = "GHSA-pvqx-4ghw-x6gp"
+effectiveUntil = 2027-03-21
+reason = "slow or overflowing on a deeply nested untrusted document; the docs site's build alone holds domutils and gives it only this repository's own pages, and no page it serves carries it"
+
+[[IgnoredVulns]]
+id = "GHSA-qx47-vpjg-465w"
+effectiveUntil = 2027-03-21
+reason = "slow or overflowing on a deeply nested untrusted document; the docs site's build alone holds domutils and gives it only this repository's own pages, and no page it serves carries it"

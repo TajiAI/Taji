@@ -1,26 +1,25 @@
 // `frame_gate.sh`'s `written` row (M8 Done 4), in Taji's own window (`window/`, attached to the gate's kernel as
 // `ui/walk/window.ts` launches it) on the desk whose chart is `crypto:TOY/USD` on pyfeed, the gate's written plugins
-// `rank1` to `rank6` seated: chart pan, typing and the ticket measured on that desk as it is (A), then again once six
-// `taji.table` panes, one over each plugin's `<id>.score`, draw their rows on it (B), A and B taking turns for `ROUNDS`
-// rounds each, the panes closed again before each A. The panes split the book and the right column, never the chart,
-// so the chart is the same size in both. Pan is the interval between animation frames over 120 one-pixel pans, one
-// wheel event dispatched on the plot each frame; typing is keydown to the painted character in the symbol search (⌘⇧T),
-// over 40 keys; the ticket is ⇧T to the painted ticket, and a quantity's Enter to its painted cost (`tk.beside`), 60
-// each, a round. Painted is the first animation frame showing the change, then a task after it. One discarded round of
-// each runs first, so neither side pays the page's warm-up. Each measure passes when its p95 under B, over all B's
-// rounds, is within the larger of 10% and 2 ms of its p95 under A, over all A's; on Linux, and where the WebGPU adapter
-// has no `timestamp-query` (GitHub's macOS VMs, which have no GPU), two display frames more (twice A's median pan
-// interval): there both sides' medians agree and a p95 slips by whole frames between rounds with no pane changed, 1.8
-// frames the most seen in ten Linux runs. Closing the window quits Taji. Each check one `PASS|FAIL  <words>` line.
+// `rank1` to `rank6` seated: six `taji.table` panes, one over each plugin's `<id>.score`, draw their rows. The panes
+// split the book and the right column, never the chart, so the chart keeps its size.
+// `GATE_TIMING=1`, by hand on a machine with a GPU and never in CI, also measures chart pan, typing and the ticket on
+// the desk as it is (A) and with the six panes (B), taking turns for `ROUNDS` rounds each. Pan is the interval between
+// animation frames over 120 one-pixel pans, one wheel event dispatched on the plot each frame; typing is keydown to the
+// painted character in the symbol search (⌘⇧T), over 40 keys; the ticket is ⇧T to the painted ticket, and a quantity's
+// Enter to its painted cost (`tk.beside`), 60 each, a round. Painted is the first animation frame showing the change,
+// then a task after it. One discarded round of each runs first, so neither side pays the page's warm-up. Each measure
+// passes when its p95 under B is within the larger of 10% and 2 ms of its p95 under A, over all rounds.
+// Closing the window quits Taji. Each check one `PASS|FAIL  <words>` line.
 //
-//   bun walk/frame/written.ts <base url> <desk>   (env TAJI_WIRE, TAJI_STATE_DIR, TAJI_BIN, GATE_TOKEN)
+//   bun walk/frame/written.ts <base url> <desk>   (env TAJI_WIRE, TAJI_STATE_DIR, TAJI_BIN, GATE_TOKEN, GATE_TIMING)
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { _electron, type Page } from "playwright-core";
 import { within } from "../within";
 
 const [base, desk] = process.argv.slice(2) as [string, string];
-const { GATE_TOKEN: TOKEN = "" } = process.env;
+const { GATE_TOKEN: TOKEN = "", GATE_TIMING } = process.env;
+const TIMING = GATE_TIMING === "1";
 const ROOT = join(import.meta.dir, "../../..");
 const WAIT = 30_000;
 const CHART = '[data-eid="pane"][data-kind="chart"]';
@@ -193,21 +192,21 @@ try {
   await page.evaluate(ARM);
   line((await page.locator(TABLE).count()) === 0, `A: the desk holds no taji.table pane`);
 
-  await round(page, 0.25);
+  if (TIMING) await round(page, 0.25);
   const a: Round = { pan: [], typing: [], open: [], qty: [] };
   const b: Round = { pan: [], typing: [], open: [], qty: [] };
   const into = (all: Round, one: Round) => (Object.keys(all) as (keyof Round)[]).forEach((key) => all[key].push(...one[key]));
   let drawn = 6;
-  for (let r = 0; r < ROUNDS; r++) {
+  for (let r = 0; r < (TIMING ? ROUNDS : 1); r++) {
     if (r > 0) await closePanes(page);
-    into(a, await round(page));
+    if (TIMING) into(a, await round(page));
     await sixPanes();
     const now = await page
       .waitForFunction((table) => [...document.querySelectorAll(table)].filter((pane) => pane.querySelector(".stk-cell")).length === 6, TABLE, { timeout: WAIT })
       .then(() => 6, async () => page.locator(TABLE).filter({ has: page.locator(".stk-cell") }).count());
     drawn = Math.min(drawn, now);
     if (now !== 6) break;
-    into(b, await round(page));
+    if (TIMING) into(b, await round(page));
   }
   line(drawn === 6, `B: six taji.table panes over rank1 to rank6 draw their rows: ${drawn} of 6`);
 
@@ -217,13 +216,10 @@ try {
     ["ticket open", "open", `⇧T to the painted ticket, ${ROUNDS} × ${TICKETS} opens`],
     ["ticket quantity", "qty", `quantity Enter to its painted cost, ${ROUNDS} × ${TICKETS} edits`],
   ];
-  // A GitHub macOS VM's pan p95 was A 18.8 ms, B 32.8 (one frame slipped) in one run and 19.0, 19.0 in the next; a Mac with a GPU's, 19.5 and 17.5.
-  const untimed = process.platform === "linux" || !(await page.evaluate(async () => !!(await navigator.gpu?.requestAdapter())?.features.has("timestamp-query")));
-  const slack = untimed ? 2 * [...a.pan].sort((x, y) => x - y)[Math.floor(a.pan.length / 2)]! : 0;
-  for (const [name, key, what] of drawn === 6 ? measures : []) {
+  for (const [name, key, what] of TIMING && drawn === 6 ? measures : []) {
     const [pa, pb] = [p95(a[key]), p95(b[key])];
-    const limit = pa + Math.max(pa * 0.1, 2) + slack;
-    line(pb <= limit, `${name} p95 A ${fixed(pa)} ms, B ${fixed(pb)} ms, limit ${fixed(limit)} ms${slack ? `, two frames of it as frames are untimed here` : ""} (${what})`);
+    const limit = pa + Math.max(pa * 0.1, 2);
+    line(pb <= limit, `${name} p95 A ${fixed(pa)} ms, B ${fixed(pb)} ms, limit ${fixed(limit)} ms (${what})`);
   }
 } catch (e) {
   line(false, `the written row threw: ${String(e)}`);

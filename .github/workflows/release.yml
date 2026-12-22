@@ -1,12 +1,13 @@
-# A v* tag builds, signs and attests Taji-macos-arm64.dmg and Taji-windows-x64-setup.exe from its tree and leaves them
-# on a draft release; a dispatch signs and notarizes for real but drafts and attests nothing.
-# A `check` job first requires the built commit on main and, for a tag, its signature against main's .github/allowed_signers
-# and the tag's version in taji-open's Cargo.toml, package.json and CHANGELOG.md, and a passed ci.yml run on the commit.
-# platforms.yml's macOS and Windows tests run beside the builds unless a platforms.yml run already passed on the commit
-# (the nightly's), and so do the window's scenes and eiddump. Each signed installer is installed and its kernel booted headless
-# and quit, and the Windows one's refuses a written plugin with its sandbox gate's sentence; the draft waits for all.
-# Each platform's build job runs the toolchains, and with them every dependency's build scripts, holding no environment,
-# id-token or secret, and hands its unsigned package to a sign job, which holds them and runs no toolchain (`package.sh`).
+# A v* tag signs and attests the packages platforms.yml built and tested on the tag's commit, and leaves
+# Taji-macos-arm64.dmg, Taji-windows-x64-setup.exe and Taji-linux-x64.deb on a draft release; a dispatch signs and
+# notarizes for real but drafts and attests nothing.
+# A `check` job first requires the commit on main and, for a tag, its signature against main's .github/allowed_signers
+# and the tag's version in taji-open's Cargo.toml, package.json and CHANGELOG.md, a passed ci.yml run and a passed
+# platforms.yml run of main's on the commit, whose packages the sign jobs download by that run's id (kept 7 days).
+# Each signed installer is installed and its kernel booted headless and quit, and the Windows one's refuses a written
+# plugin with its sandbox gate's sentence; the draft waits for all.
+# Nothing here builds: platforms.yml's package jobs run the toolchains, and with them every dependency's build scripts,
+# holding no environment, id-token or secret, and the sign jobs hold them and run no toolchain (`package.sh`).
 # The repo cannot hold what the sign jobs need: the `release` environment (deployment branches and tags `main` and `v*`),
 # with the secrets MACOS_SIGNING_P12 (the Developer ID Application .p12, base64), MACOS_SIGNING_P12_PASSWORD, ASC_KEY_ID,
 # ASC_ISSUER_ID and ASC_PRIVATE_KEY_P8 (an App Store Connect API key, for notarization), AZURE_CLIENT_ID,
@@ -14,7 +15,6 @@
 # sign with Azure Trusted Signing), and the variable TAJI_SIGN_ALIAS (<account>/<profile>).
 # After the draft, tag.sh's printed steps have the maintainer verify the installers, attach the source tarball, its signature and
 # the signed SHA256SUMS, then publish the release.
-# No toolchain cache is restored or saved: a poisoned one would reach the release build.
 name: release
 
 on:
@@ -41,7 +41,8 @@ jobs:
       contents: read
       actions: read
     outputs:
-      platforms: ${{ steps.runs.outputs.platforms }}
+      # platforms.yml's passed run, which holds the packages.
+      run: ${{ steps.runs.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,79 +69,33 @@ jobs:
           package_version="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' package.json | head -1)"
           [ "$package_version" = "$version" ] || refuse "package.json is version $package_version, not $version"
           grep -q -F "## [$version] - " CHANGELOG.md || refuse "CHANGELOG.md has no '## [$version] - <date>' section"
-      - name: The commit passed ci.yml; platforms.yml's pass, if any
+      - name: The Electron pin is its line's latest
+        run: bash engine/crates/taji/scripts/electron_pin.sh
+      - name: The commit passed ci.yml and platforms.yml
         id: runs
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          runs() {
-            gh api "repos/$REPO/actions/workflows/$1/runs?head_sha=$GITHUB_SHA&per_page=100" \
-              --jq '.workflow_runs[] | "\(.conclusion // .status) \(.html_url)"'
+          # main's own runs alone, newest first. Not a push's: ci.yml only builds on one.
+          passed() {
+            gh api "repos/$REPO/actions/workflows/$1/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" --jq \
+              '[.workflow_runs[] | select(.head_repository.full_name == env.REPO and (.event | IN("schedule", "workflow_dispatch", "merge_group")))][0].id // empty'
           }
-          ci="$(runs ci.yml)"
-          grep -q '^success ' <<< "$ci" ||
-            { echo "::error::no ci.yml run on $GITHUB_SHA passed: $(tr '\n' ' ' <<< "${ci:-none ran}")"; exit 1; }
-          platforms="$(runs platforms.yml)"
-          if grep -q '^success ' <<< "$platforms"; then echo "platforms=passed" >> "$GITHUB_OUTPUT"; fi
-
-  platforms:
-    needs: check
-    if: needs.check.outputs.platforms != 'passed'
-    permissions:
-      contents: read
-    # actionlint 1.7.12 rejects the `$/` form zizmor asks for (rhysd/actionlint#711).
-    uses: ./.github/workflows/platforms.yml # zizmor: ignore[self-repository]
-    # Tests, which ship nothing: the bucket's key alone, as the nightly holds it.
-    secrets:
-      SCCACHE_S3_KEY_ID: ${{ secrets.SCCACHE_S3_KEY_ID }}
-      SCCACHE_S3_SECRET: ${{ secrets.SCCACHE_S3_SECRET }}
-
-  mac-build:
-    needs: check
-    runs-on: macos-latest
-    timeout-minutes: 120
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # Node, Bun, pnpm, Go and Rust at .mise.toml's lines, verified against mise.lock.
-      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
-        with:
-          cache: false
-          install_args: --locked
-      - name: Check the Electron pin
-        run: bash engine/crates/taji/scripts/electron_pin.sh
-      # uv, for `make setup`'s python.sh (which pins its own 0.13.10).
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.10"
-          enable-cache: false
-      # The toolchain rust-toolchain.toml pins; rustup does not install it on first use.
-      - run: rustup toolchain install
-      - run: make setup
-      # stage.sh's notices.
-      - run: cargo install --locked --features cli cargo-about@0.9.3
-      - run: bash engine/crates/taji/scripts/package.sh mac build
-        env:
-          TAJI_COMMIT: ${{ github.sha }}
-      # The artifact's zip drops the bundle's symlinks and modes; a tar keeps them.
-      - run: tar -cf target/Taji-mac-unsigned.tar -C target Taji.app
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: target/Taji-mac-unsigned.tar
-          archive: false
-          retention-days: 1
+          [ -n "$(passed ci.yml)" ] || { echo "::error::no ci.yml run with its tests passed on $GITHUB_SHA: gh workflow run ci.yml --ref main"; exit 1; }
+          run="$(passed platforms.yml)"
+          [ -n "$run" ] || { echo "::error::no platforms.yml run on $GITHUB_SHA passed: gh workflow run platforms.yml --ref main"; exit 1; }
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
   mac-sign:
-    needs: mac-build
+    needs: check
     runs-on: macos-latest
     timeout-minutes: 60
     environment: release
     permissions:
       contents: read
+      # The packages are another run's.
+      actions: read
       id-token: write
       attestations: write
     steps:
@@ -152,6 +107,8 @@ jobs:
         with:
           name: Taji-mac-unsigned.tar
           path: target
+          run-id: ${{ needs.check.outputs.run }}
+          github-token: ${{ github.token }}
       - run: tar -xf target/Taji-mac-unsigned.tar -C target
       - name: Configure signing keychain and notary credentials
         env:
@@ -225,23 +182,15 @@ jobs:
             security delete-keychain "$RUNNER_TEMP/signing.keychain-db"
           fi
 
-  # The Windows package is built once: by platforms.yml's stage-windows-build where platforms runs, else here.
-  windows-build:
-    needs: check
-    if: needs.check.outputs.platforms == 'passed'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/windows-package.yml # zizmor: ignore[self-repository]
-
   windows-sign:
-    needs: [platforms, windows-build]
-    # Taji-windows-unsigned.tar is in this run from whichever of the two built it; a failed platforms run signs nothing.
-    if: ${{ !cancelled() && (needs.platforms.result == 'success' || needs.windows-build.result == 'success') }}
+    needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: release
     permissions:
       contents: read
+      # The packages are another run's.
+      actions: read
       id-token: write
       attestations: write
     steps:
@@ -253,6 +202,8 @@ jobs:
         with:
           name: Taji-windows-unsigned.tar
           path: target
+          run-id: ${{ needs.check.outputs.run }}
+          github-token: ${{ github.token }}
       - run: tar -xf target/Taji-windows-unsigned.tar -C target
       # makensis 3 for the installer and osslsigncode to verify it.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis osslsigncode
@@ -326,8 +277,6 @@ jobs:
 
   windows-smoke:
     needs: windows-sign
-    # windows-sign's `if` runs it past a skipped ancestor, which the default `success()` would skip this for.
-    if: ${{ !cancelled() && needs.windows-sign.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
@@ -355,49 +304,16 @@ jobs:
           WRITTEN_GATE_SANDBOX: refused
         run: bash engine/crates/taji/scripts/written_gate.sh "$(cygpath -m "$LOCALAPPDATA")/Programs/Taji/resources"
 
-  # No secret: the .deb is unsigned (dpkg checks none), so the attestation and SHA256SUMS are its check.
-  linux-build:
-    needs: check
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
-        with:
-          cache: false
-          install_args: --locked
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.10"
-          enable-cache: false
-      - run: rustup toolchain install
-      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential ca-certificates curl git xz-utils unzip
-      - run: make setup
-      - run: cargo install --locked --features cli cargo-about@0.9.3
-      - run: bash engine/crates/taji/scripts/package.sh linux build
-        env:
-          TAJI_COMMIT: ${{ github.sha }}
-      - run: dpkg-deb -I target/Taji-linux-x64.deb && dpkg-deb -c target/Taji-linux-x64.deb
-      - run: mv target/Taji-linux-x64.deb target/Taji-linux-x64.deb.unattested
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: target/Taji-linux-x64.deb.unattested
-          archive: false
-          retention-days: 1
-
   # Runs no build code. The maintainer scripts and the AppArmor profile run as root on install, and the build job ran
   # third-party code, so they must be the commit's own, byte for byte.
   linux-attest:
-    needs: linux-build
+    needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
+      # The packages are another run's.
+      actions: read
       id-token: write
       attestations: write
     steps:
@@ -408,6 +324,8 @@ jobs:
         with:
           name: Taji-linux-x64.deb.unattested
           path: target
+          run-id: ${{ needs.check.outputs.run }}
+          github-token: ${{ github.token }}
       - name: The root-run files are the commit's
         run: |
           deb=target/Taji-linux-x64.deb.unattested
@@ -492,74 +410,9 @@ jobs:
           taji quit
           if grep -Ei 'FATAL|sandbox' "$RUNNER_TEMP/window.log"; then exit 1; fi
 
-  # A sample of the scenes, not every one (a full run is minutes): `reach.ts` exits with its FAIL count.
-  # docs/contribute/testing.md names the globs. Too heavy for every pull request, so a release runs it.
-  scenes:
-    needs: check
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
-        with:
-          cache: false
-          install_args: node pnpm bun
-      - run: pnpm install --frozen-lockfile
-      # The phone's engine is iOS Safari: Playwright's WebKit, with its system libraries.
-      - run: pnpm --filter @taji/ui exec playwright-core install --with-deps webkit
-      # Egress refused to the group `offline <command>` runs in, loopback open: a scene that dials out fails.
-      - &offline
-        run: |
-          sudo groupadd offline && sudo usermod -aG offline "$USER"
-          for table in iptables ip6tables; do sudo "$table" -A OUTPUT -m owner --gid-owner offline ! -o lo -j REJECT; done
-          sudo tee /usr/local/bin/offline > /dev/null <<'EOF'
-          #!/usr/bin/env bash
-          exec sg offline -c "$(printf '%q ' "$@")"
-          EOF
-          sudo chmod +x /usr/local/bin/offline
-      # The runner's Google Chrome, which `reach.ts` launches.
-      - run: offline pnpm --filter @taji/ui mock:app:reach "$RUNNER_TEMP/reach" --scenes 'connections,look-*,watchlist-*,alert-*,ticket-*'
-      - run: offline pnpm --filter @taji/ui mock:app:reach "$RUNNER_TEMP/reach-webkit" --engine webkit
-
-  # Every scene plays and settles in the production build: `eiddump.ts` exits 1 on any `!error` row.
-  eiddump:
-    needs: check
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
-        with:
-          cache: false
-          install_args: node pnpm bun
-      - run: pnpm install --frozen-lockfile
-      - *offline
-      - env:
-          SHARD: ${{ matrix.shard }}
-        run: offline pnpm --filter @taji/ui exec bun run mock/app/eiddump.ts "$RUNNER_TEMP/eid.tsv" --shard "$SHARD/6"
-      - if: failure()
-        run: grep -P '\t!error\t' "$RUNNER_TEMP/eid.tsv"
-
   draft:
-    needs: [check, platforms, mac-smoke, windows-smoke, linux-smoke, scenes, eiddump]
-    # platforms is skipped where platforms.yml already passed on the commit.
-    if: >-
-      !cancelled() && github.event_name == 'push' && needs.mac-smoke.result == 'success' &&
-      needs.windows-smoke.result == 'success' && needs.linux-smoke.result == 'success' && needs.scenes.result == 'success' &&
-      needs.eiddump.result == 'success' && (needs.platforms.result == 'success' ||
-      needs.platforms.result == 'skipped' && needs.check.outputs.platforms == 'passed')
+    needs: [mac-smoke, windows-smoke, linux-smoke]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

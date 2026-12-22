@@ -857,6 +857,7 @@ function deskScene(stage: "paper" | "live", lag: number): Tree {
   const trading = `trading/${account}`;
   return {
     ...BASE,
+    ...emptyBook(PAPER),
     ui: { ...root.ui, stage },
     desks,
     catalog: CATALOG,
@@ -10756,7 +10757,7 @@ const onLive = (scene: Scene): Scene => {
   const link = scene.tree.link as LinkNode;
   return {
     ...scene,
-    tree: { ...moved(scene.tree), ui: { ...root.ui, stage: "live" }, link: { ...link, accounts: [...link.accounts, { ...LIVE_ROW, alias: "Main" }] } },
+    tree: { ...emptyBook(PAPER), ...moved(scene.tree), ui: { ...root.ui, stage: "live" }, link: { ...link, accounts: [...link.accounts, { ...LIVE_ROW, alias: "Main" }] } },
     book: LIVE,
     ...(scene.answers && { answers: moved(scene.answers) }),
   };

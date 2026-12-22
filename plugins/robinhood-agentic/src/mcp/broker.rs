@@ -261,7 +261,7 @@ impl RhAgenticBroker {
                 let ack = self
                     .send(OrderCall::PlaceOption(Box::new(order)), sent)
                     .await
-                    .map_err(order_failure)?;
+                    .map_err(place_failure)?;
                 self.remember(&ack.order_id, Book::Option);
                 Ok(acked(snapshot, ack.order_id, ack.state))
             }
@@ -270,7 +270,7 @@ impl RhAgenticBroker {
                 let ack = self
                     .send(OrderCall::PlaceCrypto(Box::new(order)), sent)
                     .await
-                    .map_err(order_failure)?;
+                    .map_err(place_failure)?;
                 self.remember(&ack.order_id, Book::Crypto);
                 Ok(acked(snapshot, ack.order_id, ack.state))
             }
@@ -380,7 +380,7 @@ impl RhAgenticBroker {
                     intent.intent_id
                 )));
             }
-            Err(e) => return Err(order_failure(e)),
+            Err(e) => return Err(place_failure(e)),
         };
         self.remember(&ack.order_id, Book::Advanced);
         Ok(acked(snapshot, ack.order_id, ack.state))
@@ -605,7 +605,7 @@ impl RhAgenticBroker {
             .session
             .order_raw(OrderCall::ExerciseOption(exercise))
             .await
-            .map_err(order_failure)?;
+            .map_err(place_failure)?;
         option::exercise_ack(&value)
     }
 
@@ -1240,6 +1240,20 @@ fn order_failure(e: McpError) -> BrokerageError {
             "{d} reconcile will settle it before this account trades again."
         )),
         other => BrokerageError::Provider(other.to_string()),
+    }
+}
+
+/// What a refusal says where nothing proves it.
+const UNPROVEN: &str = "Taji could not confirm that no order was placed: check your orders in Robinhood before sending it again";
+
+/// A place's refusal in a book not read back: [`order_failure`], and [`UNPROVEN`] on words that are no 4xx.
+fn place_failure(e: McpError) -> BrokerageError {
+    let proven = !matches!(&e, McpError::Vendor(d) if !is_refusal_text(d));
+    match order_failure(e) {
+        BrokerageError::OrderRejected(why) if !proven => {
+            BrokerageError::OrderRejected(format!("{}. {UNPROVEN}", why.trim_end_matches('.')))
+        }
+        e => e,
     }
 }
 
@@ -3074,11 +3088,8 @@ mod tests {
         );
     }
 
-    /// A put vertical sold for a credit: both contracts resolved to their ids,
-    /// one `place_option_order` with both legs, the net as `price` and its
-    /// `direction`, under the intent's `ref_id`.
-    #[tokio::test]
-    async fn a_spread_is_placed_as_one_order_of_its_legs() {
+    /// A put vertical sold for a credit, and the read that lists its two contracts.
+    fn put_spread() -> (OrderIntent, (&'static str, Value)) {
         use taji_plugin::vendor::brokerage::intent::{Instrument, Leg, NetPrice};
         let contract = |id: &str, strike: &str| {
             serde_json::json!({
@@ -3087,21 +3098,10 @@ mod tests {
                 "tradability": "tradable",
             })
         };
-        let server = venue(&[
-            (
-                "get_option_instruments",
-                serde_json::json!({"instruments": [
-                    contract("put-500", "500.0000"),
-                    contract("put-495", "495.0000"),
-                ]}),
-            ),
-            (
-                "place_option_order",
-                serde_json::json!({"order": {"id": "opt-1", "state": "queued"}}),
-            ),
-        ])
-        .await;
-        let broker = broker_at(&server);
+        let listed = serde_json::json!({"instruments": [
+            contract("put-500", "500.0000"),
+            contract("put-495", "495.0000"),
+        ]});
         let leg = |occ: &str, side| Leg {
             instrument: Instrument::of_symbol(occ).expect("an OCC symbol"),
             side,
@@ -3122,6 +3122,83 @@ mod tests {
             chase: None,
             exits: vec![],
         };
+        (intent, ("get_option_instruments", listed))
+    }
+
+    /// Only an equity's refusal is read back, so another order's keeps Robinhood's words and, where they prove
+    /// nothing, says to check there first; a 4xx stands alone.
+    #[tokio::test]
+    async fn an_unproven_refusal_of_an_order_not_read_back_says_to_check_robinhood() {
+        let review = serde_json::json!({"alert": null, "customer_approval_required": false});
+        let oco = vec![held_aapl("10"), ("review_advanced_order", review)];
+        let (spread, listed) = put_spread();
+        for (intent, tool, reads) in [
+            (advanced::tests::sell_oco(), "place_advanced_order", oco),
+            (spread, "place_option_order", vec![listed]),
+        ] {
+            for (text, unproven) in [
+                ("something went wrong", true),
+                ("API error 400: insufficient buying power", false),
+            ] {
+                let server = venue(&reads).await;
+                let refused = serde_json::json!({
+                    "isError": true, "content": [{"type": "text", "text": text}],
+                });
+                answer(&server, serde_json::json!({"name": tool}), refused, 1).await;
+                let err = (broker_at(&server)
+                    .place_impl(&intent, thursday("10:00"))
+                    .await)
+                    .expect_err("refused");
+                let BrokerageError::OrderRejected(why) = &err else {
+                    panic!("{tool} {text}: {err:?}")
+                };
+                assert!(why.contains(text), "{tool}: {why}");
+                assert_eq!(why.contains(UNPROVEN), unproven, "{tool}: {why}");
+            }
+        }
+    }
+
+    /// An exercise is read back nowhere either.
+    #[tokio::test]
+    async fn an_unproven_refusal_of_an_exercise_says_to_check_robinhood() {
+        let (intent, listed) = put_spread();
+        let server = venue(&[listed]).await;
+        let refused = serde_json::json!({
+            "isError": true, "content": [{"type": "text", "text": "Something went wrong."}],
+        });
+        let tool = serde_json::json!({"name": "exercise_option"});
+        answer(&server, tool, refused, 1).await;
+        let err = broker_at(&server)
+            .exercise_impl(&ExerciseRequest {
+                account: intent.account,
+                contract: "SPY261016P00500000".into(),
+                qty: Some(Decimal::ONE),
+                action: ExerciseAction::Exercise,
+                force: false,
+            })
+            .await
+            .expect_err("refused");
+        let BrokerageError::OrderRejected(why) = &err else {
+            panic!("{err:?}")
+        };
+        let said = format!("robinhood-agentic: Something went wrong. {UNPROVEN}");
+        assert_eq!(*why, said);
+    }
+
+    /// Both contracts resolved to their ids, one `place_option_order` with both legs, the net as `price` and its
+    /// `direction`, under the intent's `ref_id`.
+    #[tokio::test]
+    async fn a_spread_is_placed_as_one_order_of_its_legs() {
+        let (intent, listed) = put_spread();
+        let server = venue(&[
+            listed,
+            (
+                "place_option_order",
+                serde_json::json!({"order": {"id": "opt-1", "state": "queued"}}),
+            ),
+        ])
+        .await;
+        let broker = broker_at(&server);
         let placed = broker
             .place_impl(&intent, thursday("10:00"))
             .await

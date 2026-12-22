@@ -5109,19 +5109,18 @@ mod tests {
     /// recorder's tape among them, held as far as they reach.
     #[test]
     fn a_damaged_wal_leaves_the_rows_beside_it() {
-        let (tmp, store) = store();
+        let (_tmp, store) = store();
+        let root = store.root.clone();
         let quotes = tape("wal-lost-toy", DataProduct::Quotes);
         store.keep(&quotes, &seconds(100, 110), 110).expect("kept");
         store.checkpoint().expect("folded");
         store.keep(&quotes, &seconds(110, 120), 120).expect("kept");
         store.settled().expect("landed");
-        // As a crash leaves them: a close would fold the WAL.
-        let root = tmp.path().join("crashed");
-        fs::create_dir(&root).expect("a root");
-        for file in fs::read_dir(&store.root).expect("the store") {
-            let file = file.expect("a file");
-            fs::copy(file.path(), root.join(file.file_name())).expect("copied");
-        }
+        // As a crash leaves it: a close would fold the WAL.
+        let c = db::conn(&root).expect("the rows");
+        c.execute_batch("PRAGMA disable_checkpoint_on_shutdown")
+            .expect("set");
+        drop((c, store));
         let wal = root.join(format!("{FILE}.wal"));
         let mut bytes = fs::read(&wal).expect("the WAL");
         bytes[100..].fill(0xA5);

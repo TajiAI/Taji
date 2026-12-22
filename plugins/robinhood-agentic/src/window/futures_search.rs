@@ -11,7 +11,7 @@ use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
 use taji_plugin::vendor::{Rows, Unit, VendorError};
 use tokio::time::{Instant, sleep};
 
-use super::legend::tests::{Look, node, search_box, snapshotted};
+use super::legend::tests::{Look, node, popped, search_box, snapshotted};
 use super::stream::locked;
 use super::tests::{
     Chrome, LAYOUT, clicks, keep_layout, md_add, md_open, poll, start, to_ready, window,
@@ -50,11 +50,13 @@ pub(super) fn listing() -> Value {
             json!({"display_symbol": "", "simple_name": "no symbol"}),
         ]),
         result("instruments", vec![json!({"display_symbol": "MES", "simple_name": "not a future"})]),
+        result("market_indexes", vec![json!({"symbol": "SPX"})]),
+        result("currency_pairs", vec![json!({"display_symbol": "BTC-USD"})]),
     ]})
 }
 
 /// [`listing`] of what starts with `query`, as the page's search answers it.
-fn answer(query: &str) -> String {
+pub(super) fn answer(query: &str) -> String {
     let query = query.trim_start_matches('/');
     let mut body = listing();
     for result in body["results"].as_array_mut().unwrap() {
@@ -92,7 +94,11 @@ fn page() -> Look {
         if open {
             ns.push(search_box(90));
             let classes = ["All", "Equities", "Futures", "Crypto", "Indexes"];
-            ns.extend((classes.iter().zip(92..)).map(|(c, b)| node("button", c, b)));
+            ns.extend(popped(
+                (classes.iter().zip(92..))
+                    .map(|(c, b)| node("button", c, b))
+                    .collect(),
+            ));
             if typed {
                 ns.push(node("menuitem", "/MES Micro E-mini S&P 500", ROW));
             }
@@ -115,7 +121,7 @@ fn typing(chrome: &Chrome) -> (usize, String) {
 }
 
 /// Each character typed answered, as the page's search calls `bonfire` per keystroke.
-fn loads(chrome: &Arc<Chrome>, shared: &Arc<Shared>) {
+pub(super) fn loads(chrome: &Arc<Chrome>, shared: &Arc<Shared>) {
     let (chrome, shared) = (chrome.clone(), shared.clone());
     tokio::spawn(async move {
         let mut done = (0, 0);

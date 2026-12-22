@@ -5,7 +5,8 @@
 //! The ready tick writes the trades symbols Taji's watchlists have no room for or do not draw ([`Refusals::rows`]), each
 //! refused itself. A dated future's quotes or trades off chart 1's main ride Taji's futures list
 //! ([`Refusals::future_rows`]): refused with its row's cause, or while the window is hidden and no row carries its
-//! root. The ready tick writes the option chain's target apart ([`Refusals::chain`]): an option
+//! root. The ready loop writes each symbol Legend's search answered without ([`Refusals::unlist`]), refused itself
+//! where the window would search it. The ready tick writes the option chain's target apart ([`Refusals::chain`]): an option
 //! trades or statistics contract outside it, or in it but not drawn, a statistics contract its hold found out of view
 //! ([`Refusals::unviewed`]), a statistics ask on another underlying, and one needing a steer that is blocked, are refused; a live chain never is, as the MCP serves any. A future's statistics,
 //! which never steer, and a dated future's book, which no row carries, are chart 1's main's: another future is
@@ -44,6 +45,10 @@ pub(crate) const UNDRAWN: &str = "Robinhood Legend's chain is not drawing this c
 /// An option's statistics hold whose contract's `Quote` rows did not arrive within 10 s of its open.
 pub(crate) const UNVIEWED: &str =
     "This contract is not in the option chain's view on Robinhood Legend";
+
+/// How long a symbol Legend's search does not list is refused before it is searched again: the window's longest retry
+/// wait.
+const UNLISTED: Duration = Duration::from_secs(300);
 
 /// Legend's option chain as Taji steers it: an equity underlying and the expiry it opens, `None` for its nearest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,6 +198,8 @@ pub(crate) struct Refusals {
     /// The option contracts, as dxLink spells them, whose statistics hold found them out of the chain's view.
     unviewed: RwLock<BTreeSet<String>>,
     future_rows: RwLock<FutureRows>,
+    /// Each symbol Legend's search does not list, as the window's tap spells it, until it is searched again.
+    unlisted: RwLock<HashMap<String, Instant>>,
 }
 
 /// Taji's futures list: the roots its rows carry (`/MNQ`) and the dated contracts refused (`/MNQH27`).
@@ -217,6 +224,28 @@ impl Refusals {
     /// What the chart holds per product, replacing any earlier chart entries.
     pub(crate) fn chart(&self, held: Vec<(DataProduct, String, Cause)>) {
         *self.chart.write().unwrap_or_else(PoisonError::into_inner) = held;
+    }
+
+    /// Legend's search answered without `symbol`, as the window's tap spells it: refused for [`UNLISTED`].
+    pub(crate) fn unlist(&self, symbol: String) {
+        (self
+            .unlisted
+            .write()
+            .unwrap_or_else(PoisonError::into_inner))
+        .insert(symbol, Instant::now() + UNLISTED);
+    }
+
+    /// The symbols refused now as Legend's search does not list them.
+    pub(crate) fn unlisted(&self) -> BTreeSet<String> {
+        let now = Instant::now();
+        (self
+            .unlisted
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter())
+        .filter(|(_, until)| **until > now)
+        .map(|(symbol, _)| symbol.clone())
+        .collect()
     }
 
     /// The trades symbols Taji's watchlists cannot carry now, each with its cause; every other leaves.
@@ -345,11 +374,18 @@ impl Refusals {
         *self.blocked.write().unwrap_or_else(PoisonError::into_inner) = blocked;
     }
 
-    /// Why `symbol`'s `product` is refused: its own cause, else a blocked steer to any steered symbol not held, else
+    /// Why `symbol`'s `product` is refused: Legend's search not listing it, its own cause, else a blocked steer to any steered symbol not held, else
     /// another symbol held for that product.
     pub(crate) fn why(&self, product: DataProduct, symbol: &str) -> Option<String> {
         let option = matches!(product, DataProduct::Trades | DataProduct::Statistics)
             && symbol.starts_with('.');
+        let searched = product == DataProduct::Statistics || chart_steered(product, symbol);
+        let until = (self.unlisted.read().unwrap_or_else(PoisonError::into_inner))
+            .get(symbol)
+            .copied();
+        if searched && until.is_some_and(|until| until > Instant::now()) {
+            return Some(unlisted(symbol));
+        }
         if option || product == DataProduct::Statistics {
             let unviewed = || {
                 (option && product == DataProduct::Statistics)
@@ -422,6 +458,12 @@ impl Refusals {
         let blocked = *self.blocked.read().unwrap_or_else(PoisonError::into_inner);
         blocked.map(|b| b.sentence(CHAIN, Instant::now()))
     }
+}
+
+/// A symbol Legend's search does not list, a pair as the person spells it, not the tap's `BTC/USD:CXBITS`.
+pub(crate) fn unlisted(symbol: &str) -> String {
+    let shown = symbol.split(':').next().unwrap_or(symbol);
+    format!("Robinhood Legend does not list {shown}")
 }
 
 /// Legend's `widget` held on `held` for another pane, a pair as the person spells it, not the tap's `BTC/USD:CXBITS`.

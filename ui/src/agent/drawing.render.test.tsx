@@ -125,7 +125,7 @@ const send = async (...frames: [string, unknown][]) => {
 };
 const lay = async (next: LayoutNode) => {
   await act(async () => void queryClient.setQueryData(["read", LAYOUT], next));
-  await until(() => true);
+  await answered(queryClient);
 };
 
 /** A chat whose turn runs over `at`'s answers; on the window both the desk and the conversation are drawn. */
