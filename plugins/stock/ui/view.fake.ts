@@ -26,11 +26,13 @@ export const GAMMA: ViewProps = {
   },
 };
 
+/** The words an implied move is read with: `after` the report's date. */
+export const REPORT = { from: "2026-09-30", after: "2026-11-18" };
 const side = (symbols: string): ViewNode => ({
   type: "card",
   title: symbols,
   children: [
-    { type: "stat", label: "Implied move", format: "fraction", value: { product: "statistics", words: { symbols }, column: "implied_move" } },
+    { type: "stat", label: "Implied move", format: "fraction", value: { product: "statistics", words: { symbols, ...REPORT }, column: "price" } },
     { type: "histogram", source: { product: "taji.sessions", words: { symbols } }, column: "gap_pct" },
     { type: "smile", source: { product: "options/surface", words: { symbols } } },
   ],

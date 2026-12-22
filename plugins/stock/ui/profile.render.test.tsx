@@ -23,7 +23,7 @@ const levels = (net: unknown) => body([{ ts_utc: 1, net, call_wall: "21500", fli
 
 function drawn(props: unknown, reads: Record<string, unknown>) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false, staleTime: Infinity } } });
-  for (const [path, value] of Object.entries(reads)) client.setQueryData(["read", path], value);
+  for (const [path, value] of Object.entries({ ui: { display_tz: null }, ...reads })) client.setQueryData(["read", path], value);
   return mountIn(
     <QueryClientProvider client={client}>
       <Profile deskId="d" chart={null} place="d/7" paneId={7} props={props} active maximized={false} onMaximize={null} linked={false} />
@@ -53,7 +53,7 @@ test("the foot prints its column by format, toned by sign", async () => {
 
 test("an empty 200 draws one line and no bars", async () => {
   const host = await drawn(PROPS, { "get/taji-gex.strikes?symbols=future%3ANQZ26": body([]), "get/taji-gex.levels?symbols=future%3ANQZ26": body([]) });
-  expect(host.querySelector('[data-eid="stock.profile.empty"]')?.textContent).toBe("No rows yet");
+  expect(host.querySelector('[data-eid="stock.profile.empty"]')?.textContent).toBe("No rows for NQZ26");
   expect(host.querySelector(".pf-row")).toBeNull();
 });
 

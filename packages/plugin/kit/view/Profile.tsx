@@ -5,7 +5,7 @@
 import { useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { usePrices, yOf } from "@taji/kit/chart/prices";
 import { decimalNumber, Unserved } from "../../index";
-import { useSource, type Row, type Source } from "./parts";
+import { emptyOf, Served, useSource, whoseOf, type Row, type Source } from "./parts";
 import "./profile.css";
 
 type Column = { column: string; label?: string; format?: "price" | "dollars" | "text" };
@@ -55,7 +55,7 @@ export function Profile({ of, columns, marks: marked, line, title }: ProfileProp
     return () => observer.disconnect();
   }, [windowed]);
 
-  if (prices.length === 0) {
+  if (!source.data || prices.length === 0) {
     return (
       <section className="pf" data-eid="stock.profile">
         {error ? (
@@ -66,7 +66,7 @@ export function Profile({ of, columns, marks: marked, line, title }: ProfileProp
           </p>
         ) : (
           <p className="pf-empty" data-eid="stock.profile.empty">
-            No rows yet
+            {emptyOf(of)}
           </p>
         )}
       </section>
@@ -105,8 +105,10 @@ export function Profile({ of, columns, marks: marked, line, title }: ProfileProp
   const split = flip ? (at(flip.at) / span) * 100 : null;
   const label = `${title ?? of.product}: ${shown.map((m) => `${m.word} ${TWO.format(m.at)}`).join(", ")}`;
 
+  const held = source.held || marks.held || curve.held;
+
   return (
-    <section className="pf" data-eid="stock.profile">
+    <section className={held ? "pf vw-held" : "pf"} data-eid="stock.profile" aria-busy={held || undefined}>
       <div className="pf-body" role="img" aria-label={label}>
         <div ref={barsRef} className="pf-bars" data-eid="pane.axis" style={chart ? { overflow: "hidden" } : undefined}>
           {prices.map((p, i) => (
@@ -150,6 +152,9 @@ export function Profile({ of, columns, marks: marked, line, title }: ProfileProp
             )}
           </div>
         )}
+      </div>
+      <div className="vw-by-box">
+        <Served {...whoseOf(source.data)} />
       </div>
     </section>
   );

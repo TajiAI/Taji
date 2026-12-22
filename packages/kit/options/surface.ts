@@ -8,7 +8,8 @@ export type Tenor = { tenor: string; days: number; iv: string | null; from: stri
 
 export type VolumeRow = { expiry: string; root: string; strike: string; calls: number | null; puts: number | null };
 
-export type SurfaceAnswer = { underlying: string; provider: string | null; feed: string | null; spot: string; smiles: Smile[]; atm: Atm[]; tenors: Tenor[]; volume: VolumeRow[] };
+/** `as_of` when the chain read stood, RFC 3339, `null` where it holds no row. */
+export type SurfaceAnswer = { underlying: string; provider: string | null; feed: string | null; spot: string; as_of?: string | null; smiles: Smile[]; atm: Atm[]; tenors: Tenor[]; volume: VolumeRow[] };
 
 /** `item` the underlying (`index:$SPX`); `expiries` the smiles asked, sorted (none: the kernel's expiry nearest 30 days); `around` strikes each side of spot
  * the kernel's count centred on it, `null` every strike the chain lists. */

@@ -32,8 +32,8 @@ import { installedName, writtenBy } from "./installed";
 import { boxPx, closePaneAct, focusPane, followedChartOf, intoView, keepAnswer, moveBox, popupBox, refusedLine, wordOf, type Box } from "./layout";
 import "./answers.css";
 
-/** The frame's first width; its height is as much of the canvas as `popupBox` gives a popup. */
-const FIRST: Size = { w: 480, h: Infinity };
+/** The frame's first width, at which two columns each take a figure at full size (`view.css`'s 240px); its height is as much of the canvas as `popupBox` gives a popup. */
+const FIRST: Size = { w: 528, h: Infinity };
 /** The least a corner leaves the strip and the frame under it. */
 const LEAST: Size = { w: 280, h: 200 };
 

@@ -1,14 +1,18 @@
 // The trading parts of `@taji/plugin/kit`: each reads the product its `of` or `value` names and draws it. The window's `taji.view`
 // and a pane in a frame run this one copy: what differs between them (a read, a draft, a question) differs under `@taji/plugin`.
-import { useMemo, type CSSProperties, type ReactNode } from "react";
+import { createContext, Fragment, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useProviders } from "@taji/kit/link/forms";
 import type { SurfaceAnswer } from "@taji/kit/options/surface";
-import { OffChip } from "@taji/kit/ui/DelayedChip";
+import type { Delay } from "@taji/kit/state/quote";
+import type { DetailsRow } from "@taji/kit/state/rows";
+import { clockIn, useNow } from "@taji/kit/state/time";
+import { delayedWords, OffChip } from "@taji/kit/ui/DelayedChip";
 import Segmented from "@taji/kit/ui/Segmented";
 import Tick from "@taji/kit/ui/Tick";
-import { Grid, Stack, Stat, TakeawayRow } from "@taji/kit/ui/view/index";
+import { Card as KitCard, Grid, Stack, Stat, TakeawayRow, type CardProps } from "@taji/kit/ui/view/index";
 import { Chart } from "../../chart/index";
 import { Act, ask, classOf, decimalNumber, DelayedChip, draft, INDICATIVE, providerName, Refused, refusalLine, say, setChartSymbol, STAGE_LOADING, textOf, trackTerms, Unserved, useDisplayTz, useNode, usePickedAccount, useQuotes, useRows, useStage, type RowsBody } from "../../index";
-import { axisTicks, plain, printed, type Format } from "./figures";
+import { axisText, axisTicks, dayText, dayZone, plain, printed, roundStep, roundText, ticksBy, viewText, whenText, wordsOf, type Format } from "./figures";
 
 export type Row = Record<string, unknown>;
 
@@ -20,8 +24,28 @@ export type Binding = { product?: string; words?: Record<string, string>; row?: 
 /** The view's own words: a caption, a read under way, an empty answer. */
 const NOTE: CSSProperties = { margin: 0, fontSize: "var(--fs-dense)", lineHeight: "var(--lh-dense)", color: "var(--ink-2)" };
 
+type Read<T> = { data: T | undefined; error: Error | null; pending: boolean };
+
+/** `read`, or while `of`'s new words are unanswered the last answer it had for the same symbols: `held` says it is that one. */
+function useHeld<T>(of: Source | null, { data, error, pending }: Read<T>): Read<T> & { held: boolean } {
+  // A provider's name may arrive after its figures.
+  useProviders();
+  const name = `${of?.product}?${of?.words?.symbols ?? ""}`;
+  const last = useRef<{ name: string; data: T } | null>(null);
+  if (data !== undefined) last.current = { name, data };
+  else if (error) last.current = null;
+  const kept = pending && last.current?.name === name ? last.current.data : undefined;
+  return { data: data ?? kept, error, pending: pending && kept === undefined, held: kept !== undefined };
+}
+
+/** `details` answers its one row flat, each column's provider in its `sources`. */
+const bodyOf = (data: RowsBody | DetailsRow | null): RowsBody =>
+  data && "rows" in data ? data : { rows: data ? [data] : [], provider: data?.sources ? JSON.stringify(Object.fromEntries(data.sources.map(({ column, provider }) => [column, provider]))) : null, lapsed: null, lost: 0 };
+
 export function useSource(of: Source | null) {
-  return useRows((of?.product ?? "") as Parameters<typeof useRows>[0], of && new URLSearchParams(of.words).toString());
+  const { data, error, pending } = useRows((of?.product ?? "") as Parameters<typeof useRows>[0], of && new URLSearchParams(of.words).toString());
+  const body = useMemo(() => (data === undefined ? undefined : bodyOf(data)), [data]);
+  return useHeld(of, { data: body, error, pending });
 }
 
 /** The figures of a day's quote, streamed; any other column of `quotes` is read once. */
@@ -29,25 +53,201 @@ const STREAMED = ["last", "prev_close", "change", "change_pct", "session_close",
 
 const NOTHING: Binding = { row: {}, column: "" };
 
-/** Who served `body`: a provider, else the plugin that computed it. */
-export const servedBy = (body: RowsBody | undefined) => (body?.provider ? providerName(body.provider) : (body?.computed_by?.plugin ?? null));
+/** The providers a body names: one word, by symbol or column where they differ, else its rows' own. */
+function providersOf({ provider, rows }: RowsBody): string[] {
+  const named = provider?.startsWith("{") ? Object.values(JSON.parse(provider) as Record<string, string | string[] | null>).flat() : provider ? [provider] : rows.map((row) => row.provider);
+  return [...new Set(named.filter((one) => typeof one === "string"))];
+}
 
-/** `binding`'s value as served, with who served it and when; `lapsed` why a streamed one is only the last known. */
-export function useFigure({ product = "", words = {}, row, column }: Binding) {
+/** Who served `body`: its providers, else the plugin that computed it. */
+const servedBy = (body: RowsBody) => providersOf(body).map(providerName).join(", ") || (body.computed_by?.plugin ?? null);
+
+/** When a row is from, UTC seconds: when it was known, else its own time. */
+const timeOf = (row: Row): number | null => {
+  const at = [row.knowable_utc, row.knowable, row.snapshot_dt, row.ts_utc].map(decimalNumber).find((one) => one !== null);
+  const event = decimalNumber(row.ts_event);
+  return at ?? (event === null ? null : event / 1e9);
+};
+
+const lateOf = (row: Row, provider: string | null): Delay | null => (row.delayed === true ? { provider: typeof row.provider === "string" ? row.provider : provider, delay_s: decimalNumber(row.delay_s) } : null);
+
+/** Whose a part's figures are: who served them, when the newest is from, how late the latest is, and the symbols nobody served; `pending` while that is still read. */
+type Whose = { by: string | null; at: number | null; delay: Delay | null; missing?: RowsBody["missing"]; pending?: boolean };
+
+const PENDING: Whose = { by: null, at: null, delay: null, pending: true };
+
+const latest = (times: number[]) => (times.length ? times.reduce((a, b) => Math.max(a, b)) : null);
+const latestDelay = (delays: (Delay | null)[]) => delays.reduce((a, b) => (a && (!b || (a.delay_s ?? 0) >= (b.delay_s ?? 0)) ? a : b), null);
+
+export function whoseOf(body: RowsBody): Whose {
+  const providers = providersOf(body);
+  const one = providers.length === 1 ? providers[0]! : null;
+  const times = body.rows.map(timeOf).filter((at) => at !== null);
+  const now = Date.now() / 1000;
+  return {
+    by: servedBy(body),
+    // A bar still forming is known at its close, which is to come.
+    at: latest(times.filter((at) => at <= now)) ?? latest(times),
+    delay: latestDelay(body.rows.map((row) => lateOf(row, one))),
+    missing: body.missing,
+  };
+}
+
+const saysNothing = ({ by, at, delay, pending }: Whose) => by === null && at === null && delay === null && !pending;
+
+/** How a part in a card hands it whose its figures are, as JSON (null: nothing to say); null outside a card. */
+const Foot = createContext<((part: string, whose: string | null) => void) | null>(null);
+
+/** Hands `whose` to the card this part is in; whether it is in one, which then says it. */
+function useFoot(whose: Whose | null): boolean {
+  const hand = useContext(Foot);
+  const part = useId();
+  // To the minute, as it is said: a streamed quote's every tick is no news to the card.
+  const said = whose && !saysNothing(whose) ? JSON.stringify({ ...whose, at: whose.at === null ? null : Math.floor(whose.at / 60) * 60, missing: undefined }) : null;
+  useLayoutEffect(() => hand?.(part, said), [hand, part, said]);
+  useLayoutEffect(() => () => hand?.(part, null), [hand, part]);
+  return hand !== null;
+}
+
+/** A card's parts' `Whose`s, a provider once, the newest first. */
+function joined(all: Whose[]): Whose[] {
+  const by = new Map<string | null, Whose>();
+  for (const one of all) {
+    const was = by.get(one.by);
+    by.set(one.by, was ? { by: one.by, at: latest([was.at, one.at].filter((at) => at !== null)), delay: latestDelay([was.delay, one.delay]) } : one);
+  }
+  return [...by.values()].filter((one) => !saysNothing({ ...one, pending: false })).sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+}
+
+const lateText = ({ delay_s }: Delay) => (delay_s ? `${Math.round(delay_s / 60)} min late` : "delayed");
+
+/** `Yahoo Finance · 3:30 PM · 15 min late, FRED · Dec 19`: a line breaks between these, never in one. */
+function WhoseWords({ of }: { of: Whose[] }) {
+  const zone = useDisplayTz();
+  // Half an hour: every zone's day turns on one.
+  const now = useNow(1_800_000) / 1000;
+  return of.map(({ by, at, delay }, i) => {
+    const words = [...(by?.split(" · ") ?? []), at !== null && whenText(at, zone, now), delay && lateText(delay)].filter((word) => typeof word === "string");
+    return words.map((word, k) => {
+      const last = k === words.length - 1;
+      return (
+        <Fragment key={`${by}#${word}`}>
+          {i + k > 0 && " "}
+          <span className="vw-by-word">
+            {delay && last ? (
+              <span className="vw-late" data-eid="view.delayed" data-tip={delayedWords(delay)} data-tip-tap>
+                {word}
+              </span>
+            ) : (
+              word
+            )}
+            {!last ? " ·" : i < of.length - 1 && ","}
+          </span>
+        </Fragment>
+      );
+    });
+  });
+}
+
+/** The line under a chart or a table: whose it is, or in a card, whose foot says that, only what nobody served. */
+export function Served(whose: Whose) {
+  const carded = useFoot(whose);
+  const { missing = [] } = whose;
+  if (carded && missing.length === 0) return null;
+  return (
+    <p className="vw-by" data-eid="view.by">
+      {!carded && <WhoseWords of={[whose]} />}
+      {missing.length > 0 && (
+        <>
+          {!carded && " "}
+          <span data-tip={missing.map(({ symbol, reason }) => `${textOf(symbol)}: ${reason}`).join("\n")} data-tip-tap>
+            Not served: {missing.map(({ symbol }) => textOf(symbol)).join(", ")}
+          </span>
+        </>
+      )}
+    </p>
+  );
+}
+
+/** An item as the kernel spells it (`equity:NVDA`, `index:$SPX`): its kind and no space. */
+const ITEM = /^(equity|index|future|option|crypto|future_option|forex|continuous|parent|spread|series):\S+$/;
+
+/** The kit's card, saying once at its foot whose its parts' figures are, and beside its title, which no scroll hides first, that any
+ *  is late; one titled with an item reads its symbol. */
+export function Card({ title, aside, children, ...rest }: CardProps) {
+  const [told, tell] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const hand = useCallback((part: string, whose: string | null) => {
+    tell((was) => {
+      if ((was.get(part) ?? null) === whose) return was;
+      const next = new Map(was);
+      if (whose === null) next.delete(part);
+      else next.set(part, whose);
+      return next;
+    });
+  }, []);
+  const of = useMemo(() => joined([...told.values()].map((one) => JSON.parse(one) as Whose)), [told]);
+  const late = latestDelay(of.map((one) => one.delay));
+  const mark = late && <DelayedChip eid="view.card.delayed" delay={late} short />;
+  return (
+    <KitCard {...rest} title={typeof title === "string" && ITEM.test(title) ? textOf(title) : title} aside={mark && aside != null ? <>{mark} {aside}</> : (mark ?? aside)}>
+      <Foot value={hand}>{children}</Foot>
+      {told.size > 0 && (
+        <p className="vw-by" data-eid="view.by">
+          <WhoseWords of={of} />
+        </p>
+      )}
+    </KitCard>
+  );
+}
+
+/** A part's drawing over the line that says whose it is, dimmed while it stands for an answer not yet in. */
+export function Drawn({ held, whose, children }: { held: boolean; whose: Whose; children: ReactNode }) {
+  return (
+    <Stack gap="s" className={held ? "vw-drawn vw-held" : "vw-drawn"} aria-busy={held || undefined}>
+      {children}
+      <Served {...whose} />
+    </Stack>
+  );
+}
+
+/** The row a figure reads: the latest, or where `after` asks `statistics` for an implied move, that one and no other statistic. */
+const figureRow = (rows: Row[], { product, words }: Binding) => (product === "statistics" && words?.after ? rows.findLast((row) => row.stat === "implied_move") : rows.at(-1));
+
+/** Whether the rows a part stands on are an `Each`'s, whose own line says how late they are. */
+const Told = createContext(false);
+
+/** `binding`'s value as served, with who served it and when, handed to the card it is in (`carded`); `lapsed` why a streamed one is only the last known. */
+export function useFigure(binding: Binding) {
+  const { product = "", words = {}, row, column } = binding;
   const symbol = words.symbols ?? "";
   const live = !row && product === "quotes" && STREAMED.includes(column) && symbol !== "" && !symbol.includes(",");
   const quote = useQuotes(live ? [symbol] : [])[0];
   const read = useSource(row || live ? null : { product, words });
-  if (live) {
-    const value = (quote as Row | undefined)?.[column] ?? null;
-    return { value, error: value === null && quote?.refused ? new Error(quote.refused) : null, pending: !quote, by: null, at: quote?.as_of ?? null, delay: quote?.delayed ? (quote.delay ?? { provider: null, delay_s: null }) : null, lapsed: quote?.lapsed ?? null };
-  }
-  const { data, error, pending } = read;
-  const from = row ?? data?.rows.at(-1);
-  return { value: from?.[column] ?? null, error, pending, by: row ? null : servedBy(data), at: row ? null : (decimalNumber(from?.knowable_utc) ?? decimalNumber(from?.ts_utc)), delay: null, lapsed: null };
+  const told = useContext(Told);
+  const figure = live ? streamed(quote, column) : served(read, binding, told);
+  const carded = useFoot(figure.error ? null : figure.pending ? PENDING : figure.whose);
+  return { ...figure, carded };
 }
 
-/** A figure with its change, who served it and when. */
+function streamed(quote: ReturnType<typeof useQuotes>[number], column: string) {
+  const value = (quote as Row | undefined)?.[column] ?? null;
+  const delay = quote?.delayed ? (quote.delay ?? { provider: null, delay_s: null }) : null;
+  const at = quote?.as_of ?? null;
+  // A quote names its provider only where it is late.
+  const by = delay?.provider ? providerName(delay.provider) : at === null ? null : "Quote";
+  return { value, error: value === null && quote?.refused ? new Error(quote.refused) : null, pending: !quote, whose: { by, at, delay } as Whose, lapsed: quote?.lapsed ?? null, unit: undefined, held: false };
+}
+
+function served({ data, error, pending, held }: ReturnType<typeof useSource>, binding: Binding, told: boolean) {
+  const { row, column } = binding;
+  const from = row ?? (data && figureRow(data.rows, binding));
+  const all = from && whoseOf({ ...(data ?? { provider: null, lapsed: null, lost: 0 }), rows: [from] });
+  const own = (from?.sources as DetailsRow["sources"] | undefined)?.find((one) => one.column === column)?.provider ?? from?.provider;
+  const whose: Whose | null = !all ? null : row ? { by: null, at: null, delay: told ? null : all.delay } : { ...all, by: typeof own === "string" ? providerName(own) : all.by };
+  return { value: from?.[column] ?? null, error, pending, whose, lapsed: null, unit: data?.fields?.[column]?.unit, held };
+}
+
+/** A figure with its change, and outside a card who served it and when. */
 export function Figure({ label, value, format, delta, deltaFormat }: { label: string; value: Binding; format?: Format; delta?: Binding; deltaFormat?: Format }) {
   const zone = useDisplayTz();
   const figure = useFigure(value);
@@ -56,10 +256,11 @@ export function Figure({ label, value, format, delta, deltaFormat }: { label: st
   return (
     <Stat
       label={label}
-      value={figure.pending ? "…" : printed(figure.value, format, zone)}
-      delta={printed(change.value, deltaFormat, zone)}
-      source={figure.lapsed !== null ? <OffChip eid="view.off" lapsed why={figure.lapsed} /> : figure.delay ? <DelayedChip eid="view.delayed" delay={figure.delay} /> : figure.by}
-      asOf={printed(figure.at, "date", zone)}
+      className={figure.held || change.held ? "vw-held" : undefined}
+      // A symbol's details are sizes: a market cap has no direction for a plus to say.
+      value={figure.pending ? "…" : viewText(figure.value, format, zone, figure.unit, format === "fraction" || value.product === "details")}
+      delta={printed(change.value, deltaFormat, zone, change.unit)}
+      source={figure.lapsed !== null ? <OffChip eid="view.off" lapsed why={figure.lapsed} /> : !figure.carded && figure.whose && !saysNothing(figure.whose) ? <span data-eid="view.by"><WhoseWords of={[figure.whose]} /></span> : null}
     />
   );
 }
@@ -68,11 +269,11 @@ export function Figure({ label, value, format, delta, deltaFormat }: { label: st
 export function Live({ value, format }: { value: Binding; format?: Format }) {
   const zone = useDisplayTz();
   const figure = useFigure(value);
-  if (figure.error) return <Unserved label={value.column} product={value.product} error={figure.error} />;
+  if (figure.error) return <Unserved label={wordsOf(value.column)} product={value.product} error={figure.error} />;
   return (
-    <span className="num" style={{ fontSize: "var(--fs-title)", fontWeight: 600 }}>
-      <Tick value={decimalNumber(figure.value)}>{figure.pending ? "…" : (printed(figure.value, format, zone) ?? "—")}</Tick>
-      {figure.lapsed !== null ? <OffChip eid="view.off" lapsed why={figure.lapsed} short /> : figure.delay && <DelayedChip eid="view.delayed" delay={figure.delay} short />}
+    <span className={figure.held ? "num vw-held" : "num"} style={{ fontSize: "var(--fs-title)", fontWeight: 600 }}>
+      <Tick value={decimalNumber(figure.value)}>{figure.pending ? "…" : (viewText(figure.value, format, zone, figure.unit) ?? "—")}</Tick>
+      {figure.lapsed !== null ? <OffChip eid="view.off" lapsed why={figure.lapsed} short /> : !figure.carded && figure.whose?.delay && <DelayedChip eid="view.delayed" delay={figure.whose.delay} short />}
     </span>
   );
 }
@@ -80,7 +281,12 @@ export function Live({ value, format }: { value: Binding; format?: Format }) {
 /** `of`'s figures handed to `children` in its order, each read by a hook of its own. */
 export function Figures({ of: [first, ...rest], read = [], children }: { of: Binding[]; read?: ReturnType<typeof useFigure>[]; children: (figures: ReturnType<typeof useFigure>[]) => ReactNode }): ReactNode {
   const figure = useFigure(first ?? NOTHING);
-  if (!first) return children(read);
+  if (!first)
+    return (
+      <div className={read.some((one) => one.held) ? "vw-held" : undefined} style={{ width: "100%" }}>
+        {children(read)}
+      </div>
+    );
   return (
     <Figures of={rest} read={[...read, figure]}>
       {children}
@@ -88,12 +294,28 @@ export function Figures({ of: [first, ...rest], read = [], children }: { of: Bin
   );
 }
 
-/** What stands where `of` has nothing to draw yet: why, that it is being read, or that it is empty. */
-export function Waiting({ label, of, error, pending }: { label: string; of: Source; error: Error | null; pending: boolean }) {
+/** What a row of a product is, where its name says (`taji.sessions`). */
+const grainOf = (product: string) => /(?:^|[._])(sessions|days|weeks|months|bars|trades|events)$/.exec(product)?.[1] ?? "rows";
+
+/** An empty answer's words: the `what` that was asked, and of which symbols. */
+export function emptyOf({ product, words }: Source, what = grainOf(product)) {
+  const symbols = words?.symbols?.split(",").map(textOf).join(", ");
+  return `No ${what} ${symbols ? `for ${symbols}` : `in ${product}`}`;
+}
+
+/** A chart's box and the axis under it, in px. */
+const PLOT = 160;
+const AXIS = 16;
+
+/** What stands where `of` has nothing to draw yet: why, that it is being read, or that it is empty. A part of `charts` is
+ *  read at the height it will take, `lines` of words about them, the last of them the one a card says itself. */
+export function Waiting({ label, of, error, pending, charts = 0, lines = 0, empty = emptyOf(of) }: { label: string; of: Source; error: Error | null; pending: boolean; charts?: number; lines?: number; empty?: string }) {
+  const carded = useFoot(pending ? PENDING : null);
   if (error) return <Unserved label={label} product={of.product} error={error} />;
+  const minHeight = pending && charts ? `calc(${charts * (PLOT + AXIS + 4)}px + ${charts}*var(--sp-4) + ${carded ? lines - 1 : lines}*(var(--lh-dense) + var(--sp-8)))` : undefined;
   return (
-    <p style={NOTE} role="status">
-      {pending ? `Reading ${label.toLowerCase()}…` : "No rows yet"}
+    <p style={{ ...NOTE, minHeight }} role="status">
+      {pending ? `Reading ${label.toLowerCase()}…` : empty}
     </p>
   );
 }
@@ -102,15 +324,19 @@ const MOST_ROWS = 24;
 
 /** `children` once per row `of` serves. */
 export function Each({ of, children }: { of: Source; children: (row: Row) => ReactNode }) {
-  const { data, error, pending } = useSource(of);
+  const { data, error, pending, held } = useSource(of);
   const rows = data?.rows ?? [];
-  if (rows.length === 0) return <Waiting label="The rows" of={of} error={error} pending={pending} />;
+  const carded = useContext(Foot) !== null;
+  if (!data || rows.length === 0) return <Waiting label="The rows" of={of} error={error} pending={pending} />;
+  const whose = whoseOf(data);
   return (
-    <Stack gap="s">
+    <Drawn held={held} whose={whose}>
+      {/* Its line may be a scroll away under the last row. */}
+      {!carded && whose.delay && <DelayedChip eid="view.rows.delayed" delay={whose.delay} />}
       <Grid min={200}>
         {rows.slice(0, MOST_ROWS).map((row, i) => (
           <TakeawayRow key={`${row.symbol}@${row.ts_utc ?? i}`} row={String(row.symbol ?? i + 1)}>
-            {children(row)}
+            <Told value>{children(row)}</Told>
           </TakeawayRow>
         ))}
       </Grid>
@@ -119,7 +345,7 @@ export function Each({ of, children }: { of: Source; children: (row: Row) => Rea
           The first {MOST_ROWS} of {rows.length} rows
         </p>
       )}
-    </Stack>
+    </Drawn>
   );
 }
 
@@ -133,24 +359,30 @@ function spanOf(values: number[], room = 0): [number, number] {
   return [lo - pad, hi + pad];
 }
 
-/** A chart in its box with round values along both axes. */
-function Axes({ x, y, xText, yText, children }: { x: [number, number]; y: [number, number]; xText: (v: number) => string; yText: (v: number) => string; children: ReactNode }) {
-  const up = axisTicks(...y, 4);
+/** A chart in its box with round values along both axes, or the ones given. */
+function Axes({ x, y, xText, yText, across = axisTicks(...x, 5), up = ticksBy(roundStep((y[1] - y[0]) / 4), ...y), children }: { x: [number, number]; y: [number, number]; xText: (v: number) => string; yText: (v: number) => string; across?: number[]; up?: number[]; children: ReactNode }) {
   const at = (v: number, [lo, hi]: [number, number]) => ((v - lo) / (hi - lo)) * 100;
+  // A label is centred on its value, and slides inside the plot over the last 8% at either end.
+  const inside = (percent: number) => 50 + (Math.min(0, percent - 8) + Math.max(0, percent - 92)) * 6.25;
   const tick: CSSProperties = { position: "absolute", fontSize: "var(--fs-micro)", color: "var(--ink-2)", whiteSpace: "nowrap" };
   return (
-    <div className="num" style={{ display: "grid", gridTemplate: "160px 16px / auto minmax(0, 1fr)", gap: "var(--sp-4) var(--sp-8)" }}>
-      <div aria-hidden style={{ position: "relative", width: `${Math.max(...up.map((v) => yText(v).length))}ch`, fontSize: "var(--fs-micro)" }}>
+    <div className="num" style={{ display: "grid", gridTemplate: `${PLOT}px ${AXIS}px / auto minmax(0, 1fr)`, gap: "var(--sp-4) var(--sp-8)", marginTop: "var(--sp-4)" }}>
+      <div aria-hidden data-eid="view.axis" style={{ position: "relative", width: `${Math.max(...up.map((v) => yText(v).length))}ch`, fontSize: "var(--fs-micro)" }}>
         {up.map((v) => (
           <span key={v} style={{ ...tick, right: 0, top: `${100 - at(v, y)}%`, transform: "translateY(-50%)" }}>
             {yText(v)}
           </span>
         ))}
       </div>
-      {children}
-      <div aria-hidden style={{ position: "relative", gridColumn: 2 }}>
-        {axisTicks(...x, 5).map((v) => (
-          <span key={v} style={{ ...tick, left: `${at(v, x)}%`, transform: `translateX(-${at(v, x)}%)` }}>
+      <div style={{ position: "relative", minWidth: 0 }}>
+        {up.map((v) => (
+          <i key={v} aria-hidden className="vw-rule" style={{ top: `${100 - at(v, y)}%` }} />
+        ))}
+        {children}
+      </div>
+      <div aria-hidden data-eid="view.axis" style={{ position: "relative", gridColumn: 2 }}>
+        {across.map((v) => (
+          <span key={v} style={{ ...tick, left: `${at(v, x)}%`, transform: `translateX(-${inside(at(v, x))}%)` }}>
             {xText(v)}
           </span>
         ))}
@@ -163,42 +395,51 @@ type Curve = { label: string; points: [number, number][]; dashed?: boolean };
 
 const MOST_DOTS = 200;
 
-/** Curves over one pair of axes, each point its own tip while they are few; `zero` draws the line at 0. */
-function Curves({ label, curves, xText, yText, zero = false }: { label: string; curves: Curve[]; xText: (v: number) => string; yText: (v: number) => string; zero?: boolean }) {
-  const points = useMemo(() => curves.flatMap((curve, i) => curve.points.map(([x, y]) => ({ x, y, i }))), [curves]);
-  const rows = useMemo(() => {
-    const dots = points.length > MOST_DOTS ? [] : points;
-    return { length: dots.length, Line: dots.map((dot) => curves[dot.i]!.label), At: dots.map((dot) => xText(dot.x)), Value: dots.map((dot) => yText(dot.y)) };
-  }, [points, curves, xText, yText]);
-  if (points.length === 0) return <p style={NOTE}>No rows yet</p>;
-  const x = spanOf(points.map((point) => point.x), 0.02);
+/** Curves over one pair of axes, each point its own tip while they are few, with `ends` the last alone seen; `yText` words a point's
+ *  value and `upText` the axis's. `zero` draws the line at 0 and `mark` one up the plot at its value. */
+function Curves({ label, curves, xText, yText, upText = yText, across, empty, zero = false, ends = false, mark }: { label: string; curves: Curve[]; xText: (v: number) => string; yText: (v: number) => string; upText?: (v: number) => string; across?: number[]; empty: string; zero?: boolean; ends?: boolean; mark?: { at: number; label: string } }) {
+  const points = useMemo(() => curves.flatMap((curve, i) => curve.points.map(([x, y], k) => ({ x, y, i, last: k === curve.points.length - 1 }))), [curves]);
+  const dots = useMemo(() => (points.length > MOST_DOTS ? points.filter((point) => ends && point.last) : points), [points, ends]);
+  const rows = useMemo(() => ({ length: dots.length, Line: dots.map((dot) => curves[dot.i]!.label), At: dots.map((dot) => xText(dot.x)), Value: dots.map((dot) => yText(dot.y)) }), [dots, curves, xText, yText]);
+  if (points.length === 0) return <p style={NOTE}>{empty}</p>;
+  const x = spanOf([...points.map((point) => point.x), ...(mark ? [mark.at] : [])], 0.02);
   const y = spanOf([...points.map((point) => point.y), ...(zero ? [0] : [])], 0.04);
+  // The mark's words stand on the side of its line with more room.
+  const side = mark && ((mark.at - x[0]) / (x[1] - x[0])) * 100;
   const inkOf = (i: number) => SERIES[i % SERIES.length]!;
   return (
     <Stack gap="s">
-      <Axes x={x} y={y} xText={xText} yText={yText}>
-        <Chart<{ Line: string; At: string; Value: string }>
-          label={label}
-          rows={rows}
-          shapes={({ w, h }, tokens) => {
-            const across = (v: number) => ((v - x[0]) / (x[1] - x[0])) * w;
-            const down = (v: number) => ((y[1] - v) / (y[1] - y[0])) * h;
-            const dots = points.slice(0, rows.length);
-            return {
-              lines: [
-                ...(zero ? [{ points: Float64Array.of(0, down(0), w, down(0)), rgba: tokens.muted, width: 1 }] : []),
-                ...curves.map((curve, i) => ({ points: Float64Array.from(curve.points.flatMap(([px, py]) => [across(px), down(py)])), rgba: inkOf(i), width: 2, dashed: curve.dashed, label: curve.label })),
-              ],
-              scatter: {
-                x: Float64Array.from(dots, (dot) => across(dot.x)),
-                y: Float64Array.from(dots, (dot) => down(dot.y)),
-                r: Float64Array.from(dots, () => 3),
-                rgba: Uint32Array.from(dots, (dot) => inkOf(dot.i)),
-                row: Uint32Array.from(dots, (_, i) => i),
-              },
-            };
-          }}
-        />
+      <Axes x={x} y={y} xText={xText} yText={upText} across={across}>
+        <>
+          <Chart<{ Line: string; At: string; Value: string }>
+            label={label}
+            rows={rows}
+            shapes={({ w, h }, tokens) => {
+              const across = (v: number) => ((v - x[0]) / (x[1] - x[0])) * w;
+              const down = (v: number) => ((y[1] - v) / (y[1] - y[0])) * h;
+              return {
+                lines: [
+                  ...(zero ? [{ points: Float64Array.of(0, down(0), w, down(0)), rgba: tokens.muted, width: 1 }] : []),
+                  ...(mark ? [{ points: Float64Array.of(across(mark.at), 0, across(mark.at), h), rgba: tokens.muted, width: 1, label: mark.label }] : []),
+                  ...curves.map((curve, i) => ({ points: Float64Array.from(curve.points.flatMap(([px, py]) => [across(px), down(py)])), rgba: inkOf(i), width: 2, dashed: curve.dashed, label: curve.label })),
+                ],
+                scatter: {
+                  x: Float64Array.from(dots, (dot) => across(dot.x)),
+                  y: Float64Array.from(dots, (dot) => down(dot.y)),
+                  r: Float64Array.from(dots, (dot) => (ends && dot.last ? 4 : 3)),
+                  // Clear, not left out: each is still a tip and an arrow key's stop.
+                  rgba: Uint32Array.from(dots, (dot) => (ends && !dot.last ? inkOf(dot.i) & 0xffffff00 : inkOf(dot.i))),
+                  row: Uint32Array.from(dots, (_, i) => i),
+                },
+              };
+            }}
+          />
+          {mark && side !== undefined && (
+            <span aria-hidden data-eid="view.mark" style={{ position: "absolute", top: 0, ...(side > 50 ? { right: `calc(${100 - side}% + 4px)` } : { left: `calc(${side}% + 4px)` }), fontSize: "var(--fs-micro)", lineHeight: 1, color: "var(--ink-2)", pointerEvents: "none" }}>
+              {mark.label}
+            </span>
+          )}
+        </>
       </Axes>
       {curves.length > 1 && (
         <Stack row gap="s" style={NOTE}>
@@ -219,49 +460,88 @@ export type Column = { column: string; label?: string; format?: Format };
 /** Columns of `of`'s rows as lines, in the order served. */
 export function Lines({ of, columns }: { of: Source; columns: Column[] }) {
   const zone = useDisplayTz();
-  const { data, error, pending } = useSource(of);
+  const { data, error, pending, held } = useSource(of);
   const format = columns[0]?.format;
+  const unit = data?.fields?.[columns[0]?.column ?? ""]?.unit;
   const drawn = useMemo(() => {
     const rows = data?.rows ?? [];
-    const day = new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", day: "numeric" });
+    const times = rows.map((row) => decimalNumber(row.ts_utc) ?? decimalNumber(row.start_dt));
+    const known = times.filter((at) => at !== null);
+    const [first, last] = [known[0], known.at(-1)];
+    const own = dayZone(known, zone);
+    const day = (at: number) => dayText(at, own);
+    // Within one day it is the clock that tells two rows apart.
+    const word = first !== undefined && last !== undefined && first !== last && day(first) === day(last) ? (at: number) => clockIn(own)(at * 1000) : day;
     return {
-      curves: columns.map(({ column, label }) => ({ label: label ?? column, points: rows.flatMap((row, i): [number, number][] => (decimalNumber(row[column]) === null ? [] : [[i, decimalNumber(row[column])!]])) })),
+      curves: columns.map(({ column, label }) => ({ label: label ?? wordsOf(column), points: rows.flatMap((row, i): [number, number][] => (decimalNumber(row[column]) === null ? [] : [[i, decimalNumber(row[column])!]])) })),
+      over: first === undefined || last === undefined ? null : first === last ? word(first) : `${word(first)} to ${word(last)}`,
       xText: (at: number) => {
-        const ts = decimalNumber(rows[at]?.ts_utc);
-        return ts !== null ? day.format(ts * 1000) : Number.isInteger(at) && rows[at] ? String(at + 1) : "";
+        const ts = times[at] ?? null;
+        return ts !== null ? word(ts) : Number.isInteger(at) && rows[at] ? String(at + 1) : "";
       },
     };
   }, [data, zone, columns]);
-  const yText = useMemo(() => (v: number) => (format ? (printed(v, format, zone) ?? "") : plain(v)), [format, zone]);
-  if (!data?.rows.length) return <Waiting label="The lines" of={of} error={error} pending={pending} />;
-  return <Curves label={drawn.curves.map((curve) => curve.label).join(", ")} curves={drawn.curves} xText={drawn.xText} yText={yText} />;
+  const yText = useMemo(() => (v: number) => viewText(v, format, zone, unit) ?? "", [format, zone, unit]);
+  if (!data?.rows.length) return <Waiting label="The lines" of={of} error={error} pending={pending} charts={1} lines={columns.length > 1 ? 3 : 2} />;
+  const label = drawn.curves.map((curve) => curve.label).join(", ");
+  // Several lines are named by the key under them.
+  const caption = [drawn.curves.length === 1 && label, drawn.over].filter(Boolean).join(", ");
+  // Dates are wide: the first, the last, and the row between them that is halfway, or near enough.
+  const last = data.rows.length - 1;
+  const across = [...new Set(last % 2 && last < 8 ? [0, last] : [0, Math.round(last / 2), last])];
+  return (
+    <Drawn held={held} whose={whoseOf(data)}>
+      {caption && <p style={NOTE}>{caption}</p>}
+      <Curves label={label} curves={drawn.curves} xText={drawn.xText} yText={yText} upText={(v) => axisText(v, format, unit)} across={across} empty={emptyOf(of, label)} ends />
+    </Drawn>
+  );
+}
+
+/** `values` counted in bins a round step wide, so 0 is a bin's edge wherever they span it; `ticks` name three to six of the edges. */
+function binned(values: number[]) {
+  const [min, max] = values.reduce(([lo, hi], v) => [Math.min(lo, v), Math.max(hi, v)], [Infinity, -Infinity]);
+  const count = Math.min(30, Math.max(5, Math.ceil(Math.sqrt(values.length))));
+  const step = roundStep((max - min || Math.abs(max) || 1) / count);
+  // A value on an edge is in the bin above it; the slack is a decimal's own rounding (0.3 / 0.1 is 2.9999…).
+  const indexOf = (value: number) => Math.floor(value / step + 1e-9);
+  const first = indexOf(min);
+  const edge = (i: number) => Number(((first + i) * step).toPrecision(12));
+  const bins = Array.from({ length: indexOf(max) - first + 1 }, (_, i) => ({ from: edge(i), to: edge(i + 1), n: 0 }));
+  for (const value of values) bins[indexOf(value) - first]!.n += 1;
+  let every = Math.ceil(bins.length / 5);
+  while (!["1", "2", "4", "5"].includes((every * step).toExponential(9).replace(/\.?0*e.*/, ""))) every++;
+  const ticks = [...bins.map((bin) => bin.from), edge(bins.length)].filter((_, i) => (first + i) % every === 0);
+  return { bins, ticks, most: Math.max(...bins.map((bin) => bin.n)) };
 }
 
 /** How often `column` fell where, over the rows `of` serves. */
 export function Histogram({ of, column }: { of: Source; column: string }) {
-  const { data, error, pending } = useSource(of);
+  const { data, error, pending, held } = useSource(of);
+  const { unit, doc } = data?.fields?.[column] ?? {};
   const drawn = useMemo(() => {
     const values = (data?.rows ?? []).map((row) => decimalNumber(row[column])).filter((value) => value !== null);
     if (values.length === 0) return null;
-    const [lo, hi] = spanOf(values);
-    const count = Math.min(30, Math.max(5, Math.ceil(Math.sqrt(values.length))));
-    const bins = Array.from({ length: count }, (_, i) => ({ from: lo + (i * (hi - lo)) / count, to: lo + ((i + 1) * (hi - lo)) / count, n: 0 }));
-    for (const value of values) bins[Math.min(count - 1, Math.floor(((value - lo) / (hi - lo)) * count))]!.n += 1;
-    const rows = { length: count, Range: bins.map((bin) => `${plain(bin.from)} to ${plain(bin.to)}`), Rows: Float64Array.from(bins, (bin) => bin.n) };
-    return { lo, hi, bins, rows, n: values.length, most: Math.max(...bins.map((bin) => bin.n)) };
-  }, [data, column]);
-  if (!drawn) return <Waiting label="The distribution" of={of} error={error} pending={pending} />;
-  const { lo, hi, bins, rows, n, most } = drawn;
+    const { bins, ...rest } = binned(values);
+    const rows = { length: bins.length, Range: bins.map((bin) => `${roundText(bin.from, unit)} to ${roundText(bin.to, unit)}`), Rows: Float64Array.from(bins, (bin) => bin.n) };
+    return { ...rest, bins, rows, n: values.length };
+  }, [data, column, unit]);
+  if (!data || !drawn) return <Waiting label="The distribution" of={of} error={error} pending={pending} charts={1} lines={2} empty={emptyOf(of, data?.rows.length ? wordsOf(column) : undefined)} />;
+  const { bins, ticks, rows, n, most } = drawn;
+  const grain = grainOf(of.product);
+  const caption = `${doc?.split(/\.(?:\s|$)/)[0] || wordsOf(column)}, ${printed(n, "int", "UTC")} ${n === 1 ? grain.slice(0, -1) : grain}`;
+  // The tallest bar's count is named, and no round one close enough under it to touch.
+  const counts = [...axisTicks(0, most, 4).filter((v) => Number.isInteger(v) && v <= most * 0.85), most];
   return (
-    <Stack gap="s">
-      <Axes x={[lo, hi]} y={[0, most]} xText={plain} yText={(v) => (Number.isInteger(v) ? String(v) : "")}>
+    <Drawn held={held} whose={whoseOf(data)}>
+      <p style={NOTE}>{caption}</p>
+      <Axes x={[bins[0]!.from, bins.at(-1)!.to]} y={[0, most]} xText={(v) => roundText(v, unit)} yText={plain} across={ticks} up={counts}>
         <Chart<{ Range: string; Rows: number }>
-          label={`${column}, ${printed(n, "int", "UTC")} rows`}
+          label={caption}
           rows={rows}
           units={{ Rows: "count" }}
           shapes={({ w, h }) => ({
             rects: {
-              x0: Float64Array.from(bins, (_, i) => (i * w) / bins.length),
+              x0: Float64Array.from(bins, (_, i) => (i * w) / bins.length + 1),
               x1: Float64Array.from(bins, (_, i) => ((i + 1) * w) / bins.length - 1),
               y0: Float64Array.from(bins, (bin) => h - (bin.n / most) * h),
               y1: Float64Array.from(bins, () => h),
@@ -271,25 +551,22 @@ export function Histogram({ of, column }: { of: Source; column: string }) {
           })}
         />
       </Axes>
-      <p style={NOTE}>
-        {column}, {printed(n, "int", "UTC")} {n === 1 ? "row" : "rows"}
-      </p>
-    </Stack>
+    </Drawn>
   );
 }
 
 /** Who serves an options answer, and how far it is from the market. */
 type Feed = { provider: string | null; feed: string | null; delayed?: boolean; delay_s?: number | null };
 
-function Served({ provider, feed, delayed = feed === "delayed", delay_s = null }: Feed) {
-  return (
-    <p style={NOTE}>
-      {[provider && providerName(provider), feed === "indicative" && INDICATIVE].filter(Boolean).join(" · ")} {delayed && <DelayedChip eid="view.delayed" delay={{ provider, delay_s }} />}
-    </p>
-  );
-}
+/** `whoseOf` an options answer whose figures stood at `at`, RFC 3339. */
+const feedOf = ({ provider, feed, delayed = feed === "delayed", delay_s = null }: Feed, at: string | null | undefined): Whose => ({
+  by: [provider && providerName(provider), feed === "indicative" && INDICATIVE].filter(Boolean).join(" · "),
+  at: at ? Date.parse(at) / 1000 : null,
+  delay: delayed ? { provider, delay_s } : null,
+});
 
 type PayoffAnswer = Feed & {
+  legs?: { row?: { ts?: string | null } | null }[];
   payoff: { vertices: [string, string][]; current: [string, string][]; what_ifs: { days: number; iv_shift_pct: string | number; curve: [string, string][] }[]; breakevens: string[]; max_gain: string | null; max_loss: string | null };
 };
 
@@ -297,11 +574,19 @@ const pairs = (points: readonly (readonly [string, string])[]): [number, number]
 
 const dollarText = (n: number) => printed(n, "dollars", "UTC") ?? "";
 
-const plusText = (n: number) => (n > 0 ? `+${n}` : String(n));
+const plusText = (n: number) => (n > 0 ? `+${n}` : plain(n));
+
+const Bounds = ({ gain, loss, even }: { gain: string; loss: string; even: string }) => (
+  <Grid min={100}>
+    <Stat label="Max gain" value={gain} />
+    <Stat label="Max loss" value={loss} />
+    <Stat label="Break-even" value={even} />
+  </Grid>
+);
 
 /** An option position's profit by price: at expiry, today and under each what-if. */
 export function Payoff({ of }: { of: Source }) {
-  const { data, error, pending } = useNode<PayoffAnswer>(`${of.product}?${new URLSearchParams(of.words)}`);
+  const { data, error, pending, held } = useHeld(of, useNode<PayoffAnswer>(`${of.product}?${new URLSearchParams(of.words)}`));
   const payoff = data?.payoff;
   const curves = useMemo(
     () =>
@@ -312,18 +597,25 @@ export function Payoff({ of }: { of: Source }) {
       ],
     [payoff],
   );
-  if (!payoff || !curves) return <Waiting label="The payoff" of={of} error={error} pending={pending} />;
-  if (payoff.vertices.length === 0) return <p style={NOTE}>No payoff: a leg has no price or implied volatility yet</p>;
+  if (!payoff || !curves)
+    return (
+      <Stack gap="s">
+        <Waiting label="The payoff" of={of} error={error} pending={pending} charts={1} lines={2} />
+        {pending && <Bounds gain="…" loss="…" even="…" />}
+      </Stack>
+    );
+  const empty = "No payoff: a leg has no price or implied volatility yet";
+  if (payoff.vertices.length === 0) return <p style={NOTE}>{empty}</p>;
+  const newest = (data.legs ?? []).map((leg) => leg.row?.ts).filter((ts) => typeof ts === "string").sort().at(-1);
   return (
-    <Stack gap="s">
-      <Curves label="Profit and loss by price" curves={curves} xText={plain} yText={dollarText} zero />
-      <Grid min={100}>
-        <Stat label="Max gain" value={payoff.max_gain === null ? "Unlimited" : dollarText(Number(payoff.max_gain))} />
-        <Stat label="Max loss" value={payoff.max_loss === null ? "Unlimited" : dollarText(-Math.abs(Number(payoff.max_loss)))} />
-        <Stat label="Break-even" value={payoff.breakevens.map((one) => plain(Number(one))).join(", ")} />
-      </Grid>
-      <Served {...data} />
-    </Stack>
+    <Drawn held={held} whose={feedOf(data, newest)}>
+      <Curves label="Profit and loss by price" curves={curves} xText={plain} yText={dollarText} empty={empty} zero />
+      <Bounds
+        gain={payoff.max_gain === null ? "Unlimited" : dollarText(Number(payoff.max_gain))}
+        loss={payoff.max_loss === null ? "Unlimited" : dollarText(-Math.abs(Number(payoff.max_loss)))}
+        even={payoff.breakevens.map((one) => plain(Number(one))).join(", ")}
+      />
+    </Drawn>
   );
 }
 
@@ -331,24 +623,38 @@ const ivText = (iv: number) => `${plain(Number((iv * 100).toFixed(2)))}%`;
 
 const daysText = (days: number) => `${plain(days)}d`;
 
+const EXPIRY = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" });
+
 /** Implied volatility by strike, a curve per expiry; with `tenors`, the nearest expiries' and at the money by days to expiry. */
 export function Smile({ of, tenors = false }: { of: Source; tenors?: boolean }) {
   const asked = (words?: Record<string, string>) => `${of.product}?${new URLSearchParams({ ...of.words, ...words })}`;
-  const { data: one, error, pending } = useNode<SurfaceAnswer>(asked());
+  const first = useNode<SurfaceAnswer>(asked());
+  const one = first.data;
   // Asked for no expiry, the kernel serves one smile: a surface asks again for the nearest it listed.
   const expiries = tenors && !of.words?.expiries && one ? [...new Set(one.atm.map((at) => at.expiry))].slice(0, SERIES.length).join(",") : "";
-  const data = useNode<SurfaceAnswer>(expiries ? asked({ expiries }) : null).data ?? one;
-  const smiles = useMemo(() => data?.smiles.map((smile) => ({ label: `${smile.expiry} ${smile.root}`, points: pairs(smile.points) })), [data]);
+  const second = useNode<SurfaceAnswer>(expiries ? asked({ expiries }) : null);
+  const { data: whole, held } = useHeld(of, expiries ? second : first);
+  const data = whole ?? one;
+  const smiles = useMemo(
+    () =>
+      data?.smiles.map(({ expiry, dte, root, points }) => {
+        // Two roots may expire on one day (SPX and SPXW).
+        const shared = data.smiles.some((other) => other.expiry === expiry && other.root !== root);
+        return { label: `${EXPIRY.format(Date.parse(expiry))} · ${daysText(dte)}${shared ? ` ${root}` : ""}`, points: pairs(points) };
+      }),
+    [data],
+  );
   const atm = useMemo(() => data && [{ label: "At the money", points: data.atm.map((one): [number, number] => [one.dte, Number(one.iv)]) }], [data]);
-  if (!data || !smiles || !atm) return <Waiting label="Implied volatility" of={of} error={error} pending={pending} />;
+  if (!data || !smiles || !atm) return <Waiting label="Implied volatility" of={of} error={first.error} pending={first.pending} charts={tenors ? 2 : 1} lines={tenors ? 3 : 2} />;
+  const empty = emptyOf(of, "implied volatility");
+  const spot = decimalNumber(data.spot);
   return (
-    <Stack gap="s">
+    <Drawn held={held} whose={feedOf(data, data.as_of)}>
       <p style={NOTE}>Implied volatility by strike{smiles.length === 1 && `, ${smiles[0]!.label}`}</p>
-      <Curves label="Implied volatility by strike" curves={smiles} xText={plain} yText={ivText} />
+      <Curves label="Implied volatility by strike" curves={smiles} xText={plain} yText={ivText} empty={empty} mark={spot === null ? undefined : { at: spot, label: `Spot ${printed(spot, "price", "UTC")}` }} />
       {tenors && <p style={NOTE}>At the money, by days to expiry</p>}
-      {tenors && <Curves label="At-the-money implied volatility by days to expiry" curves={atm} xText={daysText} yText={ivText} />}
-      <Served provider={data.provider} feed={data.feed} />
-    </Stack>
+      {tenors && <Curves label="At-the-money implied volatility by days to expiry" curves={atm} xText={daysText} yText={ivText} empty={empty} />}
+    </Drawn>
   );
 }
 

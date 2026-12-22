@@ -5,21 +5,23 @@ import { rereadWhere } from "./store";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { DataType, type Table } from "apache-arrow";
 import { decimalNumber, decimalString, num } from "@taji/kit/state/arrow";
+import { textOf } from "@taji/kit/state/item";
+import { said } from "@taji/kit/trade/refusal";
 import { socketGet } from "./get";
 import { NO_QUOTE, useStreamedQuote, type Quote } from "./quotes";
 import { Refused } from "./wire";
 import type { ArrowRow, RowsBody, DetailsRow, FundamentalRow } from "@taji/kit/state/rows";
 
 /** An answer's `missing` metadata: each symbol not served beside the served ones, with what it alone answers. */
-export function missingOf(table: Table): { status: number; error: unknown }[] {
+export function missingOf(table: Table): { symbol: string; status: number; error: unknown }[] {
   const json = table.schema.metadata.get("missing");
   return json === undefined ? [] : JSON.parse(json);
 }
 
-/** `table` decoded; a `missing` entry is that symbol's refusal (the window asks one symbol a read), thrown as the JSON one is. */
+/** `table` decoded; where it has no row, its first `missing` entry is the refusal, thrown as the JSON one is. */
 function decoded<T>(path: string, table: Table, decode: (table: Table) => T): T {
   const missing = missingOf(table);
-  if (missing.length > 0) throw new Refused(path, missing[0]!.status, { missing });
+  if (missing.length > 0 && table.numRows === 0) throw new Refused(path, missing[0]!.status, { missing });
   return decode(table);
 }
 
@@ -284,6 +286,21 @@ function providerOf(meta: Map<string, string>): string | null {
   }
 }
 
+/** The symbols asked that no row is of: a row names its item, or the item's text alone. */
+function rowless(table: Table, rows: ArrowRow[]): NonNullable<RowsBody["missing"]> {
+  const held = new Set(rows.map((row) => row.symbol));
+  return missingOf(table).flatMap(({ symbol, error }) => (held.has(symbol) || held.has(textOf(symbol)) ? [] : [{ symbol, reason: said(error) }]));
+}
+
+/** What each column's field states of it: its unit and its meaning. */
+const factsOf = (table: Table): NonNullable<RowsBody["fields"]> =>
+  Object.fromEntries(
+    table.schema.fields.flatMap(({ name, metadata }) => {
+      const [unit, doc] = [metadata.get("unit"), metadata.get("doc")];
+      return unit || doc ? [[name, { ...(unit && { unit }), ...(doc && { doc }) }]] : [];
+    }),
+  );
+
 /** A row product's answer: `rowsFromArrow`'s rows and the metadata beside them. */
 export function rowsBodyOf(table: Table): RowsBody {
   const rows = rowsFromArrow<ArrowRow>(table);
@@ -292,7 +309,9 @@ export function rowsBodyOf(table: Table): RowsBody {
   const summary = meta.get("summary");
   const computedBy = meta.get("computed_by");
   const model = meta.get("model");
-  return { rows, provider: providerOf(meta), lapsed: meta.get("lapsed") ?? null, lost: Number(meta.get("lost") ?? 0), ...(computedBy === undefined ? {} : { computed_by: JSON.parse(computedBy) as { plugin: string; version: string } }), ...(model === undefined ? {} : { model }), ...(providers === undefined ? {} : { providers: JSON.parse(providers) as string[] }), ...(summary === undefined ? {} : { summary: JSON.parse(summary) }) };
+  const missing = rowless(table, rows);
+  const fields = factsOf(table);
+  return { rows, provider: providerOf(meta), lapsed: meta.get("lapsed") ?? null, lost: Number(meta.get("lost") ?? 0), ...(computedBy === undefined ? {} : { computed_by: JSON.parse(computedBy) as { plugin: string; version: string } }), ...(model === undefined ? {} : { model }), ...(providers === undefined ? {} : { providers: JSON.parse(providers) as string[] }), ...(summary === undefined ? {} : { summary: JSON.parse(summary) }), ...(missing.length === 0 ? {} : { missing }), ...(Object.keys(fields).length === 0 ? {} : { fields }) };
 }
 
 /** The products that answer Arrow through `useProduct`, each as its readers take it: `{rows}`, details its one row

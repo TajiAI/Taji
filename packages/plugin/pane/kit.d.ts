@@ -58,7 +58,7 @@ export type Source = { product: string; words?: Record<string, string> };
 export type Binding = { product?: string; words?: Record<string, string>; row?: Row; column: string };
 export type Column = { column: string; label?: string; format?: Format };
 export type Tone = "up" | "down" | "accent" | "blue" | "muted";
-/** A `Stat` with its source and time; `quotes` streams. */
+/** A `Stat` with its source and time, which in a `Card` its foot says for every part in it; `quotes` streams. */
 export function Figure(p: { label: string; value: Binding; format?: Format; delta?: Binding; deltaFormat?: Format }): ReactElement;
 /** A figure whose moves flash. */
 export function Live(p: { value: Binding; format?: Format }): ReactElement;
@@ -130,7 +130,7 @@ export type Atm = { expiry: string; root: string; dte: number; iv: string };
 export type VolumeRow = { expiry: string; root: string; strike: string; calls: number | null; puts: number | null };
 type SmileRow = { expiry: string; root: string; dte: number; points: [string, string][] };
 type Tenor = { tenor: string; days: number; iv: string | null; from: string[] };
-export type SurfaceAnswer = { underlying: string; provider: string | null; feed: string | null; spot: string; smiles: SmileRow[]; atm: Atm[]; tenors: Tenor[]; volume: VolumeRow[] };
+export type SurfaceAnswer = { underlying: string; provider: string | null; feed: string | null; spot: string; as_of?: string | null; smiles: SmileRow[]; atm: Atm[]; tenors: Tenor[]; volume: VolumeRow[] };
 export function surfacePath(item: string, expiries?: string[], around?: number | null): string;
 export function runs(values: (number | null)[]): number[][];
 

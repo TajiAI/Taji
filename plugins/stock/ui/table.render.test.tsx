@@ -62,7 +62,7 @@ test("a stored table: every served column in its unit's format, numbers right-al
   expect(heads(host)).toEqual(["Symbol", "Last", "Change", "P/E", "Volume"]);
   expect(grid(host)).toEqual([
     ["QRV", "412.30", "+1.23%", "24.31", "1,234,567"],
-    ["ZLM", "0.5000", "-0.40%", "", "0"],
+    ["ZLM", "0.5000", "−0.40%", "", "0"],
   ]);
   const second = host.querySelectorAll("tbody tr")[1]!.querySelectorAll("td");
   expect([...second].map((td) => td.classList.contains("n"))).toEqual([false, true, true, true, true, false]);
@@ -93,7 +93,7 @@ test("props' columns pick, relabel and reformat the served ones in their order; 
   expect(heads(host)).toEqual(["Symbol", "PE ratio", "Change", "yield"]);
   expect(grid(host)).toEqual([
     ["QRV", "24.31", "0.01", ""],
-    ["ZLM", "", "-0.00", ""],
+    ["ZLM", "", "−0.00", ""],
   ]);
 });
 
@@ -149,7 +149,7 @@ test("time and dollars formats: HH:MM:SS in the display zone, a signed compact a
   const body = { rows: [{ ts_utc: 1_796_398_200, symbol: "future:NQZ26", net: "1840000000" }, { ts_utc: 1_796_398_260, symbol: "future:NQZ26", net: "-2500000" }], provider: null, lapsed: null, lost: 0 };
   const props = { source: { product: "taji-orderflow.prints", words: { symbols: "future:NQZ26" } }, columns: [{ column: "ts_utc", format: "time" }, { column: "net", format: "dollars" }] } satisfies TableProps;
   const host = await drawn(props, { reads: { [read]: body } });
-  expect(grid(host)).toEqual([["NQZ26", "10:30:00", "+$1.84B"], ["NQZ26", "10:31:00", "-$2.50M"]]);
+  expect(grid(host)).toEqual([["NQZ26", "10:30:00", "+$1.84B"], ["NQZ26", "10:31:00", "−$2.50M"]]);
 });
 
 test("a line: the running column over three rows from the regular open; none without line", async () => {
