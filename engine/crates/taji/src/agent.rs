@@ -2750,8 +2750,9 @@ impl Agent {
         }
     }
 
-    /// `question` asked as [`Self::place`] says, carrying the chat's [`Self::aside`];
-    /// a refusal leaves it held, unless a newer one came meanwhile.
+    /// `question` asked as [`Self::place`] says, carrying the chat's [`Self::aside`]
+    /// and, where the chat has moved since its agent was told its desk, the new one;
+    /// a refusal leaves both held, unless a newer aside came meanwhile.
     fn put(&self, session: &str, mut question: Question, next: bool) -> Reply {
         let chat = self.open(session).map(|(_, chat)| chat);
         let ask = (question.origin.as_ref()).and_then(|origin| origin["ask"].as_u64());
@@ -2769,7 +2770,28 @@ impl Agent {
                 .mentions
                 .extend(mentions(Some(vec![mention])).unwrap_or_default());
         }
+        let desk = chat.as_ref().map(|chat| chat.desk()).unwrap_or_default();
+        if let Some(chat) = &chat {
+            let told = chat.told.lock().expect("told lock").clone();
+            if told != desk {
+                let mention = Mention {
+                    uri: format!("taji://desk/{desk}"),
+                    name: "Moved to this desk".to_string(),
+                    text: format!(
+                        "This chat moved to desk `{desk}`: every route you were given under `desk/{told}/` is now under `desk/{desk}/`."
+                    ),
+                };
+                question
+                    .mentions
+                    .extend(mentions(Some(vec![mention])).unwrap_or_default());
+            }
+        }
         let reply = self.place(session, question, next);
+        if reply.status == 200
+            && let Some(chat) = &chat
+        {
+            chat.tell(&desk);
+        }
         if reply.status != 200
             && let (Some(chat), Some(aside)) = (chat, aside)
         {
@@ -5864,6 +5886,8 @@ struct Chat {
     id: String,
     /// The desk filing it: a move re-files it in place ([`Agent::move_chat`]).
     desk: Mutex<String>,
+    /// The desk its agent knows it is on: as it opened, then as a question said ([`Agent::put`]).
+    told: Mutex<String>,
     /// The desk whose cwd the session was set up in, which ACP never changes.
     home: String,
     /// The [`Adapter::id`] whose session it is: no other adapter opens it.
@@ -5910,6 +5934,7 @@ impl Chat {
         Arc::new(Self {
             id: id.to_string(),
             desk: Mutex::new(desk.to_string()),
+            told: Mutex::new(desk.to_string()),
             home: home.to_string(),
             agent: agent.id,
             asked: AtomicBool::new(false),
@@ -5930,6 +5955,10 @@ impl Chat {
 
     fn desk(&self) -> String {
         self.desk.lock().expect("desk lock").clone()
+    }
+
+    fn tell(&self, desk: &str) {
+        *self.told.lock().expect("told lock") = desk.to_string();
     }
 
     fn set_desk(&self, desk: &str) {
@@ -7384,6 +7413,9 @@ impl Conn {
         {
             asked["systemPrompt"] =
                 json!({ "mode": "append", "content": [{ "type": "text", "text": words }] });
+            if let Opening::Resume(chat) = &opening {
+                chat.tell(desk);
+            }
         }
         let mut forked = None;
         let (method, chat) = match opening {
@@ -12993,6 +13025,29 @@ esac; done"#,
             let body = json!({ "session": s1, "text": "q", "mentions": [bad] });
             assert_eq!(through(&body, |body| agent.prompt(body)).status, 400);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_moved_chat_is_told_its_desk_once_with_its_next_question() {
+        let (agent, log) = answering();
+        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
+        let told = |desk: &str| {
+            let one = format!(r#""uri":"taji://desk/{desk}""#);
+            heard(&log).matches(&one).count()
+        };
+        turn(&agent, &s1, "one");
+        assert_eq!((told("d1"), told("d2")), (0, 0));
+        let moved = agent.move_chat(asked!({ "desk": "d1", "session": s1, "to": "d2" }));
+        assert_eq!(moved.status, 200);
+        turn(&agent, &s1, "two");
+        turn(&agent, &s1, "three");
+        assert_eq!((told("d1"), told("d2")), (0, 1), "{}", heard(&log));
+        assert!(
+            heard(&log).contains("is now under `desk/d2/`"),
+            "{}",
+            heard(&log)
+        );
     }
 
     /// How many resource blocks of `text` the adapter behind `log` heard.
