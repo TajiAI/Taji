@@ -205,7 +205,7 @@ The traits themselves live in `substrate/taji-brokerage/src/traits/` and `engine
 
 If the send died in transport, was throttled, or came back with no readable ack, the broker never re-POSTs. `readback_equity` waits out any throttle hold, reads `get_equity_orders`, and adopts the one row opened since the place that matches the symbol, side, quantity and limit. With no match or several, the place fails as `AckedUnconfirmed`, which calls for manual reconciliation. An equity refusal in words alone, with no 4xx code, is read back the same way and stands once the book lists no match; an option, crypto or OCO refusal is taken at its word, as those books have no read-back. A read that fails before the send (step 3, a contract's or a pair's lookup) is `NotSent`.
 
-A live row binds as any venue's does. One live order has run here, a two-leg option spread placed, read back and cancelled (2026-12-17), so the option cells read `sent`; no equity or crypto order has, so `FACTS.unwalked` keeps those cells `offered`.
+A live row binds as any venue's does. One live order has run here, a two-leg option spread placed, read back and cancelled (2026-12-17), so the option cells read `sent`; no equity or crypto order has, so `FACTS.unwalked` has those cells read `sent, not yet placed live`.
 
 ### The Legend window
 
