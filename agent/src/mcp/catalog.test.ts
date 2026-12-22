@@ -8,6 +8,7 @@ import routes from "../../../engine/crates/taji/tests/fixtures/wire/routes.json"
 import wireDoc from "../../../schema/wire.json";
 import { ANSWER_BYTES } from "./budget";
 import type { Row as Served } from "./catalog";
+import { unauthorized } from "./stub";
 import { tajiTools, type ToolAnswer } from "./tools";
 import { type Tool, tools, wire } from "./wire";
 
@@ -53,6 +54,7 @@ const ROWS: Row[] = [
       ["/verb/trading/<account>/draft/clear", ["local", "agent", "page"], "stage"],
       ["/verb/trading/<account>/draft/place", ["local", "agent", "page"], "order"],
       ["/verb/trading/<account>/orders/<id>/cancel", ["local", "agent", "page"], "order"],
+      ["/verb/trading/<account>/orders/<id>/reprice", ["local", "agent", "page"], "order"],
       ["/verb/trading/<account>/positions/<symbol>/close", ["local", "agent", "page"], "order"],
       ["/verb/vault/mint", ["local"], "write"],
     ] as const
@@ -91,6 +93,8 @@ const FRAMES: Record<string, (string | { failed: string; err: string })[]> = {
 };
 /** The order rows `GET /read/trading/<acct>/orders/<id>` answers, by `<acct>/<id>`. */
 const ORDERS: Record<string, unknown> = {};
+/** What happens once an `ORDERS` row has been read: run by that read, which answers the row as it was. */
+const ONCE_READ: Record<string, () => void> = {};
 
 type Live = ServerWebSocket<{ authed: boolean }>;
 const sockets = new Set<Live>();
@@ -158,7 +162,7 @@ const fake = Bun.serve({
   async fetch(request, server) {
     const url = new URL(request.url);
     if (url.pathname === "/ws/live" && server.upgrade(request, { data: { authed: false } })) return undefined;
-    if (request.headers.get("x-taji-token") !== TOKEN) return Response.json({ error: "unauthorized" }, { status: 401 });
+    if (request.headers.get("x-taji-token") !== TOKEN) return unauthorized(request, server.port!, [TOKEN]);
     asked.push(url.pathname + url.search);
     if (request.method === "POST") {
       posted.push({ path: url.pathname, body: await request.json() });
@@ -170,7 +174,11 @@ const fake = Bun.serve({
     }
     const order = /^\/read\/trading\/(\w+)\/orders\/([\w-]+)$/.exec(url.pathname);
     if (order) {
-      const row = ORDERS[`${order[1]}/${order[2]}`];
+      const key = `${order[1]}/${order[2]}`;
+      const row = ORDERS[key];
+      const then = ONCE_READ[key];
+      delete ONCE_READ[key];
+      then?.();
       return row === undefined ? Response.json({ error: "no_node" }, { status: 404 }) : Response.json(row);
     }
     switch (url.pathname) {
@@ -276,7 +284,7 @@ describe("describe", () => {
       "POST /verb/desk/<id>/{delete,big} → commit, call",
       "POST /verb/desk/<id>/notes/add → call",
       "POST /verb/trading/<account>/draft/{clear,place} → stage, order",
-      "POST /verb/trading/<account>/orders/<id>/cancel → order",
+      "POST /verb/trading/<account>/orders/<id>/{cancel,reprice} → order",
       "POST /verb/trading/<account>/positions/<symbol>/close → order",
       "every route may also refuse: 400 bad_ask, 429 rate_limited",
       "describe {under: <a line's path before its braces>} lists them, {route} documents one, {q} searches",
@@ -805,6 +813,100 @@ describe("an order verb's 202 waits on the order's own outcome", () => {
     const { text, isError } = await through("order", { route: "verb/trading/gone/orders/c2/cancel" });
     expect(isError).toBe(false);
     expect(JSON.parse(text).outcome.state).toBe("Canceled");
+  });
+
+  /**
+   * `<acct>/r1` repriced as the kernel does it: the ask framed while the row still reads `was`, and `then`, the
+   * venue's answer, once the bridge has read that row.
+   */
+  const reprice = (
+    acct: string,
+    body: Record<string, unknown>,
+    was: Record<string, unknown>,
+    then: () => void = () => {},
+    frames: (string | { failed: string; err: string })[] = [`trading/${acct}/orders/r1`],
+  ) => {
+    const node = `trading/${acct}/orders/r1`;
+    ANSWERS[`/verb/${node}/reprice`] = { status: 202, body: { node } };
+    FRAMES[`/verb/${node}/reprice`] = frames;
+    ORDERS[`${acct}/r1`] = { intent_id: "r1", item: "equity:SPY", state: "Acked", successor: null, ...was };
+    ONCE_READ[`${acct}/r1`] = then;
+    return through("order", { route: `verb/${node}/reprice`, body });
+  };
+  const moved = (acct: string, to: Record<string, unknown>) => () => {
+    ORDERS[`${acct}/r1`] = { ...(ORDERS[`${acct}/r1`] as object), ...to };
+    frame(`trading/${acct}/orders/r1`);
+  };
+
+  test("a reprice answers the price asked for, never the old one its first frame still reads", async () => {
+    await live();
+    const { text, isError } = await reprice("move", { price: 689.5 }, { price_now: "690" }, moved("move", { price_now: "689.50" }));
+    expect(isError).toBe(false);
+    expect(JSON.parse(text).outcome).toMatchObject({ intent_id: "r1", price_now: "689.50" });
+  });
+
+  test("a reprice the venue refused is an error in its words, not the old price", async () => {
+    await live();
+    const refused = () => frame("trading/keep/orders/r1", "price outside the band");
+    const { text, isError } = await reprice("keep", { price: 689.5 }, { price_now: "690" }, refused);
+    expect(isError).toBe(true);
+    expect(text).toBe("reprice refused: price outside the band");
+  });
+
+  test("a reprice not seen within the bound is sent, and states no price", async () => {
+    await live();
+    const { text, isError } = await reprice("slow", { price: 689.5 }, { price_now: "690" });
+    expect(isError).toBe(false);
+    const [json, note] = text.split("\n");
+    expect(JSON.parse(String(json))).toEqual({ node: "trading/slow/orders/r1", outcome: "pending", frames: [] });
+    expect(note).toContain("sent; no answer from slow yet");
+    expect(text).not.toContain("690");
+  });
+
+  test("a reprice of an order that filled first answers the filled row", async () => {
+    await live();
+    const filled = moved("fast", { price_now: null, state: "Filled" });
+    const { text, isError } = await reprice("fast", { price: 689.5 }, { price_now: "690" }, filled);
+    expect(isError).toBe(false);
+    expect(JSON.parse(text).outcome.state).toBe("Filled");
+  });
+
+  test("a reprice the venue took as a new order answers that order's row", async () => {
+    await live();
+    ORDERS["anew/r2"] = { intent_id: "r2", state: "Acked", price_now: "689.5" };
+    const placed = moved("anew", { price_now: null, state: "Canceled", successor: "r2" });
+    const { text, isError } = await reprice("anew", { price: "689.5" }, { price_now: "690" }, placed);
+    expect(isError).toBe(false);
+    expect(JSON.parse(text).outcome).toMatchObject({ intent_id: "r2", price_now: "689.5" });
+  });
+
+  const EXITS = [
+    { leg: "take", tranche: 0, price: "700" },
+    { leg: "stop", tranche: 0, price: "680" },
+    { leg: "stop", tranche: 1, price: "675" },
+  ];
+  test("a reprice of one exit waits on that exit's price, not its order's", async () => {
+    await live();
+    const held = [EXITS[0], EXITS[1], { ...EXITS[2], price: "690" }];
+    const { text, isError } = await reprice(
+      "exit",
+      { price: 690, leg: "stop", tranche: 1 },
+      { price_now: "690", held: EXITS },
+      moved("exit", { held }),
+    );
+    expect(isError).toBe(false);
+    expect(JSON.parse(text).outcome.held).toEqual(held);
+  });
+
+  test("an exit's reprice refused on its item's plan alone is an error; another item's refusal is not", async () => {
+    await live();
+    const refused = [
+      { failed: "trading/bare/plans/equity:QQQ", err: "not this one" },
+      { failed: "trading/bare/plans/equity:SPY", err: "720.001 is off the tick 0.01" },
+    ];
+    const { text, isError } = await reprice("bare", { price: 720.001, leg: "stop" }, { price_now: "690", held: EXITS }, undefined, refused);
+    expect(isError).toBe(true);
+    expect(text).toBe("reprice refused: 720.001 is off the tick 0.01");
   });
 
   const close = (acct: string, symbol: string, intent: string, frames: (string | { failed: string; err: string })[]) => {

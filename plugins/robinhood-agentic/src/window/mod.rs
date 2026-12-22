@@ -30,7 +30,8 @@
 //! steered on the chart's budget once the chart, its interval and asset insights asks are idle, and again after a
 //! reload, three misses in a row drift; an option trades contract in it the page does not draw for 30 s is refused,
 //! then lapsed, as is an option statistics hold whose contract is not in view within 10 s ([`Shared::viewed`]). A
-//! future's statistics hold lapses once chart 1's main moves off it.
+//! future's statistics hold lapses once chart 1's main moves off it, and its book hold or a pair's once that main is
+//! another's.
 
 pub(crate) mod bodies;
 pub(crate) mod cdp;
@@ -131,7 +132,7 @@ const WAITS: [Duration; 4] = [
 ];
 /// A life ready this long resets the waits.
 const STEADY: Duration = Duration::from_secs(600);
-/// The rows a full-height watchlist widget draws (E19).
+/// The rows a full-height watchlist widget draws.
 const ROWS: usize = 33;
 /// A failed read-back waits this long before the next.
 const READ_RETRY_MS: u64 = 60_000;
@@ -143,7 +144,7 @@ const QUEUE_WAIT: Duration = Duration::from_secs(30);
 const LOADED_MS: u64 = 300_000;
 /// A futures search body received this recently answers an ask for its query with no typing.
 const SEARCH_FRESH_MS: u64 = 10_000;
-/// An asset insights steer's body arrives within this (RH6 Exp 4: 211-386 ms), or the ask is refused.
+/// An asset insights steer's body arrives within this (211-386 ms), or the ask is refused.
 const BODY_WAIT: Duration = Duration::from_secs(10);
 const BODY_POLL: Duration = Duration::from_millis(100);
 const NOT_READY: &str = "Robinhood's window is not ready";
@@ -1013,7 +1014,7 @@ impl LegendMcp for McpSession {
     }
 }
 
-/// `interval` as Legend's `{amount, unit}` (RH7 X1).
+/// `interval` as Legend's `{amount, unit}`.
 fn legend_interval(interval: Interval) -> LegendInterval {
     let (amount, unit) = match interval {
         Interval::OneSecond => (1, "second"),
@@ -1236,7 +1237,7 @@ fn candle_of(subscribed: &str, symbol: &str, interval: Interval) -> bool {
     bare == symbol && stream::interval_of(subscribed) == Some(interval)
 }
 
-/// Taji's chart `chart` on `interval` with `main` its main (spec Safety; RH7 X1): set by its listed id through the
+/// Taji's chart `chart` on `interval` with `main` its main: set by its listed id through the
 /// MCP (a busy or paused lane waited out), the page reloaded once, one steer spent, then read back by
 /// `get_legend_charts` and the page's `Candle` subscription of `main` at it within [`INTERVAL_CONFIRM`]. A miss is
 /// drift, never tried again here.
@@ -2219,6 +2220,9 @@ async fn flow(
                     .main_why(DataProduct::Quotes, spelled)
                     .is_some()
             });
+            if let Some(main) = charts.main(0) {
+                stream.lapse_books(|spelled| chart::shows_book(main, button.as_deref(), spelled));
+            }
             *locked(&shared.shown) = charts.main(0).map(str::to_string).zip(button);
             // After the charts' choice: chart 1's main's root takes no row.
             let session = locked(&shared.mcp).upgrade();
@@ -2592,7 +2596,7 @@ impl Shared {
     }
 }
 
-/// The chain widget over one life (Decision 9): its target, whether the page showed it since its last reload, and the
+/// The chain widget over one life: its target, whether the page showed it since its last reload, and the
 /// option trades contracts in it the page does not draw.
 #[derive(Default)]
 struct ChainView {
@@ -2769,7 +2773,7 @@ async fn chain(
 
 /// Whether the page shows `target` in its chain as of `since` (the life's ms): a row of its `Underlying` received, and
 /// a `Quote` of one of its contracts (`.SPY261224C500`) subscribed or received since, as the page may keep an earlier
-/// view's subscriptions (E8).
+/// view's subscriptions.
 fn chain_confirmed(subs: &tap::Subscribed, target: &ChainTarget, since: u64) -> bool {
     let fresh = |key: &(Kind, String)| {
         subs.since.get(key).is_some_and(|t| *t >= since)
@@ -2792,7 +2796,7 @@ fn mounted(rows: &Rows, bound: [bool; 2]) -> [bool; 2] {
     [0, 1].map(|slot| rows.lists.kept()[slot].id.is_some() && bound[slot])
 }
 
-/// Taji's two watchlist widgets after the chart, in E19's order, while its layout holds fewer than 2 (`held` by the
+/// Taji's two watchlist widgets after the chart, while its layout holds fewer than 2 (`held` by the
 /// MCP's count); once it holds 2, a slot whose list was never made and no widget shows is made and picked into a
 /// widget on another list. A miss, a list not made or no session yet leaves them to the next run, the chart streaming
 /// meanwhile. Which slots' lists a widget shows: those a widget is named for (`mounted`); a widget fallen to another
@@ -2872,7 +2876,7 @@ fn built(what: &str, add: bool, done: Result<(), Miss>) -> Result<(), CdpError> 
 }
 
 /// Taji's futures list in a watchlist widget of its own unless one shows it, built as the chain is: the list made
-/// through the MCP first, so the new widget opens on it (E13), else, adopted, picked into it by name. A miss or no
+/// through the MCP first, so the new widget opens on it, else, adopted, picked into it by name. A miss or no
 /// session yet leaves it to the next run, the chart streaming meanwhile.
 async fn futures_widget(
     shared: &Shared,
@@ -2899,7 +2903,7 @@ async fn futures_widget(
     Ok(built("futures watchlist", true, done)?)
 }
 
-/// The futures list's widget added: it opens on the account's newest list, the one just made (E13); an adopted list,
+/// The futures list's widget added: it opens on the account's newest list, the one just made; an adopted list,
 /// not the newest, is picked into it by name.
 async fn add_futures(p: &Page<'_>, lists: &mut dyn MakeList) -> Result<(), Miss> {
     match p.add_watchlist(list_rows::NAME).await {
@@ -2985,7 +2989,7 @@ impl MakeList for Made<'_> {
 }
 
 /// Adds the watchlist widget of each slot whose list no widget shows, in slot order, until the layout holds 2 (the
-/// MCP counted `in_body`): `make` first makes the slot's list, so the new widget opens on it (E13), and the widget is
+/// MCP counted `in_body`): `make` first makes the slot's list, so the new widget opens on it, and the widget is
 /// counted once it shows it. Which slots' lists a widget shows.
 async fn add_watchlists(
     p: &Page<'_>,
@@ -4782,6 +4786,40 @@ pub(crate) mod tests {
         );
     }
 
+    /// A book hold taken before the charts chose lapses once chart 1's main is another symbol's, refused first.
+    #[tokio::test(start_paused = true)]
+    async fn a_book_hold_chart_1_does_not_show_lapses_and_the_mains_is_kept() {
+        use taji_plugin::vendor::brokerage::DataProduct;
+
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "/MESH27".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        to_ready(&chrome).await;
+        let stream = Arc::new(WindowStream::window(shared.end()));
+        shared.seat(&stream);
+        let book = |text: &str| stream.hold_depth(&text.parse().unwrap()).unwrap();
+        let mut mes = book("continuous:@MES");
+        poll(&chrome, 5).await;
+        let (mut nq, mut btc) = (book("continuous:@NQ"), book("crypto:BTC/USD"));
+        let (mut front, mut back) = (book("future:MESH27"), book("future:MESM27"));
+        let mut aapl = book("equity:AAPL");
+        poll(&chrome, 6).await;
+        assert_eq!(
+            (shared.refusals.why(DataProduct::Depth, "BTC/USD:CXBITS")).as_deref(),
+            Some("Robinhood Legend's chart is showing /MES for another pane")
+        );
+        assert!(shared.ready(), "{:?}", shared.down());
+        let closed = Err(broadcast::error::TryRecvError::Closed);
+        assert_eq!(nq.try_recv(), closed, "another future's lapsed");
+        assert_eq!(btc.try_recv(), closed, "a pair's lapsed");
+        let held = Err(broadcast::error::TryRecvError::Empty);
+        assert_eq!(back.try_recv(), closed, "a back month's lapsed");
+        assert_eq!(mes.try_recv(), held, "the main's is kept");
+        assert_eq!(front.try_recv(), held, "its front contract's is kept");
+        assert_eq!(aapl.try_recv(), held, "an equity's is the poll's meanwhile");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_comparison_never_added_is_drift_after_three_tries() {
         let chrome = Chrome::at(LAYOUT);
@@ -4815,7 +4853,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// RH8 C1: the ready tick clears a contract's out-of-view refusal once its `Quote` rows put it in the chain's view.
+    /// The ready tick clears a contract's out-of-view refusal once its `Quote` rows put it in the chain's view.
     #[tokio::test(start_paused = true)]
     async fn the_ready_tick_clears_a_contracts_unviewed_refusal_once_it_comes_into_view() {
         let chrome = Chrome::at(LAYOUT);
@@ -5739,7 +5777,7 @@ pub(crate) mod tests {
     }
 
     /// Taji's layout: the chart, Add Widgets, its watchlist entry while the menu is open, and a watchlist widget on
-    /// each list in `shown`, then one more each time the entry is pressed, on the newest list made (E13).
+    /// each list in `shown`, then one more each time the entry is pressed, on the newest list made.
     fn legend_page(made: Arc<Mutex<Vec<String>>>, shown: &[&str]) -> legend::tests::Look {
         use legend::tests::{chart, node, within};
         let first = shown.len();
@@ -5929,7 +5967,7 @@ pub(crate) mod tests {
     }
 
     /// Taji's layout after "Taji 2" was deleted and made again: widget A on "Taji", widget B fallen to the person's
-    /// `fell_to` (E23); B's chooser, once pressed, lists every list, and the item pressed is what B shows.
+    /// `fell_to`; B's chooser, once pressed, lists every list, and the item pressed is what B shows.
     fn fallen_page(fell_to: &'static str) -> legend::tests::Look {
         use legend::tests::{chart, node, within};
         legend::tests::Look::of(move |sent| {

@@ -718,6 +718,21 @@ test("the Vault's, Remote Control's and the Recorder's rows draw no box on hover
   expect(css).toContain(':is(.connections,.settings) :is([data-eid="vault.list"],[data-eid="recorder.list"]) .tbl tbody tr[aria-current="true"] td:first-child::before{content:"";position:absolute;left:calc(-1 * var(--sp-12));top:var(--sp-12);bottom:var(--sp-12);width:2px;border-radius:var(--r-pill);background:var(--accent)}');
 });
 
+test("an unlinked brokerage's two doors say which is paper and which live, whatever their forms call the act", () => {
+  const doors = (key: string) => [...pageOf(key, linked).matchAll(/data-eid="prov\.page\.link\.([^"]+)"[\s\S]*?glass-ui-button__label">([^<]*)</g)].map(([, form, words]) => [form, words]);
+  expect(doors("tradestation")).toEqual([["tradestation-sim", "Sign in to paper"], ["tradestation-live", "Sign in to live"]]);
+  expect(doors("ibkr")).toEqual([["ibkr-paper", "Connect to paper"], ["ibkr-live", "Connect to live"]]);
+  expect(doors("tradovate")).toEqual([["tradovate-demo", "Link demo"], ["tradovate-live", "Link live"]]);
+});
+
+test("the cards fall to one column by the room an open link sheet leaves them, the box that sheet pads, not the page's own width", () => {
+  const css = readFileSync(join(import.meta.dir, "page.css"), "utf8");
+  expect(css).toContain(".connections-main{flex:1;min-height:0;overflow:auto;container:connections/size;");
+  const narrow = /@container connections \(width < \d+px\)\{\n([\s\S]*?)\n\}/.exec(css)?.[1];
+  expect(narrow).toContain(".connections .bento{grid-template-columns:minmax(0,1fr)}");
+  expect(narrow).toContain(".connections .show.beside .show-in{grid-template-columns:minmax(0,1fr)}");
+});
+
 test("a channel row's one act is Link, Pair while its pairing waits, or Unlink once linked; never a switch", async () => {
   const Channels = (await import("./Channels")).default;
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });

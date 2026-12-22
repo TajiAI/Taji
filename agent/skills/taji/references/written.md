@@ -31,16 +31,16 @@ Fixtures: `bars` (1,024 fifteen-minute bars of `equity:TOY` in eight batches of 
 
 ### A backend that reads history
 
-A `get` here answers one batch: the newest knowable at its `at` (no `at`, the newest), whatever its `from`, `to` or `limit`. A plugin that asks once computes from the last 128 bars in the full run and from batch four's in the `prefix` run, and fails `prefix: … row 0 … differs on the first half of the batches`. Walk back instead, each `get` asked `to` and `at` a second before the oldest bar you hold, until an answer is empty or brings nothing older; the live hub answers the same loop. Then:
+A `get` here answers one batch: the newest knowable at its `at` (no `at`, the newest), whatever its `from`, `to` or `limit`. A plugin that asks once computes from the last 128 bars in the full run and from batch four's in the `prefix` run, and fails `prefix: … row 0 … differs on the first half of the batches`. Walk back instead, each `get` asked a `from` (live, 400 without it) and `to` and `at` a second before the oldest bar you hold, until an answer is empty or brings nothing older; the live hub answers the same loop. Then:
 
 - `prefix` holds every row the full run pushed up to the half's last instant, in order: compute each from the bars at or before it.
 - `read` is asked `[from, to)` over the instants live pushed, its `get`s answered as live's are: at each of those instants its row must equal the one live pushed, and at least one must fall at one. Have `read` and `stream` call the same walk and filter to `[from, to)` after it.
 
 ```python
-async def bars(item, to=None):  # every bar before `to`, oldest first, one polars frame
+async def bars(item, to=None):  # every bar from 2024 to `to`, oldest first, one polars frame
     frames, floor, until = [], None, "" if to is None else f"&to={to}"
     while True:
-        got = await p.get("bars", f"symbols={item}&timeframe=D{until}")
+        got = await p.get("bars", f"symbols={item}&timeframe=D&from=2024-01-01{until}")
         frame = pl.read_ipc_stream(io.BytesIO(base64.b64decode(got["body_b64"])))
         oldest = min(frame["knowable"].dt.epoch("s").to_list(), default=None)
         if oldest is None or (floor is not None and oldest >= floor):
@@ -147,7 +147,7 @@ An installed Taji carries the checkers, so a write declaring no packages works o
 
 ## A pane
 
-A tool no stock pane shows is a pane you write: `[[ui.panes]]` (`kind`, `label`, `icon`) with no `[process]` or beside `[process.bun]` or `[process.python]`, and `ui/plugin.tsx`, TSX whose default export is `definePlugin({id, panes: [{kind, label, Body}]})`. Taji bundles it with its own Bun, with its own files and declared npm packages, into one module (at most 8 MiB, else a `bundle` finding at `ui/plugin.tsx:0`) and serves it to the sandboxed frame an installed pane runs in; the frame fetches nothing.
+A tool no stock pane shows is a pane you write: `[[ui.panes]]` (`kind` `<id>.<word>`, `label`, `icon` a `ui/<name>.svg|png` file or left out) with no `[process]` or beside `[process.bun]` or `[process.python]`, and `ui/plugin.tsx`, TSX whose default export is `definePlugin({id, panes: [{kind, label, Body}]})`. Taji bundles it with its own Bun, with its own files and declared npm packages, into one module (at most 8 MiB, else a `bundle` finding at `ui/plugin.tsx:0`) and serves it to the sandboxed frame an installed pane runs in; the frame fetches nothing.
 
 - Files: `ui/<name>.ts` and `ui/<name>.tsx`, flat; a source in a subdirectory, or two stems equal with case folded, is refused at line 0 (`files`). Style inline, or in `ui/<name>.css` sheets, flat (one in a subdirectory is refused, `409 manifest`): the kernel joins a package's CSS, then them in path order, into one sheet the frame links after Taji's; `import "./<name>.css"` is allowed.
 - Imports: `react`, `@taji/plugin`, `@taji/plugin/chart`, `@taji/plugin/kit`, packages your `package.json` declares and your own `./<name>` files, nothing else; any other, `require`, `react-dom` and `@taji/plugin/window`, `/host` and `/test` by name, are refused at their line (`noRestrictedImports`, `TS2591`); a computed `import()` passes the write and fails in the frame (its `script-src`), a fault in health.

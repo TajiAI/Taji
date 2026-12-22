@@ -141,6 +141,13 @@ test("the skill routes every agent order placement through draft/place with its 
   expect(skill).toContain("account/market");
 });
 
+test("the sim bracket is placed with `held: true`, which the skill explains, and an unconfirmed symbol is read back", () => {
+  const skill = skillText();
+  expect(skill).toMatch(/draft\/place", body: \{rev: [^}]*, held: true\}/);
+  expect(skill).toMatch(/`held: true` accepts exits Taji holds[^\n]*only while Taji runs/);
+  expect(skill).toMatch(/read the view only after a symbol you have not confirmed[^\n]*empty chart/);
+});
+
 /** Every public name of the indicator SDK, read off `substrate/taji-sdk/src/lib.rs`: its re-exports (`ta`'s among them), its own items and each public module's, all but `#[doc(hidden)]` ones. */
 function sdkNames(): Set<string> {
   const src = join(import.meta.dir, "../../../substrate/taji-sdk/src");
@@ -224,6 +231,16 @@ test("references/written.md passes the sub's id to push, end and shut", () => {
   expect(calls(typescript)).toHaveLength(3);
   expect(calls(typescript).filter((id) => id !== "sub.sub")).toEqual([]);
   expect(calls(writtenSection("The check")).filter((id) => !['sub["sub"]', "sub.sub"].includes(id))).toEqual([]);
+});
+
+test("references/written.md's bars loop asks the `from` the live hub refuses a read without", () => {
+  const asks = [...writtenSection("The check").matchAll(/p\.get\("bars", ([^)]*)\)/g)].map((m) => m[1]!);
+  expect(asks).toHaveLength(1);
+  expect(asks[0]).toContain("&from=");
+});
+
+test("references/written.md's pane section states the `kind` and `icon` a write takes", () => {
+  expect(writtenSection("A pane")).toContain("`kind` `<id>.<word>`, `label`, `icon` a `ui/<name>.svg|png` file or left out");
 });
 
 test("references/written.md's pane section names every function and class a pane may import", () => {

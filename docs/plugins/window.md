@@ -56,7 +56,7 @@ One `MessagePort` joins the frame and the window. The window posts it on load wi
 | `FrameAsk` | A message a frame sends on `/ws/market`: `get`, `stream`, `unsubscribe` |
 | `FrameRefusal` | The window's answer to a `FrameAsk` it does not send: the kernel's error frame under the ask's id, `403` with `error` `grant` or `scope`, no `seq` |
 
-`packages/plugin/frame/surface.test.ts` pins each name, its fewest and most arguments, and every message against the schema. A change to any of them bumps `API`, the major of the schema's `version`, which `hello` names.
+`packages/plugin/frame/surface.test.ts` pins each name, its fewest and most arguments, and every message against the schema. A change to any of them raises the schema's `version`, by its minor while it is 0.x. `hello` names the major alone (`API` in `packages/plugin/frame/channel.ts`, `0` today), so it does not tell one 0.x from another.
 
 ### Calls the window serves
 
@@ -166,7 +166,7 @@ A `Chart` states what it drew in `data-chart-shapes` as `{"rects", "labels"}`, w
 
 ## Panes and slots
 
-`Plugin` is `{id, panes?, pages?, fills?, items?, commands?, forms?}` (`packages/plugin/plugin.ts`). An installed or written plugin contributes `panes` and `items`, each declared in `[ui]` and equal to its `hello` (a disagreement is `409 manifest`), and `pages` from its manifest alone: a pane `[ui]` marks `page`; [layers](layer.md) need no bundle. A taken id, pane kind, item, command or page, or a page id that is one of the shell's own views, leaves an installed plugin out of the window, with a console warning; a compiled-in one throws at registration.
+`Plugin` is `{id, panes?, pages?, fills?, items?, commands?}` (`packages/plugin/plugin.ts`). An installed plugin contributes `panes` and `items`, and a written one `panes` alone, each declared in `[ui]` and equal to its `hello` (a disagreement is `409 manifest`), and `pages` from its manifest alone: a pane `[ui]` marks `page`; [layers](layer.md) need no bundle. A taken id, pane kind, item, command or page, or a page id that is one of the shell's own views, leaves an installed plugin out of the window, with a console warning; a compiled-in one throws at registration.
 
 ### `panes`
 
@@ -257,11 +257,11 @@ The window holds every frame to its manifest and denies by default (`packages/pl
 | Call | Admitted | Else |
 |---|---|---|
 | `verb`, `verbOnLeave` | Its pane's chart's `set_symbol`; its own `plugin.<id>.*` settings; a route of its own `[[kernel.verbs]]`, none under `trading/`, `link/`, `agent/`, `ui/` or `plugins/`, and the verb's `scopes` must hold `page`; under `[ui] trades`, `trading/<acct>/draft/{stage,edit,clear,place}` of any account, only while the frame has focus | `403 scope` |
-| `read` | Every root but the private ones (`DENIED_ROOTS`: `agent`, `approvals`, `strategies`, `busy`, `channels`, `desk`, `desks`, `events`, `flows`, `link`, `plugins`, `recorder`, `remote`, `reports`, `trading`, `ui`, `voice`), so what Taji computes from market data reads as the agent reads it. Under a private root it reads `ui` itself, its chart and under it, and its claimed nodes directly or after `desk/<word>/`. `ui/settings` is answered with its own `plugin.<id>.*` keys and `taji.ticket.track`. Under `[ui] trades`, `trading/book` and `trading/<acct>/<read>` of any account, `<read>` one of `draft`, `ticket`, `account`, `capability`, `orders`, `fills`, `trades`, `groups`, `analytics` (`TRADING_READS`); no other `trading/` read | `403 scope` |
+| `read` | Every root but the private ones (`DENIED_ROOTS`: `agent`, `approvals`, `strategies`, `busy`, `channels`, `desk`, `desks`, `events`, `flows`, `link`, `plugins`, `recorder`, `remote`, `reports`, `trading`, `ui`, `voice`), so what Taji computes from market data reads as the agent reads it. Under a private root it reads `ui` itself, its chart and under it, and its claimed nodes directly or after `desk/<word>/`. `ui/settings` is answered with its own `plugin.<id>.*` keys and `taji.ticket.track`. Under `[ui] trades`, `trading/book` and `trading/<acct>/<read>` of any account, `<read>` one of `draft`, `ticket`, `account`, `capability`, `orders`, `fills`, `trades`, `groups`, `analytics`, `awaiting` (`TRADING_READS`); no other `trading/` read | `403 scope` |
 | `/ws/market` | `get` and `stream` of its own `[[products]]` and `[grants] reads`, and `positions` under `[ui] trades`; never with `refresh` | `403` `scope`, or `grant` for a product |
 | `/ws/live` | Headers naming only paths it may read; any other change arrives as the paths of its own reads it makes stale | none |
 | `run` | The six commands above | `403 scope` |
-| Rate | 50 calls a second, burst 100, of `read`, `verb`, `verbOnLeave`, `run`, `key`, `overlay`, `say`, `ask`, `setChartSymbol` and `fault` together | `429 rate` |
+| Rate | 50 calls a second, burst 100, of `read`, `verb`, `verbOnLeave`, `run`, `key`, `overlay`, `say`, `ask`, `setChartSymbol`, `state` and `fault` together | `429 rate` |
 
 A path the browser's URL parser would change (a `..` or `.` segment, an empty one, `\`, `#`, a space) is refused `scope`, and a verb path carries no query. The four draft verbs are the only order verbs that pass.
 

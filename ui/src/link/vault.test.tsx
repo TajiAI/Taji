@@ -1,6 +1,6 @@
 // Each surface that seals, unlocks or rekeys the vault, the sheet's forms and the welcome, clicked through in a DOM over a fake
-// kernel: a rekey's password is shown first and nothing is posted under it until "I saved it"; a seal's is the kernel's,
-// shown once after it. The page's rows only open the sheet.
+// kernel: a seal's and a rekey's password is shown first and nothing is posted under it until "I saved it". The page's rows
+// only open the sheet.
 import { registerDom, until } from "@taji/kit/test/dom";
 import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import type { LinkNode } from "@taji/plugin";
@@ -160,7 +160,6 @@ test("the link sheet: a lock while a new password is shown posts no rekey, and t
 
 const unsealed = { accounts: [], venues: {}, vault: { state: "unsealed", locks_at: null, ttl_hours: 12, device: { kind: "touchid", enrolled: false, bound: false } } } as unknown as LinkNode;
 
-const MINTED = "K7XPM-RQ4HT-W9Z2N-BC6FE";
 /** The view's closes: `done()` calls the window's `taji.close`. */
 let closes = 0;
 beforeEach(() => {
@@ -169,82 +168,98 @@ beforeEach(() => {
 });
 const escape = () => act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
 
-test("the link sheet: the seal asks the device first, posts no password, then shows the kernel's once: no close, Esc closes nothing, I saved it does", async () => {
+/** The two views that seal, each its element, its seal act and its shown password's eid. */
+const SEALS = [
+  { view: "the link sheet", open: () => sheet(unsealed), act: "link.sheet.submit", saved: "link.sheet.saved" },
+  { view: "the first run's seal", open: () => (known(unsealed), createElement(Seal)), act: "first.seal.mint", saved: "first.seal.saved" },
+];
+for (const { view, open, act: go, saved } of SEALS) {
+  /** The view up to its shown password. */
+  const shownBy = async () => {
+    await mount(open());
+    expect(text(go)).toBe("Seal with Touch ID");
+    await press(go);
+    const shown = text(`${saved}.password`)!;
+    expect(shown).toMatch(GROUPS);
+    return shown;
+  };
+
+  test(`${view}: the backup password is shown before anything is sealed, and only I saved it seals, under it and the device`, async () => {
+    const shown = await shownBy();
+    expect(document.body.textContent).toContain("Shown once. It opens your vault without Touch ID.");
+    expect(posted).toEqual([]);
+    // The view gone and opened again (a reload) finds nothing sealed: the step still there, the next password another.
+    await close();
+    expect(posted).toEqual([]);
+    const next = await shownBy();
+    expect(next).not.toBe(shown);
+    await press(`${saved}.saved`);
+    expect(bodies("link/vault/mint")).toEqual([{ password: next, device: true }]);
+    expect(closes).toBe(1);
+  });
+
+  test(`${view}: a refused device keeps the password shown with why, and I saved it tries again: an unavailable one goes by the password alone`, async () => {
+    const shown = await shownBy();
+    answers["link/vault/mint"] = { status: 409, body: { error: "cancelled", reason: "cancelled" } };
+    await press(`${saved}.saved`);
+    expect(text(`${saved}.said`)).toBe("Touch ID was cancelled. Taji seals the vault before any key; try again.");
+    answers["link/vault/mint"] = { status: 409, body: { error: "device_unavailable", reason: "device unavailable" } };
+    await press(`${saved}.saved`);
+    expect(text(`${saved}.said`)).toBe("Touch ID isn't available now. Try again to seal with this password alone.");
+    expect(document.body.textContent).toContain("Shown once. It opens your vault every time.");
+    expect(text(`${saved}.password`)).toBe(shown);
+    expect(closes).toBe(0);
+    delete answers["link/vault/mint"];
+    await press(`${saved}.saved`);
+    expect(bodies("link/vault/mint")).toEqual([
+      { password: shown, device: true },
+      { password: shown, device: true },
+      { password: shown, device: false },
+    ]);
+    expect(closes).toBe(1);
+  });
+
+  test(`${view}: a vault found sealed is done only if this password opens it; else it says so, and Continue closes`, async () => {
+    // The first post sealed it and its answer was lost: the password proves it.
+    const shown = await shownBy();
+    answers["link/vault/mint"] = { status: 409, body: { error: "already_sealed", reason: "already sealed" } };
+    await press(`${saved}.saved`);
+    expect(bodies("link/vault/prove")).toEqual([{ password: shown }]);
+    expect(closes).toBe(1);
+    await close();
+    // Sealed elsewhere under another.
+    await shownBy();
+    answers["link/vault/prove"] = { status: 409, body: { error: "wrong_password", reason: "wrong password" } };
+    await press(`${saved}.saved`);
+    expect(closes).toBe(1);
+    expect(text(`${saved}.said`)).toBe("Your vault was already sealed under another backup password. This one does not open it.");
+    expect(text(`${saved}.saved`)).toBe("Continue");
+    await press(`${saved}.saved`);
+    expect(closes).toBe(2);
+    expect(count("link/vault/mint")).toBe(2);
+  });
+}
+
+test("the link sheet: with nothing sealed yet the shown password can be left, by its close or Esc", async () => {
   await mount(sheet(unsealed));
-  expect(text("link.sheet.submit")).toBe("Seal with Touch ID");
   expect(text("link.sheet.facts")).toBe("Never leaves this MacNever sent to your agent");
-  answers["link/vault/mint"] = { status: 200, body: { password: MINTED } };
   await press("link.sheet.submit");
-  expect(bodies("link/vault/mint")).toEqual([{ device: true }]);
-  // The seal's reread finds the vault open: the password stays until I saved it.
-  await rerender(sheet(unlocked()));
-  expect(text("link.sheet.saved.password")).toBe(MINTED);
-  expect(document.body.textContent).toContain("Shown once. It opens your vault without Touch ID.");
-  expect(find("link.sheet.close")).toBeNull();
+  expect(find("link.sheet.close")).not.toBeNull();
   await escape();
-  expect(closes).toBe(0);
-  await press("link.sheet.saved.saved");
   expect(closes).toBe(1);
-  expect(count("link/vault/mint")).toBe(1);
+  expect(posted).toEqual([]);
 });
 
-test("the link sheet: a cancelled device stays on the seal with why; an unavailable one turns the act into Seal vault, by the password alone", async () => {
-  await mount(sheet(unsealed));
-  answers["link/vault/mint"] = { status: 409, body: { error: "cancelled", reason: "cancelled" } };
-  await press("link.sheet.submit");
-  expect(find("link.sheet.saved")).toBeNull();
-  expect(text("link.sheet.error")).toBe("Touch ID was cancelled. Taji seals the vault before any key; try again.");
-  expect(text("link.sheet.submit")).toBe("Seal with Touch ID");
-  answers["link/vault/mint"] = { status: 409, body: { error: "device_unavailable", reason: "device unavailable" } };
-  await press("link.sheet.submit");
-  expect(text("link.sheet.error")).toBe("Touch ID isn't available now.");
-  expect(text("link.sheet.submit")).toBe("Seal vault");
-  answers["link/vault/mint"] = { status: 200, body: { password: MINTED } };
-  await press("link.sheet.submit");
-  expect(bodies("link/vault/mint")).toEqual([{ device: true }, { device: true }, { device: false }]);
-  expect(document.body.textContent).toContain("Shown once. It opens your vault every time.");
-});
-
-test("the link sheet: a vault sealed already closes the seal, the step done", async () => {
-  await mount(sheet(unsealed));
-  answers["link/vault/mint"] = { status: 409, body: { error: "already_sealed", reason: "already sealed" } };
-  await press("link.sheet.submit");
-  expect(closes).toBe(1);
-  expect(find("link.sheet.saved")).toBeNull();
-});
-
-test("the first run's seal: its own centred step, no close; the device asks, the password shows once, its primary I saved it closes", async () => {
+test("the first run's seal: its own centred step, no close, and Esc leaves it standing", async () => {
   known(unsealed);
   await mount(createElement(Seal));
   expect(find("first.seal.view")!.className).toBe("seal");
   expect(find("link.sheet.close")).toBeNull();
-  expect(text("first.seal.mint")).toBe("Seal with Touch ID");
   expect(text("first.seal.facts")).toBe("Never leaves this MacNever sent to your agent");
-  answers["link/vault/mint"] = { status: 200, body: { password: MINTED } };
   await press("first.seal.mint");
-  expect(bodies("link/vault/mint")).toEqual([{ device: true }]);
-  // The seal's reread finds the vault open: the password stays until I saved it.
-  known(unlocked());
-  await rerender(createElement(Seal));
-  expect(text("first.seal.saved.password")).toBe(MINTED);
-  expect(document.body.textContent).toContain("Shown once. It opens your vault without Touch ID.");
   expect(find("first.seal.saved.saved")!.classList.contains("act--prominent")).toBe(true);
   await escape();
   expect(closes).toBe(0);
-  await press("first.seal.saved.saved");
-  expect(closes).toBe(1);
-});
-
-test("the first run's seal: a cancelled device stays with why; a vault sealed already closes the step", async () => {
-  known(unsealed);
-  await mount(createElement(Seal));
-  answers["link/vault/mint"] = { status: 409, body: { error: "cancelled", reason: "cancelled" } };
-  await press("first.seal.mint");
-  expect(text("first.seal.said")).toBe("Touch ID was cancelled. Taji seals the vault before any key; try again.");
-  expect(closes).toBe(0);
-  answers["link/vault/mint"] = { status: 409, body: { error: "already_sealed", reason: "already sealed" } };
-  await press("first.seal.mint");
-  expect(closes).toBe(1);
 });
 
 const locked = { ...unsealed, vault: { ...unsealed.vault!, state: "locked" } } as LinkNode;
@@ -268,7 +283,7 @@ test("the welcome only unlocks: a vault that reads unsealed or unlocked leaves f
   expect(count("link/vault/mint")).toBe(0);
 });
 
-test("a provider's form on an unsealed vault: its brief, the seal with no key field, one mint, the password shown once, I saved it goes on to the key", async () => {
+test("a provider's form on an unsealed vault: its brief, the seal with no key field, the password shown, I saved it seals and goes on to the key", async () => {
   known(unsealed);
   queryClient.setQueryData(["read", "link/forms"], served);
   queryClient.setQueryData(["read", "flows"], {
@@ -278,15 +293,16 @@ test("a provider's form on an unsealed vault: its brief, the seal with no key fi
   expect(find("link.sheet.brief")).not.toBeNull();
   await press("link.sheet.brief.go");
   expect(find("link.sheet.key")).toBeNull();
-  answers["link/vault/mint"] = { status: 200, body: { password: MINTED } };
   // `invalidate("link")` rereads `link/forms` too.
   reads["/read/link"] = unlocked();
   reads["/read/link/forms"] = served;
   await press("link.sheet.submit");
-  expect(bodies("link/vault/mint")).toEqual([{ device: true }]);
-  await until(() => text("link.sheet.saved.password") === MINTED);
+  const shown = text("link.sheet.saved.password")!;
+  expect(shown).toMatch(GROUPS);
+  expect(count("link/vault/mint")).toBe(0);
   expect(find("link.sheet.key")).toBeNull();
   await press("link.sheet.saved.saved");
+  expect(bodies("link/vault/mint")).toEqual([{ password: shown, device: true }]);
   await until(() => find("link.sheet.saved") === null && find("link.sheet.key") !== null);
   expect(find("link.sheet.secret")).not.toBeNull();
   expect(count("link/vault/mint")).toBe(1);

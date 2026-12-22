@@ -80,7 +80,7 @@ test("multi_leg is marked only where docs/reference/coverage/README.md has it", 
   }
 });
 
-test("unlocks: per class, the orders no linked row covers, and data where nothing linked serves", () => {
+test("unlocks: per class, the orders and the products no linked row covers, and data where nothing linked serves", () => {
   const rows = providers(NODE, LINK, FORMS, PLUGINS);
   expect(unlocks(NODE, ALL, rows, "alpaca", PLUGINS)).toEqual([]);
   expect(unlocks(NODE, ALL, rows, "nobody", PLUGINS)).toEqual([]);
@@ -94,8 +94,13 @@ test("unlocks: per class, the orders no linked row covers, and data where nothin
   const equity = found.find((one) => one.cls === "equity")!;
   expect(equity.data).toBe(false);
   expect(equity.orders).toBe(ALL.filter((one) => one.cls === "equity" && could(one, ts) && !covered(one, rows)).length);
-  // Databento serves future options (`DBIX`/`GLBX` bars), which nothing linked does.
-  expect(unlocks(NODE, ALL, rows, "databento", PLUGINS).map((one) => one.cls)).toEqual(["future_option"]);
+  // Databento serves future options (`DBIX`/`GLBX` bars), which nothing linked does, and the order book on the rest.
+  expect(unlocks(NODE, ALL, rows, "databento", PLUGINS).map((one) => [one.cls, one.data, one.products])).toEqual([
+    ["equity", false, ["auction imbalances", "order book"]],
+    ["option", false, ["option flow"]],
+    ["future", false, ["order book"]],
+    ["future_option", true, ["bars"]],
+  ]);
 });
 
 const need = (product: string, providers: string[]) => ({ product, span: "live", providers });
@@ -122,7 +127,7 @@ test("unlocks lists a class for the plugin features alone a link readies there",
   const rows = providers(NODE, LINK, FORMS, PLUGINS);
   expect(unlocks(NODE, ALL, rows, "schwab", [FLOW]).find((one) => one.cls === "equity")!.features).toEqual(["Liquidity"]);
   // Alpaca, linked, adds no orders or data; Liquidity on crypto is all it would ready.
-  expect(unlocks(NODE, ALL, rows, "alpaca", [FLOW])).toEqual([{ cls: "crypto", name: "Crypto", orders: 0, data: false, features: ["Liquidity"] }]);
+  expect(unlocks(NODE, ALL, rows, "alpaca", [FLOW])).toEqual([{ cls: "crypto", name: "Crypto", orders: 0, data: false, products: [], features: ["Liquidity"] }]);
 });
 
 const serve = (provider: string, panel: string, title: string, product: string, classes: string[], ahead: string[]) => ({ provider, panel, title, product, classes, ahead });
@@ -202,6 +207,17 @@ test("a row on carries its `down` entry off `data/liveness`; the same row off, o
   expect(off.find((row) => row.key === "edgar")!.down).toBeNull();
 });
 
-test("addsLine counts orders in number: 1 order, 7 orders", () => {
-  expect(addsLine(NODE, LINK, FORMS, PLUGINS, "schwab")).toBe("Adds what you don't have yet: Equities 1 order · Options 7 orders · Future options data");
+test("addsLine names the products and the order features nothing here has yet, in number: 1 order feature, 7 order features", () => {
+  expect(addsLine(NODE, LINK, FORMS, PLUGINS, "schwab")).toBe("Adds what you don't have yet: Equities 1 order feature, order book · Options 7 order features, order book · Future options data");
+});
+
+test("with nothing linked, addsLine compares each vendor's products with the free sources', and never calls those what you linked", () => {
+  const unlinked = { ...NODE, execution: NODE.execution.map((row) => ({ ...row, linked: false })), data: NODE.data.map((row) => (row.provider === "alpaca" ? { ...row, linked: false } : row)) } as CoverageNode;
+  expect(addsLine(unlinked, LINK, FORMS, PLUGINS, "unusual-whales")).toBe("Adds what you don't have yet: Equities daily statistics · Options option flow");
+  expect(addsLine(unlinked, LINK, FORMS, PLUGINS, "massive")).toMatch(/^Adds what you don't have yet: Equities auction imbalances, daily statistics, trading status · Options /);
+  // A vendor of nothing but equity bars, which Yahoo serves free.
+  const bars = { ...unlinked, data: unlinked.data.filter((row) => row.provider !== "massive" || row.class === "equity").map((row) => (row.provider === "massive" ? { ...row, reads: { history: ["bars"], live: [], realtime: [], more: [] } } : row)) } as CoverageNode;
+  expect(addsLine(bars, LINK, FORMS, PLUGINS, "massive")).toBe("Taji's free sources already cover everything it offers.");
+  const linked = { ...bars, data: bars.data.map((row) => (row.provider === "alpaca" ? { ...row, linked: true } : row)) } as CoverageNode;
+  expect(addsLine(linked, LINK, FORMS, PLUGINS, "massive")).toBe("What you linked and Taji's free sources already cover everything it offers.");
 });

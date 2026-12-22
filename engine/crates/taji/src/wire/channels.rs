@@ -415,12 +415,15 @@ pub(super) fn letters(n: usize) -> String {
     out
 }
 
-pub(super) fn card_text(value: &Value) -> String {
-    let raw = match value {
+fn raw_text(value: &Value) -> String {
+    match value {
         Value::String(text) => text.clone(),
         other => other.to_string(),
-    };
-    cut(&raw, DETAIL_CHARS)
+    }
+}
+
+pub(super) fn card_text(value: &Value) -> String {
+    cut(&raw_text(value), DETAIL_CHARS)
 }
 
 /// `text` in at most `max` characters: cut at its last whitespace, so never
@@ -941,7 +944,8 @@ impl Channels {
 
     /// A card's Markdown text and its [`Frame`]: `Allow `<name>`?` as title,
     /// stage/account and bounded input entries as body, and the offered replies
-    /// (or `Open Taji to answer.` when a pick names none).
+    /// (or `Open Taji to answer.` when a pick names none). A card that cannot show
+    /// the whole request takes a no alone.
     #[allow(clippy::too_many_arguments)]
     fn card(
         &self,
@@ -952,9 +956,16 @@ impl Channels {
         title: &str,
         input: &Value,
         acts: &Value,
-        picks: Vec<Pick>,
+        mut picks: Vec<Pick>,
     ) -> (String, Frame) {
         let name: String = title.chars().take(CARD_TITLE_CHARS).collect();
+        let mut whole = name == title;
+        let mut shown = |value: &Value| {
+            let raw = raw_text(value);
+            let text = cut(&raw, DETAIL_CHARS);
+            whole &= text == raw;
+            text
+        };
         let title = format!("Allow {}?", code(&name));
         let mut body = Vec::new();
         let mut act = String::new();
@@ -970,15 +981,17 @@ impl Channels {
         if !act.is_empty() {
             body.push(act);
         }
+        let mut skipped = false;
         match input {
             Value::Null => {}
             Value::Object(map) => {
                 for (key, value) in map {
                     if body.join("\n").chars().count() > CARD_BODY_CHARS {
                         body.push("…".to_string());
+                        skipped = true;
                         break;
                     }
-                    let text = card_text(value);
+                    let text = shown(value);
                     if !text.contains(['\n', '\r']) && text.chars().count() <= CARD_INLINE_CHARS {
                         body.push(format!("{key}: {}", code(&text)));
                     } else {
@@ -986,8 +999,9 @@ impl Channels {
                     }
                 }
             }
-            other => body.push(fence(&card_text(other))),
+            other => body.push(fence(&shown(other))),
         }
+        let whole = whole && !skipped;
         let choices = [
             ("allow_once", "Yes", "yes", Tone::Yes),
             ("allow_always", "Always", "always", Tone::Plain),
@@ -996,6 +1010,9 @@ impl Channels {
         let replied = picks
             .iter()
             .all(|p| choices.iter().any(|(kind, _, _, _)| p.kind == *kind));
+        if !whole {
+            picks.retain(|p| p.kind == "reject_once");
+        }
         if !replied || picks.is_empty() {
             body.push("Open Taji to answer.".to_string());
             let body = body.join("\n");
@@ -1008,6 +1025,9 @@ impl Channels {
                     replies: Vec::new(),
                 },
             );
+        }
+        if !whole {
+            body.push("Too long to show here: open Taji to allow it.".to_string());
         }
         let token = letters(TOKEN_LEN);
         let mut replies = Vec::new();
@@ -2984,10 +3004,39 @@ mod tests {
                 .body
                 .contains(&format!("{}…", "a".repeat(DETAIL_CHARS - 1)))
         );
-        assert!(frame.body.ends_with("\n…"));
+        assert!(
+            frame
+                .body
+                .ends_with("\n…\nToo long to show here: open Taji to allow it.")
+        );
         assert!(!frame.body.contains("skipped"));
-        assert!(text.ends_with(&format!("Reply `yes {t}` or `no {t}`")));
-        assert_eq!(frame.replies.len(), 2);
+        assert!(text.ends_with(&format!("Reply `no {t}`")));
+        assert_eq!(frame.replies.len(), 1);
+        assert_eq!(rig.channels.held().cards[&t].picks.len(), 1);
+
+        for (name, input) in [
+            (long_name.as_str(), json!({})),
+            ("Bash", json!({ "command": long_val })),
+            ("Bash", json!(long_val)),
+        ] {
+            let picks = vec![
+                pick("allow_once"),
+                pick("allow_always"),
+                pick("reject_once"),
+            ];
+            let (_, cut) = rig.channels.card(
+                "chat",
+                1,
+                "s1".into(),
+                "r3".into(),
+                name,
+                &input,
+                &Value::Null,
+                picks,
+            );
+            let labels: Vec<_> = cut.replies.iter().map(|r| r.label.as_str()).collect();
+            assert_eq!(labels, ["No"], "{name}");
+        }
 
         let (plan_text, plan_frame) = rig.channels.card(
             "chat",

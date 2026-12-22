@@ -181,9 +181,9 @@ export const ONCE = "Your backup password always opens the vault. Save it in you
 
 export const COPY_FAILED = "Could not copy. Select the password and copy it.";
 
-/** A generated backup password, shown before anything is sealed under it: Copy, then "I saved it", which seals. `line` false
- *  when the host shows `ONCE` itself; `said` the seal's refusal, the password still shown and "I saved it" again; `children`
- *  the host's other acts beside it. */
+/** A generated backup password, shown before anything is sealed under it: Copy, then "I saved it" (`act` its other words),
+ *  which seals. `line` false when the host shows `ONCE` itself; `said` the seal's refusal, the password still shown and "I
+ *  saved it" again; `children` the host's other acts beside it. */
 export function Saved({
   password,
   eid,
@@ -191,6 +191,7 @@ export function Saved({
   line = true,
   busy = false,
   said = null,
+  act = "I saved it",
   children,
 }: {
   password: string;
@@ -199,6 +200,7 @@ export function Saved({
   line?: boolean;
   busy?: boolean;
   said?: SaidValue | null;
+  act?: string;
   children?: ReactNode;
 }) {
   const [copied, setCopied] = useState(false);
@@ -226,7 +228,7 @@ export function Saved({
           {copied ? "Copied" : "Copy"}
         </button>
         <Act variant="prominent" className="vs-go" eid={`${eid}.saved`} disabled={busy} onClick={onSaved}>
-          I saved it
+          {act}
         </Act>
         {children}
       </div>

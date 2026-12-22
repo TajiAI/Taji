@@ -109,7 +109,7 @@ export interface Wire {
   root(): Promise<Root>;
   /**
    * Asks with no token whether the listener holds this client's: a fresh nonce out, the kernel's
-   * `x-taji-proof` of it back. Throws `NotTaji` when what answers does not prove it.
+   * `x-taji-proof` of it back. Throws `NotTaji` when what listens does not prove it.
    */
   prove(): Promise<void>;
   /** `<path>` is the tree path verbatim, query and all. */
@@ -136,7 +136,7 @@ export interface Wire {
  * How a tool blocks on `/ws/live`: the server's own waiter set (`server.ts`),
  * which the 202 outcome wait shares — a wait never opens a second socket.
  * `timeout` (or `undefined`) is the bound running out before a frame came;
- * `reread` is a change the socket may have missed. Given `since`, a frame the
+ * `reread` is a change the socket may have missed; `stopped` is Taji gone. Given `since`, a frame the
  * bridge heard after that `seq` answers at once, and one given before any `hello` waits for the first.
  */
 export type Wait = (
@@ -441,11 +441,15 @@ export function wire(
     async prove() {
       const port = at();
       const nonce = randomBytes(32).toString("hex");
-      const response = await send(port, "/", { headers: { "x-taji-nonce": nonce } });
-      await response.body?.cancel().catch(() => undefined);
+      // A listener that drops the nonce's request has proved nothing, and no request was lost.
+      const response = await send(port, "/", { headers: { "x-taji-nonce": nonce } }).catch((err: unknown) => {
+        if (err instanceof Interrupted) return undefined;
+        throw err;
+      });
+      await response?.body?.cancel().catch(() => undefined);
       // The kernel proves under each token a file holds; this client holds one of them.
       const own = createHmac("sha256", token()).update(`${port}:${nonce}`).digest("hex");
-      const proofs = (response.headers.get("x-taji-proof") ?? "").split(",").map((one) => one.trim());
+      const proofs = (response?.headers.get("x-taji-proof") ?? "").split(",").map((one) => one.trim());
       if (!proofs.includes(own)) {
         throw new NotTaji(`what answers on 127.0.0.1:${port} is not this Taji: it does not prove it holds the token in ${stateDir()}`);
       }

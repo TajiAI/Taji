@@ -15,7 +15,7 @@ flowchart LR
   proc -->|"CONNECT, relay"| proxy["Its own proxy"]
 ```
 
-Read it from the left. A plugin reaches the registry one of four ways: compiled into the kernel binary, found in the `TAJI_PLUGINS` directory at boot, installed from a registry Taji signs, or written by your agent (`plugins/<id>/write`, [Plugins your agent writes](../plugins/written.md)). The wire, the tree, the tools your agent derives and the skill it reads are all built from the registry. A process plugin's row is backed by the host, which runs the program in the OS sandbox and speaks to it over stdio; the program's only way out is its own proxy.
+Read it from the left. A plugin reaches the registry one of five ways: compiled into the kernel binary, shipped in Taji's package, found in the `TAJI_PLUGINS` directory at boot, installed from a local registry you sign, or written by your agent (`plugins/<id>/write`, [Plugins your agent writes](../plugins/written.md)). The wire, the tree, the tools your agent derives and the skill it reads are all built from the registry. A process plugin's row is backed by the host, which runs the program in the OS sandbox and speaks to it over stdio; the program's only way out is its own proxy.
 
 ## How does a plugin reach the kernel?
 
@@ -119,7 +119,7 @@ The sheet is where you type a secret and consent to an install, out of reach of 
 
 ## How does a plugin install while Taji runs?
 
-From a local registry Taji signs (`engine/crates/taji/src/install.rs`). The registry is a directory the setting `taji.plugins.registry` names as a `file://` URL. Its `index.json` is checked against an ed25519 signature under the build's registry key before it is read. Each entry carries its manifest's text and every file consent shows, and the artifact is held to it byte for byte. The author's side is [Pack and install a plugin](../plugins/publish.md).
+From a local registry you sign (`engine/crates/taji/src/install.rs`). There is no hosted one, and a released app holds no registry key, so it installs from none. The registry is a directory the setting `taji.plugins.registry` names as a `file://` URL. Its `index.json` is checked against an ed25519 signature under the build's registry key before it is read. Each entry carries its manifest's text and every file consent shows, and the artifact is held to it byte for byte. The author's side is [Pack and install a plugin](../plugins/publish.md).
 
 Consent is one sentence per grant, which the kernel derives from the manifest, bound with the artifact's sha256 in one digest. `POST /verb/plugins/install` proceeds only for that digest; any other answers `409 consent` with the lines and the digest to agree to. Install, enable, disable and uninstall are `local` and `sheet` verbs: neither your agent nor the page can call them.
 

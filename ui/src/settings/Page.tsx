@@ -29,11 +29,11 @@ export default function Settings({ link }: { link: LinkNode | undefined }) {
   const sheet = useLinkOpen() && !onPhone();
   const prev = useRef<Shown>(shown);
 
-  // Back to the list returns focus to the row that opened the page.
+  // Back to the list returns focus to the row that opened the page: its button, the row itself taking none.
   useEffect(() => {
     const was = prev.current;
     prev.current = shown;
-    if (was && shown === null) document.querySelector<HTMLElement>(`[data-eid="${was}.row"]`)?.focus();
+    if (was && shown === null) document.querySelector<HTMLElement>(`[data-eid="${was}.row"] .row-go`)?.focus();
   }, [shown]);
 
   useEffect(() => {

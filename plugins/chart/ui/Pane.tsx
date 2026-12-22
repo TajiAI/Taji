@@ -31,7 +31,7 @@ import { sidePrice } from "@taji/kit/trade/rules";
 import { feedLines } from "@taji/kit/chart/feed";
 import { faced, TICKET, type DraftNode, type TicketNode, type TicketRead } from "@taji/kit/trade/ticket";
 import { aligned, rebased } from "./compare";
-import { AXIS_START, axisWidth, boldTicks, clearOfTags, columns, AxisHold, edgeClose, hiLo, lightFill, stackTags, stampOf, tagSpan, stepOf, textWidth, thirtySecondsStep, thirtySecondsTicks, timeTicks } from "./axes";
+import { AXIS_START, axisWidth, boldTicks, clearOfTags, columns, AxisHold, edgeClose, hiLo, isDaily, lightFill, stackTags, stampOf, tagSpan, stepOf, textWidth, thirtySecondsStep, thirtySecondsTicks, timeTicks } from "./axes";
 import { collapsible, layoutPanes, move, moveTo, resolve, SEPARATOR, stripsOf, toggleCollapse, toggleMaximize } from "./panes";
 import PaneSash from "./PaneSash";
 import type { StackPane, Mode, ChartSettings as ChartSettingsLook } from "@taji/kit/chart/view";
@@ -340,7 +340,6 @@ export type PaneApi = {
   alert: () => void;
 };
 
-const DAILY = new Set(["D", "W", "M"]);
 /** A daily bar's session date: its stamp is that date's UTC midnight (axes.ts `DAY_ZONE`). */
 const SESSION_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "UTC" });
 /** The drawing menu's Clone and Visual order glyphs, in a context-menu row's icon cell. */
@@ -2721,7 +2720,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   // The extended-session tag: see `extendedTagged`.
   const market = useMarket(cls, symbol ?? "");
   const extState = market.market?.market;
-  const extOn = !bricked && extendedTagged(extState, bars.data?.session, DAILY.has(timeframe ?? ""));
+  const extOn = !bricked && extendedTagged(extState, bars.data?.session, isDaily(timeframe));
   // A trading chart's too: ⇧B and ⇧S send off a quoted side alone.
   const quote = useQuote(item ?? "", extOn || look.bid_ask_value || look.bid_ask_line || chartOrders.kinds.length > 0);
   // The kernel's day for the symbol: Status line › Last day change values, and whether its quote is delayed.
@@ -2746,7 +2745,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     pointBar === null ? -Infinity : pointBar === rows.length - 1 && point!.time >= barSpan(rows, pointBar, timeframe)![1] ? Infinity : x(pointBar);
   const zone = useDisplayTz();
   const fillDay = useMemo(() => new Intl.DateTimeFormat("en-CA", { timeZone: zone }), [zone]);
-  const daily = DAILY.has(timeframe ?? "");
+  const daily = isDaily(timeframe);
   // Sibling panes read the watched chart; `hover` through a ref, so a publish is a structural change only.
   const hoverNow = useRef(hovered);
   hoverNow.current = hovered;

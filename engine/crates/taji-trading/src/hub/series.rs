@@ -926,7 +926,9 @@ impl Series {
         } else {
             self.seed(unheld.map(|session| session.open)).await
         };
-        self.shown = bars.iter().map(|bar| bar.time).collect();
+        let first = bars.first().map_or(i64::MAX, |bar| bar.time);
+        self.shown.retain(|time| *time < first);
+        self.shown.extend(bars.iter().map(|bar| bar.time));
         self.suspected();
         self.sent = self.gaps();
         self.out.push_back(SeriesEvent::History {
@@ -1248,10 +1250,42 @@ impl Series {
         if self.ask.timeframe.is_intraday() {
             return self.recompute();
         }
-        match self.first().await {
-            Ok(bars) => self.publish(bars).await,
-            Err(e) => self.out.push_back(SeriesEvent::Refused(e)),
+        self.reread().await;
+    }
+
+    /// The history read again from the ask's `from`, what a reach or scroll-back
+    /// read before it kept: the next one goes on from there.
+    async fn reread(&mut self) {
+        let now = self.hub.wall();
+        let whole = |level: &Level| {
+            let one = level.provider.map(|provider| Segment {
+                provider,
+                from_utc: level.from,
+                to_utc: now,
+            });
+            if level.segments.is_empty() {
+                one.into_iter().collect()
+            } else {
+                level.segments.clone()
+            }
+        };
+        let level = self.upper.as_ref().unwrap_or(&self.minutes);
+        let (start, provider, composed) = (level.from, level.provider, !level.segments.is_empty());
+        let reached = whole(level);
+        let bars = match self.first().await {
+            Ok(bars) => bars,
+            Err(e) => return self.out.push_back(SeriesEvent::Refused(e)),
+        };
+        let (symbol, session) = (self.ask.symbol.clone(), self.ask.session);
+        let level = self.upper.as_mut().unwrap_or(&mut self.minutes);
+        if start < level.from {
+            if composed || !level.segments.is_empty() || provider != level.provider {
+                level.segments = joined(&cut_at(&reached, level.from), &whole(level));
+            }
+            level.from = start;
+            level.refresh(&self.landing, &symbol, session, now).await;
         }
+        self.publish(bars).await;
     }
 
     /// A re-dial the upstream landed since last seen breaks the span there.
@@ -1541,10 +1575,7 @@ impl Series {
             }
         }
         if landed {
-            match self.first().await {
-                Ok(bars) => self.publish(bars).await,
-                Err(e) => self.out.push_back(SeriesEvent::Refused(e)),
-            }
+            self.reread().await;
         }
     }
 
@@ -3131,6 +3162,47 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(provider, Some(taji_alpaca::provider()));
+    }
+
+    /// A daily series whose stream lapses reads its history again: what was
+    /// reached before it stays reached, so the next scroll-back reads only
+    /// older days and none is held twice.
+    #[tokio::test]
+    async fn a_reread_history_keeps_what_was_reached() {
+        let today = T0 - T0.rem_euclid(DAY);
+        let days = (1..400).map(|k| today - k * DAY);
+        let tape = Tape::with_days([], days);
+        let (hub, _tmp) = rig(taji_alpaca::provider(), FakeStream::new(), &tape);
+        at(&hub, T0);
+        let ask = SeriesAsk {
+            symbol: "equity:AAPL".parse().expect("an item"),
+            timeframe: Timeframe::Daily,
+            adjustment: None,
+            session: EquitySession::Regular,
+            from: today - 30 * DAY,
+        };
+        let mut series = hub.series(&ask, &Policy::default());
+        let history = |event: &SeriesEvent| matches!(event, SeriesEvent::History { .. });
+        until(&mut series, history).await;
+        let reached = today - 90 * DAY;
+        let (bars, _) = series.reach(reached, |_, _, _| {}).await.expect("older");
+        assert!(
+            bars.iter()
+                .all(|bar| (reached..ask.from).contains(&bar.time))
+        );
+        assert_eq!(series.start(), reached);
+
+        series.reopen().await;
+        until(&mut series, history).await;
+        assert_eq!(series.start(), reached);
+        let (bars, _) = (series.scroll(today - 150 * DAY, |_, _, _| {}).await).expect("older yet");
+        assert!(!bars.is_empty());
+        assert!(
+            bars.iter().all(|bar| bar.time < reached),
+            "{:?}",
+            times(&bars)
+        );
+        assert_eq!(series.gaps(), Vec::new());
     }
 
     /// `[from, start)` in chunks `span` long phased on `from`, newest first:

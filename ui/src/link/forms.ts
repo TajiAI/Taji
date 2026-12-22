@@ -45,7 +45,7 @@ const LOCKS = "after a restart and, unless you turn it off, 12 hours after you u
 export const LOCK_OFF = "The vault locks after a restart.";
 
 /** The vault's own steps: title, lede, the footer's truth, the act (`by` with ` with <device>` where one asks), and what
- *  done says; `saved` the backup password the seal minted, shown once, `by` the device it sealed with. */
+ *  done says; `saved` the backup password shown once before the seal, `by` the device it seals with. */
 export const vaultCopy = (link: LinkNode | undefined) => {
   const place = devicePlace(link);
   return {

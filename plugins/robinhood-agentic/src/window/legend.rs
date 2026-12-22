@@ -62,7 +62,7 @@ const BUTTONS: &[&str] = &[
     COMPARISONS_MENU,
     REMOVE_COMPARISON,
 ];
-/// The search's class buttons (RH6 Exp 2), clickable while the search is open; the others (All, Indexes) are never pressed.
+/// The search's class buttons, clickable while the search is open; the others (All, Indexes) are never pressed.
 const EQUITIES: &str = "Equities";
 const FUTURES: &str = "Futures";
 const CRYPTO: &str = "Crypto";
@@ -74,11 +74,11 @@ const SELECT_INTERVAL: &str = "Select an Interval";
 /// A watchlist widget's button; the chart's header holds the words only inside longer names.
 const ADD_SYMBOL: &str = "Add symbol";
 const ADD_WIDGETS: &str = "Add Widgets";
-/// The Add Widgets menu's watchlist entry (E9); a new watchlist widget opens on the account's newest list (E13).
+/// The Add Widgets menu's watchlist entry; a new watchlist widget opens on the account's newest list.
 const ADD_WATCHLIST: &str = "Add watchlist table";
-/// The Add Widgets menu's option chain entry (RH5 X1); a new chain joins a link group, which Taji leaves.
+/// The Add Widgets menu's option chain entry; a new chain joins a link group, which Taji leaves.
 const ADD_CHAIN: &str = "Add option chain table";
-/// The Add Widgets menu's asset insights (Snapshot) entry (RH6 Exp 2); the widget opens in the `Green` link group.
+/// The Add Widgets menu's asset insights (Snapshot) entry; the widget opens in the `Green` link group.
 const ADD_SNAPSHOT: &str = "Add asset insights";
 /// The asset insights widget's tabs, which no other widget of Taji's shows.
 const SUMMARY: &str = "Summary";
@@ -105,7 +105,7 @@ const LAYOUT_TAB: &str = "Taji's layout's tab";
 const LAYOUT_NAME: &str = "Layout name input field";
 const SEARCH: &str = "Search symbols";
 const SEARCH_FOCUSED: &str = "the symbol search focused";
-/// The chart toolbar's comparisons menu, its `Add symbol` entry, and a comparison's hover button (E8).
+/// The chart toolbar's comparisons menu, its `Add symbol` entry, and a comparison's hover button.
 const COMPARISONS_MENU: &str = "Comparisons Menu";
 const REMOVE_COMPARISON: &str = "Delete comparison";
 /// A watchlist row's hover menu button and its remove entry (measured live 2026-12-21).
@@ -121,7 +121,7 @@ pub(crate) const BOUND: &str = "a watchlist widget on its list";
 pub(crate) const CHOOSER: &str = "a watchlist widget's list chooser";
 const LIST_ITEM: &str = "the chooser's item for Taji's list";
 const UNLINKED: &str = "Secondary Foreground";
-/// The link menu's no-link entry (R14 n15).
+/// The link menu's no-link entry.
 const UNLINK: &str = "Secondary Foreground Unlinked";
 const LINKS: &[&str] = &[
     UNLINKED, "Blue", "Orange", "Pink", "Purple", "Green", "Yellow",
@@ -565,7 +565,7 @@ fn names_a_list(n: &Node, lists: &[String]) -> bool {
         && !BUTTONS.contains(&n.name.as_str())
 }
 
-/// The list chooser of a watchlist widget that fell off `list` (E23: to the person's newest list): a chooser named for
+/// The list chooser of a watchlist widget that fell off `list` (to the person's newest list): a chooser named for
 /// another list on the account ([`names_a_list`]), not Taji's futures list; the first of those so named, or, for Taji's
 /// other list, one of exactly two choosers, the other its own widget's. `None` unless exactly one such name.
 pub(crate) fn fallen<'n>(nodes: &'n [Node], list: &str, lists: &[String]) -> Option<&'n Node> {
@@ -1235,8 +1235,8 @@ impl Page<'_> {
         .await
     }
 
-    /// The tree once each of Taji's charts is unlinked: a new chart can come up in a link colour (R14 n15; RH4 X7
-    /// (a): an added one joins `Green`).
+    /// The tree once each of Taji's charts is unlinked: a new chart can come up in a link colour (an
+    /// added one joins `Green`).
     pub(crate) async fn unlinked(&self) -> Result<Vec<Node>, Miss> {
         let mut ns = self.nodes().await?;
         if symbol_buttons(&ns).is_empty() {
@@ -1315,7 +1315,7 @@ impl Page<'_> {
         self.press(&scratch, &ns).await
     }
 
-    /// Adds a chart to a layout holding widgets through Add Widgets (RH4 X7 (a)), done once one more chart draws; the
+    /// Adds a chart to a layout holding widgets through Add Widgets, done once one more chart draws; the
     /// caller unlinks it and sets its interval through the MCP. Escape and a miss otherwise.
     pub(crate) async fn add_another_chart(&self) -> Result<(), Miss> {
         let before = symbol_buttons(&self.add_widget(ADD_CHART).await?).len();
@@ -1377,7 +1377,7 @@ impl Page<'_> {
     }
 
     /// Adds a watchlist widget through Add Widgets, done once a button names `list` more often than before: the new
-    /// widget opens on the account's newest list (E13), so the caller makes `list` just before; one it adopted is not
+    /// widget opens on the account's newest list, so the caller makes `list` just before; one it adopted is not
     /// the newest, and [`BOUND`] missed leaves the widget on another list. Escape and a miss otherwise.
     pub(crate) async fn add_watchlist(&self, list: &str) -> Result<(), Miss> {
         let shown = |ns: &[Node]| {
@@ -1469,7 +1469,7 @@ impl Page<'_> {
         Ok(())
     }
 
-    /// The tree once the one chain widget is unlinked, `ns` the tree now: a new chain joins a link group (RH5 X1).
+    /// The tree once the one chain widget is unlinked, `ns` the tree now: a new chain joins a link group.
     pub(crate) async fn chain_unlinked(&self, ns: Vec<Node>) -> Result<Vec<Node>, Miss> {
         self.unlink(
             ns,
@@ -1492,7 +1492,7 @@ impl Page<'_> {
     }
 
     /// Adds Taji's asset insights widget through Add Widgets, done once one shows ([`snapshot_scope`]); then unlinked,
-    /// as it opens in a link group (RH6 Exp 2). Escape and a miss otherwise.
+    /// as it opens in a link group. Escape and a miss otherwise.
     pub(crate) async fn add_snapshot(&self) -> Result<(), Miss> {
         self.add_widget(ADD_SNAPSHOT).await?;
         let ns = (self.or_escape(self.until(
@@ -1567,7 +1567,7 @@ impl Page<'_> {
     }
 
     /// Switches the one asset insights widget to `sym` through its own symbol button and search, never the chart's:
-    /// unlinked first, as linked its steer also moves its group's widgets (RH6 Exp 2); `sym`'s row clicked once listed
+    /// unlinked first, as linked its steer also moves its group's widgets; `sym`'s row clicked once listed
     /// and `visible()` holds after it; otherwise Escape and a miss. The caller confirms the switch through the tap.
     pub(crate) async fn steer_snapshot(
         &self,
@@ -1595,8 +1595,8 @@ impl Page<'_> {
 
     /// Switches the one option chain to `underlying`'s `expiry`, `None` for any open one else the nearest: unlinked
     /// first; unless its own symbol button shows `underlying`, that button, its search and `underlying`'s row, done
-    /// once the button reads it; then the open expiry closed unless it is `expiry`'s, as an open one hides the others
-    /// (RH5 X1), and `expiry`'s opened once `visible()` holds. Returns `true` when it changed the symbol or expiry and
+    /// once the button reads it; then the open expiry closed unless it is `expiry`'s, as an open one hides the others,
+    /// and `expiry`'s opened once `visible()` holds. Returns `true` when it changed the symbol or expiry and
     /// `false` when the widget already showed both. Otherwise Escape after a search and a miss. The caller confirms
     /// the switch through the tap.
     pub(crate) async fn steer_chain(
@@ -1703,7 +1703,7 @@ impl Page<'_> {
     }
 
     /// Removes `sym` from chart `chart`'s comparisons: its entry hovered, then its `Delete comparison` pressed; done
-    /// once the entry is gone. The page sends no unsubscribe, so its rows stream on until a reload (E8).
+    /// once the entry is gone. The page sends no unsubscribe, so its rows stream on until a reload.
     pub(crate) async fn uncompare(&self, chart: usize, sym: &str) -> Result<(), Miss> {
         let ns = self.nodes().await?;
         check(&ns, chart)?;
@@ -1736,7 +1736,7 @@ impl Page<'_> {
         .map(drop)
     }
 
-    /// Adds the future `root` (`/MNQ`) to Taji's futures list in its widget, as no tool adds a future (X7 b): its
+    /// Adds the future `root` (`/MNQ`) to Taji's futures list in its widget, as no tool adds a future: its
     /// `Add symbol`, `root` typed, the `Futures` class and the one continuous row ([`Page::lone_row`]) clicked once
     /// `visible()` holds; done once the widget draws its row. Otherwise Escape and a miss. The caller confirms its
     /// stream through the tap.

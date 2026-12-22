@@ -126,6 +126,14 @@ fn with(mut kind: OrderKind, edit: impl FnOnce(&mut OrderKind)) -> OrderKind {
     kind
 }
 
+/// The latest `activate_at` the venue can hold: it reads the time of day alone,
+/// so an order rests until then on the UTC day it is placed.
+fn last_second_of_today() -> jiff::Timestamp {
+    let now = taji_plugin::clock::now().in_tz("UTC").expect("UTC");
+    let last = now.date().at(23, 59, 59, 0);
+    last.in_tz("UTC").expect("UTC").timestamp()
+}
+
 fn pair() -> Tranche {
     Tranche {
         qty: Decimal::ONE,
@@ -279,7 +287,7 @@ async fn resting_shapes_land_on_sim() {
         (
             "constraints activate_at gtc",
             constrained(Constraints {
-                activate_at: Some(taji_plugin::clock::now() + jiff::SignedDuration::from_hours(20)),
+                activate_at: Some(last_second_of_today()),
                 ..Constraints::default()
             }),
         ),
@@ -554,9 +562,7 @@ async fn a_future_rests_on_sim() {
                 "20000",
                 Tif::Gtc,
                 Some(Constraints {
-                    activate_at: Some(
-                        taji_plugin::clock::now() + jiff::SignedDuration::from_hours(20),
-                    ),
+                    activate_at: Some(last_second_of_today()),
                     ..Constraints::default()
                 }),
             ),

@@ -15,6 +15,7 @@ import { refuse, Slot, unlockAgain } from "@taji/plugin/window";
 import { percent } from "@taji/kit/book/rows";
 import { ago } from "@taji/kit/news/rows";
 import { textOf } from "@taji/kit/state/item";
+import { priceOf } from "@taji/kit/state/quote";
 import { clockIn, useNow } from "@taji/kit/state/time";
 import { words } from "@taji/kit/trade/refusal";
 import DelayedChip from "@taji/kit/ui/DelayedChip";
@@ -65,8 +66,8 @@ export const holdsScreen = (deskShown: boolean, node: LayoutNode | undefined, fr
 /** The front chart's symbol. */
 const useSymbol = (chart: string | null) => useNode<{ symbol?: string | null }>(chart && `${chart}/view`).data?.symbol ?? null;
 
-/** The symbol's last price, its D where the kernel says it is delayed, and its day's change; while the link is down or the
- *  figures stale, the time it was last seen. */
+/** The symbol's price beside its day's change (`priceOf`), and its D where the kernel says it is delayed; while the link is
+ *  down or the figures stale, the last and the time it was seen. */
 function Last({ symbol }: { symbol: string | null }) {
   const day = useDayQuote(symbol);
   const link = useLink();
@@ -76,7 +77,7 @@ function Last({ symbol }: { symbol: string | null }) {
   const at = day.as_of == null ? null : clockIn(zone)(day.as_of * 1000);
   return (
     <span className="cf-px num">
-      <span>{day.last}</span>
+      <span>{old ? day.last : priceOf(day)}</span>
       {day.delayed && <DelayedChip eid="ph.header.delayed" delay={day.delay} short />}
       {old ? at && <span className="cf-age">as of {at}</span> : day.change_pct !== null && <span data-sign={day.change_pct.startsWith("-") ? "down" : "up"}>{percent(Number(day.change_pct))}</span>}
     </span>

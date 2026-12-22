@@ -33,8 +33,7 @@ pub(crate) fn reading(interval: Interval) -> String {
     )
 }
 
-/// A live statistics hold on anything but an equity, a future or an option: Legend's chain search takes no index (RH5
-/// T4, live).
+/// A live statistics hold on anything but an equity, a future or an option: Legend's chain search takes no index.
 pub(crate) const EQUITY_ONLY: &str = "Robinhood Legend's chain takes equity underlyings";
 /// An option trades ask for a contract outside the chain's target.
 pub(crate) const NOT_SHOWING: &str = "Robinhood Legend's chain is not showing this contract";

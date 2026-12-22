@@ -195,17 +195,36 @@ test("a stream not live says why beside the seed's day: a refusal and its tag, a
   expect(quoteOf("equity:META")!.lapsed).toBeUndefined();
 });
 
-test("a closed socket marks each stream lapsed, a quiet one too, so a row shows why and not the node's last as live", async () => {
-  stops.push(watchQuote("equity:AAPL"), watchQuote("equity:MSFT"));
+test("a closed socket keeps each day's figures marked lapsed and clears the book, a quiet stream lapsed too; a row clears the mark", async () => {
+  const book = mount(() => useStreamedQuote("equity:AAPL", true));
+  stops.push(watchQuote("equity:MSFT"));
   await turn();
-  rows(sent.find((one) => one.symbols?.[0] === "equity:AAPL")!.id, day0("AAPL"));
+  rows(askOf("equity:AAPL").id, { ...day0("AAPL"), bid: "254.6", ask: "254.7" });
+  await turn();
+  expect(book.out).toMatchObject({ bid: 254.6, ask: 254.7 });
   jest.useFakeTimers();
   live().onclose?.({ code: 1006 });
-  expect(quoteOf("equity:AAPL")).toMatchObject({ last: null, lapsed: "disconnected" });
+  expect(quoteOf("equity:AAPL")).toEqual({ ...day0("AAPL"), lapsed: "disconnected" } as never);
   expect(quoteOf("equity:MSFT")).toMatchObject({ last: null, lapsed: "disconnected" });
+  sent.length = 0;
   await reopen();
-  rows(sent.find((one) => one.symbols?.[0] === "equity:AAPL")!.id, day0("AAPL"));
+  expect(book.out).toBeUndefined();
+  // A quiet symbol frames nothing till its next tick: the reopen states a seeded one again, held day or not.
+  expect(sent.filter((one) => one.type === "get").map((one) => one.query)).toEqual(["symbols=equity%3AAAPL"]);
+  rows(askOf("equity:AAPL").id, day0("AAPL"));
+  await turn();
   expect(quoteOf("equity:AAPL")!.lapsed).toBeUndefined();
+});
+
+test("a vendor's lapse keeps the last figures too, with its words, and no book", async () => {
+  const book = mount(() => useStreamedQuote("equity:META", true));
+  await turn();
+  const { id } = askOf("equity:META");
+  rows(id, { ...day0("META"), bid: "254.6", ask: "254.7" });
+  live().frame({ type: "status", id, symbol: "META", provider: "alpaca", liveness: "disconnected", error: "the stream closed" });
+  await turn();
+  expect(quoteOf("equity:META")).toMatchObject({ last: "254.63", lapsed: "the stream closed" });
+  expect(book.out).toBeUndefined();
 });
 
 test("a stream's why carries into its book: a seed answered after a lapse is still lapsed", async () => {
@@ -283,4 +302,22 @@ test("useQuotes' array keeps its identity across another symbol's tick, and move
   await turn();
   expect(aapl.out).not.toBe(held);
   expect(aapl.out[0]!.change).toBe("6");
+});
+
+test("a frame that moves only the book wakes the book's reader and leaves the day's identity: no row renders for it", async () => {
+  const row = mount(() => useDayQuote("equity:AAPL"));
+  const list = mount(() => useQuotes(["equity:AAPL"]));
+  const book = mount(() => useStreamedQuote("equity:AAPL", true));
+  await turn();
+  const { id } = askOf("equity:AAPL");
+  rows(id, { ...day0("AAPL"), bid: "254.6", ask: "254.7" });
+  await turn();
+  const [day, days] = [row.out, list.out];
+  const renders = [row.renders, list.renders, book.renders];
+  rows(id, { ...day0("AAPL"), bid: "254.61", ask: "254.7" });
+  await turn();
+  expect(book.out).toMatchObject({ bid: 254.61 });
+  expect(row.out).toBe(day!);
+  expect(list.out).toBe(days);
+  expect([row.renders, list.renders, book.renders]).toEqual([renders[0]!, renders[1]!, renders[2]! + 1]);
 });

@@ -1057,33 +1057,28 @@ fn position_intent_wire(side: Side, effect: PositionIntentEffect) -> &'static st
 /// rather than a guess -- no probe from this account has exercised a non-`day`
 /// mleg, a market mleg, or a zero-net combo.
 ///
-/// The OCC root is [`occ_root`]'s: the underlying itself for a standard option,
-/// `SPXW` for `SPX` (spelling `SPX` would post the AM-settled monthly), and a
-/// refusal for an adjusted or mini root.
+/// Each leg is spelled with its own [`occ_root`], since a spread on one underlying
+/// may mix series (`SPX` settles in the morning, `SPXW` in the afternoon); an
+/// adjusted or mini root is refused.
 ///
 /// # Errors
 /// `BrokerageError::Unsupported` for a shape this adapter does not send (a
 /// kind other than an option spread, a non-`Day` TIF, `NetPrice::Even`, an unencodable
-/// strike, or an underlying with no OCC series root) and `BrokerageError::OrderRejected` for an
+/// strike, or a leg with no OCC series root) and `BrokerageError::OrderRejected` for an
 /// otherwise-correct shape carrying a bad VALUE (a fractional contract quantity)
 /// -- the same split `build_alpaca_order` uses.
 pub fn build_alpaca_mleg_order(
     intent: &OrderIntent,
     client_order_id: String,
 ) -> Result<AlpacaMlegOrderRequest, BrokerageError> {
-    let (
-        OrderKind::Spread {
-            legs,
-            qty,
-            net,
-            tif,
-            session,
-            ..
-        },
-        Instrument::Option {
-            root: underlying, ..
-        },
-    ) = (&intent.kind, intent.kind.instrument())
+    let OrderKind::Spread {
+        legs,
+        qty,
+        net,
+        tif,
+        session,
+        ..
+    } = &intent.kind
     else {
         return Err(BrokerageError::Unsupported(format!(
             "Alpaca mleg translator only sends option spreads; got {:?}",
@@ -1096,14 +1091,6 @@ pub fn build_alpaca_mleg_order(
             &format!("option session {}", session.wire()),
         ));
     }
-
-    let root = occ_root(underlying).ok_or_else(|| {
-        BrokerageError::Unsupported(format!(
-            "Alpaca order {} names underlying {underlying:?}, which has no OCC series root (a \
-             digit marks an adjusted or mini contract); refusing rather than guessing",
-            intent.intent_id
-        ))
-    })?;
 
     if *tif != Tif::Day {
         return Err(BrokerageError::Unsupported(format!(
@@ -1129,10 +1116,10 @@ pub fn build_alpaca_mleg_order(
         .iter()
         .map(|leg| {
             let Instrument::Option {
+                root,
                 expiry,
                 strike,
                 right,
-                ..
             } = &leg.instrument
             else {
                 return Err(BrokerageError::Unsupported(format!(
@@ -1140,6 +1127,13 @@ pub fn build_alpaca_mleg_order(
                     leg.instrument.id()
                 )));
             };
+            let root = occ_root(root).ok_or_else(|| {
+                BrokerageError::Unsupported(format!(
+                    "Alpaca order {} has a leg on {root:?}, which has no OCC series root (a \
+                     digit marks an adjusted or mini contract); refusing rather than guessing",
+                    intent.intent_id
+                ))
+            })?;
             Ok(AlpacaMlegLeg {
                 symbol: occ_symbol(root, *expiry, *right, *strike)?,
                 ratio_qty: leg.ratio.to_string(),
@@ -3311,6 +3305,33 @@ mod tests {
                 "SPX261218C07150000",
                 "SPX261218C07175000",
             ]
+        );
+    }
+
+    /// A spread may mix the monthly and the weekly series: each leg is spelled with its own.
+    #[test]
+    fn mleg_legs_each_spell_their_own_root() {
+        let mut intent = spxw_condor_intent(
+            NetPrice::Credit(Decimal::from_str_exact("0.25").unwrap()),
+            Decimal::ONE,
+            Tif::Day,
+            "SPX",
+        );
+        let OrderKind::Spread { legs, .. } = &mut intent.kind else {
+            unreachable!()
+        };
+        *legs = vec![
+            legs[0].clone(),
+            spxw_leg("6975", OptionRight::Put, Side::Buy),
+        ];
+        intent.validate().expect("both legs are on SPX");
+        let req = build_alpaca_mleg_order(&intent, "yb-1".to_string()).expect("an SPX vertical");
+        assert_eq!(
+            req.legs
+                .iter()
+                .map(|l| l.symbol.as_str())
+                .collect::<Vec<_>>(),
+            vec!["SPX261218P07000000", "SPXW261218P06975000"]
         );
     }
 

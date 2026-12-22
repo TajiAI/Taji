@@ -225,9 +225,10 @@ impl AlpacaEquityBroker {
     /// A MultiBracket as one bracket per tranche, member `i` staking
     /// `{coid}-{i}` (`fan_out::member_ref`), acked as one parent. Every request
     /// is built before the first POST; a member refused after another rested
-    /// cancels those and answers unconfirmed, since the venue acted. A member
-    /// whose answer leaves it possibly resting is looked up by its coid, never
-    /// resent: found, it is cancelled with them, else named as maybe working.
+    /// undoes those ([`Self::undo`]) and answers unconfirmed, since the venue acted,
+    /// naming what still works. A member whose answer leaves it possibly resting is
+    /// looked up by its coid, never resent: found, it is undone with them, else named
+    /// as maybe working.
     async fn fan_out(
         &self,
         intent: &OrderIntent,
@@ -265,18 +266,9 @@ impl AlpacaEquityBroker {
                         }
                     }
                     let err = map_submit_error(e, member_coid);
-                    let mut uncancelled = Vec::new();
-                    for order in &placed {
-                        if self.cancel_one(&order.id).await.is_err() {
-                            uncancelled.push(order.id.as_str());
-                        }
-                    }
                     let mut left = Vec::new();
-                    if !uncancelled.is_empty() {
-                        left.push(format!(
-                            "{} still working, not cancelled",
-                            uncancelled.join(", ")
-                        ));
+                    for order in &placed {
+                        left.extend(self.undo(&order.id).await.err());
                     }
                     if let Some(why) = unknown {
                         left.push(format!("{member_coid} may be working ({why})"));
@@ -295,6 +287,55 @@ impl AlpacaEquityBroker {
         }
         let executions = self.executions(&placed.iter().collect::<Vec<_>>()).await?;
         fan_in(coid, &placed, &executions)
+    }
+
+    /// Cancels one placed member of a half-refused fan-out, or says what it left working. An
+    /// entry that executed any shares keeps its exits, their only protection: Alpaca cancels
+    /// a group whole ("If any one of the orders is canceled, any remaining open order in the
+    /// group is canceled", docs.alpaca.markets/us/docs/orders-at-alpaca, fetched 2026-12-21),
+    /// so a partly filled one is left whole too, as is a member that will not read.
+    async fn undo(&self, order_id: &str) -> Result<(), String> {
+        // Twice: a fill between the read and the DELETE refuses it with a 422.
+        for _ in 0..2 {
+            let unread = |e| format!("{order_id} may be working (it would not read: {e})");
+            let order = self
+                .http()
+                .get_order(Kind::Write, order_id)
+                .await
+                .map_err(unread)?;
+            let filled = parse_filled_qty(&order).map_err(unread)?;
+            let ended = is_terminal(&normalize_alpaca_status(&order.status));
+            // An OCO has no entry: its parent is the take over shares already held.
+            if filled > Decimal::ZERO && order.order_class.as_deref() != Some("oco") {
+                let children = order.legs.iter().flatten().filter(|c| child_working(c));
+                let working: Vec<&str> = (!ended)
+                    .then_some(order_id)
+                    .into_iter()
+                    .chain(children.map(|c| c.id.as_str()))
+                    .collect();
+                let executed = format!(
+                    "{order_id} executed {} {}",
+                    filled.normalize(),
+                    order.symbol
+                );
+                return Err(if working.is_empty() {
+                    format!("{executed} and none of its exits is working")
+                } else {
+                    format!("{executed}, so {} left working", working.join(", "))
+                });
+            }
+            let cancelled = if ended {
+                self.cancel_children(&order).await
+            } else {
+                self.http().cancel_order(order_id).await
+            };
+            match cancelled {
+                Ok(()) => return Ok(()),
+                Err(BrokerageError::Refused { status: 422, .. }) => {}
+                Err(_) => break,
+            }
+        }
+        Err(format!("{order_id} still working, not cancelled"))
     }
 
     /// Poll one order's current state. REST is the authoritative fill path (the WS
@@ -509,12 +550,17 @@ impl AlpacaEquityBroker {
         if !is_terminal(&normalize_alpaca_status(&order.status)) {
             return Ok(false);
         }
+        self.cancel_children(&order).await?;
+        Ok(true)
+    }
+
+    async fn cancel_children(&self, order: &AlpacaOrder) -> Result<(), BrokerageError> {
         for child in order.legs.as_deref().unwrap_or_default() {
             if child_working(child) {
                 self.http().cancel_order(&child.id).await?;
             }
         }
-        Ok(true)
+        Ok(())
     }
 
     /// Re-price a working order, or one protective child of its venue-minted
@@ -2348,6 +2394,111 @@ mod tests {
             panic!("a rollback answers unconfirmed: {err:?}");
         };
         assert!(words.contains("m0 still working, not cancelled"), "{words}");
+        assert!(!words.contains("were cancelled"), "{words}");
+    }
+
+    /// Member `m0` read back with its entry `status`, `filled` of its 2 shares executed, and
+    /// both exits held.
+    fn executed_member(status: &str, filled: &str) -> String {
+        member_fixture("m0", &format!("{FAN_COID}-0"))
+            .replacen(r#""qty":"1""#, r#""qty":"2""#, 1)
+            .replacen(
+                r#""filled_qty":"0","filled_avg_price":null"#,
+                &format!(r#""filled_qty":"{filled}","filled_avg_price":"100""#),
+                1,
+            )
+            .replacen(r#""status":"new""#, &format!(r#""status":"{status}""#), 1)
+    }
+
+    /// A fan-out whose second member is refused, `undo` answering what its rollback asks: the
+    /// error's words, and the requests after the two POSTs.
+    async fn rolled_back(undo: Vec<Reply>) -> (String, Vec<String>) {
+        let mut replies = vec![
+            json(200, &member_fixture("m0", &format!("{FAN_COID}-0"))),
+            json(403, r#"{"message":"insufficient buying power"}"#),
+        ];
+        replies.extend(undo);
+        let server = MockServer::start(replies).await;
+        let err = server
+            .broker()
+            .place_order("tok", &multibracket_intent())
+            .await
+            .expect_err("the second member is refused");
+        let BrokerageError::AckedUnconfirmed(words) = err else {
+            panic!("a rollback answers unconfirmed: {err:?}");
+        };
+        (words, server.request_lines().split_off(2))
+    }
+
+    const READ_M0: &str = "GET /v2/orders/m0?nested=true HTTP/1.1";
+    const DELETE_M0: &str = "DELETE /v2/orders/m0 HTTP/1.1";
+
+    /// The exits of an entry that filled are its shares' only protection: the rollback leaves
+    /// them working and names them.
+    #[tokio::test]
+    async fn a_rollback_keeps_the_exits_of_a_filled_entry() {
+        let (words, asked) = rolled_back(vec![
+            json(200, &executed_member("filled", "2")),
+            json(204, ""),
+        ])
+        .await;
+        assert_eq!(asked, [READ_M0]);
+        assert!(
+            words.contains("m0 executed 2 AAPL, so m0-tp, m0-stop left working"),
+            "{words}"
+        );
+        assert!(!words.contains("were cancelled"), "{words}");
+    }
+
+    /// A DELETE of a partly filled entry cancels its group, exits included, so it is left whole.
+    #[tokio::test]
+    async fn a_rollback_keeps_a_partly_filled_entry_and_its_exits() {
+        let (words, asked) = rolled_back(vec![
+            json(200, &executed_member("partially_filled", "1")),
+            json(204, ""),
+        ])
+        .await;
+        assert_eq!(asked, [READ_M0]);
+        assert!(
+            words.contains("m0 executed 1 AAPL, so m0, m0-tp, m0-stop left working"),
+            "{words}"
+        );
+    }
+
+    /// An entry that fills between the read and the DELETE refuses it: read again, its exits stay.
+    #[tokio::test]
+    async fn a_rollback_that_loses_the_race_to_a_fill_keeps_the_exits() {
+        let (words, asked) = rolled_back(vec![
+            json(200, &member_fixture("m0", &format!("{FAN_COID}-0"))),
+            json(422, r#"{"message":"order is already in \"filled\" state"}"#),
+            json(200, &executed_member("filled", "2")),
+            json(204, ""),
+        ])
+        .await;
+        assert_eq!(asked, [READ_M0, DELETE_M0, READ_M0]);
+        assert!(words.contains("m0-tp, m0-stop left working"), "{words}");
+    }
+
+    /// An entry that ended after part of it executed, its exits gone with it: its shares are bare,
+    /// and the error says so.
+    #[tokio::test]
+    async fn a_rollback_says_when_executed_shares_have_no_exit() {
+        let ended = executed_member("canceled", "1").replace("held", "canceled");
+        let (words, asked) = rolled_back(vec![json(200, &ended)]).await;
+        assert_eq!(asked, [READ_M0]);
+        assert!(
+            words.contains("m0 executed 1 AAPL and none of its exits is working"),
+            "{words}"
+        );
+    }
+
+    /// Whether a member that will not read has executed is unknown, so nothing of it is cancelled.
+    #[tokio::test]
+    async fn a_rollback_leaves_a_member_that_will_not_read() {
+        let (words, asked) =
+            rolled_back(vec![json(403, r#"{"message":"forbidden"}"#), json(204, "")]).await;
+        assert_eq!(asked, [READ_M0]);
+        assert!(words.contains("m0 may be working"), "{words}");
         assert!(!words.contains("were cancelled"), "{words}");
     }
 
@@ -4413,22 +4564,24 @@ mod tests {
         }
     }
 
-    /// The other half of that split: a 5xx is NOT determinate -- the venue may
-    /// have acted -- so it stays `Provider` and no caller can read it as a
+    /// The other half of that split: a 5xx or a 408 is NOT determinate -- the venue
+    /// may have acted -- so it stays `Provider` and no caller can read it as a
     /// licence to route around.
     #[tokio::test]
-    async fn replace_order_keeps_a_server_error_ambiguous() {
-        let server = MockServer::start(vec![json(500, r#"{"message":"internal"}"#)]).await;
-        let req = ReplaceRequest::new(None, None, Some(Decimal::new(9500, 2))).unwrap();
-        let err = server
-            .broker()
-            .replace_order("tok", "child-stop", &req)
-            .await
-            .expect_err("a 500 is an error");
-        assert!(
-            matches!(err, BrokerageError::Provider(ref m) if m.contains("500")),
-            "ambiguous, not determinate: {err:?}"
-        );
+    async fn replace_order_keeps_a_server_error_or_a_timeout_ambiguous() {
+        for status in [500, 408] {
+            let server = MockServer::start(vec![json(status, r#"{"message":"internal"}"#)]).await;
+            let req = ReplaceRequest::new(None, None, Some(Decimal::new(9500, 2))).unwrap();
+            let err = server
+                .broker()
+                .replace_order("tok", "child-stop", &req)
+                .await
+                .expect_err("neither is an ack");
+            assert!(
+                matches!(err, BrokerageError::Provider(ref m) if m.contains(&status.to_string())),
+                "ambiguous, not determinate: {err:?}"
+            );
+        }
     }
 
     // --- place_order refuses non-equity + non-auction shapes offline (no server) ---

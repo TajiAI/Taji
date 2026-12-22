@@ -352,8 +352,8 @@ pub fn overlap(a: &str, b: &str) -> bool {
         && (a.iter().zip(&b)).all(|(x, y)| x == y || x.starts_with('{') || y.starts_with('{'))
 }
 
-/// A strategy's arm and resume: no phone may post either, whatever its
-/// window ([`super::remote::route`]); their `CORE` rows are these targets.
+/// A strategy's arm and resume: a phone posts either only within its by-hand window, and never for a live row
+/// ([`super::remote::route`]); their `CORE` rows are these targets.
 pub(crate) const ARM: &str = "strategies/{desk}/{id}/{name}/arm";
 pub(crate) const RESUME: &str = "strategies/{desk}/{id}/{name}/resume";
 

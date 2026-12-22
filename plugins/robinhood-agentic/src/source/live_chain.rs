@@ -3,7 +3,7 @@
 //! rotation beside the held quote contracts ([`RhPoller::subscribe_chain`]) and,
 //! with the Legend window seated, in its stream ([`WindowStream::hold_chain`]).
 //! A contract in the window's view pushes its quote, prints, greeks and open
-//! interest and leaves the rotation; the rest are polled (Decision 8). Each
+//! interest and leaves the rotation; the rest are polled. Each
 //! update is folded into its contract's row ([`fold`]) and relayed
 //! ([`ticks::chain_relay`]); a poll row stamped in or before the second of the
 //! contract's last pushed quote is dropped, so a contract leaving view never steps back.

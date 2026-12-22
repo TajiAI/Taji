@@ -3921,7 +3921,7 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
         }
     }
     let read = std::time::Instant::now();
-    // The phone's door's own posts: its passkey ceremonies, and `remote/link`, `ui/quit`, `ui/pane_fault`, `link/vault/{unlock_device,enroll_device}`, a plugin's data budget, consent to a plugin that runs from boot and a strategy's arm and resume refused.
+    // The phone's door's own posts: its passkey ceremonies, and `remote/link`, `ui/quit`, `ui/pane_fault`, `link/vault/{unlock_device,enroll_device}`, a plugin's data budget and consent to a plugin that runs from boot refused.
     if let Door::Remote { remote, .. } = door
         && let Some(reply) = remote::route(
             &request,

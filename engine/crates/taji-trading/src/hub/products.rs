@@ -3514,6 +3514,26 @@ mod tests {
             .as_deref(),
             Some("names no lists; not top-100")
         );
+        // A provider's own list is asked by the `list` word, which it must declare once any provider does.
+        for provider in capped().into_iter().map(|(p, _)| p) {
+            let named = crate::hub::plugin::facts(provider).map_or(&[][..], |f| f.named_lists);
+            for slug in named {
+                let list = format!("{}:{slug}", provider.wire());
+                assert_eq!(
+                    why_not(
+                        provider,
+                        Equity,
+                        DataProduct::Screener,
+                        None,
+                        EquitySession::Regular,
+                        Span::History,
+                        &[("list", &list)],
+                    ),
+                    None,
+                    "{list}"
+                );
+            }
+        }
     }
 
     /// A hotlist names a standard list, never a vendor's scan: each linked

@@ -1,4 +1,4 @@
-# 0009. Robinhood's Legend window ships in 0.1, disclosed as unofficial.
+# 0009. Robinhood's Legend window ships, disclosed as unofficial.
 
 Accepted 2026-11-29. Amended 2026-12-17: the window is an option of the Robinhood plugin, no longer a plugin of its own.
 
@@ -8,13 +8,13 @@ The window reads market data from Robinhood's own web app, Legend, in a Chrome w
 
 ## Decision
 
-- The window is the `window` option of the Robinhood plugin (`robinhood-agentic`), compiled into 0.1 and off until you switch it on in Connections.
-- What ships is the window and nothing else: Taji holds no Robinhood token for it and sends Robinhood no request of its own through it. It serves live 1-minute bars of a future and a crypto pair; everything else the plugin serves comes from Robinhood's MCP.
+- The window is the `window` option of the Robinhood plugin (`robinhood-agentic`), compiled in and off until you switch it on in Connections.
+- What ships is the window and nothing else: Taji holds no Robinhood token for it and sends Robinhood no request of its own through it. [The plugin's page](../../plugins/robinhood-agentic/README.md#the-robinhood-legend-window) lists what it serves; the rest comes from Robinhood's MCP.
 - Everywhere a person meets it, it says it is not officially supported by Robinhood and can stop without notice: the plugin's page and the changelog.
 
 ## Alternatives
 
-- Leave it out of 0.1: it is the one push feed Robinhood has, and turning it on is opt-in.
+- Leave it out: it is the one push feed Robinhood has, and turning it on is opt-in.
 - Ship it without saying so: a person would turn on a route that can stop without notice not knowing it.
 - Ship a client that calls Robinhood's web API with your captured sign-in: it holds a token that can trade and sends Robinhood requests of Taji's own, which the window does neither.
 - Keep it a plugin of its own: one provider reads Robinhood, and a refresh token works once, so the window shares the plugin's source.

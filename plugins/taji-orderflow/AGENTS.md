@@ -1,10 +1,10 @@
 # taji-orderflow
 
-A Taji feature plugin serving twelve products (`depth`, `largest`, `resting`, `prints`, `icebergs`, `delta`, `footprint`, `bbo`, `book`, `absorption`, `sweeps`, `large`) from a symbol's live `depth` and `trades` over `taji-plugin/1` via `taji-sdk`.
+A Taji feature plugin serving seventeen products (`depth`, `largest`, `resting`, `prints`, `icebergs`, `delta`, `footprint`, `bbo`, `book`, `absorption`, `sweeps`, `large`, `book_imbalance`, `book_outside`, `book_walls`, `book_lots`, `book_strength`) from a symbol's live `depth` and `trades` over `taji-plugin/1` via `taji-sdk`.
 
 ## Files
 
-- `taji-plugin.toml`: manifest, grants `depth` and `trades`, the twelve products, fourteen layers, scripts `cvd`, `absorption`, `sweeps`, `large_trades`, `volume_imbalance`, `vpoc`, `bar_delta`.
+- `taji-plugin.toml`: manifest, grants `depth` and `trades`, the seventeen products, nineteen layers, scripts `cvd`, `absorption`, `sweeps`, `large_trades`, `volume_imbalance`, `vpoc`, `bar_delta`.
 - `src/lib.rs`: the rows, each a function of a batch (`heat`, `largest`, `resting`, `icebergs`, `bbo`, `book`, `prints`, and `seconds` for `delta` and `footprint`); `src/main.rs`: the `live` streams.
 - `indicators/*.rs`: the scripts, one file each; an alert reads a plot of each.
 - `fixtures/gen.py` writes `fixtures/depth.jsonl` (each batch's `orders`, the order events, and the `rows` they build) and `fixtures/trades.jsonl`; `tests/flow.rs` holds the rows to them, and `the_orderflow_fixtures_rows_are_this_books_frames` (`engine/crates/taji-trading/src/order_book.rs`) holds `rows` to the kernel's `OrderBook` of `orders`.

@@ -1,10 +1,10 @@
 import { afterAll, afterEach, beforeAll, expect, jest, setSystemTime, test } from "bun:test";
-import { QueryClient, QueryClientProvider, QueryObserver, type QueryFunction } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider, QueryObserver, type QueryFunction } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { settled } from "../../../ui/src/link/forms";
 import type { LinkNode } from "./account";
-import { connect, FIGURES_STALE_MS, heard, invalidate, lastHeard, lastSeq, onFrame, queryClient, rereadAll, rereadWhere, useConnection, useLastHeard, useNode, useNodes, whenSeen } from "./store";
+import { connect, FIGURES_STALE_MS, heard, invalidate, lastHeard, lastSeq, networkMode, onFrame, queryClient, rereadAll, rereadWhere, useConnection, useLastHeard, useNode, useNodes, whenSeen } from "./store";
 import { reopen } from "./reopen.fake";
 import { quiet, until } from "@taji/kit/test/until";
 import { read } from "./wire";
@@ -628,4 +628,22 @@ test("a reopen's hello rereads a read that failed while down, once, and none a n
   expect([...reads].sort()).toEqual(["desks", "link"]);
   expect(queryClient.getQueryData(["read", "link"])).toEqual({ n: 2 });
   for (const one of open) one.stop();
+});
+
+test("in the window a read begun while the network is gone is asked: the kernel is on this machine", async () => {
+  served.desks = { n: 1 };
+  onlineManager.setOnline(false);
+  try {
+    const { seen, stop } = watched("desks");
+    await tick();
+    expect(reads).toEqual(["desks"]);
+    expect(seen).toEqual([{ n: 1 }]);
+    stop();
+  } finally {
+    onlineManager.setOnline(true);
+  }
+});
+
+test("a phone's reads wait for the network, the window's and its plugin frames' never do", () => {
+  expect(["127.0.0.1", "localhost", "[::1]", "echo.localhost", "taji.example.net"].map((hostname) => networkMode({ hostname }))).toEqual(["always", "always", "always", "always", "online"]);
 });

@@ -1,5 +1,7 @@
 // A stand-in `taji` for a test: a Bun script the bridge can spawn directly, which Windows only does for a
 // PE file. There the script is `<path>.ts` beside a hard link of one compiled runner that imports it.
+// And the proof a fake kernel owes a nonce.
+import { createHmac } from "node:crypto";
 import { chmodSync, existsSync, linkSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -60,6 +62,20 @@ export function unstub(dir: string): void {
       Bun.sleepSync(250);
     }
   }
+}
+
+/** The kernel's `x-taji-proof` of `nonce` on `port` (`wire::Tokens::proof`): under each of `tokens`, in order. */
+export function proofOf(port: number, nonce: string, tokens: string[]): string {
+  return tokens.map((one) => createHmac("sha256", one).update(`${port}:${nonce}`).digest("hex")).join(", ");
+}
+
+/** The kernel's 401 to a request without one of its `tokens`, its proof of them where the request carries a nonce. */
+export function unauthorized(request: Request, port: number, tokens: string[]): Response {
+  const nonce = request.headers.get("x-taji-nonce");
+  return Response.json(
+    { error: "unauthorized" },
+    { status: 401, headers: nonce === null ? {} : { "x-taji-proof": proofOf(port, nonce, tokens) } },
+  );
 }
 
 /** `PATH` with `dir` first, spelled as this OS's environment spells it (`Path` on Windows). */

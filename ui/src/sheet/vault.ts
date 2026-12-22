@@ -16,18 +16,24 @@ export function generatePassword(): string {
   return symbols.match(/.{5}/g)!.join("-");
 }
 
-/** The backup password the kernel minted, shown once; `sealed` when the vault was sealed already; else the refusal in the
- *  user's words, `bare` when the device cannot ask now and the next seal goes without it. */
-export type Sealed = { password: string } | "sealed" | { said: string; bare?: true };
+/** `ok` when the vault is sealed under the password; else the refusal in the user's words, `bare` when the device cannot ask
+ *  now and the next seal goes without it, `taken` when the vault is sealed under another password. */
+export type Sealed = "ok" | { said: string; bare?: true; taken?: true };
 
-/** One mint, its password the kernel's: `device` names the one asked first (the only prompt), null for the password alone. */
-export async function seal(device: string | null): Promise<Sealed> {
-  const minted = await verb("link/vault/mint", { device: device !== null });
-  if (minted.status === 200) return { password: (minted.body as { password: string }).password };
+/** One mint under `password`, the one the view showed and the user saved: `device` names the one asked first (the only
+ *  prompt), null for the password alone. */
+export async function seal(password: string, device: string | null): Promise<Sealed> {
+  const minted = await verb("link/vault/mint", { password, device: device !== null });
+  if (minted.status === 200) return "ok";
   const word = errorOf(minted.body);
-  if (word === "already_sealed") return "sealed";
+  // A seal whose answer was lost is this password's own: it opens the vault.
+  if (word === "already_sealed") {
+    const own = await prove(password);
+    if (own === "ok") return "ok";
+    return own !== "cancelled" && "said" in own ? own : { said: "Your vault was already sealed under another backup password. This one does not open it.", taken: true };
+  }
   if (word === "cancelled") return { said: `${device} was cancelled. Taji seals the vault before any key; try again.` };
-  if (word === "device_unavailable") return { said: `${device} isn't available now.`, bare: true };
+  if (word === "device_unavailable") return { said: `${device} isn't available now. Try again to seal with this password alone.`, bare: true };
   if (word === "vault_busy") return { said: "Taji is busy with the vault; try again." };
   return { said: refusal(minted.status, minted.body) };
 }

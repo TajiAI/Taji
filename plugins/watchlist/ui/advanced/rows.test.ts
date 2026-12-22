@@ -51,6 +51,8 @@ test("each row hydrates on its own details read: a pending row keeps its symbol,
   expect(shown[0]!.name).toBe("");
   expect([shown[0]!.price[5], shown[0]!.financials[2], shown[0]!.financials[5]]).toEqual(["", "", ""]);
   expect(shown[0]!.price[0]).toEqual({ kind: "price", n: 190 });
+  // Past the close the price is the session's close, the one its change is of.
+  expect(cellsOf("price", { ...listed[0]!, session_close: 188 }, null)[0]).toEqual({ kind: "price", n: 188 });
   // TSLA's answered: its name and figures, a yield it does not serve null ("—").
   expect(shown[1]!.name).toBe("Tesla, Inc.");
   expect([shown[1]!.price[5], shown[1]!.financials[2], shown[1]!.financials[5]]).toEqual([{ kind: "big", n: 1430000000000 }, { kind: "ratio", n: 241.2 }, null]);

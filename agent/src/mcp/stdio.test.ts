@@ -4,7 +4,6 @@
 // 202's outcome and a `wait` are asserted rather than assumed.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import type { Server, ServerWebSocket } from "bun";
-import { createHmac } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -13,7 +12,7 @@ import { Client, type ClientOptions, type ElicitResult, InMemoryTransport } from
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import type { Row } from "./catalog";
 import { serveTaji } from "./server";
-import { pathWith, stub, unstub } from "./stub";
+import { pathWith, proofOf, stub, unstub } from "./stub";
 import { tajiTools } from "./tools";
 import { type Root, stateDir, tajiBin, tools, VERSION, wire, wirePort } from "./wire";
 import agentTools from "../../../engine/crates/taji/src/agent_tools.json";
@@ -314,10 +313,6 @@ const stamped: { seq: number; path: string }[] = [];
 let forget = false;
 /** The version the fake names as the kernel's on every answer; `null` is a kernel older than the header. */
 let kernelVersion: string | null = null;
-/** The kernel's `x-taji-proof` of `nonce` on `port` (`wire::Tokens::proof`): under the wire token, then the agent's. */
-function proofOf(port: number, nonce: string, tokens = [local, token]): string {
-  return tokens.map((one) => createHmac("sha256", one).update(`${port}:${nonce}`).digest("hex")).join(", ");
-}
 /**
  * `/ws/live` and `/ws/fake-taji` upgraded, else `answer` with `x-taji-version` on every response while
  * `kernelVersion` names one, and a 401's `x-taji-proof` of the request's `x-taji-nonce`.
@@ -353,7 +348,7 @@ function versioned(answer: (request: Request) => Promise<Response>) {
     const response = await answer(request);
     if (kernelVersion !== null) response.headers.set("x-taji-version", kernelVersion);
     const nonce = request.headers.get("x-taji-nonce");
-    if (response.status === 401 && nonce !== null) response.headers.set("x-taji-proof", proofOf(server.port!, nonce));
+    if (response.status === 401 && nonce !== null) response.headers.set("x-taji-proof", proofOf(server.port!, nonce, [local, token]));
     return response;
   };
 }
@@ -1861,7 +1856,7 @@ describe("a write whose answer was lost is never sent again", () => {
   });
 
   /**
-   * A kernel over raw TCP: it serves the catalog, and reads each POST whole, then drops the connection unanswered.
+   * A kernel over raw TCP: it proves itself, serves the catalog, and reads each POST whole, then drops the connection unanswered.
    * Any other request (the `/ws/live` upgrade) is dropped at once.
    */
   async function dropping() {
@@ -1877,6 +1872,13 @@ describe("a write whose answer was lost is never sent again", () => {
         const length = Number(/^content-length: *(\d+)/im.exec(head)?.[1] ?? 0);
         if (had.length < end + 4 + length) return;
         const [method, path] = head.split(" ");
+        const nonce = /^x-taji-nonce: *(\w+)/im.exec(head)?.[1];
+        if (nonce !== undefined) {
+          const { port } = server.address() as { port: number };
+          return void socket.end(
+            `HTTP/1.1 401 Unauthorized\r\nx-taji-proof: ${proofOf(port, nonce, [local, token])}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n`,
+          );
+        }
         if (method === "GET" && path === "/read/routes") {
           const body = JSON.stringify({ version: VERSION, rows: ROUTES, refusals: [] });
           return void socket.end(
@@ -1991,6 +1993,100 @@ describe("a write whose answer was lost is never sent again", () => {
       }
     });
   }
+});
+
+describe("a listener that is not this Taji, and a Taji that stops", () => {
+  // An in-process bridge re-reads its token from the suite's state dir.
+  const state = process.env.TAJI_STATE_DIR;
+  beforeAll(() => void (process.env.TAJI_STATE_DIR = STATE));
+  afterAll(() => {
+    if (state === undefined) delete process.env.TAJI_STATE_DIR;
+    else process.env.TAJI_STATE_DIR = state;
+  });
+
+  /** A plain HTTP server on a port of its own: every token it was sent, a header's or a socket's first message, and its first request. */
+  function stranger() {
+    const tokens: string[] = [];
+    let arrived!: () => void;
+    const reached = guarded(new Promise<void>((resolve) => (arrived = resolve)), "a request at the stranger");
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      websocket: { message: (_socket, message) => void tokens.push(String(message)) },
+      fetch: (request, server) => {
+        const sent = request.headers.get("x-taji-token");
+        if (sent !== null) tokens.push(sent);
+        arrived();
+        if (server.upgrade(request)) return undefined;
+        return Response.json({});
+      },
+    });
+    return { port: Number(server.port), tokens, reached, stop: () => server.stop(true) };
+  }
+
+  test("a stranger on the port is sent no token, boots nothing, and is named in one sentence", async () => {
+    const squat = stranger();
+    let boots = 0;
+    const [near, far] = InMemoryTransport.createLinkedPair();
+    serveTaji({ port: squat.port, token, boot: async () => void boots++ }, far);
+    const agent = new Client({ name: "codex", version: "0" }, MODERN);
+    await agent.connect(near);
+    try {
+      const answer = await agent.callTool(reading("desks"));
+      expect(answer.isError).toBe(true);
+      expect(text(answer)).toStartWith(`what answers on 127.0.0.1:${squat.port} is not this Taji`);
+      expect(squat.tokens).toEqual([]);
+      expect(boots).toBe(0);
+    } finally {
+      await agent.close();
+      squat.stop();
+    }
+  });
+
+  test("a stranger that takes the port once Taji is gone is sent no token, by a request or the reopened socket", async () => {
+    const squat = stranger();
+    let live = true;
+    const { agent, cut } = await booting({ port: () => (live ? Number(fake.port) : squat.port) });
+    try {
+      live = false;
+      cut();
+      await squat.reached;
+      const answer = await agent.callTool(reading("desks"));
+      expect(answer.isError).toBe(true);
+      expect(text(answer)).toContain("is not this Taji");
+      expect(squat.tokens).toEqual([]);
+    } finally {
+      await agent.close();
+      squat.stop();
+    }
+  });
+
+  test("wait answers stopped when Taji stops under it, and the next wait boots it", async () => {
+    const dead = deadPort();
+    let live = true;
+    let boots = 0;
+    const { agent, cut, nextWait } = await booting({
+      port: () => (live ? Number(fake.port) : dead),
+      boot: async () => {
+        boots++;
+        live = true;
+      },
+    });
+    const waitOn = (timeout_ms: number) => agent.callTool({ name: "wait", arguments: { path: `desk/${DESK}/chart`, timeout_ms } });
+    try {
+      const registered = nextWait();
+      const waiting = waitOn(60_000);
+      await registered;
+      live = false;
+      cut();
+      expect(JSON.parse(text(await waiting))).toEqual({ event: "stopped", path: `desk/${DESK}/chart`, seq: expect.any(Number) });
+      expect(boots).toBe(0);
+      expect(JSON.parse(text(await waitOn(100))).event).toBe("timeout");
+      expect(boots).toBe(1);
+    } finally {
+      await agent.close();
+    }
+  });
 });
 
 test("a socket closed 4409 reopens with no request, and its next change reaches wait", async () => {

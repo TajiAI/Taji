@@ -14,6 +14,7 @@ import {
   type Listed,
   type Opened,
   NotListening,
+  NotTaji,
   tools,
   Unauthorized,
   type Wait,
@@ -34,6 +35,15 @@ const ORDER_DOOR = /^\/verb\/trading\/(?:orders\/[^/]+\/place|[^/]+\/draft\/plac
 const ORDER_NODE = /^trading\/[^/]+\/orders\/[^/]+$/;
 /** The states past which an order does not move. */
 const ENDED = new Set(["Filled", "Canceled", "Expired", "Rejected", "TerminalPartial"]);
+
+type Row = Record<string, unknown>;
+
+/** The price an order's row holds where a reprice of `leg` and `tranche` moves it: its own, or that exit's. */
+function priceAt(row: Row, { leg, tranche }: Row): unknown {
+  if (!leg) return row.price_now ?? row.limit_now;
+  const at = tranche ?? 0;
+  return ((row.held ?? []) as Row[]).find((one) => one.leg === leg && (one.tranche ?? at) === at)?.price;
+}
 
 /** One UUIDv7 per RFC 9562 §5.7: 48-bit Unix ms, version 7, variant 10, the rest random. */
 function uuidV7(): string {
@@ -191,13 +201,37 @@ export function tajiTools(opts: {
   /** How long a 202 call waits on `/ws/live` for the venue's own answer. */
   const outcomeWaitMs = Number(process.env.TAJI_OUTCOME_WAIT_MS ?? 15_000);
 
-  /** A 401 means Taji relaunched since the token was read: read it again, once. */
+  /** `proved()`'s one proof, dropped once Taji may have gone: a request that failed, or the end of `/ws/live`. */
+  let proof: Promise<void> | undefined;
+  /** What listens has proved it holds this client's token, which is sent to nothing else; a relaunch's is re-read once. */
+  function proved(): Promise<void> {
+    proof ??= taji
+      .prove()
+      .catch((err: unknown) => {
+        const held = token;
+        if (err instanceof NotTaji) token = reread();
+        if (token === held) throw err;
+        return taji.prove();
+      })
+      .catch((err: unknown) => {
+        proof = undefined;
+        throw err;
+      });
+    return proof;
+  }
+
+  /** `call` on a token proved held. A 401 means Taji relaunched since the token was read: read it again, once. */
   async function authorized<T>(call: () => Promise<T>): Promise<T> {
+    await proved();
+    const sent = token;
     try {
       return await call();
     } catch (err) {
+      proof = undefined;
       if (!(err instanceof Unauthorized)) throw err;
-      token = reread();
+      if (token === sent) token = reread();
+      if (token === sent) throw err;
+      await proved();
       return call();
     }
   }
@@ -218,7 +252,8 @@ export function tajiTools(opts: {
 
   /**
    * A request on the authed wire. A refused connect boots Taji, when this host may, and the request is sent again on
-   * the new Taji's `/ws/live` socket, so a 202 hears its outcome; either way a Taji that answers gets the socket.
+   * the new Taji's `/ws/live` socket, so a 202 hears its outcome; either way a Taji whose proof still stands, one that
+   * did not go under the call, gets the socket.
    */
   async function up<T>(call: () => Promise<T>): Promise<T> {
     let answer: T;
@@ -231,7 +266,7 @@ export function tajiTools(opts: {
       await listen();
       answer = await call();
     }
-    listen();
+    if (proof) listen();
     return answer;
   }
 
@@ -242,6 +277,8 @@ export function tajiTools(opts: {
    * so every waiter hears `reread` and reads its node again.
    */
   const rereads = new Set<() => void>();
+  /** Run once `/ws/live` cannot be reopened: Taji went away, and each `wait` says so. */
+  const stops = new Set<() => void>();
 
   /**
    * Collect every frame from now on. Opened BEFORE the post: a
@@ -330,7 +367,7 @@ export function tajiTools(opts: {
   const under = (path: string, frame: Frame) => frame.path === path || frame.path?.startsWith(`${path}/`);
 
   /**
-   * Block for the first frame under `path`, or `timeout` at the bound. The
+   * Block for the first frame under `path`, `stopped` when Taji goes away, or `timeout` at the bound. The
    * waiter joins the set the outcome wait uses and is registered before the call
    * returns control, so a change that lands during the call is still heard.
    * Given `since`, the ring's first frame under `path` after it answers at once,
@@ -344,6 +381,7 @@ export function tajiTools(opts: {
         clearTimeout(timer);
         waiters.delete(watcher);
         rereads.delete(reread);
+        stops.delete(stopped);
         held.delete(caught);
         resolve(answer);
       };
@@ -355,6 +393,7 @@ export function tajiTools(opts: {
         if (kept) done(heard(kept.event, kept.frame));
       };
       const reread = () => done({ event: "reread", path, seq: last });
+      const stopped = () => done({ event: "stopped", path, seq: last });
       const watcher: Watcher = (event, frame) => {
         // A frame at or before `since` was the agent's already.
         if (since !== undefined && frame.seq !== undefined && frame.seq <= since) return;
@@ -371,6 +410,7 @@ export function tajiTools(opts: {
       if (since !== undefined && floor === undefined) held.add(caught);
       waiters.add(watcher);
       rereads.add(reread);
+      stops.add(stopped);
       opts.onWait?.(path);
     });
 
@@ -385,9 +425,10 @@ export function tajiTools(opts: {
     answered: object,
     node: string,
     route: string,
+    body: unknown,
   ): Promise<string> {
     const trade = TRADE.exec(node);
-    if (trade) return tradeOutcome(taji, watching, answered, node, route, trade[1]!);
+    if (trade) return tradeOutcome(taji, watching, answered, node, route, (body ?? {}) as Row, trade[1]!);
     const frames = await watching.settled(node);
     if (!frames) {
       return (
@@ -403,7 +444,8 @@ export function tajiTools(opts: {
   /**
    * What an order verb's 202 settled to: the order's own row, which the venue's answer lands on, not the draft or
    * position the verb named. A refusal throws in the venue's words; a venue that has not answered within the bound
-   * is `sent`, never placed.
+   * is `sent`, never placed. A reprice frames its order before the venue answers: its row answers once it holds the
+   * price `body` asks for.
    */
   async function tradeOutcome(
     taji: Wire,
@@ -411,6 +453,7 @@ export function tajiTools(opts: {
     answered: object,
     node: string,
     route: string,
+    body: Row,
     acct: string,
   ): Promise<string> {
     const { intent_id: intent } = answered as { intent_id?: string };
@@ -423,16 +466,27 @@ export function tajiTools(opts: {
     const refusals = [order, node];
     const within = (path: string, base: string) => path === base || path.startsWith(`${base}/`);
     const word = verb === "market" ? "order" : verb;
+    const rowOf = async (path: string) => {
+      const read = await taji.read(path);
+      return read.status === 200 ? (read.body as Row) : undefined;
+    };
     const ready = async (heard: Omit<Heard, "seq">[]) => {
       const mine = heard.filter((one) =>
         (one.event === "failed" ? refusals : changes).some((base) => within(one.path, base)),
       );
       const failed = mine.find((one) => one.event === "failed");
       if (failed) return { words: failed.err ?? failed.path, frames: mine };
+      // An exit's refusal may be framed on its item's plan alone.
+      const plans = `trading/${acct}/plans`;
+      const refused = body.leg ? heard.filter((one) => one.event === "failed" && within(one.path, plans)) : [];
+      const item = refused.length > 0 ? (await rowOf(order))?.item : undefined;
+      const unmoved = refused.find((one) => decodeURIComponent(one.path) === `${plans}/${item}`);
+      if (unmoved) return { words: unmoved.err ?? unmoved.path, frames: mine };
       if (mine.length === 0 && !heard.some((one) => one.event === "reread")) return undefined;
       if (order.startsWith(`${orders}/`)) {
-        const read = await taji.read(order);
-        const row = read.status === 200 ? (read.body as Record<string, unknown>) : undefined;
+        let row = await rowOf(order);
+        // Where the venue moves no order in place, the one placed in its stead holds the price.
+        if (verb === "reprice" && row?.successor) row = await rowOf(`${orders}/${row.successor}`);
         const state = String(row?.state);
         if (state === "Rejected") return { words: String(row?.why ?? row?.answer), row, frames: mine };
         // A plan leg's id reads no row: the frame is a cancel's or a reprice's whole answer.
@@ -440,6 +494,9 @@ export function tajiTools(opts: {
         if (row === undefined || state === "PendingIntent") return undefined;
         // A cancel has answered once its order has ended.
         if (verb === "cancel" && !ENDED.has(state)) return undefined;
+        // A reprice, once the price moved or the order ended first; a cancel may be its own, its successor not placed yet.
+        const over = !body.leg && ENDED.has(state) && state !== "Canceled";
+        if (verb === "reprice" && !over && Number(priceAt(row, body) ?? Number.NaN) !== Number(body.price)) return undefined;
         return { row, frames: mine };
       }
       return undefined;
@@ -526,6 +583,7 @@ export function tajiTools(opts: {
         if (!opts.boot && !hangUp.signal.aborted) console.error(err);
       })
       .then((code) => {
+        proof = undefined;
         opened();
         said();
         if (hangUp.signal.aborted) return;
@@ -538,6 +596,7 @@ export function tajiTools(opts: {
           listening = false;
           return void listen();
         }
+        for (const stopped of stops) stopped();
         if (opts.boot) {
           listening = false;
           return;
@@ -575,6 +634,7 @@ export function tajiTools(opts: {
     // Opened before the post: a refusal can frame before the 202 that earned it has answered.
     const watching = watch();
     // Thrown once the POST may have been read: never a `NotListening`, which `up` answers by sending it again.
+    const gone = (err: unknown): err is Error => err instanceof NotListening || err instanceof NotTaji;
     const unknown = (what: string, err: Error) => {
       const acct = /^\/verb\/trading\/(?!orders\/)([^/]+)\//.exec(route)?.[1];
       const look = route.startsWith("/verb/trading/") ? `read/trading/${acct ?? "<acct>"}/orders` : "what it changes";
@@ -602,13 +662,13 @@ export function tajiTools(opts: {
         );
       }
       if (status === 202 && typeof node === "string") {
-        return await outcome(taji, watching, answered as object, node, route).catch((err: unknown) => {
-          throw err instanceof NotListening ? unknown(`answered ${JSON.stringify(answered)}`, err) : err;
+        return await outcome(taji, watching, answered as object, node, route, sentBody).catch((err: unknown) => {
+          throw gone(err) ? unknown(`answered ${JSON.stringify(answered)}`, err) : err;
         });
       }
       if (status === 200 && typeof intent_id === "string" && typeof node === "string" && ORDER_NODE.test(node)) {
         const read = await taji.read(node).catch((err: unknown) => {
-          throw err instanceof NotListening ? unknown(`answered ${JSON.stringify(answered)}`, err) : err;
+          throw gone(err) ? unknown(`answered ${JSON.stringify(answered)}`, err) : err;
         });
         return JSON.stringify({ ...(answered as object), ...(read.status === 200 ? { outcome: read.body } : {}) });
       }
@@ -637,8 +697,9 @@ export function tajiTools(opts: {
         if (!tool) return said(`no such tool: ${name}`, true);
         const refused = malformed(tool, args);
         if (refused) return said(`${name}: ${refused.join("; ")}`, true);
-        // `wait` reads nothing itself: a first call opens `/ws/live` behind the catalog's read, booting Taji where this host may.
-        if (!listening) await up(() => catalog(noted));
+        // `wait` reads nothing itself: with no socket, a call opens `/ws/live` behind the proof, booting Taji where
+        // this host may, and the catalog's read, so a call cancelled before then sends nothing.
+        if (!listening) await up(() => proved().then(() => catalog(noted)));
         // `wait` names its own seq. Any other answer's, taken after the first hello and before the request, is at
         // most the kernel's then: every change the kernel makes after it frames later on this socket, so
         // `wait since` finds it in the ring.

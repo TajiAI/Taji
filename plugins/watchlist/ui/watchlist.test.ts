@@ -40,6 +40,9 @@ test("a sort orders each section's symbols under it, nulls last, and none is the
   expect(symbols(arranged(rows, { col: "last", dir: 1 }))).toBe("Q ###A Z Y X ###B W");
   expect(symbols(arranged(rows, { col: "last", dir: -1 }))).toBe("Q ###A Y Z X ###B W");
   expect(arranged(rows, null)).toBe(rows);
+  // Past the close Last sorts on the price it shows, the session's close.
+  const night: Row[] = [row("P", 9, { session_close: 1 }), row("O", 2, { session_close: 5 })];
+  expect(symbols(arranged(night, { col: "last", dir: 1 }))).toBe("P O");
 });
 
 test("a Key stats row no source states is left out, not dashed", () => {

@@ -52,6 +52,8 @@ Server-side **bracket/OCO (OTOCO)**, depth **1**, equities only; several coexist
 
 After a bracket's entry fills, its take-profit reads `new`, its stop `held`; an OTO's stop `new` (2026-09-29).
 
+A bracket of several tranches is one Alpaca bracket each. If Alpaca refuses a later one, Taji cancels those already resting, except one whose entry bought or sold any shares: it stays with its exits, because cancelling any order of a bracket cancels the rest (`docs.alpaca.markets/us/docs/orders-at-alpaca`, 2026-12-21). The error names what is still working, and any member Taji could not read.
+
 A stop rests around the clock, fires only in regular hours (2026-09-01).
 
 Paper 2026-11-04 RTH, 1 AAPL held: a GTC stop SELL rests (`qty_available` 0); after its cancel a GTC limit, then an OCO, accepted.
@@ -140,7 +142,8 @@ ADJ: `split,dividend,spin-off` (stockbars, 2026-10-16).
 
 - Option volume: how far back Alpaca lists expired contracts and serves their bars (30 days measured 2026-12-04: expired contracts listed, most sampled ones with bars); whether `expiration_date_lte=9999-12-31` is accepted; how a Basic key's 200 calls a minute fares against a full listing's 100-contract bars calls (`spy_option_volume_sums_from_batched_contract_bars` samples). A `statistics` read takes its newest 45 days and states their start as its reach (`windowed`), so each older read asks the window before: measure how many bars calls SPY's 45 days cost against Basic's minute.
 - `boats` (Algo Trader Plus): lag, channels, `406` beside SIP.
-- Whether a 429 on a POST ever follows a created order.
+- Whether a 429 on a POST ever follows a created order, or a 408 on a `PATCH` a replacement: both read as unconfirmed.
+- Whether Alpaca takes an `mleg` that mixes `SPX` and `SPXW` legs: each is sent under its own symbol.
 - Whether a call inside a 429 extends it, `sip` and `delayed_sip` share a socket cap, a symbol on two channels counts twice, or a 405 brings a `subscription` echo; the `trade_updates` socket cap above 2.
 - The statuses `canceled`, `rejected`, `expired`, `done_for_day` and `partially_filled` on the order stream: documented, unmeasured.
 - Live account onboarding: the control that starts it, identity fields, funding page and approval wait are unsourced.

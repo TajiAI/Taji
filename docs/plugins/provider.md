@@ -614,7 +614,7 @@ The [vendor page](../reference/vendors.md) shows every vendor plugin (a manifest
 ## If it fails
 
 - **``plugin `<provider>` declares `mark` in its taji-plugin.toml, but registers no bytes for it with Build::mark``**, or the reverse, ``registers bytes with Build::mark, but its taji-plugin.toml declares no `mark` ``: the manifest's `mark` and `b.mark(...)` come together. Add the one you lack.
-- **`source <provider>: a compiled-in source's facts are its code's; [[sources]] holds id alone`:** your manifest's `[[sources]]` row lists `reads`, `permits` or `bars`. Delete them; `FACTS` states them.
+- **`source <provider>: a compiled-in source's facts are its code's; [[sources]] holds id and reads of its own [[products]] alone`:** your manifest's `[[sources]]` row lists `permits` or `bars`, or `reads` a product that is not its own. Delete them; `FACTS` states them.
 
 ## Next
 

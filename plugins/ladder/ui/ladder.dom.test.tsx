@@ -100,6 +100,15 @@ test("the head marks a delayed quote with its D, named by the kernel's provider 
   expect(head()).toBeNull();
 });
 
+test("past the close the head's live last reads beside its own move since that close, not the regular session's", async () => {
+  await mounted();
+  const night = { symbol: "AAPL", last: "95.00", last_ts: 1_790_000_000, prev_close: "97.00", change: "3.00", change_pct: "3.0928", session_close: "100.00", session: "overnight", session_change: "-5.00", session_change_pct: "-5.0000", next: null, bid: "94.99", ask: "95.01" };
+  await act(async () => live().frame({ type: "rows", id: streamId("quotes"), history: false }, dayQuotesArrow([night])));
+  expect(document.querySelector('[data-eid="ladder.last"]')?.textContent).toBe("95.00");
+  expect(document.querySelector('[data-eid="ladder.change"]')?.textContent).toBe("−5.00 (−5.00%)");
+  expect(document.querySelector('[data-eid="ladder.change"]')?.classList.contains("down")).toBe(true);
+});
+
 test("a lapsed print gives way to the live quote's last", async () => {
   await mounted();
   await act(async () => (print("100.00"), quote("95.00")));

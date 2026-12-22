@@ -187,3 +187,35 @@ test("a body without rows over budget is cut into pages by its keys, each valid 
   expect(joined.version).toBe("1");
   expect(joined.desk).toMatchObject({ truncated: true, bytes: size(JSON.stringify(root.desk)) });
 });
+
+/** Every page of `ask`'s answer, each at most the budget, walked by `meta.cursor`. */
+async function walked(ask: () => Promise<Body>): Promise<Body[]> {
+  const pages: Body[] = [];
+  let args: Record<string, unknown> = {};
+  for (;;) {
+    const text = await fit("/", [], args, ask);
+    expect(size(text)).toBeLessThanOrEqual(ANSWER_BYTES);
+    pages.push(JSON.parse(text) as Body);
+    const cursor = pages.at(-1)!.meta?.cursor;
+    if (cursor === undefined) return pages;
+    expect(pages.length).toBeLessThan(20);
+    args = { cursor };
+  }
+}
+
+test("a bare list over budget is cut into pages of `rows` that join to the original; one within it stays a bare list", async () => {
+  const all = rows(contract, 200);
+  const pages = await walked(async () => all as unknown as Body);
+  expect(pages.length).toBeGreaterThan(1);
+  expect(pages.flatMap((page) => page.rows!)).toEqual(all);
+  expect(await fit("/", [], {}, async () => all.slice(0, 2) as unknown as Body)).toBe(JSON.stringify(all.slice(0, 2)));
+});
+
+test("a list too long for a page goes on under its key, whole, the other keys beside it", async () => {
+  const forms = rows(contract, 200);
+  const pages = await walked(async () => ({ active: "d1", forms, version: "1" }));
+  expect(pages.length).toBeGreaterThan(1);
+  expect(pages.flatMap((page) => (page.forms as unknown[] | undefined) ?? [])).toEqual(forms);
+  expect(pages[0]!.active).toBe("d1");
+  expect(pages.at(-1)!.version).toBe("1");
+});

@@ -12,8 +12,8 @@ import AppMark from "../connections/AppMark";
 import Preview from "./Preview";
 import "./agents.css";
 
-/** The press: in flight on `ids`, then answered, with the kernel's reason for a 502. */
-type Press = { ids: string[]; done: false } | { ids: string[]; done: true; reason: string | null };
+/** The press on `ids`: `posting` those in flight (after Try again, the ones that failed), then answered, with the kernel's reason for a 502. */
+type Press = { ids: string[]; posting: string[]; done: false } | { ids: string[]; done: true; reason: string | null };
 
 /** The rows shown before "N more". */
 const FEW = 4;
@@ -30,11 +30,10 @@ export default function Agents({ link, onNext }: { link: LinkNode | undefined; o
   const named = ranked.filter((row) => picked.has(row.id));
   const toggle = (id: string) => setTicked(new Set(picked.has(id) ? [...picked].filter((one) => one !== id) : [...picked, id]));
 
-  const connect = async () => {
-    const ids = named.map((row) => row.id);
+  const connect = async (ids: string[], posting = ids) => {
     setAbove(null);
-    setPress({ ids, done: false });
-    const answer = await verb("agent/connect", { platforms: ids });
+    setPress({ ids, posting, done: false });
+    const answer = await verb("agent/connect", { platforms: posting });
     await invalidate("agent");
     if (answer.status === 200 || answer.status === 502) setPress({ ids, done: true, reason: answer.status === 502 ? refusal(answer.status, answer.body) : null });
     else {
@@ -44,8 +43,11 @@ export default function Agents({ link, onNext }: { link: LinkNode | undefined; o
   };
 
   const posted = press ? ranked.filter((row) => press.ids.includes(row.id)) : [];
+  const failed = press?.done ? posted.filter((row) => !row.current && !row.registered) : [];
   const shown = all ? ranked : ranked.slice(0, FEW);
   const rest = ranked.length - shown.length;
+  // "N more" leaves as it is pressed: its focus goes to the first app it reveals.
+  const revealed = ranked.find((row, at) => at >= FEW && !row.current)?.id;
   const anyOn = ranked.some((row) => row.current);
   const place = devicePlace(link);
   const lead = ranked.find((row) => row.current || picked.has(row.id));
@@ -72,7 +74,7 @@ export default function Agents({ link, onNext }: { link: LinkNode | undefined; o
                   </span>
                   <span className="fa-words">
                     <span className="fa-name">{row.name}</span>
-                    {!press.done ? (
+                    {!press.done && press.posting.includes(row.id) ? (
                       <span className="fa-state">
                         <i className="spin" aria-hidden="true" />
                         Adding Taji
@@ -80,7 +82,7 @@ export default function Agents({ link, onNext }: { link: LinkNode | undefined; o
                     ) : on ? (
                       <span className="fa-state ok">Connected</span>
                     ) : (
-                      <span className="fa-state no">{press.reason ?? `${row.name} did not take Taji's entry`}</span>
+                      <span className="fa-state no">{(press.done && press.reason) || `${row.name} did not take Taji's entry`}</span>
                     )}
                   </span>
                 </li>
@@ -106,7 +108,7 @@ export default function Agents({ link, onNext }: { link: LinkNode | undefined; o
                     <span className="fa-name">{row.name}</span>
                     <span className="fa-cap">{row.current ? "Connected" : `Found on ${place}`}</span>
                   </span>
-                  <input type="checkbox" aria-label={row.name} checked={row.current || picked.has(row.id)} disabled={row.current} onChange={() => toggle(row.id)} />
+                  <input type="checkbox" aria-label={row.name} checked={row.current || picked.has(row.id)} disabled={row.current} autoFocus={row.id === revealed} onChange={() => toggle(row.id)} />
                 </label>
               </li>
             ))}
@@ -129,10 +131,15 @@ export default function Agents({ link, onNext }: { link: LinkNode | undefined; o
               Continue
             </Button>
           ) : (
-            <Button variant="prominent" size="large" block data-eid="first.agents.go" disabled={press !== null || named.length === 0} onClick={() => void connect()}>
+            <Button variant="prominent" size="large" block data-eid="first.agents.go" disabled={press !== null || named.length === 0} onClick={() => void connect(named.map((row) => row.id))}>
               {press && <i className="spin" aria-hidden="true" />}
               {named.length === 0 ? "Pick at least one app" : only ? `Connect ${only.name}` : `Connect ${named.length} apps`}
             </Button>
+          )}
+          {press && failed.length > 0 && (
+            <button type="button" className="text-btn fa-skip" data-eid="first.agents.again" onClick={() => void connect(press.ids, failed.map((row) => row.id))}>
+              Try again
+            </button>
           )}
           {!press && (
             <button type="button" className="text-btn fa-skip" data-eid="first.agents.skip" onClick={onNext}>

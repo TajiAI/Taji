@@ -1,4 +1,4 @@
-//! Taji's futures list, [`NAME`], in a watchlist widget of its own (X7 b, the decision of 2026-12-20): a dated
+//! Taji's futures list, [`NAME`], in a watchlist widget of its own: a dated
 //! future's quotes or trades held off chart 1's main ride the row of its root (`/MNQ`), whose `Quote`, `Trade` and
 //! `Summary` the page subscribes once the row is drawn. The list is made through the MCP (`create_watchlist`), but its
 //! rows are window actions ([`RowPage`]): `add_to_watchlist` and `remove_from_watchlist` take no future. At most
@@ -35,7 +35,7 @@ use crate::mcp::session::{Lane, McpSession};
 
 /// The list's name, and its widget's list chooser's.
 pub(crate) const NAME: &str = "Taji futures";
-/// Rows the widget draws with no scroll: it draws about 26 (X7 b).
+/// Rows the widget draws with no scroll: it draws about 26.
 pub(crate) const CAP: usize = 25;
 /// How long a contract on a row may go unsubscribed after its add or the last reload.
 const UNRENDERED_MS: u64 = 30_000;

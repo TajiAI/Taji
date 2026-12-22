@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Row } from "./catalog";
 import { connect, type Io, run } from "./cli";
+import { unauthorized } from "./stub";
 import { blocks, said, type TajiTools, type ToolAnswer } from "./tools";
 
 type Get = { args: { route: string; query?: Record<string, unknown> }; all: boolean };
@@ -269,14 +270,16 @@ describe("connect", () => {
   const fake = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    async fetch(request) {
+    async fetch(request): Promise<Response> {
       const url = new URL(request.url);
-      // `/ws/live` sends its token in its first message, not a header.
-      if (url.pathname !== "/ws/live") carried.push(request.headers.get("x-taji-token") ?? "");
+      const given = request.headers.get("x-taji-token");
+      // The bridge's nonce; `/ws/live` sends its token in its first message, not a header.
+      if (given === null) return unauthorized(request, fake.port!, ["wire-tok", "agent-tok"]);
+      carried.push(given);
       if (request.method === "POST") {
         posted.push(url.pathname);
         const row = ROWS.find((one) => one.method === "POST" && one.route === url.pathname);
-        if (request.headers.get("x-taji-token") === "agent-tok" && row && !row.scopes.includes("agent")) {
+        if (given === "agent-tok" && row && !row.scopes.includes("agent")) {
           return Response.json({ error: "scope", reason: `${row.route} answers local, not agent` }, { status: 403 });
         }
         return url.pathname.endsWith("/market")
