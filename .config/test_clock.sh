@@ -1,3 +1,5 @@
-# Every nextest run's clock (`nextest.toml`'s setup script): noon in New York on a Wednesday every market trades, flowing
-# from the run's start, so no test sees the real hour or day. A test about another moment pins its own.
-echo "TAJI_CLOCK=${TAJI_CLOCK:-2026-12-16T17:00:00Z@$(date +%s)}" >> "$NEXTEST_ENV"
+# Every test's clock: noon in New York on a Wednesday every market trades, flowing from now, so no test sees the real
+# hour or day. A test about another moment pins its own. Nextest runs this as its setup script (`nextest.toml`); for
+# `cargo test` and the gates, which have none, it prints the variable: `export "$(bash .config/test_clock.sh)"`.
+clock="TAJI_CLOCK=${TAJI_CLOCK:-2026-12-16T17:00:00Z@$(date +%s)}"
+if [ -n "${NEXTEST_ENV:-}" ]; then echo "$clock" >> "$NEXTEST_ENV"; else echo "$clock"; fi

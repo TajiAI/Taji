@@ -5613,7 +5613,7 @@ mod tests {
     /// still rests, and re-posts no fill it already booked.
     #[tokio::test]
     async fn the_book_survives_a_relaunch() {
-        let book = tempfile::tempdir().unwrap().keep();
+        let book = tempfile::tempdir().unwrap().keep().join("book");
         let vc = Arc::new(VirtualClock::new(ts("2026-07-06T23:00:00Z")));
         let relaunch = |marks: Arc<LiveMarks>| {
             SimBroker::with_marks(Clock::Virtual(vc.clone()), marks).with_book(book.clone())
@@ -5698,7 +5698,7 @@ mod tests {
     /// set-aside keeps the earlier, and one that cannot be made saves nothing.
     #[tokio::test]
     async fn an_unreadable_book_is_set_aside_before_a_save() {
-        let book = tempfile::tempdir().unwrap().keep();
+        let book = tempfile::tempdir().unwrap().keep().join("book");
         let vc = Arc::new(VirtualClock::new(ts("2026-07-06T23:00:00Z")));
         let open = || {
             SimBroker::with_marks(Clock::Virtual(vc.clone()), Arc::new(LiveMarks::default()))

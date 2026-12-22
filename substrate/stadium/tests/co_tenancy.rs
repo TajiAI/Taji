@@ -71,7 +71,7 @@ fn gate_cfg() -> GateConfig {
 
 /// A fresh halt-plane directory per test: the controller writes its latch history there and the
 /// tests read the latches back through the controller, so the path only has to be unshared.
-fn halt_dir(tag: &str) -> std::path::PathBuf {
+fn halt_dir() -> std::path::PathBuf {
     tempfile::tempdir().unwrap().keep()
 }
 
@@ -108,12 +108,12 @@ struct Rig {
     handle: stadium::actor::StadiumHandle,
 }
 
-fn rig(tag: &str) -> Rig {
+fn rig() -> Rig {
     let journal = Arc::new(MemJournal::new());
     let sim = Arc::new(SimBroker::new());
     let halt = Arc::new(HaltController::new(
         journal.clone(),
-        halt_dir(tag),
+        halt_dir(),
         Clock::Wall,
     ));
     // ONE actor for the account, which is the point: co-tenants are multi-producer into one
@@ -189,7 +189,7 @@ async fn boot_pass(rig: &Rig) -> &'static str {
 /// legitimately-held position as somebody else's every pass.
 #[tokio::test]
 async fn two_sources_on_one_account_trading_different_keys_reconcile_clean() {
-    let r = rig("clean");
+    let r = rig();
     fill(&r, "alpha", "QQQ", Side::Buy, 10).await;
     fill(&r, "beta", "SPY", Side::Buy, 5).await;
 
@@ -231,7 +231,7 @@ async fn two_sources_on_one_account_trading_different_keys_reconcile_clean() {
 /// can say WHY rather than retrying into the same wall.
 #[tokio::test]
 async fn a_co_tenant_may_not_open_on_a_key_another_source_owns() {
-    let r = rig("conflict");
+    let r = rig();
     fill(&r, "alpha", "QQQ", Side::Buy, 10).await;
 
     let intruder = equity_intent("beta", "QQQ", Side::Buy, 1);
@@ -270,7 +270,7 @@ async fn a_co_tenant_may_not_open_on_a_key_another_source_owns() {
 /// whole account or only its owner, so it is pinned here rather than reasoned about.
 #[tokio::test]
 async fn an_unjournaled_broker_leg_on_a_key_a_co_tenant_then_trades() {
-    let r = rig("unjournaled");
+    let r = rig();
     // A leg the venue already holds and no journal row of ours names.
     r.sim.set_positions(
         ACCOUNT,
@@ -321,7 +321,7 @@ async fn an_unjournaled_broker_leg_on_a_key_a_co_tenant_then_trades() {
 /// and blocks the halted source's own orders.
 #[tokio::test]
 async fn a_halt_on_one_tenant_leaves_the_others_trading() {
-    let r = rig("exempt");
+    let r = rig();
     fill(&r, "alpha", "QQQ", Side::Buy, 10).await;
     fill(&r, "beta", "SPY", Side::Buy, 5).await;
 

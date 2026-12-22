@@ -3928,7 +3928,7 @@ mod halt_checks {
     async fn answers_past_a_full_disk() {
         let unlogged = Arc::new(AtomicUsize::new(0));
         let _logger = tracing::subscriber::set_default(Stderr(unlogged.clone()));
-        let dir = tempfile::tempdir().unwrap().keep();
+        let dir = tempfile::tempdir().unwrap().keep().join("halt");
         let journal = Arc::new(FullDisk {
             inner: MemJournal::new(),
             full: AtomicBool::new(true),

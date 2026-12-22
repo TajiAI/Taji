@@ -60,7 +60,7 @@ endif
 
 ## Everything CI runs on Linux: build, format, clippy, Rust and TypeScript tests, the Python gate
 # `cargo test` runs no nextest setup script, so the test clock is set here.
-check: export TAJI_CLOCK ?= 2026-12-16T17:00:00Z@$(shell date +%s)
+check: export TAJI_CLOCK ?= $(patsubst TAJI_CLOCK=%,%,$(shell bash .config/test_clock.sh))
 check:
 	pnpm --filter @taji/ui build
 	cargo build --locked -p taji-open

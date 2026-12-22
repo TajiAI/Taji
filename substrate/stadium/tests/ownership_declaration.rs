@@ -37,7 +37,7 @@ use taji_brokerage::traits::ExecutionOps;
 const ACCOUNT: &str = "ACCT-DECL";
 const SOURCE: &str = "seat:alpha";
 
-fn halt_dir(tag: &str) -> std::path::PathBuf {
+fn halt_dir() -> std::path::PathBuf {
     tempfile::tempdir().unwrap().keep()
 }
 
@@ -133,7 +133,7 @@ async fn seed_fill(journal: &Arc<MemJournal>, symbol: &str, qty: i64, at: jiff::
 /// One boot pass over the account, against a `SimBroker` holding `venue_holds` so the pass
 /// reconciles CLEAN rather than raising a finding.
 async fn run_pass(journal: &Arc<MemJournal>, venue_holds: &[(&str, i64)], tag: &str) {
-    let dir = halt_dir(tag);
+    let dir = halt_dir();
     let sim = Arc::new(SimBroker::new());
     sim.reseed_from_journal(
         ACCOUNT,

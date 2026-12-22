@@ -91,6 +91,10 @@ jobs:
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-nextest@0.9.152
+      # `cargo test` has no setup script to set it.
+      - &test-clock
+        shell: bash
+        run: bash "$GITHUB_WORKSPACE/.config/test_clock.sh" >> "$GITHUB_ENV"
       - run: pnpm --filter @taji/ui build
       - id: ready
         run: make build-plugin-workspaces && cargo build --locked -p taji-open
@@ -549,6 +553,7 @@ jobs:
           add-job-id-key: false
           save-if: false
       - *nextest
+      - *test-clock
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
         working-directory: substrate
@@ -669,6 +674,7 @@ jobs:
           install_args: bun
       - *uv
       - *toolchain
+      - *test-clock
       - run: cargo test --locked --no-fail-fast -p taji-host --test heavy_sandbox
       # A plugin's helpers: the supervisor's groups and ceilings and a process plugin's sidecars under the process
       # container, and the child and armed suites' Windows refusal (503 `sandbox`): no child starts on Windows until its

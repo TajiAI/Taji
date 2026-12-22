@@ -1,7 +1,9 @@
 # Sourced by the shell gates: one boot rule. The kernel takes a free port
 # (`TAJI_WIRE=0`) and publishes it in `<state dir>/wire-port` before its token;
 # it is ready once its wire answers under that token, and a dead kernel fails
-# the boot at once. 300 s bounds only a hung kernel.
+# the boot at once. 300 s bounds only a hung kernel. A gate's debug kernels and tests run on the test clock, never the
+# real one.
+export "$(bash "$(dirname "${BASH_SOURCE[0]}")/../../../../.config/test_clock.sh")"
 
 # within <seconds> <command…>: runs the command, killed at <seconds>. GNU `timeout`
 # is not on macOS; an alarm set before exec outlives it.
