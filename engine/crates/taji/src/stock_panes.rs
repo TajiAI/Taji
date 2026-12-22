@@ -119,9 +119,9 @@ pub struct TableColumn {
 #[serde(rename_all = "snake_case")]
 pub enum Format {
     Price,
-    /// A value already in percent: `7.14` is `+7.14%`.
+    /// A value already in percent: `7.14` is `7.14%`.
     Percent,
-    /// A part of one as a percent: `0.0714` is `+7.14%`, as `implied_move` is served.
+    /// A part of one as a percent: `0.0714` is `7.14%`, as `implied_move` is served.
     Fraction,
     Ratio,
     Int,
@@ -1565,6 +1565,53 @@ mod tests {
     use crate::desks_dir::{STUDIES, TABLES};
     use serde_json::json;
 
+    /// `text`, an object written with bare keys, as JSON.
+    fn quoted(text: &str) -> Value {
+        let mut json = String::new();
+        let mut inside = false;
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if inside || !c.is_ascii_alphabetic() {
+                inside ^= c == '"';
+                json.push(c);
+                continue;
+            }
+            let mut word = c.to_string();
+            while let Some(next) = chars.next_if(|c| c.is_ascii_alphanumeric() || *c == '_') {
+                word.push(next);
+            }
+            if chars.peek() == Some(&':') {
+                word = format!("\"{word}\"");
+            }
+            json.push_str(&word);
+        }
+        serde_json::from_str(&json).unwrap_or_else(|why| panic!("{why}: {json}"))
+    }
+
+    /// Every chat opens with this guide, so a wrong word in it is refused in every first view.
+    #[test]
+    fn the_guide_a_chat_opens_with_shows_a_view_that_is_taken_and_names_every_node() {
+        let path = concat!(
+            env!("TAJI_CHECKOUT"),
+            "/agent/skills/taji/references/view.md"
+        );
+        let guide = std::fs::read_to_string(path).unwrap();
+        let shown = guide.split("```").nth(1).unwrap().trim();
+        let shown = quoted(shown.strip_prefix("call ").unwrap());
+        let body = &shown["body"];
+        assert_eq!(body["kind"], VIEW);
+        assert!(check(VIEW, &body["props"]).is_ok(), "{body}");
+        let schema = serde_json::to_value(schemars::schema_for!(ViewProps)).unwrap();
+        let nodes = schema["$defs"]["ViewNode"]["oneOf"].as_array().unwrap();
+        for node in nodes {
+            let name = node["properties"]["type"]["const"].as_str().unwrap();
+            assert!(
+                guide.contains(&format!("`{name}")),
+                "{name} is not in {path}"
+            );
+        }
+    }
+
     fn bad(kind: &str, props: Value) -> String {
         match check(kind, &props) {
             Err(Refused::Bad(why)) => why,
@@ -1916,7 +1963,7 @@ mod tests {
         let side = |symbol: &str| {
             json!({"type": "card", "title": symbol, "children": [
                 {"type": "stat", "label": "Implied move", "format": "fraction",
-                 "value": {"product": "statistics", "words": {"symbols": symbol}, "column": "implied_move"}},
+                 "value": {"product": "statistics", "words": {"symbols": symbol, "from": "2026-11-10", "after": "2026-11-18"}, "column": "price"}},
                 {"type": "histogram", "source": {"product": "taji.sessions", "words": {"symbols": symbol}}, "column": "gap_pct"},
                 {"type": "smile", "source": {"product": "options/surface", "words": {"symbols": symbol}}}]})
         };

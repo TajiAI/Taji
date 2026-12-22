@@ -90,6 +90,7 @@ use taji_brokerage::intent::{
 };
 use taji_trading::Glyph;
 
+use crate::drawing::Drawing;
 use crate::trading::stakes::{self, Stakes};
 use crate::wire::Reply;
 use crate::wire::ws::Stamper;
@@ -667,8 +668,8 @@ struct Held {
     aside: Mutex<Option<(u64, String)>>,
 }
 
-/// A session's frames: each sent to every open stream and, but `closed` and
-/// `moved`, kept, so a stream that opens later (a reload, a reopened chat's replay
+/// A session's frames: each sent to every open stream and, but `closed`, `moved`
+/// and [`Self::pass`]'s, kept, so a stream that opens later (a reload, a reopened chat's replay
 /// framed before the panel listens) hears the chat whole; a `queue` frame
 /// replaces the one kept before it, so a subscription hears the queue as it is.
 /// A frame that moves the chat's hand ([`moves_hand`]) is also framed `changed agent`.
@@ -770,6 +771,11 @@ impl Frames {
 
     fn send(&self, event: &str, data: &Value) {
         self.send_after(event, data, || {});
+    }
+
+    /// `event` framed to the open streams alone, not kept.
+    fn pass(&self, event: &str, data: &Value) {
+        let _ = self.tx.send(sse(event, data));
     }
 
     /// `event` framed once `update` has run, both under the lock
@@ -5887,6 +5893,8 @@ struct Chat {
     /// The sessions of its subagents (each `subagent_update`'s `sessionId`):
     /// their messages are framed here and their cards are this chat's.
     subagents: Mutex<HashSet<String>>,
+    /// The view its running turn is writing.
+    drawing: Mutex<Drawing>,
 }
 
 impl Chat {
@@ -5916,6 +5924,7 @@ impl Chat {
             shown: AtomicBool::new(false),
             counter,
             subagents: Mutex::default(),
+            drawing: Mutex::default(),
         })
     }
 
@@ -5978,6 +5987,7 @@ impl Chat {
                 }
                 return;
             }
+            *chat.drawing.lock().expect("drawing lock") = Drawing::default();
             let idle = || held.busy.store(false, Ordering::SeqCst);
             match ended {
                 Ok(done) => {
@@ -6257,6 +6267,19 @@ impl Chat {
             self.frames.send("update", params);
         }
         self.never_current()
+    }
+
+    /// A raw `message` of Claude Code's: a view's call framed as it is written ([`Drawing`]),
+    /// to the open streams alone. A subagent's draws nothing.
+    fn raw(&self, message: &Value) {
+        if message["type"] != "stream_event" || !message["parent_tool_use_id"].is_null() {
+            return;
+        }
+        let mut drawing = self.drawing.lock().expect("drawing lock");
+        if let Some(update) = drawing.heard(&message["event"]) {
+            self.frames
+                .pass("update", &json!({ "sessionId": self.id, "update": update }));
+        }
     }
 
     /// An `elicitation/create` framed `question` for the panel and held for
@@ -6806,7 +6829,8 @@ const MAX_FRAME: usize = 16 << 20;
 
 /// The adapter's stdout until it closes: each line a response for a waiting
 /// request, a notification, or a request of the agent's, routed by its
-/// `sessionId` to the chat open on it or holding it as a subagent's, and dropped
+/// `sessionId` to the chat open on it or holding it as a subagent's (Claude Code's
+/// `_claude/sdkMessage` to the chat open on it alone, [`Chat::raw`]), and dropped
 /// (a permission refused, a question cancelled) for any other session. Once it closes, every request, waiting or later, answers
 /// [`quit_error`]. A chat's own `session_info_update` also goes to the reader's `titled`.
 /// A line over [`MAX_FRAME`] ends the reading, and `true` is returned for it.
@@ -6901,6 +6925,13 @@ fn read(
                 }
                 if let Some(never) = chat.notification(params) {
                     end(chats, rpc, true, &chat, &never_said(&never));
+                }
+            }
+            (Some("_claude/sdkMessage"), None) => {
+                let chat = (params["sessionId"].as_str())
+                    .and_then(|id| chats.lock().expect("chats lock").get(id).cloned());
+                if let Some(chat) = chat {
+                    chat.raw(&params["message"]);
                 }
             }
             (None, Some(id)) => {
@@ -7096,7 +7127,7 @@ fn chats_changed(changes: &Stamper, desk: &str) {
     });
 }
 
-/// `_meta.claudeCode.options` for `session/new`: nothing of the user's own
+/// `_meta` for `agent`'s `session/new`: `claudeCode.options`, nothing of the user's own
 /// Claude Code setup (settings, MCP servers, plugins, skills), the one
 /// settings file the desk cwd's `.claude/settings.local.json`, where its
 /// "always" rules land (with no source a rule it writes
@@ -7105,8 +7136,9 @@ fn chats_changed(changes: &Stamper, desk: &str) {
 /// bypass, and the ask-first mode as the settings' default. With the skill's
 /// directory `skill`, its plugin (two up: it holds `skills/taji`) and the
 /// skill alone. With `chrome`, Claude in Chrome (`claude --chrome`; through
-/// the pinned adapter the chat calls its Chrome tools).
-fn isolation(skill: Option<&Path>, chrome: bool) -> Value {
+/// the pinned adapter the chat calls its Chrome tools). Claude's session alone
+/// is asked for its raw stream, which [`Chat::raw`] reads.
+fn isolation(agent: &str, skill: Option<&Path>, chrome: bool) -> Value {
     let mut options = json!({
         "settingSources": ["local"],
         "strictMcpConfig": true,
@@ -7122,7 +7154,24 @@ fn isolation(skill: Option<&Path>, chrome: bool) -> Value {
     if chrome {
         options["extraArgs"] = json!({ "chrome": null });
     }
-    json!({ "claudeCode": { "options": options } })
+    let mut meta = json!({ "claudeCode": { "options": options } });
+    if agent == "claude" {
+        meta["claudeCode"]["emitRawSDKMessages"] = json!([{ "type": "stream_event" }]);
+    }
+    meta
+}
+
+/// What a chat of `desk` is told as it opens: where it is, and how `skill` draws a view, so
+/// that a question a view answers loads no skill and looks up no tool before it is drawn.
+fn opening_words(skill: &Path, desk: &str) -> Option<String> {
+    let path = skill.join("references/view.md");
+    let view = std::fs::read_to_string(&path)
+        .inspect_err(|error| log::warn!("agent: {}: {error}", path.display()))
+        .ok()?;
+    Some(format!(
+        "You are in Taji, the user's trading terminal, on desk `{desk}`. Its `taji` MCP tools act on it. The `{SKILL}` skill holds every workflow but the one below: load it for a chart, an indicator, an order, an account, an alert, a plugin or a playbook.\n\n{}",
+        view.replace("desk/<id>/", &format!("desk/{desk}/"))
+    ))
 }
 
 /// Whether the agent said mode `said` once mode `wanted` was set: the same,
@@ -7326,7 +7375,16 @@ impl Conn {
     ) -> Result<Arc<Chat>, Reply> {
         let agent = self.agent;
         let chrome = matches!(opening, Opening::New { chrome: true });
-        let mut asked = json!({ "cwd": cwd, "mcpServers": [mcp.clone()], "_meta": isolation(self.skill.as_deref(), chrome) });
+        let mut asked = json!({ "cwd": cwd, "mcpServers": [mcp.clone()], "_meta": isolation(agent.id, self.skill.as_deref(), chrome) });
+        if let Some(words) = self
+            .skill
+            .as_deref()
+            .filter(|_| self.can("systemPrompt"))
+            .and_then(|skill| opening_words(skill, desk))
+        {
+            asked["systemPrompt"] =
+                json!({ "mode": "append", "content": [{ "type": "text", "text": words }] });
+        }
         let mut forked = None;
         let (method, chat) = match opening {
             Opening::New { .. } => ("session/new", None),
@@ -7785,11 +7843,86 @@ pub(crate) mod tests {
     fn only_a_hand_offs_chat_holds_claude_in_chrome() {
         let (_root, skill) = skill_tree();
         for skill in [Some(skill.as_path()), None] {
-            let off = &isolation(skill, false)["claudeCode"]["options"];
+            let off = &isolation("claude", skill, false)["claudeCode"]["options"];
             assert!(off.get("extraArgs").is_none(), "{off}");
-            let on = &isolation(skill, true)["claudeCode"]["options"];
+            let on = &isolation("claude", skill, true)["claudeCode"]["options"];
             assert_eq!(on["extraArgs"], json!({ "chrome": null }));
             assert_eq!(on["skills"], off["skills"], "the rest unchanged");
+        }
+    }
+
+    #[test]
+    fn a_chat_opens_told_its_desk_and_how_to_draw_a_view_there() {
+        let skill = Path::new(env!("TAJI_CHECKOUT")).join("agent/skills/taji");
+        let words = opening_words(&skill, "d7").unwrap();
+        assert!(words.contains("on desk `d7`"), "{words}");
+        assert!(words.contains("verb/desk/d7/layout/add_pane"), "{words}");
+        assert!(!words.contains("<id>"), "{words}");
+        let (_root, bare) = skill_tree();
+        assert_eq!(opening_words(&bare, "d7"), None, "no guide laid");
+    }
+
+    /// The words go only to an agent that says it takes them.
+    #[cfg(unix)]
+    #[test]
+    fn a_chat_is_told_how_to_draw_only_where_the_agent_takes_a_system_prompt() {
+        let takes = init(pinned(&ADAPTERS[0]).unwrap());
+        let not = takes.replace(r#","systemPrompt":{"mode":{"override":{}}}"#, "");
+        assert_ne!(takes, not);
+        for (init, told) in [(takes, true), (not, false)] {
+            let agent = Agent::new(tempfile::tempdir().unwrap().keep(), 0);
+            let log = agent.state.join("heard");
+            let (child, group) = fake(&format!(
+                r#"{init}
+while read -r l; do printf '%s\n' "$l" >> '{log}'
+id=$(printf '%s\n' "$l" | sed 's/^{{"id":\([0-9]*\).*/\1/')
+echo '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s1"}}}}'; done"#,
+                log = log.display(),
+            ));
+            let conn = Conn::open(
+                &ADAPTERS[0],
+                child,
+                group,
+                agent.changes.clone(),
+                agent.reader(),
+            )
+            .expect("initialized");
+            *agent.conn.lock().unwrap() = Some(Arc::new(conn));
+            agent.start(asked!({ "agent": "claude", "desk": "d1", "new": true }));
+            let heard = heard(&log);
+            let new = heard
+                .lines()
+                .find(|line| line.contains("session/new"))
+                .expect("asked");
+            let new: Value = serde_json::from_str(new).unwrap();
+            let words = new["params"]["systemPrompt"]["content"][0]["text"].as_str();
+            assert_eq!(
+                words.is_some_and(|words| words.contains("verb/desk/d1/layout/add_pane")),
+                told,
+                "{new}"
+            );
+        }
+    }
+
+    #[test]
+    fn claudes_session_alone_is_asked_for_its_raw_stream() {
+        for agent in &ADAPTERS {
+            let mut meta = isolation(agent.id, None, false);
+            let raw = meta["claudeCode"]
+                .as_object_mut()
+                .unwrap()
+                .remove("emitRawSDKMessages");
+            assert_eq!(
+                raw,
+                (agent.id == "claude").then(|| json!([{ "type": "stream_event" }])),
+                "{}",
+                agent.id
+            );
+            assert_eq!(
+                meta["claudeCode"].as_object().unwrap().len(),
+                1,
+                "the options alone"
+            );
         }
     }
 
@@ -7797,7 +7930,7 @@ pub(crate) mod tests {
     fn a_session_keeps_claude_codes_preset_and_loads_the_taji_skill_only_when_there_is_one() {
         let (_root, skill) = skill_tree();
         for skill in [Some(skill.as_path()), None] {
-            let options = &isolation(skill, false)["claudeCode"]["options"];
+            let options = &isolation("claude", skill, false)["claudeCode"]["options"];
             assert!(options.get("tools").is_none(), "the adapter's preset");
             assert_eq!(
                 options["settings"]["permissions"],
@@ -7806,13 +7939,13 @@ pub(crate) mod tests {
             assert_eq!(options["settingSources"], json!(["local"]));
             assert_eq!(options["strictMcpConfig"], true);
         }
-        let options = &isolation(Some(&skill), false)["claudeCode"]["options"];
+        let options = &isolation("claude", Some(&skill), false)["claudeCode"]["options"];
         assert_eq!(
             options["plugins"],
             json!([{ "type": "local", "path": skill.parent().unwrap().parent().unwrap(), "skipMcpDiscovery": true }])
         );
         assert_eq!(options["skills"], json!(["taji"]));
-        let bare = &isolation(None, false)["claudeCode"]["options"];
+        let bare = &isolation("claude", None, false)["claudeCode"]["options"];
         assert_eq!(bare["plugins"], json!([]));
         assert_eq!(bare["skills"], json!([]));
     }
@@ -8950,7 +9083,7 @@ cat >> '{log}'"#,
                 assert!(!modes.never.contains(&id), "{} {id}", agent.id);
             }
         }
-        let options = &isolation(None, false)["claudeCode"]["options"];
+        let options = &isolation("claude", None, false)["claudeCode"]["options"];
         assert_eq!(options["allowDangerouslySkipPermissions"], false);
         assert_eq!(options["settings"]["permissions"]["defaultMode"], "default");
     }
@@ -10522,7 +10655,7 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
     #[cfg(unix)]
     fn init(version: &str) -> String {
         format!(
-            r#"read l; echo '{{"jsonrpc":"2.0","id":0,"result":{{"agentInfo":{{"version":"{version}"}},"agentCapabilities":{{"promptCapabilities":{{"image":true}},"sessionCapabilities":{{"close":{{}},"delete":{{}},"fork":{{}},"list":{{}},"resume":{{}}}}}}}}}}'"#
+            r#"read l; echo '{{"jsonrpc":"2.0","id":0,"result":{{"agentInfo":{{"version":"{version}"}},"agentCapabilities":{{"promptCapabilities":{{"image":true}},"sessionCapabilities":{{"close":{{}},"delete":{{}},"fork":{{}},"list":{{}},"resume":{{}},"systemPrompt":{{"mode":{{"override":{{}}}}}}}}}}}}}}'"#
         )
     }
 
@@ -11830,7 +11963,7 @@ read l; exit 1"#,
             agent,
             &format!(
                 r#"while read -r l; do
-id=$(echo "$l" | sed 's/^{{"id":\([0-9]*\).*/\1/')
+id=$(printf '%s\n' "$l" | sed 's/^{{"id":\([0-9]*\).*/\1/')
 case "$l" in
 *session/list*) echo '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessions":[{{"sessionId":"old","cwd":"x"}}]}}}}' ;;
 *session/load*'"sessionId":"old"'*) ( while [ ! -f '{gate}' ]; do sleep 0.05; done
@@ -12066,7 +12199,7 @@ read l; echo '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode","c
         adapter(
             &agent,
             r#"while read -r l; do
-id=$(echo "$l" | sed 's/^{"id":\([0-9]*\).*/\1/')
+id=$(printf '%s\n' "$l" | sed 's/^{"id":\([0-9]*\).*/\1/')
 case "$l" in
 *session/list*) echo '{"jsonrpc":"2.0","id":'$id',"result":{"sessions":[{"sessionId":"old","cwd":"x"}]}}' ;;
 *session/load*) echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"old","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hi"}}}}'
@@ -12317,7 +12450,7 @@ read l; echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'"#,
             &agent,
             &r#"n=0
 while read -r l; do printf '%s\n' "$l" >> 'LOG'
-id=$(echo "$l" | sed 's/^{"id":\([0-9]*\).*/\1/')
+id=$(printf '%s\n' "$l" | sed 's/^{"id":\([0-9]*\).*/\1/')
 case "$l" in
 *session/new*) echo '{"jsonrpc":"2.0","id":'$id',"result":{"sessionId":"s",CONFIGS}}' ;;
 *session/prompt*) n=$((n+1))
@@ -14006,6 +14139,122 @@ exec sleep 30"#,
     const MODE_NEW: &str = r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s1","configOptions":[{"id":"mode","currentValue":"default","options":[{"value":"default"},{"value":"auto"}]}]}}'
 read l; echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","currentValue":"auto","options":[{"value":"default"},{"value":"auto"}]}]}}'"#;
 
+    /// A view's call is framed as Claude writes it to the streams open then alone, and changes
+    /// nothing a permission or an act reads; what is left unfinished goes with its turn.
+    #[cfg(unix)]
+    #[test]
+    fn a_view_is_framed_while_its_call_is_written_and_never_kept() {
+        let route = "verb/desk/d1/layout/add_pane";
+        let stat = json!({ "type": "stat", "label": "x", "value": { "product": "quotes", "column": "last" } });
+        let props =
+            |stats: usize| json!({ "root": { "type": "stack", "children": vec![&stat; stats] } });
+        let input = |stats: usize| json!({ "route": route, "body": { "kind": "taji.view", "provisional": true, "props": props(stats) } });
+        let written = format!(
+            r#"{{"route":"{route}","body":{{"kind":"taji.view","provisional":true,"props":{{"root":{{"type":"stack","children":[{stat},{stat}]}}}}}}}}"#
+        );
+        // Cut inside the second figure, then inside its last brackets.
+        let (first, rest) = written.split_at(written.rfind("quotes").unwrap());
+        let (second, last) = rest.split_at(rest.len() - 3);
+        let line = |method: &str, params: Value| {
+            format!(
+                "printf '%s\\n' '{}'",
+                json!({ "jsonrpc": "2.0", "method": method, "params": params })
+            )
+        };
+        let message = |parent: Value, event: Value| {
+            line(
+                "_claude/sdkMessage",
+                json!({ "sessionId": "s1", "message": { "type": "stream_event", "parent_tool_use_id": parent, "event": event } }),
+            )
+        };
+        let raw = |event: Value| message(Value::Null, event);
+        let start = json!({ "type": "content_block_start", "index": 1,
+            "content_block": { "type": "tool_use", "id": "toolu_1", "name": "mcp__taji__call", "input": {} } });
+        let delta = |piece: &str| {
+            json!({ "type": "content_block_delta", "index": 1,
+                "delta": { "type": "input_json_delta", "partial_json": piece } })
+        };
+        let agent = Agent::new(tempfile::tempdir().unwrap().keep(), 0);
+        let go = agent.state.join("go");
+        let wait = format!("while [ ! -e '{}' ]; do sleep 0.02; done", go.display());
+        let script = [
+            MODE_NEW.to_string(),
+            "read l".to_string(),
+            raw(json!({ "type": "message_start", "message": {} })),
+            raw(start.clone()),
+            line("session/update", json!({ "sessionId": "s1", "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "toolu_1", "status": "pending", "rawInput": {},
+                "_meta": { "claudeCode": { "toolName": "mcp__taji__call" } } } })),
+            raw(delta(first)),
+            // A subagent's stream, another kind of message and another chat's: none is this call's.
+            message(json!("toolu_0"), json!({ "type": "message_start", "message": {} })),
+            line("_claude/sdkMessage", json!({ "sessionId": "s1", "message": { "type": "assistant", "event": { "type": "message_start" } } })),
+            line("_claude/sdkMessage", json!({ "sessionId": "s2", "message": { "type": "stream_event", "event": { "type": "message_start" } } })),
+            raw(delta(second)),
+            wait,
+            raw(delta(last)),
+            raw(json!({ "type": "content_block_stop", "index": 1 })),
+            line("session/update", json!({ "sessionId": "s1", "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "toolu_1", "rawInput": input(2) } })),
+            // Left unfinished as the turn ends.
+            raw(start),
+            r#"echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}'"#.to_string(),
+            "read l".to_string(),
+            raw(delta(&written)),
+            raw(json!({ "type": "content_block_stop", "index": 1 })),
+            r#"echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'"#.to_string(),
+        ]
+        .join("\n");
+        adapter(&agent, &script);
+        let session = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
+        let (_, mut open) = agent.frames(&session).unwrap();
+        ask(&agent, &session, "Show me SPY");
+        let mut heard = Vec::new();
+        let mut hear = |inputs: &mut Vec<Value>| {
+            while let Ok(frame) = open.try_recv() {
+                let data: Value = (frame.lines().nth(1))
+                    .and_then(|line| line.strip_prefix("data: "))
+                    .and_then(|data| serde_json::from_str(data).ok())
+                    .unwrap();
+                if data["update"]["sessionUpdate"] == "tool_call_update" {
+                    assert_eq!(data["sessionId"], "s1");
+                    assert_eq!(data["update"]["toolCallId"], "toolu_1");
+                    inputs.push(data["update"]["rawInput"].clone());
+                }
+            }
+        };
+        until("both figures framed", || {
+            hear(&mut heard);
+            heard.len() >= 2
+        });
+        assert_eq!(heard, [input(1), input(2)], "the call is still written");
+        let (_, chat) = agent.open(&session).unwrap();
+        let calls = chat.calls.lock().unwrap().clone();
+        assert_eq!(calls["toolu_1"]["rawInput"], json!({}), "the adapter's own");
+        assert_eq!(
+            agent.call_of(&session, "desk/d1/layout/add_pane", &input(2)["body"]),
+            None
+        );
+        let kept = kept_of(&agent, &session, "update");
+        assert_eq!(
+            kept.len(),
+            1,
+            "a later stream hears the call alone: {kept:?}"
+        );
+        std::fs::write(&go, "").unwrap();
+        idle(&agent, &session);
+        hear(&mut heard);
+        assert_eq!(
+            heard,
+            [input(1), input(2), input(2)],
+            "the adapter's own last"
+        );
+        assert_eq!(kept_of(&agent, &session, "update").len(), 2);
+        turn(&agent, &session, "And now?");
+        hear(&mut heard);
+        assert_eq!(heard.len(), 3, "the ended turn's call: {heard:?}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_channels_ask_yields_its_turns_card_then_its_last_message_and_a_stop_meanwhile_stops_nothing()
@@ -14858,8 +15107,8 @@ echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'"#,
         let log = agent.state.join("heard");
         let script = format!(
             r#"while read -r l; do printf '%s\n' "$l" >> '{log}'
-id=$(echo "$l" | sed 's/^{{"id":\([0-9]*\).*/\1/')
-s=$(echo "$l" | sed 's/.*"sessionId":"\([^"]*\)".*/\1/')
+id=$(printf '%s\n' "$l" | sed 's/^{{"id":\([0-9]*\).*/\1/')
+s=$(printf '%s\n' "$l" | sed 's/.*"sessionId":"\([^"]*\)".*/\1/')
 case "$l" in
 *session/new*) echo '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s'$id'","configOptions":[{{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"read-only","options":[{{"value":"read-only"}},{{"value":"agent"}}]}}]}}}}' ;;
 *session/set_config_option*) echo '{{"jsonrpc":"2.0","id":'$id',"result":{{"configOptions":[{{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"agent","options":[{{"value":"read-only"}},{{"value":"agent"}}]}}]}}}}' ;;

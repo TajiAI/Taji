@@ -11,6 +11,7 @@ pub mod catalog;
 pub mod customs;
 pub mod data;
 pub mod desks_dir;
+pub mod drawing;
 pub mod entitlements;
 pub mod exit_trace;
 #[cfg(any(test, feature = "test-support"))]

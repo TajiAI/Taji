@@ -5,26 +5,12 @@ One set of parts draws both a `taji.view` and a pane you write. Take the lowest 
 | Rung | When |
 |---|---|
 | A stock pane | One already shows it: `read/catalog?kind=pane` |
-| `taji.view` (§ A view) | Figures, tables, sliders and Taji's own charts laid out from data alone: one call, no code |
+| `taji.view` (`references/view.md`) | Figures, tables, sliders and Taji's own charts laid out from data alone: one call, no code |
 | A written pane (`references/written.md` § A pane) of these parts | It needs state, a layout or a click the view has no node for |
 | The same pane with `Chart` from `@taji/plugin/chart` | Marks on axes: it brings the ticks, tooltip and arrow keys |
 | Your own `<svg>` | A shape `Chart` has no mark for, up to about a thousand nodes. Label it: capture and a screen reader read its text |
 | `<canvas>` | More marks than that, or one redrawn on each tick. It has no text, so state its figures beside it |
 | An npm package | A hard layout or format (a graph, a map), never a control or a theme these parts have |
-
-## A view
-
-```
-call {route: "verb/desk/<id>/layout/add_pane", body: {kind: "taji.view", provisional: true, props: {
-  title: "SPY",
-  root: {type: "stack", children: [
-    {type: "stat", label: "Close", format: "price", value: {product: "bars", words: {symbols: "equity:SPY", timeframe: "D", limit: "20"}, column: "close"}},
-    {type: "table", source: {product: "bars", words: {symbols: "equity:SPY", timeframe: "D", limit: "20"}}, columns: [{column: "start_dt", format: "date"}, {column: "close", format: "price"}], sort: {column: "start_dt", dir: "desc"}}
-  ]}
-}}}
-```
-
-`provisional` floats it until the user keeps it. A binding is `get/<product>` with `words` as its query, all strings: a `stat` reads the latest row's `column`, a table every row; the columns are what that read answers. `format: "percent"` prints a value in percent, `"fraction"` a part of one (`implied_move`) as its percent. `read/catalog/pane/taji.view`'s `schema` has each node, action and `params` (a slider's value fills `$<name>` in a word). Change it with `layout/set_props`; a click or state no node has is a written pane.
 
 ## The parts
 
@@ -36,7 +22,7 @@ call {route: "verb/desk/<id>/layout/add_pane", body: {kind: "taji.view", provisi
 | `Grid` | `min` (160 px), `columns`, `gap` | As many equal columns as fit, at most `columns`: no breakpoints to write |
 | `Card` | `title`, `aside` | One subject. Do not nest cards: use `Section` inside |
 | `Section` | `title`, `aside` | A titled group with no box |
-| `Stat` | `label`, `value`, `unit`, `delta`, `source`, `asOf` | `delta` is the served, signed change: `-` or `−` is down, zero neutral. `source` and `asOf` name the row's provider and time |
+| `Stat` | `label`, `value`, `unit`, `delta`, `extended`, `source`, `asOf` | `delta` is the served, signed change: `-` or `−` is down, zero neutral. `extended` is `{session, price, move}` where `value` is a session's close. `source` and `asOf` name the row's provider and time |
 | `Tick` | `value`, children | Around a streaming figure's words, a `Stat`'s `value` too |
 | `Slider` | `label`, `value`, `min`, `max`, `step`, `unit`, `format`, `onCommit` | A guess the user sweeps |
 | `NumberInput` | the same but `format` | An exact figure: a size, a strike. One out of range is refused in place |

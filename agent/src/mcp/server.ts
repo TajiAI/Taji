@@ -144,6 +144,7 @@ type Options = {
   token: string;
   boot?: () => Promise<void>;
   picker?: true;
+  loaded?: boolean;
   reconnect?: (run: () => void, ms: number) => unknown;
   onWait?: (path: string) => void;
 };
@@ -152,7 +153,9 @@ type Options = {
  * `boot`, when
  * given, starts Taji for a request that finds nothing listening; without it that
  * request fails. `picker` lists `link_choose`: the bridge's alone, since in the
- * app the window links.
+ * app the window links. `loaded` asks Claude Code to hold the tools from the
+ * chat's start instead of behind its tool search: for a chat inside Taji, which
+ * uses them on every turn.
  */
 export function createTajiServer(opts: Options): Server {
   // One connection is one agent session; what the client calls itself is told to the kernel as `x-taji-client`.
@@ -253,6 +256,7 @@ export function createTajiServer(opts: Options): Server {
         description,
         inputSchema: inputSchema as { type: "object" },
         annotations,
+        ...(opts.loaded ? { _meta: { "anthropic/alwaysLoad": true } } : {}),
       })),
       ...(opts.picker ? [LINK_CHOOSE] : []),
     ],

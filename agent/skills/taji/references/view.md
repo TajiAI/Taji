@@ -1,0 +1,31 @@
+# Drawing a view at once
+
+Asked to show or compare figures, make this one call first, after one short sentence: read no data, search no tool and describe no route before it. The view reads its own data and says itself where a figure is missing. The user sees it part by part as you write it, so write the keys in this order: `route`, `body`; `kind`, `provisional`, `props`; in `props` `title`, `params`, `root`; in a node `type` first and `children` last, the figure that answers first.
+
+```
+call {route: "verb/desk/<id>/layout/add_pane", body: {kind: "taji.view", provisional: true, props: {title: "SPY", root: {type: "stack", children: [
+  {type: "stat", label: "Last", format: "price", value: {product: "quotes", words: {symbols: "equity:SPY"}, column: "last"}, delta: {product: "quotes", words: {symbols: "equity:SPY"}, column: "change_pct"}, delta_format: "percent"},
+  {type: "table", source: {product: "bars", words: {symbols: "equity:SPY", timeframe: "D", limit: "20"}}, columns: [{column: "start_dt", label: "Date", format: "date"}, {column: "close", format: "price"}], sort: {column: "start_dt", dir: "desc"}}
+]}}}}
+```
+
+`provisional` floats it until the user keeps it. In the same message, after that call, `read` the rows you will speak from. Then answer in at most two sentences: what stands out, each figure from a row you read. The user is looking at the view, so never list what it holds, repeat its figures in a table or explain its buttons. A refusal names what to fix: fix it and call again. `layout/set_props` changes a view; a click or state no node has is a written pane.
+
+- Layout: `stack {dir?, children}` (`dir` `row` or `column`), `grid {columns?, children}`, `card {title?, children, action?}`, `section {title, children}`. Side by side is a `grid` with a `card` each, titled with the name a trader says (`NVDA`).
+- Figures: `stat {label, value, format?, delta?, delta_format?, action?}` (a price's `delta` is its day's change, so give that no figure of its own), `tick {value, format?, action?}`, `levels {price, levels: [{label, tone, value}]}` (`tone` `up`, `down`, `accent`, `blue` or `muted`).
+- Rows: `table {source, columns: [{column, label?, format?}], sort?}`, `paths {source, columns: [{column, label?, format?}]}` (a line a column), `histogram {source, column}`, `profile {source, columns: ["<name>"], marks?, line?}`, `repeat {source, template}` (a node a row, whose `value` is `{column}`).
+- Options: `payoff {source}`, `smile {source}`, `surface {source}`.
+- Controls: `slider`, `number_input`, `segmented` and `switch`, each `{param, label?}`, set a `params` entry, which a word spells `$<name>`: `read/catalog/pane/taji.view`'s `schema` has `params`, `marks` and `line`.
+
+A `value` is `{product, words, column}`, the latest row's column; a `source` is `{product, words}`, every row. `words` are strings. `format` is `price`, `percent` (`7.14` is 7.14%), `fraction` (`0.0714` is 7.14%), `ratio`, `int`, `date`, `time`, `dollars` or `text`. An `action` is `{type: "set_symbol", symbol: "equity:SPY"}`, which moves the chart, `ask_draft {text}` or `stage_draft {symbol, side, qty?, price?}`, which the user sends.
+
+A symbol is an item: `equity:AAPL`, `index:$SPX`, `future:ESZ26`, `crypto:BTC/USD`, `option:<OCC>`.
+
+| Product | Words | Columns |
+|---|---|---|
+| `quotes` | `symbols` | `last`, `change`, `change_pct`, `bid`, `ask`, `prev_close` |
+| `details` | `symbols` | `name`, `market_cap`, `pe`, `eps_ttm`, `beta`, `high_52w`, `low_52w`, `avg_volume_30d`, `next_earnings` |
+| `bars` | `symbols`, `timeframe` (`1m` to `M`), `limit` | `start_dt`, `open`, `high`, `low`, `close`, `volume` |
+| `statistics` | `symbols`, `from` (today), `after` (its report's date) | `price`, format `fraction`: the implied move |
+
+Any other product is in `references/data.md` or `describe {under: "get"}`: read it once for its columns. Past earnings reactions are the `earnings-hold` playbook's, never `taji.sessions`' gaps, which are every day's.

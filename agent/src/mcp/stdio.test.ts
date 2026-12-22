@@ -1694,6 +1694,21 @@ test("the bridge's instructions name the active desk and send setup to link_choo
   }
 });
 
+test("the tools ask to be loaded from the start in a chat inside Taji, and nowhere else", async () => {
+  for (const loaded of [true, false]) {
+    const [near, far] = InMemoryTransport.createLinkedPair();
+    serveTaji({ port: Number(fake.port), token, loaded }, far);
+    const agent = new Client({ name: "agent", version: "0" }, MODERN);
+    await agent.connect(near);
+    try {
+      const { tools } = await agent.listTools();
+      expect(tools.map((tool) => tool._meta?.["anthropic/alwaysLoad"])).toEqual(tools.map(() => (loaded ? true : undefined)));
+    } finally {
+      await agent.close();
+    }
+  }
+});
+
 test("a request the host cancels is not sent: notifications/cancelled reaches the tool", async () => {
   const [near, far] = InMemoryTransport.createLinkedPair();
   serveTaji({ port: Number(fake.port), token }, far);
