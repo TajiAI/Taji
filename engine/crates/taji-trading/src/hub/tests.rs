@@ -12555,6 +12555,8 @@ async fn closes(
         refresh: false,
     };
     let part = wire_bars(&*hub, &unit, Some(p)).await.expect("read");
+    // Its rows are held once their queued write lands, not at the answer.
+    hub.settled().expect("the bars are stored");
     let closes = bars_of(&part).iter().map(|bar| bar.close).collect();
     (closes, asked.load(Ordering::SeqCst))
 }
