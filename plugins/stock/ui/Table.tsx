@@ -6,7 +6,7 @@
 import { Menu } from "@base-ui/react/menu";
 import { AtSign, Ellipsis } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
-import { act, decimalNumber, mention, setSymbol, Unserved, useDisplayTz, useNode, useProduct, useTicks, verb, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
+import { act, decimalNumber, mention, setPaneProps, setSymbol, Unserved, useDisplayTz, useNode, useProduct, useTicks, verb, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
 import { printed, type Format } from "@taji/plugin/kit";
 import { asOfIn } from "@taji/kit/state/time";
 import { textOf } from "@taji/kit/state/item";
@@ -18,7 +18,6 @@ import { MenuPop } from "@taji/kit/ui/Pop";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import { said as sentence } from "@taji/kit/trade/refusal";
 import Caveats from "./Caveats";
-import { setProps } from "./setProps";
 import "./table.css";
 
 export type TableProps = {
@@ -290,7 +289,7 @@ export default function StockTable({ deskId, chart, paneId, props: raw }: PanePr
   const sort: Sort | null = props.sort ? { id: props.sort.column, dir: props.sort.dir === "asc" ? 1 : -1 } : null;
   const onSort = (to: Sort | null) => {
     const next: TableProps["sort"] = to ? { column: to.id.split("#")[0]!, dir: to.dir === 1 ? "asc" : "desc" } : null;
-    if (deskId) void setProps(deskId, paneId, { ...props, sort: next });
+    if (deskId) void setPaneProps(deskId, paneId, { ...props, sort: next });
   };
   const pick = (row: Row) => {
     if (!chart || !row.symbol || row.symbol === current) return;

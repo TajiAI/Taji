@@ -62,7 +62,7 @@ const INDEX = [
     "getProduct", "getRows", "invalidate", "itemOf", "items", "keep", "keepPane", "keepPaneOwn", "lastSeq", "late", "markNote", "marksNote",
     "mention", "onFrame", "onSettings", "paneKey", "paneSetting", "pickSymbol", "positionOf", "positionsRefusalOf",
     "providerName", "read", "refusalLine", "rereadChain", "rereadSearches", "rereadWhere", "rowsBodyOf", "rowsFromArrow", "run", "runsBefore", "say",
-    "schedule", "searchQuery", "seatAt", "seatSaid", "setChartSymbol", "setSymbol", "setView", "setting", "settled", "subscribeBars", "switchDesk", "textOf",
+    "schedule", "searchQuery", "seatAt", "seatSaid", "setChartSymbol", "setPaneProps", "setSymbol", "setView", "setting", "settled", "subscribeBars", "switchDesk", "textOf",
     "trackTerms", "tradingSettings", "unservedWords", "useBars", "useBarsEach", "useBarsPick", "useBook", "useChain", "useChainEach", "useChartBars",
     "useConnection", "useDayQuote", "useDisplayTz", "useNode", "useNodes", "useOverlay", "usePaneShown", "usePaneState", "usePickedAccount", "usePositions",
     "useProduct", "useProductEach", "useQuote", "useQuotes", "useRows", "useRowsEach", "useScrollRegion", "useStage", "useStageFailure",

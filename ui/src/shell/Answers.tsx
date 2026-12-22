@@ -21,7 +21,7 @@ import { grabbed } from "@taji/kit/ui/drag";
 import Float, { grow } from "@taji/kit/ui/Float";
 import IconAct from "@taji/kit/ui/IconAct";
 import PhoneSheet, { type Height } from "@taji/kit/ui/Sheet";
-import { callOf, useDrawing } from "../agent/drawing";
+import { callOf, setDrawn, useDrawing } from "../agent/drawing";
 import { publishAnswerEdge } from "../agent/place";
 import { Reloadable } from "../failed";
 import Fault, { storedTable, tabled, useTabled } from "./Fault";
@@ -69,7 +69,7 @@ const paneOf = (answer: Answer) => ({ paneId: answer.pane_id, kind: answer.kind,
 /** The answer's pane body, as the canvas draws a pane's: its condition's line (`PaneState`), a fault's view, or with Show as
  *  table its stored rows. The shown answer's frame is open here, so its keys act on it: each act names its key. Memoised:
  *  a drawing's growth renders no other answer. */
-const Body = memo(function Body({ deskId, node, answer, shown, inert = false }: { deskId: string; node: LayoutNode; answer: Answer; shown: boolean; inert?: boolean }) {
+const Body = memo(function Body({ deskId, node, answer, shown, writing = false }: { deskId: string; node: LayoutNode; answer: Answer; shown: boolean; writing?: boolean }) {
   useTabled();
   useRegistry();
   const pane = paneOf(answer);
@@ -89,7 +89,7 @@ const Body = memo(function Body({ deskId, node, answer, shown, inert = false }: 
       <PaneState deskId={deskId} pane={pane} kind={kind} bare={false} stored={!!stored} here />
       {!hidesBody(pane, kind, false) && (
         <Sourced deskId={deskId} paneId={answer.pane_id} source={one?.source} provider={pinOf(answer)}>
-          <div className="pane-body" inert={inert} data-writing={inert || undefined}>
+          <div className="pane-body" data-writing={writing || undefined}>
             {!one ? (
               <NotBuilt kind={kind} />
             ) : (
@@ -105,6 +105,7 @@ const Body = memo(function Body({ deskId, node, answer, shown, inert = false }: 
                     active={false}
                     maximized={false}
                     onMaximize={null}
+                    onParam={writing ? (name, value) => setDrawn(deskId, name, value) : undefined}
                   />
                 </Reloadable>
               </PaneShown>
@@ -258,7 +259,7 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
                     </>
                   )}
                 </div>
-                <Body deskId={deskId} node={node} answer={answer} shown={onScreen} inert={writing} />
+                <Body deskId={deskId} node={node} answer={answer} shown={onScreen} writing={writing} />
                 <Corner
                   eid="answer.resize"
                   name={`Resize ${word}`}

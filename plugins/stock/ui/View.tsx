@@ -1,12 +1,12 @@
 // The `taji.view` pane (`engine/crates/taji/src/stock_panes.rs` `ViewProps`): a tree of parts over kernel reads. A control
 // sets its param by posting the pane's whole props, drawn at once and undone, with the kernel's words, where it refuses. An
-// action moves the chart, sets a param, or leaves a draft for you to send: none places an order. Eject (`eject.ts`) opens
+// action moves the chart, sets a param, or leaves a draft for you to send: none places an order. While the view is still being
+// written (`onParam`) its controls work and what acts past it waits. Eject (`eject.ts`) opens
 // the same view as a written pane's TSX.
-import { Act, act, IconAct, say, setSymbol, refusalLine, useNode, useRows, verb, type PaneProps } from "@taji/plugin";
+import { Act, act, IconAct, say, setPaneProps, setSymbol, refusalLine, useNode, useRows, verb, type PaneProps } from "@taji/plugin";
 import { AskAgent, Card, Choice, Do, DraftOrder, Each, Figure, Grid, Histogram, Levels, Lines, Listing, Live, NumberInput, Payoff, Profile, Said, Section, Show, Slider, Smile, Stack, Switch, useSaid, type Binding, type Column, type Source } from "@taji/plugin/kit";
 import { CodeXml } from "lucide-react";
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { setProps } from "./setProps";
 import { filled, stepOf, viewOf, type ParamValue, type ViewAction, type ViewBinding, type ViewColumn, type ViewNode, type ViewParam, type ViewProps, type ViewSource, type ViewSymbol } from "./spec";
 import { useTape } from "./Table";
 import "./view.css";
@@ -28,8 +28,8 @@ function swapped(root: ViewNode, node: ViewNode, next: ViewNode): ViewNode {
   return root.type === "repeat" ? { ...root, template: swapped(root.template, node, next) } : root;
 }
 
-const setParam = ({ commit }: Scope, name: string, value: ParamValue) =>
-  commit((view) => ({ ...view, params: { ...view.params, [name]: { ...view.params![name]!, default: value } as ViewParam } }));
+const setParam = ({ pane, commit }: Scope, name: string, value: ParamValue) =>
+  pane.onParam ? pane.onParam(name, value) : commit((view) => ({ ...view, params: { ...view.params, [name]: { ...view.params![name]!, default: value } as ViewParam } }));
 
 function Control({ node, scope }: { node: Extract<ViewNode, { param: string }>; scope: Scope }) {
   const param = paramsOf(scope)[node.param]!;
@@ -56,6 +56,13 @@ function Control({ node, scope }: { node: Extract<ViewNode, { param: string }>; 
   );
 }
 
+/** What acts past the view, off until the view is whole. */
+const Acts = ({ scope, children }: { scope: Scope; children: ReactNode }) => (
+  <div className="stv-acts" inert={scope.pane.onParam !== undefined}>
+    {children}
+  </div>
+);
+
 /** Shows `symbol` on the chart this pane follows. */
 async function show(chart: string | null, symbol: string) {
   if (!chart) return say("No chart is open to show it on");
@@ -66,6 +73,14 @@ async function show(chart: string | null, symbol: string) {
 
 function Action({ action, scope }: { action: ViewAction; scope: Scope }) {
   if (action.type === "set_param") return <Do eid="view.set_param" onClick={() => void setParam(scope, action.param, action.value)}>{`Set ${action.param} to ${action.value}`}</Do>;
+  return (
+    <Acts scope={scope}>
+      <Outward action={action} scope={scope} />
+    </Acts>
+  );
+}
+
+function Outward({ action, scope }: { action: Exclude<ViewAction, { type: "set_param" }>; scope: Scope }) {
   if (action.type === "ask_draft") return <AskAgent text={action.text} row={scope.row} />;
   const symbol = symbolOf(action.symbol, scope);
   if (!symbol) return null;
@@ -140,13 +155,15 @@ function Rows({ node, scope }: { node: Extract<ViewNode, { type: "table" }>; sco
   const of = sourceOf(node.source, scope);
   useTape(of, useRows(of.product as Parameters<typeof useRows>[0], new URLSearchParams(of.words).toString()).reread);
   return (
-    <Listing
-      of={of}
-      columns={columnsOf(node.columns ?? [])}
-      sort={node.sort ? { id: node.sort.column, dir: node.sort.dir === "asc" ? 1 : -1 } : null}
-      onSort={(to) => void scope.commit((view) => ({ ...view, root: swapped(view.root, node, { ...node, sort: to && { column: to.id, dir: to.dir === 1 ? "asc" : "desc" } }) }))}
-      onShow={(symbol) => show(scope.pane.chart, symbol)}
-    />
+    <Acts scope={scope}>
+      <Listing
+        of={of}
+        columns={columnsOf(node.columns ?? [])}
+        sort={node.sort ? { id: node.sort.column, dir: node.sort.dir === "asc" ? 1 : -1 } : null}
+        onSort={(to) => void scope.commit((view) => ({ ...view, root: swapped(view.root, node, { ...node, sort: to && { column: to.id, dir: to.dir === 1 ? "asc" : "desc" } }) }))}
+        onShow={(symbol) => show(scope.pane.chart, symbol)}
+      />
+    </Acts>
   );
 }
 
@@ -191,7 +208,7 @@ export function ViewTools(pane: PaneProps) {
 function Foot(pane: PaneProps) {
   const { busy, eject } = useEject(pane);
   return (
-    <footer className="stv-foot">
+    <footer className="stv-foot" inert={pane.onParam !== undefined}>
       <Act eid="stock.view.eject_answer" disabled={busy} onClick={eject}>
         Eject to TSX
       </Act>
@@ -212,7 +229,7 @@ export default function View(pane: PaneProps) {
     if (!deskId || !newest.current) return tell("This view is on no desk, so nothing in it can be set");
     const next = change(newest.current);
     newest.current = next;
-    const answer = await setProps(deskId, paneId, next);
+    const answer = await setPaneProps(deskId, paneId, next);
     if (answer.status === 200) return;
     if (newest.current === next) newest.current = drawn.current;
     tell(refusalLine(answer.status, answer.body));

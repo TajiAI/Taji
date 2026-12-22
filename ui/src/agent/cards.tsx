@@ -4,7 +4,7 @@
 // A miss draws no card. A view's card (`taji.view`) draws the view itself under its name, a window on it that scrolls, with
 // Pop out and Keep where it is an answer still in no layout, Show where one holds it, and the kind's own tools (Eject to
 // TSX); a view whose answer is open in this window is its name alone, so one copy draws. A view still being written
-// (`drawing.ts`) is its name alone beside the answer that draws it; the phone, which has none, draws it here, inert.
+// (`drawing.ts`) is its name alone beside the answer that draws it; the phone, which has none, draws it here.
 import { memo } from "react";
 import { useNode, type PaneProps } from "@taji/plugin";
 import { panes } from "@taji/plugin/host";
@@ -17,7 +17,7 @@ import { Reloadable } from "../failed";
 import { useAnswerOpen } from "../shell/Answers";
 import { pickLayout } from "../shell/LayoutTabs";
 import { focusPane, followedChartOf, keepAnswer, refusedLine, wordOf } from "../shell/layout";
-import { paneOfCall, useDrawing } from "./drawing";
+import { paneOfCall, setDrawn, useDrawing } from "./drawing";
 import type { Posted } from "./transcript";
 
 /** An `/read/events` row, as much of it as a card reads. */
@@ -122,12 +122,13 @@ export const PaneCard = memo(function PaneCard({ deskId, call, posted }: { deskI
     active: false,
     maximized: false,
     onMaximize: null,
+    onParam: drawing ? (name, value) => setDrawn(deskId, name, value) : undefined,
     linked: false,
   };
   return (
     <div className="cp-pane-viewed" data-eid="agent.pane.view">
       {card(drawing ? undefined : view)}
-      <div className="cp-pane-view" inert={drawing !== null} data-writing={drawing !== null || undefined}>
+      <div className="cp-pane-view" data-writing={drawing !== null || undefined}>
         <Reloadable>
           <registered.Body {...view} />
         </Reloadable>

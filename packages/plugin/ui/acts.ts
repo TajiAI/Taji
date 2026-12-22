@@ -23,6 +23,16 @@ export const fieldPatch = (key: string, field: string, next: (was: unknown) => u
   },
 });
 
+/** A pane's props, posted whole and drawn on its layout row, or its answer's, before the kernel answers; a refusal undoes the drawing. */
+export function setPaneProps(deskId: string, paneId: number, props: unknown): Promise<{ status: number; body: unknown }> {
+  const key = `desk/${deskId}/layout`;
+  const swap = <T,>(match: (one: T) => boolean) => (was: unknown) => (Array.isArray(was) ? was.map((one: T) => (match(one) ? { ...one, props } : one)) : was);
+  return act(`desk/${deskId}/layout/set_props`, { pane: paneId, props }, [
+    fieldPatch(key, "panes", swap<{ paneId: number }>((one) => one.paneId === paneId)),
+    fieldPatch(key, "answers", swap<{ pane_id: number }>((one) => one.pane_id === paneId)),
+  ]);
+}
+
 /** The desk's last-interacted pane, the kernel's to pick. */
 export const undo = (deskId: string, redo: boolean): Post => ({ path: `desk/${deskId}/chart/${redo ? "redo" : "undo"}`, body: {} });
 

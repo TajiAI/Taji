@@ -7,6 +7,8 @@
 .stv-said:empty{display:none}
 .stv-empty{margin:0;padding:var(--sp-24) var(--sp-16);text-align:center;color:var(--ink-2);font-size:var(--fs-body);line-height:var(--lh-body)}
 /* an answer's frame draws no pane tools, so the view carries Eject at its foot there */
+.stv-acts{min-width:0}
+:is(.stv-acts,.stv-foot)[inert] .act{opacity:.4}
 .stv-foot{display:none}
 :is(.ans-frame,.ans-sheet) .stv-foot{display:flex}
 @media (pointer:coarse){.stv .act{height:44px}.stv .seg{height:44px}}

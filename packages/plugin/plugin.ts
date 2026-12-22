@@ -20,7 +20,7 @@ export type DockProps = { deskId: string | null; chart: string | null };
 export type View = "desk" | "connections" | "settings" | "accounts" | "catalog" | "first";
 
 /** `place` is `<desk>/<pane>`: a body keys per-pane settings by it, so two panes of one kind keep each its own. `props` is a stock pane's whole props value off its layout row; absent where it has none. */
-export type PaneProps = DockProps & { place: string; paneId: number; props?: unknown; active: boolean; maximized: boolean; onMaximize: (() => void) | null; /** The pane is in a link group with a chart on this layout: a body's `chart` is then that group's, not the focused one; a chart pane is a member and keeps the focused chart. */ linked: boolean };
+export type PaneProps = DockProps & { place: string; paneId: number; props?: unknown; active: boolean; maximized: boolean; onMaximize: (() => void) | null; /** Sets a param of a view still being written, which has no pane to post it to yet; absent on every pane. */ onParam?: (name: string, value: string | number | boolean) => void; /** The pane is in a link group with a chart on this layout: a body's `chart` is then that group's, not the focused one; a chart pane is a member and keeps the focused chart. */ linked: boolean };
 /** `bare`: the host draws no `.pane-body`, and on the phone no head; the body's elements are `.pane`'s children. `keep`: under a page the
  *  body stays mounted, hidden and inert (`usePaneShown` false), so the return costs no rebuild; any other renders nothing there.
  *  `source`: the one product the kind is about, whose reads the pane's pinned provider answers (`PaneSource`). */

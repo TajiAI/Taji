@@ -27,7 +27,7 @@ export { definePlugin, items, run, type CommandAt, type Commands, type DockProps
 export { ONE_CLICK_TIP, tradingSettings, useTradingSettings, type Alignment, type PnlUnit, type TradingSettings } from "./trade/settings";
 export { draft, type DraftVerb } from "./trade/draft";
 export { trackTerms } from "./trade/track";
-export { fieldPatch, searchQuery, setSymbol, setView, switchDesk, type Node, type ViewPatch } from "./ui/acts";
+export { fieldPatch, searchQuery, setPaneProps, setSymbol, setView, switchDesk, type Node, type ViewPatch } from "./ui/acts";
 export { LINKS, type Link } from "@taji/kit/shell/layout";
 export { default as Unserved, unservedWords, type Coverage } from "./ui/Unserved";
 export { runsBefore, seatAt, seatSaid, Versions } from "./ui/Versions";

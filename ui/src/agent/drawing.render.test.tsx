@@ -35,7 +35,7 @@ const { default: Answers } = await import("../shell/Answers");
 const { default: Agent } = await import("./Agent");
 const { default: Chat, useChat } = await import("./Chat");
 
-type Shape = { title?: string; root: { type: string; children: { label: string }[] } };
+type Shape = { title?: string; params?: { growth: { type: string; default: number } }; root: { type: string; children: { label: string }[] } };
 const mounts: string[] = [];
 let written = 0;
 let icons = 0;
@@ -46,11 +46,20 @@ function Part({ label }: { label: string }) {
   useEffect(() => void mounts.push(label), []);
   return <p data-part={label}>{read?.said}</p>;
 }
+/** Every value the view's param was drawn with, in order. */
+const growths: number[] = [];
+/** The view's param as its slider holds it: a press sets 15. */
+function Growth({ at, onParam }: { at: number; onParam?: (name: string, value: number) => void }) {
+  useEffect(() => void growths.push(at), [at]);
+  return <button type="button" data-eid="growth" disabled={!onParam} onClick={() => onParam?.("growth", 15)}>{at}</button>;
+}
+const notes: string[] = [];
+host.bindShell({ say: (note: string) => void notes.push(note) } as never);
 host.register([
   {
     id: "drawing-stub",
     panes: [
-      { kind: "taji.view", label: "View", Icon: () => <svg />, Body: ({ props }) => (props as Shape).root.children.map((child, n) => <Part key={n} label={child.label} />) },
+      { kind: "taji.view", label: "View", Icon: () => <svg />, Body: ({ props, onParam }) => [(props as Shape).params && <Growth key="growth" at={(props as Shape).params!.growth.default} onParam={onParam} />, ...(props as Shape).root.children.map((child, n) => <Part key={n} label={child.label} />)] },
       { kind: "mine.levels", label: "Levels", Icon: () => <svg />, Body: () => (written++, (<p data-eid="mine.body">Levels</p>)) },
       { kind: "chain", label: "Option chain", Icon: () => (icons++, (<svg />)), Body: () => null },
     ],
@@ -82,9 +91,16 @@ const ended = (id: string, status: "completed" | "failed", pane = 10) =>
   update({ sessionUpdate: "tool_call_update", toolCallId: id, status, content: [{ type: "content", content: { type: "text", text: JSON.stringify(status === "failed" ? { error: "bad_props" } : { node: LAYOUT, pane_ids: [pane] }) } }] });
 
 const asked: string[] = [];
-globalThis.fetch = window.fetch = (async (url: string) => {
+/** The props posted to an answer, and what the kernel says to them. */
+const posts: { pane: number; props: Shape }[] = [];
+let refused = false;
+globalThis.fetch = window.fetch = (async (url: string, init?: RequestInit) => {
   const path = String(url).replace(/^\/(read|verb)\//, "");
   if (path.startsWith("part/")) return asked.push(path.slice(5)), Response.json({ said: `read ${path.slice(5)}` });
+  if (path === `${LAYOUT}/set_props`) {
+    posts.push(JSON.parse(String(init!.body)));
+    return Response.json(refused ? { error: "bad_props", reason: "15 is outside min and max" } : {}, { status: refused ? 400 : 200 });
+  }
   if (path === "agent/start") return Response.json({ session: "s1", agent: "claude", config: [] });
   return Response.json({}, { status: String(url).startsWith("/verb/") ? 200 : 404 });
 }) as unknown as typeof fetch;
@@ -144,6 +160,8 @@ beforeEach(() => {
   queryClient.clear();
   compact = false;
   written = icons = 0;
+  refused = false;
+  growths.length = posts.length = notes.length = 0;
   for (const list of [mounts, asked, grown]) list.length = 0;
 });
 // The surfaces portalled past the mounted root's own div.
@@ -157,7 +175,7 @@ test("three growing updates, then the answer: each part mounts once and its read
   expect(front()).toBeNull();
   await send(grew(t, view("a")));
   const [frame, a, chip] = [find("answer.drawing")!, part("a")[0]!, find("answers.chip.drawing")!];
-  expect([a.textContent, frame.querySelector(".pane-body")!.hasAttribute("inert"), chip.textContent]).toEqual(["read a", true, "Gap days"]);
+  expect([a.textContent, frame.querySelector(".pane-body")!.hasAttribute("data-writing"), chip.textContent]).toEqual(["read a", true, "Gap days"]);
   expect(frame.querySelector(".pane-head")!.textContent).toBe("Gap daysDrawing");
   expect(["answer", "answer.keep", "answer.dismiss", "pane.ask", "answer.collapse"].map((eid) => !!find(eid))).toEqual([false, false, false, false, true]);
   await send(grew(t, view("a", "b")));
@@ -169,7 +187,7 @@ test("three growing updates, then the answer: each part mounts once and its read
   await send(ended(t, "completed"));
 
   expect([find("answer") === frame, part("a")[0] === a, find("answers.chip.10") === chip]).toEqual([true, true, true]);
-  expect([front(), drawingChip(), frame.querySelector(".pane-body")!.hasAttribute("inert"), !!find("answer.keep")]).toEqual(["10", undefined, false, true]);
+  expect([front(), drawingChip(), frame.querySelector(".pane-body")!.hasAttribute("data-writing"), !!find("answer.keep")]).toEqual(["10", undefined, false, true]);
   expect({ mounts, asked, grown: grown.length }).toEqual({ mounts: ["a", "b", "c"], asked: ["a", "b", "c"], grown: 1 });
   expect(all("agent.pane.card").map((one) => one.textContent)).toEqual(["Gap daysShow"]);
 });
@@ -283,17 +301,73 @@ test("a screen reader hears the drawing once, however it grows, then its title a
   expect(heard).toEqual(["Drawing Gap days", "Gap days"]);
 });
 
-test("on the phone the chat card draws it, inert, and the answer's card is the same mounted parts", async () => {
+/** `view` with a param of 12, as the agent writes it. */
+const tuned = (...labels: string[]): Shape => ({ ...view(...labels), params: { growth: { type: "number", default: 12 } } });
+const growth = () => find("growth")!;
+
+for (const on of ["window", "phone"] as const)
+  test(`a param you set while the view is drawn stays as it grows, and is on the answer before it takes its place: ${on}`, async () => {
+    compact = on === "phone";
+    await open();
+    await send(begun(t), grew(t, tuned("a")));
+    await press(growth());
+    expect([growth().textContent, posts.length]).toEqual(["15", 0]);
+    await send(grew(t, tuned("a", "b")));
+    await send(grew(t, tuned("a", "b", "c")));
+    const own = growth();
+    await lay(node([landed(10, tuned("a", "b", "c"))]));
+    await send(ended(t, "completed"));
+    await until(() => !document.querySelector("[data-writing]"));
+    expect(posts).toEqual([{ pane: 10, props: { ...tuned("a", "b", "c"), params: { growth: { type: "number", default: 15 } } } }]);
+    expect([growth() === own, growths, mounts]).toEqual([true, [12, 15], ["a", "b", "c"]]);
+  });
+
+test("a param you set stays where the call is refused and the view written again, and no later turn has it", async () => {
+  await open();
+  await send(begun(`${t}-1`), grew(`${t}-1`, tuned("a")));
+  await press(growth());
+  await send(ended(`${t}-1`, "failed"), begun(`${t}-2`), grew(`${t}-2`, tuned("a", "b")));
+  expect(growth().textContent).toBe("15");
+  await lay(node([landed(10, tuned("a", "b"))]));
+  await until(() => front() === "10");
+  expect(posts.map((one) => one.props.params!.growth.default)).toEqual([15]);
+  await send(["done", { stopReason: "end_turn" }], ["prompt", { text: "Again" }], begun(`${t}-3`), grew(`${t}-3`, tuned("a")));
+  expect([front(), growth().textContent]).toEqual(["drawing", "12"]);
+});
+
+test("a param set in a drawing collapsed since is on its answer", async () => {
+  await open();
+  await send(begun(t), grew(t, tuned("a")));
+  await press(growth());
+  await press(find("answer.collapse")!);
+  await lay(node([landed(10, tuned("a"))]));
+  await until(() => find("answers.chip.10") !== null);
+  expect(posts.map((one) => one.props.params!.growth.default)).toEqual([15]);
+  await press(find("answers.chip.10")!);
+  expect(growth().textContent).toBe("15");
+});
+
+test("a param the kernel refuses as the view lands goes back to the agent's, and says why", async () => {
+  refused = true;
+  await open();
+  await send(begun(t), grew(t, tuned("a")));
+  await press(growth());
+  await lay(node([landed(10, tuned("a"))]));
+  await until(() => front() === "10" && notes.length > 0);
+  expect([growth().textContent, posts.length, notes]).toEqual(["12", 1, ["400 · bad_props: 15 is outside min and max"]]);
+});
+
+test("on the phone the chat card draws it, and the answer's card is the same mounted parts", async () => {
   compact = true;
   await open();
   await send(begun(t), grew(t, view("a")));
   const [box, a] = [document.querySelector(".cp-pane-view")!, part("a")[0]!];
-  expect([box.hasAttribute("inert"), a.textContent, find("agent.pane.card")!.textContent]).toEqual([true, "read a", "Gap days"]);
+  expect([box.hasAttribute("data-writing"), a.textContent, find("agent.pane.card")!.textContent]).toEqual([true, "read a", "Gap days"]);
   await send(grew(t, view("a", "b")));
   await send(grew(t, view("a", "b", "c")));
   await lay(node([landed()]));
   await send(ended(t, "completed"));
-  expect([document.querySelector(".cp-pane-view") === box, part("a")[0] === a, box.hasAttribute("inert"), find("agent.pane.card")!.textContent]).toEqual([true, true, false, "Gap daysKeepPop out"]);
+  expect([document.querySelector(".cp-pane-view") === box, part("a")[0] === a, box.hasAttribute("data-writing"), find("agent.pane.card")!.textContent]).toEqual([true, true, false, "Gap daysKeepPop out"]);
   expect({ mounts, asked }).toEqual({ mounts: ["a", "b", "c"], asked: ["a", "b", "c"] });
 
   const next = `${t}-next`;

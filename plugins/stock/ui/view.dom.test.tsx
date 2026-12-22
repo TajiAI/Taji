@@ -90,18 +90,18 @@ const implied = (symbol: string, price: string) => [
   { symbol, ts_event: 1.7904e18, stat: "implied_move", price, provider: "yahoo", delayed: true, delay_s: 900 },
 ];
 
-function Host({ Body, answer }: { Body: typeof View; answer: boolean }) {
+function Host({ Body, answer, onParam }: { Body: typeof View; answer: boolean; onParam?: (name: string, value: unknown) => void }) {
   const layout = useNode<{ panes: { paneId: number; props: unknown }[]; answers: { pane_id: number; props: unknown }[] }>(LAYOUT).data;
   const props = answer ? layout?.answers[0]?.props : layout?.panes[0]?.props;
-  return <Body deskId="d" chart={CHART} place="d/7" paneId={7} props={props} active maximized={false} onMaximize={null} linked={false} />;
+  return <Body deskId="d" chart={CHART} place="d/7" paneId={7} props={props} active maximized={false} onMaximize={null} onParam={onParam} linked={false} />;
 }
 /** The view drawn and its reads answered; `unread`, some never are. */
-async function mount(props: ViewProps, { Body = View as typeof View, answer = false, unread = false, shown = true } = {}) {
+async function mount(props: ViewProps, { Body = View as typeof View, answer = false, unread = false, shown = true, onParam = undefined as ((name: string, value: unknown) => void) | undefined } = {}) {
   node(LAYOUT, answer ? { panes: [], answers: [{ pane_id: 7, kind: "taji.view", props }] } : { panes: [{ paneId: 7, kind: "taji.view", props }], answers: [] });
   const host = await mountIn(
     <QueryClientProvider client={queryClient}>
       <PaneShown value={shown}>
-        <Host Body={Body} answer={answer} />
+        <Host Body={Body} answer={answer} onParam={onParam} />
       </PaneShown>
     </QueryClientProvider>,
   );
@@ -247,6 +247,24 @@ test("an answer's param is set on the answer, in no layout yet", async () => {
   await set(eid(host, "view.param.growth"), 15);
   await until(() => posts.length === 1);
   expect(stat(host, "Fair value")).toBe("52.5");
+});
+
+test("in a view still being written the controls set, posting nothing, and what acts past it is off", async () => {
+  valued();
+  listed();
+  const set_: unknown[] = [];
+  const onParam = (name: string, value: unknown) => set_.push([name, value]);
+  const host = await mount({ ...VALUATION, root: { type: "stack", children: [VALUATION.root, LIKE_THIS.root] } }, { onParam });
+  await set(eid(host, "view.param.growth"), 15);
+  expect({ set_, posts }).toEqual({ set_: [["growth", 15]], posts: [] });
+  const off = (one: Element) => one.closest("[inert]") !== null;
+  expect(off(eid(host, "view.param.growth"))).toBe(false);
+  const acts = [...host.querySelectorAll('[data-eid="view.set_symbol"],[data-eid="view.ask_draft"],[data-eid="view.stage_draft"],[data-eid="stock.view.eject_answer"],table')];
+  expect(acts.length).toBeGreaterThan(4);
+  expect(acts.filter((one) => !off(one)).map((one) => one.getAttribute("data-eid"))).toEqual([]);
+
+  const whole = await mount(LIKE_THIS);
+  expect(whole.querySelector("[inert]")).toBeNull();
 });
 
 test("UC9: the payoff under its what-if, the surface by strike and by expiry, and each control", async () => {
