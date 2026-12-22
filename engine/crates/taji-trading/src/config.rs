@@ -357,6 +357,10 @@ impl ExecutionOps for Wrapped {
         self.venue.broker_id()
     }
 
+    fn write_wait(&self) -> std::time::Duration {
+        self.venue.write_wait()
+    }
+
     fn capabilities(&self) -> CapabilityMatrix {
         self.venue.capabilities()
     }

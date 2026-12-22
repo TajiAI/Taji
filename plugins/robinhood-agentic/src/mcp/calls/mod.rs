@@ -1055,6 +1055,8 @@ pub struct RawOrder {
     /// `None` on a dollar-based order, whose row states `dollar_based_amount` and
     /// sometimes no `quantity` (`get_equity_orders`).
     pub quantity: Option<String>,
+    /// `dollar_based_amount.amount`: the dollars a dollar-based order asked.
+    pub dollars: Option<String>,
     /// The row's own aggregates, where this venue states a fill. Absent or null on
     /// a row that has not printed.
     pub cumulative_quantity: Option<String>,
@@ -1325,6 +1327,7 @@ pub(crate) fn order_row(tool: &str, row: &Value) -> Result<RawOrder, McpError> {
         symbol: text(tool, row, "symbol")?,
         side: text(tool, row, "side")?,
         quantity: maybe_text(row, "quantity"),
+        dollars: maybe_text(&row["dollar_based_amount"], "amount"),
         cumulative_quantity: maybe_text(row, "cumulative_quantity"),
         average_price: maybe_text(row, "average_price"),
         executions: row
@@ -2200,6 +2203,7 @@ mod tests {
         let page = json!({"result": {"structuredContent": {"data": orders}}});
         let (rows, _) = decode_orders(&page).expect("the page decodes");
         assert_eq!(rows[0].quantity, None);
+        assert_eq!(rows[0].dollars.as_deref(), Some("50.00"));
         assert_eq!(rows[1].quantity.as_deref(), Some("1.000000"));
     }
 

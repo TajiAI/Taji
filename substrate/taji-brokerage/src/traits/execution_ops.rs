@@ -10,9 +10,9 @@ use crate::groups::Regroup;
 use crate::intent::OrderIntent;
 use crate::preview::{ExerciseRequest, OrderPreview};
 
-/// How long stadium waits on one `place_order`, `cancel_order` or `replace_order` before it
-/// books the call sent-but-unconfirmed for reconcile to settle. An adapter that bounds its
-/// own call answers under this, so its outcome, not stadium's, is the one recorded.
+/// How long one `place_order`, `cancel_order` or `replace_order` may take, from its turn on
+/// its login's write slot, before it is booked sent-but-unconfirmed for reconcile to settle.
+/// An adapter that bounds its own call answers under this, so its own outcome is recorded.
 pub const VENUE_CALL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Neutral, asset-class-agnostic execution surface — the ONLY trait stadium's
@@ -34,6 +34,12 @@ pub trait ExecutionOps: Send + Sync {
     /// Stable broker tag written into every `OrderAcked`/`LegFilled` event's
     /// `broker` field (e.g. `"sim"`).
     fn broker_id(&self) -> &'static str;
+
+    /// How long stadium waits on one write: [`VENUE_CALL_WAIT`], and before it the wait for
+    /// a turn where writes queue ([`crate::Queued`]).
+    fn write_wait(&self) -> std::time::Duration {
+        VENUE_CALL_WAIT
+    }
 
     /// Per-asset-class capability introspection, enforced: stadium refuses a
     /// constraint word or an off-regular session the matrix does not declare,

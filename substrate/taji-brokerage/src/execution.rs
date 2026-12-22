@@ -304,6 +304,27 @@ pub mod fan_out {
             .flatten()
     }
 
+    /// What a cancel of several orders answers, every one tried: `Ok` where each
+    /// is, else the first failure. A budget's refusal after another was cancelled
+    /// is unconfirmed: `RateLimited` says the venue was asked nothing.
+    ///
+    /// # Errors
+    /// The first of `answers`' own.
+    pub fn cancelled(
+        answers: Vec<Result<(), crate::BrokerageError>>,
+    ) -> Result<(), crate::BrokerageError> {
+        use crate::BrokerageError as E;
+        let landed = answers.iter().any(Result::is_ok);
+        let first = answers.into_iter().find_map(Result::err);
+        Err(match first {
+            None => return Ok(()),
+            Some(e @ E::RateLimited { .. }) if landed => {
+                E::AckedUnconfirmed(format!("some of its orders are cancelled, not all: {e}"))
+            }
+            Some(e) => e,
+        })
+    }
+
     /// A terminal word of the shared vocabulary `stadium::reconcile::map_broker_terminal` reads.
     fn done(state: &str) -> bool {
         matches!(
@@ -680,6 +701,19 @@ mod tests {
         let id = fan_out::parent_id(&["a".to_string(), "b".to_string()]);
         assert_eq!(fan_out::members(&id), Some(vec!["a", "b"]));
         assert_eq!(fan_out::members("a"), None);
+    }
+
+    #[test]
+    fn a_groups_cancel_is_rate_limited_only_where_nothing_was_cancelled() {
+        use crate::BrokerageError as E;
+        let limited = || E::RateLimited { retry_after_ms: 1 };
+        assert!(fan_out::cancelled(vec![Ok(()), Ok(())]).is_ok());
+        let none = fan_out::cancelled(vec![Err(limited()), Err(limited())]);
+        assert!(matches!(none, Err(E::RateLimited { .. })), "{none:?}");
+        let part = fan_out::cancelled(vec![Ok(()), Err(limited())]);
+        assert!(matches!(part, Err(E::AckedUnconfirmed(_))), "{part:?}");
+        let refused = fan_out::cancelled(vec![Err(E::NotFound("a".into())), Ok(())]);
+        assert!(matches!(refused, Err(E::NotFound(_))), "{refused:?}");
     }
 
     #[test]

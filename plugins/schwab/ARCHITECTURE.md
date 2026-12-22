@@ -28,7 +28,7 @@ Each source is labelled where it is used, and every link was fetched 2026-12-02 
 - **Accounts and Trading** ([portal, Accounts and Trading spec](https://developer.schwab.com/products/trader-api--individual/details/specifications/Retail%20Trader%20API%20Production)):
   - `GET /accounts/accountNumbers`, which maps each account number to the `hashValue` every account path takes;
   - `GET /accounts/{hash}?fields=positions`;
-  - `GET /accounts/{hash}/orders`, which needs `fromEnteredTime` and `toEnteredTime`, spans at most one year, and defaults `maxResults` to 3000;
+  - `GET /accounts/{hash}/orders`, which needs `fromEnteredTime` and `toEnteredTime`, spans at most one year, and defaults `maxResults` to 3000, so an answer that full is read again in halves of its window;
   - `GET`, `PUT` and `DELETE` `/accounts/{hash}/orders/{id}`;
   - `POST /accounts/{hash}/orders` and `POST /accounts/{hash}/previewOrder`;
   - `GET /userPreference`.
@@ -167,7 +167,7 @@ Each file is under `plugins/schwab/`. Each line says what the file owns, then th
 | `POST /verb/trading/orders/<class>/place` | `POST /trader/v1/accounts/{hash}/orders` | `plugins/schwab/src/accounts.rs`, `plugins/schwab/src/orders.rs` |
 | `POST /verb/trading/orders/<class>/preview` | `POST /trader/v1/accounts/{hash}/previewOrder` | `plugins/schwab/src/accounts.rs` |
 | `POST /verb/trading/<acct>/orders/<order>/reprice` | `GET` the order, then `PUT /trader/v1/accounts/{hash}/orders/{id}` | `plugins/schwab/src/accounts.rs` |
-| `POST /verb/trading/<acct>/orders/<order>/cancel` | `DELETE /trader/v1/accounts/{hash}/orders/{id}` | `plugins/schwab/src/accounts.rs` |
+| `POST /verb/trading/<acct>/orders/<order>/cancel` | `GET` the order, then `DELETE /trader/v1/accounts/{hash}/orders/{id}`: the order's own, or each working exit's where the entry has filled | `plugins/schwab/src/accounts.rs` |
 | The reconcile's wake | streamer `ACCT_ACTIVITY` on the session's correlation id | `plugins/schwab/src/venue.rs` `wakes` |
 | `link.venues.schwab` `relink`, `rotated`, rate scopes | none: `auth::relink`, `auth::rotated`, `auth::rate_limits` | `plugins/schwab/src/auth.rs` |
 
@@ -221,7 +221,7 @@ The numbers live on [the plugin page's Transport and limits](README.md#transport
   - A write under `/trader/v1/accounts/<hash>/` draws that account's `schwab-orders <hash>`, a 120-a-minute window that refuses unsent once full.
   - Everything else draws `schwab-account`.
   - `market` and `account` count but refuse nothing, because Schwab publishes no read limit. A 429 holds the budget it hit for `HOLD`, 4 s, since Schwab sends no `Retry-After`. Later sends on that budget are refused unsent with `RateLimited` until the hold ends.
-  - A 429 on a read answers `RateLimited`. On an order POST it answers its status, because a 429 there does not prove the order absent, and `place` reads back.
+  - A 429 on a read answers `RateLimited`. On an order POST or PUT it answers its status, because a 429 there does not prove the order absent, and `place` and the reprice read back.
   - Nothing is resent on a 429.
   - The hub sends at most `REACH_SHARE`, 16, bar requests at once for one reach.
 - **Token life.** `TokenStore::token` refreshes inside `REFRESH_MARGIN_SECS`, 5 minutes. A burst of callers waits on one mint turn and sends one POST. `refresh_if_still` refreshes after a 401 only if no other store already replaced the rejected token.
@@ -241,7 +241,7 @@ The numbers live on [the plugin page's Transport and limits](README.md#transport
   - An index is `$SPX`.
   - Crypto, forex, spreads, parents and series have no spelling and are refused as `NoSource`.
   - A root's quote comes back keyed by its front (`/NQ` as `/NQZ26`), and `symbol::front` reads it back.
-- **Refusals before HTTP.** `order_body` refuses every class but equity and option, every word in `DEFERRED`, and any constraint word on a bracket, OTO or OCO, which carry none. `SchwabBars::ask` refuses a timeframe Schwab has no candles of and a session other than regular or extended. `basis` refuses an adjustment other than split-spinoff.
+- **Refusals before HTTP.** `order_body` refuses every class but equity and option, every word in `DEFERRED`, and on a bracket, OTO or OCO any constraint word, any session but the regular one, and an `effect` against the group's own (an entry that closes, an OCO that opens). `SchwabBars::ask` refuses a timeframe Schwab has no candles of and a session other than regular or extended. `basis` refuses an adjustment other than split-spinoff.
 - **Account hash.** A 400 or 404 on an account path re-reads `accountNumbers`. If that account's hash moved, the call is retried once on the new hash.
 - **Orders window.** The orders read reaches back 364 days at most, because Schwab refuses a window over a year with 400 `Invalid date range`.
 

@@ -629,10 +629,6 @@ pub fn placement_members(resp: &serde_json::Value) -> Vec<(Option<&str>, Option<
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice)
     };
-    let refusal = |m: &Value, error: &str| {
-        let message = m.get("Message").and_then(Value::as_str);
-        format!("{error}: {}", message.unwrap_or("<no Message>"))
-    };
     let placed = members("Orders").iter().map(|m| {
         let error = m.get("Error").and_then(Value::as_str);
         let id = m.get("OrderID").and_then(Value::as_str);
@@ -647,6 +643,41 @@ pub fn placement_members(resp: &serde_json::Value) -> Vec<(Option<&str>, Option<
         (id, Some(refusal(m, error)))
     });
     placed.chain(refused).collect()
+}
+
+/// The venue's refusal of a PUT or a DELETE inside a 2xx: an `Error` on the
+/// answer itself or on a member [`placement_members`] reads.
+#[must_use]
+pub fn change_refusal(resp: &serde_json::Value) -> Option<String> {
+    match resp.get("Error").and_then(serde_json::Value::as_str) {
+        Some(error) => Some(refusal(resp, error)),
+        None => placement_members(resp).into_iter().find_map(|m| m.1),
+    }
+}
+
+/// `answer`'s refusal in the venue's words, `error` its `Error`.
+fn refusal(answer: &serde_json::Value, error: &str) -> String {
+    let message = answer.get("Message").and_then(serde_json::Value::as_str);
+    format!("{error}: {}", message.unwrap_or("<no Message>"))
+}
+
+/// The orders a place of this adapter was already answered with: a read-back
+/// for another place adopts none of them.
+#[derive(Default)]
+pub(crate) struct Placed(std::sync::Mutex<std::collections::HashSet<String>>);
+
+impl Placed {
+    pub(crate) fn add(&self, order_id: &str) {
+        let mut ids = self.0.lock().expect("never poisoned");
+        ids.insert(order_id.to_string());
+    }
+
+    /// Whether a read-back may adopt `order`. A rejected one it may not: it may
+    /// be an earlier attempt's, and the one hunted live.
+    pub(crate) fn may_adopt(&self, order: &TsOrder) -> bool {
+        !order.status.eq_ignore_ascii_case("REJ")
+            && !(self.0.lock().expect("never poisoned")).contains(&order.order_id)
+    }
 }
 
 /// Parse the ORIGINAL order's id out of a duplicate-`OrderConfirmID`

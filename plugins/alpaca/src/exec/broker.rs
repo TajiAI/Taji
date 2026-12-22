@@ -516,10 +516,11 @@ impl AlpacaEquityBroker {
     async fn cancel_impl(&self, order_id: &str) -> Result<(), BrokerageError> {
         match fan_out::members(order_id) {
             Some(members) => {
+                let mut answers = Vec::with_capacity(members.len());
                 for member in members {
-                    self.cancel_one(member).await?;
+                    answers.push(self.cancel_one(member).await);
                 }
-                Ok(())
+                fan_out::cancelled(answers)
             }
             None => self.cancel_one(order_id).await,
         }
@@ -555,12 +556,29 @@ impl AlpacaEquityBroker {
     }
 
     async fn cancel_children(&self, order: &AlpacaOrder) -> Result<(), BrokerageError> {
-        for child in order.legs.as_deref().unwrap_or_default() {
-            if child_working(child) {
-                self.http().cancel_order(&child.id).await?;
-            }
+        let mut answers = Vec::new();
+        for child in order.legs.iter().flatten().filter(|c| child_working(c)) {
+            answers.push(self.cancel_child(&child.id).await);
         }
-        Ok(())
+        fan_out::cancelled(answers)
+    }
+
+    /// The venue takes a group's exits down together, so a child's DELETE may be refused (422)
+    /// for the cancel its sibling's began: read again, one ended or `pending_cancel` is down.
+    async fn cancel_child(&self, id: &str) -> Result<(), BrokerageError> {
+        let refused = match self.http().cancel_order(id).await {
+            Err(e @ BrokerageError::Refused { status: 422, .. }) => e,
+            sent => return sent,
+        };
+        match self.http().get_order(Kind::Write, id).await {
+            Ok(child)
+                if child.status == "pending_cancel"
+                    || is_terminal(&normalize_alpaca_status(&child.status)) =>
+            {
+                Ok(())
+            }
+            _ => Err(refused),
+        }
     }
 
     /// Re-price a working order, or one protective child of its venue-minted
@@ -2066,6 +2084,58 @@ mod tests {
         );
     }
 
+    /// The venue takes a bracket's exits down together, so the second one's DELETE is refused
+    /// (422) with its cancel already under way: both are down.
+    #[tokio::test]
+    async fn cancel_of_a_filled_bracket_is_done_when_the_venue_took_the_sibling_down() {
+        let server = MockServer::start(vec![
+            json(200, BRACKET_CHILD_FILLED_FIXTURE),
+            json(204, ""),
+            json(422, r#"{"code":42210000,"message":"order pending cancel"}"#),
+            json(200, &child_stop("pending_cancel")),
+        ])
+        .await;
+        server
+            .broker()
+            .cancel_order("tok", "parent-1")
+            .await
+            .expect("both exits are down");
+    }
+
+    /// An exit whose cancel is refused while it works is an error, after its sibling was tried.
+    #[tokio::test]
+    async fn cancel_of_a_filled_bracket_tries_every_exit_and_names_one_still_working() {
+        let server = MockServer::start(vec![
+            json(200, BRACKET_CHILD_FILLED_FIXTURE),
+            json(
+                422,
+                r#"{"code":42210000,"message":"order pending replace"}"#,
+            ),
+            json(200, &child_stop("pending_replace")),
+            json(204, ""),
+        ])
+        .await;
+        let got = server.broker().cancel_order("tok", "parent-1").await;
+        assert!(
+            matches!(got, Err(BrokerageError::Refused { status: 422, .. })),
+            "{got:?}"
+        );
+        let last = server.request_lines().pop();
+        assert_eq!(
+            last.as_deref(),
+            Some("DELETE /v2/orders/child-stop HTTP/1.1")
+        );
+    }
+
+    /// A bracket's child read by itself, `status`.
+    fn child_stop(status: &str) -> String {
+        member_fixture("child-stop", "").replacen(
+            r#""status":"new""#,
+            &format!(r#""status":"{status}""#),
+            1,
+        )
+    }
+
     /// A replaced leg listed ahead of its successor is already done: cancelling
     /// the filled bracket DELETEs only the two live exits, never the replaced leg.
     #[tokio::test]
@@ -2372,6 +2442,22 @@ mod tests {
                 "DELETE /v2/orders/m1 HTTP/1.1",
             ]
         );
+    }
+
+    /// One member's error leaves none of the later members without its DELETE.
+    #[tokio::test]
+    async fn a_fan_outs_cancel_reaches_every_member_past_an_error() {
+        let server = MockServer::start(vec![
+            json(200, &member_fixture("m0", &format!("{FAN_COID}-0"))),
+            json(500, "boom"),
+            json(200, &member_fixture("m1", &format!("{FAN_COID}-1"))),
+            json(204, ""),
+        ])
+        .await;
+        let got = server.broker().cancel_order("tok", "fan:m0,m1").await;
+        assert!(got.is_err(), "the first member may still work");
+        let last = server.request_lines().pop();
+        assert_eq!(last.as_deref(), Some("DELETE /v2/orders/m1 HTTP/1.1"));
     }
 
     /// A member refused after another rested rolls back: a member that will not

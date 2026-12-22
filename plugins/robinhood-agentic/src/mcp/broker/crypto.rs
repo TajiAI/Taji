@@ -13,7 +13,7 @@ use taji_plugin::vendor::brokerage::{
 
 use super::{
     BROKER_ID, WORKING_STATES, book_word, cumulative, decimal, equity_side, field, order_failure,
-    read_failure, side_of, stated,
+    read_failure, side_of, stated, terminal_word,
 };
 use crate::mcp::calls::crypto::{CryptoKind, CryptoOrder, CryptoSize, RhsAccount};
 use crate::mcp::calls::{data_of, maybe_text, next_of, rows_of, tool_payload};
@@ -239,12 +239,19 @@ fn snapshot(row: &Value) -> Result<OrderSnapshot, BrokerageError> {
         }),
         None => None,
     };
+    let word = terminal_word(
+        &order_id,
+        book_word(&state, !filled.is_zero()),
+        filled,
+        stated(row, "quantity")?,
+        !executions.is_empty(),
+    )?;
     Ok(OrderSnapshot {
         cancelable: WORKING_STATES.contains(&state.as_str()),
         native_id: Some(order_id.clone()),
         order_id,
         ref_id: None,
-        state: book_word(&state, !filled.is_zero()).to_string(),
+        state: word,
         legs: vec![LegState {
             instrument_id,
             side,
@@ -379,6 +386,18 @@ mod tests {
         };
         assert_eq!(failed("0"), "rejected");
         assert_eq!(failed("0.001"), "cancelled");
+    }
+
+    /// A cancelled order whose part fill has no price keeps its mark, as an equity's does.
+    #[test]
+    fn a_cancelled_crypto_order_with_an_unpriced_part_fill_is_a_terminal_partial() {
+        let row = serde_json::json!({"id": "C", "state": "cancelled", "side": "buy",
+            "currency_code": "BTC", "cumulative_quantity": "0.001", "average_price": null,
+            "type": "market", "quantity": "0.002"});
+        assert_eq!(
+            snapshot(&row).expect("decodes").state,
+            crate::mcp::broker::TERMINAL_PARTIAL_STATE
+        );
     }
 
     /// The 2026-11-19 walk: 50.123456789 DOGE previewed as 50.12 with

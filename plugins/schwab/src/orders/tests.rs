@@ -432,7 +432,7 @@ fn every_order() -> Vec<OrderKind> {
                 ..pair()
             }],
             tif: Tif::Day,
-            session: EquitySession::Extended,
+            session: EquitySession::Regular,
             notional: None,
             effect: None,
             constraints: None,
@@ -469,7 +469,11 @@ fn every_order() -> Vec<OrderKind> {
             chase: None,
         });
     }
-    for session in [EquitySession::Pre, EquitySession::Post] {
+    for session in [
+        EquitySession::Pre,
+        EquitySession::Post,
+        EquitySession::Extended,
+    ] {
         kinds.push(OrderKind::Order {
             instrument: Instrument::Equity {
                 symbol: "XYZ".into(),
@@ -1002,11 +1006,13 @@ fn exits(
     }
 }
 
-/// Exits over a held position and an option's group are sent for the regular
-/// session alone: another asked is refused, never sent as the regular one.
+/// An order with exits is sent for the regular session alone, since a stop
+/// works in no other: another asked is refused, never sent as the regular one.
 #[test]
 fn exits_off_the_regular_session_are_refused() {
     for (shape, instrument) in [
+        ("bracket", stock()),
+        ("oto", stock()),
         ("oco", stock()),
         ("oco", option()),
         ("bracket", option()),
@@ -1015,6 +1021,24 @@ fn exits_off_the_regular_session_are_refused() {
         let asked = exits(shape, &instrument, EquitySession::Extended, None);
         let why = refused(asked);
         assert!(why.contains("session extended"), "{shape}: {why}");
+    }
+}
+
+/// A share group's entry opens and its pair over a held position closes, so one
+/// asked to do the other is refused, never sent as a short or an opening buy.
+#[test]
+fn a_share_groups_effect_against_its_shape_is_refused() {
+    use PositionIntentEffect::{Close, Open};
+    for (shape, asked, why) in [
+        ("bracket", Close, "a group entry that closes"),
+        ("oto", Close, "a group entry that closes"),
+        ("oco", Open, "an OCO that opens"),
+    ] {
+        let mut kind = exits(shape, &stock(), EquitySession::Regular, None);
+        if let OrderKind::Order { effect, .. } = &mut kind {
+            *effect = Some(asked);
+        }
+        assert!(refused(kind).contains(why), "{shape}");
     }
 }
 

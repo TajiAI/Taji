@@ -1192,8 +1192,11 @@ pub fn order_body(intent: &OrderIntent) -> Result<Value, BrokerageError> {
                     single(fields, session(*asked, limit)?, *tif, vec![leg])
                 }
                 (Some(entry), Some(exit_)) => {
-                    let (fields, limit) = bracket_entry(entry, *side)?;
-                    let session = session(*asked, limit)?;
+                    if *effect == Some(PositionIntentEffect::Close) {
+                        return Err(unsent("a group entry that closes"));
+                    }
+                    let fields = bracket_entry(entry, *side)?;
+                    let session = session(*asked, false)?;
                     let qty = quantity(*qty)?;
                     let open = leg(
                         equity_instruction(*side, opening(*side)),
@@ -1223,6 +1226,9 @@ pub fn order_body(intent: &OrderIntent) -> Result<Value, BrokerageError> {
                     Ok(trigger(entry, child))
                 }
                 (None, Some(exit_)) => {
+                    if *effect == Some(PositionIntentEffect::Open) {
+                        return Err(unsent("an OCO that opens"));
+                    }
                     let Some(take) = exit_.take else {
                         return Err(unsent("an OCO without a take"));
                     };
@@ -1248,9 +1254,9 @@ pub fn order_body(intent: &OrderIntent) -> Result<Value, BrokerageError> {
 }
 
 /// A group's entry: a market or a limit.
-fn bracket_entry(entry: &Exec, side: Side) -> Result<(Map<String, Value>, bool), BrokerageError> {
+fn bracket_entry(entry: &Exec, side: Side) -> Result<Map<String, Value>, BrokerageError> {
     match entry {
-        Exec::Market | Exec::Limit(_) => equity_exec(entry, side, &Asked::default()),
+        Exec::Market | Exec::Limit(_) => Ok(equity_exec(entry, side, &Asked::default())?.0),
         other => Err(unsent(&format!(
             "a group entry of {}",
             other.order_word().wire()

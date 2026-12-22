@@ -26,7 +26,8 @@ use crate::groups::{Membership, Regroup};
 use crate::intent::OrderIntent;
 use crate::preview::{ExerciseRequest, OrderPreview};
 use crate::traits::{
-    ExecutionOps, Fee, Margin, Money, VenueClock, VenueFill, VenueReads, VenueRoute,
+    ExecutionOps, Fee, Margin, Money, VENUE_CALL_WAIT, VenueClock, VenueFill, VenueReads,
+    VenueRoute,
 };
 
 /// Tokio's mutex grants waiters in arrival order: writes are FIFO.
@@ -60,6 +61,27 @@ impl<T: ?Sized> Queued<T> {
 
 type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, BrokerageError>> + Send + 'a>>;
 
+impl Queued<dyn ExecutionOps> {
+    /// `call` at its turn on the slot, [`VENUE_CALL_WAIT`] counted from there. A turn that
+    /// does not come in as long, the most the write ahead may take, sends nothing.
+    async fn write<T>(&self, call: Fut<'_, T>) -> Result<T, BrokerageError> {
+        let (broker, wait) = (self.inner.broker_id(), VENUE_CALL_WAIT.as_secs());
+        let Ok(_slot) = tokio::time::timeout(VENUE_CALL_WAIT, self.slot.take()).await else {
+            return Err(BrokerageError::NotSent(format!(
+                "{broker} has not answered an earlier order on this login in {wait} s"
+            )));
+        };
+        tokio::time::timeout(VENUE_CALL_WAIT, call)
+            .await
+            .unwrap_or_else(|_| {
+                Err(BrokerageError::AckedUnconfirmed(format!(
+                    "{broker} did not answer in {wait} s; reconcile will settle it"
+                )))
+            })
+            .map_err(BrokerageError::masked)
+    }
+}
+
 /// `call`, its error [masked](BrokerageError::masked).
 fn said<'a, T: 'a>(call: Fut<'a, T>) -> Fut<'a, T> {
     Box::pin(async move { call.await.map_err(BrokerageError::masked) })
@@ -68,6 +90,10 @@ fn said<'a, T: 'a>(call: Fut<'a, T>) -> Fut<'a, T> {
 impl ExecutionOps for Queued<dyn ExecutionOps> {
     fn broker_id(&self) -> &'static str {
         self.inner.broker_id()
+    }
+
+    fn write_wait(&self) -> Duration {
+        2 * VENUE_CALL_WAIT
     }
 
     fn capabilities(&self) -> CapabilityMatrix {
@@ -91,11 +117,7 @@ impl ExecutionOps for Queued<dyn ExecutionOps> {
     }
 
     fn place_order(&self, token: &str, intent: &OrderIntent) -> Fut<'_, OrderSnapshot> {
-        let call = self.inner.place_order(token, intent);
-        Box::pin(async move {
-            let _slot = self.slot.take().await;
-            call.await.map_err(BrokerageError::masked)
-        })
+        Box::pin(self.write(self.inner.place_order(token, intent)))
     }
 
     fn order_status(&self, token: &str, order_id: &str) -> Fut<'_, OrderSnapshot> {
@@ -116,11 +138,7 @@ impl ExecutionOps for Queued<dyn ExecutionOps> {
     }
 
     fn cancel_order(&self, token: &str, order_id: &str) -> Fut<'_, ()> {
-        let call = self.inner.cancel_order(token, order_id);
-        Box::pin(async move {
-            let _slot = self.slot.take().await;
-            call.await.map_err(BrokerageError::masked)
-        })
+        Box::pin(self.write(self.inner.cancel_order(token, order_id)))
     }
 
     fn supports_replace(&self, class: InstrumentClass) -> Tri {
@@ -133,11 +151,7 @@ impl ExecutionOps for Queued<dyn ExecutionOps> {
         order_id: &str,
         req: &ReplaceRequest,
     ) -> Fut<'_, ReplaceAck> {
-        let call = self.inner.replace_order(token, order_id, req);
-        Box::pin(async move {
-            let _slot = self.slot.take().await;
-            call.await.map_err(BrokerageError::masked)
-        })
+        Box::pin(self.write(self.inner.replace_order(token, order_id, req)))
     }
 
     fn preview_order(&self, token: &str, intent: &OrderIntent) -> Fut<'_, OrderPreview> {

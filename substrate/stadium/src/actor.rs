@@ -54,27 +54,24 @@ use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 const PLACE_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 /// How long [`StadiumHandle::cancel_and_resolve`] waits for the cancelled order's terminal.
 const CANCEL_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
-// One venue call holds the account's actor under `PLACE_WAIT`, so a submit's waiter sees
-// the call's outcome first.
-const _: () = assert!(VENUE_CALL_WAIT.as_millis() < PLACE_WAIT.as_millis());
 
-/// `call`, or past [`VENUE_CALL_WAIT`] the error a sent-but-unconfirmed write gets: the actor
-/// runs one command at a time, so a venue that never answers would otherwise hold every later
-/// command on the account, a cancel included.
+/// `call`, or past `ops`' [`ExecutionOps::write_wait`] the error a sent-but-unconfirmed write
+/// gets: the actor runs one command at a time, so a venue that never answers would otherwise
+/// hold every later command on the account, a cancel included.
 async fn venue_call<T>(
-    broker: &str,
+    ops: &dyn ExecutionOps,
     call: impl Future<Output = Result<T, taji_brokerage::error::BrokerageError>>,
 ) -> Result<T, taji_brokerage::error::BrokerageError> {
-    tokio::time::timeout(VENUE_CALL_WAIT, call)
-        .await
-        .unwrap_or_else(|_| {
-            Err(taji_brokerage::error::BrokerageError::AckedUnconfirmed(
-                format!(
-                    "{broker} did not answer in {} s; reconcile will settle it",
-                    VENUE_CALL_WAIT.as_secs()
-                ),
-            ))
-        })
+    let wait = ops.write_wait();
+    tokio::time::timeout(wait, call).await.unwrap_or_else(|_| {
+        Err(taji_brokerage::error::BrokerageError::AckedUnconfirmed(
+            format!(
+                "{} did not answer in {} s; reconcile will settle it",
+                ops.broker_id(),
+                wait.as_secs()
+            ),
+        ))
+    })
 }
 
 /// One account's two signals between its actor and its refresh loop.
@@ -1714,7 +1711,7 @@ impl AccountActor {
         // 3. DISPATCH (POST) — only now.
         let mut acked = false;
         let outcome = {
-            match venue_call(ops.broker_id(), ops.place_order(token, &intent)).await {
+            match venue_call(&**ops, ops.place_order(token, &intent)).await {
                 Ok(state) => {
                     // ACK-TIME echo assert: the broker must echo the ref
                     // this adapter STAKED on this intent (`expected_ref`). Either side
@@ -1986,7 +1983,7 @@ impl AccountActor {
         order_id: &str,
         exits: bool,
     ) -> CancelReply {
-        let post = venue_call(ops.broker_id(), ops.cancel_order(token, order_id)).await;
+        let post = venue_call(&**ops, ops.cancel_order(token, order_id)).await;
         if let Err(e @ taji_brokerage::error::BrokerageError::RateLimited { .. }) = &post {
             return CancelReply::Decided(CancelOutcome::Refused {
                 reason: e.to_string(),
@@ -2205,38 +2202,34 @@ impl AccountActor {
         req: &ReplaceRequest,
         clock: &Clock,
     ) -> Result<ReplaceOutcome, StadiumError> {
-        let wire_err = match venue_call(
-            ops.broker_id(),
-            ops.replace_order(token, &current.order_id, req),
-        )
-        .await
-        {
-            Ok(ack) => {
-                // The prices are the ACCEPTED ask's: the venue took the PATCH,
-                // so what it acked is what was sent. `ReplaceAck` deliberately
-                // carries no prices of its own -- a second copy of them could
-                // only disagree with the request that produced them.
-                let new_order_id = ack.new_order_id.clone();
-                journal
-                    .append_money(&[NewEvent::new(
-                        account,
-                        clock.now(),
-                        EventKind::OrderReplaced {
-                            intent_id,
-                            old_order_id: ack.replaced_order_id,
-                            new_order_id: ack.new_order_id,
-                            new_ref: ack.new_ref,
-                            basis,
-                            limit_price: req.limit_price,
-                            stop_price: req.stop_price,
-                            broker: ops.broker_id().to_string(),
-                        },
-                    )])
-                    .await?;
-                return Ok(ReplaceOutcome::Replaced { new_order_id });
-            }
-            Err(e) => e,
-        };
+        let wire_err =
+            match venue_call(&**ops, ops.replace_order(token, &current.order_id, req)).await {
+                Ok(ack) => {
+                    // The prices are the ACCEPTED ask's: the venue took the PATCH,
+                    // so what it acked is what was sent. `ReplaceAck` deliberately
+                    // carries no prices of its own -- a second copy of them could
+                    // only disagree with the request that produced them.
+                    let new_order_id = ack.new_order_id.clone();
+                    journal
+                        .append_money(&[NewEvent::new(
+                            account,
+                            clock.now(),
+                            EventKind::OrderReplaced {
+                                intent_id,
+                                old_order_id: ack.replaced_order_id,
+                                new_order_id: ack.new_order_id,
+                                new_ref: ack.new_ref,
+                                basis,
+                                limit_price: req.limit_price,
+                                stop_price: req.stop_price,
+                                broker: ops.broker_id().to_string(),
+                            },
+                        )])
+                        .await?;
+                    return Ok(ReplaceOutcome::Replaced { new_order_id });
+                }
+                Err(e) => e,
+            };
         // The venue did nothing, so the leg rests at its old terms whether or
         // not the entry filled.
         if let taji_brokerage::error::BrokerageError::NotInPlace(_) = wire_err {
@@ -4786,6 +4779,7 @@ mod batch_command {
         OrderKind, OrderSource, PositionIntentEffect, Side, Tif,
     };
     use taji_brokerage::traits::ExecutionOps;
+    use taji_brokerage::{Queued, WriteSlot};
     use tokio::sync::Semaphore;
 
     const ACCOUNT: &str = "5RH00000";
@@ -5882,6 +5876,67 @@ mod batch_command {
             ],
             "the stalled place journals nothing past its intent: reconcile adopts or ends it"
         );
+    }
+
+    /// An actor over a venue whose writes queue on `slot`, as a login's accounts do.
+    fn queued_on(slot: Arc<WriteSlot>) -> (Arc<MemJournal>, Arc<ParkingBroker>, StadiumHandle) {
+        let journal = Arc::new(MemJournal::new());
+        let broker = ParkingBroker::new();
+        let dir = std::env::temp_dir().join(format!(
+            "stadium_queued_{}",
+            taji_brokerage::ids::mint("test").simple()
+        ));
+        let halt = Arc::new(HaltController::new(journal.clone(), dir, Clock::Wall));
+        let handle = AccountActor::spawn(
+            ACCOUNT,
+            journal.clone(),
+            RiskGate::new(gate_cfg(10)),
+            Arc::new(Queued::new(broker.clone() as Arc<dyn ExecutionOps>, slot)),
+            "tok",
+            Clock::Wall,
+            halt,
+            crate::actor::AccountSignals::new(),
+        );
+        (journal, broker, handle)
+    }
+
+    /// The other account's write holds the login's slot for 9 s and the venue takes 5 s over
+    /// this one: its ten seconds count from its turn, so the venue's answer is heard.
+    #[tokio::test(start_paused = true)]
+    async fn a_place_has_the_venues_whole_wait_from_its_turn() {
+        let slot = Arc::new(WriteSlot::new());
+        let (_journal, broker, handle) = queued_on(slot.clone());
+        broker.hold.store(true, Ordering::SeqCst);
+        let other = slot.take().await;
+        let placing =
+            tokio::spawn(async move { handle.submit_working(equity_intent("QQQ")).await });
+        tokio::time::sleep(std::time::Duration::from_secs(9)).await;
+        assert_eq!(broker.placed(), 0, "it waits its turn");
+        drop(other);
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        broker.release.add_permits(1);
+        let placed = placing.await.unwrap();
+        assert!(
+            matches!(placed, Ok(SubmitOutcome::Accepted { .. })),
+            "{placed:?}"
+        );
+    }
+
+    /// A write whose turn never comes left nothing at the venue, so it reads not sent, never
+    /// possibly live.
+    #[tokio::test(start_paused = true)]
+    async fn a_place_whose_turn_never_comes_is_not_sent() {
+        let slot = Arc::new(WriteSlot::new());
+        let (journal, broker, handle) = queued_on(slot.clone());
+        let _other = slot.take().await;
+        let placed = handle.submit_working(equity_intent("QQQ")).await;
+        assert!(
+            matches!(&placed, Ok(SubmitOutcome::Rejected(RejectReason::VenueRefused { detail, .. }))
+                if detail.starts_with("not sent")),
+            "{placed:?}"
+        );
+        assert_eq!(broker.placed(), 0);
+        assert_eq!(kinds(&journal).await, ["IntentReceived", "IntentRejected"]);
     }
 
     #[tokio::test(start_paused = true)]

@@ -26,9 +26,8 @@
 //! The venue holds one `OSO BRK` per entry, so an equity `Order` with N tranches
 //! posts N brackets (member `i` its tranche's qty and exits) and acks one parent,
 //! [`fan_out`]'s id over the members' entry ids. No row names its composite (the
-//! venue echoes no ref), so a listing folds only the members this process
-//! placed or read; after a restart they list apart until the parent's status is
-//! read.
+//! venue echoes no ref), so the members list apart, each its own bracket, and
+//! Stadium folds them into the parent its journal names.
 //!
 //! A group the venue refuses any member of is not a placement: a bracket whose
 //! target was refused still rests its entry and stop (measured, `100000047`), so
@@ -62,7 +61,7 @@ use crate::auth::TokenStore;
 use crate::error::TsError;
 use crate::futures_broker::{
     CANCEL_OP_BUDGET, ORDER_CLIENT_TIMEOUT, PLACE_PHASE_BUDGET, clamp_since_to_vendor_cap,
-    historical_since_param, map_err, map_place_err, with_budget,
+    historical_since_param, map_err, map_place_err, map_unsent_err, with_budget,
 };
 use crate::http::{Env, TsClient};
 use crate::orders::{self, RouteEcho, TsOrder};
@@ -109,8 +108,7 @@ pub struct TsEquityBroker {
     client: TsClient,
     venue_account: String,
     account: String,
-    /// Each fan-out's member ids, in tranche order, so a listing folds them.
-    fanned: std::sync::Mutex<Vec<Vec<String>>>,
+    placed: orders::Placed,
     history: orders::HistoryHeld,
     skip_warned: orders::SkipWarned,
     /// [`PLACE_PHASE_BUDGET`] but in a test that crosses it.
@@ -144,7 +142,7 @@ impl TsEquityBroker {
             client: TsClient::with_http_and_env(caller, env, http, tokens, limits),
             venue_account: venue_account.into(),
             account: account.into(),
-            fanned: std::sync::Mutex::default(),
+            placed: orders::Placed::default(),
             history: orders::HistoryHeld::default(),
             skip_warned: orders::SkipWarned::default(),
             place_phase_budget: PLACE_PHASE_BUDGET,
@@ -379,7 +377,6 @@ impl TsEquityBroker {
             }
         }
         let ids: Vec<String> = placed.iter().map(|a| a.order_id.clone()).collect();
-        self.remember(&ids);
         Ok(fan_out::fan_in(fan_out::parent_id(&ids), None, placed))
     }
 
@@ -406,13 +403,6 @@ impl TsEquityBroker {
         Ok(snap)
     }
 
-    fn remember(&self, ids: &[String]) {
-        let mut fanned = self.fanned.lock().expect("the fan-out ledger");
-        if !fanned.iter().any(|known| known == ids) {
-            fanned.push(ids.to_vec());
-        }
-    }
-
     async fn place_one(
         &self,
         intent: &OrderIntent,
@@ -424,6 +414,11 @@ impl TsEquityBroker {
             Some(confirm),
             taji_plugin::clock::now(),
         )?;
+        // The token first, so its failure is known to precede the send.
+        tokio::time::timeout(self.place_phase_budget, self.client.token())
+            .await
+            .unwrap_or_else(|_| Err(TsError::Auth("the sign-in did not answer".into())))
+            .map_err(map_unsent_err)?;
         let t_pre = taji_plugin::clock::now();
         // Stadium stops waiting on a venue call at `VENUE_CALL_WAIT`, so the POST gets
         // one place phase and the read-back after it the same.
@@ -468,6 +463,9 @@ impl TsEquityBroker {
             .filter(|m| m.1.is_none())
             .filter_map(|m| m.0)
             .collect();
+        for id in &accepted {
+            self.placed.add(id);
+        }
         let posted = posted_members(endpoint, &body);
         let unnamed = posted > 1 && !members.is_empty() && members.len() < posted;
         if unnamed {
@@ -647,7 +645,8 @@ impl TsEquityBroker {
     }
 
     /// After an equity POST whose answer never arrived: the one order opened
-    /// since [`orders::readback_floor`]`(t_pre)`, not rejected, matching the
+    /// since [`orders::readback_floor`]`(t_pre)` that
+    /// [`orders::Placed::may_adopt`] allows, matching the
     /// body's symbol, action, quantity and prices ([`orders::matches_readback`]);
     /// none or several is `AckedUnconfirmed`.
     async fn readback(
@@ -682,7 +681,7 @@ impl TsEquityBroker {
         })?;
         let mut candidates = Vec::new();
         for order in rows {
-            if !order.status.eq_ignore_ascii_case("REJ")
+            if self.placed.may_adopt(&order)
                 && orders::matches_readback(
                     &order,
                     symbol,
@@ -699,6 +698,7 @@ impl TsEquityBroker {
         }
         match orders::resolve_readback(&candidates) {
             orders::ReadbackOutcome::One(order) => {
+                self.placed.add(&order.order_id);
                 self.snapshot_from_order(order, orders::SnapshotPurpose::PlacementOrTracking)
             }
             orders::ReadbackOutcome::NoMatch => Err(BrokerageError::AckedUnconfirmed(format!(
@@ -808,20 +808,6 @@ impl TsEquityBroker {
                 self.fold_child(row, parent, child, tranche_of(child, mates))?;
             }
         }
-        for ids in self.fanned.lock().expect("the fan-out ledger").iter() {
-            if !ids.iter().all(|id| out.iter().any(|s| &s.order_id == id)) {
-                continue;
-            }
-            let mut taken = Vec::with_capacity(ids.len());
-            for id in ids {
-                let k = out
-                    .iter()
-                    .position(|s| &s.order_id == id)
-                    .expect("listed above");
-                taken.push(out.remove(k));
-            }
-            out.push(fan_out::fan_in(fan_out::parent_id(ids), None, taken));
-        }
         Ok(out)
     }
 
@@ -877,20 +863,32 @@ impl TsEquityBroker {
     /// while an OSO parent's children go with it (measured, `100000049`). One the
     /// venue is done with (a filled entry, a pair's member already cancelled)
     /// has only those links left to cancel, its `OSO` children among them.
+    /// Every one is tried ([`fan_out::cancelled`]).
     async fn cancel_impl(&self, order_id: &str) -> Result<(), BrokerageError> {
-        if let Some(members) = fan_out::members(order_id) {
-            for member in members {
-                Box::pin(self.cancel_impl(member)).await?;
+        let mut answers = Vec::new();
+        for member in fan_out::members(order_id).unwrap_or_else(|| vec![order_id]) {
+            if let Err(e) = self.cancel_group(member, &mut answers).await {
+                answers.push(Err(e));
             }
-            return Ok(());
         }
+        fan_out::cancelled(answers)
+    }
+
+    async fn delete(&self, order_id: &str) -> Result<(), BrokerageError> {
+        let sent = self.client.delete_json(&self.order_url(order_id)).await;
+        sent.map(drop).map_err(map_err)
+    }
+
+    /// Each DELETE's answer goes in `answers`; an `Err` is a row unread.
+    async fn cancel_group(
+        &self,
+        order_id: &str,
+        answers: &mut Vec<Result<(), BrokerageError>>,
+    ) -> Result<(), BrokerageError> {
         let row = self.locate(Kind::Write, order_id).await?;
         let done = is_done(&row);
         if !done {
-            self.client
-                .delete_json(&self.order_url(order_id))
-                .await
-                .map_err(map_err)?;
+            answers.push(self.delete(order_id).await);
         }
         for link in row
             .conditional_orders
@@ -901,12 +899,12 @@ impl TsEquityBroker {
                 _ => false,
             })
         {
-            let linked = self.locate(Kind::Write, &link.order_id).await?;
-            if orders::is_terminal_status(&linked.status) == Some(false) {
-                self.client
-                    .delete_json(&self.order_url(&linked.order_id))
-                    .await
-                    .map_err(map_err)?;
+            match self.locate(Kind::Write, &link.order_id).await {
+                Ok(linked) if orders::is_terminal_status(&linked.status) == Some(false) => {
+                    answers.push(self.delete(&linked.order_id).await);
+                }
+                Ok(_) => {}
+                Err(e) => answers.push(Err(e)),
             }
         }
         Ok(())
@@ -1879,8 +1877,6 @@ impl ExecutionOps for TsEquityBroker {
             for member in &members {
                 read.push(self.status_one(member).await?);
             }
-            let ids: Vec<String> = members.iter().map(|m| m.to_string()).collect();
-            self.remember(&ids);
             Ok(fan_out::fan_in(order_id, None, read))
         })
     }
@@ -2088,6 +2084,38 @@ mod tests {
         }
     }
 
+    /// A sign-in refused before the POST leaves placed nothing.
+    #[tokio::test]
+    async fn a_place_whose_token_fetch_is_refused_is_not_sent() {
+        let server = MockServer::start().await;
+        let signin = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+                "error": "invalid_grant", "error_description": "Unknown or invalid refresh token."
+            })))
+            .mount(&signin)
+            .await;
+        let tokens = TokenStore::new(crate::test_login("tok"), reqwest::Client::new())
+            .with_signin_base(signin.uri())
+            .with_retry_budget(std::time::Duration::ZERO);
+        let broker = TsEquityBroker::new(
+            "taji-test",
+            Env::Sim,
+            tokens,
+            Arc::new(RateLimits::new()),
+            VENUE_ACCOUNT,
+            LABEL,
+        )
+        .expect("the client builds")
+        .with_test_base(server.uri());
+        let err = broker
+            .place_order("tok", &equity_intent(Side::Buy, Exec::Limit(px("4"))))
+            .await
+            .unwrap_err();
+        assert!(server.received_requests().await.unwrap().is_empty());
+        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
+    }
+
     fn equity_intent(side: Side, exec: Exec) -> OrderIntent {
         intent(equity(side, exec, Tif::Day))
     }
@@ -2291,6 +2319,91 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(placed.order_id, "102");
+    }
+
+    /// Two like orders a moment apart, the second's answer lost: the first's id
+    /// is the first's, so the second is unconfirmed.
+    #[tokio::test]
+    async fn a_read_back_never_adopts_another_placements_order() {
+        let server = MockServer::start().await;
+        mount_post(
+            &server,
+            "/v3/orderexecution/orders",
+            json!({"Orders": [{"OrderID": "102"}]}),
+        )
+        .await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"Errors": [], "Orders": [opened_now("102", "5")]})),
+            )
+            .mount(&server)
+            .await;
+        let order = || equity_intent(Side::Buy, Exec::Limit(px("5")));
+        let broker = broker_at(&server);
+        let first = broker.place_order("token", &order()).await.unwrap();
+        assert_eq!(first.order_id, "102");
+        let broker = broker.with_test_base(dropping_posts(&server).await);
+        let err = broker.place_order("token", &order()).await.unwrap_err();
+        assert!(
+            matches!(&err, BrokerageError::AckedUnconfirmed(why) if why.contains("ZERO orders matching")),
+            "{err:?}"
+        );
+    }
+
+    /// The venue refuses a PUT and a DELETE inside a 200 too.
+    #[tokio::test]
+    async fn a_change_refused_inside_a_200_is_refused() {
+        let server = MockServer::start().await;
+        mount_row(&server, row("100", "Limit", &[])).await;
+        for verb in ["PUT", "DELETE"] {
+            Mock::given(method(verb))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "Error": "FAILED", "Message": "Order is not open.", "OrderID": "100"
+                })))
+                .mount(&server)
+                .await;
+        }
+        let broker = broker_at(&server);
+        let reprice = ReplaceRequest::new(None, Some(px("4.9")), None).unwrap();
+        let replaced = broker.replace_order("token", "100", &reprice).await;
+        let cancelled = broker.cancel_order("token", "100").await;
+        for err in [replaced.unwrap_err(), cancelled.unwrap_err()] {
+            assert!(
+                matches!(&err, BrokerageError::Refused { body, .. } if body.contains("not open")),
+                "{err:?}"
+            );
+        }
+    }
+
+    /// A group's cancel tries every member: a refused one leaves the rest
+    /// cancelled, and a rate limit after one landed is no "nothing cancelled".
+    #[tokio::test]
+    async fn a_groups_cancel_reaches_every_member_past_an_error() {
+        for (first, second) in [(400, 200), (200, 429)] {
+            let server = MockServer::start().await;
+            for (id, status) in [("972300003", first), ("980000013", second)] {
+                mount_row(&server, row(id, "Limit", &[])).await;
+                Mock::given(method("DELETE"))
+                    .and(path(format!("/v3/orderexecution/orders/{id}")))
+                    .respond_with(
+                        ResponseTemplate::new(status)
+                            .set_body_json(json!({"Error": "No", "Message": "no"})),
+                    )
+                    .mount(&server)
+                    .await;
+            }
+            let err = broker_at(&server)
+                .cancel_order("token", "fan:972300003,980000013")
+                .await
+                .unwrap_err();
+            let deleted = sent(&server, wiremock::http::Method::DELETE).await;
+            assert_eq!(deleted.len(), 2, "{first} {second}");
+            assert!(
+                !matches!(err, BrokerageError::RateLimited { .. }),
+                "{err:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -4788,8 +4901,9 @@ mod tests {
     }
 
     /// A MultiBracket posts one bracket per tranche and acks one parent; the
-    /// listing folds the members' rows into it, legs by tranche; cancel reaches
-    /// every member's entry; a tranche's stop moves on its own member.
+    /// listing answers each member as its own bracket, which Stadium folds into
+    /// that parent; cancel reaches every member's entry; a tranche's stop moves
+    /// on its own member.
     #[tokio::test]
     async fn a_multibracket_is_one_bracket_per_tranche_under_one_parent() {
         let server = MockServer::start().await;
@@ -4869,24 +4983,18 @@ mod tests {
             .orders_since("token", LABEL, "2026-09-23T00:00:00Z".parse().unwrap())
             .await
             .expect("the list");
-        let [parent] = listed.as_slice() else {
-            panic!("one parent, got {listed:?}")
-        };
-        assert_eq!(parent.order_id, "fan:972300003,980000013");
-        let legs: Vec<_> = parent
-            .legs
-            .iter()
-            .map(|l| (l.tranche, l.role, l.order_id.as_deref()))
+        let legs: Vec<_> = (listed.iter())
+            .flat_map(|o| (o.legs.iter()).map(|l| (&*o.order_id, l.role, l.order_id.as_deref())))
             .collect();
         assert_eq!(
             legs,
             [
-                (Some(0), Some(LegRole::Entry), Some("972300003")),
-                (Some(0), Some(LegRole::Take), Some("972300001")),
-                (Some(0), Some(LegRole::Stop), Some("972300002")),
-                (Some(1), Some(LegRole::Entry), Some("980000013")),
-                (Some(1), Some(LegRole::Take), Some("980000011")),
-                (Some(1), Some(LegRole::Stop), Some("980000012")),
+                ("972300003", Some(LegRole::Entry), None),
+                ("972300003", Some(LegRole::Take), Some("972300001")),
+                ("972300003", Some(LegRole::Stop), Some("972300002")),
+                ("980000013", Some(LegRole::Entry), None),
+                ("980000013", Some(LegRole::Take), Some("980000011")),
+                ("980000013", Some(LegRole::Stop), Some("980000012")),
             ]
         );
 
@@ -4899,7 +5007,7 @@ mod tests {
             )
             .mount(&server)
             .await;
-        b.cancel_order("token", &parent.order_id)
+        b.cancel_order("token", &ack.order_id)
             .await
             .expect("the cancel");
         let deleted: Vec<String> = sent(&server, wiremock::http::Method::DELETE)
@@ -4923,13 +5031,13 @@ mod tests {
         let mut req = ReplaceRequest::new(Some(Leg::Stop), None, Some(px("3.5"))).unwrap();
         req.tranche = Some(1);
         let moved = b
-            .replace_order("token", &parent.order_id, &req)
+            .replace_order("token", &ack.order_id, &req)
             .await
             .expect("tranche 1's stop moves");
         assert_eq!(moved.replaced_order_id, "980000012");
         let whole = ReplaceRequest::new(None, Some(px("4.9")), None).unwrap();
         assert!(matches!(
-            b.replace_order("token", &parent.order_id, &whole).await,
+            b.replace_order("token", &ack.order_id, &whole).await,
             Err(BrokerageError::Unsupported(_))
         ));
     }

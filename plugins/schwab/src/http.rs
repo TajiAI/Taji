@@ -1,8 +1,8 @@
 //! Every REST send: the store's bearer marker through the login, one refresh
 //! and resend after a 401, and each send admitted first on the sign-in's budget
 //! (`ratelimit`). A 429 holds that budget and answers `RateLimited`, an order
-//! POST's its status, since it does not say the order did not land; nothing
-//! is resent on it.
+//! POST's or PUT's its status, since it does not say the order did not land;
+//! nothing is resent on it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -77,8 +77,8 @@ impl SchwabClient {
     }
 
     /// The chokepoint: admit on `path`'s budget, send once, resend once after
-    /// a 401 refresh; a 429 holds the budget [`HOLD`], and an order POST's
-    /// answers as its status.
+    /// a 401 refresh; a 429 holds the budget [`HOLD`], and an order POST's or
+    /// PUT's answers as its status.
     async fn send(
         &self,
         method: &reqwest::Method,
@@ -86,7 +86,8 @@ impl SchwabClient {
         build: impl Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, SchwabError> {
         let write = *method != reqwest::Method::GET;
-        let placing = *method == reqwest::Method::POST && path.ends_with("/orders");
+        let placing = *method == reqwest::Method::PUT
+            || (*method == reqwest::Method::POST && path.ends_with("/orders"));
         let kind = if write { Kind::Write } else { Kind::Read };
         let budget = self.limits.budget(write, path);
         let url = format!("{}{path}", self.base);

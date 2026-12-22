@@ -184,9 +184,9 @@ async fn fold(
                 Some(n) if crate::exec::data_lost(n.code) => format!("{}: {}", n.code, n.message),
                 Some(n) => {
                     if let Some(lost) = crate::exec::connectivity(n.code)
-                        && lost.is_some() != down
+                        && lost != down
                     {
-                        down = lost.is_some();
+                        down = lost;
                         let _ = rail.send(if down {
                             StreamStatus::Reconnecting
                         } else {
