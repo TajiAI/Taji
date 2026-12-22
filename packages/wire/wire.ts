@@ -489,6 +489,16 @@ export interface components {
         } | {
             Pane: components["schemas"]["PaneRef"];
         });
+        /** JSON Patch 'add' operation representation */
+        AddOperation: {
+            /**
+             * JSON-Pointer value [RFC6901](https://tools.ietf.org/html/rfc6901) that references a location
+             * within the target document where the operation is performed.
+             */
+            path: string;
+            /** Value to add to the target location. */
+            value: unknown;
+        };
         /** Once `at` trades, the stop leg becomes `to`. */
         Adjust: {
             /** The price that, once it trades, applies `to`. */
@@ -3392,7 +3402,7 @@ export interface components {
         /** The side a `touches` close is judged on. */
         Closes: ("below" | "above");
         /** A refusal's code: one condition, answered with one status. */
-        Code: ("action" | "alias" | "approved" | "at_utc" | "bad_agent" | "bad_args" | "bad_ask" | "bad_column" | "bad_config" | "bad_desk" | "bad_device" | "bad_props" | "bad_recipe" | "bad_session" | "class" | "content" | "continuous" | "current" | "data_budget" | "edit" | "env" | "fields" | "hours" | "id" | "ids" | "images" | "kind" | "lookahead" | "mentions" | "name" | "no_props" | "on" | "option" | "password" | "q" | "reads" | "source" | "target_from" | "text" | "title" | "too_many" | "upgrade" | "url" | "value" | "venue" | "wrong_class" | "code" | "login" | "passkey" | "token" | "unauthorized" | "budget" | "hand" | "not_forkable" | "origin" | "plugin_disabled" | "reports_off" | "scope" | "secret" | "state_dir" | "account" | "chat" | "desk" | "device" | "field" | "flow" | "layout" | "list" | "no_approval" | "no_binding" | "no_capture" | "no_channel" | "no_code" | "no_dataset" | "no_expiry" | "no_group" | "no_node" | "no_pane" | "no_plan" | "no_product" | "no_verb" | "not_found" | "not_listed" | "note" | "pane" | "proposal" | "provider" | "queued" | "report" | "request" | "series" | "session" | "sound" | "step" | "symbol" | "task" | "unknown" | "unknown_pane" | "unknown_route" | "unknown_split" | "version" | "wake" | "watch" | "not_a_proxy" | "account_required" | "already_sealed" | "ambiguous" | "arming" | "base" | "bounds" | "budget_unset" | "busy" | "callback" | "cancelled" | "captcha" | "claim" | "class_required" | "class_unsupported" | "client_id" | "closing" | "consent" | "declined" | "denied" | "device_invalid" | "device_unavailable" | "duplicate" | "editing" | "env_mismatch" | "exchange" | "expired" | "extended_bracket" | "fetch_first" | "fetching" | "flat" | "full" | "gateway" | "halted" | "held" | "held_exits" | "history_loading" | "holds_exits" | "holds_secret" | "idle" | "in_flight" | "incapable" | "installed" | "invalid_key" | "journal" | "key" | "last_layout" | "linking" | "list_full" | "list_shown" | "live_closed" | "live_grant" | "live_intent" | "locked" | "manifest" | "many_agentic" | "method" | "move_first" | "moved" | "no_accounts" | "no_agent" | "no_agentic" | "no_basis" | "no_desk" | "no_device" | "no_feed" | "no_images" | "no_multiplier" | "no_room" | "no_route" | "no_sessions" | "no_source" | "no_spot" | "no_window" | "node" | "not_active" | "not_adoptable" | "not_bound" | "not_by_hand" | "not_comparable" | "not_confirmed" | "not_halted" | "not_installed" | "not_live" | "not_open" | "not_reopenable" | "not_running" | "not_sealed" | "not_sighted" | "not_signed_in" | "not_working" | "parked" | "partly_filled" | "nothing_staged" | "nothing_to_compare" | "one_click_off" | "penalized" | "popup_open" | "port" | "queue" | "reach" | "reason_required" | "record" | "redirect" | "refused" | "register_refused" | "rejected" | "report_url" | "rev" | "seam" | "sent" | "settling" | "stale_draft" | "starting" | "state" | "stateless" | "still_halted" | "stopped" | "storage_failed" | "stored_older" | "superseded" | "through_market" | "unlinked" | "unsealed" | "unsupported" | "vault" | "vault_busy" | "vault_locked" | "venue_closed" | "write" | "wrong_agent" | "wrong_password" | "agent_quit" | "cursor_expired" | "lapsed" | "image" | "mention" | "too_large" | "not_text" | "host" | "check" | "compile" | "fault" | "intent_id_reused" | "no_replay" | "not_linked" | "not_macos" | "too_many_rows" | "approvals_full" | "rate_limited" | "head_too_large" | "checker" | "internal" | "io" | "no_window_build" | "panicked" | "registration" | "restore" | "rows" | "spawn" | "store" | "unknowable" | "unsaved" | "no_bundle" | "no_register" | "not_served" | "agent" | "artifact" | "channel" | "config" | "mode" | "no_chain" | "register" | "registry" | "remote" | "send_failed" | "signature" | "start" | "unreachable" | "vendor" | "voice" | "app_gone" | "network" | "no_answer" | "no_registry" | "not_ready" | "capture" | "start_timeout" | "timeout");
+        Code: ("action" | "alias" | "approved" | "at_utc" | "bad_agent" | "bad_args" | "bad_ask" | "bad_column" | "bad_config" | "bad_desk" | "bad_device" | "bad_props" | "bad_recipe" | "bad_session" | "class" | "content" | "continuous" | "current" | "data_budget" | "edit" | "env" | "fields" | "hours" | "id" | "ids" | "images" | "kind" | "lookahead" | "mentions" | "name" | "no_props" | "on" | "option" | "password" | "q" | "reads" | "source" | "target_from" | "text" | "title" | "too_many" | "upgrade" | "url" | "value" | "venue" | "wrong_class" | "code" | "login" | "passkey" | "token" | "unauthorized" | "budget" | "hand" | "not_forkable" | "origin" | "plugin_disabled" | "reports_off" | "scope" | "secret" | "state_dir" | "account" | "chat" | "desk" | "device" | "field" | "flow" | "layout" | "list" | "no_approval" | "no_binding" | "no_capture" | "no_channel" | "no_code" | "no_dataset" | "no_expiry" | "no_group" | "no_node" | "no_pane" | "no_plan" | "no_product" | "no_verb" | "not_found" | "not_listed" | "note" | "pane" | "proposal" | "provider" | "queued" | "report" | "request" | "series" | "session" | "sound" | "step" | "symbol" | "task" | "unknown" | "unknown_pane" | "unknown_route" | "unknown_split" | "version" | "wake" | "watch" | "not_a_proxy" | "account_required" | "already_sealed" | "ambiguous" | "arming" | "base" | "bounds" | "budget_unset" | "busy" | "callback" | "cancelled" | "captcha" | "changed" | "claim" | "class_required" | "class_unsupported" | "client_id" | "closing" | "consent" | "declined" | "denied" | "device_invalid" | "device_unavailable" | "duplicate" | "editing" | "env_mismatch" | "exchange" | "expired" | "extended_bracket" | "fetch_first" | "fetching" | "flat" | "full" | "gateway" | "halted" | "held" | "held_exits" | "history_loading" | "holds_exits" | "holds_secret" | "idle" | "in_flight" | "incapable" | "installed" | "invalid_key" | "journal" | "key" | "last_layout" | "linking" | "list_full" | "list_shown" | "live_closed" | "live_grant" | "live_intent" | "locked" | "manifest" | "many_agentic" | "method" | "move_first" | "moved" | "no_accounts" | "no_agent" | "no_agentic" | "no_basis" | "no_desk" | "no_device" | "no_feed" | "no_images" | "no_multiplier" | "no_room" | "no_route" | "no_sessions" | "no_source" | "no_spot" | "no_window" | "node" | "not_active" | "not_adoptable" | "not_bound" | "not_by_hand" | "not_comparable" | "not_confirmed" | "not_halted" | "not_installed" | "not_live" | "not_open" | "not_reopenable" | "not_running" | "not_sealed" | "not_sighted" | "not_signed_in" | "not_working" | "parked" | "partly_filled" | "nothing_staged" | "nothing_to_compare" | "one_click_off" | "penalized" | "popup_open" | "port" | "queue" | "reach" | "reason_required" | "record" | "redirect" | "refused" | "register_refused" | "rejected" | "report_url" | "rev" | "seam" | "sent" | "settling" | "stale_draft" | "starting" | "state" | "stateless" | "still_halted" | "stopped" | "storage_failed" | "stored_older" | "superseded" | "through_market" | "unlinked" | "unsealed" | "unsupported" | "vault" | "vault_busy" | "vault_locked" | "venue_closed" | "write" | "wrong_agent" | "wrong_password" | "agent_quit" | "cursor_expired" | "lapsed" | "image" | "mention" | "too_large" | "not_text" | "host" | "check" | "compile" | "fault" | "intent_id_reused" | "no_replay" | "not_linked" | "not_macos" | "too_many_rows" | "approvals_full" | "rate_limited" | "head_too_large" | "checker" | "internal" | "io" | "no_window_build" | "panicked" | "registration" | "restore" | "rows" | "spawn" | "store" | "unknowable" | "unsaved" | "no_bundle" | "no_register" | "not_served" | "agent" | "artifact" | "channel" | "config" | "mode" | "no_chain" | "register" | "registry" | "remote" | "send_failed" | "signature" | "start" | "unreachable" | "vendor" | "voice" | "app_gone" | "network" | "no_answer" | "no_registry" | "not_ready" | "capture" | "start_timeout" | "timeout");
         /** One key of a product's row objects. */
         ColumnDecl: {
             /** One sentence on what the column holds. */
@@ -3858,6 +3868,19 @@ export interface components {
             tif: components["schemas"]["Chip"][];
             /** `Bid`, `Mid`, `Ask` posting `bid`, `mid`, `ask` as `track`, `on` the one the price follows, never disabled; `[]` on a draft that is neither a limit nor a spread. */
             track: components["schemas"]["Chip"][];
+        };
+        /** JSON Patch 'copy' operation representation */
+        CopyOperation: {
+            /**
+             * JSON-Pointer value [RFC6901](https://tools.ietf.org/html/rfc6901) that references a location
+             * to copy value from.
+             */
+            from: string;
+            /**
+             * JSON-Pointer value [RFC6901](https://tools.ietf.org/html/rfc6901) that references a location
+             * within the target document where the operation is performed.
+             */
+            path: string;
         };
         /**
          * What a provider charges to be asked: `free` nothing, `plan` a paid subscription and then nothing a read,
@@ -5265,6 +5288,12 @@ export interface components {
             price: (string | null);
             /** A decimal string. */
             qty: (string | null);
+            /**
+             * The id of the request the act is part of, on an `acted` event with `agent`: the one its chat was
+             * answering as the act arrived, else its last, as that question's `prompt` frame names it; `null`
+             * for a chat asked nothing since Taji started.
+             */
+            request: (string | null);
             /** Who sent the order, in `who`'s words: the user's press sending the agent's draft is `you` under `who` `agent`; a bracket's leg and a reprice's successor say who sent the bracket or the order replaced; `null` for an order no one sent (adopted, a flatten) or one older than the newest 256 sent. */
             sent_by: (string | null);
             /** Counts up from the boot's Unix microsecond. */
@@ -7991,6 +8020,19 @@ export interface components {
          * `itm` or `otm` as its first option leg's right reads there.
          */
         Moneyness: ("otm" | "atm" | "itm");
+        /** JSON Patch 'move' operation representation */
+        MoveOperation: {
+            /**
+             * JSON-Pointer value [RFC6901](https://tools.ietf.org/html/rfc6901) that references a location
+             * to move value from.
+             */
+            from: string;
+            /**
+             * JSON-Pointer value [RFC6901](https://tools.ietf.org/html/rfc6901) that references a location
+             * within the target document where the operation is performed.
+             */
+            path: string;
+        };
         /**
          * Does the venue hold a bracket/OCO construct of its own? Independent of
          * whether it will hold a standalone resting stop — collapsing the two
@@ -9204,6 +9246,20 @@ export interface components {
             /** Blank is 400; absent or `null` is 409 `wrong password`. */
             password?: (string | null);
         };
+        /** JSON Patch single patch operation */
+        PatchOperation: (({
+            op: "add";
+        } & components["schemas"]["AddOperation"]) | ({
+            op: "remove";
+        } & components["schemas"]["RemoveOperation"]) | ({
+            op: "replace";
+        } & components["schemas"]["ReplaceOperation"]) | ({
+            op: "move";
+        } & components["schemas"]["MoveOperation"]) | ({
+            op: "copy";
+        } & components["schemas"]["CopyOperation"]) | ({
+            op: "test";
+        } & components["schemas"]["TestOperation"]));
         /** One event's path, every figure from the entry bar's close. */
         Path: {
             /** The run against. */
@@ -11058,11 +11114,13 @@ export interface components {
             /** The fixed line shown under the draft, not paraphrased: the agent's, or `<who>'s pane staged this; sending is yours.` */
             verbatim: string;
         };
-        /** A pane's props, whole, for `layout/set_props`. */
+        /** A pane's props for `layout/set_props`: exactly one of `props` and `edits`. */
         PropsSetting: {
+            /** A JSON Patch (RFC 6902) of the props it holds, a `path` from their root (`/params/days/default`), every edit or none; what it makes is held to the same schema. */
+            edits: (components["schemas"]["PatchOperation"][] | null);
             /** A pane of the active layout, or an answer. */
             pane: number;
-            /** Held to the pane kind's `props` schema, as `GET /read/plugins` lists it; they replace the ones it holds. */
+            /** The props whole, replacing the ones it holds; held to the pane kind's `props` schema, as `GET /read/plugins` lists it. */
             props: unknown;
         };
         /** How an unfilled bracket's second leg rests, in the words a surface may say: `unverified` is nobody asked, `supervised` a measured refusal. */
@@ -11835,6 +11893,14 @@ export interface components {
             /** The session's id, as `GET /read/remote` lists it. */
             session: string;
         };
+        /** JSON Patch 'remove' operation representation */
+        RemoveOperation: {
+            /**
+             * JSON-Pointer value [RFC6901](https://tools.ietf.org/html/rfc6901) that references a location
+             * within the target document where the operation is performed.
+             */
+            path: string;
+        };
         /** What a pane drew, as `as=text` answers it. */
         Rendered: {
             /** Whose pane it is, from the frame's grant; `null` for Taji's own. */
@@ -11862,6 +11928,16 @@ export interface components {
             lmt: components["schemas"]["Tri"];
             /** A stop, `No` where no standalone stop rests at the venue. */
             stp: components["schemas"]["Tri"];
+        };
+        /** JSON Patch 'replace' operation representation */
+        ReplaceOperation: {
+            /**
+             * JSON-Pointer value [RFC6901](https://tools.ietf.org/html/rfc6901) that references a location
+             * within the target document where the operation is performed.
+             */
+            path: string;
+            /** Value to replace with. */
+            value: unknown;
         };
         /** The user's words and the agent's diagnosis of a problem or a wish. */
         Report: {
@@ -14082,6 +14158,16 @@ export interface components {
             p: number;
             /** `usual`, `more_often` or `less_often`. */
             verdict: components["schemas"]["Verdict"];
+        };
+        /** JSON Patch 'test' operation representation */
+        TestOperation: {
+            /**
+             * JSON-Pointer value [RFC6901](https://tools.ietf.org/html/rfc6901) that references a location
+             * within the target document where the operation is performed.
+             */
+            path: string;
+            /** Value to test against. */
+            value: unknown;
         };
         /** A note's or callout's text settings, as the Note and Callout dialogs set them. Colors are `#RRGGBB` or `#RRGGBBAA` hex. */
         TextStyle: {

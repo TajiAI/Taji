@@ -13918,7 +13918,7 @@ fn keep_and_set_props_reach_the_app_parsed() {
                 desk: id,
                 pane: 1,
                 write: crate::stock_panes::PropsWrite::Whole(json!({"study": "s1"})),
-                scope: Scope::Local,
+                scope: taji_plugin::Scope::Local,
             },
         ],
     );
