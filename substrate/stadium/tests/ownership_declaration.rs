@@ -132,7 +132,7 @@ async fn seed_fill(journal: &Arc<MemJournal>, symbol: &str, qty: i64, at: jiff::
 
 /// One boot pass over the account, against a `SimBroker` holding `venue_holds` so the pass
 /// reconciles CLEAN rather than raising a finding.
-async fn run_pass(journal: &Arc<MemJournal>, venue_holds: &[(&str, i64)], tag: &str) {
+async fn run_pass(journal: &Arc<MemJournal>, venue_holds: &[(&str, i64)]) {
     let dir = halt_dir();
     let sim = Arc::new(SimBroker::new());
     sim.reseed_from_journal(
@@ -200,7 +200,7 @@ async fn a_pass_declares_the_owner_once_and_a_second_pass_over_the_same_book_dec
     )
     .await;
 
-    run_pass(&journal, &[("QQQ", 100)], "first").await;
+    run_pass(&journal, &[("QQQ", 100)]).await;
     let after_first = declarations(&journal).await;
     assert_eq!(
         after_first,
@@ -214,7 +214,7 @@ async fn a_pass_declares_the_owner_once_and_a_second_pass_over_the_same_book_dec
         "one declaration, naming the seat whose intent claimed the key"
     );
 
-    run_pass(&journal, &[("QQQ", 100)], "second").await;
+    run_pass(&journal, &[("QQQ", 100)]).await;
     assert_eq!(
         declarations(&journal).await,
         after_first,
@@ -229,10 +229,10 @@ async fn a_changed_book_declares_again() {
     let journal = Arc::new(MemJournal::new());
     let at: jiff::Timestamp = "2026-08-17T13:30:00Z".parse().unwrap();
     seed_fill(&journal, "QQQ", 100, at).await;
-    run_pass(&journal, &[("QQQ", 100)], "before").await;
+    run_pass(&journal, &[("QQQ", 100)]).await;
 
     seed_fill(&journal, "SPY", 5, at).await;
-    run_pass(&journal, &[("QQQ", 100), ("SPY", 5)], "after").await;
+    run_pass(&journal, &[("QQQ", 100), ("SPY", 5)]).await;
 
     let all = declarations(&journal).await;
     assert_eq!(all.len(), 2, "two books, two declarations");
@@ -286,8 +286,8 @@ async fn an_empty_book_declares_an_empty_list_exactly_once() {
         .await
         .expect("offset the leg");
 
-    run_pass(&journal, &[], "empty-first").await;
-    run_pass(&journal, &[], "empty-second").await;
+    run_pass(&journal, &[]).await;
+    run_pass(&journal, &[]).await;
     assert_eq!(
         declarations(&journal).await,
         vec![Vec::<DeclaredPosition>::new()],
