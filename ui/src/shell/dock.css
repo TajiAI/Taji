@@ -20,13 +20,14 @@
 .fr-stage:has(>.dock-rail[data-hide][data-edge="right"]){padding-right:var(--dock-reach)}
 .fr-stage:has(>.dock-rail[data-hide][data-edge="left"]){padding-left:var(--dock-reach)}
 /* Hidden, a glass tab out of its edge, centred on where the dock lies, a chevron in it pointing the way the dock comes:
-   it reads as a drawer, not a scrollbar; it reaches further on hover and fades as the dock comes. */
+   it reads as a drawer, not a scrollbar; it reaches further on hover and fades as the dock comes, still holding the
+   pointer under it: the dock stops short of the edge, and a pointer resting between them would hide it. */
 .dock-handle{position:absolute;right:0;top:50%;display:grid;place-items:center;width:18px;height:72px;margin-top:-36px;padding:0;border:0;
   border-radius:var(--r-handle) 0 0 var(--r-handle);pointer-events:auto;cursor:default;color:var(--ink-2);
   background:var(--panel-lit),var(--panel-glass);-webkit-backdrop-filter:var(--panel-filter);backdrop-filter:var(--panel-filter);
   box-shadow:var(--handle-edge);transition:opacity var(--dur-2) ease-out,width var(--dur-1) ease-out,height var(--dur-1) ease-out,color var(--dur-1) ease-out}
 .dock-handle:hover{width:var(--dock-reach);color:var(--ink)}
-.dock-handle[data-shown]{opacity:0;pointer-events:none}
+.dock-handle[data-shown]{opacity:0}
 @media (prefers-reduced-transparency:reduce){.dock-handle{background:var(--panel-solid)}}
 .dock-rail[data-edge="left"] .dock-handle{right:auto;left:0;border-radius:0 var(--r-handle) var(--r-handle) 0}
 .dock-rail[data-edge="left"] .dock-handle>svg{rotate:180deg}

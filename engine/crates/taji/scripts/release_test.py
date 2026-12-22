@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """release.yml keeps the signing keys out of the build, no run: `python3 release_test.py`. A job that runs a
 toolchain (whose build scripts and packages are third-party code) holds no environment, id-token or secret, and a job
-that holds one runs no toolchain; only a verified tag on main is built, attested on a push alone, and no artifact outlives a
-day; the app is notarized and stapled before the image carries it."""
+that holds one runs no toolchain; a package job reads no cache; only a verified tag on main whose commit passed
+platforms.yml is signed, from that run's packages, and attested on a push alone; the app is notarized and stapled before the image carries it."""
 import re, unittest
 from pathlib import Path
 
 WORKFLOWS = Path(__file__).resolve().parents[4] / ".github/workflows"
-# release.yml's jobs and windows-package.yml's, which builds what windows-sign signs.
-WORKFLOW = [WORKFLOWS / "release.yml", WORKFLOWS / "windows-package.yml"]
+PACKAGES = ("package-macos", "package-linux", "package-windows")
 PACKAGE = Path(__file__).with_name("package.sh")
 TOOLCHAIN = re.compile(r"(^|[\s;&|(])(cargo|rustup|pnpm|npm|npx|node|bun|bunx|go|uv|uvx|make)(\s|$)"
                        r"|package\.sh \w+( build)?\s*$")
@@ -16,9 +15,19 @@ SETUP = re.compile(r"uses: (jdx/mise-action|astral-sh/setup-uv|actions/setup-\w+
 PRIVILEGE = re.compile(r"^\s+environment:|id-token: write|\$\{\{ *secrets\.", re.M)
 
 
+def read(workflow):
+    """Each job's text, its aliased steps written out."""
+    text = (WORKFLOWS / workflow).read_text()
+    anchors = {m[1]: m[2] for m in re.finditer(r"(?ms)^      - &([\w-]+)\n        (.*?)(?=^      - |^      #|^  \S|^\n|\Z)", text)}
+    text = re.sub(r"(?m)^      - \*([\w-]+)\n", lambda m: f"      - {anchors[m[1]]}", text)
+    text = re.sub(r"(?m)^      - &[\w-]+\n        ", "      - ", text)
+    return dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", text.split("\njobs:\n", 1)[1]))
+
+
 def jobs():
-    bodies = (workflow.read_text().split("\njobs:\n", 1)[1] for workflow in WORKFLOW)
-    return {name: job for body in bodies for name, job in re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", body)}
+    """release.yml's jobs, and platforms.yml's that build what it signs."""
+    platforms = read("platforms.yml")
+    return {**read("release.yml"), **{name: platforms[name] for name in PACKAGES}}
 
 
 def commands(job):
@@ -69,13 +78,26 @@ class Release(unittest.TestCase):
         for c in imports:
             self.assertRegex(c, r"(^|\s)-x(\s|$)")
 
-    def test_a_tag_is_checked_before_anything_builds(self):
+    def test_a_package_job_reads_no_cache(self):
+        for name in PACKAGES:
+            with self.subTest(job=name):
+                self.assertNotRegex(jobs()[name], r"sccache|rust-cache|actions/cache")
+
+    def test_only_a_checked_commits_tested_packages_are_signed(self):
         all_jobs = jobs()
-        for name in ("mac-build", "windows-build", "linux-build"):
-            self.assertRegex(all_jobs[name], r"(?m)^    needs: check$", f"{name} does not wait for check")
+        for name, os in (("mac-sign", "macos"), ("windows-sign", "windows"), ("linux-attest", "linux")):
+            with self.subTest(job=name):
+                self.assertRegex(all_jobs[name], r"(?m)^    needs: check$", f"{name} does not wait for check")
+                fetched = next(s for s in steps(all_jobs[name]) if "download-artifact" in s)
+                self.assertIn("run-id: ${{ needs.check.outputs.run }}", fetched)
+                package = re.search(r"(?m)^          name: (.*)$", fetched)[1]
+                self.assertIn(f"path: target/{package}\n", all_jobs[f"package-{os}"], f"no package-{os} uploads {package}")
+        for name in read("release.yml"):
+            self.assertFalse(builds(all_jobs[name]) and name != "windows-smoke", f"{name} runs a toolchain")
         check = "\n".join(commands(all_jobs["check"]))
         for what in ("merge-base --is-ancestor", "tag -v", "gpg.minTrustLevel=fully", "origin/main:.github/allowed_signers",
-                     "[workspace.package]", "package.json", "CHANGELOG.md"):
+                     "[workspace.package]", "package.json", "CHANGELOG.md", "passed ci.yml", "passed platforms.yml",
+                     "head_sha=$GITHUB_SHA", ".head_repository.full_name == env.REPO"):
             self.assertIn(what, check, f"check does not run `{what}`")
 
     def test_attestation_is_on_push_only(self):
@@ -84,11 +106,11 @@ class Release(unittest.TestCase):
         for s in attests:
             self.assertRegex(s, r"(?m)^        if: github\.event_name == 'push'$")
 
-    def test_every_artifact_expires_in_a_day(self):
-        uploads = [s for job in jobs().values() for s in steps(job) if "upload-artifact" in s]
-        self.assertEqual(len(uploads), 6)
-        for s in uploads:
-            self.assertRegex(s, r"(?m)^          retention-days: 1$")
+    def test_every_artifact_expires(self):
+        for name, job in jobs().items():
+            for s in steps(job):
+                if "upload-artifact" in s:
+                    self.assertRegex(s, rf"(?m)^          retention-days: {7 if name in PACKAGES else 1}$")
 
     def test_the_app_is_stapled_before_it_is_imaged(self):
         script = PACKAGE.read_text()
