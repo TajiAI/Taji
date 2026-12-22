@@ -5245,6 +5245,7 @@ mod tests {
                     tranche: None,
                     limit_price: Some(px(410)),
                     stop_price: None,
+                    source: None,
                 },
             )
             .await
@@ -5326,6 +5327,7 @@ mod tests {
                     tranche: None,
                     limit_price: Some(px(110)),
                     stop_price: None,
+                    source: None,
                 },
             )
             .await
@@ -5348,6 +5350,7 @@ mod tests {
                     tranche: None,
                     limit_price: None,
                     stop_price: Some(px(85)),
+                    source: None,
                 },
             )
             .await
@@ -5382,6 +5385,7 @@ mod tests {
                     tranche: None,
                     limit_price: None,
                     stop_price: Some(px(190)),
+                    source: None,
                 },
             )
             .await
@@ -5403,6 +5407,7 @@ mod tests {
                     tranche: None,
                     limit_price: None,
                     stop_price: Some(px(191)),
+                    source: None,
                 },
             )
             .await
@@ -5417,7 +5422,8 @@ mod tests {
                         leg: None,
                         tranche: None,
                         limit_price: Some(px(1)),
-                        stop_price: None
+                        stop_price: None,
+                        source: None,
                     }
                 )
                 .await,
@@ -6630,6 +6636,7 @@ mod tests {
             tranche: None,
             limit_price: Some(px(101)),
             stop_price: None,
+            source: None,
         };
         let replace = broker
             .replace_order("", &placed.order_id, &reprice)
@@ -6754,6 +6761,7 @@ mod tests {
             tranche: None,
             limit_price: Some(px(101)),
             stop_price: None,
+            source: None,
         };
         broker
             .replace_order("", &placed.order_id, &reprice)
@@ -7291,6 +7299,7 @@ mod tests {
                             tranche: None,
                             limit_price,
                             stop_price,
+                            source: None,
                         },
                     )
                     .await
@@ -8278,6 +8287,7 @@ mod tests {
                     tranche: None,
                     limit_price: Some(px(3)),
                     stop_price: None,
+                    source: None,
                 },
             )
             .await
@@ -10516,6 +10526,7 @@ mod tests {
                 tranche: None,
                 limit_price: Some(px(was + 1)),
                 stop_price: None,
+                source: None,
             },
         );
         match tokio::join!(reprice, refuse).0 {

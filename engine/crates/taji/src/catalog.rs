@@ -1391,10 +1391,10 @@ mod tests {
         assert!(Asked::of("kind=indicator,widget").is_err());
     }
 
-    /// A chart stores the catalog's `definition`: a plugin's script's, bare, keeps
-    /// reaching the plugin once the Desk saves a custom of its name.
+    /// A plugin's script's row answers at its bare name and at its plugin's version,
+    /// which reaches it on a Desk whose own custom has its name too.
     #[test]
-    fn the_catalogs_plugin_script_row_reaches_the_plugin_past_a_custom_of_its_name() {
+    fn the_catalogs_plugin_script_row_is_reached_at_its_version_past_a_custom_of_its_name() {
         let host = taji_indicators_host::IndicatorHost::default();
         let script = || taji_indicators_host::customs::Version {
             name: "gex_net".into(),
@@ -1429,9 +1429,9 @@ mod tests {
             world,
         };
         let rows = parts.rows(&[Kind::Indicator]);
-        let row = rows.iter().find(|r| r.id == "gex_net").expect("listed");
+        assert!(rows.iter().any(|r| r.id == "gex_net"));
         assert!(matches!(
-            host.resolve(Some(desk), &row.id),
+            host.resolve(Some(desk), "gex_net@0.1.0"),
             Ok(taji_indicators_host::Found::Script(None, _))
         ));
         // An alert's pin, and a binding added at it, reads the same row.

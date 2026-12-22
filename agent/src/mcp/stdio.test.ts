@@ -2928,7 +2928,7 @@ test("the state dir is the kernel's per OS, TAJI_STATE_DIR first", () => {
   }
 });
 
-test("TAJI_WIRE is the port: unset 7780, a number itself, 0 the one the kernel wrote to wire-port", () => {
+test("TAJI_WIRE is the port: unset the one the kernel wrote to wire-port, else 7780; a number itself; 0 the written one alone", () => {
   const state = mkdtempSync(join(tmpdir(), "taji-wire-port-"));
   const host = (TAJI_WIRE?: string) => ({ platform: "linux" as const, env: { TAJI_STATE_DIR: state, TAJI_WIRE }, home: "/h" });
   expect(wirePort(host())).toBe(7780);
@@ -2937,8 +2937,10 @@ test("TAJI_WIRE is the port: unset 7780, a number itself, 0 the one the kernel w
   expect(() => wirePort(host("0"))).toThrow("start the kernel first");
   writeFileSync(join(state, "wire-port"), "not a port\n");
   expect(() => wirePort(host("0"))).toThrow("start the kernel first");
+  expect(wirePort(host())).toBe(7780);
   writeFileSync(join(state, "wire-port"), "54321\n");
-  expect(wirePort(host("0"))).toBe(54321);
+  for (const written of ["0", "", undefined]) expect(wirePort(host(written))).toBe(54321);
+  expect(wirePort(host("7791"))).toBe(7791);
   rmSync(state, { recursive: true });
 });
 

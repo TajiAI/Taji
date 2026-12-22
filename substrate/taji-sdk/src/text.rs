@@ -107,7 +107,7 @@ pub fn to_string(x: impl Into<f64>, format: Fmt<'_>, mintick: f64) -> String {
 /// `template` with each `{n}` replaced by `args[n]`: `{n}` as written (a
 /// number shortest), `{n,number,<pattern>}` as [`Fmt::Pattern`] but halves to
 /// even, `{n,date[,<pattern>]}` and `{n,time[,<pattern>]}` over a time in UTC
-/// milliseconds (`MMM d, yyyy` and `h:mm:ss a` by default). A date pattern is
+/// seconds, as `Bar::time` is (`MMM d, yyyy` and `h:mm:ss a` by default). A date pattern is
 /// a subset of Java's `SimpleDateFormat`: `yyyy yyy yy MMMM MMM MM M dd d D
 /// EEEE EEE w HH H hh h mm m ss s SSS a`, `'…'` quoted text; `w` is the US week
 /// of the year. Panics on a bad placeholder or pattern.
@@ -550,12 +550,14 @@ const BEFORE: [f64; 12] = [
 ];
 const LETTERS: &str = "yMdDwHhmsSEa";
 
-/// `ms` (UTC milliseconds) under the date pattern `p`, in UTC.
+/// `time` (UTC seconds) under the date pattern `p`, in UTC.
 #[track_caller]
-fn stamp(what: &str, ms: f64, p: &str) -> String {
-    if !ms.is_finite() {
-        panic!("{what}: {ms} is not a time");
+fn stamp(what: &str, time: f64, p: &str) -> String {
+    if !time.is_finite() {
+        panic!("{what}: {time} is not a time");
     }
+    // To the nearest, as a time with a fraction is not exact in binary.
+    let ms = floor(time * 1000.0 + 0.5);
     let days = floor(ms / 86_400_000.0);
     let rem = ms - days * 86_400_000.0;
     let z = days + 719_468.0;
@@ -909,47 +911,43 @@ mod tests {
             ("{0,number,#.#}", &[n(1_234_567.891)], "1234567.9"),
             ("{0,number,#.#}", &[n(0.12345)], "0.1"),
             ("{0,number,#.#}", &[n(-0.5)], "-0.5"),
-            (
-                "{0,date,yyyy-MM-dd}",
-                &[n(1_792_799_700_000.0)],
-                "2026-10-23",
-            ),
-            ("{0,time,HH:mm}", &[n(1_792_799_700_000.0)], "23:55"),
-            ("{0,date,MMM}", &[n(1_792_799_700_000.0)], "Oct"),
-            ("{0,date,MMM}", &[n(1_772_892_309_000.0)], "Mar"),
-            ("{0,date,MMMM}", &[n(1_792_799_700_000.0)], "October"),
-            ("{0,date,MMMM}", &[n(1_772_892_309_000.0)], "March"),
-            ("{0,date,EEE}", &[n(1_792_799_700_000.0)], "Fri"),
-            ("{0,date,EEE}", &[n(1_772_892_309_000.0)], "Sat"),
-            ("{0,date,EEEE}", &[n(1_792_799_700_000.0)], "Friday"),
-            ("{0,date,EEEE}", &[n(1_772_892_309_000.0)], "Saturday"),
-            ("{0,date,hh:mm a}", &[n(1_792_799_700_000.0)], "11:55 PM"),
-            ("{0,date,hh:mm a}", &[n(1_772_892_309_000.0)], "02:05 PM"),
-            ("{0,date,h a}", &[n(1_792_799_700_000.0)], "11 PM"),
-            ("{0,date,h a}", &[n(1_772_892_309_000.0)], "2 PM"),
-            ("{0,date,yyy}", &[n(1_792_799_700_000.0)], "2026"),
-            ("{0,date,yyy}", &[n(1_772_892_309_000.0)], "2026"),
-            ("{0,date,D}", &[n(1_792_799_700_000.0)], "296"),
-            ("{0,date,D}", &[n(1_772_892_309_000.0)], "66"),
-            ("{0,date,w}", &[n(1_792_799_700_000.0)], "43"),
-            ("{0,date,w}", &[n(1_772_892_309_000.0)], "10"),
-            ("{0,time}", &[n(1_792_799_700_000.0)], "11:55:00 PM"),
-            ("{0,time}", &[n(1_772_892_309_000.0)], "2:05:09 PM"),
-            ("{0,date}", &[n(1_792_799_700_000.0)], "Oct 23, 2026"),
-            ("{0,date}", &[n(1_772_892_309_000.0)], "Mar 7, 2026"),
+            ("{0,date,yyyy-MM-dd}", &[n(1_792_799_700.0)], "2026-10-23"),
+            ("{0,time,HH:mm}", &[n(1_792_799_700.0)], "23:55"),
+            ("{0,date,MMM}", &[n(1_792_799_700.0)], "Oct"),
+            ("{0,date,MMM}", &[n(1_772_892_309.0)], "Mar"),
+            ("{0,date,MMMM}", &[n(1_792_799_700.0)], "October"),
+            ("{0,date,MMMM}", &[n(1_772_892_309.0)], "March"),
+            ("{0,date,EEE}", &[n(1_792_799_700.0)], "Fri"),
+            ("{0,date,EEE}", &[n(1_772_892_309.0)], "Sat"),
+            ("{0,date,EEEE}", &[n(1_792_799_700.0)], "Friday"),
+            ("{0,date,EEEE}", &[n(1_772_892_309.0)], "Saturday"),
+            ("{0,date,hh:mm a}", &[n(1_792_799_700.0)], "11:55 PM"),
+            ("{0,date,hh:mm a}", &[n(1_772_892_309.0)], "02:05 PM"),
+            ("{0,date,h a}", &[n(1_792_799_700.0)], "11 PM"),
+            ("{0,date,h a}", &[n(1_772_892_309.0)], "2 PM"),
+            ("{0,date,yyy}", &[n(1_792_799_700.0)], "2026"),
+            ("{0,date,yyy}", &[n(1_772_892_309.0)], "2026"),
+            ("{0,date,D}", &[n(1_792_799_700.0)], "296"),
+            ("{0,date,D}", &[n(1_772_892_309.0)], "66"),
+            ("{0,date,w}", &[n(1_792_799_700.0)], "43"),
+            ("{0,date,w}", &[n(1_772_892_309.0)], "10"),
+            ("{0,time}", &[n(1_792_799_700.0)], "11:55:00 PM"),
+            ("{0,time}", &[n(1_772_892_309.0)], "2:05:09 PM"),
+            ("{0,date}", &[n(1_792_799_700.0)], "Oct 23, 2026"),
+            ("{0,date}", &[n(1_772_892_309.0)], "Mar 7, 2026"),
             (
                 "{0,date,yyyy-MM-dd HH:mm:ss}",
-                &[n(1_792_799_700_000.0)],
+                &[n(1_792_799_700.0)],
                 "2026-10-23 23:55:00",
             ),
             (
                 "{0,date,yyyy-MM-dd HH:mm:ss}",
-                &[n(1_772_892_309_000.0)],
+                &[n(1_772_892_309.0)],
                 "2026-03-07 14:05:09",
             ),
-            ("{0,date,w}", &[n(1_798_675_200_000.0)], "1"),
-            ("{0,date,w}", &[n(1_767_225_600_000.0)], "1"),
-            ("{0,date,w}", &[n(1_767_484_800_000.0)], "2"),
+            ("{0,date,w}", &[n(1_798_675_200.0)], "1"),
+            ("{0,date,w}", &[n(1_767_225_600.0)], "1"),
+            ("{0,date,w}", &[n(1_767_484_800.0)], "2"),
             (
                 "{0,number,#.0}|{1,number,#.0}|{2,number,#.0}|{3,number,#}|{4,number,#}|{5}",
                 &[n(2.35), n(2.45), n(-2.25), n(2.5), n(3.5), n(2.5)],
@@ -961,14 +959,14 @@ mod tests {
             ("{ {0} }{", &[n(1.0)], "{ 1 }{"),
             (
                 "{0,date,yyyy-MM-dd HH:mm:ss.SSS}",
-                &[n(1_792_799_700_123.0)],
+                &[n(1_792_799_700.123)],
                 "2026-10-23 23:55:00.123",
             ),
             ("{0,date,d/M/yy}", &[n(0.0)], "1/1/70"),
             ("{0,date,yyyy-MM-dd}", &[n(-1.0)], "1969-12-31"),
             (
                 "{0,date,yyyy-MM-dd HH:mm}",
-                &[n(951_782_400_000.0)],
+                &[n(951_782_400.0)],
                 "2000-02-29 00:00",
             ),
             ("{0,date,yyyy'T'HH}", &[n(0.0)], "1970T00"),

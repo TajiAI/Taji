@@ -16,8 +16,8 @@ use taji_plugin::vendor::brokerage::capabilities::{
     ProtectionMatrix, RestingProtective,
 };
 use taji_plugin::vendor::brokerage::intent::{
-    Exec, GoodTill, Instrument, OrderIntent, OrderKind, PositionIntentEffect, Side, Stop, Tif,
-    Trail,
+    Exec, GoodTill, Instrument, OrderIntent, OrderKind, OrderSource, PositionIntentEffect, Side,
+    Stop, Tif, Trail,
 };
 use taji_plugin::vendor::brokerage::queue::Kind;
 use taji_plugin::vendor::brokerage::traits::{
@@ -152,7 +152,7 @@ fn head(
         "action": action(side),
         "symbol": symbol,
         "orderQty": contracts,
-        "isAutomated": false,
+        "isAutomated": automated(&intent.source),
         "clOrdId": checked_client(intent.intent_id.to_string())?,
     });
     if let OrderKind::Order {
@@ -163,6 +163,16 @@ fn head(
         body["reduceOnly"] = json!(true);
     }
     Ok(body)
+}
+
+/// `isAutomated`: whether anyone but the person in the window asked, an exit
+/// asking as the order it carries out.
+fn automated(source: &OrderSource) -> bool {
+    match source {
+        OrderSource::Human => false,
+        OrderSource::Exit(owner) => automated(owner),
+        _ => true,
+    }
 }
 
 fn contracts(qty: Decimal) -> Result<u64, BrokerageError> {
@@ -248,7 +258,7 @@ fn leg(
     let mut leg = json!({
         "action": action(side),
         "clOrdId": checked_client(format!("{}:{role}", intent.intent_id))?,
-        "isAutomated": false,
+        "isAutomated": automated(&intent.source),
     });
     priced(&mut leg, exec, tif)?;
     Ok(leg)
@@ -1644,7 +1654,7 @@ impl TradovateBroker {
             "orderQty": version["orderQty"],
             "orderType": kind,
             "timeInForce": version["timeInForce"],
-            "isAutomated": false,
+            "isAutomated": req.source.as_ref().is_none_or(automated),
         });
         for field in ["price", "stopPrice", "pegDifference", "expireTime"] {
             if !version[field].is_null() {
@@ -2089,9 +2099,7 @@ mod tests {
     use super::*;
     use crate::session::tests::{session_on, spend_reads, token};
     use taji_plugin::vendor::brokerage::EquitySession;
-    use taji_plugin::vendor::brokerage::intent::{
-        Constraints, Instrument, OcaMode, OrderSource, Stop, Tranche,
-    };
+    use taji_plugin::vendor::brokerage::intent::{Constraints, Instrument, OcaMode, Stop, Tranche};
     use wiremock::matchers::{body_json, body_partial_json, method, path, path_regex, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -2107,7 +2115,7 @@ mod tests {
         OrderIntent {
             intent_id: taji_plugin::ids::mint("intent"),
             account: "tradovate_paper_0000".into(),
-            source: OrderSource::Agent("test".into()),
+            source: OrderSource::Human,
             ref_price: Decimal::new(21000, 0),
             ref_price_asof: taji_plugin::clock::now(),
             kind: OrderKind::Order {
@@ -3942,7 +3950,7 @@ mod tests {
             .and(body_json(json!({
                 "orderId": 112345, "clOrdId": "modify:1", "orderQty": 1, "orderType": "Limit",
                 "price": 21000.25,
-                "timeInForce": "Day", "isAutomated": false,
+                "timeInForce": "Day", "isAutomated": true,
             })))
             .respond_with(
                 ResponseTemplate::new(200)
@@ -3956,7 +3964,7 @@ mod tests {
             .and(body_json(json!({
                 "orderId": 312345, "clOrdId": "modify:3", "orderQty": 1, "orderType": "StopLimit",
                 "price": 20890.0,
-                "stopPrice": 20950.0, "timeInForce": "Day", "isAutomated": false,
+                "stopPrice": 20950.0, "timeInForce": "Day", "isAutomated": true,
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "failureReason": "TooLate", "failureText": "Order is no longer working",
@@ -4488,7 +4496,7 @@ mod tests {
             .and(path("/v1/order/modifyorder"))
             .and(body_json(json!({
                 "orderId": 412345, "clOrdId": "modify:14", "orderQty": 1, "orderType": "Limit",
-                "price": 21300.5, "timeInForce": "Day", "isAutomated": false,
+                "price": 21300.5, "timeInForce": "Day", "isAutomated": true,
             })))
             .respond_with(ok())
             .expect(1)
@@ -4498,7 +4506,7 @@ mod tests {
             .and(path("/v1/order/modifyorder"))
             .and(body_json(json!({
                 "orderId": 312345, "clOrdId": "modify:13", "orderQty": 1, "orderType": "Stop",
-                "stopPrice": 20799.75, "timeInForce": "Day", "isAutomated": false,
+                "stopPrice": 20799.75, "timeInForce": "Day", "isAutomated": true,
             })))
             .respond_with(ok())
             .expect(1)
@@ -4756,22 +4764,81 @@ mod tests {
         assert!(offered.orders.kinds.contains(&OrderWord::TrailingStop));
     }
 
-    /// `isAutomated` is sent `false` on every placement and leg, whoever
-    /// placed it, and a strategy sends none.
-    #[test]
-    fn is_automated_is_false_and_a_strategy_sends_none() {
-        let held = OrderIntent {
-            source: OrderSource::Exit(Box::new(OrderSource::Human)),
-            ..bracket(Exec::Limit(px(2_100_000)))
-        };
-        let (_, body) = order_body(&account(), &held).unwrap();
-        assert_eq!(
-            [&body, &body["bracket1"], &body["bracket2"]].map(|b| b["isAutomated"].clone()),
-            [json!(false), json!(false), json!(false)]
-        );
+    /// `isAutomated` is `false` for the person's order and an exit that carries
+    /// one out, `true` for every other source, on the parent, each leg and a
+    /// modify; a strategy sends none.
+    #[tokio::test]
+    async fn is_automated_says_whether_a_person_placed_the_order() {
+        let exit = |owner| OrderSource::Exit(Box::new(owner));
+        let agent = || OrderSource::Agent("test".into());
         let mb = multibracket(Side::Buy, &[(2_101_000, 2_099_000)]);
-        let strategy = strategy_body(&account(), &mb, px(25)).unwrap();
-        assert!(strategy.get("isAutomated").is_none(), "{strategy}");
+        for (source, automated) in [
+            (OrderSource::Human, false),
+            (exit(OrderSource::Human), false),
+            (agent(), true),
+            (exit(agent()), true),
+            (OrderSource::Seat("1/alpha".into()), true),
+            (OrderSource::EodFlatten, true),
+        ] {
+            let by = |kind: OrderIntent| OrderIntent {
+                source: source.clone(),
+                ..kind
+            };
+            let marked = |body: &Value| body["isAutomated"] == automated;
+            let (_, oso) =
+                order_body(&account(), &by(bracket(Exec::Limit(px(2_100_000))))).unwrap();
+            for body in [&oso, &oso["bracket1"], &oso["bracket2"]] {
+                assert!(marked(body), "{source:?}: {body}");
+            }
+            let mut oco = by(bracket(Exec::Market));
+            if let OrderKind::Order { entry, .. } = &mut oco.kind {
+                *entry = None;
+            }
+            let (_, oco) = order_body(&account(), &oco).unwrap();
+            for body in [&oco, &oco["other"]] {
+                assert!(marked(body), "{source:?}: {body}");
+            }
+            let strategy = strategy_body(&account(), &by(mb.clone()), px(25)).unwrap();
+            assert!(strategy.get("isAutomated").is_none(), "{strategy}");
+
+            let mut entry = ReplaceRequest::new(None, Some(px(2_100_025)), None).unwrap();
+            entry.source = Some(source.clone());
+            assert!(marked(&modified(&entry).await), "{source:?}");
+        }
+        let unsaid = ReplaceRequest::new(None, Some(px(2_100_025)), None).unwrap();
+        assert_eq!(modified(&unsaid).await["isAutomated"], true);
+    }
+
+    /// The `modifyorder` body `ask` sends for a resting limit.
+    async fn modified(ask: &ReplaceRequest) -> Value {
+        let server = MockServer::start().await;
+        let resting = version(1, 112345, "Limit", Some(21000.0), None);
+        for (at, rows) in [
+            ("/v1/orderVersion/deps", json!([resting])),
+            ("/v1/command/deps", json!([])),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(rows))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/v1/order/modifyorder"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"failureReason": "Success", "commandId": 5})),
+            )
+            .mount(&server)
+            .await;
+        let broker = broker_on(&server).await;
+        broker.replace_order("", "112345", ask).await.unwrap();
+        let sent = server.received_requests().await.unwrap();
+        let modify = sent
+            .iter()
+            .find(|r| r.url.path().ends_with("/modifyorder"))
+            .expect("a modify sent");
+        modify.body_json().unwrap()
     }
 
     /// A close is `reduceOnly`: past a flat venue position it is refused, not

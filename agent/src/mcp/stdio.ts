@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Taji as a stdio MCP server on protocol 2026-07-28 and the 2025-era handshake:
 // one process per agent session, serving the catalog (`server.ts`) off the wire
-// on 127.0.0.1:$TAJI_WIRE (`0`: the port in `<state dir>/wire-port`).
+// on 127.0.0.1:$TAJI_WIRE (unset or `0`: the port in `<state dir>/wire-port`).
 // Nine tools, the same whatever Taji runs: `describe` finds a route, `read`,
 // `call`, `commit`, `stage` and `order` reach it, `wait` waits, `ui_open` opens Taji's
 // window and `link_choose` links a venue; there are no resources.

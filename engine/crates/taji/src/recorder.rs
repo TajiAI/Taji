@@ -515,7 +515,7 @@ fn open_tape(
     let serving = |policy: &Policy| {
         let feed = plane
             .stream(&ask, policy)
-            .map_err(|why| format!("{why:?}"))?;
+            .map_err(|why| taji_trading::hub::reason(&why).to_string())?;
         let provider =
             (feed.provider_of(item)).ok_or_else(|| "no provider streams it".to_string())?;
         if metered(provider) {
@@ -1561,12 +1561,14 @@ mod tests {
         let rows = tape_rows(&listed.rows);
         assert_eq!(rows[0], ("quotes", "equity:SPY", Some("fake"), None, 3));
         assert_eq!(listed.rows[0].since, ny_date(base));
+        // A refusal's own words, as every read serves them.
+        let why = Some("none streams it");
         assert!(
-            rows[1].0 == "depth" && rows[1].2.is_none() && rows[1].3.is_some(),
+            rows[1].0 == "depth" && rows[1].2.is_none() && rows[1].3 == why,
             "{rows:?}"
         );
         assert!(
-            rows[2].0 == "trades" && rows[2].2.is_none() && rows[2].3.is_some(),
+            rows[2].0 == "trades" && rows[2].2.is_none() && rows[2].3 == why,
             "{rows:?}"
         );
         assert_eq!(rows[3], ("quotes", "??", None, Some("not an item"), 0));

@@ -499,6 +499,7 @@ mod tests {
             (f64::NAN, 1.0),
             (2.0, f64::NAN),
             (2.0, 1.0),
+            (3.0, -1.0),
         ];
         let got: Vec<_> = bars
             .iter()
@@ -513,6 +514,7 @@ mod tests {
                 (None, 2, true),
                 (Some(true), 3, false),
                 (Some(false), 3, false),
+                (Some(true), 4, false),
             ]
         );
     }

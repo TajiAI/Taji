@@ -10,10 +10,10 @@ Adapter: built · paper credential record: no · live: yes
 
 | Order | equity | future | option | crypto | future_option | forex |
 |---|---|---|---|---|---|---|
-| market | offered | — | sent | offered | not measured | — |
-| limit | offered | — | sent | offered | not measured | — |
-| stop | offered | — | sent | offered | not measured | — |
-| stop_limit | offered | — | sent | offered | not measured | — |
+| market | sent | — | sent | sent | not measured | — |
+| limit | sent | — | sent | sent | not measured | — |
+| stop | sent | — | sent | sent | not measured | — |
+| stop_limit | sent | — | sent | sent | not measured | — |
 | trailing_stop | — | — | — | — | not measured | — |
 | moc | — | — | — | — | not measured | — |
 | moo | — | — | — | — | not measured | — |
@@ -21,7 +21,7 @@ Adapter: built · paper credential record: no · live: yes
 | loc | — | — | — | — | not measured | — |
 | bracket | — | — | — | — | not measured | — |
 | oto | — | — | — | — | not measured | — |
-| oco | offered | — | — | — | not measured | — |
+| oco | sent | — | — | — | not measured | — |
 | trailing_stop_limit | — | — | — | — | not measured | — |
 | mit | — | — | — | — | not measured | — |
 | lit | — | — | — | — | not measured | — |
@@ -29,8 +29,8 @@ Adapter: built · paper credential record: no · live: yes
 | auction | — | — | — | — | not measured | — |
 | vol | — | — | — | — | not measured | — |
 | multi_bracket | — | — | — | — | not measured | — |
-| day | offered | — | sent | offered | not measured | — |
-| gtc | offered | — | sent | offered | not measured | — |
+| day | sent | — | sent | sent | not measured | — |
+| gtc | sent | — | sent | sent | not measured | — |
 | gtd | — | — | — | — | not measured | — |
 | ioc | — | — | — | — | not measured | — |
 | fok | — | — | — | — | not measured | — |
@@ -40,13 +40,13 @@ Adapter: built · paper credential record: no · live: yes
 | end_of_week | — | — | — | — | not measured | — |
 | end_of_month | — | — | — | — | not measured | — |
 | next_end_of_month | — | — | — | — | not measured | — |
-| regular | offered | — | sent | — | not measured | — |
-| extended | offered | — | — | — | not measured | — |
-| 24h | offered | — | sent | — | not measured | — |
+| regular | sent | — | sent | — | not measured | — |
+| extended | sent | — | — | — | not measured | — |
+| 24h | sent | — | sent | — | not measured | — |
 | pre | — | — | — | — | not measured | — |
 | post | — | — | — | — | not measured | — |
-| notional | offered | — | — | offered | not measured | — |
-| fractional | offered | — | — | offered | not measured | — |
+| notional | sent | — | — | sent | not measured | — |
+| fractional | sent | — | — | sent | not measured | — |
 | all_or_none | — | — | — | — | not measured | — |
 | activate | — | — | — | — | not measured | — |
 | activate_volume | — | — | — | — | not measured | — |
@@ -97,10 +97,10 @@ Adapter: built · paper credential record: no · live: yes
 | short | — | — | sent | — | not measured | — |
 | multi_leg | — | — | sent | — | not measured | — |
 
-- equity: measured plugins/robinhood-agentic/README.md · offered off `the vendor's tools/list` as of 2026-12-17 · protection native_pair · fees 0/0/0/— (cdn.robinhood.com/assets/robinhood/legal/RHF+Fee+Schedule.pdf, 2026-09-17)
+- equity: measured plugins/robinhood-agentic/README.md · sent, not yet placed live · offered off `the vendor's tools/list` as of 2026-12-17 · protection native_pair · fees 0/0/0/— (cdn.robinhood.com/assets/robinhood/legal/RHF+Fee+Schedule.pdf, 2026-09-17)
 - future: not measured · offered off `the vendor's tools/list` as of 2026-12-17 · protection unverified · fees not measured
 - option: not measured · offered off `the vendor's tools/list` as of 2026-12-17 · protection unverified · fees 0/0/0.5/— (cdn.robinhood.com/assets/robinhood/legal/RHF+Fee+Schedule.pdf, 2026-09-17)
-- crypto: not measured · offered off `the vendor's tools/list` as of 2026-12-17 · protection unverified · fees not measured
+- crypto: not measured · sent, not yet placed live · offered off `the vendor's tools/list` as of 2026-12-17 · protection unverified · fees not measured
 - future_option: not measured · protection unverified · fees not measured
 - forex: not measured · offered off `the vendor's tools/list` as of 2026-12-17 · fees not measured
 

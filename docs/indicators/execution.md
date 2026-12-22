@@ -298,7 +298,9 @@ A fault carries the bar it hit, where there is one, and for a panic the line and
 
 Every distinct write is the next immutable version (`name@1`, `name@2`), stored under `indicators/<name>/` in the Desk's directory with an optional one-line note (`<N>.note`) and never rewritten. A write identical to the newest stores nothing and seats the newest.
 
-A binding on the bare `name`—including one picked from the catalog, whose `id` is the bare `name`—follows the seated version (the newest unless a seat moved it back) and recomputes on the next pass when the seated version changes or a new write lands. A binding on `name@N` and any alert already set stay pinned to their version.
+A binding on the bare `name`—including one picked from the catalog, whose `id` is the bare `name`—follows the seated version (the newest unless a seat moved it back) and recomputes on the next pass when the seated version changes or a new write lands. A binding on `name@N` and any alert already set stay pinned to their version. An `@N` that no version has, or that is not written as the number is (`@01`), is refused with the versions there are.
+
+On its Desk, the name is your custom's. A built-in or an installed plugin's script that comes to have the same name does not replace it there, and a plugin's script is still read at its plugin's version (`name@2.0.0`).
 
 - **List versions:** `GET /read/desk/<id>/indicators/<name>/versions` returns `head`, `seated`, and each version with its `note` and `at_utc`.
 - **Read one version:** `GET /read/desk/<id>/catalog/indicator/<name>@<N>` returns that version's row and `source`.

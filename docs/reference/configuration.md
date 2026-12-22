@@ -81,7 +81,7 @@ TAJI_STATELESS=1 TAJI_HEADLESS=1 taji
 
 The wire's port. `0` takes a free port and writes it to `<state dir>/wire-port`, which every client reads.
 
-Default: unset: a headless kernel opens no listener, and `taji ui` and `taji quit` use the state dir's `wire-port` when it exists, else 7780; the bridge uses 7780. A value that is no port, or a port already taken, ends the boot.
+Default: unset: a headless kernel opens no listener, and `taji ui`, `taji quit` and the bridge use the state dir's `wire-port` when it exists, else 7780. A value that is no port, or a port already taken, ends the boot.
 
 ```sh
 TAJI_WIRE=0 TAJI_HEADLESS=1 taji
@@ -223,7 +223,7 @@ TAJI_BUNDLED="$PWD/target/bundled" TAJI_HEADLESS=1 taji
 
 ### `TAJI_PLUGINS`
 
-A directory of process plugins, each with a `taji-plugin.toml` holding a `[process]` table ([plugins](../plugins/README.md)). A plugin here whose id a shipped one holds ([`TAJI_BUNDLED`](#taji_bundled)) loads instead of the shipped copy, unless the package's own `plugins/` beside the kernel's `bin/` holds that id: then it is a refused row naming the package.
+A directory of process plugins, each with a `taji-plugin.toml` holding a `[process]` table ([plugins](../plugins/README.md)). A plugin here whose id a shipped one holds ([`TAJI_BUNDLED`](#taji_bundled)) loads instead of the shipped copy, unless the package's own `plugins/` beside the kernel's `bin/` holds that id: then it is a refused row naming the package. One whose `taji-plugin.toml` does not parse is a refused row under its directory's name, `reason` the parser's sentence.
 
 Default: unset: no plugin loads from a directory.
 
@@ -332,7 +332,7 @@ os.environ["TAJI_SITE"]
 
 `<state dir>/settings.json` is one JSON object, read with `GET /read/ui/settings` and written with `POST /verb/ui/settings/set {"key", "value"}`; `null` removes a key. Each snippet is the key as the file holds it.
 
-A key is 1 to 128 of `a-z 0-9 . _ -`; a value is at most 256 KiB, the file 4 MiB. An unparsable file moves to `settings.json.bad` and the kernel starts empty. The window keeps its own memory (panel sizes, favourites, templates) under other `taji.` keys.
+A key is 1 to 128 of `a-z 0-9 . _ -`; a value is at most 256 KiB, the file 4 MiB. An unparsable file moves to `settings.json.bad` and the kernel starts empty. The window keeps its own memory (panel sizes, favourites, templates) under other `taji.` and `voice.` keys. A set whose value is not what a key below takes, or whose key is neither below nor under `taji.`, `voice.` or `plugin.`, is refused 400 `bad_ask`, naming the key.
 
 ### `data.<id>`
 
@@ -542,7 +542,7 @@ The state dir holds:
 - `secrets/vault.taji`, `accounts/`, `journal/<account>.jsonl`, `sim/` (the `taji_sim` book), `halt/`, `exits.json`, `reports/`, `draft/<account>.json`, `groups/<account>.json`, `plans/<account>/`
 - `strategies/<desk>/<id>/<name>/` (each strategy's row, its proposal's snapshot and its state)
 - `channels.json`, `flows.json`, `voice.json`, `agent-wakes.json`, `prefer.json` (what you set for each), `indicators/cache/` (compiled indicators), `bun/envs/` (locked npm environments), `run/` (the process ids of Taji's helpers)
-- `desks/<slug>/`: `desk.json`, `layout.json`, `notes.jsonl`, `DESK.md`, `documents/`, `indicators/`, `playbooks/` (the playbooks saved on the desk), `studies/` (each study run), `tables/` (each table computed)
+- `desks/<slug>/`: `desk.json`, `layout.json` (one that did not read is kept as `layout.json.unread-<ms>`, the desk opens empty and a note on it says so), `notes.jsonl`, `DESK.md`, `documents/`, `indicators/`, `playbooks/` (the playbooks saved on the desk), `studies/` (each study run), `tables/` (each table computed)
 - `electron/`, the window's profile; `electron/starting/`, the profile of the page a packaged Taji opened the normal way shows while its kernel boots, its newest step read off `taji.log`
 - `remote.json` (the paired phones' passkeys), `tailscale/` (the node session), `install-id`, `loopback-cert.pem` and `loopback-key.pem` (the sign-in callback's certificate), `taji.log.1` (the last run's log), `window.log`, `vault.create.lock`
 - `reports/<id>/`: a problem report's `report.json`, and `sent.json` once it is sent

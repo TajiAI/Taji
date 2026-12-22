@@ -338,7 +338,8 @@ impl TradingRoot {
         let intent = (self.owned_by(source, account, intent_id).await?).ok_or_else(|| {
             TradingError::Config(format!("{intent_id} is not an order on {account}"))
         })?;
-        let req = replace_request(&intent.kind, at, price)?;
+        let mut req = replace_request(&intent.kind, at, price)?;
+        req.source = Some(source.clone());
         Ok((intent, req))
     }
 

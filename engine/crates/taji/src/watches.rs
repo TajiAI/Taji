@@ -1515,10 +1515,10 @@ fn bind_plots(condition: &mut Condition, host: &IndicatorHost, desk: DeskId) -> 
     Ok(())
 }
 
-/// `plot` pinned to what its name resolves to now: a registered native
-/// (`rsi` → `rsi@1`), its parameters valid, else a script (a plugin's
-/// `name@<its plugin's version>`, else `desk`'s custom `name@<latest>`), its
-/// inputs valid; and a plot it draws, which a layer never does.
+/// `plot` pinned to what its name resolves to now: `desk`'s custom
+/// (`name@<its seated version>`), else a registered native (`rsi` → `rsi@1`)
+/// or a plugin's script (`name@<its plugin's version>`), its parameters
+/// valid; and a plot it draws, which a layer never does.
 ///
 /// # Errors
 /// No such indicator, its plugin disabled, its parameters refused, or no
@@ -1680,13 +1680,16 @@ pub fn slots<'a>(store: &'a crate::indicators::Store, watch: &mut Watch) -> [Slo
 /// (before, negative), live and in a replay: a plot's as its chart draws it,
 /// a native's own offset plus the binding's `offset` setting; a product's
 /// none, its row cut at the bar's close. `None` for an operand with no rows.
-fn offset(one: &Operand, host: &IndicatorHost) -> Option<i32> {
+fn offset(one: &Operand, host: &IndicatorHost, desk: DeskId) -> Option<i32> {
     let plot = match one {
         Operand::Indicator { indicator } => indicator,
         Operand::Product { .. } => return Some(0),
         _ => return None,
     };
-    let def = host.def(&plot.name);
+    let def = match host.resolve(Some(desk), &plot.name) {
+        Ok(Found::Def(def)) => Some(def),
+        _ => None,
+    };
     let Ok((params, chosen)) = taji_indicators_host::settings::split(def, &plot.params) else {
         return Some(0);
     };
@@ -1710,6 +1713,7 @@ pub fn replot(
     plots: [Slot<'_>; 3],
     spot: Option<f64>,
     host: &IndicatorHost,
+    desk: DeskId,
 ) -> (Option<Unready>, Vec<f64>) {
     let Trigger::Level { condition, .. } = &watch.trigger else {
         return (None, Vec::new());
@@ -1721,7 +1725,7 @@ pub fn replot(
     let mut series: [Vec<f64>; 3] = Default::default();
     let mut forming = false;
     for (slot, (one, rows)) in condition.operands().into_iter().zip(plots).enumerate() {
-        let Some(offset) = one.and_then(|one| offset(one, host)) else {
+        let Some(offset) = one.and_then(|one| offset(one, host, desk)) else {
             continue;
         };
         match rows {
@@ -1846,6 +1850,7 @@ pub fn replay(
     operands: &[(&Operand, &[f64])],
     bars: &[taji_indicators::stream::Bar],
     host: &IndicatorHost,
+    desk: DeskId,
 ) -> Result<Vec<usize>, String> {
     let Trigger::Level { condition, and, .. } = trigger else {
         return Err("an instant in a study: not yet".into());
@@ -1864,7 +1869,7 @@ pub fn replay(
     let mut drawn: [Vec<f64>; 3] = Default::default();
     for (slot, one) in condition.operands().into_iter().enumerate() {
         let Some(one) = one else { continue };
-        let Some(offset) = offset(one, host) else {
+        let Some(offset) = offset(one, host, desk) else {
             continue;
         };
         if offset < 0 {
@@ -4091,7 +4096,7 @@ mod tests {
             "price": {"tool": {"table": "movers", "column": "rank"}}}))
         .expect("a trigger");
         assert_eq!(
-            replay(&trigger, &[], &[], &IndicatorHost::of(defs::DEFS)),
+            replay(&trigger, &[], &[], &IndicatorHost::of(defs::DEFS), DeskId::new()),
             Err(
                 "a table's value is one instant: a study, a split or a table's where cannot replay it"
                     .into()
@@ -6082,7 +6087,13 @@ mod tests {
             // store would see: the side alone is judged.
             w.reloads = None;
             let plots = slots(&store, w);
-            let (why, closes) = replot(w, plots, Some(spot), &IndicatorHost::of(defs::DEFS));
+            let (why, closes) = replot(
+                w,
+                plots,
+                Some(spot),
+                &IndicatorHost::of(defs::DEFS),
+                DeskId::new(),
+            );
             (why, trip(w, spot, &closes, now, &ny()))
         }
 
@@ -6100,6 +6111,7 @@ mod tests {
                 [Some(Ok((rows, forming))), None, None],
                 Some(spot),
                 &IndicatorHost::of(defs::DEFS),
+                DeskId::new(),
             );
             (why, trip(w, spot, &closes, now, &ny()))
         }
@@ -6279,6 +6291,7 @@ mod tests {
                 [Some(Ok((&ema, true))), None, None],
                 Some(110.0),
                 &IndicatorHost::of(defs::DEFS),
+                DeskId::new(),
             );
             assert_eq!(why, None);
             assert_eq!(closes.len(), bars.len() - 1);
@@ -6352,7 +6365,13 @@ mod tests {
             let bars = daily(300);
             let store = computed(&w, &bars);
             let plots = slots(&store, &mut w);
-            let (why, _) = replot(&mut w, plots, None, &IndicatorHost::of(defs::DEFS));
+            let (why, _) = replot(
+                &mut w,
+                plots,
+                None,
+                &IndicatorHost::of(defs::DEFS),
+                DeskId::new(),
+            );
             assert_eq!(why, Some(Unready::Waiting("no price yet".into())));
             let ema = *direct("ema", json!({"period": 20}), "ema", &bars)
                 .last()
@@ -6378,6 +6397,28 @@ mod tests {
                 manifest: Some(manifest),
                 held: None,
             }
+        }
+
+        /// A Desk's own `ichimoku` draws where its script says, never by the
+        /// built-in's lagging span; another Desk's is the built-in's.
+        #[test]
+        fn an_alert_on_a_desks_own_custom_reads_no_offset_of_the_built_in_of_its_name() {
+            let (host, desk) = (IndicatorHost::of(defs::DEFS), DeskId::new());
+            host.customs.insert(
+                Some(desk),
+                taji_indicators_host::customs::Version {
+                    name: "ichimoku".into(),
+                    n: 1,
+                    source: "".into(),
+                    manifest: Some(crate::customs::tests::manifest()),
+                    held: None,
+                },
+            );
+            let one: Operand =
+                serde_json::from_value(ind("ichimoku@1", json!({"displacement": 26}), "chikou"))
+                    .expect("an operand");
+            assert_eq!(offset(&one, &host, desk), Some(0));
+            assert_eq!(offset(&one, &host, DeskId::new()), Some(-25));
         }
 
         #[test]
@@ -6455,7 +6496,7 @@ mod tests {
             host.customs
                 .insert(Some(desk), version("rsi_plug", 3, RSI_RS));
             for (name, pinned) in [
-                ("rsi_plug", "rsi_plug@0.1.0"),
+                ("rsi_plug", "rsi_plug@3"),
                 ("rsi_plug@0.1.0", "rsi_plug@0.1.0"),
                 ("rsi_plug@3", "rsi_plug@3"),
             ] {
@@ -6467,16 +6508,20 @@ mod tests {
             }
             assert_eq!(
                 bound(ind("rsi_plug@7", json!({}), "rsi")),
-                Err("no indicator rsi_plug@7 on this desk".into())
+                Err("rsi_plug has no version 7: it has 3".into())
             );
             plugin("0.2.0");
             assert_eq!(
                 bound(ind("rsi_plug", json!({}), "rsi")),
-                Ok("rsi_plug@0.2.0".into())
+                Ok("rsi_plug@3".into())
             );
             assert_eq!(
                 bound(ind("rsi_plug@0.1.0", json!({}), "rsi")),
-                Err("no indicator rsi_plug@0.1.0 on this desk".into())
+                Err("rsi_plug has no version 0.1.0: it has 3".into())
+            );
+            assert_eq!(
+                bound(ind("rsi@2", json!({}), "rsi")),
+                Err("rsi has no version 2: it has 1".into())
             );
             assert_eq!(
                 bound(ind("taji-gex.walls", json!({}), "levels")),
@@ -6579,7 +6624,8 @@ mod tests {
                     &mut w,
                     [Some(Ok((&rows, false))), None, None],
                     Some(1.0),
-                    &IndicatorHost::of(defs::DEFS)
+                    &IndicatorHost::of(defs::DEFS),
+                    DeskId::new()
                 ),
                 (Some(Unready::Waiting("reading bars".into())), Vec::new())
             );
@@ -6590,7 +6636,8 @@ mod tests {
                     &mut w,
                     [Some(Ok((&rows, false))), Some(fault), None],
                     Some(1.0),
-                    &IndicatorHost::of(defs::DEFS)
+                    &IndicatorHost::of(defs::DEFS),
+                    DeskId::new()
                 ),
                 (
                     Some(Unready::Refused("no indicator ema@1".into())),
@@ -6603,7 +6650,8 @@ mod tests {
                     &mut w,
                     [Some(Ok((&rows, false))), Some(reading), None],
                     Some(1.0),
-                    &IndicatorHost::of(defs::DEFS)
+                    &IndicatorHost::of(defs::DEFS),
+                    DeskId::new()
                 ),
                 (
                     Some(Unready::Waiting(crate::indicators::WAITING.into())),

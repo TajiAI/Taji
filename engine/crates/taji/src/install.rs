@@ -55,7 +55,7 @@ use crate::plugin::{
 use crate::wire::Reply;
 
 /// The setting naming the registry.
-const SETTING: &str = "taji.plugins.registry";
+pub(crate) const SETTING: &str = "taji.plugins.registry";
 /// An artifact's bytes, packed or unpacked, at most.
 pub const MAX: u64 = 64 << 20;
 const RECORDS: &str = "plugins.json";
@@ -985,7 +985,7 @@ pub fn digest(lines: &[String], sha256: &str) -> String {
 pub struct Desk {
     pub named: String,
     pub watches: Vec<Watch>,
-    pub customs: Vec<(String, u32)>,
+    pub customs: Vec<String>,
 }
 
 /// Every Desk the list holds, as an offer reads it.
@@ -997,7 +997,7 @@ pub fn desks(listings: &[crate::wire::DeskListing], host: &IndicatorHost) -> Vec
                 .map_or_else(|| format!("the Desk {}", l.meta.id), quoted),
             watches: l.meta.watches.clone(),
             customs: (host.customs.current_all(Some(l.meta.id)).iter())
-                .map(|v| (v.name.clone(), v.n))
+                .map(|v| v.name.clone())
                 .collect(),
         })
         .collect()
@@ -1012,8 +1012,8 @@ fn scripts_of(m: &Manifest) -> impl Iterator<Item = &str> {
 
 /// What installing `m` over `record`, its seated manifest `old`, does to
 /// `desks`: each live alert pinned to a script of `old` at the version it
-/// leaves, which `resolve` refuses once `m` is seated; each Desk whose own
-/// script a script `m` adds now shadows.
+/// leaves, which `resolve` refuses once `m` is seated; each Desk that holds
+/// its own of a script `m` adds, which stays the one its name reads there.
 fn notices(
     m: &Manifest,
     record: Option<&Record>,
@@ -1051,10 +1051,11 @@ fn notices(
     }
     for script in scripts_of(m).filter(|s| !held.contains(s)) {
         for desk in desks {
-            if let Some((_, n)) = desk.customs.iter().find(|(name, _)| name == script) {
+            if desk.customs.iter().any(|name| name == script) {
                 out.push(format!(
-                    "On {}, charts and alerts naming {script} will run this plugin's {script}; yours stays as {script}@{n}.",
-                    desk.named
+                    "On {}, {script} stays the desk's own; this plugin's is {script}@{} there.",
+                    desk.named,
+                    said(&m.version)
                 ));
             }
         }
@@ -1838,16 +1839,17 @@ impl Installed {
     /// package must be the record's, then install's rules.
     ///
     /// # Errors
-    /// 409 `consent` when the lines are not the record's; [`admit`]'s;
+    /// 409 `manifest` with the parser's sentence when it does not parse; 409
+    /// `consent` when the lines are not the record's; [`admit`]'s;
     /// [`Self::made`]'s.
     fn recorded(&self, id: &str, r: &Record) -> Result<Made, Reply> {
         let dir = package(&self.host.state, id, &r.sha256);
         let changed = || Reply::refusal(Code::Consent, CHANGED);
-        let m = std::fs::read_to_string(dir.join(MANIFEST))
-            .ok()
-            .and_then(|text| Manifest::try_parse(&text).ok())
-            .filter(|m| m.id == id)
-            .ok_or_else(changed)?;
+        let text = std::fs::read_to_string(dir.join(MANIFEST)).map_err(|_| changed())?;
+        let m = Manifest::try_parse(&text).map_err(|why| Reply::refusal(Code::Manifest, why))?;
+        if m.id != id {
+            return Err(changed());
+        }
         let texts = texts_of(&dir, &m).map_err(|_| changed())?;
         if lines(&m, &r.publisher, &texts) != r.lines {
             return Err(changed());
@@ -4188,6 +4190,15 @@ label = "Board"
         );
         assert!(rig.call("tiny/say").is_none());
         assert_eq!(rig.offer("tiny")["installed"]["enabled"], json!(true));
+
+        // One that no longer parses says why in the parser's own sentence.
+        let unread = format!("later = true\n{}", tiny("0.1.0", ""));
+        std::fs::write(&manifest, &unread).unwrap();
+        rig.reboot();
+        assert_eq!(
+            rig.row("tiny").expect("listed")["reason"],
+            json!(Manifest::try_parse(&unread).unwrap_err())
+        );
     }
 
     const EVERY: &str = r#"id = "every"
@@ -5684,15 +5695,16 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
             Desk {
                 named: "“Swing”".into(),
                 watches: Vec::new(),
-                customs: vec![("tiny_rsi".into(), 3), ("other".into(), 1)],
+                customs: vec!["tiny_rsi".into(), "other".into()],
             },
             Desk {
                 named: "the Desk 7".into(),
                 watches: Vec::new(),
-                customs: vec![("other".into(), 2)],
+                customs: vec!["other".into()],
             },
         ]);
-        let over = "On “Swing”, charts and alerts naming tiny_rsi will run this plugin's tiny_rsi; yours stays as tiny_rsi@3.";
+        let over =
+            "On “Swing”, tiny_rsi stays the desk's own; this plugin's is tiny_rsi@0.1.0 there.";
         let lines = strings(&rig.offer_at("tiny", "0.1.0")["lines"]);
         assert_eq!(
             lines

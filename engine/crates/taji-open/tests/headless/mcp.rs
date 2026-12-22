@@ -174,7 +174,7 @@ const ARGS: &[Row] = &[
     ("commit", r#"{"route": "/verb/desk/$desk/watches/remove", "body": {"id": "$watch"}}"#, Gone("desk/$desk/watches", "$watch"), &[]),
     ("call", r#"{"route": "/verb/desk/$desk/watchlist/add", "body": {"symbol": "equity:FAKE"}}"#, Set("desk/$desk/watchlist", "equity:FAKE"), &[]),
     ("commit", r#"{"route": "/verb/desk/$desk/watchlist/remove", "body": {"symbol": "equity:FAKE"}}"#, Set("desk/$desk/watchlist", r#"{"name":"Watchlist","symbols":0}"#), &[]),
-    ("call", r#"{"route": "/verb/ui/settings/set", "body": {"key": "mcp.test", "value": 7}}"#, Set("ui/settings", r#""mcp.test":7"#), &[]),
+    ("call", r#"{"route": "/verb/ui/settings/set", "body": {"key": "taji.mcp_test", "value": 7}}"#, Set("ui/settings", r#""taji.mcp_test":7"#), &[]),
     // The window is `TAJI_BIN ui`, a binary the bridge here is given none of.
     ("ui_open", "{}", Refused("no Taji binary"), &[]),
     ("link_choose", "{}", Read, &[]),

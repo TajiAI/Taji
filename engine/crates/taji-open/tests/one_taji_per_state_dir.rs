@@ -1,6 +1,6 @@
 //! A second `taji` on a state dir a kernel holds exits 0 without binding: the
 //! wire token the first minted is never re-minted. A `taji` whose wire port is
-//! taken exits 1 and mints none.
+//! taken exits 1 and mints none. `--help` and `--version` answer before either.
 
 use std::process::{Child, ExitStatus, Stdio};
 
@@ -75,4 +75,33 @@ fn a_taken_port_ends_the_boot_with_no_token() {
         !token.exists(),
         "a token was minted while 127.0.0.1:{port} is taken"
     );
+}
+
+/// `--help` and `--version` answer on stdout and exit 0, whatever state dir
+/// is there; a usage error is told once, on stderr.
+#[test]
+fn heavy_help_and_version_answer_on_stdout_and_a_usage_error_is_told_once() {
+    let root = tempfile::tempdir().unwrap();
+    let ran = |word: &str| {
+        let out = command(KERNEL.as_ref(), root.path())
+            .arg(word)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+        (out.status.code(), text(out.stdout), text(out.stderr))
+    };
+    for word in ["--help", "-h", "help"] {
+        let (code, said, erred) = ran(word);
+        assert_eq!((code, erred.as_str()), (Some(0), ""), "{word}");
+        assert!(said.contains("\n  taji quit "), "{word}: {said}");
+    }
+    for word in ["--version", "-V"] {
+        let version = format!("taji {}\n", taji::VERSION);
+        assert_eq!(ran(word), (Some(0), version, String::new()), "{word}");
+    }
+    let (code, said, erred) = ran("bogus");
+    assert_eq!((code, said.as_str()), (Some(1), ""));
+    assert_eq!(erred.matches("usage: ").count(), 1, "{erred}");
 }

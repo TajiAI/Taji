@@ -625,8 +625,8 @@ fn package_refusal(package: Option<&str>) -> Option<String> {
 }
 
 /// `<state dir>/version`: read before touching the state dir, written once
-/// verified. Refuses a state dir stamped by a newer kernel so an older build
-/// cannot drop newer desk fields or hide desks.
+/// verified. Refuses a state dir stamped by a newer major.minor so an older
+/// build cannot drop newer desk fields or hide desks; a patch rolls back.
 fn state_version_gate(state_dir: &std::path::Path, own: &str) -> Result<(), String> {
     let path = state_dir.join("version");
     match std::fs::read_to_string(&path) {
@@ -635,7 +635,7 @@ fn state_version_gate(state_dir: &std::path::Path, own: &str) -> Result<(), Stri
             if recorded == own {
                 return Ok(());
             }
-            match (version_numbers(recorded), version_numbers(own)) {
+            match (major_minor(recorded), major_minor(own)) {
                 (Some(rec), Some(cur)) if rec > cur => {
                     return Err(format!(
                         "taji: state dir {} was written by Taji {recorded}, which is newer than this kernel ({own}); upgrade Taji or set TAJI_STATE_DIR to another directory",
@@ -660,17 +660,15 @@ fn state_version_gate(state_dir: &std::path::Path, own: &str) -> Result<(), Stri
         .map_err(|e| format!("taji: state dir version {}: {e}", path.display()))
 }
 
-/// `x.y.z` as its three numbers; `None` for anything else.
-fn version_numbers(version: &str) -> Option<[u64; 3]> {
-    let mut parts = version.split('.');
-    let mut numbers = [0; 3];
-    for number in &mut numbers {
-        let part = parts
-            .next()
-            .filter(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))?;
-        *number = part.parse().ok()?;
+/// `x.y.z`, a prerelease's `-rc.1` aside, as its major and minor; `None` for
+/// anything else.
+fn major_minor(version: &str) -> Option<[u64; 2]> {
+    let release = version.split(['-', '+']).next()?;
+    let numbers: Option<Vec<u64>> = release.split('.').map(|part| part.parse().ok()).collect();
+    match numbers?[..] {
+        [major, minor, _] => Some([major, minor]),
+        _ => None,
     }
-    parts.next().is_none().then_some(numbers)
 }
 
 /// The kernel a binary runs: `Kernel::new().add(Mine::default).run()`. `run`
@@ -828,6 +826,12 @@ fn boot_line(pid: u32, rust_log: Option<&str>) -> String {
 }
 
 fn app(args: &[String], plugins: Vec<Constructor>) {
+    if let Some(said) = args.first().and_then(|verb| crate::subcommands::told(verb)) {
+        use std::io::Write as _;
+        // A reader that closed the pipe has read enough.
+        let _ = writeln!(std::io::stdout(), "{said}");
+        return;
+    }
     // The sandbox's canary, run by `canary_gate` inside it: before the log and
     // the signal thread open descriptors it would count as inherited.
     if args.first().is_some_and(|verb| verb == "__canary") {
@@ -1131,6 +1135,7 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
 
     if let Some(root) = desks_root.as_deref() {
         crate::desks_dir::unflatten(root);
+        crate::desks_dir::set_aside_unread(root);
     }
     let mut loaded_desks = desks_root
         .as_deref()
@@ -3670,7 +3675,7 @@ impl App {
                 );
                 let plots = crate::watches::slots(&self.indicators, watch);
                 let (plotted, plot_closes) =
-                    crate::watches::replot(watch, plots, *spot, &self.indicator_host);
+                    crate::watches::replot(watch, plots, *spot, &self.indicator_host, id);
                 // A move's or a drawing's bars refused join the quotes'
                 // refusal, both said; a short or lagging window waits.
                 let (mut refused, mut waiting) = (refused.clone(), None);
@@ -10895,7 +10900,8 @@ fn time_based(style: taji_pane_layout::ChartStyle) -> bool {
 /// plugin layer whose params its version now refuses (a bare name's new
 /// version gained an input) restore as they were, for the store to fault, so
 /// the record saves back unchanged; a native whose params it refuses is
-/// dropped.
+/// dropped. A version once saved as typed (`foo@01`) restores at the one it
+/// names, `foo@1`.
 pub(crate) fn rebind_indicator(
     host: &taji_indicators_host::IndicatorHost,
     desk_id: DeskId,
@@ -10907,7 +10913,11 @@ pub(crate) fn rebind_indicator(
         model: None,
         turn_id: None,
     };
-    let definition = &rec.snapshot.definition;
+    let typed = &rec.snapshot.definition;
+    let written = (typed.split_once('@'))
+        .and_then(|(name, at)| Some(format!("{name}@{}", at.parse::<u32>().ok()?)))
+        .filter(|written| host.resolve(Some(desk_id), written).is_ok());
+    let definition = written.as_ref().unwrap_or(typed);
     let params = &rec.snapshot.params;
     let held = || Some(host.held(rec.id, source.clone(), definition.clone(), params.clone()));
     let script = match host.resolve(Some(desk_id), definition) {
@@ -11989,6 +11999,51 @@ mod default_indicator_tests {
             locked: false,
         };
         assert!(rebind_indicator(&host, desk, &rec).is_some());
+    }
+
+    /// Every record saved on a Desk restores: one whose version is written
+    /// `@01` at the version it names, and one naming a version nothing has as
+    /// it was, for the store to say why.
+    #[test]
+    fn a_record_at_a_version_not_written_as_it_is_restores_at_that_version() {
+        let host = taji_indicators_host::IndicatorHost::of(taji_indicators::defs::DEFS);
+        let desk = DeskId::new();
+        host.customs.insert(
+            Some(desk),
+            taji_indicators_host::customs::Version {
+                name: "foo".into(),
+                n: 1,
+                source: "".into(),
+                manifest: Some(crate::customs::tests::manifest()),
+                held: None,
+            },
+        );
+        for (saved, restored) in [
+            ("foo@01", "foo@1"),
+            ("foo@1", "foo@1"),
+            ("foo", "foo"),
+            ("foo@7", "foo@7"),
+            ("ema@1", "ema@1"),
+            ("ema@01", "ema@1"),
+            ("ema@7", "ema@7"),
+            ("gone@01", "gone@01"),
+        ] {
+            let rec = IndicatorRecord {
+                id: taji_chart_objects::ObjectId::new(),
+                snapshot: taji_chart_objects::IndicatorBindingSnapshot {
+                    definition: saved.into(),
+                    params: serde_json::json!({}),
+                },
+                z_index: 0,
+                visible: true,
+                locked: false,
+            };
+            let object = rebind_indicator(&host, desk, &rec).expect(saved);
+            let binding = (object.as_any())
+                .downcast_ref::<taji_indicators_host::IndicatorBinding>()
+                .expect("a binding");
+            assert_eq!(binding.definition, restored, "{saved}");
+        }
     }
 
     #[test]
@@ -14269,9 +14324,10 @@ mod lane_tests {
         );
     }
 
-    /// A kernel refuses to boot on a state dir stamped by a newer version, and
-    /// leaves the newer stamp intact; a fresh or older state dir is stamped
-    /// with the kernel's own version.
+    /// A kernel refuses to boot on a state dir stamped by a newer major.minor,
+    /// a release's or a prerelease's, and leaves the newer stamp intact; any
+    /// other state dir, a later patch's among them, is stamped with the
+    /// kernel's own version.
     #[test]
     fn a_state_dir_stamped_newer_refuses_to_boot() {
         let dir = tempfile::tempdir().expect("state dir");
@@ -14301,13 +14357,34 @@ mod lane_tests {
             "0.10.0"
         );
 
+        // A patch release rolls back, and a prerelease is its major.minor.
+        for (stamped, booting) in [
+            ("0.5.1", "0.5.0"),
+            ("0.6.0-rc.1", "0.6.0"),
+            ("0.6.0", "0.6.0-rc.2"),
+            ("0.5.9", "0.6.0-rc.1"),
+        ] {
+            std::fs::write(&version_file, format!("{stamped}\n")).unwrap();
+            state_version_gate(dir.path(), booting)
+                .unwrap_or_else(|why| panic!("{booting} on {stamped}: {why}"));
+            assert_eq!(
+                std::fs::read_to_string(&version_file).unwrap().trim(),
+                booting
+            );
+        }
+
         // Downgrade onto a newer state dir is refused and leaves the stamp intact.
-        for (stamped, booting) in [("0.10.0", "0.9.0"), ("0.2.0", "0.1.0"), ("1.0.0", "0.9.9")] {
+        for (stamped, booting) in [
+            ("0.10.0", "0.9.0"),
+            ("0.2.0", "0.1.0"),
+            ("1.0.0", "0.9.9"),
+            ("0.6.0-rc.1", "0.5.9"),
+        ] {
             std::fs::write(&version_file, format!("{stamped}\n")).unwrap();
             let why = state_version_gate(dir.path(), booting)
                 .expect_err(&format!("booting {booting} on {stamped} must be refused"));
             assert!(
-                why.contains(stamped) && why.contains(booting),
+                why.contains(&format!("{stamped}, which is newer")) && why.contains(booting),
                 "refusal should name both versions: {why}"
             );
             assert_eq!(

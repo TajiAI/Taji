@@ -9319,7 +9319,7 @@ taji::export!(Blank);
         store.pass(&[], &[], Instant::now());
         assert_eq!(
             store.watched(nil, 0, "rsi"),
-            Some(Err("no indicator rsi_plug@0.1.0".into()))
+            Some(Err("rsi_plug has no version 0.1.0: it has 0.2.0".into()))
         );
     }
 
@@ -11136,8 +11136,13 @@ taji::export!(Boom);
             |store: &mut Store, engine: &ChartEngine, watch: &mut taji_pane_layout::Watch, now| {
                 spy_pass(store, engine);
                 let plots = crate::watches::slots(store, watch);
-                let (why, closes) =
-                    crate::watches::replot(watch, plots, Some(1.0), &IndicatorHost::of(defs::DEFS));
+                let (why, closes) = crate::watches::replot(
+                    watch,
+                    plots,
+                    Some(1.0),
+                    &IndicatorHost::of(defs::DEFS),
+                    DeskId::new(),
+                );
                 (why, crate::watches::trip(watch, 1.0, &closes, now, &zone))
             };
         let no_value = Some(crate::watches::Unready::Waiting(
@@ -14842,8 +14847,13 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
         let poll = |store: &mut Store, watch: &mut taji_pane_layout::Watch, spot: f64, now| {
             store.pass(&[], &[], Instant::now());
             let plots = crate::watches::slots(store, watch);
-            let (why, closes) =
-                crate::watches::replot(watch, plots, Some(spot), &IndicatorHost::of(defs::DEFS));
+            let (why, closes) = crate::watches::replot(
+                watch,
+                plots,
+                Some(spot),
+                &IndicatorHost::of(defs::DEFS),
+                DeskId::new(),
+            );
             assert_eq!(why, None);
             crate::watches::trip(watch, spot, &closes, now, &zone)
         };
@@ -14991,7 +15001,8 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
                 pass(store, &[(1, engine)], Instant::now());
                 let spot = px::to_f64(all[k].close);
                 let plots = crate::watches::slots(store, &mut watch);
-                let (_, closes) = crate::watches::replot(&mut watch, plots, Some(spot), &host);
+                let (_, closes) =
+                    crate::watches::replot(&mut watch, plots, Some(spot), &host, desk);
                 crate::watches::trip(&mut watch, spot, &closes, k as i64 * 60, &zone).is_some()
             };
             assert!(!poll(&mut store, &engine, 49), "the first poll seeds");
@@ -15030,8 +15041,8 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
                 .iter()
                 .map(|(one, col)| (one, col.as_slice()))
                 .collect();
-            let replayed =
-                crate::watches::replay(&watch.trigger, &operands, &bars, &host).expect("replays");
+            let replayed = crate::watches::replay(&watch.trigger, &operands, &bars, &host, desk)
+                .expect("replays");
             let replayed: Vec<_> = replayed.into_iter().filter(|&k| k >= 50).collect();
             assert_eq!(replayed, live);
         }
@@ -15046,7 +15057,8 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
         let (watch, _) = bound_watch(
             json!({"symbol": "equity:AAPL", "when": "crosses", "price": 0, "of": chikou}),
         );
-        let why = crate::watches::replay(&watch.trigger, &[], &[], &host).unwrap_err();
+        let why =
+            crate::watches::replay(&watch.trigger, &[], &[], &host, DeskId::new()).unwrap_err();
         assert!(why.starts_with("C4: "), "{why}");
         let mut trigger = watch.trigger;
         if let taji_pane_layout::Trigger::Level { condition, .. } = &mut trigger {
@@ -15056,7 +15068,7 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
                 shape: taji_pane_layout::desk::Shape::TrendLine,
             };
         }
-        let why = crate::watches::replay(&trigger, &[], &[], &host).unwrap_err();
+        let why = crate::watches::replay(&trigger, &[], &[], &host, DeskId::new()).unwrap_err();
         assert!(why.ends_with("not yet"), "{why}");
     }
 
@@ -15108,8 +15120,13 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
                     now| {
             pass(store, &[(1, engine)], Instant::now());
             let plots = crate::watches::slots(store, watch);
-            let (why, closes) =
-                crate::watches::replot(watch, plots, Some(spot), &IndicatorHost::of(defs::DEFS));
+            let (why, closes) = crate::watches::replot(
+                watch,
+                plots,
+                Some(spot),
+                &IndicatorHost::of(defs::DEFS),
+                DeskId::new(),
+            );
             assert_eq!(why, None);
             crate::watches::trip(watch, spot, &closes, now, &zone)
         };
@@ -15249,8 +15266,13 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
     ) -> Option<taji_pane_layout::Fired> {
         pass(store, &[(1, engine)], Instant::now());
         let plots = crate::watches::slots(store, watch);
-        let (why, closes) =
-            crate::watches::replot(watch, plots, Some(1.0), &IndicatorHost::of(defs::DEFS));
+        let (why, closes) = crate::watches::replot(
+            watch,
+            plots,
+            Some(1.0),
+            &IndicatorHost::of(defs::DEFS),
+            DeskId::new(),
+        );
         assert_eq!(why, None);
         crate::watches::trip(watch, 1.0, &closes, now, zone)
     }
@@ -15392,8 +15414,13 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
         let poll = |store: &mut Store, watch: &mut taji_pane_layout::Watch, now| {
             spy_pass(store, &engine);
             let plots = crate::watches::slots(store, watch);
-            let (why, closes) =
-                crate::watches::replot(watch, plots, Some(1.0), &IndicatorHost::of(defs::DEFS));
+            let (why, closes) = crate::watches::replot(
+                watch,
+                plots,
+                Some(1.0),
+                &IndicatorHost::of(defs::DEFS),
+                DeskId::new(),
+            );
             assert_eq!(why, None);
             crate::watches::trip(watch, 1.0, &closes, now, &zone)
         };
@@ -15641,7 +15668,8 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
             |store: &mut Store, engine: &ChartEngine, watch: &mut taji_pane_layout::Watch, at| {
                 pass_on(store, &series, &[(1, engine)], now);
                 let plots = crate::watches::slots(store, watch);
-                let (why, closes) = crate::watches::replot(watch, plots, Some(1.0), &store.host);
+                let (why, closes) =
+                    crate::watches::replot(watch, plots, Some(1.0), &store.host, DeskId::new());
                 assert_eq!(why, None);
                 crate::watches::trip(watch, 1.0, &closes, at, &zone)
             };
@@ -15860,7 +15888,8 @@ wall: NumberColumn = d.number(p, "call_wall");"#,
             |store: &mut Store, engine: &ChartEngine, watch: &mut taji_pane_layout::Watch, at| {
                 pass_on(store, &series, &[(1, engine)], now);
                 let plots = crate::watches::slots(store, watch);
-                let (why, closes) = crate::watches::replot(watch, plots, Some(1.0), &store.host);
+                let (why, closes) =
+                    crate::watches::replot(watch, plots, Some(1.0), &store.host, DeskId::new());
                 assert_eq!(why, None);
                 crate::watches::trip(watch, 1.0, &closes, at, &zone)
             };

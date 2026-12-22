@@ -1516,6 +1516,12 @@ fn apply_error_rejection(kind: &str, err: &ChartCommandError) -> IngestRejection
                 format!("no catalog indicator named {definition}"),
                 Some("pick a definition from the catalog".to_string()),
             ),
+            RegistryError::VersionMissing { message } => (
+                ViolationCode::UnknownIndicator,
+                "/definition",
+                message.clone(),
+                None,
+            ),
             RegistryError::InvalidParams { message } => (
                 ViolationCode::InvalidParams,
                 "/params",

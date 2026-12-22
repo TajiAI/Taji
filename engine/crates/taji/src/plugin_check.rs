@@ -393,6 +393,13 @@ pub(crate) fn manifest(dir: &Path) -> Result<Manifest, String> {
             "add [process] run = [\"<its binary>\"], or [[ui.panes]] for a window-only plugin",
         ));
     }
+    m.runs_on(taji_plugin::API).map_err(|why| {
+        fail(
+            "manifest",
+            &why,
+            "give taji-plugin.toml a `taji` range this kernel is in",
+        )
+    })?;
     layers_read_live_alone(&m)?;
     Ok(m)
 }
@@ -1629,6 +1636,27 @@ columns = [
         (said, played)
     }
 
+    /// A `taji` range that excludes this kernel, or none, is a plugin no
+    /// kernel of this API seats.
+    #[test]
+    fn a_manifest_this_kernel_would_not_run_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let toml = tmp.path().join("taji-plugin.toml");
+        for (range, said) in [
+            ("", "has no `taji` range"),
+            ("taji = \">=9.0\"\n", "asks for taji `>=9.0`"),
+        ] {
+            std::fs::write(&toml, TOY.replace("taji = \">=0.4, <0.5\"\n", range)).unwrap();
+            let why = manifest(tmp.path()).unwrap_err();
+            assert!(
+                why.starts_with("FAIL manifest: ") && why.contains(said),
+                "{why}"
+            );
+        }
+        std::fs::write(&toml, TOY).unwrap();
+        manifest(tmp.path()).expect("this kernel is in its range");
+    }
+
     #[test]
     fn plugin_check_fails_a_bad_manifest_and_skips_every_later_step() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2831,7 +2859,7 @@ columns = [
             "id = \"toy\"\n",
             "name = \"Toy\"\n",
             "version = \"0.1.0\"\n",
-            "taji = \">=0.1, <0.2\"\n",
+            "taji = \">=0.4, <0.5\"\n",
             "[process]\n",
             "run = [\"toy.sh\"]\n",
             "[grants]\n",
