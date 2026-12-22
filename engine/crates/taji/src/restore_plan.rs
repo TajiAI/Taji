@@ -2,15 +2,14 @@
 //!
 //! This module is the *pure, testable* half of restore-on-boot. It reads the
 //! two kept globals out of the settings ([`RestorePlan::from_settings`]) into
-//! typed UI state, and picks the pre-load subscription from the desks
-//! [`desks_dir`](crate::desks_dir) loaded. The impure half (pane reconstruction,
+//! typed UI state. The impure half (pane reconstruction,
 //! `from_records` stack swap, UI-global application) lives in `kernel.rs`'s
 //! `App::start` — this module never touches the kernel loop or the pipeline,
 //! so every decision it makes is unit-testable.
 
 use std::collections::HashMap;
 
-use taji_types::{DeskId, Timeframe};
+use taji_types::DeskId;
 
 use crate::desks_dir::LoadedDesk;
 use crate::wire::settings::Settings;
@@ -76,34 +75,6 @@ impl RestorePlan {
     pub fn display_tz(&self) -> Option<jiff::tz::TimeZone> {
         parse_display_tz(self.kv.get(KV_DISPLAY_TZ).map(String::as_str))
     }
-
-    /// Derive the pipeline's initial `(symbol, timeframe)` from the restored
-    /// ACTIVE desk's chart-pane binding, so the pre-loop primary
-    /// pre-load (`main()`'s blocking first-`DataMessage` loop) matches the
-    /// restored active pane and its parked bars land on the right pane.
-    ///
-    /// Resolution: pick the active desk (by `active_id`, else the first of
-    /// `desks`), then within it the pane named by `chart_pane_id` — else the
-    /// first pane that carries a binding. Only a pane with `symbol.is_some()`
-    /// can seed the pre-load. `None` when there are no desks / no chart pane
-    /// — the caller keeps the env/default `(TAJI_SYMBOL, TAJI_TIMEFRAME)`.
-    #[must_use]
-    pub fn initial_subscription(
-        &self,
-        desks: &[LoadedDesk],
-    ) -> Option<(taji_brokerage::Subject, Timeframe)> {
-        let active_id = self.active_id();
-        let (_, _, record, _) = desks
-            .iter()
-            .find(|(_, meta, _, _)| Some(meta.id) == active_id)
-            .or_else(|| desks.first())?;
-        let pane = record
-            .panes
-            .iter()
-            .find(|p| Some(p.pane_id) == record.chart_pane_id && p.symbol.is_some())
-            .or_else(|| record.panes.iter().find(|p| p.symbol.is_some()))?;
-        Some((pane.symbol.clone()?, pane.timeframe?))
-    }
 }
 
 // ─── kv value parsers (pure; malformed → None, caller keeps default) ──────────
@@ -129,6 +100,7 @@ mod tests {
     use taji_pane_layout::persist::{
         DeskLayoutRecord, DeskMeta, LayoutRecord, PaneKindRecord, PaneRecord,
     };
+    use taji_types::Timeframe;
 
     /// A minimal one-pane chart `LayoutRecord` bound to `(symbol, tf)`.
     fn one_pane_record(pane_id: u32, symbol: &str, tf: Timeframe) -> LayoutRecord {
@@ -174,44 +146,6 @@ mod tests {
     }
 
     const GOOD_ID: &str = "01890a5d-ac96-774b-bcce-b302099a8057";
-
-    // ── initial-subscription derivation ──────────────────────────────────
-
-    #[test]
-    fn initial_subscription_uses_active_desk_chart_pane() {
-        let active = "01890a5d-ac96-774b-bcce-b302099a80bb";
-        let desks = vec![
-            desk(GOOD_ID, one_pane_record(1, "equity:RKLB", Timeframe::Daily)),
-            desk(
-                active,
-                one_pane_record(2, "equity:NVDA", Timeframe::OneHour),
-            ),
-        ];
-        let mut kv = HashMap::new();
-        kv.insert(KV_ACTIVE_DESK.to_string(), active.to_string());
-        assert_eq!(
-            RestorePlan { kv }.initial_subscription(&desks),
-            Some((crate::it("equity:NVDA"), Timeframe::OneHour)),
-            "derives from the active desk's chart pane, not the first desk"
-        );
-    }
-
-    #[test]
-    fn initial_subscription_falls_back_to_first_desk_when_no_active_kv() {
-        let desks = vec![desk(
-            GOOD_ID,
-            one_pane_record(1, "equity:RKLB", Timeframe::Daily),
-        )];
-        assert_eq!(
-            RestorePlan::default().initial_subscription(&desks),
-            Some((crate::it("equity:RKLB"), Timeframe::Daily))
-        );
-    }
-
-    #[test]
-    fn initial_subscription_none_without_desks() {
-        assert_eq!(RestorePlan::default().initial_subscription(&[]), None);
-    }
 
     #[test]
     fn the_kept_order_sorts_the_loaded_desks_and_a_desk_it_lacks_follows() {

@@ -378,3 +378,21 @@ fn series() {
     chart.ok("series/remove", &json!({"id": added["id"]}));
     assert_eq!(chart.get("series"), json!([]));
 }
+
+/// A saved chart whose source never answers holds nothing at start: the wire
+/// answers, and the chart says it is loading.
+#[test]
+fn a_start_waits_for_no_source() {
+    let kernel = boot();
+    let chart = Chart::new(&kernel);
+    chart.on_fake();
+    let silent = json!(format!("equity:{}", generative::drift::SILENT));
+    chart.ok("chart/set_symbol", &json!({ "symbol": silent }));
+    let kernel = boot_in(indicators::quit(kernel));
+    let view = Chart::new(&kernel).view();
+    assert_eq!(
+        (&view["symbol"], &view["loading"], &view["error"]),
+        (&silent, &json!(true), &Value::Null),
+        "{view}"
+    );
+}

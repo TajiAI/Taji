@@ -485,6 +485,25 @@ impl Flow {
         tx.commit().map_err(words)
     }
 
+    /// The newest recorded segment's end (UTC s); `None` where none is held,
+    /// or the read failed (logged).
+    #[must_use]
+    pub fn newest_recorded(&self) -> Option<i64> {
+        self.read(|c| {
+            c.query_row(
+                "SELECT max(to_ms) FROM segments WHERE origin = 'recorded'",
+                [],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .map_err(words)
+        })
+        .unwrap_or_else(|why| {
+            log::warn!("{why}");
+            None
+        })
+        .map(|ms| ms.div_euclid(1_000))
+    }
+
     /// The recorded and the bought bytes held: each segment's `size`.
     #[must_use]
     pub fn bytes(&self) -> (u64, u64) {

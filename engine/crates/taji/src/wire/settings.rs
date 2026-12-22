@@ -45,7 +45,7 @@ pub struct Setting {
 }
 
 const FILE: &str = "settings.json";
-/// Where an unparsable [`FILE`] is kept; a later one replaces it.
+/// Where a [`FILE`] that does not read is kept; a later one replaces it.
 const BAD: &str = "settings.json.bad";
 const MAX_VALUE: usize = 256 * 1024;
 const MAX_MAP: usize = 4 * 1024 * 1024;
@@ -237,34 +237,28 @@ impl Settings {
         }
     }
 
-    /// An unreadable or unparsable file is one log line and an empty map; an
-    /// unparsable one is first moved to [`BAD`], so the next write cannot
-    /// overwrite it.
+    /// An unreadable or unparsable file is one log line and an empty map, the
+    /// file first moved to [`BAD`], so the next write cannot overwrite it.
     #[must_use]
     pub fn load(state: &Path) -> Self {
         let path = state.join(FILE);
-        let map = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-                let bad = state.join(BAD);
-                let kept = match std::fs::rename(&path, &bad) {
-                    Ok(()) => format!("kept as {}", bad.display()),
-                    Err(why) => format!("not kept aside: {why}"),
-                };
-                log::warn!(
-                    "settings: {} is not a JSON object ({e}), {kept}; starting empty",
-                    path.display()
-                );
-                Map::new()
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
-            Err(e) => {
-                log::warn!(
-                    "settings: {} unreadable ({e}); starting empty",
-                    path.display()
-                );
-                Map::new()
-            }
+        let read = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
+            Err(e) => Err(e.to_string()),
         };
+        let map = read.unwrap_or_else(|e| {
+            let bad = state.join(BAD);
+            let kept = match std::fs::rename(&path, &bad) {
+                Ok(()) => format!("kept as {}", bad.display()),
+                Err(why) => format!("not kept aside: {why}"),
+            };
+            log::warn!(
+                "settings: {} does not read as a JSON object ({e}), {kept}; starting empty",
+                path.display()
+            );
+            Map::new()
+        });
         Self {
             path,
             map: Mutex::new(map),
@@ -1277,6 +1271,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(FILE), "not json").unwrap();
         assert!(Settings::load(dir.path()).read().0.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_file_is_kept_aside_before_the_first_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (file, bad) = (dir.path().join(FILE), dir.path().join(BAD));
+        std::fs::write(&file, "{\"recorder_off\":true}").unwrap();
+        mode(&file, 0o000);
+        if std::fs::read(&file).is_ok() {
+            return; // root reads any file
+        }
+        let settings = Settings::load(dir.path());
+        assert!(settings.keep("ui.display_tz", json!("UTC"), &Stamper::booted()));
+        mode(&bad, 0o600);
+        assert_eq!(
+            std::fs::read_to_string(&bad).unwrap(),
+            "{\"recorder_off\":true}"
+        );
     }
 
     #[test]

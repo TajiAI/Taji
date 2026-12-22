@@ -39,7 +39,7 @@ use super::device;
 /// `link` node reads as "this device has a vault password", without opening
 /// anything.
 const SEALED_MARKER: &str = "secrets/vault.sealed";
-const VAULT_FILE: &str = "secrets/vault.taji";
+pub(crate) const VAULT_FILE: &str = "secrets/vault.taji";
 const MARKER_SUBDIR: &str = "sources";
 /// `TAJI_DEV_UNLOCK`'s copy of the device slot's secret: whoever reads the
 /// state dir opens the vault, so only a test state's.
@@ -152,6 +152,10 @@ pub enum UnlockError {
     /// re-seal under a new password.
     Locked,
     Vault,
+    /// Sealed, and the vault's file is gone.
+    Missing,
+    /// The vault's file does not read as one.
+    Damaged,
     /// Sealed with no device slot.
     NoDevice,
     /// The device refused, in its wire word ([`device::DeviceError::wire`]).
@@ -649,14 +653,26 @@ pub(crate) fn unlock_at(dir: &Path, password: &str) -> Result<(), UnlockError> {
     Ok(())
 }
 
-/// [`unlock_at`]'s derive: the vault it opened, not yet the session's.
-fn unlock_vault_at(dir: &Path, password: &str) -> Result<Arc<UnlockedVault>, UnlockError> {
+/// The vault `dir`'s marker says is sealed there: `VaultHandle::unlock` on an
+/// absent file would create one.
+fn sealed_vault(dir: &Path) -> Result<VaultHandle, UnlockError> {
     if !marker_path(dir).exists() {
         return Err(UnlockError::NotSealed);
     }
-    let passphrase = SecretBytes::from_slice(password.as_bytes());
-    let handle = VaultHandle::open(dir).map_err(|_| UnlockError::Vault)?;
-    match handle.unlock(&passphrase) {
+    let handle = VaultHandle::open(dir).map_err(|err| match err {
+        VaultError::MalformedVault | VaultError::UnrecognizedHeader => UnlockError::Damaged,
+        _ => UnlockError::Vault,
+    })?;
+    if !handle.exists() {
+        return Err(UnlockError::Missing);
+    }
+    Ok(handle)
+}
+
+/// [`unlock_at`]'s derive: the vault it opened, not yet the session's.
+fn unlock_vault_at(dir: &Path, password: &str) -> Result<Arc<UnlockedVault>, UnlockError> {
+    let handle = sealed_vault(dir)?;
+    match handle.unlock(&SecretBytes::from_slice(password.as_bytes())) {
         Ok(vault) => Ok(Arc::new(vault)),
         Err(VaultError::Decryption) => Err(UnlockError::WrongPassword),
         Err(_) => Err(UnlockError::Vault),
@@ -732,10 +748,7 @@ fn device_word(err: VaultError) -> Code {
 /// session's. With `dev`, the secret [`DEV_UNLOCK`] keeps stands in for the
 /// device's, and one the device answers is kept.
 fn unlock_device_at(dir: &Path, dev: bool) -> Result<Arc<UnlockedVault>, UnlockError> {
-    if !marker_path(dir).exists() {
-        return Err(UnlockError::NotSealed);
-    }
-    let handle = VaultHandle::open(dir).map_err(|_| UnlockError::Vault)?;
+    let handle = sealed_vault(dir)?;
     let (credential_id, salt) = handle.device().ok_or(UnlockError::NoDevice)?;
     let kept = dev.then(|| kept_secret(dir)).flatten();
     let from_file = kept.is_some();
@@ -801,11 +814,7 @@ fn prove_device_at(dir: &Path) -> Result<(), Code> {
 /// opened it.
 fn prove(dir: &Path, password: Option<&str>) -> Result<(), UnlockError> {
     let password = password.ok_or(UnlockError::WrongPassword)?;
-    let handle = VaultHandle::open(dir).map_err(|_| UnlockError::Vault)?;
-    // `unlock` on an absent vault would create one.
-    if !handle.exists() {
-        return Err(UnlockError::NotSealed);
-    }
+    let handle = sealed_vault(dir)?;
     match handle.unlock(&SecretBytes::from_slice(password.as_bytes())) {
         Ok(_) => Ok(()),
         Err(VaultError::Decryption) => Err(UnlockError::WrongPassword),

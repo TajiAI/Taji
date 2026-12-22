@@ -913,14 +913,8 @@ impl PipelineHandle {
         self.subscriber.clone()
     }
 
-    /// Subscribe a chart pane to `(item, timeframe)` for the main thread.
-    pub fn subscribe(&self, item: &Subject, timeframe: Timeframe) -> SubscriptionHandle {
-        let key = SubscriptionKey::new(item.clone(), timeframe);
-        self.subscribe_from(key, None, Paint::default())
-    }
-
-    /// [`Self::subscribe`] of `key`, whose first load reaches back to `from`
-    /// too, its first paint covering `paint`.
+    /// Subscribe a chart pane to `key` for the main thread, its first load
+    /// reaching back to `from` too, its first paint covering `paint`.
     pub fn subscribe_from(
         &self,
         key: SubscriptionKey,
@@ -973,11 +967,6 @@ impl PipelineHandle {
         while let Ok(msg) = self.msg_rx.try_recv() {
             put(msg);
         }
-    }
-
-    /// Blocking receive — returns `None` only when the pipeline is shut down.
-    pub fn recv_blocking(&self) -> Option<DataMessage> {
-        self.msg_rx.recv().ok()
     }
 }
 
@@ -3164,7 +3153,8 @@ pub(crate) mod static_pipeline_tests {
             None,
             None,
         );
-        let _held = pipeline.subscribe(&crate::it("equity:AAPL"), Timeframe::OneMinute);
+        let key = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::OneMinute);
+        let _held = pipeline.subscribe_from(key, None, Paint::default());
         until("provider pick", || plane.entered.load(Ordering::SeqCst));
         let (done, dropped) = std::sync::mpsc::channel();
         std::thread::spawn(move || {

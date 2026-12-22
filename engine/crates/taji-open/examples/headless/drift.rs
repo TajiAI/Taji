@@ -9,7 +9,8 @@
 //! day by turns, as [`day`] says, the last a gap day its bars stop in at
 //! [`FORMING_MINUTES`], its price [`gap_price`]. For M3's playbooks: the
 //! planted breakouts ([`breakout`]), each planted symbol's [`quality`], the
-//! planted volatility [`VOL`], and [`SLOW`], whose bars come late. For M4's:
+//! planted volatility [`VOL`], and [`SLOW`], whose bars come late, and [`SILENT`],
+//! whose never come. For M4's:
 //! [`GAP`]'s `fake.levels` rows ([`levels`]) and the crossings of their call
 //! wall planted on its bars ([`crossing`]); and `FAKE`'s two rows
 //! ([`live_levels`]), whose call wall the quote crosses at [`LIVE_CROSS`].
@@ -216,6 +217,8 @@ pub const IV: [f64; 2] = [0.30, 0.60];
 /// A symbol whose every bars read `fake` answers late, `FAKE`'s bars: a
 /// table over it is still reading when its run first answers.
 pub const SLOW: &str = "FAKESLOW";
+/// A symbol whose bars reads `fake` never answers.
+pub const SILENT: &str = "FAKESILENT";
 
 /// Each session of [`gap_sessions`] as (minute, price) knots: a
 /// [`Day::Plain`] opens at the last close and walks to 100; a gap day opens

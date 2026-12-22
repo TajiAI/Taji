@@ -1968,10 +1968,6 @@ fn a_snapshot_boots_a_desk_holding_its_own_bars() {
         trading.is_none(),
         "a snapshot with no trading.json seats no trading node"
     );
-    assert!(
-        !crate::boot::subscribes_at_boot(Some(dir.path().as_os_str()), true),
-        "the pane holds the recording's bars, so boot asks the pipeline for nothing"
-    );
 }
 
 // ── every drawn object names a node ─────────────────────────────────────
