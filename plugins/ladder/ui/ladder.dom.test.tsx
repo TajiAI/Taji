@@ -1,7 +1,7 @@
 // The ladder in a DOM across renders: its pending frame, then its view answering, draws the whole ladder with every hook in
 // the same order (a hook after the frame's early return threw "Rendered more hooks" and left the pane empty); and its
 // last off the market socket, which a lapsed print or a delayed quote never is.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { answerSettings, registerDom, until } from "@taji/kit/test/dom";
 import { install } from "@taji/plugin/test";
@@ -293,6 +293,39 @@ test("a stale book dims, shows its age, disables the cells and a click places no
   expect(cells().length).toBeGreaterThan(0);
   expect(cells().every((cell) => !cell.disabled)).toBe(true);
   untall();
+});
+
+test("a live feed whose rows stop says how long the book has had no update, and still trades; a depth or trade row clears it", async () => {
+  const untall = tall();
+  await mounted();
+  await act(async () => (print("100.00"), quote("100.00")));
+  jest.useFakeTimers();
+  try {
+    const pass = (s: number) => act(async () => void jest.advanceTimersByTime(s * 1000));
+    const said = () => document.querySelector('[data-eid="ladder.quiet"]')?.textContent;
+    await act(async () => feedFrame(null, null));
+    await pass(4);
+    expect(said()).toBeUndefined();
+    await pass(1);
+    expect(said()).toBe("No book update for 5 s");
+    // The streams' status changes nothing: only a row does.
+    await act(async () => live().frame({ type: "status", id: streamId("depth"), symbol: "AAPL", provider: "massive", liveness: "live", delay_s: null }));
+    await pass(55);
+    expect(said()).toBe("No book update for 60 s");
+    expect(cells().length).toBeGreaterThan(0);
+    expect(cells().every((cell) => !cell.disabled)).toBe(true);
+    await act(async () => print("100.01"));
+    await pass(1);
+    expect(said()).toBeUndefined();
+    await pass(5);
+    expect(said()).toMatch(/for [56] s$/);
+    await act(async () => feedFrame(null, null));
+    await pass(1);
+    expect(said()).toBeUndefined();
+  } finally {
+    jest.useRealTimers();
+    untall();
+  }
 });
 
 test("a lost feed names the time the book is as of and refuses the same", async () => {

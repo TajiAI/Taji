@@ -320,6 +320,11 @@ export default function Details({ deskId, chart }: DockProps) {
           </div>
         )}
         {!line && off && <div className="dt-now" data-eid="details.now">{time}</div>}
+        {answered && !refused && !line && !off && !d?.name && stats.length === 0 && (
+          <div className="unserved" data-eid="details.none">
+            <p className="unserved-head">No linked source has anything on {textOf(row.symbol)}.</p>
+          </div>
+        )}
         {volume && <Volume volume={row.volume} avg={decimalNumber(body?.avg_volume_30d)} />}
         {row.class === "equity" && news && <Slot name="details.news@1" symbol={textOf(row.symbol)} />}
         {/* While the details are read the section stands empty, as the pending frame's does. */}

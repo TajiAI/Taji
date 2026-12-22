@@ -113,8 +113,8 @@ button.ph-reach:is(:hover,[data-popup-open]){color:var(--ink)}
   .reorder-line{forced-color-adjust:none;background:Highlight}}
 
 /* ───────────────────── stage ───────────────────── */
-.stage{position:relative;flex:1;display:flex;min-width:0;min-height:0;overflow:clip;background:var(--ground)}
-.stage>.grid,.stage>.center{flex:1}
+.fr-stage{position:relative;flex:1;display:flex;min-width:0;min-height:0;overflow:clip;background:var(--ground)}
+.fr-stage>.grid,.fr-stage>.center{flex:1}
 /* A pane's one line under its head where the kernel judges its data not linked (`state: no_data`), or a written pane's write checking,
    its sign-in waiting or its version stale; the body starts below it. A written pane's fault is its body (`Fault.tsx`). */
 .pane-state{position:absolute;left:0;right:0;top:var(--pane-head);z-index:1;box-sizing:border-box;display:flex;align-items:center;gap:var(--sp-8);height:var(--pane-state,26px);margin:0;padding:0 var(--sp-12);white-space:nowrap;

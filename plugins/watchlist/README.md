@@ -30,7 +30,7 @@ Its first-paint frames are the `watchlist`, `details`, `financials-volume`, `adv
 - Without an active desk, Watchlist and Notes show `No desk`.
 - When a watchlist read is refused, the header and column heads render with the kernel's refusal below them; refused edits appear beneath the list.
 - Delayed, refused, or lapsed symbol quotes show `Delayed`, `Not live`, or `Disconnected` chips in the row and Details.
-- When `get/details` is refused (other than `not_served`), Details shows a refusal notice and Advanced view prints the refusal in the symbol's name cell.
+- When `get/details` is refused (other than `not_served`), Details shows a refusal notice and Advanced view prints the refusal in the symbol's name cell. A symbol with neither details nor a quote shows `No linked source has anything on <symbol>.`
 - In Advanced view, unserved column sets (**Performance**, **Risk**, **Technicals**) or tabs whose reads fail across every symbol show the unserved state.
 - An unserved hotlist reports why (`Link a provider in Connections to see this list`, `Every linked provider's data is off: turn one on in Connections to see this list`, `No linked provider ranks this list`, or `The provider listed no symbols`).
 - **Upload list…** refuses files over 250 KB, invalid formats, or lists over 1,000 items, and lists skipped or ambiguous tickers after import.

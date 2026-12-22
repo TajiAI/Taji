@@ -178,6 +178,21 @@ test("a row read after a failed baseline read still toasts: the baseline is the 
   expect(toasts[0]!.querySelector(".nt-words")!.textContent).toBe("Insufficient buying power");
 });
 
+test("an order's rejection said without its reason, then with it, is one notice that says the reason", async () => {
+  const bare = { ...rejected(2), order: "o1", words: null };
+  const toasts = await toasted([bare, { ...rejected(3), order: "o1" }, { ...rejected(4), order: "o2" }]);
+  expect(toasts).toHaveLength(2);
+  expect(toasts.map((one) => one.querySelector(".nt-words")?.textContent)).toEqual(["Insufficient buying power", "Insufficient buying power"]);
+});
+
+test("trading halted is a notice of the reason, announced urgently", async () => {
+  const words = "the record of an order could not be written";
+  const [halt, ...more] = await toasted([{ ...rejected(2), kind: "trading_halted", title: "Trading halted", words, account: { id: "taji_sim", alias: "sim", brokerage: "sim" } }]);
+  expect(more).toHaveLength(0);
+  expect([".nt-head", ".nt-cap", ".nt-words"].map((part) => halt!.querySelector(part)!.textContent)).toEqual(["Trading halted", "sim", words]);
+  expect(halt!.getAttribute("role")).toBe("alertdialog");
+});
+
 test("a lagged frame rereads the events past the cursor", async () => {
   const toasts = await toasted([rejected(2)], () => heard("lagged", {}));
   expect(toasts).toHaveLength(1);

@@ -1,11 +1,12 @@
 // A fork of Taji's option pane, written as your agent's plugin: the built-in's modes (Chain, Strategy builder, Strategy
 // finder, Volatility, Volume) from the same files over the same reads. A Bid or Ask in Chain stages a one-leg draft in
 // Taji's ticket; the fork never sends it, sending is yours there. The kernel sets `ID` to the fork's id when it forks.
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { definePlugin, draft, keep, pickSymbol, Refused, refusalLine, setChartSymbol, setting, STAGE_LOADING, trackTerms, useDisplayTz, useNode, usePickedAccount, useProduct, useStage, type PaneProps } from "@taji/plugin";
 import { Tabs } from "@taji/plugin/kit";
 import Builder from "./Builder";
 import { ChainTable, useChainView } from "./chain";
+import { draftRefusal } from "./door";
 import { singleStage } from "./draft";
 import FinderMode from "./FinderMode";
 import { price } from "./model";
@@ -54,7 +55,7 @@ function Chain({ item, onPick }: { item: string; onPick: (item: string) => void 
     const body = singleStage(view.rowOf(occ), side, stage === "live", trackTerms());
     if (body === null) return setSaid(`No quote for ${occ}`);
     const answer = await draft(rule.id, "stage", body);
-    setSaid(answer.status === 200 ? "Staged in your ticket" : refusalLine(answer.status, answer.body));
+    setSaid(answer.status === 200 ? "Staged in your ticket" : draftRefusal(answer.status, answer.body));
   };
   return (
     <ChainTable
@@ -78,18 +79,12 @@ function Chain({ item, onPick }: { item: string; onPick: (item: string) => void 
   );
 }
 
-/** The underlying: the linked chart's (an option's underlying), a pick setting that chart; unlinked, the pane's own. */
+/** The underlying: the linked chart's (an option's underlying), a pick setting that chart; unlinked, the pane's own pick, the chart's until there is one. */
 function Body({ chart, linked }: PaneProps) {
   const seen = useNode<{ symbol: string | null; instrument?: { underlying?: string } | null }>(chart ? `${chart}/view` : null).data;
   const [own, setOwn] = useState<string | null>(() => setting<string | null>(UNDERLYING, null));
   const charted = seen?.instrument?.underlying ?? seen?.symbol ?? null;
-  const item = linked ? charted : own;
-  // The first open takes the chart's item.
-  useEffect(() => {
-    if (linked || own !== null || !charted) return;
-    setOwn(charted);
-    keep(UNDERLYING, charted);
-  }, [linked, own, charted]);
+  const item = linked ? charted : (own ?? charted);
   const pick = (next: string) => {
     if (linked) return void setChartSymbol(next);
     setOwn(next);

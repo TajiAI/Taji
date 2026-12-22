@@ -262,7 +262,7 @@ const COLUMNS: (Drawn & { id: Column; item: string })[] = [
       const price = priceOf(row);
       return { text: price === null ? DASH : fmtPrice(price, row.instrument, digits(row)) };
     },
-    basis: 77,
+    basis: 73,
   },
   {
     id: "change",
@@ -304,8 +304,10 @@ const COLUMNS: (Drawn & { id: Column; item: string })[] = [
 
 const figure = (id: Column) => COLUMNS.find((col) => col.id === id)!;
 
-/** The room Symbol keeps: the logo (18), its gap (6), the cell's padding (4) and about three characters. */
-const SYMBOL_MIN = 52;
+/** The room Symbol keeps for `tickers`: the logo (18), its gap (6), the cell's padding (8) and the longest, 8.7px a
+ *  character, of three to a pair's seven (`BTC/USD`). */
+export const symbolRoom = (tickers: string[]): number => 32 + Math.ceil(8.7 * Math.min(7, Math.max(3, ...tickers.map((one) => one.length))));
+const SYMBOL_MIN = symbolRoom([]);
 /** The order figures leave a narrow pane in; Last never does. */
 const LEAVES: Column[] = ["ext", "change", "volume", "change_pct"];
 /** An added column's basis: what `1,234.56` needs. */
@@ -322,12 +324,12 @@ export const columnId = (column: WatchColumn): string =>
 
 const basisOf = (column: WatchColumn) => (isFigure(column) ? figure(column).basis : ADDED_BASIS);
 
-/** `on` less the columns a pane `width` wide cannot hold beside `SYMBOL_MIN` (the row's 16px lead and 8px end
+/** `on` less the columns a pane `width` wide cannot hold beside Symbol's `room` (the row's 16px lead
  *  included): the added columns leave first, the last added first, then the figures in `LEAVES` order; an unmeasured
  *  width (0) keeps all. */
-export function fitting(on: WatchColumn[], width: number): WatchColumn[] {
+export function fitting(on: WatchColumn[], width: number, room = SYMBOL_MIN): WatchColumn[] {
   if (width <= 0) return on;
-  const need = (set: WatchColumn[]) => 16 + SYMBOL_MIN + 8 + set.reduce((sum, one) => sum + basisOf(one), 0);
+  const need = (set: WatchColumn[]) => 16 + room + set.reduce((sum, one) => sum + basisOf(one), 0);
   let shown = on;
   for (const gone of [...on.filter((one) => !isFigure(one)).reverse(), ...LEAVES]) {
     if (need(shown) <= width) break;
@@ -373,10 +375,10 @@ const flex = (col: Drawn): CSSProperties => ({ flex: `1 ${col.held ? 0 : 1} ${co
  *  resize. The width is a ref and the set is state kept while it holds the same columns: the list renders again only when
  *  the pane crosses a threshold, not on each pixel of a split drag, and a row, which holds its columns as a prop, only
  *  when the set changes. The set is read from the true width whenever `on` changes. */
-function useShown(on: WatchColumn[]): [WatchColumn[], (el: HTMLElement | null) => (() => void) | undefined] {
+function useShown(on: WatchColumn[], room = SYMBOL_MIN): [WatchColumn[], (el: HTMLElement | null) => (() => void) | undefined] {
   const width = useRef(0);
-  const latest = useRef(on);
-  latest.current = on;
+  const latest = useRef({ on, room });
+  latest.current = { on, room };
   const [shown, setShown] = useState(on);
   const show = useCallback((set: WatchColumn[]) => setShown((was) => (was.length === set.length && was.every((one, i) => columnId(one) === columnId(set[i]!)) ? was : set)), []);
   const measured = useCallback(
@@ -384,7 +386,7 @@ function useShown(on: WatchColumn[]): [WatchColumn[], (el: HTMLElement | null) =
       if (!el) return;
       const measure = (next: number) => {
         width.current = next;
-        show(fitting(latest.current, next));
+        show(fitting(latest.current.on, next, latest.current.room));
       };
       measure(el.getBoundingClientRect().width);
       const watch = new ResizeObserver(([entry]) => measure(entry!.contentRect.width));
@@ -393,7 +395,7 @@ function useShown(on: WatchColumn[]): [WatchColumn[], (el: HTMLElement | null) =
     },
     [show],
   );
-  useLayoutEffect(() => show(fitting(on, width.current)), [show, on]);
+  useLayoutEffect(() => show(fitting(on, width.current, room)), [show, on, room]);
   return [shown, measured];
 }
 
@@ -601,7 +603,8 @@ export default function Watchlist({
   const hotList = useMemo(() => (hot && !hotRead.error ? hotRows(hotRead.data, hot.list) : null), [hot, hotRead.data, hotRead.error]);
   const file = useRef<HTMLInputElement>(null);
   const grid = useRef<HTMLDivElement>(null);
-  const [fit, measured] = useShown(list?.columns ?? NO_COLUMNS);
+  const room = symbolRoom((hotList ?? list?.rows ?? []).flatMap((row) => (isSection(row) ? [] : [label(row)])));
+  const [fit, measured] = useShown(list?.columns ?? NO_COLUMNS, room);
   const zone = useDisplayTz();
   // A hotlist shows the list's columns, as it does; a figure its scan leaves out is a dash, an added column empty.
   const cols = useMemo(() => drawnOf(list?.columns ?? NO_COLUMNS, fit, asOfIn(zone)), [list?.columns, fit, zone]);
@@ -1401,6 +1404,7 @@ export default function Watchlist({
         aria-label={title}
         aria-activedescendant={active}
         ref={holdGrid}
+        style={{ "--wl-symbol": `${room}px` } as CSSProperties}
         tabIndex={0}
         onKeyDown={onKey}
       >

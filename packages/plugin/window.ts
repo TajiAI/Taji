@@ -1,6 +1,7 @@
 // The names only the window's own realm may import: each reads or writes the host's DOM, holds module state other
 // window surfaces observe, draws a window-wide surface, or ends in a write a framed pane is always refused.
 export { bookRows, chooseBook, rowsState, routeBook, stageBook, stageState, useBookAccount, useBookPick, useRouted } from "./state/account";
+export { useHalted } from "./state/halt";
 export { LIMITS } from "./state/limits";
 export { market } from "./state/market";
 export { liveClient, queryClient } from "./state/store";

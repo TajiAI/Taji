@@ -366,7 +366,7 @@ export default function Frame({
         <>
           <PaneShown value={deskShown}>
             <div className="fr-chart" inert={!deskShown} style={deskShown ? undefined : UNDER}>
-              <div className="stage">
+              <div className="fr-stage">
                 {active ? (
                   <>
                     <Canvas deskId={active.id} maximized={max} onMaximize={compact === "compact" ? expand : panes > 1 ? () => setMaximized(!max) : null} front={front} />

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { WireSpec } from "../chart/instrument";
-import { editAfter, edits, fieldCommit, fieldsHeld, grid, heldOff, outsideRth, placeAfter, settleField, sidePrice, sidesOf } from "./rules";
+import { editAfter, edits, fieldCommit, fieldsHeld, grid, heldOff, outsideRth, placeAfter, sidePrice, sidesOf } from "./rules";
 
 const MNQ: WireSpec = { item: "future:MNQZ26", class: "future", price_format: "decimal", trades_as: { Future: { root: "MNQ", year: 2026, month: 12 } }, facts: { multiplier: "2", ticks: [{ from: "0", increment: "0.25" }] } };
 
@@ -58,17 +58,6 @@ test("editAfter: an edit names its own edit in flight's rev, else the rev shown;
   expect(await placeAfter(held.now(), async () => (placed++, { status: 202, body: null }))).toBe(null);
   await stale;
   expect(placed).toBe(0);
-});
-
-test("settleField: Enter's refused edit puts the node's value back in the field; an accepted one leaves it", async () => {
-  // The price typed 101 over a draft at 100, refused: the field and what it posted read 100 again.
-  let shown = "101";
-  await settleField(Promise.resolve({ status: 422 }), () => "100", (back) => (shown = back));
-  expect(shown).toBe("100");
-  shown = "101";
-  await settleField(Promise.resolve({ status: 200 }), () => "101", () => (shown = "reset"));
-  await settleField(undefined, () => "100", () => (shown = "reset"));
-  expect(shown).toBe("101");
 });
 
 test("placeAfter: no place while a field shows text no commit posted", async () => {

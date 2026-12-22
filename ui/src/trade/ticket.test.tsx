@@ -95,46 +95,27 @@ const blur = (input: HTMLInputElement) => act(async () => input.blur());
 const flagged = (input: HTMLInputElement) => input.getAttribute("aria-invalid") === "true";
 const REASON = "Enter a number above 0.";
 
-test("a ticket field flags on blur and Enter, re-checks while flagged, and says why in the ticket's note line", async () => {
+const whyOf = (eid: string) => document.querySelector(`[data-eid="${eid}.why"]`)!;
+
+test("a typed size that is no number above 0 says why beside its field at once, posts nothing and holds Buy; Esc puts the draft's back", async () => {
   await mountTicket();
   const input = qty();
-  expect(input.closest(".tk-box")!.getAttribute("aria-invalid")).toBeNull();
-  expect(flagged(input)).toBe(false);
-  expect(input.getAttribute("aria-describedby")).toBeNull();
-
-  // Typing invalid text before blur/Enter does not flag yet.
-  await focus(input);
-  await typeInto(input, "0");
-  expect(flagged(input)).toBe(false);
-
-  // Enter flags without blurring; the reason is the ticket's own note line, no line under the field.
-  await key(input, "Enter");
-  expect(document.activeElement).toBe(input);
-  expect(flagged(input)).toBe(true);
-  const note = document.querySelector('[data-eid="tk.said"]')!;
-  expect(note.textContent).toBe(REASON);
-  expect(note.getAttribute("data-tone")).toBe("bad");
-  expect(input.getAttribute("aria-describedby")).toBe(note.id);
-  expect(input.closest(".tk-box")!.parentElement!.textContent).not.toContain(REASON);
-
-  // Once flagged, typing valid clears and typing invalid flags again immediately.
-  await typeInto(input, "25");
-  expect(flagged(input)).toBe(false);
-  expect(input.getAttribute("aria-describedby")).toBeNull();
-  expect(document.querySelector('[data-eid="tk.said"]')!.textContent).toBe("");
-  await typeInto(input, "0");
-  expect(flagged(input)).toBe(true);
-
-  // Escape resets; typing invalid again waits for blur, which keeps the text.
-  await key(input, "Escape");
-  expect(input.value).toBe("100");
-  expect(flagged(input)).toBe(false);
-  await focus(input);
-  await typeInto(input, "0");
-  expect(flagged(input)).toBe(false);
+  const buy = document.querySelector<HTMLButtonElement>('button[data-eid="tk.place"]')!;
+  expect([flagged(input), input.getAttribute("aria-describedby"), buy.disabled]).toEqual([false, null, false]);
+  for (const text of ["-3", "0", "abc"]) {
+    await focus(input);
+    await typeInto(input, text);
+    expect([flagged(input), whyOf("tk.qty").textContent, buy.disabled]).toEqual([true, REASON, true]);
+    expect(input.getAttribute("aria-describedby")).toBe(whyOf("tk.qty").id);
+    expect(buy.textContent).not.toContain("100");
+    expect(input.closest(".tk-row")!.contains(whyOf("tk.qty"))).toBe(true);
+  }
+  // Left, the text stays to be fixed; Esc puts the draft's value back.
   await blur(input);
-  expect(flagged(input)).toBe(true);
-  expect(input.value).toBe("0");
+  expect([flagged(input), input.value, buy.disabled]).toEqual([true, "abc", true]);
+  await focus(input);
+  await key(input, "Escape");
+  expect([flagged(input), input.value, whyOf("tk.qty").textContent, buy.disabled]).toEqual([false, "100", "", false]);
 });
 
 test("the window's Buy is disabled with Taji's words while the link is down or stale, and live again once it is up", async () => {
@@ -150,50 +131,16 @@ test("the window's Buy is disabled with Taji's words while the link is down or s
   expect(document.querySelector('p[role="status"]')!.textContent).toContain("Taji has not answered since 2:41 PM");
 });
 
-test("a flagged field withdraws the send: Buy is disabled while the note says why, and a valid value enables it", async () => {
-  await mountTicket();
-  const input = qty();
-  const buy = document.querySelector<HTMLButtonElement>('button[data-eid="tk.place"]')!;
-  expect(buy.disabled).toBe(false);
-  await focus(input);
-  await typeInto(input, "0");
-  await blur(input);
-  expect(flagged(input)).toBe(true);
-  expect(buy.disabled).toBe(true);
-  expect(document.querySelector('[data-eid="tk.said"]')!.textContent).toBe(REASON);
-  await typeInto(input, "25");
-  expect(buy.disabled).toBe(false);
-});
-
-test("a blur that passes clears the flag: the next edit is not checked until blur or Enter", async () => {
-  await mountTicket();
-  const input = qty();
-  await focus(input);
-  await typeInto(input, "0");
-  await blur(input);
-  expect(flagged(input)).toBe(true);
-  await focus(input);
-  await typeInto(input, "100");
-  await blur(input);
-  expect(flagged(input)).toBe(false);
-  await focus(input);
-  await typeInto(input, "0");
-  expect(flagged(input)).toBe(false);
-});
-
-test("an Enter that passes clears the flag", async () => {
-  await mountTicket();
-  const input = qty();
-  await focus(input);
-  await typeInto(input, "0");
-  await key(input, "Enter");
-  expect(flagged(input)).toBe(true);
-  await typeInto(input, "25");
-  await key(input, "Enter");
-  await blur(input);
-  await focus(input);
-  await typeInto(input, "0");
-  expect(flagged(input)).toBe(false);
+test("a halted account's ticket says trading is halted, why, and what lifts it", async () => {
+  const client = await mountTicket();
+  const said = () => document.querySelector('[data-eid="tk.halted"]')!.textContent;
+  expect(said()).toBe("");
+  await act(async () => {
+    client.setQueryData(["read", "events"], { seq: 1, rows: [{ seq: 1, kind: "trading_halted", account: { id: SCHWAB }, words: "the disk is full" }] });
+    client.setQueryData(["read", `trading/${SCHWAB}/account`], { halt: true });
+    await new Promise((done) => setTimeout(done, 0));
+  });
+  expect(said()).toBe("Trading is halted: the disk is full. Restart Taji to trade again.");
 });
 
 test("blur after a commit shows the node's value, not the typed text", async () => {
@@ -205,7 +152,7 @@ test("blur after a commit shows the node's value, not the typed text", async () 
   expect(input.value).toBe("185.00");
 });
 
-test("a field that turns disabled drops its unposted text and resets checking", async () => {
+test("a field that turns disabled drops its unposted text", async () => {
   const client = await mountTicket([{ stop: "184.00", take: DEFAULT_TAKE }]);
   const take = document.querySelector<HTMLInputElement>('input[data-eid="tk.exit.take.price"]')!;
   expect(take.disabled).toBe(false);
@@ -231,9 +178,6 @@ test("a field that turns disabled drops its unposted text and resets checking", 
   });
   expect(take.disabled).toBe(false);
   expect(take.value).toBe(DEFAULT_TAKE);
-  await focus(take);
-  await typeInto(take, "abc");
-  expect(flagged(take)).toBe(false);
 });
 
 const stagedSeed = (account = SCHWAB, over: { draft?: Record<string, unknown>; ticket?: Record<string, unknown> } = {}) => ({
@@ -508,6 +452,129 @@ async function wired(seed: Record<string, unknown>) {
   const settle = () => quiet(() => String(posts.length));
   return { host, posts, route, press, settle, client: queryClient };
 }
+
+/** `wired` over a kernel that holds each `draft/edit` until `answer`, which seats `moved` on the draft under a new rev, or
+ *  refuses it with `refusal`. */
+async function editing(over: Parameters<typeof stagedSeed>[1] = {}) {
+  const seed = stagedSeed(SCHWAB, { ...over, ticket: { stats: [{ label: "Notional", value: "$18,500.00", basis: "" }], ...over.ticket } }) as Record<string, Record<string, unknown>>;
+  const one = await wired(seed);
+  const answered = globalThis.fetch;
+  const held: ((reply: Response) => void)[] = [];
+  globalThis.fetch = ((url: string, init?: RequestInit) => {
+    if (!String(url).endsWith("/draft/edit")) return answered(url, init);
+    one.posts.push({ path: "edit", body: JSON.parse(String(init?.body)) });
+    return new Promise<Response>((done) => held.push(done));
+  }) as unknown as typeof fetch;
+  let revs = 1;
+  const answer = async (moved: Record<string, unknown>, refusal?: string) => {
+    const rev = `01a1d1b3-aa55-76d7-a9a4-00000000000${++revs}`;
+    if (!refusal) {
+      // New objects: the page's cache holds the ones it read.
+      seed[`trading/${SCHWAB}/draft`] = { ...seed[`trading/${SCHWAB}/draft`], ...moved, rev };
+      seed[`trading/${SCHWAB}/ticket`] = { ...seed[`trading/${SCHWAB}/ticket`], rev };
+    }
+    held.shift()!(refusal ? Response.json({ error: "bad_ask", reason: refusal }, { status: 400 }) : Response.json({ node: "draft", rev }));
+    await one.settle();
+  };
+  const buy = () => one.host.querySelector<HTMLButtonElement>('[data-eid="tk.place"]')!;
+  return { ...one, answer, buy, edits: () => one.posts.filter((post) => post.path === "edit").map((post) => post.body), info: () => one.host.querySelector('[data-eid="tk.info"]')!.textContent };
+}
+const FIRST = BASE_DRAFT.rev;
+
+test("a size is drafted as it is typed: until the kernel answers Buy is held and names no size or cost, then it names the typed one", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    const one = await editing();
+    expect([one.buy().disabled, one.buy().textContent, one.info()]).toEqual([false, "Buy100 AAPL @ 185.00 LIMIT", "Trade value18,500.00 USD"]);
+    await focus(qty());
+    await typeInto(qty(), "3");
+    expect([one.buy().disabled, one.buy().textContent, one.info()]).toEqual([true, "Buy—", "Trade value—"]);
+    expect(one.edits()).toEqual([{ qty: "3", rev: FIRST }]);
+    await one.answer({ qty: "3" });
+    expect([one.buy().disabled, one.buy().textContent, qty().value]).toEqual([false, "Buy3 AAPL @ 185.00 LIMIT", "3"]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("text typed while an edit is out goes next, naming the rev that edit made; Esc drafts the size typing began on again", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    const one = await editing();
+    await focus(qty());
+    await typeInto(qty(), "3");
+    await typeInto(qty(), "30");
+    await typeInto(qty(), "300");
+    expect(one.edits()).toEqual([{ qty: "3", rev: FIRST }]);
+    await one.answer({ qty: "3" });
+    expect(one.buy().disabled).toBe(true);
+    expect(one.edits().slice(1)).toEqual([{ qty: "300", rev: "01a1d1b3-aa55-76d7-a9a4-000000000002" }]);
+    await one.answer({ qty: "300" });
+    expect(one.buy().textContent).toBe("Buy300 AAPL @ 185.00 LIMIT");
+    await key(qty(), "Escape");
+    expect(one.edits().slice(2)).toEqual([{ qty: "100", rev: "01a1d1b3-aa55-76d7-a9a4-000000000003" }]);
+    expect(one.buy().disabled).toBe(true);
+    await one.answer({ qty: "100" });
+    expect([one.buy().disabled, one.buy().textContent, qty().value]).toEqual([false, "Buy100 AAPL @ 185.00 LIMIT", "100"]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a size the kernel refuses says its words beside the field, Buy held, the text left to be fixed", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    const one = await editing();
+    await focus(qty());
+    await typeInto(qty(), "0.5");
+    await one.answer({}, "no fractional shares");
+    expect([whyOf("tk.qty").textContent, flagged(qty()), one.buy().disabled, qty().value]).toEqual(["No fractional shares", true, true, "0.5"]);
+    await typeInto(qty(), "5");
+    await one.answer({ qty: "5" });
+    expect([whyOf("tk.qty").textContent, flagged(qty()), one.buy().disabled]).toEqual(["", false, false]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a price off the tick shows what the order takes, Buy held until the field shows it", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    const one = await editing();
+    const input = one.host.querySelector<HTMLInputElement>('input[data-eid="tk.price"]')!;
+    await focus(input);
+    await typeInto(input, "143.123");
+    await one.answer({ price: "143.12" });
+    expect([whyOf("tk.price").textContent, input.value, one.buy().disabled]).toEqual(["The order takes 143.12", "143.123", true]);
+    await blur(input);
+    expect([whyOf("tk.price").textContent, input.value, one.buy().disabled, one.buy().textContent]).toEqual(["", "143.12", false, "Buy100 AAPL @ 143.12 LIMIT"]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a press that began on the held Buy sends nothing, though leaving the field freed it; the next press sends", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    const one = await editing();
+    const input = one.host.querySelector<HTMLInputElement>('input[data-eid="tk.price"]')!;
+    const down = () => act(async () => void one.buy().dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })));
+    const up = () => act(async () => void one.buy().dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
+    const places = () => one.posts.filter((post) => post.path.endsWith("/draft/place")).length;
+    await focus(input);
+    await typeInto(input, "143.123");
+    await one.answer({ price: "143.12" });
+    await down();
+    await blur(input);
+    await up();
+    expect([input.value, one.buy().disabled, places()]).toEqual(["143.12", false, 0]);
+    await down();
+    await up();
+    expect(places()).toBe(1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
 
 test("Buy pressed while the draft read trails the ticket's rev places nothing: the button showed the old terms, and the note says the draft changed", async () => {
   const realFetch = globalThis.fetch;

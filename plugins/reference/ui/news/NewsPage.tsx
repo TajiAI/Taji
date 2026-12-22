@@ -1,7 +1,7 @@
 // The symbol news pane (opened from the dock, gallery, details' news card, or chart events): headlines for the named
 // symbol, or the pane's chart's symbol; a row opens the article.
 import { useState } from "react";
-import { itemOf, symbolsWord, textOf } from "@taji/kit/state/item";
+import { classOf, itemOf, symbolsWord, textOf } from "@taji/kit/state/item";
 import { Unserved, useProduct, useRows, type DetailsRow, type PaneProps } from "@taji/plugin";
 import { openPane } from "@taji/plugin/window";
 import Card from "@taji/kit/ui/Card";
@@ -30,8 +30,15 @@ export const detailsQuery = (symbol: string) => (symbol ? symbolsWord(itemOf("eq
 
 export function NewsPane({ chart }: PaneProps) {
   const { picked, symbol: chartItem, pending } = usePaneSubject(newsSubject, chart);
-  const symbol = picked ?? (chartItem ? textOf(chartItem) : "");
   if (!picked && chart && pending) return <div className="nw-page gpage" data-eid="news.page" />;
+  if (!picked && chartItem && classOf(chartItem) !== "equity")
+    return (
+      <div className="nw-page gpage" data-eid="news.page" role="region" aria-label="News">
+        <PageHead name={textOf(chartItem)} word="News" />
+        <Unserved label="News" product="news" cls={classOf(chartItem)} eid="news.unserved" />
+      </div>
+    );
+  const symbol = picked ?? (chartItem ? textOf(chartItem) : "");
   return <NewsPage symbol={symbol} />;
 }
 

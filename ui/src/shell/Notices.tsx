@@ -1,8 +1,8 @@
 // The window's one toast stack, Base UI toasts on `Float` at the chart's top right, newest on top: the order notices
 // here and the alert fires (`chart/toasts.tsx`). One notice per order row of the kernel's `events` node, whoever acted:
 // each `changed events` frame, and a `lagged` one, reads the rows after the last one read, one read at a time, and the row's own title,
-// side, quantity and prices are the toast's words. Nothing toasts for what stood before the first read (the baseline); when that read failed, the first to answer toasts the rows from this page's start on.
-// Rejected, a page act's refusal and a phone's new Remote Control session (with Sign out) stay until ✕; the rest leave on
+// side, quantity and prices are the toast's words; an order's second rejected row, the one with the reason, takes its first's place. Nothing toasts for what stood before the first read (the baseline); when that read failed, the first to answer toasts the rows from this page's start on.
+// Rejected, a page act's refusal, trading halted and a phone's new Remote Control session (with Sign out) stay until ✕; the rest leave on
 // their own. Trading settings' Show only rejection
 // notifications keeps only those, and Sounds' Who filter hides a notice by who acted. Each row plays its sound cue,
 // shown or not, a plugin's only as a notice (`cues.ts`), as does a Taji-held exit that failed (`failed trading/exits`, and each of the exits read's
@@ -12,7 +12,7 @@
 // with Undo (the desk's `chart/undo`) while no later undo frame on its desk says another change stands above it. A
 // plugin's row toasts only as a notice, which the kernel marks on at most one row in 30 s of a plugin declaring
 // `notices`: headed by its id and the plugin mark, which none of Taji's own notices carry, never by the name it chose.
-// The stack steps sideways off the agent's proposal card (`stackBeside`), never covering it.
+// The stack steps sideways off the agent's proposal card and the Buy and Sell buttons (`stackBeside`).
 import { Check } from "lucide-react";
 import { useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { Button } from "@taji/kit/liquikit/button";
@@ -57,6 +57,8 @@ type Row = {
   /** Who sent the order, where it is not whose it is: the user's press on the agent's draft. */
   sent_by: string | null;
   words: string | null;
+  /** The order's id. */
+  order: string | null;
   account: { alias: string; brokerage: string } | null;
   /** The chat that acted, `null` from the user's own agent app. */
   agent: { session: string; agent: string; name: string } | null;
@@ -71,10 +73,10 @@ type Events = { seq: number; rows: Row[] };
 
 /** A fill's kinds toast as one (the ✓); a partial is one too. */
 const FILLS = ["filled", "exit_fired", "partial"];
-/** A phone's new Remote Control session: shown whatever the trading filter, and kept until ✕. */
-const SECURITY = ["signed_in"];
-/** The kinds that toast; `parked`, `relink` and `trading_halted` do not, and a `plugin` row only as a notice. */
-const TOASTED = [...FILLS, "placed", "modified", "cancelled", "rejected", "refused", "acted", ...SECURITY];
+/** A phone's new Remote Control session, and trading halted: shown whatever the trading filter, and kept until ✕. */
+const ALWAYS = ["signed_in", "trading_halted"];
+/** The kinds that toast; `parked` and `relink` do not, and a `plugin` row only as a notice. */
+const TOASTED = [...FILLS, "placed", "modified", "cancelled", "rejected", "refused", "acted", ...ALWAYS];
 const toasts = (row: Row): boolean => TOASTED.includes(row.kind) || (row.kind === "plugin" && row.notice === true);
 /** What stays until ✕: a rejection, a page act's refusal, the window's own exit failure. */
 const REJECTIONS = ["rejected", "refused", "failed"];
@@ -83,7 +85,7 @@ const SHOWN = 3;
 
 /** Whether a notice shows, by Trading settings' Show only rejection notifications; its sound is the cues', shown or not. */
 const visible = (kind: string, settings: { rejections_only: boolean }): boolean =>
-  SECURITY.includes(kind) || !settings.rejections_only || REJECTIONS.includes(kind);
+  ALWAYS.includes(kind) || !settings.rejections_only || REJECTIONS.includes(kind);
 
 /** A price as the toast writes it: a stop limit names its limit and its stop; none is null. */
 const priced = (limit: string | null, stop: string | null): string | null => (limit === null && stop === null ? null : orderAt({ limit, stop }));
@@ -106,9 +108,12 @@ const boxOf = (el: Element): Box => {
   return [x, y, width, height];
 };
 
-/** `stack` stepped off the agent's proposal card (`--nt-dx`), placed again on every render and whenever the window resizes,
+/** What the stack never stands on: the agent's proposal card, each button that sends or stages an order, and the ticket's Sell and Buy. */
+const KEPT_CLEAR = ".ta-proposal,.tk-place,.tk-idle-side,.tk-sides,.dm-mkt";
+
+/** `stack` stepped off `KEPT_CLEAR` (`--nt-dx`), placed again on every render and whenever the window resizes,
  *  a card mounts on `body` or goes, or the proposal resizes. */
-function useBesideProposal(stack: HTMLElement | null) {
+function useBeside(stack: HTMLElement | null) {
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   useEffect(() => {
     const sizes = new ResizeObserver(redraw);
@@ -132,15 +137,18 @@ function useBesideProposal(stack: HTMLElement | null) {
   useLayoutEffect(() => {
     if (!stack) return;
     stack.style.removeProperty("--nt-dx");
+    stack.removeAttribute("data-left");
     const toasts = [...stack.querySelectorAll(".toast:not([data-limited],[data-ending-style])")].map(boxOf);
-    const card = document.querySelector(".ta-proposal");
+    const kept = [...document.querySelectorAll(KEPT_CLEAR)].map(boxOf).filter(([, , w]) => w > 0);
     const canvas = document.querySelector(".fr-center");
-    if (!toasts.length || !card || !canvas) return;
+    if (!toasts.length || !kept.length || !canvas) return;
     const left = Math.min(...toasts.map(([x]) => x));
     const top = Math.min(...toasts.map(([, y]) => y));
     const extent: Box = [left, top, Math.max(...toasts.map(([x, , w]) => x + w)) - left, Math.max(...toasts.map(([, y, , h]) => y + h)) - top];
-    const dx = stackBeside(extent, boxOf(card), boxOf(canvas));
+    const dx = stackBeside(extent, kept, boxOf(canvas));
     if (dx) stack.style.setProperty("--nt-dx", `${dx}px`);
+    // Moved to the left edge, Close all stands on the stack's other side.
+    stack.toggleAttribute("data-left", dx < 0);
   });
 }
 
@@ -179,7 +187,7 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
   manager.current = toast;
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const [stack, setStack] = useState<HTMLDivElement | null>(null);
-  useBesideProposal(stack);
+  useBeside(stack);
   const link = useRef<LinkNode | undefined>(undefined);
   link.current = useNode<LinkNode>("link").data;
   /** A page act's account id as its alias, else its brokerage. */
@@ -281,12 +289,13 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
     else manager.current.add({ id, type: "notice", data: { eid: "notice" }, timeout: 0, onClose: () => signIns.current.delete(id), ...toast });
   };
   const add = (notice: Notice, id?: string) => {
+    const stays = REJECTIONS.includes(notice.kind) || ALWAYS.includes(notice.kind);
     manager.current.add({
       id,
       type: "notice",
       data: { eid: "notice" },
-      timeout: REJECTIONS.includes(notice.kind) ? 0 : LINGER_MS,
-      priority: REJECTIONS.includes(notice.kind) ? "high" : "low",
+      timeout: stays ? 0 : LINGER_MS,
+      priority: stays ? "high" : "low",
       title: (
         <span className="nt-head" data-kind={notice.kind}>
           {notice.kind === "filled" ? <Check className="nt-done" size={16} strokeWidth={2.5} aria-label="Executed" /> : <i className="dot" />}
@@ -331,7 +340,7 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
         if (row.kind === "acted") (working() ? waiting.push(row) : addActed(row));
         else if (row.kind === "signed_in") await addSignedIn(row);
         else if (row.kind === "plugin") manager.current.add(pluginNotice(row));
-        else add(noticeOf(row));
+        else add(noticeOf(row), row.kind === "rejected" && row.order ? `rejected:${row.order}` : undefined);
       }
     };
     /** The reads after the cursor, one at a time in frame order, so none replays a row. */
