@@ -1851,8 +1851,10 @@ pub(crate) fn ipos_rows(raw: &Value, first_seen: i64) -> Vec<reference::ipos::Ro
 const DELAYED_FEED: &str = "delayed";
 
 /// One Yahoo contract as a chain row: bid, ask, last, volume, open interest
-/// and IV as served, a side of 0 (no book) absent, its last print dated and
-/// no quote time (Yahoo states none); mid and greeks stay the kernel's.
+/// and IV as served, a side of 0 (no book) absent and with it, where neither
+/// side stands, the IV: Yahoo then states a placeholder (0.5, 0.25, 0.125, …,
+/// 0.00001). Its last print is dated and it has no quote time (Yahoo states
+/// none); mid and greeks stay the kernel's.
 fn chain_row(underlying: &str, c: &crate::Contract) -> Option<ChainRow> {
     let mut row = ChainRow::listing(underlying, &c.contract)?;
     let side = |v: Option<f64>| dec(v.filter(|v| *v > 0.0));
@@ -1861,7 +1863,7 @@ fn chain_row(underlying: &str, c: &crate::Contract) -> Option<ChainRow> {
     row.last = dec(c.last);
     row.volume = c.volume.and_then(|v| u64::try_from(v).ok());
     row.open_interest = c.open_interest.and_then(|v| u64::try_from(v).ok());
-    row.iv = dec(c.iv);
+    row.iv = dec(c.iv).filter(|_| row.bid.is_some() || row.ask.is_some());
     row.last_ts = c
         .last_trade
         .and_then(|at| jiff::Timestamp::from_second(at).ok());
@@ -2185,10 +2187,12 @@ fn quote_pair(symbol: &str, class: InstrumentClass, got: &crate::Quote, now: i64
         .and_then(|hint| u32::try_from(hint).ok())
         .unwrap_or(2);
     let px = |v: Option<f64>| dec(v).map(|d| d.round_dp(dp));
+    // Yahoo states a side nobody quotes, both while the market is shut, as 0.
+    let side = |v: Option<f64>| px(v.filter(|v| *v != 0.0));
     let delayed = got.delayed_by.map(|minutes| minutes > 0);
     let quote = ticks::quote_tick(
         of,
-        [px(got.bid), px(got.ask), None, None],
+        [side(got.bid), side(got.ask), None, None],
         (None, now),
         delayed,
     );
@@ -3695,6 +3699,23 @@ pub(crate) mod tests {
         assert_eq!(row.last_ts.map(|t| t.as_second()), Some(1_793_030_000));
         assert!(row.delta.is_none() && row.mid.is_none() && row.ts.is_none());
         holds(InstrumentClass::Option, DataProduct::Chains, &[row]);
+        // The market shut: no book, and an IV that is a power of two.
+        let shut = crate::Contract {
+            bid: Some(0.0),
+            ask: Some(0.0),
+            iv: Some(0.250_007_5),
+            ..c.clone()
+        };
+        assert_eq!(chain_row("AAPL", &shut).expect("listed").iv, None);
+        let worthless = crate::Contract {
+            bid: Some(0.0),
+            ask: Some(0.01),
+            ..c.clone()
+        };
+        assert_eq!(
+            chain_row("AAPL", &worthless).expect("listed").iv,
+            Some(d("1.25"))
+        );
         let bad = crate::Contract {
             contract: "NOTOCC".into(),
             ..c
@@ -3908,6 +3929,22 @@ pub(crate) mod tests {
         let (quote, trade) = quote_pair("AAPL", InstrumentClass::Equity, &late, 5);
         assert_eq!(quote.expect("a book").delayed, Some(true));
         assert_eq!(trade.expect("a print").delayed, Some(true));
+        let shut = crate::Quote {
+            bid: Some(0.0),
+            ask: Some(0.0),
+            ..book.clone()
+        };
+        let (quote, trade) = quote_pair("AAPL", InstrumentClass::Equity, &shut, 5);
+        assert!(quote.is_none(), "no book while the market is shut");
+        assert!(trade.is_some(), "its last print stands");
+        let one_side = crate::Quote {
+            bid: Some(0.0),
+            ..book.clone()
+        };
+        let (quote, _) = quote_pair("AAPL", InstrumentClass::Equity, &one_side, 5);
+        let quote = quote.expect("an ask");
+        assert_eq!(quote.bid_price, None);
+        assert_eq!(quote.ask_price, Some("100.5".parse().unwrap()));
         let none = quote_pair("AAPL", InstrumentClass::Equity, &crate::Quote::default(), 5);
         assert!(none.0.is_none() && none.1.is_none());
     }
