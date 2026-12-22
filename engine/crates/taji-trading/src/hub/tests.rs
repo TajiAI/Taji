@@ -4979,9 +4979,10 @@ fn a_resting_spread_with_streaming_legs_reads_no_vendor() {
 }
 
 /// Legs a vendor quotes with no time (Yahoo) still net, for a payoff; the sim,
-/// which fills a spread on its net's minute, is given none.
+/// which fills a spread on its net's minute, is given the net undated and
+/// refuses the spread.
 #[test]
-fn legs_quoted_with_no_time_net_and_fill_nothing() {
+fn legs_quoted_with_no_time_net_undated() {
     use stadium::sim::Marks;
     const UNDATED: &str = r#"{"snapshots":{
         "SPY261016P00500000":{"latestQuote":{"bp":2.1,"ap":2.2}},
@@ -4994,7 +4995,8 @@ fn legs_quoted_with_no_time_net_and_fill_nothing() {
         .block()
         .expect("both legs are quoted");
     assert_eq!((net.net.mid, net.net.ts), (d(-1.0), None));
-    assert_eq!(rt.block_on(HubMarks::new(hub).net(&legs)), None);
+    let (net, _) = rt.block_on(HubMarks::new(hub).net(&legs)).expect("a net");
+    assert_eq!(net.ts, None, "the simulator is told it is undated");
 }
 
 /// A leg's stream lapsing unprices it: the net falls back to the legs' read

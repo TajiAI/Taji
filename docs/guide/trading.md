@@ -10,7 +10,7 @@ You pick the account your orders go to, place an order from the ticket, the char
 
 Every launch starts on the paper stage. The paper stage holds every account that is not live, `taji_sim` included.
 
-`taji_sim` is a simulated broker inside Taji, made the first time Taji starts, for equities, options, futures and crypto. It keeps its book and journal across restarts, and no order it takes leaves your machine. It refuses a market order on one option contract, a futures market order outside the contract's Globex session, and a resting equity order on a symbol with no quote stream; a limit order on one option contract fills only where that contract has bars. [Orders](../architecture/orders.md#how-does-taji_sim-fill-an-order) holds its fill rules.
+`taji_sim` is a simulated broker inside Taji, made the first time Taji starts, for equities, options, futures and crypto. It keeps its book and journal across restarts, and no order it takes leaves your machine. It refuses a market order on one option contract, a futures market order outside the contract's Globex session, and a resting equity order on a symbol with no quote stream; with no brokerage linked it refuses every option order, since Yahoo streams no option bars and dates no option quote. Once one is linked, a limit order on one contract fills only where that contract has bars. [Orders](../architecture/orders.md#how-does-taji_sim-fill-an-order) holds its fill rules.
 
 ## Place an order
 

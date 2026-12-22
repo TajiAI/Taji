@@ -202,7 +202,7 @@ It holds in the other direction too. A close first waits for every order on its 
 | Equity or crypto market | at the side of a usable quote standing when it arrives, a buy at the ask and a sell at the bid, else the newest print after it |
 | Futures market | at the intent's `ref_price`, never off a bar: the chart's price while it is at most 5 s old, else the quote read then, else a fill as fresh; refused outside the contract's Globex session, as its close is |
 | Resting equity | whole, off its quote stream, delayed or not; refused where none streams |
-| Resting option spread | once its legs' net mid reaches its net |
+| Resting option spread | once its legs' net mid reaches its net; refused where their quotes carry no time, as Yahoo's do not |
 | Any other resting order | whole, off bars, a future's off the minute still forming as well |
 | Single-leg option market | refused: the sim prices no option itself |
 

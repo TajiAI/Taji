@@ -20,7 +20,8 @@
 //!   ([`Marks::net`], sampled at the read) fills it by `NetMid` on the minute
 //!   at or after its placement, each leg at its mid with the residual on the
 //!   first leg so the fill's net is the resting net; with no net it rests
-//!   `confirmed`. `replace_order` moves the resting net, the id kept. A
+//!   `confirmed`, and one whose net has no time is refused at its placement.
+//!   `replace_order` moves the resting net, the id kept. A
 //!   scripted leg leaves `positions()` once its expiry has settled.
 //! - Futures: a Market fills one leg at the intent's `ref_price`, at the
 //!   placing instant on a clocked sim, else after `default_fill_after_polls`
@@ -135,7 +136,7 @@ pub struct Print {
 }
 
 /// A spread's net now, and each leg's mid in its legs' order; one with no `ts`
-/// fills nothing.
+/// fills nothing, and a spread placed on it is refused.
 pub type SpreadMark = (NetQuote, Vec<Decimal>);
 
 /// The sim's price source: the closed 1m bars held for `symbol`, and its live
@@ -1902,6 +1903,16 @@ impl SimBroker {
                 if let Some(shape) = refused {
                     return Err(BrokerageError::unsent(SIM_VENUE, &shape));
                 }
+            }
+            if let Placed::Opt { legs, .. } = &placed
+                && let Some(marks) = &self.marks
+                && let Some((quote, _)) = marks.net(legs).await
+                && quote.ts.is_none()
+            {
+                return Err(BrokerageError::unsent(
+                    SIM_VENUE,
+                    "an option spread whose quotes carry no time (link a brokerage that quotes options)",
+                ));
             }
             if let Placed::Fut { contract, .. } = &placed
                 && let Some(clock) = &self.clock
@@ -5272,6 +5283,32 @@ mod tests {
         quote("2026-07-06T14:31:30Z", -200);
         let again = sim.order_status("tok", &placed.order_id).await.unwrap();
         assert_eq!(again.legs, snap.legs);
+    }
+
+    /// A spread whose quotes carry no time could never fill: it is refused, as
+    /// a lone option with no bars is, never left working.
+    #[tokio::test]
+    async fn a_spread_off_undated_quotes_is_refused() {
+        let vc = Arc::new(VirtualClock::new(ts("2026-07-06T14:30:30Z")));
+        let undated = taji_brokerage::spread::NetQuote::new(
+            Decimal::new(-135, 2),
+            Decimal::new(-125, 2),
+            None,
+        );
+        let marks = NetMarks(Mutex::new(Some((undated, Vec::new()))));
+        let sim = SimBroker::with_marks(Clock::Virtual(vc), Arc::new(marks));
+        let refused = sim
+            .place_order("tok", &tests_support::condor_intent("vertical"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            BrokerageError::unsent(
+                "taji_sim",
+                "an option spread whose quotes carry no time (link a brokerage that quotes options)"
+            )
+            .to_string()
+        );
     }
 
     /// A Market buy fills at a usable ask; with none, or one older than 5 s,

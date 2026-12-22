@@ -11,7 +11,7 @@ Install the app ([Install Taji](app.md)), or build it from source ([Build from s
 The window opens on the welcome. Click **Get started**.
 
 - Taji's kernel, `taji`, is now running on your machine. It owns your desks, accounts, orders and market data; the window is one of its clients.
-- It made `taji_sim`, a simulated broker for equities, options, futures and crypto, with no key.
+- It made `taji_sim`, a simulated broker for equities, futures and crypto with no key, and for options once a brokerage is linked.
 
 ## 2. Open the chart
 

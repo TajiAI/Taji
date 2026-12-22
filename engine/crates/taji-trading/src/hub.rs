@@ -5145,8 +5145,7 @@ impl stadium::sim::Marks for HubMarks {
     }
 }
 
-/// `net` and each leg's mid off its row: the row's, else its bid and ask's. A
-/// net with no time is none, as in [`quote_of`]: its age is unknown.
+/// `net` and each leg's mid off its row: the row's, else its bid and ask's.
 fn spread_mark<'a>(
     net: taji_brokerage::spread::NetQuote,
     rows: impl Iterator<Item = &'a taji_brokerage::chain::ChainRow>,
@@ -5154,7 +5153,7 @@ fn spread_mark<'a>(
     let mids = rows
         .map(|row| row.mid.or(Some((row.bid? + row.ask?) / Decimal::TWO)))
         .collect::<Option<Vec<_>>>()?;
-    net.ts.is_some().then_some((net, mids))
+    Some((net, mids))
 }
 
 /// A quote's two-sided book at the vendor's quote time, else when Taji took
