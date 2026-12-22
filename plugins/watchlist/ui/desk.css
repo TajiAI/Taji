@@ -189,6 +189,9 @@
 .dt-chg.up{color:var(--up-list)}
 .dt-chg.down{color:var(--down-detail)}
 .dt-time{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px;font-size:var(--fs-body);line-height:18px;color:var(--ink-3)}
+/* One line at the narrowest pane: how late leads, so a long list of names is what the edge clips. */
+.dt-source{display:flex;align-items:center;height:18px;overflow:hidden}
+.dt-source .chip{order:-1}
 .dt-session{display:flex;align-items:center;gap:4px;font-size:var(--fs-body);line-height:18px;color:var(--accent)}
 .dt-sec{margin-top:24px}
 /* The frame before the list answers holds the price and receipt lines' heights, blank. */

@@ -14,9 +14,10 @@ import { type DockProps, QUOTED, Refused, useDayQuote, useDisplayTz, useNode, us
 import { decimalNumber } from "@taji/kit/state/arrow";
 import { classOf, symbolsWord, textOf } from "@taji/kit/state/item";
 import { extendedWords, priceOf } from "@taji/kit/state/quote";
-import DelayedChip, { OffChip } from "@taji/kit/ui/DelayedChip";
+import { OffChip } from "@taji/kit/ui/DelayedChip";
+import { named } from "@taji/kit/link/forms";
 import Logo from "@taji/kit/ui/Logo";
-import { Unserved } from "@taji/plugin";
+import { SourceMark, TAJI, Unserved } from "@taji/plugin";
 import { offsetOf } from "@taji/kit/shell/zones";
 import { usePicked } from "./picked";
 import SymbolNotes, { openNotes, useNotesShown } from "./SymbolNotes";
@@ -74,6 +75,30 @@ const STATS: [
   ["Short interest", STOCK, (_b, _r, _n, _t, short) => compact(short?.shares ?? null)],
   ["Days to cover", STOCK, (_b, _r, _n, _t, short) => (short?.days == null ? null : short.days.toFixed(2))],
 ];
+
+/** The details column each Key stat is read off; Volume is the quote's and the short interest its own read's. */
+const COLUMN: Record<string, string> = {
+  "Next earnings report": "next_earnings",
+  "Average Volume (30D)": "avg_volume_30d",
+  "Market capitalization": "market_cap",
+  "Dividend yield (indicated)": "dividend_yield",
+  "Price to earnings Ratio (TTM)": "pe",
+  "Shares float": "float",
+};
+/** The details columns drawn above the Key stats. */
+const HEAD = ["name", "exchange", "currency", "sector", "industry"];
+
+/** Whose the pane's figures are: `by` each provider once, the quote's (`source`) first, then those of the columns drawn
+ *  (`avg` the Volume section's average); `tips` each of the `stats` that is not the first's, by its label. */
+export function sourcesOf(body: DetailsRow | null, source: string | null, stats: [string, string][], short: ShortInterest | null, avg = false): { by: string[]; tips: Record<string, string> } {
+  const stated = new Map((body?.sources ?? []).map((one) => [one.column, one.provider]));
+  const whose = (label: string) => (label === "Short interest" ? short?.by : label === "Days to cover" ? short?.daysBy : stated.get(COLUMN[label] ?? ""));
+  const each = stats.map(([label]) => [label, whose(label)] as const);
+  const drawn = [source, ...HEAD.map((column) => stated.get(column)), avg ? stated.get("avg_volume_30d") : null, ...each.map(([, one]) => one)];
+  const by = [...new Set(drawn.filter((one) => typeof one === "string"))];
+  const tips = each.flatMap(([label, one]) => (one && one !== by[0] ? [[label, one === TAJI ? "Worked out by Taji" : `Stated by ${named(one)}`]] : []));
+  return { by, tips: Object.fromEntries(tips) };
+}
 
 /** The "In 18 days" for a coming `day` (`YYYY-MM-DD`), counted in whole days from today in `tz`, else the
  *  day's date. */
@@ -253,20 +278,21 @@ export default function Details({ deskId, chart }: DockProps) {
   const currency = d?.currency ? (
     <span className="dt-cur">{d.currency}</span>
   ) : null;
-  const stats = keyStats(body, row, Date.now(), !volume, tz, shortInterestOf(short.data));
+  const interest = shortInterestOf(short.data);
+  const stats = keyStats(body, row, Date.now(), !volume, tz, interest);
+  const { by, tips } = sourcesOf(body, row.source, stats, interest, volume);
   const tone = (n: number | null) => (hue(n) ? `dt-chg ${hue(n)}` : "dt-chg");
   // The details sign a rise, as the list does not.
   const plus = (n: number | null, text: string) =>
     n !== null && n > 0 ? `+${text}` : text;
 
-  // Not live says so in words, a delayed quote its chip, beside the receipt; nothing live, the receipt alone.
+  // Not live says so in words beside the receipt, else the receipt alone.
   const off = row.refused || row.lapsed;
+  const delay = !off && row.delayed ? (row.delay ?? { provider: row.source, delay_s: null }) : null;
   const time = (
     <div className="dt-time" data-eid="details.time">
       {off ? (
         <OffChip eid="details.off" lapsed={!row.refused} why={offWords(row)} />
-      ) : row.delayed ? (
-        <DelayedChip eid="details.delayed" delay={row.delay} />
       ) : null}
       <span>{off ? offWords(row) : `Last update at ${at}`}</span>
     </div>
@@ -320,6 +346,11 @@ export default function Details({ deskId, chart }: DockProps) {
           </div>
         )}
         {!line && off && <div className="dt-now" data-eid="details.now">{time}</div>}
+        {(by.length > 0 || delay) && (
+          <div className="dt-source">
+            <SourceMark eid="details.source" product="details" item={row.symbol} by={by} delay={delay} />
+          </div>
+        )}
         {answered && !refused && !line && !off && !d?.name && stats.length === 0 && (
           <div className="unserved" data-eid="details.none">
             <p className="unserved-head">No linked source has anything on {textOf(row.symbol)}.</p>
@@ -331,7 +362,7 @@ export default function Details({ deskId, chart }: DockProps) {
         {(stats.length > 0 || !answered) && (
           <div className="dt-sec" data-eid="details.stats">
             <div className="dt-sec-title">Key stats</div>
-            <KeyRows key={row.symbol} rows={stats} />
+            <KeyRows key={row.symbol} rows={stats} tips={tips} />
           </div>
         )}
         {row.class === "equity" && answered && (d?.kind ?? "stock") === "stock" && <Slot name="details.sections@1" item={row.symbol} keyStats={stats.length === 0} shown={sections} />}

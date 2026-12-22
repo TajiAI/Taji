@@ -24,7 +24,7 @@ test("the kernel's news rows map to stories, newest first: `published_utc` the t
 
 test("the wire fixture's news row reads as a story", () => {
   const answer = rowsBodyOf(tableFromIPC(ROW_ARROWS["get/news"]({ rows: fixtureRows(newsFixture) })));
-  expect(storiesOf(answer)).toEqual([{ id: "1001", at: 1_791_462_600_000, symbols: ["SPY"], headline: "Example headline", provider: "example", author: "Example author", body: ["..."] }]);
+  expect(storiesOf(answer)).toEqual([{ id: "1001", at: 1_791_462_600_000, symbols: ["SPY"], headline: "Example headline", provider: "example", by: "alpaca", author: "Example author", body: ["..."] }]);
 });
 
 test("a refusal, an empty answer or an unknown shape is no stories, never invented ones", () => {

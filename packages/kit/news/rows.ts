@@ -2,7 +2,8 @@
 import { addDays, stampIn } from "../calendar/rows";
 import { itemOf, symbolsWord } from "../state/item";
 
-export type Story = { id: string; at: number; symbols: string[]; headline: string; provider: string; author: string | null; body: string[] };
+/** `provider` the publisher, `by` the data provider that served the row. */
+export type Story = { id: string; at: number; symbols: string[]; headline: string; provider: string; by?: string | null; author: string | null; body: string[] };
 
 /** `get/news`'s query for `symbol`'s stories of the past week, `limit` at most: a range read names its `from`, by New York date so the query holds still all day. */
 export function latestNews(symbol: string, limit: number, now = Date.now()): string {
@@ -29,6 +30,7 @@ function storyOf(row: Row, i: number): Story | null {
     symbols,
     headline,
     provider: text(row.source) ?? "",
+    by: text(row.provider),
     author: text(row.author),
     body,
   };

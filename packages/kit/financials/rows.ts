@@ -323,8 +323,8 @@ export function targetOf(answer: unknown): Target | null {
 }
 
 /** The newest-settled `short_interest` row's shares and the `days_to_cover` line of that row's `period_end_date`
- *  (null where none); null unless the answer holds a row with shares. */
-export type ShortInterest = { shares: number; days: number | null };
+ *  (null where none), each with its row's provider; null unless the answer holds a row with shares. */
+export type ShortInterest = { shares: number; days: number | null; by: string | null; daysBy: string | null };
 export function shortInterestOf(answer: unknown): ShortInterest | null {
   const rows = rowsOf(answer) ?? [];
   const row = rows
@@ -336,7 +336,7 @@ export function shortInterestOf(answer: unknown): ShortInterest | null {
     .filter((one) => one.kind === "short_interest" && one.line === "days_to_cover" && one.period_end_date === row.period_end_date && num(one.value) !== null)
     .sort((a, b) => a.knowable_utc - b.knowable_utc)
     .at(-1);
-  return { shares: num(row.value)!, days: days ? num(days.value) : null };
+  return { shares: num(row.value)!, days: days ? num(days.value) : null, by: row.provider ?? null, daysBy: days?.provider ?? null };
 }
 
 /** What the Financials shows off a `get/fundamentals` answer. */

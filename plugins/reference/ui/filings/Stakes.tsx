@@ -97,6 +97,7 @@ export function StakesPage({ symbol }: { symbol: string }) {
       symbol={symbol}
       name={name}
       word="Ownership stakes"
+      of={{ product: "ownership_stakes", data: stakes.data }}
       acts={
         <Act eid="stakes.feed" onClick={() => showFilings({ page: "stakes-feed" })}>
           All companies
@@ -144,7 +145,7 @@ const feedKey = (row: Stake) => `${row.accession}/${row.filer_cik ?? row.filer_n
 export function StakesFeed() {
   const stakes = useRows("ownership_stakes", "class=equity&forms=13D");
   return (
-    <Page eid="stakes.feed.page" label="Latest 13D filings" name="Activist stakes" word="Every company">
+    <Page eid="stakes.feed.page" label="Latest 13D filings" name="Activist stakes" word="Every company" of={{ product: "ownership_stakes", data: stakes.data }}>
       <p className="fl-purpose">The latest 13D filings: holders of over 5% who may seek to influence the company.</p>
       <Rows<Stake> answer={stakes} label="Ownership stakes" product="ownership_stakes" none="No 13D filed lately." head={<Table columns={FEED_COLUMNS} rows={[]} rowKey={feedKey} empty={null} />}>
         {(rows) => <Table columns={FEED_COLUMNS} rows={rows} rowKey={feedKey} empty={null} />}

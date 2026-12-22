@@ -1,8 +1,8 @@
 // The details' Options: the ATM IV term structure 1W..1Y with hollow
 // markers on a right axis, then the volatility curve of the expiry nearest 30 days by strike, both off the kernel's
-// `options/surface` (the drawer's Volatility read, computed from the chain), Alpaca's without OPRA saying so under the
-// first block drawn. A refusal is its line.
-import { Refused, useNode } from "@taji/plugin";
+// `options/surface` (the drawer's Volatility read, computed from the chain); under the first block drawn, whose chain it
+// is, how late, and that an indicative feed is not the market. A refusal is its line.
+import { Refused, SourceMark, useNode } from "@taji/plugin";
 import { runs, surfacePath, type SurfaceAnswer, INDICATIVE } from "@taji/kit/options/surface";
 import { refusalLine } from "@taji/kit/trade/refusal";
 import { useWidth } from "./Seasonals";
@@ -115,10 +115,17 @@ export default function Options({ item }: { item: string }) {
   const term = data.tenors.some((one) => one.iv !== null);
   const curve = !!smile && smile.points.length > 1;
   // Under whichever block draws first.
-  const note = data.feed === "indicative" && (
-    <p className="dx-said" data-eid="details.options.indicative">
-      {INDICATIVE}
-    </p>
+  const note = (
+    <>
+      <div className="dx-src">
+        <SourceMark eid="details.options.source" product="chains" item={item} by={[data.provider]} delay={data.feed === "delayed" ? { provider: data.provider, delay_s: null } : null} />
+      </div>
+      {data.feed === "indicative" && (
+        <p className="dx-said" data-eid="details.options.indicative">
+          {INDICATIVE}
+        </p>
+      )}
+    </>
   );
   if (!term && !curve)
     return (

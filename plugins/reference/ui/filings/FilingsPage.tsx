@@ -218,6 +218,7 @@ function SymbolFilings({ symbol }: { symbol: string }) {
           </Button>
         </>
       }
+      of={{ product: "filings", data: (text ? hits : list).data }}
       after={open && <Viewer filing={open} onClose={() => setOpen(null)} />}
     >
       {text ? (
@@ -262,7 +263,7 @@ function AllFilings() {
   const [open, setOpen] = useState<Filing | null>(null);
   const hits = useRows("filings", text ? `class=equity${textWord(text)}&limit=100` : null);
   return (
-    <Page eid="filings.all.page" label="SEC filings" name="SEC filings" word="Every company" after={open && <Viewer filing={open} onClose={() => setOpen(null)} />}>
+    <Page eid="filings.all.page" label="SEC filings" name="SEC filings" word="Every company" of={{ product: "filings", data: hits.data }} after={open && <Viewer filing={open} onClose={() => setOpen(null)} />}>
       <p className="fl-purpose">Search the text of every company's filings.</p>
       <SearchBox text={typed} onText={setText} placeholder="Search all filings" />
       {text && <Hits answer={hits} columns={ALL_COLUMNS} onOpen={setOpen} />}

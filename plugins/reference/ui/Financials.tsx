@@ -8,7 +8,7 @@ import { named } from "@taji/kit/link/forms";
 import { rowsOf, type Filing } from "@taji/kit/filings/rows";
 import { Overlay, Viewer } from "./filings/Viewer";
 import { classOf, symbolsWord, textOf } from "@taji/kit/state/item";
-import { Unserved, useOverlay, useProduct, useRows, type DetailsRow, type PaneProps } from "@taji/plugin";
+import { TAJI, Unserved, useOverlay, useProduct, useRows, type DetailsRow, type PaneProps, type RowsBody } from "@taji/plugin";
 import { openPane } from "@taji/plugin/window";
 import Flip from "@taji/kit/ui/Flip";
 import Card from "@taji/kit/ui/Card";
@@ -17,6 +17,7 @@ import PageHead from "@taji/kit/ui/PageHead";
 import { Chart, figure, hue, type Series, type Unit, Waterfall } from "@taji/kit/financials/Chart";
 import Empty from "./Empty";
 import Executives from "./Executives";
+import Foot from "./Foot";
 import "./financials.css";
 import Float from "@taji/kit/ui/Float";
 import { financialsOf, signedPct, statementOf, statisticsOf, type Basis, type Financials as FinancialsData, type Line, type Pair, type Restated, type Table, type Vintage } from "@taji/kit/financials/rows";
@@ -81,9 +82,9 @@ export function performance(table: Table): Series[] {
 const chartOf = (table: Table): Series[] =>
   table.lines.filter((one) => one.color !== undefined && !one.group).map((one) => ({ name: one.name, color: one.color!, values: one.values.slice(0, table.periods.length), unit: one.unit }));
 
-/** A figure, naming its provider on hover (the window's tooltip, `packages/kit/shell/Tip.tsx`). */
+/** A figure, naming its provider, or Taji where the kernel worked it out, on hover (the window's tooltip, `packages/kit/shell/Tip.tsx`). */
 function Cell({ v, line, provider }: { v: number | null; line: Line; provider: string | null }) {
-  const tip = v !== null && provider ? `From ${named(provider)}` : undefined;
+  const tip = v !== null && provider ? (provider === TAJI ? "Worked out by Taji" : `From ${named(provider)}`) : undefined;
   return (
     <span data-tip={tip} data-tip-side={tip && "top"} data-eid={tip && "financials.cell"}>
       {figure(v, line.unit)}
@@ -443,6 +444,7 @@ export default function Financials({ item, tab, onTab }: { item: string; tab: Ta
   const [statement, setStatement] = useState<Statement>("income");
   const kind = kindOf(tab, statement);
   const answer = useProduct<unknown>("fundamentals", kind && asked(item, kind));
+  const pay = useRows("executive_comp", tab === "Executives" ? symbolsWord(item) : null);
   const name = useProduct<DetailsRow | null>("details", symbolsWord(item)).data?.name ?? symbol;
   const pickTab = onTab ?? ((next: Tab) => showFinancials(item, next));
   const bodyScroll = useScrollRegion(`${symbol} ${tab.toLowerCase()}`);
@@ -464,6 +466,11 @@ export default function Financials({ item, tab, onTab }: { item: string; tab: Ta
       <div className="fn-body" key={tab} {...bodyScroll}>
         <Body item={item} answer={answer} tab={tab} statement={statement} onStatement={setStatement} onTab={pickTab} />
       </div>
+      {tab === "Executives" ? (
+        <Foot eid="financials.source" product="executive_comp" item={item} answer={pay.data} />
+      ) : (
+        <Foot eid="financials.source" product="fundamentals" item={item} answer={answer.data as RowsBody | undefined} />
+      )}
     </div>
   );
 }

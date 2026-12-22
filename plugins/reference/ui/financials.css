@@ -152,6 +152,10 @@
 .dx-y{text-anchor:end}
 .dx-x{text-anchor:middle}
 .dx [data-left]{text-anchor:start}
+/* how late leads, so the names are what a narrow pane clips */
+.dx-src{display:flex;align-items:center;height:18px;overflow:hidden}
+.dx-src:empty{display:none}
+.dx-src .chip{order:-1}
 .dx-said{margin:0;font-size:var(--fs-body);line-height:18px;color:var(--ink-2)}
 @container pane (width < 600px){
   .fn-tabs{padding:0 var(--sp-12)}

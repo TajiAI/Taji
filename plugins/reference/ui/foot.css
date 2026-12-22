@@ -1,0 +1,2 @@
+/* One line at any width: names past the pane's edge are clipped, never wrapped. */
+.ref-foot{flex:none;display:flex;align-items:center;height:28px;padding:0 var(--sp-12);border-top:1px solid var(--line);overflow:hidden}
