@@ -1575,7 +1575,7 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
     app.loop_watch.enter("start", None, Instant::now());
     app.start();
     app.dev_unlock_at_boot();
-    app.loop_watch.leave();
+    app.loop_watch.leave(Instant::now());
     let reason = loop {
         if let Some(reason) = app.pass(&events) {
             break reason;
@@ -14530,6 +14530,7 @@ mod lane_tests {
     fn a_desk_that_does_not_read_is_left_and_a_note_names_it() {
         let (mut kept, root, due) = persisting();
         assert!(kept.app.persist_step(due));
+        crate::behind::flush();
         let loaded = crate::desks_dir::load(root.path());
         let unread = loaded[2].0.join(crate::desks_dir::DESK_JSON);
         std::fs::write(&unread, "{\"id\":").unwrap();

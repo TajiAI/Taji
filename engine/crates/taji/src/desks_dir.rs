@@ -867,6 +867,7 @@ mod tests {
                 1_788_465_300,
             ));
             let path = create(dir.path(), &original).expect("the desk is created");
+            behind::flush();
             fs::write(path.join(LAYOUT_JSON), unread).unwrap();
             fs::create_dir(path.join(INDICATORS)).unwrap();
 
