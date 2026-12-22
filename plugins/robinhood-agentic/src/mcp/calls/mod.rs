@@ -530,7 +530,7 @@ impl AccountRef {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-')
         {
-            return Err(format!("{number:?} is not an account number"));
+            return Err(format!("{} is not an account number", masked(number)));
         }
         Ok(Self(number.to_string()))
     }
@@ -539,6 +539,12 @@ impl AccountRef {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// An account number as an error, a log line or a kept request names it: its last four characters.
+pub(crate) fn masked(number: &str) -> String {
+    let skip = number.chars().count().saturating_sub(4);
+    format!("****{}", number.chars().skip(skip).collect::<String>())
 }
 
 /// Every bar granularity the vendor spells, off its own schema.
@@ -1813,7 +1819,10 @@ mod tests {
             .is_err()
         );
         assert!(AccountRef::new("").is_err());
-        assert!(AccountRef::new("RH1 EXAMPLE").is_err());
+        assert_eq!(
+            AccountRef::new("RH1 EXAMPLE").unwrap_err(),
+            "****MPLE is not an account number"
+        );
     }
 
     /// The REQUEST side of the wire: this pins what we send.
