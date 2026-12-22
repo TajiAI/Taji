@@ -74,7 +74,12 @@ async function mount() {
     const asked = () => sent.findLast((ask) => ask.type === "stream" && ask.product === "bars" && ask.timeframe === timeframe);
     await until(() => asked() !== undefined);
     const bars = Array.from({ length: from - to }, (_, i) => ({ symbol: "SPY", timeframe, t: at(name, from - 1 - i), o: 100, h: 101, l: 99, c: 100, v: 10, closed: true }));
-    await act(async () => live().frame({ type: "rows", id: asked()!.id, history: true, ...(load && { load: true }) }, barRows(bars)));
+    const { id } = asked()!;
+    await act(async () => {
+      live().frame({ type: "rows", id, history: true, ...(load && { load: true }) }, barRows(bars));
+      // The kernel says a load's status right after its rows (`drain`, wire/ws.rs).
+      live().frame({ type: "status", id, provider: "alpaca", liveness: "live", delay_s: null, last_tick_utc: null, session: "regular", adjusted: true, error: null, code: null });
+    });
   };
   const settled = async () => {
     await quiet(() => JSON.stringify([box.querySelector<HTMLElement>("[data-i0]")?.dataset.i0, box.querySelector<HTMLElement>("canvas[data-bars]")?.dataset.bars]));
@@ -119,6 +124,13 @@ test("a range landing with an interval the pane still draws the old bars of is n
   for (const step of ["interval", "recent", "older", "range"] as const) await pane.land("5Y", step);
   // The daily range ends on the weekly series' own last bar.
   for (const step of ["both", "recent", "older"] as const) await pane.land("1Y", step);
+  expect(pane.drawn()).toEqual(wanted("1Y"));
+});
+
+test("a reload, whose newest bars come before its older ones, leaves the window where it was", async () => {
+  const pane = await mount();
+  for (const step of ["interval", "recent", "older", "range"] as const) await pane.land("1Y", step);
+  for (const step of ["recent", "older"] as const) await pane.land("1Y", step);
   expect(pane.drawn()).toEqual(wanted("1Y"));
 });
 

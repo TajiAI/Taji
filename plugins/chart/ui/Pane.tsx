@@ -835,7 +835,8 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   const [was, same] = [sized.current, sizedIdentity.current === identity];
   sized.current = rows;
   sizedIdentity.current = identity;
-  time.size(plot.w, rows.length, bricked ? undefined : carryOf(was, rows, same));
+  // Bars held from before are here ahead of the pane's measure: framed on it, they would keep its 1 px plot's bar width.
+  if (size !== UNMEASURED) time.size(plot.w, rows.length, bricked ? undefined : carryOf(was, rows, same));
   const x = useMemo(() => Object.assign((i: number) => time.x(i), { invert: (px: number) => time.index(px) }), [time]);
   /** Frames that moved the camera, which the marks placed in React re-render on; those and the frames after a tick rewrote the
    *  last bar, which what shows that bar's price (the axis' tags, the high, low and extended lines) re-renders on; every
@@ -1735,7 +1736,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   const framedBricks = useRef("");
   const framedIdentity = useRef("");
   useLayoutEffect(() => {
-    if (framed.current === window_key && framedW.current === plot.w) return;
+    if (size === UNMEASURED || (framed.current === window_key && framedW.current === plot.w)) return;
     framedW.current = plot.w;
     // The render that brought the change painted the old window.
     cameraMove(false);
@@ -1772,11 +1773,15 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     const added = was > 0 ? Math.max(Math.round(rows.length - 1 - before), 0) : 0;
     // Framed over the bars before the new ones, which then append: a window showing the old last bar scrolls with them.
     time.size(plot.w, rows.length - added);
-    time.frame(...heldAt(rows, mine.t1, time.w / time.spacing));
+    const window = heldAt(rows, mine.t1, time.w / time.spacing);
+    time.frame(...window);
+    const short = Math.abs(time.window()[0] - window[0]) > 1e-6;
     time.append(added);
+    // A reload's newest bars come first: a window they stop short of stays held as it was, for the older ones to fill.
+    if (short) return void (newest.current = was);
     const [i0, i1] = time.window();
     pinned.current = { ...mine, t0: timeAt(rows, i0), t1: timeAt(rows, i1) };
-  }, [window_key, plot.w]);
+  }, [window_key, plot.w, size]);
 
   // And it follows the window the KERNEL holds: an agent's `set_visible_range`
   // is how the pane is framed from outside, and after a pan past the data it is

@@ -88,6 +88,18 @@ test("an interval picked keeps the candles drawn until its own land, a slow one 
   await done();
 });
 
+test("a chart opened again on a series it holds takes the default frame at once, not one of the pane's unmeasured width", async () => {
+  const window = () => ["i0", "i1"].map((edge) => Number(document.querySelector<HTMLElement>("[data-i0]")!.dataset[edge]));
+  const first = await pane();
+  await first.load("equity:SPY", "5m", 500);
+  await until(() => window()[1]! > 500);
+  const whole = window();
+  await first.done();
+  const { done } = await pane();
+  expect([drawn(), window()]).toEqual([500, whole]);
+  await done();
+});
+
 test("a view still carrying the last symbol's instrument trades as nothing until its own arrives", async () => {
   const client = new QueryClient();
   const trades = (symbol: string) => ({ item: `equity:${symbol}`, class: "equity", price_format: "decimal", facts: {}, trades_as: { Equity: { symbol } } });
