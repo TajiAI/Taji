@@ -2290,10 +2290,21 @@ impl Carry {
     /// to dial. `state_dir` `None` keeps its book in memory; `Some` keeps it
     /// where `Arm::Sim` does, so it survives a relaunch on the same dir.
     #[must_use]
-    pub fn sim_armed(mut self, account: &str, state_dir: Option<&Path>) -> Self {
+    pub fn sim_armed(self, account: &str, state_dir: Option<&Path>) -> Self {
+        self.sim_armed_on(Clock::Wall, account, state_dir)
+    }
+
+    /// [`Self::sim_armed`], the sim's sessions and stamps read off `clock`.
+    pub(crate) fn sim_armed_on(
+        mut self,
+        clock: Clock,
+        account: &str,
+        state_dir: Option<&Path>,
+    ) -> Self {
         let book = state_dir
             .map(|d| sim_book(d, account).expect("invariant: the sim book dir is writable"));
-        let (sim, ops) = arms::sim_arm(None, book).expect("invariant: a sim arm always builds");
+        let (sim, ops) =
+            arms::sim_arm_on(clock, None, book).expect("invariant: a sim arm always builds");
         self.brokers.insert(account.to_string(), ops);
         self.sims.insert(account.to_string(), sim);
         self
