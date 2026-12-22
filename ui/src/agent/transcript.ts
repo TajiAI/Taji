@@ -131,8 +131,8 @@ export type Subagent = {
 /** One of the desk's things put into a question as context: `uri` `taji://<tree path>`, `name` its chip. */
 export type Mention = { uri: string; name: string };
 
-/** `steer` marks a question sent while a turn ran, into that turn; `images` are data URLs; `pending` one the stream has not framed yet. */
-export type Question = { kind: "user"; text: string; mentions?: Mention[]; images?: string[]; steer?: true; pending?: true };
+/** `steer` marks a question sent while a turn ran, into that turn; `images` are data URLs; `pending` one the stream has not framed yet; `request` the id under which the kernel holds what its turn changed (`Changed.tsx`). */
+export type Question = { kind: "user"; text: string; mentions?: Mention[]; images?: string[]; steer?: true; pending?: true; request?: string };
 export type Item =
   | Question
   /** `id` the agent's message it is part of: Codex says a turn's commentary and its answer as two. */
@@ -505,11 +505,11 @@ function answer(items: Item[], request: string | null, picked: string): Item[] {
 
 const dataUrl = (one: Picture) => `data:${one.mimeType};base64,${one.data}`;
 
-const question = (text: string, mentions: Mention[], images: Picture[], steer: boolean): Question => ({ kind: "user", text, ...(mentions.length ? { mentions } : {}), ...(images.length ? { images: images.map(dataUrl) } : {}), ...(steer ? { steer } : {}) });
+const question = (text: string, mentions: Mention[], images: Picture[], steer: boolean, request?: string): Question => ({ kind: "user", text, ...(mentions.length ? { mentions } : {}), ...(images.length ? { images: images.map(dataUrl) } : {}), ...(steer ? { steer } : {}), ...(request ? { request } : {}) });
 
 /** The user's own words, before the agent answers; a steer joins the running turn. */
-export function asked(at: Transcript, text: string, mentions: Mention[] = [], images: Picture[] = [], steer = false): Transcript {
-  return { ...at, ...landed(at.pending, [], [text]), items: [...at.items, question(text, mentions, images, steer)], busy: true };
+export function asked(at: Transcript, text: string, mentions: Mention[] = [], images: Picture[] = [], steer = false, request?: string): Transcript {
+  return { ...at, ...landed(at.pending, [], [text]), items: [...at.items, question(text, mentions, images, steer, request)], busy: true };
 }
 
 /** Question `id` on its way, drawn from the press: into the running turn, into its queue with `next`, over item `from`, else as the next question. */
@@ -696,8 +696,8 @@ export function fold(at: Transcript, event: string, data: unknown): Transcript {
     return at;
   }
   if (event === "prompt") {
-    const { text, mentions, images, steer } = data as { text: string; mentions?: Mention[]; images?: Picture[]; steer?: boolean };
-    return asked(at, text, mentions, images, steer);
+    const { text, mentions, images, steer, request } = data as { text: string; mentions?: Mention[]; images?: Picture[]; steer?: boolean; request?: string };
+    return asked(at, text, mentions, images, steer, request);
   }
   if (event === "queue") {
     const { queue } = data as { queue: Queued[] };
@@ -959,8 +959,8 @@ const RUNS: Status = { type: "running" };
 /** A card waiting stops the kit's run there: only an `interrupt` status opens the tool on its approval. */
 const WAITS: Status = { type: "requires-action", reason: "interrupt" };
 
-/** `items`, one question or one answer, as message `id`; null for an answer with nothing to draw. `live` is a running turn's status. */
-function messageOf(items: Item[], id: string, agent: string | null, live: Status | null): ThreadMessageLike | null {
+/** `items`, one question or one answer, as message `id`; null for an answer with nothing to draw. `live` is a running turn's status, `request` the answered question's. */
+function messageOf(items: Item[], id: string, agent: string | null, live: Status | null, request?: string): ThreadMessageLike | null {
   const [first] = items as [Item];
   const held = made.get(first);
   const asks = first.kind === "user" && !first.steer;
@@ -975,6 +975,7 @@ function messageOf(items: Item[], id: string, agent: string | null, live: Status
   } else {
     const content = items.flatMap((item) => partOf(item, agent) ?? []);
     if (!content.length && status!.type !== "incomplete") return null;
+    if (request && !live) content.push({ type: "data-request", data: { request } });
     message = { id, role: "assistant", content, status };
   }
   made.set(first, { items, agent, message });
@@ -986,13 +987,14 @@ function messageOf(items: Item[], id: string, agent: string | null, live: Status
  * assistant message (thoughts its reasoning, tool calls its parts, read in adapter `agent`'s shape), a stop or an error
  * its status, the last one running while the turn runs, or waiting on its card. A question sent into the running turn is
  * drawn inside it, where it landed: it starts no run, and the kit pins a run's last question to the top, which would move
- * the view off the turn. The pending questions come last.
+ * the view off the turn. An ended answer closes with its question's request, what it changed. The pending questions come last.
  */
 export function messages(at: Transcript, agent: string | null): ThreadMessageLike[] {
   const out: ThreadMessageLike[] = [];
   let run: Item[] = [];
+  let request: string | undefined;
   const flush = (live: Status | null = null) => {
-    const message = run.length ? messageOf(run, `m${out.length}`, agent, live) : null;
+    const message = run.length ? messageOf(run, `m${out.length}`, agent, live, request) : null;
     if (message) out.push(message);
     run = [];
   };
@@ -1002,7 +1004,9 @@ export function messages(at: Transcript, agent: string | null): ThreadMessageLik
     const asks = item.kind === "user" && !item.steer;
     if (asks) flush();
     run.push(item);
-    if (asks) flush();
+    if (!asks) continue;
+    flush();
+    request = item.request;
   }
   run.push(...pending.flatMap((one) => (one.item.steer ? [one.item] : [])));
   const waiting = at.items.some((item) => item.kind === "tool" && item.ask?.picked === null);

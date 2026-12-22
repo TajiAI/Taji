@@ -57,6 +57,7 @@ import { Quiet } from "./HandStrip";
 import { agentWindow } from "./popout";
 import { useChat, useTranscript, type Agent as Offer } from "./Chat";
 import { PaneCard } from "./cards";
+import Changed from "./Changed";
 import { useChats } from "./chats";
 import { firstLeft, floatAt, keepPosition, keptPosition, publishGates, showAgent, useAnswerEdge, usePlacedPane, useSlot, type Point } from "./place";
 import Act from "@taji/kit/ui/Act";
@@ -485,6 +486,13 @@ function Steered({ data }: { data: Steer }) {
 
 const SteerUI = makeAssistantDataUI<Steer>({ name: "steer", render: ({ data }) => <Steered data={data} /> });
 
+/** What the answered question changed, at its answer's end. */
+function Requested({ request }: { request: string }) {
+  return <Changed request={request} deskId={useChat().deskId} />;
+}
+
+const RequestUI = makeAssistantDataUI<{ request: string }>({ name: "request", render: ({ data }) => <Requested request={data.request} /> });
+
 /** The question that waits for its chat to open, in the thread's place until there is one. */
 function Waiting() {
   return useTranscript().pending?.map(({ id, item }) => (
@@ -796,6 +804,7 @@ export default function Agent({
       <PlanApprovalUI />
       <SubagentsUI />
       <SteerUI />
+      <RequestUI />
       <TooltipProvider>
         <PlanAnswer.Provider value={planAnswer}>
         <TaskStop.Provider value={taskStop}>

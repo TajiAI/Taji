@@ -8,7 +8,8 @@
 // shown or not, a plugin's only as a notice (`cues.ts`), as does a Taji-held exit that failed (`failed trading/exits`, and each of the exits read's
 // `notices`, what boot could not resume): in a browser this page
 // decides; in Taji's window the window's process does, open or closed, and this page only tells it of its own
-// refusals (`cueBridge`). An agent's desk write (`acted`) toasts its mark and name and the act, a repeat folding in as ×N,
+// refusals (`cueBridge`). An agent's desk write (`acted`) toasts its mark and name over what its request changed, one toast a
+// request, with Undo and its count (`agent/Changed.tsx`). One with no request toasts the act, a repeat folding in as ×N,
 // with Undo (the desk's `chart/undo`) while no later undo frame on its desk says another change stands above it. A
 // plugin's row toasts only as a notice, which the kernel marks on at most one row in 30 s of a plugin declaring
 // `notices`: headed by its id and the plugin mark, which none of Taji's own notices carry, never by the name it chose.
@@ -17,6 +18,7 @@ import { Check } from "lucide-react";
 import { useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { Button } from "@taji/kit/liquikit/button";
 import { Toast } from "@base-ui/react/toast";
+import Said from "@taji/kit/ui/Said";
 import ToastStack from "@taji/kit/ui/ToastStack";
 import { avgPrice, orderAt, sentence, sideQty } from "@taji/kit/book/rows";
 import type { KernelInstrument } from "@taji/kit/chart/instrument";
@@ -30,6 +32,7 @@ import { stamp } from "../connections/Channels";
 import { sessionName, type RemoteNode } from "../connections/Remote";
 import { type Box, stackBeside } from "../agent/takeaway/route";
 import { onGone, onShown, working } from "../agent/takeaway/working";
+import { requestLine, useRequest, useTakeBack } from "../agent/Changed";
 import { AGENT_LOGOS } from "../link/Ask";
 import { heardUndo, UndoAct } from "./undo";
 import type { components } from "@taji/wire";
@@ -64,6 +67,8 @@ type Row = {
   agent: { session: string; agent: string; name: string } | null;
   /** An act the desk's chart undo takes back: `seq` the act's own `desk/<desk>/undo` frame. */
   undo: { desk: string; seq: number } | null;
+  /** The question an act was made for, `null` from the user's own agent app. */
+  request?: string | null;
   /** The id of the plugin that added a `plugin` row. */
   plugin?: string | null;
   /** Whether a `plugin` row is a notice, which toasts. */
@@ -169,6 +174,25 @@ const pluginNotice = (row: Row) => ({
   description: row.words && <span className="nt-words">{row.words}</span>,
 });
 
+/** What the agent's request `id` changed, and Undo with its count, gone once pressed; `act` its last act, which the kernel may keep no row for (a pane focused). */
+function RequestNotice({ id, act, onUndone }: { id: string; act: string; onUndone: () => void }) {
+  const row = useRequest(id);
+  const { sent, refusal, press } = useTakeBack(id);
+  return (
+    <>
+      <span className="nt-line">{row ? requestLine(row) : sentence(act)}</span>
+      <Said role="alert" className="nt-words" data-eid="notice.said" said={refusal} />
+      {row && row.undo > 0 && (
+        <span className="nt-do">
+          <Button size="small" data-eid="notice.undo" aria-disabled={sent !== null} onClick={() => void press(false).then((done) => done && onUndone())}>
+            {sent ? "Undoing…" : `Undo ${row.undo}`}
+          </Button>
+        </span>
+      )}
+    </>
+  );
+}
+
 /** Why trading is halted, by the first account to answer (null while it is not), each time that changes. */
 function HaltReason({ onRead }: { onRead: (reason: string | null) => void }) {
   const bound = useNode<LinkNode>("link").data?.accounts.filter((row) => row.bound) ?? [];
@@ -220,7 +244,8 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
   /** Each acted toast still up, by id, and the acts it holds. */
   const folds = useRef(new Map<string, Row[]>());
   const addActed = (row: Row) => {
-    const id = `acted:${row.title}`;
+    const { request } = row;
+    const id = request ? `request:${request}` : `acted:${row.title}`;
     const held = folds.current.get(id) ?? [];
     folds.current.set(id, [...held, row]);
     const n = held.length + 1;
@@ -233,7 +258,9 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
           {row.agent?.name ?? "Your agent"}
         </span>
       ),
-      description: (
+      description: request ? (
+        <RequestNotice id={request} act={row.title} onUndone={() => manager.current.close(id)} />
+      ) : (
         <>
           <span className="nt-line">
             {sentence(row.title)}

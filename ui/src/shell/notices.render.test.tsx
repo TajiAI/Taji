@@ -40,6 +40,10 @@ let baselineRows: unknown[] = [];
 let remote: unknown = null;
 let plugins: unknown = null;
 let exits: unknown = null;
+/** What the kernel holds of each question's changes, and its refusal of `agent/undo`. */
+let requests: unknown[] = [];
+let undoRefused: unknown = null;
+let undoBodies: unknown[] = [];
 /** Each bound account's `halt_reason`, by id. */
 let halts: Record<string, string | null> = {};
 let posts: string[] = [];
@@ -50,10 +54,13 @@ beforeEach(() => {
   baselineRows = [];
   plugins = null;
   exits = null;
+  requests = [];
+  undoRefused = null;
+  undoBodies = [];
   halts = {};
   queryClient.clear();
   document.body.innerHTML = "";
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     if (path === "/read/events" && baselineDown) return new Response("down", { status: 503 });
     if (path === "/read/events") return Response.json({ seq: 1 + rows.length, rows: baselineRows });
@@ -61,11 +68,14 @@ beforeEach(() => {
     if (path === "/read/remote") return Response.json(remote);
     if (path === "/read/plugins") return Response.json(plugins);
     if (path === "/read/trading/exits") return Response.json(exits);
+    if (path === "/read/agent/requests") return Response.json({ rows: requests });
     if (path === "/read/link") return Response.json({ accounts: Object.keys(halts).map((id) => ({ id, alias: id, brokerage: "schwab", bound: true })) });
     const account = /^\/read\/trading\/([^/]+)\/account$/.exec(path)?.[1];
     if (account) return Response.json({ halt: halts[account] !== null, halt_reason: halts[account] });
     if (path.startsWith("/read/")) return Response.json(null);
     posts.push(path);
+    if (path === "/verb/agent/undo") undoBodies.push(JSON.parse(String(init?.body)));
+    if (path === "/verb/agent/undo" && undoRefused) return Response.json(undoRefused, { status: 404 });
     return Response.json({ node: "desk/d1/chart", act: "add annotation" });
   }) as typeof fetch;
 });
@@ -155,6 +165,51 @@ test("the same act again folds into its toast as ×N; a door with no chat reads 
   expect(toasts[0]!.querySelector("img.nt-mark")).toBeNull();
   expect(toasts[0]!.querySelector(".nt-line")!.textContent).toBe("Add alert ×3");
   expect(undoOf(toasts[0]!)).toBeUndefined();
+});
+
+const part = (text: string, state = "ours") => ({ text, state, desk: "d1" });
+const REQUEST = { id: "r1", session: "s1", undo: 3, redo: 0, changed: [part("Level at 151.00"), part("Level at 138.50"), part("Chart to 5m")], stays: [{ text: "Alert at 142.30" }] };
+const asked = (seq: number, title: string, request = "r1") => ({ ...acted(seq, title, CLAUDE, { desk: "d1", seq: seq + 20 }), request });
+const undoButton = (toast: Element) => toast.querySelector<HTMLButtonElement>('[data-eid="notice.undo"]');
+
+test("one question's acts are one toast of what they changed, its Undo with the count the kernel holds now", async () => {
+  requests = [REQUEST, { ...REQUEST, id: "r2", undo: 1, changed: [part("Chart to 1h")], stays: [] }];
+  const toasts = await toasted([asked(2, "add annotation"), asked(3, "add annotation"), asked(4, "add alert"), asked(5, "set timeframe", "r2")]);
+  const said = () => [...document.querySelectorAll(".toast")].map((toast) => [toast.querySelector(".nt-head")!.textContent, toast.querySelector(".nt-line")!.textContent, undoButton(toast)?.textContent]);
+  expect(toasts).toHaveLength(2);
+  expect(said()).toContainEqual(["Claude Code", "Changed 4 things", "Undo 3"]);
+  expect(said()).toContainEqual(["Claude Code", "Changed 1 thing", "Undo 1"]);
+  requests = [{ ...REQUEST, undo: 2, changed: [{ ...part("Level at 151.00", "stays"), why: "changed", now: "151.60" }, ...REQUEST.changed.slice(1)] }, requests[1]];
+  await act(async () => heard("changed", { type: "changed", paths: [{ path: "agent/requests" }] }));
+  await settle();
+  expect(said()).toContainEqual(["Claude Code", "Changed 4 things", "Undo 2"]);
+});
+
+test("the toast's Undo posts its request, not the desk's chart undo, and the toast leaves", async () => {
+  requests = [REQUEST];
+  const [toast] = await toasted([asked(2, "add annotation")]);
+  await act(async () => undoButton(toast!)!.click());
+  await until(() => posts.length > 0);
+  await quiet(() => String(document.querySelectorAll(".toast").length));
+  expect(posts).toEqual(["/verb/agent/undo"]);
+  expect(undoBodies).toEqual([{ request: "r1" }]);
+  expect(document.querySelectorAll(".toast")).toHaveLength(0);
+});
+
+test("a refused Undo keeps its toast and says the kernel's words on it", async () => {
+  requests = [REQUEST];
+  undoRefused = { error: "not_found", reason: "Taji no longer holds that request." };
+  const [toast] = await toasted([asked(2, "add annotation")]);
+  await act(async () => undoButton(toast!)!.click());
+  await until(() => toast!.querySelector('[data-eid="notice.said"]')!.textContent !== "");
+  expect(toast!.querySelector('[data-eid="notice.said"]')!.textContent).toBe("Taji no longer holds that request.");
+  expect(undoButton(toast!)!.textContent).toBe("Undo 3");
+});
+
+test("a request the kernel holds nothing of toasts its act, with no Undo", async () => {
+  const [toast] = await toasted([asked(2, "focus pane")]);
+  expect(toast!.querySelector(".nt-line")!.textContent).toBe("Focus pane");
+  expect(undoButton(toast!)).toBeNull();
 });
 
 const SAFARI = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1";
