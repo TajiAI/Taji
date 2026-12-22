@@ -1053,7 +1053,7 @@ html[data-sheet] :is(.ch-top,.ch-sides,.ch-refused){visibility:hidden}
 .ch-top .tl-main{width:44px;height:44px}
 .ch-top .tl-main::before{inset:0}
 /* the legend: the header names the symbol and the chips the interval; 24px rows, no gap between them, the
-   status, swatches and source chip on the first. The status and limits are 44px targets 8px apart that reach 10px past
+   status, swatches and source chip on the first (the chip under it where a layer has a !). The status and limits are 44px targets 8px apart that reach 10px past
    their row each way (a row's height is its layout, a target's its reach), so the legend starts 10px lower to keep them
    8px from the chips. */
 .chart[data-compact] .legend{row-gap:0;padding-top:calc(var(--sp-4) + 10px)}
@@ -1062,6 +1062,8 @@ html[data-sheet] :is(.ch-top,.ch-sides,.ch-refused){visibility:hidden}
 .chart[data-compact] .lg-ind .lg-t:has(.lg-fault){height:44px}
 .chart[data-compact] .lg-status .pill{min-width:44px;justify-content:center}
 .chart[data-compact] .legend .lg-limits{flex-basis:auto;padding:0 0 0 8px}
+/* beside a layer's ! the chip fits or wraps by the font's width, so it takes the next line, its target 8px under theirs */
+.chart[data-compact] .legend:has(.lg-fault) .lg-limits{flex-basis:100%;margin-top:18px;padding-left:0}
 /* the OHLC wraps by whole figures, never cut */
 .chart[data-compact] .legend .lg-ohlc{display:flex;flex-wrap:wrap;gap:0 var(--sp-6);overflow:visible;line-height:24px}
 .chart[data-compact] .legend .lg-ohlc>span{margin-right:0}
