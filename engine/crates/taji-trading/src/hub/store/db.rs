@@ -1102,8 +1102,9 @@ mod tests {
             assert_eq!(
                 failed(root, &words),
                 Open::Failed(format!(
-                    "/store/{file} could not be written because the disk is full: free some \
-                     space and start Taji again"
+                    "{} could not be written because the disk is full: free some space and \
+                     start Taji again",
+                    root.join(file).display()
                 ))
             );
         }

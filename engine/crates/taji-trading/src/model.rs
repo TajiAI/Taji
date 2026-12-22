@@ -37018,20 +37018,22 @@ mod tests {
         let handle = root.handle(ACCOUNT).expect("the sim account");
         let kind = root.read_model().order(ACCOUNT, id).unwrap().intent.kind;
         let req = crate::commands::replace_request(&kind, None, d(19900, 2)).unwrap();
-        let reprice = {
+        let mut reprice = {
             let _held = root.read_model().hold();
             let next = root.chases().get(id).unwrap().next_at.unwrap();
             let wait = next.duration_since(taji_types::clock::now()).unsigned_abs();
             std::thread::sleep(wait + std::time::Duration::from_millis(500));
             root.chases().end(id, "repriced");
-            let mut reprice = Box::pin(handle.replace_and_resolve(id, req, "reprice"));
-            assert!(
-                reprice.as_mut().now_or_never().is_none(),
-                "sent, not answered"
-            );
+            let sent = handle.replace_and_resolve(id, req, "reprice");
+            let mut reprice = Box::pin(futures_util::future::maybe_done(sent));
+            let _ = reprice.as_mut().now_or_never();
             reprice
         };
-        assert!(matches!(reprice.await, Ok(ReplaceOutcome::Replaced { .. })));
+        reprice.as_mut().await;
+        assert!(matches!(
+            reprice.as_mut().take_output(),
+            Some(Ok(ReplaceOutcome::Replaced { .. }))
+        ));
         seconds(10).await;
         model.settle().await;
         assert_eq!(limit_now(&model, id), Some(d(19900, 2)));

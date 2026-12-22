@@ -132,9 +132,8 @@
 #
 # The scaffold leg, after the fall leg, on fresh dirs: what is true of every
 # feature plugin, proven once on `$KERNEL plugin new toy --feature --dir <tmp>`
-# untouched, its `Cargo.toml` checked to name no path dependency and built
-# offline with `cargo build --offline --release --config
-# 'patch.crates-io.taji-sdk.path="<repo>/packages/taji-rs"'` in its own
+# untouched, its `Cargo.toml` checked to name no path dependency and built as
+# its author builds it, on the `taji-sdk` crates.io serves, in its own
 # `CARGO_TARGET_DIR` under the gate's temp dir. Checks: `$KERNEL plugin check .`
 # in its directory, outside a Taji source tree (so `draw` SKIPs), exits 0. Then `toy` (manifest, `indicators/`, `SKILL.md`,
 # the binary) and `plugins/gexfeed` laid under `TAJI_PLUGINS`: both rows
@@ -1114,11 +1113,8 @@ mkdir -p "$SCAFFOLD/src" "$SCAFFOLD/state" "$SCAFFOLD/store" "$SCAFFOLD/tajihome
 check $? "taji plugin new toy --feature: $(cat "$OUT/scaffold-new.out" "$OUT/scaffold-new.err" | head -1)"
 ! grep -Eq 'path *=' "$TOY/Cargo.toml"
 check $? "the scaffold's Cargo.toml names no path dependency"
-CARGO_TARGET_DIR=$SCAFFOLD/target cargo build --offline --release \
-  --manifest-path "$TOY/Cargo.toml" \
-  --config "patch.crates-io.taji-sdk.path=\"$ROOT/packages/taji-rs\"" \
-  > "$OUT/scaffold-build.log" 2>&1
-check $? "cargo build --offline --release of toy: $(tail -1 "$OUT/scaffold-build.log")"
+CARGO_TARGET_DIR=$SCAFFOLD/target cargo build --release --manifest-path "$TOY/Cargo.toml" > "$OUT/scaffold-build.log" 2>&1
+check $? "cargo build --release of toy, on the taji-sdk crates.io serves: $(tail -1 "$OUT/scaffold-build.log")"
 # From the plugin's own directory, outside a Taji source tree, as its author runs it.
 (cd "$TOY" && CARGO_TARGET_DIR=$SCAFFOLD/target "$KERNEL" plugin check .) > "$OUT/scaffold-check.out" 2>&1
 check $? "taji plugin check toy, untouched, from its directory: $(grep -E '^(PASS|FAIL|SKIP) ' "$OUT/scaffold-check.out" | cut -d: -f1 | paste -sd, -)"
@@ -1258,11 +1254,8 @@ mkdir -p "$SCAFFOLD/tape"
   && mv "$OUT/tape-manifest.toml" "$TAPED/taji-plugin.toml" \
   && cp "$TAPE/trades.jsonl" "$TAPED/fixtures/trades.jsonl"
 check $? "toy scaffolded again with tape, its trades grant and source row, and fixtures/trades.jsonl"
-CARGO_TARGET_DIR=$SCAFFOLD/target cargo build --offline --release \
-  --manifest-path "$TAPED/Cargo.toml" \
-  --config "patch.crates-io.taji-sdk.path=\"$ROOT/packages/taji-rs\"" \
-  > "$OUT/tape-build.log" 2>&1
-check $? "cargo build --offline --release of toy with tape: $(tail -1 "$OUT/tape-build.log")"
+CARGO_TARGET_DIR=$SCAFFOLD/target cargo build --release --manifest-path "$TAPED/Cargo.toml" > "$OUT/tape-build.log" 2>&1
+check $? "cargo build --release of toy with tape: $(tail -1 "$OUT/tape-build.log")"
 CARGO_TARGET_DIR=$SCAFFOLD/target "$KERNEL" plugin check "$TAPED" > "$OUT/tape-check.out" 2> "$OUT/tape-check.err"
 for step in manifest hello rows determinism prefix; do
   grep -qx "PASS $step" "$OUT/tape-check.out"
