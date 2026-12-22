@@ -2,8 +2,9 @@
 //! sources. Each source maps its own answers in its `sources/<provider>.rs`
 //! (`details_rows` over the reads its `DETAILS_FROM` names); [`Hub::details`]
 //! asks them in parallel and keeps, per column, the first stated value in
-//! [`Ties::details`]' order for the class and the column's group, within one source
-//! the first of its rows (each read's) that states it. `listings`
+//! [`Ties::details`]' order for the class and the column's group, the user's list
+//! ([`super::preferred`]) before it, within one source the first of its rows
+//! (each read's) that states it. `listings`
 //! (FinanceDatabase, [`listings::detailed`]) states identity and profile after
 //! every vendor, for a read of today: with nothing linked Symbol info still
 //! fills. `sources` names who gave each column.
@@ -70,6 +71,12 @@ fn providers(ties: &Ties, class: InstrumentClass) -> Vec<ProviderId> {
         }
     }
     providers
+}
+
+/// Whether `provider`'s facts read `class`'s details.
+fn states(provider: ProviderId, class: InstrumentClass) -> bool {
+    (products::reads(provider).iter())
+        .any(|(of, product, _)| (*of, *product) == (class, DataProduct::Details))
 }
 
 /// The source after every vendor in identity and profile.
@@ -152,11 +159,12 @@ fn mapped(
 }
 
 /// `symbol`'s one details row off the sources' rows: per column the first
-/// source in its group's `ties` order for `class` whose first row stating
-/// it does, else `listing` in identity and profile, the venue in the common
+/// source, `preferred` then its group's `ties` order for `class`, whose first
+/// row stating it does, else `listing` in identity and profile, the venue in the common
 /// word; known when the latest of them was.
 fn compose(
     ties: &Ties,
+    preferred: &[ProviderId],
     class: InstrumentClass,
     symbol: &str,
     answers: &[(ProviderId, Row)],
@@ -196,11 +204,11 @@ fn compose(
             if matches!(name, "symbol" | "item" | "knowable_utc" | "sources") {
                 return Arc::clone(own.column_by_name(name).expect("the schema's"));
             }
-            let stated = order(ties, class, group(name))
-                .iter()
+            let stated = (preferred.iter().map(|p| p.wire()))
+                .chain(order(ties, class, group(name)).iter().copied())
                 .find_map(|ranked| {
                     rows.iter()
-                        .filter(|(provider, _)| provider.wire() == *ranked)
+                        .filter(|(provider, _)| provider.wire() == ranked)
                         .filter_map(|(provider, batch)| {
                             Some((provider.wire(), batch.column_by_name(name)?))
                         })
@@ -264,9 +272,10 @@ fn refusal_words(refused: ReadError) -> String {
 
 impl Hub {
     /// `get/details`: the named provider, else every linked one the hub's
-    /// [`Ties::details`] names for the class, all asked at once, composed into one row
-    /// ([`compose`]) with the symbol's listing unless named or past. A source
-    /// that answers nothing is skipped with why; none answering and no
+    /// [`Ties::details`] or the user's list names for the class, all asked at
+    /// once, composed into one row ([`compose`]) with the symbol's listing
+    /// unless named or past. A source that answers nothing, or a listed one not
+    /// linked, is skipped with why; none answering and no
     /// listing is the refusal. `known` is the read's own instant (a now
     /// read's `to`, the instant it is cut at), when a row a provider answers now is
     /// known.
@@ -277,7 +286,16 @@ impl Hub {
         known: i64,
     ) -> Result<RecordBatch, ProductRefusal> {
         let linked = self.linked();
-        let ranked = providers(self.ties, ask.class);
+        let preferred = match named {
+            Some(_) => Vec::new(),
+            None => super::preferred(&self.state_dir, DataProduct::Details, ask.class),
+        };
+        let mut ranked = providers(self.ties, ask.class);
+        for &p in preferred.iter().filter(|p| states(**p, ask.class)) {
+            if !ranked.contains(&p) {
+                ranked.push(p);
+            }
+        }
         let mut skipped: Vec<(ProviderId, String)> = Vec::new();
         let mut none_asked = false;
         let asked: Vec<ProviderId> = match named {
@@ -289,12 +307,20 @@ impl Hub {
                 for &provider in linked.iter().filter(|p| !ranked.contains(p)) {
                     skipped.push((provider, format!("states no {} details", ask.class.wire())));
                 }
-                let (asked, unlinked): (Vec<_>, Vec<_>) =
+                let (asked, mut unlinked): (Vec<_>, Vec<_>) =
                     ranked.iter().copied().partition(|p| linked.contains(p));
-                if asked.is_empty() {
-                    none_asked = true;
-                    skipped.extend(not_linked(&unlinked, ask.class));
+                let off = self.off();
+                for &p in unlinked.iter().filter(|p| off.contains(p)) {
+                    if preferred.contains(&p) {
+                        skipped.push((p, super::source::off_words(p)));
+                    }
                 }
+                none_asked = asked.is_empty();
+                unlinked.retain(|p| {
+                    let said = off.contains(p) && preferred.contains(p);
+                    !said && (none_asked || preferred.contains(p))
+                });
+                skipped.extend(not_linked(&unlinked, ask.class));
                 asked
             }
         };
@@ -346,6 +372,7 @@ impl Hub {
         }
         Ok(compose(
             self.ties,
+            &preferred,
             ask.class,
             symbol,
             &answers,
@@ -499,6 +526,7 @@ mod tests {
         };
         let batch = compose(
             ties::build(),
+            &[],
             InstrumentClass::Equity,
             "AAPL",
             &[
@@ -551,6 +579,7 @@ mod tests {
         // A provider the class's group does not rank never answers it.
         let batch = compose(
             ties::build(),
+            &[],
             InstrumentClass::Index,
             "$SPX",
             &[(taji_robinhood::provider(), row(Some("S&P 500"), None))],
@@ -558,6 +587,60 @@ mod tests {
         );
         assert_eq!(text_at(&batch, "name"), None);
         assert_eq!(text_at(&batch, "symbol").as_deref(), Some("$SPX"));
+    }
+
+    /// A listed provider leads every column it states, one the build ranks last
+    /// or not at all for the group; what it leaves null is the build's next.
+    #[test]
+    fn a_listed_provider_leads_its_columns_and_the_next_fills_the_rest() {
+        let answers = [
+            (
+                taji_tradestation::provider(),
+                row(Some("Apple Inc"), Some("NASDAQ")),
+            ),
+            (
+                taji_yahoo::provider(),
+                Row {
+                    sector: Some("Technology".into()),
+                    ..row(Some("Apple Inc."), None)
+                },
+            ),
+        ];
+        let sources = |preferred: &[ProviderId], class| {
+            sources_of(&compose(
+                ties::build(),
+                preferred,
+                class,
+                "AAPL",
+                &answers,
+                None,
+            ))
+        };
+        let equity = InstrumentClass::Equity;
+        assert_eq!(
+            sources(&[], equity),
+            pairs(&[
+                ("name", "tradestation"),
+                ("exchange", "tradestation"),
+                ("sector", "yahoo"),
+            ])
+        );
+        let led = pairs(&[
+            ("name", "yahoo"),
+            ("exchange", "tradestation"),
+            ("sector", "yahoo"),
+        ]);
+        assert_eq!(sources(&[taji_yahoo::provider()], equity), led);
+        // One listed that answered nothing is passed over.
+        assert_eq!(
+            sources(&[taji_massive::provider(), taji_yahoo::provider()], equity),
+            led
+        );
+        // The build orders no forex details: the listed one states its own.
+        assert_eq!(
+            sources(&[taji_yahoo::provider()], InstrumentClass::Forex),
+            pairs(&[("name", "yahoo"), ("sector", "yahoo")])
+        );
     }
 
     #[test]
@@ -573,6 +656,7 @@ mod tests {
         };
         let batch = compose(
             ties::build(),
+            &[],
             InstrumentClass::Future,
             "MNQU26",
             &[
@@ -605,6 +689,7 @@ mod tests {
     fn a_venue_code_reads_as_the_common_word() {
         let batch = compose(
             ties::build(),
+            &[],
             InstrumentClass::Equity,
             "SPY",
             &[(taji_alpaca::provider(), row(None, Some("ARCA")))],
@@ -625,6 +710,7 @@ mod tests {
         };
         let batch = compose(
             ties::build(),
+            &[],
             InstrumentClass::Equity,
             "AAPL",
             &[(
@@ -695,6 +781,7 @@ mod tests {
         };
         let batch = compose(
             ties::build(),
+            &[],
             InstrumentClass::Equity,
             "AAPL",
             &[

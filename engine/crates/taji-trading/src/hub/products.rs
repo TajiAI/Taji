@@ -525,17 +525,26 @@ pub const UNIONS: &[DataProduct] = &[
 /// The products whose rows `listings` names at now ([`super::listings::name`]).
 pub const NAMED: &[DataProduct] = &[DataProduct::CorporateActions, DataProduct::Earnings];
 
-/// The order `product`'s field `group` fills from (the build's
-/// [`Ties::groups`](taji_brokerage::data_request::Ties::groups), read by
-/// [`super::join`]); empty where it joins none.
+/// The order `product`'s field `group` fills from, read by [`super::join`]:
+/// each of `listed`, the user's order, that the group names or that reads
+/// `product`, then the build's
+/// ([`Ties::groups`](taji_brokerage::data_request::Ties::groups)); empty where
+/// it joins none.
 #[must_use]
-pub fn group_rank(product: DataProduct, group: &str) -> Vec<ProviderId> {
-    (super::ties::build().groups.iter())
-        .find(|(p, g, _)| (*p, *g) == (product, group))
-        .map_or(&[][..], |(.., order)| order)
-        .iter()
+pub fn group_rank(product: DataProduct, group: &str, listed: &[ProviderId]) -> Vec<ProviderId> {
+    let Some((.., named)) =
+        (super::ties::build().groups.iter()).find(|(p, g, _)| (*p, *g) == (product, group))
+    else {
+        return Vec::new();
+    };
+    let named: Vec<ProviderId> = (named.iter())
         .filter_map(|id| ProviderId::from_wire(id))
-        .collect()
+        .collect();
+    let states =
+        |p: &ProviderId| named.contains(p) || reads(*p).iter().any(|(_, of, _)| *of == product);
+    let mut order: Vec<ProviderId> = listed.iter().copied().filter(states).collect();
+    order.extend(named.iter().filter(|p| !listed.contains(p)));
+    order
 }
 
 /// Why a now-only `provider` refuses `product` at `at`.

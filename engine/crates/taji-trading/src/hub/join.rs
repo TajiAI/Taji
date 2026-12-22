@@ -2,7 +2,8 @@
 //! answers?). Rows are stored per provider, unchanged; the join is read time
 //! only. The spine (the row set, dates, timing, EPS) is the unpinned read's
 //! [`super::source`] walk; each field group of [`products::group_rank`] then
-//! fills per row from its own order, each candidate read pinned through
+//! fills per row from its own order, the user's list first ([`ranked`]), each
+//! candidate read pinned through
 //! [`reference::answer`] (so its walk refuses one off, unlinked, locked or
 //! plan-refused, and the join passes over it) and cut at the read's instant
 //! first. A pinned read never joins. A figure is one provider's, never
@@ -168,6 +169,19 @@ type At = (usize, usize);
 /// A candidate's figures per spine row.
 type Figures = HashMap<At, Decimal>;
 
+/// [`products::group_rank`] of `g`'s product under the user's list for its
+/// class: its own, else its spine `parts`'.
+fn ranked<P: HistoryPlane + ?Sized>(
+    plane: &P,
+    g: &Get,
+    parts: &[Part],
+    group: &str,
+) -> Vec<ProviderId> {
+    let class = read::class_of(g).or_else(|| parts.iter().find_map(|part| part.class));
+    let listed = class.map_or_else(Vec::new, |class| plane.preferred(g.product, class));
+    products::group_rank(g.product, group, &listed)
+}
+
 /// `answer`, an unpinned `earnings` read of `g` at `now` that [`union`] read
 /// `reads` for, with each row's groups joined in.
 pub(crate) async fn join<P: HistoryPlane + ?Sized>(
@@ -208,7 +222,7 @@ pub(crate) async fn join<P: HistoryPlane + ?Sized>(
     let mut errors = Vec::new();
     let mut read: HashMap<(ProviderId, Stated), Figured> = HashMap::new();
     for group in [ESTIMATE, ACTUAL] {
-        let order = products::group_rank(DataProduct::Earnings, group);
+        let order = ranked(plane, g, &answer.parts, group);
         let open = |row: &Row| group != ACTUAL || row.report_date.is_some_and(|d| d <= today);
         // A row's own figure counts at its own provider's place in the order:
         // a part holds the rows [`union`] added off others.
@@ -318,7 +332,7 @@ pub(crate) async fn lines<P: HistoryPlane + ?Sized>(
         })
         .collect();
     let mut errors = Vec::new();
-    for p in products::group_rank(DataProduct::Fundamentals, LINES) {
+    for p in ranked(plane, g, &answer.parts, LINES) {
         let symbols: Vec<Subject> = answer
             .parts
             .iter()
@@ -1033,7 +1047,7 @@ pub(crate) fn ahead<P: HistoryPlane + ?Sized>(plane: &P, g: &Get, policy: &Polic
     if g.product != DataProduct::Earnings || policy.provider.is_some() || inline(g, policy, now) {
         return;
     }
-    for provider in products::group_rank(DataProduct::Earnings, ACTUAL) {
+    for provider in ranked(plane, g, &[], ACTUAL) {
         if stated(provider, ACTUAL) != Stated::Statement {
             continue;
         }
@@ -1422,7 +1436,8 @@ mod tests {
     /// [`super::PERIODS_FROM`]; an unpinned read of an `order`
     /// walks it, its first served the spine; every ask logged with its
     /// product and `store_only`, and with its words, and every read behind
-    /// with its ask and the asks before it.
+    /// with its ask and the asks before it. `preferred` is the user's list for
+    /// every product.
     struct Plane {
         spine: Vec<Value>,
         served: HashMap<(ProviderId, DataProduct), Serve>,
@@ -1430,6 +1445,7 @@ mod tests {
         narrow: BTreeSet<ProviderId>,
         rereading: Vec<ProviderId>,
         order: Vec<ProviderId>,
+        preferred: Vec<ProviderId>,
         asked: Mutex<Vec<(Option<ProviderId>, DataProduct, bool)>>,
         words: Mutex<Vec<Worded>>,
         behind: Mutex<Vec<(ProviderId, Get, usize)>>,
@@ -1444,6 +1460,10 @@ mod tests {
 
     #[async_trait::async_trait]
     impl HistoryPlane for Plane {
+        fn preferred(&self, _: DataProduct, _: InstrumentClass) -> Vec<ProviderId> {
+            self.preferred.clone()
+        }
+
         fn source(
             &self,
             g: &Get,
@@ -1597,6 +1617,7 @@ mod tests {
                 narrow: BTreeSet::new(),
                 rereading: Vec::new(),
                 order: Vec::new(),
+                preferred: Vec::new(),
                 asked: Mutex::new(Vec::new()),
                 words: Mutex::new(Vec::new()),
                 behind: Mutex::new(Vec::new()),
@@ -2460,6 +2481,45 @@ mod tests {
         let got = read(&plane, &fundamentals_ask("income"), &Policy::default());
         assert_eq!(got.parts.len(), 1, "{got:?}");
         assert_eq!(on(&statement_rows(&got), Line::OperatingIncome).len(), 2);
+    }
+
+    /// The user's list leads each group's order, and the build's order fills
+    /// what it leaves: Yahoo's estimate over Massive's, its actuals over
+    /// EDGAR's where it states one, and a listed source that states no
+    /// earnings figure leaves no hole.
+    #[test]
+    fn a_list_leads_each_group_and_the_next_fills_what_it_leaves() {
+        let plane = |preferred: Vec<ProviderId>| {
+            Plane {
+                preferred,
+                ..keyless()
+            }
+            .serve(
+                taji_massive::provider(),
+                DataProduct::Earnings,
+                massive(&[("2030-01-30", "Q1", Some(141_000_000_000), None)]),
+            )
+        };
+        let joined = |preferred| {
+            let plane = plane(preferred);
+            rows(&read(&plane, &ask("AAPL", None), &Policy::default()))
+        };
+        let unlisted = joined(Vec::new());
+        assert_eq!(
+            estimate(&unlisted, "2030-01-30"),
+            by("141000000000", "massive")
+        );
+        assert_eq!(actual(&unlisted, "2025-07-31"), by("90036000000", "edgar"));
+        // Alpaca reads no earnings.
+        for list in [
+            vec![taji_yahoo::provider()],
+            vec![taji_alpaca::provider(), taji_yahoo::provider()],
+        ] {
+            let got = joined(list);
+            assert_eq!(estimate(&got, "2030-01-30"), by("140000000000", "yahoo"));
+            assert_eq!(actual(&got, "2025-07-31"), by("90000000000", "yahoo"));
+            assert_eq!(actual(&got, "2025-05-01"), by("91359000000", "edgar"));
+        }
     }
 
     /// A pin answers its provider's rows alone; a `prefer` still joins.

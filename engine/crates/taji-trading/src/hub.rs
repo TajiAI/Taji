@@ -2307,6 +2307,11 @@ pub trait HistoryPlane: Send + Sync {
         Vec::new()
     }
 
+    /// [`preferred`]. A plane with no hub behind it holds no list.
+    fn preferred(&self, _product: DataProduct, _class: InstrumentClass) -> Vec<ProviderId> {
+        Vec::new()
+    }
+
     /// The hub behind this plane, `None` with none.
     fn hub(&self) -> Option<Arc<Hub>> {
         None
@@ -2428,7 +2433,7 @@ impl HistoryPlane for Local {
 /// `link.prefer`'s file under the state dir.
 pub const PREFER_FILE: &str = "prefer.json";
 
-/// One class's `link.prefer.data` value as its ordered words.
+/// One `link.prefer.data` or `link.prefer.products` value as its ordered words.
 #[must_use]
 pub fn data_words(value: &Value) -> Vec<String> {
     match value {
@@ -2439,18 +2444,32 @@ pub fn data_words(value: &Value) -> Vec<String> {
     }
 }
 
-/// `link.prefer.data[class]` as providers, the user's order: each word a
-/// provider word, or an account handle whose venue serves data. A word naming
-/// none this process knows is passed over, and stays on disk.
+/// The user's order for `product` of `class`: `link.prefer.products[product]`,
+/// then `link.prefer.data[class]`, each provider once at its first place. Each
+/// word is a provider word, or an account handle whose venue serves data. A
+/// word naming none this process knows is passed over, and stays on disk.
 #[must_use]
-pub fn preferred(state_dir: &Path, class: InstrumentClass) -> Vec<ProviderId> {
+pub fn preferred(
+    state_dir: &Path,
+    product: DataProduct,
+    class: InstrumentClass,
+) -> Vec<ProviderId> {
     let held: Value = std::fs::read_to_string(state_dir.join(PREFER_FILE))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or(Value::Null);
-    (data_words(&held["data"][class.wire()]).iter())
-        .filter_map(|word| provider_of_word(state_dir, word))
-        .collect()
+    let mut order = Vec::new();
+    for list in [
+        &held["products"][product.wire()],
+        &held["data"][class.wire()],
+    ] {
+        for word in data_words(list) {
+            if let Some(p) = provider_of_word(state_dir, &word).filter(|p| !order.contains(p)) {
+                order.push(p);
+            }
+        }
+    }
+    order
 }
 
 /// A provider word, or an account handle off `link.accounts` whose venue
@@ -5250,6 +5269,10 @@ impl HistoryPlane for Hub {
 
     fn off(&self) -> Vec<ProviderId> {
         Hub::off(self)
+    }
+
+    fn preferred(&self, product: DataProduct, class: InstrumentClass) -> Vec<ProviderId> {
+        preferred(&self.state_dir, product, class)
     }
 
     fn grants(&self) -> grants::Grants {
