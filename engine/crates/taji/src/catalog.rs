@@ -1031,7 +1031,7 @@ pub fn core_pane(kind: &PaneKindRecord) -> Option<CorePane> {
             "Option chain",
             "An underlying's option chain by expiry and strike, with its statistics.",
             &["chains"],
-            &[],
+            &["quotes"],
         ),
         K::Ticket => (
             "Order ticket",
