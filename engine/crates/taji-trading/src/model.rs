@@ -35238,6 +35238,10 @@ mod tests {
     /// A chased AMD buy limit at 200.00 on the sim row, walking 0.50 a second
     /// toward 201.00.
     async fn chased(model: &TradingModel, then: intent::ChaseEnd) -> Uuid {
+        chased_by(model, OrderSource::Human, then).await
+    }
+
+    async fn chased_by(model: &TradingModel, source: OrderSource, then: intent::ChaseEnd) -> Uuid {
         let kind = OrderKind::Order {
             instrument: Instrument::Equity {
                 symbol: "AMD".into(),
@@ -35258,18 +35262,16 @@ mod tests {
                 then,
             }),
         };
+        let order = HumanOrder {
+            hedge_ref: None,
+            account: ACCOUNT.into(),
+            kind,
+            ref_price: SPOT,
+            ref_price_asof: model.root.now(),
+        };
         let placed = model
             .root
-            .place_working(
-                HumanOrder {
-                    hedge_ref: None,
-                    account: ACCOUNT.into(),
-                    kind,
-                    ref_price: SPOT,
-                    ref_price_asof: model.root.now(),
-                }
-                .compose(),
-            )
+            .place_working(order.compose_with(source, taji_types::ids::mint("intent")))
             .await
             .expect("the order places");
         model.settle().await;
@@ -35690,6 +35692,44 @@ mod tests {
         model.settle().await;
         assert_eq!(limit_now(&model, id), Some(d(19900, 2)));
         assert_eq!(chase_of(&model, id)["steps"], 0, "the walk stopped");
+    }
+
+    /// The venue hears who asks: a chase's step is the order's source's, a
+    /// reprice its sender's.
+    #[tokio::test(start_paused = true)]
+    async fn a_chase_step_and_a_reprice_name_their_source_to_the_venue() {
+        let dir = tempfile::tempdir().unwrap();
+        let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::Nothing);
+        gate.open.add_permits(16);
+        let root = TradingRoot::boot_clocked(
+            &config(dir.path()),
+            BTreeMap::from([(ACCOUNT.to_string(), ops)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Arc::new(crate::journal::NotifyingJournal::in_memory()),
+            Clock::Virtual(open_clock()),
+        )
+        .await
+        .expect("the double boots");
+        let model = TradingModel::boot(&root, ACCOUNT);
+        model.mark("AMD", SPOT, taji_types::clock::now());
+        let agent = OrderSource::Agent(crate::AGENT_SOURCE.into());
+        let id = chased_by(&model, agent.clone(), intent::ChaseEnd::Hold).await;
+        seconds(15).await;
+        model
+            .reprice(id, None, d(19900, 2), false, Actor::Human)
+            .await
+            .expect("reprices");
+        let asked: Vec<_> = (gate.patches.lock().unwrap().iter())
+            .map(|(_, req)| (req.limit_price, req.source.clone()))
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                (Some(d(20050, 2)), Some(agent)),
+                (Some(d(19900, 2)), Some(OrderSource::Human)),
+            ]
+        );
     }
 
     /// A venue that cannot move the order now holds the walk at its price,

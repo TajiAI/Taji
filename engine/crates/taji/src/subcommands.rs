@@ -43,6 +43,9 @@
 //! `taji mcp`, `taji link <form>`, `taji register …` run Taji's Bun programs
 //! (the MCP bridge, the link flow, agent registration) under the shipped
 //! `bin/bun`, guarded.
+//!
+//! `taji --help` (`-h`, `help`) and `taji --version` (`-V`) answer on stdout
+//! before anything else runs ([`told`]).
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -57,7 +60,20 @@ pub(crate) const QUIT_WAIT: Duration = Duration::from_secs(15);
 /// window's page to load.
 pub(crate) const UI_WAIT: Duration = Duration::from_secs(60);
 
-const USAGE: &str = "usage: taji ui [--background] [--gl] [--form <form>] [--target <desk_id>/<name>] | taji quit [--yes] | taji mcp [args...] | taji link <form> [args...] | taji register ... | taji registry keygen <key file> | taji registry pack --registry <dir> --key <key file> --publisher <name> <plugin dir>... | taji plugin new <id> (--feature | --pane) [--dir <parent>] | taji plugin check <dir> | taji plugin dev <dir> [--headless]";
+const USAGE: &str = "usage: taji [<command>]; alone, taji ui
+
+  taji ui [--background] [--gl] [--form <form>] [--target <desk_id>/<name>]  open Taji's window
+  taji quit [--yes]  stop Taji; --yes stops the exits it holds too
+  taji mcp [args...]  serve an agent over MCP on stdio
+  taji link <form> [args...]  link an account or a source
+  taji register ...  register Taji with an agent
+  taji registry keygen <key file>  make the key a registry is signed with
+  taji registry pack --registry <dir> --key <key file> --publisher <name> <plugin dir>...  pack plugins into a registry
+  taji plugin new <id> (--feature | --pane) [--dir <parent>]  write a plugin's scaffold
+  taji plugin check <dir>  hold a plugin to its manifest and fixtures
+  taji plugin dev <dir> [--headless]  run a throwaway Taji on a plugin
+  taji --help  print this
+  taji --version  print the version";
 
 /// Run one of Taji's Bun programs (`mcp`, `link`, `register`) under the guarded `bin/bun`.
 pub fn bun_verb(verb: &str, args: &[String]) -> ! {
@@ -105,8 +121,18 @@ fn exec_or_wait(mut command: std::process::Command, what: &str) -> String {
 }
 
 /// `taji quit`'s exit code when the kernel refused to stop the exits it holds:
-/// the Windows installer aborts on it, saying why.
-const HOLDS_EXITS: i32 = 2;
+/// the Windows installer aborts on it, saying why, so no other end shares it.
+const HOLDS_EXITS: i32 = 3;
+
+/// What `verb` prints where all it asks is the commands or the version.
+#[must_use]
+pub fn told(verb: &str) -> Option<String> {
+    match verb {
+        "--help" | "-h" | "help" => Some(USAGE.into()),
+        "--version" | "-V" => Some(format!("taji {}", crate::VERSION)),
+        _ => None,
+    }
+}
 
 /// The subcommand `verb` with `args` after it; answers the exit code.
 pub fn run(verb: &str, args: &[String]) -> i32 {
@@ -141,13 +167,20 @@ pub fn run(verb: &str, args: &[String]) -> i32 {
             0
         }
         Err(e) => {
-            crate::exit_trace::exiting(&format!("taji {verb}"), &e);
-            eprintln!("taji {verb}: {e}");
-            if e.ends_with(QUIT_ANYWAY) {
+            let code = if e.ends_with(QUIT_ANYWAY) {
                 HOLDS_EXITS
             } else {
                 1
-            }
+            };
+            // `ui` logs to `ui.log`; any other's log is stderr, which says `e` once.
+            let why = if verb == "ui" {
+                e.clone()
+            } else {
+                format!("exit {code}")
+            };
+            crate::exit_trace::exiting(&format!("taji {verb}"), &why);
+            eprintln!("taji {verb}: {e}");
+            code
         }
     }
 }
@@ -1052,6 +1085,45 @@ mod tests {
             Some((true, false, None, None))
         );
         assert_eq!(run("setup", &words(&["--form", "vault"])), 1);
+    }
+
+    #[test]
+    fn help_lists_one_command_a_line_and_version_names_this_taji() {
+        for ask in ["--help", "-h", "help"] {
+            let said = told(ask).expect(ask);
+            for command in [
+                "ui",
+                "quit",
+                "mcp",
+                "link",
+                "register",
+                "registry keygen",
+                "registry pack",
+                "plugin new",
+                "plugin check",
+                "plugin dev",
+            ] {
+                let lines = (said.lines())
+                    .filter(|line| line.trim_start().starts_with(&format!("taji {command} ")));
+                assert_eq!(lines.count(), 1, "taji {command}: {said}");
+            }
+        }
+        for ask in ["--version", "-V"] {
+            assert_eq!(told(ask), Some(format!("taji {}", crate::VERSION)));
+        }
+        assert_eq!(told("ui"), None);
+    }
+
+    /// The installer stops on the code a quit refused over held exits answers,
+    /// which no other end of `taji` shares.
+    #[test]
+    fn held_exits_have_an_exit_code_of_their_own_and_the_installer_reads_it() {
+        assert!(![0, 1, 2].contains(&HOLDS_EXITS), "{HOLDS_EXITS}");
+        let installer = include_str!("../../../../window/taji.nsi");
+        assert!(
+            installer.contains(&format!("${{If}} $0 == {HOLDS_EXITS}\n")),
+            "taji.nsi reads another code"
+        );
     }
 
     #[test]

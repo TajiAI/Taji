@@ -55,7 +55,7 @@ use crate::plugin::{
 use crate::wire::Reply;
 
 /// The setting naming the registry.
-const SETTING: &str = "taji.plugins.registry";
+pub(crate) const SETTING: &str = "taji.plugins.registry";
 /// An artifact's bytes, packed or unpacked, at most.
 pub const MAX: u64 = 64 << 20;
 const RECORDS: &str = "plugins.json";
@@ -1838,16 +1838,17 @@ impl Installed {
     /// package must be the record's, then install's rules.
     ///
     /// # Errors
-    /// 409 `consent` when the lines are not the record's; [`admit`]'s;
+    /// 409 `manifest` with the parser's sentence when it does not parse; 409
+    /// `consent` when the lines are not the record's; [`admit`]'s;
     /// [`Self::made`]'s.
     fn recorded(&self, id: &str, r: &Record) -> Result<Made, Reply> {
         let dir = package(&self.host.state, id, &r.sha256);
         let changed = || Reply::refusal(Code::Consent, CHANGED);
-        let m = std::fs::read_to_string(dir.join(MANIFEST))
-            .ok()
-            .and_then(|text| Manifest::try_parse(&text).ok())
-            .filter(|m| m.id == id)
-            .ok_or_else(changed)?;
+        let text = std::fs::read_to_string(dir.join(MANIFEST)).map_err(|_| changed())?;
+        let m = Manifest::try_parse(&text).map_err(|why| Reply::refusal(Code::Manifest, why))?;
+        if m.id != id {
+            return Err(changed());
+        }
         let texts = texts_of(&dir, &m).map_err(|_| changed())?;
         if lines(&m, &r.publisher, &texts) != r.lines {
             return Err(changed());
@@ -4188,6 +4189,15 @@ label = "Board"
         );
         assert!(rig.call("tiny/say").is_none());
         assert_eq!(rig.offer("tiny")["installed"]["enabled"], json!(true));
+
+        // One that no longer parses says why in the parser's own sentence.
+        let unread = format!("later = true\n{}", tiny("0.1.0", ""));
+        std::fs::write(&manifest, &unread).unwrap();
+        rig.reboot();
+        assert_eq!(
+            rig.row("tiny").expect("listed")["reason"],
+            json!(Manifest::try_parse(&unread).unwrap_err())
+        );
     }
 
     const EVERY: &str = r#"id = "every"

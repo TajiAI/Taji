@@ -94,8 +94,8 @@ pub struct VenueFacts {
     /// What its vendor's docs and specs offer, for `data/coverage`; `None`
     /// declares none.
     pub offer: Option<&'static super::offer::VenueOffer>,
-    /// The classes whose order path is built and not exercised against the
-    /// venue: `data/coverage` reads what each sends as `offered` alone until it is.
+    /// The classes whose orders Taji sends and nobody has placed live yet:
+    /// `data/coverage` says so (`unplaced`).
     pub unwalked: &'static [InstrumentClass],
     /// The provider registered under this venue's id is not its bars provider.
     pub unprovided: bool,

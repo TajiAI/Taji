@@ -182,7 +182,7 @@ Two fields are filled without a page to hold them. `session_time_zone` is the co
 **One order: `POST /verb/trading/orders/future/place` with a `Limit` on `future:MNQZ26`.**
 
 1. The kernel routes the order to the account row's arm and calls `ExecutionOps::place_order`.
-2. `TradovateBroker::place` validates the intent and builds the body with `order_body`: `clOrdId` is the intent id, `isAutomated` is `false`, and the symbol is `MNQZ6`.
+2. `TradovateBroker::place` validates the intent and builds the body with `order_body`: `clOrdId` is the intent id, `isAutomated` is `false` for a person's order, and the symbol is `MNQZ6`.
 3. It resolves the contract id (cached after the first lookup), then sends the order with `Session::post_write`. A write is admitted into the user budget's debt, so only a hold refuses it.
 4. A `failureReason` other than `Success` becomes `OrderRejected`, or `AckedUnconfirmed` where the venue may still hold the order. The `orderId` becomes a `pendingnew` snapshot.
 5. The order's change arrives on the sync socket as a `props` event, and `wake` sends `()`.

@@ -753,6 +753,18 @@ pub(crate) fn first_party(id: &str) -> bool {
         })
 }
 
+/// The manifest of the directory `dir` whose own does not parse: its name, and
+/// nothing declared.
+fn unread(dir: String) -> Manifest {
+    Manifest {
+        id: dir.clone(),
+        name: dir,
+        version: String::new(),
+        claims: Vec::new(),
+        ..Manifest::parse("id = \"unread\"\nname = \"unread\"\nversion = \"0.0.0\"")
+    }
+}
+
 /// A process source under a first-party provider's id, refused.
 fn taken_source(m: &Manifest) -> Result<(), String> {
     match m.sources.iter().find(|s| first_party_provider(&s.id)) {
@@ -2059,9 +2071,9 @@ impl Registry {
     }
 
     /// `TAJI_PLUGINS`: admits each process plugin in `dir` with its
-    /// `sandbox` row key, or refuses its row, a copy of a reserved id or a
-    /// plugin claiming a reserved plugin's routes ([`Self::reserve`]) among
-    /// them; `gate` runs only when `dir` holds
+    /// `sandbox` row key, or refuses its row, a copy of a reserved id, a
+    /// plugin claiming a reserved plugin's routes ([`Self::reserve`]) and one
+    /// whose manifest does not parse ([`unread`]) among them; `gate` runs only when `dir` holds
     /// one; a Python row runs on `python`; `asks` answers their asks.
     pub fn host(
         &mut self,
@@ -2086,16 +2098,13 @@ impl Registry {
                     }
                 }
                 // A reserved id or claim, then a taken provider id, is named before what building the source found wrong with it.
-                Err((Some(manifest), why)) => {
+                Err((Ok(manifest), why)) => {
                     let why = (self.shadows(&manifest, "TAJI_PLUGINS"))
                         .or_else(|| taken_source(&manifest).err())
                         .unwrap_or(why);
                     (*manifest, why)
                 }
-                Err((None, why)) => {
-                    log::warn!("plugins: {why}");
-                    continue;
-                }
+                Err((Err(dir), why)) => (unread(dir), why),
             };
             log::warn!("plugin {}: refused: {why}", manifest.id);
             self.refuse(manifest, why, PluginSource::Dev);
@@ -3976,13 +3985,14 @@ schema = { type = "object" }
             |_| Ok(taji_host::Backend::Unsandboxed),
             crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
         );
-        let [Err((None, why))] = found.as_slice() else {
+        let [Err((Err(dir), why))] = found.as_slice() else {
             panic!(
                 "admitted or listed: {:?}",
                 found.iter().map(Result::is_ok).collect::<Vec<_>>()
             )
         };
         assert!(why.ends_with(SHADOW_REFUSED), "{why}");
+        assert_eq!(dir, "shadow");
         let mut registry = Registry::default();
         registry.host(
             plugins.path(),
@@ -3992,7 +4002,7 @@ schema = { type = "object" }
             |_| Ok(taji_host::Backend::Unsandboxed),
             crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
         );
-        assert_eq!(registry.line(), "0 plugins, 0 enabled, 0 verbs");
+        assert_eq!(registry.line(), "1 plugins, 0 enabled, 0 verbs");
         assert!(call(&registry, "link/venue/link", b"{}").is_none());
     }
 
@@ -4298,6 +4308,7 @@ description = "the last text"
                         taji_plugin::API
                     ))
                 ),
+                ("unread".into(), false, rows[4]["reason"].clone()),
             ]
         );
         assert_eq!(rows[0]["sandbox"], "unsandboxed (dev)");
@@ -4306,7 +4317,7 @@ description = "the last text"
             (rows[1]["verbs"].clone(), rows[1].get("sandbox")),
             (json!([]), None)
         );
-        assert_eq!(registry.line(), "4 plugins, 1 enabled, 1 verbs");
+        assert_eq!(registry.line(), "5 plugins, 1 enabled, 1 verbs");
         assert_eq!(
             value(&registry, "echo"),
             Some(Value::Null),
@@ -4316,6 +4327,35 @@ description = "the last text"
             !state.path().join("plugins").exists(),
             "nothing started at boot"
         );
+    }
+
+    /// A `TAJI_PLUGINS` directory whose manifest does not parse is a refused
+    /// row under its own name, with the parser's sentence.
+    #[test]
+    fn a_dev_plugin_whose_manifest_does_not_parse_is_a_refused_row() {
+        let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let toml = plugins.path().join("torn").join("taji-plugin.toml");
+        std::fs::create_dir(toml.parent().unwrap()).unwrap();
+        std::fs::write(&toml, "id = \"mine\"\n").unwrap();
+        let (wake, _) = crate::data::wake_lanes();
+        let mut registry = Registry::default();
+        registry.host(
+            plugins.path(),
+            state.path(),
+            &Err(String::new()),
+            &wake,
+            |_| Ok(taji_host::Backend::Unsandboxed),
+            crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
+        );
+        let why = Manifest::try_parse("id = \"mine\"\n").unwrap_err();
+        let rows = rows_of(&registry);
+        assert_eq!(rows.as_array().map(Vec::len), Some(1), "{rows}");
+        let row = &rows[0];
+        assert_eq!(
+            (&row["id"], &row["source"], &row["enabled"], &row["claims"]),
+            (&json!("torn"), &json!("dev"), &json!(false), &json!([]))
+        );
+        assert_eq!(row["reason"], format!("{}: {why}", toml.display()));
     }
 
     /// `taji-plugin/tests/fixtures/served.toml` hosted from `TAJI_PLUGINS`
@@ -4613,7 +4653,7 @@ hosts = ["127.0.0.1:9"]
     }
 
     /// A verb whose `schema` is no JSON Schema object refuses its manifest, so
-    /// the plugins read never meets it.
+    /// the plugin's refused row declares no verb.
     #[test]
     fn a_verb_schema_that_is_no_object_refuses_the_manifest() {
         let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -4637,7 +4677,7 @@ hosts = ["127.0.0.1:9"]
             |_| Ok(taji_host::Backend::Unsandboxed),
             crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
         );
-        assert_eq!(said(&registry), []);
+        assert_eq!(registry.line(), "3 plugins, 0 enabled, 0 verbs");
         for (id, _) in schemas {
             let refused = hosted(&plugins.path().join(id), state.path()).err();
             let why = format!("[[kernel.verbs]] `{id}/go`: `schema` must be a JSON Schema object");
@@ -5068,11 +5108,13 @@ reads = [{{ class = "index", product = "owner.daily", span = "history" }}]
                 )
             })
             .collect();
+        let (unread, shut_out) = said.split_last().unwrap();
         assert_eq!(
-            said,
+            shut_out,
             ["echo", "echo_clash", "echo_native", "echo_range"].map(|id| (id, false, shut))
         );
-        assert_eq!(registry.line(), "4 plugins, 0 enabled, 0 verbs");
+        assert_eq!((unread.0, unread.1), ("unread", false));
+        assert_eq!(registry.line(), "5 plugins, 0 enabled, 0 verbs");
         assert!(!state.path().join("plugins").exists(), "no child spawned");
     }
 

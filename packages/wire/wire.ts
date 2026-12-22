@@ -11689,7 +11689,10 @@ export interface components {
         /** `GET /read/remote`: the arm and the phones paired through it; never a code. */
         RemoteNode: {
             devices: components["schemas"]["RemoteDevice"][];
-            /** Why the arm last failed, its sentence or else its refusal word; `null` once it links. */
+            /**
+             * Why the arm last failed, its sentence or else its refusal word, or why
+             * `remote.json` does not read, which keeps it `off`; `null` once it links.
+             */
             error: (string | null);
             /** UTC seconds the arm's sign-in lapses at, where it does. */
             expires_utc: (number | null);
@@ -12448,9 +12451,9 @@ export interface components {
         };
         /** One window setting to set. */
         Setting: {
-            /** The setting's name. */
+            /** The setting's name: one the kernel reads, or the window's own, under `taji.`, `voice.` or `plugin.`. */
             key: string;
-            /** Any JSON; `null` removes the key. */
+            /** What the kernel reads under `key`, any JSON under the window's own; `null` removes the key. */
             value: unknown;
         };
         /** What `ui/settings/set` answers: the key set. */
@@ -14601,6 +14604,8 @@ export interface components {
             tif: (string[] | null);
             /** Whether Taji sends orders in the class; `null` on the `index` row, which routes no order, as is every cell that reads the declaration. */
             trade: (boolean | null);
+            /** Whether Taji sends orders in the class and nobody has placed one live yet. */
+            unplaced: boolean;
             /** The venue's word. */
             venue: string;
         };

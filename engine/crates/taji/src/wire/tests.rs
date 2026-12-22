@@ -14989,6 +14989,7 @@ fn a_link_frame_from_the_loop_carries_its_value_and_it_equals_read_link() {
 /// go path-only, and the loop's next compose carries again.
 #[test]
 fn a_settings_switch_mid_flight_makes_the_link_frame_path_only() {
+    let _vendors = super::fixture::composed();
     let changes = Stamper::booted();
     let dir = tempfile::tempdir().expect("a state dir");
     let settings = super::settings::Settings::load(dir.path());
@@ -19402,9 +19403,9 @@ fn coverage_answers_both_halves_on_a_keyless_launch() {
     );
     let alpaca_futures = row(execution, "venue", "alpaca", "future");
     assert_eq!(alpaca_futures["fees"], "not measured", "{alpaca_futures}");
-    // Unwalked: sent cells are null and offered_orders carries the venue's facts.
-    assert!(robinhood["short"].is_null(), "{robinhood}");
-    assert_eq!(robinhood["offered_orders"]["short"], false, "{robinhood}");
+    // Sent and not yet placed live: its order words show as any sent class's.
+    assert_eq!(robinhood["unplaced"], true, "{robinhood}");
+    assert_eq!(robinhood["short"], false, "{robinhood}");
 }
 
 /// A venue row names the handles of that venue the router may choose unnamed
@@ -20102,29 +20103,13 @@ fn coverage_reads_the_declaration() {
                 continue;
             };
             let orders = &declared.capabilities.get(class).orders;
-            // An order path not exercised against the venue reads `offered` alone; routing still reads
-            // the declaration.
-            if taji_trading::venues::facts(venue).unwalked.contains(&class) {
-                for cell in [
-                    "order_kinds",
-                    "tif",
-                    "sessions",
-                    "notional",
-                    "fractional",
-                    "constraints",
-                    "short",
-                ] {
-                    assert!(at[cell].is_null(), "{cell}: {at}");
-                }
-                let kinds: Vec<String> = orders
-                    .kinds
-                    .iter()
-                    .map(|word| word.wire().to_string())
-                    .collect();
-                let can = coverage::capable(Some(venue), class).order_kinds;
-                assert_eq!(can.unwrap_or_default(), kinds, "{at}");
-                continue;
-            }
+            let unwalked = taji_trading::venues::facts(venue).unwalked;
+            let sent = declared.capabilities.get(class).trade;
+            assert_eq!(
+                at["unplaced"],
+                json!(sent && unwalked.contains(&class)),
+                "{at}"
+            );
             let kinds: Vec<&str> = orders.kinds.iter().map(|word| word.wire()).collect();
             let tifs: Vec<&str> = orders.tifs.iter().map(|word| word.wire()).collect();
             let sessions: Vec<&str> = [
@@ -20167,23 +20152,28 @@ fn coverage_reads_the_declaration() {
         }
     }
     // Pinned where the declaration is the claim a user reads: Robinhood's
-    // equity orders stay offered (not sent) while unwalked; its walked option
-    // spreads are sent.
+    // equity orders are sent and not yet placed live, its option spreads placed.
     let spreads = row(taji_robinhood::venue(), InstrumentClass::Option);
     assert_eq!(spreads["multi_leg"], json!(true), "{spreads}");
-    assert!(!spreads["order_kinds"].is_null(), "{spreads}");
+    assert_eq!(spreads["unplaced"], json!(false), "{spreads}");
     let robinhood = row(taji_robinhood::venue(), InstrumentClass::Equity);
-    assert!(robinhood["order_kinds"].is_null(), "{robinhood}");
-    assert!(robinhood["sessions"].is_null(), "{robinhood}");
-    assert_eq!(
-        robinhood["offered_orders"]["kinds"],
-        json!(["market", "limit", "stop", "stop_limit", "oco"]),
-        "{robinhood}"
-    );
+    assert_eq!(robinhood["unplaced"], json!(true), "{robinhood}");
+    assert!(robinhood["order_kinds"].is_array(), "{robinhood}");
     assert_eq!(
         robinhood["offered_orders"]["sessions"],
         json!(["regular", "extended", "24h"]),
         "{robinhood}"
+    );
+    let page = coverage::render(&body);
+    assert!(
+        page.contains("| schwab | sent, not yet placed live | — | sent, not yet placed live |"),
+        "{page}"
+    );
+    let schwab = coverage::render_provider(&body, "schwab");
+    assert!(schwab.contains("| limit | sent | — | sent |"), "{schwab}");
+    assert!(
+        schwab.contains("- equity: not measured · sent, not yet placed live · "),
+        "{schwab}"
     );
     let options = row(taji_alpaca::venue(), InstrumentClass::Option);
     assert_eq!(
@@ -32791,20 +32781,35 @@ pub(crate) mod remote {
         );
     }
 
+    /// An unreadable `remote.json` leaves remote control off, saying why where
+    /// the window reads it, and nothing writes over the file.
     #[test]
-    fn an_unreadable_remote_json_fails_the_boot() {
+    fn an_unreadable_remote_json_leaves_remote_control_off_and_says_why() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("remote.json");
         std::fs::write(&file, "not json").unwrap();
-        let Err(e) = super::super::remote::Control::new(
-            Arc::new(arm(false, None)),
-            dir.path(),
-            runtime(),
-            Stamper::booted(),
-        ) else {
-            panic!("a garbled remote.json read as none");
+        let arm = signed_in(true);
+        let (local, wire) = armed_at(&arm, dir.path().into());
+        let off = |node: &Value| {
+            let why = node["error"].as_str().unwrap_or_default().to_string();
+            assert_eq!(node["state"], "off", "{node}");
+            assert!(why.contains(&file.display().to_string()), "{node}");
+            why
         };
-        assert!(e.to_string().contains(&file.display().to_string()), "{e}");
+        let why = off(&remote_node(local));
+        let refused = link(&wire);
+        let said: Value = serde_json::from_slice(&refused.body).unwrap();
+        assert_eq!(
+            (refused.status, &said["error"], &said["reason"]),
+            (500, &json!("io"), &json!(why))
+        );
+        assert!(arm.to.lock().unwrap().is_empty(), "nothing links");
+        for verb in ["stop", "unlink"] {
+            let (status, body) = super::post_as(local, HAND, &format!("/verb/remote/{verb}"), "{}");
+            assert_eq!(status, 200, "{verb}: {body}");
+            assert_eq!(off(&remote_node(local)), why, "{verb}");
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
     }
 
     #[test]

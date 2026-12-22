@@ -6,7 +6,7 @@ The kernel's one interface is HTTP and WebSockets on loopback, used by the windo
 
 ## Listeners
 
-- **One listener**, `127.0.0.1:<port>`, opened only when `TAJI_WIRE=<port>` is set; `0` takes a free port. A non-port value or a taken port ends the boot. Unset, clients use 7780 ([configuration](configuration.md)).
+- **One listener**, `127.0.0.1:<port>`, opened only when `TAJI_WIRE=<port>` is set; `0` takes a free port. A non-port value or a taken port ends the boot. Unset, clients use the state dir's `wire-port`, else 7780 ([configuration](configuration.md)).
 - **Files.** Once bound, the kernel writes `wire-port`, then `wire-token` and `agent-token` (mode 0600 on Unix; Windows: the state dir's ACL), in the state dir ([configuration](configuration.md)). A connection made before the kernel serves waits rather than being refused.
 - **Protocol.** HTTP/1.1, one request per connection, bodies up to 16 MiB (413 `too_large`), a request head up to 64 KiB (431 `head_too_large`). Every answer carries `x-taji-version`.
 - **Tokenless:** the web page and sheet (`/app/`) and a plugin's window half (`/plugin/<id>/...`).

@@ -72,10 +72,12 @@ pub struct LayoutRecord {
     /// Annotations keyed by item (`equity:AAPL`); restore parses each key,
     /// skipping one that is no item. `BTreeMap` for a deterministic JSON
     /// object-key order (golden fixtures).
+    #[serde(default)]
     pub annotations: BTreeMap<String, Vec<taji_chart_objects::Annotation>>,
     /// `pane_id → the TurnId whose tool call minted it`. Gates the
     /// restore-learned agent-pane-close tier across boots. `BTreeMap<u32, _>`
     /// for a deterministic order; absence = user-created.
+    #[serde(default)]
     pub agent_pane_provenance: BTreeMap<u32, TurnId>,
     /// The desk's designated primary chart-pane id (`Desk::primary_chart_pane_id`;
     /// this DTO field keeps the on-disk name `chart_pane_id`), if a chart pane
@@ -134,6 +136,7 @@ pub struct ShelvedLayout {
     #[serde(default)]
     pub popup: Option<u32>,
     pub panes: Vec<PaneRecord>,
+    #[serde(default)]
     pub agent_pane_provenance: BTreeMap<u32, TurnId>,
     pub chart_pane_id: Option<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -728,7 +731,7 @@ pub fn encode(record: &LayoutRecord) -> String {
 /// Deserialize a JSON `data` payload at the row's `schema_version`.
 ///
 /// - `schema_version > LAYOUT_SCHEMA_VERSION` → [`PersistDecodeError::NewerSchema`]
-///   (fail soft; the caller skips the desk + keeps the row).
+///   (fail soft; the caller keeps the file).
 /// - Otherwise the payload reads as the current shape; one that does not fits
 ///   → [`PersistDecodeError::Malformed`] (never panics).
 pub fn decode(schema_version: i64, json: &str) -> Result<LayoutRecord, PersistDecodeError> {
@@ -1803,6 +1806,22 @@ mod tests {
         let err = decode(LAYOUT_SCHEMA_VERSION, "{ not json")
             .expect_err("malformed payload must be a typed error, not a panic");
         assert!(matches!(err, PersistDecodeError::Malformed(_)));
+    }
+
+    /// A field with a sensible empty value may be absent, in the desk's layout
+    /// and a shelved one alike.
+    #[test]
+    fn a_record_without_its_empty_fields_reads_them_as_empty() {
+        let bare = r#"{"layout":{"kind":"empty"},"panes":[]}"#;
+        let shelved =
+            r#"{"id":2,"name":"Layout 2","shelved":{"layout":{"kind":"empty"},"panes":[]}}"#;
+        let record = format!(r#"{{"layout":{{"kind":"empty"}},"panes":[],"layouts":[{shelved}]}}"#);
+        for json in [bare, &record] {
+            let back = decode(LAYOUT_SCHEMA_VERSION, json).expect("the empty fields may be absent");
+            assert!(back.annotations.is_empty());
+            assert!(back.agent_pane_provenance.is_empty());
+            assert_eq!(back.chart_pane_id, None);
+        }
     }
 
     #[test]
