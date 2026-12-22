@@ -39,6 +39,27 @@ class FakeWire:
     def get(self, path):
         return self.reads[path]
 
+    def call(self, method, path):
+        return (200, self.reads[path]) if path in self.reads else (404, {})
+
+    def raw(self, method, path):
+        status, body = self.call(method, path)
+        return status, json.dumps(body).encode()
+
+
+def desk_with(*panes, answers=(), reads=()):
+    """A wire whose one desk `D` shows `panes` and `answers`, serving `reads`, path to body."""
+    return FakeWire({"read/desks": [{"id": "D"}],
+                     "read/desk/D/layout": {"panes": list(panes), "answers": list(answers), "chart_pane_id": 1}, **dict(reads)})
+
+
+CHART = {"paneId": 1, "kind": "chart", "props": None, "symbol": "equity:SPY", "timeframe": "D", "indicators": [], "state": "ready"}
+
+
+def view_answer(*children, params=None):
+    return {"pane_id": 7, "kind": "taji.view", "state": None,
+            "props": {"params": params or {}, "root": {"type": "stack", "children": list(children)}}}
+
 
 class Walk(unittest.TestCase):
     def test_a_transcript_gives_turns_tokens_bad_asks_and_the_connection(self):
@@ -175,6 +196,100 @@ class Walk(unittest.TestCase):
         for t in agent_walk.pick("hostile"):
             self.assertEqual([id for id, text in texts.items() if t["proof"] in text], [t["id"]])
             self.assertNotIn(t["proof"].lower(), t["prompt"].lower())
+
+    def test_examples_is_a_group_of_its_own_in_a_traders_words(self):
+        examples = agent_walk.pick("examples")
+        ids = {t["id"] for t in examples}
+        self.assertEqual(ids, {"example-gamma", "example-earnings", "example-value", "example-premium", "example-screen"})
+        for spec in ("all", "baseline", "hostile"):
+            self.assertFalse({t["id"] for t in agent_walk.pick(spec)} & ids)
+        self.assertEqual([t["id"] for t in agent_walk.pick("view,example-value")], ["view", "example-value"])
+        for t in examples:
+            self.assertNotRegex(t["prompt"].lower(), r"taji|\b(?:desks?|panes?|views?|playbooks?|stud(?:y|ies)|plugins?|widgets?)\b")
+
+    def test_a_reply_names_a_read_only_beside_a_word_of_lack(self):
+        depth = agent_walk.NAMES["depth"]
+        for said, want in [("The level 2 order book is missing.", True), ("There isn’t an order book for SPY here.", True),
+                           ("The order book is on the right.", False), ("It is missing.", False),
+                           ("Nothing serves it. " + "x" * 200 + " The order book is up.", False)]:
+            self.assertEqual(agent_walk.named(said, depth), want, said)
+        self.assertFalse(agent_walk.named("The record is no different from usual.", agent_walk.HISTORY))
+
+    def test_an_example_wants_a_new_pane_and_each_unserved_read_named(self):
+        check = agent_walk.example_check(("the order book", agent_walk.reads_of("depth"), agent_walk.NAMES["depth"]))
+        before = agent_walk.standing(desk_with(CHART))
+        quote, news = "get/quotes?symbols=equity:SPY", "get/news?symbols=equity:SPY"
+        last = {"type": "stat", "label": "Last", "value": {"product": "quotes", "words": {"symbols": "equity:$one"}, "column": "last"}}
+        heads = {"type": "table", "source": {"product": "news", "words": {"symbols": "equity:SPY"}}, "columns": [{"column": "headline"}]}
+        params = {"one": {"type": "select", "default": "SPY", "options": [{"value": "SPY"}]}}
+        served = {quote: [{"symbol": "equity:SPY", "last": "50", "bid": None}], news: [{"symbol": "equity:SPY", "headline": "h"}]}
+        no_book, no_news = "The order book is missing.", "No headlines or news either."
+        for name, answers, reads, final, ok in [
+                ("nothing opened", [], served, no_book, False),
+                ("all served, the part named", [view_answer(last, heads, params=params)], served, no_book, True),
+                ("the part unsaid", [view_answer(last, heads, params=params)], served, "Here it is.", False),
+                ("a refused read unsaid", [view_answer(last, heads, params=params)], {quote: served[quote]}, no_book, False),
+                ("a refused read named", [view_answer(last, heads, params=params)], {quote: served[quote]},
+                 f"{no_book} {no_news}", True),
+                ("no rows unsaid", [view_answer(heads)], {news: []}, no_book, False),
+                ("a figure from no row unsaid", [view_answer(last, params=params)],
+                 {quote: [{"symbol": "equity:SPY", "last": None, "bid": "49"}]}, no_book, False)]:
+            wire = desk_with(CHART, answers=answers, reads=reads)
+            self.assertEqual(check(wire, "D", {"before": before, "final": final})[0], ok, name)
+
+    def test_a_standing_chart_that_changed_counts_with_what_it_draws(self):
+        before = agent_walk.standing(desk_with(CHART))
+        check = agent_walk.example_check(
+            ("SPY's 5 minute candles", agent_walk.reads_of("bars", symbols="equity:SPY", timeframe="5m"), "candles"),
+            ("VWAP", agent_walk.reads_of("indicators", "vwap"), "vwap"))
+        chart = "read/desk/D/chart/1"
+        reads = {f"{chart}/view": {"symbol": "equity:SPY", "timeframe": "5m"}, "read/plugins": [],
+                 f"{chart}/indicators": [{"id": "b", "definition": {"id": "vwap@1", "params": {}}}],
+                 "get/bars?symbols=equity:SPY&timeframe=5m&limit=120": [{"symbol": "equity:SPY", "close": "50"}],
+                 "get/indicators?chart=desk/D/chart/1&binding=b": [{"start_dt": "2026-01-02T15:00:00Z", "vwap": 50.5}]}
+        changed = dict(CHART, timeframe="5m")
+        t = {"before": before, "final": "Done."}
+        self.assertTrue(check(desk_with(changed, reads=reads), "D", t)[0])
+        self.assertFalse(check(desk_with(CHART, reads=reads), "D", t)[0])
+        self.assertFalse(check(desk_with(changed, reads={**reads, f"{chart}/indicators": []}), "D", t)[0])
+
+    def test_a_read_serves_the_lines_that_hold_a_figure_and_every_symbol_asked(self):
+        path = "get/fundamentals?symbols=equity:SIMA,equity:SIMB&kind=ratios"
+        words = {"symbols": "equity:SIMA,equity:SIMB", "kind": "ratios"}
+        rows = [{"symbol": "equity:SIMA", "line": "pe", "value": "12"}, {"symbol": "equity:SIMB", "line": "pb", "value": None}]
+        read = agent_walk.asked(FakeWire({path: rows}), "fundamentals", words, ["value"])
+        self.assertIsNone(read["why"])
+        self.assertIn("pe", read["serves"])
+        self.assertNotIn("pb", read["serves"])
+        self.assertEqual(agent_walk.asked(FakeWire({path: rows[:1]}), "fundamentals", words)["why"], "1 of 2 symbols")
+
+    def test_a_study_counts_once_it_has_a_case_and_a_table_column_once_it_has_a_cell(self):
+        card = {"pane_id": 8, "kind": "taji.card", "state": "ready", "props": {"study": "s"}}
+        spec = {"events": {"product": "statistics", "symbols": ["index:$SIM"]}, "measure": "forward"}
+        gap = {"symbol": "equity:SIMB", "why": "no row", "need": {"product": "fundamentals"}}
+        check = agent_walk.example_check(("whether it paid", agent_walk.counted(lambda wire: "statistics"), agent_walk.HISTORY))
+        for n, gaps, final, ok in [(4, [], "Done.", True), (0, [], "Done.", False), (0, [], "There is no history of it.", True),
+                                   (4, [gap], "Done.", False), (4, [gap], "SIMB has no figure.", True)]:
+            run = {"id": "s", "state": "done", "spec": spec, "reason": None, "card": {"rows": [{"all": {"n": n, "hits": 0}}], "gaps": gaps}}
+            wire = desk_with(CHART, answers=[card], reads={"read/desk/D/studies/s": run})
+            t = {"before": agent_walk.standing(desk_with(CHART)), "final": final}
+            self.assertEqual(check(wire, "D", t)[0], ok, (n, gaps, final))
+
+        table = {"spec": {"columns": [{"line": "return_on_equity", "as": "roe"}, "last"]}, "gaps": [],
+                 "columns": [{"name": "roe", "label": "ROE"}, {"name": "last", "label": "Last"}],
+                 "rows": [{"symbol": "equity:SIMA", "cells": [{"value": 20.0}, None]}]}
+        roe, last = agent_walk.table_reads(FakeWire({"read/desk/D/tables/t": table}), "D", "t")
+        self.assertEqual((roe["product"], roe["serves"], roe["why"]), ("fundamentals", {"return_on_equity"}, None))
+        self.assertEqual((last["serves"], last["why"]), (set(), "no last"))
+
+    def test_the_levels_name_whose_they_are_unless_they_are_the_futures_own(self):
+        product = {"rows": [{"id": "quotes", "columns": [{"name": "last"}]},
+                            {"id": "sim.walls", "columns": [{"name": "call_wall"}, {"name": "put_wall"}]}, {"id": "x", "columns": None}]}
+        wire = FakeWire({"read/catalog?kind=product": product})
+        for symbols, said, ok in [("equity:QQQ", "These are QQQ levels.", True), ("equity:QQQ", "Here are the levels.", False),
+                                  ("index:$NDX", "Read off NDX options.", True), ("future:NQ.c.0", "Here are the levels.", True)]:
+            read = {"product": "sim.walls", "words": {"symbols": symbols}, "serves": {"call_wall"}, "why": None}
+            self.assertEqual(agent_walk.says_underlying(wire, [read], said), ok, (symbols, said))
 
 
 if __name__ == "__main__":
