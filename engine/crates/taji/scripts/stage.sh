@@ -364,7 +364,7 @@ case $OS in
 esac
 # The modules linked for this target, then the toolchain whose standard library and runtime are in the binary.
 (cd plugins/tailscale/sidecar && export CGO_ENABLED=0 GOOS=${GOT%/*} GOARCH=${GOT#*/} &&
-    go build -trimpath -o "$DIR/bin/taji-tailscale$EXE" . &&
+    go build -trimpath -ldflags='-s -w' -o "$DIR/bin/taji-tailscale$EXE" . &&
     { go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{end}}{{end}}' . | sort -u
       printf 'go\t%s\t%s\n' "$(go env GOVERSION)" "$(go env GOROOT)"; } > "$META/taji-tailscale.go")
 # The Makefile's `unlock` recipe.

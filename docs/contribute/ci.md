@@ -1,21 +1,20 @@
 # How Taji is built, tested and released
 
-Five events start Taji's CI, and each runs a different slice of the suite: a pull request runs what its change can break, the merge queue runs everything, Windows clippy and TypeScript included, a push to `main` builds to save the caches, a nightly run tests macOS and Windows and builds the packages, and a version tag signs those packages and drafts a release. You will know which one runs your change, what it can miss, and how to rerun a job on your machine. Source of truth: the files in `.github/workflows/`, `.github/scripts/changes.py` and `.config/nextest.toml`; why the shape is this one: [0011](../decisions/0011-ci-tests-what-a-change-can-break.md).
+Four events start Taji's CI, and each runs a different slice of the suite: a pull request runs what its change can break, a push to `main` runs everything, Windows clippy and TypeScript included, a nightly run tests macOS and Windows and builds the packages, and a version tag signs those packages and drafts a release. You will know which one runs your change, what it can miss, and how to rerun a job on your machine. Source of truth: the files in `.github/workflows/`, `.github/scripts/changes.py` and `.config/nextest.toml`; why the shape is this one: [0011](../decisions/0011-ci-tests-what-a-change-can-break.md).
 
 ```mermaid
 flowchart LR
     pr[Pull request] --> ci[ci.yml: what the change can break]
-    queue[Merge queue] --> ciQueue[ci.yml: everything, on the commit main would become]
-    push[Push to main] --> warm[ci.yml: build, save the caches]
-    queue --> winq[platforms.yml: Windows clippy and TypeScript]
+    push[Push to main] --> ciMain[ci.yml: everything, and the caches saved]
+    push --> winq[platforms.yml: Windows clippy and TypeScript]
     cron[Nightly] --> plat[platforms.yml: macOS, Windows, the packages]
     tag[Tag v*] --> rel[release.yml]
-    rel -->|requires green on the same commit| ciQueue
+    rel -->|requires green on the same commit| ciMain
     rel -->|signs the same commit's packages| plat
     rel --> draft[Draft release]
 ```
 
-A pull request, the merge queue and a push to `main` run `ci.yml` on Linux. `platforms.yml` runs on its own schedule, on dispatch, and in the merge queue (`windows` job: `clippy-windows` and `ts-windows` alone). `release.yml` builds nothing: it signs the packages of a passed `platforms.yml` run on the same commit, once `ci.yml` passed there too.
+A pull request and a push to `main` run `ci.yml` on Linux. `platforms.yml` runs on its own schedule, on dispatch, and on a push to `main` (`windows` job: `clippy-windows` and `ts-windows` alone). `release.yml` builds nothing: it signs the packages `platforms.yml` built on the same commit, once every part of it and `ci.yml` passed there.
 
 ## What runs on a pull request?
 
@@ -45,22 +44,22 @@ flowchart LR
 - A change under `substrate/` also runs `substrate/`'s own workspace and `substrate/taji-sdk`'s, the indicator SDK, which no root run reaches, and everything in the root workspace.
 - A change to the Makefile, a lockfile, `Cargo.toml`, the toolchain pins, `.github/workflows/`, `.github/scripts/`, `.cargo/` or `.config/`, and any path no rule names, runs everything. A pull request that touches 3,000 files or more, where the files API stops, does too. An unknown path costs time, never a miss.
 
-`licences` (cargo-deny's bans, licences and sources, cargo-vet, and the notices tests) and `workflows` (zizmor, actionlint, `changes_test.py`) have no switch: they run on every pull request. `sidecar` (the Tailscale sidecar's Go checks) runs on a pull request that changes the sidecar and in the merge queue. Advisories (osv-scanner, cargo-deny's advisories and yanked crates over every lockfile, and `govulncheck` over the sidecar) are `advisories.yml`'s and gate no merge: they turn red without a commit, which made `main` red three times in a day over a yanked `serde`. The exception is `workspaces`, whose `cargo deny check` reads advisories too, for each workspace of its own. It runs daily, opening or updating an issue when red, and on a pull request that touches a manifest or lockfile, where its red shows beside `ci-pass`. `lint` runs rustfmt and clippy over the root workspace (narrowed like the tests), `substrate/`, `substrate/taji-sdk`, `plugins/outsider` and `plugins/keyed`, when `code` is set. `test-extras` runs when `code`, `gates` or `substrate` is: its doc tests and the release profile's tests (a written plugin's hosts, a sidecar's start) on `code`, the gates on `gates`, `substrate/` on `substrate`.
+`licences` (cargo-deny's bans, licences and sources, cargo-vet, and the notices tests) and `workflows` (zizmor, actionlint, `changes_test.py`) have no switch: they run on every pull request. `sidecar` (the Tailscale sidecar's Go checks) runs on a pull request that changes the sidecar and on a push to `main`. Advisories (osv-scanner, cargo-deny's advisories and yanked crates over every lockfile, and `govulncheck` over the sidecar) are `advisories.yml`'s and gate no merge: they turn red without a commit, which made `main` red three times in a day over a yanked `serde`. The exception is `workspaces`, whose `cargo deny check` reads advisories too, for each workspace of its own. It runs daily, opening or updating an issue when red, and on a pull request that touches a manifest or lockfile, where its red shows beside `ci-pass`. `lint` runs rustfmt and clippy over the root workspace (narrowed like the tests), `substrate/`, `substrate/taji-sdk`, `plugins/outsider` and `plugins/keyed`, when `code` is set. `test-extras` runs when `code`, `gates` or `substrate` is: its doc tests and the release profile's tests (a written plugin's hosts, a sidecar's start) on `code`, the gates on `gates`, `substrate/` on `substrate`.
 
-What a narrowed run cannot catch, and the merge queue's full run then does, macOS aside (and Windows, beyond its clippy and TypeScript legs):
+What a narrowed run cannot catch, and `main`'s full run then does, macOS aside (and Windows, beyond its clippy and TypeScript legs):
 
-- A break that shows only under the whole workspace's Cargo feature unification. A narrowed run unifies features over its packages alone, so that break shows in the merge queue's full run, not on the pull request.
+- A break that shows only under the whole workspace's Cargo feature unification. A narrowed run unifies features over its packages alone, so that break shows on `main`, not on the pull request.
 - A dependency Cargo does not record. `changes.py` follows `path` dependencies between members and the reads its `READERS` names; any other test that runs another crate's binary or reads another crate's files, with no Cargo edge, is not followed.
-- macOS, and Windows tests. A break there shows in the nightly or at release; the queue runs only Windows clippy and TypeScript, so a break those catch stops in the queue, not on the pull request.
+- macOS, and Windows tests. A break there shows in the nightly or at release; `main` runs only Windows clippy and TypeScript, so a break those catch shows with its commit.
 - A file an import graph does not reach, beside those `TS_READS` names. `bun --changed` follows imports alone.
 
 `changes_test.py` holds the rules above, and the `workflows` job runs it. A newer push to a pull request cancels its earlier run.
 
-## What runs in the merge queue and on a push to main?
+## What runs on a push to main?
 
-The merge queue runs everything. It and a maintainer's dispatch of `ci.yml` read no changed paths: every switch is on, `test-linux` runs four shards, and its `--workspace` run covers every crate.
+Everything. A push to `main` and a maintainer's dispatch of `ci.yml` read no changed paths: every switch is on, `test-linux` runs four shards, and its `--workspace` run covers every crate.
 
-The queue also calls `platforms.yml` with `windows-checks-only`, which runs `clippy-windows` and `ts-windows` and skips every other job there; `ci-pass` requires it. A push to `main` lands the commit the queue just tested, so it tests nothing again: `changes` sets `warm`, `test-linux` builds in one shard without running a test, `lint` and `workspaces` run, and every other job is skipped (`sidecar` included). It exists to save the caches below. Each commit on `main` is its own concurrency group, so none is cancelled or dropped by a later one.
+A push also calls `platforms.yml` with `windows-checks-only`, which runs `clippy-windows` and `ts-windows` and skips every other job there; `ci-pass` requires it. Each commit on `main` is its own concurrency group, so none is cancelled or dropped by a later one, and any that passed can be released. A red `main` is fixed or reverted before anything else merges.
 
 `main` is also the only writer of the Actions build cache: `test-linux`'s first shard saves it and `lint` saves its own, while every other job and every pull request only reads, so a pull request cannot write an Actions cache entry `main` would read. The sccache bucket is different: a pull request from a branch of this repository writes it too (below), so anyone with write access can put an entry there.
 
@@ -68,7 +67,7 @@ The queue also calls `platforms.yml` with `windows-checks-only`, which runs `cli
 
 `ci-pass` is a job that waits on every other job (`changes`, `test-linux`, `test-extras`, `test-ts`, `docs`, `lint`, `workspaces`, `licences`, `sidecar`, `workflows`, `windows`) and fails if any ended other than success or skipped. A job a narrowed pull request does not need is skipped, which is why a docs-only change passes without a Rust test. A cancelled or failed job fails it. The ruleset requires `ci-pass`, so a job added to `ci.yml` must be added to its `needs`, or nothing gates on it.
 
-The `main` ruleset is a GitHub setting, not a file in the tree: it takes squash merges only, keeps a linear history, requires `ci-pass`, and merges through the merge queue. A pull request whose own `ci-pass` is green joins the queue; the queue builds the squash commit on top of `main` and everything ahead of it, runs `ci.yml` in full there, and merges only on its `ci-pass`. What a narrowed run missed stops the pull request in the queue, never on `main`. [`CONTRIBUTING.md`](../../CONTRIBUTING.md#pull-requests) tells a contributor the same, and that `main` stays one commit per change.
+The `main` ruleset is a GitHub setting, not a file in the tree: it takes squash merges only, keeps a linear history and requires `ci-pass`. What a narrowed run missed shows on `main`, whose run tests everything. [`CONTRIBUTING.md`](../../CONTRIBUTING.md#pull-requests) tells a contributor the same, and that `main` stays one commit per change.
 
 ## What scans the code?
 
@@ -87,7 +86,7 @@ flowchart LR
     gates[gates-linux]
     scenes[scenes, eiddump]
     pmac[package-macos]
-    testmac[test-macos]
+    due[macos-due] --> testmac[test-macos]
     plin[package-linux]
     pwin[package-windows] --> gwin[gates-windows]
     build[build-windows: nextest archive] --> shards[test-windows: 3 shards]
@@ -96,23 +95,30 @@ flowchart LR
     sandbox[sandbox-windows: arm64]
 ```
 
-GitHub's macOS runners are scarce, so macOS asks for two at once, the package's and the tests', and whatever Linux can decide runs there. A second run of a commit waits for the first:
+GitHub's macOS runners are scarce, so macOS asks for two at once, the package's and the tests', and whatever Linux can decide runs there. A dispatch takes a `part`, which the run's name carries: `macos-tests` (`macos-due` and `test-macos`), `macos-package` (`package-macos`), `rest` (every other job), or `all`, the default and what the nightly runs. A second run of a commit's part waits for the first:
 
+- `macos-due` runs on a dispatch alone, and leaves `test-macos` out when its last run on this commit passed, or on an ancestor since which only the version and `CHANGELOG.md` changed (`.github/scripts/macos_due.py`).
 - `test-macos` runs the root workspace's nextest suite (`unit`, then `heavy`), clippy for the macOS-only code, `make test`, then the gates that need Seatbelt, a person's agent configs, WebGPU or the window server: `python_gate.sh`, `desk_gate.sh`, `register_gate.sh`, `outsider_gate.sh` and `frame_gate.sh`. Each step runs whatever an earlier one said, so one run names every failure.
 - `gates-linux` runs `plugin_gate.sh` (which runs `process_gate.sh`), `plugin_install_gate.sh` and `ui_gate.sh` against a built kernel.
 - `scenes` runs a sample of the window's scenes in Chrome, then every scene in WebKit, the phone's engine; `eiddump`, in six shards, plays and settles every scene in the production build.
-- `package-macos`, `package-linux` and `package-windows` (cross-built on Linux with cargo-xwin and LLVM 21's clang-cl) run `package.sh <os> build` and upload the unsigned package, kept 7 days, which `release.yml` signs. They hold no secret and never read sccache's bucket, which a pull request from this repository can write, so a poisoned cache cannot reach a release. `package-macos` restores one cache, the release build's dependencies, in an entry only its own runs on `main` write; Taji's own crates are compiled afresh. `package-macos` and `package-linux` then run `rust_gate.sh`, `written_gate.sh` and `package_gate.sh` on that package's kernel, with none of the tools they write with on `PATH`, and with `WRITTEN_GATE_SANDBOX=required` and `PACKAGE_GATE_SANDBOX=required`, so a kernel whose sandbox gate refuses the writes or the network plugins fails. `written_gate.sh` lays its backends' packages from PyPI and npm, so an outage of either fails it, and fails if any write laid the checkers, which the package carries.
+- `package-macos`, `package-linux` and `package-windows` (cross-built on Linux with cargo-xwin and LLVM 21's clang-cl) run `package.sh <os> build` and upload the unsigned package, kept 7 days, which `release.yml` signs. They hold no secret and never read sccache's bucket, which a pull request from this repository can write. The jobs that do read it on `main` could still write a package's cache entry or replace its artifact, so whoever can push a branch here is trusted with the release. Each restores one cache, the release build's dependencies, in an entry only its own runs on `main` write; Taji's own crates are compiled afresh. `package-macos` and `package-linux` then run `rust_gate.sh`, `written_gate.sh` and `package_gate.sh` on that package's kernel, with none of the tools they write with on `PATH`, and with `WRITTEN_GATE_SANDBOX=required` and `PACKAGE_GATE_SANDBOX=required`, so a kernel whose sandbox gate refuses the writes or the network plugins fails. `written_gate.sh` lays its backends' packages from PyPI and npm, so an outage of either fails it, and fails if any write laid the checkers, which the package carries.
 - `gates-windows` runs the same three gates on `package-windows`' package on `windows-latest`, which lacks the process security environment, so the kernel's sandbox gate refuses each write and every network plugin: the job sets `WRITTEN_GATE_SANDBOX=refused` and `PACKAGE_GATE_SANDBOX=refused`, and the gates run their `refused` legs. Their confined legs run on no Windows runner: `written_gate.sh`'s, which holds the container's refusal of a TypeScript backend, is run by hand on a PC that has that environment.
 - `build-windows` builds the root workspace into a nextest archive, and three `test-windows` jobs run a hash-assigned shard each. `clippy-windows` lints the platform's own code, then runs `substrate/`'s nextest suite and doc tests, which the archive does not hold.
 - `ts-windows` runs `make test` and `make type-check`; `ts-windows` and `build-windows` then check the tree is clean.
 - `test-windows` leaves out `taji-host`'s sandbox, Python and Bun suites: Windows Server lacks the process security environment they confine with; `plugin_check`'s two runs of a Bun plugin are not compiled on Windows, whose container starts none; it runs the supervise, sidecar and child suites on that shut gate. `sandbox-windows` runs the supervise and sidecar suites confined, with the sandbox suite, on `windows-11-arm`, first requiring that environment, so there they fail and never skip. Its step `bun refused` runs the Bun suite, which on Windows holds only the refusals: the process container starts no `[process.bun]` plugin and lays nothing from npm, so CI proves no Bun plugin confined there. It runs the child suite too, which on Windows holds only its refusal (503 `sandbox`): no child starts on Windows until its sandbox is probed, so CI proves no child confined there. Beside them it lays `.python` and runs the tests that lay from PyPI (the Python suite's `network::`), and, as the step `registry and pane build`, the lib's `registry::`, `npm::` and `pane::heavy_transform::`, which reach no registry: `registry::` runs Python against a faked resolver, `npm::` holds the `node_modules` junction, and `pane::heavy_transform::` bundles a pane's files, the one run of Bun under the process container. With the Python suite's `network::` go its two other environment tests, which reach no registry either: the checkers' lay ending `Unreached` on a faked resolver, and a start whose lay the network gate refuses.
-`test-macos`, `build-windows` and `package-macos` save their rust-cache entry on `main` (the nightly runs there); the other jobs only read it.
+`test-macos`, `build-windows` and the three package jobs save their rust-cache entry on `main` (the nightly runs there); the other jobs only read it.
 
 No workflow measures time: a shared runner's timings are noise. `frame_gate.sh` times pan, typing and the ticket, and `outsider_gate.sh` a plugin's layers' pans, only under `GATE_TIMING=1`, by hand on a machine with a GPU.
 
-GitHub cancels a job no runner took within 15 minutes. `retry.yml` reruns those jobs of `platforms.yml` and `release.yml` once their run ends, up to 12 attempts. It never retries a run with a failed job, nor one a person cancelled.
+GitHub cancels a job no runner took within 15 minutes. `retry.yml` reruns those jobs of `platforms.yml` and `release.yml` once their run ends, up to 12 attempts: a macOS job alone in its run is asked for again at once, one in `all` when every other job is done. It never retries a run with a failed job, nor one a person cancelled.
 
 ## What happens when I tag a release?
+
+Before the tag, a maintainer starts `platforms.yml` on `main` as three runs, so a macOS job no runner took waits for no other job:
+
+```sh
+for part in macos-tests macos-package rest; do gh workflow run platforms.yml --ref main -f part=$part; done
+```
 
 A tag `v*` on `main` runs `release.yml`; a dispatch of it signs and notarizes for real, but drafts and attests nothing.
 
@@ -129,9 +135,9 @@ flowchart LR
 - the commit is an ancestor of `origin/main`;
 - for a tag, its signature verifies against `.github/allowed_signers` as `main` holds it, so a tag cannot bring its own signers, and the version in the root `Cargo.toml`, in `package.json` and in a `## [<version>] - ` section of `CHANGELOG.md` equals the tag's;
 - the Electron pin is its line's latest release;
-- a `ci.yml` run and a `platforms.yml` run of this repository passed on the same SHA, neither a push's: a push to `main` runs no test, so a commit merged past the queue needs `gh workflow run ci.yml --ref main`.
+- on the same SHA, a `ci.yml` run of `main`'s passed, the push's own, and so did each part of `platforms.yml`, in a run of that part or of `all`, a nightly's or a dispatch's. A refusal names the missing part and the command that runs it.
 
-No job here builds or tests again: each sign job downloads the package that `platforms.yml` run built and gated, by the run's id. The package jobs run the toolchains and every dependency's build scripts, and hold no secret, environment or token; the sign jobs hold the keys and run no toolchain (`package.sh`'s `build` and `sign` steps). Packages expire after 7 days: for an older commit, dispatch `platforms.yml` again.
+No job here builds or tests again: each sign job downloads its package from the newest passed `platforms.yml` run that built and gated it, by the run's id. The package jobs run the toolchains and every dependency's build scripts, and hold no secret, environment or token; the sign jobs hold the keys and run no toolchain (`package.sh`'s `build` and `sign` steps). Packages expire after 7 days: for an older commit, dispatch `platforms.yml` again.
 
 - **macOS.** `mac-sign`, in the `release` environment, imports the Developer ID certificate into a temporary keychain, signs, notarizes (an App Store Connect API key) and staples, verifies with `codesign`, `stapler` and `spctl`, and deletes the keychain. The disk image is `Taji-macos-arm64.dmg`.
 - **Windows.** `windows-sign`, in the `release` environment, signs every PE file and the NSIS installer through Azure Trusted Signing (jsign, after an Azure login by federated identity), then checks the Authenticode signature with osslsigncode against Microsoft's identity root, whose digest the job pins. The installer is `Taji-windows-x64-setup.exe`.
@@ -140,7 +146,7 @@ No job here builds or tests again: each sign job downloads the package that `pla
 - **Smoke.** `mac-smoke` mounts the signed disk image and `windows-smoke` runs the installer silently; each boots the installed kernel headless, then quits it. `windows-smoke` then runs `written_gate.sh` on the installed package with `WRITTEN_GATE_SANDBOX=refused`: Windows Server lacks the process security environment, so the kernel's sandbox gate refuses each write, and the gate holds that refusal. `linux-smoke` installs the `.deb` with `apt` on a stock runner (the user-namespace restriction on), boots its kernel and checks that `taji-gex` runs under `bwrap`, then opens the window under Xvfb with Chromium's sandbox on, its kernel under the window's profile and a Python data worker, a network process, under Ubuntu's `unpriv_bwrap`. They hold no secret.
 - **Draft.** `draft` runs only on a tag push, when the three smokes passed. It uploads the three installers to the tag's release, creating it as a draft first if none exists. It never publishes.
 
-By hand, a maintainer: runs `engine/crates/taji/scripts/tag.sh <version> <out dir>` on a clean checkout of `origin/main` once `platforms.yml` and a `ci.yml` run with its tests have passed on that commit (the script refuses otherwise), which signs the tag locally and writes the notes and a signed source tarball but pushes nothing; pushes the tag; waits for the run; downloads and verifies the installers against their attestations; signs `SHA256SUMS` over the tarball and installers; uploads those, with the notes, to the draft; checks it holds seven assets; and publishes it. Publishing makes the release immutable, so the script's closing lines are the steps to follow, not these. [`CONTRIBUTING.md`](../../CONTRIBUTING.md#releases) holds how a bad release is replaced and how the signing key rotates.
+By hand, a maintainer: runs `engine/crates/taji/scripts/tag.sh <version> <out dir>` on a clean checkout of a commit on `main` once every part of `platforms.yml` and a `ci.yml` run with its tests have passed on that commit (the script refuses otherwise), which signs the tag locally and writes the notes and a signed source tarball but pushes nothing; pushes the tag; waits for the run; downloads and verifies the installers against their attestations; signs `SHA256SUMS` over the tarball and installers; uploads those, with the notes, to the draft; checks it holds seven assets; and publishes it. Publishing makes the release immutable, so the script's closing lines are the steps to follow, not these. [`CONTRIBUTING.md`](../../CONTRIBUTING.md#releases) holds how a bad release is replaced and how the signing key rotates.
 
 ## How do tests run?
 
@@ -176,7 +182,7 @@ macOS and Windows run no such group; their tests read what `make setup` fetched,
 
 Two caches serve builds, and the second is the shared one.
 
-- **rust-cache** keeps cargo's `target/`, less the workspace's own crates, which it drops, as an Actions cache entry: one for `test-linux` and its extras, one for `lint`, one per OS in `platforms.yml`. Only `main` writes it (`save-if`); a pull request reads it.
+- **rust-cache** keeps cargo's `target/`, less the workspace's own crates, which it drops, as an Actions cache entry: one for `test-linux` and its extras, one for `lint`, one for macOS's tests and one for Windows', and one for each package job. Only `main` writes it (`save-if`); a pull request reads it.
 - **sccache** caches each rustc call that links nothing, so a narrowed pull request, whose feature set differs from `main`'s, still hits `main`'s dependencies. Under `RUSTC_WRAPPER=sccache` it also catches the C and C++ that cc-rs compiles for DuckDB and aws-lc, wrapped through cc-rs's wrapper detection, so those compile once per OS and rustc version rather than every run. The server never exits between steps (`SCCACHE_IDLE_TIMEOUT=0`), since a restart under the offline group, or without the key, could not reach the cache.
 
 A cold run, with neither cache, spends 13 to 15 minutes of each Rust job compiling DuckDB's bundled C++ (`libduckdb-sys` at `opt-level = 3`); the first runs after a toolchain bump, which changes the key prefix, pay it again. The organisation's free plan runs at most 20 jobs at once and a full `ci.yml` run takes 14, so a push to `main` and a pull request at the same time queue.

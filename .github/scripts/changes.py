@@ -15,7 +15,7 @@ Reads changed paths on stdin, one per line; prints `key=value` lines for $GITHUB
   code       clippy and the doc tests run: a changed path ends `.rs`, `.toml` or `.lock`, or every test runs
   sidecar    the Tailscale sidecar's Go job runs: a path under plugins/tailscale/sidecar/, or every test runs
   setup      test-linux installs the system packages, runs `make deps` and builds the page: false when only taji-docs runs
-A path no rule names runs everything: an unknown path costs time, never a miss. A push to main reads no paths: ci.yml builds its caches.
+A path no rule names runs everything: an unknown path costs time, never a miss. A push to main reads no paths: ci.yml runs everything.
 A script under engine/crates/taji/scripts/ that an always-on job tests (SCRIPTS_TESTED_ELSEWHERE) selects the docs tests alone,
 and python.sh, which lays `.python` for every Python test, runs everything. The `.github` templates run nothing.
 """
