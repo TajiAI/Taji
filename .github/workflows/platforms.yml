@@ -103,8 +103,9 @@ jobs:
         shell: bash
         run: bash "$GITHUB_WORKSPACE/.config/test_clock.sh" >> "$GITHUB_ENV"
       - run: pnpm --filter @taji/ui build
+      # The gates' kernel too: a build of taji-open alone takes other features and compiles Taji's crates again.
       - id: ready
-        run: make build-plugin-workspaces && cargo build --locked -p taji-open
+        run: make build-plugin-workspaces && cargo nextest run --locked --profile ci --workspace --no-run
       # Each step below runs whatever an earlier one said: one run names every failure.
       # Stage 1, then stage 2 only when it passed, as test-linux runs them.
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -113,9 +114,12 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: make test
-      # Offline: GATE_ONLINE=1 would dial PyPI. The gate's (a) is the Python confinement suite nextest skips as ignored.
+      # Offline: GATE_ONLINE=1 would dial PyPI. The gate's cargo legs, the ignored tests that run Python, run from the
+      # workspace's build: `cargo test -p` each compiles Taji's crates again.
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: bash engine/crates/taji/scripts/python_gate.sh
+        run: cargo nextest run --locked --profile python --workspace --run-ignored only
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: GATE_CARGO_TESTS=0 bash engine/crates/taji/scripts/python_gate.sh
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash engine/crates/taji/scripts/desk_gate.sh
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}

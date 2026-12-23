@@ -143,7 +143,7 @@ By hand, a maintainer: runs `engine/crates/taji/scripts/tag.sh <version> <out di
 
 ## How do tests run?
 
-Rust tests run under [cargo-nextest](https://nexte.st) in `.config/nextest.toml`: the `ci` profile, and the `unit` and `heavy` profiles that inherit it, so every setting below holds in both stages. `test-linux` runs `unit` first and `heavy` only when it passed, so a deterministic failure ends the shard before the heavy tests run; [How Taji tests](test-strategy.md#which-stage-does-a-test-run-in) says which test is which.
+Rust tests run under [cargo-nextest](https://nexte.st) in `.config/nextest.toml`: the `ci` profile, and the `unit`, `heavy` and `python` profiles that inherit it, so every setting below holds in each. `test-linux` runs `unit` first and `heavy` only when it passed, so a deterministic failure ends the shard before the heavy tests run; [How Taji tests](test-strategy.md#which-stage-does-a-test-run-in) says which test is which.
 
 - A test running past 30 seconds is named slow; after three such periods, 90 seconds, it is killed and fails. On Linux it is killed at 35 seconds: Windows runs a test up to 2.6 times as long and only nightly, so a test growing slow fails its pull request before it nears Windows' limit.
 - Each test gets one retry, and a test that passes only on its retry fails the run as flaky. A slow or flaky test is fixed at its cause; the file holds no exception.
@@ -152,7 +152,7 @@ Rust tests run under [cargo-nextest](https://nexte.st) in `.config/nextest.toml`
 - The profile does not stop at the first failure and prints each failure as it happens and again at the end.
 - Each test runs in its own process. A test leaning on another test's setup in the same process fails, and a `harness = false` binary runs through `taji_plugin::harness::run` so nextest can list it.
 - On Linux, `test-linux` slices the tests four ways, `--partition slice:N/4` (one slice when narrowed). On Windows the archive is built once and each shard extracts it to `D:/`, where the tests hold `target/` paths, and runs `--partition hash:N/3`.
-- The tests that run Python (`taji-host`'s `python` binary and the ignored lib tests of `taji-edgar` and `taji-yahoo`) run in the Linux shards as a second pass, so `python_gate.sh` skips its cargo legs there (`GATE_CARGO_TESTS=0`).
+- The tests that run Python (`taji-host`'s `python` binary and the ignored lib tests of `taji-edgar` and `taji-yahoo`) are the `python` profile, run in the Linux shards as a second pass and in `test-macos` from the workspace's build, so `python_gate.sh` skips its cargo legs in both (`GATE_CARGO_TESTS=0`).
 - The tests that run `[process.bun]` plugins under bubblewrap (`taji-host`'s `heavy_bun` binary) run whole in the first Linux shard, as the step `bun`, and not in the slices' `heavy` stage. The tests that lay from PyPI and npm (the `heavy_bun` binary's ignored tests, the `python` binary's `network::`, and `taji`'s writes through them in `written::tests::heavy_routes::` and `wire::tests::a_written_plugins_write_answers_plugin_written`) run after it in that shard, as the step `registry`.
 - A test that rewrites a tracked file fails the job: Linux jobs and `ts-windows` end with `git diff --exit-code`.
 
