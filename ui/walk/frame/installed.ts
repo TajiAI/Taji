@@ -10,7 +10,7 @@ import { createRequire } from "node:module";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { _electron, type Page } from "playwright-core";
-import { within } from "../within";
+import { hovered, within } from "../within";
 
 const [base, desk, anchor, out] = process.argv.slice(2) as [string, string, string, string];
 const { GATE_TOKEN: TOKEN = "", GATE_SHEET: SHEET = "" } = process.env;
@@ -81,12 +81,8 @@ try {
   line(mapAdded.startsWith("200 ") && stated !== null && stated.rects >= 3, `add_pane solo.chart ${mapAdded.slice(0, 4)}, its Chart states ${JSON.stringify(stated)}`);
 
   // A rect's tooltip shows under the pointer; Enter on a focused rect picks its row, which the pane writes under the chart.
-  // Hovered again, a pixel on, until it shows: a redraw under a pointer at rest takes it down.
-  let tipText = "";
-  for (const end = Date.now() + WAIT, at = { x: 8, y: 8 }; mapFrame && tiles && !tipText && Date.now() < end; at.x = at.x === 8 ? 9 : 8) {
-    await tiles.first().hover({ position: at });
-    tipText = await mapFrame.waitForFunction(() => document.querySelector(".chart-tip")?.textContent || null, null, { timeout: 500 }).then((text) => text.jsonValue().then(String), () => "");
-  }
+  const tipSaid = () => mapFrame!.waitForFunction(() => document.querySelector(".chart-tip")?.textContent || null, null, { timeout: 500 }).then((text) => text.jsonValue(), () => null);
+  const tipText = (tiles && (await hovered(tiles.first(), tipSaid, WAIT))) ?? "";
   line(/\$[\d.,]+[KMBT]?|\d%/.test(tipText), `hovering a rect shows its tooltip: ${JSON.stringify(tipText)}`);
   await tiles?.first().focus();
   await page.keyboard.press("Enter");
