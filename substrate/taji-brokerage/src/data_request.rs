@@ -925,6 +925,9 @@ pub struct Ties {
     )],
     /// After every other provider in every read but bars.
     pub last: &'static [&'static str],
+    /// After every other provider's own read at now on any plan, before
+    /// [`Self::last`]'s: a quote that states no book, nor how late it is.
+    pub now_last: &'static [&'static str],
     /// Ahead of every other provider in a live rank but the user's list, and
     /// first in the linked order whenever it is linked.
     pub live_first: &'static [&'static str],
@@ -949,6 +952,7 @@ impl Ties {
         stream: &[],
         reference: &[],
         last: &[],
+        now_last: &[],
         live_first: &[],
         details: &[],
         groups: &[],
@@ -1012,6 +1016,11 @@ impl Ties {
     #[must_use]
     pub fn last(&self, id: &str) -> bool {
         self.last.contains(&id)
+    }
+
+    #[must_use]
+    pub fn now_last(&self, id: &str) -> bool {
+        self.now_last.contains(&id)
     }
 
     #[must_use]

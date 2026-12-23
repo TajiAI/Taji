@@ -8,7 +8,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
 use crate::source::FACTS;
-use crate::tests::{answering, client, sent};
+use crate::tests::{RESTRICTED_BODY, answering, client, sent, text};
 
 const SEEN: i64 = 1_797_863_400;
 
@@ -98,6 +98,26 @@ async fn a_text_no_us_symbol_holds_is_asked_as_a_name() {
         .await
         .unwrap();
     assert_eq!(search_rows(&body, SEEN)[0].symbol, "ZZZ");
+}
+
+/// `PlanRefused` would have the hub end the product, a symbol's search too.
+#[tokio::test]
+async fn a_name_search_off_the_plan_leaves_symbols_searched() {
+    let server = MockServer::start().await;
+    for (route, answer) in [
+        (
+            "search-symbol",
+            ResponseTemplate::new(200).set_body_json(json!([])),
+        ),
+        ("search-name", text(402, RESTRICTED_BODY)),
+    ] {
+        Mock::given(path(format!("/stable/{route}")))
+            .respond_with(answer)
+            .mount(&server)
+            .await;
+    }
+    let got = search(&client(&server), &searching("zed corp")).await;
+    assert!(matches!(got, Err(VendorError::NoSource(_))), "{got:?}");
 }
 
 #[tokio::test]

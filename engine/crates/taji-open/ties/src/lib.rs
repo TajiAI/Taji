@@ -98,7 +98,7 @@ pub static BUILD: Ties = Ties {
         ("robinhood-agentic", 0),
         ("massive", 0),
         ("unusual-whales", 0),
-        ("fmp", 3), // No book, and few calls a day on its free plan: after every venue's own data.
+        ("fmp", 3),  // Few calls a day on its free plan: after every venue's own data.
         ("ibkr", 1), // A point waits up to 5 s on its snapshot.
         ("schwab", 0),
         ("tradovate", 0),
@@ -230,6 +230,7 @@ pub static BUILD: Ties = Ties {
     ],
     // Yahoo is unofficial.
     last: &["yahoo"],
+    now_last: &["fmp"],
     // On a plan it opens first.
     live_first: &["databento"],
     // The ranking for symbol details: Yahoo last among vendors in every

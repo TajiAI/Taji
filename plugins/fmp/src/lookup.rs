@@ -8,7 +8,7 @@ use taji_plugin::vendor::brokerage::{InstrumentClass, reference};
 use taji_plugin::vendor::types::px;
 use taji_plugin::vendor::{Unit, VendorError, read};
 
-use crate::source::trading;
+use crate::source::{one_of, trading};
 use crate::{Client, provider, spell, stock};
 
 /// The rows a search asks for: FMP lists other markets' beside the US's, so
@@ -22,7 +22,7 @@ pub(crate) async fn search(client: &Client, ask: &Unit) -> Result<Value, VendorE
     let mut rows = Vec::new();
     for route in ["/stable/search-symbol", "/stable/search-name"] {
         let query = [("query", text.to_string()), ("limit", LISTED.to_string())];
-        let (_, found) = client.get(route, &query).await.map_err(trading)?;
+        let (_, found) = client.get(route, &query).await.map_err(one_of)?;
         rows.extend(found.into_iter().filter(|row| listed(row).is_some()));
         if !rows.is_empty() {
             break;

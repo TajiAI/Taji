@@ -52,8 +52,8 @@ Measured 2026-12-22 with a key on Basic. An entry marked `U` is inferred.
 
 ### Limits
 
-- A 402 that names the most rows a plan allows (`'limit' must be between 0 and 5`) is learned per route: the ask is resent once at that number, and every later ask of that route goes out at it. The answer is then short, never refused.
-- Where one product is read off several routes, what the plan has is served without what it lacks.
+- A 402 that names the most rows a plan allows (`'limit' must be between 0 and 5`) is learned per route: the ask is resent once at that number, and every later ask of that route goes out at it. The answer then holds that many of the newest rows, and a span older than all of them passes to the next provider.
+- Fundamentals and news are served without the part of them a plan lacks. Dividends with splits, and the Senate with the House, are each one answer: a plan that lacks either half passes that ask to the next provider.
 
 ### Bars and quotes
 
@@ -102,7 +102,7 @@ Measured 2026-12-22 on 89 days, 7,159 rows.
 
 - An insider or congressional row states its filing day, not its time, so it is known at that day's end in New York, or when fetched if sooner. Pay is known at its proxy's acceptance.
 - FMP writes 0 for a price or a pay figure it does not hold: both are left empty.
-- A stock's or an insider's trades are read back a year unless you give `from`, five pages of 1,000 at most. The market's latest is one page.
+- A stock's or an insider's trades are read back a year unless you give `from`, five pages of 1,000 at most. The market's latest insiders are one page, 100 rows unless you give `limit`; Congress's latest go back to `from`, five pages at most. Where the pages stop short of your `from`, the answer says how far back they go; a span older than all of them passes to the next provider.
 - A member of Congress is found by last name (`politician=`), the kernel keeping the full name. FMP states no party.
 - An index's members come as they stand, with no weight; only `$SPX`, `$NDX` and `$DJI`.
 

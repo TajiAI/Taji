@@ -73,10 +73,35 @@ impl Days {
     }
 }
 
-/// The body of those of `rows` disclosed, by their `field`, in `days`.
-fn body(ask: &Unit, mut rows: Vec<Value>, days: &Days, field: &str) -> Value {
+/// FMP's rows, and the oldest day they state where it may hold older ones.
+type Listed = (Vec<Value>, Option<NaiveDate>);
+
+/// `rows`, dated by their `field`, `cut` where FMP may hold older ones.
+fn listed((rows, cut): (Vec<Value>, bool), field: &str) -> Listed {
+    let oldest = rows.iter().filter_map(|row| date(&row[field])).min();
+    (rows, oldest.filter(|_| cut))
+}
+
+/// The body of those of the rows disclosed, by their `field`, in `days`. Rows
+/// that stop short of its start say so under `error` where the ask states one,
+/// and are `NoSource` where they stop short of all of it.
+fn body(
+    ask: &Unit,
+    (mut rows, back): Listed,
+    days: &Days,
+    field: &str,
+) -> Result<Value, VendorError> {
     rows.retain(|row| date(&row[field]).is_some_and(|day| days.hold(day)));
-    json!({ "symbol": ask.symbol(), "rows": rows })
+    let short = back.filter(|back| days.first.is_none_or(|first| first <= *back));
+    let short = short.map(|back| format!("fmp: its latest pages go back to {back} alone"));
+    let none = rows.is_empty();
+    let mut body = json!({ "symbol": ask.symbol(), "rows": rows });
+    match short {
+        Some(why) if none => return Err(VendorError::NoSource(why)),
+        Some(why) if ask.from.is_some() => body["error"] = why.into(),
+        _ => {}
+    }
+    Ok(body)
 }
 
 /// The asked stock as a query names it, `None` for the market.
@@ -107,9 +132,11 @@ pub(crate) async fn insiders(client: &Client, ask: &Unit) -> Result<Value, Vendo
     let filed = "filingDate";
     let Some(who) = asked(ask)?.or(insider.map(|cik| ("reportingCik", format!("{cik:010}"))))
     else {
-        let found = client.limited("/stable/insider-trading/latest", &[], latest(ask));
+        let (route, want) = ("/stable/insider-trading/latest", latest(ask));
+        let found = client.limited(route, &[], want).await.map_err(one_of)?;
+        let cut = client.full(route, want, &found);
         let days = Days::of(ask.from, ask.to);
-        return Ok(body(ask, found.await.map_err(one_of)?, &days, filed));
+        return body(ask, listed((found, cut), filed), &days, filed);
     };
     let from = ask
         .from
@@ -117,8 +144,11 @@ pub(crate) async fn insiders(client: &Client, ask: &Unit) -> Result<Value, Vendo
     let days = Days::of(Some(from), ask.to);
     let route = "/stable/insider-trading/search";
     let found = (client.paged(route, &[who], TRADES, |rows| days.reached(rows, filed))).await;
-    Ok(body(ask, found.map_err(one_of)?, &days, filed))
+    body(ask, listed(found.map_err(one_of)?, filed), &days, filed)
 }
+
+/// The day a member's trade was disclosed, by FMP's name of it.
+const DISCLOSED: &str = "disclosureDate";
 
 /// One chamber's routes: a stock's trades, a member's, and the latest.
 struct Chamber {
@@ -145,33 +175,26 @@ const HOUSE: Chamber = Chamber {
 impl Chamber {
     /// The chamber's trades in the asked stock, else the `politician`'s by the
     /// last word of the name, else its latest, each stamped `chamber`.
-    async fn read(
-        &self,
-        client: &Client,
-        ask: &Unit,
-        days: &Days,
-    ) -> Result<Vec<Value>, VendorError> {
+    async fn read(&self, client: &Client, ask: &Unit, days: &Days) -> Result<Listed, VendorError> {
         let surname = (ask.words.get("politician")).and_then(|name| name.split_whitespace().last());
+        let whole = |found: Result<(String, Vec<Value>), _>| found.map(|(_, rows)| (rows, false));
         let found = match (asked(ask)?, surname) {
-            (Some(symbol), _) => client
-                .get(self.stock, &[symbol])
-                .await
-                .map(|(_, rows)| rows),
+            (Some(symbol), _) => whole(client.get(self.stock, &[symbol]).await),
             (None, Some(surname)) => {
                 let name = ("name", surname.to_string());
-                client.get(self.member, &[name]).await.map(|(_, rows)| rows)
+                whole(client.get(self.member, &[name]).await)
             }
             (None, None) => {
-                let reached = |rows: &[Value]| days.reached(rows, "disclosureDate");
+                let reached = |rows: &[Value]| days.reached(rows, DISCLOSED);
                 let page = latest(ask).min(CHAMBER_PAGE);
                 client.paged(self.latest, &[], page, reached).await
             }
         };
-        let mut rows = found.map_err(one_of)?;
+        let (mut rows, back) = listed(found.map_err(one_of)?, DISCLOSED);
         for row in rows.iter_mut().filter_map(Value::as_object_mut) {
             row.insert("chamber".into(), self.name.into());
         }
-        Ok(rows)
+        Ok((rows, back))
     }
 }
 
@@ -179,13 +202,13 @@ impl Chamber {
 /// ask's.
 pub(crate) async fn political(client: &Client, ask: &Unit) -> Result<Value, VendorError> {
     let days = Days::of(ask.from, ask.to);
-    let (mut rows, house) = tokio::try_join!(
+    let ((mut rows, senate), (more, house)) = tokio::try_join!(
         SENATE.read(client, ask, &days),
         HOUSE.read(client, ask, &days)
     )?;
-    rows.extend(house);
-    rows.sort_by_cached_key(|row| Reverse(date(&row["disclosureDate"])));
-    Ok(body(ask, rows, &days, "disclosureDate"))
+    rows.extend(more);
+    rows.sort_by_cached_key(|row| Reverse(date(&row[DISCLOSED])));
+    body(ask, (rows, senate.max(house)), &days, DISCLOSED)
 }
 
 /// The asked stock's executives' pay, off the proxies known inside the span.

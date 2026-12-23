@@ -346,7 +346,8 @@ async fn pages_end_at_five_and_any_other_failure_is_the_asks() {
     let full = json!([trade(1, "2026-12-01")]);
     let (server, c) = answering(ok(&full)).await;
     let got = c.paged("/stable/senate-latest", &[], 1, |_| false).await;
-    assert_eq!((got.unwrap().len(), sent(&server).await), (5, 5));
+    let (rows, more) = got.unwrap();
+    assert_eq!((rows.len(), more, sent(&server).await), (5, true, 5));
 
     let server = MockServer::start().await;
     Mock::given(query_param("page", "0"))
@@ -589,6 +590,44 @@ async fn the_latest_disclosures_page_back_to_the_spans_start() {
     let body = answer(&c, &since).await.unwrap();
     assert_eq!(sent(&server).await, 6);
     assert_eq!(body["rows"].as_array().unwrap().len(), 4);
+}
+
+/// Pages that stop short of the span's start say how far back they go; a span
+/// before all of them is the next provider's, for an empty answer reads as none.
+#[tokio::test]
+async fn latest_pages_short_of_the_span_say_so_and_before_it_are_no_source() {
+    let server = MockServer::start().await;
+    let filled = json!(vec![disclosure("2026-12-16"); 2]);
+    for route in ["senate-latest", "house-latest"] {
+        mount(&server, route, ok(&filled)).await;
+    }
+    let trades = json!([trade(2, "2026-12-16"), trade(1, "2026-12-16")]);
+    mount(&server, "insider-trading/latest", ok(&trades)).await;
+    let c = client(&server);
+    for product in [DataProduct::PoliticalTrades, DataProduct::InsiderTrades] {
+        let latest = Unit {
+            limit: Some(2),
+            ..ask(product, None, &[])
+        };
+        let body = answer(&c, &latest).await.unwrap();
+        assert!(body.get("error").is_none(), "the latest is all it asks");
+        let since = Unit {
+            from: Some(NOON - 30 * DAY),
+            ..latest.clone()
+        };
+        let body = answer(&c, &since).await.unwrap();
+        let said = body["error"].as_str().expect("how far back they go");
+        assert!(said.contains("2026-12-16"), "{said}");
+        for from in [None, Some(NOON - 30 * DAY)] {
+            let before = Unit {
+                from,
+                to: Some(NOON - 20 * DAY),
+                ..latest.clone()
+            };
+            let got = answer(&c, &before).await;
+            assert!(no_source(&got, "2026-12-16"), "{got:?}");
+        }
+    }
 }
 
 /// A page asked past what FMP answers whole would read as the last one.
