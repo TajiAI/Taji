@@ -6,6 +6,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
+use chrono::NaiveDate;
+use rust_decimal::Decimal;
 use serde_json::Value;
 use taji_plugin::Cx;
 use taji_plugin::vendor::brokerage::data_request::{CostClass, Interval, ProviderCap};
@@ -18,12 +20,13 @@ use taji_plugin::vendor::releases::Role;
 use taji_plugin::vendor::types::{Adjustment, OHLCV, Timeframe, bar_start, px};
 use taji_plugin::vendor::{
     CHECK_TIMEOUT, Day, Facts, KeyVerdict, Pair, Plan, Pulled, Rows, Seat, Seated, Source, Span,
-    Unit, VendorError, Words, ticks, vendor_error,
+    Unit, VendorError, Words, read, ticks, vendor_error,
 };
 
 use crate::bars::traded;
 use crate::{
-    Client, FmpError, calendar, disclosures, economic, lookup, market, provider, spell, statements,
+    Client, FmpError, analysts, calendar, disclosures, economic, lookup, market, provider, spell,
+    statements,
 };
 
 const EQUITY: InstrumentClass = InstrumentClass::Equity;
@@ -51,18 +54,22 @@ pub const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (EQUITY, DataProduct::InsiderTrades, Span::History),
     (EQUITY, DataProduct::PoliticalTrades, Span::History),
     (EQUITY, DataProduct::ExecutiveComp, Span::History),
+    (EQUITY, DataProduct::Estimates, Span::History),
+    (EQUITY, DataProduct::Ratings, Span::History),
+    (EQUITY, DataProduct::Transcripts, Span::History),
     (INDEX, DataProduct::Constituents, Span::Now),
     (EQUITY, DataProduct::Constituents, Span::Now),
 ];
 
-/// The products it reads without `symbols`, off its calendars, its latest news
-/// and the latest disclosures.
+/// The products it reads without `symbols`, off its calendars, its latest news,
+/// the latest disclosures and analysts' latest actions.
 const MARKET_WIDE: &[DataProduct] = &[
     DataProduct::Earnings,
     DataProduct::CorporateActions,
     DataProduct::News,
     DataProduct::InsiderTrades,
     DataProduct::PoliticalTrades,
+    DataProduct::Ratings,
 ];
 
 /// What it reads with no class: its IPO and economic calendars.
@@ -77,6 +84,8 @@ const WORDS: &[(DataProduct, Span, &str)] = &[
     (DataProduct::Screener, Span::History, "filter"),
     (DataProduct::Screener, Span::History, "list"),
     (DataProduct::Screener, Span::History, "market"),
+    (DataProduct::Estimates, Span::History, "period"),
+    (DataProduct::Transcripts, Span::History, "call"),
 ];
 
 const DAY_AND_LAST: &[&str] = &["last", "prev_close", "change", "change_pct"];
@@ -235,6 +244,37 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
             "total",
         ],
     ),
+    (
+        EQUITY,
+        DataProduct::Estimates,
+        &["low", "mean", "high", "analysts"],
+    ),
+    (
+        EQUITY,
+        DataProduct::Ratings,
+        &[
+            "date",
+            "analyst",
+            "action",
+            "grade_from",
+            "grade_to",
+            "target_to",
+            "price_then",
+            "url",
+        ],
+    ),
+    (
+        EQUITY,
+        DataProduct::Transcripts,
+        &[
+            "fiscal_year",
+            "fiscal_quarter",
+            "date",
+            "turn",
+            "speaker",
+            "text",
+        ],
+    ),
     (INDEX, DataProduct::Constituents, &["name"]),
     (EQUITY, DataProduct::Constituents, &["name", "weight"]),
 ];
@@ -280,8 +320,9 @@ static CAP: ProviderCap = ProviderCap {
 /// What FMP declares: daily bars and quotes of stocks, indices, coins and
 /// currency pairs, minutes of the first two, a stock's reference data, the
 /// market's calendars, news and screens, insiders' and Congress's disclosures,
-/// and three indices' and a fund's members. Its plans gate routes and symbols, not
-/// classes, so each is learned off FMP's own refusal.
+/// analysts' estimates and ratings, earnings calls, and three indices' and a
+/// fund's members. Its plans gate routes and symbols, not classes, so each is
+/// learned off FMP's own refusal.
 pub static FACTS: Facts = Facts {
     id: crate::ID,
     seat: Seat::Key { anew: false },
@@ -299,6 +340,7 @@ pub static FACTS: Facts = Facts {
         (EQUITY, DataProduct::Instrument),
         (EQUITY, DataProduct::Details),
         (EQUITY, DataProduct::Screener),
+        (EQUITY, DataProduct::Estimates),
         // `get/ipos` takes no class and is read as an equity's.
         (EQUITY, DataProduct::Ipos),
     ],
@@ -329,6 +371,9 @@ fn rows(product: DataProduct, raw: &Value, seen: i64) -> Rows {
             Rows::PoliticalTrades(disclosures::political_rows(raw, seen))
         }
         DataProduct::ExecutiveComp => Rows::ExecutiveComp(disclosures::comp_rows(raw, seen)),
+        DataProduct::Estimates => Rows::Estimates(analysts::estimates_rows(raw, seen)),
+        DataProduct::Ratings => Rows::Ratings(analysts::ratings_rows(raw, seen)),
+        DataProduct::Transcripts => Rows::Transcripts(analysts::transcripts_rows(raw, seen)),
         _ => (Facts::NONE.rows)(product, raw, seen),
     }
 }
@@ -500,6 +545,9 @@ pub async fn answer(client: &Client, ask: &Unit) -> Result<Value, VendorError> {
         (EQUITY, DataProduct::InsiderTrades) => disclosures::insiders(client, ask).await,
         (EQUITY, DataProduct::PoliticalTrades) => disclosures::political(client, ask).await,
         (EQUITY, DataProduct::ExecutiveComp) => disclosures::comp(client, ask).await,
+        (EQUITY, DataProduct::Estimates) => analysts::estimates(client, ask).await,
+        (EQUITY, DataProduct::Ratings) => analysts::ratings(client, ask).await,
+        (EQUITY, DataProduct::Transcripts) => analysts::transcripts(client, ask).await,
         (INDEX, DataProduct::Constituents) => disclosures::constituents(client, ask).await,
         (EQUITY, DataProduct::Constituents) => disclosures::fund(client, ask).await,
         (_, product) => Err(VendorError::NoSource(format!(
@@ -624,6 +672,77 @@ fn day_of(class: InstrumentClass, row: &Value, open: i64) -> Option<Day> {
         provider: provider(),
         as_of,
     })
+}
+
+/// How many of the market's latest an ask naming no `limit` takes.
+const LATEST: u32 = 100;
+
+/// The market's latest an ask wants.
+pub(crate) fn latest(ask: &Unit) -> u32 {
+    (ask.limit.and_then(|limit| u32::try_from(limit).ok())).unwrap_or(LATEST)
+}
+
+/// The asked stock as a query names it, `None` for the market.
+pub(crate) fn asked(ask: &Unit) -> Result<Option<(&'static str, String)>, VendorError> {
+    let Some(item) = &ask.asked else {
+        return Ok(None);
+    };
+    let symbol = spell(item).ok_or_else(|| {
+        VendorError::NoSource(format!("fmp: no {} of {item}", ask.product.wire()))
+    })?;
+    Ok(Some(("symbol", symbol)))
+}
+
+/// [`asked`] of a product the market has none of.
+pub(crate) fn symbol(ask: &Unit) -> Result<(&'static str, String), VendorError> {
+    asked(ask)?.ok_or_else(|| VendorError::Ask(format!("{} needs symbols", ask.product.wire())))
+}
+
+/// The New York days of a span, both inclusive: what FMP dates, it states the
+/// day of.
+pub(crate) struct Days {
+    first: Option<NaiveDate>,
+    last: Option<NaiveDate>,
+}
+
+impl Days {
+    pub(crate) fn of(from: Option<i64>, to: Option<i64>) -> Self {
+        let day = |at: i64| read::today(at).parse().ok();
+        Self {
+            first: from.and_then(day),
+            last: to.and_then(|to| day(to - 1)),
+        }
+    }
+
+    pub(crate) fn hold(&self, day: NaiveDate) -> bool {
+        self.first.is_none_or(|first| first <= day) && self.last.is_none_or(|last| day <= last)
+    }
+
+    /// Whether `rows`, newest first by their `field`, go back past the first
+    /// day; with none, any do.
+    pub(crate) fn reached(&self, rows: &[Value], field: &str) -> bool {
+        self.first.is_none_or(|first| {
+            (rows.iter()).any(|row| date(&row[field]).is_some_and(|day| day < first))
+        })
+    }
+}
+
+pub(crate) fn now() -> i64 {
+    taji_plugin::clock::now().as_second()
+}
+
+/// The day a date or a stamp names.
+pub(crate) fn date(value: &Value) -> Option<NaiveDate> {
+    value.as_str()?.get(..10)?.parse().ok()
+}
+
+/// `value` as a figure, FMP's 0 being also its blank.
+pub(crate) fn nonzero(value: &Value) -> Option<Decimal> {
+    px::from_json(value).filter(|figure| !figure.is_zero())
+}
+
+pub(crate) fn body_rows(raw: &Value) -> impl Iterator<Item = &Value> {
+    raw["rows"].as_array().into_iter().flatten()
 }
 
 /// [`trading`] for one of several routes a product is read off: the plan's

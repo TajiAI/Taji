@@ -4,13 +4,15 @@
 //! SKIP, and a read the key's plan lacks prints `SKIP plan`. Reads only;
 //! `check` sends a made-up key and needs none.
 
+use std::collections::BTreeSet;
+
 use rust_decimal::Decimal;
 use taji_brokerage::egress::{Egress, Grant};
 use taji_brokerage::reference::corporate_actions::Row as Action;
 use taji_brokerage::reference::insider_trades::Row as Trade;
 use taji_brokerage::reference::ipos::Row as Offering;
 use taji_brokerage::reference::political_trades::Row as Disclosed;
-use taji_brokerage::reference::{Caev, Line};
+use taji_brokerage::reference::{Caev, EstimateLine, Line, Period};
 use taji_brokerage::{BrokerageError, DataProduct, InstrumentClass, Subject};
 use taji_fmp::source::{FACTS, answer};
 use taji_fmp::{BASE_URL, Client, FmpError, parse_bars};
@@ -630,6 +632,107 @@ async fn fund_constituents() {
         (90.into()..=101.into()).contains(&total),
         "weights sum to {total}"
     );
+    cell(word, "PASS");
+}
+
+/// AAPL's consensus of each period: its lines in order, revenue and EPS each of
+/// some analysts, one of them of a period to come.
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn estimates() {
+    for (period, word) in [
+        (Period::Annual, "estimates"),
+        (Period::Quarterly, "estimates_quarterly"),
+    ] {
+        let ask = ask(DataProduct::Estimates, &[("period", period.word())]);
+        let Some(Rows::Estimates(rows)) = mapped(word, &ask).await else {
+            continue;
+        };
+        let today = taji_plugin::clock::now().as_second();
+        let today = (chrono::DateTime::from_timestamp(today, 0).expect("now")).date_naive();
+        for line in [EstimateLine::Revenue, EstimateLine::Eps] {
+            let mut of = rows.iter().filter(|row| row.line == Some(line));
+            assert!(of.any(|row| row.analysts.is_some()), "{line:?}: {rows:?}");
+        }
+        assert!(rows.iter().any(|row| row.period_end_date > Some(today)));
+        for row in &rows {
+            assert_eq!(row.period, Some(period));
+            let stated: Vec<_> = [row.low, row.mean, row.high]
+                .into_iter()
+                .flatten()
+                .collect();
+            assert!(stated.is_sorted(), "low, mean, high: {row:?}");
+        }
+        cell(word, "PASS");
+    }
+}
+
+/// `ask`'s ratings, the newest first, each a grade or a target.
+async fn ratings_of(word: &str, ask: &Unit) {
+    let Some(Rows::Ratings(rows)) = mapped(word, ask).await else {
+        return;
+    };
+    assert!(!rows.is_empty(), "{word} is empty");
+    assert!(
+        rows.is_sorted_by_key(|row| std::cmp::Reverse(row.knowable_utc)),
+        "{rows:?}"
+    );
+    let now = taji_plugin::clock::now().as_second();
+    for row in &rows {
+        assert!(row.knowable_utc <= now, "{row:?}");
+        // A plan may lack either route alone.
+        assert!(row.grade_to.is_some() || row.target_to.is_some(), "{row:?}");
+    }
+    cell(word, "PASS");
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn ratings() {
+    ratings_of("ratings", &ask(DataProduct::Ratings, &[])).await;
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn ratings_latest() {
+    let latest = Unit {
+        asked: None,
+        ..ask(DataProduct::Ratings, &[])
+    };
+    ratings_of("ratings_latest", &latest).await;
+}
+
+/// AAPL's calls, the newest first, then the newest of them: turns in order, the
+/// operator among several speakers.
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn transcripts() {
+    let word = "transcripts";
+    let got = mapped(word, &ask(DataProduct::Transcripts, &[])).await;
+    let Some(Rows::Transcripts(calls)) = got else {
+        return;
+    };
+    assert!(
+        calls.is_sorted_by_key(|call| std::cmp::Reverse(call.knowable_utc)),
+        "{calls:?}"
+    );
+    assert!(calls.iter().all(|call| call.date.is_some()), "{calls:?}");
+    let newest = calls.first().expect("a call");
+    let (year, quarter) = (newest.fiscal_year.zip(newest.fiscal_quarter)).expect("its quarter");
+    cell(word, "PASS");
+    let (word, call) = ("transcripts_of_a_call", format!("{year}Q{quarter}"));
+    let ask = ask(DataProduct::Transcripts, &[("call", &call)]);
+    let Some(Rows::Transcripts(turns)) = mapped(word, &ask).await else {
+        return;
+    };
+    let order: Vec<_> = turns.iter().filter_map(|row| row.turn).collect();
+    assert!(order.into_iter().eq(1..=turns.len() as i64), "in order");
+    let speakers: BTreeSet<_> = turns
+        .iter()
+        .filter_map(|row| row.speaker.as_ref())
+        .collect();
+    assert!(speakers.len() > 3, "{speakers:?}");
+    assert!(turns.iter().all(|row| row.text.is_some()));
     cell(word, "PASS");
 }
 

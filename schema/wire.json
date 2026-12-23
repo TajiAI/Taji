@@ -55583,7 +55583,9 @@
           "Market data"
         ],
         "x-taji": {
-          "classes": [],
+          "classes": [
+            "equity"
+          ],
           "columns": [
             {
               "name": "symbol",
@@ -55657,7 +55659,11 @@
             }
           ],
           "effect": "read",
-          "only": {},
+          "only": {
+            "period": [
+              "fmp"
+            ]
+          },
           "requires": [],
           "scopes": [
             "agent",
@@ -61250,7 +61256,9 @@
           "Market data"
         ],
         "x-taji": {
-          "classes": [],
+          "classes": [
+            "equity"
+          ],
           "columns": [
             {
               "name": "symbol",
@@ -64014,7 +64022,9 @@
           "Market data"
         ],
         "x-taji": {
-          "classes": [],
+          "classes": [
+            "equity"
+          ],
           "columns": [
             {
               "name": "symbol",
@@ -64068,7 +64078,11 @@
             }
           ],
           "effect": "read",
-          "only": {},
+          "only": {
+            "call": [
+              "fmp"
+            ]
+          },
           "requires": [],
           "scopes": [
             "agent",

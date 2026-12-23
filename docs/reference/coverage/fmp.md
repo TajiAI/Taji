@@ -27,9 +27,9 @@ Adapter: built
 | ownership_stakes | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | executive_comp | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | political_trades | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| estimates | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| ratings | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| transcripts | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
+| estimates | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
+| ratings | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
+| transcripts | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | search | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | statistics | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | imbalance | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
@@ -83,6 +83,7 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - equity corporate_actions: announce_date, ex_date, record_date, pay_date, effective_date, amount, ratio_from, ratio_to
 - equity details: name, kind, exchange, currency, country, sector, industry, description, ceo, headquarters, employees, homepage, cusip, cik, logo_url, list_date, tradable, market_cap, beta, high_52w, low_52w, dividend_per_share
 - equity earnings: report_date, timing, fiscal_year, fiscal_period, eps_estimate, eps_actual, revenue_estimate, revenue_actual, verified
+- equity estimates: low, mean, high, analysts
 - equity executive_comp: filed, year, title, salary, bonus, stock_awards, option_awards, non_equity, other, total
 - equity fundamentals: period_end_date, fiscal_year, fiscal_quarter, value
 - equity insider_trades: symbol, filed, insider_cik, insider_role, director, officer, ten_percent, date, kind, security, shares, price, value, owned_after, direct, pct_holdings_change, url
@@ -90,8 +91,10 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - equity news: summary, url, source, image_url
 - equity political_trades: chamber, symbol, filed, date, kind, asset, amount_min, amount_max, source
 - equity quotes: last, volume, prev_close, change, change_pct
+- equity ratings: date, analyst, action, grade_from, grade_to, target_to, price_then, url
 - equity screener: name, last, change, change_pct, volume, list
 - equity search: provider, name, class, exchange
+- equity transcripts: fiscal_year, fiscal_quarter, date, turn, speaker, text
 - index bars: none
 - index constituents: name
 - index quotes: last, prev_close, change, change_pct

@@ -18,6 +18,7 @@
 
 #![forbid(unsafe_code)]
 
+mod analysts;
 mod bars;
 mod calendar;
 mod disclosures;

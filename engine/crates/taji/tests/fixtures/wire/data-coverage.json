@@ -4123,6 +4123,12 @@
           "revenue_actual",
           "verified"
         ],
+        "estimates": [
+          "low",
+          "mean",
+          "high",
+          "analysts"
+        ],
         "executive_comp": [
           "filed",
           "year",
@@ -4192,6 +4198,16 @@
           "change",
           "change_pct"
         ],
+        "ratings": [
+          "date",
+          "analyst",
+          "action",
+          "grade_from",
+          "grade_to",
+          "target_to",
+          "price_then",
+          "url"
+        ],
         "screener": [
           "name",
           "last",
@@ -4205,6 +4221,14 @@
           "name",
           "class",
           "exchange"
+        ],
+        "transcripts": [
+          "fiscal_year",
+          "fiscal_quarter",
+          "date",
+          "turn",
+          "speaker",
+          "text"
         ]
       },
       "grant": null,
@@ -4266,7 +4290,10 @@
           "screener",
           "insider_trades",
           "political_trades",
-          "executive_comp"
+          "executive_comp",
+          "estimates",
+          "ratings",
+          "transcripts"
         ],
         "live": [],
         "more": [],
