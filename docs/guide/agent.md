@@ -49,7 +49,7 @@ You can also talk to your agent inside Taji's window.
 
 The conversation floats: **Place as pane** puts it in the canvas, **Pop out** in a window, and `✕` hides it while its turn runs on.
 
-An answer that is clearer drawn than written comes as a view: figures, tables, sliders and charts floating over the canvas. Claude's views draw while it writes them, part by part, each figure reading its data as it lands, and a slider you move meanwhile stays where you put it; another agent's appear once written. **Keep** puts a view on the desk, **Eject to TSX** opens it as a pane whose code is yours to change, and `✕` lets it go.
+An answer that is clearer drawn than written comes as a view: figures, tables, sliders and charts floating over the canvas. Claude's views draw while it writes them, part by part, each figure reading its data as it lands, and a slider you move meanwhile stays where you put it, unless the finished view does not take that value, which a note says; another agent's appear once written. **Keep** puts a view on the desk, **Eject to TSX** opens it as a pane whose code is yours to change, and `✕` lets it go.
 
 Ask for a change to a view ("start the slider at 10%", "add a column for volume") and your agent changes that part alone; what you moved stays where you put it.
 
