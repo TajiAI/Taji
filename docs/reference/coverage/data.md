@@ -22,6 +22,8 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | insider_trades | — / — / — | — / — / — | — / — / — | — / — / — | offered / — / — | — / — / — | — / — / — | — / — / — |
 | holdings | — / — / — | — / — / — | — / — / — | — / — / — | offered / — / — | — / — / — | — / — / — | — / — / — |
 | political_trades | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
+| estimates | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | sent / — / — |
+| ratings | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | sent / — / — |
 | search | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
 | statistics | sent / — / — | sent / — / — | sent / — / — | sent / sent / — | sent / — / — | sent / — / — | — / — / — | — / — / — |
 | imbalance | — / — / — | — / — / — | sent / — / — | — / — / — | — / sent / — | — / sent / — | — / — / — | — / — / — |
@@ -176,6 +178,27 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | amount_min | filled |
 | amount_max | filled |
 | source | filled |
+
+## equity estimates fields
+
+| Field | yahoo |
+|---|---|
+| low | filled |
+| mean | filled |
+| high | filled |
+| analysts | filled |
+| unit | filled |
+
+## equity ratings fields
+
+| Field | yahoo |
+|---|---|
+| date | filled |
+| action | filled |
+| grade_from | filled |
+| grade_to | filled |
+| target_from | filled |
+| target_to | filled |
 
 ## equity search fields
 

@@ -57969,17 +57969,9 @@
       "readiness": [
         {
           "class": "equity",
-          "missing": [
-            {
-              "product": "estimates",
-              "providers": [
-                "fmp"
-              ],
-              "span": "history"
-            }
-          ],
-          "sentence": "Needs analysts' estimates on equities: link Financial Modeling Prep",
-          "short": "Needs a source · Financial Modeling Prep"
+          "missing": [],
+          "sentence": "Ready: analysts' estimates from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {
@@ -58146,17 +58138,9 @@
       "readiness": [
         {
           "class": "equity",
-          "missing": [
-            {
-              "product": "ratings",
-              "providers": [
-                "fmp"
-              ],
-              "span": "history"
-            }
-          ],
-          "sentence": "Needs analysts' ratings on equities: link Financial Modeling Prep",
-          "short": "Needs a source · Financial Modeling Prep"
+          "missing": [],
+          "sentence": "Ready: analysts' ratings from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
         }
       ],
       "schema": {

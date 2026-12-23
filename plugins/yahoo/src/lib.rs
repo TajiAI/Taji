@@ -234,6 +234,10 @@ pub const EARNINGS_FORMAT: &str = "yahoo.earnings.v1";
 /// Of a `corporate_actions` answer: a symbol's `actions` page, or the
 /// splits calendar's pages.
 pub const CORPORATE_ACTIONS_FORMAT: &str = "yahoo.corporate_actions.v1";
+/// Of an `estimates` answer: one `estimates` page.
+pub const ESTIMATES_FORMAT: &str = "yahoo.estimates.v1";
+/// Of a `ratings` answer: one `ratings` page.
+pub const RATINGS_FORMAT: &str = "yahoo.ratings.v1";
 /// Of an `ipos` answer: the offerings calendar's pages.
 pub const IPOS_FORMAT: &str = "yahoo.ipos.v1";
 /// Of a `chains` answer: the [`Client::chain`] page, or on `strikes=0` the
@@ -594,11 +598,9 @@ pub struct Rating {
     pub strong_sell: Option<i64>,
 }
 
-/// One `upgrades_downgrades` row.
+/// One `upgrades_downgrades` row, but when it was.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Change {
-    /// The grade's date, `YYYY-MM-DD`.
-    pub day: String,
     pub firm: Option<String>,
     pub to_grade: Option<String>,
     pub from_grade: Option<String>,
@@ -606,8 +608,27 @@ pub struct Change {
     pub action: Option<String>,
     /// `Raises`, `Lowers`, ….
     pub target_action: Option<String>,
+    /// 0 where none is stated, as `prior_target`.
     pub target: Option<f64>,
     pub prior_target: Option<f64>,
+}
+
+/// A [`Change`] of `analyst`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Graded {
+    /// The grade's date, `YYYY-MM-DD`.
+    pub day: String,
+    #[serde(flatten)]
+    pub change: Change,
+}
+
+/// A [`Change`] of `ratings`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Rated {
+    /// The action's instant.
+    pub at: i64,
+    #[serde(flatten)]
+    pub change: Change,
 }
 
 /// A symbol's analyst coverage: empty for one no analyst covers.
@@ -616,7 +637,31 @@ pub struct Analyst {
     pub target: Targets,
     pub ratings: Vec<Rating>,
     /// Every one Yahoo lists, newest first.
-    pub changes: Vec<Change>,
+    pub changes: Vec<Graded>,
+}
+
+/// Analysts' consensus of one figure of one period: no figures, or zeros of 0
+/// analysts, where none covers it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Consensus {
+    pub low: Option<f64>,
+    pub mean: Option<f64>,
+    pub high: Option<f64>,
+    pub analysts: Option<i64>,
+    /// The figure's own: TM's EPS is in `USD`, its revenue in `JPY`.
+    pub currency: Option<String>,
+}
+
+/// One `earningsTrend` period.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Estimate {
+    /// `0q`, `+1q`, `0y` or `+1y`.
+    pub period: Option<String>,
+    /// Its last day, `YYYY-MM-DD`; none, or one years past, on a symbol no
+    /// analyst covers.
+    pub end: Option<String>,
+    pub eps: Consensus,
+    pub revenue: Consensus,
 }
 
 pub struct Client {
@@ -1316,6 +1361,89 @@ class yfinance:
             self.dividends = pandas.Series([0.24], index=[stamp])
             self.splits = pandas.Series([], dtype=float)
 "#;
+
+    /// A `yfinance.Ticker` one analyst covers, but `NONE`, which none does.
+    const FAKE_COVERED: &str = r#"
+import pandas
+
+
+class yfinance:
+    class Ticker:
+        def __init__(self, symbol):
+            self._analysis = self
+            self.covered = symbol != "NONE"
+            index = pandas.to_datetime(pandas.Index([1_790_904_600]), unit="s")
+            self.upgrades_downgrades = pandas.DataFrame(
+                {"Firm": ["Up Co"], "ToGrade": ["Buy"], "FromGrade": [""], "Action": ["up"],
+                 "priceTargetAction": ["Raises"], "currentPriceTarget": [120.5], "priorPriceTarget": [0.0]},
+                index=index) if self.covered else pandas.DataFrame()
+
+        def _fetch_earnings_trend(self, methodology):
+            def of(raw, currency, name):
+                return {"avg": {"raw": raw, "fmt": "-"}, "low": {"raw": raw - 1}, "high": {"raw": raw + 1},
+                        "numberOfAnalysts": {"raw": 3}, "growth": {}, name: currency}
+            blank = {"avg": {}, "low": {}, "high": {}, "numberOfAnalysts": {}, "earningsCurrency": None}
+            trend = [{"period": p, "endDate": "2026-12-31", "earningsEstimate": of(2.5, "USD", "earningsCurrency"),
+                      "revenueEstimate": of(500, "JPY", "revenueCurrency")} for p in ("0q", "+1q", "0y", "+1y", "+5y")]
+            trend[1] |= {"endDate": None, "earningsEstimate": blank}
+            return {"trend": trend} if self.covered else {}
+"#;
+
+    /// An estimate is its period's end and each figure's `raw` in its own
+    /// currency, the first four periods alone; a blank figure is none.
+    #[tokio::test]
+    #[ignore = "runs Python: python_gate.sh"]
+    async fn an_estimate_is_the_trends_raw_figures() {
+        let client = faked_with(FAKE_COVERED);
+        let read = async |symbol: &str| {
+            (client
+                .one::<Vec<Estimate>>("estimates", vec![symbol.into()])
+                .await)
+                .expect("a trend")
+        };
+        let got = read("SYNA").await;
+        let periods: Vec<_> = got.iter().filter_map(|e| e.period.as_deref()).collect();
+        assert_eq!(periods, ["0q", "+1q", "0y", "+1y"]);
+        let of = |mean: f64, currency: &str| Consensus {
+            low: Some(mean - 1.0),
+            mean: Some(mean),
+            high: Some(mean + 1.0),
+            analysts: Some(3),
+            currency: Some(currency.into()),
+        };
+        assert_eq!(got[0].end.as_deref(), Some("2026-12-31"));
+        assert_eq!(
+            (&got[0].eps, &got[0].revenue),
+            (&of(2.5, "USD"), &of(500.0, "JPY"))
+        );
+        assert_eq!((&got[1].end, &got[1].eps), (&None, &Consensus::default()));
+        assert!(read("NONE").await.is_empty());
+    }
+
+    /// A rating is at its row's UTC instant, a blank grade none.
+    #[tokio::test]
+    #[ignore = "runs Python: python_gate.sh"]
+    async fn a_rating_is_at_its_utc_instant() {
+        let client = faked_with(FAKE_COVERED);
+        let read = async |symbol: &str| {
+            (client
+                .one::<Vec<Rated>>("ratings", vec![symbol.into()])
+                .await)
+                .expect("the changes")
+        };
+        let change = Change {
+            firm: Some("Up Co".into()),
+            to_grade: Some("Buy".into()),
+            from_grade: None,
+            action: Some("up".into()),
+            target_action: Some("Raises".into()),
+            target: Some(120.5),
+            prior_target: Some(0.0),
+        };
+        let at = 1_790_904_600;
+        assert_eq!(read("SYNA").await, [Rated { at, change }]);
+        assert!(read("NONE").await.is_empty());
+    }
 
     /// A client whose `yahoo.py` calls [`FAKE`] for yfinance.
     fn faked() -> Faked {

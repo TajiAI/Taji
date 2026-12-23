@@ -105,18 +105,17 @@ pub const EXCLUDED: &[(&str, Why)] = &[
         "/get/political_trades",
         Why::Elsewhere("taji --lib wire::tests::each_products_columns_are_its_answers_schema"),
     ),
-    // FMP alone reads these, behind a key; their mapping is `taji-fmp`'s test.
     (
         "/get/estimates",
-        Why::Elsewhere("taji --lib wire::tests::each_products_columns_are_its_answers_schema"),
+        Why::Elsewhere("taji-yahoo --lib estimates_are_a_row_a_period_and_line"),
     ),
     (
         "/get/ratings",
-        Why::Elsewhere("taji --lib wire::tests::each_products_columns_are_its_answers_schema"),
+        Why::Elsewhere("taji-yahoo --lib ratings_are_each_action_newest_first"),
     ),
     (
         "/get/transcripts",
-        Why::Elsewhere("taji --lib wire::tests::each_products_columns_are_its_answers_schema"),
+        Why::Elsewhere("taji-fmp --lib a_call_is_a_row_for_each_speakers_turn_in_order"),
     ),
     (
         "/get/option_flow",

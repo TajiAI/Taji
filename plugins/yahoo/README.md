@@ -20,7 +20,7 @@ Idle close, 2026-10-31 (yfinance's `curl_cffi` chrome session, GET, idle, GET, b
 
 Rank: last in every read (`hub/source.rs` `rank`), except `details` (last vendor, then `listings`), `search` (after `listings`), `fundamentals` after EDGAR, Massive, FMP and Robinhood, `quotes` and `chains` last linked. `economic` (class-less) takes FMP's rows where its key is linked, else Yahoo's, FRED valuing the headline ones; `provider=` pins one source alone.
 
-Every read answers now: Yahoo dates only a bar's close, an ex-date and an earnings date.
+Every read answers now: Yahoo dates only a bar's close, an ex-date, an earnings date and a rating change.
 
 ### Bars
 
@@ -83,6 +83,12 @@ No frame holds a bid or ask: prints only, equities too. Continuous futures (`ES=
 ### Fundamentals
 
 Annual and quarterly periods, Yahoo's month ends (four years, five quarters), as the lines EDGAR's rows carry, signed as EDGAR's (a cost and capex negative). Yahoo states no liabilities-and-equity total nor a sign for `MinorityInterests`: neither is served. A balance or cash-flow key maps only where it was the face line on every one of AAPL, COST, NVDA, WMT and JPM's latest 10-Ks stating it (2026-10-28); off on one: `NetPPE` and the non-current totals (leases folded in), `OtherCurrentLiabilities`, `CurrentDeferredRevenue`, `IncomeTaxPayable`, `MinorityInterest`, the investment and debt flows, `RepurchaseOfCapitalStock`, `PurchaseOfBusiness`. Money in `info['financialCurrency']` (TM `jpy`), never converted; none stated, null. No filing date is stated: a row is known when fetched; no `ratios`.
+
+### Estimates and ratings
+
+Measured 2026-12-22. `estimates` is the quote summary's `earningsTrend`: this quarter, the next, this year and the next, EPS and revenue, each figure in its own currency (TM's EPS in USD, its revenue in JPY), with no fiscal year or quarter stated; known when fetched, no earlier one held. A stock no analyst covers answers nothing, or zeros of 0 analysts, their period end missing or years past (SIEB, CVR): no row.
+
+`ratings` is `upgradeDowngradeHistory`, every change Yahoo lists (AAPL's 970), each knowable at its own instant. A target of 0 and a blank grade are null. Per symbol alone, no market-wide feed; a fund has neither product.
 
 ### Instrument, screens and snapshots
 

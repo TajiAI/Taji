@@ -78,7 +78,7 @@ def init(cache_dir):
 
 # The calls `page` answers; `bars` makes its own pages.
 PAGES = ("info", "actions", "earnings", "calendar", "open_interest", "statements", "search", "news",
-         "screen", "listings", "shorts", "analyst", "expiries", "chain")
+         "screen", "listings", "shorts", "analyst", "estimates", "ratings", "expiries", "chain")
 
 
 @_catch_rate_limit
@@ -535,6 +535,14 @@ RATINGS = (("strongBuy", "strong_buy"), ("buy", "buy"), ("hold", "hold"), ("sell
            ("strongSell", "strong_sell"))
 
 
+def change(row):
+    # One upgrades_downgrades row, but its index: when it was.
+    return {"firm": word(row.get("Firm")), "to_grade": word(row.get("ToGrade")),
+            "from_grade": word(row.get("FromGrade")), "action": word(row.get("Action")),
+            "target_action": word(row.get("priceTargetAction")),
+            "target": cell(row.get("currentPriceTarget")), "prior_target": cell(row.get("priorPriceTarget"))}
+
+
 def analyst(symbol):
     # Ticker.analyst_price_targets, .recommendations and .upgrades_downgrades (ticker.py): the target
     # dict, a row of rating counts a month back (period "0m" now), and every grade change by
@@ -546,9 +554,29 @@ def analyst(symbol):
             "ratings": [{"period": word(r.get("period")),
                          **{k: integer(cell(r.get(y))) for y, k in RATINGS}}
                         for _, r in (ratings.iterrows() if ratings is not None else [])],
-            "changes": [{"day": stamp.date().isoformat(), "firm": word(r.get("Firm")),
-                         "to_grade": word(r.get("ToGrade")), "from_grade": word(r.get("FromGrade")),
-                         "action": word(r.get("Action")), "target_action": word(r.get("priceTargetAction")),
-                         "target": cell(r.get("currentPriceTarget")),
-                         "prior_target": cell(r.get("priorPriceTarget"))}
+            "changes": [{"day": stamp.date().isoformat(), **change(r)}
                         for stamp, r in (changes.iterrows() if changes is not None else [])]}
+
+
+def ratings(symbol):
+    # Ticker.upgrades_downgrades (ticker.py), each change at its GradeDate, an instant in UTC with no
+    # zone on it; empty for a symbol no analyst covers.
+    frame = yfinance.Ticker(symbol).upgrades_downgrades
+    return [{"at": int(stamp.timestamp()), **change(r)}
+            for stamp, r in (frame.iterrows() if frame is not None else [])]
+
+
+def consensus(stated, currency):
+    raw = lambda k: (stated.get(k) or {}).get("raw")
+    return {"low": number(raw("low")), "mean": number(raw("avg")), "high": number(raw("high")),
+            "analysts": integer(raw("numberOfAnalysts")), "currency": word(stated.get(currency))}
+
+
+def estimates(symbol):
+    # quoteSummary's earningsTrend as yfinance fetches it (scrapers/analysis.py:239), its first four
+    # periods: the frames yfinance builds of them (Ticker.earnings_estimate, .revenue_estimate) drop
+    # `endDate`. A symbol no analyst covers has no trend, or one of zeros.
+    trend = yfinance.Ticker(symbol)._analysis._fetch_earnings_trend(None).get("trend") or []
+    return [{"period": word(e.get("period")), "end": word(e.get("endDate")),
+             "eps": consensus(e.get("earningsEstimate") or {}, "earningsCurrency"),
+             "revenue": consensus(e.get("revenueEstimate") or {}, "revenueCurrency")} for e in trend[:4]]

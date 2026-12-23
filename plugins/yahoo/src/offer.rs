@@ -1,6 +1,6 @@
 use taji_plugin::vendor::brokerage::DataProduct::{
-    Bars, Chains, CorporateActions, Details, Earnings, Fundamentals, Instrument, Quotes, Screener,
-    Search, Statistics, Trades,
+    Bars, Chains, CorporateActions, Details, Earnings, Estimates, Fundamentals, Instrument, Quotes,
+    Ratings, Screener, Search, Statistics, Trades,
 };
 use taji_plugin::vendor::brokerage::InstrumentClass;
 use taji_plugin::vendor::offer::{Arrival, DataOffered, Fresh, Offer};
@@ -43,6 +43,8 @@ fn data(class: InstrumentClass) -> Option<DataOffered> {
                 Bars,
                 CorporateActions,
                 Earnings,
+                Estimates,
+                Ratings,
                 Fundamentals,
                 Search,
                 Details,

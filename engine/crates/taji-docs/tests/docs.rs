@@ -1729,13 +1729,13 @@ const UNCOVERED: &[(&str, &str, &[&str], &str)] = &[
         "product",
         "estimates",
         &["example"],
-        "no keyless source to capture: only a linked provider serves it",
+        "no keyless source to capture: Yahoo serves it keyless off the network, which a capture turns off",
     ),
     (
         "product",
         "ratings",
         &["example"],
-        "no keyless source to capture: only a linked provider serves it",
+        "no keyless source to capture: Yahoo serves it keyless off the network, which a capture turns off",
     ),
     (
         "product",

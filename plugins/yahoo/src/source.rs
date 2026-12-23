@@ -2,7 +2,8 @@
 //! spelled by [`spell`]: bars on Yahoo's one basis, split
 //! ([`YahooBars`]); corporate actions, earnings, chains, search, quotes (an
 //! option's off its chain), news, fundamentals (statements, `float`,
-//! `short_interest`, `analyst`), `instrument`, the predefined equity screens
+//! `short_interest`, `analyst`), analysts' `estimates` and `ratings`,
+//! `instrument`, the predefined equity screens
 //! ([`READS`], [`HOTLISTS`]) and a future's or option's open interest; the market's
 //! earnings, splits and IPOs off its calendars ([`MARKET_WIDE`],
 //! [`UNCLASSED`]) and the economic calendar ([`releases`]); an equity's,
@@ -28,7 +29,9 @@ use taji_plugin::vendor::brokerage::calendar::{SessionCalendar, session_at};
 use taji_plugin::vendor::brokerage::chain::{ChainRow, Expiry};
 use taji_plugin::vendor::brokerage::data_request::{Access, CostClass, ProviderCap};
 use taji_plugin::vendor::brokerage::reference::details::Row;
-use taji_plugin::vendor::brokerage::reference::{self, FundamentalKind, Line, Period, knowable};
+use taji_plugin::vendor::brokerage::reference::{
+    self, EstimateLine, FundamentalKind, Line, Period, RatingAction, knowable,
+};
 use taji_plugin::vendor::brokerage::traits::{Raw, RawBars};
 use taji_plugin::vendor::brokerage::{
     self, BrokerageError, DataProduct, EquitySession, HistoricalData, InstrumentClass, QuoteTick,
@@ -93,6 +96,12 @@ pub(crate) const READS: &[(InstrumentClass, DataProduct, Span)] = &[
         DataProduct::Earnings,
         Span::History,
     ),
+    (
+        InstrumentClass::Equity,
+        DataProduct::Estimates,
+        Span::History,
+    ),
+    (InstrumentClass::Equity, DataProduct::Ratings, Span::History),
     (InstrumentClass::Option, DataProduct::Chains, Span::History),
     (InstrumentClass::Option, DataProduct::Quotes, Span::Now),
     (InstrumentClass::Equity, DataProduct::News, Span::History),
@@ -300,6 +309,24 @@ pub(crate) const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
             "eps_actual",
             "eps_surprise_pct",
             "revenue_estimate",
+        ],
+    ),
+    (
+        InstrumentClass::Equity,
+        DataProduct::Estimates,
+        &["low", "mean", "high", "analysts", "unit"],
+    ),
+    // Yahoo states no analyst's name, price at the action or link.
+    (
+        InstrumentClass::Equity,
+        DataProduct::Ratings,
+        &[
+            "date",
+            "action",
+            "grade_from",
+            "grade_to",
+            "target_from",
+            "target_to",
         ],
     ),
     (
@@ -780,7 +807,7 @@ pub static FACTS: Facts = Facts {
         (InstrumentClass::Option, DataProduct::Chains, OPTION_LATE),
         (InstrumentClass::Option, DataProduct::Quotes, OPTION_LATE),
     ],
-    // Yahoo dates its open interest nowhere and holds no earlier one.
+    // Yahoo dates its open interest and its estimates nowhere and holds no earlier one.
     now_only: &[
         (InstrumentClass::Equity, DataProduct::Search),
         (InstrumentClass::Index, DataProduct::Search),
@@ -795,6 +822,7 @@ pub static FACTS: Facts = Facts {
         (InstrumentClass::Future, DataProduct::Instrument),
         (InstrumentClass::Crypto, DataProduct::Instrument),
         (InstrumentClass::Equity, DataProduct::Fundamentals),
+        (InstrumentClass::Equity, DataProduct::Estimates),
         (InstrumentClass::Equity, DataProduct::Screener),
         (InstrumentClass::Future, DataProduct::Statistics),
         (InstrumentClass::Option, DataProduct::Statistics),
@@ -826,6 +854,8 @@ fn rows(product: DataProduct, raw: &Value, seen: i64) -> Rows {
         DataProduct::Ipos => Rows::Ipos(ipos_rows(raw, seen)),
         DataProduct::CorporateActions => Rows::CorporateActions(corporate_actions_rows(raw, seen)),
         DataProduct::Earnings => Rows::Earnings(earnings_rows(raw, seen)),
+        DataProduct::Estimates => Rows::Estimates(estimates_rows(raw, seen)),
+        DataProduct::Ratings => Rows::Ratings(ratings_rows(raw)),
         DataProduct::Screener => Rows::Screener(screener_rows(raw, seen)),
         DataProduct::Statistics => Rows::Statistics(statistics_rows(raw, seen)),
         _ => Rows::None,
@@ -1190,6 +1220,8 @@ fn format_of(ask: &Unit) -> Option<&'static str> {
         P::Fundamentals if symbol => crate::FUNDAMENTALS_FORMAT,
         P::Statistics if symbol => crate::STATISTICS_FORMAT,
         P::News if symbol => crate::NEWS_FORMAT,
+        P::Estimates if symbol => crate::ESTIMATES_FORMAT,
+        P::Ratings if symbol => crate::RATINGS_FORMAT,
         _ => return None,
     })
 }
@@ -1407,6 +1439,22 @@ async fn pages(source: &Yahoo, cx: &Cx, ask: &Unit) -> Result<Vec<Page>, VendorE
             let actions = page("actions", by_symbol()).await?;
             Ok(vec![earnings, actions])
         }
+        DataProduct::Estimates | DataProduct::Ratings => {
+            let word = ask.product.wire();
+            let got = page(word, by_symbol()).await?;
+            let empty = if ask.product == DataProduct::Estimates {
+                estimate_body_rows(ask, &symbol, &typed::<Vec<crate::Estimate>>(&got)?).is_empty()
+            } else {
+                rating_body_rows(&symbol, typed::<Vec<crate::Rated>>(&got)?).is_empty()
+            };
+            unless_unlisted(&yahoo, empty, &spelled, &symbol).await?;
+            if empty {
+                return Err(VendorError::NoSource(format!(
+                    "yahoo: no {word} for {symbol}"
+                )));
+            }
+            Ok(vec![got])
+        }
         DataProduct::Statistics => {
             let got = page("open_interest", by_symbol()).await?;
             let empty = typed::<Option<i64>>(&got)?.is_none();
@@ -1470,7 +1518,7 @@ async fn calendar_pages(
 }
 
 /// The formats [`parse`] reads.
-const FORMATS: [&str; 10] = [
+const FORMATS: [&str; 12] = [
     crate::SEARCH_FORMAT,
     crate::SCREENER_FORMAT,
     crate::INSTRUMENT_FORMAT,
@@ -1478,6 +1526,8 @@ const FORMATS: [&str; 10] = [
     crate::STATISTICS_FORMAT,
     crate::NEWS_FORMAT,
     crate::EARNINGS_FORMAT,
+    crate::ESTIMATES_FORMAT,
+    crate::RATINGS_FORMAT,
     crate::CORPORATE_ACTIONS_FORMAT,
     crate::IPOS_FORMAT,
     crate::CHAINS_FORMAT,
@@ -1574,6 +1624,18 @@ fn parse(format: &str, pages: &[Bytes], ask: &Unit, at_utc: i64) -> Result<Value
             // The page lists a release twice at times.
             rows.dedup();
             inside(rows, from, to)
+        }
+        y::ESTIMATES_FORMAT => {
+            json!({ "rows": estimate_body_rows(ask, &symbol()?, &y::answer::<Vec<y::Estimate>>(pages)?) })
+        }
+        // Newest first here: the hub cuts to `limit` before it sorts.
+        y::RATINGS_FORMAT => {
+            let rows = rating_body_rows(&symbol()?, y::answer::<Vec<y::Rated>>(pages)?);
+            let mut body = inside(rows, from, to);
+            if let (Some(limit), Some(rows)) = (ask.limit, body["rows"].as_array_mut()) {
+                rows.truncate(limit);
+            }
+            body
         }
         y::CORPORATE_ACTIONS_FORMAT if ask.asked.is_none() => {
             let taji = |symbol: &str| taji_symbol(symbol, "EQUITY");
@@ -1675,10 +1737,9 @@ fn fundamentals_body(ask: &Unit, pages: &[Bytes]) -> Result<(Value, bool), Strin
                 .changes
                 .iter()
                 .map(|c| {
-                    json!({ "day": c.day, "firm": c.firm, "to_grade": c.to_grade,
-                    "from_grade": c.from_grade, "action": c.action,
-                    "target_action": c.target_action, "target": c.target,
-                    "prior_target": c.prior_target })
+                    let mut row = change_row(&c.change);
+                    row["day"] = json!(c.day);
+                    row
                 })
                 .collect();
             (
@@ -1691,6 +1752,18 @@ fn fundamentals_body(ask: &Unit, pages: &[Bytes]) -> Result<(Value, bool), Strin
     body["symbol"] = json!(symbol);
     body["kind"] = json!(kind.word());
     Ok((body, empty))
+}
+
+/// `change` as a body row, but when it was.
+fn change_row(change: &crate::Change) -> Value {
+    json!({ "firm": change.firm, "to_grade": change.to_grade, "from_grade": change.from_grade,
+        "action": change.action, "target_action": change.target_action, "target": change.target,
+        "prior_target": change.prior_target })
+}
+
+/// A [`change_row`]'s price target under `key`; Yahoo's 0 is none stated.
+fn stated_target(row: &Value, key: &str) -> Option<Decimal> {
+    px::from_json(&row[key]).filter(|t| t.is_sign_positive() && !t.is_zero())
 }
 
 /// A body of a screen's quotes in Yahoo's order; a listing Taji cannot spell
@@ -2468,6 +2541,112 @@ pub(crate) fn earnings_rows(raw: &Value, first_seen: i64) -> Vec<reference::earn
         .collect()
 }
 
+/// `got`'s figures of `symbol` as body rows, one per period and line, of the
+/// ask's `period` where it names one; a figure no analyst states is no row.
+fn estimate_body_rows(ask: &Unit, symbol: &str, got: &[crate::Estimate]) -> Vec<Value> {
+    let asked = ask.words.get("period").map(String::as_str);
+    let mut rows = Vec::new();
+    for estimate in got {
+        let period = match estimate.period.as_deref().and_then(|p| p.chars().last()) {
+            Some('q') => Period::Quarterly.word(),
+            Some('y') => Period::Annual.word(),
+            _ => continue,
+        };
+        let Some(end) = &estimate.end else { continue };
+        if asked.is_some_and(|asked| asked != period) {
+            continue;
+        }
+        for (line, of) in [
+            (EstimateLine::Eps, &estimate.eps),
+            (EstimateLine::Revenue, &estimate.revenue),
+        ] {
+            let stated = of.low.or(of.mean).or(of.high).is_some() && of.analysts != Some(0);
+            if stated {
+                rows.push(json!({ "symbol": symbol, "period": period, "end": end,
+                    "line": line.word(), "low": of.low, "mean": of.mean, "high": of.high,
+                    "analysts": of.analysts, "currency": of.currency }));
+            }
+        }
+    }
+    rows
+}
+
+/// Each Yahoo `estimates` body row, known when fetched.
+pub(crate) fn estimates_rows(raw: &Value, first_seen: i64) -> Vec<reference::estimates::Row> {
+    raw["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some(reference::estimates::Row {
+                symbol: row["symbol"].as_str()?.to_string(),
+                knowable_utc: first_seen,
+                period: Some(Period::of_word(row["period"].as_str()?)?),
+                period_end_date: Some(row["end"].as_str()?.parse().ok()?),
+                line: Some(EstimateLine::of_word(row["line"].as_str()?)?),
+                low: px::from_json(&row["low"]),
+                mean: px::from_json(&row["mean"]),
+                high: px::from_json(&row["high"]),
+                analysts: row["analysts"].as_i64(),
+                unit: (row["currency"].as_str())
+                    .and_then(reference::Currency::of_code)
+                    .map(reference::Unit::Money),
+                ..reference::estimates::Row::default()
+            })
+        })
+        .collect()
+}
+
+/// `got` as body rows of `symbol`, newest first, each at its instant; one
+/// naming no firm is no row.
+fn rating_body_rows(symbol: &str, mut got: Vec<crate::Rated>) -> Vec<Value> {
+    got.sort_by_key(|rated| std::cmp::Reverse(rated.at));
+    (got.iter())
+        .filter(|rated| rated.change.firm.is_some())
+        .map(|rated| {
+            let mut row = change_row(&rated.change);
+            row["ts_utc"] = json!(rated.at);
+            row["symbol"] = json!(symbol);
+            row
+        })
+        .collect()
+}
+
+/// Each Yahoo `ratings` body row, knowable at its instant.
+pub(crate) fn ratings_rows(raw: &Value) -> Vec<reference::ratings::Row> {
+    let action = |word: &str| {
+        Some(match word {
+            "up" => RatingAction::Upgrade,
+            "down" => RatingAction::Downgrade,
+            "init" => RatingAction::Initiate,
+            "main" => RatingAction::Maintain,
+            "reit" => RatingAction::Reiterate,
+            _ => return None,
+        })
+    };
+    raw["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let text = |key: &str| row[key].as_str().map(str::to_string);
+            let at = row["ts_utc"].as_i64()?;
+            Some(reference::ratings::Row {
+                symbol: text("symbol")?,
+                knowable_utc: at,
+                date: day(at, "America/New_York"),
+                firm: text("firm")?,
+                action: row["action"].as_str().and_then(action),
+                grade_from: text("from_grade"),
+                grade_to: text("to_grade"),
+                target_from: stated_target(row, "prior_target"),
+                target_to: stated_target(row, "target"),
+                ..reference::ratings::Row::default()
+            })
+        })
+        .collect()
+}
+
 type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, BrokerageError>> + Send + 'a>>;
 
 /// Yahoo as the hub's bars client: 1m, 5m, 30m and daily, split-adjusted alone, an
@@ -2899,8 +3078,7 @@ fn snapshot_rows(
                 .into_iter()
                 .flatten()
                 .filter_map(|c| {
-                    let target = px::from_json(&c["target"])
-                        .filter(|t| t.is_sign_positive() && !t.is_zero())?;
+                    let target = stated_target(c, "target")?;
                     let day = c["day"]
                         .as_str()
                         .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())?;
@@ -3448,6 +3626,236 @@ pub(crate) mod tests {
             "the dollars are the hub's to work out"
         );
         assert_eq!(rows[1].eps_surprise_pct, None);
+    }
+
+    /// An ask of `item`'s `product` under `words`.
+    fn unit(product: DataProduct, item: &str, words: &[(&str, &str)]) -> Unit {
+        Unit {
+            product,
+            class: InstrumentClass::Equity,
+            asked: item.parse().ok(),
+            from: None,
+            to: None,
+            limit: None,
+            words: (words.iter())
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+            refresh: false,
+        }
+    }
+
+    /// `answer` as `yahoo.py`'s page of it.
+    fn page_of(answer: &Value) -> [Bytes; 1] {
+        [Bytes::from(
+            json!({ "request": [], "answer": answer }).to_string(),
+        )]
+    }
+
+    /// A period is a row a line, each figure in its own currency, known when
+    /// fetched; `period` keeps its own, and Yahoo's zeros of 0 analysts, a
+    /// figure of none and a period with no end are no row.
+    #[test]
+    fn estimates_are_a_row_a_period_and_line() {
+        let of = |figures: [f64; 3], analysts: i64, currency: Value| {
+            json!({ "low": figures[0], "mean": figures[1], "high": figures[2],
+                "analysts": analysts, "currency": currency })
+        };
+        let none = json!({ "low": null, "mean": null, "high": null, "analysts": null,
+            "currency": null });
+        let zeros = of([0.0; 3], 0, Value::Null);
+        let answer = json!([
+            { "period": "0q", "end": "2026-12-31", "eps": of([1.5, 2.25, 3.0], 4, json!("USD")),
+              "revenue": of([1e13, 1.25e13, 1.5e13], 5, json!("JPY")) },
+            { "period": "+1q", "end": "2027-03-31", "eps": none, "revenue": zeros },
+            { "period": "0y", "end": "2027-03-31", "eps": of([10.0, 11.5, 12.0], 6, Value::Null),
+              "revenue": none },
+            { "period": "+1y", "end": null, "eps": of([1.0, 2.0, 3.0], 7, json!("USD")),
+              "revenue": zeros },
+        ]);
+        let read = |words: &[(&str, &str)]| {
+            let ask = unit(DataProduct::Estimates, "equity:SYNA", words);
+            let body = parse(crate::ESTIMATES_FORMAT, &page_of(&answer), &ask, 7).expect("parsed");
+            estimates_rows(&body, 7)
+        };
+        let rows = read(&[]);
+        holds(InstrumentClass::Equity, DataProduct::Estimates, &rows);
+        let shown: Vec<_> = (rows.iter())
+            .map(|r| {
+                let figures = [r.low, r.mean, r.high].map(|v| v.expect("a figure").normalize());
+                (
+                    r.period.expect("a period").word(),
+                    r.period_end_date.expect("an end").to_string(),
+                    r.line.expect("a line").word(),
+                    figures.map(|v| v.to_string()).join(" "),
+                    r.analysts,
+                    r.unit.map(|u| u.word().to_string()),
+                )
+            })
+            .collect();
+        let row = |period, end: &str, line, figures: &str, analysts, unit: Option<&str>| {
+            let (end, figures) = (end.to_string(), figures.to_string());
+            (
+                period,
+                end,
+                line,
+                figures,
+                Some(analysts),
+                unit.map(str::to_string),
+            )
+        };
+        assert_eq!(
+            shown,
+            [
+                row(
+                    "quarterly",
+                    "2026-12-31",
+                    "eps",
+                    "1.5 2.25 3",
+                    4,
+                    Some("usd")
+                ),
+                row(
+                    "quarterly",
+                    "2026-12-31",
+                    "revenue",
+                    "10000000000000 12500000000000 15000000000000",
+                    5,
+                    Some("jpy")
+                ),
+                row("annual", "2027-03-31", "eps", "10 11.5 12", 6, None),
+            ]
+        );
+        assert!(
+            (rows.iter()).all(|r| (r.symbol.as_str(), r.knowable_utc) == ("SYNA", 7)
+                && (r.fiscal_year, r.fiscal_quarter) == (None, None))
+        );
+        let ends = |word: &str| -> Vec<Option<Period>> {
+            read(&[("period", word)]).iter().map(|r| r.period).collect()
+        };
+        assert_eq!(ends("quarterly"), [Some(Period::Quarterly); 2]);
+        assert_eq!(ends("annual"), [Some(Period::Annual)]);
+    }
+
+    /// An action is knowable at its instant and dated in New York; Yahoo's
+    /// word for it is Taji's or null, a target of 0 and a blank grade not
+    /// stated. Rows are the newest first whatever Yahoo's order, inside the
+    /// span, at most `limit`.
+    #[test]
+    fn ratings_are_each_action_newest_first() {
+        // 2026-10-02T01:30:00Z, the evening before in New York.
+        let at = 1_790_904_600;
+        let change = |at: i64, firm: Value, action: &str, targets: [f64; 2]| {
+            json!({ "at": at, "firm": firm, "to_grade": "Buy", "from_grade": null,
+                "action": action, "target_action": "", "target": targets[0],
+                "prior_target": targets[1] })
+        };
+        let mut upgrade = change(at, json!("Up Co"), "up", [120.5, 100.0]);
+        upgrade["from_grade"] = json!("Hold");
+        let answer = json!([
+            change(at - 40, json!("Reit Co"), "reit", [0.0, 0.0]),
+            upgrade,
+            change(at - 10, json!("Down Co"), "down", [90.0, 0.0]),
+            change(at - 30, json!("Main Co"), "main", [0.0, 0.0]),
+            change(at - 20, json!("Init Co"), "init", [0.0, 0.0]),
+            change(at - 50, json!("Other Co"), "resumed", [0.0, 0.0]),
+            change(at - 5, Value::Null, "main", [80.0, 80.0]),
+        ]);
+        let read = |from, to, limit| {
+            let ask = Unit {
+                from,
+                to,
+                limit,
+                ..unit(DataProduct::Ratings, "equity:SYNA", &[])
+            };
+            let body = parse(crate::RATINGS_FORMAT, &page_of(&answer), &ask, 0).expect("parsed");
+            ratings_rows(&body)
+        };
+        let rows = read(None, None, None);
+        holds(InstrumentClass::Equity, DataProduct::Ratings, &rows);
+        let actions: Vec<_> = (rows.iter())
+            .map(|r| (r.firm.as_str(), r.action.map(RatingAction::word)))
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                ("Up Co", Some("upgrade")),
+                ("Down Co", Some("downgrade")),
+                ("Init Co", Some("initiate")),
+                ("Main Co", Some("maintain")),
+                ("Reit Co", Some("reiterate")),
+                ("Other Co", None),
+            ]
+        );
+        let d = |s: &str| s.parse::<Decimal>().ok();
+        let first = &rows[0];
+        assert_eq!(
+            (first.symbol.as_str(), first.knowable_utc, first.date),
+            ("SYNA", at, NaiveDate::from_ymd_opt(2026, 10, 1))
+        );
+        assert_eq!(
+            (first.grade_from.as_deref(), first.grade_to.as_deref()),
+            (Some("Hold"), Some("Buy"))
+        );
+        assert_eq!((first.target_from, first.target_to), (d("100"), d("120.5")));
+        assert_eq!((rows[1].target_from, rows[1].target_to), (None, d("90")));
+        assert_eq!((rows[2].target_to, &rows[2].grade_from), (None, &None));
+        let firms = |from, to, limit| -> Vec<String> {
+            (read(from, to, limit).into_iter().map(|r| r.firm)).collect()
+        };
+        assert_eq!(firms(None, None, Some(2)), ["Up Co", "Down Co"]);
+        assert_eq!(
+            firms(Some(at - 30), Some(at), Some(5)),
+            ["Down Co", "Init Co", "Main Co"]
+        );
+    }
+
+    /// Nothing stated is a refusal: of a symbol Yahoo does not list, and of
+    /// one it lists that no analyst covers, each in its own words.
+    #[tokio::test]
+    async fn an_unlisted_and_an_uncovered_symbol_are_told_apart() {
+        let worker = taji_python::Worker::fake(|_, _, call| {
+            let args = call[1].as_str().unwrap_or_default();
+            let answer = match call[0].as_str() {
+                Some("info") => json!([{ "symbol": "",
+                    "time_zone": args.contains("SYNF").then_some("America/New_York") }]),
+                Some("estimates") if args.contains("SYNF") => {
+                    let zeros = json!({ "low": 0.0, "mean": 0.0, "high": 0.0, "analysts": 0 });
+                    json!([{ "period": "0y", "end": "2011-12-31", "eps": zeros, "revenue": zeros }])
+                }
+                _ => json!([]),
+            };
+            Ok(json!(
+                json!({ "request": [], "answer": answer }).to_string()
+            ))
+        });
+        let (_tmp, store) = fake::store();
+        let yahoo = Arc::new(Yahoo::over(crate::Client::stubbed(worker, "")));
+        let hub = Hub::sourced(
+            Vec::new(),
+            vec![yahoo.clone()],
+            tokio::runtime::Handle::current(),
+            store,
+        );
+        let cx = fake::cx(&hub, provider());
+        yahoo.seat(&cx).expect("a seat");
+        for product in [DataProduct::Estimates, DataProduct::Ratings] {
+            let read = async |item| {
+                (yahoo.raw_read(&cx, &unit(product, item, &[])).await)
+                    .expect("a kept product")
+                    .expect_err("nothing stated")
+            };
+            let unlisted = read("equity:ZZZZQ").await;
+            assert!(
+                matches!(&unlisted, VendorError::NotListed { symbol, .. } if symbol == "ZZZZQ"),
+                "{unlisted:?}"
+            );
+            let uncovered = read("equity:SYNF").await;
+            let said = format!("yahoo: no {} for SYNF", product.wire());
+            assert!(
+                matches!(&uncovered, VendorError::NoSource(why) if *why == said),
+                "{uncovered:?}"
+            );
+        }
     }
 
     /// An offering listing outside the span is dropped (Yahoo matched its
