@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Field, Schema, Table, tableFromArrays, tableFromIPC, tableToIPC, Utf8 } from "apache-arrow";
+import { Decimal, Field, RecordBatch, Schema, Table, tableFromArrays, tableFromIPC, tableToIPC, Utf8 } from "apache-arrow";
 import chains from "../../../engine/crates/taji/tests/fixtures/wire/data-chains.json";
 import actionsFixture from "../../../engine/crates/taji/tests/fixtures/wire/data-corporate_actions.json";
 import depthFixture from "../../../engine/crates/taji/tests/fixtures/wire/data-depth.json";
@@ -285,4 +285,21 @@ test("rowsBodyOf keeps what each column counts and means, and names no column th
   const fields = [new Field("gap_pct", new Utf8(), true, new Map([["unit", "percent"], ["doc", "The open over the prior close, less one."]])), new Field("net", new Utf8(), true, new Map([["unit", "usd"]])), new Field("note", new Utf8())];
   expect(rowsBodyOf(new Table(new Schema(fields))).fields).toEqual({ gap_pct: { unit: "percent", doc: "The open over the prior close, less one." }, net: { unit: "usd" } });
   expect(rowsBodyOf(new Table(new Schema([new Field("note", new Utf8())])))).not.toHaveProperty("fields");
+});
+
+test("rowsBodyOf marks a decimal column, whose text is a number, and no text column, whose digits may be an id", () => {
+  const fields = [new Field("volume", new Decimal(10, 38), true), new Field("last", new Decimal(10, 38), true, new Map([["unit", "price"]])), new Field("cik", new Utf8(), true)];
+  expect(rowsBodyOf(new Table(new Schema(fields))).fields).toEqual({ volume: { decimal: true }, last: { unit: "price", decimal: true } });
+});
+
+test("details' one row keeps what each of its columns counts", async () => {
+  const answer = await reference("get/details", { rows: [{ symbol: "AAPL", market_cap: "3318000123904" }] });
+  const { schema, batches } = answer;
+  const stated = new Schema(schema.fields.map((field) => (field.name === "market_cap" ? field.clone({ metadata: new Map([["unit", "usd"]]) }) : field)), schema.metadata);
+  const read = getProduct<DetailsRow>("details", "symbols=equity:AAPL");
+  await until(() => sent.at(-1)?.product === "details");
+  live().frame({ type: "rows", id: sent.at(-1)!.id, cursor: null }, tableToIPC(new Table(stated, batches.map((batch) => new RecordBatch(stated, batch.data)))));
+  const row = await read;
+  expect(row).toMatchObject({ symbol: "AAPL", market_cap: "3318000123904" });
+  expect([row.fields?.market_cap, row.fields?.pe, row.fields?.name]).toEqual([{ unit: "usd", decimal: true }, { decimal: true }, undefined]);
 });

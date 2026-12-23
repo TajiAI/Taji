@@ -7,3 +7,18 @@
 @import "@taji/kit/frame.css";
 /* The frame's root takes what a window `.pane-body` gives a pane (`shell.css`): a flex column, and its type. */
 #root{display:flex;flex-direction:column;--fs-micro:12px;--fs-figure:24px;--lh-dense:18px;--lh-body:19px}
+/* A pane's bare controls in the kit's ground, ink, rim and type, at no weight: any rule of the pane's wins. The kit draws no select
+   and no textarea, and its every button and input has a class or is hidden, so none of its parts changes. */
+:where(select,textarea,button:not([class]),input:not([class],[aria-hidden],[type=checkbox],[type=radio],[type=range],[type=file],[type=color])){height:34px;padding:0 var(--sp-8);
+  border:1px solid var(--line-control);border-radius:var(--r-field);background:var(--well);color:var(--ink);font:inherit;font-size:var(--fs-ui)}
+:where(input:not([class],[aria-hidden])){accent-color:var(--accent)}
+:where(textarea){height:auto;padding:var(--sp-8)}
+:where(button:not([class])){height:auto;min-height:34px;padding:0 var(--sp-12);background:var(--control)}
+:where(button:not([class]):hover){background:var(--control-hover)}
+:where(select:focus-visible,textarea:focus-visible,input:not([class]):focus-visible){border-color:var(--ink-3)}
+:where(select,textarea,button:not([class]),input:not([class])):where(:disabled){opacity:.4;cursor:default}
+@media (pointer:coarse){
+  :where(select,input:not([class],[aria-hidden],[type=checkbox],[type=radio],[type=range],[type=file],[type=color])){height:44px}
+  :where(button:not([class])){min-height:44px}
+  :where(select,textarea,input:not([class])){font-size:var(--fs-title)}
+}

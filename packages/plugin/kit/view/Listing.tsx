@@ -32,7 +32,7 @@ export function Listing({ of, columns, sort: given = null, onSort, onShow = show
   );
   const textIn = (row: Row, column: string, format?: Format) => {
     const [day, at] = [daysIn.get(column), decimalNumber(row[column])];
-    return format === "date" && day && at !== null ? dayText(at, day) : viewText(row[column], format, zone, { unit: data.fields?.[column]?.unit, item: rowItem(row.symbol, asked) });
+    return format === "date" && day && at !== null ? dayText(at, day) : viewText(row[column], format, zone, { ...data.fields?.[column], item: rowItem(row.symbol, asked) });
   };
   const tipOf = (row: Row) => {
     const [as, known] = [printed(row.ts_utc, "date", zone), printed(row.knowable_utc, "date", zone)];

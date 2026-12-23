@@ -1,7 +1,9 @@
-/* `LevelTable`: a dense row per level, its swatch and label left, its distance and its badge or price right. */
+/* `LevelTable`: a dense row per level, its swatch and label left, its distance and its badge or price right; the distance
+   under the price where the row has no room for both. */
+.lvl-box{container:levels/inline-size;width:100%}
 .lvl-table{width:100%;border-collapse:collapse;font-size:var(--fs-dense);font-variant-numeric:tabular-nums}
 .lvl-table :is(th,td){padding:var(--sp-6) var(--sp-8);text-align:right;font-weight:400;color:var(--ink-2);white-space:nowrap}
-.lvl-table th[scope="row"]{text-align:left;color:var(--ink);font-weight:500;width:100%}
+.lvl-table th[scope="row"]{text-align:left;color:var(--ink);font-weight:500;width:100%;white-space:normal;overflow-wrap:anywhere}
 .lvl-table td:last-child{width:1%}
 .lvl-table .badge{flex:none;margin:0;padding:0 var(--sp-6);border:1px solid var(--line-strong);border-radius:var(--r-pill)}
 .lvl-swatch{display:inline-block;width:8px;height:8px;margin-right:var(--sp-8);border-radius:var(--r-mark)}
@@ -10,3 +12,10 @@
 .lvl-swatch[data-tone="accent"]{background:var(--accent)}
 .lvl-swatch[data-tone="blue"]{background:var(--series-1)}
 .lvl-swatch[data-tone="muted"]{background:var(--ink-3)}
+@container levels (width < 280px){
+  .lvl-table,.lvl-table tbody{display:block}
+  .lvl-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto}
+  .lvl-table th[scope="row"]{grid-area:1/1/span 2;width:auto;padding-right:0}
+  .lvl-table td:last-child{grid-area:1/2;width:auto;padding-bottom:0}
+  .lvl-table td:not(:last-child){grid-area:2/2;padding-top:0}
+}

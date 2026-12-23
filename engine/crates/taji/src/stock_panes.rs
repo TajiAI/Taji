@@ -772,11 +772,11 @@ impl ViewProps {
     fn sound(&self) -> Result<(), String> {
         for (name, param) in &self.params {
             param
-                .sound(name)
+                .sound(name, &self.params)
                 .map_err(|why| format!("params.{name}: {why}"))?;
         }
         if let Some(title) = &self.title {
-            plain(title).map_err(|why| format!("title: {why}"))?;
+            plain(title, &self.params).map_err(|why| format!("title: {why}"))?;
         }
         for placed in self.nodes() {
             self.node(&placed)
@@ -788,7 +788,7 @@ impl ViewProps {
     fn node(&self, placed: &Placed<'_>) -> Result<(), String> {
         let node = placed.node;
         for text in node.texts() {
-            plain(text)?;
+            plain(text, &self.params)?;
         }
         for read in placed.reads()? {
             let drawn = match node {
@@ -893,7 +893,7 @@ impl ViewProps {
             ViewAction::AskDraft { text } if text.trim().is_empty() => {
                 Err("ask_draft has no text".to_owned())
             }
-            ViewAction::AskDraft { text } => plain(text),
+            ViewAction::AskDraft { text } => plain(text, &self.params),
             ViewAction::StageDraft {
                 symbol: of,
                 qty,
@@ -960,7 +960,8 @@ impl ViewProps {
 }
 
 impl ViewParam {
-    fn sound(&self, name: &str) -> Result<(), String> {
+    /// `params`: the view's, itself among them.
+    fn sound(&self, name: &str, params: &BTreeMap<String, Self>) -> Result<(), String> {
         if !matches!(reference(&format!("${name}")), Some(("", whole, "")) if whole == name) {
             return Err("a name is lowercase letters, digits and _, no digit first".into());
         }
@@ -983,7 +984,7 @@ impl ViewParam {
                 for (i, option) in options.iter().enumerate() {
                     no_expression(&option.value)?;
                     if let Some(label) = &option.label {
-                        plain(label)?;
+                        plain(label, params)?;
                     }
                     if options[..i].iter().any(|other| other.value == option.value) {
                         return Err(format!("{} is an option twice", option.value));
@@ -1222,8 +1223,9 @@ fn no_expression(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Printed text: no markup, no expression and no param.
-fn plain(text: &str) -> Result<(), String> {
+/// Printed text: no markup, no expression and none of `params`, whose value it
+/// would not show; any other `$` is literal (`Revenue $bn`).
+fn plain(text: &str, params: &BTreeMap<String, ViewParam>) -> Result<(), String> {
     no_expression(text)?;
     let tag = |at: usize| {
         text[at + 1..]
@@ -1232,10 +1234,14 @@ fn plain(text: &str) -> Result<(), String> {
     if text.match_indices('<').any(|(at, _)| tag(at)) {
         return Err(format!("{text}: text holds no markup"));
     }
-    match reference(text) {
-        Some((_, name, _)) => Err(format!("{text}: text takes no ${name}")),
-        None => Ok(()),
+    let mut rest = text;
+    while let Some((_, name, after)) = reference(rest) {
+        if params.contains_key(name) {
+            return Err(format!("{text}: text takes no ${name}"));
+        }
+        rest = after;
     }
+    Ok(())
 }
 
 /// Whether `item` is one, as `equity:SPY`.
@@ -2847,6 +2853,45 @@ mod tests {
         bad(VIEW, json!({"root": root, "script": "x"}));
         bad(VIEW, json!({"root": root, "title": "<script>"}));
         bad(VIEW, json!({}));
+    }
+
+    /// `Revenue $bn` is money; `$n` is the view's own param, which only a word reads.
+    #[test]
+    fn printed_text_holds_any_dollar_word_but_a_param_the_view_declares() {
+        let quote = json!({"product": "quotes", "column": "last"});
+        let source = json!({"product": "bars"});
+        let printed = |text: &str| {
+            let option = json!({"value": "x", "label": text});
+            let mut titled = view(json!({"type": "stack", "children": []}));
+            titled["title"] = json!(text);
+            let mut picked = view(json!({"type": "stack", "children": []}));
+            picked["params"]["other"] =
+                json!({"type": "select", "default": "x", "options": [option]});
+            [
+                titled,
+                picked,
+                view(json!({"type": "section", "title": text, "children": []})),
+                view(json!({"type": "slider", "param": "n", "label": text})),
+                view(json!({"type": "stat", "label": text, "value": quote})),
+                view(json!({"type": "table", "source": source,
+                    "columns": [{"column": "c", "label": text}]})),
+                view(json!({"type": "levels", "price": quote,
+                    "levels": [{"label": text, "tone": "up", "value": quote}]})),
+                view(json!({"type": "card", "children": [],
+                    "action": {"type": "ask_draft", "text": text}})),
+            ]
+        };
+        for text in ["Revenue $bn", "$m and $bn", "$none"] {
+            for props in printed(text) {
+                assert_eq!(check(VIEW, &props), Ok(()), "{props}");
+            }
+        }
+        for text in ["At $n", "$bn at $n"] {
+            for props in printed(text) {
+                let why = bad(VIEW, props);
+                assert!(why.ends_with(&format!("{text}: text takes no $n")), "{why}");
+            }
+        }
     }
 
     /// Props off the schema are refused at the innermost node that is, however deep.

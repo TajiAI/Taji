@@ -17,27 +17,29 @@ export function LevelTable({ last, rows, item }: { last: number | null; item?: s
   const [figure, distance] = [digitsOf(digits), digitsOf(digits, true)];
   const sorted = rows.map((row, i) => ({ ...row, i })).sort((a, b) => (b.price ?? -Infinity) - (a.price ?? -Infinity) || a.i - b.i);
   return (
-    <table className="lvl-table">
-      <thead className="said-unseen">
-        <tr>
-          <th scope="col">Level</th>
-          <th scope="col">Distance from the last {tested ? "close" : "price"}</th>
-          <th scope="col">{tested ? "Tested" : "Price"}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {sorted.map(({ label, tone = "muted", price, badge, i }) => (
-          <tr key={i} data-eid="stock.levels.row">
-            <th scope="row">
-              <i className="lvl-swatch" data-tone={tone} aria-hidden />
-              {label}
-            </th>
-            <td data-eid="stock.levels.distance">{price !== null && last !== null ? minus(distance.format(price - last)) : "—"}</td>
-            <td>{tested ? <Badge badge={badge ?? null} /> : price === null ? "—" : minus(figure.format(price))}</td>
+    <div className="lvl-box">
+      <table className="lvl-table">
+        <thead className="said-unseen">
+          <tr>
+            <th scope="col">Level</th>
+            <th scope="col">Distance from the last {tested ? "close" : "price"}</th>
+            <th scope="col">{tested ? "Tested" : "Price"}</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {sorted.map(({ label, tone = "muted", price, badge, i }) => (
+            <tr key={i} data-eid="stock.levels.row">
+              <th scope="row">
+                <i className="lvl-swatch" data-tone={tone} aria-hidden />
+                {label}
+              </th>
+              <td data-eid="stock.levels.distance">{price !== null && last !== null ? minus(distance.format(price - last)) : "—"}</td>
+              <td>{tested ? <Badge badge={badge ?? null} /> : price === null ? "—" : minus(figure.format(price))}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

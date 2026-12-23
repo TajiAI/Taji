@@ -91,8 +91,8 @@ export function Show(p: { symbol: string; onShow?(symbol: string): unknown }): R
 export function AskAgent(p: { text: string; row?: Row }): ReactElement;
 /** Fills the ticket, at the last price without a `price`; needs `[ui] trades` and places nothing. */
 export function DraftOrder(p: { symbol: string; side: "buy" | "sell"; qty?: string; price?: string }): ReactElement;
-/** A served value's words, null where nothing was served; `fraction` prints 0.05 as 5% under `percent`, a `price` at the decimals of its `item` (`future:6EZ26`), else a stock's. */
-export function printed(value: unknown, format: Format | null | undefined, zone: string, of?: { item?: string }): string | null;
+/** A served value's words, null where nothing was served; `fraction` prints 0.05 as 5% under `percent`, a `price` at the decimals of its `item` (`future:6EZ26`), else a stock's. With no format it takes its column's entry of the answer's `fields`: its unit, else separators. */
+export function printed(value: unknown, format: Format | null | undefined, zone: string, of?: { item?: string; unit?: string; decimal?: boolean }): string | null;
 /** Round values, about `count` of them, across `[lo, hi]`. */
 export function axisTicks(lo: number, hi: number, count: number): number[];
 

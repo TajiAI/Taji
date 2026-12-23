@@ -878,6 +878,44 @@ test("a figure of a symbol's details is its one row's, by the source of that col
   expect([...host.querySelectorAll(".vw-stat-by")].map((one) => one.textContent)).toEqual(["Yahoo Finance · 12:59 PM", "FRED · 12:59 PM"]);
 });
 
+test("several curves are named over their plot, which a short pane cuts at its foot, and one is not", async () => {
+  serve("a.lines", SPY, [1, 2, 3].map((n) => ({ start_dt: NOW - (4 - n) * 86_400, one: n, two: 2 * n, three: 3 * n })));
+  const lines = (...columns: string[]): ViewNode => ({ type: "paths", source: of("a.lines"), columns: columns.map((column) => ({ column })) });
+  /** Whether `name`'s key stands before the first plot's axis. */
+  const over = (host: HTMLElement, name: string) => {
+    const key = [...host.querySelectorAll("span")].find((one) => one.textContent === name)!;
+    return Boolean(key.compareDocumentPosition(host.querySelector('[data-eid="view.axis"]')!) & Node.DOCUMENT_POSITION_FOLLOWING);
+  };
+  const three = await mount(root(lines("one", "two", "three")));
+  expect(["One", "Two", "Three"].map((name) => over(three, name))).toEqual([true, true, true]);
+  expect([...(await mount(root(lines("one")))).querySelectorAll("span")].filter((one) => one.textContent === "One")).toEqual([]);
+  expect(over(await mount(root({ type: "payoff", source: { product: "options/payoff", words: SPY } })), "At expiry")).toBe(true);
+});
+
+test("a figure of no format prints in its column's unit, else a decimal with separators and text as served", async () => {
+  const fields = { market_cap: { unit: "usd", decimal: true }, float: { unit: "shares", decimal: true }, eps_ttm: { unit: "price", decimal: true }, enterprise_value: { decimal: true } } as const;
+  const row = { symbol: "SPY", market_cap: "3318000123904", float: "24350000000", eps_ttm: "6.1", enterprise_value: "-3318000123904.0123456789", employees: 164000, cik: "0000320193", fiscal_year_end: "2026" };
+  const at = (column: string): ViewNode => ({ type: "stat", label: column, value: { ...of("details"), column } });
+  node(`get/details?${new URLSearchParams(SPY)}`, { ...row, knowable_utc: NOW - 60, sources: [], fields });
+  const columns = Object.keys(row).filter((column) => column !== "symbol");
+  const printed = ["$3.32T", "24.35B", "6.10", "−3,318,000,123,904.0123456789", "164,000", "0000320193", "2026"];
+  const host = await mount(root({ type: "stack", children: columns.map(at) }));
+  expect(columns.map((column) => stat(host, column))).toEqual(printed);
+  // The same row's figures in a table and once per row.
+  serve("a.sizes", SPY, [row], { fields });
+  const table = await mount(root({ type: "table", source: of("a.sizes"), columns: columns.map((column) => ({ column })) }));
+  expect([...table.querySelectorAll("tbody td")].map((td) => td.textContent)).toEqual(printed);
+  const each = await mount(root({ type: "repeat", source: of("a.sizes"), template: { type: "stack", children: columns.map((column): ViewNode => ({ type: "stat", label: column, value: { column } })) } }));
+  expect(columns.map((column) => stat(each, column))).toEqual(printed);
+});
+
+test("a streamed figure of no format has its separators", async () => {
+  const host = await mount(root({ type: "stat", label: "Last", value: { product: "quotes", words: { symbols: "index:$SPX" }, column: "last" } }), { unread: true });
+  const id = await streamOf("index:$SPX");
+  await tick(id, "index:$SPX", "6712.35");
+  expect(stat(host, "Last")).toBe("6,712.35");
+});
+
 test("an empty answer names what was asked", async () => {
   serve("taji.sessions", { symbols: "equity:NVDA" }, []);
   serve("movers", {}, []);
