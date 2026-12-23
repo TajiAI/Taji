@@ -40,7 +40,8 @@
 //! request), and a mode not confirmed is not run. Its
 //! permission requests become the panel's cards, the agent's own tools' too
 //! (Claude Code's `Skill` loading `taji` allowed with none), each with the
-//! agent's own "always" but on a tool that reaches a venue or destroys (Claude
+//! agent's own "always" but on a tool that reaches a venue or destroys, or from
+//! an agent whose calls Taji cannot read ([`Named::Unread`]) (Claude
 //! Code's rule lands in the desk cwd, Codex's under its `CODEX_HOME`); a plan card
 //! keeps the adapter's own choices of the mode to build in, but a bypass. A
 //! subagent's session is its parent chat's: its updates framed there, its cards
@@ -67,7 +68,8 @@
 //! for the turn's end ([`Agent::prompt`]). An event the user opted in to
 //! starts a turn on a chat of its own, never a desk's current one
 //! ([`Agent::wake`]). Its
-//! process group is killed by `agent/stop` and the kernel's exit
+//! process group is killed by `agent/stop` with no turn running
+//! ([`Agent::stop`]) and by the kernel's exit
 //! ([`kill_all`]). The wire's routes are `wire::agent`.
 
 use crate::wire::Code;
@@ -658,8 +660,6 @@ struct Held {
     queue: Mutex<Vec<(String, Question)>>,
     /// An edit forks the chat: it takes no question until the fork is open.
     editing: AtomicBool,
-    /// The running (or last) turn is a channel's [`Agent::ask`].
-    channel: AtomicBool,
     /// The running (or last) turn's id, minted as it starts ([`Chat::run`]): what its acts are filed under.
     request: Mutex<Option<uuid::Uuid>>,
     /// The last turn's error, its sentence, until the next turn starts.
@@ -3974,22 +3974,20 @@ impl Agent {
 
     /// `POST /verb/agent/stop`: the panel closed; every chat's stream ends
     /// and the adapter's process group with it. The kernel keeps each chat's
-    /// frames, so the next start resumes it whole. While a channel's turn
-    /// runs it stops nothing: the phone is still waiting on its answer.
+    /// frames, so the next start resumes it whole. While any turn runs, one
+    /// waiting on a card too, it stops nothing.
     pub fn stop(&self) -> Reply {
-        let channel = self
+        let busy = self
             .conn
             .lock()
             .expect("conn lock")
             .as_ref()
             .is_some_and(|conn| {
-                conn.chats.lock().expect("chats lock").values().any(|chat| {
-                    chat.held.busy.load(Ordering::SeqCst)
-                        && chat.held.channel.load(Ordering::SeqCst)
-                })
+                (conn.chats.lock().expect("chats lock").values())
+                    .any(|chat| chat.held.busy.load(Ordering::SeqCst))
             });
-        if channel {
-            log::info!("agent: stop left a channel's turn running");
+        if busy {
+            log::info!("agent: stop left a turn running");
             return Reply::of(200, &AgentStopped { stopped: false });
         }
         if let Some(group) = self.opening.lock().expect("opening lock").take() {
@@ -4365,30 +4363,51 @@ fn cursor_mcp(call: &Value) -> bool {
     call["rawInput"]["providerIdentifier"].is_string()
 }
 
-/// The bare name of the Taji tool a tool call of adapter `agent` is, read in
-/// that adapter's own shape alone: Codex's or Cursor's MCP call on server
-/// `taji`, Grok's `use_tool` of `taji__<tool>`, else Claude Code's
-/// `_meta.claudeCode.toolName` (`mcp__taji__<tool>`); `None` for any other.
-/// Claude Code's `rawInput` is the model's own arguments, so another
-/// adapter's shape there names nothing.
+/// What a tool call says it runs.
+enum Named {
+    /// A Taji tool, by its bare name.
+    Taji(String),
+    Other,
+    /// Its adapter's shape is not measured (Antigravity's, Muse's, a new
+    /// one's): it may be any Taji tool.
+    Unread,
+}
+
+/// What a tool call of adapter `agent` names, read in that adapter's own shape
+/// alone: Codex's or Cursor's MCP call on server `taji`, Grok's `use_tool` of
+/// `taji__<tool>`, Claude Code's `_meta.claudeCode.toolName`
+/// (`mcp__taji__<tool>`). Claude Code's `rawInput` is the model's own
+/// arguments, so another adapter's shape there names nothing.
+fn named(agent: &str, call: &Value) -> Named {
+    let input = &call["rawInput"];
+    let tool = match agent {
+        "claude" => call["_meta"]["claudeCode"]["toolName"]
+            .as_str()
+            .and_then(|name| name.strip_prefix("mcp__taji__")),
+        "codex" => input["tool"]
+            .as_str()
+            .filter(|_| codex_mcp(call) && input["server"] == "taji"),
+        "cursor" => input["toolName"]
+            .as_str()
+            .filter(|_| input["providerIdentifier"] == "taji"),
+        "grok" => input["tool_name"]
+            .as_str()
+            .filter(|_| grok_mcp(call))
+            .and_then(|name| name.strip_prefix("taji__")),
+        _ => return Named::Unread,
+    };
+    tool.map_or(Named::Other, |tool| Named::Taji(tool.to_string()))
+}
+
+/// The bare name of the Taji tool `call` is ([`named`]).
 fn taji_tool(agent: &str, call: &Value) -> Option<String> {
-    match agent {
-        "cursor" if cursor_mcp(call) => (call["rawInput"]["providerIdentifier"] == "taji")
-            .then(|| call["rawInput"]["toolName"].as_str().map(str::to_string))?,
-        "codex" if codex_mcp(call) => (call["rawInput"]["server"] == "taji")
-            .then(|| call["rawInput"]["tool"].as_str().map(str::to_string))?,
-        "grok" if grok_mcp(call) => call["rawInput"]["tool_name"]
-            .as_str()?
-            .strip_prefix("taji__")
-            .map(str::to_string),
-        _ => call["_meta"]["claudeCode"]["toolName"]
-            .as_str()?
-            .strip_prefix("mcp__taji__")
-            .map(str::to_string),
+    match named(agent, call) {
+        Named::Taji(tool) => Some(tool),
+        Named::Other | Named::Unread => None,
     }
 }
 
-/// The tool's own input, in adapter `agent`'s shape as [`taji_tool`] reads
+/// The tool's own input, in adapter `agent`'s shape as [`named`] reads
 /// it: Codex's MCP call's `rawInput.arguments`, Grok's `rawInput.tool_input`,
 /// Cursor's `rawInput.args`, else `rawInput`.
 fn input_of<'a>(agent: &str, call: &'a Value) -> &'a Value {
@@ -4419,7 +4438,8 @@ enum Verdict {
 /// loading `taji` is allowed with no card. Any other call is a card of its
 /// `allow_once`, `allow_always` and `reject_once` options, but no always for a
 /// Taji tool that reaches a venue or destroys: its card names what it acts on
-/// each time.
+/// each time. Nor for any call of an adapter Taji cannot read
+/// ([`Named::Unread`]): it may be such a tool.
 fn verdict(agent: &str, call: &Value, options: &[Value], skill: Option<&Path>) -> Verdict {
     let options: Vec<&Value> = options
         .iter()
@@ -4438,7 +4458,7 @@ fn verdict(agent: &str, call: &Value, options: &[Value], skill: Option<&Path>) -
             .find(|one| one["kind"] == kind)
             .map(|one| (*one).clone())
     };
-    let tool = taji_tool(agent, call);
+    let named = named(agent, call);
     let loads_skill = skill.is_some()
         && call["_meta"]["claudeCode"]["toolName"] == "Skill"
         && call["rawInput"]["skill"]
@@ -4447,13 +4467,18 @@ fn verdict(agent: &str, call: &Value, options: &[Value], skill: Option<&Path>) -
     if let Some(once) = kind("allow_once").filter(|_| loads_skill) {
         return Verdict::Allow(once);
     }
-    let asks = tool
-        .as_ref()
-        .is_some_and(|tool| TOOLS.asks.contains_key(tool));
-    let kinds: &[&str] = if asks {
-        &["allow_once", "reject_once"]
-    } else {
+    let (tool, always) = match named {
+        Named::Taji(tool) => {
+            let asks = TOOLS.asks.contains_key(&tool);
+            (Some(tool), !asks)
+        }
+        Named::Other => (None, true),
+        Named::Unread => (None, false),
+    };
+    let kinds: &[&str] = if always {
         &["allow_once", "allow_always", "reject_once"]
+    } else {
+        &["allow_once", "reject_once"]
     };
     let card = kinds
         .iter()
@@ -6024,9 +6049,6 @@ impl Chat {
     /// it was cancelled; `busy` clears once none follows.
     fn run(self: &Arc<Self>, rpc: &Arc<Rpc>, question: Question) {
         self.asked.store(true, Ordering::SeqCst);
-        self.held
-            .channel
-            .store(question.origin.is_some(), Ordering::SeqCst);
         *self.held.failed.lock().expect("failed lock") = None;
         *self.held.last.lock().expect("last lock") = None;
         let question = self.telling(question);
@@ -6799,7 +6821,7 @@ pub struct ChatDeleted {
 /// The panel closed.
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct AgentStopped {
-    /// `false` when a channel's turn was left running: the phone is still waiting on its answer.
+    /// `false` when a turn was running, or waiting on a card: the agent was left to finish it.
     pub stopped: bool,
 }
 
@@ -7897,6 +7919,41 @@ pub(crate) mod tests {
             ids(verdict("claude", &claude("Bash"), &bypass, None)),
             ["allow-once", "allow-with-updates", "reject"]
         );
+    }
+
+    #[test]
+    fn an_always_is_offered_only_by_an_agent_whose_calls_taji_can_read() {
+        let edit = json!({ "toolCallId": "t1", "kind": "edit", "title": "Edit file" });
+        let order = json!({ "toolCallId": "t1", "kind": "other", "title": "order",
+            "rawInput": { "route": "verb/trading/taji_sim/account/market" } });
+        let plan = json!({ "toolCallId": "t1", "kind": "switch_mode" });
+        for (id, always) in [
+            ("claude", true),
+            ("codex", true),
+            ("grok", true),
+            ("cursor", true),
+            ("muse", false),
+            ("antigravity", false),
+            ("an adapter not yet measured", false),
+        ] {
+            for call in [&edit, &order] {
+                let offered = ids(verdict(id, call, &options(), None));
+                if always {
+                    assert_eq!(
+                        offered,
+                        ["allow-once", "allow-with-updates", "reject"],
+                        "{id}"
+                    );
+                } else {
+                    assert_eq!(offered, ["allow-once", "reject"], "{id}");
+                }
+            }
+            assert_eq!(
+                verdict(id, &plan, &options(), None),
+                Verdict::Card(None, options()),
+                "{id}: a plan's choices are no grants"
+            );
+        }
     }
 
     /// A skill directory with its `SKILL.md`, and its canonical path.
@@ -14626,6 +14683,63 @@ read l; echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","c
             "{text}"
         );
         assert_eq!(body(&agent.stop()), json!({ "stopped": true }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_mid_turn_leaves_the_turn_to_its_end_and_one_after_it_stops_the_agent() {
+        let (agent, _) = answering();
+        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
+        hold(&agent, &s1, "hold");
+        assert_eq!(body(&agent.stop()), json!({ "stopped": false }));
+        assert!(running(&agent));
+        turn(&agent, &s1, "end");
+        assert_eq!(
+            kept_of(&agent, &s1, "done"),
+            [json!({ "stopReason": "end_turn" })]
+        );
+        assert_eq!(body(&agent.stop()), json!({ "stopped": true }));
+        assert!(!running(&agent));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_card_open_as_the_window_closes_is_answered_when_it_opens_again() {
+        let agent = Agent::new(tempfile::tempdir().unwrap().keep(), 0);
+        let log = agent.state.join("heard");
+        adapter(
+            &agent,
+            &format!(
+                r#"{MODE_NEW}
+read l; echo '{{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"c1","_meta":{{"claudeCode":{{"toolName":"Bash"}}}}}},"options":[{{"optionId":"allow-once","name":"Yes","kind":"allow_once"}},{{"optionId":"reject","name":"No","kind":"reject_once"}}]}}}}'
+read l; printf '%s\n' "$l" >> '{}'
+echo '{{"jsonrpc":"2.0","id":3,"result":{{"stopReason":"end_turn"}}}}'"#,
+                log.display()
+            ),
+        );
+        let opening = json!({ "agent": "claude", "desk": "d1" });
+        let s1 = started(&agent, &opening);
+        ask(&agent, &s1, "ls");
+        until("the card is framed", || {
+            !kept_of(&agent, &s1, "permission").is_empty()
+        });
+        assert_eq!(body(&agent.stop()), json!({ "stopped": false }));
+        assert_eq!(started(&agent, &opening), s1);
+        let card = &kept_of(&agent, &s1, "permission")[0];
+        assert!(kept_of(&agent, &s1, "answered").is_empty());
+        let answered = agent
+            .answer(asked!({ "session": s1, "request": card["request"], "option": "allow-once" }));
+        assert_eq!(answered.status, 200);
+        idle(&agent, &s1);
+        assert!(
+            heard(&log).contains(r#""optionId":"allow-once""#),
+            "{}",
+            heard(&log)
+        );
+        assert_eq!(
+            kept_of(&agent, &s1, "done"),
+            [json!({ "stopReason": "end_turn" })]
+        );
     }
 
     #[cfg(unix)]

@@ -474,7 +474,7 @@ function open() {
     win = null;
     load = null;
     sheet = null;
-    // A closed window takes its agent with it, the popped-out Agent's too: no dock.
+    // The popped-out Agent closes too, with no dock; the kernel stops its agent unless a turn runs.
     if (agentWin) {
       agentWin.close();
       void taji.verb("agent", "stop", {}).catch(() => {});

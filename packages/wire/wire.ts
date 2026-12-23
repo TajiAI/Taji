@@ -657,7 +657,7 @@ export interface components {
         };
         /** The panel closed. */
         AgentStopped: {
-            /** `false` when a channel's turn was left running: the phone is still waiting on its answer. */
+            /** `false` when a turn was running, or waiting on a card: the agent was left to finish it. */
             stopped: boolean;
         };
         /** The visual style of an annotation: its color, how opaque it is, how thick its line is, and its dash pattern. */

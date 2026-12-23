@@ -383,7 +383,7 @@ export function Chat({
     return () => stop.abort();
   }, [session]);
 
-  // A closed window takes its agent with it; the Agent's own window docks instead, and the main process stops it with the main window.
+  // A closed window stops an idle agent; the kernel spares one whose turn runs. The Agent's own window docks instead, and the main process asks as the main window closes.
   useEffect(() => {
     if (!session || popped) return;
     const leave = () => verbOnLeave("agent/stop");

@@ -47,7 +47,7 @@ You can also talk to your agent inside Taji's window.
 3. Type `/` for commands such as `/open`, `/split`, `/layout`, `/symbol` and `/alert`, which need no agent. A pane's **Ask** orb, or `⌘⇧K`, puts that pane in your draft.
 4. Or [talk](#talk-to-it): press Voice or `⌘⇧V` and speak.
 
-The conversation floats: **Place as pane** puts it in the canvas, **Pop out** in a window, and `✕` hides it while its turn runs on.
+The conversation floats: **Place as pane** puts it in the canvas, **Pop out** in a window, and `✕` hides it while its turn runs on, as it does when you close Taji's window.
 
 An answer that is clearer drawn than written comes as a view: figures, tables, sliders and charts floating over the canvas. Claude's views draw while it writes them, part by part, each figure reading its data as it lands, and a slider you move meanwhile stays where you put it, unless the finished view does not take that value, which a note says; another agent's appear once written. **Keep** puts a view on the desk, **Eject to TSX** opens it as a pane whose code is yours to change, and `✕` lets it go.
 
