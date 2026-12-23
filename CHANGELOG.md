@@ -78,6 +78,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 ### Security
 
 - An Unusual Whales refusal is masked before it is cut to length: the start of a key could show at its end.
+- An account number that ends in another of yours is masked to its last four: its first characters could show in a log or a refusal.
 - A plugin reaches public IPv6 addresses alone: ranges that carry another address inside (6to4, Teredo) or are kept for special use could pass as public.
 
 ### Known limits
