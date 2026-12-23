@@ -21,7 +21,7 @@ use taji_plugin::vendor::{
 };
 
 use crate::bars::traded;
-use crate::{Client, FmpError, lookup, provider, spell, statements};
+use crate::{Client, FmpError, calendar, lookup, provider, spell, statements};
 
 const EQUITY: InstrumentClass = InstrumentClass::Equity;
 const INDEX: InstrumentClass = InstrumentClass::Index;
@@ -41,7 +41,15 @@ pub const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (EQUITY, DataProduct::Instrument, Span::History),
     (EQUITY, DataProduct::Details, Span::History),
     (EQUITY, DataProduct::Fundamentals, Span::History),
+    (EQUITY, DataProduct::Earnings, Span::History),
+    (EQUITY, DataProduct::CorporateActions, Span::History),
 ];
+
+/// The products it reads without `symbols`, off FMP's calendars.
+const MARKET_WIDE: &[DataProduct] = &[DataProduct::Earnings, DataProduct::CorporateActions];
+
+/// What it reads with no class: its IPO calendar.
+pub(crate) const UNCLASSED: &[(DataProduct, Span)] = &[(DataProduct::Ipos, Span::History)];
 
 const DAY_AND_LAST: &[&str] = &["last", "prev_close", "change", "change_pct"];
 
@@ -106,6 +114,35 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
         DataProduct::Fundamentals,
         &["period_end_date", "fiscal_year", "fiscal_quarter", "value"],
     ),
+    (
+        EQUITY,
+        DataProduct::Earnings,
+        &[
+            "report_date",
+            "timing",
+            "fiscal_year",
+            "fiscal_period",
+            "eps_estimate",
+            "eps_actual",
+            "revenue_estimate",
+            "revenue_actual",
+            "verified",
+        ],
+    ),
+    (
+        EQUITY,
+        DataProduct::CorporateActions,
+        &[
+            "announce_date",
+            "ex_date",
+            "record_date",
+            "pay_date",
+            "effective_date",
+            "amount",
+            "ratio_from",
+            "ratio_to",
+        ],
+    ),
 ];
 
 const WORDS: &[(DataProduct, Span, &str)] = &[(DataProduct::Fundamentals, Span::History, "kind")];
@@ -149,15 +186,17 @@ static CAP: ProviderCap = ProviderCap {
 };
 
 /// What FMP declares: daily bars and quotes of stocks, indices, coins and
-/// currency pairs, minutes of the first two, and a stock's reference data. Its
-/// plans gate routes and symbols, not classes, so each is learned off FMP's own
-/// refusal.
+/// currency pairs, minutes of the first two, a stock's reference data and the
+/// market's calendars. Its plans gate routes and symbols, not classes, so each
+/// is learned off FMP's own refusal.
 pub static FACTS: Facts = Facts {
     id: crate::ID,
     seat: Seat::Key { anew: false },
     reads: READS,
     fills: FILLS,
     words: WORDS,
+    unclassed: UNCLASSED,
+    market_wide: MARKET_WIDE,
     kinds: statements::KINDS,
     quote_batch: 100,
     details_from: &[DataProduct::Instrument],
@@ -165,6 +204,8 @@ pub static FACTS: Facts = Facts {
         (EQUITY, DataProduct::Search),
         (EQUITY, DataProduct::Instrument),
         (EQUITY, DataProduct::Details),
+        // `get/ipos` takes no class and is read as an equity's.
+        (EQUITY, DataProduct::Ipos),
     ],
     rows,
     bars: Some((crate::BARS_FORMAT, bars)),
@@ -180,6 +221,9 @@ fn rows(product: DataProduct, raw: &Value, seen: i64) -> Rows {
         DataProduct::Instrument => Rows::Instrument(lookup::instrument_rows(raw, seen)),
         DataProduct::Details => Rows::Details(lookup::details_rows(raw, seen)),
         DataProduct::Fundamentals => Rows::Fundamentals(statements::rows(raw, seen)),
+        DataProduct::Earnings => Rows::Earnings(calendar::earnings_rows(raw, seen)),
+        DataProduct::CorporateActions => Rows::CorporateActions(calendar::actions_rows(raw, seen)),
+        DataProduct::Ipos => Rows::Ipos(calendar::ipos_rows(raw, seen)),
         _ => Rows::None,
     }
 }
@@ -342,6 +386,9 @@ pub async fn answer(client: &Client, ask: &Unit) -> Result<Value, VendorError> {
         (EQUITY, DataProduct::Search) => lookup::search(client, ask).await,
         (EQUITY, DataProduct::Instrument) => lookup::profile(client, ask).await,
         (EQUITY, DataProduct::Fundamentals) => statements::read(client, ask).await,
+        (EQUITY, DataProduct::Earnings) => calendar::earnings(client, ask).await,
+        (EQUITY, DataProduct::CorporateActions) => calendar::actions(client, ask).await,
+        (EQUITY, DataProduct::Ipos) => calendar::ipos(client, ask).await,
         (_, product) => Err(VendorError::NoSource(format!(
             "fmp reads no {} {}",
             ask.class.wire(),

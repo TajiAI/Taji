@@ -4,11 +4,11 @@
 //! `/stable/batch-quote`), its daily bars, a stock's on three price bases
 //! (`/stable/historical-price-eod/…`), a stock's and an index's regular minutes
 //! (`/stable/historical-chart/…`), and what each module here reads of a stock
-//! beside them. No plan is named here: FMP refuses what a plan lacks request by
-//! request, a 402 read by its shape. A route off the plan is remembered and
-//! never asked again by that client; a `limit` past the plan's is learned and
-//! the ask resent once under it; a symbol or period off it passes that one ask
-//! on. Every request is counted on one budget per key, unbounded until a 429
+//! or of the market beside them. No plan is named here: FMP refuses what a plan
+//! lacks request by request, a 402 read by its shape. A route off the plan is
+//! remembered and never asked again by that client; a `limit` past the plan's is
+//! learned and the ask resent once under it; a symbol or period off it passes
+//! that one ask on. Every request is counted on one budget per key, unbounded until a 429
 //! holds it, never resent. The key is the user's own: the client holds its
 //! `Login` and puts a marker in the `apikey` header, which `Login::send` swaps
 //! for the key toward a granted host, so no log, error or `Debug` here can show
@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 mod bars;
+mod calendar;
 mod lookup;
 mod offer;
 pub mod source;
@@ -164,8 +165,9 @@ fn budget(login: &Login) -> Arc<Budget> {
 
 /// What a request is spent on: every product the source reads.
 static DRAWS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
-    let read: BTreeSet<_> = (source::READS.iter())
-        .map(|(_, product, _)| product.wire())
+    let read: BTreeSet<_> = (source::READS.iter().map(|(_, product, _)| product))
+        .chain(source::UNCLASSED.iter().map(|(product, _)| product))
+        .map(|product| product.wire())
         .collect();
     read.into_iter().collect()
 });
@@ -281,6 +283,13 @@ impl Client {
         }
     }
 
+    /// The `limit` `route` is asked at for `want` rows: the plan's most, once
+    /// learned.
+    pub(crate) fn limit(&self, route: &str, want: u32) -> u32 {
+        let ceilings = (self.ceilings.lock()).unwrap_or_else(PoisonError::into_inner);
+        ceilings.get(route).map_or(want, |most| want.min(*most))
+    }
+
     /// `route`'s latest rows, `want` of them or the most the plan allows: a
     /// refusal naming that most is resent once at it, and the route's every
     /// later ask goes out at it.
@@ -294,8 +303,7 @@ impl Client {
             let query = [query, &[("limit", limit.to_string())]].concat();
             self.get(route, &query).await.map(|(_, rows)| rows)
         };
-        let ceilings = || (self.ceilings.lock()).unwrap_or_else(PoisonError::into_inner);
-        let limit = (ceilings().get(route)).map_or(want, |most| want.min(*most));
+        let limit = self.limit(route, want);
         let refused = match ask(limit).await {
             Err(FmpError::NoSource(words)) => words,
             answer => return answer,
@@ -304,7 +312,7 @@ impl Client {
         let Some(most) = most(&refused).filter(|most| *most < limit) else {
             return Err(FmpError::NoSource(refused));
         };
-        ceilings().insert(route, most);
+        (self.ceilings.lock().unwrap_or_else(PoisonError::into_inner)).insert(route, most);
         ask(most).await
     }
 

@@ -2,7 +2,7 @@
 //! the goldens its `Egress` client keeps byte-identical, the redirect its
 //! client never follows, and the hosts its key may reach.
 
-use taji_brokerage::egress::harness::{Upstream, fixed, golden};
+use taji_brokerage::egress::harness::{Sent, Upstream, fixed, golden};
 use taji_brokerage::egress::{Egress, Grant};
 use taji_fmp::source::answer;
 use taji_fmp::{Client, FmpError};
@@ -110,6 +110,46 @@ async fn statements() {
             "/plugins/fmp/tests/egress/statements.txt"
         ),
         &up.sent().await,
+    );
+}
+
+/// Reports and actions of a stock, then the market's and its offerings.
+#[tokio::test]
+async fn calendar() {
+    let up = Upstream::start().await;
+    let client = client(&up);
+    let (earnings, actions) = (DataProduct::Earnings, DataProduct::CorporateActions);
+    up.answer(200, "[]").await;
+    let none = answer(&client, &ask(earnings, &[])).await;
+    assert!(matches!(none, Err(VendorError::NoSource(_))), "{none:?}");
+    for _ in 0..2 {
+        up.answer(200, "[]").await;
+    }
+    (answer(&client, &ask(actions, &[])).await).expect("a stock of none");
+    for (product, asks) in [(earnings, 1), (actions, 2), (DataProduct::Ipos, 1)] {
+        for _ in 0..asks {
+            up.answer(200, "[]").await;
+        }
+        let market = Unit {
+            asked: None,
+            from: Some(WEEK.0),
+            to: Some(WEEK.1),
+            ..ask(product, &[])
+        };
+        answer(&client, &market).await.expect("a week of none");
+    }
+    // Corporate actions' two routes are asked at once, in no set order.
+    let mut sent = up.sent().await;
+    sent.sort_by_key(|sent| match sent {
+        Sent::Http { target, .. } => target.clone(),
+        _ => panic!("not a GET"),
+    });
+    golden(
+        concat!(
+            env!("TAJI_CHECKOUT"),
+            "/plugins/fmp/tests/egress/calendar.txt"
+        ),
+        &sent,
     );
 }
 

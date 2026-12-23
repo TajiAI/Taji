@@ -5,7 +5,9 @@
 //! `check` sends a made-up key and needs none.
 
 use taji_brokerage::egress::{Egress, Grant};
-use taji_brokerage::reference::Line;
+use taji_brokerage::reference::corporate_actions::Row as Action;
+use taji_brokerage::reference::ipos::Row as Offering;
+use taji_brokerage::reference::{Caev, Line};
 use taji_brokerage::{BrokerageError, DataProduct, InstrumentClass, Subject};
 use taji_fmp::source::{FACTS, answer};
 use taji_fmp::{BASE_URL, Client, FmpError, parse_bars};
@@ -192,16 +194,23 @@ async fn quotes_of_each_class() {
     cell(word, "PASS");
 }
 
-/// `product` of AAPL mapped as the hub maps it, in the cell `word`; `None`, the
-/// cell written, without a key or where the plan lacks it.
-async fn rows(word: &str, product: DataProduct, words: &[(&str, &str)]) -> Option<Rows> {
+/// `product` of AAPL, or of the market over its last `market` days, mapped as
+/// the hub maps it, in the cell `word`; `None`, the cell written, without a key
+/// or where the plan lacks it.
+async fn rows(
+    word: &str,
+    product: DataProduct,
+    words: &[(&str, &str)],
+    market: Option<i64>,
+) -> Option<Rows> {
     let fmp = client(word)?;
+    let to = taji_plugin::clock::now().as_second();
     let ask = Unit {
         product,
         class: InstrumentClass::Equity,
-        asked: Some("equity:AAPL".parse().expect("an item")),
-        from: None,
-        to: None,
+        asked: (market.is_none()).then(|| "equity:AAPL".parse().expect("an item")),
+        from: market.map(|days| to - days * 86_400),
+        to: market.map(|_| to),
         limit: None,
         words: (words.iter())
             .map(|(word, value)| ((*word).to_string(), (*value).to_string()))
@@ -231,7 +240,7 @@ async fn rows(word: &str, product: DataProduct, words: &[(&str, &str)]) -> Optio
 #[tokio::test]
 #[ignore = "needs FMP_API_KEY"]
 async fn search() {
-    let got = rows("search", DataProduct::Search, &[("search", "AAPL")]).await;
+    let got = rows("search", DataProduct::Search, &[("search", "AAPL")], None).await;
     let Some(Rows::Search(rows)) = got else {
         return;
     };
@@ -242,7 +251,7 @@ async fn search() {
 #[tokio::test]
 #[ignore = "needs FMP_API_KEY"]
 async fn instrument() {
-    let got = rows("instrument", DataProduct::Instrument, &[]).await;
+    let got = rows("instrument", DataProduct::Instrument, &[], None).await;
     let Some(Rows::Instrument(rows)) = got else {
         return;
     };
@@ -254,7 +263,7 @@ async fn instrument() {
 /// AAPL's `kind`: `line` among its rows, each known by now and two days or more
 /// after its period's last, which a filing time filled in off that date is not.
 async fn fundamentals(kind: &str, line: Line) {
-    let got = rows(kind, DataProduct::Fundamentals, &[("kind", kind)]).await;
+    let got = rows(kind, DataProduct::Fundamentals, &[("kind", kind)], None).await;
     let Some(Rows::Fundamentals(rows)) = got else {
         return;
     };
@@ -291,6 +300,77 @@ async fn fundamentals_cash_flow() {
 #[ignore = "needs FMP_API_KEY"]
 async fn fundamentals_float() {
     fundamentals("float", Line::Float).await;
+}
+
+/// AAPL's reports, or a week of the market's: each known by now, one of them out.
+async fn earnings(word: &str, market: Option<i64>) {
+    let got = rows(word, DataProduct::Earnings, &[], market).await;
+    let Some(Rows::Earnings(rows)) = got else {
+        return;
+    };
+    let now = taji_plugin::clock::now().as_second();
+    assert!(rows.iter().all(|row| row.knowable_utc <= now), "{rows:?}");
+    assert!(rows.iter().any(|row| row.eps_actual.is_some()), "{rows:?}");
+    assert!(rows.iter().any(|row| row.timing.is_some()), "{rows:?}");
+    cell(word, "PASS");
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn earnings_of_a_stock() {
+    earnings("earnings", None).await;
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn earnings_of_the_market() {
+    earnings("earnings_market", Some(7)).await;
+}
+
+/// AAPL's actions, or a month of the market's: a dividend paid and a split of
+/// two share counts among them.
+async fn corporate_actions(word: &str, market: Option<i64>) {
+    let got = rows(word, DataProduct::CorporateActions, &[], market).await;
+    let Some(Rows::CorporateActions(rows)) = got else {
+        return;
+    };
+    let now = taji_plugin::clock::now().as_second();
+    assert!(rows.iter().all(|row| row.knowable_utc <= now), "{rows:?}");
+    let any = |caevs: &[Caev], stated: fn(&Action) -> bool| {
+        (rows.iter()).any(|row| row.caev.is_some_and(|caev| caevs.contains(&caev)) && stated(row))
+    };
+    assert!(any(&[Caev::Dvca], |row| row.amount.is_some()), "{rows:?}");
+    let shares = |row: &Action| row.ratio_from.is_some() && row.ratio_to.is_some();
+    assert!(any(&[Caev::Splf, Caev::Splr], shares), "{rows:?}");
+    cell(word, "PASS");
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn corporate_actions_of_a_stock() {
+    corporate_actions("corporate_actions", None).await;
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn corporate_actions_of_the_market() {
+    corporate_actions("corporate_actions_market", Some(30)).await;
+}
+
+/// A month's offerings, some with a company, a status and a price: the fields
+/// are read off FMP's client types, not a measured answer.
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn ipos() {
+    let got = rows("ipos", DataProduct::Ipos, &[], Some(30)).await;
+    let Some(Rows::Ipos(rows)) = got else {
+        return;
+    };
+    assert!(rows.iter().any(|row| row.company.is_some()), "{rows:?}");
+    assert!(rows.iter().any(|row| row.status.is_some()), "{rows:?}");
+    let priced = |row: &Offering| row.price_low.is_some() || row.offer_price.is_some();
+    assert!(rows.iter().any(priced), "{rows:?}");
+    cell("ipos", "PASS");
 }
 
 #[tokio::test]
