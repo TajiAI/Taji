@@ -76,7 +76,7 @@ The `main` ruleset is a GitHub setting, not a file in the tree: it takes squash 
 
 ## What runs on a fork's pull request?
 
-The same jobs, with two differences. A first-time contributor's workflows wait until a maintainer approves the run. And a fork's run holds no secrets, so the sccache server finds no key and caches on the runner alone; the bucket is never read or written. The run is slower than a branch of this repository's, never different in what it checks.
+The same jobs, with two differences. An outside contributor's workflows wait until a maintainer approves each run. And a fork's run holds no secrets, so the sccache server finds no key and caches on the runner alone; the bucket is never read or written. The run is slower than a branch of this repository's, never different in what it checks.
 
 ## What runs on the nightly?
 
@@ -84,10 +84,9 @@ The same jobs, with two differences. A first-time contributor's workflows wait u
 
 ```mermaid
 flowchart LR
-    testmac[test-macos]
     gates[gates-linux]
     scenes[scenes, eiddump]
-    pmac[package-macos]
+    pmac[package-macos] --> testmac[test-macos]
     plin[package-linux]
     pwin[package-windows] --> gwin[gates-windows]
     build[build-windows: nextest archive] --> shards[test-windows: 3 shards]
@@ -96,10 +95,9 @@ flowchart LR
     sandbox[sandbox-windows: arm64]
 ```
 
-GitHub's macOS runners are scarce, so macOS takes two jobs, the tests and the package, and whatever Linux can decide runs there:
+GitHub's macOS runners are scarce, so macOS takes one at a time, the package and then the tests, and whatever Linux can decide runs there. A second run of a commit waits for the first:
 
-- `test-macos` runs the root workspace's nextest suite (`unit`, then `heavy`), clippy for the macOS-only code, `substrate/`'s nextest suite and doc tests, `make test`, then the gates that need Seatbelt, a person's agent configs, WebGPU or the window server: `python_gate.sh`, `desk_gate.sh`, `register_gate.sh`, `outsider_gate.sh` and `frame_gate.sh`. Each step runs whatever an earlier one said, so one run names every failure. `gh workflow run platforms.yml -f skip-macos-tests=true` leaves it out, for a release GitHub gives no macOS runner, once a maintainer has run the same on a Mac.
-- When GitHub gives `package-macos`, `mac-sign` or `mac-smoke` no runner either, a maintainer sets the repository variable `TAJI_MAC_RUNNER` to a label of their own Mac's and connects it as a [just-in-time runner](https://docs.github.com/en/actions/reference/security/secure-use#using-just-in-time-runners), which takes one job and is gone. Every outside contributor's workflow run needs a maintainer's approval (a setting of the repository), and none is approved while that Mac is connected: a pull request can name any runner. Unset the variable afterwards.
+- `test-macos` runs the root workspace's nextest suite (`unit`, then `heavy`), clippy for the macOS-only code, `make test`, then the gates that need Seatbelt, a person's agent configs, WebGPU or the window server: `python_gate.sh`, `desk_gate.sh`, `register_gate.sh`, `outsider_gate.sh` and `frame_gate.sh`. Each step runs whatever an earlier one said, so one run names every failure.
 - `gates-linux` runs `plugin_gate.sh` (which runs `process_gate.sh`), `plugin_install_gate.sh` and `ui_gate.sh` against a built kernel.
 - `scenes` runs a sample of the window's scenes in Chrome, then every scene in WebKit, the phone's engine; `eiddump`, in six shards, plays and settles every scene in the production build.
 - `package-macos`, `package-linux` and `package-windows` (cross-built on Linux with cargo-xwin and LLVM 21's clang-cl) run `package.sh <os> build` and upload the unsigned package, kept 7 days, which `release.yml` signs. They restore no toolchain cache and hold no secret, so a poisoned cache cannot reach a release. `package-macos` and `package-linux` then run `rust_gate.sh`, `written_gate.sh` and `package_gate.sh` on that package's kernel, with none of the tools they write with on `PATH`, and with `WRITTEN_GATE_SANDBOX=required` and `PACKAGE_GATE_SANDBOX=required`, so a kernel whose sandbox gate refuses the writes or the network plugins fails. `written_gate.sh` lays its backends' packages from PyPI and npm, so an outage of either fails it, and fails if any write laid the checkers, which the package carries.

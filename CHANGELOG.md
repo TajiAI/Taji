@@ -1,8 +1,8 @@
 # Changelog
 
-Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. From 0.5.0, each release is a signed tag, and its GitHub release carries the same text; the versions before it predate this repository and have no public tag. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
+Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. From 0.5.1, each release is a signed tag, and its GitHub release carries the same text; the versions before it predate this repository and have no public tag. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
 
-## [0.5.0] - 2026-12-22
+## [0.5.1] - 2026-12-22
 
 The first public release of Taji: a trading terminal that runs on your machine, with two equal clients, you in its window and your AI agent over MCP. It installs on macOS 27 or later (Apple Silicon), Windows 11 24H2 or later (x64), and Debian 13 or Ubuntu 26.04 or later (x64).
 
@@ -296,6 +296,7 @@ Versions 0.1 to 0.4 were private. What follows is every change since 0.4.0; in e
 - A brokerage's full account number no longer reaches `taji.log`, an account's `reason`, the journal's refusals or a problem report: a TradeStation, Interactive Brokers, Schwab, Tradovate, Alpaca or Robinhood error that named one names its last four digits.
 - Electron 45.8.2, its line's latest Chromium security fixes.
 - edgartools 6.7.0, which no longer brings in `orjson` and its four open advisories.
+- hono, which Claude Code's adapter installs, is 4.13.28, with its [security fixes](https://github.com/honojs/hono/releases). Taji serves nothing through it.
 
 ### Known limits
 
@@ -544,4 +545,4 @@ _Initial release: a signed macOS installer, a signed Windows installer, and Linu
 - On Ubuntu 24.04 CI runs the workspace tests, but no installed build has been walked there, and the Windows installer has not been run on a Windows machine.
 - A source build needs six toolchains and about 10 GB, with no preflight check.
 
-[0.5.0]: https://github.com/TajiAI/Taji/releases/tag/v0.5.0
+[0.5.1]: https://github.com/TajiAI/Taji/releases/tag/v0.5.1

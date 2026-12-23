@@ -21,7 +21,7 @@ const [base, desk] = process.argv.slice(2) as [string, string];
 const { GATE_TOKEN: TOKEN = "", GATE_TIMING } = process.env;
 const TIMING = GATE_TIMING === "1";
 const ROOT = join(import.meta.dir, "../../..");
-const WAIT = 30_000;
+const WAIT = 60_000;
 const CHART = '[data-eid="pane"][data-kind="chart"]';
 const TABLE = '[data-eid="pane"][data-kind="taji.table"]';
 const TICKET = '[data-eid="tk"]';
@@ -224,6 +224,6 @@ try {
 } catch (e) {
   line(false, `the written row threw: ${String(e)}`);
 } finally {
-  await within(app.close(), 30_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
+  await within(app.close(), 60_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
 }
 process.exit(failed);

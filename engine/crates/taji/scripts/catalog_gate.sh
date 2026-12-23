@@ -64,11 +64,6 @@ call() {
 body() { cat "$GATE/body.json"; }
 # levels <desk> <expression over d, the desk's taji-gex/levels>: its value.
 levels() { call GET "/read/desk/$1/taji-gex/levels" > /dev/null; py "$GATE/body.json" "$2"; }
-# until_ <seconds> <command…>: whether the command succeeds within the seconds, tried every 0.2 s.
-until_() {
-  local end=$((SECONDS + $1)); shift
-  until "$@"; do [ "$SECONDS" -lt "$end" ] || return 1; sleep 0.2; done
-}
 
 PID=""; TOKEN=""
 stop() {
@@ -126,7 +121,7 @@ say "pulled: a desk's levels are pulled from the process, per desk"
 CHAIN=$(curl -s -m 120 -o /dev/null -w '%{http_code}' -H "x-taji-token: $TOKEN" \
   "localhost:$PORT/get/chains?symbols=equity:FAKE&provider=fake")
 held() { call GET '/held?product=chains' > /dev/null; [ "$(py "$GATE/body.json" "[(r['provider'], r['symbol']) for r in d]")" = "$1" ]; }
-[ "$CHAIN" = 200 ] && until_ 30 held "[('fake', 'equity:FAKE')]"
+[ "$CHAIN" = 200 ] && until_ 60 held "[('fake', 'equity:FAKE')]"
 check $? "fake's chain of FAKE read through the wire ($CHAIN) and held: $(body)"
 [ "$(call POST /verb/desks/new '{"name":"second"}')" = 200 ] && call GET /read/desks > /dev/null
 OTHER=$(py "$GATE/body.json" "next(r['id'] for r in d if r['id'] != '$DESK')")

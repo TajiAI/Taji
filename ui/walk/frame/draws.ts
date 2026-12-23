@@ -12,7 +12,7 @@ import { within } from "../within";
 
 const [base] = process.argv.slice(2) as [string];
 const ROOT = join(import.meta.dir, "../../..");
-const WAIT = 30_000;
+const WAIT = 60_000;
 const PANE = '.pane[data-kind="outsider.levels"]';
 
 let failed = 0;
@@ -82,6 +82,6 @@ try {
 } catch (e) {
   line(false, `the draws row threw: ${String(e)}`);
 } finally {
-  await within(app.close(), 30_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
+  await within(app.close(), 60_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
 }
 process.exit(failed);

@@ -29,3 +29,8 @@ reason = "slow or overflowing on a deeply nested untrusted document; the docs si
 id = "GHSA-qx47-vpjg-465w"
 effectiveUntil = 2027-03-21
 reason = "slow or overflowing on a deeply nested untrusted document; the docs site's build alone holds domutils and gives it only this repository's own pages, and no page it serves carries it"
+
+[[IgnoredVulns]]
+id = "GHSA-67qx-9g9r-35qr"
+effectiveUntil = 2027-03-21
+reason = "in getFeed, on an untrusted RSS or Atom feed; the docs site's build alone holds domutils and parses no feed, and no page it serves carries it"

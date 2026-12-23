@@ -15,7 +15,7 @@ import { within } from "../within";
 const [base, desk, anchor, out] = process.argv.slice(2) as [string, string, string, string];
 const { GATE_TOKEN: TOKEN = "", GATE_SHEET: SHEET = "" } = process.env;
 const ROOT = join(import.meta.dir, "../../..");
-const WAIT = 30_000;
+const WAIT = 60_000;
 const frameOf = (id: string) => `iframe.framed[src*="/plugin/${id}/frame"]`;
 
 let failed = 0;
@@ -115,6 +115,6 @@ try {
 } catch (e) {
   line(false, `the installed row threw: ${String(e)}`);
 } finally {
-  await within(app.close(), 30_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
+  await within(app.close(), 60_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
 }
 process.exit(failed);

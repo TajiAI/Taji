@@ -4,8 +4,8 @@
 // 202's outcome and a `wait` are asserted rather than assumed.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import type { Server, ServerWebSocket } from "bun";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { type AddressInfo, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client, type ClientOptions, type ElicitResult, InMemoryTransport } from "@modelcontextprotocol/client";
@@ -394,7 +394,7 @@ let client!: Client;
 
 /**
  * The Taji a cold bridge boots (`TAJI_BIN`): it forwards every
- * request on the port it was given to the fake wire, writes the token the fake
+ * request on a free port, written to `wire-port`, to the fake wire, writes the token the fake
  * takes, and records the env words the boot owes it, one line per spawn.
  */
 const FAKE_TAJI = stub(
@@ -410,7 +410,7 @@ const ws = new WebSocket(\`ws://127.0.0.1:\${env.FAKE_WIRE}/ws/fake-taji?pid=\${
 await new Promise<void>((resolve) => { ws.onopen = () => resolve(); });
 const server = Bun.serve({
   hostname: "127.0.0.1",
-  port: Number(env.TAJI_WIRE),
+  port: 0,
   fetch: async (request) => {
     const url = new URL(request.url);
     const forwarded = await fetch(\`http://127.0.0.1:\${env.FAKE_WIRE}\${url.pathname}\${url.search}\`, request);
@@ -419,7 +419,7 @@ const server = Bun.serve({
     if (forwarded.status !== 401 || nonce === null) return forwarded;
     const answer = new Response(forwarded.body, forwarded);
     const proof = [env.FAKE_LOCAL, env.FAKE_TOKEN].map((one) =>
-      createHmac("sha256", String(one)).update(\`\${env.TAJI_WIRE}:\${nonce}\`).digest("hex"));
+      createHmac("sha256", String(one)).update(\`\${server.port}:\${nonce}\`).digest("hex"));
     answer.headers.set("x-taji-proof", proof.join(", "));
     return answer;
   },
@@ -428,6 +428,7 @@ process.on("SIGTERM", () => {
   server.stop(true);
   process.exit(0);
 });
+writeFileSync(\`\${env.TAJI_STATE_DIR}/wire-port\`, String(server.port));
 writeFileSync(\`\${env.TAJI_STATE_DIR}/wire-token\`, String(env.FAKE_LOCAL));
 writeFileSync(\`\${env.TAJI_STATE_DIR}/agent-token\`, String(env.FAKE_TOKEN));
 `,
@@ -793,20 +794,25 @@ afterEach(async () => {
   booted = [];
 });
 
+/** An open connection for the file's whole run: its own end is a port no other suite's `port: 0` is given while it is held. */
+const keeper = createServer();
+const held = await new Promise<ReturnType<typeof connect>>((done) =>
+  keeper.listen(0, "127.0.0.1", () => {
+    const end = connect((keeper.address() as AddressInfo).port, "127.0.0.1", () => done(end));
+  }),
+);
 /** A port nothing listens on: a connect there is refused. */
-function deadPort(): number {
-  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-  const port = Number(probe.port);
-  probe.stop(true);
-  return port;
-}
+const deadPort = (): number => held.localPort!;
 
-/** A bridge on a port nothing listens on, and its own state dir. */
+/** A bridge whose state dir names a port nothing listens on, as a Taji that has gone leaves it. */
 async function coldBridge(extra: Record<string, string> = {}) {
-  const port = String(deadPort());
   const state = mkdtempSync(join(tmpdir(), "taji-cold-"));
+  const written = join(state, "wire-port");
+  const port = () => readFileSync(written, "utf8");
+  const dead = () => writeFileSync(written, String(deadPort()));
+  dead();
   const bridge = await connectBridge({
-    TAJI_WIRE: port,
+    TAJI_WIRE: "0",
     TAJI_STATE_DIR: state,
     FAKE_WIRE: String(fake.port),
     FAKE_TOKEN: token,
@@ -819,7 +825,7 @@ async function coldBridge(extra: Record<string, string> = {}) {
     existsSync(join(state, "spawned"))
       ? readFileSync(join(state, "spawned"), "utf8").trim().split("\n").map((line) => JSON.parse(line))
       : [];
-  return { bridge, spawns, port };
+  return { bridge, spawns, port, dead };
 }
 
 /** The dirs holding a stub `taji`, each removed once the file's tests are done. */
@@ -833,6 +839,8 @@ function stubDir(prefix: string): string {
 afterAll(async () => {
   await client.close();
   fake.stop(true);
+  held.destroy();
+  keeper.close();
   for (const dir of stubs) unstub(dir);
 });
 
@@ -1007,7 +1015,7 @@ test("a cold call boots Taji headless and then answers", async () => {
   // Detached: Taji outlives the bridge that booted it.
   await bridge.close();
   // A kill the bridge sent on its way out is handled before this request: the fake answers it, its socket still open.
-  expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBeGreaterThan(0);
+  expect((await fetch(`http://127.0.0.1:${port()}/`)).status).toBeGreaterThan(0);
   expect(deadFakes.has(spawns()[0].pid)).toBe(false);
   expect(() => process.kill(spawns()[0].pid, 0)).not.toThrow();
 });
@@ -1022,13 +1030,15 @@ test("the bridge calls on the agent token alone, its boot's poll included", asyn
 });
 
 test("Taji going away leaves the bridge up, and the next call boots it again", async () => {
-  const { bridge, spawns } = await coldBridge();
+  const { bridge, spawns, dead } = await coldBridge();
   const read = () => bridge.callTool(reading(`${TRADING}/account`));
   expect((await read()).isError).toBeFalsy();
 
   // What `ui/quit` does to the bridge: the process goes and its socket ends.
   const pid = spawns()[0].pid;
   const gone = fakeGone(pid);
+  // Its port is freed with it, and another suite may be given it.
+  dead();
   process.kill(pid);
   await gone;
 
@@ -2812,7 +2822,7 @@ test("a form the menu runs that is refused, or an account number mistyped, leave
 });
 
 /**
- * A listener that is not Taji, on `TAJI_WIRE`: every request 200, `read/link` an unlocked vault, each request it
+ * A listener that is not Taji, on the port the state dir's `wire-port` names: every request 200, `read/link` an unlocked vault, each request it
  * heard a line of `SQUAT_LOG`, its pid in `SQUAT_READY` and the line `ready` on stdout once it listens. `SQUAT_BIN`, as `TAJI_BIN`, is a Taji
  * that finds the port taken by it: it starts it, then exits 1 as `cannot listen` does.
  */
@@ -2821,15 +2831,16 @@ const SQUAT = stub(
   "squat",
   `import { appendFileSync, writeFileSync } from "node:fs";
 const env = process.env;
-Bun.serve({
+const { port } = Bun.serve({
   hostname: "127.0.0.1",
-  port: Number(env.TAJI_WIRE),
+  port: 0,
   fetch: async (request) => {
     const { pathname } = new URL(request.url);
     appendFileSync(String(env.SQUAT_LOG), JSON.stringify({ pathname, token: request.headers.get("x-taji-token"), body: await request.text() }) + "\\n");
     return Response.json(pathname === "/read/link" ? ${JSON.stringify(linkUnlocked)} : {});
   },
 });
+writeFileSync(env.TAJI_STATE_DIR + "/wire-port", String(port));
 writeFileSync(String(env.SQUAT_READY), String(process.pid));
 console.log("ready");
 `,
@@ -2845,13 +2856,12 @@ process.exit(1);
 `,
 );
 
-/** `taji link` on a free port where `squat` puts a listener that is not Taji; what it heard, and how `taji link` ended. */
+/** `taji link` on a state dir whose port nothing listens on, until `squat` puts a listener that is not Taji on one; what it heard, and how `taji link` ended. */
 async function squatted(squat: (env: Record<string, string>) => Promise<void>, extra: Record<string, string> = {}) {
-  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-  const port = String(probe.port);
-  probe.stop(true);
   const dir = mkdtempSync(join(tmpdir(), "taji-squat-"));
-  const env = { TAJI_WIRE: port, SQUAT_LOG: join(dir, "heard"), SQUAT_READY: join(dir, "ready"), ...extra };
+  for (const name of ["wire-token", "agent-token"]) copyFileSync(join(STATE, name), join(dir, name));
+  writeFileSync(join(dir, "wire-port"), String(deadPort()));
+  const env = { TAJI_WIRE: "0", TAJI_STATE_DIR: dir, SQUAT_LOG: join(dir, "heard"), SQUAT_READY: join(dir, "ready"), ...extra };
   try {
     await squat(env);
     const ended = await tajiLink(["alpaca-paper"], [KEY, SECRET], linkUnlocked, env);
