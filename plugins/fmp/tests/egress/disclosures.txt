@@ -1,0 +1,65 @@
+http GET /stable/dowjones-constituent
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/governance-executive-compensation?symbol=BRK-B
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/house-latest?page=0&limit=100
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/house-trades-by-name?name=Example
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/house-trades?symbol=BRK-B
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/insider-trading/latest?limit=100
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/insider-trading/search?reportingCik=0000000042&page=0&limit=1000
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/insider-trading/search?symbol=BRK-B&page=0&limit=1000
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/nasdaq-constituent
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/senate-latest?page=0&limit=100
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/senate-trades-by-name?name=Example
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/senate-trades?symbol=BRK-B
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/sp500-constituent
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+

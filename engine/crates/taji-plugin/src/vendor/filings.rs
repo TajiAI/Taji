@@ -1,7 +1,7 @@
 //! A filing as SEC's submissions index states it, which a filings source
 //! answers and the kernel's 13F store keeps, and what each source of filings
 //! and Congress's disclosures reads alike: an acceptance instant, a
-//! transaction's kind, an executive's name.
+//! transaction's kind, an untitled insider's role, an executive's name.
 
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,18 @@ pub fn insider_kind(code: &str) -> &'static str {
         "F" => "tax",
         "G" => "gift",
         _ => "other",
+    }
+}
+
+/// `insider_trades.insider_role` of an insider whose filing states no title.
+#[must_use]
+pub fn untitled_role(director: Option<bool>, ten_percent: Option<bool>) -> &'static str {
+    if director == Some(true) {
+        "Director"
+    } else if ten_percent == Some(true) {
+        "10% owner"
+    } else {
+        "Other"
     }
 }
 
@@ -133,6 +145,15 @@ mod tests {
         assert_eq!(accepted_utc("2024-01-02 16:30:00"), Some(1_704_231_000));
         assert_eq!(accepted_utc("2022-04-28"), None);
         assert_eq!(accepted_utc(""), None);
+    }
+
+    #[test]
+    fn an_untitled_insider_is_a_director_before_an_owner() {
+        let (yes, no) = (Some(true), Some(false));
+        assert_eq!(untitled_role(yes, yes), "Director");
+        assert_eq!(untitled_role(no, yes), "10% owner");
+        assert_eq!(untitled_role(no, no), "Other");
+        assert_eq!(untitled_role(None, None), "Other");
     }
 
     #[test]

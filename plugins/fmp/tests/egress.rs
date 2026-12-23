@@ -210,6 +210,64 @@ async fn market() {
     );
 }
 
+/// A stock's, an insider's and the market's trades, Congress's of each kind,
+/// a stock's executives' pay and each index's members, then those of an index
+/// FMP does not list, unsent.
+#[tokio::test]
+async fn disclosures() {
+    let up = Upstream::start().await;
+    let client = client(&up);
+    let stock = |product| Unit {
+        from: Some(WEEK.0),
+        to: Some(WEEK.1),
+        ..ask(product, &[])
+    };
+    let market = |product, words: &[(&str, &str)]| Unit {
+        asked: None,
+        from: Some(WEEK.0),
+        to: Some(WEEK.1),
+        ..ask(product, words)
+    };
+    let members = |index: &str| Unit {
+        class: InstrumentClass::Index,
+        asked: Some(index.parse().expect("an item")),
+        ..ask(DataProduct::Constituents, &[])
+    };
+    let (insiders, congress) = (DataProduct::InsiderTrades, DataProduct::PoliticalTrades);
+    for (ask, routes) in [
+        (stock(insiders), 1),
+        (market(insiders, &[("insider", "42")]), 1),
+        (market(insiders, &[]), 1),
+        (stock(congress), 2),
+        (market(congress, &[("politician", "Avery Example")]), 2),
+        (market(congress, &[]), 2),
+        (stock(DataProduct::ExecutiveComp), 1),
+        (members("index:$SPX"), 1),
+        (members("index:$NDX"), 1),
+        (members("index:$DJI"), 1),
+    ] {
+        for _ in 0..routes {
+            up.answer(200, "[]").await;
+        }
+        answer(&client, &ask).await.expect("none disclosed");
+    }
+    let none = answer(&client, &members("index:$RUT")).await;
+    assert!(matches!(none, Err(VendorError::NoSource(_))), "{none:?}");
+    // Congress's two chambers are asked at once, in no set order.
+    let mut sent = up.sent().await;
+    sent.sort_by_key(|sent| match sent {
+        Sent::Http { target, .. } => target.clone(),
+        _ => panic!("not a GET"),
+    });
+    golden(
+        concat!(
+            env!("TAJI_CHECKOUT"),
+            "/plugins/fmp/tests/egress/disclosures.txt"
+        ),
+        &sent,
+    );
+}
+
 /// Bars of each class, then an equity's at each intraday size, raw and not.
 #[tokio::test]
 async fn bars() {

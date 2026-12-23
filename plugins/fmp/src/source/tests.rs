@@ -262,6 +262,9 @@ fn a_span_of_each_dated_product_reaches_the_hubs_answer() {
         "url": "https://zed.example/1"}]);
     let report = json!([{"symbol": "ZZZ", "date": "2026-12-15", "epsActual": 1.25}]);
     let paid = json!([{"symbol": "ZZZ", "date": "2026-12-15", "dividend": 0.25}]);
+    let filed = json!([{"symbol": "ZZZ", "filingDate": "2026-12-15", "companyCik": "0000000007",
+        "formType": "4", "url": "https://filings.example/7/0000000007-26-000001-index.htm"}]);
+    let disclosed = json!([{"symbol": "ZZZ", "disclosureDate": "2026-12-15", "lastName": "Zed"}]);
     for (route, rows) in [
         ("news/stock", &story),
         ("news/stock-latest", &story),
@@ -272,6 +275,12 @@ fn a_span_of_each_dated_product_reaches_the_hubs_answer() {
         ("dividends-calendar", &paid),
         ("splits", &json!([])),
         ("splits-calendar", &json!([])),
+        ("insider-trading/search", &filed),
+        ("insider-trading/latest", &filed),
+        ("senate-trades", &disclosed),
+        ("senate-latest", &disclosed),
+        ("house-trades", &json!([])),
+        ("house-latest", &json!([])),
     ] {
         let answer = ResponseTemplate::new(200).set_body_json(rows);
         rt.block_on(
