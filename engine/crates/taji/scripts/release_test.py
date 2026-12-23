@@ -133,6 +133,11 @@ class Release(unittest.TestCase):
         self.assertRegex(job, r"(?m)^    runs-on: ubuntu-24\.04$")
         self.assertRegex(job, r"debian:13 bash -euc '.*taji --version'")
 
+    def test_a_package_opens_what_the_last_release_saved(self):
+        job = jobs()["package-linux"]
+        self.assertRegex(job, r"releases/latest/download/Taji-linux-x64\.deb\n")
+        self.assertRegex(job, r'SAVED_BY="\$RUNNER_TEMP/last/\S+/taji" KERNEL="\$PWD/target/Taji-linux-x64/\S+/taji" \\\n +bash \S+/desk_gate\.sh')
+
     def test_each_job_of_platforms_runs_in_one_part(self):
         text, platforms = (WORKFLOWS / "platforms.yml").read_text(), read("platforms.yml")
         self.assertEqual(re.findall(r"(?m)^        options: \[(.*)\]$", text), [", ".join(("all", *PARTS))])

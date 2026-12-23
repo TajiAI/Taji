@@ -392,6 +392,13 @@ jobs:
         env:
           PACKAGE_GATE_SANDBOX: required
         run: bash engine/crates/taji/scripts/package_gate.sh target/Taji-linux-x64/resources
+      # An update: the last release's kernel saves a desk and a vault, and this one opens them.
+      - if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/last.deb" https://github.com/TajiAI/Taji/releases/latest/download/Taji-linux-x64.deb
+          dpkg -x "$RUNNER_TEMP/last.deb" "$RUNNER_TEMP/last"
+          SAVED_BY="$RUNNER_TEMP/last/opt/Taji/resources/bin/taji" KERNEL="$PWD/target/Taji-linux-x64/resources/bin/taji" \
+            bash engine/crates/taji/scripts/desk_gate.sh
       - *sccache-stats
 
   # The Windows package release.yml's windows-sign signs, cross-built with cargo-xwin and the image's LLVM 21.

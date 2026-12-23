@@ -60,7 +60,7 @@ Gate scripts are in `engine/crates/taji/scripts/` and exit non-zero on failure, 
 
 | Gate | Checks | Needs |
 |---|---|---|
-| `desk_gate.sh` | the binary keeps a desk across a quit | the built kernel; builds nothing |
+| `desk_gate.sh` | the binary keeps a desk across a quit; with `SAVED_BY=<older kernel>`, across an update | the built kernel; builds nothing |
 | `matrix_gate.sh` | every frozen row of `tests/fixtures/matrix.tsv` is still in `GET /read/data/coverage`, and an unlinked provider answers 422 `not_linked` | the built kernel, `jq` |
 | `frame_gate.sh` | installed plugins' window halves, framed | the built kernel, `bun`, headless Chromium |
 | `ui_gate.sh` | the window: the bundle, the routes a browser asks for, the embedded copy | builds the page, then `cargo build -p taji-open` itself |
