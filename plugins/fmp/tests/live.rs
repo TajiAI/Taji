@@ -4,12 +4,11 @@
 //! SKIP, and a read the key's plan lacks prints `SKIP plan`. Reads only;
 //! `check` sends a made-up key and needs none.
 
-use taji_brokerage::BrokerageError;
 use taji_brokerage::egress::{Egress, Grant};
+use taji_brokerage::{BrokerageError, DataProduct, InstrumentClass, Subject};
 use taji_fmp::source::{FACTS, answer};
 use taji_fmp::{BASE_URL, Client, FmpError, parse_bars};
-use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
-use taji_plugin::vendor::types::Adjustment;
+use taji_plugin::vendor::types::{Adjustment, Timeframe};
 use taji_plugin::vendor::{Rows, Unit, VendorError};
 use zeroize::Zeroizing;
 
@@ -27,8 +26,10 @@ fn over(key: String) -> Client {
     Client::new(login, BASE_URL)
 }
 
+/// `word` is a read of a stock's, or `<class> <read>`.
 fn cell(word: &str, outcome: &str) {
-    taji_live::cell("fmp", "equity", word, outcome);
+    let (class, word) = word.split_once(' ').unwrap_or(("equity", word));
+    taji_live::cell("fmp", class, word, outcome);
 }
 
 fn client(word: &str) -> Option<Client> {
@@ -95,16 +96,18 @@ async fn quote_list() {
     cell("quote_list", "PASS");
 }
 
-async fn bars(word: &str, basis: Adjustment) {
+/// The last 30 days of `item`, `least` bars or more.
+async fn bars(word: &str, item: &str, timeframe: Timeframe, basis: Adjustment, least: usize) {
     let Some(fmp) = client(word) else { return };
+    let item: Subject = item.parse().expect("an item");
     let to = taji_plugin::clock::now().as_second();
     let span = (to - 30 * 86_400, to);
-    let got = fmp.bars_raw("AAPL", span.0, span.1, basis).await;
+    let got = fmp.bars_raw(&item, timeframe, span, basis).await;
     let Some(raw) = answered(word, got) else {
         return;
     };
-    let bars = parse_bars(raw.format, &raw.pages, span).expect("daily rows");
-    assert!(bars.len() >= 15, "{} bars in 30 days", bars.len());
+    let bars = parse_bars(raw.format, &raw.pages, &item, timeframe, span).expect("bar rows");
+    assert!(bars.len() >= least, "{} bars in 30 days", bars.len());
     assert!(bars.iter().all(|bar| bar.is_structurally_valid()));
     cell(word, "PASS");
 }
@@ -112,19 +115,80 @@ async fn bars(word: &str, basis: Adjustment) {
 #[tokio::test]
 #[ignore = "needs FMP_API_KEY"]
 async fn bars_split_spinoff() {
-    bars("bars", Adjustment::SplitSpinoff).await;
+    let (day, basis) = (Timeframe::Daily, Adjustment::SplitSpinoff);
+    bars("bars", "equity:AAPL", day, basis, 15).await;
 }
 
 #[tokio::test]
 #[ignore = "needs FMP_API_KEY"]
 async fn bars_raw() {
-    bars("bars_raw", Adjustment::Raw).await;
+    let (day, basis) = (Timeframe::Daily, Adjustment::Raw);
+    bars("bars_raw", "equity:AAPL", day, basis, 15).await;
 }
 
 #[tokio::test]
 #[ignore = "needs FMP_API_KEY"]
 async fn bars_dividend() {
-    bars("bars_dividend", Adjustment::SplitDividendSpinoff).await;
+    let (day, basis) = (Timeframe::Daily, Adjustment::SplitDividendSpinoff);
+    bars("bars_dividend", "equity:AAPL", day, basis, 15).await;
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn bars_of_each_class() {
+    let (day, basis) = (Timeframe::Daily, Adjustment::SplitSpinoff);
+    bars("index bars", "index:$SPX", day, basis, 15).await;
+    bars("crypto bars", "crypto:BTC/USD", day, basis, 25).await;
+    bars("forex bars", "forex:EUR/USD", day, basis, 15).await;
+}
+
+/// 15 sessions of 13 half hours at least, so a page's cap that paging does not
+/// follow fails here.
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn bars_intraday() {
+    let (half_hour, split) = (Timeframe::ThirtyMinute, Adjustment::SplitSpinoff);
+    bars("bars_30m", "equity:AAPL", half_hour, split, 195).await;
+    bars(
+        "bars_30m_raw",
+        "equity:AAPL",
+        half_hour,
+        Adjustment::Raw,
+        195,
+    )
+    .await;
+    bars("index bars_30m", "index:$SPX", half_hour, split, 195).await;
+}
+
+/// An index, a coin and a pair, each alone, then together on the list.
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn quotes_of_each_class() {
+    let symbols = ["^GSPC", "BTCUSD", "EURUSD"];
+    for (word, symbol) in ["index quotes", "crypto quotes", "forex quotes"]
+        .into_iter()
+        .zip(symbols)
+    {
+        let Some(fmp) = client(word) else { return };
+        let got = fmp.quote(symbol).await.map_err(Into::into);
+        let Some(row) = answered(word, got) else {
+            continue;
+        };
+        let row = row.expect("quoted");
+        assert!(
+            row["price"].is_number() && row["timestamp"].is_i64(),
+            "{row}"
+        );
+        cell(word, "PASS");
+    }
+    let word = "index quote_list";
+    let Some(fmp) = client(word) else { return };
+    let got = fmp.quotes(&symbols).await.map_err(Into::into);
+    let Some(rows) = answered(word, got) else {
+        return;
+    };
+    assert_eq!(rows.len(), symbols.len(), "{rows:?}");
+    cell(word, "PASS");
 }
 
 /// `product` of AAPL mapped as the hub maps it; `None`,

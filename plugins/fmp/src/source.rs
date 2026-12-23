@@ -1,6 +1,7 @@
-//! Financial Modeling Prep's reads: a stock's daily bars off the client the
-//! seat files, and its quotes and forming day off FMP's quote row, which
-//! states the last regular price and the day's figures and never a book.
+//! Financial Modeling Prep's reads: the bars of stocks, indices, coins and
+//! currency pairs off the client the seat files, and their quotes and forming
+//! day off FMP's quote row, which states the last regular price and the day's
+//! figures and never a book.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -11,7 +12,7 @@ use taji_plugin::vendor::brokerage::data_request::{CostClass, Interval, Provider
 use taji_plugin::vendor::brokerage::egress::Login;
 use taji_plugin::vendor::brokerage::queue::Spend;
 use taji_plugin::vendor::brokerage::{
-    BrokerageError, DataProduct, InstrumentClass, QuoteTick, ReadError, Subject,
+    BrokerageError, DataProduct, EquitySession, InstrumentClass, QuoteTick, ReadError, Subject,
 };
 use taji_plugin::vendor::types::{Adjustment, OHLCV, Timeframe, bar_start, px};
 use taji_plugin::vendor::{
@@ -19,25 +20,41 @@ use taji_plugin::vendor::{
     Unit, VendorError, Words, ticks, vendor_error,
 };
 
+use crate::bars::traded;
 use crate::{Client, FmpError, lookup, provider, spell};
 
 const EQUITY: InstrumentClass = InstrumentClass::Equity;
+const INDEX: InstrumentClass = InstrumentClass::Index;
+const CRYPTO: InstrumentClass = InstrumentClass::Crypto;
+const FOREX: InstrumentClass = InstrumentClass::Forex;
 
 pub const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (EQUITY, DataProduct::Bars, Span::History),
+    (INDEX, DataProduct::Bars, Span::History),
+    (CRYPTO, DataProduct::Bars, Span::History),
+    (FOREX, DataProduct::Bars, Span::History),
     (EQUITY, DataProduct::Quotes, Span::Now),
+    (INDEX, DataProduct::Quotes, Span::Now),
+    (CRYPTO, DataProduct::Quotes, Span::Now),
+    (FOREX, DataProduct::Quotes, Span::Now),
     (EQUITY, DataProduct::Search, Span::History),
     (EQUITY, DataProduct::Instrument, Span::History),
     (EQUITY, DataProduct::Details, Span::History),
 ];
 
+const DAY_AND_LAST: &[&str] = &["last", "prev_close", "change", "change_pct"];
+
+const WITH_VOLUME: &[&str] = &["last", "volume", "prev_close", "change", "change_pct"];
+
 const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
     (EQUITY, DataProduct::Bars, &[]),
-    (
-        EQUITY,
-        DataProduct::Quotes,
-        &["last", "volume", "prev_close", "change", "change_pct"],
-    ),
+    (INDEX, DataProduct::Bars, &[]),
+    (CRYPTO, DataProduct::Bars, &[]),
+    (FOREX, DataProduct::Bars, &[]),
+    (EQUITY, DataProduct::Quotes, WITH_VOLUME),
+    (INDEX, DataProduct::Quotes, DAY_AND_LAST),
+    (CRYPTO, DataProduct::Quotes, WITH_VOLUME),
+    (FOREX, DataProduct::Quotes, DAY_AND_LAST),
     (
         EQUITY,
         DataProduct::Search,
@@ -86,10 +103,16 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
 ];
 
 static CAP: ProviderCap = ProviderCap {
-    classes: &[EQUITY],
-    intervals: &[Interval::Daily],
+    classes: &[EQUITY, INDEX, CRYPTO, FOREX],
+    intervals: &[
+        Interval::OneMinute,
+        Interval::FiveMinute,
+        Interval::HalfHour,
+        Interval::Daily,
+    ],
     first: &[],
-    narrowed: &[],
+    // The zone of a coin's and a pair's minutes is unmeasured.
+    narrowed: &[(CRYPTO, &[Interval::Daily]), (FOREX, &[Interval::Daily])],
     // Each plan's own reach, unmeasured.
     depth: &[],
     adjustments: &[
@@ -97,17 +120,29 @@ static CAP: ProviderCap = ProviderCap {
         Adjustment::Raw,
         Adjustment::SplitDividendSpinoff,
     ],
-    volumeless: &[],
+    volumeless: &[INDEX],
     cost: CostClass::Free,
     rate_per_min: 5,
-    native: &[],
+    native: &[
+        (
+            EQUITY,
+            &[EquitySession::Regular],
+            &[Interval::FiveMinute, Interval::HalfHour],
+        ),
+        (
+            INDEX,
+            &[EquitySession::Regular],
+            &[Interval::FiveMinute, Interval::HalfHour],
+        ),
+    ],
     clip_s: &[],
     basisless: false,
     forms_day: true,
 };
 
-/// What FMP declares: daily bars and quotes of stocks. Its plans gate routes
-/// and symbols, not classes, so each is learned off FMP's own refusal.
+/// What FMP declares: daily bars and quotes of stocks, indices, coins and
+/// currency pairs, and minutes of the first two. Its plans gate routes and
+/// symbols, not classes, so each is learned off FMP's own refusal.
 pub static FACTS: Facts = Facts {
     id: crate::ID,
     seat: Seat::Key { anew: false },
@@ -140,10 +175,10 @@ fn rows(product: DataProduct, raw: &Value, seen: i64) -> Rows {
 fn bars(
     format: &str,
     pages: &[Bytes],
-    _item: &Subject,
+    item: &Subject,
     pulled: Pulled,
 ) -> Result<Vec<OHLCV>, String> {
-    crate::parse_bars(format, pages, pulled.span)
+    crate::parse_bars(format, pages, item, pulled.timeframe, pulled.span)
 }
 
 /// Financial Modeling Prep as a [`Source`]: the client over the linked key's
@@ -251,20 +286,18 @@ impl Source for Fmp {
         now: i64,
     ) -> Result<Pair, VendorError> {
         let client = self.client()?;
-        let row = cx.call(quote_row(&client, item)).await?;
-        let row = row.ok_or_else(|| VendorError::NoSource(format!("fmp quotes no {item}")))?;
-        Ok(quote_pair(&item.key(), &row, now))
+        cx.call(quote(&client, item, now)).await
     }
 
     async fn quotes_now(
         &self,
         cx: &Cx,
-        _class: InstrumentClass,
+        class: InstrumentClass,
         items: &[Subject],
         now: i64,
     ) -> Result<Vec<(Subject, Result<Pair, ReadError>)>, VendorError> {
         let client = self.client()?;
-        cx.call(quotes(&client, items, now)).await
+        cx.call(quotes(&client, class, items, now)).await
     }
 
     async fn forming_day(
@@ -274,8 +307,7 @@ impl Source for Fmp {
         open: i64,
     ) -> Result<Option<Day>, VendorError> {
         let client = self.client()?;
-        let row = cx.call(quote_row(&client, item)).await?;
-        Ok(row.and_then(|row| day_of(&row, open)))
+        cx.call(forming_day(&client, item, open)).await
     }
 
     async fn read(&self, cx: &Cx, ask: &Unit) -> Result<Value, VendorError> {
@@ -304,20 +336,45 @@ pub async fn answer(client: &Client, ask: &Unit) -> Result<Value, VendorError> {
     }
 }
 
-/// `item`'s row off FMP's one-symbol quote; an item it does not spell is
-/// `NoSource`, unsent.
-async fn quote_row(client: &Client, item: &Subject) -> Result<Option<Value>, VendorError> {
-    let symbol =
-        spell(item).ok_or_else(|| VendorError::NoSource(format!("fmp quotes no {item}")))?;
-    client.quote(&symbol).await.map_err(trading)
+/// `item`'s class and its row off FMP's one-symbol quote; an item it does not
+/// spell is `NoSource`, unsent.
+async fn quote_row(
+    client: &Client,
+    item: &Subject,
+) -> Result<(InstrumentClass, Option<Value>), VendorError> {
+    let (class, symbol) = (item.class().zip(spell(item)))
+        .ok_or_else(|| VendorError::NoSource(format!("fmp quotes no {item}")))?;
+    Ok((class, client.quote(&symbol).await.map_err(trading)?))
 }
 
-/// `items`' quotes off one request: one item on `quote`, which every plan
-/// serves, more on `batch-quote`. A plan without the list passes this ask on
-/// as `NoSource`: `PlanRefused` would end its one-symbol quotes too, and a
-/// request a symbol would spend the free plan's day on a watchlist.
+async fn quote(client: &Client, item: &Subject, now: i64) -> Result<Pair, VendorError> {
+    let (class, row) = quote_row(client, item).await?;
+    let row = row.ok_or_else(|| VendorError::NoSource(format!("fmp quotes no {item}")))?;
+    Ok(quote_pair((&item.key(), class), &row, now))
+}
+
+/// [`day_of`] `item`'s row; `None`, unsent, for a currency pair, whose FMP day
+/// is not UTC's.
+async fn forming_day(
+    client: &Client,
+    item: &Subject,
+    open: i64,
+) -> Result<Option<Day>, VendorError> {
+    if item.class() == Some(FOREX) {
+        return Ok(None);
+    }
+    let (class, row) = quote_row(client, item).await?;
+    Ok(row.and_then(|row| day_of(class, &row, open)))
+}
+
+/// `items`' quotes, each of `class`, off one request: one item on `quote`,
+/// which every plan serves, more on `batch-quote`. A plan without the list
+/// passes this ask on as `NoSource`: `PlanRefused` would end its one-symbol
+/// quotes too, and a request a symbol would spend the free plan's day on a
+/// watchlist.
 async fn quotes(
     client: &Client,
+    class: InstrumentClass,
     items: &[Subject],
     now: i64,
 ) -> Result<Vec<(Subject, Result<Pair, ReadError>)>, VendorError> {
@@ -326,7 +383,12 @@ async fn quotes(
         .collect();
     let symbols: Vec<&str> = spelled.iter().map(|(symbol, _)| symbol.as_str()).collect();
     let rows = match symbols.as_slice() {
-        [] => return Err(VendorError::NoSource("fmp quotes stocks alone".into())),
+        [] => {
+            return Err(VendorError::NoSource(format!(
+                "fmp quotes none of these {}",
+                class.wire()
+            )));
+        }
         [one] => (client.quote(one).await.map_err(trading)?)
             .into_iter()
             .collect(),
@@ -341,18 +403,21 @@ async fn quotes(
             let (_, item) = spelled
                 .iter()
                 .find(|(symbol, _)| row["symbol"] == **symbol)?;
-            Some(((*item).clone(), Ok(quote_pair(&item.key(), row, now))))
+            Some((
+                (*item).clone(),
+                Ok(quote_pair((&item.key(), class), row, now)),
+            ))
         })
         .collect())
 }
 
 /// `row` as `symbol`'s last print and the day FMP states beside it. FMP states
 /// no book, and not whether it is delayed.
-fn quote_pair(symbol: &str, row: &Value, now: i64) -> Pair {
-    let of = (symbol, EQUITY, provider());
+fn quote_pair((symbol, class): (&str, InstrumentClass), row: &Value, now: i64) -> Pair {
+    let of = (symbol, class, provider());
     let day = ["previousClose", "change", "changePercentage"].map(|key| px::from_json(&row[key]));
     let quote = QuoteTick::with_day(None, of, day, now, None).map(|quote| QuoteTick {
-        volume: px::from_json(&row["volume"]),
+        volume: px::from_json(&row["volume"]).filter(|_| traded(class)),
         ..quote
     });
     let trade = px::from_json(&row["price"]).and_then(|price| {
@@ -364,7 +429,7 @@ fn quote_pair(symbol: &str, row: &Value, now: i64) -> Pair {
 
 /// `row`'s day where its `timestamp` falls on the day of the session opening
 /// at `open`: before the open its figures are still the day before's.
-fn day_of(row: &Value, open: i64) -> Option<Day> {
+fn day_of(class: InstrumentClass, row: &Value, open: i64) -> Option<Day> {
     let as_of = row["timestamp"].as_i64()?;
     let time = bar_start(as_of, Timeframe::Daily);
     if time != bar_start(open, Timeframe::Daily) {
@@ -378,7 +443,11 @@ fn day_of(row: &Value, open: i64) -> Option<Day> {
             high: figure("dayHigh")?,
             low: figure("dayLow")?,
             close: figure("price")?,
-            volume: px::count(crate::ID, figure("volume")?, false).ok()?,
+            volume: if traded(class) {
+                px::count(crate::ID, figure("volume")?, class == CRYPTO).ok()?
+            } else {
+                0.into()
+            },
             ..OHLCV::default()
         },
         provider: provider(),

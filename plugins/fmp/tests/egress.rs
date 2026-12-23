@@ -7,7 +7,7 @@ use taji_brokerage::egress::{Egress, Grant};
 use taji_fmp::source::answer;
 use taji_fmp::{Client, FmpError};
 use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
-use taji_plugin::vendor::types::Adjustment;
+use taji_plugin::vendor::types::{Adjustment, Timeframe};
 use taji_plugin::vendor::{Unit, VendorError};
 use zeroize::Zeroizing;
 
@@ -29,6 +29,7 @@ async fn rest() {
         up.answer(200, "[]").await;
     }
     let client = client(&up);
+    let aapl = "equity:AAPL".parse().expect("an item");
     client.quote("BRK-B").await.expect("the quote");
     client.quotes(&["AAPL", "MSFT"]).await.expect("the list");
     for basis in [
@@ -37,7 +38,7 @@ async fn rest() {
         Adjustment::SplitDividendSpinoff,
     ] {
         client
-            .bars_raw("AAPL", WEEK.0, WEEK.1, basis)
+            .bars_raw(&aapl, Timeframe::Daily, WEEK, basis)
             .await
             .expect("the bars");
     }
@@ -81,6 +82,35 @@ async fn lookup() {
             env!("TAJI_CHECKOUT"),
             "/plugins/fmp/tests/egress/lookup.txt"
         ),
+        &up.sent().await,
+    );
+}
+
+/// Bars of each class, then an equity's at each intraday size, raw and not.
+#[tokio::test]
+async fn bars() {
+    use Timeframe as T;
+    let up = Upstream::start().await;
+    let asks = [
+        ("index:$SPX", T::Daily, Adjustment::SplitSpinoff),
+        ("crypto:BTC/USD", T::Daily, Adjustment::SplitSpinoff),
+        ("forex:EUR/USD", T::Daily, Adjustment::SplitSpinoff),
+        ("index:$SPX", T::OneMinute, Adjustment::SplitSpinoff),
+        ("equity:AAPL", T::OneMinute, Adjustment::SplitSpinoff),
+        ("equity:AAPL", T::FiveMinute, Adjustment::Raw),
+        ("equity:AAPL", T::FifteenMinute, Adjustment::SplitSpinoff),
+        ("equity:AAPL", T::ThirtyMinute, Adjustment::Raw),
+    ];
+    let client = client(&up);
+    for (item, timeframe, basis) in asks {
+        up.answer(200, "[]").await;
+        client
+            .bars_raw(&item.parse().expect("an item"), timeframe, WEEK, basis)
+            .await
+            .expect("the bars");
+    }
+    golden(
+        concat!(env!("TAJI_CHECKOUT"), "/plugins/fmp/tests/egress/bars.txt"),
         &up.sent().await,
     );
 }
