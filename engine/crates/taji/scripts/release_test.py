@@ -124,6 +124,40 @@ class Release(unittest.TestCase):
                 # An Actions cache entry can be written by any job on main, and three packages' would fill the repository's 10 GB.
                 self.assertNotRegex(job, r"rust-cache@|actions/cache")
 
+    def test_no_job_runs_whatever_a_tools_newest_release_is(self):
+        # Beside the bucket's write key, a tool nobody reviewed could put its own code in a package.
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            text = path.read_text()
+            with self.subTest(workflow=path.name):
+                self.assertEqual(len(re.findall(r"uses: jdx/mise-action@", text)), len(re.findall(r'uses: jdx/mise-action@.*\n +with:\n +version: "[\d.]+"\n', text)))
+                self.assertNotRegex(text, r"choco install (?!\S+ --version=[\d.]+ -y)")
+
+    def test_the_linux_package_holds_nothing_else_that_runs_as_root(self):
+        step = (WORKFLOWS / "release.yml").read_text().split("The root-run files are the commit's\n", 1)[1].split("uses:", 1)[0]
+        kept = re.search(r"grep -vE '(.*)'; then", step).group(1)
+        for line, allowed in (
+            ("-rw-r--r-- root/root 151 2026-12-23 11:48 ./etc/apparmor.d/taji-window", True),
+            ("-rwxr-xr-x root/root 9 2026-12-23 11:48 ./opt/Taji/resources/bin/taji", True),
+            ("lrwxrwxrwx root/root 0 2026-12-23 11:48 ./usr/bin/taji -> /opt/Taji/resources/bin/taji", True),
+            ("lrwxrwxrwx root/root 0 2026-12-23 11:48 ./usr/bin/taji -> /tmp/x", False),
+            ("-rw-r--r-- root/root 9 2026-12-23 11:48 ./etc/cron.d/x", False),
+            ("-rw-r--r-- root/root 9 2026-12-23 11:48 ./usr/lib/systemd/system/x.service", False),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(bool(re.search(kept, line)), allowed)
+        self.assertIn('= "conffiles control postinst prerm" ]', step)
+
+    def test_a_release_signs_what_each_package_job_built(self):
+        platforms, release = ((WORKFLOWS / name).read_text() for name in ("platforms.yml", "release.yml"))
+        compared = re.findall(r"^ +\$(MACOS|REST) (package-\w+) (\S+)$", release, re.M)
+        self.assertEqual([job for _, job, _ in compared], ["package-macos", "package-linux", "package-windows"])
+        for _, job, file in compared:
+            with self.subTest(job=job):
+                steps = re.split(r"^  \w", platforms.split(f"\n  {job}:\n", 1)[1], maxsplit=1, flags=re.M)[0]
+                self.assertRegex(steps, rf"id: uploaded\n(?:.*\n){{2,4}}? +path: target/{re.escape(file)}\n")
+                self.assertRegex(steps, r"\n      - (?:&built\n|\*built\n)")
+                self.assertRegex(release, rf"name: {re.escape(file)}\n")
+
     def test_no_commit_rebuilds_the_cached_c_crates(self):
         # cc-rs rebuilds DuckDB and every other C crate when SOURCE_DATE_EPOCH changes: the commit's time once cost each package 20 minutes.
         self.assertEqual(re.findall(r"(?m)^\s*export SOURCE_DATE_EPOCH=(.*)$", PACKAGE.read_text()), ["0"])

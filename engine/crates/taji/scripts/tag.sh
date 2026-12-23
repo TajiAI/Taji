@@ -64,8 +64,15 @@ grep -Eq '"total_count": *[1-9]' <<< "$runs" \
   || refuse "ci.yml has not passed on $sha: gh workflow run ci.yml --ref main, then tag once it is green"
 runs="$(passed platforms)"
 for part in macos-tests macos-package rest; do
-  grep -Eq "\"display_title\": *\"platforms \((all|$part)\)\"" <<< "$runs" \
+  run="$(python3 -I -c 'import json, sys
+print(next((r["id"] for r in json.load(sys.stdin)["workflow_runs"] if r["display_title"] in sys.argv[1:]), ""))' "platforms (all)" "platforms ($part)" <<< "$runs")"
+  [ -n "$run" ] \
     || refuse "platforms.yml's $part has not passed on $sha: gh workflow run platforms.yml --ref main -f part=$part, then tag once it is green"
+  # What release.yml signs, kept 7 days.
+  kept="$(curl -fsS "https://api.github.com/repos/TajiAI/Taji/actions/runs/$run/artifacts?per_page=100")" || refuse "could not read run $run's artifacts"
+  python3 -I -c 'import json, sys
+sys.exit(any(a["expired"] and a["name"].startswith("Taji-") for a in json.load(sys.stdin)["artifacts"]))' <<< "$kept" \
+    || refuse "the packages of platforms.yml's run $run have expired: gh run rerun $run, then tag once it is green"
 done
 
 # The release page links its own heading, so the section's link definitions stay out of the notes.

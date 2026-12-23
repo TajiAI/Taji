@@ -46,7 +46,7 @@ class Suites(unittest.TestCase):
         self.assertNotIn("taji-discord", scope)
 
     def test_a_docs_page_runs_the_docs_test_alone(self):
-        self.assertEqual(run("docs/guide/app.md"), {"rust": True, "filter": DOCS_TEST, "scope": "-p taji-docs", "shards": "[1]", "substrate": False, "ts": False, "ts_full": False, "docs": True, "gates": False, "workspaces": False, "code": False, "sidecar": False, "setup": False})
+        self.assertEqual(run("docs/guide/alerts.md"), {"rust": True, "filter": DOCS_TEST, "scope": "-p taji-docs", "shards": "[1]", "substrate": False, "ts": False, "ts_full": False, "docs": True, "gates": False, "workspaces": False, "code": False, "sidecar": False, "setup": False})
 
     def test_a_gate_script_or_a_plugins_python_runs_the_gates(self):
         for path in ("engine/crates/taji/scripts/python_gate.sh", "engine/crates/taji/scripts/contend.py", "plugins/edgar/python/edgar_worker.py"):
@@ -173,6 +173,20 @@ class Suites(unittest.TestCase):
                 result = run(path)
                 self.assertTrue(result["ts"] and result["ts_full"])
         self.assertFalse(run("engine/crates/taji/scripts/secret_scan.sh")["ts"])
+
+    def test_every_file_a_typescript_test_names_runs_it(self):
+        # `bun test --changed` follows imports alone. The docs site's own tests are the docs job's.
+        os.chdir(changes.ROOT)
+        read = {}
+        for test in glob.glob("*/**/*.test.ts*", recursive=True):
+            if "node_modules" in test or test.startswith("docs-site/"):
+                continue
+            with open(test, encoding="utf-8") as source:
+                for path in re.findall(r"""["'](?:\.{1,2}/)*((?:engine|substrate|docs|schema)/[\w./-]+)["']""", source.read()):
+                    if os.path.isfile(path):
+                        read.setdefault(path, test)
+        self.assertGreater(len(read), 30)
+        self.assertEqual([f"{path}, read by {test}" for path, test in sorted(read.items()) if not run(path)["ts"]], [])
 
     def test_the_skill_and_the_sdk_sources_its_test_reads_run_every_typescript_test(self):
         for path in (

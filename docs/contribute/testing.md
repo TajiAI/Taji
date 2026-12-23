@@ -27,7 +27,7 @@ A change touching `cfg(windows)` or `cfg(unix)` code, or a test using unix-only 
 
 TypeScript: `make lint` (Biome's `useExhaustiveDependencies`, `useHookAtTopLevel` and `noImportCycles`; per-file counts in `scripts/lint-baseline.json` only fall).
 
-`make check` runs what CI runs on Linux in one command: the page and kernel builds, fmt and clippy in the root, `substrate/`, `plugins/outsider` and `plugins/keyed`, `cargo test --locked --no-fail-fast --workspace` in the root and `substrate/`, `make test type-check lint`, and `python_gate.sh`.
+`make check` runs most of what CI runs on Linux in one command (not the `docs`, `licences` and `workspaces` jobs): the page and kernel builds, fmt and clippy in the root, `substrate/`, `plugins/outsider` and `plugins/keyed`, `cargo test --locked --no-fail-fast --workspace` in the root and `substrate/`, `make test type-check lint`, and `python_gate.sh`.
 
 ## By what you changed
 

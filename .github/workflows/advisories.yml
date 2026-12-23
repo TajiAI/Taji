@@ -56,11 +56,18 @@ jobs:
       - run: cargo deny check advisories
         working-directory: substrate
       - run: cargo deny --manifest-path substrate/taji-sdk/Cargo.toml --config substrate/deny.toml check advisories
-      - run: cargo deny --manifest-path plugins/keyed/Cargo.toml --config deny.toml check advisories
-      - run: cargo deny --manifest-path plugins/outsider/Cargo.toml --config deny.toml check advisories
+      # The other workspaces, ci.yml's `workspaces` matrix among them; one red one hides none after it.
+      - run: |
+          red=0
+          for dir in plugins/keyed plugins/outsider packages/taji-rs plugins/taji-gex plugins/taji-darkpool plugins/taji-orderflow docs/plugins/examples/sidecars/sidecars docs/plugins/examples/strategy/strategy; do
+            echo "== $dir"
+            cargo deny --manifest-path "$dir/Cargo.toml" --config deny.toml check advisories || red=1
+          done
+          exit $red
       # Go at .mise.toml's line; govulncheck needs mise's go first on PATH.
       - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
+          version: "2026.12.15"
           cache: false
           install_args: go
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...

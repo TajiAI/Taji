@@ -70,11 +70,13 @@ SCRIPTS_TESTED_ELSEWHERE = tuple(SCRIPTS + name for name in (
 PYTHON_SH = SCRIPTS + "python.sh"
 # Read, not imported, by a TypeScript test, so `bun test --changed` misses them: `window/test/packaging.test.ts` reads
 # stage.sh and package.sh; `agent/src/mcp/skill.test.ts` the skill and the SDK sources its references are held to; and
-# `make test` runs bundle.test.ts, in no package `--changed` reaches.
+# `make test` runs bundle.test.ts, in no package `--changed` reaches. changes_test.py finds a path missing here.
 TS_READS = (
     SCRIPTS + "stage.sh", SCRIPTS + "package.sh", SCRIPTS + "bundle.ts", SCRIPTS + "bundle.test.ts", "agent/skills/*",
     "substrate/taji-sdk/src/*", "packages/taji-ts/index.ts", "packages/taji-py/src/taji/__init__.py",
-    "packages/taji-py/src/taji/net.py",
+    "packages/taji-py/src/taji/net.py", "engine/crates/taji/tests/fixtures/*", "engine/crates/taji/src/agent_tools.json",
+    "engine/crates/taji/src/wire/mod.rs", "engine/crates/taji-pane-layout/src/settings.rs", "engine/crates/taji-script/build.rs",
+    "engine/crates/taji-open/scripts/vendor_live.sh", "substrate/taji-python/requirements.lock", "docs/plugins/window.md", "docs/guide/app.md",
 )
 # The sidecars example: its own workspace, which sidecar_gate.sh builds and boots.
 SIDECARS_EXAMPLE = "docs/plugins/examples/sidecars/sidecars/*"

@@ -6,7 +6,7 @@ Welcome: a bug with steps to reproduce it, a docs gap, a plugin the platform can
 
 ## Pull requests
 
-Welcome. A fix, a docs change or a small feature can come straight as a pull request; a new feature, provider, plugin, or a change to the API (below) opens an issue first, so the shape is agreed before the code. One change per pull request, held to `AGENTS.md`'s rules: a bug fix carries a regression test seen failing first, and what your change makes false is deleted in the same change. CI's `ci-pass` must be green; a maintainer approves the first run of an outside contributor's workflows. Pull requests are squash-merged, so `main` stays one commit per change. What you contribute is licensed under Apache-2.0, as its section 5 provides.
+Welcome. A fix, a docs change or a small feature can come straight as a pull request; a new feature, provider, plugin, or a change to the API (below) opens an issue first, so the shape is agreed before the code. One change per pull request, held to `AGENTS.md`'s rules: a bug fix carries a regression test seen failing first, and what your change makes false is deleted in the same change. CI's `ci-pass` must be green; a maintainer approves each run of an outside contributor's workflows, so a push waits for that before its checks start. Pull requests are squash-merged, so `main` stays one commit per change. What you contribute is licensed under Apache-2.0, as its section 5 provides.
 
 ## Changes
 
