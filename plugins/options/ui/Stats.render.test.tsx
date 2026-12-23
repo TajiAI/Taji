@@ -58,6 +58,13 @@ test("the strip shows the provider's figures in Barchart's order, the source onc
   expect(document.querySelector('[data-eid="options.stats.via"]')!.textContent).toBe("Interactive Brokers and Taji · 10:42 AM");
 });
 
+test("a day's figure, stamped at its UTC midnight, is dated that day and no hour, in New York still the evening before", () => {
+  strip([{ ...row("iv", "0.15"), ts_event: Date.UTC(2026, 8, 29) * 1e6 }]);
+  expect(document.querySelector('[data-eid="options.stats.via"]')!.textContent).toBe("Interactive Brokers · Tue, Sep 29");
+  strip([{ ...row("iv", "0.15"), ts_event: Date.UTC(2026, 8, 30) * 1e6 }]);
+  expect(document.querySelector('[data-eid="options.stats.via"]')!.textContent).toBe("Interactive Brokers · Wed, Sep 30");
+});
+
 test("a derived figure's tip says what the kernel derived it from, a stated one who stated it", () => {
   const { tip } = strip(ROWS);
   expect(tip("iv_rank")).toBe("Today's IV in its 52-week range, 0 to 100\n52-week low 10.0% · high 30.0%\nWorked out by Taji from Interactive Brokers' stated 52-week range");
