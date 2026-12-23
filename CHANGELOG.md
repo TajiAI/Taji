@@ -2,6 +2,23 @@
 
 Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. From 0.5.1, each release is a signed tag, and its GitHub release carries the same text; the versions before it predate this repository and have no public tag. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
 
+## [0.5.3] - 2026-12-23
+
+The Linux app starts on Debian 13, and the downloads are smaller. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
+
+### Changed
+
+- The Mac's disk image is compressed with LZMA, about 160 MB smaller to download.
+- The Python that Taji carries, and its Tailscale sidecar, ship without debug data: the Linux app takes about 200 MB less on disk.
+
+### Fixed
+
+- On Debian 13 the kernel starts: 0.5.1 and 0.5.2 were built against Ubuntu 26.04's C library and stopped there with `GLIBC_2.43 not found`. Every Linux package is now started on a clean Debian 13 before a release.
+
+### Known limits
+
+- [0.5.2's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.2) still hold.
+
 ## [0.5.2] - 2026-12-23
 
 Fixes since 0.5.1. Update before you trade real money: 0.5.1 sends a plain buy to close a stock short at Schwab or TradeStation, and lets an agent cancel every order unasked while an exit is being repriced. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
@@ -578,5 +595,6 @@ _Initial release: a signed macOS installer, a signed Windows installer, and Linu
 - On Ubuntu 24.04 CI runs the workspace tests, but no installed build has been walked there, and the Windows installer has not been run on a Windows machine.
 - A source build needs six toolchains and about 10 GB, with no preflight check.
 
+[0.5.3]: https://github.com/TajiAI/Taji/releases/tag/v0.5.3
 [0.5.2]: https://github.com/TajiAI/Taji/releases/tag/v0.5.2
 [0.5.1]: https://github.com/TajiAI/Taji/releases/tag/v0.5.1
