@@ -85,8 +85,8 @@ The same jobs, with two differences. An outside contributor's workflows wait unt
 flowchart LR
     gates[gates-linux]
     scenes[scenes, eiddump]
-    pmac[package-macos]
-    due[macos-due] --> testmac[test-macos]
+    pmac[package-macos] --> testmac[test-macos]
+    due[macos-due] --> testmac
     plin[package-linux]
     pwin[package-windows] --> gwin[gates-windows]
     build[build-windows: nextest archive] --> shards[test-windows: 3 shards]
@@ -95,10 +95,10 @@ flowchart LR
     sandbox[sandbox-windows: arm64]
 ```
 
-GitHub's macOS runners are scarce, so macOS asks for two at once, the package's and the tests', and whatever Linux can decide runs there. A dispatch takes a `part`, which the run's name carries: `macos-tests` (`macos-due` and `test-macos`), `macos-package` (`package-macos`), `rest` (every other job), or `all`, the default and what the nightly runs. A second run of a commit's part waits for the first:
+GitHub's macOS runners are scarce, so a run asks for one at a time, the package's, then the tests', and whatever Linux can decide runs there. A dispatch takes a `part`, which the run's name carries: `macos-tests` (`macos-due` and `test-macos`), `macos-package` (`package-macos`), `rest` (every other job), or `all`, the default and what the nightly runs. A second run of a commit's part waits for the first:
 
 - `macos-due` runs on a dispatch alone, and leaves `test-macos` out when its last run on this commit passed, or on an ancestor since which only the version and `CHANGELOG.md` changed (`.github/scripts/macos_due.py`).
-- `test-macos` runs the root workspace's nextest suite (`unit`, then `heavy`), clippy for the macOS-only code, `make test`, then the gates that need Seatbelt, a person's agent configs, WebGPU or the window server: `python_gate.sh`, `desk_gate.sh`, `register_gate.sh`, `outsider_gate.sh` and `frame_gate.sh`. Each step runs whatever an earlier one said, so one run names every failure.
+- `test-macos` runs the root workspace's nextest suite (`unit`, then `heavy`), `substrate/`'s, clippy for the macOS-only code, the TypeScript tests that read the OS (`agent/`, `window/` and the scripts'), then the gates that need Seatbelt, a person's agent configs, WebGPU or the window server: `python_gate.sh`, `desk_gate.sh`, `register_gate.sh`, `outsider_gate.sh` and `frame_gate.sh`. Each step runs whatever an earlier one said, so one run names every failure.
 - `gates-linux` runs `plugin_gate.sh` (which runs `process_gate.sh`), `plugin_install_gate.sh` and `ui_gate.sh` against a built kernel.
 - `scenes` runs a sample of the window's scenes in Chrome, then every scene in WebKit, the phone's engine; `eiddump`, in six shards, plays and settles every scene in the production build.
 - `package-macos`, `package-linux` and `package-windows` (cross-built on Linux with cargo-xwin and LLVM 21's clang-cl) run `package.sh <os> build` and upload the unsigned package, kept 7 days, which `release.yml` signs. They hold no secret and never read sccache's bucket, which a pull request from this repository can write. The jobs that do read it on `main` could still write a package's cache entry or replace its artifact, so whoever can push a branch here is trusted with the release. Each restores one cache, the release build's dependencies, in an entry only its own runs on `main` write; Taji's own crates are compiled afresh. `package-macos` and `package-linux` then run `rust_gate.sh`, `written_gate.sh` and `package_gate.sh` on that package's kernel, with none of the tools they write with on `PATH`, and with `WRITTEN_GATE_SANDBOX=required` and `PACKAGE_GATE_SANDBOX=required`, so a kernel whose sandbox gate refuses the writes or the network plugins fails. `written_gate.sh` lays its backends' packages from PyPI and npm, so an outage of either fails it, and fails if any write laid the checkers, which the package carries.
@@ -114,7 +114,7 @@ GitHub cancels a job no runner took within 15 minutes. `retry.yml` reruns those 
 
 ## What happens when I tag a release?
 
-Before the tag, a maintainer starts `platforms.yml` on `main` as three runs, so a macOS job no runner took waits for no other job:
+A release's last commit changes only the version and `CHANGELOG.md`, over a commit whose macOS tests passed: it then needs one macOS runner, the package's. Before the tag, a maintainer starts `platforms.yml` on `main` as three runs, so a macOS job no runner took waits for no other job:
 
 ```sh
 for part in macos-tests macos-package rest; do gh workflow run platforms.yml --ref main -f part=$part; done
