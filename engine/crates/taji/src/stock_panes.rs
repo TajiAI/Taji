@@ -916,8 +916,15 @@ impl ViewProps {
         let mut out = String::new();
         let mut rest = word;
         while let Some((before, name, after)) = reference(rest) {
+            // `C00$strike000` is `strike`, then the word's own digits.
+            let (param, digits) = (self.params.keys())
+                .filter_map(|param| Some((param, name.strip_prefix(param.as_str())?)))
+                .filter(|(_, digits)| digits.bytes().all(|b| b.is_ascii_digit()))
+                .max_by_key(|(param, _)| param.len())
+                .ok_or_else(|| format!("no param {name}"))?;
             out.push_str(before);
-            out.push_str(&self.param(name)?.word());
+            out.push_str(&self.param(param)?.word());
+            out.push_str(digits);
             rest = after;
         }
         out.push_str(rest);
@@ -2689,14 +2696,37 @@ mod tests {
     }
 
     #[test]
+    fn a_strike_param_sits_inside_an_options_symbol() {
+        let number = |n: u32| json!({"type": "number", "default": n});
+        let props: ViewProps = serde_json::from_value(json!({
+            "params": {"lp": number(345), "l": number(1), "lp1": number(360)},
+            "root": {"type": "stack", "children": []},
+        }))
+        .unwrap();
+        let word = "TSLA270115P00$lp000,TSLA270115P00$lp1000,index:$SPX";
+        assert_eq!(
+            props.substituted(word).unwrap(),
+            "TSLA270115P00345000,TSLA270115P00360000,index:$SPX"
+        );
+    }
+
+    #[test]
     fn a_view_names_only_params_it_declares_each_by_its_control() {
         let words = |word: &str| {
             stat(&json!({"product": "bars", "words": {"symbols": word}, "column": "c"}))
         };
-        for word in ["$n", "$n:$free", "index:$SPX", "a$", "$5"] {
+        for word in ["$n", "$n:$free", "C00$n000", "index:$SPX", "a$", "$5"] {
             assert_eq!(check(VIEW, &words(word)), Ok(()), "{word}");
         }
-        for word in ["$gone", "$n:$gone", "equity:$gone", "$n_", "${n}", "{{n}}"] {
+        for word in [
+            "$gone",
+            "$n:$gone",
+            "equity:$gone",
+            "$n_",
+            "$n0x",
+            "${n}",
+            "{{n}}",
+        ] {
             bad(VIEW, words(word));
         }
         assert_eq!(
