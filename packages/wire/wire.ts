@@ -1532,16 +1532,18 @@ export interface components {
             origin: (components["schemas"]["Sourced"] | null);
             /** Its id, which `focus_pane`, `close_pane`, `set_props` and `keep` take; kept, the pane's. */
             pane_id: number;
-            /** Held to its kind's schema; `null` none. */
+            /** Held to its kind's schema; `null` none, and where `unread` is there. */
             props: unknown;
             /** The provider it is pinned to, as a pane's `provider`; absent with none. */
             provider?: (string | null);
-            /** The fault's or the wait's words, as a pane's `sentence`; `null` while `live` and as `state` is. */
+            /** The fault's, the wait's or the `unread` words, as a pane's `sentence`; `null` while `live` and as `state` is. */
             sentence: (string | null);
-            /** For a `taji.table` or `taji.card` over a written plugin's product, as a pane's `state` says it (`live`, `fault`, `checking`, `waiting`, `stale`; `ready` for a disabled plugin's); `null` for any other, and where the tree embeds the layout (`GET /`). */
+            /** For a `taji.table` or `taji.card` over a written plugin's product, as a pane's `state` says it (`live`, `fault`, `checking`, `waiting`, `stale`; `ready` for a disabled plugin's); `unread` where `unread` is there; `null` for any other, and where the tree embeds the layout (`GET /`). */
             state: (components["schemas"]["State"] | null);
             /** The kernel's words for what it shows; `null` where it has none, which the window draws as its kind's label. */
             title: (string | null);
+            /** As a pane's `unread`. */
+            unread?: (string | null);
         };
         /** The layers an answer draws on one chart while it is shown. */
         ArrangedLease: {
@@ -1580,9 +1582,9 @@ export interface components {
             provider?: (string | null);
             /** The `GET` routes the pane draws, as its plugin's `[[ui.panes]]` names them, `[]` for a core pane or a kind no plugin declares; absent where the tree embeds the layout (`GET /`), which holds no plugin. */
             reads?: (string[] | null);
-            /** That item's sentence, `Needs order book on equities: link Schwab`; a written plugin's pane's the fault's or the wait's words (`mine@3 threw at main.py:12: ZeroDivisionError: division by zero`), `null` while `live`; `null` as `state` is. */
+            /** That item's sentence, `Needs order book on equities: link Schwab`; a written plugin's pane's the fault's or the wait's words (`mine@3 threw at main.py:12: ZeroDivisionError: division by zero`), `null` while `live`; an `unread` pane's, that it is kept as it was saved; `null` as `state` is. */
             sentence: (string | null);
-            /** Whether its data is linked, as the Desk's own recipe's `GET /read/desk/<id>/recipe` item for it judges (`ready`, `no_data`, `not_built`); for a `taji.table` or `taji.card` over a written plugin's product, `checking` while a write of it checks (its sentence naming the version checked, `mine@4: checking`), `waiting` while its `[sign_in]` is unlinked, `stale` where its version seated no longer loads, `fault` where its health reads `fault`, or where that version threw since its seat on a read of the pane's product and words (`symbols` among them) and no such read was served after, `no_data` and `not_built` as judged (a disabled plugin's pane among them, never `fault`), else `live`; `null` for a pane no item judges (the popup, or any pane where that recipe does not check) and where the tree embeds the layout (`GET /`). */
+            /** Whether its data is linked, as the Desk's own recipe's `GET /read/desk/<id>/recipe` item for it judges (`ready`, `no_data`, `not_built`); for a `taji.table` or `taji.card` over a written plugin's product, `checking` while a write of it checks (its sentence naming the version checked, `mine@4: checking`), `waiting` while its `[sign_in]` is unlinked, `stale` where its version seated no longer loads, `fault` where its health reads `fault`, or where that version threw since its seat on a read of the pane's product and words (`symbols` among them) and no such read was served after, `no_data` and `not_built` as judged (a disabled plugin's pane among them, never `fault`), else `live`; `unread` for any pane, the popup too, where `unread` is there; `null` for a pane no item judges (the popup, or any pane where that recipe does not check) and where the tree embeds the layout (`GET /`). */
             state: (components["schemas"]["State"] | null);
             /**
              * Bound item (`ChartBinding::symbol`). Capture always writes `Some`; a
@@ -1596,6 +1598,8 @@ export interface components {
             timeframe?: (string | null);
             /** The kernel's words for what a stock pane shows (its product's description, its study's lead, its table's title); `null` for any other kind, where it has none, and where the tree embeds the layout (`GET /`). */
             title: (string | null);
+            /** Why this Taji cannot read the `props` stored for the pane, which are then absent here and kept as stored until `layout/set_props` replaces them whole; absent where it can. */
+            unread?: (string | null);
             /**
              * The visible time range, UTC seconds — captured ONLY for frozen evidence
              * panes (static data, no liveness gate). Live panes re-anchor via the
@@ -13482,7 +13486,7 @@ export interface components {
          * Whether an item's data is linked. Readiness is linkage: a `ready` item
          * can still gap at the read.
          */
-        State: ("ready" | "no_data" | "not_built" | "checking" | "waiting" | "live" | "fault" | "stale");
+        State: ("ready" | "no_data" | "not_built" | "checking" | "waiting" | "live" | "fault" | "stale" | "unread");
         /**
          * The latest `statistics` row of one stat knowable by the table's instant:
          * its `price`, else its `quantity`.

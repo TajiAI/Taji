@@ -123,6 +123,7 @@ button.ph-reach:is(:hover,[data-popup-open]){color:var(--ink)}
 .pane-state>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .pane-state[data-fill]{top:var(--pane-head);bottom:0;height:auto;flex-direction:column;justify-content:center;gap:var(--sp-12);white-space:normal;text-align:center;line-height:normal;border-bottom:0;background:none}
 .pane-state[data-fill]>span{overflow:visible}
+.pane-state[data-fill]>.pane-state-why{overflow:hidden;color:var(--ink-3)}
 .grid .pane:is([data-state="no_data"],[data-state="checking"],[data-state="waiting"],[data-state="stale"])>:is(.pane-body,.chart){top:calc(var(--pane-head) + var(--pane-state,26px))}
 .pane-fault-said{display:flex;flex-direction:column;align-items:center;gap:var(--sp-8)}
 .pane-fault-acts{display:flex;flex-wrap:wrap;justify-content:center;gap:var(--sp-8)}

@@ -45,6 +45,9 @@ pub struct Answer {
     /// in memory alone, as a draft is.
     #[serde(skip)]
     pub redrawn: u32,
+    /// As [`KindPane::unread`].
+    #[serde(skip)]
+    pub unread: Option<String>,
 }
 
 /// The answer of `answers` focused last.
@@ -133,6 +136,7 @@ impl Desks {
             focus_seq,
             lease,
             redrawn: 0,
+            unread: None,
         });
         Ok((pane_id, ended))
     }
@@ -155,9 +159,10 @@ impl Desks {
         let (desk, next) = self.desk_and_counter(desk)?;
         let at = (desk.answers.iter().position(|a| a.pane_id == pane))
             .ok_or(TreeError::UnknownPane(pane))?;
-        let (kind, props) = (
+        let (kind, props, unread) = (
             desk.answers[at].kind.clone(),
             desk.answers[at].props.clone(),
+            desk.answers[at].unread.clone(),
         );
         desk.add_pane(
             pane,
@@ -165,7 +170,14 @@ impl Desks {
             anchor,
             position,
             || mint(next),
-            |id| Box::new(KindPane { id, kind, props }),
+            |id| {
+                Box::new(KindPane {
+                    id,
+                    kind,
+                    props,
+                    unread,
+                })
+            },
         )?;
         Ok(desk.answers.remove(at))
     }
@@ -196,6 +208,7 @@ mod tests {
                 id,
                 kind: PaneKindRecord::Notes,
                 props: serde_json::Value::Null,
+                unread: None,
             })
         });
         grid.set_workspace_layout(Tree::single(id))
@@ -225,6 +238,7 @@ mod tests {
                     id: r.pane_id,
                     kind: r.kind.clone(),
                     props: r.props.clone(),
+                    unread: None,
                 });
                 (r.pane_id, pane)
             })
@@ -358,6 +372,26 @@ mod tests {
             (&CARD(), &json!({"study": "s1"}))
         );
         assert!(record.answers.is_empty());
+    }
+
+    /// An answer whose props cannot be read docks as unread, and why is never
+    /// written.
+    #[test]
+    fn a_kept_answer_stays_unread_and_no_record_says_why() {
+        let (mut desks, id) = desks();
+        let answer = add(&mut desks, id, T0);
+        desks.get_mut(id).expect("held").answers[0].unread = Some("a newer part".into());
+        let said = |desks: &Desks| {
+            let record = serde_json::to_string(&capture(desk(desks, id)).1).expect("plain data");
+            (record.contains("s1"), record.contains("a newer part"))
+        };
+        assert_eq!(said(&desks), (true, false));
+        desks
+            .answer_keep(id, answer, None, Position::Right)
+            .expect("docks");
+        assert_eq!(said(&desks), (true, false));
+        let unread = desk(&desks, id).unread();
+        assert_eq!(unread, [(answer, "a newer part".to_owned())].into());
     }
 
     #[test]

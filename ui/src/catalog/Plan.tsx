@@ -38,12 +38,13 @@ const STATES: Record<State, { word: string; icon: LucideIcon; count: (n: number)
   ready: { word: "Ready", icon: CircleCheck, count: (n) => `${n} ready` },
   no_data: { word: "Needs data", icon: CircleDashed, count: (n) => `${n} ${n === 1 ? "needs" : "need"} data` },
   not_built: { word: "Not built", icon: Ban, count: (n) => `${n} not built` },
-  // A written plugin's pane's states, which a playbook's plan never serves: the type shares the layout's.
+  // A pane's states on the layout, which a playbook's plan never serves: the type shares the layout's.
   checking: { word: "Checking", icon: CircleDashed, count: (n) => `${n} checking` },
   waiting: { word: "Waiting for you", icon: CircleDashed, count: (n) => `${n} waiting for you` },
   live: { word: "Live", icon: CircleCheck, count: (n) => `${n} live` },
   fault: { word: "Fault", icon: Ban, count: (n) => `${n} ${n === 1 ? "fault" : "faults"}` },
   stale: { word: "Stale", icon: Ban, count: (n) => `${n} stale` },
+  unread: { word: "Not read", icon: Ban, count: (n) => `${n} not read` },
 };
 
 /** `9 ready · 2 need data · 1 not built`, a state none is in left out. */

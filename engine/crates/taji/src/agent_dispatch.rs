@@ -3666,6 +3666,7 @@ mod tests {
                     id: second,
                     kind: PaneKindRecord::Book,
                     props: serde_json::Value::Null,
+                    unread: None,
                 }),
             );
         stack

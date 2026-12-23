@@ -1109,6 +1109,8 @@ pub enum State {
     Fault,
     /// A pane over a written plugin's product whose version seated no longer loads.
     Stale,
+    /// A pane whose stored props this Taji cannot read, kept as they are.
+    Unread,
 }
 
 /// A pane as the layout read says it: its item's state and sentence, and who
@@ -1187,7 +1189,8 @@ pub fn written_pane(
 /// [`written_pane`] says it, `seated` that plugin's version seated by id. A
 /// pane the recipe cannot carry (the popup) is not in it. An answer over a
 /// written plugin's product is judged as such a pane, from `ready`: no recipe
-/// carries it. The desk's studies and tables are `stored`'s, so no disk is read.
+/// carries it. Any of the three whose props this Taji cannot read is `unread`.
+/// The desk's studies and tables are `stored`'s, so no disk is read.
 #[must_use]
 pub fn pane_states(
     desk: &Desk,
@@ -1217,10 +1220,19 @@ pub fn pane_states(
             written(&answer.kind, &answer.props, ready())?,
         ))
     });
+    let unread = desk.unread().into_keys().map(|id| {
+        let state = PaneState {
+            state: State::Unread,
+            sentence: Some(readiness::words::UNREAD.to_owned()),
+            would: Vec::new(),
+        };
+        (id, state)
+    });
     let mut states: BTreeMap<u32, PaneState> = answers.collect();
     let (DeskLayoutRecord::Tree(tree), Some(layout)) =
         (&shelf.layout, recipe.layouts.get(recipe.active))
     else {
+        states.extend(unread);
         return states;
     };
     let charts = charts(&recipe);
@@ -1268,7 +1280,7 @@ pub fn pane_states(
             let state = record.and_then(|p| written(&p.kind, &p.props, judged.clone()));
             (id, state.unwrap_or(judged))
         });
-    states.extend(panes);
+    states.extend(panes.chain(unread));
     states
 }
 
@@ -2263,6 +2275,7 @@ pub(crate) mod tests {
                         id: r.pane_id,
                         kind: r.kind.clone(),
                         props: r.props.clone(),
+                        unread: None,
                     }),
                 };
                 (r.pane_id, pane)

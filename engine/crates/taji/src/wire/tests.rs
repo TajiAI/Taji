@@ -11201,6 +11201,7 @@ fn the_layout_read_carries_each_panes_reads() {
                 id,
                 kind: taji_pane_layout::PaneKindRecord::Plugin("solo.levels".into()),
                 props: serde_json::Value::Null,
+                unread: None,
             })
         });
     let id = stack.active_id().expect("a Desk");
@@ -11389,7 +11390,12 @@ fn with_pane(stack: &mut Desks, kind: taji_pane_layout::PaneKindRecord, props: V
     columns.sort_unstable();
     columns.push(pane);
     grid.insert_pane_with(pane, |id| {
-        Box::new(taji_pane_layout::KindPane { id, kind, props })
+        Box::new(taji_pane_layout::KindPane {
+            id,
+            kind,
+            props,
+            unread: None,
+        })
     });
     let mut split = 1_000;
     let tree = crate::fake::columns(&columns, || {
@@ -11562,6 +11568,7 @@ fn the_layout_read_leaves_the_popup_unjudged() {
                 id: popup,
                 kind,
                 props: Value::Null,
+                unread: None,
             };
             (popup, Box::new(pane))
         })
@@ -11642,7 +11649,12 @@ fn the_layout_read_badges_a_stored_tables_pane_and_answer() {
             .and_then(|desk| desk.layout.as_grid_mut())
             .expect("a Grid")
             .insert_pane_with(pane, |id| {
-                Box::new(taji_pane_layout::KindPane { id, kind, props })
+                Box::new(taji_pane_layout::KindPane {
+                    id,
+                    kind,
+                    props,
+                    unread: None,
+                })
             });
     }
     let (kind, props) = shown(&ranked);
@@ -11661,6 +11673,7 @@ fn the_layout_read_badges_a_stored_tables_pane_and_answer() {
             focus_seq: 1,
             lease: None,
             redrawn: 0,
+            unread: None,
         });
     let id = stack.active_id().expect("a Desk");
     let tree =
@@ -11731,6 +11744,7 @@ fn heavy_the_layout_read_badges_an_indicator_card_as_the_badge_route() {
                 id,
                 kind: taji_pane_layout::PaneKindRecord::Plugin("taji.card".into()),
                 props: json!({"indicator": "ma_src@1"}),
+                unread: None,
             })
         });
     let id = stack.active_id().expect("a Desk");
@@ -11888,6 +11902,7 @@ fn the_layout_read_names_the_written_plugin_each_pane_shows() {
         focus_seq: 1,
         lease,
         redrawn: 0,
+        unread: None,
     };
     let lease = |definition: &str| {
         Some(taji_pane_layout::answers::Lease {

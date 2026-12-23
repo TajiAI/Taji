@@ -2435,6 +2435,7 @@ mod tests {
                 id,
                 kind: taji_pane_layout::PaneKindRecord::Plugin(crate::stock_panes::TABLE.into()),
                 props,
+                unread: None,
             })
         });
         grid.set_workspace_layout(taji_pane_layout::Tree::single(1))

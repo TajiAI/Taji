@@ -58,3 +58,18 @@ test("a captured pane and a captured answer read from the provider each pins, as
   }
   expect(shots).toEqual(["one", "two"]);
 });
+
+test("a captured pane and a captured answer this Taji cannot read draw the sentence, not their kind's empty body", async () => {
+  register([{ id: "held", panes: [{ kind: "held.pane", label: "Held", Icon: () => createElement("i"), Body: () => createElement("div", { "data-eid": "held" }) }] }]);
+  const row = { kind: "held.pane", props: null, title: null, state: "unread", sentence: "This Taji cannot read this pane as it was saved", unread: "root: unknown variant `gauge`" };
+  READS["desk/d/layout"] = { ...NODE, panes: [{ paneId: 1, ...row }], answers: [{ pane_id: 2, ...row }] };
+  const shots: unknown[] = [];
+  const drawn = () => ["pane.state", "held"].map((eid) => document.querySelector(`[data-eid="${eid}"]`)?.textContent ?? null);
+  Object.assign(window, { taji: { snapshot: { png: async () => (shots.push(drawn()), "PNG") } } });
+  await mountIn(createElement(QueryClientProvider, { client: queryClient }, createElement(CapturePage)));
+  for (const pane of ["1", "2"]) {
+    await act(async () => hear("changed", { path: "ui/capture", record: { id: pane, of: "pane", pane } }));
+    await until(() => shots.length === Number(pane));
+  }
+  expect(shots).toEqual(Array(2).fill([row.sentence + row.unread, null]));
+});

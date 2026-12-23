@@ -7,7 +7,7 @@ import { activeLayout, answer, settled, type Ask, type Drawn } from "./answer";
 import NotBuilt from "../shell/NotBuilt";
 import PaneHead from "../shell/PaneHead";
 import { serial } from "../shell/capture";
-import { pinOf, propsOf, Sourced } from "../shell/PaneState";
+import { pinOf, propsOf, Sourced, Unread } from "../shell/PaneState";
 import "../shell/shell.css";
 import "../shell/frame.css";
 import "./capture.css";
@@ -35,6 +35,7 @@ export default function CapturePage() {
   const opened = drawn.node.answers?.find((one) => one.pane_id === paneId);
   const node = !opened ? drawn.node : { ...drawn.node, panes: [...drawn.node.panes, { paneId, kind: opened.kind, props: opened.props, title: opened.title }] };
   const record = node.panes.find((pane) => pane.paneId === paneId);
+  const row = opened ?? record;
   const kind = record?.kind ?? "chart";
   const one = panes().find((pane) => pane.kind === kind);
   const body = !one || record?.state === "not_built" ? (
@@ -47,7 +48,7 @@ export default function CapturePage() {
     </Contained>
   );
   const sourced = (drawn: ReactNode) => (
-    <Sourced deskId={deskId} paneId={paneId} source={one?.source} provider={pinOf(opened ?? record)}>
+    <Sourced deskId={deskId} paneId={paneId} source={one?.source} provider={pinOf(row)}>
       {drawn}
     </Sourced>
   );
@@ -60,7 +61,7 @@ export default function CapturePage() {
           ) : (
             <>
               <PaneHead deskId={deskId} node={node} paneId={paneId} kind={kind} linkable={!!one?.link} />
-              {sourced(<div className="pane-body">{body}</div>)}
+              {row?.state === "unread" ? <Unread pane={row} /> : sourced(<div className="pane-body">{body}</div>)}
             </>
           )}
         </div>
