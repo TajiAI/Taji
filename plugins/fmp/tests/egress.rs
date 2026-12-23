@@ -1,0 +1,83 @@
+//! What FMP's client sends, over a loopback `Upstream` with a synthetic key:
+//! the golden its `Egress` client keeps byte-identical, the redirect its
+//! client never follows, and the hosts its key may reach.
+
+use taji_brokerage::egress::harness::{Upstream, fixed, golden};
+use taji_brokerage::egress::{Egress, Grant};
+use taji_fmp::{Client, FmpError};
+use taji_plugin::vendor::types::Adjustment;
+use zeroize::Zeroizing;
+
+const KEY: &str = "fmp-TEST";
+
+/// 2026-12-14 to 2026-12-19, 00:00Z.
+const WEEK: (i64, i64) = (1_797_206_400, 1_797_638_400);
+
+fn client(up: &Upstream) -> Client {
+    let (_, login) = fixed("fmp", &["key"], &[("key", KEY)]);
+    Client::new(login, &up.http())
+}
+
+/// A quote, a list, a page of bars on each basis, then the key check.
+#[tokio::test]
+async fn rest() {
+    let up = Upstream::start().await;
+    for _ in 0..6 {
+        up.answer(200, "[]").await;
+    }
+    let client = client(&up);
+    client.quote("BRK-B").await.expect("the quote");
+    client.quotes(&["AAPL", "MSFT"]).await.expect("the list");
+    for basis in [
+        Adjustment::SplitSpinoff,
+        Adjustment::Raw,
+        Adjustment::SplitDividendSpinoff,
+    ] {
+        client
+            .bars_raw("AAPL", WEEK.0, WEEK.1, basis)
+            .await
+            .expect("the bars");
+    }
+    client.check().await.expect("the key accepted");
+    golden(
+        concat!(env!("TAJI_CHECKOUT"), "/plugins/fmp/tests/egress/rest.txt"),
+        &up.sent().await,
+    );
+}
+
+/// A redirect elsewhere is answered as it came, never followed.
+#[tokio::test]
+async fn a_redirect_is_not_followed() {
+    let (up, elsewhere) = (Upstream::start().await, Upstream::start().await);
+    up.redirect(302, &format!("{}/stable/quote", elsewhere.http()))
+        .await;
+    let got = client(&up).check().await;
+    assert!(matches!(got, Err(FmpError::Refused(_))), "{got:?}");
+    assert_eq!(up.sent().await.len(), 1);
+    assert!(
+        elsewhere.sent().await.is_empty(),
+        "the redirect was followed"
+    );
+}
+
+/// A login granted FMP's host alone, aimed at a loopback upstream: refused
+/// before any byte leaves, in words that hold neither the key nor a URL.
+#[tokio::test]
+async fn a_send_to_an_ungranted_host_reaches_nothing() {
+    let up = Upstream::start().await;
+    up.answer(200, "[]").await;
+    let login = Egress::new().admit(Grant {
+        plugin: "fmp",
+        record: "fmp",
+        identity: &["key"],
+        fields: vec![("key", Zeroizing::new(KEY.to_owned()))],
+        hosts: &["financialmodelingprep.com"],
+        reveal: &[],
+    });
+    let why = match Client::new(login, &up.http()).check().await {
+        Err(FmpError::Unreachable(why)) if why.contains("a host it is not granted") => why,
+        other => panic!("not a refused host: {other:?}"),
+    };
+    assert!(!why.contains(KEY) && !why.contains("http"), "{why}");
+    assert!(up.sent().await.is_empty(), "the upstream heard it");
+}

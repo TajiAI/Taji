@@ -1,0 +1,176 @@
+use std::collections::BTreeSet;
+
+use serde_json::json;
+use taji_plugin::vendor::assert_fills;
+use taji_plugin::vendor::brokerage::read::Filled;
+use wiremock::matchers::{path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use super::*;
+use crate::tests::{answering, client, sent};
+
+/// 2026-12-21 14:30Z, a Monday's open.
+const OPEN: i64 = 1_797_863_400;
+
+/// Receipt, in ns.
+const NOW: i64 = (OPEN + 3_600) * 1_000_000_000;
+
+fn it(text: &str) -> Subject {
+    text.parse().expect("an item")
+}
+
+fn row(symbol: &str, timestamp: i64) -> Value {
+    json!({"symbol": symbol, "name": "Zed Corp", "price": 11.0, "changePercentage": 10.0,
+           "change": 1.0, "volume": 1000, "dayLow": 9.0, "dayHigh": 12.0, "yearHigh": 20.0,
+           "yearLow": 5.0, "marketCap": null, "priceAvg50": 10.0, "priceAvg200": 9.5,
+           "exchange": "NYSE", "open": 10.0, "previousClose": 10.0, "timestamp": timestamp})
+}
+
+#[test]
+fn the_manifest_parses_and_names_the_source() {
+    let manifest = taji_plugin::Plugin::manifest(&crate::Plugin);
+    assert_eq!(manifest.id, crate::ID);
+}
+
+#[test]
+fn a_quote_is_the_last_price_and_the_stated_day_with_no_book() {
+    let pair = quote_pair("ZZZ", &row("ZZZ", OPEN + 60), NOW);
+    let filled: BTreeSet<&str> = pair.filled().into_iter().collect();
+    assert_fills(&FACTS, EQUITY, DataProduct::Quotes, filled);
+    let (quote, trade) = pair;
+    let (quote, trade) = (quote.expect("the day"), trade.expect("the print"));
+    assert_eq!((quote.bid_price, quote.ask_price), (None, None));
+    assert_eq!(quote.volume, Some(1000.into()));
+    let day = quote.day.expect("stated");
+    assert_eq!(
+        [day.prev_close, day.change, day.change_pct],
+        [Some(10.into()), Some(1.into()), Some(10.into())]
+    );
+    assert_eq!(trade.price, 11.into());
+    assert_eq!(trade.ts_event, Some((OPEN + 60) * 1_000_000_000));
+    assert_eq!((quote.delayed, trade.delayed), (None, None));
+}
+
+#[test]
+fn a_bar_fills_what_facts_declares() {
+    let page = json!([{"symbol": "ZZZ", "date": "2026-12-21", "open": 10.0, "high": 12.0,
+                       "low": 9.0, "close": 11.0, "volume": 1000, "vwap": 10.5}]);
+    let pulled = Pulled {
+        timeframe: Timeframe::Daily,
+        session: taji_plugin::vendor::brokerage::EquitySession::Regular,
+        span: (0, OPEN),
+        now: OPEN,
+    };
+    let page = Bytes::from(page.to_string());
+    let bars = bars(crate::BARS_FORMAT, &[page], &it("equity:ZZZ"), pulled).unwrap();
+    assert_eq!(bars.len(), 1);
+    assert_fills(&FACTS, EQUITY, DataProduct::Bars, bars[0].filled());
+}
+
+#[tokio::test]
+async fn one_symbol_asks_quote_and_two_ask_batch_quote() {
+    let server = MockServer::start().await;
+    Mock::given(path("/stable/quote"))
+        .and(query_param("symbol", "ZZZ"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([row("ZZZ", OPEN)])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let listed = json!([row("ZZ-B", OPEN), row("ELSE", OPEN)]);
+    Mock::given(path("/stable/batch-quote"))
+        .and(query_param("symbols", "ZZZ,ZZ-B"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(listed))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let c = client(&server);
+    let (zzz, zzb) = (it("equity:ZZZ"), it("equity:ZZ.B"));
+
+    let one = quotes(&c, std::slice::from_ref(&zzz), NOW).await.unwrap();
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].0, zzz);
+
+    let two = quotes(&c, &[zzz, zzb.clone()], NOW).await.unwrap();
+    assert_eq!(two.len(), 1, "a symbol unanswered or unasked is left out");
+    let (item, pair) = &two[0];
+    let trade = pair.as_ref().unwrap().1.as_ref().unwrap();
+    assert_eq!((item, trade.symbol.as_str()), (&zzb, "ZZ.B"));
+}
+
+const RESTRICTED: &str =
+    "Restricted Endpoint: This endpoint is not available under your current subscription";
+
+#[tokio::test]
+async fn a_list_the_plan_lacks_is_no_source_and_never_a_fan_out() {
+    let (server, c) = answering(ResponseTemplate::new(402).set_body_string(RESTRICTED)).await;
+    let items = [it("equity:ZZZ"), it("equity:ZZ.B")];
+    for _ in 0..2 {
+        let got = quotes(&c, &items, NOW).await;
+        assert!(
+            matches!(&got, Err(VendorError::NoSource(why)) if why.contains(RESTRICTED)),
+            "{got:?}"
+        );
+    }
+    assert_eq!(sent(&server).await, 1);
+    let one = quotes(&c, &items[..1], NOW).await;
+    assert!(matches!(one, Err(VendorError::PlanRefused(_))), "{one:?}");
+}
+
+#[tokio::test]
+async fn an_item_fmp_does_not_spell_is_no_source_unsent() {
+    let (server, c) = answering(ResponseTemplate::new(200).set_body_json(json!([]))).await;
+    let index = it("index:$SPX");
+    let one = quote_row(&c, &index).await;
+    assert!(matches!(one, Err(VendorError::NoSource(_))), "{one:?}");
+    let list = quotes(&c, &[index], NOW).await;
+    assert!(matches!(list, Err(VendorError::NoSource(_))), "{list:?}");
+    assert_eq!(sent(&server).await, 0);
+}
+
+#[test]
+fn the_forming_day_is_the_opens_own() {
+    let day = day_of(&row("ZZZ", OPEN + 60), OPEN).expect("today's");
+    assert_eq!(day.as_of, OPEN + 60);
+    assert_eq!(day.bar.time, OPEN - 52_200, "UTC midnight");
+    assert_eq!(
+        [
+            day.bar.open,
+            day.bar.high,
+            day.bar.low,
+            day.bar.close,
+            day.bar.volume
+        ],
+        [10, 12, 9, 11, 1000].map(Into::into)
+    );
+    assert_eq!(day_of(&row("ZZZ", OPEN - 86_400), OPEN), None);
+}
+
+/// Each refusal of the bars client, as the hub routes it.
+#[test]
+fn a_bars_refusal_keeps_its_route() {
+    let (fmp, item) = (Fmp::default(), it("equity:ZZZ"));
+    let routed = |e: FmpError| fmp.error(&item, e.into());
+    assert!(matches!(
+        routed(FmpError::PlanRefused("x".into())),
+        VendorError::PlanRefused(_)
+    ));
+    assert!(matches!(
+        routed(FmpError::NoSource("x".into())),
+        VendorError::NoSource(_)
+    ));
+    assert!(matches!(
+        routed(FmpError::RateLimited { retry_after_s: 60 }),
+        VendorError::RateLimited {
+            retry_after_ms: 60_000
+        }
+    ));
+    assert!(matches!(
+        routed(FmpError::Refused("x".into())),
+        VendorError::Vendor(_)
+    ));
+}
+
+#[test]
+fn its_key_reaches_fmps_host_alone() {
+    assert_eq!(Fmp::default().hosts(), ["financialmodelingprep.com"]);
+}

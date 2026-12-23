@@ -1,0 +1,35 @@
+id = "fmp"
+name = "Financial Modeling Prep"
+version = "0.1.0"
+about = "Financial Modeling Prep's stock data on your own API key: daily bars as traded, adjusted for splits and spin-offs, or for dividends too, and last-price quotes."
+
+[card]
+value = "Fundamentals, estimates and prices"
+cost = "Free tier or plan"
+needs = "API key"
+feed = "End of day on free"
+
+[[sources]]
+id = "fmp"
+
+[[link]]
+form = "fmp"
+kind = "fields"
+group = "Data providers"
+title = "Financial Modeling Prep"
+lede = "Paste the API key; Taji seals it in your vault."
+next = "Paste the API key"
+risk = "Your plan's own limits apply: the free plan answers 250 requests a day. What your plan lacks passes to your next provider."
+act = "Link"
+brief = { why = "Daily stock bars on three price bases, and last-price quotes.", reads = "Taji reads daily bars and quotes only.", never = "Financial Modeling Prep is data, not a brokerage: this key places no orders and reads no account.", need = "A Financial Modeling Prep account and its API key; a free plan will do." }
+steps = [
+  { id = "plan", yours = true, title = "Choose a plan", say = "Make a Financial Modeling Prep account and pick a plan; the free one works.", open = "https://site.financialmodelingprep.com/developer/docs/pricing" },
+  { id = "key", title = "Copy your API key", say = "In your Financial Modeling Prep dashboard, copy your API key.", open = "https://site.financialmodelingprep.com/developer/docs/dashboard" },
+]
+fields = [
+  { name = "key", label = "API key", kind = "secret" },
+]
+sources = [
+  ["Choose a plan", "https://site.financialmodelingprep.com/developer/docs/pricing"],
+  ["Get a key", "https://site.financialmodelingprep.com/developer/docs/dashboard"],
+]

@@ -1,0 +1,325 @@
+//! Financial Modeling Prep's reads: a stock's daily bars off the client the
+//! seat files, and its quotes and forming day off FMP's quote row, which
+//! states the last regular price and the day's figures and never a book.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use bytes::Bytes;
+use serde_json::Value;
+use taji_plugin::Cx;
+use taji_plugin::vendor::brokerage::data_request::{CostClass, Interval, ProviderCap};
+use taji_plugin::vendor::brokerage::egress::Login;
+use taji_plugin::vendor::brokerage::queue::Spend;
+use taji_plugin::vendor::brokerage::{
+    BrokerageError, DataProduct, InstrumentClass, QuoteTick, ReadError, Subject,
+};
+use taji_plugin::vendor::types::{Adjustment, OHLCV, Timeframe, bar_start, px};
+use taji_plugin::vendor::{
+    CHECK_TIMEOUT, Day, Facts, KeyVerdict, Pair, Plan, Pulled, Seat, Seated, Source, Span, Unit,
+    VendorError, Words, ticks, vendor_error,
+};
+
+use crate::{Client, FmpError, provider, spell};
+
+const EQUITY: InstrumentClass = InstrumentClass::Equity;
+
+pub const READS: &[(InstrumentClass, DataProduct, Span)] = &[
+    (EQUITY, DataProduct::Bars, Span::History),
+    (EQUITY, DataProduct::Quotes, Span::Now),
+];
+
+const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
+    (EQUITY, DataProduct::Bars, &[]),
+    (
+        EQUITY,
+        DataProduct::Quotes,
+        &["last", "volume", "prev_close", "change", "change_pct"],
+    ),
+];
+
+static CAP: ProviderCap = ProviderCap {
+    classes: &[EQUITY],
+    intervals: &[Interval::Daily],
+    first: &[],
+    narrowed: &[],
+    // Each plan's own reach, unmeasured.
+    depth: &[],
+    adjustments: &[
+        Adjustment::SplitSpinoff,
+        Adjustment::Raw,
+        Adjustment::SplitDividendSpinoff,
+    ],
+    volumeless: &[],
+    cost: CostClass::Free,
+    rate_per_min: 5,
+    native: &[],
+    clip_s: &[],
+    basisless: false,
+    forms_day: true,
+};
+
+/// What FMP declares: daily bars and quotes of stocks. Its plans gate routes
+/// and symbols, not classes, so each is learned off FMP's own refusal.
+pub static FACTS: Facts = Facts {
+    id: crate::ID,
+    seat: Seat::Key { anew: false },
+    reads: READS,
+    fills: FILLS,
+    quote_batch: 100,
+    bars: Some((crate::BARS_FORMAT, bars)),
+    bars_cap: Some(&CAP),
+    offer: Some(&crate::offer::OFFER),
+    ..Facts::NONE
+};
+
+fn bars(
+    format: &str,
+    pages: &[Bytes],
+    _item: &Subject,
+    pulled: Pulled,
+) -> Result<Vec<OHLCV>, String> {
+    crate::parse_bars(format, pages, pulled.span)
+}
+
+/// Financial Modeling Prep as a [`Source`]: the client over the linked key's
+/// login, seated by the hub, which every read goes through.
+#[derive(Default)]
+pub struct Fmp {
+    seated: Mutex<Option<Arc<Client>>>,
+    /// The client a test seats in place of one over the linked key's login.
+    held: Option<Arc<Client>>,
+    /// The fake vendor a test's source dials; `None` is the vendor.
+    at: Option<String>,
+}
+
+impl Fmp {
+    /// One whose seat is `client`. Tests only.
+    #[must_use]
+    pub fn over(client: Client) -> Self {
+        Self {
+            held: Some(Arc::new(client)),
+            ..Self::default()
+        }
+    }
+
+    /// One dialing the fake vendor at `base`. Tests only.
+    #[must_use]
+    pub fn at(base: &str) -> Self {
+        Self {
+            at: Some(base.to_string()),
+            ..Self::default()
+        }
+    }
+
+    fn base(&self) -> &str {
+        self.at.as_deref().unwrap_or(crate::BASE_URL)
+    }
+
+    fn client(&self) -> Result<Arc<Client>, VendorError> {
+        (self.seated.lock().unwrap_or_else(PoisonError::into_inner))
+            .clone()
+            .ok_or(VendorError::NoStoredCredentials)
+    }
+}
+
+#[taji_plugin::async_trait]
+impl Source for Fmp {
+    fn facts(&self) -> &'static Facts {
+        &FACTS
+    }
+
+    /// A client over the linked key's login, built anew at each seat, so a
+    /// relink's key is the one read and a route the last plan lacked is asked
+    /// again.
+    fn seat(&self, cx: &Cx) -> Option<Seated> {
+        let client = match &self.held {
+            Some(held) => Some(held.clone()),
+            None => (cx.login(None)).map(|login| Arc::new(Client::new(login, self.base()))),
+        };
+        (self.seated.lock().unwrap_or_else(PoisonError::into_inner)).clone_from(&client);
+        Some(Seated {
+            history: Some(client?),
+            live: None,
+            kept: false,
+        })
+    }
+
+    /// A key's plan gates routes and symbols, not classes: each is learned off
+    /// its 402.
+    async fn probe(&self, _cx: &Cx) -> Option<Plan> {
+        Some(Plan::new())
+    }
+
+    fn error(&self, _item: &Subject, e: BrokerageError) -> VendorError {
+        match e {
+            BrokerageError::Refused { status: 402, body } => VendorError::PlanRefused(body),
+            BrokerageError::Unsupported(words) => VendorError::NoSource(words),
+            e => vendor_error(e),
+        }
+    }
+
+    /// The host of the API its key is sent to.
+    fn hosts(&self) -> Vec<String> {
+        (reqwest::Url::parse(self.base()).ok())
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .into_iter()
+            .collect()
+    }
+
+    /// AAPL's quote on `login`: `Accepted`, `Refused` in FMP's words on a 401,
+    /// else `Unreachable`.
+    async fn check(&self, login: &Login) -> Option<(KeyVerdict, Option<Plan>)> {
+        let client = Client::new(login.clone(), self.base());
+        let verdict = match tokio::time::timeout(CHECK_TIMEOUT, client.check()).await {
+            Ok(Ok(())) => KeyVerdict::Accepted,
+            Ok(Err(FmpError::Refused(words))) => KeyVerdict::Refused(words),
+            _ => KeyVerdict::Unreachable,
+        };
+        Some((verdict, None))
+    }
+
+    async fn quote(
+        &self,
+        cx: &Cx,
+        item: &Subject,
+        _words: &Words,
+        now: i64,
+    ) -> Result<Pair, VendorError> {
+        let client = self.client()?;
+        let row = cx.call(quote_row(&client, item)).await?;
+        let row = row.ok_or_else(|| VendorError::NoSource(format!("fmp quotes no {item}")))?;
+        Ok(quote_pair(&item.key(), &row, now))
+    }
+
+    async fn quotes_now(
+        &self,
+        cx: &Cx,
+        _class: InstrumentClass,
+        items: &[Subject],
+        now: i64,
+    ) -> Result<Vec<(Subject, Result<Pair, ReadError>)>, VendorError> {
+        let client = self.client()?;
+        cx.call(quotes(&client, items, now)).await
+    }
+
+    async fn forming_day(
+        &self,
+        cx: &Cx,
+        item: &Subject,
+        open: i64,
+    ) -> Result<Option<Day>, VendorError> {
+        let client = self.client()?;
+        let row = cx.call(quote_row(&client, item)).await?;
+        Ok(row.and_then(|row| day_of(&row, open)))
+    }
+
+    async fn read(&self, _cx: &Cx, ask: &Unit) -> Result<Value, VendorError> {
+        Err(VendorError::NoSource(format!(
+            "fmp reads no {} {}",
+            ask.class.wire(),
+            ask.product.wire()
+        )))
+    }
+
+    fn rate_limits(&self) -> Vec<(String, Vec<Spend>)> {
+        crate::rate_limits()
+    }
+}
+
+/// `item`'s row off FMP's one-symbol quote; an item it does not spell is
+/// `NoSource`, unsent.
+async fn quote_row(client: &Client, item: &Subject) -> Result<Option<Value>, VendorError> {
+    let symbol =
+        spell(item).ok_or_else(|| VendorError::NoSource(format!("fmp quotes no {item}")))?;
+    client.quote(&symbol).await.map_err(trading)
+}
+
+/// `items`' quotes off one request: one item on `quote`, which every plan
+/// serves, more on `batch-quote`. A plan without the list passes this ask on
+/// as `NoSource`: `PlanRefused` would end its one-symbol quotes too, and a
+/// request a symbol would spend the free plan's day on a watchlist.
+async fn quotes(
+    client: &Client,
+    items: &[Subject],
+    now: i64,
+) -> Result<Vec<(Subject, Result<Pair, ReadError>)>, VendorError> {
+    let spelled: Vec<(String, &Subject)> = (items.iter())
+        .filter_map(|item| Some((spell(item)?, item)))
+        .collect();
+    let symbols: Vec<&str> = spelled.iter().map(|(symbol, _)| symbol.as_str()).collect();
+    let rows = match symbols.as_slice() {
+        [] => return Err(VendorError::NoSource("fmp quotes stocks alone".into())),
+        [one] => (client.quote(one).await.map_err(trading)?)
+            .into_iter()
+            .collect(),
+        many => client.quotes(many).await.map_err(|e| match e {
+            FmpError::PlanRefused(_) => VendorError::NoSource(e.to_string()),
+            e => trading(e),
+        })?,
+    };
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            let (_, item) = spelled
+                .iter()
+                .find(|(symbol, _)| row["symbol"] == **symbol)?;
+            Some(((*item).clone(), Ok(quote_pair(&item.key(), row, now))))
+        })
+        .collect())
+}
+
+/// `row` as `symbol`'s last print and the day FMP states beside it. FMP states
+/// no book, and not whether it is delayed.
+fn quote_pair(symbol: &str, row: &Value, now: i64) -> Pair {
+    let of = (symbol, EQUITY, provider());
+    let day = ["previousClose", "change", "changePercentage"].map(|key| px::from_json(&row[key]));
+    let quote = QuoteTick::with_day(None, of, day, now, None).map(|quote| QuoteTick {
+        volume: px::from_json(&row["volume"]),
+        ..quote
+    });
+    let trade = px::from_json(&row["price"]).and_then(|price| {
+        let at = (row["timestamp"].as_i64()).and_then(|s| s.checked_mul(1_000_000_000));
+        ticks::trade_tick(of, (price, None), (at, now), None)
+    });
+    (quote, trade)
+}
+
+/// `row`'s day where its `timestamp` falls on the day of the session opening
+/// at `open`: before the open its figures are still the day before's.
+fn day_of(row: &Value, open: i64) -> Option<Day> {
+    let as_of = row["timestamp"].as_i64()?;
+    let time = bar_start(as_of, Timeframe::Daily);
+    if time != bar_start(open, Timeframe::Daily) {
+        return None;
+    }
+    let figure = |key: &str| px::from_json(&row[key]);
+    Some(Day {
+        bar: OHLCV {
+            time,
+            open: figure("open")?,
+            high: figure("dayHigh")?,
+            low: figure("dayLow")?,
+            close: figure("price")?,
+            volume: px::count(crate::ID, figure("volume")?, false).ok()?,
+            ..OHLCV::default()
+        },
+        provider: provider(),
+        as_of,
+    })
+}
+
+/// An FMP refusal as the hub routes it: the plan's and a read FMP holds none
+/// of fall through to the next provider, a rate limit holds later calls.
+fn trading(e: FmpError) -> VendorError {
+    match e {
+        FmpError::RateLimited { retry_after_s } => VendorError::RateLimited {
+            retry_after_ms: retry_after_s.saturating_mul(1000),
+        },
+        FmpError::PlanRefused(_) => VendorError::PlanRefused(e.to_string()),
+        FmpError::NoSource(_) => VendorError::NoSource(e.to_string()),
+        other => VendorError::Vendor(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

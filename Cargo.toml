@@ -15,6 +15,7 @@ members = [
     "plugins/schwab",
     "plugins/fred",
     "plugins/unusual-whales",
+    "plugins/fmp",
     "plugins/databento",
     "plugins/robinhood-agentic",
     "plugins/robinhood-reads",
@@ -125,6 +126,7 @@ taji-databento = { path = "plugins/databento" }
 taji-massive = { path = "plugins/massive" }
 taji-fred = { path = "plugins/fred" }
 taji-unusual-whales = { path = "plugins/unusual-whales" }
+taji-fmp = { path = "plugins/fmp" }
 cboe-daily = { path = "plugins/cboe-daily" }
 ssga = { path = "plugins/ssga" }
 taji-coinbase = { path = "plugins/coinbase" }

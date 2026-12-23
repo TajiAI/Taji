@@ -6947,6 +6947,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "taji-fmp"
+version = "0.5.0"
+dependencies = [
+ "bytes",
+ "jiff 1.1.1",
+ "log",
+ "reqwest 0.13.5",
+ "serde_json",
+ "taji-brokerage",
+ "taji-live",
+ "taji-plugin",
+ "tokio",
+ "wiremock",
+ "zeroize",
+]
+
+[[package]]
 name = "taji-fred"
 version = "0.5.0"
 dependencies = [
