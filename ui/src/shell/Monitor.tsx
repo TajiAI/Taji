@@ -15,7 +15,7 @@ import { openedQuery } from "./asked";
 import Installed from "./installed";
 import { tabWord } from "./layout";
 import { monitors, TradesMark, WrittenMark } from "./PaneHead";
-import { PaneUnder, propsOf } from "./PaneState";
+import { drawnState, PaneUnder, propsOf } from "./PaneState";
 import "./shell.css";
 import "./frame.css";
 import "./monitor.css";
@@ -70,7 +70,7 @@ export default function Monitor() {
   const Icon = onTop ? Pin : PinOff;
   return (
     <div className="grid monitor" data-eid="monitor">
-      <section className="pane" aria-label={word ?? undefined} data-eid="pane" data-pane-id={paneId} data-kind={record?.kind} data-active="true" data-state={record?.state ?? undefined}>
+      <section className="pane" aria-label={word ?? undefined} data-eid="pane" data-pane-id={paneId} data-kind={record?.kind} data-active="true" data-state={drawnState(record)}>
         <div className="pane-head" data-eid="pane.head">
           {record && <WrittenMark kind={record.kind} />}
           {record && <TradesMark kind={record.kind} />}

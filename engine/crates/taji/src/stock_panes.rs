@@ -1250,7 +1250,7 @@ fn item_of(item: &str) -> Result<(), String> {
 }
 
 /// How far one node of a view can be drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeStatus {
     Ready,
@@ -1313,6 +1313,30 @@ pub fn view_readiness(props: &ViewProps, world: &World) -> Vec<NodeReadiness> {
                 products,
                 needs,
             }
+        })
+        .collect()
+}
+
+/// A part of a view with no data, as the verb that wrote the view answers it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ShortPart {
+    /// Its place in the view: `root`, `root.children[1]`, `root.children[1].template`.
+    pub node_id: String,
+    /// `missing_data` or `not_built`, never `ready`.
+    pub status: NodeStatus,
+    /// `Needs order book on equities: link Schwab`, `Not built: no product acme.flow`.
+    pub detail: String,
+}
+
+/// The nodes of `props` [`view_readiness`] does not judge ready.
+#[must_use]
+pub fn short(props: &ViewProps, world: &World) -> Vec<ShortPart> {
+    (view_readiness(props, world).into_iter())
+        .filter(|node| node.status != NodeStatus::Ready)
+        .map(|node| ShortPart {
+            node_id: node.node_id,
+            status: node.status,
+            detail: node.detail,
         })
         .collect()
 }
@@ -1738,6 +1762,12 @@ pub fn word(kind: &PaneKindRecord) -> String {
         Ok(Value::String(word)) => word,
         _ => unreachable!("a pane kind serializes to its word"),
     }
+}
+
+/// The view a `kind` pane holding `props` draws; `None` for another kind, or one not yet configured.
+#[must_use]
+pub fn view(kind: &PaneKindRecord, props: &Value) -> Option<ViewProps> {
+    (word(kind) == VIEW).then(|| ViewProps::deserialize(props).ok())?
 }
 
 /// `kind`'s props schema; `None` for a kind that holds none.

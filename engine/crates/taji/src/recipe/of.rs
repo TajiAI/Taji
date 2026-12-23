@@ -1160,30 +1160,26 @@ mod tests {
         );
     }
 
-    /// A docked view is drawn whatever it lacks, as an answer's is: each of its parts says its own.
+    /// A docked view is judged by its parts: `not_built` in the words of the
+    /// one nobody holds, else `no_data` naming who would serve what it lacks.
     #[test]
-    fn a_docked_view_missing_a_product_is_ready() {
+    fn a_docked_view_is_judged_by_its_parts() {
+        use crate::plugin::readiness::{Server, World};
         use crate::recipe::{Ground, State as Judged, pane_states};
-        let view = json!({"root": {"type": "stack", "children": [
-            {"type": "tick", "value": {"product": "quotes", "words": {"symbols": "equity:SIMA"}, "column": "bid"}},
-            {"type": "tick", "value": {"product": "gone.flow", "column": "net"}}]}});
-        let mut grid = PaneLayout::create();
-        grid.insert_pane_with(1, |id| {
-            Box::new(KindPane {
-                id,
-                kind: PaneKindRecord::Plugin(crate::stock_panes::VIEW.into()),
-                props: view,
-            })
-        });
-        grid.set_workspace_layout(Tree {
-            root: tree::Node::Stack {
-                active: 1,
-                panes: vec![1],
-            },
-            focused: 1,
-        })
-        .expect("a tree");
-        let mut world = crate::recipe::tests::world();
+        use taji_brokerage::{DataProduct, InstrumentClass::Equity};
+        let mut world = World {
+            servers: vec![Server {
+                id: "far",
+                name: "FAR".into(),
+                reads: &[(Equity, DataProduct::Quotes, taji_plugin::vendor::Span::Now)],
+                fills: &[],
+                unclassed: &[],
+                metered: false,
+                linked: false,
+                on: false,
+            }],
+            ..crate::recipe::tests::world()
+        };
         let ui = world.plugins[0].ui.as_mut().expect("its [ui]");
         let mut pane = ui.panes[0].clone();
         pane.kind = crate::stock_panes::VIEW.into();
@@ -1196,10 +1192,44 @@ mod tests {
             settings: None,
             now: NOW,
         };
-        let states = pane_states(&Desk::new(grid), &Shelf::default(), &ground, &|_| None);
+        let judged = |parts: Value| {
+            let mut grid = PaneLayout::create();
+            grid.insert_pane_with(1, |id| {
+                Box::new(KindPane {
+                    id,
+                    kind: PaneKindRecord::Plugin(crate::stock_panes::VIEW.into()),
+                    props: json!({"root": {"type": "stack", "children": parts}}),
+                })
+            });
+            grid.set_workspace_layout(Tree {
+                root: tree::Node::Stack {
+                    active: 1,
+                    panes: vec![1],
+                },
+                focused: 1,
+            })
+            .expect("a tree");
+            let states = pane_states(&Desk::new(grid), &Shelf::default(), &ground, &|_| None);
+            let view = states[&1].clone();
+            (view.state, view.sentence.expect("a sentence"), view.would)
+        };
+        let bid = json!({"type": "tick", "value": {"product": "quotes", "words": {"symbols": "equity:SIMA"}, "column": "bid"}});
+        let net = json!({"type": "tick", "value": {"product": "gone.flow", "column": "net"}});
         assert_eq!(
-            (states[&1].state, &states[&1].sentence),
-            (Judged::Ready, &None)
+            judged(json!([bid, net])),
+            (
+                Judged::NotBuilt,
+                "Not built: no product gone.flow".into(),
+                Vec::new()
+            )
+        );
+        assert_eq!(
+            judged(json!([bid])),
+            (
+                Judged::NoData,
+                "Needs quotes on equities: link FAR".into(),
+                vec!["far".into()]
+            )
         );
     }
 

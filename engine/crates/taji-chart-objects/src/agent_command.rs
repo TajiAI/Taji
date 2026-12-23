@@ -583,7 +583,7 @@ pub struct SetLayoutSlot {
     panes. Slots are the preset's stacks in reading order, 0-based, and the \
     layout's panes fill them in that order; unlisted slots keep/inherit their \
     binding; a slot with `window` becomes a frozen historical exhibit. \
-    Answers `{\"node\",\"pane_ids\":[…]}`, the layout's pane ids in slot \
+    Answers `{\"node\",\"pane_ids\":[…],\"short\":[]}`, the layout's pane ids in slot \
     order (use them to target follow-up tools); the panes fill behind \
     skeletons, so a read of `desk/<id>/chart` shows the loaded state. A \
     refusal is `{\"error\",\"reason\"}`: 400 `bad_ask` with `violations` \
@@ -633,8 +633,11 @@ pub struct SetLayoutCmd {
     room. In an empty layout the pane fills the canvas. Supply \
     `window` to freeze the new pane to a historical range (evidence \
     exhibit). \
-    Answers `{\"node\",\"pane_ids\":[<new id>]}`: the pane EXISTS, though its \
-    data may not have loaded (it fills behind a skeleton). A refusal is \
+    Answers `{\"node\",\"pane_ids\":[<new id>],\"short\":[…]}`: the pane EXISTS, though its \
+    data may not have loaded (it fills behind a skeleton); `short` is each \
+    part of a `taji.view` with no data to load, its `node_id`, its `status` \
+    (`missing_data`, no linked provider serves it; `not_built`, nobody holds \
+    its product or column) and why, `detail`. A refusal is \
     `{\"error\",\"reason\"}`: 400 `bad_ask` with `violations` for a body \
     the schema refuses, 404 `unknown_pane`, 409 `no_room`, or 409 \
     `declined`, its `reason` led by `range_unavailable` and the available \
@@ -718,7 +721,7 @@ pub struct AddPaneCmd {
 /// the user is looking at mid-turn is a focus theft).
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[schemars(
-    description = "Remove a pane THIS AGENT created earlier (e.g. an evidence pane that no longer earns its space). Panes the user created, and the currently-active pane, are refused. Answers `{\"node\",\"pane_ids\":[…]}`; `pane_ids` is empty. A refusal is `{\"error\",\"reason\"}`: 400 `bad_ask` with `violations`, 404 `unknown_pane`, 409 `no_room` or `declined`."
+    description = "Remove a pane THIS AGENT created earlier (e.g. an evidence pane that no longer earns its space). Panes the user created, and the currently-active pane, are refused. Answers `{\"node\",\"pane_ids\":[],\"short\":[]}`. A refusal is `{\"error\",\"reason\"}`: 400 `bad_ask` with `violations`, 404 `unknown_pane`, 409 `no_room` or `declined`."
 )]
 pub struct RemovePaneCmd {
     /// The agent-created pane to remove.
@@ -738,7 +741,7 @@ pub struct RemovePaneCmd {
 /// undo entry.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[schemars(
-    description = "Move focus (the active-pane highlight + scroll) to a pane: the narration camera, focus each pane as you describe it. This is view state, not an edit: not undoable. Answers `{\"node\",\"pane_ids\":[…]}`; `pane_ids` is empty. A refusal is `{\"error\",\"reason\"}`: 400 `bad_ask` with `violations`, 404 `unknown_pane`, 409 `no_room` or `declined`."
+    description = "Move focus (the active-pane highlight + scroll) to a pane: the narration camera, focus each pane as you describe it. This is view state, not an edit: not undoable. Answers `{\"node\",\"pane_ids\":[],\"short\":[]}`. A refusal is `{\"error\",\"reason\"}`: 400 `bad_ask` with `violations`, 404 `unknown_pane`, 409 `no_room` or `declined`."
 )]
 pub struct FocusPaneCmd {
     /// The pane to focus.
@@ -849,7 +852,8 @@ pub struct ResizeCmd {
     else a pane of that kind already in the stacks is focused and answered; \
     else a new pane of it becomes the popup. While a pane of another kind is \
     the popup it is refused (`popup_open`): close that one first with \
-    `close_pane`. It never closes a pane. `pane_ids` is the pane answered.")]
+    `close_pane`. It never closes a pane. `pane_ids` is the pane answered, `short` as \
+    `add_pane` answers it.")]
 pub struct PopupCmd {
     pub kind: crate::agent_dto::AgentPaneKind,
 

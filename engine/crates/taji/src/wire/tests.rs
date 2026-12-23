@@ -10823,7 +10823,12 @@ fn layout_wire(id: DeskId, changes: &Stamper) -> LayoutWire {
                         if let Some(refused) = refused {
                             return Err(refused.to_string());
                         }
-                        Ok(vec![7, 8])
+                        let short = crate::stock_panes::ShortPart {
+                            node_id: "root".into(),
+                            status: crate::stock_panes::NodeStatus::NotBuilt,
+                            detail: "Not built: no product acme.flow".into(),
+                        };
+                        Ok((vec![7, 8], vec![short]))
                     },
                     app: &mut |_| panic!("no app verb expected"),
                 },
@@ -10856,8 +10861,11 @@ fn the_layout_verbs_route_and_answer_pane_ids() {
             .to_string(),
     );
     assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["node"], format!("desk/{id}/layout"), "{body}");
-    assert_eq!(json(&body)["pane_ids"], json!([7, 8]), "{body}");
+    let short = json!([{"node_id": "root", "status": "not_built", "detail": "Not built: no product acme.flow"}]);
+    assert_eq!(
+        json(&body),
+        json!({"node": format!("desk/{id}/layout"), "pane_ids": [7, 8], "short": short})
+    );
 
     // The path IS the Desk, and the body is the generated schema's own.
     {
@@ -12241,6 +12249,7 @@ impl TestApp {
                 let node = format!("desk/{desk}/layout");
                 Ok(match verb {
                     AppVerb::Keep { .. } => json!({ "node": node, "released": [] }),
+                    AppVerb::SetProps { .. } => json!({ "node": node, "short": [] }),
                     _ => json!({ "node": node }),
                 })
             }

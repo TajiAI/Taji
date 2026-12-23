@@ -1536,9 +1536,9 @@ export interface components {
             props: unknown;
             /** The provider it is pinned to, as a pane's `provider`; absent with none. */
             provider?: (string | null);
-            /** The fault's or the wait's words, as a pane's `sentence`; `null` while `live` and as `state` is. */
+            /** As a pane's `sentence`: a view's, or the fault's or the wait's words; `null` while `live` and as `state` is. */
             sentence: (string | null);
-            /** For a `taji.table` or `taji.card` over a written plugin's product, as a pane's `state` says it (`live`, `fault`, `checking`, `waiting`, `stale`; `ready` for a disabled plugin's); `null` for any other, and where the tree embeds the layout (`GET /`). */
+            /** As a pane's `state` says it, for a `taji.view` (`ready`, `no_data`, `not_built`) and a `taji.table` or `taji.card` over a written plugin's product (`live`, `fault`, `checking`, `waiting`, `stale`; `ready` for a disabled plugin's); `null` for any other, and where the tree embeds the layout (`GET /`). */
             state: (components["schemas"]["State"] | null);
             /** The kernel's words for what it shows; `null` where it has none, which the window draws as its kind's label. */
             title: (string | null);
@@ -1582,7 +1582,7 @@ export interface components {
             reads?: (string[] | null);
             /** That item's sentence, `Needs order book on equities: link Schwab`; a written plugin's pane's the fault's or the wait's words (`mine@3 threw at main.py:12: ZeroDivisionError: division by zero`), `null` while `live`; `null` as `state` is. */
             sentence: (string | null);
-            /** Whether its data is linked, as the Desk's own recipe's `GET /read/desk/<id>/recipe` item for it judges (`ready`, `no_data`, `not_built`); for a `taji.table` or `taji.card` over a written plugin's product, `checking` while a write of it checks (its sentence naming the version checked, `mine@4: checking`), `waiting` while its `[sign_in]` is unlinked, `stale` where its version seated no longer loads, `fault` where its health reads `fault`, or where that version threw since its seat on a read of the pane's product and words (`symbols` among them) and no such read was served after, `no_data` and `not_built` as judged (a disabled plugin's pane among them, never `fault`), else `live`; `null` for a pane no item judges (the popup, or any pane where that recipe does not check) and where the tree embeds the layout (`GET /`). */
+            /** Whether its data is linked, as the Desk's own recipe's `GET /read/desk/<id>/recipe` item for it judges (`ready`, `no_data`, `not_built`), a `taji.view`, the popup too, on its parts, `not_built` where nobody holds what one reads; for a `taji.table` or `taji.card` over a written plugin's product, `checking` while a write of it checks (its sentence naming the version checked, `mine@4: checking`), `waiting` while its `[sign_in]` is unlinked, `stale` where its version seated no longer loads, `fault` where its health reads `fault`, or where that version threw since its seat on a read of the pane's product and words (`symbols` among them) and no such read was served after, `no_data` and `not_built` as judged (a disabled plugin's pane among them, never `fault`), else `live`; `null` for a pane no item judges (any other popup, or any pane where that recipe does not check) and where the tree embeds the layout (`GET /`). */
             state: (components["schemas"]["State"] | null);
             /**
              * Bound item (`ChartBinding::symbol`). Capture always writes `Some`; a
@@ -8397,6 +8397,8 @@ export interface components {
         };
         /** What a read of any node answers: its body, whose type that node's own route declares. */
         Node: unknown;
+        /** How far one node of a view can be drawn. */
+        NodeStatus: ("ready" | "missing_data" | "not_built");
         /** An order a cancel did not end, and why. */
         NotCancelled: {
             /** The order's id. */
@@ -9330,12 +9332,14 @@ export interface components {
             /** One row per (provider, panel, product) it answers, the panels and their short `title`s those `PANELS` puts on the page, off the routing `docs/reference/coverage/panels.md` states. */
             serves: components["schemas"]["PanelServe"][];
         };
-        /** What a layout verb answers: the node, and the panes the apply returned. */
+        /** What a layout verb answers: the node, the panes the apply returned, and what a view on one lacks. */
         Panes: {
             /** The path of the node the verb acted on. */
             node: string;
             /** The layout's panes in slot order for `set_layout`, the new pane for `add_pane`, the pane answered for `popup`, empty otherwise. */
             pane_ids: number[];
+            /** For `add_pane`, `set_kind` and `popup`, each part with no data of the `taji.view` their pane holds; empty where every part has its data, for another kind and for any other verb. */
+            short: components["schemas"]["ShortPart"][];
         };
         /** One param of a recipe. */
         Param: {
@@ -11290,6 +11294,15 @@ export interface components {
             /** The fixed line shown under the draft, not paraphrased: the agent's, or `<who>'s pane staged this; sending is yours.` */
             verbatim: string;
         };
+        /** What `layout/set_props` answers: the layout, and what the view it wrote lacks. */
+        PropsSet: {
+            /** The path of the node the verb acted on. */
+            node: string;
+            /** The `/ws/live` number of the last frame the verb sent, absent where it sent none: a frame at or past it covers the change. */
+            seq?: number;
+            /** Each part with no data of the `taji.view` it wrote; empty where every part has its data, and for another kind. */
+            short: components["schemas"]["ShortPart"][];
+        };
         /** A pane's props for `layout/set_props`: exactly one of `props` and `edits`. */
         PropsSetting: {
             /** A JSON Patch (RFC 6902) of the props it holds, a `path` from their root (`/params/days/default`), every edit or none; what it makes is held to the same schema. */
@@ -12872,6 +12885,15 @@ export interface components {
             /** The list's name. */
             name: string;
             rows: components["schemas"]["ListedAsk"][];
+        };
+        /** A part of a view with no data, as the verb that wrote the view answers it. */
+        ShortPart: {
+            /** `Needs order book on equities: link Schwab`, `Not built: no product acme.flow`. */
+            detail: string;
+            /** Its place in the view: `root`, `root.children[1]`, `root.children[1].template`. */
+            node_id: string;
+            /** `missing_data` or `not_built`, never `ready`. */
+            status: components["schemas"]["NodeStatus"];
         };
         /** When a group of the chart's buttons shows. */
         Shown: ("hover" | "always" | "never");

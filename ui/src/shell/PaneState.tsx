@@ -20,7 +20,10 @@ type Pane = LayoutNode["panes"][number];
  *  table turns it to the stored rows, and a stale pane draws no body, since its version no longer loads to read one. */
 const SAID = new Set(["checking", "waiting", "stale"]);
 
-const noData = (pane: Pane | undefined, bare: boolean) => (pane?.state === "no_data" && !bare ? pane.sentence ?? null : null);
+/** The state a pane is drawn by: none for a view, whose parts each say their own. */
+export const drawnState = (pane: Pane | undefined) => (pane?.kind === "taji.view" ? undefined : pane?.state ?? undefined);
+
+const noData = (pane: Pane | undefined, bare: boolean) => (drawnState(pane) === "no_data" && !bare ? pane?.sentence ?? null : null);
 
 /** Whether the pane's line replaces its body: a `no_data` sentence on any pane but a chart, a `stale` one on every pane. */
 export const hidesBody = (pane: Pane | undefined, kind: string, bare: boolean) => (!!noData(pane, bare) && kind !== "chart") || pane?.state === "stale";
@@ -94,7 +97,7 @@ export function PaneUnder({ node, props, headless = false }: { node: LayoutNode;
   const record = node.panes.find((pane) => pane.paneId === paneId);
   const kind = record?.kind ?? "chart";
   const one = panes().find((pane) => pane.kind === kind);
-  const built = !!record && !!one && record.state !== "not_built";
+  const built = !!record && !!one && drawnState(record) !== "not_built";
   const fault = record?.state === "fault";
   const stored = fault && tabled(deskId, paneId) ? storedTable(record) : null;
   const table = stored && panes().find((pane) => pane.kind === "taji.table");

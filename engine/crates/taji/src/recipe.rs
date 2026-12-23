@@ -1184,10 +1184,11 @@ pub fn written_pane(
 /// id, as [`plan`] judges it: from its kind, held or not, or the plugin
 /// product a `taji.table` or `taji.card` reads, and the chart it follows;
 /// one over a written plugin's product as
-/// [`written_pane`] says it, `seated` that plugin's version seated by id. A
-/// pane the recipe cannot carry (the popup) is not in it. An answer over a
-/// written plugin's product is judged as such a pane, from `ready`: no recipe
-/// carries it. The desk's studies and tables are `stored`'s, so no disk is read.
+/// [`written_pane`] says it, `seated` that plugin's version seated by id. An
+/// answer and the popup, which no recipe carries, are in it where a
+/// `taji.view`, judged as a docked one is, or, an answer, where over a written
+/// plugin's product, judged as such a pane, from `ready`. The desk's studies
+/// and tables are `stored`'s, so no disk is read.
 #[must_use]
 pub fn pane_states(
     desk: &Desk,
@@ -1211,13 +1212,18 @@ pub fn pane_states(
         sentence: None,
         would: Vec::new(),
     };
+    let viewed = |kind: &PaneKindRecord, props: &serde_json::Value| {
+        let view = stock_panes::view(kind, props)?;
+        Some(said(view_item(ground.world, String::new(), view)))
+    };
     let answers = (desk.answers.iter()).filter_map(|answer| {
-        Some((
-            answer.pane_id,
-            written(&answer.kind, &answer.props, ready())?,
-        ))
+        let (kind, props) = (&answer.kind, &answer.props);
+        let state = written(kind, props, ready()).or_else(|| viewed(kind, props))?;
+        Some((answer.pane_id, state))
     });
     let mut states: BTreeMap<u32, PaneState> = answers.collect();
+    let popup = (shelf.panes.iter()).find(|pane| Some(pane.pane_id) == shelf.popup);
+    states.extend(popup.and_then(|pane| Some((pane.pane_id, viewed(&pane.kind, &pane.props)?))));
     let (DeskLayoutRecord::Tree(tree), Some(layout)) =
         (&shelf.layout, recipe.layouts.get(recipe.active))
     else {
@@ -1249,27 +1255,29 @@ pub fn pane_states(
                     built,
                 ),
             };
-            let mut would: Vec<String> = Vec::new();
-            let short = item.needs.iter().filter(|plan| plan.asks.is_empty());
-            for id in short.flat_map(|plan| &plan.would) {
-                if !would.iter().any(|w| w == id) {
-                    would.push((*id).to_owned());
-                }
-            }
-            let judged = PaneState {
-                state: item.state,
-                sentence: Some(item.sentence),
-                would,
-            };
-            // A view stands whatever it lacks: each of its parts says its own.
-            if built && stock_panes::word(&pane.kind) == stock_panes::VIEW {
-                return (id, ready());
-            }
+            let judged = said(item);
             let state = record.and_then(|p| written(&p.kind, &p.props, judged.clone()));
             (id, state.unwrap_or(judged))
         });
     states.extend(panes);
     states
+}
+
+/// `item` as its pane says it.
+fn said(item: Item) -> PaneState {
+    let mut would: Vec<String> = Vec::new();
+    let short =
+        (item.needs.iter()).filter(|plan| item.state == State::NoData && plan.asks.is_empty());
+    for id in short.flat_map(|plan| &plan.would) {
+        if !would.iter().any(|w| w == id) {
+            would.push((*id).to_owned());
+        }
+    }
+    PaneState {
+        state: item.state,
+        sentence: Some(item.sentence),
+        would,
+    }
 }
 
 /// Whether a pane of `kind` is held: a plugin's kind where an enabled plugin
@@ -1399,30 +1407,7 @@ fn pane_item(
             &word,
         )
     } else if let Some(view) = view(pane) {
-        let nodes = stock_panes::view_readiness(&view, world);
-        let title = view.title.unwrap_or_else(|| word.clone());
-        let gone: Vec<&str> = (nodes.iter())
-            .filter(|node| node.status == NodeStatus::NotBuilt)
-            .map(|node| node.detail.as_str())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let mut needs: Vec<NeedPlan> = Vec::new();
-        for plan in nodes.iter().flat_map(|node| &node.needs) {
-            if !needs.contains(plan) {
-                needs.push(plan.clone());
-            }
-        }
-        let item = ready(world, path, ItemKind::Pane, word, title, needs);
-        if gone.is_empty() {
-            item
-        } else {
-            Item {
-                state: State::NotBuilt,
-                sentence: gone.join("; "),
-                ..item
-            }
-        }
+        view_item(world, path, view)
     } else if let Some((what, name)) = tool {
         match tools.get(name) {
             Some((title, needs)) => ready(
@@ -1485,10 +1470,38 @@ fn pane_item(
     }
 }
 
-/// The view `pane` holds; `None` for another kind, or one not yet configured.
+/// The view `pane` holds, as [`stock_panes::view`] reads it.
 fn view(pane: &Pane) -> Option<ViewProps> {
-    (stock_panes::word(&pane.kind) == stock_panes::VIEW).then_some(())?;
-    ViewProps::deserialize(pane.props.as_ref()?).ok()
+    stock_panes::view(&pane.kind, pane.props.as_ref()?)
+}
+
+/// `view`'s item at `path`, on all its parts' needs: `not_built` where a part
+/// reads what nobody holds, in those parts' words.
+fn view_item(world: &World, path: String, view: ViewProps) -> Item {
+    let nodes = stock_panes::view_readiness(&view, world);
+    let word = stock_panes::VIEW.to_owned();
+    let title = view.title.unwrap_or_else(|| word.clone());
+    let gone: Vec<&str> = (nodes.iter())
+        .filter(|node| node.status == NodeStatus::NotBuilt)
+        .map(|node| node.detail.as_str())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut needs: Vec<NeedPlan> = Vec::new();
+    for plan in nodes.iter().flat_map(|node| &node.needs) {
+        if !needs.contains(plan) {
+            needs.push(plan.clone());
+        }
+    }
+    let item = ready(world, path, ItemKind::Pane, word, title, needs);
+    if gone.is_empty() {
+        return item;
+    }
+    Item {
+        state: State::NotBuilt,
+        sentence: gone.join("; "),
+        ..item
+    }
 }
 
 /// Each node of the view at `path` that reads something, as an item of its pane's.

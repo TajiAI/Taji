@@ -8869,6 +8869,45 @@ impl App {
         Ok(pane_ids)
     }
 
+    /// [`Self::wire_layout`] as the wire answers it: its pane ids, and
+    /// [`Self::short`] of the pane `add_pane`, `set_kind` or `popup` acted on.
+    fn lay(
+        &mut self,
+        desk: DeskId,
+        scope: taji_plugin::Scope,
+        chat: Option<String>,
+        command: taji_chart_objects::AgentCommand,
+    ) -> Result<crate::wire::Laid, String> {
+        use taji_chart_objects::AgentCommand::{AddPane, Popup, SetKind};
+        let answers = matches!(command, AddPane(_) | Popup(_));
+        let named = match &command {
+            SetKind(cmd) => Some(cmd.pane_id),
+            _ => None,
+        };
+        let pane_ids = self.wire_layout(desk, scope, chat, command)?;
+        let pane = if answers {
+            pane_ids.first().copied()
+        } else {
+            named
+        };
+        let short = pane.map(|pane| self.short(desk, pane)).unwrap_or_default();
+        Ok((pane_ids, short))
+    }
+
+    /// Each part with no data of the view `pane` holds, judged in the world the
+    /// layout read judges the pane's state in; none for a pane with no view.
+    fn short(&self, desk: DeskId, pane: PaneId) -> Vec<crate::stock_panes::ShortPart> {
+        let row = self.desks.all().iter().find(|row| row.id == desk);
+        let Some(view) = row
+            .and_then(|row| holds(row, pane))
+            .and_then(|(kind, props)| crate::stock_panes::view(&kind, &props))
+        else {
+            return Vec::new();
+        };
+        let world = crate::plugin::readiness::World::over(&self.plugins, &self.data_linked());
+        crate::stock_panes::short(&view, &world)
+    }
+
     /// `by`, an `add_pane` of a run's view, in the answer `pane` the run
     /// opened before: its id, seat and focus stay. Docked since, that pane
     /// stays and `by` opens as an answer of its own; closed, nothing opens.
@@ -8911,7 +8950,12 @@ impl App {
         } else {
             Vec::new()
         };
-        Ok(crate::wire::to_wire(crate::wire::Panes { node, pane_ids }))
+        let short = (pane_ids.first()).map_or_else(Vec::new, |pane| self.short(desk, *pane));
+        Ok(crate::wire::to_wire(crate::wire::Panes {
+            node,
+            pane_ids,
+            short,
+        }))
     }
 
     /// Put each ended lease's binding back to its base with no undo step: its
@@ -9393,8 +9437,12 @@ impl App {
                     }
                 }
                 seat_props(row, pane, kind, props);
-                self.changed(&format!("desk/{desk}/layout"));
-                Ok(Changed::at(format!("desk/{desk}/layout")).into())
+                let node = format!("desk/{desk}/layout");
+                self.changed(&node);
+                Ok(crate::wire::to_wire(crate::wire::PropsSet {
+                    changed: Changed::at(node),
+                    short: self.short(desk, pane),
+                }))
             }
             // Any Desk; the persist pass writes it. Turning a toggle on aligns
             // nothing: the next change syncs.
@@ -11243,7 +11291,7 @@ impl App {
                 },
                 layout: &mut |desk, command| {
                     app.borrow_mut()
-                        .wire_layout(desk, request.scope, request.chat.clone(), command)
+                        .lay(desk, request.scope, request.chat.clone(), command)
                 },
                 app: &mut |mut verb| {
                     match &mut verb {
@@ -16063,15 +16111,25 @@ mod lane_tests {
     const PAGE: taji_plugin::Scope = taji_plugin::Scope::Page;
 
     impl ViewPane {
-        /// Two sliders and a figure, an answer or docked; `strike` as an agent writes it and a page never does.
-        fn added(provisional: bool) -> Self {
-            use serde_json::json;
+        /// `props` as `add_pane` takes them, an answer or docked, on a device with no key; and what it answered.
+        fn adding(provisional: bool, props: &serde_json::Value) -> (Self, serde_json::Value) {
             let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
             let desk = desks.active_id().expect("a Desk");
             let mut rig = app_fixture::app(desks);
             rig.app.plugins = std::sync::Arc::new(crate::wire::fixture::composed());
+            rig.seat_link(rig.state.path());
             let mut viewed = Self { rig, desk, pane: 0 };
-            let props = json!({
+            let body = serde_json::json!(
+                {"kind": "taji.view", "provisional": provisional, "props": props});
+            let (status, added) = viewed.post(AGENT, "add_pane", &body);
+            assert_eq!(status, 200, "{added}");
+            viewed.pane = serde_json::from_value(added["pane_ids"][0].clone()).expect("an id");
+            (viewed, added)
+        }
+
+        /// Two sliders and a figure, an answer or docked; `strike` as an agent writes it and a page never does.
+        fn added(provisional: bool) -> Self {
+            let props = serde_json::json!({
                 "title": "Vol",
                 "params": {
                     "days": {"type": "number", "default": 30, "min": 1, "max": 90},
@@ -16081,11 +16139,7 @@ mod lane_tests {
                     {"type": "slider", "param": "strike"},
                     {"type": "stat", "label": "Last", "value":
                         {"product": "quotes", "words": {"symbols": "equity:SPY"}, "column": "last"}}]}});
-            let body = json!({"kind": "taji.view", "provisional": provisional, "props": props});
-            let (status, added) = viewed.post(AGENT, "add_pane", &body);
-            assert_eq!(status, 200, "{added}");
-            viewed.pane = serde_json::from_value(added["pane_ids"][0].clone()).expect("an id");
-            viewed
+            Self::adding(provisional, &props).0
         }
 
         fn post(
@@ -16111,6 +16165,18 @@ mod lane_tests {
             let mut rows = self.rig.app.desks.all().iter();
             let row = rows.find(|row| row.id == self.desk).expect("the Desk");
             holds(row, self.pane).expect("the pane").1
+        }
+
+        /// The pane's own state and sentence, as the layout read says them.
+        fn said(&mut self) -> (serde_json::Value, serde_json::Value) {
+            let path = format!("/read/desk/{}/layout", self.desk);
+            let (status, layout) = app_fixture::got(&mut self.rig, &path);
+            assert_eq!(status, 200, "{layout}");
+            let rows = |list: &str| layout[list].as_array().expect("its rows").clone();
+            let row = (rows("panes").into_iter().chain(rows("answers")))
+                .find(|row| row["paneId"] == self.pane || row["pane_id"] == self.pane)
+                .expect("the pane");
+            (row["state"].clone(), row["sentence"].clone())
         }
 
         /// The window's own write: the props it drew, one param moved, its numbers as a page prints them.
@@ -16408,6 +16474,107 @@ mod lane_tests {
             let (status, answer) = edited(&mut view, &part);
             assert_eq!(status, 200, "{part}: {answer}");
         }
+    }
+
+    /// A part over a product nobody holds and one no linked provider serves, each
+    /// with the status and sentence it is answered with, and its pane's state.
+    fn short_parts() -> [(serde_json::Value, serde_json::Value, &'static str); 2] {
+        use serde_json::json;
+        let fmp = "Needs earnings calls on equities: link Financial Modeling Prep";
+        [
+            (
+                tick("acme.flow", &json!({}), "net"),
+                json!({"status": "not_built", "detail": "Not built: no product acme.flow"}),
+                "not_built",
+            ),
+            (
+                tick("transcripts", &json!({"symbols": "equity:SPY"}), "text"),
+                json!({"status": "missing_data", "detail": fmp}),
+                "no_data",
+            ),
+        ]
+    }
+
+    /// `add_pane` of a view, an answer or docked, answers each part that has no
+    /// data, none where every one does, and the pane's own state agrees.
+    #[test]
+    fn add_pane_answers_each_part_of_a_view_with_no_data() {
+        use serde_json::json;
+        let last = tick("quotes", &json!({"symbols": "equity:SPY"}), "last");
+        let root = |children: &[&serde_json::Value]| json!({"root": {"type": "stack", "children": children}});
+        for provisional in [true, false] {
+            let (mut view, added) = ViewPane::adding(provisional, &root(&[&last]));
+            assert_eq!(added["short"], json!([]), "{added}");
+            assert_eq!(view.said().0, "ready");
+            for (part, mut lacks, state) in short_parts() {
+                let (mut view, added) = ViewPane::adding(provisional, &root(&[&last, &part]));
+                lacks["node_id"] = json!("root.children[1]");
+                assert_eq!(added["short"], json!([lacks]), "{added}");
+                assert_eq!(view.said(), (json!(state), lacks["detail"].clone()));
+            }
+        }
+    }
+
+    /// `set_props` answers them of the view its edits made.
+    #[test]
+    fn set_props_answers_each_part_of_the_view_with_no_data() {
+        use serde_json::json;
+        for provisional in [true, false] {
+            for (part, mut lacks, state) in short_parts() {
+                let mut view = ViewPane::added(provisional);
+                let (status, answer) =
+                    view.edit(json!([{"op": "add", "path": "/root/children/-", "value": part}]));
+                lacks["node_id"] = json!("root.children[3]");
+                assert_eq!(
+                    (status, &answer["short"]),
+                    (200, &json!([lacks])),
+                    "{answer}"
+                );
+                assert_eq!(view.said(), (json!(state), lacks["detail"].clone()));
+                let (status, answer) =
+                    view.edit(json!([{"op": "remove", "path": "/root/children/3"}]));
+                assert_eq!((status, &answer["short"]), (200, &json!([])), "{answer}");
+                assert_eq!(view.said().0, "ready");
+            }
+        }
+    }
+
+    /// `set_kind` and `popup` answer them of the view the pane they name holds
+    /// already; one just made holds none yet.
+    #[test]
+    fn set_kind_and_popup_answer_the_parts_of_the_view_held() {
+        use serde_json::json;
+        let [(part, mut lacks, state), _] = short_parts();
+        lacks["node_id"] = json!("root");
+        let props = json!({"root": part});
+        let (mut view, _) = ViewPane::adding(false, &props);
+        let turned = |view: &mut ViewPane, kind: &str| {
+            let body = json!({"pane_id": view.pane, "kind": kind});
+            view.post(AGENT, "set_kind", &body).1["short"].clone()
+        };
+        assert_eq!(turned(&mut view, "taji.view"), json!([lacks]));
+        assert_eq!(turned(&mut view, "calendar"), json!([]));
+        assert_eq!(turned(&mut view, "taji.view"), json!([]));
+
+        let popup = |view: &mut ViewPane| {
+            let (status, answer) = view.post(AGENT, "popup", &json!({"kind": "taji.view"}));
+            assert_eq!(status, 200, "{answer}");
+            answer
+        };
+        let body = json!({"pane_id": view.pane});
+        assert_eq!(view.post(PAGE, "close_pane", &body).0, 200);
+        let opened = popup(&mut view);
+        assert_eq!(opened["short"], json!([]));
+        view.pane = serde_json::from_value(opened["pane_ids"][0].clone()).expect("an id");
+        let body = json!({"pane": view.pane, "props": props});
+        let (status, answer) = view.post(AGENT, "set_props", &body);
+        assert_eq!(
+            (status, &answer["short"]),
+            (200, &json!([lacks])),
+            "{answer}"
+        );
+        assert_eq!(popup(&mut view)["short"], json!([lacks]));
+        assert_eq!(view.said(), (json!(state), lacks["detail"].clone()));
     }
 
     /// A view an older build took keeps its part that can never be answered:
