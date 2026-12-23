@@ -6953,6 +6953,7 @@ version = "0.5.1"
 dependencies = [
  "bytes",
  "chrono",
+ "futures-util",
  "jiff 1.1.1",
  "log",
  "reqwest 0.13.5",
@@ -6963,6 +6964,7 @@ dependencies = [
  "taji-plugin",
  "taji-trading",
  "tokio",
+ "tokio-tungstenite",
  "wiremock",
  "zeroize",
 ]

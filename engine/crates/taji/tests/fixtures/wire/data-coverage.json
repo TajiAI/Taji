@@ -4192,6 +4192,10 @@
           "source"
         ],
         "quotes": [
+          "bid",
+          "ask",
+          "bid_size",
+          "ask_size",
           "last",
           "volume",
           "prev_close",
@@ -4221,6 +4225,9 @@
           "name",
           "class",
           "exchange"
+        ],
+        "trades": [
+          "size"
         ],
         "transcripts": [
           "fiscal_year",
@@ -4263,7 +4270,11 @@
           "insider_trades",
           "holdings",
           "political_trades",
-          "executive_comp"
+          "executive_comp",
+          "estimates",
+          "ratings",
+          "transcripts",
+          "constituents"
         ],
         "live": [
           "quotes",
@@ -4295,7 +4306,10 @@
           "ratings",
           "transcripts"
         ],
-        "live": [],
+        "live": [
+          "quotes",
+          "trades"
+        ],
         "more": [],
         "realtime": [
           "quotes",
@@ -4349,7 +4363,8 @@
         "as_of": "2026-12-22",
         "history": [
           "bars",
-          "quotes"
+          "quotes",
+          "constituents"
         ],
         "live": [],
         "more": [],
@@ -4463,11 +4478,18 @@
       "fills": {
         "bars": [],
         "quotes": [
+          "bid",
+          "ask",
+          "bid_size",
+          "ask_size",
           "last",
           "volume",
           "prev_close",
           "change",
           "change_pct"
+        ],
+        "trades": [
+          "size"
         ]
       },
       "grant": null,
@@ -4497,7 +4519,10 @@
         "history": [
           "bars"
         ],
-        "live": [],
+        "live": [
+          "quotes",
+          "trades"
+        ],
         "more": [],
         "realtime": [
           "quotes"
@@ -4555,10 +4580,17 @@
       "fills": {
         "bars": [],
         "quotes": [
+          "bid",
+          "ask",
+          "bid_size",
+          "ask_size",
           "last",
           "prev_close",
           "change",
           "change_pct"
+        ],
+        "trades": [
+          "size"
         ]
       },
       "grant": null,
@@ -4588,7 +4620,10 @@
         "history": [
           "bars"
         ],
-        "live": [],
+        "live": [
+          "quotes",
+          "trades"
+        ],
         "more": [],
         "realtime": [
           "quotes"

@@ -11,8 +11,8 @@ Adapter: built
 | Data | equity | index | future | option | crypto | future_option | forex |
 |---|---|---|---|---|---|---|---|
 | bars | sent / — / — | sent / — / — | — / — / — | not measured | sent / — / — | not measured | sent / — / — |
-| trades | — / offered / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| quotes | offered / offered / sent | offered / — / sent | — / — / — | not measured | offered / — / sent | not measured | offered / — / sent |
+| trades | — / sent / — | — / — / — | — / — / — | not measured | — / sent / — | not measured | — / sent / — |
+| quotes | offered / sent / sent | offered / — / sent | — / — / — | not measured | offered / sent / sent | not measured | offered / sent / sent |
 | depth | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | chains | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | corporate_actions | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
@@ -37,7 +37,7 @@ Adapter: built
 | instrument | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | details | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | index_daily | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| constituents | — / — / sent | — / — / sent | — / — / — | not measured | — / — / — | not measured | — / — / — |
+| constituents | offered / — / sent | offered / — / sent | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | option_flow | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | bars session=extended | — | — | — | not measured | — | not measured | — |
 | bars session=24h | — | — | — | not measured | — | not measured | — |
@@ -90,15 +90,18 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - equity instrument: class, kind, exchange, currency, tradable, listed_date
 - equity news: summary, url, source, image_url
 - equity political_trades: chamber, symbol, filed, date, kind, asset, amount_min, amount_max, source
-- equity quotes: last, volume, prev_close, change, change_pct
+- equity quotes: bid, ask, bid_size, ask_size, last, volume, prev_close, change, change_pct
 - equity ratings: date, analyst, action, grade_from, grade_to, target_to, price_then, url
 - equity screener: name, last, change, change_pct, volume, list
 - equity search: provider, name, class, exchange
+- equity trades: size
 - equity transcripts: fiscal_year, fiscal_quarter, date, turn, speaker, text
 - index bars: none
 - index constituents: name
 - index quotes: last, prev_close, change, change_pct
 - crypto bars: none
-- crypto quotes: last, volume, prev_close, change, change_pct
+- crypto quotes: bid, ask, bid_size, ask_size, last, volume, prev_close, change, change_pct
+- crypto trades: size
 - forex bars: none
-- forex quotes: last, prev_close, change, change_pct
+- forex quotes: bid, ask, bid_size, ask_size, last, prev_close, change, change_pct
+- forex trades: size

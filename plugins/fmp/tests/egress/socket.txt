@@ -1,0 +1,9 @@
+handshake /
+connection: Upgrade
+sec-websocket-version: 13
+upgrade: websocket
+
+frame {"data":{"apiKey":"fmp-TEST"},"event":"login"}
+
+frame {"data":{"ticker":["zzz"]},"event":"subscribe"}
+

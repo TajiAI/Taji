@@ -1,6 +1,7 @@
-//! Financial Modeling Prep (FMP) over plain HTTP, the kernel's only code that
-//! calls `financialmodelingprep.com`: the last price and day of a stock, an
-//! index, a coin or a currency pair (`/stable/quote`, a list on
+//! Financial Modeling Prep (FMP), the kernel's only code that calls
+//! `financialmodelingprep.com`: live quotes and trades over its sockets
+//! ([`live`]), and over plain HTTP the last price and day of a stock, an index,
+//! a coin or a currency pair (`/stable/quote`, a list on
 //! `/stable/batch-quote`), its daily bars, a stock's on three price bases
 //! (`/stable/historical-price-eod/…`), a stock's and an index's regular minutes
 //! (`/stable/historical-chart/…`), and what each module here reads of a stock
@@ -9,8 +10,7 @@
 //! remembered and never asked again by that client; a `limit` past the plan's is
 //! learned and the ask resent once under it; a symbol or period off it passes
 //! that one ask on. Every request is counted on one budget per key, unbounded
-//! until a 429
-//! holds it, never resent. The key is the user's own: the client holds its
+//! until a 429 holds it, never resent. The key is the user's own: the client holds its
 //! `Login` and puts a marker in the `apikey` header, which `Login::send` swaps
 //! for the key toward a granted host, so no log, error or `Debug` here can show
 //! it.
@@ -23,6 +23,7 @@ mod bars;
 mod calendar;
 mod disclosures;
 mod economic;
+pub mod live;
 mod lookup;
 mod market;
 mod offer;
@@ -468,11 +469,16 @@ fn stock(symbol: &Value) -> Option<String> {
         .map(|symbol| symbol.replace('-', "."))
 }
 
+/// FMP's `text` [`scrub`]bed whole, then cut short, so no part of a key stays.
+fn cut(text: &str) -> String {
+    scrub(text).trim().chars().take(200).collect()
+}
+
 /// FMP's own sentence out of a refusal (`Error Message`), else the body, else
-/// the status: [`scrub`]bed whole, then cut short, so no part of a key stays.
+/// the status, each [`cut`].
 fn words(json: Option<&Value>, body: &str, status: u16) -> String {
     let said = json.and_then(|v| v["Error Message"].as_str());
-    let cut: String = (scrub(said.unwrap_or(body)).trim().chars().take(200)).collect();
+    let cut = cut(said.unwrap_or(body));
     if cut.is_empty() {
         format!("HTTP {status}")
     } else {

@@ -63710,7 +63710,8 @@
             "future",
             "option",
             "crypto",
-            "future_option"
+            "future_option",
+            "forex"
           ],
           "columns": [
             {

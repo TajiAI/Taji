@@ -1,15 +1,17 @@
-//! What FMP's client sends, over a loopback `Upstream` with a synthetic key:
-//! the goldens its `Egress` client keeps byte-identical, the redirect its
-//! client never follows, and the hosts its key may reach.
+//! What FMP's client and sockets send, over a loopback `Upstream` with a
+//! synthetic key: the goldens its `Egress` client keeps byte-identical, the
+//! redirect its client never follows, and the hosts its key may reach.
 
 use taji_brokerage::egress::harness::{Sent, Upstream, fixed, golden};
 use taji_brokerage::egress::{Egress, Grant};
+use taji_fmp::live::{FmpStream, Heard};
 use taji_fmp::source::answer;
 use taji_fmp::{Client, FmpError};
 use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
 use taji_plugin::vendor::releases::events_ask;
 use taji_plugin::vendor::types::{Adjustment, Timeframe};
 use taji_plugin::vendor::{Unit, VendorError};
+use tokio_tungstenite::tungstenite::Message;
 use zeroize::Zeroizing;
 
 const KEY: &str = "fmp-TEST";
@@ -353,6 +355,34 @@ async fn bars() {
         concat!(env!("TAJI_CHECKOUT"), "/plugins/fmp/tests/egress/bars.txt"),
         &up.sent().await,
     );
+}
+
+/// A socket's handshake, its login with the key in the frame alone, and a
+/// subscription once that is answered.
+#[tokio::test]
+async fn socket() {
+    let up = Upstream::start().await;
+    let quote = r#"{"s":"zzz","t":1797863460000,"type":"Q","bp":10.5,"bs":3,"ap":10.75,"as":4}"#;
+    up.say(vec![
+        // One goes out at the accept, before the login.
+        Message::text(r#"{"event":"heartbeat"}"#),
+        Message::text(r#"{"event":"login","status":200,"message":"Welcome"}"#),
+        Message::text(quote),
+    ])
+    .await;
+    let (_, login) = fixed("fmp", &["key"], &[("key", KEY)]);
+    let stream = FmpStream::new(login, &up.ws());
+    let mut heard = stream.subscribe("ZZZ");
+    let quote = serde_json::from_str(quote).expect("a frame");
+    assert_eq!(heard.recv().await, Ok(Heard::Tick(quote)));
+    golden(
+        concat!(
+            env!("TAJI_CHECKOUT"),
+            "/plugins/fmp/tests/egress/socket.txt"
+        ),
+        &up.sent().await,
+    );
+    assert!(!format!("{stream:?}").contains(KEY));
 }
 
 /// A redirect elsewhere is answered as it came, never followed.
