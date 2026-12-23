@@ -1211,7 +1211,7 @@ fn spec(state: &Path, mode: &str, call_timeout: Duration) -> Spec {
 }
 
 const DEV: Gate = Ok(Backend::Unsandboxed);
-use taji_types::testing::{HANG, until_async};
+use taji_types::testing::{HANG, until, until_async};
 /// No row here runs on Python.
 const NO_PYTHON: Result<Runtime, String> = Err(String::new());
 
@@ -1290,6 +1290,17 @@ async fn advance(by: Duration) {
     tokio::time::resume();
 }
 
+/// Holds a paused clock still until the answer is dropped, so it moves by
+/// [`tokio::time::advance`] alone while a child runs: a blocking task under way
+/// keeps tokio from jumping to the next timer. Past [`HANG`] of the wall's time
+/// it lets go, and that jump ends each wait.
+#[must_use]
+fn still() -> std::sync::mpsc::Sender<()> {
+    let (hold, held) = std::sync::mpsc::channel();
+    tokio::task::spawn_blocking(move || held.recv_timeout(HANG));
+    hold
+}
+
 /// Every line in `<home>/data/lines` holds to its `$def`.
 fn every_line_validates(home: &Path) {
     let root = Path::new(env!("TAJI_CHECKOUT")).join("schema/taji.json");
@@ -1330,10 +1341,18 @@ fn a_call_answers_and_every_line_validates() {
 fn a_hung_call_answers_504_and_the_next_still_answers() {
     let state = tempfile::tempdir().unwrap();
     block_on(async {
-        let p = Process::new(spec(state.path(), "hang", Duration::from_millis(300)), &DEV);
-        let r = p.call("verb", verb(json!({}))).await.unwrap_err();
+        let p = process(state.path(), "hang");
+        let hung = tokio::spawn({
+            let p = p.clone();
+            async move { p.call("verb", verb(json!({}))).await }
+        });
+        let home = state.path().join("plugins/hang");
+        until_async("the child read the call", || verb_ids(&home).len() == 1).await;
+        advance(HANG).await;
+        let hung = tokio::time::timeout(HANG, hung).await;
+        let r = hung.expect("answered in time").unwrap().unwrap_err();
         assert_eq!((r.status, r.error.as_str()), (504, "timeout"));
-        assert_eq!(r.reason, "hang did not answer in 300 ms");
+        assert_eq!(r.reason, "hang did not answer in 60 s");
         p.call("verb", verb(json!({ "n": 2 }))).await.unwrap();
         p.status().unwrap();
         p.stop().await;
@@ -1343,8 +1362,10 @@ fn a_hung_call_answers_504_and_the_next_still_answers() {
 fn a_crash_restarts_after_its_backoff_and_the_fifth_exit_turns_it_off() {
     let state = tempfile::tempdir().unwrap();
     block_on(async {
+        tokio::time::pause();
+        let _still = still();
         let p = process(state.path(), "crash");
-        let margin = Duration::from_millis(500);
+        let last = Duration::from_millis(1);
         for (n, backoff) in [(1, 1), (2, 2), (3, 4), (4, 8), (5, 0)] {
             let r = p.call("verb", verb(json!({}))).await.unwrap_err();
             assert_eq!(
@@ -1360,10 +1381,10 @@ fn a_crash_restarts_after_its_backoff_and_the_fifth_exit_turns_it_off() {
                 r.reason,
                 format!("crash exited (exit code 3); it restarts on a call after {backoff} s")
             );
-            advance(Duration::from_secs(backoff) - margin).await;
+            tokio::time::advance(Duration::from_secs(backoff) - last).await;
             let r = p.call("verb", verb(json!({}))).await.unwrap_err();
             assert!(r.reason.ends_with("after 1 s"), "{}", r.reason);
-            advance(margin).await;
+            tokio::time::advance(last).await;
         }
         let off = "crash exited (exit code 3), its 5th exit in 10 minutes; off until Taji restarts";
         assert_eq!(p.status().unwrap_err(), off);
@@ -1770,12 +1791,16 @@ fn a_202_call_past_its_ceiling_is_settled() {
     let state = tempfile::tempdir().unwrap();
     let home = state.path().join("plugins/echo");
     block_on(async {
-        let p = Process::new(spec(state.path(), "echo", Duration::from_millis(300)), &DEV);
+        let p = process(state.path(), "echo");
         let held = verb_on(Some("D1"), json!({ "hold": true }));
-        let answer = tokio::spawn(p.call_open("verb", held).await.unwrap());
+        let answer = tokio::spawn({
+            let p = p.clone();
+            async move { p.call_open("verb", held).await.unwrap().await }
+        });
         until_async("the child read the call", || verb_ids(&home).len() == 1).await;
         let id = verb_ids(&home)[0];
-        advance(Duration::from_millis(500)).await;
+        advance(HANG).await;
+        p.call("verb", verb(json!({}))).await.unwrap();
         assert_eq!(
             p.open_desk(id),
             Some(Some("D1".into())),
@@ -5187,10 +5212,12 @@ fn recycle_is_not_a_crash() {
 fn a_recycle_that_reaches_an_exit_first_restarts_at_once_uncounted() {
     let state = tempfile::tempdir().unwrap();
     block_on(async {
+        tokio::time::pause();
+        let _still = still();
         let p = process(state.path(), "echo");
         p.restart_while(|| true);
         let pid = p.call("verb", verb(json!({}))).await.unwrap()["pid"].to_string();
-        // Killed, and its watcher past its poll, while this test holds the
+        // Killed, and its watcher past its exit, while this test holds the
         // runtime's one thread: `serve` cannot read the exit before the recycle.
         let killed = if cfg!(windows) {
             std::process::Command::new("taskkill")
@@ -5202,7 +5229,8 @@ fn a_recycle_that_reaches_an_exit_first_restarts_at_once_uncounted() {
                 .status()
         };
         assert!(killed.unwrap().success());
-        std::thread::sleep(Duration::from_millis(500));
+        let held = state.path().join("plugins/echo/pid");
+        until("its watcher saw the exit", || !held.exists());
         p.recycle().await;
         assert!(p.up(), "restarted at once, its restart held");
         let next = p.call("verb", verb(json!({}))).await.unwrap()["pid"].to_string();

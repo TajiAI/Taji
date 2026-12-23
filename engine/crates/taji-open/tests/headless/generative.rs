@@ -110,6 +110,11 @@ fn run(kernel: &Kernel, desk: &str, id: &str, params: Value) -> (Value, Value) {
     (ran, card)
 }
 
+/// [`drift::SLOW`]'s bars reads answered from here on.
+fn release(kernel: &Kernel) {
+    std::fs::write(kernel.root.path().join(drift::RELEASE), "").unwrap();
+}
+
 /// Today in New York, `YYYY-MM-DD`: a report date the fake's chain has an
 /// expiry after.
 fn today() -> String {
@@ -922,7 +927,7 @@ fn recorder_bytes() {
     }
 }
 
-/// A table whose first symbol's bars come late is still reading when its run
+/// A table whose first symbol's bars wait is still reading when its run
 /// first answers: `tables/<table>/cancel` stops it after that symbol, the
 /// rest each a gap, and it ends `cancelled`; a second cancel finds it ended.
 #[test]
@@ -947,6 +952,7 @@ fn table_cancel() {
     let cancel = format!("/verb/desk/{desk}/tables/{id}/cancel");
     let (code, cancelled) = kernel.json("POST", &cancel, "");
     assert_eq!(code, 200, "{cancelled}");
+    release(&kernel);
     let path = format!(
         "/read/desk/{desk}/playbooks/runs/{}",
         ran["id"].as_str().unwrap()
@@ -1077,7 +1083,7 @@ fn tape_kept_with_no_pane() {
             .collect()
     };
     // The fold keeps fifteen rows at a time.
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + kernel::HANG;
     let (recordings, quotes) = loop {
         let (code, recordings) = kernel.json("GET", "/read/recorder", "");
         assert_eq!(code, 200, "{recordings}");
@@ -2452,6 +2458,7 @@ fn badge() {
     let study = format!("/desk/{desk}/studies/{}", slow["id"].as_str().unwrap());
     let (code, said) = kernel.json("POST", &format!("/verb{study}/cancel"), "");
     assert_eq!(code, 200, "{said}");
+    release(&kernel);
     let ran = kernel.settled("the slow study ended", || {
         let (code, ran) = kernel.json("GET", &format!("/read{study}"), "");
         assert_eq!(code, 200, "{ran}");

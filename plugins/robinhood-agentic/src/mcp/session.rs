@@ -1622,11 +1622,9 @@ pub(crate) mod tests {
     /// may have been sent.
     #[tokio::test]
     async fn a_wire_error_is_unsent_only_when_it_never_connected() {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .expect("a loopback port");
+        // Port 1, which nothing binds: a freed port could be taken again.
         let never_opened = reqwest::Client::new()
-            .get(format!("http://{closed}/"))
+            .get("http://127.0.0.1:1/")
             .send()
             .await
             .expect_err("nothing listens");
@@ -1678,6 +1676,9 @@ pub(crate) mod tests {
     // No credential, no network, no venue: `test_base` points the session at an
     // in-process server, and `#[cfg(test)]` keeps the field out of every shipped
     // binary.
+
+    /// Past this a wait is a hang, not a slow machine.
+    const HANG: std::time::Duration = std::time::Duration::from_secs(60);
 
     /// The measured grant shape, with every value a placeholder.
     fn grant(refresh: &str) -> serde_json::Value {
@@ -2385,18 +2386,16 @@ pub(crate) mod tests {
     }
 
     /// A busy lane answers at once and sends nothing, where `agent` would wait
-    /// for the account budget to free.
-    #[tokio::test]
+    /// for the account budget to free. Paused, so only a sleep moves the clock.
+    #[tokio::test(start_paused = true)]
     async fn a_busy_lane_never_sleeps() {
         let server = wiremock::MockServer::start().await;
-        mount_grant(&server, "refresh-2").await;
-        mount_handshake(&server).await;
         mount_calls(&server, ok_frame()).await;
-        let session = session_at(&server);
+        let session = session_primed(server.uri(), HANG);
         for _ in 0..ACCOUNT_CALLS_PER_SECOND {
             queue::admit(Kind::Read, vec![Charge::one(&session.account)]).expect("free");
         }
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         assert!(matches!(
             session.background(a_list_add()).await,
             Err(Lane::Busy)
@@ -2406,17 +2405,14 @@ pub(crate) mod tests {
             session.background(a_list_add()).await,
             Err(Lane::Busy)
         ));
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(200),
-            "{:?}",
-            started.elapsed()
-        );
+        assert_eq!(started.elapsed(), std::time::Duration::ZERO);
         assert!(calls_seen(&server).await.is_empty());
     }
 
     /// A list write spends `rh-agentic-lists` and `rh-agentic-account` together:
-    /// the account's 5 a second turns the sixth away, and the lists' 6 a minute
-    /// the seventh.
+    /// the account's 5 turn the sixth away, and the lists' 6 the seventh. The
+    /// windows are an hour here, so no call outlasts one; the account's room is
+    /// a wider quota.
     #[tokio::test]
     async fn a_list_write_spends_lists_and_account_six_a_minute() {
         let server = wiremock::MockServer::start().await;
@@ -2424,6 +2420,9 @@ pub(crate) mod tests {
         mount_handshake(&server).await;
         mount_calls(&server, ok_frame()).await;
         let session = session_at(&server);
+        let hour = std::time::Duration::from_secs(3_600);
+        session.account.set_quota(ACCOUNT_CALLS_PER_SECOND, hour);
+        session.lists.set_quota(LIST_WRITES_PER_MINUTE, hour);
         for _ in 0..5 {
             session.background(a_list_add()).await.expect("admitted");
         }
@@ -2434,13 +2433,15 @@ pub(crate) mod tests {
             Err(Lane::Busy)
         ));
         assert_eq!(session.lists.spend().used, 5, "a refusal charges neither");
-        tokio::time::sleep(std::time::Duration::from_millis(1_050)).await;
+        session
+            .account
+            .set_quota(2 * ACCOUNT_CALLS_PER_SECOND, hour);
         session.background(a_list_add()).await.expect("the sixth");
         assert!(matches!(
             session.background(a_list_add()).await,
             Err(Lane::Busy)
         ));
-        assert_eq!(session.account.spend().used, 1, "the account had room");
+        assert_eq!(session.account.spend().used, 6, "the account had room");
         assert_eq!(calls_seen(&server).await.len(), 6);
     }
 
@@ -2538,25 +2539,21 @@ pub(crate) mod tests {
     async fn an_order_during_the_lanes_refresh_turns_its_write_away_unsent() {
         use wiremock::matchers::{method, path};
         let server = wiremock::MockServer::start().await;
+        let session = Arc::new(session_at(&server));
+        let ordering = Arc::clone(&session);
         wiremock::Mock::given(method("POST"))
             .and(path("/oauth2/token/"))
-            .respond_with(
-                wiremock::ResponseTemplate::new(200)
-                    .set_body_json(grant("refresh-2"))
-                    .set_delay(std::time::Duration::from_millis(300)),
-            )
+            .respond_with(move |_: &wiremock::Request| {
+                // The order starts with the grant in flight, and never ends.
+                std::mem::forget(ordering.ordering());
+                wiremock::ResponseTemplate::new(200).set_body_json(grant("refresh-2"))
+            })
+            .expect(1)
             .mount(&server)
             .await;
         mount_handshake(&server).await;
         mount_calls(&server, ok_frame()).await;
-        let session = Arc::new(session_at(&server));
-        let lane = tokio::spawn({
-            let session = Arc::clone(&session);
-            async move { session.background(a_list_add()).await }
-        });
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let _order = session.ordering();
-        assert_eq!(lane.await.expect("the lane ran"), Err(Lane::Busy));
+        assert_eq!(session.background(a_list_add()).await, Err(Lane::Busy));
         assert!(calls_seen(&server).await.is_empty());
     }
 
@@ -2595,13 +2592,17 @@ pub(crate) mod tests {
     async fn a_refresh_its_caller_abandons_still_seals_the_rotation() {
         use wiremock::matchers::{method, path};
         let server = wiremock::MockServer::start().await;
+        let (arrived, mut arrival) = tokio::sync::mpsc::unbounded_channel();
+        // Every grant is answered once `answer` drops.
+        let (answer, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
         wiremock::Mock::given(method("POST"))
             .and(path("/oauth2/token/"))
-            .respond_with(
-                wiremock::ResponseTemplate::new(200)
-                    .set_body_json(grant("refresh-2"))
-                    .set_delay(std::time::Duration::from_millis(200)),
-            )
+            .respond_with(move |_: &wiremock::Request| {
+                let _ = arrived.send(());
+                let _ = gate.lock().expect("the gate").recv();
+                wiremock::ResponseTemplate::new(200).set_body_json(grant("refresh-2"))
+            })
             .mount(&server)
             .await;
         let grants_sent = || async {
@@ -2615,12 +2616,19 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>()
         };
         let session = session_at(&server);
-        let abandoned =
-            tokio::time::timeout(std::time::Duration::from_millis(20), session.access_token())
-                .await;
-        assert!(abandoned.is_err(), "the caller gave up mid-grant");
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        assert_eq!(session.grants_spent(), 1, "the grant finished unattended");
+        // The caller gives up mid-grant: its future drops once the grant arrives.
+        tokio::select! {
+            got = session.access_token() => panic!("answered: {got:?}"),
+            sent = arrival.recv() => sent.expect("the grant arrives"),
+        }
+        drop(answer);
+        // The grant's own task holds the mint turn until its answer is sealed.
+        let turn = tokio::time::timeout(HANG, session.token.lock());
+        assert!(
+            turn.await.expect("the grant ends").is_some(),
+            "the grant finished unattended"
+        );
+        assert_eq!(session.grants_spent(), 1);
         session.access_token().await.expect("the sealed token");
         assert_eq!(grants_sent().await.len(), 1, "no second grant");
         *session.token.lock().await = None;

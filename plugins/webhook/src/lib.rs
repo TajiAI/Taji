@@ -334,14 +334,17 @@ mod tests {
         assert_eq!(e, "timed out");
     }
 
+    /// An hour's wait holds every send; one of 0 s has passed.
     #[tokio::test]
     async fn a_429_refuses_every_send_unsent_until_its_retry_after() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "1"))
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
+        for wait in ["3600", "0"] {
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", wait))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+        }
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(204))
             .mount(&server)
@@ -351,14 +354,18 @@ mod tests {
         let Err(Failed::Unreached(why)) = hook.send(&url, "", &text("a")).await else {
             panic!("expected Unreached");
         };
-        assert!(why.contains("waits 1 s"), "{why}");
+        assert!(why.contains("waits 3600 s"), "{why}");
         let Err(Failed::Unreached(why)) = hook.send(&url, "", &text("b")).await else {
             panic!("expected Unreached");
         };
-        assert!(why.contains("again in 1 s"), "{why}");
+        assert!(why.contains("it sends again in"), "{why}");
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
 
-        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let hook = Webhook::default();
+        let Err(Failed::Unreached(why)) = hook.send(&url, "", &text("a")).await else {
+            panic!("expected Unreached");
+        };
+        assert!(why.contains("waits 0 s"), "{why}");
         assert!(hook.send(&url, "", &text("c")).await.is_ok());
     }
 

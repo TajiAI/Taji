@@ -218,6 +218,17 @@ fn paused<T>(test: impl Future<Output = T>) -> T {
         .block_on(test)
 }
 
+/// Holds a paused clock still until the answer is dropped, so it moves by
+/// [`tokio::time::advance`] alone while a child runs: a blocking task under way
+/// keeps tokio from jumping to the next timer. Past [`HANG`] of the wall's time
+/// it lets go, and that jump ends each wait.
+#[must_use]
+fn still() -> std::sync::mpsc::Sender<()> {
+    let (hold, held) = std::sync::mpsc::channel();
+    tokio::task::spawn_blocking(move || held.recv_timeout(HANG));
+    hold
+}
+
 /// A stand-in kernel: its state dir, its own directory and `acme`'s launcher.
 struct Kernel {
     state: PathBuf,
@@ -586,11 +597,19 @@ fn starts_at_once_each_end_the_live_run_with_its_grace_first() {
     });
 }
 
-/// On the wall's clock: the plugin's ask comes only once the program's
+/// On a clock this test moves: the plugin's ask comes only once the program's
 /// stdout has ended, ahead of the supervisor seeing its exit.
 fn an_exit_read_out_before_its_run_is_let_go_is_counted() {
     let kernel = Kernel::new(PROBE, true);
-    block_on(async {
+    let (count, mut counted) = tokio::sync::watch::channel(0);
+    kernel.launch.on_health(move |t| {
+        if matches!(t, Told::Program { told, .. } if matches!(*told, Told::Exited { .. })) {
+            count.send_modify(|n| *n += 1);
+        }
+    });
+    paused(async {
+        let _still = still();
+        let last = Duration::from_millis(1);
         let probe = kernel.probe();
         // Asked, so not counted: the crashes below owe their delays from 0, and it takes all five to turn it off.
         let run = start(&probe, "echo").await;
@@ -600,16 +619,19 @@ fn an_exit_read_out_before_its_run_is_let_go_is_counted() {
         let mut held = None;
         for (i, owed) in [0, 1, 2, 4, 8].into_iter().enumerate() {
             let at = tokio::time::Instant::now();
-            let mut run = tokio::time::timeout(HANG, start(&probe, "crash"))
-                .await
-                .unwrap();
-            drop(held.take());
-            let waited = at.elapsed();
             let owed = Duration::from_secs(owed);
-            assert!(
-                waited + Duration::from_millis(500) >= owed,
-                "start {i} waited {waited:?}, owing {owed:?}"
-            );
+            let started = async { (start(&probe, "crash").await, at.elapsed()) };
+            // The crash before it counted, the start waits on its delay alone.
+            let clock = async {
+                let before = counted.wait_for(|n| *n >= i);
+                let before = tokio::time::timeout(HANG, before).await;
+                before.expect("the crash before it counted").unwrap();
+                tokio::time::advance(owed.saturating_sub(last)).await;
+                tokio::time::advance(owed.min(last)).await;
+            };
+            let ((mut run, waited), ()) = tokio::join!(started, clock);
+            drop(held.take());
+            assert_eq!(waited, owed, "start {i}");
             while run.line().await.is_some() {}
             match i % 3 {
                 0 => drop(run),

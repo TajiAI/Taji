@@ -1198,12 +1198,6 @@ mod tests {
         token
     }
 
-    /// A port nothing listens on: bound, then let go.
-    fn closed_port() -> u16 {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        listener.local_addr().unwrap().port()
-    }
-
     use taji_types::testing::HANG;
 
     /// `f`'s answer, `None` when it had not returned in [`HANG`]: a call that waits
@@ -1378,8 +1372,8 @@ mod tests {
                 .accept()
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
         );
-        // A token and no listener: the kernel that wrote it is gone.
-        let said = stop(closed_port(), &token_in(tmp.path()), HANG, false);
+        // A token and no listener, as on port 1: the kernel that wrote it is gone.
+        let said = stop(1, &token_in(tmp.path()), HANG, false);
         assert!(said.is_ok(), "{said:?}");
     }
 

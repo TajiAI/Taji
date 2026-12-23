@@ -16,6 +16,9 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::*;
 use crate::http::tests::client;
 
+/// Past this a wait is a hang, not a slow machine.
+const HANG: Duration = Duration::from_secs(60);
+
 fn it(text: &str) -> Subject {
     text.parse().expect("an item")
 }
@@ -43,7 +46,7 @@ impl Conn {
             {
                 return self.pending.remove(i);
             }
-            let message = tokio::time::timeout(Duration::from_secs(10), self.got.recv())
+            let message = tokio::time::timeout(HANG, self.got.recv())
                 .await
                 .expect("a request in time")
                 .expect("the socket is open");
@@ -130,7 +133,7 @@ async fn streamer() -> (MockServer, mpsc::UnboundedReceiver<Conn>) {
 }
 
 async fn next(conns: &mut mpsc::UnboundedReceiver<Conn>) -> Conn {
-    tokio::time::timeout(Duration::from_secs(10), conns.recv())
+    tokio::time::timeout(HANG, conns.recv())
         .await
         .expect("a connection in time")
         .expect("the listener is up")
@@ -389,8 +392,27 @@ fn reconnects_back_off_to_a_minute_and_never_give_up() {
     assert_eq!(retry(1, &Session::Relink), None);
 }
 
-/// A socket that answers nothing past its heartbeats is held; one silent
-/// for the read deadline is redialled.
+/// A socket that answers nothing past its heartbeats is held, past the read
+/// deadline too; one silent for the deadline is lost.
+#[tokio::test(start_paused = true)]
+async fn heartbeats_hold_the_socket_past_the_read_deadline() {
+    let beat = json!({"notify": [{"heartbeat": "1715908546000"}]}).to_string();
+    let beats = futures_util::stream::iter(0..5).then(|_| async {
+        tokio::time::sleep(READ_DEADLINE * 2 / 3).await;
+        Ok(Message::text(beat.as_str()))
+    });
+    let mut socket = Box::pin(beats.chain(futures_util::stream::pending()));
+    let mut heard = tokio::time::Instant::now();
+    for _ in 0..5 {
+        let frame = next_frame(&mut socket, &mut heard, READ_DEADLINE).await;
+        assert!(frame.is_ok(), "a heartbeat holds the socket");
+    }
+    let lost = next_frame(&mut socket, &mut heard, READ_DEADLINE).await;
+    assert!(matches!(lost, Err(Session::Lost(_))));
+    assert_eq!(heard.elapsed(), READ_DEADLINE);
+}
+
+/// A socket silent for the read deadline is redialled.
 #[tokio::test]
 async fn a_silent_socket_is_redialled_at_the_read_deadline() {
     let (server, mut conns) = streamer().await;
@@ -401,16 +423,6 @@ async fn a_silent_socket_is_redialled_at_the_read_deadline() {
     let mut first = next(&mut conns).await;
     first.logged_in().await;
     first.request("LEVELONE_EQUITIES", "SUBS").await;
-    for _ in 0..5 {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        first.send(&json!({"notify": [{"heartbeat": "1715908546000"}]}));
-    }
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), conns.recv())
-            .await
-            .is_err(),
-        "heartbeats hold the socket past the deadline"
-    );
     let mut second = next(&mut conns).await;
     second.logged_in().await;
     second.request("LEVELONE_EQUITIES", "SUBS").await;

@@ -24,7 +24,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use futures_util::{SinkExt as _, StreamExt as _};
+use futures_util::{SinkExt as _, Stream, StreamExt as _};
 use rust_decimal::Decimal;
 use serde_json::{Map, Value, json};
 use taji_plugin::vendor::brokerage::egress::{Frame, Ws};
@@ -35,7 +35,7 @@ use taji_plugin::vendor::brokerage::{
 };
 use taji_plugin::vendor::types::{BarSnapshot, OHLCV, Timeframe, px};
 use tokio::sync::{broadcast, mpsc};
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::auth::ACCESS_TOKEN;
 use crate::{SchwabClient, SchwabError, symbol};
@@ -1141,13 +1141,8 @@ async fn run(
                     asked.insert(n.to_string(), vec![sub]);
                 }
             }
-            frame = tokio::time::timeout_at(heard + inner.deadline, socket.next()) => {
-                let frame = frame
-                    .map_err(|_| Session::Lost(format!("no frame in {:?}", inner.deadline)))?
-                    .ok_or_else(|| Session::Lost("the socket ended".into()))?
-                    .map_err(|e| Session::Lost(e.to_string()))?;
-                heard = tokio::time::Instant::now();
-                match frame {
+            frame = next_frame(&mut socket, &mut heard, inner.deadline) => {
+                match frame? {
                     Message::Text(text) => {
                         let message: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
                         route(inner, &message, &mut asked, &mut whole)?;
@@ -1168,6 +1163,22 @@ async fn run(
             }
         }
     }
+}
+
+/// The socket's next frame, any kind, `heard` moved to it; lost once none
+/// came within `deadline` of the last.
+async fn next_frame(
+    socket: &mut (impl Stream<Item = tungstenite::Result<Message>> + Unpin),
+    heard: &mut tokio::time::Instant,
+    deadline: Duration,
+) -> Result<Message, Session> {
+    let frame = tokio::time::timeout_at(*heard + deadline, socket.next())
+        .await
+        .map_err(|_| Session::Lost(format!("no frame in {deadline:?}")))?
+        .ok_or_else(|| Session::Lost("the socket ended".into()))?
+        .map_err(|e| Session::Lost(e.to_string()))?;
+    *heard = tokio::time::Instant::now();
+    Ok(frame)
 }
 
 /// The LOGIN response's code; any frame before it is dropped (none carries

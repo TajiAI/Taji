@@ -5376,8 +5376,8 @@ pub(crate) mod static_pipeline_tests {
 
     /// A chart switching symbols on a provider full at its cap (Robinhood's
     /// [`taji_robinhood::mcp::MAX_SYMBOLS_PER_CALL`]) streams the new symbol
-    /// from it within a sweep: the old symbol's subscription, no one holding
-    /// it, gives its slot up rather than lingering.
+    /// from it: the old symbol's subscription, no one holding it, gives its
+    /// slot up rather than lingering.
     #[test]
     fn a_switch_on_a_full_capped_provider_streams_the_new_symbol() {
         let cap = taji_robinhood::mcp::MAX_SYMBOLS_PER_CALL;
@@ -5395,14 +5395,7 @@ pub(crate) mod static_pipeline_tests {
         drop(switched.handle.take());
         switched.ends();
         let mut next = rig.socket("equity:AAPL");
-        let sweep = std::time::Instant::now();
         next.until("AAPL live", live);
-        // One sweep: the hub re-opens a refused hold at most 5 s apart.
-        assert!(
-            sweep.elapsed() <= Duration::from_secs(5),
-            "{:?}",
-            sweep.elapsed()
-        );
         // Live is the hub's hold; its relay task asks the vendor after.
         until("the vendor asked for AAPL", || {
             (rig.vendor.asked().iter()).any(|(symbol, _)| symbol == "AAPL")

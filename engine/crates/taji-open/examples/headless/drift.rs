@@ -9,7 +9,7 @@
 //! day by turns, as [`day`] says, the last a gap day its bars stop in at
 //! [`FORMING_MINUTES`], its price [`gap_price`]. For M3's playbooks: the
 //! planted breakouts ([`breakout`]), each planted symbol's [`quality`], the
-//! planted volatility [`VOL`], and [`SLOW`], whose bars come late, and [`SILENT`],
+//! planted volatility [`VOL`], and [`SLOW`], whose bars wait for a test, and [`SILENT`],
 //! whose never come. For M4's:
 //! [`GAP`]'s `fake.levels` rows ([`levels`]) and the crossings of their call
 //! wall planted on its bars ([`crossing`]); and `FAKE`'s two rows
@@ -214,9 +214,12 @@ pub const VOL: &str = "FAKEVOL";
 /// The implied volatility of a trending and of a quiet session, annualised.
 pub const IV: [f64; 2] = [0.30, 0.60];
 
-/// A symbol whose every bars read `fake` answers late, `FAKE`'s bars: a
-/// table over it is still reading when its run first answers.
+/// A symbol whose every bars read `fake` answers, with `FAKE`'s bars, once
+/// [`RELEASE`] exists: a table over it is still reading when its run first
+/// answers, however slow the machine.
 pub const SLOW: &str = "FAKESLOW";
+/// The file a test writes in the kernel's working directory to answer [`SLOW`].
+pub const RELEASE: &str = "fakeslow-answers";
 /// A symbol whose bars reads `fake` never answers.
 pub const SILENT: &str = "FAKESILENT";
 

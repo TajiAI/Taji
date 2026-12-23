@@ -955,6 +955,9 @@ mod tests {
     use taji_plugin::vendor::brokerage::egress::Grant;
     use taji_plugin::vendor::brokerage::egress::harness::fixed;
 
+    /// Past this a wait is a hang, not a slow machine.
+    pub(crate) const HANG: Duration = Duration::from_secs(60);
+
     const KEY: &str = "mk-FAKE-0000";
     /// 2024-01-02 14:30 UTC, 09:30 ET.
     const OPEN: i64 = 1_704_205_800;
@@ -1696,7 +1699,8 @@ mod tests {
     }
 
     /// Only the status counts: 200 with no rows is entitled, a 403 is not, a
-    /// 429 or a timeout is unknown, and each class stands alone.
+    /// 429 or a timeout is unknown, and each class stands alone. The future's
+    /// probe alone is short: its answer never comes.
     #[tokio::test]
     async fn each_class_is_probed_on_its_own_status() {
         let server = MockServer::start().await;
@@ -1717,7 +1721,7 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(path_regex("^/futures/v1/aggs/ES[HMUZ][0-9]$"))
-            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(2)))
+            .respond_with(ResponseTemplate::new(200).set_delay(2 * HANG))
             .mount(&server)
             .await;
         Mock::given(path_regex("^/v2/aggs/ticker/X:BTCUSD/"))
@@ -1729,9 +1733,13 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "OK"})))
             .mount(&server)
             .await;
-        let client = client(&server).with_probe_timeout(Duration::from_millis(300));
         let mut answers = BTreeMap::new();
         for class in CLASSES {
+            let timeout = match class {
+                InstrumentClass::Future => Duration::from_millis(300),
+                _ => HANG,
+            };
+            let client = client(&server).with_probe_timeout(timeout);
             answers.insert(class, client.probe_class(class).await);
         }
         let access = |class| answers[&class].0;

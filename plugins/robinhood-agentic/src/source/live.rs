@@ -223,13 +223,15 @@ pub(crate) mod tests {
             .stream(&bars_1m("equity:AAPL"), &policy)
             .expect("served");
         assert_eq!(feed.provider(), crate::provider());
-        for _ in 0..50 {
-            if crate::mcp::poll::tests::calls(&fake).contains(&vec!["AAPL".to_string()]) {
-                return;
+        let asked = async {
+            while !crate::mcp::poll::tests::calls(&fake).contains(&vec!["AAPL".to_string()]) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        panic!("the poll never asked AAPL's minutes");
+        };
+        // Past this a wait is a hang, not a slow machine.
+        tokio::time::timeout(Duration::from_secs(60), asked)
+            .await
+            .expect("the poll asks AAPL's minutes");
     }
 
     /// A Robinhood whose window runs over `chrome` and whose ticks take `poll`, in a hub with its live stream, seated
