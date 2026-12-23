@@ -383,11 +383,13 @@ fn files(state_dir: &Path) -> impl Iterator<Item = (PathBuf, Result<Account, Str
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
         .map(|path| {
-            let row = std::fs::read_to_string(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()));
+            let row = row_at(&path).map_err(|e| e.to_string());
             (path, row)
         })
+}
+
+fn row_at(path: &Path) -> std::io::Result<Account> {
+    Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
 }
 
 /// Every row under `<state_dir>/accounts`, oldest link first. A file that will
@@ -412,7 +414,9 @@ pub(crate) fn unread(state_dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Write `row` to `<state_dir>/accounts/<id>.json`.
+/// Write `row` to `<state_dir>/accounts/<id>.json`. A file there that does not
+/// read is first renamed to the first of `<id>.json.bad`, `<id>.json.bad-2`, …
+/// not taken.
 ///
 /// # Errors
 /// Whatever the filesystem answered.
@@ -420,6 +424,23 @@ pub fn write(state_dir: &Path, row: &Account) -> std::io::Result<()> {
     let body = serde_json::to_string_pretty(row)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let path = dir(state_dir).join(format!("{}.json", row.id));
+    if let Err(e) = row_at(&path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        let aside = (1..)
+            .map(|n| match n {
+                1 => path.with_extension("json.bad"),
+                n => path.with_extension(format!("json.bad-{n}")),
+            })
+            .find(|aside| !aside.exists())
+            .expect("a free name");
+        std::fs::rename(&path, &aside)?;
+        log::warn!(
+            "accounts: {} does not read ({e}): it is kept as {}",
+            path.display(),
+            aside.display()
+        );
+    }
     taji_persist::write_atomic(&path, (body + "\n").as_bytes())
 }
 
@@ -1563,6 +1584,29 @@ mod tests {
             })
         });
         assert_eq!(refused.count(), 0, "added while read as a provider's word");
+    }
+
+    /// Each file that did not read is kept beside the new row, never over an earlier one.
+    #[test]
+    fn re_linking_an_account_keeps_its_file_that_does_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = |number| {
+            let first = Brokerage::of(first());
+            mint(dir.path(), None, first, false, number, "", "first").unwrap()
+        };
+        let other = link("98765");
+        let id = link(PAPER_NUMBER).id;
+        let file = |end: &str| super::dir(dir.path()).join(format!("{id}.json{end}"));
+        let spoilt = ["{\"id\":\"fir", "{\"id\":\"first_paper"];
+        for bytes in spoilt {
+            std::fs::write(file(""), bytes).unwrap();
+            assert_eq!(link(PAPER_NUMBER).id, id);
+        }
+        let kept = [".bad", ".bad-2"].map(|end| std::fs::read_to_string(file(end)).ok());
+        assert_eq!(kept, spoilt.map(|bytes| Some(bytes.to_string())));
+        let rows = read_all(dir.path());
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows.contains(&other), "{rows:?}");
     }
 
     /// One unreadable file must not take the other accounts down with it — a

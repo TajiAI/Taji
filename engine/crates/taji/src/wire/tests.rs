@@ -7099,6 +7099,124 @@ async fn a_venue_held_reprice_that_fails_after_its_202_frames_failed() {
     );
 }
 
+/// A reprice off the tick Taji knows is refused in its own answer, in the
+/// words a place of that price is, nothing sent and nothing adopted: an
+/// order's entry, a held exit, and an order the venue holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reprice_off_the_tick_is_refused_in_its_own_answer() {
+    let _vendors = crate::wire::fixture::composed();
+    let (_dir, root, model) = crate::tree::tests::sim_root().await;
+    model.mark("RKLB", Decimal::new(1260, 2), taji_types::clock::now());
+    let foreign = root
+        .place_elsewhere(
+            ACCOUNT,
+            "AMD",
+            taji_brokerage::intent::Side::Buy,
+            Decimal::new(5, 0),
+            Decimal::new(200, 0),
+        )
+        .await
+        .expect("another client's limit rests");
+    root.sighted(ACCOUNT).await.expect("a pass");
+    let addr = wire(approvals_app(false, &model), Stamper::booted());
+    let bracket = r#"{"kind":{"Order":{"instrument":{"Equity":{"symbol":"RKLB"}},"side":"Buy","qty":"1","entry":{"Limit":"12.50"},"exits":[{"qty":"1","take":"14.00","stop":{"price":"11.00"}}],"tif":"Day"}},"ref_price":"12.60","account":"taji_sim"}"#;
+    assert_eq!(post_as(addr, HAND, DOOR, bracket).0, 202);
+    let rows = book_orders(addr, 2);
+    let ours = (rows.iter())
+        .find_map(|row| row["intent_id"].as_str())
+        .expect("the bracket");
+    let orders = format!("trading/{ACCOUNT}/orders");
+    let read = |id: &str| json(&get(addr, &format!("/read/{orders}/{id}")).1);
+    let before = (read(ours), read(&foreign));
+    for (token, id, body) in [
+        (AGENT, ours, r#"{"price":"12.405"}"#),
+        (AGENT, ours, r#"{"price":"12.405","leg":"stop"}"#),
+        (HAND, foreign.as_str(), r#"{"price":"12.405"}"#),
+    ] {
+        let path = format!("/verb/{orders}/{id}/reprice");
+        let (status, said) = post_as(addr, token, &path, body);
+        assert_eq!(status, 409, "{id} {body}: {said}");
+        super::answers::conforms("POST", &path, body, status, "application/json", &said)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            json(&said)["reason"],
+            "12.405 is off the tick of 0.01",
+            "{id} {body}"
+        );
+    }
+    assert_eq!((read(ours), read(&foreign)), before);
+}
+
+/// The sim moves no crypto order in place, so a reprice places a new one: the
+/// id it retired names that one at a reprice and a cancel, whose 202 names the
+/// node the outcome frames on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retired_order_id_acts_on_the_order_it_became() {
+    let (_dir, model) = sim_model().await;
+    let addr = wire(approvals_app(false, &model), Stamper::booted());
+    let (old, live) = replaced_coin_limit(addr, &model, "Buy", 49_000).await;
+    let orders = format!("trading/{ACCOUNT}/orders");
+    let act = |id: &str, verb: &str, body: &str| {
+        let (status, said) = post_as(addr, AGENT, &format!("/verb/{orders}/{id}/{verb}"), body);
+        assert_eq!(status, 202, "{verb} {id}: {said}");
+        json(&said)["node"].clone()
+    };
+    assert_eq!(
+        act(&old, "reprice", r#"{"price":"47000"}"#),
+        format!("{orders}/{live}")
+    );
+    let last = successor_of(addr, &live).await;
+    assert_eq!(successor_of(addr, &old).await, last);
+    let row = || json(&get(addr, &format!("/read/{orders}/{last}")).1);
+    assert_eq!(row()["price_now"], "47000");
+    assert_eq!(act(&old, "cancel", ""), format!("{orders}/{last}"));
+    until_async("the live order canceled", || row()["state"] == "Canceled").await;
+}
+
+/// A BTC/USD limit on the sim at `price`, repriced 1000 lower by hand: the id
+/// that reprice retired, and the id of the order placed in its stead.
+async fn replaced_coin_limit(
+    addr: SocketAddr,
+    model: &TradingModel,
+    side: &str,
+    price: i64,
+) -> (String, String) {
+    model.mark("BTC/USD", Decimal::new(50_000, 0), taji_types::clock::now());
+    let limit = json!({ "account": ACCOUNT, "ref_price": "50000", "kind": { "Order": {
+        "instrument": { "Crypto": { "pair": "BTC/USD" } }, "side": side, "qty": "0.5",
+        "entry": { "Limit": price.to_string() }, "tif": "Gtc",
+    } } });
+    let door = "/verb/trading/orders/crypto/place";
+    let (status, said) = post_as(addr, HAND, door, &limit.to_string());
+    assert_eq!(status, 202, "{said}");
+    let old = json(&said)["intent_id"]
+        .as_str()
+        .expect("its id")
+        .to_string();
+    let node = format!("trading/{ACCOUNT}/orders/{old}");
+    until_async("the limit works", || {
+        json(&get(addr, &format!("/read/{node}")).1)["line_state"] == "WORKING"
+    })
+    .await;
+    let body = json!({ "price": (price - 1000).to_string() }).to_string();
+    let (status, said) = post_as(addr, HAND, &format!("/verb/{node}/reprice"), &body);
+    assert_eq!(status, 202, "{said}");
+    let live = successor_of(addr, &old).await;
+    (old, live)
+}
+
+/// The order working in `id`'s stead, once a reprice placed one.
+async fn successor_of(addr: SocketAddr, id: &str) -> String {
+    let mut successor = Value::Null;
+    until_async("a successor", || {
+        successor =
+            json(&get(addr, &format!("/read/trading/{ACCOUNT}/orders/{id}")).1)["successor"].take();
+        successor.is_string()
+    })
+    .await;
+    successor.as_str().expect("an id").to_string()
+}
+
 /// An order of ours with a fill of its own is refused `partly_filled` in the
 /// reprice's own answer, not a 202 that then frames `failed`.
 #[tokio::test(flavor = "multi_thread")]
@@ -28760,6 +28878,40 @@ async fn an_agents_withdrawal_of_a_protective_exit_waits_for_approval() {
             .map(|a| a.iter().all(|a| a["state"] == "declined")),
         Some(true)
     );
+}
+
+/// The same cancel by an id a reprice retired, Taji's or the venue's, withdraws
+/// the order working in its stead, so it waits as that order's own cancel does.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_cancel_by_a_retired_id_withdraws_the_live_exit() {
+    let (_dir, root, model) = crate::tree::tests::sim_root().await;
+    let addr = wire(approvals_app(true, &model), Stamper::booted());
+    model.mark("BTC/USD", Decimal::new(50_000, 0), taji_types::clock::now());
+    model
+        .place_at_market(
+            &"crypto:BTC/USD".parse().expect("an item"),
+            taji_brokerage::intent::Side::Buy,
+            Decimal::new(5, 1),
+            false,
+        )
+        .await
+        .expect("the sim fills at market");
+    let (old, live) = replaced_coin_limit(addr, &model, "Sell", 60_000).await;
+    let venue_id = root
+        .read_model()
+        .order(ACCOUNT, old.parse().expect("a uuid"))
+        .and_then(|view| view.lifecycle.order_id().map(str::to_string))
+        .expect("acked");
+    for id in [&live, &old, &venue_id] {
+        let path = format!("/verb/trading/{ACCOUNT}/orders/{id}/cancel");
+        let approval_id = agent_parks(addr, &path, "");
+        let summary = approval(addr, &approval_id)["summary"].to_string();
+        for name in [live.as_str(), "leaves 0.5 BTC/USD shares bare"] {
+            assert!(summary.contains(name), "{path}: {name} in {summary}");
+        }
+        withdrawn(addr, &approval_id);
+    }
+    assert!(model.is_working(live.parse().expect("a uuid")));
 }
 
 /// With approvals off, the agent's reprice or cancel of an order Taji did not

@@ -1,6 +1,7 @@
 //! A second `taji` on a state dir a kernel holds exits 0 without binding: the
 //! wire token the first minted is never re-minted. A `taji` whose wire port is
 //! taken exits 1 and mints none. `--help` and `--version` answer before either.
+//! A store file a start sets aside is named in `taji.log`.
 
 use std::process::{Child, ExitStatus, Stdio};
 
@@ -75,6 +76,22 @@ fn a_taken_port_ends_the_boot_with_no_token() {
         !token.exists(),
         "a token was minted while 127.0.0.1:{port} is taken"
     );
+}
+
+#[test]
+fn heavy_a_store_file_set_aside_at_start_is_in_the_log() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("store");
+    std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("taji.duckdb"), "not a database\n".repeat(1_000)).unwrap();
+    let kernel = Kernel::boot(
+        KERNEL.as_ref(),
+        root,
+        |_| {},
+        |kernel| kernel.ask("GET", "/", "").is_some(),
+    );
+    let log = std::fs::read_to_string(kernel.root.path().join("state/taji.log")).unwrap();
+    assert!(log.contains("it is kept as taji.duckdb.bad"), "{log}");
 }
 
 /// `taji <args>` on state under `root`: its exit code, stdout and stderr.

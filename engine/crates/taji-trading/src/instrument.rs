@@ -96,6 +96,19 @@ pub fn tick_at(item: &Subject, price: Decimal) -> Option<Decimal> {
     of_item(item)?.tick_at(price)
 }
 
+/// Why `price` is off `tick`, in the words a place, a reprice and a fallback
+/// are refused in; `None` on it.
+#[must_use]
+pub(crate) fn off_tick(price: Decimal, tick: Decimal) -> Option<String> {
+    (!tick.is_zero() && !(price % tick).is_zero()).then(|| {
+        format!(
+            "{} is off the tick of {}",
+            price.normalize(),
+            tick.normalize()
+        )
+    })
+}
+
 /// A dated (`6EZ26`) or continuous (`@ES`, `ES1!`, `ES.c.0`) future's root.
 fn future_root(symbol: &str) -> &str {
     match taji_brokerage::dated_future_parts(symbol) {
@@ -117,7 +130,7 @@ mod tests {
     use rust_decimal::Decimal;
     use taji_brokerage::Subject;
 
-    use super::{Spec, snap, tick_at};
+    use super::{Spec, off_tick, snap, tick_at};
 
     fn d(s: &str) -> Decimal {
         s.parse().unwrap()
@@ -165,6 +178,16 @@ mod tests {
         assert_eq!(option.tick_at(d("2.95")), Some(d("0.01")));
         assert_eq!(option.tick_at(d("3")), Some(d("0.05")));
         assert_eq!(spec("future:ESZ26").tick_at(d("5000")), Some(d("0.25")));
+    }
+
+    /// A price off the contract's tick is said so: the venue refuses it.
+    #[test]
+    fn a_price_off_the_tick_is_named() {
+        let ticks = taji_brokerage::facts::Ticks::penny();
+        let off = |price: &str| off_tick(d(price), ticks.at(d(price)));
+        assert_eq!(off("3.120"), Some("3.12 is off the tick of 0.05".into()));
+        assert_eq!(off("3.15"), None);
+        assert_eq!(off("2.12"), None);
     }
 
     #[test]
