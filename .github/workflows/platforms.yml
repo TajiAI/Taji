@@ -163,9 +163,9 @@ jobs:
           shared-key: test-linux
           add-job-id-key: false
           save-if: false
-      # A workspace build fills the runner's disk: drop the preinstalled SDKs it never uses.
+      # A workspace build fills a small runner's disk: there, drop the preinstalled SDKs it never uses.
       - &free-disk
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
+        run: df -h / && [ "$(df --output=avail -BG / | tr -dc 0-9)" -ge 60 ] || sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
       # docs/guide/install.md's Linux packages; the sandbox needs bubblewrap, slirp4netns, iptables and iproute2.
       - &linux-packages
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential bubblewrap slirp4netns iptables iproute2 ca-certificates curl git xz-utils unzip
