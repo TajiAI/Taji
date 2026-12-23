@@ -1,12 +1,14 @@
 # Financial Modeling Prep: how it works
 
-Financial Modeling Prep (FMP) is a market-data vendor served over a key-authenticated REST API at `financialmodelingprep.com`. Taji takes prices of stocks, indexes, crypto and forex from it, and of a stock or of the whole US market its statements, analyst targets, earnings, corporate actions, news, screens and disclosures; of a stock alone its analysts' estimates and rating changes and its earnings calls, and of a fund its holdings; it also takes the IPO and economic calendars. The crate `taji-fmp` (`plugins/fmp/`) is a compiled-in data source: one HTTP client, one `Source`, no stream, no orders.
+Financial Modeling Prep (FMP) is a market-data vendor served over a key-authenticated REST API and WebSockets at `financialmodelingprep.com`. Taji takes prices of stocks, indexes, crypto and forex from it, live ones of all but indexes, and of a stock or of the whole US market its statements, analyst targets, earnings, corporate actions, news, screens and disclosures; of a stock alone its analysts' estimates and rating changes and its earnings calls, and of a fund its holdings; it also takes the IPO and economic calendars. The crate `taji-fmp` (`plugins/fmp/`) is a compiled-in data source: one HTTP client, a socket a class, one `Source`, no orders.
 
 ## The vendor
 
-**Host.** One production host, `https://financialmodelingprep.com`, every route under `/stable/` ([docs](https://site.financialmodelingprep.com/developer/docs/stable), read 2026-12-22). There is no sandbox: every call reads production.
+**Hosts.** The API is `https://financialmodelingprep.com`, every route under `/stable/` ([docs](https://site.financialmodelingprep.com/developer/docs/stable), read 2026-12-22). There is no sandbox: every call reads production.
 
-**Auth.** One static key from the [dashboard](https://site.financialmodelingprep.com/developer/docs/dashboard), sent in the `apikey` header. FMP also takes it in the query, which Taji never uses.
+Live prices are on three sockets: `wss://websockets.financialmodelingprep.com` for stocks, `wss://crypto.…` and `wss://forex.…`.
+
+**Auth.** One static key from the [dashboard](https://site.financialmodelingprep.com/developer/docs/dashboard), sent in the `apikey` header, and on a socket in its first frame, `login`. FMP also takes it in the query, which Taji never uses.
 
 **Plans.** They are on the [pricing page](https://site.financialmodelingprep.com/developer/docs/pricing). A plan gates routes, and on a route it has, symbols, periods and limits. FMP says so request by request, as a 402 in plain text (measured 2026-12-22): `Restricted Endpoint: …` for a route, `Premium Query Parameter: …` for a value. Basic, the free plan, answers 250 requests a day.
 
@@ -43,7 +45,6 @@ What Taji reads, down to each field it fills, is [`docs/reference/coverage/fmp.m
 
 | Offered | Why not read |
 |---|---|
-| Live quotes and trades over a WebSocket | Not built yet |
 | SEC filings and 13F holdings | EDGAR serves them keyless off the filing itself |
 | Extended-hours bid and ask (`aftermarket-quote`) | Not built yet |
 | Crypto and forex minutes | Their clock is unmeasured |
@@ -61,6 +62,7 @@ What Taji reads, down to each field it fills, is [`docs/reference/coverage/fmp.m
 | `plugins/fmp/ui/mark.svg` | The drawn mark on its Connections card. | none |
 | `plugins/fmp/src/lib.rs` | `Plugin`; the HTTP `Client`: `get`, `limited` (a plan's `limit` learned), `paged`; `FmpError` and the status mapping; the routes a plan lacks; the per-login `Budget` table and `rate_limits`; `spell` and `stock`; `scrub`, which masks a key-shaped run in an error. | `Client::get` |
 | `plugins/fmp/src/source.rs` | `Fmp`, the `Source` the hub seats; `READS`, `FILLS`, `CAP` and `FACTS`; the quote and forming-day mappers; `answer`, which sends each product to its module. | `answer` |
+| `plugins/fmp/src/live.rs` | `FmpStream`, one login's socket on one host: login, subscribe and unsubscribe, ping, redial and refusal. | `connected` |
 | `plugins/fmp/src/bars.rs` | The client's `HistoricalData`: each class's daily routes, the minute routes, `parse_bars`. | the `//!` header |
 | `plugins/fmp/src/lookup.rs` | `search`, `instrument`, `details`. | `profile` |
 | `plugins/fmp/src/statements.rs` | `fundamentals`: `LINES`, the fields each line sums, and `SNAPSHOTS`. | `rows` |
@@ -71,7 +73,7 @@ What Taji reads, down to each field it fills, is [`docs/reference/coverage/fmp.m
 | `plugins/fmp/src/analysts.rs` | `estimates`, `ratings`, `transcripts`. | `actions` |
 | `plugins/fmp/src/offer.rs` | `OFFER`: what `data/coverage` lists FMP as offering by class. | `offered` |
 | `plugins/fmp/src/tests.rs`, `plugins/fmp/src/*/tests.rs` | The offline tests of each, over a mock FMP. | none |
-| `plugins/fmp/tests/egress.rs` | The bytes FMP is sent, a redirect left unfollowed, and a refused send to an ungranted host. | `rest` |
+| `plugins/fmp/tests/egress.rs` | The bytes FMP is sent, over HTTP and a socket, a redirect left unfollowed, and a refused send to an ungranted host. | `rest` |
 | `plugins/fmp/tests/egress/*.txt` | The golden of every request each egress test sends. | none |
 | `plugins/fmp/tests/live.rs` | The live suite against your key, one `CELL` per read. | `quote` |
 
@@ -79,12 +81,12 @@ What Taji reads, down to each field it fills, is [`docs/reference/coverage/fmp.m
 
 **Composition.** `taji_fmp::Plugin`'s `build` registers `source::Fmp` as the hub provider `fmp`. Its only Taji dependency is `taji-plugin`, with its `vendor` feature ([0003](../../docs/decisions/0003-plugin-on-sdk-alone.md)).
 
-**Traits.** `Fmp` implements the SDK's `Source`: `facts`, `seat`, `probe`, `error`, `hosts`, `check`, `quote`, `quotes_now`, `forming_day`, `rate_limits`, and `read`, which `answer` serves. `Client` implements `HistoricalData`, and each seat files a new one as its `history`.
+**Traits.** `Fmp` implements the SDK's `Source`: `facts`, `seat`, `probe`, `error`, `hosts`, `check`, `quote`, `quotes_now`, `forming_day`, `rate_limits`, `open_ticks`, and `read`, which `answer` serves. `Client` implements `HistoricalData`, and each seat files a new one as its `history`.
 
 **`FACTS`** (`source.rs`):
 
 - `seat: Seat::Key { anew: false }`: seated on its own key, sealed under `fmp`.
-- `reads`: bars and quotes of the four classes, a stock's other products, and an index's and a fund's `Constituents`; `market_wide` names those asked with no `symbols`, `unclassed` the IPO and economic calendars; `fills` names each row's optional columns.
+- `reads`: bars and quotes of the four classes, live quotes and trades of all but indexes, a stock's other products, and an index's and a fund's `Constituents`; `market_wide` names those asked with no `symbols`, `unclassed` the IPO and economic calendars; `fills` names each row's optional columns.
 - `quote_batch: 100`: the hub cuts a quote list there.
 - `bars: Some(("fmp.bars.v1", …))`: a pull is stored as FMP sent it and parsed by `parse_bars`.
 - `bars_cap`: 1m, 5m, 30m and daily, crypto and forex daily alone; `SplitSpinoff`, `Raw` and `SplitDividendSpinoff`; 5m and 30m `native`, asked at their own size; no measured depth; `forms_day`.
@@ -95,7 +97,7 @@ What Taji reads, down to each field it fills, is [`docs/reference/coverage/fmp.m
 
 **Link form.** The manifest's one form, `fmp` (`kind = "fields"`), takes one secret field, `key`; its steps are the manifest's ([`taji-plugin.toml`](taji-plugin.toml)).
 
-**Order among providers.** `engine/crates/taji-open/ties/src/lib.rs` writes it: FMP comes after each exchange-fed vendor and before Yahoo; EDGAR's own filings lead its copies of them. It leads `economic`, whose estimates Yahoo leaves empty, and its fundamentals come before Robinhood's, which state no balance sheet or cash flow. Its quote states no book, so it comes after every venue's on any plan, a delayed one too (`now_last`). Its volume leaders state no volume, so they come after Yahoo's (`HOTLISTS`, `market.rs`). A fund's holdings come after SSGA's, the issuer's own file.
+**Order among providers.** `engine/crates/taji-open/ties/src/lib.rs` writes it: FMP comes after each exchange-fed vendor and before Yahoo; EDGAR's own filings lead its copies of them. It leads `economic`, whose estimates Yahoo leaves empty, and its fundamentals come before Robinhood's, which state no balance sheet or cash flow. Its quote read states no book, so it comes after every venue's on any plan, a delayed one too (`now_last`). Its stream, which has one, comes after Alpaca's and Schwab's, before a delayed Alpaca's and before Yahoo's. Its volume leaders state no volume, so they come after Yahoo's (`HOTLISTS`, `market.rs`). A fund's holdings come after SSGA's, the issuer's own file.
 
 | Taji surface | Vendor call | Made in |
 |---|---|---|
@@ -103,6 +105,7 @@ What Taji reads, down to each field it fills, is [`docs/reference/coverage/fmp.m
 | `GET /get/bars`, 1m to 4h | `historical-chart/{1min,5min,30min}`; the kernel folds the other sizes | `bars.rs` |
 | The forming daily bar | `quote` | `Fmp::forming_day` (`source.rs`) |
 | `GET /get/quotes` | `quote` for one symbol, `batch-quote` for more | `quotes` (`source.rs`) |
+| `/ws/market` quotes and trades | `login`, then `subscribe`, on the class's socket | `Fmp::open_ticks` (`source.rs`), `live.rs` |
 | `GET /get/{search,instrument,details}` | `search-symbol`, `search-name`; `profile` | `lookup.rs` |
 | `GET /get/fundamentals` | The statement of `kind`, annual then quarterly; float and analyst off their one-row routes | `statements.rs` |
 | `GET /get/{earnings,corporate_actions}` | `earnings`; `dividends` and `splits`; with no `symbols`, their `-calendar` | `calendar.rs` |
@@ -143,6 +146,8 @@ FMP takes no orders and sends no messages, so there is no order path.
 - **A route off the plan is asked once a seat.** The client remembers it with FMP's words, so a refused read costs Basic one request, not one an ask. Each seat builds a new client, so a relink on a better plan asks again.
 - **A refused quote list is `NoSource`, never a fan-out.** One symbol is still served on `quote`, so `PlanRefused` would take that away; a request a symbol would spend Basic's day on a watchlist.
 - **An unlimited budget until a 429.** No answer names the cap. A 429 holds the login 60 s, the paid plans' window, or its `Retry-After`, a day at most.
+- **A socket's 401 is the plan's.** FMP answers a plan without streams and an unknown key alike. The key passed its check at link, so the refusal is final and `PlanRefused`: the hub streams from the next provider.
+- **Nothing is subscribed before the login is answered.** An ask sent sooner could be dropped in silence, and the symbol would wait for good.
 - **No VWAP.** A mean of four prices served as `vwap` would be a wrong figure.
 - **A grade and a target are one action only where they must be.** FMP states them on two routes with no key between them. One of each by one firm on one New York day is one row; more than one of either stays apart, for a wrong pairing would invent an action.
 - **A stamp's `Z` is not believed.** The rating routes stamp instants with a `Z`, and every FMP stamp measured was New York time. Read so, a row is never known early.

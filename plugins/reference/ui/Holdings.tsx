@@ -21,9 +21,7 @@ export function holdingsBy(answer: RowsBody | undefined): Partial<RowsBody> | un
   return answer && { ...answer, rows: rowsOf<Holding>(answer).flatMap((row) => (row.sources ?? []).filter((one) => priced.includes(one.column))) };
 }
 
-/** Where no holdings were served, naming no product: `data/coverage/equity` lists only what has a past, so an absent
- *  `constituents` would read as served by nobody. */
-export const NoHoldings = ({ error, eid }: { error: unknown; eid?: string }) => <Unserved label="Holdings" error={error} eid={eid} />;
+export const NoHoldings = ({ error, eid }: { error: unknown; eid?: string }) => <Unserved label="Holdings" product="constituents" error={error} eid={eid} />;
 
 type Weighed = Holding & { of: number | null; share: number };
 

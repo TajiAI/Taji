@@ -53,7 +53,9 @@ fn offered(class: InstrumentClass) -> Option<DataOffered> {
             None,
         ),
         InstrumentClass::Index => (vec![Bars, Quotes, Constituents], vec![], None),
-        InstrumentClass::Crypto | InstrumentClass::Forex => (vec![Bars, Quotes], vec![], None),
+        InstrumentClass::Crypto | InstrumentClass::Forex => {
+            (vec![Bars, Quotes], vec![Quotes, Trades], None)
+        }
         InstrumentClass::Future => (
             vec![],
             vec![],

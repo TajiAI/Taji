@@ -29,6 +29,7 @@ The form's step words are not sourced from the vendor: the dashboard was not wal
 What it serves, cell by cell: [Financial Modeling Prep coverage](../../docs/reference/coverage/fmp.md). Your plan decides how much of it answers.
 
 - **Prices.** Daily bars of stocks, indexes, crypto and forex, and regular-session minutes of stocks and indexes, from 1m up. A stock's daily bars come on three price bases: adjusted for splits and spin-offs (the one answered when none is asked), as traded, and adjusted for dividends as well; its minutes on the first two. FMP has no basis adjusted for splits alone, so that ask goes to the next provider. A quote is the last price and the day's figures, with no bid or ask.
+- **Live prices.** On a plan with FMP's WebSocket, the quotes, with bid and ask, and the trades of stocks, crypto and forex as they happen.
 - **Companies.** Search, listing and company details; income, balance and cash flow statements, annual and quarterly, up to 30 years; share float; analysts' price targets and buy, hold and sell counts; their estimates by period, and each firm's rating changes.
 - **Earnings calls.** The list of a stock's calls, and one call's text by speaker.
 - **Events.** Earnings with estimates, dividends, splits and spin-offs, of one stock or of the whole market; coming and priced IPOs; every country's economic releases with their estimates.
@@ -66,6 +67,16 @@ Measured 2026-12-22 with a key on Basic. An entry marked `U` is inferred.
 - One symbol's quote is asked alone; two or more are asked as one list, 100 at most, which Basic lacks. There a list goes to the next provider whole: asked symbol by symbol, a watchlist would spend Basic's day in minutes.
 - Today's forming daily bar is read off the quote; a currency pair has none, since FMP's day for it is not UTC's.
 - A class of stock is spelled with a dash: `BRK.B` is `BRK-B`. Another market's symbol, with a `.` suffix, is dropped from every market-wide answer.
+
+### Live prices
+
+FMP's shapes here are off its docs, for Basic has no WebSocket.
+
+- Each class has a socket of its own, opened for the first symbol watched and closed after the last. An index does not stream.
+- FMP refuses the login of a plan without it in the words it has for an unknown key. The key was accepted when it was linked, so Taji says `FMP does not stream live prices on this key's plan`, and the next provider streams.
+- After a drop Taji dials again in 5 s, then at doubling waits up to 60 s. What was missed is not sent again.
+- A frame's time names no unit, so Taji reads the unit off its size. A price or size of 0 is left empty. FMP does not say whether its stream is delayed.
+- A notice that breaks an earlier trade is counted in Taji's log, not served.
 
 ### Fundamentals
 
@@ -129,6 +140,7 @@ What else FMP offers is in [Offered, not read](ARCHITECTURE.md#offered-not-read)
 - The clock of crypto and forex minutes.
 - Whether any answer tells a zero economic print from a blank.
 - How late a quote is in session.
+- What the sockets answer on a plan that has them: the words of an accepted login, each class's frames, a time's unit, the most symbols one socket takes, and whether FMP pings.
 - Whether `historical-price-eod/full` carries today's row before the close.
 - How far back each plan's bars reach.
 - Whether the rating routes' stamps are New York time, as every other FMP stamp measured is.

@@ -271,7 +271,7 @@ pub struct EconomicReads {
     pub realtime: Vec<&'static str>,
 }
 
-/// How far back each history read reaches for one class, one row per product and granularity some provider serves.
+/// How far back each read reaches for one class, one row per product and granularity some provider serves: a product none holds a past of is `today`.
 #[derive(Serialize, JsonSchema)]
 pub struct ClassCoverage {
     /// One of `classes` on `data/coverage`.
@@ -927,7 +927,8 @@ fn row_key(product: &str, granularity: Option<Granularity>) -> String {
 
 /// `GET /read/data/coverage/<class>`: one row per (product, granularity) some
 /// provider's history serves for the class, bars at `D` and `1m` off its
-/// bars row and every other product off its `READS`. `sources` are the
+/// bars row and every other product off its `READS`, where a product with no
+/// history anywhere lists who answers it as it stands. `sources` are the
 /// linked providers, `extend` the unlinked; the row's `from` is the earliest
 /// any linked one reaches, on its key's plan. Nothing is chosen.
 /// `default_session` reads `settings`, the class's default with none.
@@ -941,6 +942,11 @@ pub fn class_coverage(
     let now = taji_types::clock::now().as_second();
     let mut rows = Vec::new();
     for product in DataProduct::ALL {
+        let reads = |provider, span| products::reads(provider).contains(&(class, product, span));
+        let past = capped()
+            .into_iter()
+            .any(|(provider, _)| reads(provider, Span::History));
+        let span = if past { Span::History } else { Span::Now };
         let granularities: &[Option<(Granularity, Interval)>] = if product == DataProduct::Bars {
             &[
                 Some((Granularity::Daily, Interval::Daily)),
@@ -954,7 +960,7 @@ pub fn class_coverage(
             let mut sources = Vec::new();
             let mut extend = Vec::new();
             for (provider, cap) in capped() {
-                let serves = products::reads(provider).contains(&(class, product, Span::History))
+                let serves = reads(provider, span)
                     && interval.is_none_or(|interval| {
                         cap.classes.contains(&class) && cap.intervals_of(class).contains(&interval)
                     });
@@ -980,19 +986,20 @@ pub fn class_coverage(
                     ),
                     (None, Some((_, _, from, history))) => (from.map(str::to_string), *history),
                     (None, None)
-                        if matches!(
-                            product,
-                            DataProduct::Bars
-                                | DataProduct::Trades
-                                | DataProduct::Depth
-                                | DataProduct::CorporateActions
-                                | DataProduct::News
-                                | DataProduct::Statistics
-                                | DataProduct::Imbalance
-                                | DataProduct::Status
-                                | DataProduct::Series
-                                | DataProduct::Quotes
-                        ) =>
+                        if past
+                            && matches!(
+                                product,
+                                DataProduct::Bars
+                                    | DataProduct::Trades
+                                    | DataProduct::Depth
+                                    | DataProduct::CorporateActions
+                                    | DataProduct::News
+                                    | DataProduct::Statistics
+                                    | DataProduct::Imbalance
+                                    | DataProduct::Status
+                                    | DataProduct::Series
+                                    | DataProduct::Quotes
+                            ) =>
                     {
                         (None, "range")
                     }
@@ -2686,6 +2693,33 @@ mod tests {
         );
         assert_eq!(default_session(InstrumentClass::Equity), "24h");
         assert_eq!(default_session(InstrumentClass::Future), "extended");
+    }
+
+    /// A product no provider holds a past of, a fund's holdings or a pair's
+    /// quote, has a row still: who answers it as it stands.
+    #[test]
+    fn a_product_served_only_as_it_stands_names_its_providers() {
+        let _vendors = crate::wire::fixture::composed();
+        let extends = |class, product: &str| {
+            let node = to_wire(class_coverage(class, &[], &Grants::default(), None));
+            let row = (node["rows"].as_array().expect("rows").iter())
+                .find(|row| row["product"] == product)
+                .unwrap_or_else(|| panic!("no {product} row in {node}"))
+                .clone();
+            (row["extend"].as_array().expect("extend").iter())
+                .map(|e| (e["link"].clone(), e["history"].clone()))
+                .collect::<Vec<_>>()
+        };
+        let fmp = (json!("fmp"), json!("today"));
+        assert!(extends(InstrumentClass::Equity, "constituents").contains(&fmp));
+        assert!(extends(InstrumentClass::Forex, "quotes").contains(&fmp));
+        // One with a past lists who holds it, not who only answers now.
+        let quotes = extends(InstrumentClass::Equity, "quotes");
+        assert!(
+            quotes.iter().all(|(_, history)| history == "range"),
+            "{quotes:?}"
+        );
+        assert!(!quotes.iter().any(|(link, _)| link == "fmp"), "{quotes:?}");
     }
 
     /// A future's intraday bars rows offer both its views off every linked

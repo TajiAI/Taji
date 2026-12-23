@@ -63,10 +63,9 @@ test("a bar is its weight beside the largest's, a weightless holding's empty", (
   expect(weighed([holding("ZQC", null)])[0]!.share).toBe(0);
 });
 
-// The class's coverage lists what has a past, holdings never: they read as served on equities by no provider at all.
-test("holdings nothing serves say so, on the tab and in Details, which then offers no more", () => {
-  const covered = { ...FUND, "data/coverage/equity": { rows: [{ product: "earnings", extend: [] }] } };
-  expect(words(pane("Holdings", { ...covered, [HELD]: REFUSED }).html)).toContain("Holdings is not served by your linked providers");
+test("holdings nothing linked serves say so and who would, on the tab and in Details, which then offers no more", () => {
+  const covered = { ...FUND, "data/coverage/equity": { rows: [{ product: "constituents", extend: [{ link: "one" }] }] } };
+  expect(words(pane("Holdings", { ...covered, [HELD]: REFUSED }).html)).toContain("Holdings is not served by your linked providers Served by: One Data");
   const { html } = shown(<DetailsSections item={ITEM} keyStats={false} shown={new Set(["Holdings"])} />, { ...covered, [TEN]: REFUSED });
   expect(words(html)).toContain("Holdings is not served by your linked providers");
   expect(html).not.toContain("More holdings");
