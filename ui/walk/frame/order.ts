@@ -185,8 +185,12 @@ const approvals = async () => ((await call("/read/approvals")).body ?? []) as un
 let pid: number | null = null;
 let session: Awaited<ReturnType<typeof inspect>> | null = null;
 try {
+  const pages = async () => Number((await call("/read/ui/clients")).body?.clients ?? 0);
+  const loaded = await pages();
   const started = await call("/verb/ui/window", { args: [] });
   for (const end = Date.now() + WAIT; Date.now() < end && pid === null; await sleep(200)) pid = windowPid();
+  // `SIGUSR1` ends a process that has not started Node yet: a page of its own says it has.
+  for (const end = Date.now() + WAIT; Date.now() < end && (await pages()) === loaded; ) await sleep(200);
   const port = pid === null ? null : await inspectorPort(pid);
   if (started.status !== 200 || started.body?.keyed !== true || pid === null || port === null)
     throw new Error(`no keyed window to drive: ui/window ${said(started)}, its process ${pid ?? "not found"}, its inspector ${port ?? "not listening"}`);

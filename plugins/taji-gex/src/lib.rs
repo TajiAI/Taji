@@ -277,20 +277,19 @@ pub fn live_close(
 }
 
 /// `item`'s chain now at every strike: a read of no `strikes` word is the 20 nearest the spot in each
-/// expiry, whose exposure alone can have the other sign and no flip. Two windows of expiries make the
-/// 60 days a read of none keeps, since an index's in one answer nears the 16 MiB a plugin's may be.
+/// expiry, whose exposure alone can have the other sign and no flip. A chain over the 16 MiB one answer
+/// may be is read in two windows of expiries, the 60 days a read of none keeps; each is held as a
+/// snapshot of its own.
 ///
 /// # Errors
-/// The first refusal either answers.
+/// The first refusal a read answers, but that `413`.
 pub fn read_whole(cx: &Cx, item: &str) -> Result<Batch<Chains>, Refusal> {
-    let window = |from: &str, to: &str| {
-        cx.get(
-            &Chains::of(item)
-                .word("strikes", "all")
-                .word("dte_from", from)
-                .word("dte_to", to),
-        )
-    };
+    let chain = || Chains::of(item).word("strikes", "all");
+    match cx.get(&chain()) {
+        Err(r) if r.status == 413 => {}
+        read => return read,
+    }
+    let window = |from: &str, to: &str| cx.get(&chain().word("dte_from", from).word("dte_to", to));
     let mut near = window("0", "14")?;
     let far = window("15", "60")?;
     near.rows.extend(far.rows);

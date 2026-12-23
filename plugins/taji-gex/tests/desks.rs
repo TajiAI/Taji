@@ -1000,8 +1000,9 @@ fn a_backfill_past_its_days_is_refused_before_any_quote() {
 }
 
 /// What a live sub of SPY's levels tells of a chain with no quote and then a priced one, where
-/// `store` answers what Taji holds.
-fn told_live(name: &str, mut store: Store) -> Vec<Value> {
+/// `store` answers what Taji holds, and the queries its chain was read by. A `large` chain is over one
+/// answer's 16 MiB.
+fn told_live(name: &str, mut store: Store, large: bool) -> (Vec<Value>, Vec<String>) {
     let home = home(name, &[]);
     let mut k = Kernel::started(&home, &[]);
     k.call(
@@ -1020,12 +1021,17 @@ fn told_live(name: &str, mut store: Store) -> Vec<Value> {
                 );
             }
         } else if let Some(get) = line.get("get") {
-            if get["product"] == "chains" {
-                chains.push(get["query"].as_str().unwrap().to_owned());
+            let query = get["query"].as_str().unwrap();
+            let chain = get["product"] == "chains";
+            if chain {
+                chains.push(query.to_owned());
             }
-            k.send(
-                &json!({ "ask": line["ask"], "ok": { "rows": [], "knowable_utc": close(FRI) } }),
-            );
+            let ask = &line["ask"];
+            k.send(&if chain && large && !query.contains("dte_") {
+                json!({ "ask": ask, "refusal": { "status": 413, "error": "too_large", "reason": "over 16 MiB" } })
+            } else {
+                json!({ "ask": ask, "ok": { "rows": [], "knowable_utc": close(FRI) } })
+            });
         } else if line.get("ask").is_some() {
             store.answer(&line).iter().for_each(|reply| k.send(reply));
         } else if line.get("shut").is_some() || line.get("push").is_some() {
@@ -1033,11 +1039,11 @@ fn told_live(name: &str, mut store: Store) -> Vec<Value> {
         }
     }
     k.finish();
-    // The day's one read of the chain, at every strike.
-    let window = |days: &str| format!("symbols=equity%3ASPY&strikes=all&dte_from={}", days);
-    assert_eq!(chains, [window("0&dte_to=14"), window("15&dte_to=60")]);
-    told
+    (told, chains)
 }
+
+/// The day's one read of the chain, at every strike.
+const WHOLE: &str = "symbols=equity%3ASPY&strikes=all";
 
 /// SPY's one contract at `day`'s close with no quote to price.
 fn unquoted(day: Date) -> Value {
@@ -1051,13 +1057,24 @@ fn unquoted(day: Date) -> Value {
 #[test]
 fn a_live_chain_of_no_quote_says_why_where_nothing_is_drawn() {
     let shut = json!({ "shut": { "sub": 3, "reason": "Most of this symbol's options have no quotes right now, so GEX has no levels to draw. They draw once its options are quoted." } });
-    let told = told_live("none-held", Store::new(&[], |_, _| Vec::new()));
-    assert_eq!(told[0], shut);
+    let (told, read) = told_live("none-held", Store::new(&[], |_, _| Vec::new()), false);
+    assert_eq!((&told[0], &read[..]), (&shut, &[WHOLE.to_owned()][..]));
     let bare = Store::new(&[("equity:SPY", &[THU])], |_, day| vec![unquoted(day)]);
-    assert_eq!(told_live("unquoted-held", bare)[0], shut);
+    assert_eq!(told_live("unquoted-held", bare, false).0[0], shut);
     let drawn = Store::new(&[("equity:SPY", &[WED, THU])], |_, day| match day {
         THU => vec![unquoted(day)],
         _ => vec![chain_row(close(day), true)],
     });
-    assert_eq!(told_live("priced-held", drawn).len(), 1);
+    assert_eq!(told_live("priced-held", drawn, false).0.len(), 1);
+}
+
+#[test]
+fn a_chain_too_large_for_one_answer_is_read_in_two_windows_of_expiries() {
+    let (told, read) = told_live("large", Store::new(&[], |_, _| Vec::new()), true);
+    assert!(told.last().unwrap().get("push").is_some(), "{told:?}");
+    let window = |days: &str| format!("{WHOLE}&dte_from={days}");
+    assert_eq!(
+        read,
+        [WHOLE.into(), window("0&dte_to=14"), window("15&dte_to=60")]
+    );
 }
