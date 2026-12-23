@@ -2588,6 +2588,7 @@ mod reference_rows {
                 });
                 let stated = time.and_then(|t| reference::new_york(report_date, t));
                 let eps_estimate = px::from_json(&row["estimated_eps"]);
+                let revenue_estimate = px::from_json(&row["estimated_revenue"]);
                 Some(reference::earnings::Row {
                     symbol: read::text(&row["ticker"])?,
                     knowable_utc: knowable(stated, Some(report_date), first_seen).min(first_seen),
@@ -2600,10 +2601,11 @@ mod reference_rows {
                     eps_surprise: px::from_json(&row["eps_surprise"]),
                     eps_surprise_pct: pct(&row["eps_surprise_percent"])
                         .filter(|_| eps_estimate.is_none_or(|e| !e.is_zero())),
-                    revenue_estimate: px::from_json(&row["estimated_revenue"]),
+                    revenue_estimate,
                     revenue_actual: px::from_json(&row["actual_revenue"]),
                     revenue_surprise: px::from_json(&row["revenue_surprise"]),
-                    revenue_surprise_pct: pct(&row["revenue_surprise_percent"]),
+                    revenue_surprise_pct: pct(&row["revenue_surprise_percent"])
+                        .filter(|_| revenue_estimate.is_none_or(|e| !e.is_zero())),
                     verified: row["date_status"].as_str().map(|s| s == "confirmed"),
                     ..Default::default()
                 })
@@ -4452,6 +4454,8 @@ pub(crate) mod tests {
         let mut even = report.clone();
         even["estimated_eps"] = json!(0);
         even["eps_surprise_percent"] = json!(-1);
+        even["estimated_revenue"] = json!(0);
+        even["revenue_surprise_percent"] = json!(1);
         let rows = earnings_rows(&json!({"rows": [report, even]}), SEEN);
         let [row, even] = &rows[..] else {
             panic!("{rows:?}")
@@ -4471,8 +4475,13 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(
-            (even.eps_surprise, even.eps_surprise_pct),
-            (Some(d("0.05")), None)
+            [
+                even.eps_surprise,
+                even.eps_surprise_pct,
+                even.revenue_surprise,
+                even.revenue_surprise_pct
+            ],
+            [Some(d("0.05")), None, Some(d("1000000")), None]
         );
         assert_eq!(
             (row.symbol.as_str(), row.timing.as_deref(), row.eps_actual),

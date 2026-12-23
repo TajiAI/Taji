@@ -16654,7 +16654,7 @@ pub(crate) fn massive_hub_on(
 }
 
 /// [`massive_hub_on`], registering `more` too.
-fn massive_hub_beside(
+pub(crate) fn massive_hub_beside(
     rt: &tokio::runtime::Runtime,
     dir: &Path,
     answer: fn(&str) -> (u16, &'static str),

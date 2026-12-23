@@ -643,6 +643,77 @@ mod tests {
         );
     }
 
+    /// Massive on its fake and Yahoo naming every item `Yahoo's`, linked over
+    /// `dir`, with Yahoo first in the person's order where `led`.
+    fn massive_and_yahoo(
+        rt: &tokio::runtime::Runtime,
+        dir: &std::path::Path,
+        led: bool,
+    ) -> Arc<Hub> {
+        use crate::hub::tests::{
+            massive_hub_beside, massive_products, yahoo_answering, yahoo_over,
+        };
+        let info = |_: &str, _: &[Value]| {
+            let zone = "America/New_York";
+            serde_json::json!([{"symbol": "AAPL", "name": "Yahoo's", "time_zone": zone}])
+        };
+        let yahoo = yahoo_over(Vec::new(), yahoo_answering(info));
+        if led {
+            let order = serde_json::json!({"products": {"details": ["yahoo"]}});
+            std::fs::write(dir.join(super::super::PREFER_FILE), order.to_string()).expect("prefer");
+        }
+        let hub = massive_hub_beside(rt, dir, massive_products, yahoo).0;
+        hub.seat_asked();
+        hub
+    }
+
+    fn asked(class: InstrumentClass, symbol: &str) -> Unit {
+        Unit {
+            product: DataProduct::Details,
+            class,
+            asked: Some(taji_brokerage::Subject::of_row(class, symbol).expect("an item")),
+            from: None,
+            to: None,
+            limit: None,
+            words: BTreeMap::new(),
+            refresh: false,
+        }
+    }
+
+    /// The read itself takes the person's order: Yahoo, last in the build's,
+    /// names the stock once they list it first.
+    #[test]
+    fn a_details_read_is_led_by_the_persons_order() {
+        let rt = tokio::runtime::Runtime::new().expect("a runtime");
+        for (led, name) in [(false, "Apple Inc."), (true, "Yahoo's")] {
+            let dir = tempfile::tempdir().expect("a state dir");
+            let hub = massive_and_yahoo(&rt, dir.path(), led);
+            let now = taji_types::clock::now().as_second();
+            let ask = asked(InstrumentClass::Equity, "AAPL");
+            let batch = rt.block_on(hub.details(&ask, None, now)).expect("details");
+            assert_eq!(text_at(&batch, "name").as_deref(), Some(name));
+        }
+    }
+
+    /// A provider the person listed and switched off is skipped as off, not as
+    /// one never linked.
+    #[test]
+    fn a_listed_provider_switched_off_is_skipped_as_off() {
+        let rt = tokio::runtime::Runtime::new().expect("a runtime");
+        let dir = tempfile::tempdir().expect("a state dir");
+        let hub = massive_and_yahoo(&rt, dir.path(), true);
+        let yahoo = taji_yahoo::provider();
+        hub.data_off(vec![yahoo]);
+        let now = taji_types::clock::now().as_second();
+        let ask = asked(InstrumentClass::Index, "$SPX");
+        let read = rt.block_on(hub.details(&ask, None, now));
+        let Err(ProductRefusal::NotServed { skipped, .. }) = read else {
+            panic!("no source answers the index");
+        };
+        let said: Vec<_> = skipped.iter().filter(|(p, _)| *p == yahoo).collect();
+        assert_eq!(said, [&(yahoo, crate::hub::source::off_words(yahoo))]);
+    }
+
     #[test]
     fn details_takes_a_providers_second_row() {
         let identity = Row {

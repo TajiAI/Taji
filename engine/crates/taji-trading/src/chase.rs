@@ -102,7 +102,8 @@ struct Walk {
 /// Every chase this root runs, and its task.
 pub(crate) struct Chases {
     rows: Mutex<HashMap<Uuid, Walk>>,
-    /// The root's: a step is held while its order's session is shut at it.
+    /// The root's: a step's instant is read off it, and a step held while its
+    /// order's session is shut at it.
     clock: Clock,
 }
 
@@ -163,6 +164,12 @@ impl Chases {
         let rows = self.lock();
         let walk = rows.get(&id)?;
         (walk.state.state != ChaseStage::Ended).then(send)
+    }
+
+    fn next_at(&self, every: std::time::Duration) -> Option<jiff::Timestamp> {
+        (self.clock.now())
+            .checked_add(jiff::SignedDuration::try_from(every).ok()?)
+            .ok()
     }
 
     fn set(&self, id: Uuid, edit: impl FnOnce(&mut ChaseState)) {
@@ -228,7 +235,7 @@ impl Chases {
             price: start,
             steps: 0,
             cap: chase.cap,
-            next_at: next_at(every(chase)),
+            next_at: self.next_at(every(chase)),
             state: ChaseStage::Chasing,
             note: None,
         };
@@ -253,7 +260,7 @@ impl Chases {
         let every = every(&chase);
         let ticks = kind.chase_ticks();
         let mut wait = (from.next_at)
-            .and_then(|at| at.duration_since(taji_types::clock::now()).try_into().ok())
+            .and_then(|at| at.duration_since(self.clock.now()).try_into().ok())
             .unwrap_or_default();
         let (mut price, mut capped) = (from.price, from.state == ChaseStage::AtCap);
         let held = format!("held: {} session shut", underlying_key(&kind));
@@ -277,7 +284,7 @@ impl Chases {
                 }
                 if shut(&kind, chases.clock.now()) {
                     chases.set(id, |state| {
-                        state.next_at = next_at(every);
+                        state.next_at = chases.next_at(every);
                         state.note = Some(held.clone());
                     });
                     continue;
@@ -288,7 +295,7 @@ impl Chases {
                     match exits.net_now(id, kind.legs()).map(|q| natural(&kind, &q)) {
                         Ok(px) if px == price => {
                             chases.set(id, |state| {
-                                state.next_at = next_at(every);
+                                state.next_at = chases.next_at(every);
                                 state.note = None;
                             });
                             continue;
@@ -296,7 +303,7 @@ impl Chases {
                         Ok(px) => px,
                         Err(why) => {
                             chases.set(id, |state| {
-                                state.next_at = next_at(every);
+                                state.next_at = chases.next_at(every);
                                 state.note = Some(format!("no net quote: {why}"));
                             });
                             continue;
@@ -340,7 +347,7 @@ impl Chases {
                             } else {
                                 ChaseStage::Chasing
                             };
-                            state.next_at = (!rests).then(|| next_at(every)).flatten();
+                            state.next_at = (!rests).then(|| chases.next_at(every)).flatten();
                             state.note = (rests && chase.then == ChaseEnd::Cross).then(|| {
                                 "then: cross runs live on a spread only; resting at cap".into()
                             });
@@ -356,7 +363,7 @@ impl Chases {
                     // outside regular hours: the next interval asks again.
                     Ok(ReplaceOutcome::NotReplaceable { detail }) => {
                         chases.set(id, |state| {
-                            state.next_at = next_at(every);
+                            state.next_at = chases.next_at(every);
                             state.note = Some(format!("not replaceable now: {detail}"));
                         });
                     }
@@ -414,12 +421,6 @@ fn natural(kind: &OrderKind, quote: &NetQuote) -> Decimal {
         } => -quote.ask,
         _ => quote.ask,
     }
-}
-
-fn next_at(every: std::time::Duration) -> Option<jiff::Timestamp> {
-    taji_types::clock::now()
-        .checked_add(jiff::SignedDuration::try_from(every).ok()?)
-        .ok()
 }
 
 /// One `step` from `at` toward `cap`, never past it, on `ticks`' grid where

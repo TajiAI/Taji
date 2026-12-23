@@ -1589,10 +1589,10 @@ pub fn legs_schema() -> SchemaRef {
 /// `last_conditions` (empty where none stated) that trade's; each figure null
 /// where it states none.
 /// Then its day figures ([`QUOTE_DAY`]): `prev_close`, `change` and
-/// `change_pct` the vendor's where it states them ([`StatedDay`]), every other
-/// the kernel's; `market_session`, `next_session` and `next_at`, off the
-/// calendar; and `computed`, the names of the day figures the kernel worked
-/// out in that row (empty where all is stated).
+/// `change_pct` the vendor's where it states them ([`StatedDay`]) of the session
+/// (`quotes::standing`), every other the kernel's; `market_session`,
+/// `next_session` and `next_at`, off the calendar; and `computed`, the names of
+/// the day figures the kernel worked out in that row (empty where all is stated).
 #[must_use]
 pub fn quotes_schema() -> SchemaRef {
     let mut fields = vec![
@@ -1823,8 +1823,8 @@ pub fn trades_tape_batch(rows: &[TapedPrints]) -> RecordBatch {
     RecordBatch::try_new(trades_tape_schema(), columns).expect("the tape schema's columns")
 }
 
-/// A quote's day figures: the vendor's where it states one, else the kernel's
-/// `quotes::figures`.
+/// A quote's day figures: the vendor's where it states one of the session
+/// (`quotes::standing`), else the kernel's `quotes::figures`.
 pub const QUOTE_DAY: [&str; 6] = [
     "prev_close",
     "change",
@@ -2237,8 +2237,8 @@ pub struct QuoteRow {
     /// The day's volume so far ([`QuoteTick::volume`]): the vendor's tally,
     /// not the kernel's minute-bar sum.
     pub volume: Option<Decimal>,
-    /// The vendor's where its quote states them ([`StatedDay`]), else the
-    /// kernel's, as `change` and `change_pct` are.
+    /// The vendor's where its quote states them ([`StatedDay`]) of the session
+    /// (`quotes::standing`), else the kernel's, as `change` and `change_pct` are.
     pub prev_close: Option<Decimal>,
     pub change: Option<Decimal>,
     pub change_pct: Option<Decimal>,

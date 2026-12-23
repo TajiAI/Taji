@@ -1275,9 +1275,10 @@ impl Days {
     }
 
     /// `row`, of `item`, with its day figures in place: what its provider
-    /// states of the day stands, the rest [`taji_trading::quotes`]' over its
-    /// [`Self::day`] and its `last`, each named in `computed`. A class with no
-    /// day has the change off a stated previous close alone.
+    /// states of the day, where it is [`taji_trading::quotes::standing`], the
+    /// rest [`taji_trading::quotes`]' over its [`Self::day`] and its `last`, each
+    /// named in `computed`. A class with no day has the change off a stated
+    /// previous close alone.
     pub(super) async fn figure(
         &mut self,
         row: &mut taji_brokerage::read::QuoteRow,
@@ -1285,8 +1286,8 @@ impl Days {
         hub: &dyn HistoryPlane,
         now: jiff::Timestamp,
     ) {
-        use taji_trading::quotes::{on_one_base, stated_figures};
-        let stated = StatedDay {
+        use taji_trading::quotes::{on_one_base, standing, stated_figures};
+        let mut stated = StatedDay {
             prev_close: row.prev_close,
             change: row.change,
             change_pct: row.change_pct,
@@ -1295,6 +1296,7 @@ impl Days {
             let last = row
                 .last
                 .map(|price| (price, row.last_ts.unwrap_or(row.ts) / 1_000_000));
+            stated = standing(day, stated, now);
             let figures = stated_figures(day, stated, last, now);
             row.session_close = figures.session_close;
             row.session_change = figures.session_change;
@@ -1332,7 +1334,8 @@ impl Days {
 /// A quotes stream's ticks folded per symbol: each a row of the symbol's
 /// newest book beside its newest print ([`QuoteRow::of_ticks`]). A tick that
 /// states no day keeps the previous close its provider stated last, so its
-/// change is worked out on that base, never on another.
+/// change is worked out on that base while it is
+/// [`standing`](taji_trading::quotes::standing).
 ///
 /// [`QuoteRow::of_ticks`]: taji_brokerage::read::QuoteRow::of_ticks
 #[derive(Default)]
@@ -5741,7 +5744,7 @@ pub(super) mod tests {
 
     /// Friday 03:00 EST again, over a provider that states the day: its three
     /// figures stand, only Taji's extended-hours ones `computed`; a row stating
-    /// none has every figure Taji's, each named.
+    /// none, or a previous close alone, has every figure Taji's, each named.
     #[test]
     fn a_providers_stated_day_stands_and_tajis_is_named() {
         let filled = |stated: StatedDay| {
@@ -5783,14 +5786,8 @@ pub(super) mod tests {
             prev_close: day.prev_close,
             ..StatedDay::default()
         });
-        assert_eq!(
-            (row.prev_close, row.change),
-            (day.prev_close, Some(d(2.01))),
-            "Thursday's close less the stated base"
-        );
-        assert_eq!(row.computed[..2], ["change", "change_pct"]);
-
         let tajis = filled(StatedDay::default());
+        assert_eq!(row, tajis, "a base alone may be Thursday's own close");
         assert_eq!(
             (tajis.prev_close, tajis.change),
             (Some(d(100.0)), Some(d(2.0)))
@@ -5895,11 +5892,11 @@ pub(super) mod tests {
         );
     }
 
-    /// A held base is its session's: it stands the evening after it was stated
-    /// and through the weekend and a holiday, and is gone from the next regular
-    /// open, when it is a session too old.
+    /// A base held from an earlier tick is served the evening after it was
+    /// stated; from midnight, stated alone, Taji's is and `computed` names it,
+    /// and past the next regular open it is held no more.
     #[test]
-    fn a_stated_base_ends_with_its_session() {
+    fn a_stated_base_ends_with_its_sessions_date() {
         const OPEN: i64 = NOW + 7 * 3_600;
         let day = StatedDay {
             prev_close: Some(d(101.0)),
@@ -5910,14 +5907,20 @@ pub(super) mod tests {
             day: Some(day),
             ..quote_tick(OPEN * 1_000_000_000)
         }));
+        let mut days = Days::default();
         let mut base = |after: i64| {
             let trade = trade_tick((OPEN + after) * 1_000_000_000);
-            let row = quoted.fold(&Update::Trade(trade)).expect("a tick");
-            row.prev_close
+            let mut row = quoted.fold(&Update::Trade(trade)).expect("a tick");
+            let now = jiff::Timestamp::from_second(OPEN + after).unwrap();
+            crate::block_on(days.figure(&mut row, &crate::it("equity:AAPL"), &Dailies, now));
+            let named = row.computed.iter().any(|name| name == "prev_close");
+            (row.prev_close, named)
         };
-        assert_eq!(base(9 * 3_600), day.prev_close, "Friday 19:00 EST");
-        assert_eq!(base(3 * 86_400), day.prev_close, "the Monday, a holiday");
-        assert_eq!(base(4 * 86_400), None, "Tuesday 10:00 EST");
+        assert_eq!(base(9 * 3_600), (day.prev_close, false), "Friday 19:00 EST");
+        let thursdays = Some(d(102.0));
+        assert_eq!(base(22 * 3_600), (thursdays, true), "Saturday 08:00 EST");
+        assert_eq!(base(3 * 86_400), (thursdays, true), "the Monday, a holiday");
+        assert_eq!(base(4 * 86_400), (None, false), "Tuesday 10:00 EST");
     }
 
     /// An option's quote row carries its session word and the next, its

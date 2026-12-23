@@ -37696,7 +37696,8 @@ mod tests {
     async fn a_chase_step_in_flight_never_lands_after_a_reprice() {
         use futures_util::FutureExt;
         let dir = tempfile::tempdir().unwrap();
-        let model = model_at(dir.path(), Clock::Virtual(open_clock())).await;
+        let clock = open_clock();
+        let model = model_at(dir.path(), Clock::Virtual(clock.clone())).await;
         let id = chased(&model, intent::ChaseEnd::Hold).await;
         let root = &model.root;
         let handle = root.handle(ACCOUNT).expect("the sim account");
@@ -37705,7 +37706,7 @@ mod tests {
         let mut reprice = {
             let _held = root.read_model().hold();
             let next = root.chases().get(id).unwrap().next_at.unwrap();
-            let wait = next.duration_since(taji_types::clock::now()).unsigned_abs();
+            let wait = next.duration_since(clock.now()).unsigned_abs();
             std::thread::sleep(wait + std::time::Duration::from_millis(500));
             root.chases().end(id, "repriced");
             let sent = handle.replace_and_resolve(id, req, "reprice");
@@ -37905,11 +37906,10 @@ mod tests {
             "{held}"
         );
         assert_eq!(held["note"], "held: AMD session shut", "{held}");
-        assert_ne!(held["next_at"], Value::Null, "{held}");
+        assert_eq!(held["next_at"], "2026-11-18T21:30:01Z", "{held}");
         assert_eq!(limit_now(&model, id), None, "no replace while shut");
 
         clock.set(open);
-        // Between two steps: the first is timed off the real clock, so it may land a moment early.
         seconds(20).await;
         let capped = chase_of(&model, id);
         assert_eq!(capped["state"], "at_cap", "{capped}");
