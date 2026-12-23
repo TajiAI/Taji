@@ -3726,7 +3726,8 @@ pub(super) fn take_folded(
 /// `g`'s one item's stored rows in `[from, to)` s, read in pieces of [`FOLD_PIECE_S`] through
 /// [`answer`] and taken into `slice` of `every` ms ([`take_folded`]): the rows they closed, and
 /// the last piece's part for the answer's metadata. A clamped piece reads on from its
-/// `through_utc`.
+/// `through_utc`. The newest piece is read first: what a plugin first reads of an item is as of
+/// now, and an older span of it is refused until then.
 pub(super) fn take_stored(
     (slice, every): (&mut Slice, i64),
     g: &Get,
@@ -3734,34 +3735,45 @@ pub(super) fn take_stored(
     (policy, hub, now): (&Policy, &dyn HistoryPlane, i64),
 ) -> Result<(Vec<RecordBatch>, Option<Part>), Reply> {
     let product = g.product.wire();
+    let read = |mut start: i64, to: i64| {
+        let mut parts = Vec::new();
+        while start < to {
+            let piece = Get {
+                from: Some(start),
+                to,
+                limit: Some(MAX_LIMIT),
+                ..g.clone()
+            };
+            let Some(got) = answer(&piece, policy, hub, now)?.parts.into_iter().next() else {
+                break;
+            };
+            start = match (got.clamped, got.through_utc) {
+                (false, _) => to,
+                (true, Some(through)) if through > start => through,
+                (true, _) => {
+                    return Err(unfolded(format!(
+                        "a clamped piece of {product} names no through_utc past {start}"
+                    )));
+                }
+            };
+            parts.push(got);
+        }
+        Ok(parts)
+    };
+    let last = from.max(to - FOLD_PIECE_S);
+    let newest = read(last, to)?;
+    let older = std::iter::successors(Some(from), |start| Some(start + FOLD_PIECE_S))
+        .take_while(|start| *start < last)
+        .map(|start| read(start, (start + FOLD_PIECE_S).min(last)));
     let mut closed = Vec::new();
     let mut part = None;
-    let mut start = from;
-    while start < to {
-        let piece_to = (start + FOLD_PIECE_S).min(to);
-        let piece = Get {
-            from: Some(start),
-            to: piece_to,
-            limit: Some(MAX_LIMIT),
-            ..g.clone()
-        };
-        let Some(got) = answer(&piece, policy, hub, now)?.parts.into_iter().next() else {
-            start = piece_to;
-            continue;
-        };
-        start = match (got.clamped, got.through_utc) {
-            (false, _) => piece_to,
-            (true, Some(through)) if through > start => through,
-            (true, _) => {
-                return Err(unfolded(format!(
-                    "a clamped piece of {product} names no through_utc past {start}"
-                )));
+    for parts in older.chain([Ok(newest)]) {
+        for got in parts? {
+            if let Some(batch) = got.rows.batch() {
+                closed.extend(take_folded(slice, product, every, batch)?);
             }
-        };
-        if let Some(batch) = got.rows.batch() {
-            closed.extend(take_folded(slice, product, every, batch)?);
+            part = Some(got);
         }
-        part = Some(got);
     }
     Ok((closed, part))
 }
@@ -12163,6 +12175,63 @@ pub(super) mod tests {
             .collect();
         want.push((T0 + n / 10, 1000, vec![n as f64], false));
         assert_eq!(heat_answer(&reply), want);
+    }
+
+    /// A plugin that holds nothing until a read reaching [`NOW`] reads its source, and refuses a
+    /// span of earlier hours until then.
+    struct FirstRead(Heat, std::sync::atomic::AtomicBool);
+
+    #[async_trait::async_trait]
+    impl HistoryPlane for FirstRead {
+        async fn get(
+            &self,
+            g: &taji_brokerage::Get,
+            policy: &Policy,
+            now: i64,
+        ) -> Result<Result<Answer, taji_brokerage::Miss>, ReadError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if g.to < NOW && !self.1.load(SeqCst) {
+                return Err(ReadError::Vendor {
+                    tried: Vec::new(),
+                    provider: ProviderId::register("toy-heat").unwrap(),
+                    reason: "nothing read yet".into(),
+                });
+            }
+            self.1.store(true, SeqCst);
+            self.0.get(g, policy, now).await
+        }
+
+        async fn fetch(
+            &self,
+            _: &taji_brokerage::Get,
+            _: &Policy,
+            _: &taji_trading::hub::store::Paid,
+        ) -> Result<Answer, ReadError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn a_fold_to_now_reads_its_newest_piece_first_and_folds_its_rows_in_order() {
+        let product = heat("first-read");
+        let from = NOW - 2 * 86_400;
+        let rows = [(from, 1.0), (T0, 2.0), (NOW - 5, 3.0)]
+            .map(|(ts, value)| (ts * 1000, 1000, vec![(100.0, value)]));
+        let read = |to: i64| {
+            let cache = tempfile::tempdir().expect("a temp cache");
+            let store = Store::new(cache.path().to_path_buf());
+            let plane = plane_of(FirstRead(
+                Heat(heat_rows(product, &rows)),
+                std::sync::atomic::AtomicBool::default(),
+            ));
+            let path =
+                format!("/get/toy-heat.first-read?symbols=index:$TOY&from={from}&to={to}&every=60");
+            intercept(&get(&path), &store, &plane, NOW, &|_| None).expect("a data route")
+        };
+        let reply = read(NOW);
+        let values: Vec<_> = heat_answer(&reply).into_iter().map(|row| row.2).collect();
+        assert_eq!(values, [[1.0], [2.0], [3.0]]);
+        assert_eq!(read(NOW - 60).status, 502);
     }
 
     /// A 23-hour day of one row a second, 80 prices a row, read at `every=60`: the time printed.

@@ -21,6 +21,8 @@ shots = [{ file = "ui/shot-levels.png", caption = "Call wall, put wall, flip and
 
 [process]
 run = ["taji-gex"]
+# A keyless index chain is one vendor call an expiry: 12 to 25 s measured, near the default 30 s.
+call_timeout_s = 120
 
 [grants]
 reads = ["chains", "bars"]

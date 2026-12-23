@@ -394,7 +394,7 @@ fn levels_read_the_watch_list_of_their_desk() {
         }
         assert_eq!(
             ask["scan"],
-            json!({ "product": "chains", "symbols": ["equity:SPY"], "at": end(TUE), "from": ny(MON), "credit": 16 })
+            json!({ "product": "chains", "symbols": ["equity:SPY"], "at": end(TUE), "from": ny(MON), "words": { "strikes": "all" }, "credit": 16 })
         );
         vec![
             json!({ "ask": n, "ok": { "scan": 0 } }),
@@ -504,9 +504,9 @@ fn the_recorder_is_named_the_first_64_watched_symbols() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// A watched symbol of no held chain day says what is missing and what starts it.
+/// A watched symbol of no held chain day says what is missing.
 #[test]
-fn a_watched_symbol_of_no_held_day_says_what_starts_one() {
+fn a_watched_symbol_of_no_held_day_says_so() {
     let home = home("no-day", &["D1"]);
     let mut k = Kernel::started(&home, &["D1"]);
     let id = k.verb(
@@ -530,13 +530,6 @@ fn a_watched_symbol_of_no_held_day_says_what_starts_one() {
     assert_eq!(row["levels"], Value::Null);
     assert_eq!(row["missing"]["status"], 409, "{row}");
     assert_eq!(row["missing"]["error"], "not_held", "{row}");
-    assert!(
-        row["missing"]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("get/chains"),
-        "{row}"
-    );
     k.finish();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -1004,4 +997,67 @@ fn a_backfill_past_its_days_is_refused_before_any_quote() {
     );
     k.finish();
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// What a live sub of SPY's levels tells of a chain with no quote and then a priced one, where
+/// `store` answers what Taji holds.
+fn told_live(name: &str, mut store: Store) -> Vec<Value> {
+    let home = home(name, &[]);
+    let mut k = Kernel::started(&home, &[]);
+    k.call(
+        "subscribe",
+        json!({ "subs": [{ "sub": 3, "source": "taji-gex", "product": "taji-gex.levels",
+            "class": "equity", "asked": "SPY" }] }),
+    );
+    let (mut told, mut chains) = (Vec::new(), Vec::new());
+    while told.iter().all(|line: &Value| line.get("push").is_none()) {
+        let line = k.next();
+        if line.get("stream").is_some() {
+            k.send(&json!({ "ask": line["ask"], "ok": { "feed": 1 } }));
+            for (seq, row) in [(1, unquoted(FRI)), (2, chain_row(close(FRI), true))] {
+                k.send(
+                    &json!({ "feed": 1, "seq": seq, "knowable_utc": close(FRI), "rows": [row] }),
+                );
+            }
+        } else if let Some(get) = line.get("get") {
+            if get["product"] == "chains" {
+                chains.push(get["query"].as_str().unwrap().to_owned());
+            }
+            k.send(
+                &json!({ "ask": line["ask"], "ok": { "rows": [], "knowable_utc": close(FRI) } }),
+            );
+        } else if line.get("ask").is_some() {
+            store.answer(&line).iter().for_each(|reply| k.send(reply));
+        } else if line.get("shut").is_some() || line.get("push").is_some() {
+            told.push(line);
+        }
+    }
+    k.finish();
+    // The day's one read of the chain, at every strike.
+    let window = |days: &str| format!("symbols=equity%3ASPY&strikes=all&dte_from={}", days);
+    assert_eq!(chains, [window("0&dte_to=14"), window("15&dte_to=60")]);
+    told
+}
+
+/// SPY's one contract at `day`'s close with no quote to price.
+fn unquoted(day: Date) -> Value {
+    let mut row = chain_row(close(day), true);
+    row["iv"] = Value::Null;
+    row
+}
+
+/// A live chain with no quote says so where Taji holds no day that draws, a day held while
+/// unquoted among them; levels of an earlier day stand unsaid.
+#[test]
+fn a_live_chain_of_no_quote_says_why_where_nothing_is_drawn() {
+    let shut = json!({ "shut": { "sub": 3, "reason": "Most of this symbol's options have no quotes right now, so GEX has no levels to draw. They draw once its options are quoted." } });
+    let told = told_live("none-held", Store::new(&[], |_, _| Vec::new()));
+    assert_eq!(told[0], shut);
+    let bare = Store::new(&[("equity:SPY", &[THU])], |_, day| vec![unquoted(day)]);
+    assert_eq!(told_live("unquoted-held", bare)[0], shut);
+    let drawn = Store::new(&[("equity:SPY", &[WED, THU])], |_, day| match day {
+        THU => vec![unquoted(day)],
+        _ => vec![chain_row(close(day), true)],
+    });
+    assert_eq!(told_live("priced-held", drawn).len(), 1);
 }
