@@ -182,6 +182,22 @@ test("a no_data pane keeps its body and shows the sentence under its head; ready
   }
 });
 
+test("a pane this Taji cannot read draws its sentence, then why, in place of its body, a kind nobody holds too", async () => {
+  const [sentence, unread] = ["This Taji cannot read this pane as it was saved", "root: unknown variant `gauge`"];
+  const kinds = ["watchlist", "taji.table", "acme.flow", "taji.view"];
+  await renderCanvas({
+    ...base,
+    layout: { kind: "tree", value: { focused: 1, root: split(10, "row", 8, stack([1]), split(11, "row", 12, stack([2]), split(12, "row", 14, stack([3]), stack([4])))) } },
+    panes: kinds.map((kind, i) => ({ paneId: i + 1, kind, props: null, title: null, state: "unread" as const, sentence, unread })),
+  });
+  for (const id of [1, 2, 3, 4]) {
+    expect(host.querySelector<HTMLElement>(`[data-eid="pane"][data-pane-id="${id}"]`)?.dataset.state).toBe("unread");
+    const state = host.querySelector(`[data-pane-id="${id}"] [data-eid="pane.state"]`);
+    expect([state?.getAttribute("role"), ...[...(state?.children ?? [])].map((line) => line.textContent)]).toEqual(["status", sentence, unread]);
+  }
+  for (const eid of ["plain.body", "table.body", "pane.missing"]) expect(host.querySelector(`[data-eid="${eid}"]`)).toBeNull();
+});
+
 test("a written pane states one condition: checking, waiting and stale say their sentence over the body, fault draws its sentence and three acts in place of the body, live draws none", async () => {
   const origin = { origin: "yours" as const, name: "levels@3", badge: null, lead: null, said: null, reach: null };
   client.setQueryData(["read", "plugins/levels/versions"], { follow: true, head: 3, seated: 3, versions: [1, 2, 3].map((version) => ({ version, at_utc: 0, from: null, hosts: [], note: `v${version}`, sha256: "" })) });

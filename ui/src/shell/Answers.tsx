@@ -66,7 +66,7 @@ function useOpened(key: string | null) {
 }
 
 /** The answer as `Fault` and `AskPane` take a pane. */
-const paneOf = (answer: Answer) => ({ paneId: answer.pane_id, kind: answer.kind, props: answer.props, title: answer.title, origin: answer.origin, state: answer.state, sentence: answer.sentence });
+const paneOf = (answer: Answer) => ({ paneId: answer.pane_id, kind: answer.kind, props: answer.props, title: answer.title, origin: answer.origin, state: answer.state, sentence: answer.sentence, unread: answer.unread });
 
 /** The answer's pane body, as the canvas draws a pane's: its condition's line (`PaneState`), a fault's view, or with Show as
  *  table its stored rows. The shown answer's frame is open here, so its keys act on it: each act names its key. Memoised:

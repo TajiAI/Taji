@@ -4292,6 +4292,7 @@ impl App {
                 focus_seq: 0,
                 lease: lease.clone(),
                 redrawn: *redrawn,
+                unread: crate::stock_panes::unread(&record.kind, &record.props),
             });
             row.answer_focus(id, now);
             row.pane_views.insert(id, pane.view.clone());
@@ -4991,7 +4992,14 @@ impl App {
                         }
                     }
                 } else {
-                    Box::new(move |id| Box::new(taji_pane_layout::KindPane { id, kind, props }))
+                    Box::new(move |id| {
+                        Box::new(taji_pane_layout::KindPane {
+                            id,
+                            kind,
+                            props,
+                            unread: None,
+                        })
+                    })
                 };
                 let new_id = self
                     .desks
@@ -5237,6 +5245,7 @@ impl App {
                         id,
                         kind: kind.clone(),
                         props: serde_json::Value::Null,
+                        unread: None,
                     });
                 }
                 let handle = subscribe_born(pipeline, settings, &binding);
@@ -5417,6 +5426,7 @@ impl App {
                 id: pane_id,
                 kind,
                 props: serde_json::Value::Null,
+                unread: None,
             }),
         );
         if current == PaneKindRecord::Chart {
@@ -8253,11 +8263,11 @@ impl App {
                         !lost
                     });
                     for answer in &mut desk.answers {
-                        answer.props = crate::stock_panes::stored(
-                            desk_id,
-                            answer.pane_id,
-                            &answer.kind,
-                            &answer.props,
+                        answer.unread = crate::stock_panes::unread(&answer.kind, &answer.props);
+                    }
+                    for (pane, why) in desk.unread() {
+                        log::warn!(
+                            "persist boot: desk {desk_id} pane {pane}: props this Taji cannot read, kept as stored ({why})"
                         );
                     }
                     let mut bound = Vec::new();
@@ -8940,6 +8950,7 @@ impl App {
                 .and_then(|row| row.answers.iter_mut().find(|a| a.pane_id == pane))
             {
                 (answer.kind, answer.props, answer.lease) = (kind, props, lease);
+                answer.unread = None;
             }
             self.agent_props.remove(&(desk, pane));
             self.changed(&node);
@@ -9394,10 +9405,23 @@ impl App {
                 scope,
                 chat,
             } => {
-                use crate::stock_panes::{Unwritten, answerable, tell, unseen, word};
+                use crate::stock_panes::{
+                    PropsWrite, Refused, Unwritten, answerable, tell, unseen, word,
+                };
                 let row = self.desks.get_mut(desk).ok_or_else(|| no_desk(desk))?;
                 let (kind, held) = holds(row, pane)
                     .ok_or_else(|| Reply::refusal(Code::Pane, format!("no pane {pane}")))?;
+                let refuse = |refused: &Refused| {
+                    let rejection = crate::agent_dispatch::props_refused("set_props", refused);
+                    crate::wire::layout_refusal(&pane_refusal(&rejection.into()))
+                };
+                if let PropsWrite::Edits(_) = write
+                    && let Some(why) = row.unread().remove(&pane)
+                {
+                    return Err(refuse(&Refused::Bad(format!(
+                        "this Taji cannot read the props held, so there is nothing to edit: send `props` whole ({why})"
+                    ))));
+                }
                 let agent = scope == taji_plugin::Scope::Agent;
                 let mut known = (self.agent_props.get_mut(&(desk, pane)))
                     .filter(|_| agent)
@@ -9423,10 +9447,7 @@ impl App {
                         let known = known.unwrap_or(&mut untold);
                         props_changed([tell(known, &held, &path)].into_iter().collect())
                     }
-                    Unwritten::Refused(refused) => {
-                        let rejection = crate::agent_dispatch::props_refused("set_props", &refused);
-                        crate::wire::layout_refusal(&pane_refusal(&rejection.into()))
-                    }
+                    Unwritten::Refused(refused) => refuse(&refused),
                 })?;
                 if agent {
                     // Where it wrote alone: another's change elsewhere it still has to be told.
@@ -11452,13 +11473,13 @@ fn restored_panes(
     let mut intents = Vec::new();
     for prec in records {
         if prec.kind != taji_pane_layout::PaneKindRecord::Chart {
-            let props = crate::stock_panes::stored(desk_id, prec.pane_id, &prec.kind, &prec.props);
             panes.insert(
                 prec.pane_id,
                 Box::new(taji_pane_layout::KindPane {
                     id: prec.pane_id,
                     kind: prec.kind.clone(),
-                    props,
+                    props: prec.props.clone(),
+                    unread: crate::stock_panes::unread(&prec.kind, &prec.props),
                 }),
             );
             continue;
@@ -11585,19 +11606,24 @@ fn bad_recipe(refused: Vec<(String, String)>) -> crate::wire::Reply {
 }
 
 /// The kind and props `pane` holds on `row`, an answer or a pane of its active
-/// layout; a chart's props are null.
+/// layout; a chart's props are null, as are those this Taji cannot read.
 fn holds(
     row: &taji_pane_layout::Desk,
     pane: PaneId,
 ) -> Option<(taji_pane_layout::PaneKindRecord, serde_json::Value)> {
+    let unread = row.unread().contains_key(&pane);
+    let read = |props: &serde_json::Value| match unread {
+        true => serde_json::Value::Null,
+        false => props.clone(),
+    };
     if let Some(answer) = row.answers.iter().find(|a| a.pane_id == pane) {
-        return Some((answer.kind.clone(), answer.props.clone()));
+        return Some((answer.kind.clone(), read(&answer.props)));
     }
     let grid = row.layout.as_grid()?;
     let kind = grid.pane_kind(pane)?;
     let props = (grid.panes_iter().find(|(id, _)| *id == pane))
         .and_then(|(_, held)| held.as_any().downcast_ref::<taji_pane_layout::KindPane>())
-        .map_or(serde_json::Value::Null, |held| held.props.clone());
+        .map_or(serde_json::Value::Null, |held| read(&held.props));
     Some((kind, props))
 }
 
@@ -11609,8 +11635,9 @@ fn seat_props(
     kind: taji_pane_layout::PaneKindRecord,
     props: serde_json::Value,
 ) {
+    let unread = crate::stock_panes::unread(&kind, &props);
     if let Some(answer) = row.answers.iter_mut().find(|a| a.pane_id == pane) {
-        answer.props = props;
+        (answer.props, answer.unread) = (props, unread);
         row.answer_focus(pane, now_utc_secs());
     } else if let Some(grid) = row.layout.as_grid_mut() {
         grid.replace_pane(
@@ -11619,6 +11646,7 @@ fn seat_props(
                 id: pane,
                 kind,
                 props,
+                unread,
             }),
         );
     }
@@ -16040,6 +16068,7 @@ mod lane_tests {
                     id,
                     kind: card.clone(),
                     props: props.clone(),
+                    unread: None,
                 })
             })
             .expect("docked");
@@ -16380,6 +16409,202 @@ mod lane_tests {
         let desk = view.desk;
         view.rig.app.delete_desk(desk).expect("deleted");
         assert!(view.rig.app.agent_props.is_empty());
+    }
+
+    /// A view of a part this Taji has no word for, as a newer one keeps it.
+    fn newer() -> serde_json::Value {
+        serde_json::json!({"title": "Skew", "root": {"type": "stack", "children": [
+            {"type": "gauge", "value": {"product": "quotes", "column": "last"}, "most": 1.50}]}})
+    }
+
+    impl ViewPane {
+        /// `props` in `pane` as a newer Taji would have put them there.
+        fn seat(&mut self, pane: PaneId, props: serde_json::Value) {
+            let row = self.rig.app.desks.get_mut(self.desk).expect("the Desk");
+            let (kind, _) = holds(row, pane).expect("the pane");
+            seat_props(row, pane, kind, props);
+        }
+
+        /// Kept under `root` and restored by another kernel.
+        fn relaunch(&mut self, root: &std::path::Path) {
+            let app = &mut self.rig.app;
+            app.desks_root = Some(root.to_path_buf());
+            assert!(app.persist_step(app.last_persist + crate::persist_capture::PERSIST_INTERVAL));
+            let mut next = app_fixture::app(Desks::empty());
+            next.app.plugins = app.plugins.clone();
+            let kept = crate::desks_dir::load(root);
+            next.app.restore_desks(kept, Some(self.desk), 800.0, 600.0);
+            self.rig = next;
+        }
+
+        /// How many times `layout.json` holds `props`, at whatever depth.
+        fn on_disk(&self, props: &serde_json::Value) -> usize {
+            let flat = |text: &str| text.lines().map(str::trim_start).collect::<String>();
+            crate::behind::flush();
+            let dir = self.rig.app.native.desk_dir(self.desk).expect("its files");
+            let kept = std::fs::read_to_string(dir.join("layout.json")).expect("its layout");
+            let props = serde_json::to_string_pretty(props).expect("plain data");
+            flat(&kept).matches(&flat(&props)).count()
+        }
+
+        /// `pane`'s row of the layout read, a pane's or an answer's.
+        fn row(&mut self, pane: PaneId) -> serde_json::Value {
+            let path = format!("/read/desk/{}/layout", self.desk);
+            let (status, layout) = app_fixture::got(&mut self.rig, &path);
+            assert_eq!(status, 200, "{layout}");
+            let rows = ["panes", "answers"].map(|rows| layout[rows].as_array().expect("rows"));
+            (rows.into_iter().flatten())
+                .find(|row| row["paneId"] == pane || row["pane_id"] == pane)
+                .expect("the pane's row")
+                .clone()
+        }
+    }
+
+    /// Docked, floating as an answer, or in a layout put away, a view this Taji
+    /// cannot read outlives a boot, a change elsewhere and a boot after it.
+    #[test]
+    fn a_view_this_taji_cannot_read_is_kept_as_it_was() {
+        use crate::wire::AppVerb;
+        let kept = [(false, false), (true, false), (false, true)].map(|(provisional, away)| {
+            let root = tempfile::tempdir().expect("a desks root");
+            let mut view = ViewPane::added(provisional);
+            let (desk, pane) = (view.desk, view.pane);
+            view.seat(pane, newer());
+            let second = away.then(|| {
+                let app = &mut view.rig.app;
+                app.add_layout(desk, None).expect("a layout over it")
+            });
+            view.relaunch(root.path());
+            assert_eq!(view.on_disk(&newer()), 1, "as the newer Taji left it");
+            match second {
+                // Shown, then put away again.
+                Some(second) => {
+                    for id in [1, second] {
+                        (view.rig.app.wire_verb(AppVerb::LayoutPick { desk, id }))
+                            .expect("a layout of the Desk");
+                    }
+                }
+                None => {
+                    let body = serde_json::json!({"kind": "notes"});
+                    assert_eq!(view.post(PAGE, "add_pane", &body).0, 200);
+                }
+            }
+            view.relaunch(root.path());
+            view.on_disk(&newer())
+        });
+        assert_eq!(kept, [1, 1, 1], "docked, an answer, put away");
+    }
+
+    /// A layout's copy carries such a view as the layout has it.
+    #[test]
+    fn a_layouts_copy_carries_a_view_this_taji_cannot_read() {
+        let root = tempfile::tempdir().expect("a desks root");
+        let mut view = ViewPane::added(false);
+        view.seat(view.pane, newer());
+        view.relaunch(root.path());
+        view.rig
+            .app
+            .wire_verb(crate::wire::AppVerb::LayoutCopy {
+                desk: view.desk,
+                name: None,
+            })
+            .expect("a copy");
+        view.relaunch(root.path());
+        assert_eq!(view.on_disk(&newer()), 2);
+    }
+
+    /// The layout read serves no props of such a view, docked, floating or a
+    /// popup: its state and sentence say so and `unread` why, and the desk's
+    /// other panes read as they do.
+    #[test]
+    fn the_layout_read_says_which_view_this_taji_cannot_read() {
+        use serde_json::{Value, json};
+        let root = tempfile::tempdir().expect("a desks root");
+        let mut view = ViewPane::added(false);
+        let mut panes = vec![view.pane];
+        for (verb, body) in [
+            (
+                "add_pane",
+                json!({"kind": "taji.view", "provisional": true}),
+            ),
+            ("popup", json!({"kind": "taji.view"})),
+        ] {
+            let (status, added) = view.post(PAGE, verb, &body);
+            assert_eq!(status, 200, "{added}");
+            panes.push(serde_json::from_value(added["pane_ids"][0].clone()).expect("an id"));
+        }
+        for pane in &panes {
+            view.seat(*pane, newer());
+        }
+        view.relaunch(root.path());
+        for pane in panes {
+            let row = view.row(pane);
+            assert_eq!(
+                (&row["props"], &row["title"]),
+                (&Value::Null, &Value::Null),
+                "{row}"
+            );
+            assert_eq!(row["state"], "unread", "{row}");
+            let said = row["sentence"].as_str().expect("a sentence");
+            assert!(
+                said.contains("cannot read this pane") && !said.contains("gauge"),
+                "{said}"
+            );
+            let why = row["unread"].as_str().expect("why");
+            assert!(
+                why.starts_with("root.children[0]: unknown variant `gauge`"),
+                "{why}"
+            );
+        }
+        let grid = view
+            .rig
+            .app
+            .desks
+            .active()
+            .and_then(|row| row.layout.as_grid());
+        let chart = grid.expect("a grid").pane_ids()[0];
+        let row = view.row(chart);
+        assert_eq!(
+            (&row["kind"], &row["unread"]),
+            (&json!("chart"), &Value::Null)
+        );
+        assert_ne!(row["state"], Value::Null, "judged beside it: {row}");
+    }
+
+    /// An edit of such a view has no props to change and is refused with why;
+    /// the whole props take its place, and it reads.
+    #[test]
+    fn set_props_whole_draws_a_view_this_taji_cannot_read_again_and_an_edit_is_refused() {
+        use serde_json::{Value, json};
+        for provisional in [false, true] {
+            let root = tempfile::tempdir().expect("a desks root");
+            let mut view = ViewPane::added(provisional);
+            let (pane, drawn) = (view.pane, view.props());
+            view.seat(pane, newer());
+            view.relaunch(root.path());
+            let (status, refused) =
+                view.edit(json!([{"op": "replace", "path": "/title", "value": "Mine"}]));
+            assert_eq!(
+                (status, refused["error"].as_str()),
+                (400, Some("bad_props")),
+                "{refused}"
+            );
+            let why = refused["reason"].as_str().expect("a reason");
+            assert!(
+                why.contains("`gauge`") && why.contains("`props` whole"),
+                "{why}"
+            );
+            assert_eq!(view.on_disk(&newer()), 1);
+
+            let body = json!({"pane": pane, "props": drawn});
+            let (status, answer) = view.post(AGENT, "set_props", &body);
+            assert_eq!(status, 200, "{answer}");
+            let row = view.row(pane);
+            assert_eq!((&row["props"], &row["unread"]), (&drawn, &Value::Null));
+            assert_ne!(row["state"], "unread");
+            view.relaunch(root.path());
+            assert_eq!((view.on_disk(&newer()), view.on_disk(&drawn)), (0, 1));
+        }
     }
 
     /// `tick` reading `product`'s `column` with `words`.
@@ -19868,6 +20093,7 @@ schema = { type = "object" }
                 id,
                 kind: taji_pane_layout::PaneKindRecord::Watchlist,
                 props: serde_json::Value::Null,
+                unread: None,
             })
         });
         grid.set_workspace_layout(crate::fake::columns(&[first, second, watch], || {
@@ -21272,10 +21498,9 @@ schema = { type = "object" }
         assert_eq!(grid.pane_kind(book), Some(plugin));
     }
 
-    /// A stored pane whose props its kind refuses loads with null props, as a
-    /// pane not yet configured; props that fit load as stored.
+    /// A stored pane's props load as stored, with why where its kind refuses them.
     #[test]
-    fn a_stored_panes_props_its_kind_refuses_load_null() {
+    fn a_stored_panes_props_load_as_stored() {
         let record = |pane_id: u32, props: Value| taji_pane_layout::PaneRecord {
             props,
             ..taji_pane_layout::PaneRecord::of_kind(
@@ -21284,22 +21509,22 @@ schema = { type = "object" }
             )
         };
         let fits = json!({"study": "study-1"});
-        let records = [record(1, json!({"nope": 1})), record(2, fits.clone())];
+        let newer = json!({"nope": 1});
+        let records = [record(1, newer.clone()), record(2, fits.clone())];
         let (panes, _) = restored_panes(DeskId::new(), &records, 800.0, 600.0, &default_tz());
-        let props = |id: u32| {
+        let loaded = |id: u32| {
             (panes[&id]
                 .as_any()
                 .downcast_ref::<taji_pane_layout::KindPane>())
-            .map(|pane| pane.props.clone())
+            .map(|pane| (&pane.props, pane.unread.is_some()))
         };
-        assert_eq!(props(1), Some(Value::Null));
-        assert_eq!(props(2), Some(fits));
+        assert_eq!(loaded(1), Some((&newer, true)));
+        assert_eq!(loaded(2), Some((&fits, false)));
     }
 
-    /// A stored answer's props its kind refuses load null at boot, as a grid
-    /// pane's do; props that fit load as stored.
+    /// A stored answer's props load at boot as a grid pane's do.
     #[test]
-    fn a_stored_answers_props_its_kind_refuses_load_null() {
+    fn a_stored_answers_props_load_as_stored() {
         let (mut desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
         let id = desks.active_id().expect("a Desk");
         let fits = json!({"study": "study-1"});
@@ -21313,9 +21538,11 @@ schema = { type = "object" }
             focus_seq: u64::from(pane_id),
             lease: None,
             redrawn: 0,
+            unread: None,
         };
+        let newer = json!({"nope": 1});
         desks.get_mut(id).expect("the Desk").answers =
-            vec![answer(90, json!({"nope": 1})), answer(91, fits.clone())];
+            vec![answer(90, newer.clone()), answer(91, fits.clone())];
         let mut kept = app_fixture::app(desks);
         let root = tempfile::tempdir().expect("a desks root");
         kept.app.desks_root = Some(root.path().to_path_buf());
@@ -21327,9 +21554,11 @@ schema = { type = "object" }
         rig.app
             .restore_desks(crate::desks_dir::load(root.path()), Some(id), 800.0, 600.0);
         let answers = &rig.app.desks.get_mut(id).expect("the Desk").answers;
-        let props = |pane: u32| answers.iter().find(|a| a.pane_id == pane).map(|a| &a.props);
-        assert_eq!(props(90), Some(&Value::Null));
-        assert_eq!(props(91), Some(&fits));
+        let loaded = |pane: u32| {
+            (answers.iter().find(|a| a.pane_id == pane)).map(|a| (&a.props, a.unread.is_some()))
+        };
+        assert_eq!(loaded(90), Some((&newer, true)));
+        assert_eq!(loaded(91), Some((&fits, false)));
     }
 
     /// A compiled-in plugin's manifest rows are its kinds, over the wire:
@@ -24673,6 +24902,33 @@ mod request_tests {
         assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
         let now = holds(rig.desk(), shown).expect("the view").1;
         assert_eq!(now["params"]["days"]["default"], json!(60));
+    }
+
+    /// What this Taji could not read and the agent drew again is there again,
+    /// unread as it was.
+    #[test]
+    fn request_undo_puts_back_a_view_this_taji_cannot_read() {
+        fn unread(rig: &mut Rig) -> Value {
+            let path = format!("/read/desk/{}/layout", rig.desk);
+            got(&mut rig.rig, &path).1["answers"][0]["unread"].clone()
+        }
+        for moved in [false, true] {
+            let mut rig = Rig::new();
+            let shown = pane(&rig.hand("layout/add_pane", view("Vol")));
+            let newer = json!({ "root": { "type": "gauge" } });
+            let row = (rig.rig.app.desks.get_mut(rig.desk)).expect("the Desk");
+            let (kind, drawn) = holds(row, shown).expect("the view");
+            seat_props(row, shown, kind, newer.clone());
+            let body = json!({ "pane": shown, "props": drawn });
+            rig.agent(A, "layout/set_props", body);
+            assert_eq!(unread(&mut rig), Value::Null);
+            if moved {
+                slide(&mut rig, shown, "days", 60);
+            }
+            assert_eq!(rig.pressed(A, false), (json!(0), json!(1)), "{moved}");
+            assert_eq!(rig.desk().answers[0].props, newer);
+            assert!(unread(&mut rig).is_string());
+        }
     }
 
     #[test]

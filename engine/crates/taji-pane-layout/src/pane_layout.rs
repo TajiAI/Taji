@@ -14,6 +14,9 @@ pub struct KindPane {
     pub kind: PaneKindRecord,
     /// The kind's own settings, whole; null for a kind with none.
     pub props: serde_json::Value,
+    /// Why this Taji cannot read `props`: no reader is served them, every
+    /// writer keeps them. In memory alone, worked out at each load.
+    pub unread: Option<String>,
 }
 
 impl Pane for KindPane {

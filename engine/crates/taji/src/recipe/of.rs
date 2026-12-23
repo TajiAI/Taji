@@ -352,12 +352,16 @@ impl Reading<'_> {
     }
 
     /// A pane's props as stored, a stock pane's tools by name; `None` where
-    /// they name a tool the desk does not hold.
+    /// they name a tool the desk does not hold. Those this Taji cannot read
+    /// are as stored whatever they name.
     fn props(&self, record: &PaneRecord) -> Option<Value> {
         if record.props.is_null() {
             return None;
         }
         let mut props = record.props.clone();
+        if stock_panes::unread(&record.kind, &props).is_some() {
+            return Some(props);
+        }
         let slots: &[&str] = match stock_panes::word(&record.kind).as_str() {
             stock_panes::TABLE => &["/source/table"],
             stock_panes::CARD => &["/study", "/table"],
@@ -788,6 +792,7 @@ mod tests {
                     id,
                     kind: PaneKindRecord::Plugin(kind.into()),
                     props,
+                    unread: None,
                 })
             });
         }
@@ -857,6 +862,7 @@ mod tests {
                 id: 9,
                 kind: PaneKindRecord::Notes,
                 props: Value::Null,
+                unread: None,
             };
             (9, Box::new(pane))
         })
@@ -1036,12 +1042,35 @@ mod tests {
                 id: 3,
                 kind: PaneKindRecord::Plugin(CARD.into()),
                 props: json!({"study": mint("study"), "table": u}),
+                unread: None,
             }),
         );
         let recipe = serde_json::to_value(&of(&desk, Some(dir.path())).recipe).unwrap();
         checked(recipe.clone()).expect("checks");
         let b = &recipe["layouts"][0]["tree"]["split"]["b"]["stack"]["panes"];
         assert_eq!(b[1]["props"], Value::Null);
+    }
+
+    /// Props this Taji cannot read are read back as stored, whatever they name.
+    #[test]
+    fn a_pane_this_taji_cannot_read_reads_back_as_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let (t, s) = asked(dir.path());
+        let mut desk = kept(&t, &s);
+        let newer = json!({"study": s, "table": t, "part": "gauge"});
+        let grid = desk.layout.as_grid_mut().expect("a grid");
+        grid.replace_pane(
+            3,
+            Box::new(KindPane {
+                id: 3,
+                kind: PaneKindRecord::Plugin(CARD.into()),
+                props: newer.clone(),
+                unread: None,
+            }),
+        );
+        let recipe = serde_json::to_value(&of(&desk, Some(dir.path())).recipe).unwrap();
+        let b = &recipe["layouts"][0]["tree"]["split"]["b"]["stack"]["panes"];
+        assert_eq!(b[1]["props"], newer);
     }
 
     /// A card whose study's spec no longer reads carries no tool, and
@@ -1097,6 +1126,7 @@ mod tests {
                 id,
                 kind: PaneKindRecord::Plugin("acme.flow".into()),
                 props: Value::Null,
+                unread: None,
             })
         });
         let stack = |panes: Vec<u32>| tree::Node::Stack {
@@ -1199,6 +1229,7 @@ mod tests {
                     id,
                     kind: PaneKindRecord::Plugin(crate::stock_panes::VIEW.into()),
                     props: json!({"root": {"type": "stack", "children": parts}}),
+                    unread: None,
                 })
             });
             grid.set_workspace_layout(Tree {
@@ -1339,6 +1370,7 @@ mod tests {
                     id,
                     kind: PaneKindRecord::Plugin(kind.into()),
                     props,
+                    unread: None,
                 })
             });
         }

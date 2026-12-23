@@ -48,6 +48,7 @@ use taji_types::{DeskId, LivenessState, px};
 
 use crate::agent_dispatch::{DispatchOutcome, DispatchSeam};
 use crate::desks_dir;
+use crate::stock_panes;
 use crate::trading::objects::{OrderLine, PlanLegLine, PlanNote, PositionLine};
 use crate::watchlist::{WatchlistRow, WatchlistSection, WatchlistSymbol};
 use crate::wire::{Reply, to_wire};
@@ -173,8 +174,11 @@ pub struct ArrangedAnswer {
     /// Its id, which `focus_pane`, `close_pane`, `set_props` and `keep` take; kept, the pane's.
     pub pane_id: u32,
     pub kind: taji_pane_layout::PaneKindRecord,
-    /// Held to its kind's schema; `null` none.
+    /// Held to its kind's schema; `null` none, and where `unread` is there.
     pub props: Value,
+    /// As a pane's `unread`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread: Option<String>,
     /// The provider it is pinned to, as a pane's `provider`; absent with none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<&'static str>,
@@ -184,9 +188,9 @@ pub struct ArrangedAnswer {
     pub badge: Option<crate::badge::Badge>,
     /// The written plugin version whose product it shows (a `taji.table` or `taji.card` over the product, or a lease layer of its `[[ui.layers]]`): its `<id>@N` and the hosts it reaches, `badge` `null`; `null` for any other, and where the tree embeds the layout (`GET /`).
     pub origin: Option<crate::badge::Sourced>,
-    /// As a pane's `state` says it, for a `taji.view` (`ready`, `no_data`, `not_built`) and a `taji.table` or `taji.card` over a written plugin's product (`live`, `fault`, `checking`, `waiting`, `stale`; `ready` for a disabled plugin's); `null` for any other, and where the tree embeds the layout (`GET /`).
+    /// As a pane's `state` says it, for a `taji.view` (`ready`, `no_data`, `not_built`) and a `taji.table` or `taji.card` over a written plugin's product (`live`, `fault`, `checking`, `waiting`, `stale`; `ready` for a disabled plugin's); `unread` where `unread` is there; `null` for any other, and where the tree embeds the layout (`GET /`).
     pub state: Option<crate::recipe::State>,
-    /// As a pane's `sentence`: a view's, or the fault's or the wait's words; `null` while `live` and as `state` is.
+    /// As a pane's `sentence`: a view's, or the fault's, the wait's or the `unread` words; `null` while `live` and as `state` is.
     pub sentence: Option<String>,
     /// The agent thread that asked, where the wire knew it (`x-taji-chat`).
     pub chat: Option<String>,
@@ -234,6 +238,9 @@ pub struct LayerRead {
 pub struct ArrangedPane {
     #[serde(flatten)]
     pub record: PaneRecord,
+    /// Why this Taji cannot read the `props` stored for the pane, which are then absent here and kept as stored until `layout/set_props` replaces them whole; absent where it can.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread: Option<String>,
     /// The `GET` routes the pane draws, as its plugin's `[[ui.panes]]` names them, `[]` for a core pane or a kind no plugin declares; absent where the tree embeds the layout (`GET /`), which holds no plugin.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reads: Option<Vec<String>>,
@@ -252,9 +259,9 @@ pub struct ArrangedPane {
     pub badge: Option<crate::badge::Badge>,
     /// The written plugin version whose product it shows (a `taji.table` or `taji.card` over the product, or a chart layer of its `[[ui.layers]]`, the first in definition order): its `<id>@N` and the hosts it reaches, `badge` `null`; `null` for any other, and where the tree embeds the layout (`GET /`).
     pub origin: Option<crate::badge::Sourced>,
-    /// Whether its data is linked, as the Desk's own recipe's `GET /read/desk/<id>/recipe` item for it judges (`ready`, `no_data`, `not_built`), a `taji.view`, the popup too, on its parts, `not_built` where nobody holds what one reads; for a `taji.table` or `taji.card` over a written plugin's product, `checking` while a write of it checks (its sentence naming the version checked, `mine@4: checking`), `waiting` while its `[sign_in]` is unlinked, `stale` where its version seated no longer loads, `fault` where its health reads `fault`, or where that version threw since its seat on a read of the pane's product and words (`symbols` among them) and no such read was served after, `no_data` and `not_built` as judged (a disabled plugin's pane among them, never `fault`), else `live`; `null` for a pane no item judges (any other popup, or any pane where that recipe does not check) and where the tree embeds the layout (`GET /`).
+    /// Whether its data is linked, as the Desk's own recipe's `GET /read/desk/<id>/recipe` item for it judges (`ready`, `no_data`, `not_built`), a `taji.view`, the popup too, on its parts, `not_built` where nobody holds what one reads; for a `taji.table` or `taji.card` over a written plugin's product, `checking` while a write of it checks (its sentence naming the version checked, `mine@4: checking`), `waiting` while its `[sign_in]` is unlinked, `stale` where its version seated no longer loads, `fault` where its health reads `fault`, or where that version threw since its seat on a read of the pane's product and words (`symbols` among them) and no such read was served after, `no_data` and `not_built` as judged (a disabled plugin's pane among them, never `fault`), else `live`; `unread` for any pane, the popup too, where `unread` is there; `null` for a pane no item judges (the popup, or any pane where that recipe does not check) and where the tree embeds the layout (`GET /`).
     pub state: Option<crate::recipe::State>,
-    /// That item's sentence, `Needs order book on equities: link Schwab`; a written plugin's pane's the fault's or the wait's words (`mine@3 threw at main.py:12: ZeroDivisionError: division by zero`), `null` while `live`; `null` as `state` is.
+    /// That item's sentence, `Needs order book on equities: link Schwab`; a written plugin's pane's the fault's or the wait's words (`mine@3 threw at main.py:12: ZeroDivisionError: division by zero`), `null` while `live`; an `unread` pane's, that it is kept as it was saved; `null` as `state` is.
     pub sentence: Option<String>,
     /// The providers, by id, unlinked or linked with their data off, that would serve the needs the sentence names unserved; absent when none would, and where `state` is not `no_data`.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
@@ -2342,6 +2349,10 @@ impl Tree {
             let view = self.record.pane_views.get(&pane)?;
             view.provider.map(taji_brokerage::ProviderId::wire)
         };
+        let read = |kind: &PaneKindRecord, props: &Value| match stock_panes::unread(kind, props) {
+            Some(why) => (Value::Null, Some(why)),
+            None => (props.clone(), None),
+        };
         Arrangement {
             layout: self.record.layout.clone(),
             popup: self.record.popup,
@@ -2349,8 +2360,13 @@ impl Tree {
             chart_pane_id: self.record.chart_pane_id,
             sync: self.record.sync,
             panes: (self.record.panes.iter())
-                .map(|pane| ArrangedPane {
-                    record: pane.clone(),
+                .map(|pane| (pane, read(&pane.kind, &pane.props)))
+                .map(|(pane, (props, unread))| ArrangedPane {
+                    record: PaneRecord {
+                        props,
+                        ..pane.clone()
+                    },
+                    unread,
                     reads: None,
                     link: (self.record.pane_views.get(&pane.pane_id)).and_then(|view| view.link),
                     provider: pin(pane.pane_id),
@@ -2365,10 +2381,12 @@ impl Tree {
                 })
                 .collect(),
             answers: (self.record.answers.iter())
-                .map(|answer| ArrangedAnswer {
+                .map(|answer| (answer, read(&answer.kind, &answer.props)))
+                .map(|(answer, (props, unread))| ArrangedAnswer {
                     pane_id: answer.pane_id,
                     kind: answer.kind.clone(),
-                    props: answer.props.clone(),
+                    props,
+                    unread,
                     provider: pin(answer.pane_id),
                     title: None,
                     badge: None,

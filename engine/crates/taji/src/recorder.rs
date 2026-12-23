@@ -2130,6 +2130,7 @@ columns = [{ name = "ts_utc", type = "int" }, { name = "v", type = "float" }]
                 id,
                 kind: taji_pane_layout::PaneKindRecord::Plugin(crate::stock_panes::CARD.into()),
                 props,
+                unread: None,
             })
         });
         grid.set_workspace_layout(taji_pane_layout::Tree::single(1))

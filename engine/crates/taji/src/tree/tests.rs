@@ -2364,6 +2364,7 @@ fn a_layout_lists_the_panes_it_holds() {
                     id,
                     kind: PaneKindRecord::Notes,
                     props: serde_json::Value::Null,
+                    unread: None,
                 })
             },
         )
@@ -3264,6 +3265,7 @@ pub(crate) fn beside_a_chart_and_a_book(
             id,
             kind: PaneKindRecord::Book,
             props: serde_json::Value::Null,
+            unread: None,
         })
     });
     grid.set_workspace_layout(columns(&[first, second, book], || {

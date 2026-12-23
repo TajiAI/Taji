@@ -24,7 +24,6 @@ use serde_json::{Map, Value};
 use taji_brokerage::Subject;
 use taji_pane_layout::{ColumnRef, Desk, KindPane, PaneKindRecord, PaneLayout};
 use taji_plugin::Manifest;
-use taji_types::DeskId;
 
 use crate::badge::Signal;
 use crate::plugin::readiness::{self, NeedPlan, World};
@@ -1698,11 +1697,12 @@ pub fn as_left(kind: &PaneKindRecord, now: &Value, left: &Value) -> bool {
 
 /// `kind`'s props `now` with what a write made of `from` in `to` made there
 /// too. In a view that is the parts it changed alone: another's elsewhere
-/// stand, and a control a hand has moved since stays where it is. `None` where
-/// another change is in the way, or leaves props `kind` refuses.
+/// stand, and a control a hand has moved since stays where it is; one this Taji
+/// cannot read goes back whole. `None` where another change is in the way, or
+/// leaves props `kind` refuses.
 #[must_use]
 pub fn made(kind: &PaneKindRecord, now: &Value, from: &Value, to: &Value) -> Option<Value> {
-    if now == from {
+    if now == from || unread(kind, to).is_some() && as_left(kind, now, from) {
         return Some(to.clone());
     }
     if word(kind) != VIEW {
@@ -1739,19 +1739,14 @@ pub fn tell(known: &mut Value, held: &Value, place: &Pointer) -> (String, Value)
     }
 }
 
-/// A stored pane's props as boot loads them: as stored when `kind` takes
-/// them, else `null`, a pane not yet configured, with a warning.
+/// Why this Taji cannot read `props`, stored on a `kind` pane; `None` where it
+/// can ([`check`]).
 #[must_use]
-pub fn stored(desk: DeskId, pane: u32, kind: &PaneKindRecord, props: &Value) -> Value {
+pub fn unread(kind: &PaneKindRecord, props: &Value) -> Option<String> {
     let word = word(kind);
-    match check(&word, props) {
-        Ok(()) => props.clone(),
-        Err(why) => {
-            log::warn!(
-                "persist boot: desk {desk} pane {pane} ({word}): props its kind refuses ({why:?}), loaded empty"
-            );
-            Value::Null
-        }
+    match check(&word, props).err()? {
+        Refused::NoProps => Some(format!("{word} panes hold no props")),
+        Refused::Bad(why) => Some(why),
     }
 }
 
@@ -2229,20 +2224,22 @@ mod tests {
         }
     }
 
+    /// Props no reader is served say why, a kind that holds none among them.
     #[test]
-    fn a_stored_panes_props_load_as_stored_or_null() {
-        let kind = PaneKindRecord::Plugin(CARD.into());
-        let fits = json!({"study": "s1"});
-        let desk = DeskId::new();
-        assert_eq!(stored(desk, 1, &kind, &fits), fits);
-        assert_eq!(stored(desk, 2, &kind, &json!({"nope": 1})), Value::Null);
-        let calendar = PaneKindRecord::Calendar;
-        let today = json!({"view": "today"});
-        assert_eq!(stored(desk, 3, &calendar, &today), today);
-        assert_eq!(
-            stored(desk, 4, &calendar, &json!({"view": "month"})),
-            Value::Null
-        );
+    fn stored_props_read_or_say_why() {
+        let card = PaneKindRecord::Plugin(CARD.into());
+        let newer = PaneKindRecord::Plugin("taji.gauge".into());
+        for (kind, props) in [
+            (&card, json!({"study": "s1"})),
+            (&PaneKindRecord::Calendar, json!({"view": "today"})),
+            (&newer, Value::Null),
+        ] {
+            assert_eq!(unread(kind, &props), None, "{props}");
+        }
+        let month = unread(&PaneKindRecord::Calendar, &json!({"view": "month"}));
+        assert!(month.expect("why").contains("unknown variant `month`"));
+        let why = unread(&newer, &json!({"most": 1}));
+        assert_eq!(why.as_deref(), Some("taji.gauge panes hold no props"));
     }
 
     /// A table or card over a product names it, titled or not; a stored
@@ -2960,7 +2957,7 @@ mod tests {
         let kind = PaneKindRecord::Plugin(VIEW.into());
         let props = stat(&json!({"product": "quote", "column": "last"}));
         assert!(answerable(VIEW, &props, &Value::Null).is_err());
-        assert_eq!(stored(DeskId::new(), 1, &kind, &props), props);
+        assert_eq!(unread(&kind, &props), None);
     }
 
     /// An Undo of a request's edits beside a table the trader sorted since: in

@@ -778,6 +778,9 @@ pub mod words {
     /// A need some class misses that no provider serves, in a list's words.
     pub const NOT_AVAILABLE: &str = "Not available";
 
+    /// A pane whose stored props this Taji cannot read.
+    pub const UNREAD: &str = "This Taji cannot read this pane as it was saved: it is kept as it was, and asking your agent to draw it again replaces it";
+
     /// `head` and at most two `names`, the rest counted:
     /// `Needs a source · Alpaca, Databento +2`; no names, `head` alone.
     #[must_use]

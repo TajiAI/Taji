@@ -47,7 +47,7 @@ Say where it came from and whether a study tested it, in the user's words, befor
 
 ## What happened
 
-`read read/events` is the run's last 500 events, oldest first: each order's outcome (`placed`, `filled`, `rejected`, `refused`, …), an approval `parked`, an agent's write to a desk (`acted`), a venue's `relink`. `query: {after: <seq>}`, the last read's `seq`, gives only the newer rows; `wait {path: "events"}` hears a new batch. They are in memory: a relaunch empties them. Every route is a row of `read/routes`, which `describe` searches.
+`read read/events` is the run's last 500 events, oldest first: each order's outcome (`placed`, `filled`, `rejected`, `refused`, …), an approval `parked`, one approved and not sent (`refused`, its `approval` the id), an agent's write to a desk (`acted`), a venue's `relink`. `query: {after: <seq>}`, the last read's `seq`, gives only the newer rows; `wait {path: "events"}` hears a new batch. They are in memory: a relaunch empties them. Every route is a row of `read/routes`, which `describe` searches.
 
 ## Not yet
 

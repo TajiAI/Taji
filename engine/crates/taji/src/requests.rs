@@ -1421,6 +1421,7 @@ mod tests {
                         id,
                         kind: held,
                         props,
+                        unread: None,
                     })
                 })
                 .expect("room for a pane")
@@ -1483,7 +1484,15 @@ mod tests {
             let grid = desk.layout.as_grid_mut().expect("a grid");
             let kind = grid.pane_kind(pane).expect("the pane");
             let id = pane;
-            grid.replace_pane(pane, Box::new(KindPane { id, kind, props }));
+            grid.replace_pane(
+                pane,
+                Box::new(KindPane {
+                    id,
+                    kind,
+                    props,
+                    unread: None,
+                }),
+            );
         }
 
         fn close(&mut self, pane: u32) {
@@ -1515,6 +1524,7 @@ mod tests {
                     focus_seq: 9,
                     lease: lease.clone(),
                     redrawn: *redrawn,
+                    unread: None,
                 });
                 return;
             }
@@ -1524,6 +1534,7 @@ mod tests {
                     id,
                     kind: record.kind.clone(),
                     props: record.props.clone(),
+                    unread: None,
                 }),
             };
             let fits = place.and_then(|place| place.fits(desk)).cloned();
@@ -2153,6 +2164,7 @@ mod tests {
                 id: notes,
                 kind: PaneKindRecord::Chain,
                 props: Value::Null,
+                unread: None,
             };
             grid.replace_pane(notes, Box::new(pane));
         });

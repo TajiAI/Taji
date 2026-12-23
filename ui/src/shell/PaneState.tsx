@@ -1,6 +1,6 @@
 // The line a pane states its one condition on, under its head: `no_data`'s sentence (a chart's with what it needs, any
 // other's with the providers that would serve it), a written product's `checking`, `waiting` (its plugin as the provider)
-// and `stale` sentence, or a faulted product's sentence over its stored rows (Show as table). The canvas and an answer draw it
+// and `stale` sentence, a faulted product's sentence over its stored rows (Show as table), or an `unread` pane's (`Unread`). The canvas and an answer draw it
 // alike; `hidesBody` is whether the pane draws no body under it. `PaneUnder` is a pane under its head, that line then its body,
 // as the canvas and a mini-monitor (`Monitor.tsx`) draw it; `propsOf` what a body is handed; `Sourced` a body with its pane's pick
 // (`PaneSource`), set over every body the window mounts.
@@ -20,15 +20,24 @@ type Pane = LayoutNode["panes"][number];
  *  table turns it to the stored rows, and a stale pane draws no body, since its version no longer loads to read one. */
 const SAID = new Set(["checking", "waiting", "stale"]);
 
-/** The state a pane is drawn by: none for a view, whose parts each say their own. */
-export const drawnState = (pane: Pane | undefined) => (pane?.kind === "taji.view" ? undefined : pane?.state ?? undefined);
+/** The state a pane is drawn by: none for a view that reads, whose parts each say their own. */
+export const drawnState = (pane: Pane | undefined) => (pane?.kind === "taji.view" && pane.state !== "unread" ? undefined : pane?.state ?? undefined);
 
 const noData = (pane: Pane | undefined, bare: boolean) => (drawnState(pane) === "no_data" && !bare ? pane?.sentence ?? null : null);
 
-/** Whether the pane's line replaces its body: a `no_data` sentence on any pane but a chart, a `stale` one on every pane. */
-export const hidesBody = (pane: Pane | undefined, kind: string, bare: boolean) => (!!noData(pane, bare) && kind !== "chart") || pane?.state === "stale";
+/** Whether the pane's line replaces its body: a `no_data` sentence on any pane but a chart, a `stale` or an `unread` one on every pane. */
+export const hidesBody = (pane: Pane | undefined, kind: string, bare: boolean) => (!!noData(pane, bare) && kind !== "chart") || pane?.state === "stale" || pane?.state === "unread";
+
+/** What an `unread` pane, whose stored props this Taji cannot read, draws: the kernel's sentence, then why. */
+export const Unread = ({ pane }: { pane: Pick<Pane, "sentence" | "unread"> }) => (
+  <p className="pane-state" role="status" data-eid="pane.state" data-fill>
+    <span>{pane.sentence}</span>
+    <span className="pane-state-why">{pane.unread}</span>
+  </p>
+);
 
 export default function PaneState({ deskId, pane, kind, bare, stored, here }: { deskId: string; pane: Pane | undefined; kind: string; bare: boolean; stored: boolean; here: boolean }) {
+  if (pane?.state === "unread") return <Unread pane={pane} />;
   const none = noData(pane, bare);
   if (none)
     return kind === "chart" ? (

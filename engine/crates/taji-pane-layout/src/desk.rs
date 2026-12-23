@@ -1759,6 +1759,22 @@ impl Desk {
         ids
     }
 
+    /// Why each pane of the layout shown, and each answer, whose props this
+    /// Taji cannot read is so, by pane id.
+    #[must_use]
+    pub fn unread(&self) -> std::collections::BTreeMap<PaneId, String> {
+        let panes = (self.layout.as_grid().into_iter())
+            .flat_map(PaneLayout::panes_iter)
+            .filter_map(|(id, pane)| {
+                let pane = pane.as_any();
+                let pane = pane.downcast_ref::<crate::pane_layout::KindPane>()?;
+                Some((id, pane.unread.clone()?))
+            });
+        let answers =
+            (self.answers.iter()).filter_map(|one| Some((one.pane_id, one.unread.clone()?)));
+        panes.chain(answers).collect()
+    }
+
     /// The items on its lists, the active one's first, shelved ones included.
     pub fn items(&self) -> impl Iterator<Item = &taji_brokerage::Subject> {
         (self.watchlist.iter())

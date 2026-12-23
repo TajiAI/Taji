@@ -1706,6 +1706,7 @@ mod tests {
                     }],
                 }),
                 redrawn: 0,
+                unread: None,
             }],
         }
     }
@@ -2108,6 +2109,7 @@ mod tests {
                         id: pr.pane_id,
                         kind: kind.clone(),
                         props: pr.props.clone(),
+                        unread: None,
                     }),
                 };
                 (pr.pane_id, pane)
@@ -2898,6 +2900,7 @@ mod tests {
                 id,
                 kind: PaneKindRecord::Book,
                 props: serde_json::Value::Null,
+                unread: None,
             })
         });
         layout
@@ -2912,6 +2915,7 @@ mod tests {
                     id: 4,
                     kind: PaneKindRecord::Ladder,
                     props: serde_json::Value::Null,
+                    unread: None,
                 }),
             )
         })
@@ -2991,6 +2995,7 @@ mod tests {
                 id,
                 kind: PaneKindRecord::Book,
                 props: serde_json::Value::Null,
+                unread: None,
             })
         });
         layout
@@ -3005,6 +3010,7 @@ mod tests {
                     id: 4,
                     kind: PaneKindRecord::Ladder,
                     props: serde_json::Value::Null,
+                    unread: None,
                 }),
             )
         })
@@ -3282,6 +3288,7 @@ mod tests {
                 id,
                 kind: PaneKindRecord::Watchlist,
                 props: serde_json::Value::Null,
+                unread: None,
             })
         });
         layout
@@ -3325,6 +3332,7 @@ mod tests {
                 id,
                 kind: PaneKindRecord::Book,
                 props: serde_json::Value::Null,
+                unread: None,
             })
         });
         layout

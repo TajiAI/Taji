@@ -173,6 +173,14 @@ test("an answer over a written product states its checking, waiting and stale co
   }
 });
 
+test("an answer this Taji cannot read draws its sentence, then why, as a pane does, and no body", async () => {
+  const [sentence, unread] = ["This Taji cannot read this pane as it was saved", "root: unknown variant `gauge`"];
+  await mount(ANSWERS.map((one) => (one.pane_id === 12 ? { ...one, props: null, title: null, state: "unread" as const, sentence, unread } : one)));
+  await until(() => !!find("answer"));
+  expect([...(find("pane.state")?.children ?? [])].map((line) => line.textContent)).toEqual([sentence, unread]);
+  expect(find("answer.body")).toBeNull();
+});
+
 test("a chip recalls its answer: focus_pane posted, its frame shown, the chips where they were", async () => {
   await mount();
   await press(find("answers.chip.15")!);
