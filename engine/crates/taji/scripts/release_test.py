@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """release.yml keeps the signing keys out of the build, no run: `python3 release_test.py`. A job that runs a
-toolchain (whose build scripts and packages are third-party code) holds no environment, id-token or secret, and a job
-that holds one runs no toolchain; a package job reads no cache another job writes; only a verified tag on main whose commit passed
+toolchain (whose build scripts and packages are third-party code) holds no environment, id-token or secret but the
+compile cache's, and a job that holds one runs no toolchain; only runs on main write that cache; only a verified tag on main whose commit passed
 every part of platforms.yml is signed, from those runs' packages, and attested on a push alone; the app is notarized and stapled before the image carries it."""
 import os, re, subprocess, tempfile, textwrap, unittest
 from pathlib import Path
@@ -15,6 +15,8 @@ TOOLCHAIN = re.compile(r"(^|[\s;&|(])(cargo|rustup|pnpm|npm|npx|node|bun|bunx|go
                        r"|package\.sh \w+( build)?\s*$")
 SETUP = re.compile(r"uses: (jdx/mise-action|astral-sh/setup-uv|actions/setup-\w+)@")
 PRIVILEGE = re.compile(r"^\s+environment:|id-token: write|\$\{\{ *secrets\.", re.M)
+# The bucket's key: main's writes it, from an environment GitHub gives to no other ref, and every other ref's reads it.
+CACHE_KEY = re.compile(r"(?m)^    environment: \*main-cache\n|^ +(?:SCCACHE_BUCKET|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY): \$\{\{ secrets\.SCCACHE_S3_(?:KEY_ID|SECRET)\b.*\n")
 
 
 def read(workflow):
@@ -48,6 +50,12 @@ def commands(job):
             else:
                 out.append(m[2])
     return [c for c in out if c and not c.startswith("#")]
+
+
+def held(job):
+    """What the job is trusted with besides the compile cache's key, None for nothing."""
+    found = PRIVILEGE.search(CACHE_KEY.sub("", job))
+    return found and found[0].strip()
 
 
 def builds(job):
@@ -85,11 +93,10 @@ class Release(unittest.TestCase):
     def test_no_job_both_builds_and_holds_a_key(self):
         for name, job in jobs().items():
             with self.subTest(job=name):
-                held = PRIVILEGE.search(job)
-                self.assertFalse(builds(job) and held is not None, f"{name} runs a toolchain and holds `{held and held[0].strip()}`")
+                self.assertFalse(builds(job) and held(job), f"{name} runs a toolchain and holds `{held(job)}`")
 
     def test_each_platform_builds_unprivileged_and_signs_apart(self):
-        steps = {(c, bool(PRIVILEGE.search(job))) for job in jobs().values() for c in commands(job)}
+        steps = {(c, bool(held(job))) for job in jobs().values() for c in commands(job)}
         for os in ("mac", "windows"):
             for step, privileged in (("build", False), ("sign", True)):
                 with self.subTest(os=os, step=step):
@@ -103,19 +110,19 @@ class Release(unittest.TestCase):
         for c in imports:
             self.assertRegex(c, r"(^|\s)-x(\s|$)")
 
-    def test_a_package_job_reads_no_cache_another_job_writes(self):
-        everywhere = [(name, s) for w in ("ci.yml", "platforms.yml", "release.yml") for name, job in read(w).items() for s in steps(job)]
+    def test_only_main_writes_the_cache_a_package_compiles_through(self):
+        for workflow in ("ci.yml", "platforms.yml"):
+            text = (WORKFLOWS / workflow).read_text()
+            self.assertEqual(text.count("    environment: &main-cache\n      name: ${{ github.ref == 'refs/heads/main' && 'main-cache' || '' }}\n      deployment: false\n"), 1, workflow)
+            for name, job in read(workflow).items():
+                with self.subTest(job=f"{workflow} {name}"):
+                    self.assertEqual("sccache --start-server" in job, bool(re.search(r"(?m)^    environment: [&*]main-cache$", job)))
         for name in PACKAGES:
             job = jobs()[name]
             with self.subTest(job=name):
-                self.assertNotRegex(job, r"(?i)sccache|actions/cache")
-                for step in (s for s in steps(job) if "rust-cache@" in s):
-                    self.assertIn(f"shared-key: {name}\n", step)
-                    self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", step)
-                    # Its C and C++ objects hold the image's headers, and package-windows' the SDK's: the key names both.
-                    self.assertRegex(step, r"env-vars: ImageOS" + (" XWIN" if name == "package-windows" else "") + r"\n")
-                    users = {n for n, s in everywhere if f"shared-key: {name}\n" in s}
-                    self.assertEqual(users, {name}, f"another job shares {name}'s cache")
+                self.assertIn("sccache --start-server", job)
+                # An Actions cache entry can be written by any job on main, and three packages' would fill the repository's 10 GB.
+                self.assertNotRegex(job, r"rust-cache@|actions/cache")
 
     def test_no_commit_rebuilds_the_cached_c_crates(self):
         # cc-rs rebuilds DuckDB and every other C crate when SOURCE_DATE_EPOCH changes: the commit's time once cost each package 20 minutes.

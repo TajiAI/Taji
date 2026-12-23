@@ -78,6 +78,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    # The bucket's write key is this environment's, main's alone; elsewhere the repository's key reads it.
+    environment: &main-cache
+      name: ${{ github.ref == 'refs/heads/main' && 'main-cache' || '' }}
+      deployment: false
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -103,9 +107,9 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.21.0"
-      # Before any cargo call starts a server of its own. The server alone holds the key: with it (main, a dispatch, this
-      # repo's pull request) the shared bucket, read and written, under a prefix per OS and rustc; without it (a fork's or
-      # Dependabot's pull request) the runner's own disk: the Actions cache refused most of a Dependabot run's writes.
+      # Before any cargo call starts a server of its own. The server alone holds the key: main's reads and writes the
+      # bucket, under a prefix per OS and rustc; this repo's pull request reads it, its key refused each write; without one
+      # (a fork's or Dependabot's pull request) the runner's own disk: the Actions cache refused most of a Dependabot run's writes.
       - &sccache-server
         env:
           SCCACHE_BUCKET: ${{ secrets.SCCACHE_S3_KEY_ID != '' && vars.SCCACHE_BUCKET || '' }}
@@ -114,7 +118,7 @@ jobs:
           SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "true"
           AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_S3_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_S3_SECRET }}
-        run: SCCACHE_S3_KEY_PREFIX="$RUNNER_OS-$(rustc -V | cut -d' ' -f2)" sccache --start-server
+        run: SCCACHE_S3_KEY_PREFIX="main-$RUNNER_OS-$(rustc -V | cut -d' ' -f2)" sccache --start-server
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # One entry for every shard and the extras, saved by main's first shard alone: a pull request reads
@@ -225,6 +229,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true' || needs.changes.outputs.gates == 'true' || needs.changes.outputs.substrate == 'true'
     runs-on: ubuntu-latest
+    environment: *main-cache
     timeout-minutes: 60
     env:
       RUSTC_WRAPPER: sccache
@@ -372,6 +377,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    environment: *main-cache
     timeout-minutes: 45
     env:
       RUSTC_WRAPPER: sccache
