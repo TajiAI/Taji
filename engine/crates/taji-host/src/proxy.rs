@@ -1143,10 +1143,8 @@ pub(crate) mod tests {
     #[test]
     fn an_admitted_host_it_could_not_reach_is_noted_and_answered_as_before() {
         let home = tempfile::tempdir().unwrap();
-        let closed = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        // Never handed out for port 0, so no other test listens on it.
+        let closed = "127.0.0.1:1";
         block_on(async {
             let log = Arc::new(Log::new(home.path().join("log")));
             let decl = hosts(&["pypi.org"]).unwrap();
@@ -1173,12 +1171,9 @@ pub(crate) mod tests {
                     "\"pypi.org\" did not resolve: the resolver was asked".into()
                 ))
             );
-            let decl = hosts(&[&closed.to_string()]).unwrap();
+            let decl = hosts(&[closed]).unwrap();
             let proxy = bind("p".into(), decl, None, log, asked).await.unwrap();
-            assert_eq!(
-                connect(&proxy, &closed.to_string()).await,
-                "HTTP/1.1 502 Bad Gateway"
-            );
+            assert_eq!(connect(&proxy, closed).await, "HTTP/1.1 502 Bad Gateway");
             let noted = proxy.unreached().map(|(host, _)| host);
             assert_eq!(noted.as_deref(), Some("127.0.0.1"));
         });
