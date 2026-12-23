@@ -73,7 +73,7 @@ try {
     [base, IMAGE] as const,
   );
   const framed = await outsider.evaluate(
-    async ([origin, image]) => {
+    async ([origin, image, wait]) => {
       const seen: string[] = [];
       document.addEventListener("securitypolicyviolation", (e) => seen.push(e.effectiveDirective));
       const fetched = await fetch(`${origin}/app/`).then(() => "fetched", () => "failed");
@@ -83,10 +83,11 @@ try {
         ws.onerror = () => done("failed");
       });
       const loaded = await new Promise<string>((done) => Object.assign(new Image(), { onload: () => done("loaded"), onerror: () => done("failed"), src: `${origin}${image}` }));
-      await new Promise((wake) => setTimeout(wake, 200));
+      // A violation is told in a task of its own, after the refusal it names.
+      for (const end = Date.now() + wait; seen.length < 3 && Date.now() < end; ) await new Promise((wake) => setTimeout(wake, 20));
       return { fetched, socket, loaded, seen: seen.sort() };
     },
-    [base, IMAGE] as const,
+    [base, IMAGE, WAIT] as const,
   );
   line(
     control.fetched === 200 && control.loaded && framed.fetched === "failed" && framed.socket === "failed" && framed.loaded === "failed" && framed.seen.join(" ") === "connect-src connect-src img-src",

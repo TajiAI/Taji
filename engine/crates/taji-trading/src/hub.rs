@@ -35,9 +35,11 @@ use std::time::Duration;
 use rust_decimal::Decimal;
 use serde_json::Value;
 use taji_brokerage::calendar::{self, SessionCalendar};
+use taji_brokerage::chain::ChainRow;
 use taji_brokerage::data_request::{Access, Ties};
 use taji_brokerage::egress::{Egress, Login};
 use taji_brokerage::intent::Leg;
+use taji_brokerage::option_model;
 use taji_brokerage::spread::{Net, NetLeg};
 use taji_brokerage::traits::LiveStream;
 use taji_brokerage::{
@@ -5325,11 +5327,30 @@ impl HistoryPlane for Hub {
 }
 
 impl Hub {
-    /// Each leg's own quote off the first of [`Hub::source`]'s option quoters
-    /// that prices them, one `sources/<provider>.rs` `quote_legs` each; no
-    /// chain is read.
-    async fn priced_legs(&self, legs: &[Leg]) -> Result<Net, ReadError> {
+    /// `provider`'s `quote_legs` onto `rows`: the feed that answered.
+    async fn legs_on(
+        &self,
+        provider: ProviderId,
+        rows: &mut [ChainRow],
+    ) -> Result<Option<&'static str>, TradingError> {
+        match provider {
+            ProviderId::SYNTHETIC => Err(TradingError::NoSource(format!(
+                "{} prices no option legs",
+                provider.wire()
+            ))),
+            _ => Ok((self.plugin(provider)?)
+                .quote_legs(&self.cx(provider), rows)
+                .await?),
+        }
+    }
+
+    /// Each leg's own quote at `now` off the first of [`Hub::source`]'s option
+    /// quoters that prices them, one `sources/<provider>.rs` `quote_legs` each,
+    /// its [`options::counterparts`] asked beside it; no chain is read. `spot`
+    /// is the price the legs' figures are at.
+    async fn priced_legs(&self, legs: &[Leg], now: jiff::Timestamp) -> Result<Net, ReadError> {
         let listed = options::listings(legs)?;
+        let others = options::counterparts(&listed, now);
         let order = legs
             .first()
             .ok_or_else(|| options::no_source("no leg".into()))
@@ -5339,18 +5360,13 @@ impl Hub {
         let mut passed = None;
         let mut priced = None;
         for provider in order {
-            let mut rows = listed.clone();
-            let quoted = match provider {
-                ProviderId::SYNTHETIC => Err(TradingError::NoSource(format!(
-                    "{} prices no option legs",
-                    provider.wire()
-                ))),
-                _ => match self.plugin(provider) {
-                    Ok(source) => (source.quote_legs(&self.cx(provider), &mut rows).await)
-                        .map_err(TradingError::from),
-                    Err(e) => Err(e),
-                },
-            };
+            let mut rows = [listed.as_slice(), &others].concat();
+            let mut quoted = self.legs_on(provider, &mut rows).await;
+            // A vendor may refuse the whole call for a counterpart it does not list.
+            if quoted.is_err() && !others.is_empty() {
+                rows.clone_from(&listed);
+                quoted = self.legs_on(provider, &mut rows).await;
+            }
             match quoted {
                 Ok(feed) => {
                     priced = Some((provider, rows, feed));
@@ -5396,15 +5412,14 @@ impl Hub {
                 .and_then(|quote| quote.price),
             None => None,
         };
-        let now = taji_types::clock::now();
-        let rows: Vec<_> = rows
-            .into_iter()
-            .map(|row| {
-                let mut row = products::stated_row(row.with_mid());
-                taji_brokerage::option_model::complete(&mut row, spot, now);
-                row
-            })
+        let mut rows: Vec<_> = (rows.into_iter())
+            .map(|row| products::stated_row(row.with_mid()))
             .collect();
+        let priced = option_model::complete_all(&mut rows, spot, now);
+        rows.truncate(legs.len());
+        // Legs all quoted before their index shut are at its own price, whatever their counterparts say.
+        let by_parity = rows.iter().any(|row| option_model::by_parity(row, now));
+        let spot = if by_parity { priced } else { spot };
         let net = taji_brokerage::spread::net(legs, &rows)
             .ok_or_else(|| options::unpriced(legs, &rows))?;
         Ok(Net {

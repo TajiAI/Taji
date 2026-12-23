@@ -9,7 +9,8 @@
 //! reported.
 //!
 //! What a level and the stream vouch may still lack bars: a dense series'
-//! runs its calendar expects and no bar sent fills ([`coverage::suspect`]),
+//! runs its calendar expects and no bar sent fills ([`coverage::suspect`]), an
+//! upper level's judged at the size its bars fold from ([`Series::tier`]),
 //! found at the history and each close, are gaps too, asked as the rest with
 //! `refresh` off the level's provider. One read answered once complete is
 //! the vendor's answer: its run is verified, no longer a gap. A metered
@@ -182,8 +183,8 @@ pub struct Series {
     /// Where the last tail answered ended.
     polled: Option<i64>,
     sent: Vec<(i64, i64)>,
-    /// The bar starts sent at the top level's timeframe: its history's and,
-    /// on a base tier, each close.
+    /// The bar starts sent: an upper level's at the size they fold from
+    /// ([`Series::tier`]), else the history's and each close.
     shown: BTreeSet<i64>,
     /// The suspect runs less those verified, as of the last [`Self::suspected`].
     suspects: Vec<(i64, i64)>,
@@ -625,7 +626,6 @@ impl Series {
             }
         }
         drop(reads);
-        self.shown.extend(shown);
         let mut from = start;
         for (at, seams, applied) in landed {
             for (asked, why) in seams {
@@ -644,6 +644,8 @@ impl Series {
                 .refresh(&self.landing, &symbol, session, self.hub.wall())
                 .await;
         }
+        let shown = self.starts(shown, (from, start)).await;
+        self.shown.extend(shown);
         self.recompute();
         last
     }
@@ -1068,7 +1070,9 @@ impl Series {
         };
         let first = bars.first().map_or(i64::MAX, |bar| bar.time);
         self.shown.retain(|time| *time < first);
-        self.shown.extend(bars.iter().map(|bar| bar.time));
+        let shown = bars.iter().map(|bar| bar.time).collect();
+        let shown = self.starts(shown, (first, i64::MAX)).await;
+        self.shown.extend(shown);
         self.suspected();
         self.sent = self.gaps();
         self.out.push_back(SeriesEvent::History {
@@ -1520,6 +1524,48 @@ impl Series {
         self.rest = self.rest.max(rest.unwrap_or(i64::MIN));
     }
 
+    /// The size an upper level's bars fold from as the store reads them: a
+    /// future's RTH ones [`super::read::rth_base`]'s, else their [`Interval`]'s.
+    fn tier(&self) -> Timeframe {
+        let (symbol, tf) = (&self.ask.symbol, self.ask.timeframe);
+        if self.rth() {
+            super::read::rth_base(tf, SessionCalendar::of_item(symbol))
+        } else {
+            Interval::of_item(tf, symbol).timeframe()
+        }
+    }
+
+    /// Whether the series is a future's intraday RTH view.
+    fn rth(&self) -> bool {
+        self.ask.symbol.class() == Some(InstrumentClass::Future)
+            && self.ask.session == EquitySession::Regular
+            && self.ask.timeframe.is_intraday()
+    }
+
+    /// `shown`, the bar starts sent over `[from, to)`; where an upper level's
+    /// fold from a finer [`Self::tier`], that tier's the store holds there.
+    async fn starts(&self, shown: Vec<i64>, (from, to): (i64, i64)) -> Vec<i64> {
+        let (tier, symbol) = (self.tier(), self.ask.symbol.clone());
+        let Some(upper) = (self.upper.as_ref()).filter(|_| tier != self.ask.timeframe) else {
+            return shown;
+        };
+        let mut segments = upper.segments.clone();
+        if segments.is_empty() {
+            segments.extend(upper.provider.map(|provider| Segment {
+                provider,
+                from_utc: from,
+                to_utc: to,
+            }));
+        }
+        let basis = upper.basis.unwrap_or(Adjustment::SplitSpinoff);
+        let (session, now) = (self.ask.session, self.hub.wall());
+        let read = self.landing.blocking(move |store| {
+            let on = (tier, basis, session);
+            compose::starts(&store, &symbol, &segments, on, (from, to), now)
+        });
+        read.await.unwrap_or_default()
+    }
+
     /// The level `tf`'s gaps are of.
     fn level_of(&self, tf: Timeframe) -> &Level {
         if base_tier(&self.ask.symbol, tf) {
@@ -1599,7 +1645,7 @@ impl Series {
         let now = self.hub.wall();
         let ripe = |gap: &(i64, i64), tf| self.next_ask(*gap, tf).is_some_and(|at| at <= now);
         minutes.iter().any(|gap| ripe(gap, self.base()))
-            || upper.iter().any(|gap| ripe(gap, self.ask.timeframe))
+            || upper.iter().any(|gap| ripe(gap, self.tier()))
     }
 
     /// The wall second of the first gap's next ask ([`Self::next_ask`]) off
@@ -1611,8 +1657,8 @@ impl Series {
                 .then(|| self.next_ask(*gap, tf))
                 .flatten()
         };
-        let tf = self.ask.timeframe;
-        let upper = upper.iter().filter_map(|gap| at(gap, tf));
+        let tier = self.tier();
+        let upper = upper.iter().filter_map(|gap| at(gap, tier));
         (minutes.iter().filter_map(|gap| at(gap, self.base())))
             .chain(upper)
             .min()
@@ -1691,20 +1737,20 @@ impl Series {
             )
             .await;
         let provider = (self.upper.as_ref().and_then(Level::pin)).or(self.policy.provider);
-        let mut landed = false;
+        let (tier, mut landed) = (self.tier(), false);
         for gap in upper {
-            let suspect = self.suspect_in(gap, self.ask.timeframe);
-            if !self.asks(gap, self.ask.timeframe) || suspect.as_ref().is_some_and(Vec::is_empty) {
+            let suspect = self.suspect_in(gap, tier);
+            if !self.asks(gap, tier) || suspect.as_ref().is_some_and(Vec::is_empty) {
                 continue;
             }
-            let complete = self.ask(gap, self.ask.timeframe);
+            let complete = self.ask(gap, tier);
             let policy = Policy {
                 provider,
                 refresh: suspect.is_some(),
                 joins: Some(gap),
                 ..self.policy
             };
-            let got = self.read(self.ask.timeframe, gap.0, gap.1, &policy).await;
+            let got = self.read(tier, gap.0, gap.1, &policy).await;
             self.rested(&got);
             match got {
                 Ok(read) => {
@@ -1757,13 +1803,15 @@ impl Series {
         };
         let level = self.upper.as_ref().unwrap_or(&self.minutes);
         let mut vouched = level.vouched();
+        let mut tf = self.tier();
         if self.upper.is_none() {
             vouched.extend(self.spans.all());
+            tf = level.timeframe;
         }
         let shown: Vec<i64> = self.shown.iter().copied().collect();
         let symbol = self.ask.symbol.key();
         let on = (symbol.as_str(), class, self.ask.session);
-        let runs = coverage::suspect(&shown, &vouched, on, level.timeframe);
+        let runs = coverage::suspect(&shown, &vouched, on, tf);
         self.suspects = less(&runs, &self.verified);
     }
 
@@ -1910,14 +1958,8 @@ impl Series {
     pub(super) async fn stored(&self, from: i64, to: i64) -> Option<Vec<OHLCV>> {
         let (symbol, tf, session) = (self.ask.symbol.key(), self.ask.timeframe, self.ask.session);
         let basis = self.basis.unwrap_or(Adjustment::SplitSpinoff);
-        let rth = self.ask.symbol.class() == Some(InstrumentClass::Future)
-            && session == EquitySession::Regular
-            && tf.is_intraday();
-        let base = if rth {
-            super::read::rth_base(tf, SessionCalendar::of_item(&self.ask.symbol))
-        } else {
-            tf
-        };
+        let rth = self.rth();
+        let base = if rth { self.tier() } else { tf };
         let interval = Interval::of_item(base, &self.ask.symbol);
         let provider = self.policy.provider;
         let read = self.hub.store.blocking(move |store| {
@@ -4801,6 +4843,211 @@ mod tests {
         let scrolled = series.scroll(T0 - 3_600, |_, _, _| {}).await;
         assert!(scrolled.is_ok(), "{scrolled:?}");
         assert_eq!(series.gaps(), [hole]);
+    }
+
+    /// The start a [`Folds`] tape lacks: 11:00 ET of its Friday's hours, the
+    /// second of their 2h bar.
+    const HOLE: usize = 39;
+
+    /// A dense tape at the size a series' bars come from.
+    struct Folds {
+        provider: ProviderId,
+        ask: SeriesAsk,
+        tier: Timeframe,
+        starts: Vec<i64>,
+    }
+
+    impl Folds {
+        /// `symbol` at `tf` in `session` from `from`, its tape every `tier` bar
+        /// its calendar expects by `T0`.
+        fn of(
+            provider: ProviderId,
+            symbol: &str,
+            (tf, tier): (&str, &str),
+            (session, from): (EquitySession, i64),
+        ) -> Self {
+            let word = |word| Timeframe::from_word(word).expect("a timeframe");
+            let ask = SeriesAsk {
+                symbol: symbol.parse().expect("an item"),
+                timeframe: word(tf),
+                adjustment: None,
+                session,
+                from,
+            };
+            let key = ask.symbol.key();
+            let on = (key.as_str(), ask.symbol.class().expect("a class"), session);
+            let starts = coverage::expected(on, word(tier), from, T0);
+            Self {
+                provider,
+                tier: word(tier),
+                starts: (starts.into_iter())
+                    .filter(|&(_, end)| end <= T0)
+                    .map(|(start, _)| start)
+                    .collect(),
+                ask,
+            }
+        }
+
+        /// AAPL's extended hours from Wednesday 2026-09-09 04:00 ET off Alpaca,
+        /// which serves them at 1h.
+        fn hours(tf: &str) -> Self {
+            let from = T0 - 6 * 3_600 - 31 * 60 - 6 * DAY;
+            let on = (EquitySession::Extended, from);
+            Self::of(taji_alpaca::provider(), "equity:AAPL", (tf, "1h"), on)
+        }
+
+        /// 1h bars, then bars folded as they are read: 2h's from 1h, a week's
+        /// from its days, a future's RTH hour from its tape's 5m.
+        fn all() -> [Self; 4] {
+            let regular = |from| (EquitySession::Regular, from);
+            let midnight = T0 - T0.rem_euclid(DAY);
+            [
+                Self::hours("1h"),
+                Self::hours("2h"),
+                Self::of(
+                    taji_alpaca::provider(),
+                    "equity:AAPL",
+                    ("W", "D"),
+                    regular(midnight - 140 * DAY),
+                ),
+                Self::of(
+                    taji_tradestation::provider(),
+                    "future:ESZ26",
+                    ("1h", "5m"),
+                    regular(T0 - 3_660 - DAY),
+                ),
+            ]
+        }
+
+        /// A tape of the starts `kept` keeps.
+        fn tape(&self, kept: impl Fn(usize) -> bool) -> Arc<Tape> {
+            let starts = (self.starts.iter().enumerate()).filter(|(i, _)| kept(*i));
+            let starts = starts.map(|(_, &start)| start);
+            if self.tier == Timeframe::Daily {
+                Tape::with_days([], starts)
+            } else {
+                Tape::of(starts)
+            }
+        }
+
+        /// The first history off a tape of the starts `kept` keeps: its bars
+        /// and its gaps.
+        async fn first(&self, kept: impl Fn(usize) -> bool) -> (Vec<i64>, Vec<(i64, i64)>) {
+            let (hub, _tmp) = rig(self.provider, FakeStream::new(), &self.tape(kept));
+            hub.clock_at(T0);
+            let mut series = hub.series(&self.ask, &Policy::default());
+            let first = next(&mut series).await;
+            let SeriesEvent::History { bars, gaps, .. } = first else {
+                panic!("no history first: {first:?}");
+            };
+            (times(&bars), gaps)
+        }
+
+        /// The start of the ask's bar that `t` falls in.
+        fn bar(&self, t: i64) -> i64 {
+            let (key, class) = (self.ask.symbol.key(), self.ask.symbol.class());
+            let class = class.expect("a class");
+            super::super::bar_start(&key, class, self.ask.session, t, self.ask.timeframe)
+        }
+    }
+
+    /// The bar a dense tape lacks is a gap of the bars folded from it as it is
+    /// of its own series, the short bar still served.
+    #[tokio::test(start_paused = true)]
+    async fn a_bar_missing_under_a_folded_one_is_its_series_gap() {
+        for folds in Folds::all() {
+            let tf = folds.ask.timeframe;
+            assert!(folds.starts.len() >= 60, "{tf}: {}", folds.starts.len());
+            let hole = folds.starts[HOLE];
+            let (bars, gaps) = folds.first(|i| i != HOLE).await;
+            assert_eq!(gaps, [(hole, hole + folds.tier.seconds())], "{tf}");
+            let served = bars.contains(&folds.bar(hole));
+            assert_eq!(served, tf != folds.tier, "{tf} {bars:?}");
+        }
+    }
+
+    /// A thin tape's missing bars are quiet trading, folded or not.
+    #[tokio::test(start_paused = true)]
+    async fn a_thin_tapes_missing_bars_are_no_gap_folded_or_not() {
+        for folds in Folds::all() {
+            let (bars, gaps) = folds.first(|i| i % 3 == 0).await;
+            assert!(!bars.is_empty(), "{}", folds.ask.timeframe);
+            assert_eq!(gaps, [], "{}", folds.ask.timeframe);
+        }
+    }
+
+    /// An hour missing under a 2h bar that a scroll-back brings in is found:
+    /// the hours its bars fold from count as shown.
+    #[tokio::test(start_paused = true)]
+    async fn an_hour_missing_under_a_2h_bar_scrolled_to_is_found() {
+        let folds = Folds::hours("2h");
+        let hole = folds.starts[HOLE];
+        let (hub, _tmp) = rig(
+            folds.provider,
+            FakeStream::new(),
+            &folds.tape(|i| i != HOLE),
+        );
+        hub.clock_at(T0);
+        let ask = SeriesAsk {
+            from: folds.ask.from + 5 * DAY,
+            ..folds.ask.clone()
+        };
+        let mut series = hub.series(&ask, &Policy::default());
+        let first = next(&mut series).await;
+        assert!(
+            matches!(&first, SeriesEvent::History { gaps, .. } if gaps.is_empty()),
+            "{first:?}"
+        );
+        let scrolled = series.scroll(folds.ask.from, |_, _, _| {}).await;
+        assert!(scrolled.is_ok(), "{scrolled:?}");
+        assert_eq!(series.gaps(), [(hole, hole + 3_600)]);
+    }
+
+    /// An hour stored as held without its bar: the next hub on that store asks
+    /// it again and sends the 2h history with the bar it was short in whole.
+    #[tokio::test(start_paused = true)]
+    async fn an_hour_missing_under_a_2h_bar_is_asked_and_its_bar_sent_whole() {
+        let folds = Folds::hours("2h");
+        let hole = folds.starts[HOLE];
+        let (first, tmp) = rig(
+            folds.provider,
+            FakeStream::new(),
+            &folds.tape(|i| i != HOLE),
+        );
+        first.clock_at(T0);
+        let read = (first.series(&folds.ask, &Policy::default()))
+            .read(folds.ask.timeframe, folds.ask.from, T0, &Policy::default())
+            .await;
+        assert!(read.is_ok(), "the first hub's read");
+        first.store.settled().expect("landed");
+        drop(first);
+
+        let vendor: Arc<dyn LiveStream> = FakeStream::new();
+        let store = super::super::store::Store::new(tmp.path().join("store"));
+        let hub = Hub::stored(
+            vec![(folds.provider, vendor)],
+            tokio::runtime::Handle::current(),
+            store,
+        );
+        let tape = folds.tape(|_| true);
+        hub.seat(folds.provider, tape.clone());
+        hub.clock_at(T0);
+        let mut series = hub.series(&folds.ask, &Policy::default());
+        let mut sent = vec![next(&mut series).await];
+        sent.extend(events_to(&hub, &mut series, T0 + 1).await);
+        let histories: Vec<_> = (sent.iter())
+            .filter_map(|event| match event {
+                SeriesEvent::History { bars, gaps, .. } => {
+                    let short = bars.iter().find(|bar| bar.time == folds.bar(hole));
+                    Some((short.expect("the bar").volume, gaps.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        let volume = |hours: i64| Decimal::from(1_000 * hours);
+        let short = (volume(1), vec![(hole, hole + 3_600)]);
+        assert_eq!(histories, [short, (volume(2), vec![])]);
+        assert_eq!(asked(&tape, (hole, hole + 3_600)), 1);
     }
 
     /// Two re-dials within the delay: the spans meet, no minute vouched twice.

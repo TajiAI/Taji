@@ -57,9 +57,9 @@ pub struct NetLeg {
 
 /// A legs read's net, typed inside the hub and answered on
 /// [`crate::read::legs_batch`]: the net, each leg with its row, who quoted
-/// them, `spot` the underlying's live last trade the rows were modelled at
-/// (`None` where nothing printed one), and `feed` which of the provider's
-/// feeds quoted them (`None` with one).
+/// them, `spot` the price the rows were modelled at, the underlying's live last
+/// trade or what [`crate::option_model::complete_all`] answers (`None` with
+/// none), and `feed` which of the provider's feeds quoted them (`None` with one).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Net {
     pub net: NetQuote,
