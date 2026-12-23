@@ -46,6 +46,10 @@ fn main() {
         Some("host") => host(Path::new(&args[2])),
         _ => {}
     }
+    #[cfg(windows)]
+    if args.iter().any(|a| a == "--ignored") {
+        ignored(&args);
+    }
     let _private = private_listener();
     let tests: &[(&str, fn())] = &[
         (
@@ -76,11 +80,6 @@ fn main() {
         (
             "a_canary_reaching_a_private_address_fails_naming_it",
             a_canary_reaching_a_private_address_fails_naming_it,
-        ),
-        #[cfg(windows)]
-        (
-            "a_proxied_child_resolves_on_windows",
-            a_proxied_child_resolves_on_windows,
         ),
         (
             "unconfined_the_canary_opens_what_a_hole_would",
@@ -435,6 +434,17 @@ fn a_canary_reaching_a_private_address_fails_naming_it() {
     );
 }
 
+/// `--ignored`, listed or run: the one test here that needs the network.
+#[cfg(windows)]
+fn ignored(args: &[String]) -> ! {
+    if args.iter().any(|a| a == "--list") {
+        println!("a_proxied_child_resolves_on_windows: test");
+    } else {
+        a_proxied_child_resolves_on_windows();
+    }
+    std::process::exit(0)
+}
+
 /// Windows' proxied grant reaches the resolver outside its proxy, which is
 /// why the gate does not hold `resolve example.com` there: a proxied child resolves.
 #[cfg(windows)]
@@ -614,9 +624,11 @@ fn a_canary_left_by_a_dead_kernel_is_reaped_at_boot() {
     let (path, reads) = (state.path().to_path_buf(), [exe()]);
     let gated = std::thread::spawn(move || gate_as("park", &path, &reads));
     let file = state.path().join("plugins/.canary/pid");
-    let held = loop {
-        if let Ok(held) = std::fs::read_to_string(&file) {
-            break held;
+    // Made before it is written: read until its line is whole.
+    let pid: u32 = loop {
+        let held = std::fs::read_to_string(&file).unwrap_or_default();
+        if let Some(Ok(pid)) = held.split_once(' ').map(|(pid, _)| pid.parse()) {
+            break pid;
         }
         assert!(
             !gated.is_finished(),
@@ -624,7 +636,6 @@ fn a_canary_left_by_a_dead_kernel_is_reaped_at_boot() {
         );
         std::thread::sleep(Duration::from_millis(50));
     };
-    let pid: u32 = held.split(' ').next().unwrap().parse().unwrap();
     taji_host::reap(state.path());
     assert!(!file.exists());
     alive::until_gone(&[pid]);

@@ -4607,6 +4607,21 @@ mod tests {
 
     use taji_types::testing::{HANG, until};
 
+    /// A request printed names its route and none of its secrets.
+    #[test]
+    fn a_printed_request_holds_no_token_and_no_query() {
+        let mut request = super::asked(
+            "/read/x?key=in-the-query".into(),
+            Some("the-token".into()),
+            taji_plugin::Scope::Agent,
+        );
+        request.body = b"in-the-body".to_vec();
+        assert_eq!(
+            format!("{request:?}"),
+            r#"Request { method: "GET", path: "/read/x", .. }"#
+        );
+    }
+
     /// The socket, or the status refusing the upgrade.
     fn dial(addr: SocketAddr, origin: Option<&str>) -> Result<Client, u16> {
         dial_at(addr, "/ws/live", origin)

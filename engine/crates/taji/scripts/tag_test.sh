@@ -2,7 +2,7 @@
 # tag.sh in a --no-hardlinks clone of a local bare upstream, signing with a throwaway key set as `~/...`:
 # it exits 0 and prints release.yml's draft flow with all seven assets; an unreadable key, a Cargo.toml or package.json at
 # another version, a CHANGELOG link for another version, an Electron pin behind its line's latest, or a commit platforms.yml
-# has not passed, is refused before any tag exists.
+# or ci.yml's tests have not passed on, is refused before any tag exists.
 #   bash engine/crates/taji/scripts/tag_test.sh
 set -euo pipefail
 
@@ -24,9 +24,17 @@ ssh-keygen -q -t ed25519 -N '' -f "$HOME/release_key"
 mkdir -p "$tmp/bin"
 printf '#!/bin/sh\n[ "$*" = "view electron dist-tags.45-x-y" ] && echo 45.6.2\n' > "$tmp/bin/npm"
 chmod +x "$tmp/bin/npm"
-# curl stands in for the Actions API: platforms.yml passed on the commit unless PLATFORMS_RED is set.
-# shellcheck disable=SC2016 # the stub expands it
-printf '#!/bin/sh\n[ -n "$PLATFORMS_RED" ] && echo "{\\"total_count\\": 0}" || echo "{\\"total_count\\": 1}"\n' > "$tmp/bin/curl"
+# curl stands in for the Actions API: platforms.yml passed on the commit unless PLATFORMS_RED is set, and ci.yml by
+# dispatch, or on a push alone when CI_PUSH_ONLY is set.
+cat > "$tmp/bin/curl" <<'STUB'
+#!/bin/sh
+event=workflow_dispatch
+case "$*" in
+  */ci.yml/*) [ -z "$CI_PUSH_ONLY" ] || event=push ;;
+  *) [ -z "$PLATFORMS_RED" ] || { echo '{"total_count": 0, "workflow_runs": []}'; exit; } ;;
+esac
+echo "{\"total_count\": 1, \"workflow_runs\": [{\"event\": \"$event\"}]}"
+STUB
 chmod +x "$tmp/bin/curl"
 export PATH="$tmp/bin:$PATH"
 
@@ -66,6 +74,8 @@ git -C "$tmp/bad" rev-parse -q --verify refs/tags/v0.1.0 >/dev/null && fail "the
 git clone -q --no-hardlinks "$tmp/upstream.git" "$tmp/red"
 (cd "$tmp/red" && PLATFORMS_RED=1 bash "$here/tag.sh" 0.1.0 "$tmp/out-red") >/dev/null 2>&1 && fail "a commit platforms.yml has not passed was accepted"
 git -C "$tmp/red" rev-parse -q --verify refs/tags/v0.1.0 >/dev/null && fail "the tag exists after platforms.yml's red was refused"
+(cd "$tmp/red" && CI_PUSH_ONLY=1 bash "$here/tag.sh" 0.1.0 "$tmp/out-push") >/dev/null 2>&1 && fail "a commit whose ci.yml ran no tests was accepted"
+git -C "$tmp/red" rev-parse -q --verify refs/tags/v0.1.0 >/dev/null && fail "the tag exists after ci.yml's push run was refused"
 # A heading whose link definition names another version: the bump that left [0.1.1] under [0.1.2].
 git clone -q --bare "$tmp/upstream.git" "$tmp/link-upstream.git"
 git clone -q --no-hardlinks "$tmp/link-upstream.git" "$tmp/link"

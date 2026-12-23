@@ -435,7 +435,8 @@ impl AlpacaHttpClient {
             // unchanged -- the warn is the added signal, not a reclassification.
             if s < 500 && s != 408 && s != 429 && !is_recognized_reject_body(&body) {
                 log::warn!(
-                    "Alpaca POST /v2/orders: UNRECOGNIZED reject wording (possible message drift) status={status} body={body}"
+                    "Alpaca POST /v2/orders: UNRECOGNIZED reject wording (possible message drift) status={status}: {}",
+                    venue_words(&body)
                 );
             }
             return Err(classify_submit_failure(None, Some(s), &body));
@@ -474,7 +475,7 @@ impl AlpacaHttpClient {
         if status == StatusCode::NOT_FOUND || status.is_success() {
             return Ok(());
         }
-        let body = resp.text().await.unwrap_or_default();
+        let body = venue_words(&resp.text().await.unwrap_or_default());
         Err(if status == StatusCode::UNAUTHORIZED {
             BrokerageError::Auth(format!("{context} failed: {status} -- {body}"))
         } else if status == StatusCode::UNPROCESSABLE_ENTITY {
@@ -549,7 +550,7 @@ impl AlpacaHttpClient {
             .map_err(|sent| unanswered(context, sent))?;
         let status = resp.status();
         if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
+            let body = venue_words(&resp.text().await.unwrap_or_default());
             return Err(if status == StatusCode::UNAUTHORIZED {
                 BrokerageError::Auth(format!("{context} failed: {status} -- {body}"))
             } else if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT {
@@ -846,7 +847,7 @@ impl AlpacaHttpClient {
         if status.is_success() {
             return Ok(());
         }
-        let body = resp.text().await.unwrap_or_default();
+        let body = venue_words(&resp.text().await.unwrap_or_default());
         Err(if status == StatusCode::UNAUTHORIZED {
             BrokerageError::Auth(format!("{context} failed: {status} -- {body}"))
         } else if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT {

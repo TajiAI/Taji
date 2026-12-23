@@ -1050,6 +1050,10 @@ mod windows_trust {
 }
 
 fn bind_addr(addr: std::net::SocketAddr) -> std::io::Result<TcpListener> {
+    #[cfg(test)]
+    if let Some(held) = tests::held(addr) {
+        return Ok(held);
+    }
     let listener = TcpListener::bind(addr)?;
     listener.set_nonblocking(true)?;
     Ok(listener)
@@ -1445,8 +1449,9 @@ fn reply(stream: &mut impl Write, status: &str, body: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use taji_types::testing::HANG;
 
     /// A link whose account listing fails leaves the hub's sign-in on the same
     /// app the one `relink` and the budget rows read, while the link runs and
@@ -1885,16 +1890,41 @@ Trade%20OptionSpreads%20Matrix",
         assert_eq!((http, https), (code.clone(), code));
     }
 
-    /// A port nothing holds right now (on both `127.0.0.1` and `::1`).
-    fn free_port() -> u16 {
+    /// What [`held_port`] bound, kept until the process ends.
+    static HELD: std::sync::Mutex<Vec<TcpListener>> = std::sync::Mutex::new(Vec::new());
+
+    /// A port held on `127.0.0.1`, and on `::1` where the machine has one, so
+    /// no other program takes it before the sign-in called back there binds it.
+    pub(crate) fn held_port() -> u16 {
         for _ in 0..32 {
             let v4 = TcpListener::bind(("127.0.0.1", 0)).expect("a port");
             let port = v4.local_addr().expect("an addr").port();
-            if TcpListener::bind(("::1", port)).is_ok() || TcpListener::bind(("::1", 0)).is_err() {
+            let v6 = TcpListener::bind(("::1", port)).ok();
+            if v6.is_some() || TcpListener::bind(("::1", 0)).is_err() {
+                HELD.lock().unwrap().extend([v4].into_iter().chain(v6));
                 return port;
             }
         }
         panic!("no port free on loopback");
+    }
+
+    /// The listener [`held_port`] holds on `addr`, as [`bind_addr`] hands it over.
+    pub(super) fn held(addr: std::net::SocketAddr) -> Option<TcpListener> {
+        let held = HELD.lock().unwrap();
+        let listener = held.iter().find(|l| l.local_addr().unwrap() == addr)?;
+        listener.set_nonblocking(true).unwrap();
+        Some(listener.try_clone().unwrap())
+    }
+
+    /// The pinned clock the loopback leaf is dated from, as a client's.
+    #[derive(Debug)]
+    struct Pinned;
+
+    impl rustls::time_provider::TimeProvider for Pinned {
+        fn current_time(&self) -> Option<rustls::pki_types::UnixTime> {
+            let now = taji_types::clock::system_now().duration_since(std::time::UNIX_EPOCH);
+            now.ok().map(rustls::pki_types::UnixTime::since_unix_epoch)
+        }
     }
 
     /// A browser that trusts the minted certificate, as the user does once
@@ -1902,9 +1932,10 @@ Trade%20OptionSpreads%20Matrix",
     fn tls_get(port: u16, cert: rustls::pki_types::CertificateDer<'static>, target: &str) {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert).expect("the minted certificate");
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
+        let config = rustls::ClientConfig::builder_with_details(
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+            Arc::new(Pinned),
+        )
         .with_safe_default_protocol_versions()
         .expect("versions")
         .with_root_certificates(roots)
@@ -2118,7 +2149,7 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         let token = format!("{}/token", server.uri());
         let dir = tempfile::tempdir().expect("a state dir");
 
-        let port = free_port();
+        let port = held_port();
         let callback = format!("http://localhost:{port}/cb");
         let decl = declared(&callback, &token, "form", true);
         let begun = begin_declared_at(
@@ -2161,7 +2192,7 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         );
         assert!(!sent.headers.contains_key("authorization"));
 
-        let port = free_port();
+        let port = held_port();
         let callback = format!("https://127.0.0.1:{port}");
         let decl = declared(&callback, &token, "basic", false);
         let begun = begin_declared_at(
@@ -2351,7 +2382,7 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
             .mount(&server)
             .await;
         let dir = tempfile::tempdir().expect("a state dir");
-        let port = free_port();
+        let port = held_port();
         let decl = declared(
             &format!("http://localhost:{port}/cb"),
             &format!("{}/token", server.uri()),
@@ -2395,7 +2426,7 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
     async fn a_redirect_without_our_state_is_ignored_and_our_error_is_denied() {
         let server = wiremock::MockServer::start().await;
         let dir = tempfile::tempdir().expect("a state dir");
-        let port = free_port();
+        let port = held_port();
         let decl = declared(
             &format!("http://localhost:{port}/cb"),
             &format!("{}/token", server.uri()),
@@ -2477,7 +2508,7 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
     #[test]
     fn the_tls_loopback_answers_after_an_aborted_handshake() {
         let _wait = tls_wait();
-        let port = free_port();
+        let port = held_port();
         let callback = format!("https://127.0.0.1:{port}/cb");
         let dir = tempfile::tempdir().expect("a state dir");
         let ceremony = schwab_begin(
@@ -2534,7 +2565,7 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         let server = MockServer::start().await;
-        let port = free_port();
+        let port = held_port();
         let callback = format!("https://127.0.0.1:{port}");
         Mock::given(method("POST"))
             .and(path("/v1/oauth/token"))
@@ -2650,7 +2681,7 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
             .expect("the vault sealed and open");
 
         let server = MockServer::start().await;
-        let port = free_port();
+        let port = held_port();
         Mock::given(method("POST"))
             .and(path("/v1/oauth/token"))
             .and(body_string_contains("code=C0.verb%40"))
@@ -3121,7 +3152,7 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
             .mount(&server)
             .await;
         let dir = tempfile::tempdir().expect("a state dir");
-        let port = free_port();
+        let port = held_port();
         let callback = format!("http://localhost:{port}/cb");
         let decl = declared(&callback, &format!("{}/token", server.uri()), "form", true);
         let begun = begin_declared_at(
@@ -3144,7 +3175,7 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
             let mut page = String::new();
             let _ = tcp.read_to_string(&mut page);
         });
-        let tokens = tokio::time::timeout(Duration::from_secs(5), begun.tokens())
+        let tokens = tokio::time::timeout(HANG, begun.tokens())
             .await
             .expect("did not time out waiting on ::1")
             .expect("exchanged over ::1");

@@ -5292,6 +5292,7 @@ mod tests {
     use taji_brokerage::InstrumentClass;
     use taji_brokerage::intent::OrderIntent;
     use taji_types::OHLCV;
+    use taji_types::testing::HANG;
 
     fn d(v: f64) -> rust_decimal::Decimal {
         taji_types::px::from_f64(v).unwrap()
@@ -5826,7 +5827,7 @@ mod tests {
     /// A corporate-actions read that never answers holds the day's first
     /// print no longer than [`ACTIONS_WAIT`]: framed not checked once, the
     /// stop fires, and the next print does not wait again.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_hung_corporate_actions_read_never_holds_a_stop_past_its_wait() {
         let dir = tempfile::tempdir().unwrap();
         let vendor = FakeStream::new();
@@ -5836,12 +5837,23 @@ mod tests {
         *exits.actions_gate.lock().unwrap() = Some(Arc::new(tokio::sync::Semaphore::new(0)));
         let mut heard = exits.subscribe();
 
-        let bound = ACTIONS_WAIT + Duration::from_secs(1);
-        let judged = tokio::time::timeout(bound, print(exits, 89.0, MINUTE)).await;
-        assert!(judged.is_ok(), "the print waited past {bound:?}");
+        let arrived = tokio::time::Instant::now();
+        let first = amd_print(taji_alpaca::provider(), 89.0, MINUTE);
+        let sends = exits.on_tick(&amd_key(), first).await;
+        let (waited, bound) = (arrived.elapsed(), ACTIONS_WAIT + Duration::from_secs(1));
+        assert!(waited < bound, "the print waited {waited:?}");
+        for send in sends {
+            send.await.expect("the send ran");
+        }
         the_exit(&root, "SIM").await;
-        let next = tokio::time::timeout(Duration::from_millis(500), print(exits, 88.0, MINUTE + 1));
-        assert!(next.await.is_ok(), "the next print waited again");
+        let arrived = tokio::time::Instant::now();
+        let next = amd_print(taji_alpaca::provider(), 88.0, MINUTE + 1);
+        exits.on_tick(&amd_key(), next).await;
+        let waited = arrived.elapsed();
+        assert!(
+            waited < Duration::from_millis(500),
+            "the next waited {waited:?}"
+        );
         let said = notices(&mut heard);
         let unchecked: Vec<&String> = (said.iter()).filter(|s| s.contains(UNCHECKED)).collect();
         assert_eq!(unchecked.len(), 1, "framed once: {said:?}");
@@ -9686,11 +9698,7 @@ mod tests {
         let (root, _hub) = lapsed_on_databento(dir.path(), vendor.clone(), 95, Decimal::TEN).await;
         let exits = root.exits();
 
-        let reopened = tokio::time::timeout(
-            Duration::from_secs(2),
-            reopen(exits, taji_databento::provider()),
-        )
-        .await;
+        let reopened = tokio::time::timeout(HANG, reopen(exits, taji_databento::provider())).await;
         assert!(reopened.is_ok(), "the reopen waited on its gap read");
         gate.add_permits(1);
         settle("the gap was read", || vendor.reads() == 1).await;

@@ -19,7 +19,18 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
-const WAIT: Duration = Duration::from_secs(5);
+/// Past this a wait is a hang, not a slow machine.
+const HANG: Duration = Duration::from_secs(60);
+
+/// Holds tokio's clock still but for `advance`, so no timer races a socket's
+/// I/O: a running blocking task keeps a paused clock from jumping to the next
+/// timer. It runs until the sender drops, [`HANG`] at most.
+fn hold_clock() -> std::sync::mpsc::Sender<()> {
+    let (holding, held) = std::sync::mpsc::channel();
+    tokio::time::pause();
+    tokio::task::spawn_blocking(move || held.recv_timeout(HANG));
+    holding
+}
 
 fn dec(s: &str) -> Decimal {
     s.parse().unwrap()
@@ -58,7 +69,7 @@ impl Socket {
 
     /// The next connection, once it has sent its `n` subscribes.
     async fn accept(&self, n: usize) -> (WebSocketStream<TcpStream>, Vec<String>) {
-        let (tcp, _) = tokio::time::timeout(WAIT, self.0.accept())
+        let (tcp, _) = tokio::time::timeout(HANG, self.0.accept())
             .await
             .unwrap()
             .unwrap();
@@ -151,7 +162,7 @@ fn book(us: i64) -> Value {
 }
 
 async fn order(rx: &mut mpsc::Receiver<OrderEvent>) -> OrderEvent {
-    tokio::time::timeout(WAIT, rx.recv())
+    tokio::time::timeout(HANG, rx.recv())
         .await
         .expect("an order event in time")
         .expect("the session holds the book")
@@ -259,7 +270,7 @@ async fn a_print_states_its_taker() {
     assert_eq!(channels, ["live_trades_btcusd"]);
     send(&mut ws, acked(&channels[0])).await;
     send(&mut ws, live_trade(1, 40, 21, 300)).await;
-    let event = tokio::time::timeout(WAIT, ticks.recv()).await.unwrap();
+    let event = tokio::time::timeout(HANG, ticks.recv()).await.unwrap();
     let Ok(TickEvent::Trade(print)) = event else {
         panic!("a print, got {event:?}");
     };
@@ -321,7 +332,7 @@ async fn an_order_book_the_vendor_does_not_know_is_refused() {
         send(&mut ws, acked(channel)).await;
     }
     bodies.send(Err(404)).unwrap();
-    let event = tokio::time::timeout(WAIT, ticks.recv()).await.unwrap();
+    let event = tokio::time::timeout(HANG, ticks.recv()).await.unwrap();
     assert!(
         matches!(event, Ok(TickEvent::Refused { status: 404, .. })),
         "{event:?}"
@@ -366,7 +377,7 @@ async fn synced_book() -> (
     (ws, ticks, orders, task)
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_quiet_book_is_heard_by_its_heartbeat() {
     let (mut ws, ticks, _orders, _task) = synced_book().await;
     let before = ticks.heard();
@@ -379,17 +390,14 @@ async fn a_quiet_book_is_heard_by_its_heartbeat() {
             }
         }
     });
+    let _still = hold_clock();
     // Under the held stage's 5 s stale line: a quiet pair is heard every 2 s.
-    let heard = tokio::time::timeout(Duration::from_secs(4), async {
-        loop {
-            match ticks.heard() {
-                Some(at) if before.is_none_or(|b| at > b) => return at,
-                _ => tokio::time::sleep(Duration::from_millis(20)).await,
-            }
-        }
-    })
-    .await;
-    assert!(heard.is_ok(), "no heartbeat heard while quiet");
+    tokio::time::advance(Duration::from_secs(4)).await;
+    let asked = std::time::Instant::now();
+    while ticks.heard() <= before {
+        assert!(asked.elapsed() < HANG, "no heartbeat heard while quiet");
+        tokio::task::yield_now().await;
+    }
 }
 
 #[tokio::test]

@@ -1315,7 +1315,17 @@ mod tests {
     const OK: &str = "success=1|session_id=1";
     /// Longer than any wait the plane is meant to take; a test failing on it
     /// shows what never arrived.
-    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(12);
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// Holds tokio's clock still, so no timer wakes a session: a running blocking
+    /// task keeps a paused clock from jumping to the next timer. It runs until the
+    /// sender drops, [`PATIENCE`] at most.
+    fn hold_clock() -> std::sync::mpsc::Sender<()> {
+        let (holding, held) = std::sync::mpsc::channel();
+        tokio::time::pause();
+        tokio::task::spawn_blocking(move || held.recv_timeout(PATIENCE));
+        holding
+    }
 
     /// A loopback live gateway: the vendor's CRAM handshake on each connection
     /// it accepts, then lines read and DBN written as a test drives it.
@@ -1516,13 +1526,14 @@ mod tests {
         // Heard, the print leaves the session waiting on the next record.
         conn.print("ESZ6").await;
         assert!(matches!(heard(&mut ticks).await, Ok(Tick::Record(_))));
+        let _still = hold_clock();
+        let asked = tokio::time::Instant::now();
         let _quotes = stream
             .subscribe_records("GLBX.MDP3", "mbp-1", "ESZ6", None)
             .await
             .expect("attached");
-        let line = tokio::time::timeout(std::time::Duration::from_secs(3), conn.line())
-            .await
-            .expect("the subscribe reaches an idle gateway");
+        let line = conn.line().await;
+        assert_eq!(asked.elapsed(), Duration::ZERO, "no prune woke the session");
         assert!(
             line.as_deref()
                 .is_some_and(|line| line.contains("schema=mbp-1")),
