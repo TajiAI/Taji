@@ -12,7 +12,7 @@ import Segmented from "@taji/kit/ui/Segmented";
 import Tick from "@taji/kit/ui/Tick";
 import { Card as KitCard, Grid, Stack, Stat, TakeawayRow, type CardProps } from "@taji/kit/ui/view/index";
 import { Chart } from "../../chart/index";
-import { Act, ask, classOf, decimalNumber, DelayedChip, draft, INDICATIVE, providerName, QUOTED, Refused, refusalLine, rereadWhere, say, setChartSymbol, STAGE_LOADING, textOf, trackTerms, Unserved, useDisplayTz, useNode, usePaneShown, usePickedAccount, useQuotes, useRows, useStage, type RowsBody } from "../../index";
+import { Act, ask, classOf, decimalNumber, DelayedChip, draft, INDICATIVE, providerName, QUOTED, Refused, refusalLine, rereadWhere, say, setChartSymbol, STAGE_LOADING, textOf, trackTerms, Unserved, useDisplayTz, usePaneShown, usePickedAccount, usePin, usePinnedNode, useQuotes, useRows, useStage, type RowsBody } from "../../index";
 import { axisText, axisTicks, dayText, dayZone, plain, printed, roundStep, roundText, ticksBy, viewText, whenText, wordsOf, type Format } from "./figures";
 
 export type Row = Record<string, unknown>;
@@ -103,7 +103,8 @@ export function useSource(of: Source | null) {
   const { data, error, pending } = useRows(product as Parameters<typeof useRows>[0], of && query);
   const body = useMemo(() => (data === undefined ? undefined : bodyOf(data)), [data]);
   const late = useMemo(() => body !== undefined && delayOf(body) !== null, [body]);
-  useFollow(of && moves(of) ? `get/${product}${query && `?${query}`}` : null, words.symbols?.split(",") ?? [], late ? LATE_REREAD_MS : REREAD_MS);
+  const path = usePin(product)(`get/${product}${query && `?${query}`}`);
+  useFollow(of && moves(of) ? path : null, words.symbols?.split(",") ?? [], late ? LATE_REREAD_MS : REREAD_MS);
   const { data: shown, lapsed, ...read } = useHeld(of, { data: body, error, pending });
   return { ...read, data: useMemo(() => (shown && lapsed !== null ? { ...shown, lapsed } : shown), [shown, lapsed]) };
 }
@@ -305,8 +306,9 @@ const Told = createContext(false);
 export function useFigure(binding: Binding) {
   const { product = "", words = {}, row, column } = binding;
   const symbol = words.symbols ?? "";
-  // Any other word (`at`, `provider`) asks for a quote that is not the stream's.
-  const live = !row && product === "quotes" && STREAMED.includes(column) && symbol !== "" && !symbol.includes(",") && Object.keys(words).length === 1;
+  const auto = usePin("quotes")("quotes") === "quotes";
+  // Any other word (`at`, `provider`), or the pane's pin, asks for a quote that is not the stream's.
+  const live = !row && auto && product === "quotes" && STREAMED.includes(column) && symbol !== "" && !symbol.includes(",") && Object.keys(words).length === 1;
   const quote = useQuotes(live ? [symbol] : [])[0];
   const read = useSource(row || live ? null : { product, words });
   const told = useContext(Told);
@@ -701,10 +703,10 @@ const Bounds = ({ gain, loss, even }: { gain: string; loss: string; even: string
 /** An option position's profit by price: at expiry, today and under each what-if. */
 export function Payoff({ of }: { of: Source }) {
   const path = `${of.product}?${new URLSearchParams(of.words)}`;
-  const { data, error, pending, held, lapsed } = useHeld(of, useNode<PayoffAnswer>(path));
+  const { data, error, pending, held, lapsed } = useHeld(of, usePinnedNode<PayoffAnswer>("chains", path));
   const payoff = data?.payoff;
   // Its legs' own net where a linked source streams it, and what they are on.
-  useFollow(path, [of.words?.symbols ?? "", data?.underlying ?? ""], paceOf(data));
+  useFollow(usePin("chains")(path), [of.words?.symbols ?? "", data?.underlying ?? ""], paceOf(data));
   const curves = useMemo(
     () =>
       payoff && [
@@ -745,17 +747,18 @@ const EXPIRY = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short
 /** Implied volatility by strike, a curve per expiry; with `tenors`, the nearest expiries' and at the money by days to expiry. */
 export function Smile({ of, tenors = false }: { of: Source; tenors?: boolean }) {
   const asked = (words?: Record<string, string>) => `${of.product}?${new URLSearchParams({ ...of.words, ...words })}`;
-  const first = useNode<SurfaceAnswer>(asked());
+  const pin = usePin("chains");
+  const first = usePinnedNode<SurfaceAnswer>("chains", asked());
   const one = first.data;
   // Asked for no expiry, the kernel serves one smile: a surface asks again for the nearest it listed.
   const expiries = tenors && !of.words?.expiries && one ? [...new Set(one.atm.map((at) => at.expiry))].slice(0, SERIES.length).join(",") : "";
-  const second = useNode<SurfaceAnswer>(expiries ? asked({ expiries }) : null);
+  const second = usePinnedNode<SurfaceAnswer>("chains", expiries ? asked({ expiries }) : null);
   const { data: whole, held, lapsed } = useHeld(of, expiries ? second : first);
   const data = whole ?? one;
   const items = of.words?.symbols?.split(",") ?? [];
-  useFollow(asked(expiries ? { expiries } : undefined), items, paceOf(data));
+  useFollow(pin(asked(expiries ? { expiries } : undefined)), items, paceOf(data));
   // An expiry passes and the next is listed.
-  useFollow(expiries ? asked() : null, items, LIST_REREAD_MS);
+  useFollow(expiries ? pin(asked()) : null, items, LIST_REREAD_MS);
   const smiles = useMemo(
     () =>
       data?.smiles.map(({ expiry, dte, root, points }) => {

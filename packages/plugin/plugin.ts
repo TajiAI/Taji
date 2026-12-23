@@ -23,7 +23,7 @@ export type View = "desk" | "connections" | "settings" | "accounts" | "catalog" 
 export type PaneProps = DockProps & { place: string; paneId: number; props?: unknown; active: boolean; maximized: boolean; onMaximize: (() => void) | null; /** Sets a param of a view still being written, which has no pane to post it to yet; absent on every pane. */ onParam?: (name: string, value: string | number | boolean) => void; /** The pane is in a link group with a chart on this layout: a body's `chart` is then that group's, not the focused one; a chart pane is a member and keeps the focused chart. */ linked: boolean };
 /** `bare`: the host draws no `.pane-body`, and on the phone no head; the body's elements are `.pane`'s children. `keep`: under a page the
  *  body stays mounted, hidden and inert (`usePaneShown` false), so the return costs no rebuild; any other renders nothing there.
- *  `source`: the one product the kind is about, whose reads the pane's pinned provider answers (`PaneSource`). */
+ *  `source`: the one product the kind is about, `any` for each its props name, whose reads the pane's pinned provider answers (`PaneSource`). */
 export type Pane = {
   kind: string; label: string;
   Icon: () => ReactElement;                 // the dock's and the gallery's glyph
@@ -33,7 +33,7 @@ export type Pane = {
   Tools?: ComponentType<PaneProps>;         // drawn in the host's head, after the title
   link?: true;                              // the body follows `chart`: the host's head leads with the link key
   bare?: true; keep?: true;
-  source?: Product | "chains";
+  source?: Product | "chains" | "any";
 };
 /** A left bar entry, `side.page.<id>`; `id` is `[a-z0-9_]`, never one of the shell's own views. `pane` is a kind of the same plugin's `panes`: a click opens it on
  *  the active desk as a dock click does, and the entry is off while no desk is open. */

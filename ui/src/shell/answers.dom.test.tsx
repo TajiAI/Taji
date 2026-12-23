@@ -91,6 +91,8 @@ const chips = () => [...document.querySelectorAll<HTMLElement>(".ans-chip")];
 
 beforeEach(() => {
   queryClient.clear();
+  // Held since boot, as in the window.
+  queryClient.setQueryData(["read", "plugins"], []);
   posted.length = 0;
   held = false;
   released = [];
@@ -220,9 +222,9 @@ test("a shot hides the floats but keeps the answer's glass, which is the frame's
   expect(hat.style.visibility).toBe("");
 });
 
-test("a written plugin's answer wears its mark on the head, saying Taji does not check what it draws, whether or not it reads a product; Taji's own wears none", async () => {
+test("a written plugin's answer wears its mark on the head, saying Taji does not check what it draws, whether or not it reads a product, and beside it that it may trade; Taji's own wears none", async () => {
   const { default: Installed } = await import("./installed");
-  const row = (id: string, reads: string[]) => ({ id, source: "written", enabled: true, claims: [], verbs: [], ui: { frame: `/plugin/${id}/frame`, name: "Taji", panes: [{ kind: `${id}.levels`, label: "Levels", icon: null }], items: [], reads, trades: false } });
+  const row = (id: string, reads: string[]) => ({ id, source: "written", enabled: true, claims: [], verbs: [], ui: { frame: `/plugin/${id}/frame`, name: "Taji", panes: [{ kind: `${id}.levels`, label: "Levels", icon: null }], items: [], reads, trades: id === "reader" } });
   queryClient.setQueryData(["read", "plugins"], [row("mine", []), row("reader", ["reader.levels"])]);
   await mountIn(
     <QueryClientProvider client={queryClient}>
@@ -233,6 +235,7 @@ test("a written plugin's answer wears its mark on the head, saying Taji does not
     await mount([{ ...ANSWERS[1]!, kind: `${id}.levels` }]);
     const mark = find("answer")!.querySelector<HTMLElement>('[data-eid="pane.written"]');
     expect(mark?.dataset.tip).toBe(`${id}, written by your agent. Taji does not check the figures it draws.`);
+    expect(mark?.nextElementSibling?.getAttribute("data-eid")).toBe(id === "reader" ? "pane.trades" : "answer.title");
     document.body.innerHTML = "";
   }
   await mount([ANSWERS[1]!]);

@@ -35,7 +35,7 @@ const WRITTEN: PluginRow = {
   enabled: true,
   claims: ["levels"],
   verbs: [],
-  ui: { frame: "/plugin/levels/frame", name: "Taji", panes: [{ kind: "levels.main", label: "Levels", icon: null }], items: [], reads: [], trades: false },
+  ui: { frame: "/plugin/levels/frame", name: "Taji", panes: [{ kind: "levels.main", label: "Levels", icon: null }], items: [], reads: [], trades: true },
 };
 const stack = (paneId: number) => ({ stack: { panes: [paneId], active: paneId } });
 const LAYOUT: LayoutNode = {
@@ -112,12 +112,13 @@ test("a pane that is no chart follows the desk's focused one", async () => {
   expect(at("pane.written")).toBeNull();
 });
 
-test("a written plugin's pane draws its frame under its mark", async () => {
+test("a written plugin's pane draws its frame under its mark, and beside it that it may trade", async () => {
   await open("desk=d&pane=4");
   await until(() => document.querySelector("iframe.framed") !== null && queryClient.isFetching() === 0);
   // The frame reads as it mounts, and a read's answer is drawn a turn after it lands.
   await until(() => true);
   expect(at("pane.head")!.querySelector('[data-eid="pane.written"]')?.getAttribute("aria-label")).toBe("levels, written by your agent. Taji does not check the figures it draws.");
+  expect(at("pane.written")!.nextElementSibling?.getAttribute("data-eid")).toBe("pane.trades");
 });
 
 test("a pane closed, now or since, says so in one sentence; one on a layout not showing is not called closed", async () => {

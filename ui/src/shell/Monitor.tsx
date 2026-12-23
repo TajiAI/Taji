@@ -13,7 +13,7 @@ import { closeLink, useLinkOpen } from "../link/Sheet";
 import { openedQuery } from "./asked";
 import Installed from "./installed";
 import { tabWord } from "./layout";
-import { monitors, WrittenMark } from "./PaneHead";
+import { monitors, TradesMark, WrittenMark } from "./PaneHead";
 import { PaneUnder, propsOf } from "./PaneState";
 import "./shell.css";
 import "./frame.css";
@@ -71,6 +71,7 @@ export default function Monitor() {
       <section className="pane" aria-label={word ?? undefined} data-eid="pane" data-pane-id={paneId} data-kind={record?.kind} data-active="true" data-state={record?.state ?? undefined}>
         <div className="pane-head" data-eid="pane.head">
           {record && <WrittenMark kind={record.kind} />}
+          {record && <TradesMark kind={record.kind} />}
           {word && <span className="ph-kind" data-eid="pane.kind">{word}</span>}
           {said && <span className="ph-said" role="status" data-tip={said} data-tip-cut="">{said}</span>}
           {monitor && (

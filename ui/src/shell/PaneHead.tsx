@@ -53,6 +53,17 @@ export function WrittenMark({ kind }: { kind: string }) {
   );
 }
 
+/** Beside it on the same heads: that the plugin's panes may trade (`[ui] trades`), and what that lets them do. */
+export function TradesMark({ kind }: { kind: string }) {
+  const trades = useNode<PluginRow[], boolean>("plugins", (rows) => rows.some((row) => row.enabled && row.ui?.trades && row.ui.panes.some((one) => one.kind === kind))).data === true;
+  if (!trades) return null;
+  return (
+    <span className="ph-written" data-eid="pane.trades" role="img" aria-label="Trades" data-tip={TRADES} data-tip-side="bottom" tabIndex={0}>
+      <ReceiptText size={16} strokeWidth={1.75} aria-hidden="true" />
+    </span>
+  );
+}
+
 /** Taji's window pops a pane out (`window/src/preload.ts` `monitor`); a browser tab and a phone have none. */
 type Monitors = { open(ask: { desk: string; pane: number; title: string }): Promise<string | null>; setOnTop(pane: number, onTop: boolean): Promise<void> };
 export const monitors = () => (globalThis as { taji?: { monitor?: Monitors } }).taji?.monitor;
@@ -164,7 +175,6 @@ export default function PaneHead({
   const by = installedName(kind);
   const writer = writtenBy(kind);
   const upstream = writer === null ? null : upstreamOf(writer);
-  const trades = useNode<PluginRow[], boolean>("plugins", (rows) => rows.some((row) => row.enabled && row.ui?.trades && row.ui.panes.some((one) => one.kind === kind))).data === true;
   const stack = popup ? null : stackOf(node.layout, paneId);
   const tabs = stack && stack.panes.length > 1 ? stack : null;
   const tree = node.layout.kind === "tree" ? node.layout.value : null;
@@ -192,11 +202,7 @@ export default function PaneHead({
   return (
     <div className="pane-head" data-eid="pane.head" data-drag="" onKeyDownCapture={onKey}>
       <WrittenMark kind={kind} />
-      {trades && (
-        <span className="ph-written" data-eid="pane.trades" role="img" aria-label="Trades" data-tip={TRADES} data-tip-side="bottom" tabIndex={0}>
-          <ReceiptText size={16} strokeWidth={1.75} aria-hidden="true" />
-        </span>
-      )}
+      <TradesMark kind={kind} />
       {upstream?.diverged && (
         <button
           type="button"

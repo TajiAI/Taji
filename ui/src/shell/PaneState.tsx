@@ -48,8 +48,8 @@ export default function PaneState({ deskId, pane, kind, bare, stored, here }: { 
   );
 }
 
-/** `children`, a pane's body, reading `source` (its kind's product) from the provider `provider` pins, null on Auto. Under a pin a read
- *  of it was refused, the line that says so with the way back to Auto is drawn before the body. */
+/** `children`, a pane's body, reading `source` (`Pane.source`) from the provider `provider` pins, null on Auto. A line before the body says
+ *  the pin and the way back to Auto where a pinned read was refused, and in a pane of `any` product, which has no mark to say it on, always. */
 export function Sourced({ deskId, paneId, source, provider, children }: { deskId: string; paneId: number; source: string | undefined; provider: string | null; children: ReactNode }) {
   const [refusals, tell] = useReducer((held: ReadonlyMap<string, Error>, { read, refusal }: { read: string; refusal: Error | null }) => {
     const next = new Map(held);
@@ -61,7 +61,7 @@ export function Sourced({ deskId, paneId, source, provider, children }: { deskId
   const [refusal] = refusals.values();
   return (
     <PaneSource value={at}>
-      {refusal && <SourceRefused error={refusal} />}
+      {(refusal || source === "any") && <SourceRefused error={refusal} />}
       {children}
     </PaneSource>
   );
