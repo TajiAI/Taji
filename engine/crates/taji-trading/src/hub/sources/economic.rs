@@ -1,13 +1,14 @@
 //! The class-less read `economic`, joining two roles a source declares
 //! ([`Role`]): the calendar over a span of at most [`MAX_DAYS`] New York days,
 //! every country or those asked, Taji's [`HEADLINE`] US events found among
-//! its rows by the calendar source's names. With the values source linked a
+//! its rows by the calendar source's names; one that refuses passes the ask to
+//! the next that lists a calendar. With the values source linked a
 //! headline row takes its actual, prior and revision at its release's own
 //! vintages, and a headline release it dates on a day the calendar lists none
 //! of its events is a date-only row. Neither source's content is stored: a
 //! read asks both and shows what it got.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use chrono::{Datelike, Days, NaiveDate, NaiveTime};
@@ -24,7 +25,7 @@ use crate::hub::read::{reason, refusal};
 use crate::hub::source::{not_linked, not_running, not_served, off_words};
 use crate::hub::ties;
 use taji_plugin::vendor::VendorError;
-use taji_plugin::vendor::releases::{self, Role, Transform};
+use taji_plugin::vendor::releases::{self, Measure, Role, Transform};
 
 /// The widest span one read answers, in New York days.
 pub const MAX_DAYS: i64 = 31;
@@ -78,37 +79,44 @@ fn key(release: &Release, event: &Event) -> String {
     format!("{}.{}", release.key, event.key)
 }
 
-/// The source of `sources` holding a role `pick` takes, with what it
-/// declares: `pin` where it declares one, else the first in the build's
+/// The sources of `sources` holding a role `pick` takes, each with what it
+/// declares: `pin` alone where it declares one, else every one in the build's
 /// `economic` order (`Ties.reference`), one it does not name after, by id.
-fn holder<T>(
+fn holders<T>(
     sources: &[(ProviderId, &'static Facts)],
     pin: Option<ProviderId>,
     pick: impl Fn(Role) -> Option<T>,
-) -> Option<(ProviderId, T)> {
-    let declared = |(p, facts): &(ProviderId, &'static Facts)| Some((*p, pick(facts.releases?)?));
-    let pinned = pin.and_then(|pin| sources.iter().find(|(p, _)| *p == pin));
-    pinned.and_then(declared).or_else(|| {
-        (sources.iter().filter_map(&declared)).min_by_key(|(p, _)| {
-            let rank =
-                (ties::build()).reference(DataProduct::Economic, InstrumentClass::Equity, p.wire());
-            (rank.is_none(), rank, p.wire())
-        })
-    })
+) -> Vec<(ProviderId, T)> {
+    let mut held: Vec<_> = (sources.iter())
+        .filter_map(|(p, facts)| Some((*p, pick(facts.releases?)?)))
+        .collect();
+    if let Some(at) = held.iter().position(|(p, _)| Some(*p) == pin) {
+        return vec![held.swap_remove(at)];
+    }
+    held.sort_by_key(|(p, _)| {
+        let rank =
+            (ties::build()).reference(DataProduct::Economic, InstrumentClass::Equity, p.wire());
+        (rank.is_none(), rank, p.wire())
+    });
+    held
 }
 
-/// [`holder`] over the `usable` sources, else over all `sources`.
-fn holder_among<T>(
+/// [`holders`] of the `usable` sources, else the first of all `sources`.
+fn holders_among<T>(
     sources: &[(ProviderId, &'static Facts)],
     usable: &[ProviderId],
     pin: Option<ProviderId>,
     pick: impl Fn(Role) -> Option<T> + Copy,
-) -> Option<(ProviderId, T)> {
+) -> Vec<(ProviderId, T)> {
     let among: Vec<_> = (sources.iter())
         .filter(|(p, _)| usable.contains(p))
         .copied()
         .collect();
-    holder(&among, pin, pick).or_else(|| holder(sources, pin, pick))
+    let held = holders(&among, pin, pick);
+    if held.is_empty() {
+        return holders(sources, pin, pick).into_iter().take(1).collect();
+    }
+    held
 }
 
 /// Every source with its facts.
@@ -128,11 +136,23 @@ fn values(role: Role) -> Option<releases::Values> {
 /// The source an unpinned `get/economic` takes release values from.
 #[must_use]
 pub fn values_source() -> Option<ProviderId> {
-    holder(&sources(), None, values).map(|(p, _)| p)
+    (holders(&sources(), None, values).first()).map(|(p, _)| *p)
 }
 
 const PCT: &str = "percent";
 const THOUSANDS: &str = "thousands";
+const USD_MILLIONS: &str = "usd_millions";
+const COUNT: &str = "count";
+
+/// How many ones `unit` holds; `None` for a percent.
+fn ones(unit: &str) -> Option<Decimal> {
+    match unit {
+        THOUSANDS => Some(Decimal::ONE_THOUSAND),
+        USD_MILLIONS => Some(Decimal::from(1_000_000)),
+        COUNT => Some(Decimal::ONE),
+        _ => None,
+    }
+}
 
 /// Whether a lower print is the better one, by event key; an event not listed
 /// has no verdict.
@@ -203,8 +223,8 @@ static HEADLINE: &[Release] = &[
         key: "claims",
         decision: false,
         events: &[
-            event("initial", "Initial Jobless Claims", "count", 0),
-            event("continuing", "Continuing Jobless Claims", "count", 0),
+            event("initial", "Initial Jobless Claims", COUNT, 0),
+            event("continuing", "Continuing Jobless Claims", COUNT, 0),
         ],
     },
     Release {
@@ -226,7 +246,7 @@ static HEADLINE: &[Release] = &[
     Release {
         key: "trade",
         decision: false,
-        events: &[event("balance", "Balance of Trade", "usd_millions", 0)],
+        events: &[event("balance", "Balance of Trade", USD_MILLIONS, 0)],
     },
     Release {
         key: "retail",
@@ -395,6 +415,8 @@ pub(crate) struct Ask {
     pin: Option<ProviderId>,
     /// The source listing the calendar, and its names of the headline events.
     calendar: Option<(ProviderId, Names)>,
+    /// The sources asked for the calendar in turn after it, where it refuses.
+    next: VecDeque<(ProviderId, Names)>,
     /// The source serving release values, and its words for them.
     values: Option<(ProviderId, releases::Values)>,
 }
@@ -419,6 +441,16 @@ impl Ask {
             return Err(bad(format!("get/economic spans at most {MAX_DAYS} days")));
         }
         let sources = sources();
+        let mut calendars =
+            VecDeque::from(holders_among(
+                &sources,
+                usable,
+                g.provider,
+                |role| match role {
+                    Role::Calendar(names) => Some(names),
+                    Role::Values(_) => None,
+                },
+            ));
         Ok(Self {
             days,
             chosen: releases(word("releases")).map_err(bad)?,
@@ -426,11 +458,9 @@ impl Ask {
             countries: countries(word("countries")).map_err(bad)?,
             at: g.at,
             pin: g.provider,
-            calendar: holder_among(&sources, usable, g.provider, |role| match role {
-                Role::Calendar(names) => Some(names),
-                Role::Values(_) => None,
-            }),
-            values: holder_among(&sources, usable, g.provider, values),
+            calendar: calendars.pop_front(),
+            next: calendars,
+            values: (holders_among(&sources, usable, g.provider, values).into_iter()).next(),
         })
     }
 
@@ -511,8 +541,8 @@ fn unlinked(p: ProviderId, withheld: &[ProviderId], unseated: &[(ProviderId, Str
     }
 }
 
-/// `g` as `economic` rows: the calendar source's where linked, the values
-/// source's on the headline ones where linked; neither is asked unlinked,
+/// `g` as `economic` rows: the first linked calendar source's to answer, the
+/// values source's on the headline ones where linked; none is asked unlinked,
 /// switched off, or other than the pin (`g.provider`).
 ///
 /// # Errors
@@ -527,30 +557,45 @@ pub(crate) async fn answer(hub: &Hub, g: &Get, now: i64) -> Result<Answer, ReadE
         .filter(|p| !off.contains(p))
         .copied()
         .collect();
-    let ask = Ask::of(g, &usable)?;
-    let calendar = ask.calendar.map(|(p, _)| p);
-    let listed = match (calendar, ask.pin) {
-        (_, Some(pin)) if Some(pin) != calendar => {
-            Err(format!("not asked: pinned to {}", pin.wire()))
+    let mut ask = Ask::of(g, &usable)?;
+    let mut passed = Vec::new();
+    let listed = loop {
+        let calendar = ask.calendar.map(|(p, _)| p);
+        let listed = match (calendar, ask.pin) {
+            (_, Some(pin)) if Some(pin) != calendar => {
+                Err(format!("not asked: pinned to {}", pin.wire()))
+            }
+            (None, _) => Err(String::new()),
+            (Some(p), _) => match hub.plugin(p).ok().filter(|_| linked.contains(&p)) {
+                Some(source) => Ok(ask.listed(&(source.clone(), hub.cx(p))).await),
+                None if off.contains(&p) => Err(off_words(p)),
+                None => Err(unlinked(p, &hub.withheld(), &unseated)),
+            },
+        };
+        match (listed, calendar, ask.next.pop_front()) {
+            (Ok(Err(e)), Some(provider), Some(next)) => {
+                passed.push(Tried {
+                    provider,
+                    why: e.to_string(),
+                });
+                ask.calendar = Some(next);
+            }
+            (listed, ..) => break listed,
         }
-        (None, _) => Err(String::new()),
-        (Some(p), _) => match hub.plugin(p).ok().filter(|_| linked.contains(&p)) {
-            Some(source) => Ok(ask.listed(&(source.clone(), hub.cx(p))).await),
-            None if off.contains(&p) => Err(off_words(p)),
-            None => Err(unlinked(p, &hub.withheld(), &unseated)),
-        },
     };
     let values = (ask.values.map(|(p, _)| p))
         .filter(|p| linked.contains(p))
         .filter(|p| ask.pin.is_none_or(|pin| pin == *p))
         .and_then(|p| Some((hub.plugin(p).ok()?.clone(), hub.cx(p))));
-    answer_with(values.as_ref(), listed, &ask, now, &unseated).await
+    answer_with(values.as_ref(), listed, passed, &ask, now, &unseated).await
 }
 
-/// [`answer`] over the calendar's answer (`Err` is why it was not asked).
+/// [`answer`] over the calendar's answer (`Err` is why it was not asked), the
+/// sources that refused it before in `tried`.
 async fn answer_with(
     values: Option<&Releases>,
     listed: Result<Result<Vec<releases::Event>, TradingError>, String>,
+    mut tried: Vec<Tried>,
     ask: &Ask,
     now: i64,
     unseated: &[(ProviderId, String)],
@@ -562,13 +607,12 @@ async fn answer_with(
     let calendar = ask.calendar.map(|(p, _)| p);
     let values_p = ask.values.map(|(p, _)| p);
     // Each source that answered nothing, and why: an empty answer's `tried`.
-    let mut tried: Vec<Tried> = (calendar.filter(|_| !unasked.is_empty()))
-        .map(|provider| Tried {
+    tried.extend(
+        (calendar.filter(|_| !unasked.is_empty())).map(|provider| Tried {
             provider,
             why: unasked.clone(),
-        })
-        .into_iter()
-        .collect();
+        }),
+    );
     let listed = match (listed, calendar) {
         (Some(Err(e)), Some(p)) if values.is_none() || !ask.us() => {
             return Err(refusal(
@@ -684,11 +728,16 @@ fn slug(name: &str) -> String {
 }
 
 /// The calendar's period word (`Oct`, `Q3`) as the period's first day, the latest such
-/// period starting on or before `on`; `None` for any other word.
+/// period starting on or before `on`, a week's (`Oct/10`) as the day it names; `None` for
+/// any other word.
 fn period_of(word: &str, on: NaiveDate) -> Option<NaiveDate> {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
+    let (word, day) = match word.split_once('/') {
+        Some((month, day)) => (month, day.parse().ok()?),
+        None => (word, 1),
+    };
     let month = match word {
         "Q1" => 1,
         "Q2" => 4,
@@ -701,11 +750,17 @@ fn period_of(word: &str, on: NaiveDate) -> Option<NaiveDate> {
     } else {
         on.year() - 1
     };
-    NaiveDate::from_ymd_opt(year, month, 1)
+    NaiveDate::from_ymd_opt(year, month, day)
 }
 
 fn figure(text: Option<&String>) -> Option<Decimal> {
     text.and_then(|t| t.parse().ok())
+}
+
+/// Whether figures of `measure` can be `event`'s: a level is no percent. A
+/// source that does not say is taken at its name.
+fn measures(event: &Event, measure: Option<Measure>) -> bool {
+    measure.is_none_or(|m| (m == Measure::Count) == ones(event.unit).is_some())
 }
 
 /// One headline release on one date: the calendar's instant, or the values
@@ -746,13 +801,29 @@ async fn rows(
         if e.time < start || e.time >= end {
             continue;
         }
-        let matched = (e.country == US).then(|| ask.headline(&e.name)).flatten();
+        let matched = (e.country == US)
+            .then(|| ask.headline(&e.name))
+            .flatten()
+            .filter(|(r, i)| measures(&HEADLINE[*r].events[*i], e.measure));
         if ask.named && matched.is_none_or(|(r, _)| !ask.chosen.contains(&r)) {
             continue;
         }
         let date = new_york_date(e.time);
         let hidden = cut.is_some_and(|cut| e.time > cut);
-        let value = |text: Option<&String>| figure(text).filter(|_| !hidden);
+        // In the headline event's own unit, as the values source's are.
+        let headline = matched.map(|(r, i)| &HEADLINE[r].events[i]);
+        let per = (e.measure.and(headline)).and_then(|event| ones(event.unit));
+        let value = |text: Option<&String>| {
+            let stated = figure(text).filter(|_| !hidden)?;
+            Some(per.map_or(stated, |per| (stated / per).normalize()))
+        };
+        let unit = |m: Measure| headline.map_or(m.word(), |event| event.unit);
+        let figures = [&e.actual, &e.estimate, &e.prior, &e.revised_from];
+        let places = (figures.into_iter())
+            .filter_map(|text| figure(text.as_ref()))
+            .map(|figure| i64::from(figure.normalize().scale()))
+            .max()
+            .unwrap_or_default();
         let (event, title, release, release_id, order) = match matched {
             Some((r, i)) => {
                 let release = &HEADLINE[r];
@@ -792,6 +863,8 @@ async fn rows(
                 prior_revised_from: value(e.revised_from.as_ref()),
                 headline: Some(matched.is_some()),
                 values: ask.calendar.map(|(p, _)| p.wire().into()),
+                unit: e.measure.map(|m| unit(m).into()),
+                decimals: (e.measure).map(|_| headline.map_or(places, |event| event.decimals)),
                 ..economic::Row::default()
             },
         ));
@@ -1482,6 +1555,8 @@ mod tests {
     const NOW: i64 = 1_793_016_000;
     /// 2026-10-14 08:30 ET, 12:30Z: the CPI.
     const CPI_AT: i64 = 1_791_981_000;
+    /// 08:30 ET the day after: claims.
+    const CLAIMS_AT: i64 = CPI_AT + 86_400;
 
     fn cpi() -> releases::Event {
         releases::Event {
@@ -1499,6 +1574,84 @@ mod tests {
         let (rows, refused) = rows(fred, Some(events), ask, NOW).await;
         assert!(refused.is_none(), "{refused:?}");
         rows
+    }
+
+    /// A calendar's figures are the headline event's own unit whatever scale it
+    /// states them in, so its estimate and FRED's actual compare: claims of
+    /// 220,000 on an estimate of 230 thousand are a beat.
+    #[tokio::test]
+    async fn an_estimate_is_judged_in_the_values_sources_unit() {
+        let s = stage(dates(&[])).await;
+        let claims = releases::Event {
+            estimate: Some("230".into()),
+            ..yahoo("Initial Jobless Clm *", "US", CLAIMS_AT, "Oct/10")
+        }
+        .counted(Decimal::ONE_THOUSAND);
+        let a = ask("2026-10-12", "2026-10-19", &[("releases", "claims")]);
+        let rows = rows_of(Some(&s.fred), &[claims], &a).await;
+        let row = (rows.iter())
+            .find(|row| row.event == "claims.initial")
+            .unwrap();
+        assert_eq!(
+            (row.actual, row.estimate),
+            (Some(dec("220000")), Some(dec("230000")))
+        );
+        assert_eq!(row.verdict.as_deref(), Some("beat"));
+    }
+
+    #[tokio::test]
+    async fn a_calendar_figure_is_in_its_headline_events_unit_or_names_its_own() {
+        let stated = |name: &str, actual: &str, measure| releases::Event {
+            actual: Some(actual.into()),
+            prior: None,
+            measure: Some(measure),
+            ..yahoo(name, "US", CPI_AT, "Sep")
+        };
+        let events = [
+            stated("Non-Farm Payrolls", "275000", Measure::Count),
+            stated("International Trade $", "-68900000000", Measure::Count),
+            stated("CPI MM, SA", "0.4", Measure::Percent),
+            // A level event's change under its name is another figure.
+            stated("Housing Starts Number", "1.9", Measure::Percent),
+            stated("Wholesale Sales", "8863000", Measure::Count),
+            cpi(),
+        ];
+        let rows = rows_of(None, &events, &ask("2026-10-12", "2026-10-19", &[])).await;
+        let of = |event: &str| {
+            let row = (rows.iter()).find(|row| row.event == event).unwrap();
+            let actual = row.actual.map(|v| v.to_string());
+            (
+                actual.unwrap(),
+                row.unit.as_deref(),
+                row.decimals,
+                row.headline,
+            )
+        };
+        let headline = Some(true);
+        assert_eq!(
+            of("nfp.payrolls"),
+            ("275".into(), Some("thousands"), Some(0), headline)
+        );
+        assert_eq!(
+            of("trade.balance"),
+            ("-68900".into(), Some("usd_millions"), Some(0), headline)
+        );
+        assert_eq!(
+            of("cpi.mom"),
+            ("0.4".into(), Some("percent"), Some(1), headline)
+        );
+        let plain = Some(false);
+        assert_eq!(
+            of("us.housing_starts_number"),
+            ("1.9".into(), Some("percent"), Some(1), plain)
+        );
+        assert_eq!(
+            of("us.wholesale_sales"),
+            ("8863000".into(), Some("count"), Some(0), plain)
+        );
+        let unsaid: Vec<_> = (rows.iter()).filter(|row| row.unit.is_none()).collect();
+        assert_eq!(unsaid.len(), 1, "a source that states no unit");
+        assert_eq!(unsaid[0].actual, Some(dec("0.6")));
     }
 
     #[tokio::test]
@@ -1520,7 +1673,7 @@ mod tests {
             yahoo("CPI MM, SA", "US", NOW + 30 * 86_400, "Oct"),
         ];
         let a = ask("2026-10-12", "2026-10-19", &[]);
-        let answer = answer_with(None, Ok(Ok(events.to_vec())), &a, NOW, &[])
+        let answer = answer_with(None, Ok(Ok(events.to_vec())), Vec::new(), &a, NOW, &[])
             .await
             .unwrap();
         assert_eq!(answer.parts.len(), 1);
@@ -1575,9 +1728,16 @@ mod tests {
         let s = stage(dates(&[(10, "2026-10-14")])).await;
         let a = ask("2026-10-12", "2026-10-19", &[("releases", "cpi")]);
         let events = [cpi(), yahoo("Chicago PMI", "US", CPI_AT, "Oct")];
-        let answer = answer_with(Some(&s.fred), Ok(Ok(events.to_vec())), &a, NOW, &[])
-            .await
-            .unwrap();
+        let answer = answer_with(
+            Some(&s.fred),
+            Ok(Ok(events.to_vec())),
+            Vec::new(),
+            &a,
+            NOW,
+            &[],
+        )
+        .await
+        .unwrap();
         let providers: Vec<_> = answer.parts.iter().map(|p| p.provider).collect();
         assert_eq!(
             providers,
@@ -1739,9 +1899,16 @@ mod tests {
         assert!(!japan.us());
         // FRED is not asked off the US: no FRED part, no FRED row.
         let s = stage(dates(&[(10, "2026-10-14")])).await;
-        let answer = answer_with(Some(&s.fred), Ok(Ok(Vec::new())), &japan, NOW, &[])
-            .await
-            .unwrap();
+        let answer = answer_with(
+            Some(&s.fred),
+            Ok(Ok(Vec::new())),
+            Vec::new(),
+            &japan,
+            NOW,
+            &[],
+        )
+        .await
+        .unwrap();
         assert_eq!(answer.parts.len(), 1);
         assert_eq!(answer.parts[0].count, 0);
     }
@@ -1750,15 +1917,22 @@ mod tests {
     async fn yahoo_off_or_failing_leaves_freds_dates_else_no_source() {
         let s = stage(dates(&[(10, "2026-10-14")])).await;
         let a = ask("2026-10-12", "2026-10-19", &[("releases", "cpi")]);
-        let off = answer_with(None, Err(off_words(taji_yahoo::provider())), &a, NOW, &[])
-            .await
-            .unwrap_err();
+        let off = answer_with(
+            None,
+            Err(off_words(taji_yahoo::provider())),
+            Vec::new(),
+            &a,
+            NOW,
+            &[],
+        )
+        .await
+        .unwrap_err();
         assert!(
             matches!(&off, ReadError::NotServed { reason, .. } if reason.contains("yahoo: data is off") && reason.contains("fred: is not linked")),
             "{off:?}"
         );
         let failing = || Ok(Err(TradingError::Vendor("no answer".into())));
-        let refused = answer_with(None, failing(), &a, NOW, &[])
+        let refused = answer_with(None, failing(), Vec::new(), &a, NOW, &[])
             .await
             .unwrap_err();
         assert!(
@@ -1768,7 +1942,7 @@ mod tests {
             ),
             "{refused:?}"
         );
-        let fred = answer_with(Some(&s.fred), failing(), &a, NOW, &[])
+        let fred = answer_with(Some(&s.fred), failing(), Vec::new(), &a, NOW, &[])
             .await
             .unwrap();
         assert_eq!(fred.parts.len(), 1);
@@ -1783,7 +1957,7 @@ mod tests {
         let s = stage(dates(&[])).await;
         let a = ask("2026-10-12", "2026-10-19", &[("releases", "cpi")]);
         let failing = Ok(Err(TradingError::Vendor("no answer".into())));
-        let answer = answer_with(Some(&s.fred), failing, &a, NOW, &[])
+        let answer = answer_with(Some(&s.fred), failing, Vec::new(), &a, NOW, &[])
             .await
             .unwrap();
         assert_eq!(answer.parts[0].count, 0);
@@ -1833,7 +2007,7 @@ mod tests {
         let (_hub, fred) = releases(fred_at(&server.uri()));
         let a = ask("2026-10-12", "2026-10-19", &[("releases", "cpi")]);
         for _ in 0..2 {
-            let answer = answer_with(Some(&fred), Ok(Ok(vec![cpi()])), &a, NOW, &[])
+            let answer = answer_with(Some(&fred), Ok(Ok(vec![cpi()])), Vec::new(), &a, NOW, &[])
                 .await
                 .unwrap();
             let batch = answer.parts[0].rows.batch().unwrap();
@@ -1860,6 +2034,7 @@ mod tests {
         let off = answer_with(
             Some(&fred),
             Err(off_words(taji_yahoo::provider())),
+            Vec::new(),
             &a,
             NOW,
             &[],
@@ -1900,6 +2075,7 @@ mod tests {
         let refused = answer_with(
             Some(&s.fred),
             Err(off_words(taji_yahoo::provider())),
+            Vec::new(),
             &a,
             NOW,
             &[],
@@ -2015,7 +2191,7 @@ mod tests {
     #[tokio::test]
     async fn yahoo_alone_answers_yahoos_rows() {
         let a = ask("2026-10-12", "2026-10-19", &[]);
-        let answer = answer_with(None, Ok(Ok(vec![cpi()])), &a, NOW, &[])
+        let answer = answer_with(None, Ok(Ok(vec![cpi()])), Vec::new(), &a, NOW, &[])
             .await
             .unwrap();
         assert_eq!(answer.parts.len(), 1);
@@ -2045,6 +2221,91 @@ mod tests {
         );
         hub.reseat(taji_fred::provider());
         hub
+    }
+
+    /// A second calendar, one CPI in it.
+    struct Second;
+
+    static SECOND: Facts = Facts {
+        id: "zcal",
+        reads: &[(
+            InstrumentClass::Equity,
+            DataProduct::Economic,
+            crate::hub::products::Span::History,
+        )],
+        unclassed: &[(DataProduct::Economic, crate::hub::products::Span::History)],
+        releases: Some(Role::Calendar(&[("cpi.mom", &["Second CPI"])])),
+        permits: 2,
+        ..Facts::NONE
+    };
+
+    #[async_trait::async_trait]
+    impl plugin::Source for Second {
+        fn facts(&self) -> &'static Facts {
+            &SECOND
+        }
+
+        fn seat(&self, _: &plugin::Cx) -> Option<plugin::Seated> {
+            Some(plugin::Seated {
+                history: None,
+                live: None,
+                kept: true,
+            })
+        }
+
+        async fn probe(&self, _: &plugin::Cx) -> Option<plugin::Plan> {
+            None
+        }
+
+        async fn read(
+            &self,
+            _: &plugin::Cx,
+            _: &taji_plugin::vendor::Unit,
+        ) -> Result<serde_json::Value, VendorError> {
+            let row = releases::event_row(&yahoo("Second CPI", "US", CPI_AT, "Sep"));
+            Ok(json!({ "rows": [row] }))
+        }
+    }
+
+    /// Yahoo's calendar refuses here ([`yahoo_seats`]): the next answers, an
+    /// empty answer says why Yahoo did not, and a pin to Yahoo is refused in
+    /// Yahoo's words.
+    #[tokio::test]
+    async fn a_calendar_that_refuses_passes_the_ask_to_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sources = yahoo_seats();
+        sources.push(Arc::new(Second));
+        let store = crate::hub::store::Store::new(dir.path().to_path_buf());
+        let hub = Hub::sourced(
+            Vec::new(),
+            sources,
+            tokio::runtime::Handle::current(),
+            store,
+        );
+        let hub = crate::hub::tests::kept_at(hub, dir.path(), None);
+        hub.seat_asked();
+        let second = ProviderId::from_wire("zcal").unwrap();
+        hub.reseat(second);
+        let policy = taji_brokerage::Policy::default();
+        let read = async |from, to| {
+            let answer = hub.get(&get(from, to, &[]), &policy, NOW).await;
+            answer.unwrap().unwrap()
+        };
+        let answer = read("2026-10-12", "2026-10-19").await;
+        assert_eq!(providers(&answer), [Some(second)]);
+        let batch = answer.parts[0].rows.batch().unwrap();
+        let events = batch.column_by_name("event").unwrap().as_string::<i32>();
+        assert_eq!(events.value(0), "cpi.mom");
+        let empty = read("2026-10-19", "2026-10-20").await;
+        assert_eq!(empty.parts[0].count, 0);
+        assert_eq!(empty.parts[0].tried.len(), 1, "{:?}", empty.parts[0].tried);
+        assert_eq!(empty.parts[0].tried[0].provider, taji_yahoo::provider());
+        let refused = (hub
+            .get(&pinned(taji_yahoo::provider(), &[]), &policy, NOW)
+            .await)
+            .unwrap_err();
+        let refused = format!("{refused:?}");
+        assert!(refused.contains("yahoo.economic was asked"), "{refused}");
     }
 
     fn pinned(provider: ProviderId, words: &[(&str, &str)]) -> Get {
@@ -2157,7 +2418,7 @@ mod tests {
         let ReadError::NotLinked { reason, .. } = why else {
             panic!("{why:?}");
         };
-        let refused = answer_with(None, Err(reason), &a, NOW, &[])
+        let refused = answer_with(None, Err(reason), Vec::new(), &a, NOW, &[])
             .await
             .unwrap_err();
         assert!(
@@ -2257,18 +2518,15 @@ mod tests {
     };
 
     #[test]
-    fn an_unnamed_holder_sorts_after_a_named_one_and_holds_alone_or_pinned() {
+    fn holders_are_named_ones_first_and_a_pinned_one_alone() {
         crate::hub::plugin::seeded();
         let named = ProviderId::from_wire(economic_row()[0]).expect("a provider");
         let unnamed = ProviderId::register("economic-unnamed").expect("an id");
         let calendar = |role: Role| matches!(role, Role::Calendar(_)).then_some(());
         let both = [(unnamed, &CALENDAR), (named, &CALENDAR)];
-        assert_eq!(holder(&both, None, calendar), Some((named, ())));
-        assert_eq!(
-            holder(&[(unnamed, &CALENDAR)], None, calendar),
-            Some((unnamed, ()))
-        );
-        assert_eq!(holder(&both, Some(unnamed), calendar), Some((unnamed, ())));
+        let held = |pin| holders(&both, pin, calendar);
+        assert_eq!(held(None), [(named, ()), (unnamed, ())]);
+        assert_eq!(held(Some(unnamed)), [(unnamed, ())]);
     }
 
     #[test]
@@ -2278,8 +2536,8 @@ mod tests {
         let unnamed = ProviderId::register("economic-unnamed").expect("an id");
         let sources = [(unnamed, &CALENDAR), (named, &CALENDAR)];
         let calendar = |role: Role| matches!(role, Role::Calendar(_)).then_some(());
-        let among = |usable: &[ProviderId]| holder_among(&sources, usable, None, calendar);
-        assert_eq!(among(&[unnamed]), Some((unnamed, ())));
-        assert_eq!(among(&[]), Some((named, ())));
+        let among = |usable: &[ProviderId]| holders_among(&sources, usable, None, calendar);
+        assert_eq!(among(&[unnamed]), [(unnamed, ())]);
+        assert_eq!(among(&[]), [(named, ())]);
     }
 }

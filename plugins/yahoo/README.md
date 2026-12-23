@@ -94,7 +94,7 @@ Market-wide news: none (`yf.Market` states status and summary; `Search` no story
 
 ### Economic
 
-Measured 2026-10-27, POST `v1/finance/visualization`, `entityIdType: economic_event`, read by column id: yfinance's frame turns a stated 0 to NaN and renames an empty answer's columns. 679 rows, 68 countries; `country_code` filters on Yahoo's side. `consensus_estimate` is null throughout. History is thin, about one occurrence per name, the latest or next: a past headline release comes on FRED's date. The Fed decision's `actual` is the top of the target range and its `prior_release_actual` the effective rate, so its `prior` is the `actual` of the decision before it in the answer, else empty.
+Measured 2026-10-27, POST `v1/finance/visualization`, `entityIdType: economic_event`, read by column id: yfinance's frame turns a stated 0 to NaN and renames an empty answer's columns. 679 rows, 68 countries; `country_code` filters on Yahoo's side. `consensus_estimate` is null throughout. History is thin, about one occurrence per name, the latest or next: a past headline release comes on FRED's date. The Fed decision's `actual` is the top of the target range and its `prior_release_actual` the effective rate, so its `prior` is the `actual` of the decision before it in the answer, else empty. No column names a unit, and a level is on a scale of its own (measured 2026-12-22): payrolls and initial claims in thousands, continuing claims, housing starts, permits and new home sales in millions, the trade balance in billions; `LEVELS` puts those seven in ones. JOLTS was in no answer seen, so its figure goes out with no unit.
 
 ### Fields
 

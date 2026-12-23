@@ -799,7 +799,7 @@ impl Client {
     /// Yahoo's economic calendar from UTC date `first` through `last`
     /// (`YYYY-MM-DD`), of `countries` (every one where empty), newest first:
     /// a page per call, until an empty page or [`ECONOMIC_PAGES`]; a Fed
-    /// decision's `prior` is [`decided`]'s.
+    /// decision's `prior` is [`decided`]'s, a figure of [`LEVELS`] in ones.
     ///
     /// # Errors
     /// As [`Client::info`], for any page.
@@ -819,7 +819,7 @@ impl Client {
             out.extend(rows);
         }
         decided(&mut out);
-        Ok(out)
+        Ok(out.into_iter().map(level).collect())
     }
 
     /// Yahoo's predefined screen `name` (`day_gainers`), at most `count`
@@ -888,11 +888,38 @@ impl Client {
 /// Yahoo's name of the Fed's rate decision, a trailing `*` aside.
 pub(crate) const FED_DECISION: &str = "FOMC Decision Fed Funds Tgt Rate";
 
+/// `name` without the `*` Yahoo marks some with.
+fn unmarked(name: &str) -> &str {
+    name.trim_end_matches([' ', '*'])
+}
+
+/// The US figures that are levels and the ones each is stated in, which no row
+/// says (measured 2026-12-22).
+const LEVELS: &[(&str, i64)] = &[
+    ("Non-Farm Payrolls", 1_000),
+    ("Initial Jobless Clm", 1_000),
+    ("Cont Jobless Clm", 1_000_000),
+    ("Housing Starts Number", 1_000_000),
+    ("Building Permits: Number", 1_000_000),
+    ("New Home Sales-Units", 1_000_000),
+    ("International Trade $", 1_000_000_000),
+];
+
+/// `event`, one of [`LEVELS`] in ones.
+fn level(event: Event) -> Event {
+    let held =
+        (LEVELS.iter()).find(|(name, _)| event.country == "US" && unmarked(&event.name) == *name);
+    match held {
+        Some((_, ones)) => event.counted(Decimal::from(*ones)),
+        None => event,
+    }
+}
+
 /// Each [`FED_DECISION`] of `events` given as `prior` the `actual` of the one
 /// before it among them, else none: Yahoo's own is the effective rate, where
 /// `actual` is the top of the target range.
 fn decided(events: &mut [Event]) {
-    let fed = |event: &Event| event.name.trim_end_matches('*') == FED_DECISION;
+    let fed = |event: &Event| unmarked(&event.name) == FED_DECISION;
     let decisions: Vec<(i64, Option<String>)> = (events.iter())
         .filter(|event| fed(event))
         .map(|event| (event.time, event.actual.clone()))
@@ -972,6 +999,7 @@ pub fn parse_bars(
 #[cfg(test)]
 mod tests {
     use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
+    use taji_plugin::vendor::releases::Measure;
 
     use super::*;
 
@@ -1184,7 +1212,7 @@ class yfinance:
         let rows = json!([
             row(fed, 3_000, None, "3.63"),
             row(fed, 2_000, Some("3.75"), "3.38"),
-            row("Initial Jobless Clm", 2_000, Some("210"), "205"),
+            row("Chicago PMI", 2_000, Some("50.1"), "49.6"),
             row(fed, 1_000, Some("3.50"), "3.13"),
         ]);
         let worker = taji_python::Worker::fake(move |_, _, args| {
@@ -1202,8 +1230,49 @@ class yfinance:
             [
                 (3_000, Some("3.75"), None),
                 (2_000, Some("3.50"), None),
-                (2_000, Some("205"), Some("3.10")),
+                (2_000, Some("49.6"), Some("3.10")),
                 (1_000, None, None),
+            ]
+        );
+    }
+
+    /// A level is in ones off the scale Yahoo states it in, and says it is a
+    /// count; another country's of the same name and a percent are as stated.
+    #[tokio::test]
+    async fn a_level_is_in_ones() {
+        let row = |name: &str, country: &str, actual: &str| {
+            json!({"name": name, "country": country, "time": 1_000, "period": null,
+                "actual": actual, "estimate": null, "prior": null, "revised_from": null})
+        };
+        let rows = json!([
+            row("Initial Jobless Clm *", "US", "210"),
+            row("Housing Starts Number", "US", "1.31"),
+            row("International Trade $", "US", "-98.7"),
+            row("Housing Starts Number", "CA", "1.31"),
+            row("Unemployment Rate", "US", "4.2"),
+        ]);
+        let worker = taji_python::Worker::fake(move |_, _, args| {
+            Ok(if args[3] == 0 {
+                rows.clone()
+            } else {
+                json!([])
+            })
+        });
+        let events = (Client::stubbed(worker, "").economic("2026-10-01", "2026-12-31", &[]))
+            .await
+            .expect("the calendar");
+        let stated: Vec<_> = (events.iter())
+            .map(|e| (e.actual.as_deref().unwrap_or_default(), e.measure))
+            .collect();
+        let count = Some(Measure::Count);
+        assert_eq!(
+            stated,
+            [
+                ("210000", count),
+                ("1310000", count),
+                ("-98700000000", count),
+                ("1.31", None),
+                ("4.2", None),
             ]
         );
     }

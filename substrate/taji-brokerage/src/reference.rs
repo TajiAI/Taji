@@ -1129,9 +1129,9 @@ product! {
     /// whose `actual`, `prior` and `prior_revised_from` they are; `estimate` is
     /// the calendar's. `verdict` is beat|miss|inline of `actual` against
     /// `estimate` by the event's direction, null where either is missing or the
-    /// event has none. On a release-dated row `unit` is
-    /// percent|thousands|count|usd_millions and `transform` lin|chg|pch|pc1,
-    /// what `actual` and `prior` are of `series`.
+    /// event has none. `unit` is percent|thousands|count|usd_millions, null
+    /// where the provider does not say; on a release-dated row `transform`
+    /// lin|chg|pch|pc1 is what `actual` and `prior` are of `series`.
     economic keys[event, knowable_utc] {
         event: String, knowable_utc: i64, release: S, release_id: T, name: S, title: String,
         country: S, date: Date, time_utc: T, period: Date, actual: D, estimate: D, prior: D,

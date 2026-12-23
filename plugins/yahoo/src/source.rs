@@ -33,7 +33,7 @@ use taji_plugin::vendor::brokerage::{
     self, BrokerageError, DataProduct, EquitySession, HistoricalData, InstrumentClass, QuoteTick,
     ReadError, Subject, TradeTick, unserved_session,
 };
-use taji_plugin::vendor::releases::{self, CALENDAR, COUNTRIES};
+use taji_plugin::vendor::releases;
 use taji_plugin::vendor::types::px;
 use taji_plugin::vendor::types::{Adjustment, OHLCV, Timeframe, bar_start};
 use taji_plugin::vendor::{
@@ -1159,18 +1159,11 @@ async fn unless_unlisted(
 /// calendar's events of [`releases::events_ask`] as Yahoo named them; any
 /// other, refused.
 async fn read(yahoo: &Yahoo, cx: &Cx, ask: &Unit) -> Result<Value, VendorError> {
-    let word = |key: &str| ask.words.get(key).map(String::as_str);
-    if let Some(span) = word(CALENDAR).filter(|_| ask.product == DataProduct::Economic) {
-        let (first, last) = span
-            .split_once(',')
-            .ok_or_else(|| VendorError::Ask(format!("{CALENDAR}: first,last")))?;
-        let countries: Vec<String> = (word(COUNTRIES).unwrap_or_default().split(','))
-            .filter(|country| !country.is_empty())
-            .map(String::from)
-            .collect();
+    if let Some((first, last, countries)) = releases::events_asked(ask) {
+        let (first, last) = (first.to_string(), last.to_string());
         let client = yahoo.client()?;
         let events = cx
-            .call(async { (client.economic(first, last, &countries).await).map_err(trading_err) })
+            .call(async { (client.economic(&first, &last, &countries).await).map_err(trading_err) })
             .await?;
         return Ok(json!({ "rows": events.iter().map(releases::event_row).collect::<Vec<_>>() }));
     }
