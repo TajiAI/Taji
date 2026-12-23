@@ -5362,19 +5362,15 @@ mod tests {
     }
 
     /// `qty` of `symbol` held on `account` off a mark at 100, bought at
-    /// market; an option, which the sim neither rests nor fills, and a future,
-    /// which it fills in its session alone, are a seeded fill after the boot's
-    /// pass, so that listing, which never holds it, is older than the fill and
-    /// bounds no close. Once the book holds it.
+    /// market or, an option the sim neither rests nor fills, a seeded fill
+    /// after the boot's pass, so that listing, which never holds it, is
+    /// older than the fill and bounds no close; once the book holds it.
     async fn hold_in(root: &Arc<TradingRoot>, account: &str, symbol: &str, qty: i64) {
         let model = crate::model::TradingModel::boot(root, account);
         let (price, qty) = (Decimal::new(100, 0), Decimal::new(qty, 0));
         model.mark(symbol, price, taji_types::clock::now());
         let item = crate::hub::untyped_item(symbol).expect("a symbol");
-        if matches!(
-            item.class(),
-            Some(InstrumentClass::Option | InstrumentClass::Future)
-        ) {
+        if item.class() == Some(InstrumentClass::Option) {
             settle("the boot's pass seated the venue", || {
                 root.read_model().venue_held().as_of(account).is_some()
             })

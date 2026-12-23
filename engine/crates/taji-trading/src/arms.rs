@@ -136,18 +136,9 @@ pub(crate) fn sim_arm(
     marks: Option<Arc<dyn Marks>>,
     book: Option<std::path::PathBuf>,
 ) -> Result<(Arc<SimBroker>, Arc<dyn ExecutionOps>), TradingError> {
-    sim_arm_on(stadium::clock::Clock::Wall, marks, book)
-}
-
-/// [`sim_arm`] on `clock`.
-pub(crate) fn sim_arm_on(
-    clock: stadium::clock::Clock,
-    marks: Option<Arc<dyn Marks>>,
-    book: Option<std::path::PathBuf>,
-) -> Result<(Arc<SimBroker>, Arc<dyn ExecutionOps>), TradingError> {
     let sim = match marks {
-        Some(m) => SimBroker::with_marks(clock, m),
-        None => SimBroker::with_clock(clock),
+        Some(m) => SimBroker::with_marks(stadium::clock::Clock::Wall, m),
+        None => SimBroker::with_clock(stadium::clock::Clock::Wall),
     };
     let sim = Arc::new(match book {
         Some(path) => sim.with_book(path),

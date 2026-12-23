@@ -15889,7 +15889,7 @@ mod tests {
                 crate::config::Carry::hub(crate::hub::tests::hub_over(
                     crate::hub::tests::FakeStream::new(),
                 ))
-                .sim_armed_on(clock.clone(), ACCOUNT, Some(dir)),
+                .sim_armed(ACCOUNT, Some(dir)),
             ),
             ..config(dir)
         };
