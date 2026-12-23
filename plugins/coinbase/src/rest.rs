@@ -78,7 +78,7 @@ impl Rest {
         from: i64,
         to: i64,
     ) -> Result<(Vec<Value>, bool), VendorError> {
-        settle(to).await;
+        settle(to, ticks::now_ns()).await;
         let product = crate::product_id(symbol);
         let (from_ns, to_ns) = (from * 1_000_000_000, to * 1_000_000_000);
         let mut seen = Seen::new();
@@ -248,10 +248,10 @@ impl Rest {
     }
 }
 
-/// Waits until a read ending at `to` (UTC s) is whole on REST, [`CACHED_S`] past it, at
-/// most [`SETTLE_MAX`].
-pub async fn settle(to: i64) {
-    let wait = (to + CACHED_S).saturating_mul(1_000_000_000) - ticks::now_ns();
+/// Waits from `now_ns` until a read ending at `to` (UTC s) is whole on REST, [`CACHED_S`]
+/// past it, at most [`SETTLE_MAX`].
+async fn settle(to: i64, now_ns: i64) {
+    let wait = (to + CACHED_S).saturating_mul(1_000_000_000) - now_ns;
     if let Ok(wait) = u64::try_from(wait) {
         tokio::time::sleep(Duration::from_nanos(wait).min(SETTLE_MAX)).await;
     }
@@ -419,19 +419,15 @@ mod tests {
     /// A span ending inside REST's cache waits until it is whole; an older one does not.
     #[tokio::test(start_paused = true)]
     async fn a_span_ending_within_six_seconds_waits_for_the_cache() {
-        let now = taji_plugin::vendor::ticks::now_ns() / 1_000_000_000;
+        let now_ns = T0 * 1_000_000_000;
         let start = tokio::time::Instant::now();
-        settle(now - 2).await;
-        let waited = start.elapsed();
-        assert!(
-            (Duration::from_secs(3)..=Duration::from_secs(5)).contains(&waited),
-            "{waited:?}"
-        );
+        settle(T0 - 2, now_ns).await;
+        assert_eq!(start.elapsed(), Duration::from_secs(4), "6 s past its end");
         let start = tokio::time::Instant::now();
-        settle(now + 60).await;
+        settle(T0 + 60, now_ns).await;
         assert_eq!(start.elapsed(), Duration::from_secs(7), "at most 7 s");
         let start = tokio::time::Instant::now();
-        settle(now - 60).await;
+        settle(T0 - 60, now_ns).await;
         assert_eq!(start.elapsed(), Duration::ZERO);
     }
 

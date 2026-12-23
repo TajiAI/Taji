@@ -4386,7 +4386,7 @@ mod tests {
             .await
             .expect_err("403");
         assert!(
-            matches!(&refused, BrokerageError::Refused { status: 403, body } if body.contains("no available position")),
+            matches!(&refused, BrokerageError::Refused { status: 403, body } if body == "no available position for the specified contract"),
             "{refused:?}"
         );
         let partial = broker
@@ -4594,7 +4594,7 @@ mod tests {
             .await
             .expect_err("a 422 is a refusal");
         assert!(
-            matches!(err, BrokerageError::Refused { status: 422, ref body } if body.contains("order is not open")),
+            matches!(err, BrokerageError::Refused { status: 422, ref body } if body == "order is not open"),
             "a determinate refusal, carrying the venue's own words: {err:?}"
         );
         assert_eq!(
@@ -4620,7 +4620,7 @@ mod tests {
             .await
             .expect_err("a 422 is a refusal");
         assert!(
-            matches!(err, BrokerageError::NotInPlace(ref body) if body.contains("accepted status")),
+            matches!(err, BrokerageError::NotInPlace(ref body) if body == "cannot replace order in accepted status"),
             "{err:?}"
         );
     }

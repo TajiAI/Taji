@@ -1608,14 +1608,9 @@ mod tests {
     fn a_site_that_does_not_answer_is_502_in_words_with_the_path() {
         let state = booted();
         let id = written(state.path());
-        // A port bound and let go: nothing listens there.
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let url = format!("http://127.0.0.1:{port}/api/report");
-        let reply = sent(state.path(), &id, at(state.path(), &url));
+        // Nothing listens on port 1.
+        let url = "http://127.0.0.1:1/api/report";
+        let reply = sent(state.path(), &id, at(state.path(), url));
         assert_eq!(
             reply.status,
             502,

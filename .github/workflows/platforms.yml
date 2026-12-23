@@ -3,9 +3,10 @@ name: platforms
 # What ci.yml (Linux, per change) leaves out, nightly: macOS and Windows tests, the plugin gates and the window's scenes on
 # Linux, and each OS's package, built once and gated. release.yml signs the packages of a run here that passed on
 # main, and runs no test again.
-# macOS runners are scarce, so macOS takes one at a time: the package, then the tests. On Windows (after Codex's
-# rust-ci-full-nextest-platform.yml) one job builds a nextest archive and three shards run it. The test jobs of an OS
-# share a rust-cache entry, saved by main's runs alone, and a prefix in sccache's bucket.
+# macOS runners are scarce, so macOS asks for two and no more, at once: the package's and the tests'. One that finds none
+# free is rerun alone (retry.yml). On Windows (after Codex's rust-ci-full-nextest-platform.yml) one job builds a nextest
+# archive and three shards run it. The test jobs of an OS share a rust-cache entry, saved by main's runs alone, and a
+# prefix in sccache's bucket.
 # No package job holds a secret or reads the bucket, which a pull request can write: a poisoned cache would reach the
 # release. package-macos alone restores a cache, an entry only its own runs on main write (release_test.py).
 on:
@@ -46,9 +47,7 @@ jobs:
   # Every macOS test on one machine: the workspace, clippy for the macOS-only code, and the gates that need Seatbelt, a
   # person's agent configs, WebGPU or the window server. The other gates run in gates-linux.
   test-macos:
-    # After the package whatever it said, so the two never ask for a runner at once, and a failed test rebuilds no package.
-    needs: package-macos
-    if: ${{ !cancelled() && !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only }}
     # The macOS floor is 27 (README, .cargo/config.toml).
     runs-on: macos-latest
     timeout-minutes: 180
@@ -103,8 +102,9 @@ jobs:
         shell: bash
         run: bash "$GITHUB_WORKSPACE/.config/test_clock.sh" >> "$GITHUB_ENV"
       - run: pnpm --filter @taji/ui build
+      # The gates' kernel too: a build of taji-open alone takes other features and compiles Taji's crates again.
       - id: ready
-        run: make build-plugin-workspaces && cargo build --locked -p taji-open
+        run: make build-plugin-workspaces && cargo nextest run --locked --profile ci --workspace --no-run
       # Each step below runs whatever an earlier one said: one run names every failure.
       # Stage 1, then stage 2 only when it passed, as test-linux runs them.
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -113,9 +113,12 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: make test
-      # Offline: GATE_ONLINE=1 would dial PyPI. The gate's (a) is the Python confinement suite nextest skips as ignored.
+      # Offline: GATE_ONLINE=1 would dial PyPI. The gate's cargo legs, the ignored tests that run Python, run from the
+      # workspace's build: `cargo test -p` each compiles Taji's crates again.
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: bash engine/crates/taji/scripts/python_gate.sh
+        run: cargo nextest run --locked --profile python --workspace --run-ignored only
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: GATE_CARGO_TESTS=0 bash engine/crates/taji/scripts/python_gate.sh
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash engine/crates/taji/scripts/desk_gate.sh
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -159,9 +162,9 @@ jobs:
           shared-key: test-linux
           add-job-id-key: false
           save-if: false
-      # A workspace build fills the runner's disk: drop the preinstalled SDKs it never uses.
+      # A workspace build fills a small runner's disk: there, drop the preinstalled SDKs it never uses.
       - &free-disk
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
+        run: df -h / && [ "$(df --output=avail -BG / | tr -dc 0-9)" -ge 60 ] || sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
       # docs/guide/install.md's Linux packages; the sandbox needs bubblewrap, slirp4netns, iptables and iproute2.
       - &linux-packages
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential bubblewrap slirp4netns iptables iproute2 ca-certificates curl git xz-utils unzip

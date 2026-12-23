@@ -1327,7 +1327,7 @@ pub(crate) mod tests {
         drop(session);
 
         // A hold that runs out is deleted by the first success after it.
-        let until = taji_plugin::clock::now() + SignedDuration::from_secs(2);
+        let until = taji_plugin::clock::now() + HOLD;
         std::fs::write(&file, json!({"until": until.to_string()}).to_string()).unwrap();
         let session = Session::shared(
             &format!("{}/v1", server.uri()),
@@ -1347,20 +1347,12 @@ pub(crate) mod tests {
             Err(TradovateError::Held { .. })
         ));
         assert!(file.exists());
-        // The hold runs out on the wall clock; a call after it is the one that clears it.
-        let cleared = tokio::time::timeout(Duration::from_secs(60), async {
-            loop {
-                match token(&session).await {
-                    Err(TradovateError::Held { .. }) => {
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                    }
-                    other => break other,
-                }
-            }
-        })
-        .await
-        .expect("the hold ran out");
-        assert_eq!(cleared.unwrap(), "t1");
+        // The hold runs out; the call after it is the one that clears it.
+        *session.state.lockout.lock().unwrap() = Some(Lockout {
+            until: taji_plugin::clock::now(),
+            captcha: false,
+        });
+        assert_eq!(token(&session).await.unwrap(), "t1");
         assert!(!file.exists());
     }
 

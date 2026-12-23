@@ -1441,7 +1441,7 @@ mod tests {
             let answered = reading.answered(dataset, None).map(|a| a.fetches.len());
             let _ = tx.send((answered, reading.added(dataset), reading.spend()));
         });
-        let answer = rx.recv_timeout(std::time::Duration::from_secs(2));
+        let answer = rx.recv_timeout(taji_types::testing::HANG);
         drop(writing);
         read.join().expect("the reader");
         let (answered, added, spent) = answer.expect("answered under the write");

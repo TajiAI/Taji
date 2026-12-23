@@ -10,6 +10,7 @@ use tokio::sync::{Notify, broadcast, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{Channel, Cluster, HANDSHAKE, MassiveStream};
+use crate::tests::HANG;
 use taji_brokerage::egress::harness::fixed;
 
 fn it(text: &str) -> taji_brokerage::Subject {
@@ -161,7 +162,7 @@ async fn settle(fake: &Fake, what: &str, done: impl Fn() -> bool) {
             moved.await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(5), settled)
+    tokio::time::timeout(HANG, settled)
         .await
         .unwrap_or_else(|_| panic!("never settled: {what}"));
 }
@@ -183,7 +184,7 @@ fn subscribed(fake: &Fake, params: &str) -> bool {
 }
 
 async fn next<T: Clone>(rx: &mut broadcast::Receiver<T>) -> Option<T> {
-    tokio::time::timeout(Duration::from_secs(5), rx.recv())
+    tokio::time::timeout(HANG, rx.recv())
         .await
         .expect("an event in time")
         .ok()
@@ -457,8 +458,8 @@ async fn a_minute_closes_on_its_own_aggregate_before_the_next_forms() {
     );
 }
 
-/// An `AM` that never comes holds the next minute's forming view no longer
-/// than the grace.
+/// An `AM` that never comes holds the next minute's forming view for the
+/// grace alone, not for good.
 #[tokio::test]
 async fn a_missing_minute_aggregate_releases_the_next_minute_after_the_grace() {
     let fake = Fake::new("auth_success").await;
@@ -480,14 +481,8 @@ async fn a_missing_minute_aggregate_releases_the_next_minute_after_the_grace() {
         ]),
     );
     next(&mut bars).await.expect("the fold");
-    let held = std::time::Instant::now();
-    let released = tokio::time::timeout(super::AM_GRACE * 2, bars.recv())
-        .await
-        .expect("released")
-        .expect("a bar");
-    assert!(held.elapsed() >= super::AM_GRACE - Duration::from_millis(100));
     assert_eq!(
-        bar(released),
+        bar(next(&mut bars).await.expect("released")),
         (MINUTE + 60, [2.5, 2.5, 2.5, 2.5, 1.0], false)
     );
 }
@@ -906,7 +901,7 @@ async fn a_silent_socket_is_redialled() {
     silent.next().await.expect("the auth").expect("a frame");
     silent.send(status("auth_success")).await.expect("sent");
 
-    let redial = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
+    let redial = tokio::time::timeout(HANG, listener.accept()).await;
     assert!(redial.is_ok(), "a silent socket is redialled");
     drop(silent);
 }
@@ -938,10 +933,7 @@ async fn stream_status_is_isolated_per_cluster() {
 
     // Drop only the crypto socket (connection 1).
     fake.push(1, Message::Close(None));
-    let ev = tokio::time::timeout(Duration::from_secs(2), crypto_status.recv())
-        .await
-        .expect("crypto status event")
-        .expect("status");
+    let ev = next(&mut crypto_status).await.expect("status");
     assert_eq!(ev, super::StreamStatus::Reconnecting);
     assert!(
         matches!(

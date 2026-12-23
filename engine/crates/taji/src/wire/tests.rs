@@ -768,15 +768,17 @@ fn a_silent_local_connection_is_closed_at_the_read_timeout() {
     assert!(opened.elapsed() >= super::LOCAL_READ, "closed at once");
 }
 
-/// Past [`super::CONNECTIONS`] read at once a further connection is closed
-/// unanswered, and once they end the door answers again.
-#[test]
-fn a_door_reads_a_bounded_count_of_connections_at_once() {
+/// The connections a [`held_door`] took, none run yet.
+type Taken = std::sync::mpsc::Receiver<Box<dyn FnOnce() + Send>>;
+
+/// A local door whose every connection waits, holding its slot, until
+/// [`turned_away`] runs them; from then on each runs as it comes.
+fn held_door() -> (SocketAddr, Arc<super::Wire>, Taken) {
     let state = std::path::PathBuf::from("/nonexistent/taji-wire-tests");
     let agents = Arc::new(super::agents::Agents::boot(&state));
     let answer = |_| Reply::json(200, &json!({}));
     let (changes, small) = (Stamper::booted(), Default::default());
-    let (addr, wire) = wire_with(
+    let wire = wire_with(
         state,
         agents,
         || false,
@@ -784,16 +786,52 @@ fn a_door_reads_a_bounded_count_of_connections_at_once() {
         changes,
         small,
         Arc::default(),
-    );
+    )
+    .1;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (take, taken) = std::sync::mpsc::channel();
+    let served = wire.clone();
+    std::thread::spawn(move || {
+        let shut = std::sync::atomic::AtomicBool::new(false);
+        super::accept(
+            &listener,
+            &served,
+            &super::Door::Local,
+            &shut,
+            &served.reading,
+            |run| take.send(run).or_else(|back| super::thread(back.0)),
+        );
+    });
+    (addr, wire, taken)
+}
+
+/// Each of `past`, connected after [`super::CONNECTIONS`] that hold every
+/// slot, is closed unanswered; then those held are run.
+fn turned_away(past: Vec<TcpStream>, taken: Taken) {
+    for mut stream in past {
+        stream.set_read_timeout(Some(HANG)).unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).expect("closed, not held");
+        assert_eq!(raw, "");
+    }
+    let held: Vec<_> = taken.try_iter().collect();
+    drop(taken);
+    assert_eq!(held.len(), super::CONNECTIONS);
+    for run in held {
+        super::thread(run).unwrap();
+    }
+}
+
+/// Past [`super::CONNECTIONS`] read at once a further connection is closed
+/// unanswered, and once they end the door answers again.
+#[test]
+fn a_door_reads_a_bounded_count_of_connections_at_once() {
+    let (addr, wire, taken) = held_door();
     let held: Vec<TcpStream> = (0..super::CONNECTIONS)
         .map(|_| TcpStream::connect(addr).unwrap())
         .collect();
-    let mut past = TcpStream::connect(addr).unwrap();
-    past.set_read_timeout(Some(super::LOCAL_READ / 2)).unwrap();
-    let mut raw = String::new();
-    past.read_to_string(&mut raw)
-        .expect("closed at once, not held");
-    assert_eq!(raw, "");
+    turned_away(vec![TcpStream::connect(addr).unwrap()], taken);
     drop(held);
     // The door frees each slot as it reads its closed connection.
     taji_types::testing::until("every slot freed", || Arc::strong_count(&wire.reading) == 1);
@@ -809,32 +847,16 @@ fn a_door_reads_a_bounded_count_of_connections_at_once() {
 /// authed read unanswered.
 #[test]
 fn dribbled_heads_over_the_cap_hold_the_local_door_no_longer_than_its_deadline() {
-    let state = std::path::PathBuf::from("/nonexistent/taji-wire-tests");
-    let agents = Arc::new(super::agents::Agents::boot(&state));
-    let answer = |_| Reply::json(200, &json!({}));
-    let (changes, small) = (Stamper::booted(), Default::default());
-    let (addr, wire) = wire_with(
-        state,
-        agents,
-        || false,
-        answer,
-        changes,
-        small,
-        Arc::default(),
-    );
+    let (addr, wire, taken) = held_door();
     let mut dribbled: Vec<TcpStream> = (0..super::CONNECTIONS + 8)
         .map(|_| TcpStream::connect(addr).unwrap())
         .collect();
-    let (began, mut full) = (std::time::Instant::now(), false);
-    // Dribbles until the door has held every slot and then freed each, the
-    // pace under `LOCAL_READ` so a per-read timeout alone would never free one.
-    loop {
-        let reading = Arc::strong_count(&wire.reading) - 1;
-        full |= reading == super::CONNECTIONS;
-        if full && reading == 0 {
-            break;
-        }
-        assert!(began.elapsed() < HANG, "{reading} slots still held");
+    turned_away(dribbled.split_off(super::CONNECTIONS), taken);
+    // Dribbles until the door has freed every slot, the pace under
+    // `LOCAL_READ` so a per-read timeout alone would never free one.
+    let began = std::time::Instant::now();
+    while Arc::strong_count(&wire.reading) > 1 {
+        assert!(began.elapsed() < HANG, "slots still held");
         for stream in &mut dribbled {
             let _ = stream.write_all(b"x");
         }
@@ -32309,7 +32331,12 @@ pub(crate) mod remote {
 
     /// [`phone`] over `plugins`.
     fn phone_over(plugins: Arc<crate::plugin::Registry>) -> Phone {
-        phone_answering(plugins, |request| {
+        phone_on(TcpListener::bind("127.0.0.1:0").unwrap(), plugins)
+    }
+
+    /// [`phone_over`] with its door on `listener`.
+    fn phone_on(listener: TcpListener, plugins: Arc<crate::plugin::Registry>) -> Phone {
+        phone_answering(listener, plugins, |request| {
             Reply::json(
                 200,
                 &json!({ "scope": request.scope.to_string(), "hand": request.hand }),
@@ -32317,8 +32344,9 @@ pub(crate) mod remote {
         })
     }
 
-    /// [`phone_over`] whose app is `app`.
+    /// [`phone_on`] whose app is `app`.
     fn phone_answering(
+        listener: TcpListener,
         plugins: Arc<crate::plugin::Registry>,
         app: impl Fn(Request) -> Reply + Send + Sync + 'static,
     ) -> Phone {
@@ -32341,7 +32369,6 @@ pub(crate) mod remote {
             Default::default(),
             plugins,
         );
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let door = listener.local_addr().unwrap();
         let remote = Arc::new(Mutex::new(
             Remote::new(HOST, "Mac", taji_types::ids::mint("user")).unwrap(),
@@ -32804,12 +32831,10 @@ pub(crate) mod remote {
 
     #[test]
     fn a_bad_token_is_401_before_its_body() {
-        let phone = phone();
-        let mut stream = TcpStream::connect(phone.door).unwrap();
-        stream
-            .set_read_timeout(Some(super::super::REMOTE_READ * 5))
-            .unwrap();
-        let sent = Instant::now();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        stream.set_read_timeout(Some(HANG)).unwrap();
+        // Sent before the door opens, so its read never waits on this thread.
         stream
             .write_all(
                 format!(
@@ -32818,11 +32843,11 @@ pub(crate) mod remote {
                 .as_bytes(),
             )
             .unwrap();
+        let _phone = phone_on(listener, Arc::default());
         let mut raw = String::new();
         stream.read_to_string(&mut raw).unwrap();
-        let waited = sent.elapsed();
+        // A door that waited for the body would cut it unanswered at `REMOTE_READ`.
         assert!(raw.starts_with("HTTP/1.1 401 "), "{raw:?}");
-        assert!(waited < super::super::REMOTE_READ / 2, "{waited:?}");
     }
 
     /// While serving, the kernel holds the program it keeps the computer
@@ -34298,7 +34323,11 @@ pub(crate) mod remote {
         let dir = tempfile::tempdir().unwrap();
         let heard = Arc::<Mutex<Vec<String>>>::default();
         let app = keeps(heard.clone(), Arc::default());
-        let phone = phone_answering(draft_held(dir.path()), app);
+        let phone = phone_answering(
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            draft_held(dir.path()),
+            app,
+        );
         let paired = pair(&phone, &mut SoftPasskey::new(true));
         let path = format!("/verb/desk/{DRAFT_DESK}/layout/keep");
         let keep = |pane: u32| {
@@ -34496,14 +34525,16 @@ pub(crate) mod remote {
     fn a_socket_closes_at_its_tokens_day() {
         let phone = phone();
         let paired = pair(&phone, &mut SoftPasskey::new(true));
-        phone.remote.lock().unwrap().age(86_398);
-        let opened = Instant::now();
         let mut socket = live_on(phone.door, &paired.token);
+        // Twice `HANG` short of its day, then at it.
+        let left = 2 * i64::try_from(HANG.as_secs()).unwrap();
+        phone.remote.lock().unwrap().age(86_400 - left);
+        socket
+            .send(tungstenite::Message::Ping(Default::default()))
+            .unwrap();
+        while !matches!(socket.read().unwrap(), tungstenite::Message::Pong(_)) {}
+        phone.remote.lock().unwrap().age(left);
         ends(&mut socket);
-        assert!(
-            opened.elapsed() >= Duration::from_millis(500),
-            "closed at once"
-        );
     }
 
     #[test]

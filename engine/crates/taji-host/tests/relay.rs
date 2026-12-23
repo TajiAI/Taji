@@ -34,7 +34,7 @@ const KEY: &str = "made-up-relay-key-7f3a";
 const CLIENT: &str = "made-up-client-id-41c2";
 const REFRESH: &str = "made-up-refresh-one-9d0e";
 const ACCESS: &str = "made-up-access-5b17";
-use taji_types::testing::HANG;
+use taji_types::testing::{HANG, until_async};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -1270,9 +1270,8 @@ async fn quiet_vendor(reads: bool) -> (String, Arc<AtomicUsize>) {
 
 fn a_vendor_that_goes_silent_is_cut_and_one_that_answers_pings_is_not() {
     let state = tempfile::tempdir().unwrap();
-    // Real time: a paused clock auto-advances past a cut while a real socket's frame is still in flight.
-    // The cut is three pings of silence, so this is the margin a pong has.
-    let ping = Duration::from_millis(500);
+    // The test moves the clock to each ping once the vendor has read the one before.
+    let ping = HANG;
     block_on(async {
         let (deaf, _) = quiet_vendor(false).await;
         let (alive, pings) = quiet_vendor(true).await;
@@ -1285,6 +1284,18 @@ fn a_vendor_that_goes_silent_is_cut_and_one_that_answers_pings_is_not() {
         let (_p, relay) = started(state.path(), Some(relay(decl, &Refusals::default())), &[]).await;
         let mut deaf = ws(relay, &format!("/ws/{deaf}/s")).await.unwrap();
         let mut alive = ws(relay, &format!("/ws/{alive}/s")).await.unwrap();
+        // A vendor silent for three pings is cut before a fourth: this one is
+        // pinged a fourth time, so its pongs keep it open.
+        for n in 1..=4 {
+            tokio::time::pause();
+            tokio::time::advance(ping).await;
+            tokio::time::resume();
+            let what = format!("ping {n}");
+            tokio::select! {
+                () = until_async(&what, || pings.load(Ordering::SeqCst) == n) => {}
+                m = alive.next() => panic!("a vendor that answers pings was cut: {m:?}"),
+            }
+        }
         let Message::Close(Some(frame)) = next(&mut deaf).await else {
             panic!("the vendor that reads nothing was not cut");
         };
@@ -1292,19 +1303,7 @@ fn a_vendor_that_goes_silent_is_cut_and_one_that_answers_pings_is_not() {
             frame.code,
             tungstenite::protocol::frame::coding::CloseCode::Away
         );
-        assert_eq!(frame.reason.as_str(), "the vendor sent nothing for 1.5 s");
-        // A vendor silent for three pings is cut before a fourth: this one was
-        // pinged a fourth time, so its pongs kept it open.
-        let fourth = async {
-            while pings.load(Ordering::SeqCst) < 4 {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        };
-        tokio::select! {
-            () = fourth => {}
-            m = alive.next() => panic!("a vendor that answers pings was cut: {m:?}"),
-            () = tokio::time::sleep(HANG) => panic!("the vendor was pinged {} times", pings.load(Ordering::SeqCst)),
-        }
+        assert_eq!(frame.reason.as_str(), "the vendor sent nothing for 180 s");
     });
 }
 

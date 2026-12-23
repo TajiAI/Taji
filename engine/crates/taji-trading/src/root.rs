@@ -1750,7 +1750,8 @@ impl TradingRoot {
     ///
     /// # Errors
     /// `Break` `halted` while `source` or all trading is halted, nothing
-    /// sent; the journal's; else the venue's words.
+    /// sent; the journal's; else the venue's words, with a line saying the
+    /// exercise may stand where its answer was lost.
     pub(crate) async fn exercise(
         &self,
         req: &ExerciseRequest,
@@ -1779,10 +1780,19 @@ impl TradingRoot {
             .append_money(&[NewEvent::new(&req.account, self.clock.now(), asked)])
             .await
             .map_err(core)?;
-        let answer = broker
-            .exercise(SESSION_TOKEN, req)
-            .await
-            .map_err(venue_said);
+        let answer = match broker.exercise(SESSION_TOKEN, req).await {
+            // The venue may have acted: its answer never came, so no row says it did.
+            Err(
+                e @ (BrokerageError::AckedUnconfirmed(_)
+                | BrokerageError::Network(_)
+                | BrokerageError::Provider(_)),
+            ) => {
+                return Err(TradingError::Vendor(format!(
+                    "{e}. The exercise may have gone through: check the account at the brokerage before asking again"
+                )));
+            }
+            answer => answer.map_err(venue_said),
+        };
         let answered = EventKind::ExerciseAnswered {
             request_id,
             refused: answer.as_ref().err().map(ToString::to_string),
@@ -7075,6 +7085,13 @@ pub(crate) mod tests {
         {
             Box::pin(async { Err(BrokerageError::Network("no answer".into())) })
         }
+        fn exercise(
+            &self,
+            _: &str,
+            _: &ExerciseRequest,
+        ) -> Pin<Box<dyn Future<Output = Result<(), BrokerageError>> + Send + '_>> {
+            Box::pin(async { Err(BrokerageError::Network("no answer".into())) })
+        }
         fn order_status(
             &self,
             token: &str,
@@ -9101,6 +9118,26 @@ pub(crate) mod tests {
         assert_eq!(source, &OrderSource::Human);
         assert_eq!(contract, "AMD261218C00200000");
         assert_eq!(words, &refused.to_string());
+    }
+
+    /// An exercise the venue may have taken with its answer lost is journaled
+    /// as asked and never as refused, and the person is told it may stand.
+    #[tokio::test]
+    async fn an_exercise_whose_answer_is_lost_is_not_journaled_as_refused() {
+        use stadium::event::EventKind;
+        let dir = tempfile::tempdir().unwrap();
+        let (_, sim) = crate::arms::sim_arm(None, None).unwrap();
+        let root = breakout_root_over(dir.path(), Arc::new(Unanswered(sim))).await;
+        let lost = root
+            .exercise(&exercise_ask(ACCOUNT), &OrderSource::Human)
+            .await
+            .expect_err("no answer came");
+        assert!(lost.to_string().contains("may have gone through"), "{lost}");
+        let rows = exercise_rows(&root, ACCOUNT).await;
+        assert!(
+            matches!(rows.as_slice(), [EventKind::ExerciseRequested { .. }]),
+            "{rows:?}"
+        );
     }
 
     /// A torn tail costs nothing but the half line; a bad line inside the

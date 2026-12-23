@@ -1127,8 +1127,9 @@ fn this_computer() -> String {
         .unwrap_or_else(|| "this computer".into())
 }
 
-/// What a pairing or an assertion buys the phone.
-#[derive(Debug, Serialize, Deserialize)]
+/// What a pairing or an assertion buys the phone. No `Debug`: it holds the
+/// token.
+#[derive(Serialize, Deserialize)]
 pub struct Minted {
     pub token: String,
     pub rp_id: String,

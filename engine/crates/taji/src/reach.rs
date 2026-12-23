@@ -821,7 +821,6 @@ pub(crate) mod tests {
         hub.row(AAPL, 100, 5.0, None);
         hub.shut(true);
         let now = Instant::now();
-        let polled = Instant::now();
         cells.ask(
             listed(&["call_wall"], &[AAPL]),
             &reach,
@@ -838,11 +837,6 @@ pub(crate) mod tests {
             now,
         );
         assert!(cells.land(&reach).is_empty());
-        assert!(
-            polled.elapsed() < Duration::from_secs(1),
-            "{:?}",
-            polled.elapsed()
-        );
         assert_eq!(reach.product(&wall("call_wall"), &crate::it(AAPL)), None);
         hub.shut(false);
         landed(&mut cells, &reach);

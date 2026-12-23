@@ -12700,6 +12700,7 @@ mod default_indicator_tests {
 #[cfg(test)]
 mod link_venue_tests {
     use super::*;
+    use crate::entitlements::oauth::tests::held_port;
 
     /// A vault that is not open refuses a pasted pair `vault` before any dial,
     /// not `storage_failed` after the probe.
@@ -13517,14 +13518,6 @@ mod link_venue_tests {
         }
     }
 
-    /// A loopback port nothing holds right now.
-    fn free_port() -> u16 {
-        std::net::TcpListener::bind(("127.0.0.1", 0))
-            .and_then(|listener| listener.local_addr())
-            .expect("a port")
-            .port()
-    }
-
     /// `id`'s stand-in sign-in, called back at `http://localhost:<port>/cb`.
     fn signs_in(id: &'static str, token: &str, port: u16) -> Arc<dyn Auth> {
         Arc::new(SignsIn {
@@ -13566,7 +13559,7 @@ mod link_venue_tests {
         let _vault = Open::new();
         let lapses = taji_trading::venues::standin::venue("toy-lapses", &TOY_LAPSES);
         let fixed = taji_trading::venues::standin::venue("toy-fixed", &TOY_FIXED);
-        let (declared, sealed) = (free_port(), free_port());
+        let (declared, sealed) = (held_port(), held_port());
         let sealed_callback = format!("http://localhost:{sealed}/again");
         seal_sign_in(lapses, &sealed_callback);
         seal_sign_in(fixed, &sealed_callback);
@@ -13637,9 +13630,9 @@ mod link_venue_tests {
     fn a_callback_off_the_declared_scheme_and_host_is_callback() {
         let _vault = Open::new();
         let lapses = taji_trading::venues::standin::venue("toy-lapses", &TOY_LAPSES);
-        let port = free_port();
+        let port = held_port();
         let begin = |callback: String| {
-            let auth = signs_in("toy-lapses", "http://toy.invalid/token", free_port());
+            let auth = signs_in("toy-lapses", "http://toy.invalid/token", held_port());
             let (key, secret) = (Some("toy".to_string()), Some("first".to_string()));
             App::link_oauth(lapses, key, secret, Some(callback), None, Some(auth))
         };
@@ -13680,7 +13673,7 @@ mod link_venue_tests {
                 .mount(&server),
         );
         let lapses = taji_trading::venues::standin::venue("toy-lapses", &TOY_LAPSES);
-        let port = free_port();
+        let port = held_port();
         let auth = signs_in("toy-lapses", &format!("{}/token", server.uri()), port);
         let (key, secret) = (Some("toy".to_string()), Some("first".to_string()));
         let ((_, work), url) =
@@ -25107,7 +25100,8 @@ mod request_tests {
 
 #[cfg(test)]
 mod heavy_canary_gate_tests {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
+    use taji_types::testing::HANG;
 
     /// A quit shutting the runtime down while a source's first worker waits on
     /// the canary there ends within the canary's run, never at the runtime's
@@ -25126,9 +25120,9 @@ mod heavy_canary_gate_tests {
         });
         entered.recv().unwrap();
         let quit = Instant::now();
-        runtime.shutdown_timeout(Duration::from_secs(10));
+        runtime.shutdown_timeout(HANG);
         assert!(
-            quit.elapsed() < Duration::from_secs(5),
+            quit.elapsed() < HANG,
             "the shutdown waited {:?} on the canary",
             quit.elapsed()
         );
