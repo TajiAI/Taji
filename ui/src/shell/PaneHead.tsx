@@ -14,6 +14,7 @@ import { useCompact } from "@taji/kit/shell/compact";
 import { said as sentence } from "@taji/kit/trade/refusal";
 import { storedTableNode, type StoredTable } from "@taji/kit/state/study";
 import { ask, useNode, Versions } from "@taji/plugin";
+import { sayLine } from "@taji/plugin/window";
 import type { components } from "@taji/wire";
 import { askPrompt, paneMention, selectedObjects, selectionMention, useMention } from "../agent/composer";
 import { installedName, installedTip, upstreamOf, writtenBy, type PluginRow } from "./installed";
@@ -90,20 +91,20 @@ const reachesOf = (table: StoredTable) => [...new Set(table.columns.flatMap((col
 /** After the badge, on a pane's head and an answer's: the kernel's sentence naming the written plugin whose product the pane shows (`origin`),
  * which opens its versions (its key named on the focused pane, `here`); on a `taji.card` over a Desk custom's source, the trigger of that
  * custom's versions; else that of the hosts each written plugin a stored table folds reaches; nothing for any other pane. */
-export function Reach({ deskId, kind, props, origin, here, onSaid }: { deskId: string; kind: string; props: unknown; origin: Sourced | null | undefined; here: boolean; onSaid?: (line: string) => void }) {
+export function Reach({ deskId, kind, props, origin, here }: { deskId: string; kind: string; props: unknown; origin: Sourced | null | undefined; here: boolean }) {
   const folded = useNode<StoredTable, string>(storedTableNode(deskId, props), reachesOf).data;
   const reach = origin?.said ?? folded;
   const id = origin ? pluginOf({ origin }) : null;
   const custom = kind === "taji.card" ? bareIndicator(props) : null;
   if (custom)
     return (
-      <Versions base={`desk/${deskId}/indicators/${custom}`} tip={`Versions of ${custom}`} className="ph-reach" eid="pane.reach" keys={tipKeys("versions", { here })} onSaid={onSaid}>
+      <Versions base={`desk/${deskId}/indicators/${custom}`} tip={`Versions of ${custom}`} className="ph-reach" eid="pane.reach" keys={tipKeys("versions", { here })} onSaid={sayLine}>
         <span className="ph-reach-said">Written on this desk</span>
       </Versions>
     );
   if (!reach) return null;
   return id ? (
-    <Versions base={`plugins/${id}`} tip={reach} className="ph-reach" eid="pane.reach" keys={tipKeys("versions", { here })} onSaid={onSaid}>
+    <Versions base={`plugins/${id}`} tip={reach} className="ph-reach" eid="pane.reach" keys={tipKeys("versions", { here })} onSaid={sayLine}>
       <span className="ph-reach-said">{reach}</span>
     </Versions>
   ) : (
@@ -228,10 +229,10 @@ export default function PaneHead({
           </span>
           {item && <span className="ph-item" data-eid="pane.item">{item}</span>}
           <Badge badge={own?.badge} />
-          <Reach deskId={deskId} kind={kind} props={own?.props} origin={own?.origin} here={here} onSaid={setSaid} />
+          <Reach deskId={deskId} kind={kind} props={own?.props} origin={own?.origin} here={here} />
         </>
       ) : (
-        <Reach deskId={deskId} kind={kind} props={own?.props} origin={own?.origin} here={here} onSaid={setSaid} />
+        <Reach deskId={deskId} kind={kind} props={own?.props} origin={own?.origin} here={here} />
       )}
       {own?.from && <span className="ph-from" data-eid="pane.from" data-tip={`Built from ${own.from}`}>{own.from}</span>}
       <div className="ph-tools" data-eid="pane.tools">

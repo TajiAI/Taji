@@ -56,7 +56,7 @@ test("watches answered while the notes are still read draw over the frame: each 
 
 test("a refused notes read says the kernel's words, not a frame forever", () => {
   const markup = shown(new Refused("desk/d/notes", 404, { error: "no_desk", reason: "desk d is gone" }), []);
-  expect(markup).toContain("404 · no_desk: desk d is gone");
+  expect(markup).toContain("Desk d is gone");
   expect(markup).not.toContain("No notes yet");
 });
 
@@ -73,13 +73,13 @@ test("answered notes draw their days", () => {
 });
 
 test("a failed reread over held notes keeps them, never its refusal", () => {
-  const markup = shown(new Held([{ at_utc: 1790697600, author: "claude-code", text: "Opening range set" }], new Refused("desk/d/notes", 503, { error: "busy" })), []);
+  const markup = shown(new Held([{ at_utc: 1790697600, author: "claude-code", text: "Opening range set" }], new Refused("desk/d/notes", 503, { error: "busy", reason: "the store is busy" })), []);
   expect(markup).toContain("Opening range set");
-  expect(markup).not.toContain("503");
+  expect(markup).not.toContain("The store is busy");
 });
 
 test("no notes and a refused watches read says the refusal, never No notes yet", () => {
   const markup = shown([], new Refused("desk/d/watches", 404, { error: "no_desk", reason: "desk d is gone" }));
-  expect(markup).toContain("404 · no_desk: desk d is gone");
+  expect(markup).toContain("Desk d is gone");
   expect(markup).not.toContain("No notes yet");
 });

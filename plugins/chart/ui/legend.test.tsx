@@ -635,7 +635,7 @@ test("the title row's flag sets red on a listed symbol, clears a set one, and sa
     ["desk/d/watchlist/flag", { symbol: "equity:AAPL", flag: null }],
     ["desk/d/watchlist/flag", { symbol: "equity:AAPL", flag: "red" }],
   ]);
-  expect(await flagAct("d", "equity:AAPL", null, answer(409, { error: "not_listed", reason: "AAPL is not on the watchlist" }))).toBe("409 · not_listed: AAPL is not on the watchlist");
+  expect(await flagAct("d", "equity:AAPL", null, answer(409, { error: "not_listed", reason: "AAPL is not on the watchlist" }))).toBe("AAPL is not on the watchlist");
 });
 
 test("at rest a forward-shifted output reads its far right, past the last bar; hovered, or unshifted, the bar's own", () => {

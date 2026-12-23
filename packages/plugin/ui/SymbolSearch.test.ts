@@ -140,7 +140,7 @@ test("a root no linked provider lists contracts for still charts its continuous 
   const locked = new Refused("get/search", 409, { error: "vault_locked", provider: "schwab", reason: "schwab: vault locked: unlock in Taji's window" });
   expect(rootPick(nq, { error: locked })).toEqual({ go: { symbol: "@NQ", item: "continuous:@NQ", name: "continuous · front contract", cls: "future", provider: "listings" } });
   const vendor = new Refused("get/search", 502, { error: "vendor", reason: "tradestation timed out" });
-  expect(rootPick(nq, { error: vendor })).toEqual({ refusal: "vendor: tradestation timed out" });
+  expect(rootPick(nq, { error: vendor })).toEqual({ refusal: "Tradestation timed out" });
   expect(rootPick(nq, {})).toBeNull();
 });
 

@@ -48,14 +48,14 @@ test("while the desk's layout is read there is no chart yet, so the ladder draws
   expect(pending).toMatch(/<div class="dom" data-eid="ladder" data-pending="true">/);
   expect(pending).not.toContain("No chart");
   const refused = shown(undefined, null, new Refused("desk/d/layout", 500, { error: "io", reason: "layout unreadable" }));
-  expect(refused).toContain("500 · io: layout unreadable");
+  expect(refused).toContain("Layout unreadable");
   expect(refused).not.toContain("data-pending");
   expect(refused).not.toContain("No chart");
 });
 
 test("a refused view says the kernel's words, not a frame forever", () => {
   const markup = shown(new Refused(`${CHART}/view`, 404, { error: "no_pane", reason: "pane 1 is gone" }));
-  expect(markup).toContain("404 · no_pane: pane 1 is gone");
+  expect(markup).toContain("Pane 1 is gone");
   expect(markup).not.toContain("data-pending");
   expect(markup).not.toContain("No chart");
 });

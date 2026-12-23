@@ -3,8 +3,9 @@
 // that needs what only the main window draws (the link sheet, the composer, another pane) says so in the head.
 import { Pin, PinOff } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Refused, useNode } from "@taji/plugin";
+import { Refused, sayRefused, useNode } from "@taji/plugin";
 import { bindShell, onRefused, useRegistry } from "@taji/plugin/host";
+import { sayNote, useUndoNote } from "@taji/plugin/window";
 import type { LayoutNode, LayoutRow } from "@taji/kit/shell/layout";
 import Tip from "@taji/kit/shell/Tip";
 import { reachLine, useLink } from "@taji/kit/state/link";
@@ -21,26 +22,26 @@ import "./monitor.css";
 
 const ELSEWHERE = "Do this in Taji's main window.";
 
-/** What the head says: the link down or stale, else the last of a pane's note, a refused act's words and `ELSEWHERE`. */
-function useSaid(): string | null {
-  const [said, setSaid] = useState<string | null>(null);
+/** What the head says: the link down or stale, else the window's note: a pane's line, a refused act's words, `ELSEWHERE`. */
+function useSaid(): { text: string; refused: boolean } | null {
+  const note = useUndoNote();
   const unreached = reachLine(useLink(), "Figures may be old.");
   const linking = useLinkOpen();
   useEffect(() => {
     if (!linking) return;
     closeLink();
-    setSaid(ELSEWHERE);
+    sayRefused(ELSEWHERE);
   }, [linking]);
   useEffect(() => {
-    const elsewhere = () => setSaid(ELSEWHERE);
+    const elsewhere = () => sayRefused(ELSEWHERE);
     const offs = [
-      bindShell({ say: setSaid, openLink: elsewhere, unlockAgain: elsewhere, openPane: elsewhere, openView: elsewhere, pickSymbol: async () => (elsewhere(), null) }),
+      bindShell({ say: sayNote, openLink: elsewhere, unlockAgain: elsewhere, openPane: elsewhere, openView: elsewhere, pickSymbol: async () => (elsewhere(), null) }),
       onAskPrompt(elsewhere),
-      onRefused(({ line, words }) => setSaid(`${line}: ${words}`)),
+      onRefused(({ line, words }) => sayRefused(`${line}: ${words}`)),
     ];
     return () => offs.forEach((off) => off());
   }, []);
-  return unreached ?? said;
+  return unreached ? { text: unreached, refused: true } : note;
 }
 
 /** The sentence in place of a pane its desk's layout does not hold; null while the desk's layouts are read. */
@@ -73,7 +74,7 @@ export default function Monitor() {
         <div className="pane-head" data-eid="pane.head">
           {record && <WrittenMark kind={record.kind} />}
           {word && <span className="ph-kind" data-eid="pane.kind">{word}</span>}
-          {said && <span className="ph-said" role="status" data-tip={said} data-tip-cut="">{said}</span>}
+          {said && <span className="ph-said" role="status" data-plain={!said.refused || undefined} data-tip={said.text} data-tip-cut="">{said.text}</span>}
           {monitor && (
             <button
               type="button"

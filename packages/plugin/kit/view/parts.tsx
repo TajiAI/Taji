@@ -13,7 +13,7 @@ import Segmented from "@taji/kit/ui/Segmented";
 import Tick from "@taji/kit/ui/Tick";
 import { Card as KitCard, Grid, Stack, Stat, TakeawayRow, type CardProps } from "@taji/kit/ui/view/index";
 import { Chart } from "../../chart/index";
-import { Act, ask, classOf, decimalNumber, DelayedChip, draft, INDICATIVE, providerName, QUOTED, Refused, refusalLine, rereadWhere, say, setChartSymbol, STAGE_LOADING, textOf, trackTerms, Unserved, useDisplayTz, useNode, usePaneShown, usePickedAccount, useQuotes, useRows, useStage, type RowsBody } from "../../index";
+import { Act, ask, classOf, decimalNumber, DelayedChip, draft, INDICATIVE, providerName, QUOTED, Refused, rereadWhere, say, sayRefused, setChartSymbol, STAGE_LOADING, textOf, trackTerms, Unserved, useDisplayTz, useNode, usePaneShown, usePickedAccount, useQuotes, useRows, useStage, type RowsBody } from "../../index";
 import { axisDay, axisText, axisTicks, dayText, dayZone, plain, priceText, printed, roundStep, roundText, ticksBy, viewText, whenText, wordsOf, type Format } from "./figures";
 
 export type Row = Record<string, unknown>;
@@ -323,7 +323,7 @@ function streamed(quote: ReturnType<typeof useQuotes>[number], column: string, i
   const who = delay?.provider ?? quote?.provider;
   const by = who ? providerName(who) : at === null ? null : "Quote";
   const lapsed = quote?.lapsed ?? null;
-  return { value, error: value === null && quote?.refused ? new Error(quote.refused) : null, pending: !quote, whose: { by, at, delay, lapsed, streamed: true } as Whose, lapsed, unit: undefined, item, held: false, day: column === "last" ? quote : undefined };
+  return { value, error: value === null && quote?.refused ? new Error(said({ reason: quote.refused })) : null, pending: !quote, whose: { by, at, delay, lapsed, streamed: true } as Whose, lapsed, unit: undefined, item, held: false, day: column === "last" ? quote : undefined };
 }
 
 function served({ data, error, pending, held }: ReturnType<typeof useSource>, binding: Binding, told: string | null) {
@@ -801,7 +801,7 @@ export async function showOnChart(symbol: string) {
   try {
     await setChartSymbol(symbol);
   } catch (refused) {
-    say(refused instanceof Refused ? refusalLine(refused.status, refused.body) : String(refused));
+    sayRefused(refused instanceof Refused ? refused.body : String(refused));
   }
 }
 
@@ -819,10 +819,10 @@ export function AskAgent({ text, row }: { text: string; row?: Row }) {
   const go = async () => {
     try {
       const answer = await ask({ text, ...(row && { rows: [row] }) });
-      if (answer === "none") say("No conversation is open here to draft in");
-      if (answer === "kept") say("Your own draft stands: the question was not added");
+      if (answer === "none") sayRefused("No conversation is open here to draft in");
+      if (answer === "kept") sayRefused("Your own draft stands: the question was not added");
     } catch (refused) {
-      say(refused instanceof Error ? refused.message : String(refused));
+      sayRefused(refused instanceof Error ? refused.message : String(refused));
     }
   };
   return (
@@ -841,11 +841,12 @@ export function DraftOrder({ symbol, side, qty, price }: { symbol: string; side:
   const last = quote?.lapsed === undefined ? (quote?.last ?? null) : null;
   const at = price ?? last;
   const go = async () => {
-    if (!stage) return say(STAGE_LOADING);
-    if (!account) return say(`No ${stage} account trades ${textOf(symbol)}`);
-    if (!at) return say(`${textOf(symbol)} has no live price`);
+    if (!stage) return sayRefused(STAGE_LOADING);
+    if (!account) return sayRefused(`No ${stage} account trades ${textOf(symbol)}`);
+    if (!at) return sayRefused(`${textOf(symbol)} has no live price`);
     const answer = await draft(account.id, "stage", { symbol, side, order_type: "limit", price: at, spot: last ?? at, ...(qty && { qty }), live: stage === "live", ...(!price && trackTerms()) });
-    say(answer.status === 200 ? `${textOf(symbol)} is in your ticket, not sent` : refusalLine(answer.status, answer.body));
+    if (answer.status !== 200) return sayRefused(answer.body);
+    say(`${textOf(symbol)} is in your ticket, not sent`);
   };
   return (
     <Do eid="view.stage_draft" onClick={() => void go()}>

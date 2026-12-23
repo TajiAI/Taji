@@ -149,14 +149,14 @@ test("reloaded under other windows, Stay on top reads off", async () => {
   expect(at("monitor.top")!.getAttribute("aria-pressed")).toBe("false");
 });
 
-test("the head says a pane's note, and where to do what only the main window can", async () => {
+test("the head says a pane's note in plain words, and marks as refused where to do what only the main window can", async () => {
   await open("desk=d&pane=3");
-  const said = () => document.querySelector(".ph-said")?.textContent ?? null;
+  const said = () => [document.querySelector(".ph-said")?.textContent, document.querySelector(".ph-said")?.hasAttribute("data-plain")];
   await until(() => at("body.watchlist") !== null);
   for (const elsewhere of [askPrompt, () => openLink("vault")]) {
     await act(async () => say("Levels: no rows"));
-    expect(said()).toBe("Levels: no rows");
+    expect(said()).toEqual(["Levels: no rows", true]);
     await act(async () => elsewhere());
-    expect(said()).toBe("Do this in Taji's main window.");
+    expect(said()).toEqual(["Do this in Taji's main window.", false]);
   }
 });

@@ -5,8 +5,7 @@
 import { act, type Patch } from "../state/act";
 import { rereadWhere } from "../state/store";
 import { kernelNow, verb, verbWithin } from "../state/wire";
-import { say } from "../ui/host";
-import { words } from "@taji/kit/trade/refusal";
+import { sayRefused } from "../ui/host";
 
 type Answer = Awaited<ReturnType<typeof verb>>;
 
@@ -65,7 +64,7 @@ export async function send(post: Post, { answerMs = PLACE_BUDGET_MS, worded = fa
       ? act(post.path, post.body, post.patches)
       : verb(post.path, post.body));
   // An order act is taken with a 202.
-  if ((answer.status === 0 || answer.status >= 300) && !worded) say(words(answer.body));
+  if ((answer.status === 0 || answer.status >= 300) && !worded) sayRefused(answer.body);
   return answer;
 }
 

@@ -1,8 +1,9 @@
 /* The order ticket: floating 414 wide over the chart, or filling a `ticket` pane. */
 
 .ticket{display:flex;flex-direction:column;font-size:var(--fs-ui);color:var(--ink)}
-/* Fixed under the toolbar, left of the price axis (past a hidden dock's handle, --canvas-end: dock.css), scrolling inside the window. */
-.ticket.float{position:fixed;z-index:20;top:calc(var(--frame-gap) + var(--frame-toolbar) + var(--sp-12));
+/* Fixed under the toolbar, left of the price axis (past a hidden dock's handle, --canvas-end: dock.css), scrolling inside the window.
+   Over a shown answer (`.ans`, 21), which may have drafted it, by coming after it. */
+.ticket.float{position:fixed;z-index:21;top:calc(var(--frame-gap) + var(--frame-toolbar) + var(--sp-12));
   right:calc(var(--frame-gap) + var(--canvas-end, 0px) + var(--axis-price) + var(--sp-12));width:414px;
   max-height:calc(100dvh - var(--frame-gap) - var(--frame-toolbar) - var(--sp-24));box-shadow:var(--menu-drop)}
 /* In a pane: fills the pane with its own body scroll, no float chrome. */

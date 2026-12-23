@@ -113,7 +113,7 @@ test("a refused Show says the kernel's words on its card", async () => {
   refusals.set(`desk/${DESK}/layout/focus_pane`, { error: "gone", reason: "That pane is no longer on the desk." });
   const at = await draw("t1", ADD);
   await show(at, 1);
-  expect(at.querySelector('[data-eid="agent.pane.said"]')!.textContent).toBe("409 · gone: That pane is no longer on the desk.");
+  expect(at.querySelector('[data-eid="agent.pane.said"]')!.textContent).toBe("That pane is no longer on the desk.");
 });
 
 test("a tool call no acted row names draws no card", async () => {

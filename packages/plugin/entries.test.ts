@@ -61,7 +61,7 @@ const INDEX = [
     "asOfIn", "ask", "bookAccountOf", "bookPath", "classOf", "clockIn", "compactNumber", "decimalNumber", "definePlugin", "draft", "fieldPatch",
     "getProduct", "getRows", "invalidate", "itemOf", "items", "keep", "keepPane", "keepPaneOwn", "lastSeq", "late", "markNote", "marksNote",
     "mention", "onFrame", "onSettings", "paneKey", "paneSetting", "pickSymbol", "positionOf", "positionsRefusalOf",
-    "providerName", "read", "refusalLine", "rereadChain", "rereadSearches", "rereadWhere", "rowsBodyOf", "rowsFromArrow", "run", "runsBefore", "say",
+    "providerName", "read", "refusalLine", "rereadChain", "rereadSearches", "rereadWhere", "rowsBodyOf", "rowsFromArrow", "run", "runsBefore", "say", "sayRefused",
     "schedule", "searchQuery", "seatAt", "seatSaid", "setChartSymbol", "setPaneProps", "setSymbol", "setView", "setting", "settled", "subscribeBars", "switchDesk", "textOf",
     "trackTerms", "tradingSettings", "unservedWords", "useBars", "useBarsEach", "useBarsPick", "useBook", "useChain", "useChainEach", "useChartBars",
     "useConnection", "useDayQuote", "useDisplayTz", "useNode", "useNodes", "useOverlay", "usePaneShown", "usePaneState", "usePickedAccount", "usePin", "usePinnedNode", "usePositions",
@@ -75,7 +75,7 @@ const WINDOW = [
     "Undoable", "approvalPost", "asOneClick", "bookRows", "cancelOrder", "chooseBook", "closePosition", "displayTzPost", "draftPost",
     "flipped", "heldAsk", "heldWhy", "hold", "inflight", "keepTrading", "kernelNow", "legTicketDrawn", "linePost", "liveClient", "markDomDraft",
     "markSending", "market", "offered", "oneClickOff", "openLink", "openPane", "openView", "placeDraft", "pressSend", "previewTrading",
-    "queryClient", "refuse", "resumeTrading", "reversePosition", "routeBook", "rowsState", "sayLine", "sayNote", "sayRefused", "send", "sendDraft", "setDisplayTz", "setStage",
+    "queryClient", "refuse", "resumeTrading", "reversePosition", "routeBook", "rowsState", "sayLine", "sayNote", "send", "sendDraft", "setDisplayTz", "setStage",
     "sideHeld", "stageBook", "stageOrder", "stageState", "stopSending", "trackKey", "trade", "undoChart", "unlockAgain", "useBookAccount",
     "useBookPick", "useHalted", "useRouted", "useSending", "useUndoNote",
 ];

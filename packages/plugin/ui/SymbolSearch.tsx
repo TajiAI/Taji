@@ -23,7 +23,7 @@ import { keep, setting } from "../state/settings";
 import { Refused } from "../state/wire";
 import { rereadSearches, useProductEach } from "../state/data";
 import { useNode } from "../state/store";
-import { words } from "@taji/kit/trade/refusal";
+import { said } from "@taji/kit/trade/refusal";
 import Logo from "@taji/kit/ui/Logo";
 import { searchQuery, setSymbol, setView } from "./acts";
 import { send, type Post } from "../trade/acts";
@@ -130,7 +130,7 @@ const continuousOf = (root: string): Contract => ({ symbol: `@${root}`, item: `c
 export function rootPick(picking: Hit, pick: { data?: { rows?: Contract[]; provider?: string }; error?: Error | null }): { go: Hit } | { expand: string } | { refusal: string } | null {
   // Nothing linked lists contracts, which says nothing of who charts them: the root's continuous row needs no listing.
   if (unlisted(pick.error)) return { go: continuousHit([continuousOf(rootOf(picking.symbol))], picking.provider)! };
-  if (pick.error) return { refusal: pick.error instanceof Refused ? words(pick.error.body) : pick.error.message };
+  if (pick.error) return { refusal: pick.error instanceof Refused ? said(pick.error.body) : pick.error.message };
   if (!pick.data) return null;
   const hit = continuousHit(pick.data.rows ?? [], pick.data.provider ?? picking.provider);
   return hit ? { go: hit } : { expand: rootOf(picking.symbol) };
@@ -202,7 +202,7 @@ export function noRows(draft: string, asked: string, pending: boolean, refused: 
   // Nothing held matches and nothing linked searches: the empty words, and where to link a source.
   if (notServed(refused))
     return `${NONE}. Link a provider in Connections to search ${tab === "all" ? "more symbols" : TABS.find((one) => one.id === tab)!.name.toLowerCase()}.`;
-  if (refused) return refused instanceof Refused ? words(refused.body) : refused.message;
+  if (refused) return refused instanceof Refused ? said(refused.body) : refused.message;
   return NONE;
 }
 
@@ -382,7 +382,7 @@ export default function SymbolSearch({
     if (!change) return true;
     const answer = await send(change, { worded: true });
     if (answer.status === 200) return (setRefusal(null), true);
-    setRefusal(words(answer.body));
+    setRefusal(said(answer.body));
     return false;
   };
 
@@ -395,12 +395,12 @@ export default function SymbolSearch({
     if (row.item === item) return onClose();
     if (compare) return void ((await posting(comparePost(chart, compared, row.item))) && shift.current && onClose());
     if (!onPick) {
-      // The chart shows the pick at once; a refusal is said on the focused pane's note, the dialog gone.
+      // The chart shows the pick at once; a refusal is said on the window's note, the dialog gone.
       void send(setSymbol(chart, row.item));
       return onClose();
     }
     const answer = await onPick(row.item);
-    if (answer.status !== 200) return setRefusal(words(answer.body));
+    if (answer.status !== 200) return setRefusal(said(answer.body));
     setRefusal(null);
     if (shift.current) onClose();
   };

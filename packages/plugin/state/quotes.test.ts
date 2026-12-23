@@ -193,6 +193,22 @@ test("a stream refusal does not drop the seed's answer", async () => {
   expect(quoteOf("equity:TSLA")!.change).toBe("4.33");
 });
 
+test("a symbol nobody lists: its stream opens live and frames nothing, so the seed's refusal is its day, through a later status, until a row comes", async () => {
+  stops.push(watchQuote("equity:ZLM", true));
+  await turn();
+  const ask = sent.find((one) => one.type === "stream" && one.symbols?.[0] === "equity:ZLM")!;
+  const get = sent.find((one) => one.type === "get")!;
+  live().frame({ type: "status", id: ask.id, symbol: "ZLM", provider: "yahoo", liveness: "live", delay_s: null });
+  expect(quoteOf("equity:ZLM")).toBeUndefined();
+  live().frame({ type: "error", id: get.id, status: 502, error: { error: "vendor", reason: "yahoo answered no quote for ZLM" } });
+  expect(quoteOf("equity:ZLM")).toMatchObject({ last: null, refused: "yahoo answered no quote for ZLM", refused_code: "vendor" });
+  live().frame({ type: "status", id: ask.id, symbol: "ZLM", provider: "yahoo", liveness: "stale", delay_s: null });
+  expect(quoteOf("equity:ZLM")!.refused).toBe("yahoo answered no quote for ZLM");
+  rows(ask.id, day("5", "regular", "ZLM"));
+  expect(quoteOf("equity:ZLM")).toMatchObject({ change: "5" });
+  expect(quoteOf("equity:ZLM")!.refused).toBeUndefined();
+});
+
 test("a stream not live says why beside the seed's day: a refusal and its tag, a failed status, a lapse; a row clears it", async () => {
   stops.push(watchQuote("equity:META", true));
   await turn();

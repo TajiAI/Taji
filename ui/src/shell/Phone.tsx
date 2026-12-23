@@ -17,7 +17,7 @@ import { ago } from "@taji/kit/news/rows";
 import { textOf } from "@taji/kit/state/item";
 import { priceOf } from "@taji/kit/state/quote";
 import { clockIn, useNow } from "@taji/kit/state/time";
-import { words } from "@taji/kit/trade/refusal";
+import { said } from "@taji/kit/trade/refusal";
 import { MenuPop } from "@taji/kit/ui/Pop";
 import { Updown } from "@taji/kit/ui/Select";
 import { LINK, useLink } from "@taji/kit/state/link";
@@ -164,7 +164,7 @@ async function switchTo(desk: DeskRow): Promise<boolean> {
   if (desk.active) return true;
   const answer = await switchDesk(desk.id);
   if (answer.status !== 200) {
-    refuse({ account: "Taji", line: `Switch to ${desk.name ?? "Untitled desk"}`, words: words(answer.body) });
+    refuse({ account: "Taji", line: `Switch to ${desk.name ?? "Untitled desk"}`, words: said(answer.body) });
     return false;
   }
   await invalidate("ui");

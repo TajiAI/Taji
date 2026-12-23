@@ -376,7 +376,7 @@ test("a param the kernel refuses as the view lands goes back to the agent's, and
   await press(growth());
   await lay(node([landed(10, tuned("a"))]));
   await until(() => front() === "10" && notes.length > 0);
-  expect([growth().textContent, posts.length, notes]).toEqual(["12", 1, ["400 · bad_props: 15 is outside min and max"]]);
+  expect([growth().textContent, posts.length, notes]).toEqual(["12", 1, ["15 is outside min and max"]]);
 });
 
 for (const [how, on, status, stopReason] of [

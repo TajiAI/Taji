@@ -9,7 +9,7 @@
   "correctness/useExhaustiveDependencies plugins/chart/ui/ChartSettings.tsx": 9,
   "correctness/useExhaustiveDependencies plugins/chart/ui/Drawing.tsx": 11,
   "correctness/useExhaustiveDependencies plugins/chart/ui/IndicatorSettings.tsx": 17,
-  "correctness/useExhaustiveDependencies plugins/chart/ui/Pane.tsx": 87,
+  "correctness/useExhaustiveDependencies plugins/chart/ui/Pane.tsx": 84,
   "correctness/useExhaustiveDependencies plugins/chart/ui/RangeBar.tsx": 1,
   "correctness/useExhaustiveDependencies plugins/chart/ui/Timeframe.tsx": 4,
   "correctness/useExhaustiveDependencies plugins/chart/ui/events.tsx": 3,

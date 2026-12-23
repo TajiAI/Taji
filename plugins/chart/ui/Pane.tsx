@@ -8,7 +8,7 @@ import { ArrowDown, ArrowUp, Check, ChevronsDownUp, ChevronsRight, ChevronsUpDow
 import { AnimatePresence, useMotionValue } from "motion/react";
 import { Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties } from "react";
 import { items, useTradingSettings, setView, type ViewPatch, DIVIDENDS, invalidate, onFrame, QUOTED, read, Refused, rereadWhere, subscribeBars, PaneSource, SourceRefused, useBarsEach, useChartBars, useDisplayTz, useStyledBars, useNode, useQuote, useQuotes, verb, wantsWebGL, usePaneShown, type BarFrame, type BarRow, type Row, run, act as actOn } from "@taji/plugin";
-import { setDisplayTz, useBookAccount, useUndoNote, openPane, send, type Post, queryClient } from "@taji/plugin/window";
+import { setDisplayTz, useBookAccount, openPane, send, type Post, queryClient } from "@taji/plugin/window";
 import { itemOf, type Session, textOf } from "@taji/kit/state/item";
 import { useNow } from "@taji/kit/state/time";
 import { addDrawing, addFib, addHorizontal, addPosition, addRectangle, addText, addTrendline, deleteObject, eraseRuns, pauseAlert, regroup, removeAlert, linkStep, removeIndicator, updateIndicator, repricePosition, restartAlert, setAnchors, setCursor, setTimeframe, barsSource, type Anchors, type Extra, type Style, type TimePrice } from "./acts";
@@ -133,8 +133,6 @@ const LOAD_CAP = 12_000;
 /** How long a series may hold no rows before the plot says it is loading. */
 const LOADING_MS = 100;
 
-/** How long the undo note stands. */
-const NOTE_MS = 4000;
 /** How long a computed drawing's drag rests before the kernel's figures at its anchors are read. */
 const ASK_MS = 50;
 
@@ -315,7 +313,7 @@ type Fill = { id: string | null; execution_id: string; at: number; instrument: K
 type PaneProps = {
   deskId: string;
   paneId: number;
-  /** The focused pane: the one an undo note shows on and the drawing strip draws in. */
+  /** The focused pane: the one the drawing strip draws in. */
   active?: boolean;
   /** The chart the window watches (the focused chart, or the last one focused while another kind's pane is): its state is
    *  what sibling panes read. */
@@ -497,14 +495,6 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   const [auto, setAuto] = useState(true);
   /** A render: what no camera frame redraws (the profile, a percent scale's new zero) asked for one. */
   const [, redraw] = useReducer((n: number) => n + 1, 0);
-  const undone = useUndoNote();
-  const [note, setNote] = useState(false);
-  useEffect(() => {
-    if (!undone || !active) return;
-    setNote(true);
-    const hide = setTimeout(() => setNote(false), NOTE_MS);
-    return () => clearTimeout(hide);
-  }, [undone?.n]);
 
   // ── the reads ────────────────────────────────────────────────────────────
   const viewPath = `${chart}/view`;
@@ -4863,11 +4853,6 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
         taken={chartTemplates.map((one) => one.name)}
         onSave={(name) => view.data && writeChartTemplates(keptTemplate(chartTemplates, chartTemplateOf(name, view.data)))}
       />
-      {note && undone && (
-        <Float key={undone.n} className="undo-note" data-eid="pane.undo.note">
-          {undone.refused ? <span className="refused">{undone.refused}</span> : undone.text}
-        </Float>
-      )}
       {problem && <span className="problem">{problem}</span>}
       {loss.dead && <Lost onRetry={loss.retry} />}
       {alive && (

@@ -22,7 +22,7 @@ import { useNode } from "../state/store";
 import { via } from "../state/transport";
 import { Refused, verb } from "../state/wire";
 import { fieldPatch } from "./acts";
-import { bound, say } from "./host";
+import { bound, sayRefused } from "./host";
 import "./source-mark.css";
 
 type Schemas = components["schemas"];
@@ -72,7 +72,7 @@ function servers(coverage: Schemas["Coverage"], link: LinkNode | undefined, prod
 
 /** Whether the kernel took the act; its refusal goes on the host's note. */
 function took(answer: { status: number; body: unknown }): boolean {
-  if (answer.status !== 200) say(said(answer.body));
+  if (answer.status !== 200) sayRefused(answer.body);
   return answer.status === 200;
 }
 

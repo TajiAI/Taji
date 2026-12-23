@@ -288,7 +288,7 @@ export function serve(seat: Seat, sockets: Set<{ close(): void }>) {
     say: after("say", (note: string) => {
       const refused = spend("say");
       if (refused) throw refused;
-      bound.say?.(`${who}: ${noteLine(note)}`);
+      bound.say?.(`${who}: ${noteLine(note)}`, false);
     }),
     // Under the plugin's id, as the host knows it, its text and rows alone: a chip's name and stamp are never ones the frame wrote.
     ask: after("ask", async (question: Ask) => {

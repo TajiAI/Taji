@@ -94,6 +94,7 @@ button.ph-reach:is(:hover,[data-popup-open]){color:var(--ink)}
 .lk-pick[data-on]{background:var(--surface-3)}
 .ch-link[data-idle] .ch-link-emoji{opacity:.45}
 .ph-said{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--over)}
+.ph-said[data-plain]{color:var(--ink-2)}
 .ph-x{position:relative;isolation:isolate;display:grid;place-items:center;flex:none;width:var(--row);height:var(--row);margin:-1px;color:var(--ink-3)}
 .ph-x::before{content:"";position:absolute;inset:1px;z-index:-1;border-radius:50%}
 .ph-x:hover,.ph-x[data-popup-open]{color:var(--ink)}

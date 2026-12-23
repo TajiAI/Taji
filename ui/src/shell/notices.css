@@ -35,7 +35,8 @@
 .nt-line~.nt-words{flex:0 0 100%}
 .nt-line,.nt-cap,.nt-words,.af-name,.af-said{display:block}
 .nt-chip,.nt-plugin,.af-tick{padding:0 var(--sp-4);border-radius:var(--r-chip);background:var(--wash)}
-.nt-words{overflow-wrap:anywhere}
+.nt-words,.nt-note{overflow-wrap:anywhere}
+.nt-note{min-width:0;font-weight:400}
 
 /* An alert's fire (chart/toasts.tsx): Alert on and its ticker, the name and message, Edit alert and the time */
 .af-mark{flex:none}
