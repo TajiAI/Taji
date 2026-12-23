@@ -91,7 +91,7 @@ class Suites(unittest.TestCase):
         self.assertEqual(run("docs/guide/app.md")["shards"], "[1]")
 
     def test_a_separate_workspace_runs_its_job_and_not_the_root_suite(self):
-        for path in ("plugins/taji-gex/src/lib.rs", "plugins/taji-darkpool/Cargo.lock", "plugins/taji-orderflow/src/lib.rs", "docs/plugins/examples/sidecars/sidecars/src/main.rs", "docs/plugins/examples/strategy/strategy/src/lib.rs"):
+        for path in ("plugins/taji-gex/src/lib.rs", "plugins/taji-darkpool/Cargo.lock", "plugins/taji-orderflow/src/lib.rs", "docs/plugins/examples/sidecars/sidecars/src/main.rs"):
             with self.subTest(path=path):
                 result = run(path)
                 self.assertTrue(result["workspaces"])
@@ -100,6 +100,14 @@ class Suites(unittest.TestCase):
         result = run("packages/taji-rs/src/lib.rs")
         self.assertTrue(result["workspaces"])
         self.assertEqual(result["scope"], "--workspace")
+
+    def test_the_strategy_example_runs_its_workspace_and_the_tests_that_arm_a_copy_of_it(self):
+        result = run("docs/plugins/examples/strategy/strategy/src/lib.rs")
+        self.assertTrue(result["workspaces"])
+        self.assertIn(changes.STRATEGY_TESTS, result["filter"].split(" | "))
+        self.assertIn("-p taji-open", result["scope"])
+        with open(os.path.join(changes.ROOT, "engine/crates/taji-open/tests/headless/strategies.rs"), encoding="utf-8") as f:
+            self.assertIn(changes.STRATEGY_EXAMPLE.removesuffix("/strategy/*"), f.read())
 
     def test_the_wire_schema_runs_the_workspaces_whose_tests_read_it(self):
         # taji-rs's hub test holds each row's fields to schema/wire.json's columns.
@@ -181,7 +189,6 @@ class Suites(unittest.TestCase):
             "engine/crates/taji/scripts/boot.sh", "engine/crates/taji/scripts/desk_gate.sh", "engine/crates/taji/scripts/register_gate.sh",
             "engine/crates/taji/scripts/sidecar_gate.sh", "docs/plugins/examples/sidecars/sidecars/taji-plugin.toml", "engine/crates/taji/scripts/read_gate.py", "plugins/yahoo/scripts/python_gate.sh", "plugins/pyecho/pyecho.py",
             "engine/crates/taji/src/plugin_dev/replay.py", "agent/src/register.ts", "agent/src/mcp/stdio.ts", "agent/skills/taji/SKILL.md",
-            "engine/crates/taji/scripts/strategy_gate.sh", "docs/plugins/examples/strategy/strategy/src/lib.rs",
         ):
             with self.subTest(path=path):
                 self.assertTrue(run(path)["gates"])

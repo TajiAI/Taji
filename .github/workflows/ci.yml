@@ -235,8 +235,7 @@ jobs:
     needs: changes
     if: (needs.changes.outputs.code == 'true' || needs.changes.outputs.gates == 'true' || needs.changes.outputs.substrate == 'true') && needs.changes.outputs.warm != 'true'
     runs-on: ubuntu-latest
-    # strategy_gate.sh builds taji's and taji-open's tests on top of the gates before it.
-    timeout-minutes: 90
+    timeout-minutes: 60
     env:
       RUSTC_WRAPPER: sccache
       SCOPE: ${{ needs.changes.outputs.scope }}
@@ -281,18 +280,13 @@ jobs:
       - if: needs.changes.outputs.substrate == 'true'
         run: cargo test --locked --no-run
         working-directory: substrate/taji-sdk
-      # The doc tests' dependencies, which no build above fetched, and the SDK's own workspace, which taji-script's
-      # build script builds for wasm.
-      - if: needs.changes.outputs.code == 'true'
-        run: cargo fetch --locked && (cd substrate/taji-sdk && cargo fetch --locked)
+      # What no build above fetched: the crates the doc tests and python_gate.sh's `cargo tree` read, and the SDK's own
+      # workspace, which taji-script's build script builds for wasm.
+      - run: cargo fetch --locked && (cd substrate/taji-sdk && cargo fetch --locked)
       # The sidecars example's, which sidecar_gate.sh builds offline: its own workspace.
       - if: needs.changes.outputs.gates == 'true'
         run: cargo fetch --locked
         working-directory: docs/plugins/examples/sidecars/sidecars
-      # strategy_gate.sh's: the root's dev-dependencies, as it builds taji-open's headless example and tests, and the
-      # strategy example's, which its rows build offline.
-      - if: needs.changes.outputs.gates == 'true'
-        run: cargo fetch --locked && (cd docs/plugins/examples/strategy/strategy && cargo fetch --locked)
       - *offline
       - if: needs.changes.outputs.code == 'true'
         run: read -ra scope <<< "$SCOPE" && offline cargo test --locked --doc "${scope[@]}"
@@ -323,10 +317,6 @@ jobs:
       # fewer. It runs on /tmp: `offline` is setuid `sg`, which drops TMPDIR.
       - if: needs.changes.outputs.gates == 'true'
         run: offline bash engine/crates/taji/scripts/sidecar_gate.sh
-      # A strategy proposed, armed, trading on taji_sim, halted, crashed and tampered with, its armed child under
-      # bubblewrap; it builds and tests taji-open, taji and taji-trading itself.
-      - if: needs.changes.outputs.gates == 'true'
-        run: offline bash engine/crates/taji/scripts/strategy_gate.sh
       - run: git diff --exit-code
       - *sccache-stats
 
