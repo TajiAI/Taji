@@ -42,6 +42,7 @@ Nothing compares two schemas for you: whoever makes a change classes it by this 
 | An `enum` value removed | breaking | additive |
 | A member set `deprecated: true` | additive | additive |
 | A bound, format, pattern or `$ref` changed | breaking | breaking |
+| A `200` where the route answered a refusal, such as a table served while it is still read | additive | breaking |
 | A route's `x-taji.scopes` narrowed | breaking | breaking |
 | A route's `x-taji.gate` or `x-taji.effect` changed or removed | breaking | breaking |
 | A route's `operationId` changed | breaking | breaking |

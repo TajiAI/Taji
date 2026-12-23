@@ -7,9 +7,10 @@
 import { Menu } from "@base-ui/react/menu";
 import { AtSign, Ellipsis } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
-import { act, decimalNumber, mention, Refused, setPaneProps, setSymbol, Unserved, useDisplayTz, useNode, useProduct, useTicks, verb, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
+import { act, decimalNumber, mention, Refused, providerName, setPaneProps, setSymbol, TAJI, Unserved, useDisplayTz, useNode, useProduct, useTicks, verb, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
 import { printed, type Format } from "@taji/plugin/kit";
 import { asOfIn } from "@taji/kit/state/time";
+import { useProviders } from "@taji/kit/link/forms";
 import { rowItem, textOf } from "@taji/kit/state/item";
 import { storedTableNode, type StoredTable } from "@taji/kit/state/study";
 import KitTable, { type Columns, type Sort } from "@taji/kit/table/Table";
@@ -53,6 +54,8 @@ function unitFormat(unit: string | null): Format {
 /** The tip a cell shows on focus: who served it, when it stood and was known, and how it was computed. */
 const tipOf = (lines: (string | null)[]) => lines.filter(Boolean).join("\n");
 
+const servedBy = (provider: string) => (provider === TAJI ? "Worked out by Taji" : `From ${providerName(provider)}`);
+
 /** `wanted` picked from `served` by name, in order; none wanted, every served column. A name not served draws empty. */
 function picked(served: Served[], wanted: TableProps["columns"]): { column: Served; at: number }[] {
   if (!wanted?.length) return served.map((column, at) => ({ column, at }));
@@ -83,7 +86,7 @@ function storedGrid(table: StoredTable, wanted: TableProps["columns"], asOf: (t:
     cells: columns.map(({ column, at }): Cell => {
       const cell = row.cells[at];
       if (!cell) return null;
-      const tip = tipOf([cell.provider ? `From ${cell.provider}` : "Worked out by Taji", `Known at ${asOf(cell.at_utc)}`, column.how, column.origin?.said ?? null]);
+      const tip = tipOf([servedBy(cell.provider ?? TAJI), `Known at ${asOf(cell.at_utc)}`, column.how, column.origin?.said ?? null]);
       return { value: cell.value, text: typeof cell.value === "string" ? cell.value : (printed(cell.value, column.format, zone, { item: row.symbol }) ?? ""), tip };
     }),
   }));
@@ -94,7 +97,7 @@ function productGrid(body: RowsBody, symbols: string | undefined, wanted: TableP
   const names = Object.keys(body.rows[0] ?? {}).filter((name) => !STAMPS.has(name));
   const served = names.map((name) => ({ name, label: name, format: name.endsWith("_utc") ? ("date" as const) : null, how: body.model ?? null, tool: null, origin: null }));
   const columns = picked(served, wanted);
-  const from = body.provider ? `From ${body.provider}` : body.computed_by ? `Computed by ${body.computed_by.plugin} ${body.computed_by.version}` : null;
+  const from = body.provider ? servedBy(body.provider) : body.computed_by ? `Computed by ${body.computed_by.plugin} ${body.computed_by.version}` : null;
   let at: number | null = null;
   const seen = new Map<string, number>();
   const rows = body.rows.map((row, i) => {
@@ -102,7 +105,7 @@ function productGrid(body: RowsBody, symbols: string | undefined, wanted: TableP
     const ts = typeof row.ts_utc === "number" ? row.ts_utc : null;
     const known = typeof row.knowable_utc === "number" ? row.knowable_utc : null;
     if (known !== null) at = Math.max(at ?? known, known);
-    const stamp = [from, ts === null ? null : `As of ${asOf(ts)}`, known === null ? null : `Known at ${asOf(known)}`];
+    const stamp = [typeof row.provider === "string" ? servedBy(row.provider) : from, ts === null ? null : `As of ${asOf(ts)}`, known === null ? null : `Known at ${asOf(known)}`];
     const base = `${symbol ?? ""}@${ts ?? i}`;
     const nth = (seen.get(base) ?? 0) + 1;
     seen.set(base, nth);
@@ -216,9 +219,11 @@ export function StockRows({ deskId, chart, paneId, props: raw, onProps }: Pick<P
   const asOf = useMemo(() => asOfIn(zone), [zone]);
   const [said, say] = useSaid();
   const wanted = props?.columns;
+  const providers = useProviders();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `servedBy` reads the names `providers` refills
   const grid = useMemo(
     () => (product ? (read.data ? productGrid(read.data, product.words?.symbols, wanted, asOf, zone) : null) : table.data ? storedGrid(table.data, wanted, asOf, zone) : null),
-    [product, read.data, table.data, wanted, asOf, zone],
+    [product, read.data, table.data, wanted, asOf, zone, providers],
   );
 
   const { error, pending } = product ? read : table;

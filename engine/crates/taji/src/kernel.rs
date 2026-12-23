@@ -9528,8 +9528,17 @@ impl App {
                 let pane = pane
                     .or(row.primary_chart_pane_id)
                     .ok_or_else(|| Reply::refusal(Code::Pane, "no chart pane"))?;
-                if holds(row, pane).is_none() {
+                let Some((kind, props)) = holds(row, pane) else {
                     return Err(Reply::refusal(Code::Pane, format!("no pane {pane}")));
+                };
+                if provider.is_some() && !crate::stock_panes::takes_pin(&kind, &props) {
+                    return Err(Reply::refusal(
+                        Code::Kind,
+                        format!(
+                            "no read of this {} pane takes a pin: name `provider` in the `words` of its props where a read has them, or order a product's sources for every pane on Auto with `link/prefer`",
+                            crate::stock_panes::word(&kind)
+                        ),
+                    ));
                 }
                 // The class its bars are of, on a chart alone.
                 let chart = (row.layout.as_grid())
@@ -19937,7 +19946,7 @@ schema = { type = "object" }
     fn set_provider_to_a_refused_plugins_source_answers_as_a_read_pinned_to_it() {
         let (mut desks, pane) = crate::tree::tests::stack_with_pane("index:SPX");
         let id = desks.active_id().expect("a Desk");
-        let kind = taji_pane_layout::PaneKindRecord::Watchlist;
+        let kind = taji_pane_layout::PaneKindRecord::Filings;
         let (answer_id, _) = desks
             .answer_add(id, kind, Value::Null, None, None, now_utc_secs())
             .expect("an answer");
@@ -19981,16 +19990,18 @@ schema = { type = "object" }
         assert_eq!(pins(&mut rig, id), each(&[], "refused-feed"));
     }
 
-    /// A Desk of two charts, a watchlist and an answer, and their ids: the
-    /// first chart's, the watchlist's and the answer's.
+    /// A Desk of two charts, a filings pane and a filings answer, and the
+    /// ids of the first chart, the pane and the answer.
     fn with_an_answer() -> (Desks, DeskId, [u32; 3]) {
-        let (mut desks, chart, _, watch) = two_charts_and_a_watchlist();
+        let (mut desks, chart, _, pane) = two_charts_and_a_watchlist();
         let id = desks.active_id().expect("a Desk");
-        let kind = taji_pane_layout::PaneKindRecord::Watchlist;
+        let kind = taji_pane_layout::PaneKindRecord::Filings;
+        let row = desks.active_mut().expect("a Desk");
+        seat_props(row, pane, kind.clone(), Value::Null);
         let (answer, _) = desks
             .answer_add(id, kind, Value::Null, None, None, now_utc_secs())
             .expect("an answer");
-        (desks, id, [chart, watch, answer])
+        (desks, id, [chart, pane, answer])
     }
 
     /// Every pane and answer `desk/<id>/layout` serves a `provider` on, with it.
@@ -20040,17 +20051,17 @@ schema = { type = "object" }
         (next, root)
     }
 
-    /// `set_provider` takes a pane of any kind and an answer, by the path or by
+    /// `set_provider` takes a pane and an answer, by the path or by
     /// `pane_id`: the layout is the one node changed, it serves the pin, no
     /// bars load, and a relaunch keeps it. A provider not linked is 422, a pane
     /// the Desk lacks 404, nothing kept of either; `null` leaves no view held.
     #[test]
-    fn set_provider_pins_a_pane_of_any_kind_over_a_relaunch() {
-        let (desks, id, [chart, watch, answer]) = with_an_answer();
+    fn set_provider_pins_a_pane_or_an_answer_over_a_relaunch() {
+        let (desks, id, [chart, filings, answer]) = with_an_answer();
         let mut rig = app_fixture::app(desks);
         let layout = format!("desk/{id}/layout");
         let mut heard = rig.app.changes.subscribe();
-        let by_path = format!("chart/{watch}/set_provider");
+        let by_path = format!("chart/{filings}/set_provider");
         for (path, body) in [
             (by_path.as_str(), json!({ "provider": "edgar" })),
             (
@@ -20098,29 +20109,91 @@ schema = { type = "object" }
         );
         assert_eq!((status, &said["error"]), (404, &json!("pane")), "{said}");
 
-        let pinned = each(&[chart, watch, answer], "edgar");
+        let pinned = each(&[chart, filings, answer], "edgar");
         assert_eq!(pins(&mut rig, id), pinned);
         let (mut rig, _root) = relaunched(rig, id);
         assert_eq!(pins(&mut rig, id), pinned);
 
-        for pane in [watch, answer] {
+        for pane in [filings, answer] {
             let body = json!({ "pane_id": pane, "provider": null });
             assert_eq!(verb(&mut rig, id, "chart/set_provider", &body).0, 200);
         }
         let held = &rig.app.desks.active().expect("the Desk").pane_views;
         assert!(
-            !held.contains_key(&watch) && !held.contains_key(&answer),
+            !held.contains_key(&filings) && !held.contains_key(&answer),
             "{held:?}"
         );
         assert_eq!(pins(&mut rig, id), each(&[chart], "edgar"));
     }
 
+    /// The kinds that take a pin are those whose window half declares the
+    /// `source` it reads one for (`Pane.source`), beside the chart. A pane of
+    /// the kernel's own takes it by what its props read: a core product whose
+    /// words name no provider. Any other is 400 `kind`, nothing kept of it,
+    /// and `null` clears a pin on every kind.
+    #[test]
+    fn set_provider_takes_the_panes_that_read_a_pin_and_no_other() {
+        use taji_pane_layout::PaneKindRecord as Kind;
+        let plugins = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../plugins");
+        let mut declared = std::collections::BTreeSet::from(["chart".to_owned()]);
+        for plugin in std::fs::read_dir(plugins).expect("the plugins") {
+            let ui = plugin.expect("a plugin").path().join("ui/plugin.tsx");
+            let text = std::fs::read_to_string(ui).unwrap_or_default();
+            for pane in text.split("kind: \"").skip(1) {
+                let kind = pane.split('"').next().unwrap_or_default();
+                if pane.contains(" source: \"") {
+                    declared.insert(kind.to_owned());
+                }
+            }
+        }
+        let (desks, id, [_, _, answer]) = with_an_answer();
+        let mut rig = app_fixture::app(desks);
+        let mut pinned = |kind: Kind, props: Value| {
+            let row = rig.app.desks.active_mut().expect("the Desk");
+            row.answers[0].kind = kind;
+            row.answers[0].props = props;
+            let body = json!({ "pane_id": answer, "provider": "edgar" });
+            let (status, said) = verb(&mut rig, id, "chart/set_provider", &body);
+            let held = pins(&mut rig, id).contains_key(&answer);
+            let body = json!({ "pane_id": answer, "provider": null });
+            assert_eq!(verb(&mut rig, id, "chart/set_provider", &body).0, 200);
+            match status {
+                200 => assert!(held, "{said}"),
+                _ => assert_eq!((status, &said["error"], held), (400, &json!("kind"), false)),
+            }
+            status == 200
+        };
+        let own = ["table", "card", "profile", "levels", "view"].map(|kind| format!("taji.{kind}"));
+        let core = json!({ "source": { "product": "bars", "words": {} } });
+        let taken: std::collections::BTreeSet<String> = (crate::catalog::CORE_PANES.iter())
+            .cloned()
+            .chain(own.iter().cloned().map(Kind::Plugin))
+            .filter(|kind| pinned(kind.clone(), core.clone()))
+            .map(|kind| crate::stock_panes::word(&kind))
+            .collect();
+        assert_eq!(taken, declared);
+        for (kind, props) in [
+            ("taji.table", json!({ "source": { "table": "t" } })),
+            ("taji.table", Value::Null),
+            ("taji.table", json!({ "source": { "product": "mine.dcf" } })),
+            (
+                "taji.table",
+                json!({ "source": { "product": "bars", "words": { "provider": "edgar" } } }),
+            ),
+            ("taji.card", json!({ "study": "s" })),
+            ("mine.map", json!({ "product": "bars" })),
+        ] {
+            let kind = Kind::Plugin(kind.into());
+            assert!(!pinned(kind.clone(), props.clone()), "{kind:?} {props}");
+        }
+    }
+
     /// An unlinked provider named on a pane that is no chart keeps nothing.
     #[test]
     fn set_provider_keeps_nothing_of_a_refusal_on_a_pane_that_is_no_chart() {
-        let (desks, id, [_, watch, answer]) = with_an_answer();
+        let (desks, id, [_, filings, answer]) = with_an_answer();
         let mut rig = app_fixture::app(desks);
-        for pane in [watch, answer] {
+        for pane in [filings, answer] {
             let body = json!({ "pane_id": pane, "provider": "synthetic" });
             let (status, said) = verb(&mut rig, id, "chart/set_provider", &body);
             assert_eq!(
@@ -20139,21 +20212,21 @@ schema = { type = "object" }
     /// change of kind and a relaunch.
     #[test]
     fn a_pin_outlives_its_providers_link() {
-        let (mut desks, id, [_, watch, answer]) = with_an_answer();
+        let (mut desks, id, [_, filings, answer]) = with_an_answer();
         let gone = taji_brokerage::ProviderId::register("synthetic").expect("a provider id");
-        for pane in [watch, answer] {
+        for pane in [filings, answer] {
             let desk = desks.active_mut().expect("a Desk");
             desk.pane_views.entry(pane).or_default().provider = Some(gone);
         }
         let mut rig = app_fixture::app(desks);
-        let both = each(&[watch, answer], "synthetic");
+        let both = each(&[filings, answer], "synthetic");
         assert_eq!(pins(&mut rig, id), both);
 
-        let body = json!({ "pane_id": watch, "provider": "synthetic" });
+        let body = json!({ "pane_id": filings, "provider": "synthetic" });
         let (status, said) = verb(&mut rig, id, "chart/set_provider", &body);
         assert_eq!(status, 422, "it is not linked here: {said}");
         for link in [json!("leaf"), Value::Null] {
-            let body = json!({ "pane_id": watch, "link": link });
+            let body = json!({ "pane_id": filings, "link": link });
             assert_eq!(verb(&mut rig, id, "layout/set_link", &body).0, 200);
             assert_eq!(pins(&mut rig, id), both, "link {link}");
         }
@@ -20173,8 +20246,8 @@ schema = { type = "object" }
         assert_eq!(pins(&mut rig, id), both, "back on the first layout");
 
         while rig.commands.try_recv().is_ok() {}
-        for kind in ["chart", "watchlist"] {
-            let body = json!({ "pane_id": watch, "kind": kind });
+        for kind in ["chart", "filings"] {
+            let body = json!({ "pane_id": filings, "kind": kind });
             let (status, said) = verb(&mut rig, id, "layout/set_kind", &body);
             assert_eq!(status, 200, "{said}");
             assert_eq!(pins(&mut rig, id), both, "as a {kind}");
@@ -20194,9 +20267,9 @@ schema = { type = "object" }
     /// A pin ends with its pane or its answer: no view of either is left.
     #[test]
     fn a_pin_ends_with_its_pane() {
-        let (desks, id, [_, watch, answer]) = with_an_answer();
+        let (desks, id, [_, filings, answer]) = with_an_answer();
         let mut rig = app_fixture::app(desks);
-        for pane in [watch, answer] {
+        for pane in [filings, answer] {
             let body = json!({ "pane_id": pane, "provider": "edgar" });
             assert_eq!(verb(&mut rig, id, "chart/set_provider", &body).0, 200);
             let body = json!({ "pane_id": pane });

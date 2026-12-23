@@ -10865,12 +10865,16 @@
       "summary": "`Width`, the window's"
     },
     {
-      "doc": "`Pinning`, no pane the Desk's chart pane; any Desk, a pane of its active layout of any kind (`<pane>` its id, chart or not) or an answer. A chart: 200 `Changed`, `node` `desk/<id>/chart/<pane>/view`, and `changed` on it, its bars loaded again, and `changed desk/<id>/layout` where the pin moved. Any other: 200 `Changed`, `node` `desk/<id>/layout`, and `changed` on it, nothing loaded; whether the provider serves what the pane reads is that read's to refuse. The pin is `layout`'s `panes[].provider` (`answers[].provider`), kept across relaunches and `set_kind`, its provider unlinked, switched off or behind the locked vault since included, until `null` or the pane's end. 400 `bad_ask` no `provider`, or a `pane_id` that is not the path's; 422 `not_linked` a provider not linked here (409 `vault_locked` behind the locked vault), 501 `not_served` a refused plugin's source, on a chart the error a `get/bars` of the pane's symbol pinned to it answers, on any other pane `reason` alone (`reason` the refusal), nothing kept; 404 `desk`/`pane` (an unknown Desk or pane)",
+      "doc": "`Pinning`, no pane the Desk's chart pane; any Desk, a pane of its active layout (`<pane>` its id, chart or not) or an answer, of a kind whose reads take a pin: `chart`, `ladder`, `chain`, `news`, `financials`, `filings`, `calendar`, `screener`, or a `taji.table`, `taji.card`, `taji.profile`, `taji.levels` or `taji.view` with a read of a core product that names no `provider`; a plugin's own product is its plugin's alone to serve, so a read of one keeps it. A chart: 200 `Changed`, `node` `desk/<id>/chart/<pane>/view`, and `changed` on it, its bars loaded again, and `changed desk/<id>/layout` where the pin moved. Any other: 200 `Changed`, `node` `desk/<id>/layout`, and `changed` on it, nothing loaded; whether the provider serves what the pane reads is that read's to refuse. The pin is `layout`'s `panes[].provider` (`answers[].provider`), kept across relaunches and `set_kind`, its provider unlinked, switched off or behind the locked vault since included, until `null` or the pane's end. 400 `bad_ask` no `provider`, or a `pane_id` that is not the path's, 400 `kind` a provider on a pane whose reads take no pin (`null` is taken on any); 422 `not_linked` a provider not linked here (409 `vault_locked` behind the locked vault), 501 `not_served` a refused plugin's source, on a chart the error a `get/bars` of the pane's symbol pinned to it answers, on any other pane `reason` alone (`reason` the refusal), nothing kept; 404 `desk`/`pane` (an unknown Desk or pane)",
       "effect": "write",
       "method": "POST",
       "refusals": [
         {
           "code": "bad_ask",
+          "status": 400
+        },
+        {
+          "code": "kind",
           "status": 400
         },
         {
@@ -10897,11 +10901,11 @@
       "route": "/verb/desk/<id>/chart/set_provider",
       "schema": {
         "additionalProperties": false,
-        "description": "A pane of any kind, or an answer, pinned to one provider, which `desk/<id>/layout` serves as its `provider`; a chart's bars load again on it (`view`'s `pin`).",
+        "description": "A pane or an answer whose reads take a pin, pinned to one provider, which `desk/<id>/layout` serves as its `provider`; a chart's bars load again on it (`view`'s `pin`).",
         "properties": {
           "pane_id": {
             "default": null,
-            "description": "The pane's id, the path's where it names one: a pane of the active layout, the popup included, of any kind, or an answer; absent, the path's, else the Desk's chart pane.",
+            "description": "The pane's id, the path's where it names one: a pane of the active layout, the popup included, or an answer; absent, the path's, else the Desk's chart pane.",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -10930,12 +10934,16 @@
       "summary": "`Pinning`, no pane the Desk's chart pane"
     },
     {
-      "doc": "`Pinning`, no pane the Desk's chart pane; any Desk, a pane of its active layout of any kind (`<pane>` its id, chart or not) or an answer. A chart: 200 `Changed`, `node` `desk/<id>/chart/<pane>/view`, and `changed` on it, its bars loaded again, and `changed desk/<id>/layout` where the pin moved. Any other: 200 `Changed`, `node` `desk/<id>/layout`, and `changed` on it, nothing loaded; whether the provider serves what the pane reads is that read's to refuse. The pin is `layout`'s `panes[].provider` (`answers[].provider`), kept across relaunches and `set_kind`, its provider unlinked, switched off or behind the locked vault since included, until `null` or the pane's end. 400 `bad_ask` no `provider`, or a `pane_id` that is not the path's; 422 `not_linked` a provider not linked here (409 `vault_locked` behind the locked vault), 501 `not_served` a refused plugin's source, on a chart the error a `get/bars` of the pane's symbol pinned to it answers, on any other pane `reason` alone (`reason` the refusal), nothing kept; 404 `desk`/`pane` (an unknown Desk or pane)",
+      "doc": "`Pinning`, no pane the Desk's chart pane; any Desk, a pane of its active layout (`<pane>` its id, chart or not) or an answer, of a kind whose reads take a pin: `chart`, `ladder`, `chain`, `news`, `financials`, `filings`, `calendar`, `screener`, or a `taji.table`, `taji.card`, `taji.profile`, `taji.levels` or `taji.view` with a read of a core product that names no `provider`; a plugin's own product is its plugin's alone to serve, so a read of one keeps it. A chart: 200 `Changed`, `node` `desk/<id>/chart/<pane>/view`, and `changed` on it, its bars loaded again, and `changed desk/<id>/layout` where the pin moved. Any other: 200 `Changed`, `node` `desk/<id>/layout`, and `changed` on it, nothing loaded; whether the provider serves what the pane reads is that read's to refuse. The pin is `layout`'s `panes[].provider` (`answers[].provider`), kept across relaunches and `set_kind`, its provider unlinked, switched off or behind the locked vault since included, until `null` or the pane's end. 400 `bad_ask` no `provider`, or a `pane_id` that is not the path's, 400 `kind` a provider on a pane whose reads take no pin (`null` is taken on any); 422 `not_linked` a provider not linked here (409 `vault_locked` behind the locked vault), 501 `not_served` a refused plugin's source, on a chart the error a `get/bars` of the pane's symbol pinned to it answers, on any other pane `reason` alone (`reason` the refusal), nothing kept; 404 `desk`/`pane` (an unknown Desk or pane)",
       "effect": "write",
       "method": "POST",
       "refusals": [
         {
           "code": "bad_ask",
+          "status": 400
+        },
+        {
+          "code": "kind",
           "status": 400
         },
         {
@@ -10962,11 +10970,11 @@
       "route": "/verb/desk/<id>/chart/<pane>/set_provider",
       "schema": {
         "additionalProperties": false,
-        "description": "A pane of any kind, or an answer, pinned to one provider, which `desk/<id>/layout` serves as its `provider`; a chart's bars load again on it (`view`'s `pin`).",
+        "description": "A pane or an answer whose reads take a pin, pinned to one provider, which `desk/<id>/layout` serves as its `provider`; a chart's bars load again on it (`view`'s `pin`).",
         "properties": {
           "pane_id": {
             "default": null,
-            "description": "The pane's id, the path's where it names one: a pane of the active layout, the popup included, of any kind, or an answer; absent, the path's, else the Desk's chart pane.",
+            "description": "The pane's id, the path's where it names one: a pane of the active layout, the popup included, or an answer; absent, the path's, else the Desk's chart pane.",
             "format": "uint32",
             "minimum": 0,
             "type": [

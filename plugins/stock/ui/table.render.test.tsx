@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { answered, mountIn, registerDom } from "@taji/kit/test/dom";
+import { setProviders } from "@taji/kit/link/forms";
 import type { StoredTable } from "@taji/kit/state/study";
 import type { TableProps } from "./Table";
 
@@ -8,6 +9,7 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { asOfIn } = await import("@taji/kit/state/time");
 const { default: StockTable } = await import("./Table");
 
+setProviders([{ id: "one", name: "One Data" }]);
 const NOW = 1_796_398_200;
 const asOf = asOfIn("America/New_York");
 const cell = (value: number, provider: string | null = "yahoo", at_utc = NOW - 60) => ({ value, provider, at_utc });
@@ -137,6 +139,15 @@ test("a product's rows: its columns as served but the kernel's stamps, a decimal
   const all = await drawn({ source: props.source }, { reads: { [read]: body } });
   expect(heads(all)).toEqual(["Symbol", "ts_utc", "open", "gap_pct"]);
   expect(grid(all)[0]).toEqual(["QRV", asOf(NOW - 86_400), "411.50", "1.25"]);
+});
+
+test("a figure Taji worked out says so, one a provider served names it, in a stored table and a product's rows", async () => {
+  const tips = (host: HTMLElement) => [...host.querySelectorAll("tbody .stk-cell")].map((cell) => cell.getAttribute("data-tip")!.split("\n")[0]);
+  const stored = { ...STORED, columns: STORED.columns.slice(0, 3), rows: [{ symbol: "equity:QRV", cells: [cell(412.3, "one"), cell(0.0123, null), cell(24.31, "taji")] }] };
+  expect(tips(await drawn({ source: { table: "t1" } }, { stored }))).toEqual(["From One Data", "Worked out by Taji", "Worked out by Taji"]);
+  const body = { rows: ["one", "taji"].map((provider) => ({ symbol: "equity:QRV", pe_ratio: 24.31, provider })) };
+  const props = { source: { product: "fundamentals", words: { symbols: "equity:QRV" } }, columns: [{ column: "pe_ratio" }] };
+  expect(tips(await drawn(props, { reads: { "get/fundamentals?symbols=equity%3AQRV": body } }))).toEqual(["From One Data", "Worked out by Taji"]);
 });
 
 test("a read refused draws the kernel's reason, never an empty table", async () => {

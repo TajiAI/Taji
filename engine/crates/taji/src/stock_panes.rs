@@ -66,6 +66,7 @@ pub struct TableProps {
 /// One column of a product's rows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(rename = "ColumnRead")]
 pub struct ProductColumn {
     /// Its word, `bars` or `<plugin>.<name>`.
     pub product: String,
@@ -101,12 +102,14 @@ pub struct ProductRead {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StoredTable {
+    /// Its id.
     pub table: String,
 }
 
 /// One drawn column.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(rename = "DrawnColumn")]
 pub struct TableColumn {
     /// The served column's name.
     pub column: String,
@@ -141,6 +144,7 @@ pub enum Format {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Sort {
+    /// The served column's name.
     pub column: String,
     pub dir: Dir,
 }
@@ -148,6 +152,7 @@ pub struct Sort {
 /// A sort's direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(rename = "SortDir")]
 pub enum Dir {
     Asc,
     Desc,
@@ -212,9 +217,12 @@ impl CardPart {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProductCard {
+    /// Its word, `bars` or `<plugin>.<name>`.
     pub product: String,
+    /// Its query words, `symbols` among them, each as the query string carries it.
     #[serde(default)]
     pub words: BTreeMap<String, String>,
+    /// The served columns drawn, by name, in order.
     pub columns: Vec<String>,
 }
 
@@ -287,6 +295,7 @@ pub struct LevelsProps {
 /// One level: a product's column, or a chart binding's output.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(rename = "PaneLevel")]
 pub enum Level {
     /// A column of a product's latest row for the chart's symbol.
     Column(ColumnLevel),
@@ -297,6 +306,7 @@ pub enum Level {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ColumnLevel {
+    /// The level's name.
     pub label: String,
     pub tone: Tone,
     /// Its word, `<plugin>.<name>`.
@@ -311,6 +321,7 @@ pub struct ColumnLevel {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IndicatorLevel {
+    /// The level's name.
     pub label: String,
     pub tone: Tone,
     /// A binding's definition name on the chart, as `vwap`.
@@ -322,6 +333,7 @@ pub struct IndicatorLevel {
 /// A level's swatch colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(rename = "LevelTone")]
 pub enum Tone {
     Up,
     Down,
@@ -388,9 +400,12 @@ pub struct ViewProps {
 pub enum ViewParam {
     /// A `slider`'s, which needs both bounds, or a `number_input`'s.
     Number {
+        /// Its value now.
         default: f64,
+        /// The least it takes.
         #[serde(default)]
         min: Option<f64>,
+        /// The most it takes.
         #[serde(default)]
         max: Option<f64>,
         /// Above zero.
@@ -399,19 +414,23 @@ pub enum ViewParam {
     },
     /// A `segmented`'s.
     Select {
-        /// One of the options' values.
+        /// Its value now, one of the options'.
         default: String,
         #[schemars(length(min = 1))]
         options: Vec<ViewOption>,
     },
     /// A `switch`'s: `true` or `false` in a word.
-    Toggle { default: bool },
+    Toggle {
+        /// Its value now.
+        default: bool,
+    },
 }
 
 /// One choice of a `select` param.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ViewOption {
+    /// What the param becomes.
     pub value: String,
     /// What the control shows; the value when unset.
     #[serde(default)]
@@ -438,6 +457,7 @@ pub enum ViewNode {
     },
     /// Its children on a card.
     Card {
+        /// Its heading; none when unset.
         #[serde(default)]
         title: Option<String>,
         children: Vec<ViewNode>,
@@ -447,39 +467,45 @@ pub enum ViewNode {
     },
     /// Its children under a heading.
     Section {
+        /// The heading.
         title: String,
         children: Vec<ViewNode>,
     },
     /// Sets a `number` param that has both bounds.
     Slider {
+        /// The param's name.
         param: String,
-        /// The param's name when unset.
+        /// The control's words; the param's name when unset.
         #[serde(default)]
         label: Option<String>,
     },
     /// Sets a `number` param.
     NumberInput {
+        /// The param's name.
         param: String,
-        /// The param's name when unset.
+        /// The control's words; the param's name when unset.
         #[serde(default)]
         label: Option<String>,
     },
     /// Sets a `select` param.
     Segmented {
+        /// The param's name.
         param: String,
-        /// The param's name when unset.
+        /// The control's words; the param's name when unset.
         #[serde(default)]
         label: Option<String>,
     },
     /// Sets a `toggle` param.
     Switch {
+        /// The param's name.
         param: String,
-        /// The param's name when unset.
+        /// The control's words; the param's name when unset.
         #[serde(default)]
         label: Option<String>,
     },
     /// A labelled figure.
     Stat {
+        /// What the figure is.
         label: String,
         value: ViewBinding,
         /// How it prints; as served when unset.
@@ -536,7 +562,11 @@ pub enum ViewNode {
         columns: Vec<TableColumn>,
     },
     /// One column's values over a product's rows, counted in bins.
-    Histogram { source: ProductRead, column: String },
+    Histogram {
+        source: ProductRead,
+        /// The served column's name.
+        column: String,
+    },
     /// A product's latest row as bars by price, as a `taji.profile` pane draws it.
     Profile {
         /// A product whose latest row holds a `price` list, ascending, beside list columns.
@@ -590,6 +620,7 @@ pub struct ViewBinding {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ViewLevel {
+    /// The price's name.
     pub label: String,
     pub tone: Tone,
     pub value: ViewBinding,
@@ -602,6 +633,7 @@ pub struct ViewLevel {
 pub enum ViewAction {
     /// Sets a param.
     SetParam {
+        /// The param's name.
         param: String,
         /// One the param takes.
         value: ParamValue,
@@ -609,7 +641,10 @@ pub enum ViewAction {
     /// Moves the chart to a symbol.
     SetSymbol { symbol: ViewSymbol },
     /// Fills the agent's composer.
-    AskDraft { text: String },
+    AskDraft {
+        /// What it says.
+        text: String,
+    },
     /// Fills the ticket.
     StageDraft {
         symbol: ViewSymbol,
@@ -646,6 +681,7 @@ pub enum ViewSymbol {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RowColumn {
+    /// The served column's name.
     pub column: String,
 }
 
@@ -1639,6 +1675,42 @@ fn read<'a>(kind: &str, props: &'a Value) -> Option<&'a Value> {
         TABLE => props.get("source"),
         CARD => Some(props),
         _ => None,
+    }
+}
+
+/// Whether the window asks a provider pinned to a `kind` pane for what it
+/// draws: a chart, a kind whose window half declares its `source`
+/// (`Pane.source`), or a stock pane where some read of its `props` names no
+/// provider and is of a core product, a plugin's own being its plugin's alone
+/// to serve.
+#[must_use]
+pub fn takes_pin(kind: &PaneKindRecord, props: &Value) -> bool {
+    fn unnamed(props: &Value) -> bool {
+        match props {
+            Value::Object(held) => {
+                let core = (held.get("product").and_then(Value::as_str))
+                    .is_some_and(|product| !product.contains('.'));
+                let named =
+                    (held.get("words")).is_some_and(|words| words.get("provider").is_some());
+                (core && !named) || held.values().any(unnamed)
+            }
+            Value::Array(held) => held.iter().any(unnamed),
+            _ => false,
+        }
+    }
+    match kind {
+        PaneKindRecord::Chart
+        | PaneKindRecord::Ladder
+        | PaneKindRecord::Chain
+        | PaneKindRecord::News
+        | PaneKindRecord::Financials
+        | PaneKindRecord::Filings
+        | PaneKindRecord::Calendar
+        | PaneKindRecord::Screener => true,
+        PaneKindRecord::Plugin(kind) => {
+            [TABLE, CARD, PROFILE, LEVELS, VIEW].contains(&kind.as_str()) && unnamed(props)
+        }
+        _ => false,
     }
 }
 

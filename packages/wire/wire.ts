@@ -1573,7 +1573,7 @@ export interface components {
             paneId: number;
             /** The pane's props, as its kind defines them; absent for a kind with none. */
             props?: unknown;
-            /** The provider the pane is pinned to, on any kind (`chart/<pane>/set_provider`), by its wire word, linked still or not: the window's reads for the pane name it; absent with none. */
+            /** The provider the pane is pinned to (`chart/<pane>/set_provider`), by its wire word, linked still or not: each of the pane's reads that takes a pin and names no provider asks it; absent with none. */
             provider?: (string | null);
             /** The `GET` routes the pane draws, as its plugin's `[[ui.panes]]` names them, `[]` for a core pane or a kind no plugin declares; absent where the tree embeds the layout (`GET /`), which holds no plugin. */
             reads?: (string[] | null);
@@ -2234,6 +2234,19 @@ export interface components {
             /** Always `cache`. */
             source: string;
         };
+        /** A `calendar` pane's props. */
+        CalendarProps: {
+            /** The today view's regime box, from the sign of this column's latest value. */
+            regime: (components["schemas"]["ColumnRead"] | null);
+            /** The symbols whose earnings the today view lists. */
+            symbols: string[];
+            /** The head's words; the kind's label when unset. */
+            title: (string | null);
+            /** What it draws; the week when unset. */
+            view: components["schemas"]["CalendarView"];
+        };
+        /** A calendar's view. */
+        CalendarView: ("week" | "today");
         /** A chat's running turn, or one of its subagents, cancelled. */
         Cancellation: {
             /** The chat's id. */
@@ -2451,6 +2464,8 @@ export interface components {
             /** The chat's id. */
             session: string;
         };
+        /** A part of a study's card shown alone. */
+        CardPart: ("head" | "distribution" | "near" | "today" | "splits");
         /** The pick a permission card was answered with. */
         CardPicked: {
             /** The `optionId` sent. */
@@ -2458,6 +2473,8 @@ export interface components {
             /** The card's request id. */
             request: string;
         };
+        /** A `taji.card` pane's props. */
+        CardProps: (components["schemas"]["StudyCard"] | components["schemas"]["ProductCard"] | components["schemas"]["IndicatorCard"]);
         /** What a study read: one set for all its rows. */
         CardSources: {
             /** The provider ids whose bars or events it measured, in the hub's order. */
@@ -3452,6 +3469,26 @@ export interface components {
         };
         /** How the kernel folds a `cells` column over a time slice, its manifest word. */
         ColumnFold: "sum";
+        ColumnLevel: {
+            /** The price column. */
+            column: string;
+            /** The level's name. */
+            label: string;
+            /** Its word, `<plugin>.<name>`. */
+            product: string;
+            tone: components["schemas"]["LevelTone"];
+            /** Its query words but `symbols`, which are the chart's. */
+            words: { [key: string]: string };
+        };
+        /** One column of a product's rows. */
+        ColumnRead: {
+            /** The served column's name. */
+            column: string;
+            /** Its word, `bars` or `<plugin>.<name>`. */
+            product: string;
+            /** Its query words, `symbols` among them, each as the query string carries it. */
+            words: { [key: string]: string };
+        };
         /**
          * A column's type, each its one JSON form in a row: a string, an integer, a
          * number, a decimal string, a boolean, a `YYYY-MM-DD` string, or an array of
@@ -5163,6 +5200,15 @@ export interface components {
             plugin: string;
             source: components["schemas"]["DrawnSource"];
         };
+        /** One drawn column. */
+        DrawnColumn: {
+            /** The served column's name. */
+            column: string;
+            /** How its cells print; by the column's unit when unset. */
+            format: (components["schemas"]["Format"] | null);
+            /** Its head; the column's name when unset. */
+            label: (string | null);
+        };
         /** How the plugin came to Taji. */
         DrawnSource: ("written" | "installed");
         /** When a kept view runs again, as `layout/keep` asks. */
@@ -6198,6 +6244,8 @@ export interface components {
             /** Each column's test on the last rows; a null cell holds none. */
             where?: { [key: string]: components["schemas"]["Compare"] };
         };
+        /** How a cell prints. */
+        Format: (("price" | "ratio" | "int" | "date" | "text") | "percent" | "fraction" | "time" | "dollars");
         /** `GET /read/link/forms`'s body. */
         Forms: {
             forms: components["schemas"]["LinkForm"][];
@@ -6870,6 +6918,12 @@ export interface components {
              */
             params: unknown;
         };
+        IndicatorCard: {
+            /** `GET /read/desk/<id>/catalog/indicator/<indicator>`: a Desk custom's `name@N`. */
+            indicator: string;
+            /** The head's words; the indicator when unset. */
+            title: (string | null);
+        };
         /** A Rust indicator compiled and checked on the fixture without storing. */
         IndicatorCheck: {
             /** A Rust indicator: one file, `use taji::*;`, compiled on this machine to wasm, 256 KiB at most. */
@@ -6930,6 +6984,15 @@ export interface components {
             preview: boolean;
             /** The params its one recorded step returns to, refused as the indicator refuses params. */
             was: unknown;
+        };
+        IndicatorLevel: {
+            /** A binding's definition name on the chart, as `vwap`. */
+            indicator: string;
+            /** The level's name. */
+            label: string;
+            /** The binding's output. */
+            output: string;
+            tone: components["schemas"]["LevelTone"];
         };
         /** Where an indicator draws. */
         IndicatorPane: ("overlay" | "subplot");
@@ -7449,6 +7512,17 @@ export interface components {
             /** The line's time, a UTC second. */
             time: number;
         });
+        /** A level's swatch colour. */
+        LevelTone: ("up" | "down" | "accent" | "blue" | "muted");
+        /** A `taji.levels` pane's props: a chart's named levels and their distance from its last close. */
+        LevelsProps: {
+            /** A chart pane of the same layout, whose symbol and last close the levels are read against. */
+            chart: number;
+            /** One to twelve levels. */
+            levels: components["schemas"]["PaneLevel"][];
+            /** The head's words; `Levels` when unset. */
+            title: (string | null);
+        };
         LikeLatest: {
             /** A fraction of the latest value's size: 0.2 is within 20%. */
             within: number;
@@ -7964,6 +8038,19 @@ export interface components {
             side: components["schemas"]["SideWord"];
             /** An item as `draft/stage` takes it (`equity:AAPL`). */
             symbol: string;
+        };
+        /** A product's latest row as marks on a profile's price axis. */
+        Marks: {
+            /** A second figure of that row, right-aligned in the foot after `foot`'s. */
+            aside: (components["schemas"]["DrawnColumn"] | null);
+            /** Price columns of its latest row, a mark each, labelled by `label`, else by the price. */
+            columns: components["schemas"]["DrawnColumn"][];
+            /** One column of that row, printed in the foot. */
+            foot: (components["schemas"]["DrawnColumn"] | null);
+            /** Its word, `<plugin>.<name>`. */
+            product: string;
+            /** Its query words, `symbols` among them. */
+            words: { [key: string]: string };
         };
         /** What is measured from each entry. */
         Measure: ("forward" | "window" | "excursion" | {
@@ -9165,6 +9252,8 @@ export interface components {
             /** The text the window shows for it. */
             label: string;
         };
+        /** One level: a product's column, or a chart binding's output. */
+        PaneLevel: (components["schemas"]["ColumnLevel"] | components["schemas"]["IndicatorLevel"]);
         /** The link group `set_link` puts a pane in. */
         PaneLink: {
             /** The group; `null` or absent leaves the one it is in. */
@@ -9265,6 +9354,8 @@ export interface components {
         };
         /** What a window fills a param with from the item on screen. */
         ParamFill: ("symbol" | "symbols" | "signal");
+        /** A param's value. */
+        ParamValue: (boolean | number | string);
         /** A hand-off passed from one flow to another. */
         Passing: {
             /** The flow holding the hand-off. */
@@ -9481,9 +9572,9 @@ export interface components {
         };
         /** The image types both agents read. */
         PictureType: ("image/png" | "image/jpeg" | "image/gif" | "image/webp");
-        /** A pane of any kind, or an answer, pinned to one provider, which `desk/<id>/layout` serves as its `provider`; a chart's bars load again on it (`view`'s `pin`). */
+        /** A pane or an answer whose reads take a pin, pinned to one provider, which `desk/<id>/layout` serves as its `provider`; a chart's bars load again on it (`view`'s `pin`). */
         Pinning: {
-            /** The pane's id, the path's where it names one: a pane of the active layout, the popup included, of any kind, or an answer; absent, the path's, else the Desk's chart pane. */
+            /** The pane's id, the path's where it names one: a pane of the active layout, the popup included, or an answer; absent, the path's, else the Desk's chart pane. */
             pane_id: (number | null);
             /** A provider or an account handle, linked and on; `null` returns to the hub's ranking. Kept until then or the pane's end, the provider since unlinked or switched off included. */
             provider: (string | null);
@@ -11095,6 +11186,14 @@ export interface components {
             /** The lag in seconds. */
             delayed: number;
         });
+        ProductCard: {
+            /** The served columns drawn, by name, in order. */
+            columns: string[];
+            /** Its word, `bars` or `<plugin>.<name>`. */
+            product: string;
+            /** Its query words, `symbols` among them, each as the query string carries it. */
+            words: { [key: string]: string };
+        };
         /**
          * A product's column, read on the symbol of the alert or the watchlist row
          * that names it. Equal to another that differs in `label` alone.
@@ -11123,10 +11222,39 @@ export interface components {
             /** The product's words, `symbols` aside. */
             words?: { [key: string]: unknown };
         };
+        /** A product read: `GET /get/<product>` with these words. */
+        ProductRead: {
+            /** Its word, `bars` or `<plugin>.<name>`. */
+            product: string;
+            /** Its query words, `symbols` among them, each as the query string carries it. */
+            words: { [key: string]: string };
+        };
         /** A feature product's shape: what one row is and which columns it needs. */
         ProductShape: ("values" | "profile" | "cells" | "marks");
         /** A plugin's own product, <id>.<name> */
         ProductSlot: string;
+        /** A profile product's list column drawn as a line against its `price` list. */
+        ProfileLine: {
+            /** The list column drawn. */
+            column: string;
+            /** Its word, `<plugin>.<name>`; the latest row holds a `price` list, ascending, beside `column`. */
+            product: string;
+            /** Its query words, `symbols` among them. */
+            words: { [key: string]: string };
+        };
+        /** A `taji.profile` pane's props: a product's latest row drawn as bars by price. */
+        ProfileProps: {
+            /** One or two list columns: the first drawn left of the price axis, the second right. */
+            columns: string[];
+            /** A line over the bars on the price scale, from a profile product's latest row. */
+            line: (components["schemas"]["ProfileLine"] | null);
+            /** Prices marked on the axis, and a foot, from a second product's latest row. */
+            marks: (components["schemas"]["Marks"] | null);
+            /** A product whose latest row holds a `price` list, ascending, beside list columns. */
+            source: components["schemas"]["ProductRead"];
+            /** The head's words; the source product's when unset. */
+            title: (string | null);
+        };
         /** What `agent/prompt` did with the question: ran it, steered the running turn with it, or queued it. */
         Prompted: {
             /** The queued message's id. */
@@ -12391,6 +12519,11 @@ export interface components {
             /** The verdict's sentence. */
             verdict: string;
         };
+        /** A column of the enclosing `repeat`'s row. */
+        RowColumn: {
+            /** The served column's name. */
+            column: string;
+        };
         /**
          * One activation rule. Untagged: its keys pick its kind, so a price rule
          * written before the others reads as one; no kind's keys are a subset of
@@ -12803,6 +12936,14 @@ export interface components {
             /** The OCC series root (`SPX` beside `SPXW`). */
             root: string;
         };
+        /** A sort on one column. */
+        Sort: {
+            /** The served column's name. */
+            column: string;
+            dir: components["schemas"]["SortDir"];
+        };
+        /** A sort's direction. */
+        SortDir: ("asc" | "desc");
         /** The sound to remove. */
         SoundName: {
             /** The name it was added under. */
@@ -13213,6 +13354,8 @@ export interface components {
             /** Its index among the spread's tranches. */
             tranche: number;
         };
+        /** Which way a `stack` runs. */
+        StackDir: ("column" | "row");
         /** One pane of a chart's stack, top to bottom: the price's (`main`) or indicators' own, each with its price axis. `ViewPane` as a body, whose absent members default. */
         StackedPane: {
             /** Collapsed; the price pane never is, and some pane stays open. */
@@ -13421,6 +13564,11 @@ export interface components {
         StopHolder: ("venue" | "taji");
         /** A stop: a price, a distance off the anchor, or a level on another symbol. */
         StopPoint: (components["schemas"]["ExitPoint"] | components["schemas"]["OnLevel"]);
+        /** A stored table, `GET /read/desk/<id>/tables/<table>`. */
+        StoredTable: {
+            /** Its id. */
+            table: string;
+        };
         /** Every strategy: each row armed, then each proposal awaiting an arm. */
         Strategies: {
             rows: components["schemas"]["Strategy"][];
@@ -13719,6 +13867,17 @@ export interface components {
          * oldest first.
          */
         Studies: components["schemas"]["StudyRun"][];
+        StudyCard: {
+            /** One part of the card alone; the whole card when unset. */
+            part?: (components["schemas"]["CardPart"] | null);
+            /** `GET /read/desk/<id>/studies/<study>`. */
+            study: string;
+            /**
+             * The table it was run over, `GET /read/desk/<id>/tables/<table>`, drawn
+             * above the whole card.
+             */
+            table: (string | null);
+        };
         /**
          * A summary field of a study of each symbol alone, as of the table's
          * instant: the study's first horizon.
@@ -13989,6 +14148,18 @@ export interface components {
         /** One column. */
         TableColumnSpec: (components["schemas"]["LastWord"] | components["schemas"]["StatisticColumn"] | components["schemas"]["LineColumn"] | components["schemas"]["PlotColumn"] | components["schemas"]["FoldColumn"] | components["schemas"]["StudyColumn"]);
         TableFold: (("mean" | "min" | "max" | "sum") | "count" | "last");
+        /** A `taji.table` pane's props. */
+        TableProps: {
+            /** Drawn in order; empty, every served column in its order. */
+            columns: components["schemas"]["DrawnColumn"][];
+            /** A running line above the rows: a summed column of a product folded per minute from the session's open. */
+            line: (components["schemas"]["ColumnRead"] | null);
+            /** The order rows are drawn in; `null`, as served. */
+            sort: (components["schemas"]["Sort"] | null);
+            source: components["schemas"]["TableSource"];
+            /** The head's words; the source's title when unset. */
+            title: (string | null);
+        };
         TableRow: {
             /** One per column, in order; `null` where it could not be sourced. */
             cells: (components["schemas"]["TableCell"] | null)[];
@@ -14011,6 +14182,8 @@ export interface components {
             /** `running`, `done`, `cancelled` or `failed`. */
             state: components["schemas"]["RunState"];
         };
+        /** Where a table's rows come from. */
+        TableSource: (components["schemas"]["ProductRead"] | components["schemas"]["StoredTable"]);
         /** A `table` step's body. */
         TableSpec: {
             /** The name a later `rank` takes it by. */
@@ -15046,6 +15219,166 @@ export interface components {
             pane: number;
         };
         /**
+         * What a press does. None sends a message or an order: `ask_draft` and
+         * `stage_draft` leave a draft for the person to send.
+         */
+        ViewAction: ({
+            /** The param's name. */
+            param: string;
+            type: "set_param";
+            /** One the param takes. */
+            value: components["schemas"]["ParamValue"];
+        } | {
+            symbol: components["schemas"]["ViewSymbol"];
+            type: "set_symbol";
+        } | {
+            /** What it says. */
+            text: string;
+            type: "ask_draft";
+        } | {
+            /** The entry price, a decimal above zero, or `$<param>` of a `number` param. */
+            price: (string | null);
+            /** A decimal above zero, or `$<param>` of a `number` param. */
+            qty: (string | null);
+            side: components["schemas"]["ViewSide"];
+            symbol: components["schemas"]["ViewSymbol"];
+            type: "stage_draft";
+        });
+        /** One figure: a column of a product's latest row, or of the row the enclosing `repeat` is at. */
+        ViewBinding: {
+            /** The served column's name. */
+            column: string;
+            /** Its word, `bars` or `<plugin>.<name>`; the `repeat`'s row when unset. */
+            product: (string | null);
+            /** Its query words, `symbols` among them; `$<param>` in one is that param's value. */
+            words: { [key: string]: string };
+        };
+        /** One named price of a view's `levels`. */
+        ViewLevel: {
+            /** The price's name. */
+            label: string;
+            tone: components["schemas"]["LevelTone"];
+            value: components["schemas"]["ViewBinding"];
+        };
+        /** One part of a view. */
+        ViewNode: ({
+            children: components["schemas"]["ViewNode"][];
+            dir: components["schemas"]["StackDir"];
+            type: "stack";
+        } | {
+            children: components["schemas"]["ViewNode"][];
+            /** As many as fit when unset. */
+            columns: (number | null);
+            type: "grid";
+        } | {
+            /** What a press does. */
+            action: (components["schemas"]["ViewAction"] | null);
+            children: components["schemas"]["ViewNode"][];
+            /** Its heading; none when unset. */
+            title: (string | null);
+            type: "card";
+        } | {
+            children: components["schemas"]["ViewNode"][];
+            /** The heading. */
+            title: string;
+            type: "section";
+        } | {
+            /** The control's words; the param's name when unset. */
+            label: (string | null);
+            /** The param's name. */
+            param: string;
+            type: "slider";
+        } | {
+            /** The control's words; the param's name when unset. */
+            label: (string | null);
+            /** The param's name. */
+            param: string;
+            type: "number_input";
+        } | {
+            /** The control's words; the param's name when unset. */
+            label: (string | null);
+            /** The param's name. */
+            param: string;
+            type: "segmented";
+        } | {
+            /** The control's words; the param's name when unset. */
+            label: (string | null);
+            /** The param's name. */
+            param: string;
+            type: "switch";
+        } | {
+            /** What a press does. */
+            action: (components["schemas"]["ViewAction"] | null);
+            /** A signed figure beside it. */
+            delta: (components["schemas"]["ViewBinding"] | null);
+            delta_format: (components["schemas"]["Format"] | null);
+            /** How it prints; as served when unset. */
+            format: (components["schemas"]["Format"] | null);
+            /** What the figure is. */
+            label: string;
+            type: "stat";
+            value: components["schemas"]["ViewBinding"];
+        } | {
+            /** What a press does. */
+            action: (components["schemas"]["ViewAction"] | null);
+            /** How it prints; as served when unset. */
+            format: (components["schemas"]["Format"] | null);
+            type: "tick";
+            value: components["schemas"]["ViewBinding"];
+        } | {
+            /** Drawn in order; empty, every served column in its order. */
+            columns: components["schemas"]["DrawnColumn"][];
+            /** The order rows are drawn in; `null`, as served. */
+            sort: (components["schemas"]["Sort"] | null);
+            source: components["schemas"]["ProductRead"];
+            type: "table";
+        } | {
+            /** `options/payoff`, `GET /read/options/payoff` with these words. */
+            source: components["schemas"]["ProductRead"];
+            type: "payoff";
+        } | {
+            /** `options/surface`, `GET /read/options/surface` with these words. */
+            source: components["schemas"]["ProductRead"];
+            type: "smile";
+        } | {
+            /** `options/surface`, `GET /read/options/surface` with these words. */
+            source: components["schemas"]["ProductRead"];
+            type: "surface";
+        } | {
+            columns: components["schemas"]["DrawnColumn"][];
+            source: components["schemas"]["ProductRead"];
+            type: "paths";
+        } | {
+            /** The served column's name. */
+            column: string;
+            source: components["schemas"]["ProductRead"];
+            type: "histogram";
+        } | {
+            /** One or two list columns: the first drawn left of the price axis, the second right. */
+            columns: string[];
+            line: (components["schemas"]["ProfileLine"] | null);
+            marks: (components["schemas"]["Marks"] | null);
+            /** A product whose latest row holds a `price` list, ascending, beside list columns. */
+            source: components["schemas"]["ProductRead"];
+            type: "profile";
+        } | {
+            levels: components["schemas"]["ViewLevel"][];
+            price: components["schemas"]["ViewBinding"];
+            type: "levels";
+        } | {
+            source: components["schemas"]["ProductRead"];
+            /** Its bindings that name no product read the row. */
+            template: components["schemas"]["ViewNode"];
+            type: "repeat";
+        });
+        /** One choice of a `select` param. */
+        ViewOption: {
+            /** What the control shows; the value when unset. */
+            label: (string | null);
+            /** What the param becomes. */
+            value: string;
+        };
+        /**
          * One pane of a chart's stack, top to bottom:
          * the price's (`main`) or indicators' own, each with its price axis.
          */
@@ -15063,6 +15396,27 @@ export interface components {
             /** Its height against the others' (its stretch factor). */
             share: number;
         };
+        /** A named value: a word of a read spells it `$<name>`. */
+        ViewParam: ({
+            /** Its value now. */
+            default: number;
+            /** The most it takes. */
+            max: (number | null);
+            /** The least it takes. */
+            min: (number | null);
+            /** Above zero. */
+            step: (number | null);
+            type: "number";
+        } | {
+            /** Its value now, one of the options'. */
+            default: string;
+            options: components["schemas"]["ViewOption"][];
+            type: "select";
+        } | {
+            /** Its value now. */
+            default: boolean;
+            type: "toggle";
+        });
         /** A pane's view picks, the `view` node's words: at least one. An absent one keeps its value. */
         ViewPicks: {
             /** A stock's bars on the provider's dividend-adjusted basis (`split-dividend-spinoff`, stored apart; Taji computes none; another class keeps its provider's own); the pane loads again. Refused on a frozen window pane. */
@@ -15094,6 +15448,14 @@ export interface components {
             /** The chart style; the tick styles (`volume_footprint`, `tpo`, `session_volume_profile`) are refused: they need tick data. */
             style: (components["schemas"]["ChartStyle"] | null);
         };
+        /** A `taji.view` pane's props: a tree of parts over kernel reads. */
+        ViewProps: {
+            /** Each named value a control sets, by name: a lowercase letter or `_`, then those and digits. */
+            params: { [key: string]: components["schemas"]["ViewParam"] };
+            root: components["schemas"]["ViewNode"];
+            /** The head's words; the kind's label when unset. */
+            title: (string | null);
+        };
         /** One row of a view stream. */
         ViewRow: {
             /** The row as `…/account`'s `positions` row (the totals `{unrealized, day}`), the view's own figures; `null` a row closed. */
@@ -15101,6 +15463,10 @@ export interface components {
             /** `<account>/<symbol>`, or `<account>/*` the account's totals. */
             id: string;
         };
+        /** A staged draft's side. */
+        ViewSide: ("buy" | "sell");
+        /** The symbol an action names. */
+        ViewSymbol: (string | components["schemas"]["RowColumn"]);
         /** The intervals a drawing shows on: per unit an inclusive `[from, to]` count, or null to hide it on that unit. */
         Visibility: {
             /** Days, 1 to 366. */

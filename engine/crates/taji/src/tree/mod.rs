@@ -240,7 +240,7 @@ pub struct ArrangedPane {
     /// The link group the pane is in, on any kind (`layout/set_link`); absent in none. A non-chart pane follows its group's first chart in tree order, the popup last.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<taji_pane_layout::Link>,
-    /// The provider the pane is pinned to, on any kind (`chart/<pane>/set_provider`), by its wire word, linked still or not: the window's reads for the pane name it; absent with none.
+    /// The provider the pane is pinned to (`chart/<pane>/set_provider`), by its wire word, linked still or not: each of the pane's reads that takes a pin and names no provider asks it; absent with none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<&'static str>,
     /// The tool the pane was built from, as a recipe's `from` named it; absent for none.

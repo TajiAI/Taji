@@ -267,7 +267,7 @@ function StudyView({ run, deskId, paneId, part }: { run: StudyRun & { card: Stud
         dense
         columns={horizonColumns(card.bar)}
         rows={card.rows}
-        rowKey={(row, i) => `${i}`}
+        rowKey={(_, i) => `${i}`}
         empty="No horizon measured"
         label="Horizons"
         after={(row) => (

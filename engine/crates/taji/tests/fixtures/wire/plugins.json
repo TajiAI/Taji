@@ -1242,13 +1242,66 @@
         "label": "Table",
         "props": {
           "$defs": {
-            "Dir": {
-              "description": "A sort's direction.",
-              "enum": [
-                "asc",
-                "desc"
+            "ColumnRead": {
+              "additionalProperties": false,
+              "description": "One column of a product's rows.",
+              "properties": {
+                "column": {
+                  "description": "The served column's name.",
+                  "type": "string"
+                },
+                "product": {
+                  "description": "Its word, `bars` or `<plugin>.<name>`.",
+                  "type": "string"
+                },
+                "words": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "description": "Its query words, `symbols` among them, each as the query string carries it.",
+                  "type": "object"
+                }
+              },
+              "required": [
+                "product",
+                "column"
               ],
-              "type": "string"
+              "type": "object"
+            },
+            "DrawnColumn": {
+              "additionalProperties": false,
+              "description": "One drawn column.",
+              "properties": {
+                "column": {
+                  "description": "The served column's name.",
+                  "type": "string"
+                },
+                "format": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Format"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "How its cells print; by the column's unit when unset."
+                },
+                "label": {
+                  "default": null,
+                  "description": "Its head; the column's name when unset.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "column"
+              ],
+              "type": "object"
             },
             "Format": {
               "description": "How a cell prints.",
@@ -1285,33 +1338,6 @@
                 }
               ]
             },
-            "ProductColumn": {
-              "additionalProperties": false,
-              "description": "One column of a product's rows.",
-              "properties": {
-                "column": {
-                  "description": "The served column's name.",
-                  "type": "string"
-                },
-                "product": {
-                  "description": "Its word, `bars` or `<plugin>.<name>`.",
-                  "type": "string"
-                },
-                "words": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "default": {},
-                  "description": "Its query words, `symbols` among them, each as the query string carries it.",
-                  "type": "object"
-                }
-              },
-              "required": [
-                "product",
-                "column"
-              ],
-              "type": "object"
-            },
             "ProductRead": {
               "additionalProperties": false,
               "description": "A product read: `GET /get/<product>` with these words.",
@@ -1339,10 +1365,11 @@
               "description": "A sort on one column.",
               "properties": {
                 "column": {
+                  "description": "The served column's name.",
                   "type": "string"
                 },
                 "dir": {
-                  "$ref": "#/$defs/Dir"
+                  "$ref": "#/$defs/SortDir"
                 }
               },
               "required": [
@@ -1351,50 +1378,25 @@
               ],
               "type": "object"
             },
+            "SortDir": {
+              "description": "A sort's direction.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "type": "string"
+            },
             "StoredTable": {
               "additionalProperties": false,
               "description": "A stored table, `GET /read/desk/<id>/tables/<table>`.",
               "properties": {
                 "table": {
+                  "description": "Its id.",
                   "type": "string"
                 }
               },
               "required": [
                 "table"
-              ],
-              "type": "object"
-            },
-            "TableColumn": {
-              "additionalProperties": false,
-              "description": "One drawn column.",
-              "properties": {
-                "column": {
-                  "description": "The served column's name.",
-                  "type": "string"
-                },
-                "format": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/Format"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ],
-                  "default": null,
-                  "description": "How its cells print; by the column's unit when unset."
-                },
-                "label": {
-                  "default": null,
-                  "description": "Its head; the column's name when unset.",
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                }
-              },
-              "required": [
-                "column"
               ],
               "type": "object"
             },
@@ -1420,14 +1422,14 @@
               "default": [],
               "description": "Drawn in order; empty, every served column in its order.",
               "items": {
-                "$ref": "#/$defs/TableColumn"
+                "$ref": "#/$defs/DrawnColumn"
               },
               "type": "array"
             },
             "line": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/ProductColumn"
+                  "$ref": "#/$defs/ColumnRead"
                 },
                 {
                   "type": "null"
@@ -1527,12 +1529,14 @@
               "additionalProperties": false,
               "properties": {
                 "columns": {
+                  "description": "The served columns drawn, by name, in order.",
                   "items": {
                     "type": "string"
                   },
                   "type": "array"
                 },
                 "product": {
+                  "description": "Its word, `bars` or `<plugin>.<name>`.",
                   "type": "string"
                 },
                 "words": {
@@ -1540,6 +1544,7 @@
                     "type": "string"
                   },
                   "default": {},
+                  "description": "Its query words, `symbols` among them, each as the query string carries it.",
                   "type": "object"
                 }
               },
@@ -1606,6 +1611,40 @@
         "label": "Profile",
         "props": {
           "$defs": {
+            "DrawnColumn": {
+              "additionalProperties": false,
+              "description": "One drawn column.",
+              "properties": {
+                "column": {
+                  "description": "The served column's name.",
+                  "type": "string"
+                },
+                "format": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Format"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "How its cells print; by the column's unit when unset."
+                },
+                "label": {
+                  "default": null,
+                  "description": "Its head; the column's name when unset.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "column"
+              ],
+              "type": "object"
+            },
             "Format": {
               "description": "How a cell prints.",
               "oneOf": [
@@ -1648,7 +1687,7 @@
                 "aside": {
                   "anyOf": [
                     {
-                      "$ref": "#/$defs/TableColumn"
+                      "$ref": "#/$defs/DrawnColumn"
                     },
                     {
                       "type": "null"
@@ -1660,14 +1699,14 @@
                 "columns": {
                   "description": "Price columns of its latest row, a mark each, labelled by `label`, else by the price.",
                   "items": {
-                    "$ref": "#/$defs/TableColumn"
+                    "$ref": "#/$defs/DrawnColumn"
                   },
                   "type": "array"
                 },
                 "foot": {
                   "anyOf": [
                     {
-                      "$ref": "#/$defs/TableColumn"
+                      "$ref": "#/$defs/DrawnColumn"
                     },
                     {
                       "type": "null"
@@ -1740,40 +1779,6 @@
               },
               "required": [
                 "product",
-                "column"
-              ],
-              "type": "object"
-            },
-            "TableColumn": {
-              "additionalProperties": false,
-              "description": "One drawn column.",
-              "properties": {
-                "column": {
-                  "description": "The served column's name.",
-                  "type": "string"
-                },
-                "format": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/Format"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ],
-                  "default": null,
-                  "description": "How its cells print; by the column's unit when unset."
-                },
-                "label": {
-                  "default": null,
-                  "description": "Its head; the column's name when unset.",
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                }
-              },
-              "required": [
                 "column"
               ],
               "type": "object"
@@ -1850,6 +1855,7 @@
                   "type": "string"
                 },
                 "label": {
+                  "description": "The level's name.",
                   "type": "string"
                 },
                 "product": {
@@ -1857,7 +1863,7 @@
                   "type": "string"
                 },
                 "tone": {
-                  "$ref": "#/$defs/Tone"
+                  "$ref": "#/$defs/LevelTone"
                 },
                 "words": {
                   "additionalProperties": {
@@ -1884,6 +1890,7 @@
                   "type": "string"
                 },
                 "label": {
+                  "description": "The level's name.",
                   "type": "string"
                 },
                 "output": {
@@ -1891,7 +1898,7 @@
                   "type": "string"
                 },
                 "tone": {
-                  "$ref": "#/$defs/Tone"
+                  "$ref": "#/$defs/LevelTone"
                 }
               },
               "required": [
@@ -1902,7 +1909,18 @@
               ],
               "type": "object"
             },
-            "Level": {
+            "LevelTone": {
+              "description": "A level's swatch colour.",
+              "enum": [
+                "up",
+                "down",
+                "accent",
+                "blue",
+                "muted"
+              ],
+              "type": "string"
+            },
+            "PaneLevel": {
               "anyOf": [
                 {
                   "$ref": "#/$defs/ColumnLevel",
@@ -1914,17 +1932,6 @@
                 }
               ],
               "description": "One level: a product's column, or a chart binding's output."
-            },
-            "Tone": {
-              "description": "A level's swatch colour.",
-              "enum": [
-                "up",
-                "down",
-                "accent",
-                "blue",
-                "muted"
-              ],
-              "type": "string"
             }
           },
           "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1940,7 +1947,7 @@
             "levels": {
               "description": "One to twelve levels.",
               "items": {
-                "$ref": "#/$defs/Level"
+                "$ref": "#/$defs/PaneLevel"
               },
               "maxItems": 12,
               "minItems": 1,
@@ -1968,13 +1975,39 @@
         "label": "View",
         "props": {
           "$defs": {
-            "Dir": {
-              "description": "A sort's direction.",
-              "enum": [
-                "asc",
-                "desc"
+            "DrawnColumn": {
+              "additionalProperties": false,
+              "description": "One drawn column.",
+              "properties": {
+                "column": {
+                  "description": "The served column's name.",
+                  "type": "string"
+                },
+                "format": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Format"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "How its cells print; by the column's unit when unset."
+                },
+                "label": {
+                  "default": null,
+                  "description": "Its head; the column's name when unset.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "column"
               ],
-              "type": "string"
+              "type": "object"
             },
             "Format": {
               "description": "How a cell prints.",
@@ -2011,6 +2044,17 @@
                 }
               ]
             },
+            "LevelTone": {
+              "description": "A level's swatch colour.",
+              "enum": [
+                "up",
+                "down",
+                "accent",
+                "blue",
+                "muted"
+              ],
+              "type": "string"
+            },
             "Marks": {
               "additionalProperties": false,
               "description": "A product's latest row as marks on a profile's price axis.",
@@ -2018,7 +2062,7 @@
                 "aside": {
                   "anyOf": [
                     {
-                      "$ref": "#/$defs/TableColumn"
+                      "$ref": "#/$defs/DrawnColumn"
                     },
                     {
                       "type": "null"
@@ -2030,14 +2074,14 @@
                 "columns": {
                   "description": "Price columns of its latest row, a mark each, labelled by `label`, else by the price.",
                   "items": {
-                    "$ref": "#/$defs/TableColumn"
+                    "$ref": "#/$defs/DrawnColumn"
                   },
                   "type": "array"
                 },
                 "foot": {
                   "anyOf": [
                     {
-                      "$ref": "#/$defs/TableColumn"
+                      "$ref": "#/$defs/DrawnColumn"
                     },
                     {
                       "type": "null"
@@ -2134,6 +2178,7 @@
               "description": "A column of the enclosing `repeat`'s row.",
               "properties": {
                 "column": {
+                  "description": "The served column's name.",
                   "type": "string"
                 }
               },
@@ -2147,10 +2192,11 @@
               "description": "A sort on one column.",
               "properties": {
                 "column": {
+                  "description": "The served column's name.",
                   "type": "string"
                 },
                 "dir": {
-                  "$ref": "#/$defs/Dir"
+                  "$ref": "#/$defs/SortDir"
                 }
               },
               "required": [
@@ -2159,56 +2205,19 @@
               ],
               "type": "object"
             },
+            "SortDir": {
+              "description": "A sort's direction.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "type": "string"
+            },
             "StackDir": {
               "description": "Which way a `stack` runs.",
               "enum": [
                 "column",
                 "row"
-              ],
-              "type": "string"
-            },
-            "TableColumn": {
-              "additionalProperties": false,
-              "description": "One drawn column.",
-              "properties": {
-                "column": {
-                  "description": "The served column's name.",
-                  "type": "string"
-                },
-                "format": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/Format"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ],
-                  "default": null,
-                  "description": "How its cells print; by the column's unit when unset."
-                },
-                "label": {
-                  "default": null,
-                  "description": "Its head; the column's name when unset.",
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                }
-              },
-              "required": [
-                "column"
-              ],
-              "type": "object"
-            },
-            "Tone": {
-              "description": "A level's swatch colour.",
-              "enum": [
-                "up",
-                "down",
-                "accent",
-                "blue",
-                "muted"
               ],
               "type": "string"
             },
@@ -2220,6 +2229,7 @@
                   "description": "Sets a param.",
                   "properties": {
                     "param": {
+                      "description": "The param's name.",
                       "type": "string"
                     },
                     "type": {
@@ -2261,6 +2271,7 @@
                   "description": "Fills the agent's composer.",
                   "properties": {
                     "text": {
+                      "description": "What it says.",
                       "type": "string"
                     },
                     "type": {
@@ -2349,10 +2360,11 @@
               "description": "One named price of a view's `levels`.",
               "properties": {
                 "label": {
+                  "description": "The price's name.",
                   "type": "string"
                 },
                 "tone": {
-                  "$ref": "#/$defs/Tone"
+                  "$ref": "#/$defs/LevelTone"
                 },
                 "value": {
                   "$ref": "#/$defs/ViewBinding"
@@ -2449,6 +2461,7 @@
                     },
                     "title": {
                       "default": null,
+                      "description": "Its heading; none when unset.",
                       "type": [
                         "string",
                         "null"
@@ -2476,6 +2489,7 @@
                       "type": "array"
                     },
                     "title": {
+                      "description": "The heading.",
                       "type": "string"
                     },
                     "type": {
@@ -2496,13 +2510,14 @@
                   "properties": {
                     "label": {
                       "default": null,
-                      "description": "The param's name when unset.",
+                      "description": "The control's words; the param's name when unset.",
                       "type": [
                         "string",
                         "null"
                       ]
                     },
                     "param": {
+                      "description": "The param's name.",
                       "type": "string"
                     },
                     "type": {
@@ -2522,13 +2537,14 @@
                   "properties": {
                     "label": {
                       "default": null,
-                      "description": "The param's name when unset.",
+                      "description": "The control's words; the param's name when unset.",
                       "type": [
                         "string",
                         "null"
                       ]
                     },
                     "param": {
+                      "description": "The param's name.",
                       "type": "string"
                     },
                     "type": {
@@ -2548,13 +2564,14 @@
                   "properties": {
                     "label": {
                       "default": null,
-                      "description": "The param's name when unset.",
+                      "description": "The control's words; the param's name when unset.",
                       "type": [
                         "string",
                         "null"
                       ]
                     },
                     "param": {
+                      "description": "The param's name.",
                       "type": "string"
                     },
                     "type": {
@@ -2574,13 +2591,14 @@
                   "properties": {
                     "label": {
                       "default": null,
-                      "description": "The param's name when unset.",
+                      "description": "The control's words; the param's name when unset.",
                       "type": [
                         "string",
                         "null"
                       ]
                     },
                     "param": {
+                      "description": "The param's name.",
                       "type": "string"
                     },
                     "type": {
@@ -2646,6 +2664,7 @@
                       "description": "How it prints; as served when unset."
                     },
                     "label": {
+                      "description": "What the figure is.",
                       "type": "string"
                     },
                     "type": {
@@ -2713,7 +2732,7 @@
                       "default": [],
                       "description": "Drawn in order; empty, every served column in its order.",
                       "items": {
-                        "$ref": "#/$defs/TableColumn"
+                        "$ref": "#/$defs/DrawnColumn"
                       },
                       "type": "array"
                     },
@@ -2806,7 +2825,7 @@
                   "properties": {
                     "columns": {
                       "items": {
-                        "$ref": "#/$defs/TableColumn"
+                        "$ref": "#/$defs/DrawnColumn"
                       },
                       "minItems": 1,
                       "type": "array"
@@ -2831,6 +2850,7 @@
                   "description": "One column's values over a product's rows, counted in bins.",
                   "properties": {
                     "column": {
+                      "description": "The served column's name.",
                       "type": "string"
                     },
                     "source": {
@@ -2964,6 +2984,7 @@
                   ]
                 },
                 "value": {
+                  "description": "What the param becomes.",
                   "type": "string"
                 }
               },
@@ -2980,11 +3001,13 @@
                   "description": "A `slider`'s, which needs both bounds, or a `number_input`'s.",
                   "properties": {
                     "default": {
+                      "description": "Its value now.",
                       "format": "double",
                       "type": "number"
                     },
                     "max": {
                       "default": null,
+                      "description": "The most it takes.",
                       "format": "double",
                       "type": [
                         "number",
@@ -2993,6 +3016,7 @@
                     },
                     "min": {
                       "default": null,
+                      "description": "The least it takes.",
                       "format": "double",
                       "type": [
                         "number",
@@ -3024,7 +3048,7 @@
                   "description": "A `segmented`'s.",
                   "properties": {
                     "default": {
-                      "description": "One of the options' values.",
+                      "description": "Its value now, one of the options'.",
                       "type": "string"
                     },
                     "options": {
@@ -3051,6 +3075,7 @@
                   "description": "A `switch`'s: `true` or `false` in a word.",
                   "properties": {
                     "default": {
+                      "description": "Its value now.",
                       "type": "boolean"
                     },
                     "type": {

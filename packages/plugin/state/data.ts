@@ -44,14 +44,15 @@ function getOnSocket<T>(path: string, decode?: (table: Table) => T, signal?: Abo
 
 // The pane's pick.
 
-/** The pane a body is drawn in: the one product its kind is about (`Pane.source`) and the provider pinned for it, null on Auto.
+/** The pane a body is drawn in: the product its kind is about (`Pane.source`) and the provider pinned for it, null on Auto.
  *  `tell` hears each pinned read's refusal, null once it has none. */
 export type PaneSource = { deskId: string; paneId: number; product: string | null; provider: string | null; tell?: (one: { read: string; refusal: Error | null }) => void };
 /** Set over a pane's body by the host; null outside one. */
 export const PaneSource = createContext<PaneSource | null>(null);
 
-/** The provider `product`'s reads are pinned to in the pane `at`; null on Auto, for any other product and outside a pane. */
-export const pinOn = (at: PaneSource | null, product: string): string | null => (at?.product === product ? at.provider : null);
+/** The provider `product`'s reads are pinned to in the pane `at`; null on Auto, for any other product and outside a pane. A plugin's own
+ *  product (`<id>.<name>`) is its plugin's alone to serve, so a pane of `any` leaves it. */
+export const pinOn = (at: PaneSource | null, product: string): string | null => (at && (at.product === "any" ? !product.includes(".") : at.product === product) ? at.provider : null);
 
 /** `query` with the pin, unless it names a provider of its own. */
 const pinned = (query: string, pin: string | null) => (pin === null || new URLSearchParams(query).has("provider") ? query : `${query}${query && "&"}provider=${encodeURIComponent(pin)}`);

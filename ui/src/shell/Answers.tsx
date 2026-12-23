@@ -27,7 +27,7 @@ import { Reloadable } from "../failed";
 import Fault, { storedTable, tabled, useTabled } from "./Fault";
 import PaneState, { hidesBody, pinOf, Sourced } from "./PaneState";
 import NotBuilt from "./NotBuilt";
-import { AskPane, Reach, WrittenMark } from "./PaneHead";
+import { AskPane, Reach, TradesMark, WrittenMark } from "./PaneHead";
 import { installedName, writtenBy } from "./installed";
 import { boxPx, closePaneAct, focusPane, followedChartOf, intoView, keepAnswer, moveBox, popupBox, refusedLine, wordOf, type Box } from "./layout";
 import "./answers.css";
@@ -258,6 +258,7 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
               <section key={keyOf(answer)} className="pane ans-frame" ref={frame} id={`${deskId}-answer`} data-eid={writing ? "answer.drawing" : "answer"} data-pane-id={writing ? undefined : answer.pane_id} data-kind={answer.kind} aria-label={word}>
                 <div className="pane-head" data-drag="" onPointerDown={press}>
                   <WrittenMark kind={answer.kind} />
+                  <TradesMark kind={answer.kind} />
                   <span className="ph-kind" data-eid="answer.title">
                     {word}
                   </span>

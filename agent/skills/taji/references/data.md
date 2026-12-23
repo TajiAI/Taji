@@ -59,7 +59,7 @@ Each example is its route and query as one URL. `read {route: "read/catalog", qu
 ## Before anything is linked
 
 - Yahoo answers on a new install: 1m-and-up `bars` (an option's too), `quotes` and `search`. It ranks after every linked provider, so linking one moves its reads to that provider; `provider` still pins the source.
-- Who answers is the user's to pick and yours to change when asked: `commit verb/desk/<id>/chart/<n>/set_provider {pane_id, provider}` pins any pane, not only a chart (`null` is Auto), and `commit verb/link/prefer {kind: "data", product | class, value: [providers]}` orders the sources every unpinned read tries, live ones too, for one kind of data or one class. A figure whose provider reads `taji` is Taji's own arithmetic: say so.
+- Who answers is the user's to pick and yours to change when asked: `commit verb/desk/<id>/chart/<n>/set_provider {pane_id, provider}` pins one pane or answer (`null` is Auto): a chart, an option chain, the ladder, news, filings, financials, the calendar, the screener, or a view, table, card, profile or levels pane, whose reads that name no `provider` then ask it. Any other (the watchlist, Details, a stored table, a study's card) is 400 `kind`. `commit verb/link/prefer {kind: "data", product | class, value: [providers]}` orders the sources every unpinned read tries, theirs and live ones too, for one kind of data or one class. A figure whose provider reads `taji` is Taji's own arithmetic: say so.
 - It is switched off with the setting `data.yahoo` (false), EDGAR (which serves no tool here) with `data.edgar`: it then answers nothing, as if unlinked.
 - Truth: `read read/data/coverage` on the running kernel: what answers, per class, and what Yahoo gives and its limits.
 

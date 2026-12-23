@@ -40,6 +40,9 @@ use serde_json::{Map, Value, json};
 use super::examples::{REQUESTS, RESPONSES};
 use super::routes::{self, Documented};
 use super::{Code, Reply, bad_ask, coverage, data};
+use crate::stock_panes::{
+    CalendarProps, CardProps, LevelsProps, ProfileProps, TableProps, ViewProps,
+};
 
 /// Writes one type's schema into the generator's components and answers its `$ref`.
 pub type Schema = fn(&mut SchemaGenerator) -> schemars::Schema;
@@ -1033,6 +1036,13 @@ fn build_wire_schemas() -> WireSchemas {
     for a in ASKS {
         asks.insert(a.key, (a.schema)(&mut bodies).to_value());
     }
+    // A body types a pane's `props` as any JSON: each kind's own is held here by name.
+    bodies.subschema_for::<TableProps>();
+    bodies.subschema_for::<CardProps>();
+    bodies.subschema_for::<ProfileProps>();
+    bodies.subschema_for::<LevelsProps>();
+    bodies.subschema_for::<ViewProps>();
+    bodies.subschema_for::<CalendarProps>();
     let mut frames = BTreeMap::new();
     for f in FRAMES {
         let generator = if f.side == "client" {
@@ -2610,6 +2620,25 @@ mod tests {
             schemas.get("OrderPlacingAsk").is_none(),
             "no answer is named OrderPlacing"
         );
+    }
+
+    /// Each kind that takes props has them as a component, as closed as the
+    /// kernel holds them, so a change to one shows in `schema/wire.json`.
+    #[test]
+    fn a_stock_panes_props_are_a_component() {
+        use crate::stock_panes::{CALENDAR, CARD, LEVELS, PROFILE, TABLE, VIEW, schema};
+        let document = document(&crate::plugin::Registry::default());
+        for kind in [TABLE, CARD, PROFILE, LEVELS, VIEW, CALENDAR] {
+            let props = schema(kind).expect("a schema").to_value();
+            let name = props["title"].as_str().expect("its name");
+            let held = &document["components"]["schemas"][name];
+            assert_eq!(held["description"], props["description"], "{kind}");
+            assert_eq!(
+                held.get("additionalProperties"),
+                props.get("additionalProperties"),
+                "{kind}"
+            );
+        }
     }
 
     /// Answers open, bodies closed: no schema reachable from a response
