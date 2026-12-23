@@ -19,7 +19,8 @@
 //!   unscripted spread on a clocked sim with marks rests until its net
 //!   ([`Marks::net`], sampled at the read) fills it by `NetMid` on the minute
 //!   at or after its placement, each leg at its mid with the residual on the
-//!   first leg so the fill's net is the resting net; with no net it rests
+//!   first leg so the fill's net is the resting net, its legs at one expiry
+//!   or several; with no net it rests
 //!   `confirmed`, and one whose net has no time is refused at its placement.
 //!   `replace_order` moves the resting net, the id kept. A
 //!   scripted leg leaves `positions()` once its expiry has settled.
@@ -1100,6 +1101,7 @@ impl ExecutionOps for SimBroker {
                         post: false,
                     },
                     fractional: false,
+                    constraints: vec![ConstraintWord::CrossExpiry],
                     ..sim_orders(&[OrderWord::Limit, OrderWord::Stop, OrderWord::StopLimit])
                 },
             },
@@ -1612,6 +1614,7 @@ impl SimBroker {
             .kind
             .words()
             .into_iter()
+            .filter(|word| *word != ConstraintWord::CrossExpiry)
             .map(ConstraintWord::wire)
             .collect();
         if !words.is_empty() {
@@ -2527,8 +2530,8 @@ impl SimBroker {
     }
 
     /// A scripted option order's executions as broker truth, each posted once,
-    /// dated by its declared leg's expiry: the refresh pass compares the
-    /// venue's positions with the fills it books.
+    /// dated by its own leg's expiry: the refresh pass compares the venue's
+    /// positions with the fills it books.
     fn post_option_executions(&self, om: &OptionMeta, legs: &[LegState]) {
         let mut st = self.st.lock().unwrap();
         let mut deltas = Vec::new();
@@ -2545,7 +2548,13 @@ impl SimBroker {
                 deltas.push((leg.instrument_id.clone(), signed));
             }
         }
-        let expiry = om.legs.first().and_then(expiry_of);
+        // A script's legs carry ids of their own: the first declared leg's expiry.
+        let expiry = |id: &str| {
+            (om.legs.iter())
+                .find(|leg| leg.instrument.id() == id)
+                .or(om.legs.first())
+                .and_then(expiry_of)
+        };
         let now = self.clock.as_ref().map(Clock::now);
         let book = st
             .positions_by_account
@@ -2559,13 +2568,13 @@ impl SimBroker {
             {
                 Some(r) => r.pos.side_quantity += signed,
                 None => book.push(SimPosition {
+                    expiry: expiry(&instrument_id),
                     pos: InstrumentPosition {
                         instrument_id,
                         side_quantity: signed,
                         avg_entry_price: None,
                         current_price: None,
                     },
-                    expiry,
                 }),
             }
         }
@@ -5280,6 +5289,61 @@ mod tests {
         quote("2026-07-06T14:31:30Z", -200);
         let again = sim.order_status("tok", &placed.order_id).await.unwrap();
         assert_eq!(again.legs, snap.legs);
+    }
+
+    /// A calendar fills off its net as a spread at one expiry does, and each
+    /// leg leaves the account at its own expiry: the near one alone at its.
+    #[tokio::test]
+    async fn a_calendar_fills_and_each_leg_settles_at_its_own_expiry() {
+        use taji_brokerage::intent::{Leg as SpreadLeg, NetPrice, PositionIntentEffect};
+        let vc = Arc::new(VirtualClock::new(ts("2026-07-06T14:30:30Z")));
+        let mark = (
+            taji_brokerage::spread::NetQuote::new(
+                Decimal::new(95, 2),
+                Decimal::new(105, 2),
+                Some(ts("2026-07-06T14:31:05Z")),
+            ),
+            vec![Decimal::new(200, 2), Decimal::new(300, 2)],
+        );
+        let marks = Arc::new(NetMarks(Mutex::new(Some(mark))));
+        let sim = SimBroker::with_marks(Clock::Virtual(vc.clone()), marks);
+        let mut intent = tests_support::condor_intent("calendar");
+        let leg = |contract: &str, side| SpreadLeg {
+            instrument: Instrument::of_symbol(contract).unwrap(),
+            side,
+            ratio: 1,
+            effect: Some(PositionIntentEffect::Open),
+        };
+        if let OrderKind::Spread { legs, net, .. } = &mut intent.kind {
+            *legs = vec![
+                leg("SPXW260717C06000000", Side::Sell),
+                leg("SPX260821C06000000", Side::Buy),
+            ];
+            *net = NetPrice::Debit(Decimal::ONE);
+        }
+        let placed = sim.place_order("tok", &intent).await.unwrap();
+        vc.set(ts("2026-07-06T14:31:05Z"));
+        assert_eq!(state(&sim, &placed.order_id).await, "filled");
+        let listed = async || {
+            let mut ids: Vec<_> = (sim.positions("tok", &intent.account).await.unwrap())
+                .into_iter()
+                .map(|p| p.instrument_id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(
+            listed().await,
+            ["SPX260821C06000000", "SPXW260717C06000000"]
+        );
+        let settled = |day| {
+            taji_brokerage::calendar::session_end_utc(day).unwrap()
+                + jiff::Span::new().seconds(SETTLED_DROP_LAG_SECS)
+        };
+        vc.set(settled(jiff::civil::date(2026, 7, 17)));
+        assert_eq!(listed().await, ["SPX260821C06000000"], "the near leg alone");
+        vc.set(settled(jiff::civil::date(2026, 8, 21)));
+        assert_eq!(listed().await, Vec::<String>::new());
     }
 
     /// A spread whose quotes carry no time could never fill: it is refused, as

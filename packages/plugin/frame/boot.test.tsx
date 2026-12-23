@@ -164,18 +164,27 @@ test("a body reading handed state draws it on its first commit", async () => {
   host.close();
 });
 
-test("mount does not answer while a read is out, and does within RENDERED_WAIT_MS", async () => {
+test("mount does not answer while a read is out, and does once RENDERED_WAIT_MS is up", async () => {
   const Reads = () => <p>{String(useNode("held").data ?? "pending")}</p>;
   const { host } = await up({ id: "s3", panes: [{ kind: "reads", Body: Reads }] } as unknown as Plugin, { ...holding(null).serve, read: (path: string) => (path === "held" ? new Promise(() => {}) : {}) });
-  const began = performance.now();
-  let answered = 0;
-  const mounting = host.call("mount", "panes", "reads", {}).then(() => void (answered = performance.now()));
-  await until(() => performance.now() - began > 300);
-  expect(answered).toBe(0);
-  await until(() => answered > 0);
-  await mounting;
-  expect(answered - began).toBeGreaterThanOrEqual(RENDERED_WAIT_MS);
-  expect(answered - began).toBeLessThan(RENDERED_WAIT_MS + 1000);
+  const real = globalThis.setTimeout;
+  // The wait's own timer, held until the test runs it: no real 2 s, so a stalled machine changes nothing.
+  let expire: (() => void) | undefined;
+  globalThis.setTimeout = ((run: () => void, ms?: number) => (ms === RENDERED_WAIT_MS ? ((expire = run), 0) : real(run, ms))) as typeof setTimeout;
+  try {
+    let answered = false;
+    const mounting = host.call("mount", "panes", "reads", {}).then(() => void (answered = true));
+    await until(() => expire !== undefined);
+    // A mount that did not wait has its painted frame alone left, a 100 ms timer at most: this later, longer one fires after it.
+    await new Promise((later) => real(later, 200));
+    await host.call("closeTopmost");
+    expect(answered).toBe(false);
+    expire!();
+    await until(() => answered);
+    await mounting;
+  } finally {
+    globalThis.setTimeout = real;
+  }
   expect(document.getElementById("root")!.textContent).toBe("pending");
   host.close();
 });

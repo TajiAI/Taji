@@ -6,7 +6,7 @@
 // `draft/clear`). A dialog the account or stage moved under closes unsent, saying so. The chain is read by expiry: the
 // listing, then every strike of each leg's.
 import { useEffect, useRef, useState } from "react";
-import { Act, INDICATIVE, Logo, read as readNow, Refused, refusalLine, SourceMark, TAJI, textOf, trackTerms, Updown, useChain, useChainEach, usePin, usePinnedNode, useScrollRegion, type DraftVerb } from "@taji/plugin";
+import { Act, INDICATIVE, Logo, read as readNow, Refused, refusalLine, SourceMark, TAJI, textOf, trackTerms, Updown, useChain, useChainEach, usePin, usePinnedNode, useScrollRegion, type DraftVerb, type Expiry } from "@taji/plugin";
 import { Camera, ChevronLeft, Dropdown, enter, Eye, EyeOff, Float, Info, Menu, NOT_YET, Pencil, Plus, Popover, Settings, Trash2, useScoped, X, type DraftNode, type SpreadLeg } from "@taji/plugin/kit";
 import BuilderChart, { greekFigure } from "./BuilderChart";
 import { AddPosition, Adjust, WhatIfDialog } from "./BuilderDialogs";
@@ -16,6 +16,7 @@ import { Title } from "./Filters";
 import { BASE_WHAT_IFS, draftKey, GREEKS, greekName, netOf, notSent, occOf, optionItem, optionOf, payoffPath, signedNet, sized, sizesOf, whatIfName, type Asked, type Greek, type PayoffAnswer, type WhatIf } from "./legs";
 import { everyStrike, greek as greekText, LISTING, money, pct, price, shortDate, strikeText, workedOut } from "./model";
 import { DetailRows, Dte } from "./parts";
+import { seriesText } from "./surface";
 
 type Dialog = ({ kind: "add" | "adjust" } & Asked) | { kind: "whatif"; was: WhatIf | null };
 const NAMES = { add: "Add position", adjust: "Adjust positions" } as const;
@@ -64,9 +65,9 @@ export default function BuilderEditor({
   const listed = useChain(item, LISTING);
   const listing = listed.data;
   /** An Expiration pick waiting on its expiry's strikes, and what it was picked over. */
-  const [moving, setMoving] = useState<({ leg: number; expiry: string } & Asked) | null>(null);
+  const [moving, setMoving] = useState<({ leg: number; to: Pick<Expiry, "expiry" | "root"> } & Asked) | null>(null);
   const held = legs.map((leg) => optionOf(leg)!);
-  const dates = [...held, ...(moving ? [{ ...held[moving.leg]!, expiry: moving.expiry }] : [])].filter((one, i, all) => all.findIndex((other) => keyOf(other) === keyOf(one)) === i);
+  const dates = [...held, ...(moving ? [moving.to] : [])].filter((one, i, all) => all.findIndex((other) => keyOf(other) === keyOf(one)) === i);
   // With no leg the first listed expiry is read, for its spot: a listing may state none (Schwab, IBKR, Yahoo).
   const asks = dates.length > 0 ? dates : (listing?.expiries ?? []).slice(0, 1);
   const reads = useChainEach(item, asks.map(everyStrike));
@@ -129,22 +130,22 @@ export default function BuilderEditor({
   const off = door.why !== null || busy || moving !== null;
   const why = door.why ?? undefined;
 
-  const expiries = (listing?.expiries ?? []).filter((e) => e.root === underlying);
-  const strikesOf = (leg: SpreadLeg, expiry = optionOf(leg)?.expiry) =>
-    [...new Set(rows.filter((r) => r.expiry === expiry && r.right === optionOf(leg)?.right.toLowerCase()).map((r) => Number(r.strike)))].sort((a, b) => a - b);
+  const expiries = listing?.expiries ?? [];
+  const strikesOf = (leg: SpreadLeg, on: Pick<Expiry, "expiry" | "root"> = optionOf(leg)!) =>
+    [...new Set(rows.filter((r) => keyOf(r) === keyOf(on) && r.right === optionOf(leg)?.right.toLowerCase()).map((r) => Number(r.strike)))].sort((a, b) => a - b);
   const rowOf = (leg: SpreadLeg) => rows.find((r) => r.contract === occOf(leg));
   const withOption = (leg: SpreadLeg, patch: Partial<NonNullable<ReturnType<typeof optionOf>>>): SpreadLeg => ({ ...leg, instrument: optionItem({ ...optionOf(leg)!, ...patch }) });
   // A picked expiry's strikes landed: the leg moves to the one nearest its own, unless the draft moved meanwhile.
   useEffect(() => {
-    const landed = moving && reads[asks.findIndex((one) => one.expiry === moving.expiry)];
+    const landed = moving && reads[asks.findIndex((one) => keyOf(one) === keyOf(moving.to))];
     if (!moving || !landed || (!landed.data && !landed.error)) return;
     setMoving(null);
     const why = notSent(moving, latest.current, "Expiration");
     if (why) return setSaid(why);
     if (!landed.data) return setSaid(wordsOf(landed.error!, landed.refusal));
     const strike = Number(optionOf(legs[moving.leg]!)!.strike);
-    const near = strikesOf(legs[moving.leg]!, moving.expiry).reduce<number | null>((best, k) => (best === null || Math.abs(k - strike) < Math.abs(best - strike) ? k : best), null);
-    void edit(legs.map((one, k) => (k === moving.leg ? withOption(one, { expiry: moving.expiry, strike: String(near ?? strike) }) : one)));
+    const near = strikesOf(legs[moving.leg]!, moving.to).reduce<number | null>((best, k) => (best === null || Math.abs(k - strike) < Math.abs(best - strike) ? k : best), null);
+    void edit(legs.map((one, k) => (k === moving.leg ? withOption(one, { expiry: moving.to.expiry, root: moving.to.root, strike: String(near ?? strike) }) : one)));
   });
   const sizes = sizesOf(legs, qty);
   const resize = (i: number, size: number) => {
@@ -243,7 +244,7 @@ export default function BuilderEditor({
 
   const details = (leg: SpreadLeg) => {
     const row = rowOf(leg);
-    const dte = expiries.find((e) => e.expiry === optionOf(leg)?.expiry)?.dte;
+    const dte = expiries.find((e) => keyOf(e) === keyOf(optionOf(leg)!))?.dte;
     const n = (v: string | undefined, d = 2) => (v === undefined ? "—" : greekText(Number(v), d));
     const items: [string, string][] = [
       ["IV", row?.iv === undefined ? "—" : pct(Number(row.iv))],
@@ -313,11 +314,11 @@ export default function BuilderEditor({
             </button>
             <Dropdown
               label="Expiration"
-              value={moving?.leg === i ? moving.expiry : option.expiry}
+              value={keyOf(moving?.leg === i ? moving.to : option)}
               disabled={off}
               tip={why}
-              options={(expiries.length ? expiries.map((e) => e.expiry) : [option.expiry]).map((e) => ({ value: e, label: shortDate(e) }))}
-              onValueChange={(expiry) => (setSaid(null), setMoving({ leg: i, expiry, ...now }))}
+              options={(expiries.length ? expiries : [option]).map((e) => ({ value: keyOf(e), label: seriesText(e, expiries, shortDate) }))}
+              onValueChange={(key) => (setSaid(null), setMoving({ leg: i, to: expiries.find((e) => keyOf(e) === key) ?? option, ...now }))}
             />
             <button type="button" className={`ob-sl ${leg.side === "Buy" ? "long" : "short"} on`} data-eid="options.builder.leg.side" disabled={off} data-tip={why} onClick={() => void edit(legs.map((one, k) => (k === i ? { ...one, side: one.side === "Buy" ? "Sell" : "Buy" } : one)))}>
               {leg.side === "Buy" ? "Long" : "Short"}
@@ -360,7 +361,7 @@ export default function BuilderEditor({
   const unread = [listed, ...reads].find((one) => one.error);
   const unlinked = (unread?.refusal as { error?: unknown } | null | undefined)?.error === "not_linked";
   const chainSaid = unread?.error && !unlinked ? wordsOf(unread.error, unread.refusal) : null;
-  const line = said ?? (moving ? `Loading ${shortDate(moving.expiry)} strikes` : chainSaid === refused ? null : chainSaid);
+  const line = said ?? (moving ? `Loading ${seriesText(moving.to, expiries, shortDate)} strikes` : chainSaid === refused ? null : chainSaid);
   return (
     <div className="ob-editor" data-eid="options.builder.editor">
       <div className="ob-scroll">

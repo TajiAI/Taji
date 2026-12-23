@@ -9,10 +9,11 @@ import type { TableProps } from "./Table";
 registerDom();
 const { act, useState } = await import("react");
 const { QueryClientProvider } = await import("@tanstack/react-query");
-const { useNode } = await import("@taji/plugin");
+const { invalidate, useNode } = await import("@taji/plugin");
 const { bindShell, install, live, queryClient, ROW_ARROWS, sent } = await import("@taji/plugin/test");
 const { asOfIn } = await import("@taji/kit/state/time");
 const { default: StockTable } = await import("./Table");
+const { default: Card } = await import("./Card");
 
 const NOW = 1_796_398_200;
 const STORED: StoredTable = {
@@ -30,6 +31,7 @@ const STORED: StoredTable = {
   filtered: 0,
   gaps: [],
   assumed: [],
+  reading: null,
 };
 const SAID = "Read tilt@2, written on this desk: untested";
 /** Ranked by `score`, its middle column a Desk custom's. */
@@ -62,6 +64,8 @@ const posts: { path: string; body: unknown }[] = [];
 /** Verbs answered with this status and body; every other `{}`. */
 const refusals = new Map<string, { status: number; body: unknown }>();
 const reads: string[] = [];
+/** `t3`'s read, a table still running. */
+let running: { status: number; body: unknown } = { status: 200, body: null };
 const real = globalThis.fetch;
 beforeAll(() => {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -75,6 +79,7 @@ beforeAll(() => {
     reads.push(url);
     if (url === "/read/desk/d/tables/t1") return Response.json(STORED);
     if (url === "/read/desk/d/tables/t2") return Response.json(RANKED);
+    if (url === "/read/desk/d/tables/t3") return Response.json(running.body, { status: running.status });
     if (url === "/read/plugins") return Response.json(PLUGINS);
     return url === "/read/ui/settings" ? Response.json({}) : Response.json({ error: "not_found" }, { status: 404 });
   }) as typeof fetch;
@@ -122,6 +127,65 @@ test("the stored table is read off its route on the desk", async () => {
   const host = await mount();
   expect(reads).toContain("/read/desk/d/tables/t1");
   expect(order(host)).toEqual(["QRV", "ZLM"]);
+});
+
+test("a sort of the table over a card is this look's alone: the card's props are never posted over", async () => {
+  const card = { study: "s1", table: "t1" };
+  const host = await mountIn(
+    <QueryClientProvider client={queryClient}>
+      <Card deskId="d" chart={CHART} place="d/7" paneId={7} props={card} active maximized={false} onMaximize={null} linked={false} />
+    </QueryClientProvider>,
+  );
+  await until(() => order(host).length === 2);
+  await answered(queryClient);
+  await press(head(host, "Last").querySelector("button.th-sort")!);
+  expect(head(host, "Last").getAttribute("aria-sort")).toBe("ascending");
+  expect(order(host)).toEqual(["ZLM", "QRV"]);
+  expect(posts).toEqual([]);
+});
+
+/** `t3` as its run left it after `done` of 8 symbols, the kernel's `changed` frame heard. */
+async function readTo(done: number, stored = false) {
+  const names = ["QRV", "ZLM", "ABK", "CDL", "EFM", "GHN", "IJP", "KLQ"];
+  const rows = names.slice(0, done).map((name) => ({ symbol: `equity:${name}`, cells: STORED.rows[0]!.cells }));
+  const gaps = [{ symbol: "equity:ZLM", why: "no filing states it", tried: [], need: null, would: [] }] as unknown as StoredTable["gaps"];
+  running = { status: 200, body: { ...STORED, id: "t3", rows, gaps, reading: stored ? null : { done, of: 8 } } satisfies StoredTable };
+  await act(async () => invalidate("desk/d/tables/t3"));
+}
+const READING_PROPS: TableProps = { source: { table: "t3" }, columns: [], sort: null };
+const headLine = (host: HTMLElement) => host.querySelector('[data-eid="stock.table.head"]')?.textContent;
+
+test("a running table draws its rows as they land under how far it has read, its caveats once every row is in", async () => {
+  await readTo(0);
+  const host = await mount(READING_PROPS);
+  const [line, region] = [host.querySelector('[data-eid="stock.table.head"]')!, host.querySelector("table")!];
+  expect(headLine(host)).toBe("0 of 8 read");
+  expect(host.querySelector("tbody")!.textContent).toBe("");
+  await readTo(1);
+  await until(() => order(host).length === 1 && order(host)[0] === "QRV");
+  expect(headLine(host)).toBe("1 of 8 read");
+  await readTo(3);
+  await until(() => order(host).length === 3);
+  expect(order(host)).toEqual(["QRV", "ZLM", "ABK"]);
+  expect(headLine(host)).toBe("3 of 8 read");
+  expect(host.querySelector(".stk-caveats")).toBeNull();
+  await readTo(8, true);
+  await until(() => order(host).length === 8);
+  expect(headLine(host)).toBe(`8 rows · Computed ${asOfIn("America/New_York")(NOW)}`);
+  expect(host.querySelector(".stk-caveats")).not.toBeNull();
+  // Compared here: a miss would print the document.
+  expect(host.querySelector('[data-eid="stock.table.head"]') === line && host.querySelector("table") === region).toBe(true);
+});
+
+test("a running table that fails says why in the kernel's words, not how far it had read", async () => {
+  await readTo(3);
+  const host = await mount(READING_PROPS);
+  const reason = "no node at desk/d/tables/t3: the disk is full";
+  running = { status: 404, body: { error: "no_node", reason } };
+  await act(async () => invalidate("desk/d/tables/t3"));
+  await until(() => host.querySelector('[data-eid="stock.table.unserved"]') !== null);
+  expect(host.querySelector('[data-eid="stock.table.unserved"]')!.textContent).toContain("the disk is full");
+  expect(headLine(host)).toBeUndefined();
 });
 
 test("a stored table never computed draws the pending line, not a time from 0", async () => {

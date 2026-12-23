@@ -529,8 +529,10 @@ fn on_net_tick(ticks: Option<&Ticks>, mid: Decimal) -> NetPrice {
 fn spread_refusal(draft: &Draft) -> Option<&'static str> {
     if draft.legs.len() > 4
         || draft.legs.iter().any(|leg| {
-            leg.instrument.class() != InstrumentClass::Option
-                || leg.instrument.underlying() != draft.symbol.key()
+            Subject::Instrument(leg.instrument.clone())
+                .underlying()
+                .as_ref()
+                != Some(&draft.symbol)
         })
     {
         return Some("a spread is 1 to 4 option legs on its symbol");
@@ -38399,6 +38401,195 @@ mod tests {
             .read(&format!("trading/{ACCOUNT}/orders/{id}"))
             .expect("the row");
         assert_eq!(row["exits"][0]["state"], "supervised", "{row}");
+    }
+
+    /// Each contract's `(bid, ask)` in cents, dated a minute ahead so the sim's
+    /// net is never the placement minute's: what its spreads fill off.
+    #[derive(Debug, Default)]
+    struct LegBook(std::sync::Mutex<BTreeMap<String, (i64, i64)>>);
+
+    impl LegBook {
+        fn quote(&self, legs: &[intent::Leg], quotes: &[(i64, i64)]) {
+            let mut book = self.0.lock().unwrap();
+            for (leg, quote) in legs.iter().zip(quotes) {
+                book.insert(leg.instrument.id(), *quote);
+            }
+        }
+    }
+
+    impl stadium::sim::Marks for LegBook {
+        fn last(&self, _: &str) -> Option<stadium::sim::Mark> {
+            None
+        }
+
+        fn net<'a>(
+            &'a self,
+            legs: &'a [intent::Leg],
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<stadium::sim::SpreadMark>> + Send + 'a>,
+        > {
+            let at = taji_types::clock::now() + jiff::SignedDuration::from_secs(60);
+            let book = self.0.lock().unwrap().clone();
+            let quote = |instrument: &Instrument| {
+                let (bid, ask) = book.get(&instrument.id())?;
+                Some((d(*bid, 2), d(*ask, 2), Some(at)))
+            };
+            let mids = (legs.iter())
+                .map(|leg| quote(&leg.instrument).map(|(bid, ask, _)| (bid + ask) / Decimal::TWO))
+                .collect::<Option<Vec<_>>>();
+            let mark = taji_brokerage::spread::net_by(legs, quote).zip(mids);
+            Box::pin(std::future::ready(mark))
+        }
+    }
+
+    /// A model on a sim filling off `book`.
+    async fn quoted_model(dir: &std::path::Path, book: &Arc<LegBook>) -> TradingModel {
+        let (_, ops) = crate::arms::sim_arm(Some(book.clone()), None).expect("the sim arm");
+        let root = TradingRoot::boot_with(
+            &config(dir),
+            BTreeMap::from([(ACCOUNT.to_string(), ops)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Arc::new(crate::journal::NotifyingJournal::in_memory()),
+        )
+        .await
+        .expect("the sim boots");
+        TradingModel::boot(&root, ACCOUNT)
+    }
+
+    /// The book's `(contract, net)` rows.
+    fn contracts(model: &TradingModel) -> Vec<(String, Decimal)> {
+        let mut held: Vec<_> = (model.book().iter())
+            .filter(|row| !row.net.is_zero())
+            .map(|row| (row.symbol(), row.net))
+            .collect();
+        held.sort();
+        held
+    }
+
+    /// `model`'s staged spread sent and filled whole by the sim.
+    async fn sent_and_filled(model: &TradingModel) {
+        let id = model.place(false).await.expect("the spread places");
+        for _ in 0..3 {
+            model.root.sighted(ACCOUNT).await.expect("a pass");
+        }
+        model.settle().await;
+        let view = model.order_view(id).expect("the order");
+        assert!(view.lifecycle.is_terminal(), "{:?}", view.lifecycle);
+    }
+
+    /// A spread on `symbol` buying `legs`' first contract and selling its
+    /// second at a 1.00 debit, `edited` onto its last legs at the same net,
+    /// filled, then closed as the reversed spread.
+    async fn staged_edited_filled_and_closed(symbol: &str, staged: [&str; 2], edited: [&str; 2]) {
+        let dir = tempfile::tempdir().unwrap();
+        let book = Arc::new(LegBook::default());
+        let model = quoted_model(dir.path(), &book).await;
+        let legs =
+            |[long, short]: [&str; 2]| vec![call_leg(long, Side::Buy), call_leg(short, Side::Sell)];
+        let mut spread = Draft::human(item(symbol), Decimal::ZERO, d(100, 0), Side::Buy);
+        spread.legs = legs(staged);
+        spread.net = Some(NetPrice::Debit(d(100, 2)));
+        model.stage(spread.clone()).expect(symbol);
+        let node = model.read(&format!("trading/{ACCOUNT}/draft")).unwrap();
+        assert_eq!(node["symbol"], symbol, "{node}");
+        edit_staged(
+            &model,
+            &DraftPatch {
+                legs: Field::Set(legs(edited)),
+                net: Field::Set(NetPrice::Debit(d(100, 2))),
+                ..DraftPatch::default()
+            },
+        )
+        .expect("its legs edited");
+
+        book.quote(&legs(edited), &[(295, 305), (195, 205)]);
+        sent_and_filled(&model).await;
+        let mut held = vec![
+            (edited[0].to_string(), Decimal::ONE),
+            (edited[1].to_string(), Decimal::NEGATIVE_ONE),
+        ];
+        held.sort();
+        assert_eq!(contracts(&model), held);
+
+        spread.legs = legs(edited)
+            .into_iter()
+            .map(|leg| intent::Leg {
+                side: match leg.side {
+                    Side::Buy => Side::Sell,
+                    Side::Sell => Side::Buy,
+                },
+                effect: Some(intent::PositionIntentEffect::Close),
+                ..leg
+            })
+            .collect();
+        spread.net = Some(NetPrice::Credit(d(100, 2)));
+        model.stage(spread).expect("the reversed spread");
+        sent_and_filled(&model).await;
+        assert_eq!(contracts(&model), Vec::new());
+    }
+
+    /// An index's spread is on the index whichever of its roots its legs list
+    /// under, and runs whole on the sim as an equity's does.
+    #[tokio::test]
+    async fn an_index_spread_is_staged_edited_filled_and_closed_on_its_index() {
+        for (symbol, staged, edited) in [
+            (
+                "index:$SPX",
+                ["SPXW270115C06000000", "SPXW270115C06050000"],
+                ["SPXW270115C06000000", "SPXW270115C06100000"],
+            ),
+            // A calendar across both roots.
+            (
+                "index:$SPX",
+                ["SPX270219C06000000", "SPXW270115C06000000"],
+                ["SPX270219C06050000", "SPXW270115C06050000"],
+            ),
+            (
+                "index:$NDX",
+                ["NDXP270115C21000000", "NDXP270115C21100000"],
+                ["NDXP270115C21000000", "NDXP270115C21200000"],
+            ),
+            (
+                "index:$VIX",
+                ["VIXW270113C00020000", "VIXW270113C00025000"],
+                ["VIXW270113C00020000", "VIXW270113C00030000"],
+            ),
+            (
+                "equity:SPY",
+                ["SPY270115C00600000", "SPY270115C00605000"],
+                ["SPY270115C00600000", "SPY270115C00610000"],
+            ),
+        ] {
+            staged_edited_filled_and_closed(symbol, staged, edited).await;
+        }
+    }
+
+    /// A leg on another underlying than the draft's symbol is refused, an
+    /// index's contracts under an equity of its name included.
+    #[tokio::test]
+    async fn a_leg_off_the_drafts_underlying_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model(dir.path()).await;
+        for (symbol, legs) in [
+            ("index:$SPX", ["SPXW270115C06000000", "XSP270115C00605000"]),
+            ("index:$SPX", ["SPXW270115C06000000", "SPY270115C00605000"]),
+            ("index:$SPX", ["NDX270115C21000000", "NDX270115C21100000"]),
+            ("equity:SPX", ["SPXW270115C06000000", "SPXW270115C06050000"]),
+            ("equity:SPY", ["SPXW270115C06000000", "SPXW270115C06050000"]),
+            ("equity:SPY", ["SPY270115C00600000", "QQQ270115C00605000"]),
+        ] {
+            let mut spread = Draft::human(item(symbol), Decimal::ZERO, d(100, 0), Side::Buy);
+            spread.legs = vec![call_leg(legs[0], Side::Buy), call_leg(legs[1], Side::Sell)];
+            spread.net = Some(NetPrice::Debit(d(100, 2)));
+            let refused = model.stage(spread).expect_err(symbol);
+            assert_eq!(
+                refused.to_string(),
+                "a spread is 1 to 4 option legs on its symbol",
+                "{symbol} {legs:?}"
+            );
+        }
+        assert!(model.draft().is_none());
     }
 
     /// A draft leaving legs only Taji would hold places only with the opt-in:

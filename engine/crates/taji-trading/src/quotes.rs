@@ -13,8 +13,8 @@
 //! exactly as the vendor serves it, for the header, the watchlist and a chart's
 //! line (the day before its newest bar's [`trading_day`]) alike. A quote whose
 //! provider states a previous close is on that one instead, where [`standing`]
-//! keeps it: one stated with no change beside it only on `S`'s own date, as from
-//! midnight to the next open it may already be `S`'s own close.
+//! keeps it: one stated with no change beside it only on `S`'s own date and until
+//! it ends, as from there to the next open it may be `S`'s own close.
 
 use std::collections::BTreeMap;
 
@@ -160,15 +160,15 @@ pub fn figures(day: &Day, last: Option<(Decimal, i64)>, now: jiff::Timestamp) ->
 
 /// What of `stated` is `day`'s at `now`. A previous close carries no date: with
 /// its change beside it the provider is on one base by itself; alone it is
-/// `S`'s on `S`'s own date in its market's zone (New York, a coin's UTC), and
-/// nothing on any other.
+/// `S`'s on `S`'s own date in its market's zone (New York, a coin's UTC) until
+/// `S` ends, and nothing after it: Robinhood's is `S`'s own close from there.
 #[must_use]
 pub fn standing(day: &Day, stated: StatedDay, now: jiff::Timestamp) -> StatedDay {
     let today = match day.cal {
         Some(_) => ny_date(now),
         None => now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date(),
     };
-    if stated.change.is_some() || today == day.session_date {
+    if stated.change.is_some() || (today == day.session_date && !ended(day, now)) {
         stated
     } else {
         StatedDay::default()
@@ -1239,16 +1239,16 @@ mod tests {
             (whole.prev_close, whole.change, whole.change_pct)
         );
         assert_eq!(
-            served(day(Some("100"), None, None)),
-            (Some(d("100")), Some(d("4")), Some(d("4"))),
-            "the regular close less the stated base, not the extended last"
-        );
-        assert_eq!(
             served(day(Some("100"), Some("5"), None)),
             (Some(d("100")), Some(d("5")), Some(d("5")))
         );
         let tajis = (Some(d("102")), Some(d("2")), Some(d("1.9608")));
         assert_eq!(served(StatedDay::default()), tajis);
+        assert_eq!(
+            served(day(Some("104"), None, None)),
+            tajis,
+            "a base alone past the close may be that close"
+        );
         assert_eq!(
             served(day(None, Some("5"), Some("5"))),
             tajis,

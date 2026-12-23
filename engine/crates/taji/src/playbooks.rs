@@ -8,9 +8,10 @@
 //! and no control flow: `read`, `study`, `table` and `rank`. A step member
 //! written `$<name>` takes a param or an earlier read's value, a member of
 //! `card.layers` a param. A run takes the study machinery's own thread, lane
-//! and progress ([`Runs`]), and once its steps end opens its view, an answer
-//! over the desk; a recipe of the trader's own runs through the same check,
-//! refused only where it cannot run, a constraint by its id.
+//! and progress ([`Runs`]), and opens its view, an answer over the desk: on
+//! its first table as that starts, else once its steps end, the last study's
+//! card then in the table's place; a recipe of the trader's own runs through
+//! the same check, refused only where it cannot run, a constraint by its id.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -366,8 +367,10 @@ pub struct PlaybookRun {
     /// Each `read` step's value by its `as`: a figure of the run's instant,
     /// never one as it stood at a past event.
     pub read: BTreeMap<String, Value>,
-    /// The answer it opened once every step ended; `null` before, or with
-    /// nothing to show.
+    /// The answer it opened: its first table's from that table's start, then
+    /// its last study's card, else its last table's, once every step has
+    /// ended; `null` before, with nothing to show, or closed before its card
+    /// took its place.
     pub view: Option<View>,
     /// What was not served: each failed read's, then each study card's and
     /// table's, then a view the desk refused.
@@ -389,11 +392,15 @@ pub struct View {
 }
 
 /// Where a run opens its view: the desk's focused chart its lease names,
-/// and a `layout/add_pane` body answered on the loop, the new answer's id.
+/// and a `layout/add_pane` body answered on the loop, the answer's id.
 pub struct Opens {
     pub chart: Option<u32>,
-    pub add: Box<dyn FnOnce(Value) -> Result<u32, String> + Send>,
+    pub add: Box<Add>,
 }
+
+/// Opens a body in the place of the run's answer before it, where it opened
+/// one, else as an answer of its own; `None` where that one was closed.
+pub type Add = dyn Fn(Value, Option<u32>) -> Result<Option<u32>, String> + Send;
 
 impl Parsed {
     /// The file `<stem>.md`'s text, parsed and checked against its defaults.
@@ -739,12 +746,14 @@ pub fn write(dir: &Path, one: &Written) -> std::io::Result<()> {
 }
 
 /// A run as it stands: what its steps gathered, and the studies and tables
-/// it started, by id, which [`Playing::now`] reads as they stand.
+/// it started, by id, which [`Playing::now`] reads as they stand; and the
+/// body its view was last asked open with.
 #[derive(Debug)]
 pub struct Playing {
     ran: PlaybookRun,
     studies: Vec<String>,
     tables: Vec<String>,
+    asked: Option<Value>,
 }
 
 impl Playing {
@@ -802,10 +811,11 @@ pub fn read_back(
 }
 
 /// Runs `asked` on `setup`'s desk, on a thread and a script lane of its own,
-/// its studies and tables held in `runs`, then opens its view through
-/// `opens`. The reply the connection thread waits on: the run once it ends,
-/// else at [`crate::study::runs::ANSWER`] after its first study or table
-/// starts, as it stands.
+/// its studies and tables held in `runs`, its view opened through `opens`: its
+/// first table's as that starts, where no study ran before it, then [`view`]'s.
+/// The reply the connection thread waits on: the run once it ends, else at
+/// [`crate::study::runs::ANSWER`] after its first study or table starts, as it
+/// stands.
 ///
 /// # Errors
 /// 404 for no playbook of that id, the Desk's or shipped; 400 for a recipe [`check`] refuses
@@ -839,6 +849,7 @@ pub fn run(runs: &Runs, setup: Setup, asked: Asked, opens: Opens) -> Result<Repl
         },
         studies: Vec::new(),
         tables: Vec::new(),
+        asked: None,
     }));
     runs.hold_playbook(desk, &id, playing.clone());
     let (notes, heard) = mpsc::channel();
@@ -861,21 +872,13 @@ pub fn run(runs: &Runs, setup: Setup, asked: Asked, opens: Opens) -> Result<Repl
                 &assumed,
                 &carried,
                 &mine,
+                &opens,
                 &started,
             )
             .map(|()| {
-                let view = self::view(&recipe, &bound, &lock(&mine), &setup, opens.chart);
-                let kind = (view.as_ref())
-                    .and_then(|view| view["kind"].as_str())
-                    .map(str::to_owned);
-                let opened = view.map(opens.add).transpose();
-                let mut mine = lock(&mine);
-                match (opened, kind) {
-                    (Ok(pane), _) => mine.ran.view = pane.map(|pane| View { pane }),
-                    (Err(why), kind) => {
-                        let gap = unviewed(kind.unwrap_or_default(), &why);
-                        mine.ran.gaps.push(gap);
-                    }
+                let body = view(&recipe, &bound, &lock(&mine), &setup, opens.chart);
+                if let Some(body) = body {
+                    open(&mine, &opens, body);
                 }
             });
             // Read back after the answer, the reason is all a failed step leaves.
@@ -886,10 +889,28 @@ pub fn run(runs: &Runs, setup: Setup, asked: Asked, opens: Opens) -> Result<Repl
             let _ = notes.send(Note::Ended(ended));
         })
         .expect("spawn a playbook");
-    let runs = runs.clone();
-    Ok(Runs::answer(heard, move |_| {
-        Playing::reply(&playing, &runs, desk, &dir)
-    }))
+    let held = runs.clone();
+    Ok(runs.answer(heard, move |_| Playing::reply(&playing, &held, desk, &dir)))
+}
+
+/// Opens `body` as the run's view, in the place of the one before it, once a
+/// body; a refusal is a gap, the view as it was.
+fn open(playing: &Mutex<Playing>, opens: &Opens, body: Value) {
+    let before = {
+        let mut held = lock(playing);
+        if held.asked.as_ref() == Some(&body) {
+            return;
+        }
+        held.asked = Some(body.clone());
+        held.ran.view.as_ref().map(|view| view.pane)
+    };
+    let kind = body["kind"].as_str().unwrap_or_default().to_owned();
+    let opened = (opens.add)(body, before);
+    let ran = &mut lock(playing).ran;
+    match opened {
+        Ok(pane) => ran.view = pane.map(|pane| View { pane }),
+        Err(why) => ran.gaps.push(unviewed(kind, &why)),
+    }
 }
 
 /// `recipe` bound to `given` and its defaults by [`check`], every param
@@ -944,7 +965,7 @@ fn lock(held: &Mutex<Playing>) -> std::sync::MutexGuard<'_, Playing> {
 }
 
 /// The `layout/add_pane` body of `ran`'s view on `setup`'s desk: a card on
-/// its last study, its table beside it and the recipe's `card.layers` leased
+/// its last study, its table above it and the recipe's `card.layers` leased
 /// on `chart`, each taking the study as its `study` word where it reads one,
 /// on the symbol the study's bands are of; else a table pane on its last
 /// table; `None` with neither.
@@ -957,16 +978,7 @@ fn view(
 ) -> Option<Value> {
     let table = playing.ran.table.as_ref().map(|t| t.id.clone());
     let Some((study, card)) = playing.studies.last().zip(playing.ran.card.as_ref()) else {
-        let props = TableProps {
-            source: TableSource::Table(StoredTable { table: table? }),
-            columns: Vec::new(),
-            sort: None,
-            line: None,
-            title: None,
-        };
-        return Some(
-            json!({"kind": crate::stock_panes::TABLE, "props": props, "provisional": true}),
-        );
+        return Some(table_view(table?));
     };
     let props = CardProps::Study(StudyCard {
         study: study.clone(),
@@ -1007,6 +1019,18 @@ fn view(
         "provisional": true,
         "lease": lease,
     }))
+}
+
+/// The `layout/add_pane` body of a view on `table`.
+fn table_view(table: String) -> Value {
+    let props = TableProps {
+        source: TableSource::Table(StoredTable { table }),
+        columns: Vec::new(),
+        sort: None,
+        line: None,
+        title: None,
+    };
+    json!({"kind": crate::stock_panes::TABLE, "props": props, "provisional": true})
 }
 
 /// The gap a view the desk refused leaves: no product went unserved, so its
@@ -1351,6 +1375,7 @@ pub(crate) fn substituted(value: &Value, bound: &Map<String, Value>) -> Value {
 /// card and table. A read that fails is a gap, and a later step reading its
 /// value does not run. A rank scores the table its `of` names and stores it
 /// again. Where the card leads with `each_event`, each study runs with it.
+/// The first table opens the run's view as it starts, where no study ran.
 ///
 /// # Errors
 /// A step that does not build once earlier reads are bound, a study or table
@@ -1365,6 +1390,7 @@ fn steps(
     assumed: &[Assumed],
     carried: &Carried,
     playing: &Mutex<Playing>,
+    opens: &Opens,
     started: &dyn Fn(&str),
 ) -> Result<(), String> {
     let mut tables: BTreeMap<String, Table> = BTreeMap::new();
@@ -1418,7 +1444,14 @@ fn steps(
                 let spec: table::Spec = serde_json::from_value(body).map_err(built)?;
                 let name = spec.name.clone();
                 let one = runs.table(setup, lane, spec, &|id| {
-                    lock(playing).tables.push(id.to_owned());
+                    let first = {
+                        let mut held = lock(playing);
+                        held.tables.push(id.to_owned());
+                        held.tables.len() == 1 && held.studies.is_empty()
+                    };
+                    if first {
+                        open(playing, opens, table_view(id.to_owned()));
+                    }
                     started(id);
                 })?;
                 let ran = &mut lock(playing).ran;
@@ -1549,7 +1582,7 @@ fn said(one: &Read, value: &Value, now: i64) -> String {
 /// `one`'s value: its rows as objects, or its column of the latest row. A
 /// read that fails is a gap on each symbol it names, with the providers tried.
 fn read(one: &Read, setup: &Setup) -> Result<Value, Vec<Gap>> {
-    let gaps = |Unread { why, tried }: Unread| {
+    let gaps = |Unread { why, tried, .. }: Unread| {
         let symbols: Vec<Option<&Subject>> = match one.symbols.as_slice() {
             [] => vec![None],
             symbols => symbols.iter().map(Some).collect(),
@@ -1654,6 +1687,7 @@ mod tests {
             gaps: Vec::new(),
             assumed: Vec::new(),
             due: crate::study::runs::Due::Close,
+            reading: None,
         };
         let text = table_text(&t);
         assert!(
@@ -2227,6 +2261,7 @@ mod tests {
                     Err(Unread {
                         why: "vendor down".into(),
                         tried: refused.clone(),
+                        unserved: false,
                     })
                 }),
             },
@@ -2295,7 +2330,7 @@ mod tests {
         });
         let opens = Opens {
             chart: None,
-            add: Box::new(|_| Err("no window".into())),
+            add: Box::new(|_, _| Err("no window".into())),
         };
         let answered = run(&runs, setup, asked, opens).expect("runs").settled();
         let ran: Value = serde_json::from_slice(&answered.body).expect("a run");
@@ -2307,6 +2342,86 @@ mod tests {
                     && gap["need"]["product"] == "taji.table"),
             "{ran}"
         );
+    }
+
+    /// The pane is on the desk from the table's start: the answer made while
+    /// every read still waits carries its view.
+    #[test]
+    fn a_runs_view_opens_as_its_first_table_starts() {
+        let (open, gate) = mpsc::channel::<()>();
+        let (mut runs, dir) = (Runs::default(), tempfile::tempdir().unwrap());
+        // It answers as the table starts.
+        runs.answer = std::time::Duration::ZERO;
+        let setup = Setup {
+            hub: Arc::new(Gated(Mutex::new(gate))),
+            ..refusing(dir.path())
+        };
+        let asked = Asked::Inline(InlineRecipe {
+            recipe: recipe(json!({"steps": [
+                {"table": {"universe": {"list": ["equity:SIMQ"]}, "columns": ["last"]}},
+            ]})),
+            params: BTreeMap::new(),
+        });
+        let (sent, opened) = mpsc::channel();
+        let opens = Opens {
+            chart: None,
+            add: Box::new(move |body, _| {
+                sent.send(body).expect("the test listens");
+                Ok(Some(7))
+            }),
+        };
+        let answered = run(&runs, setup, asked, opens).expect("runs").settled();
+        let ran: Value = serde_json::from_slice(&answered.body).expect("a run");
+        assert_eq!(ran["tables"][0]["state"], "running", "{ran}");
+        assert_eq!(ran["view"], json!({"pane": 7}), "{ran}");
+        let body = opened.try_recv().expect("opened");
+        assert_eq!(body["kind"], crate::stock_panes::TABLE);
+        assert_eq!(body["props"]["source"]["table"], ran["tables"][0]["id"]);
+        drop(open);
+    }
+
+    /// Each view a run opens and the pane whose place it takes: its first
+    /// table's as that starts, unless a study ran before it, then its last.
+    #[test]
+    fn a_runs_steps_say_what_it_opens_and_in_whose_place() {
+        let table = json!({"table": {"universe": {"list": ["equity:SIMQ"]}, "columns": ["last"]}});
+        let study = json!({"study": {"events": listed()}});
+        let (tabled, carded) = (crate::stock_panes::TABLE, crate::stock_panes::CARD);
+        for (steps, wanted) in [
+            (vec![&study], vec![(carded, None)]),
+            (vec![&study, &table], vec![(carded, None)]),
+            (vec![&table], vec![(tabled, None)]),
+            (
+                vec![&table, &table],
+                vec![(tabled, None), (tabled, Some(7))],
+            ),
+            (
+                vec![&table, &study],
+                vec![(tabled, None), (carded, Some(7))],
+            ),
+        ] {
+            let (mut runs, dir) = (Runs::default(), tempfile::tempdir().unwrap());
+            runs.answer = taji_trading::hub::fake::HANG;
+            let asked = Asked::Inline(InlineRecipe {
+                recipe: recipe(json!({ "steps": steps })),
+                params: BTreeMap::new(),
+            });
+            let (sent, opened) = mpsc::channel();
+            let opens = Opens {
+                chart: None,
+                add: Box::new(move |body, before| {
+                    let kind = body["kind"].as_str().unwrap_or_default().to_owned();
+                    sent.send((kind, before)).expect("the test listens");
+                    Ok(Some(7))
+                }),
+            };
+            let answered = run(&runs, refusing(dir.path()), asked, opens).expect("runs");
+            let ran: Value = serde_json::from_slice(&answered.settled().body).expect("a run");
+            assert_eq!(ran["view"], json!({"pane": 7}), "{ran}");
+            let opened: Vec<_> = opened.iter().collect();
+            let opened: Vec<_> = opened.iter().map(|(k, at)| (k.as_str(), *at)).collect();
+            assert_eq!(opened, wanted, "{steps:?}");
+        }
     }
 
     /// A run's table reads as the tables read does: a `yours` column with
@@ -2338,6 +2453,7 @@ mod tests {
             },
             studies: Vec::new(),
             tables: Vec::new(),
+            asked: None,
         });
         let desk = DeskId::new();
         let reply = Playing::reply(&playing, &Runs::default(), desk, dir.path());
@@ -2381,7 +2497,7 @@ mod tests {
         });
         let opens = Opens {
             chart: None,
-            add: Box::new(|_| Err("no window".into())),
+            add: Box::new(|_, _| Err("no window".into())),
         };
         let answered = run(&runs, setup, asked, opens).expect("runs").settled();
         let ran: Value = serde_json::from_slice(&answered.body).expect("a run");
@@ -2480,7 +2596,7 @@ mod tests {
         };
         let opens = || Opens {
             chart: None,
-            add: Box::new(|_| Err("no window".into())),
+            add: Box::new(|_, _| Err("no window".into())),
         };
         let runs = Runs::default();
         let answered = run(&runs, refusing(dir.path()), asked("highest"), opens())
@@ -2527,7 +2643,7 @@ mod tests {
         };
         let opens = || Opens {
             chart: None,
-            add: Box::new(|_| Err("no window".into())),
+            add: Box::new(|_, _| Err("no window".into())),
         };
         let runs = Runs::default();
         let refused =
@@ -2569,7 +2685,7 @@ mod tests {
             Box::new(move |_: &crate::data::SubscriptionKey, _, _| Ok(bars.clone().into()));
         let opens = Opens {
             chart: None,
-            add: Box::new(|_| Err("no window".into())),
+            add: Box::new(|_, _| Err("no window".into())),
         };
         let asked = Asked::Named {
             id: "is-this-real".to_owned(),
@@ -2599,7 +2715,7 @@ mod tests {
             Box::new(move |_: &crate::data::SubscriptionKey, _, _| Ok(bars.clone().into()));
         let opens = Opens {
             chart: None,
-            add: Box::new(|_| Err("no window".into())),
+            add: Box::new(|_, _| Err("no window".into())),
         };
         let asked = Asked::Named {
             id: "is-this-real".to_owned(),

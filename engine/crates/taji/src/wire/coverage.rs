@@ -2847,6 +2847,9 @@ mod tests {
                         "short_interest",
                         "analyst"
                     ]),
+                    (Some("fmp"), Some("equity")) => {
+                        json!(["income", "balance", "cash_flow", "float", "analyst"])
+                    }
                     (Some("massive"), Some("equity")) => json!([
                         "income",
                         "balance",

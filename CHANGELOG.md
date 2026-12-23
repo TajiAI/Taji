@@ -1,6 +1,6 @@
 # Changelog
 
-Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. From 0.5.0, each release is a signed tag, and its GitHub release carries the same text; the versions before it predate this repository and have no public tag. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
+Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. From 0.5.1, each release is a signed tag, and its GitHub release carries the same text; the versions before it predate this repository and have no public tag. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
 
 ## [Unreleased]
 
@@ -25,6 +25,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - A desk, layout, pane or chart seen before draws at the press, whole; a new one keeps what stood until it is ready, and says it is loading. Dividers and dropped panes follow the pointer.
 - Your message is in the chat as you send it, Stop says it is stopping, and a tool's row says its work ("Building Gap scanner"); a streamed word redraws its own message alone.
 - Taji shows what your provider states before what it can work out: the previous close and the day's change, a stock's ratios, trailing twelve months and earnings surprise. What Taji works out is marked Taji. Wire 0.12.0, additive: a `get/quotes` row's `computed` names the day figures that are Taji's, and a `fundamentals` row Taji worked out names `taji` as its provider.
+- A playbook's table opens on your desk as it starts and fills row by row, saying how many it has read; the study's record then lands under it in the same pane, where a card left its table out. Nothing opened until every step had ended. Wire 0.12.0, additive: a `Table` carries `reading` (`{done, of}`, `null` once stored), and `GET /read/desk/<id>/tables/<table>` answers while the table runs.
 - Your list of data sources leads live streams, Details and joined figures too: Databento streamed first whatever your list said.
 - A chart pinned to a provider that is unlinked, locked or cannot serve keeps its pin and offers Use Auto and Link: it moved to another provider unasked.
 - The ladder streams its book from the provider you pick for it, and says why where that one cannot stream depth.
@@ -44,13 +45,16 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - The ladder scrolls by wheel and by hand, and the option chain's spot moves with its provider's own trades.
 - A chart scrolled back or zoomed far out keeps its place when it reconnects: it slid sideways and stayed there.
 - A strategy started from scratch takes its first leg: Add position crashed the options pane.
+- Option spreads on an index (SPX, NDX, RUT, VIX) can be staged, edited, filled and closed, weeklies and monthlies in one spread too: every one was refused as off its symbol. NDX's chain lists its weeklies (NDXP) as well: it held the monthlies alone. The simulated broker fills calendars and diagonals, on any underlying.
+- An index's previous close from Yahoo is the one its change is from: SPX, VIX and RUT showed one a session older. A stock's day change from Robinhood stays the day's after the close, where it read 0, and Yahoo's closing print no longer reads as an overnight trade.
+- The value screen has a P/E with no key: a company's own from its profile, by who states it, where no source files one. It keeps every name you ask to compare.
 - A refused act is said on a note where it was silent, such as a drawing or indicator you remove, or a chart's interval.
 - Sign out on a phone's sign-in notice says so when the phone was not signed out; the notice closed either way.
 - An approval shows on a phone whose own clock is off, with the minutes it has left: its life was told on the phone's clock.
 - A chat you move to another desk is told so with your next question, so what it opens lands there: it went on opening panes on the desk it came from.
 - A signal keeps one count of its tries whether a study or a playbook asks it: one tuned over many tries read as a first try through a playbook. A question asked through a playbook starts its count over once with this version.
 
-## [0.5.0] - 2026-12-22
+## [0.5.1] - 2026-12-22
 
 The first public release of Taji: a trading terminal that runs on your machine, with two equal clients, you in its window and your AI agent over MCP. It installs on macOS 27 or later (Apple Silicon), Windows 11 24H2 or later (x64), and Debian 13 or Ubuntu 26.04 or later (x64).
 
@@ -344,6 +348,7 @@ Versions 0.1 to 0.4 were private. What follows is every change since 0.4.0; in e
 - A brokerage's full account number no longer reaches `taji.log`, an account's `reason`, the journal's refusals or a problem report: a TradeStation, Interactive Brokers, Schwab, Tradovate, Alpaca or Robinhood error that named one names its last four digits.
 - Electron 45.8.2, its line's latest Chromium security fixes.
 - edgartools 6.7.0, which no longer brings in `orjson` and its four open advisories.
+- hono, which Claude Code's adapter installs, is 4.13.28, with its [security fixes](https://github.com/honojs/hono/releases). Taji serves nothing through it.
 
 ### Known limits
 
@@ -592,4 +597,4 @@ _Initial release: a signed macOS installer, a signed Windows installer, and Linu
 - On Ubuntu 24.04 CI runs the workspace tests, but no installed build has been walked there, and the Windows installer has not been run on a Windows machine.
 - A source build needs six toolchains and about 10 GB, with no preflight check.
 
-[0.5.0]: https://github.com/TajiAI/Taji/releases/tag/v0.5.0
+[0.5.1]: https://github.com/TajiAI/Taji/releases/tag/v0.5.1

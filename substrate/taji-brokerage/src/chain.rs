@@ -10,10 +10,11 @@ use crate::facts::{ExpiryType, Facts, Settlement};
 use crate::intent::{Instrument, OptionRight};
 
 /// Each index whose contracts list under more than one OCC root: the AM
-/// monthlies under the index's own root, the weeklies under its `W` root
-/// `XSP` lists under one.
-pub const INDEX_ROOTS: [(&str, &[&str]); 4] = [
+/// monthlies under the index's own root, the weeklies under its `W` root, NDX's
+/// under NDXP. `XSP` lists under one.
+pub const INDEX_ROOTS: [(&str, &[&str]); 5] = [
     ("SPX", &["SPX", "SPXW"]),
+    ("NDX", &["NDX", "NDXP"]),
     ("VIX", &["VIX", "VIXW"]),
     ("DJX", &["DJX", "DJXW"]),
     ("RUT", &["RUT", "RUTW"]),
@@ -606,6 +607,7 @@ mod tests {
     #[test]
     fn an_index_lists_under_its_weekly_root_too() {
         assert_eq!(roots_of("VIX"), ["VIX", "VIXW"]);
+        assert_eq!(roots_of("NDX"), ["NDX", "NDXP"]);
         assert_eq!(roots_of("XSP"), ["XSP"]);
         assert_eq!(underlying_of("RUTW"), "RUT");
     }

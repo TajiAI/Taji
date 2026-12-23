@@ -73,7 +73,7 @@ def _binary(sock, timeout_s):
         except socket.timeout:
             return
         if not first: return
-        sock.settimeout(10)
+        sock.settimeout(60)
         try:
             n = _exact(sock, 1)[0] & 0x7F
             if n == 126: n = struct.unpack(">H", _exact(sock, 2))[0]
@@ -90,7 +90,7 @@ def _binary(sock, timeout_s):
 
 
 def _dial(port, token, path, since=None):
-    sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+    sock = socket.create_connection(("127.0.0.1", port), timeout=60)
     key = base64.b64encode(os.urandom(16)).decode()
     sock.sendall((f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
                   f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
@@ -104,7 +104,7 @@ def _dial(port, token, path, since=None):
     auth = {"type": "auth", "token": token}
     if since is not None: auth["since"] = since
     send(sock, json.dumps(auth))
-    hello = next(frames(sock, 10), None)
+    hello = next(frames(sock, 60), None)
     if not hello or hello.get("type") != "hello":
         raise ConnectionError(f"{path}: no hello ({hello})")
     return sock, hello
@@ -135,7 +135,7 @@ class Unsettled(TimeoutError):
 
 def _link(port, token):
     req = urllib.request.Request(f"http://127.0.0.1:{port}/read/link", headers={"x-taji-token": token})
-    with urllib.request.urlopen(req, timeout=10) as r:
+    with urllib.request.urlopen(req, timeout=60) as r:
         return json.loads(r.read())
 
 

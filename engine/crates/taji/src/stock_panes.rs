@@ -170,6 +170,8 @@ pub enum CardProps {
 pub struct StudyCard {
     /// `GET /read/desk/<id>/studies/<study>`.
     pub study: String,
+    /// The table it was run over, `GET /read/desk/<id>/tables/<table>`, drawn
+    /// above the whole card.
     #[serde(default)]
     pub table: Option<String>,
     /// One part of the card alone; the whole card when unset.

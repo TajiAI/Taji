@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { registerDom, until } from "@taji/kit/test/dom";
-import { bindShell, install } from "@taji/plugin/test";
+import { bindShell, install, setTransport } from "@taji/plugin/test";
 import { chooseBook, queryClient } from "@taji/plugin/window";
 import { Refused, type ChainBody, type ChainRow, type PaneProps } from "@taji/plugin";
-import { setTransport } from "../../../packages/plugin/state/transport";
 import chain from "./plugin";
 
 // `fork.tsx` is typed against the frame API by the kernel's check, not this tsconfig (it excludes it): a path tsc does not follow.

@@ -12077,6 +12077,7 @@ impl TestApp {
                 desk,
                 keeping: super::PaneKeeping { pane, .. },
             }
+            | AppVerb::Succeed { desk, pane, .. }
             | AppVerb::SetProps { desk, pane, .. } => {
                 self.row(desk)?;
                 if !self.panes.contains(&pane) {
@@ -19804,7 +19805,7 @@ fn coverage_answers_both_halves_on_a_keyless_launch() {
     // TradeStation's index bars are measured on `$SPX.X`;
     // databento's by resolve, counts and cost;
     // schwab's by `pricehistory` on `$SPX`;
-    // robinhood-agentic, massive, ibkr and yahoo serve them
+    // robinhood-agentic, massive, fmp, ibkr and yahoo serve them
     // unmeasured, and no other source claims any.
     let index_bars = row(data, "provider", "tradestation", "index");
     assert_eq!(index_bars["serves"], true, "{index_bars}");
@@ -19820,6 +19821,7 @@ fn coverage_answers_both_halves_on_a_keyless_launch() {
                 && row["provider"] != "databento"
                 && row["provider"] != "robinhood-agentic"
                 && row["provider"] != "massive"
+                && row["provider"] != "fmp"
                 && row["provider"] != "ibkr"
                 && row["provider"] != "schwab"
                 && row["provider"] != "yahoo")
@@ -21713,7 +21715,7 @@ fn an_index_ask_names_who_serves_the_class() {
     );
     assert!(
         words.contains(
-            "tradestation and databento and robinhood-agentic and massive and ibkr and schwab and yahoo serves index"
+            "tradestation and databento and robinhood-agentic and massive and fmp and ibkr and schwab and yahoo serves index"
         ),
         "{words}"
     );
@@ -30849,14 +30851,15 @@ async fn a_stale_plan_rev_arms_nothing() {
 }
 
 /// A target no core row and no plugin verb binds is 404 `unknown_route` on every
-/// token, the app hearing none of them: an invented verb and two verbs no
-/// plugin claims.
+/// token, the app hearing none of them: an invented verb, two verbs no plugin
+/// claims and a playbook run's own.
 #[test]
 fn an_unlisted_verb_is_404_before_the_app_hears_it() {
     use taji_plugin::Scope;
     let (addr, heard) = heard_wire();
     let tokens = tokens();
-    for target in ["nope/nope", "nope/held", "link/nope/go"] {
+    let succeed = format!("desk/{}/answers/7/succeed", uuid::Uuid::from_u128(1));
+    for target in ["nope/nope", "nope/held", "link/nope/go", &succeed] {
         for scope in [Scope::Local, Scope::Agent, Scope::Page, Scope::Sheet] {
             let (status, body) = post_as(addr, tokens.of(scope), &format!("/verb/{target}"), "{}");
             assert_eq!(

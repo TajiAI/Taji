@@ -829,7 +829,7 @@ pub fn run_as(spec: Spec, carried: &Carried, cx: &Context) -> Result<Study, Stri
                 }
                 measured.push(one);
             }
-            Err((product, Unread { why, tried })) => {
+            Err((product, Unread { why, tried, .. })) => {
                 let class = symbol.class().map(|c| c.wire().to_owned());
                 let need = (needs.iter())
                     .find(|n| n.product == product && n.class == class)
@@ -1031,9 +1031,9 @@ pub fn bench(plan: &Plan, cx: &Context) -> Option<Result<Bench, Unread>> {
                     .collect(),
                 provider: bars.provider,
             }),
-            Err(Unread { why, tried }) => Err(Unread {
-                why: format!("benchmark {symbol}: {why}"),
-                tried,
+            Err(unread) => Err(Unread {
+                why: format!("benchmark {symbol}: {}", unread.why),
+                ..unread
             }),
         },
     )
@@ -1159,6 +1159,7 @@ pub fn hub_bars(
             (bars, _, tried, _) if bars.is_empty() => Err(Unread {
                 why: "no bars".into(),
                 tried,
+                unserved: false,
             }),
             (ohlcv, _, _, provider) => Ok(Bars { ohlcv, provider }),
         }

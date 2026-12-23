@@ -10,6 +10,7 @@ export { watchPositions } from "./state/positions";
 export { watchQuote } from "./state/quotes";
 export { loadSettings } from "./state/settings";
 export { heard, queryClient } from "./state/store";
+export { setTransport } from "./state/transport";
 export { closeTopmost } from "./ui/overlays";
 export { bindShell } from "./ui/shell";
 export { opensTicket } from "./trade/float";

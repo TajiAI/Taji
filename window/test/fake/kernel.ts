@@ -5,12 +5,10 @@ import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const dir = process.env.TAJI_STATE_DIR as string;
-const port = Number(process.env.TAJI_WIRE);
 const hung = process.argv[2] === "hung";
 if (hung) process.on("SIGTERM", () => {});
-writeFileSync(join(dir, "wire-token"), "tok");
-Bun.serve({
-  port,
+const { port } = Bun.serve({
+  port: Number(process.env.TAJI_WIRE),
   hostname: "127.0.0.1",
   idleTimeout: 0,
   fetch(req): Response | Promise<Response> {
@@ -23,5 +21,8 @@ Bun.serve({
     return Response.json({});
   },
 });
+// As the kernel does: its port, then its token.
+writeFileSync(join(dir, "wire-port"), String(port));
+writeFileSync(join(dir, "wire-token"), "tok");
 appendFileSync(join(dir, "taji.log"), `[2026-01-01T00:00:00Z INFO  taji::kernel] taji 0.0.0 test/test booted pid=${process.pid} (RUST_LOG=<unset>)\n`);
-console.log("listening");
+console.log("up");

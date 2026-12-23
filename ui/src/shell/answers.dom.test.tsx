@@ -33,11 +33,20 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
   return held ? new Promise<Response>(() => {}) : Response.json(path.endsWith("/keep") ? { node: PATH, released } : {});
 }) as unknown as typeof fetch;
 
+const { act } = await import("react");
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { useNode } = await import("@taji/plugin");
 const { queryClient } = await import("@taji/plugin/window");
 const { register } = await import("@taji/plugin/host");
-register([{ id: "answers-stub", panes: [{ kind: "taji.card", label: "Card", Icon: () => <i />, Body: ({ paneId }) => <p data-eid="answer.body">{paneId}</p> }] }]);
+register([
+  {
+    id: "answers-stub",
+    panes: [
+      { kind: "taji.card", label: "Card", Icon: () => <i />, Body: ({ paneId }) => <p data-eid="answer.body">{paneId}</p> },
+      { kind: "taji.table", label: "Table", Icon: () => <i />, Body: () => <p data-eid="answer.table" /> },
+    ],
+  },
+]);
 const { default: Answers } = await import("./Answers");
 const { paneBox, shooting } = await import("./capture");
 const { keepAnswer } = await import("./layout");
@@ -274,4 +283,18 @@ test("an answer's body reads its kind's product from the provider its row pins",
   await mount(ANSWERS.map((one) => (one.pane_id === 12 ? { ...one, kind: "taji.about", provider: "one" } : one)));
   await until(() => find("answer.pick") !== null);
   expect(find("answer.pick")!.textContent).toBe("d1 12 filings one");
+});
+
+test("a run's card takes its table's place in the same frame and chip", async () => {
+  const one = ANSWERS.find((each) => each.pane_id === 12)!;
+  await mount([{ ...one, kind: "taji.table", props: { source: { table: "t1" } }, title: "Two names" }]);
+  const [frame, chip] = [find("answer")!, find("answers.chip.12")!];
+  expect(find("answer.table")).not.toBeNull();
+
+  node = { ...node, answers: [{ ...one, props: { study: "s1", table: "t1" }, title: "Do they beat the list" }] };
+  await act(async () => void queryClient.setQueryData(["read", PATH], node));
+  await until(() => find("answer.title")!.textContent === "Do they beat the list");
+  expect(find("answer") === frame && find("answers.chip.12") === chip).toBe(true);
+  expect(find("answer.table")).toBeNull();
+  expect(find("answer.body")).not.toBeNull();
 });

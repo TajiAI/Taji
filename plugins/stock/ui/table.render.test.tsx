@@ -31,6 +31,7 @@ const STORED: StoredTable = {
   filtered: 0,
   gaps: [],
   assumed: [],
+  reading: null,
 };
 
 /** The pane drawn with `props`, the stored table `t1`, no installed plugins (a product source's tape check) and the product reads `reads` answered; `stored` null leaves `t1` to the wire. */
