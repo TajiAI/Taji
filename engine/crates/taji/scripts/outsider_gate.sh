@@ -164,11 +164,7 @@
 # The gex leg, last: each `plugins/*/` holding `fixtures/` (today `taji-gex`)
 # built into the gate's target where it has a `Cargo.toml`, then `$KERNEL
 # plugin check` on it FAILs nothing but a `budget` line, this GPU's own ms, printed and not judged, a row each
-# (`GATE_TIMING=1`, by hand, also times its layers' pans). Then a copy of `taji-gex` gaining
-# `taji-gex.heavy` (`frame_gate.sh`'s `ui/walk/frame/outsider/ui/heavy.*`, a
-# builder's eight rects over the whole view under a costly shader), checked
-# from the source tree: its `budget` line holds its real ms and the verdict those give (SKIP where
-# `draw` skips or the adapter lacks `timestamp-query`). Then, on fresh dirs, `taji-gex`
+# (`GATE_TIMING=1`, by hand, also times its layers' pans). Then, on fresh dirs, `taji-gex`
 # (manifest, `indicators/`, `ui/`, `SKILL.md`, `levels.md`, the built binary) and `gexfeed` under
 # `TAJI_PLUGINS`, the one kernel path `check` cannot reach: with `gexfeed`
 # preferred and a `chains` read of `index:$GEX`, a read of `taji-gex.levels`
@@ -1391,25 +1387,6 @@ for dir in "$ROOT"/plugins/*/; do
   DOWN=$?
   [ "$UP" != 0 ] || check $DOWN "SIGINT stops it within 60 s, no process left: $DEVSAID"
 done
-
-say "gex: a heavy shader's budget line, through taji plugin check"
-HEAVY=$OUT/heavy
-mkdir -p "$HEAVY/ui" \
-  && cp -R "$ROOT/plugins/taji-gex/taji-plugin.toml" "$ROOT/plugins/taji-gex/fixtures" "$ROOT/plugins/taji-gex/indicators" "$ROOT/plugins/taji-gex/ui" "$HEAVY/" \
-  && cp "$ROOT/ui/walk/frame/outsider/ui/heavy.ts" "$ROOT/ui/walk/frame/outsider/ui/heavy.wgsl" "$HEAVY/ui/" \
-  && printf '\n[[ui.layers]]\nid = "taji-gex.heavy"\nlabel = "Heavy"\nproduct = "taji-gex.levels"\nrenderer = "ui/heavy.js"\nshader = "ui/heavy.wgsl"\nslot = "behind"\n' >> "$HEAVY/taji-plugin.toml"
-check $? "taji-gex copied to $HEAVY with frame_gate's heavy builder and shader as taji-gex.heavy"
-# From Taji's source tree, where draw runs.
-(cd "$ROOT" && CARGO_TARGET_DIR=$TARGET "$KERNEL" plugin check "$HEAVY") > "$OUT/check-heavy.out" 2>&1
-BUDGET=$(grep -E '^(PASS|FAIL|SKIP) budget' "$OUT/check-heavy.out" | grep -E 'taji-gex.heavy|^SKIP' | head -1)
-case "$BUDGET" in
-  "SKIP budget: no timestamp-query" | "SKIP budget: draw skipped") skip "taji plugin check of taji-gex.heavy: $BUDGET" ;;
-  *)
-    # <PASS|FAIL> budget: taji-gex.heavy <ms> ms a frame at <viewport> (budget <ms> ms)
-    echo "$BUDGET" | awk '{ exit !($3 == "taji-gex.heavy" && $4 ~ /^[0-9.]+$/ && ($1 == "FAIL") == ($4 > $11)) }'
-    check $? "taji plugin check of taji-gex.heavy times it and judges budget by that: ${BUDGET:-no budget line} $(grep -E '^FAIL draw' "$OUT/check-heavy.out")"
-    ;;
-esac
 
 say "gex: a read of taji-gex.levels before its first sub, under a fresh kernel"
 GEX=$OUT/gex

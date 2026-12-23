@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # tag.sh in a --no-hardlinks clone of a local bare upstream, signing with a throwaway key set as `~/...`:
 # it exits 0 and prints release.yml's draft flow with all seven assets; an unreadable key, a Cargo.toml or package.json at
-# another version, a CHANGELOG link for another version, an Electron pin behind its line's latest, or a commit platforms.yml
-# or ci.yml's tests have not passed on, is refused before any tag exists.
+# another version, a CHANGELOG link for another version, an Electron pin behind its line's latest, or a commit ci.yml's tests
+# or any part of platforms.yml has not passed on, is refused before any tag exists.
 #   bash engine/crates/taji/scripts/tag_test.sh
 set -euo pipefail
 
@@ -24,16 +24,16 @@ ssh-keygen -q -t ed25519 -N '' -f "$HOME/release_key"
 mkdir -p "$tmp/bin"
 printf '#!/bin/sh\n[ "$*" = "view electron dist-tags.45-x-y" ] && echo 45.6.2\n' > "$tmp/bin/npm"
 chmod +x "$tmp/bin/npm"
-# curl stands in for the Actions API: platforms.yml passed on the commit unless PLATFORMS_RED is set, and ci.yml by
-# dispatch, or on a push alone when CI_PUSH_ONLY is set.
+# curl stands in for the Actions API: at the commit, CI_PASSES runs of ci.yml passed on main, and one of platforms.yml for each of PARTS.
 cat > "$tmp/bin/curl" <<'STUB'
 #!/bin/sh
-event=workflow_dispatch
 case "$*" in
-  */ci.yml/*) [ -z "$CI_PUSH_ONLY" ] || event=push ;;
-  *) [ -z "$PLATFORMS_RED" ] || { echo '{"total_count": 0, "workflow_runs": []}'; exit; } ;;
+  *"/ci.yml/runs?branch=main&"*) echo "{\"total_count\": ${CI_PASSES-1}}" ;;
+  *"/platforms.yml/runs?branch=main&"*)
+    echo '{"total_count": 1, "workflow_runs": ['
+    for part in ${PARTS-all}; do echo "{ \"display_title\": \"platforms ($part)\" },"; done
+    echo '{}]}' ;;
 esac
-echo "{\"total_count\": 1, \"workflow_runs\": [{\"event\": \"$event\"}]}"
 STUB
 chmod +x "$tmp/bin/curl"
 export PATH="$tmp/bin:$PATH"
@@ -72,10 +72,25 @@ git -C "$tmp/bad" config user.signingkey '~/no_such_key'
 (cd "$tmp/bad" && bash "$here/tag.sh" 0.1.0 "$tmp/out2") >/dev/null 2>&1 && fail "an unreadable signing key was accepted"
 git -C "$tmp/bad" rev-parse -q --verify refs/tags/v0.1.0 >/dev/null && fail "the tag exists after the key was refused"
 git clone -q --no-hardlinks "$tmp/upstream.git" "$tmp/red"
-(cd "$tmp/red" && PLATFORMS_RED=1 bash "$here/tag.sh" 0.1.0 "$tmp/out-red") >/dev/null 2>&1 && fail "a commit platforms.yml has not passed was accepted"
-git -C "$tmp/red" rev-parse -q --verify refs/tags/v0.1.0 >/dev/null && fail "the tag exists after platforms.yml's red was refused"
-(cd "$tmp/red" && CI_PUSH_ONLY=1 bash "$here/tag.sh" 0.1.0 "$tmp/out-push") >/dev/null 2>&1 && fail "a commit whose ci.yml ran no tests was accepted"
-git -C "$tmp/red" rev-parse -q --verify refs/tags/v0.1.0 >/dev/null && fail "the tag exists after ci.yml's push run was refused"
+(cd "$tmp/red" && CI_PASSES=0 bash "$here/tag.sh" 0.1.0 "$tmp/out-ci") >/dev/null 2>&1 && fail "a commit ci.yml has not passed on main was accepted"
+git -C "$tmp/red" rev-parse -q --verify refs/tags/v0.1.0 >/dev/null && fail "the tag exists after ci.yml's red was refused"
+parts="macos-tests macos-package rest"
+for missing in $parts; do
+  said="$(cd "$tmp/red" && PARTS="${parts/$missing/}" bash "$here/tag.sh" 0.1.0 "$tmp/out-$missing" 2>&1)" && fail "a commit platforms.yml's $missing has not passed on was accepted"
+  grep -q -F "gh workflow run platforms.yml --ref main -f part=$missing," <<< "$said" || fail "the refusal does not name $missing's command: $said"
+  git -C "$tmp/red" rev-parse -q --verify refs/tags/v0.1.0 >/dev/null && fail "the tag exists after a missing $missing was refused"
+done
+(cd "$tmp/red" && PARTS="$parts" bash "$here/tag.sh" 0.1.0 "$tmp/out-parts") >/dev/null || fail "a commit platforms.yml passed on in three parts was refused"
+# main may move on while a release's runs finish; a commit off it is no release.
+git clone -q --bare "$tmp/upstream.git" "$tmp/moved-upstream.git"
+git clone -q --no-hardlinks "$tmp/moved-upstream.git" "$tmp/moved"
+git -C "$tmp/moved" commit -q --allow-empty -m "the next change"
+git -C "$tmp/moved" push -q origin HEAD:main
+git -C "$tmp/moved" checkout -q HEAD~1
+(cd "$tmp/moved" && bash "$here/tag.sh" 0.1.0 "$tmp/out-moved") >/dev/null || fail "a commit main has moved past was refused"
+git -C "$tmp/moved" tag -d v0.1.0 >/dev/null
+git -C "$tmp/moved" commit -q --allow-empty -m "off main"
+(cd "$tmp/moved" && bash "$here/tag.sh" 0.1.0 "$tmp/out-off") >/dev/null 2>&1 && fail "a commit off main was accepted"
 # A heading whose link definition names another version: the bump that left [0.1.1] under [0.1.2].
 git clone -q --bare "$tmp/upstream.git" "$tmp/link-upstream.git"
 git clone -q --no-hardlinks "$tmp/link-upstream.git" "$tmp/link"

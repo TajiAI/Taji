@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Cuts release v<version> locally: a signed tag on origin/main, its CHANGELOG section as notes, a signed source tarball.
+# Cuts release v<version> locally: a signed tag on a commit of origin/main's, its CHANGELOG section as notes, a signed source tarball.
 # Pushes nothing and calls no gh (it reads the public Actions API with curl); run in a clone of the public repo with git signing by the key in .github/allowed_signers.
 #   bash engine/crates/taji/scripts/tag.sh <version> <out dir>
 #
@@ -35,7 +35,7 @@ allowed="$PWD/.github/allowed_signers"
 
 [ -z "$(git status --porcelain)" ] || refuse "the working tree is not clean"
 git fetch -q origin main
-[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || refuse "HEAD is not origin/main"
+git merge-base --is-ancestor HEAD origin/main || refuse "HEAD is not on origin/main"
 
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && refuse "tag $tag exists"
 heading="$(grep -m1 '^## ' CHANGELOG.md || true)"
@@ -53,17 +53,20 @@ package_version="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' package.json | head 
 [ "$package_version" = "$version" ] || refuse "package.json is version $package_version"
 # release.yml refuses the same pin after the tag exists.
 bash "$scripts/electron_pin.sh" || refuse "bump Electron first"
-# macOS and Windows are first built off PRs here: a tag on a commit platforms.yml never passed found its breaks at release.
+# release.yml's own rule, met before the tag exists: a tag on a commit platforms.yml never passed found its breaks at release.
 sha="$(git rev-parse HEAD)"
-green="$(curl -fsS "https://api.github.com/repos/TajiAI/Taji/actions/workflows/platforms.yml/runs?head_sha=$sha&status=success&per_page=1")" \
-  || refuse "could not read platforms.yml's runs"
-grep -Eq '"total_count": *[1-9]' <<< "$green" \
-  || refuse "platforms.yml has not passed on $sha: gh workflow run platforms.yml --ref main, then tag once it is green"
-# release.yml's own rule, met before the tag exists: on a push ci.yml only builds, so that pass ran no tests.
-tested="$(curl -fsS "https://api.github.com/repos/TajiAI/Taji/actions/workflows/ci.yml/runs?head_sha=$sha&status=success&per_page=100")" \
-  || refuse "could not read ci.yml's runs"
-grep -Eq '"event": *"(schedule|workflow_dispatch|merge_group)"' <<< "$tested" \
-  || refuse "ci.yml has not passed on $sha with its tests: gh workflow run ci.yml --ref main, then tag once it is green"
+passed() {
+  curl -fsS "https://api.github.com/repos/TajiAI/Taji/actions/workflows/$1.yml/runs?branch=main&head_sha=$sha&status=success&per_page=100" \
+    || refuse "could not read $1.yml's runs"
+}
+runs="$(passed ci)"
+grep -Eq '"total_count": *[1-9]' <<< "$runs" \
+  || refuse "ci.yml has not passed on $sha: gh workflow run ci.yml --ref main, then tag once it is green"
+runs="$(passed platforms)"
+for part in macos-tests macos-package rest; do
+  grep -Eq "\"display_title\": *\"platforms \((all|$part)\)\"" <<< "$runs" \
+    || refuse "platforms.yml's $part has not passed on $sha: gh workflow run platforms.yml --ref main -f part=$part, then tag once it is green"
+done
 
 # The release page links its own heading, so the section's link definitions stay out of the notes.
 awk -v h="$heading" '$0 == h { on = 1; next } on && /^## / { exit } on && !/^\[[^]]*\]: / { print }' CHANGELOG.md > "$out/notes.md"
@@ -94,7 +97,7 @@ Then [your first session](https://docs.taji.is/guide/first-session/).
 
 ## Verify
 
-- Each installer's build provenance: \`gh attestation verify <file> -R TajiAI/Taji\`
+- Each installer's build provenance: \`gh attestation verify <file> -R TajiAI/Taji --signer-workflow TajiAI/Taji/.github/workflows/release.yml --source-ref refs/tags/$tag\`
 - The checksums: \`ssh-keygen -Y verify -f .github/allowed_signers -I taji-release -n file -s SHA256SUMS.sig < SHA256SUMS\`, then \`shasum -a 256 -c SHA256SUMS\`
 - The tag, in a clone of github.com/TajiAI/Taji: \`git -c gpg.minTrustLevel=fully -c gpg.ssh.allowedSignersFile=.github/allowed_signers tag -v $tag\`
 - The tarball: \`ssh-keygen -Y verify -f .github/allowed_signers -I taji-release -n file -s $tarball.sig < $tarball\`; its sha256 is \`$(shasum -a 256 "$out/$tarball" | cut -d' ' -f1)\`, from tag $tag at commit \`$(git rev-parse "$tag^{commit}")\`.

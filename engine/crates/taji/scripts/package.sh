@@ -35,7 +35,8 @@ VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
     { echo "package.json's version is not Cargo.toml's $VERSION" >&2; exit 2; }
 [[ -z "${TAJI_COMMIT:-}" ]] || export TAJI_COMMIT
 export TAJI_VERSION="$VERSION"
-export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct "${TAJI_COMMIT:-HEAD}")}"
+# Not the commit's time: cc-rs rebuilds every C and C++ crate when this changes, DuckDB among them.
+export SOURCE_DATE_EPOCH=0
 APP=target/Taji.app
 SETUP="$PWD/target/Taji-Setup.exe"
 PACKAGE="$PWD/target/Taji-win32-x64"
@@ -121,14 +122,14 @@ if [[ $OS == linux ]]; then
     cp window/linux/postinst window/linux/prerm "$ROOT/DEBIAN/"
     echo /etc/apparmor.d/taji-window > "$ROOT/DEBIAN/conffiles"
     # Modes fixed, dirs 0755 and files 0644 unless Forge's output made them executable; dpkg-deb clamps every mtime to
-    # SOURCE_DATE_EPOCH.
+    # the commit's time.
     find "$ROOT" -type d -exec chmod 755 {} +
     find "$ROOT" -type f -perm -u+x -exec chmod 755 {} + -o -type f -exec chmod 644 {} +
     chmod 755 "$ROOT/DEBIAN/postinst" "$ROOT/DEBIAN/prerm"
     SIZE=$(du -sk "$ROOT/opt" "$ROOT/usr" "$ROOT/etc" | awk '{ kib += $1 } END { print kib }')
     sed -e "s/@VERSION@/$VERSION/" -e "s/@SIZE@/$SIZE/" window/linux/control.in > "$ROOT/DEBIAN/control"
     chmod 644 "$ROOT/DEBIAN/control" "$ROOT/DEBIAN/conffiles"
-    dpkg-deb --root-owner-group -Zxz --build "$ROOT" "$DEB"
+    SOURCE_DATE_EPOCH="$(git log -1 --format=%ct "${TAJI_COMMIT:-HEAD}")" dpkg-deb --root-owner-group -Zxz --build "$ROOT" "$DEB"
     echo "package: target/Taji-linux-x64.deb"
     exit 0
 fi
@@ -236,7 +237,7 @@ PY
     mkdir -p target/dmg
     ditto "$APP" target/dmg/Taji.app
     ln -s /Applications target/dmg/Applications
-    diskutil image create from --format UDZO --volumeName Taji target/dmg target/Taji.dmg
+    diskutil image create from --format ULMO --volumeName Taji target/dmg target/Taji.dmg
     rm -rf target/dmg
 
     if [[ $NOTARIZE == 1 ]]; then

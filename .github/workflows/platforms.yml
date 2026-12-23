@@ -1,22 +1,30 @@
 name: platforms
+# release.yml's check and tag.sh read the part here.
+run-name: platforms (${{ inputs.part || 'all' }})
 
 # What ci.yml (Linux, per change) leaves out, nightly: macOS and Windows tests, the plugin gates and the window's scenes on
-# Linux, and each OS's package, built once and gated. release.yml signs the packages of a run here that passed on
+# Linux, and each OS's package, built once and gated. release.yml signs the packages of runs here that passed on
 # main, and runs no test again.
-# macOS runners are scarce, so macOS asks for two and no more, at once: the package's and the tests'. One that finds none
-# free is rerun alone (retry.yml). On Windows (after Codex's rust-ci-full-nextest-platform.yml) one job builds a nextest
-# archive and three shards run it. The test jobs of an OS share a rust-cache entry, saved by main's runs alone, and a
-# prefix in sccache's bucket.
-# No package job holds a secret or reads the bucket, which a pull request can write: a poisoned cache would reach the
-# release. package-macos alone restores a cache, an entry only its own runs on main write (release_test.py).
+# macOS runners are scarce, so a run takes one at a time: the package, then the tests, and those only when due
+# (macos_due.py), so a commit that changes only the version takes one in all. A job that finds none free is rerun once its
+# run ends (retry.yml), so a release dispatches three parts, each macOS job a run of its own. On Windows (after Codex's rust-ci-full-nextest-platform.yml) one job builds a
+# nextest archive and three shards run it. The test jobs of an OS share a rust-cache entry, saved by main's runs alone,
+# and a prefix in sccache's bucket.
+# The package jobs compile through the bucket and restore no Actions cache: main's runs alone write the bucket, so no
+# unmerged branch reaches the release through it, and no package job holds another secret (release_test.py).
 on:
   # Nightly, so a platform break shows before a release finds it.
   schedule:
     - cron: "23 7 * * *"
   workflow_dispatch:
+    inputs:
+      part:
+        type: choice
+        options: [all, macos-tests, macos-package, rest]
+        default: all
   workflow_call:
     inputs:
-      # ci.yml's merge queue: the Windows clippy and TypeScript legs alone, which a Linux queue cannot catch.
+      # ci.yml's push to main: the Windows clippy and TypeScript legs alone.
       windows-checks-only:
         type: boolean
         default: false
@@ -30,9 +38,9 @@ on:
 permissions:
   contents: read
 
-# A second run of a commit waits for the first.
+# A second run of a commit's part waits for the first.
 concurrency:
-  group: platforms-${{ github.sha }}-${{ inputs.windows-checks-only }}
+  group: platforms-${{ github.sha }}-${{ inputs.windows-checks-only }}-${{ inputs.part || 'all' }}
 
 env:
   CARGO_INCREMENTAL: "0"
@@ -44,12 +52,38 @@ env:
   SCCACHE_IDLE_TIMEOUT: "0"
 
 jobs:
+  # A dispatch leaves test-macos out where an earlier pass stands for this commit; the nightly never does.
+  macos-due:
+    if: ${{ !inputs.windows-checks-only && github.event_name == 'workflow_dispatch' && contains(fromJSON('["all", "macos-tests"]'), inputs.part || 'all') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # The tests run when this has no answer.
+    continue-on-error: true
+    outputs:
+      due: ${{ steps.due.outputs.due }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: due
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: python3 -I .github/scripts/macos_due.py >> "$GITHUB_OUTPUT"
+
   # Every macOS test on one machine: the workspace, clippy for the macOS-only code, and the gates that need Seatbelt, a
   # person's agent configs, WebGPU or the window server. The other gates run in gates-linux.
   test-macos:
-    if: ${{ !inputs.windows-checks-only }}
+    # After the package whatever it said, so a run never asks for two runners at once.
+    needs: [macos-due, package-macos]
+    if: ${{ !cancelled() && !inputs.windows-checks-only && needs.macos-due.outputs.due != 'false' && contains(fromJSON('["all", "macos-tests"]'), inputs.part || 'all') }}
     # The macOS floor is 27 (README, .cargo/config.toml).
     runs-on: macos-latest
+    # The bucket's write key is this environment's, main's alone; elsewhere the repository's key reads it.
+    environment: &main-cache
+      name: ${{ github.ref == 'refs/heads/main' && 'main-cache' || '' }}
+      deployment: false
     timeout-minutes: 180
     env:
       RUSTC_WRAPPER: sccache
@@ -85,7 +119,7 @@ jobs:
           SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "true"
           AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_S3_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_S3_SECRET }}
-        run: SCCACHE_S3_KEY_PREFIX="$RUNNER_OS-$(rustc -V | cut -d' ' -f2)" sccache --start-server
+        run: SCCACHE_S3_KEY_PREFIX="main-$RUNNER_OS-$(rustc -V | cut -d' ' -f2)" sccache --start-server
       - &setup
         run: make setup
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -110,9 +144,14 @@ jobs:
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: cargo nextest run --locked --profile unit --workspace && cargo nextest run --locked --profile heavy --workspace
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo nextest run --locked --profile ci --workspace
+        working-directory: substrate
+      # The macOS-only code alone, not its tests.
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: make test
+        run: cargo clippy --locked --workspace -- -D warnings
+      # The TypeScript tests that read the OS; test-ts runs the rest.
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: pnpm --filter @taji/agent --filter @taji/window test && bun test --timeout 90000 engine/crates/taji/scripts/
       # Offline: GATE_ONLINE=1 would dial PyPI. The gate's cargo legs, the ignored tests that run Python, run from the
       # workspace's build: `cargo test -p` each compiles Taji's crates again.
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -144,8 +183,9 @@ jobs:
 
   # The gates no OS's sandbox or window decides, on Linux for its runners: plugins built, installed and refused, and the page served.
   gates-linux:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: ubuntu-latest
+    environment: *main-cache
     timeout-minutes: 90
     env:
       RUSTC_WRAPPER: sccache
@@ -197,7 +237,7 @@ jobs:
   # A sample of the scenes, not every one (a full run is minutes): `reach.ts` exits with its FAIL count.
   # docs/contribute/testing.md names the globs. Too heavy for every pull request.
   scenes:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -226,7 +266,7 @@ jobs:
 
   # Every scene plays and settles in the production build: `eiddump.ts` exits 1 on any `!error` row.
   eiddump:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -246,9 +286,12 @@ jobs:
 
   # The macOS package release.yml's mac-sign signs, then its kernel's gates.
   package-macos:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "macos-package"]'), inputs.part || 'all') }}
     runs-on: macos-latest
+    environment: *main-cache
     timeout-minutes: 150
+    env:
+      RUSTC_WRAPPER: sccache
     steps:
       - *checkout
       # Node, Bun, pnpm, Go and Rust at .mise.toml's lines, verified against mise.lock.
@@ -259,14 +302,9 @@ jobs:
           install_args: --locked
       - *uv
       - *toolchain
+      - *sccache-action
+      - *sccache-server
       - *setup
-      # The release build's dependencies and cargo-about, after Goose's bundle-macos.yml. Its own entry: the other jobs'
-      # hold objects from the shared bucket, which a pull request can write.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: package-macos
-          add-job-id-key: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       # stage.sh's notices.
       - &cargo-about
         run: cargo install --locked --features cli cargo-about@0.9.3
@@ -298,17 +336,24 @@ jobs:
         env:
           PACKAGE_GATE_SANDBOX: required
         run: bash engine/crates/taji/scripts/package_gate.sh target/Taji.app
+      - *sccache-stats
 
   # The .deb release.yml's linux-attest attests (dpkg checks no signature), then its kernel's gates under bubblewrap.
   package-linux:
-    if: ${{ !inputs.windows-checks-only }}
-    runs-on: ubuntu-latest
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
+    # glibc 2.39: Debian 13 has 2.41, and a kernel linked on ubuntu-latest starts there no more.
+    runs-on: ubuntu-24.04
+    environment: *main-cache
     timeout-minutes: 150
+    env:
+      RUSTC_WRAPPER: sccache
     steps:
       - *checkout
       - *mise-locked
       - *uv
       - *toolchain
+      - *sccache-action
+      - *sccache-server
       - *free-disk
       - *linux-packages
       - *setup
@@ -319,6 +364,11 @@ jobs:
         env:
           TAJI_COMMIT: ${{ github.sha }}
       - run: dpkg-deb -I target/Taji-linux-x64.deb && dpkg-deb -c target/Taji-linux-x64.deb
+      # The oldest system the README promises: the kernel needs the glibc of the machine that linked it, and this one has
+      # the sandbox's tools where a person's Debian has not.
+      - name: A clean Debian 13 starts the kernel and gets every tool the sandbox needs
+        run: |
+          docker run --rm -v "$PWD/target/Taji-linux-x64.deb:/Taji.deb:ro" debian:13 bash -euc 'apt-get update -q; apt-get install -yq --no-install-recommends /Taji.deb; for t in bwrap slirp4netns iptables ip; do PATH=$PATH:/usr/sbin:/sbin command -v "$t"; done; taji --version'
       - run: mv target/Taji-linux-x64.deb target/Taji-linux-x64.deb.unattested
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -342,13 +392,16 @@ jobs:
         env:
           PACKAGE_GATE_SANDBOX: required
         run: bash engine/crates/taji/scripts/package_gate.sh target/Taji-linux-x64/resources
+      - *sccache-stats
 
   # The Windows package release.yml's windows-sign signs, cross-built with cargo-xwin and the image's LLVM 21.
   package-windows:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: ubuntu-latest
+    environment: *main-cache
     timeout-minutes: 120
     env:
+      RUSTC_WRAPPER: sccache
       XWIN_VERSION: "17"
       XWIN_SDK_VERSION: "10.0.26100"
       XWIN_CRT_VERSION: "14.44.17.14"
@@ -357,6 +410,8 @@ jobs:
       - *mise-locked
       - *uv
       - *toolchain
+      - *sccache-action
+      - *sccache-server
       # cargo-xwin builds for it; rust-toolchain.toml does not list it.
       - run: rustup target add x86_64-pc-windows-msvc
       - *free-disk
@@ -376,10 +431,12 @@ jobs:
           archive: false
           retention-days: 7
           overwrite: true
+      - *sccache-stats
 
   build-windows:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: windows-latest
+    environment: *main-cache
     timeout-minutes: 60
     env: &windows-env
       # Short, and on D: beside the checkout (D:\a\<repo>\<repo>). Shards extract the archive's target\ into D:\, the
@@ -428,7 +485,7 @@ jobs:
   # The unsigned Windows package's kernel writes a Rust indicator on its own taji-rustc/, and a Python and a TypeScript
   # backend, with none of their tools on PATH, and walks a person's first hour.
   gates-windows:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     needs: package-windows
     runs-on: windows-latest
     timeout-minutes: 60
@@ -467,7 +524,7 @@ jobs:
         run: bash engine/crates/taji/scripts/package_gate.sh "$STAGE"
 
   test-windows:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     needs: build-windows
     runs-on: windows-latest
     timeout-minutes: 45
@@ -546,7 +603,9 @@ jobs:
 
   # The lint job is Linux's: this lints the Windows-only code. Substrate's tests ride along: the archive holds the root workspace alone.
   clippy-windows:
+    if: ${{ contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: windows-latest
+    environment: *main-cache
     timeout-minutes: 45
     env: *windows-env
     defaults: *windows-defaults
@@ -573,6 +632,7 @@ jobs:
       - *sccache-stats
 
   ts-windows:
+    if: ${{ contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: windows-latest
     timeout-minutes: 30
     defaults: *windows-defaults
@@ -589,7 +649,7 @@ jobs:
       - run: git diff --exit-code
 
   sandbox-windows:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: windows-11-arm
     timeout-minutes: 60
     steps:

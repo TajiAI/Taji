@@ -1,4 +1,4 @@
-// `outsider.heavy`, a custom builder under a costly shader (`heavy.wgsl`) for `frame_gate.sh`'s `shader budget` row and `outsider_gate.sh`'s `check` budget row:
+// `outsider.heavy`, a custom builder under a costly shader (`heavy.wgsl`) for `frame_gate.sh`'s `shader budget` row:
 // eight opaque rects over the whole view on the newest row, so every plot pixel runs the shader eight times.
 import { defineLayer } from "@taji/plugin/layer";
 

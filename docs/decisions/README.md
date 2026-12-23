@@ -23,5 +23,5 @@ The ADR template is in [Writing Taji docs](../contribute/docs.md).
 - [0008. A live order waits for your approval in the window.](0008-live-orders-wait-for-approval.md)
 - [0009. Robinhood's Legend window ships, disclosed as unofficial.](0009-robinhood-window-ships-unofficial.md)
 - [0010. The thread stays on assistant-ui, exact-pinned.](0010-assistant-ui-kept-and-pinned.md)
-- [0011. A pull request tests what it can break; the merge queue, main and the nightly test the rest; a release reruns nothing they proved.](0011-ci-tests-what-a-change-can-break.md)
+- [0011. A pull request tests what it can break; main and the nightly test the rest; a release reruns nothing they proved.](0011-ci-tests-what-a-change-can-break.md)
 - [0013. Every order takes one path through the kernel, and a pane only asks.](0013-one-order-path-panes-ask.md)

@@ -3597,11 +3597,8 @@ impl App {
                     let judged = watch.tool;
                     let fired =
                         crate::watches::tool_trip(watch, table.as_deref(), *spot, now, &zone);
-                    moved |=
-                        watch.tool != judged || watch.source != *source || watch.refused != refused;
-                    watch.spot = *spot;
-                    watch.source.clone_from(source);
-                    watch.refused = refused;
+                    moved |= watch.tool != judged;
+                    moved |= crate::watches::fed(watch, *spot, source, refused);
                     if fired.is_some() {
                         notes.push(taji_pane_layout::Note {
                             at_utc: now,
@@ -3660,14 +3657,10 @@ impl App {
                 } else {
                     state.and_then(Result::ok).unwrap_or_default()
                 };
-                moved |= watch.source != *source
-                    || watch.refused != refused
-                    || watch.waiting != waiting
+                moved |= watch.waiting != waiting
                     || watch.level != level_before
                     || watch.of_value != of_before;
-                watch.spot = *spot;
-                watch.source.clone_from(source);
-                watch.refused = refused;
+                moved |= crate::watches::fed(watch, *spot, source, refused);
                 watch.waiting = waiting;
                 let Some(spot) = *spot else {
                     continue;

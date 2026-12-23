@@ -559,6 +559,23 @@ pub fn expire(watch: &mut Watch, now_utc: i64) -> bool {
     due
 }
 
+/// Sets what `watch`'s feed reads; whether its row is framed for it: a first price or its last one gone, a source or a
+/// refusal that changed. A tick alone frames nothing.
+pub fn fed(
+    watch: &mut Watch,
+    spot: Option<f64>,
+    source: &Option<String>,
+    refused: Option<String>,
+) -> bool {
+    let moved = watch.spot.is_some() != spot.is_some()
+        || watch.source != *source
+        || watch.refused != refused;
+    watch.spot = spot;
+    watch.source.clone_from(source);
+    watch.refused = refused;
+    moved
+}
+
 /// The note a fired level writes: its message and the spot, where the feed
 /// holds one.
 #[must_use]
@@ -3604,6 +3621,17 @@ mod tests {
         assert!(trip_(&mut w, 101.0, 1_060).is_some(), "a minute later");
         assert_eq!(trip_(&mut w, 99.0, 1_200), None, "the condition lapsed");
         assert_eq!((w.state, w.fires.len()), (State::Active, 2));
+    }
+
+    #[test]
+    fn a_first_price_frames_the_row_and_a_tick_does_not() {
+        let mut w = watch(When::Above, 100.0);
+        let source = Some("sim".to_string());
+        assert!(fed(&mut w, None, &source, None), "its feed opened");
+        assert!(fed(&mut w, Some(99.0), &source, None), "its first price");
+        assert!(!fed(&mut w, Some(99.5), &source, None), "a tick");
+        assert_eq!(w.spot, Some(99.5));
+        assert!(fed(&mut w, None, &source, None), "its price is gone");
     }
 
     #[test]

@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """release.yml keeps the signing keys out of the build, no run: `python3 release_test.py`. A job that runs a
-toolchain (whose build scripts and packages are third-party code) holds no environment, id-token or secret, and a job
-that holds one runs no toolchain; a package job reads no cache another job writes; only a verified tag on main whose commit passed
-platforms.yml is signed, from that run's packages, and attested on a push alone; the app is notarized and stapled before the image carries it."""
-import re, unittest
+toolchain (whose build scripts and packages are third-party code) holds no environment, id-token or secret but the
+compile cache's, and a job that holds one runs no toolchain; only runs on main write that cache; only a verified tag on main whose commit passed
+every part of platforms.yml is signed, from those runs' packages, and attested on a push alone; the app is notarized and stapled before the image carries it."""
+import os, re, subprocess, tempfile, textwrap, unittest
 from pathlib import Path
 
 WORKFLOWS = Path(__file__).resolve().parents[4] / ".github/workflows"
 PACKAGES = ("package-macos", "package-linux", "package-windows")
+PARTS = ("macos-tests", "macos-package", "rest")
+PART = re.compile(r"(?m)^    if: \$\{\{ (?:.* && )?contains\(fromJSON\('\[\"all\", \"([\w-]+)\"\]'\), inputs\.part \|\| 'all'\) \}\}$")
 PACKAGE = Path(__file__).with_name("package.sh")
 TOOLCHAIN = re.compile(r"(^|[\s;&|(])(cargo|rustup|pnpm|npm|npx|node|bun|bunx|go|uv|uvx|make)(\s|$)"
                        r"|package\.sh \w+( build)?\s*$")
 SETUP = re.compile(r"uses: (jdx/mise-action|astral-sh/setup-uv|actions/setup-\w+)@")
 PRIVILEGE = re.compile(r"^\s+environment:|id-token: write|\$\{\{ *secrets\.", re.M)
+# The bucket's key: main's writes it, from an environment GitHub gives to no other ref, and every other ref's reads it.
+CACHE_KEY = re.compile(r"(?m)^    environment: \*main-cache\n|^ +(?:SCCACHE_BUCKET|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY): \$\{\{ secrets\.SCCACHE_S3_(?:KEY_ID|SECRET)\b.*\n")
 
 
 def read(workflow):
@@ -48,6 +52,12 @@ def commands(job):
     return [c for c in out if c and not c.startswith("#")]
 
 
+def held(job):
+    """What the job is trusted with besides the compile cache's key, None for nothing."""
+    found = PRIVILEGE.search(CACHE_KEY.sub("", job))
+    return found and found[0].strip()
+
+
 def builds(job):
     return bool(SETUP.search(job)) or any(TOOLCHAIN.search(c) for c in commands(job))
 
@@ -56,15 +66,37 @@ def steps(job):
     return re.split(r"(?m)^      - ", job)[1:]
 
 
+def part_of(job):
+    """The one part of platforms.yml, besides `all`, that runs the job; None where its `if` names none."""
+    named = PART.search(job)
+    return named and named[1]
+
+
+def checked(*runs):
+    """check's step over platforms.yml's passed runs, newest first, each (id, title[, branch]): its outputs, or its refusal."""
+    step = next(s for s in steps(read("release.yml")["check"]) if "id: runs\n" in s)
+    listed = ", ".join('{"id": %d, "display_title": "%s", "head_branch": "%s", "head_repository": {"full_name": "TajiAI/Taji"}}'
+                       % (*run, "main")[:3] for run in runs)
+    with tempfile.TemporaryDirectory() as tmp:
+        gh, output = Path(tmp, "gh"), Path(tmp, "output")
+        gh.write_text('#!/bin/sh\ncase "$2" in */ci.yml/*) runs=$CI ;; */platforms.yml/*) runs=$PLATFORMS ;; esac\necho "$runs" | jq -r "$4"\n')
+        gh.chmod(0o755)
+        output.touch()
+        env = {"PATH": f"{tmp}:{os.environ['PATH']}", "REPO": "TajiAI/Taji", "GITHUB_SHA": "a", "GITHUB_OUTPUT": str(output),
+               "CI": '{"workflow_runs": [{"id": 1, "display_title": "a commit", "head_branch": "main", "head_repository": {"full_name": "TajiAI/Taji"}}]}',
+               "PLATFORMS": f'{{"workflow_runs": [{listed}]}}'}
+        ran = subprocess.run(("bash", "-eo", "pipefail", "-c", textwrap.dedent(step.split("run: |\n", 1)[1])), env=env, capture_output=True, text=True)
+        return dict(line.split("=") for line in output.read_text().splitlines()) if ran.returncode == 0 else ran.stdout + ran.stderr
+
+
 class Release(unittest.TestCase):
     def test_no_job_both_builds_and_holds_a_key(self):
         for name, job in jobs().items():
             with self.subTest(job=name):
-                held = PRIVILEGE.search(job)
-                self.assertFalse(builds(job) and held is not None, f"{name} runs a toolchain and holds `{held and held[0].strip()}`")
+                self.assertFalse(builds(job) and held(job), f"{name} runs a toolchain and holds `{held(job)}`")
 
     def test_each_platform_builds_unprivileged_and_signs_apart(self):
-        steps = {(c, bool(PRIVILEGE.search(job))) for job in jobs().values() for c in commands(job)}
+        steps = {(c, bool(held(job))) for job in jobs().values() for c in commands(job)}
         for os in ("mac", "windows"):
             for step, privileged in (("build", False), ("sign", True)):
                 with self.subTest(os=os, step=step):
@@ -78,17 +110,54 @@ class Release(unittest.TestCase):
         for c in imports:
             self.assertRegex(c, r"(^|\s)-x(\s|$)")
 
-    def test_a_package_job_reads_no_cache_another_job_writes(self):
-        everywhere = [(name, s) for w in ("ci.yml", "platforms.yml", "release.yml") for name, job in read(w).items() for s in steps(job)]
+    def test_only_main_writes_the_cache_a_package_compiles_through(self):
+        for workflow in ("ci.yml", "platforms.yml"):
+            text = (WORKFLOWS / workflow).read_text()
+            self.assertEqual(text.count("    environment: &main-cache\n      name: ${{ github.ref == 'refs/heads/main' && 'main-cache' || '' }}\n      deployment: false\n"), 1, workflow)
+            for name, job in read(workflow).items():
+                with self.subTest(job=f"{workflow} {name}"):
+                    self.assertEqual("sccache --start-server" in job, bool(re.search(r"(?m)^    environment: [&*]main-cache$", job)))
         for name in PACKAGES:
             job = jobs()[name]
             with self.subTest(job=name):
-                self.assertNotRegex(job, r"(?i)sccache|actions/cache")
-                for step in (s for s in steps(job) if "rust-cache@" in s):
-                    self.assertIn(f"shared-key: {name}\n", step)
-                    self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", step)
-                    users = {n for n, s in everywhere if f"shared-key: {name}\n" in s}
-                    self.assertEqual(users, {name}, f"another job shares {name}'s cache")
+                self.assertIn("sccache --start-server", job)
+                # An Actions cache entry can be written by any job on main, and three packages' would fill the repository's 10 GB.
+                self.assertNotRegex(job, r"rust-cache@|actions/cache")
+
+    def test_no_commit_rebuilds_the_cached_c_crates(self):
+        # cc-rs rebuilds DuckDB and every other C crate when SOURCE_DATE_EPOCH changes: the commit's time once cost each package 20 minutes.
+        self.assertEqual(re.findall(r"(?m)^\s*export SOURCE_DATE_EPOCH=(.*)$", PACKAGE.read_text()), ["0"])
+
+    def test_the_linux_package_runs_on_the_oldest_system_promised(self):
+        job = jobs()["package-linux"]
+        self.assertRegex(job, r"(?m)^    runs-on: ubuntu-24\.04$")
+        self.assertRegex(job, r"debian:13 bash -euc '.*taji --version'")
+
+    def test_each_job_of_platforms_runs_in_one_part(self):
+        text, platforms = (WORKFLOWS / "platforms.yml").read_text(), read("platforms.yml")
+        self.assertEqual(re.findall(r"(?m)^        options: \[(.*)\]$", text), [", ".join(("all", *PARTS))])
+        # check and tag.sh read a run's part from its name.
+        self.assertEqual(re.findall(r"(?m)^run-name: (.*)$", text), ["platforms (${{ inputs.part || 'all' }})"])
+        for name, job in platforms.items():
+            with self.subTest(job=name):
+                self.assertIn(part_of(job), PARTS, f"{name} is not in one part")
+                # A job waiting on another part's would be skipped, and its run pass without it, but for `!cancelled()`.
+                for need in re.findall(r"[\w-]+", "".join(re.findall(r"(?m)^    needs: (.*)$", job))):
+                    if "!cancelled()" not in job.split("    steps:")[0]:
+                        self.assertEqual(part_of(platforms[need]), part_of(job), f"{name} waits on {need}, of another part")
+        self.assertEqual({part_of(job) for job in platforms.values()}, set(PARTS))
+        self.assertRegex(platforms["test-macos"], r"(?m)^    needs: \[macos-due, package-macos\]$", "a run asks for two macOS runners at once")
+
+    def test_check_requires_every_part(self):
+        parts = [(10 + n, f"platforms ({part})") for n, part in enumerate(PARTS)]
+        self.assertEqual(checked(*parts), {"macos-tests": "10", "macos-package": "11", "rest": "12"})
+        self.assertEqual(checked((9, "platforms (all)")), dict.fromkeys(PARTS, "9"))
+        self.assertEqual(checked((20, "platforms (rest)"), (9, "platforms (all)"), *parts), {"macos-tests": "9", "macos-package": "9", "rest": "20"})
+        for run, part in zip(parts, PARTS):
+            with self.subTest(missing=part):
+                others = [r for r in parts if r != run]
+                for refusal in (checked(*others), checked(*others, (*run, "a-branch"))):
+                    self.assertIn(f"passed {part} on a: gh workflow run platforms.yml --ref main -f part={part}\n", refusal)
 
     def test_only_a_checked_commits_tested_packages_are_signed(self):
         all_jobs = jobs()
@@ -96,7 +165,7 @@ class Release(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertRegex(all_jobs[name], r"(?m)^    needs: check$", f"{name} does not wait for check")
                 fetched = next(s for s in steps(all_jobs[name]) if "download-artifact" in s)
-                self.assertIn("run-id: ${{ needs.check.outputs.run }}", fetched)
+                self.assertIn(f"run-id: ${{{{ needs.check.outputs.{part_of(all_jobs[f'package-{os}'])} }}}}\n", fetched)
                 package = re.search(r"(?m)^          name: (.*)$", fetched)[1]
                 self.assertIn(f"path: target/{package}\n", all_jobs[f"package-{os}"], f"no package-{os} uploads {package}")
         for name in read("release.yml"):
@@ -104,11 +173,16 @@ class Release(unittest.TestCase):
         check = "\n".join(commands(all_jobs["check"]))
         for what in ("merge-base --is-ancestor", "tag -v", "gpg.minTrustLevel=fully", "origin/main:.github/allowed_signers",
                      "[workspace.package]", "package.json", "CHANGELOG.md", "passed ci.yml", "passed platforms.yml",
-                     "head_sha=$GITHUB_SHA", ".head_repository.full_name == env.REPO"):
+                     "head_sha=$GITHUB_SHA", ".head_repository.full_name == env.REPO", '.head_branch == "main"'):
             self.assertIn(what, check, f"check does not run `{what}`")
-        # A push to main runs ci.yml without a test (its `changes` job): it passed on 2026-12-22 on a commit nothing had tested.
-        events = re.search(r"\.event \| IN\(([^)]*)\)", check)
-        self.assertEqual(re.findall(r'"(\w+)"', events[1]), ["schedule", "workflow_dispatch", "merge_group"])
+
+    def test_a_push_to_main_runs_every_test(self):
+        # release.yml and tag.sh take that run's pass; on 2026-12-22 one passed on a commit nothing had tested, for it only built.
+        ci = read("ci.yml")
+        self.assertIn('[ -n "$PR" ] || { everything; exit 0; }', commands(ci["changes"]))
+        for name, job in ci.items():
+            self.assertNotRegex(job, r"event_name != 'push'|EVENT_NAME\" != push|outputs\.warm", f"{name} leaves something out on a push")
+        self.assertRegex(ci["windows"], r"(?m)^    if: github\.event_name == 'push'$")
 
     def test_attestation_is_on_push_only(self):
         attests = [s for job in jobs().values() for s in steps(job) if "attest-build-provenance" in s]

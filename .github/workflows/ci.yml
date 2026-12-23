@@ -1,14 +1,13 @@
 name: ci
 
-# A pull request runs what its changed files can break (.github/scripts/changes.py, after Zed's run_tests.yml); the merge
-# queue runs everything on the commit main would become. A push to main is that commit again: it only builds, to save
-# the caches every other run reads. macOS and Windows: platforms.yml, nightly and from release.yml; the queue also runs its Windows clippy and TypeScript legs. `ci-pass` is the required check.
+# A pull request runs what its changed files can break (.github/scripts/changes.py, after Zed's run_tests.yml); a push to
+# main runs everything, platforms.yml's Windows clippy and TypeScript legs included, and saves the caches every other run
+# reads. Its pass is the one a release needs. macOS and Windows: platforms.yml, nightly and by dispatch. `ci-pass` is the required check.
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
-  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -57,7 +56,6 @@ jobs:
       sidecar: ${{ steps.pick.outputs.sidecar }}
       setup: ${{ steps.pick.outputs.setup }}
       workspaces: ${{ steps.pick.outputs.workspaces }}
-      warm: ${{ steps.pick.outputs.warm }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,8 +67,6 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           everything() { echo .github/workflows/ci.yml | python3 -I .github/scripts/changes.py >> "$GITHUB_OUTPUT"; }
-          # The queue tested this commit in full; a push to main saves the caches test-linux's first shard, lint and workspaces build.
-          [ "$GITHUB_EVENT_NAME" != push ] || { printf 'rust=true\nfilter=\nscope=--workspace\nshards=[1]\nsubstrate=false\nts=false\nts_full=false\ndocs=false\ngates=false\ncode=true\nsidecar=false\nsetup=true\nworkspaces=true\nwarm=true\n' >> "$GITHUB_OUTPUT"; exit 0; }
           [ -n "$PR" ] || { everything; exit 0; }
           files="$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')"
           # The files API stops at 3,000.
@@ -82,6 +78,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    # The bucket's write key is this environment's, main's alone; elsewhere the repository's key reads it.
+    environment: &main-cache
+      name: ${{ github.ref == 'refs/heads/main' && 'main-cache' || '' }}
+      deployment: false
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -107,9 +107,9 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.21.0"
-      # Before any cargo call starts a server of its own. The server alone holds the key: with it (main, a dispatch, this
-      # repo's pull request) the shared bucket, read and written, under a prefix per OS and rustc; without it (a fork's or
-      # Dependabot's pull request) the runner's own disk: the Actions cache refused most of a Dependabot run's writes.
+      # Before any cargo call starts a server of its own. The server alone holds the key: main's reads and writes the
+      # bucket, under a prefix per OS and rustc; this repo's pull request reads it, its key refused each write; without one
+      # (a fork's or Dependabot's pull request) the runner's own disk: the Actions cache refused most of a Dependabot run's writes.
       - &sccache-server
         env:
           SCCACHE_BUCKET: ${{ secrets.SCCACHE_S3_KEY_ID != '' && vars.SCCACHE_BUCKET || '' }}
@@ -118,7 +118,7 @@ jobs:
           SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "true"
           AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_S3_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_S3_SECRET }}
-        run: SCCACHE_S3_KEY_PREFIX="$RUNNER_OS-$(rustc -V | cut -d' ' -f2)" sccache --start-server
+        run: SCCACHE_S3_KEY_PREFIX="main-$RUNNER_OS-$(rustc -V | cut -d' ' -f2)" sccache --start-server
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # One entry for every shard and the extras, saved by main's first shard alone: a pull request reads
@@ -149,8 +149,7 @@ jobs:
       - run: read -ra scope <<< "$SCOPE" && cargo nextest run --locked --profile ci "${scope[@]}" --no-run
       # The workspaces of their own that taji-open's heavy tests build offline (catalog, flow, strategies): the two plugins
       # built here, so a test's own build is a no-op inside its timeout; the strategy example builds in its test's dir.
-      - if: needs.changes.outputs.warm != 'true'
-        run: |
+      - run: |
           make build-plugin-workspaces
           (cd docs/plugins/examples/strategy/strategy && cargo fetch --locked)
       # Egress refused to the group `offline <command>` runs in, loopback open: a test that dials out fails, while the
@@ -166,12 +165,10 @@ jobs:
           sudo chmod +x /usr/local/bin/offline
       # Stage 1 first: a unit failure ends the shard before stage 2 runs. Stage 2 less the TypeScript plugins' and the
       # armed children's suites, which the `bun` and `armed` steps run whole.
-      - if: needs.changes.outputs.warm != 'true'
-        run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile unit "${scope[@]}" --partition "$PARTITION" --no-tests=warn ${FILTER:+-E "$FILTER"}
-      - if: needs.changes.outputs.warm != 'true'
-        run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile heavy "${scope[@]}" --partition "$PARTITION" --no-tests=warn -E "not (binary_id(taji-host::heavy_bun) | binary_id(taji-host::heavy_armed))${FILTER:+ & ($FILTER)}"
+      - run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile unit "${scope[@]}" --partition "$PARTITION" --no-tests=warn ${FILTER:+-E "$FILTER"}
+      - run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile heavy "${scope[@]}" --partition "$PARTITION" --no-tests=warn -E "not (binary_id(taji-host::heavy_bun) | binary_id(taji-host::heavy_armed))${FILTER:+ & ($FILTER)}"
       # Each stage's results and times, kept for the slow and flaky ones: nextest writes them, failed or not.
-      - if: ${{ !cancelled() && needs.changes.outputs.warm != 'true' }}
+      - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-linux-${{ matrix.shard }}
@@ -179,15 +176,15 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
       # The tests that run Python (python_gate.sh's cargo legs), less those that lay from PyPI, which the registry step runs.
-      - if: needs.changes.outputs.warm != 'true' && needs.changes.outputs.setup == 'true'
+      - if: needs.changes.outputs.setup == 'true'
         run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile python "${scope[@]}" --partition "$PARTITION" --no-tests=warn --run-ignored only ${FILTER:+-E "$FILTER"}
       # `[process.bun]` plugins on .mise.toml's Bun under bubblewrap, in one shard so one log holds the suite; it runs
       # whatever the shards said.
       - name: bun
-        if: ${{ !cancelled() && needs.changes.outputs.warm != 'true' && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
+        if: ${{ !cancelled() && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
         run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile ci "${scope[@]}" --no-tests=warn -E "binary_id(taji-host::heavy_bun)${FILTER:+ & ($FILTER)}"
       # The bun step's results and times, as the slice's are kept.
-      - if: ${{ !cancelled() && needs.changes.outputs.warm != 'true' && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
+      - if: ${{ !cancelled() && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-linux-bun
@@ -198,11 +195,11 @@ jobs:
       # environment and the four checkers, under bubblewrap behind the one registry's proxy, and taji's writes through
       # them (the Python step runs the one of those that needs no network). Not `offline`: they need it.
       - name: registry
-        if: ${{ !cancelled() && needs.changes.outputs.warm != 'true' && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
+        if: ${{ !cancelled() && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
         env:
           REGISTRY_TESTS: binary_id(taji-host::heavy_bun) | (binary_id(taji-host::python) & test(/^network::/)) | (package(taji) & kind(lib) & (test(/^written::tests::heavy_routes::/) | test(=wire::tests::a_written_plugins_write_answers_plugin_written)) & !test(/^written::tests::heavy_routes::with_no_checkers_laid_and_no_network_a_python_write/))
         run: read -ra scope <<< "$SCOPE" && cargo nextest run --locked --profile ci "${scope[@]}" --no-tests=warn --run-ignored only -E "($REGISTRY_TESTS)${FILTER:+ & ($FILTER)}"
-      - if: ${{ !cancelled() && needs.changes.outputs.warm != 'true' && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
+      - if: ${{ !cancelled() && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-linux-registry
@@ -212,9 +209,9 @@ jobs:
       # taji-host's armed children (tests/armed.rs) under bubblewrap, in one shard so one log holds the suite. On Linux it
       # fails without bubblewrap, so it runs only where the system packages laid it; it runs whatever the shards said.
       - name: armed
-        if: ${{ !cancelled() && needs.changes.outputs.warm != 'true' && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
+        if: ${{ !cancelled() && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
         run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile ci "${scope[@]}" --no-tests=warn -E "binary_id(taji-host::heavy_armed)${FILTER:+ & ($FILTER)}"
-      - if: ${{ !cancelled() && needs.changes.outputs.warm != 'true' && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
+      - if: ${{ !cancelled() && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-linux-armed
@@ -230,8 +227,9 @@ jobs:
   # the gates.
   test-extras:
     needs: changes
-    if: (needs.changes.outputs.code == 'true' || needs.changes.outputs.gates == 'true' || needs.changes.outputs.substrate == 'true') && needs.changes.outputs.warm != 'true'
+    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.gates == 'true' || needs.changes.outputs.substrate == 'true'
     runs-on: ubuntu-latest
+    environment: *main-cache
     timeout-minutes: 60
     env:
       RUSTC_WRAPPER: sccache
@@ -379,6 +377,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    environment: *main-cache
     timeout-minutes: 45
     env:
       RUSTC_WRAPPER: sccache
@@ -459,7 +458,6 @@ jobs:
       - run: git diff --exit-code
 
   licences:
-    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -488,7 +486,7 @@ jobs:
 
   sidecar:
     needs: changes
-    if: github.event_name != 'push' && needs.changes.outputs.sidecar == 'true'
+    if: needs.changes.outputs.sidecar == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -514,7 +512,6 @@ jobs:
           done
 
   workflows:
-    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -527,6 +524,7 @@ jobs:
           collect: workflows
           advanced-security: false
       - run: python3 -I .github/scripts/changes_test.py
+      - run: python3 -I .github/scripts/macos_due_test.py
       # release.yml's signing split and tag.sh's checks, held here as no release run can hold them before a tag.
       - run: python3 -I engine/crates/taji/scripts/release_test.py
       - run: bash engine/crates/taji/scripts/tag_test.sh
@@ -535,9 +533,9 @@ jobs:
       # rhysd/actionlint 1.7.12.
       - run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
 
-  # The queue's Windows legs: platforms.yml's clippy and TypeScript suite, where a Linux-only queue let M6 break Windows.
+  # platforms.yml's Windows clippy and TypeScript suite: a break of either on main shows with its commit, not that night.
   windows:
-    if: github.event_name == 'merge_group'
+    if: github.event_name == 'push'
     permissions:
       contents: read
     # actionlint 1.7.12 rejects the `$/` form zizmor asks for (rhysd/actionlint#711).
