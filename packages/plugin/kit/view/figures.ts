@@ -12,6 +12,8 @@ export const digitsOf = (digits: number, signed = false) => new Intl.NumberForma
 
 const PERCENT = digitsOf(2, true);
 const RATIO = digitsOf(2);
+/** A ratio under 1 of no format: a volatility of 0.3214 and a delta of 0.0451 are lost at two decimals. */
+const PART = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 const INT = digitsOf(0);
 const COMPACT = { notation: "compact", style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 } as const;
 const DOLLARS = new Intl.NumberFormat("en-US", { ...COMPACT, signDisplay: "exceptZero" });
@@ -121,6 +123,7 @@ export function printed(value: unknown, format: Format | null | undefined, zone:
   if (!Number.isNaN(day)) return dayText(day / 1000, "UTC");
   if (n === null || format === "text") return String(value);
   if (!format && unit === "usd") return minus(USD.format(n));
+  if (!format && unit === "ratio" && Math.abs(n) < 1) return minus(PART.format(n));
   if (!format && unit && UNITS.has(unit)) return cellText(n, unit as Unit, (v) => priceText(v, item));
   if (!format) return typeof value === "number" ? plain(n) : decimal ? separated(String(value)) : minus(String(value));
   if (format === "price") return priceText(n, item);

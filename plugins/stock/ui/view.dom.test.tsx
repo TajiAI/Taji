@@ -990,6 +990,13 @@ test("a figure of no format prints in its column's unit, else a decimal with sep
   expect(columns.map((column) => stat(each, column))).toEqual(printed);
 });
 
+test("a ratio of no format keeps four decimals under 1, where a volatility's and a delta's digits are", async () => {
+  const row = { iv: "0.3214", delta: "-0.0451", off_high: "-0.0421337", beta: "0.9", pe: "28.4312" };
+  serve("a.ratios", SPY, [row], { fields: Object.fromEntries(Object.keys(row).map((column) => [column, { unit: "ratio", decimal: true as const }])) });
+  const host = await mount(root({ type: "table", source: { product: "a.ratios", words: SPY }, columns: Object.keys(row).map((column) => ({ column })) }));
+  expect([...host.querySelectorAll("tbody td")].map((td) => td.textContent)).toEqual(["0.3214", "−0.0451", "−0.0421", "0.90", "28.43"]);
+});
+
 test("a streamed figure of no format has its separators", async () => {
   const host = await mount(root({ type: "stat", label: "Last", value: { product: "quotes", words: { symbols: "index:$SPX" }, column: "last" } }), { unread: true });
   const id = await streamOf("index:$SPX");
