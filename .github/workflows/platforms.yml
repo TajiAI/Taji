@@ -139,9 +139,14 @@ jobs:
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: cargo nextest run --locked --profile unit --workspace && cargo nextest run --locked --profile heavy --workspace
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo nextest run --locked --profile ci --workspace
+        working-directory: substrate
+      # The macOS-only code alone, not its tests.
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: make test
+        run: cargo clippy --locked --workspace -- -D warnings
+      # The TypeScript tests that read the OS; test-ts runs the rest.
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: pnpm --filter @taji/agent --filter @taji/window test && bun test --timeout 90000 engine/crates/taji/scripts/
       # Offline: GATE_ONLINE=1 would dial PyPI. The gate's cargo legs, the ignored tests that run Python, run from the
       # workspace's build: `cargo test -p` each compiles Taji's crates again.
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
