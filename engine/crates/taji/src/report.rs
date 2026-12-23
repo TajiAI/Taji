@@ -7,10 +7,9 @@
 //! linked handles with `bound` and `reason`, when this kernel took
 //! `taji.lock`), beside the last 2,000 lines of `taji.log`, `taji.log.1` (the
 //! run before, a crash's), `ui.log` and `window.log` and the Desk's tree under `tree/`,
-//! written by the snapshot's own writer. `tree/trading.json`, when there is
-//! one, holds positions, money, orders and fills: a report carries them, and
-//! the scan looks for secrets, not for these. Never this run's `local` or
-//! `agent` token, the vault or an account record beyond its handle.
+//! written by the snapshot's own writer without its trading ([`recorded`]): no
+//! position, balance or order, though a log line can name an order. Never this
+//! run's `local` or `agent` token, the vault or an account record beyond its handle.
 
 use crate::wire::Code;
 use std::fs;
@@ -245,6 +244,15 @@ pub fn write(
         let _ = fs::remove_dir_all(&dir);
     }
     filled
+}
+
+/// `tree` as a report holds it: no `trading.json`, and no order's or position's line on a chart.
+///
+/// # Errors
+/// Whatever the filesystem answered.
+pub fn recorded(tree: crate::tree::Tree, dir: &Path) -> io::Result<Vec<String>> {
+    tree.with_trading_objects(&std::collections::HashMap::new())
+        .write(dir, None)
 }
 
 /// The files of one report, `dir`-relative, `report.json` first.

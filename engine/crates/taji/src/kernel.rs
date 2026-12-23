@@ -10144,17 +10144,13 @@ impl App {
                     Some(id) => Some(self.tree_of(id).ok_or_else(|| no_desk(id))?),
                     None => None,
                 };
-                let trading = self.trading_node();
                 crate::report::write(
                     &taji_persist::state_dir(),
                     taji_types::clock::system_now(),
                     &ask,
                     desk,
                     &self.linked(),
-                    |dir| {
-                        tree.as_ref()
-                            .map_or(Ok(Vec::new()), |tree| tree.write(dir, trading.as_ref()))
-                    },
+                    |dir| tree.map_or(Ok(Vec::new()), |tree| crate::report::recorded(tree, dir)),
                 )
                 .map(crate::wire::to_wire)
             }

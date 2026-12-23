@@ -2277,6 +2277,20 @@ async fn chart_objects_lists_the_trading_lines() {
         Some(trading.value()),
         "trading.json is the root's node"
     );
+
+    // A report's copy says nothing of the order: a user may attach it to a public issue.
+    let report = tempfile::tempdir().expect("a temp report dir");
+    let files = crate::report::recorded(tree, report.path()).expect("the report's tree writes");
+    assert!(files.contains(&"tree.json".to_string()), "{files:?}");
+    for file in files {
+        let text = std::fs::read_to_string(report.path().join(&file)).expect("a listed file");
+        assert!(!text.contains("trading/"), "{file} names a trading node");
+        assert!(
+            !text.contains(&resting.to_string()),
+            "{file} names the order"
+        );
+    }
+    assert!(!report.path().join("trading.json").exists());
 }
 
 /// `view.visible_range` is a range a verb set: null after a load's fit, the range after `set_visible_range`, null
