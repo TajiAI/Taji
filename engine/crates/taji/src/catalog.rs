@@ -921,7 +921,7 @@ const fn about(product: DataProduct) -> &'static str {
         DataProduct::Economic => "Economic releases like CPI and jobs, by date.",
         DataProduct::Ipos => "Upcoming and recent IPOs by listing day.",
         DataProduct::IndexDaily => "Daily history of SPX, VIX, VIX1D and VVIX.",
-        DataProduct::Constituents => "An index's members and their weights.",
+        DataProduct::Constituents => "An index's or a fund's members and their weights.",
         DataProduct::OptionFlow => {
             "Option trades on an underlying, each with the quote at the time."
         }

@@ -175,7 +175,8 @@ async fn answered<P: HistoryPlane + ?Sized>(
         adjustment: g.adjustment,
         session: g.session,
         words,
-        limit: g.limit,
+        // A fund's file is in no stated order: its cut is by weight, in the join.
+        limit: g.limit.filter(|_| g.product != DataProduct::Constituents),
         from: g.from,
         at: Some(taji_types::clock::now().as_second()),
         ..Get::new(g.product, g.symbols.clone(), g.to)
@@ -255,7 +256,8 @@ async fn answered<P: HistoryPlane + ?Sized>(
         };
         let typed = match (typed, plane.hub()) {
             (Ok(members), Some(hub)) if g.product == DataProduct::Constituents && figured => {
-                hub.constituents(&members, part.provider, cut, policy).await
+                hub.constituents(&members, part.provider, g.limit, cut, policy)
+                    .await
             }
             (typed, _) => typed,
         };

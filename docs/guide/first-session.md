@@ -117,7 +117,7 @@ The chart draws bars the kernel serves, here its newest five from `GET /get/bars
   | Yahoo Finance | Bars, delayed quotes, option chains, fundamentals, earnings, movers, economic calendar | `HOSTS` in `plugins/yahoo/src/lib.rs` |
   | Cboe | Daily history of SPX, VIX, VIX1D and VVIX (`index_daily`) | `cdn-api.cboe.com` |
   | SEC EDGAR | Filings, financial statements, insider trades, fund holdings | `data.sec.gov`, `www.sec.gov`, `efts.sec.gov` |
-  | SSGA | The S&P 500's members and their weights (`constituents`) | `www.ssga.com` |
+  | SSGA | What an SPDR fund holds, the S&P 500's members, and their weights (`constituents`) | `www.ssga.com` |
   | Coinbase | A coin's live order book and trades, and its trade history | `advanced-trade-ws.coinbase.com`, `api.exchange.coinbase.com` |
   | Kraken | A coin's live order book, to 1,000 levels, and trades, and its trade history | `ws.kraken.com`, `api.kraken.com` |
   | Bitstamp | A coin's live orders one by one, and trades | `ws.bitstamp.net`, `www.bitstamp.net` |

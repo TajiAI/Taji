@@ -5,7 +5,7 @@ edition = "2024"
 rust-version.workspace = true
 license = "Apache-2.0"
 publish = false
-description = "SSGA's daily SPY holdings file: the workbook read as the members and weights of `index:$SPX`, served by the source that answers `constituents`."
+description = "SSGA's daily fund holdings files: a fund's workbook read as its members and weights, and SPY's as `index:$SPX`'s, served by the source that answers `constituents`."
 
 [lib]
 name = "ssga"

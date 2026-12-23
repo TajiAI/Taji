@@ -37,7 +37,7 @@ Adapter: built
 | instrument | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | details | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | index_daily | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| constituents | — / — / — | — / — / sent | — / — / — | not measured | — / — / — | not measured | — / — / — |
+| constituents | — / — / sent | — / — / sent | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | option_flow | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | bars session=extended | — | — | — | not measured | — | not measured | — |
 | bars session=24h | — | — | — | not measured | — | not measured | — |
@@ -79,6 +79,7 @@ Adapter: built
 The optional columns of a product's rows it fills, where it has declared them; any other it leaves null. A product not listed has not been declared yet.
 
 - equity bars: none
+- equity constituents: name, weight
 - equity corporate_actions: announce_date, ex_date, record_date, pay_date, effective_date, amount, ratio_from, ratio_to
 - equity details: name, kind, exchange, currency, country, sector, industry, description, ceo, headquarters, employees, homepage, cusip, cik, logo_url, list_date, tradable, market_cap, beta, high_52w, low_52w, dividend_per_share
 - equity earnings: report_date, timing, fiscal_year, fiscal_period, eps_estimate, eps_actual, revenue_estimate, revenue_actual, verified

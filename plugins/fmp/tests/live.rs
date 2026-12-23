@@ -4,6 +4,7 @@
 //! SKIP, and a read the key's plan lacks prints `SKIP plan`. Reads only;
 //! `check` sends a made-up key and needs none.
 
+use rust_decimal::Decimal;
 use taji_brokerage::egress::{Egress, Grant};
 use taji_brokerage::reference::corporate_actions::Row as Action;
 use taji_brokerage::reference::insider_trades::Row as Trade;
@@ -609,6 +610,27 @@ async fn constituents() {
         assert!(rows.iter().all(|row| row.name.is_some()), "{rows:?}");
         cell(word, "PASS");
     }
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn fund_constituents() {
+    let word = "constituents";
+    let ask = Unit {
+        asked: Some("equity:QQQ".parse().expect("an item")),
+        ..ask(DataProduct::Constituents, &[])
+    };
+    let Some(Rows::Constituents(rows)) = mapped(word, &ask).await else {
+        return;
+    };
+    assert!(rows.len() >= 95, "{} members", rows.len());
+    assert!(rows.iter().all(|row| row.name.is_some()), "{rows:?}");
+    let total: Decimal = rows.iter().filter_map(|row| row.weight).sum();
+    assert!(
+        (90.into()..=101.into()).contains(&total),
+        "weights sum to {total}"
+    );
+    cell(word, "PASS");
 }
 
 #[tokio::test]

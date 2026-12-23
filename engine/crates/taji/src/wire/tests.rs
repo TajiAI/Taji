@@ -25657,7 +25657,8 @@ fn a_missing_entry_is_its_own_refusal() {
 
 /// Each refusal of `get/constituents` at its status, in its sentence, through
 /// the Local hub, which links no member source: the words the route does not take (the
-/// wire's), more than one index, and an index no source states (the hub's).
+/// wire's), more than one item, one that is no index or stock, and an index no source states (the
+/// hub's).
 #[test]
 fn constituents_refuses_what_it_does_not_state() {
     let cache = tempfile::tempdir().expect("a temp cache");
@@ -25670,7 +25671,18 @@ fn constituents_refuses_what_it_does_not_state() {
     assert_eq!(body["product"], "constituents", "{body}");
     let (status, body) = read("symbols=index:%24SPX,index:%24NDX");
     assert_eq!(status, 400, "{body}");
-    assert_eq!(body["reason"], "get/constituents reads one index", "{body}");
+    assert_eq!(
+        body["reason"], "get/constituents reads one index or fund",
+        "{body}"
+    );
+    let (status, body) = read("symbols=crypto:BTC/USD");
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body["reason"], "get/constituents reads an index: or a fund's equity: item",
+        "{body}"
+    );
+    let (status, body) = read("symbols=equity:XLK&limit=10");
+    assert_eq!(status, 501, "{body}");
     for word in ["at", "from", "to"] {
         let (status, body) = read(&format!("symbols=index:%24SPX&{word}=1780272000"));
         assert_eq!(status, 400, "{word}: {body}");

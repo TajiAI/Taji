@@ -53,7 +53,7 @@
       "provider": "cboe-daily"
     },
     {
-      "about": "State Street's free daily holdings file of its SPDR S&P 500 ETF, with no account: the members of the S&P 500 and each one's weight, as of the last business day.",
+      "about": "State Street's free daily holdings files of its SPDR funds, with no account: the US-listed stocks a fund such as XLK holds and each one's weight, and off SPY's the members of the S&P 500, as of the last business day.",
       "provider": "ssga"
     },
     {

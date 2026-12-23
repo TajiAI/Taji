@@ -57,7 +57,7 @@ Every provider against every class and data product in one grid: `docs/reference
 | edgar | sent | not measured | not measured | not measured | not measured | not measured | not measured |
 | yahoo | sent | sent | sent | sent | sent | — | sent |
 | cboe-daily | not measured | sent | not measured | not measured | not measured | not measured | not measured |
-| ssga | not measured | sent | not measured | not measured | not measured | not measured | not measured |
+| ssga | sent | sent | not measured | not measured | not measured | not measured | not measured |
 | coinbase | — | — | — | — | sent | — | — |
 | kraken | not measured | not measured | not measured | not measured | sent | not measured | not measured |
 | bitstamp | — | — | — | — | sent | — | — |

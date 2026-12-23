@@ -54,7 +54,7 @@ const FEATURES: Feature[] = [
     ],
     panes: [],
   },
-  { id: "taji-sectors", layers: [], panes: [{ kind: "taji-sectors.map", label: "Sector heatmap", readiness: ready("Ready: index members from SSGA", "Ready · SSGA", "index") }] },
+  { id: "taji-sectors", layers: [], panes: [{ kind: "taji-sectors.map", label: "Sector heatmap", readiness: ready("Ready: index and fund members from SSGA", "Ready · SSGA", "index") }] },
 ];
 
 /** With nothing linked but the keyless sources: crypto's book needs a link too. */
@@ -64,8 +64,8 @@ export const NOTHING_LINKED_READINESS: Record<string, Readiness> = {
   "taji-orderflow.bbo": DEPTH_UNLINKED,
   "taji-orderflow.book": DEPTH_UNLINKED,
 };
-/** SSGA, which alone serves index members, linked with its data off. */
-export const SSGA_OFF_READINESS: Record<string, Readiness> = { "taji-sectors.map": [row("index", [{ product: "constituents", providers: ["ssga"], span: "now" }], "Needs index members on indexes: turn on SSGA", "Needs a source · SSGA")] };
+/** SSGA, the one linked source of index members, with its data off. */
+export const SSGA_OFF_READINESS: Record<string, Readiness> = { "taji-sectors.map": [row("index", [{ product: "constituents", providers: ["ssga"], span: "now" }], "Needs index and fund members on indexes: turn on SSGA", "Needs a source · SSGA")] };
 
 /** The four plugins' rows, a layer's or pane's readiness `over`'s where it names one. */
 export function featureRows(over: Record<string, Readiness> = {}) {

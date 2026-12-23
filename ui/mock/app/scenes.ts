@@ -17476,7 +17476,7 @@ const readyLegend = (): Tree =>
       { symbol: "AAPL", timeframe: "5m", rows: READY_AAPL, spec: EQUITY },
     ),
   );
-/** The sector map beside AAPL 5m with SSGA, which alone serves index members, linked and its data turned off. */
+/** The sector map beside AAPL 5m with SSGA, the one linked source of index members, its data turned off. */
 const sectorsOff = (): Tree => {
   const tree = besideChart(canvasScene(stackOf([1]), [AAPL_5M], 1), ["taji-sectors.map"]);
   return withFeatures({ ...tree, link: { ...(tree.link as LinkNode), data: dataOff("ssga") } }, CATALOG, SSGA_OFF_READINESS);
@@ -17552,7 +17552,7 @@ SCENES.push(
   },
   {
     id: "readiness-pane-sectors",
-    title: "The sector map with SSGA's data turned off: Needs index members on indexes: turn on SSGA, in place of the kernel's refusal",
+    title: "The sector map with SSGA's data turned off: Needs index and fund members on indexes: turn on SSGA, in place of the kernel's refusal",
     url: "?view=desk",
     get tree() { return sectorsOff(); },
     unread: { "get/constituents": SSGA_OFF },

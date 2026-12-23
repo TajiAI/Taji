@@ -1355,7 +1355,7 @@ fn followed<'a>(
 }
 
 /// Whether a read of `product` can name a chart's symbol: not a core product
-/// that takes none, nor one that takes an index alone.
+/// that takes none, nor one that takes an index alone or reads its members.
 fn reads_a_charts(product: &str) -> bool {
     use DataProduct::{Constituents, IndexDaily, Registered};
     match DataProduct::of_wire(product) {

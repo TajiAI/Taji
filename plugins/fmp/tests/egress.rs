@@ -268,6 +268,19 @@ async fn disclosures() {
     );
 }
 
+/// A fund's holdings, of which a stock has none.
+#[tokio::test]
+async fn funds() {
+    let up = Upstream::start().await;
+    up.answer(200, "[]").await;
+    let none = answer(&client(&up), &ask(DataProduct::Constituents, &[])).await;
+    assert!(matches!(none, Err(VendorError::NoSource(_))), "{none:?}");
+    golden(
+        concat!(env!("TAJI_CHECKOUT"), "/plugins/fmp/tests/egress/funds.txt"),
+        &up.sent().await,
+    );
+}
+
 /// Bars of each class, then an equity's at each intraday size, raw and not.
 #[tokio::test]
 async fn bars() {

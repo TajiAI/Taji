@@ -162,6 +162,8 @@ pub static BUILD: Ties = Ties {
             None,
             &["robinhood-agentic", "fmp"],
         ),
+        // SSGA files its own funds and dates them.
+        (DataProduct::Constituents, None, &["ssga", "fmp"]),
         (
             DataProduct::Statistics,
             None,

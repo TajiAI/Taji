@@ -22,7 +22,7 @@ const PRODUCT_WORDS: Record<string, string> = {
   filings: "filings", filing_sections: "filing sections", insider_trades: "insider trades", holdings: "institutional holdings",
   ownership_stakes: "ownership stakes", executive_comp: "executive pay", political_trades: "politicians' trades", ipos: "IPOs",
   estimates: "analysts' estimates", ratings: "analysts' ratings", transcripts: "earnings calls",
-  constituents: "index members", index_daily: "index history",
+  constituents: "index and fund members", index_daily: "index history",
 };
 /** A product in the user's words; one with none of its own (a plugin's) by its name, spaced. */
 export const productWord = (product: string): string => PRODUCT_WORDS[product] ?? product.replaceAll("_", " ");

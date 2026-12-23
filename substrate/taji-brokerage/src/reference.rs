@@ -1338,8 +1338,8 @@ product! {
 }
 
 product! {
-    /// One member of an index, largest `weight` first; `weight` a percent of
-    /// the index; `last`, `change`, `change_pct` and `delayed` the day's
+    /// One member of an index or a fund, largest `weight` first; `weight` a
+    /// percent of the whole; `last`, `change`, `change_pct` and `delayed` the day's
     /// figures, null where no quote answers; `sources` as in `details`.
     constituents keys[symbol, knowable_utc] {
         symbol: String, name: S, sector: S, industry: S, weight: D, last: D, change: D,

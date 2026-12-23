@@ -216,7 +216,7 @@ With no vendor key linked, Taji contacts only these:
 | `registry.npmjs.org`, via `bun install` on Taji's Bun | once per adapter version: opening the window warm-starts Claude Code's adapter before any conversation when it is installed or `claude` is on `PATH`, and a `claude` or `codex` adapter installs its own at its first start (`engine/crates/taji/src/agent.rs`: `warm`, `install`) |
 | SEC EDGAR | on a filings read (`plugins/edgar/src/lib.rs`: `HOSTS`) |
 | Cboe | on a Cboe daily history read (`plugins/cboe-daily/src/lib.rs`: `HOST`) |
-| SSGA | on a read of the S&P 500's members (`plugins/ssga/src/lib.rs`: `HOST`) |
+| SSGA | on a read of the S&P 500's or a fund's members (`plugins/ssga/src/lib.rs`: `HOST`); it sees the fund's ticker |
 | Coinbase | on a live crypto book or trades stream (`plugins/coinbase/src/lib.rs`: `HOST`), and `api.exchange.coinbase.com` on a trade-history read (`plugins/coinbase/src/rest.rs`: `URL`) |
 | Kraken | on a live crypto book or trades stream (`plugins/kraken/src/lib.rs`: `URL`), and `api.kraken.com` on a trade-history read (`plugins/kraken/src/rest.rs`: `BASE`) |
 | Bitstamp | on a live crypto book or trades stream (`plugins/bitstamp/src/lib.rs`: `URL`, and `REST` for a book's snapshot) |

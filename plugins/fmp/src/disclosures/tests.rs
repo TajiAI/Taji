@@ -741,3 +741,71 @@ async fn an_index_off_the_plan_leaves_the_others_on() {
     let got = answer(&c, &asked).await;
     assert!(no_source(&got, RESTRICTED_BODY), "{got:?}");
 }
+
+/// A holding of `etf/holdings`, FMP's fields with made-up figures.
+fn holding(asset: &str, name: &str, weight: f64) -> Value {
+    json!({"symbol": "SIMF", "asset": asset, "name": name, "isin": "US0000000AA0",
+           "securityCusip": "0000000AA", "sharesNumber": 1000, "weightPercentage": weight,
+           "marketValue": 12500.5, "updatedAt": "2026-12-21 08:00:00"})
+}
+
+#[tokio::test]
+async fn a_funds_us_listed_holdings_are_its_members_and_cash_and_foreign_ones_are_not() {
+    let rows = json!([
+        holding("EXC-B", "Example Chips", 9.25),
+        holding("", "US DOLLAR", 0.5),
+        holding("EXA.L", "Example PLC", 3.0),
+        holding("SMPL", "", 0.000005),
+    ]);
+    let (server, c) = answering(ok(&rows)).await;
+    let before = now();
+    let asked = ask(DataProduct::Constituents, Some("equity:SIMF"), &[]);
+    let body = answer(&c, &asked).await.unwrap();
+    let Rows::Constituents(rows) = (FACTS.rows)(DataProduct::Constituents, &body, 0) else {
+        panic!("not members");
+    };
+    let read: Vec<_> = (rows.iter())
+        .map(|row| (row.symbol.as_str(), row.name.as_deref(), row.weight))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("EXC.B", Some("Example Chips"), dec("9.25")),
+            ("SMPL", None, dec("0.000005")),
+        ]
+    );
+    assert!((before..=now()).contains(&rows[0].knowable_utc));
+    assert_fills(
+        &FACTS,
+        EQUITY,
+        DataProduct::Constituents,
+        rows.iter().flat_map(Filled::filled),
+    );
+    assert_eq!(heard(&server).await, ["etf/holdings?symbol=SIMF"]);
+}
+
+#[tokio::test]
+async fn a_stock_and_a_fund_of_none_listed_here_are_no_source() {
+    for rows in [
+        json!([]),
+        json!([
+            holding("", "EXAMPLE CORP 2031", 0.75),
+            holding("EXA.L", "Example PLC", 3.0)
+        ]),
+    ] {
+        let (_server, c) = answering(ok(&rows)).await;
+        let asked = ask(DataProduct::Constituents, Some("equity:ZZZ.B"), &[]);
+        let got = answer(&c, &asked).await;
+        assert!(no_source(&got, "no US-listed holding of ZZZ.B"), "{got:?}");
+    }
+}
+
+#[tokio::test]
+async fn funds_off_the_plan_leave_indices_on() {
+    let server = MockServer::start().await;
+    mount(&server, "etf/holdings", text(402, RESTRICTED_BODY)).await;
+    let c = client(&server);
+    let asked = ask(DataProduct::Constituents, Some("equity:SIMF"), &[]);
+    let got = answer(&c, &asked).await;
+    assert!(no_source(&got, RESTRICTED_BODY), "{got:?}");
+}

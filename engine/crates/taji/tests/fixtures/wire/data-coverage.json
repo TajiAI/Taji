@@ -4074,6 +4074,10 @@
       },
       "fills": {
         "bars": [],
+        "constituents": [
+          "name",
+          "weight"
+        ],
         "corporate_actions": [
           "announce_date",
           "ex_date",
@@ -4267,7 +4271,8 @@
         "live": [],
         "more": [],
         "realtime": [
-          "quotes"
+          "quotes",
+          "constituents"
         ]
       },
       "sampled": [],
@@ -7622,7 +7627,12 @@
       "class": "equity",
       "cost": "free",
       "depth": {},
-      "fills": {},
+      "fills": {
+        "constituents": [
+          "name",
+          "weight"
+        ]
+      },
       "grant": null,
       "intervals": [],
       "kinds": [],
@@ -7637,10 +7647,12 @@
         "history": [],
         "live": [],
         "more": [],
-        "realtime": []
+        "realtime": [
+          "constituents"
+        ]
       },
       "sampled": [],
-      "serves": false,
+      "serves": true,
       "unseated": null,
       "with_option": {}
     },

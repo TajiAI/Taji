@@ -737,7 +737,7 @@ pub mod words {
             DataProduct::Economic => "economic calendar",
             DataProduct::Ipos => "IPOs",
             DataProduct::IndexDaily => "daily index history",
-            DataProduct::Constituents => "index members",
+            DataProduct::Constituents => "index and fund members",
             DataProduct::OptionFlow => "option flow",
             DataProduct::Registered(_) => "a plugin's product",
         }
@@ -1531,7 +1531,7 @@ mod tests {
             [Readiness {
                 class: "index",
                 missing: vec![missing("constituents", "now", &["s"])],
-                sentence: "Needs index members on indexes: link S".into(),
+                sentence: "Needs index and fund members on indexes: link S".into(),
                 short: "Needs a source · S".into(),
             }]
         );

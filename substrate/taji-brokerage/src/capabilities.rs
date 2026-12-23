@@ -556,7 +556,7 @@ pub enum DataProduct {
     /// The daily SPX, VIX, VIX1D and VVIX history: one row per index and
     /// day, a close and where stated the open, high and low.
     IndexDaily,
-    /// An index's members and their weights: one row per member, the day's
+    /// An index's or a fund's members and their weights: one row per member, the day's
     /// figures joined on by the kernel.
     Constituents,
     /// An underlying's option prints over a span, each with the consolidated
@@ -1121,7 +1121,7 @@ impl DataProduct {
             DataProduct::Economic => &["from", "to", "at", "releases", "countries"],
             DataProduct::Ipos => &["from", "to", "at"],
             DataProduct::IndexDaily => &["symbols", "from", "to", "at"],
-            DataProduct::Constituents => &["symbols"],
+            DataProduct::Constituents => &["symbols", "limit"],
             DataProduct::Registered(slot) => slot.own().takes,
         }
     }

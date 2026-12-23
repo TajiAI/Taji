@@ -256,7 +256,7 @@
                         },
                         {
                           "const": "constituents",
-                          "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                          "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
                           "type": "string"
                         },
                         {
@@ -805,7 +805,7 @@
                 },
                 {
                   "const": "constituents",
-                  "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                  "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
                   "type": "string"
                 },
                 {
@@ -1145,7 +1145,7 @@
                             },
                             {
                               "const": "constituents",
-                              "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                              "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
                               "type": "string"
                             },
                             {
@@ -1856,7 +1856,7 @@
           },
           {
             "const": "constituents",
-            "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+            "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
             "type": "string"
           },
           {
@@ -2131,7 +2131,7 @@
               },
               {
                 "const": "constituents",
-                "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
                 "type": "string"
               },
               {
@@ -3111,7 +3111,7 @@
               },
               {
                 "const": "constituents",
-                "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
                 "type": "string"
               },
               {
@@ -3288,7 +3288,7 @@
               },
               {
                 "const": "constituents",
-                "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
                 "type": "string"
               },
               {
@@ -3597,7 +3597,7 @@
                       },
                       {
                         "const": "constituents",
-                        "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                        "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
                         "type": "string"
                       },
                       {
@@ -4150,7 +4150,7 @@
               },
               {
                 "const": "constituents",
-                "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
                 "type": "string"
               },
               {
