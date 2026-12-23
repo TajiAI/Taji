@@ -242,14 +242,23 @@ fn compose(
     RecordBatch::try_new(schema, columns).expect("the details schema's columns")
 }
 
-/// A composed row's `sources`, each column and its provider in order.
-#[cfg(test)]
-pub(super) fn sources_of(batch: &RecordBatch) -> Vec<(String, String)> {
+/// The first row of `batch`'s `sources`, each column and its provider in order.
+///
+/// # Panics
+/// On a batch of no `details` schema.
+#[must_use]
+pub fn sources_of(batch: &RecordBatch) -> Vec<(String, String)> {
     use arrow::array::AsArray;
-    let list = batch.column_by_name("sources").unwrap().as_list::<i32>();
+    let list = batch
+        .column_by_name("sources")
+        .expect("the schema's")
+        .as_list::<i32>();
     let stated = list.value(0);
     let stated = stated.as_struct();
-    let text = |name: &str| stated.column_by_name(name).unwrap().as_string::<i32>();
+    let text = |name: &str| {
+        let words = stated.column_by_name(name).expect("a source's");
+        words.as_string::<i32>()
+    };
     let (column, provider) = (text("column"), text("provider"));
     (0..stated.len())
         .map(|i| (column.value(i).into(), provider.value(i).into()))

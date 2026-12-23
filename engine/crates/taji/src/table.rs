@@ -23,6 +23,7 @@ use taji_indicators_host::{Found, IndicatorHost};
 use taji_pane_layout::{ProductColumn, Trigger};
 use taji_plugin::Need;
 use taji_script::Lane;
+use taji_trading::hub::details::sources_of;
 use taji_trading::hub::{HistoryPlane, MAX_LIMIT, newest_end, tail_start};
 use taji_types::{Row, Timeframe};
 
@@ -184,7 +185,7 @@ pub enum After {
 }
 
 /// The latest `fundamentals` row of one line knowable by the table's
-/// instant, of any period.
+/// instant, of any period; a P/E or P/B with none, the one `details` states.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LineColumn {
@@ -540,8 +541,13 @@ fn check(spec: &Spec, at: i64) -> Result<Checked, String> {
                     c.name.clone().unwrap_or_else(|| c.line.clone()),
                     Some(line.unit().word().to_owned()),
                     format!(
-                        "fundamentals' {}: its latest row knowable by computed_utc, of any period.",
-                        c.line
+                        "fundamentals' {}: its latest row knowable by computed_utc, of any period{}.",
+                        c.line,
+                        if in_details(line) {
+                            "; with none, details' own"
+                        } else {
+                            ""
+                        }
                     ),
                 )
             }
@@ -1234,10 +1240,19 @@ fn universe(
 struct Rec {
     at: i64,
     provider: Option<String>,
+    /// A `details` row's columns, each by who stated it.
+    sources: BTreeMap<String, String>,
     cells: HashMap<String, Option<Cell>>,
 }
 
 impl Rec {
+    /// Who stated `column`.
+    fn stated_by(&self, column: &str) -> Option<String> {
+        (self.sources.get(column))
+            .or(self.provider.as_ref())
+            .cloned()
+    }
+
     fn num(&self, column: &str) -> Option<f64> {
         match self.cells.get(column) {
             Some(Some(Cell::Num(x))) if x.is_finite() => Some(*x),
@@ -1251,6 +1266,12 @@ impl Rec {
             _ => None,
         }
     }
+}
+
+/// The multiples `details` states as the line does: its `dividend_yield` is a
+/// percent, the line's a ratio.
+const fn in_details(line: Line) -> bool {
+    matches!(line, Line::Pe | Line::Pb)
 }
 
 /// The latest of `rows` of `stat` with a figure, its `price` else its `quantity`.
@@ -1296,6 +1317,10 @@ fn records(
             out.push(Rec {
                 at: knowable,
                 provider,
+                sources: match product {
+                    DataProduct::Details => sources_of(&batch.slice(i, 1)).into_iter().collect(),
+                    _ => BTreeMap::new(),
+                },
                 cells: (named.iter())
                     .map(|(name, cells)| ((*name).to_owned(), cells[i].clone()))
                     .collect(),
@@ -1477,6 +1502,25 @@ impl One<'_> {
         }
     }
 
+    /// `line` as the latest `details` row knowable by the instant states it.
+    fn detail(&mut self, line: &str) -> Option<TableCell> {
+        if !Line::of_word(line).is_some_and(in_details) {
+            return None;
+        }
+        let g = Get {
+            at: Some(self.at),
+            ..Get::new(DataProduct::Details, vec![self.symbol.clone()], self.at)
+        };
+        let rows = self.rows(DataProduct::Details, g, &[line])?;
+        (rows.iter().rev()).find_map(|rec| {
+            Some(TableCell {
+                value: rec.num(line)?,
+                provider: rec.stated_by(line),
+                at_utc: rec.at,
+            })
+        })
+    }
+
     /// The `statistics` rows knowable by the instant with `implied_move`
     /// priced on the first expiry after `day`.
     fn priced_after(&mut self, day: &str) -> Option<Vec<Rec>> {
@@ -1526,6 +1570,7 @@ impl One<'_> {
                     let read = sources(self.fundamentals(kind).unwrap_or_default());
                     note_not_pit(not_pit, [&cell.provider], &read);
                 }
+                let found = found.or_else(|| self.detail(&c.line));
                 self.missing(found, DataProduct::Fundamentals, &c.line)
             }
             Column::Plot(c) => {
@@ -1630,7 +1675,8 @@ impl One<'_> {
         if let Some(period) = &c.period {
             rows.retain(|rec| rec.text("period") == Some(period.as_str()));
         }
-        let Some(latest) = rows.last().map(|rec| (rec.at, rec.provider.clone())) else {
+        let figure = c.column.as_deref().unwrap_or_default();
+        let Some(latest) = rows.last().map(|rec| (rec.at, rec.stated_by(figure))) else {
             return self.missing(None, product, c.line.as_deref().unwrap_or("any"));
         };
         let last = rows.split_off(rows.len().saturating_sub(c.last));
@@ -1640,9 +1686,7 @@ impl One<'_> {
         let passing = events::passing(last, &c.filter, |rec, name| {
             rec.cells.get(name).cloned().flatten()
         });
-        let values: Vec<f64> = (passing.iter())
-            .filter_map(|rec| rec.num(c.column.as_deref().unwrap_or_default()))
-            .collect();
+        let values: Vec<f64> = (passing.iter()).filter_map(|rec| rec.num(figure)).collect();
         let value = match c.fold {
             Fold::Count => Some(passing.len() as f64),
             Fold::Last => values.last().copied(),
@@ -1975,7 +2019,7 @@ mod tests {
     use serde_json::json;
     use taji_brokerage::read::{BarsMeta, bars_part_batch};
     use taji_brokerage::reference::{
-        Unit, constituents, details, earnings, fundamentals, screener, statistics,
+        Source as Stated, Unit, constituents, details, earnings, fundamentals, screener, statistics,
     };
     use taji_brokerage::{Answer, Miss, Part, Policy, ProviderId, ReadError, Rows, Source};
     use taji_indicators::defs;
@@ -2317,6 +2361,53 @@ mod tests {
             roe.how
         );
         assert!(table.gaps.is_empty(), "{:?}", table.gaps);
+    }
+
+    /// A free install's P/E is a provider's own beside the company's profile, not a filing's line.
+    #[test]
+    fn a_line_no_fundamentals_row_states_is_details_own() {
+        let stated = |item: &str, knowable: i64| {
+            details::to_batch(&[details::Row {
+                symbol: item.split(':').next_back().unwrap().into(),
+                item: item.into(),
+                knowable_utc: knowable,
+                pe: dec(24.5),
+                sources: vec![Stated {
+                    column: "pe".into(),
+                    provider: "yahoo".into(),
+                }],
+                ..Default::default()
+            }])
+            .unwrap()
+        };
+        let filed = fundamentals::Row {
+            line: Some(Line::Pe),
+            unit: Some(Unit::Ratio),
+            ..line("equity:SIMA", day(10), 19.0, "massive")
+        };
+        let mut plane = lines(Planted::default(), "equity:SIMA", &[filed]);
+        for (item, knowable) in [
+            ("equity:SIMA", day(20)),
+            ("equity:SIMB", day(20)),
+            ("equity:SIMC", at() + 60),
+        ] {
+            plane = plane.rows(DataProduct::Details, item, stated(item, knowable));
+        }
+        let table = computed(
+            &plane,
+            json!({"universe": {"list": ["equity:SIMA", "equity:SIMB", "equity:SIMC"]},
+                   "columns": [{"line": "pe"}]}),
+        );
+        assert_eq!(
+            column(&table, 0),
+            [
+                ("equity:SIMA".into(), Some((19.0, Some("massive".into())))),
+                ("equity:SIMB".into(), Some((24.5, Some("yahoo".into())))),
+                ("equity:SIMC".into(), None),
+            ]
+        );
+        let how = &table.columns[0].how;
+        assert!(how.contains("; with none, details' own."), "{how}");
     }
 
     #[test]
