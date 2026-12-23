@@ -20,8 +20,7 @@ ROOT=$(cd "$(dirname "$0")/../../../.." && pwd)
 . "$ROOT/engine/crates/taji/scripts/boot.sh"
 TARGET=${CARGO_TARGET_DIR:-$ROOT/target}
 KERNEL=${KERNEL:-$TARGET/debug/taji}
-GATE=$ROOT/target/gate/register
-rm -rf "$GATE"; mkdir -p "$GATE"
+GATE=$(gate_dir register) || exit 1
 HOME_DIR=$GATE/home; STATE=$GATE/state; STORE=$GATE/store; TAJI_HOME_DIR=$GATE/taji-home
 mkdir -p "$HOME_DIR" "$STATE" "$STORE" "$TAJI_HOME_DIR/skills"
 
@@ -48,7 +47,7 @@ stop() {
   PID=""; TOKEN=""
   return 0
 }
-trap stop EXIT
+trap 'stop; [ "$FAILED" != 0 ] || rm -rf "$GATE"' EXIT
 
 # id -> config file, its format, the table that holds the servers, where the skill lies ("" none).
 case $(uname -s) in Darwin) APPSUP=$HOME_DIR/Library/Application\ Support ;; *) APPSUP=$HOME_DIR/.config ;; esac

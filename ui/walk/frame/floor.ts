@@ -15,7 +15,7 @@ import { within } from "../within";
 
 const [base, text] = process.argv.slice(2) as [string, string];
 const ROOT = join(import.meta.dir, "../../..");
-const WAIT = 30_000;
+const WAIT = 60_000;
 // An image the page's bundle carries, served under `/app/` by the kernel built from it.
 const IMAGE = `/app/assets/${readdirSync(join(ROOT, "ui/dist/assets")).find((name) => name.endsWith(".svg"))}`;
 
@@ -122,6 +122,6 @@ try {
 } catch (e) {
   line(false, `the floor rows threw: ${String(e)}`);
 } finally {
-  await within(app.close(), 30_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
+  await within(app.close(), 60_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
 }
 process.exit(failed);

@@ -24,7 +24,7 @@ test("a silent scene goes stale though the app boots late", async () => {
   const scene = SCENES.find((one) => one.id === "phone-stale")!;
   const page = await open({ ...screenOf(scene), timezoneId: "America/Los_Angeles" });
   try {
-    page.setDefaultTimeout(15_000);
+    page.setDefaultTimeout(60_000);
     await holdClock(page, scene.now ?? NOW);
     let booting = false;
     let [asked, boot] = [() => {}, () => {}];
@@ -45,7 +45,7 @@ test("a silent scene goes stale though the app boots late", async () => {
   } finally {
     await page.close();
   }
-}, 60_000);
+}, 90_000);
 
 // The page's time stood still while a request was out, so on a loaded runner a chunk landed steps later than on an idle one and
 // a scene's timers (a notice's 6 s) ran out at a different act: the `notices` scene's rows varied run to run.

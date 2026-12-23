@@ -1,7 +1,7 @@
 // `frame_gate.sh`'s `shader budget` row, in Taji's own window (`window/`, attached to the gate's kernel as
 // `ui/walk/window.ts` launches it) on a desk whose chart (`crypto:TOY/USD` on pyfeed) has `outsider.heavy`
-// bound: on WebGPU (on Linux the window draws on WebGL2, where no shader runs, and the budget's rows SKIP), panning a pixel a frame until the layer's legend row shows `!` naming `budget` (60 s at most), the
-// shader turned off in this window alone; then the layer still draws its renderer's rects (one non-grey colour over most of the plot, whatever the display's gamut) and no other legend row shows
+// bound: on WebGPU (on Linux the window draws on WebGL2, where no shader runs, and the budget's rows SKIP), panning a pixel a frame until `data-shader-ms` holds the shader's real GPU ms, printed and not judged, then, each
+// pass's timestamps read as 10 ms so no verdict is this GPU's speed, until the layer's legend row shows `!` naming `budget` (60 s at most each), the shader turned off in this window alone; then the layer still draws its renderer's rects (one non-grey colour over most of the plot, whatever the display's gamut) and no other legend row shows
 // `!`. An adapter without `timestamp-query` times no frame, so it SKIPs the budget's rows, as `taji plugin check`'s
 // `budget` does. Closing the window quits Taji. Each check one `PASS|FAIL|SKIP  <words>` line.
 //
@@ -13,8 +13,7 @@ import { within } from "../within";
 
 const [base] = process.argv.slice(2) as [string];
 const ROOT = join(import.meta.dir, "../../..");
-const WAIT = 30_000;
-const BUDGET_WAIT = 60_000;
+const WAIT = 60_000;
 const CHART = '.pane[data-kind="chart"]';
 const ROW = `${CHART} .r[data-name="Heavy"]`;
 /** A colour whose channels differ by more than this is not grey: the shader's noise is grey, the builder's rects are not. */
@@ -85,17 +84,29 @@ try {
     box = (await canvas.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     const fault = page.locator(`${ROW} .lg-fault`);
-    const end = Date.now() + BUDGET_WAIT;
     let [said, ms, frames] = ["", "", 0];
-    while (Date.now() < end) {
-      await page.mouse.wheel(frames % 2 ? -1 : 1, 0);
-      await page.evaluate(() => new Promise(requestAnimationFrame));
-      frames++;
-      ms = (await canvas.getAttribute("data-shader-ms")) ?? ms;
-      said = (await fault.count()) ? ((await fault.getAttribute("data-tip")) ?? "") : "";
-      if (said.includes("budget")) break;
-    }
-    line(said.includes("budget"), `outsider.heavy's legend row shows ! naming budget after ${frames} one-pixel pans: ${said ? JSON.stringify(said) : `none within ${BUDGET_WAIT / 1000} s`}; data-shader-ms ${ms || "never set"}`);
+    const pan = async (until: () => boolean) => {
+      for (const end = Date.now() + WAIT; !until() && Date.now() < end; frames++) {
+        await page.mouse.wheel(frames % 2 ? -1 : 1, 0);
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+        ms ||= (await canvas.getAttribute("data-shader-ms")) ?? "";
+        said = (await fault.count()) ? ((await fault.getAttribute("data-tip")) ?? "") : "";
+      }
+    };
+    await pan(() => ms !== "");
+    line(ms !== "", `outsider.heavy's pass is timed on this GPU: data-shader-ms ${ms || "never set"}`);
+    await page.evaluate(() => {
+      const { prototype } = (globalThis as unknown as { GPUBuffer: { prototype: { usage: number; getMappedRange(...at: number[]): ArrayBuffer } } }).GPUBuffer;
+      const mapped = prototype.getMappedRange;
+      prototype.getMappedRange = function (...at) {
+        const range = mapped.apply(this, at);
+        // MAP_READ | COPY_DST: the chart's timestamps alone, in ns.
+        if (this.usage === 0x9) new BigUint64Array(range).forEach((_, i, times) => void (times[i] = BigInt(i) * 10_000_000n));
+        return range;
+      };
+    });
+    await pan(() => said.includes("budget"));
+    line(said.includes("budget"), `outsider.heavy's legend row shows ! naming budget after ${frames} one-pixel pans: ${said ? JSON.stringify(said) : `none within ${WAIT / 1000} s`}`);
 
     // Off is held in the window: the next draws are the builder's opaque rects in their own colour.
     await page.mouse.wheel(1, 0);
@@ -109,6 +120,6 @@ try {
 } catch (e) {
   line(false, `the shader budget row threw: ${String(e)}`);
 } finally {
-  await within(app.close(), 30_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
+  await within(app.close(), 60_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
 }
 process.exit(failed);

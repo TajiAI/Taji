@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The desk gate: the binary keeps a desk across a quit. `KERNEL` (default the workspace's debug
 # `taji`, `cargo build -p taji-open`) boots headless on fresh state, store and
-# Taji home under `target/gate/desk`; the vault is minted (so the relaunch finds
+# Taji home under a new `target/gate/desk.*`; the vault is minted (so the relaunch finds
 # it locked); on the active desk over the wire a layout (`layouts/add` over `two_col`; `set_layout`
 # never closes the default desk's panes), a watchlist (`watchlist/create`, `watchlist/add` twice) and a chart view
 # (`set_symbol`, `set_timeframe`, `set_view` on the second pane) are set. Then
@@ -17,8 +17,8 @@ ROOT=$(cd "$(dirname "$0")/../../../.." && { pwd -W 2>/dev/null || pwd; })
 . "$ROOT/engine/crates/taji/scripts/boot.sh"
 TARGET=${CARGO_TARGET_DIR:-$ROOT/target}
 KERNEL=${KERNEL:-$TARGET/debug/taji}
-GATE=$ROOT/target/gate/desk
-rm -rf "${GATE:?}"; mkdir -p "$GATE/before" "$GATE/after"
+GATE=$(gate_dir desk) || exit 1
+mkdir -p "$GATE/before" "$GATE/after"
 STATE=$GATE/state; STORE=$GATE/store; HOME_DIR=$GATE/home
 mkdir -p "$STATE" "$STORE" "$HOME_DIR/skills"
 

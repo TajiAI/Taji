@@ -9,9 +9,8 @@ import { stub, unstub } from "./stub";
 const dir = mkdtempSync(join(tmpdir(), "taji-boot-"));
 const taji = stub(dir, "taji", 'console.error("taji: store schema 9, this kernel 14: delete it");\nconsole.error();\nprocess.exit(1);\n');
 const held = { bin: process.env.TAJI_BIN, state: process.env.TAJI_STATE_DIR, wire: process.env.TAJI_WIRE };
-const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-process.env.TAJI_WIRE = String(probe.port);
-probe.stop(true);
+// Any free port: the one a kernel writes to `<state>/wire-port`, and this one writes none.
+process.env.TAJI_WIRE = "0";
 process.env.TAJI_BIN = taji;
 process.env.TAJI_STATE_DIR = dir;
 afterAll(() => {
