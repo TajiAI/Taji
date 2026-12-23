@@ -544,7 +544,7 @@ test("an installed page pane is a left bar page whose tip names its plugin by id
 const loadingOf = (at: Element) => at.querySelector('[data-eid="framed.loading"]');
 
 test("until its first frame has drawn a pane shows a skeleton, after a second the step it is at, and both go in the commit that shows the frame", async () => {
-  const began = Date.now();
+  const began = performance.now();
   await open(true);
   await settle(() => pane()?.querySelector("iframe") !== null);
   const frame = pane().querySelector<HTMLIFrameElement>("iframe.framed")!;
@@ -556,7 +556,7 @@ test("until its first frame has drawn a pane shows a skeleton, after a second th
   // No hello yet.
   await until(() => line() !== "");
   expect(line()).toBe("Starting");
-  expect(Date.now() - began).toBeGreaterThanOrEqual(STEP_MS - 50);
+  expect(performance.now() - began).toBeGreaterThanOrEqual(STEP_MS - 50);
 
   let port!: MessagePort;
   Object.defineProperty(frame, "contentWindow", { value: { postMessage: (_m: unknown, _t: unknown, ports: MessagePort[]) => (port = ports[0]!) } });
