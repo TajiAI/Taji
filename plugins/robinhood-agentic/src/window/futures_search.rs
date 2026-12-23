@@ -189,9 +189,7 @@ async fn visible_rig() -> Rig {
 
 /// The backend nodes pressed, in order.
 fn pressed(chrome: &Chrome) -> Vec<i64> {
-    (chrome.of("DOM.getBoxModel").iter())
-        .filter_map(|(p, _)| p["backendNodeId"].as_i64())
-        .collect()
+    chrome.aimed().iter().filter_map(Value::as_i64).collect()
 }
 
 /// The `(type, key)` of each key event sent.

@@ -1205,8 +1205,8 @@ impl RiskGate {
                         });
                     }
                 } else if let Some((capacity, working_close)) = single_close(proj, intent) {
-                    // Close side, equity, future and crypto. None carries a
-                    // `position_effect`, so `is_all_close` can never see one and
+                    // Close side, equity, future and crypto. `is_all_close` reads
+                    // option spreads alone, so
                     // on the open arm below such an intent would read
                     // `held + qty`, side-blind: a seat holding its whole
                     // `max_position` could not flatten, its exit projecting
@@ -4495,8 +4495,8 @@ mod tests {
 
     // ── rule 5, the EQUITY close side ───────────────────────────────────
     //
-    // An equity carries no `position_effect`, so the fold's own signed net is
-    // what says whether an order closes. Before this, every equity intent took
+    // Whatever effect an equity order names, the fold's own signed net is
+    // what says whether it closes. Before this, every equity intent took
     // the open arm and a seat holding its `max_position` could not flatten.
 
     /// A filled equity position on `5RH00000/XSP`: `side` gives the sign.

@@ -64,6 +64,12 @@ test("a row that is not working draws no Cancel button", async () => {
   expect(working(host).querySelector("button")).toBeNull();
 });
 
+test("an order Taji holds for a rule draws a Cancel button", async () => {
+  const waits = { account: ACCOUNT, intent_id: "i-held", symbol: "NIO", state: "held", held_by: "taji", kind: { Order: { ...NIO, entry: { Limit: "4" } } } };
+  const host = await scope([waits], []);
+  expect(working(host).querySelectorAll("tbody tr button")).toHaveLength(1);
+});
+
 test("Flatten's confirm lists the orders it cancels, one Taji holds for a rule among them", async () => {
   const waits = { account: ACCOUNT, intent_id: "i-held", symbol: "NIO", state: "held", held_by: "taji", kind: { Order: { ...NIO, entry: { Limit: "4" } } } };
   const leg = { account: ACCOUNT, net: "10", basis: "5" };

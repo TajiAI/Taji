@@ -1912,8 +1912,10 @@ Trade%20OptionSpreads%20Matrix",
     pub(super) fn held(addr: std::net::SocketAddr) -> Option<TcpListener> {
         let held = HELD.lock().unwrap();
         let listener = held.iter().find(|l| l.local_addr().unwrap() == addr)?;
+        let listener = listener.try_clone().unwrap();
+        // On the clone: Windows keeps the mode per handle.
         listener.set_nonblocking(true).unwrap();
-        Some(listener.try_clone().unwrap())
+        Some(listener)
     }
 
     /// The pinned clock the loopback leaf is dated from, as a client's.

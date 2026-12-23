@@ -36,6 +36,11 @@
 .first-progress li[data-state="done"]::before{background:color-mix(in srgb,var(--accent) 55%,transparent)}
 .first-progress li[data-state="now"]{color:var(--ink)}
 .first-progress li[data-state="now"]::before{background:var(--accent)}
+/* a phone's width: the current step's name alone; the rest keep theirs for a screen reader */
+@media (max-width:520px){
+  .first-right,.first-progress{gap:var(--sp-12)}
+  .first-progress li:not([data-state="now"]){gap:0;font-size:0}
+}
 /* the Vault step: the whole stage, the sheet's seal in the view over it */
 .first-seal{flex:1;min-height:0}
 /* the Plugins step: its head, four cards whose art takes the height left, the agent's card, its foot; one viewport */
@@ -45,8 +50,8 @@
 .first-plugins .first-next{padding:0}
 .first-plug-grid{display:grid;grid-template-rows:minmax(0,1fr) auto;gap:14px;min-height:0}
 .first-plug-grid ul{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:minmax(0,1fr) auto;gap:14px;min-height:0;margin:0;padding:0;list-style:none}
-.first-plug{grid-row:span 2;display:grid;grid-template-rows:subgrid;row-gap:12px;min-height:0;padding:10px 10px 14px;border-radius:var(--r-chrome);background:var(--surface-card);box-shadow:var(--card-edge),inset 0 0 0 1px var(--hair-glass)}
-.first-plug b{display:flex;align-items:center;gap:8px;padding:0 4px;font-size:var(--fs-ui);font-weight:600}
+.first-plug{grid-row:span 2;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:subgrid;row-gap:12px;min-height:0;padding:10px 10px 14px;border-radius:var(--r-chrome);background:var(--surface-card);box-shadow:var(--card-edge),inset 0 0 0 1px var(--hair-glass)}
+.first-plug b{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:0 4px;font-size:var(--fs-ui);font-weight:600}
 .first-plug p{margin:4px 0 0;padding:0 4px;color:var(--ink-2);font-size:var(--fs-body);line-height:18px}
 .first-plug-chip{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:var(--r-chip);background:var(--tag);color:var(--ink-2);font-size:var(--fs-micro);font-weight:500;white-space:nowrap}
 .first-plug-art{position:relative;min-height:0;overflow:hidden;border-radius:var(--r-control);background:var(--gutter)}
@@ -71,8 +76,13 @@
 .first-plug-made{display:flex;align-items:center;gap:7px;color:var(--up-list);font-size:var(--fs-dense);white-space:nowrap;opacity:0;transition:opacity var(--dur-slow)}
 .first-plug-made[data-on="true"]{opacity:1}
 @media (prefers-reduced-motion:reduce){.first-plug-made{transition:none}}
-/* a narrow window: the demo under the words, its pane made under the ask, both the card's width */
+/* a narrow window: the cards two by two, the step scrolling under its foot; the demo under the words, its pane made under the ask, both the card's width */
 @media (max-width:700px){
+  .first-plugins{display:flex;flex-direction:column;overflow:auto;padding-bottom:0}
+  .first-plug-grid{flex:none}
+  .first-plugins .first-next{position:sticky;margin-top:auto;bottom:0;padding:var(--sp-12) 0 var(--sp-16);background:var(--ground)}
+  .first-plug-grid ul{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,112px auto)}
+  .first-status{line-height:var(--lh-body)}
   .first-plug-write{grid-template-columns:auto minmax(0,1fr)}
   .first-plug-run{grid-column:1/-1;flex-direction:column;align-items:stretch}
   .first-plug-demo{flex:none;display:block;align-content:center;height:52px;white-space:normal}
@@ -139,7 +149,7 @@
 .welcome .hero-art{grid-column:1 / -1;width:100%;aspect-ratio:2.6 / 1;max-height:100%}
 /* the exchange fills the hero's slot */
 .welcome .hero-art .exchange{width:100%;height:100%;margin:0}
-.first-top .quit{font-size:var(--fs-table-2);font-weight:500}
+.first-top .quit{flex:none;white-space:nowrap;font-size:var(--fs-table-2);font-weight:500}
 @media (max-width:900px){
   .first .first-top,.first.warm .first-top{padding:0 var(--sp-16)}
   .welcome{--fs-display:40px;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(160px,1fr);padding:var(--sp-32) var(--sp-16) var(--sp-24)}

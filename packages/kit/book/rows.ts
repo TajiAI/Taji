@@ -259,7 +259,7 @@ const orderLine = (o: Said) => {
  *  and the plan `legs` the venue works. */
 export function withdrawnLines(orders: Order[], legs: Said[] = []): string[] {
   const ours = orders.filter((one) => one.status === "working" && !one.venueHeld);
-  const lines = [...ours.map((one) => `${orderLine({ ...one, qty: one.resting })}${one.word === "Held" ? ", held by Taji" : ""}`), ...legs.map(orderLine)];
+  const lines = [...ours.map((one) => `${orderLine({ ...one, qty: one.resting })}${one.held ? ", held by Taji" : ""}`), ...legs.map(orderLine)];
   return lines.length === 0 ? [] : [`Cancels ${lines.length} order${lines.length === 1 ? "" : "s"}:`, ...lines];
 }
 

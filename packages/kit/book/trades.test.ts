@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { move, order, orderList, tradeList } from "./trades";
+import { movable, move, order, orderList, tradeList } from "./trades";
 
 test("an order of ours reads its status, prices and exits off its intent", () => {
   const row = {
@@ -137,10 +137,11 @@ test("a trailing stop's type says its trail, an amount, a percent or ticks", () 
   expect(type({ TrailingStopLimit: { trail: { Percent: "2" }, limit_offset: "0.10" } })).toBe("Trailing stop limit (2%)");
 });
 
-test("an order Taji holds for a rule reads its own kind, held until it is sent", () => {
+test("an order Taji holds for a rule reads its own kind and can be cancelled, not moved, until it is sent", () => {
   const kind = { Order: { instrument: { Equity: { symbol: "SPY" } }, side: "Sell", qty: "3", entry: { Limit: "400" }, tif: "Day" } };
   const row = { intent_id: "h", account: "taji_sim", symbol: "SPY", kind, state: "held", held_by: "taji" };
-  expect(order(row)).toMatchObject({ key: "h", symbol: "SPY", side: "Sell", type: "Limit", qty: "3", limit: "400", status: "working", word: "Held", cancelable: false });
-  expect(order({ ...row, state: "sending" })).toMatchObject({ status: "working", word: "Sending" });
+  expect(order(row)).toMatchObject({ key: "h", symbol: "SPY", side: "Sell", type: "Limit", qty: "3", limit: "400", status: "working", word: "Held", held: true, cancelable: true });
+  expect(movable(order(row))).toBe(false);
+  expect(order({ ...row, state: "sending" })).toMatchObject({ status: "working", word: "Sending", held: false, cancelable: false });
   expect(order({ ...row, state: "expired" })).toMatchObject({ status: "cancelled", word: "Expired" });
 });

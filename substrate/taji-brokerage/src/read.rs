@@ -1563,8 +1563,8 @@ pub fn chains_schema() -> SchemaRef {
 /// under zero a credit, and `net_ts`, the oldest leg's quote, null where a leg's has no time) on every row,
 /// then the leg as `kind.Spread.legs` takes it (`instrument` its item, `side`
 /// `Buy` or `Sell`, `ratio`) and its quoted row: `underlying`, then
-/// [`chain_fields`], `spot` the underlying's live last trade the rows were
-/// modelled at.
+/// [`chain_fields`], `spot` the price the rows were modelled at
+/// ([`crate::spread::Net`]).
 #[must_use]
 pub fn legs_schema() -> SchemaRef {
     let mut fields = vec![

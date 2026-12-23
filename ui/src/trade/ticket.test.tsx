@@ -368,6 +368,15 @@ test("Ticket visibility mirrors Canvas without moving focus: two charts, maximiz
     });
     expect(host.querySelector('[data-eid="tk.symbol"]')?.textContent).toBe("MSFT · Buy 10");
     expect(host.querySelector('[data-eid="tk.modify"]')?.textContent).toBe("Buy Market 10");
+    // Filled or cancelled elsewhere meanwhile: Confirm is off, and the note says why.
+    const confirm = () => host.querySelector<HTMLButtonElement>('[data-eid="tk.place"]')!.disabled;
+    expect(confirm()).toBe(false);
+    await act(async () => {
+      queryClient.setQueryData(["read", `trading/${IBKR}/orders?working=1`], { rows: [] });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(confirm()).toBe(true);
+    expect(host.querySelector('[data-eid="tk.said"]')?.textContent).toBe("The order you are modifying is no longer working");
     await act(async () => {
       queryClient.setQueryData(["read", "desk/d1/layout"], twoChartsAndTicket);
       await new Promise((r) => setTimeout(r, 0));

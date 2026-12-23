@@ -64,8 +64,9 @@ pub struct PricedSpread {
     pub delay_s: Option<i64>,
     /// The item the legs are on, `<kind>:<text>` (`index:$SPX` for an `SPXW` leg).
     pub underlying: String,
-    /// The underlying's last trade the legs were modelled at; `null` where
-    /// nothing printed one.
+    /// The price the legs were modelled at: the underlying's last trade, or the
+    /// one parity implies for an index's option quoted since the index shut, as
+    /// on `get/chains`; `null` with none.
     pub spot: Option<Decimal>,
     pub quote: SpreadQuote,
     /// The signed per-share price the payoff is bought at (`net`, default the

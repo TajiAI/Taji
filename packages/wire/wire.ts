@@ -6565,7 +6565,7 @@ export interface components {
             ask: (string | null);
             /** The bid per share. */
             bid: (string | null);
-            /** The figures Taji's model supplied (spot the underlying's live last trade); `[]` when none is Taji's. */
+            /** The figures Taji's model supplied (spot the underlying's live last trade, or its parity price as on `get/chains` rows); `[]` when none is Taji's. */
             computed: (string[] | null);
             /** Per share; Taji's model's when named in `computed`. */
             delta: (string | null);
@@ -7475,7 +7475,7 @@ export interface components {
             delta: (string | null);
             /** Per share: delta's change for a 1.00 move in the underlying. */
             gamma: (string | null);
-            /** Each figure the vendor's unless named in `computed` (Taji's model as on `get/chains` rows, spot the underlying's live last trade), `null` where neither gives it. */
+            /** Each figure the vendor's unless named in `computed` (Taji's model as on `get/chains` rows, spot the underlying's live last trade or its parity price), `null` where neither gives it. */
             iv: (string | null);
             /** The leg's row's (`get/chains`); no net of it. */
             probability: (components["schemas"]["Probability"] | null);
@@ -9661,6 +9661,11 @@ export interface components {
             line_state: (components["schemas"]["LineState"] | null);
             /** Whether that row trades real money. */
             live: boolean;
+            /**
+             * Whether a reprice or a cancel of it is out: while `true` the row may read
+             * ended though an order is about to work in its stead.
+             */
+            moving: boolean;
             /** The price it rests at, `null` on one that rests at none (a market order). */
             price_now: (string | null);
             /** Each replace, oldest first, UTC seconds; a retired replace's excluded. */
@@ -11157,8 +11162,9 @@ export interface components {
             qty: string;
             quote: components["schemas"]["SpreadQuote"];
             /**
-             * The underlying's last trade the legs were modelled at; `null` where
-             * nothing printed one.
+             * The price the legs were modelled at: the underlying's last trade, or the
+             * one parity implies for an index's option quoted since the index shut, as
+             * on `get/chains`; `null` with none.
              */
             spot: (string | null);
             /** The item the legs are on, `<kind>:<text>` (`index:$SPX` for an `SPXW` leg). */

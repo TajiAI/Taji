@@ -158,6 +158,39 @@ pub async fn sim_root_over(
     std::sync::Arc<taji_trading::TradingRoot>,
     TradingModel,
 ) {
+    sim_root_carrying(dir, account, hub, seat_gates, |carry| carry).await
+}
+
+/// [`sim_root`] whose every POST waits for a permit of `places`, and every
+/// cancel's answer, the cancel taken, for one of `cancels`.
+pub async fn sim_root_held(
+    places: &std::sync::Arc<tokio::sync::Semaphore>,
+    cancels: &std::sync::Arc<tokio::sync::Semaphore>,
+) -> (
+    tempfile::TempDir,
+    std::sync::Arc<taji_trading::TradingRoot>,
+    TradingModel,
+) {
+    let dir = tempfile::tempdir().expect("a temp state dir");
+    let hub = taji_trading::hub::Hub::quiet(tokio::runtime::Handle::current());
+    sim_root_carrying(dir, ACCOUNT, Some(hub), Vec::new(), |carry| {
+        carry.held(ACCOUNT, places, cancels)
+    })
+    .await
+}
+
+/// [`sim_root_over`] on the carry `arm` makes of the sim's.
+async fn sim_root_carrying(
+    dir: tempfile::TempDir,
+    account: &str,
+    hub: Option<std::sync::Arc<taji_trading::hub::Hub>>,
+    seat_gates: Vec<taji_trading::SeatGate>,
+    arm: impl FnOnce(taji_trading::config::Carry) -> taji_trading::config::Carry,
+) -> (
+    tempfile::TempDir,
+    std::sync::Arc<taji_trading::TradingRoot>,
+    TradingModel,
+) {
     let mut config = taji_trading::TradingConfig {
         carry: None,
         state_dir: dir.path().to_path_buf(),
@@ -181,7 +214,8 @@ pub async fn sim_root_over(
             &taji_trading::hub::Vendors::builtin(),
         )
     });
-    config.carry = Some(taji_trading::config::Carry::hub(hub).sim_armed(account, Some(dir.path())));
+    let carry = taji_trading::config::Carry::hub(hub).sim_armed(account, Some(dir.path()));
+    config.carry = Some(arm(carry));
     let root = taji_trading::TradingRoot::boot(&config)
         .await
         .expect("the sim arm boots");

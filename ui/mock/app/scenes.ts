@@ -5394,6 +5394,16 @@ export const SCENES: Scene[] = [
   },
   { id: "first-linked", title: "The welcome's last line: Alpaca linked", url: "?view=first", get tree() { return linkedWelcome(); } },
   { id: "first-keyless", title: "The welcome's board with only SEC EDGAR and Yahoo on: the foot names them and Continue is there", url: "?view=first", get tree() { return keylessWelcome(); } },
+  {
+    id: "first-plugins-390",
+    title: "The first run's Plugins step at phone width (390×844): the cards two by two, Quit Taji whole on one line",
+    url: "?view=first",
+    get tree() { return keylessWelcome(); },
+    press: ["Not now", "Skip for now"],
+    inside: [[".first-top .quit", ".first-top"], [".first-plug-art, .first-plug b, .first-plug-chip", ".first-plug-grid"], ['[data-eid="first.plugin.taji-gex"] .first-plug-art', '[data-eid="first.plugin.taji-gex"]']],
+    width: 390,
+    height: 844,
+  },
   { id: "vault-locked", title: "The welcome on a locked vault: Unlock with Touch ID, the backup password, and the way out", url: "?view=first", get tree() { return lockedWelcome(); } },
   {
     id: "vault-locked-invalid",

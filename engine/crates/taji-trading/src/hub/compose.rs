@@ -249,6 +249,32 @@ pub(super) fn held(
         })
 }
 
+/// The `tier` bar starts of `[from, to)` the store holds under `segments`, a
+/// stretch's its own provider's alone, on [`held`]'s basis from `basis`: what
+/// bars folded from `tier` were folded from.
+#[must_use]
+pub(super) fn starts(
+    store: &Store,
+    symbol: &Subject,
+    segments: &[Segment],
+    (tier, basis, session): (Timeframe, Adjustment, EquitySession),
+    (from, to): (i64, i64),
+    now: i64,
+) -> Vec<i64> {
+    let interval = Interval::of_item(tier, symbol);
+    let bases = Bases::new(store, symbol, basis, (from, now));
+    let rows = segments.iter().filter_map(|s| {
+        let basis = if symbol.class() == Some(InstrumentClass::Equity) {
+            bases.of(s.provider)?
+        } else {
+            products::basis(Some(s.provider))
+        };
+        let p = store.find(&symbol.key(), interval, basis, Some(s.provider), session)?;
+        (store.read(&p, tier, s.from_utc.max(from), s.to_utc.min(to))).ok()
+    });
+    rows.flatten().map(|bar| bar.time).collect()
+}
+
 /// The members of `symbol`'s bars read `g`, best first: the providers
 /// serving its class and basis, those [`HistoryPlane::source`] ranks first
 /// (fetched from, but under `store_only`), then those holding a series it
@@ -2960,6 +2986,31 @@ mod tests {
             part.segments,
             [segment(a, sunday, five), segment(t, five, eight)]
         );
+    }
+
+    /// The hours under a composed 2h history are each stretch's own
+    /// provider's: two TradeStation lacks inside its stretch stay lacking though Alpaca
+    /// holds them.
+    #[tokio::test]
+    async fn the_starts_under_a_composed_history_are_each_stretchs_own() {
+        let (ts, alpaca) = (Tape::of(&[], 100), Tape::of(&[], 100));
+        let (hub, _tmp) = rig(&ts, &alpaca);
+        let [a, t] = [taji_alpaca::provider(), taji_tradestation::provider()];
+        let session = EquitySession::Extended;
+        let at = |hour: i64| day(0) - 19_800 + hour * 3_600;
+        stored_bars(&hub, t, Interval::Hour, (at(0), at(4)), session);
+        stored_bars(&hub, a, Interval::Hour, (at(0), at(16)), session);
+        let segments = [segment(t, at(0), at(6)), segment(a, at(6), at(16))];
+        let g = in_session(session, at(0), at(16));
+        let got = starts(
+            &hub.store,
+            &g.symbols[0],
+            &segments,
+            (Timeframe::OneHour, Adjustment::SplitSpinoff, session),
+            (at(1), at(9)),
+            at(16),
+        );
+        assert_eq!(got, [1, 2, 3, 6, 7, 8].map(at));
     }
 
     /// An extended 45m chart counts from 04:00 across the regular session
