@@ -1,7 +1,7 @@
 """Whether a dispatched platforms.yml must run test-macos, as a `due=true|false` line for $GITHUB_OUTPUT.
 
-It need not when the commit passed it, or an ancestor did and only the version and CHANGELOG.md changed since: GitHub's
-Macs are scarce and the job is a release's longest. GH_TOKEN and REPO name what `gh` reads.
+It need not when its last run on the commit passed, or on an ancestor since which only the version and CHANGELOG.md
+changed: GitHub's Macs are scarce and the job is a release's longest. GH_TOKEN and REPO name what `gh` reads.
 """
 
 import json
@@ -33,31 +33,33 @@ def only_the_version_changed(base, head):
     return True
 
 
-def tested(passed):
-    """The newest commit whose pass of test-macos stands for HEAD's, or None."""
+def tested(verdict):
+    """The commit whose pass of test-macos stands for HEAD's, or None. A failure on a later one outweighs it."""
     for commit in git("rev-list", "--first-parent", "HEAD").splitlines():
         if not only_the_version_changed(commit, "HEAD"):
             return None
-        if passed(commit):
-            return commit
+        passed = verdict(commit)
+        if passed is not None:
+            return commit if passed else None
 
 
 def gh(path):
     return json.loads(subprocess.run(("gh", "api", f"repos/{os.environ['REPO']}/actions/{path}"), check=True, capture_output=True, text=True).stdout)
 
 
-def passed_test_macos(commit):
-    # Whatever the run came to: a package that found no Mac fails it, and says nothing of the tests.
-    runs = gh(f"workflows/platforms.yml/runs?head_sha={commit}&per_page=100")["workflow_runs"]
-    return any(
-        job["name"] == "test-macos" and job["conclusion"] == "success"
-        for run in runs
-        if run["head_repository"]["full_name"] == os.environ["REPO"]
-        for job in gh(f"runs/{run['id']}/jobs?filter=all&per_page=100")["jobs"]
-    )
+def test_macos(commit):
+    """Whether test-macos last passed on the commit; None where it never finished. A run that failed for a package's lack
+    of a Mac says nothing of the tests, so each job is read, newest attempt first."""
+    for run in gh(f"workflows/platforms.yml/runs?head_sha={commit}&per_page=100")["workflow_runs"]:
+        if run["head_repository"]["full_name"] != os.environ["REPO"]:
+            continue
+        for attempt in range(run["run_attempt"], 0, -1):
+            for job in gh(f"runs/{run['id']}/attempts/{attempt}/jobs?per_page=100")["jobs"]:
+                if job["name"] == "test-macos" and job["conclusion"] in ("success", "failure", "timed_out"):
+                    return job["conclusion"] == "success"
 
 
 if __name__ == "__main__":
-    commit = tested(passed_test_macos)
+    commit = tested(test_macos)
     print(f"test-macos passed on {commit}" if commit else "no pass of test-macos stands for this commit", file=sys.stderr)
     print(f"due={'false' if commit else 'true'}")

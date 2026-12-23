@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Cuts release v<version> locally: a signed tag on origin/main, its CHANGELOG section as notes, a signed source tarball.
+# Cuts release v<version> locally: a signed tag on a commit of origin/main's, its CHANGELOG section as notes, a signed source tarball.
 # Pushes nothing and calls no gh (it reads the public Actions API with curl); run in a clone of the public repo with git signing by the key in .github/allowed_signers.
 #   bash engine/crates/taji/scripts/tag.sh <version> <out dir>
 #
@@ -35,7 +35,7 @@ allowed="$PWD/.github/allowed_signers"
 
 [ -z "$(git status --porcelain)" ] || refuse "the working tree is not clean"
 git fetch -q origin main
-[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || refuse "HEAD is not origin/main"
+git merge-base --is-ancestor HEAD origin/main || refuse "HEAD is not on origin/main"
 
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && refuse "tag $tag exists"
 heading="$(grep -m1 '^## ' CHANGELOG.md || true)"
@@ -94,7 +94,7 @@ Then [your first session](https://docs.taji.is/guide/first-session/).
 
 ## Verify
 
-- Each installer's build provenance: \`gh attestation verify <file> -R TajiAI/Taji\`
+- Each installer's build provenance: \`gh attestation verify <file> -R TajiAI/Taji --signer-workflow TajiAI/Taji/.github/workflows/release.yml --source-ref refs/tags/$tag\`
 - The checksums: \`ssh-keygen -Y verify -f .github/allowed_signers -I taji-release -n file -s SHA256SUMS.sig < SHA256SUMS\`, then \`shasum -a 256 -c SHA256SUMS\`
 - The tag, in a clone of github.com/TajiAI/Taji: \`git -c gpg.minTrustLevel=fully -c gpg.ssh.allowedSignersFile=.github/allowed_signers tag -v $tag\`
 - The tarball: \`ssh-keygen -Y verify -f .github/allowed_signers -I taji-release -n file -s $tarball.sig < $tarball\`; its sha256 is \`$(shasum -a 256 "$out/$tarball" | cut -d' ' -f1)\`, from tag $tag at commit \`$(git rev-parse "$tag^{commit}")\`.

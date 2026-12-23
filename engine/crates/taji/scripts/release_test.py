@@ -87,8 +87,19 @@ class Release(unittest.TestCase):
                 for step in (s for s in steps(job) if "rust-cache@" in s):
                     self.assertIn(f"shared-key: {name}\n", step)
                     self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", step)
+                    # Its C and C++ objects hold the image's headers, and package-windows' the SDK's: the key names both.
+                    self.assertRegex(step, r"env-vars: ImageOS" + (" XWIN" if name == "package-windows" else "") + r"\n")
                     users = {n for n, s in everywhere if f"shared-key: {name}\n" in s}
                     self.assertEqual(users, {name}, f"another job shares {name}'s cache")
+
+    def test_no_commit_rebuilds_the_cached_c_crates(self):
+        # cc-rs rebuilds DuckDB and every other C crate when SOURCE_DATE_EPOCH changes: the commit's time once cost each package 20 minutes.
+        self.assertEqual(re.findall(r"(?m)^\s*export SOURCE_DATE_EPOCH=(.*)$", PACKAGE.read_text()), ["0"])
+
+    def test_the_linux_package_runs_on_the_oldest_system_promised(self):
+        job = jobs()["package-linux"]
+        self.assertRegex(job, r"(?m)^    runs-on: ubuntu-24\.04$")
+        self.assertRegex(job, r"debian:13 bash -euc '.*taji --version'")
 
     def test_only_a_checked_commits_tested_packages_are_signed(self):
         all_jobs = jobs()
@@ -104,7 +115,7 @@ class Release(unittest.TestCase):
         check = "\n".join(commands(all_jobs["check"]))
         for what in ("merge-base --is-ancestor", "tag -v", "gpg.minTrustLevel=fully", "origin/main:.github/allowed_signers",
                      "[workspace.package]", "package.json", "CHANGELOG.md", "passed ci.yml", "passed platforms.yml",
-                     "head_sha=$GITHUB_SHA", ".head_repository.full_name == env.REPO"):
+                     "head_sha=$GITHUB_SHA", ".head_repository.full_name == env.REPO", '.head_branch == "main"'):
             self.assertIn(what, check, f"check does not run `{what}`")
         # A push to main runs ci.yml without a test (its `changes` job): it passed on 2026-12-22 on a commit nothing had tested.
         events = re.search(r"\.event \| IN\(([^)]*)\)", check)

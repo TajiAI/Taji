@@ -49,6 +49,8 @@ jobs:
     if: ${{ !inputs.windows-checks-only && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # The tests run when this has no answer.
+    continue-on-error: true
     outputs:
       due: ${{ steps.due.outputs.due }}
     steps:
@@ -56,12 +58,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # The tests run when GitHub does not answer.
       - id: due
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-        run: python3 -I .github/scripts/macos_due.py >> "$GITHUB_OUTPUT" || echo "due=true" >> "$GITHUB_OUTPUT"
+        run: python3 -I .github/scripts/macos_due.py >> "$GITHUB_OUTPUT"
 
   # Every macOS test on one machine: the workspace, clippy for the macOS-only code, and the gates that need Seatbelt, a
   # person's agent configs, WebGPU or the window server. The other gates run in gates-linux.
@@ -285,6 +286,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: package-macos
+          env-vars: ImageOS
           add-job-id-key: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # stage.sh's notices.
@@ -322,7 +324,8 @@ jobs:
   # The .deb release.yml's linux-attest attests (dpkg checks no signature), then its kernel's gates under bubblewrap.
   package-linux:
     if: ${{ !inputs.windows-checks-only }}
-    runs-on: ubuntu-latest
+    # glibc 2.39: Debian 13 has 2.41, and a kernel linked on ubuntu-latest starts there no more.
+    runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
       - *checkout
@@ -335,6 +338,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: package-linux
+          env-vars: ImageOS
           add-job-id-key: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - *cargo-about
@@ -344,6 +348,11 @@ jobs:
         env:
           TAJI_COMMIT: ${{ github.sha }}
       - run: dpkg-deb -I target/Taji-linux-x64.deb && dpkg-deb -c target/Taji-linux-x64.deb
+      # The oldest system the README promises: the kernel needs the glibc of the machine that linked it, and this one has
+      # the sandbox's tools where a person's Debian has not.
+      - name: A clean Debian 13 starts the kernel and gets every tool the sandbox needs
+        run: |
+          docker run --rm -v "$PWD/target/Taji-linux-x64.deb:/Taji.deb:ro" debian:13 bash -euc 'apt-get update -q; apt-get install -yq --no-install-recommends /Taji.deb; for t in bwrap slirp4netns iptables ip; do PATH=$PATH:/usr/sbin:/sbin command -v "$t"; done; taji --version'
       - run: mv target/Taji-linux-x64.deb target/Taji-linux-x64.deb.unattested
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -390,6 +399,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: package-windows
+          env-vars: ImageOS XWIN
           add-job-id-key: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - *cargo-about

@@ -38,8 +38,8 @@ class Due(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "-m", version)
         return self.git("rev-parse", "HEAD")
 
-    def due(self, *passed):
-        return macos_due.tested(lambda sha: sha in passed) is None
+    def due(self, *passed, failed=()):
+        return macos_due.tested(lambda sha: True if sha in passed else False if sha in failed else None) is None
 
     def test_a_version_commit_after_a_tested_one_is_not_due(self):
         self.commit("0.5.2")
@@ -51,6 +51,32 @@ class Due(unittest.TestCase):
     def test_an_untested_commit_is_due(self):
         self.commit("0.5.2")
         self.assertTrue(self.due())
+
+    def test_a_failure_since_the_pass_is_due(self):
+        head = self.commit("0.5.2")
+        self.assertTrue(self.due(self.tested, failed=(head,)))
+
+    def test_the_newest_finished_attempt_is_the_verdict(self):
+        def answer(path):
+            if path.startswith("workflows/"):
+                return {"workflow_runs": [run(3, 1, repo="fork/Taji"), run(2, attempts), run(1, 1)]}
+            _, number, _, attempt, _ = path.split("?")[0].split("/")
+            return {"jobs": [{"name": "test-macos", "conclusion": said.get((int(number), int(attempt)), "cancelled")}]}
+
+        def run(number, attempts, repo="TajiAI/Taji"):
+            return {"id": number, "run_attempt": attempts, "head_repository": {"full_name": repo}}
+
+        self.addCleanup(setattr, macos_due, "gh", macos_due.gh)
+        self.addCleanup(os.environ.pop, "REPO", None)
+        macos_due.gh, os.environ["REPO"] = answer, "TajiAI/Taji"
+        for attempts, said, verdict in (
+            (1, {(2, 1): "failure", (1, 1): "success"}, False),
+            (2, {(2, 1): "success"}, True),
+            (1, {(1, 1): "success"}, True),
+            (1, {(3, 1): "success"}, None),
+        ):
+            with self.subTest(said=said):
+                self.assertIs(macos_due.test_macos("a"), verdict)
 
     def test_any_other_change_since_is_due(self):
         for change in (

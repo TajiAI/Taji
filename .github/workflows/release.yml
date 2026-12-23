@@ -80,7 +80,7 @@ jobs:
           # main's own runs alone, newest first. Not a push's: ci.yml only builds on one.
           passed() {
             gh api "repos/$REPO/actions/workflows/$1/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" --jq \
-              '[.workflow_runs[] | select(.head_repository.full_name == env.REPO and (.event | IN("schedule", "workflow_dispatch", "merge_group")))][0].id // empty'
+              '[.workflow_runs[] | select(.head_repository.full_name == env.REPO and (.head_branch == "main" or .event == "merge_group") and (.event | IN("schedule", "workflow_dispatch", "merge_group")))][0].id // empty'
           }
           [ -n "$(passed ci.yml)" ] || { echo "::error::no ci.yml run with its tests passed on $GITHUB_SHA: gh workflow run ci.yml --ref main"; exit 1; }
           run="$(passed platforms.yml)"
@@ -358,11 +358,6 @@ jobs:
         with:
           name: Taji-linux-x64.deb
           path: ${{ runner.temp }}
-      # The runner's image already holds the sandbox's tools; a person's Debian does not.
-      - name: A clean Debian gets every tool the sandbox needs from the package alone
-        run: |
-          docker run --rm -v "$RUNNER_TEMP/Taji-linux-x64.deb:/Taji.deb:ro" debian:13 bash -euc \
-            'apt-get update -q; apt-get install -yq --no-install-recommends /Taji.deb; for t in bwrap slirp4netns iptables ip; do PATH=$PATH:/usr/sbin:/sbin command -v "$t"; done'
       - run: sudo apt-get update && sudo apt-get install -y "$RUNNER_TEMP/Taji-linux-x64.deb" xvfb jq
       - name: Installed as a user's, nothing system-wide loosened
         run: |
@@ -436,7 +431,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$TAG" dist/Taji-macos-arm64.dmg dist/Taji-windows-x64-setup.exe dist/Taji-linux-x64.deb --repo "$GITHUB_REPOSITORY"
+            gh release upload "$TAG" --clobber dist/Taji-macos-arm64.dmg dist/Taji-windows-x64-setup.exe dist/Taji-linux-x64.deb --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$TAG" dist/Taji-macos-arm64.dmg dist/Taji-windows-x64-setup.exe dist/Taji-linux-x64.deb --repo "$GITHUB_REPOSITORY" \
               --draft --verify-tag --title "Taji ${TAG#v}"
