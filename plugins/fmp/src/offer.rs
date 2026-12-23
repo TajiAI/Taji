@@ -1,6 +1,7 @@
 use taji_plugin::vendor::brokerage::DataProduct::{
-    Bars, CorporateActions, Earnings, Economic, ExecutiveComp, Filings, Fundamentals, Holdings,
-    InsiderTrades, Ipos, News, PoliticalTrades, Quotes, Screener, Trades,
+    Bars, Constituents, CorporateActions, Earnings, Economic, Estimates, ExecutiveComp, Filings,
+    Fundamentals, Holdings, InsiderTrades, Ipos, News, PoliticalTrades, Quotes, Ratings, Screener,
+    Trades, Transcripts,
 };
 use taji_plugin::vendor::brokerage::InstrumentClass;
 use taji_plugin::vendor::offer::{Classless, DataOffered, Offer};
@@ -43,13 +44,16 @@ fn offered(class: InstrumentClass) -> Option<DataOffered> {
                 Holdings,
                 PoliticalTrades,
                 ExecutiveComp,
+                Estimates,
+                Ratings,
+                Transcripts,
+                Constituents,
             ],
             vec![Quotes, Trades],
             None,
         ),
-        InstrumentClass::Index | InstrumentClass::Crypto | InstrumentClass::Forex => {
-            (vec![Bars, Quotes], vec![], None)
-        }
+        InstrumentClass::Index => (vec![Bars, Quotes, Constituents], vec![], None),
+        InstrumentClass::Crypto | InstrumentClass::Forex => (vec![Bars, Quotes], vec![], None),
         InstrumentClass::Future => (
             vec![],
             vec![],

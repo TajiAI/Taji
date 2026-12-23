@@ -102,6 +102,9 @@ export type Rating = {
   provider: string | null;
 };
 
+/** A row's own key: a firm can state two actions one day, both known when it ends. */
+export const ratingKey = (row: Rating): string => [row.knowable_utc, row.firm, row.grade_to, row.target_to].join("|");
+
 const ACTIONS: Record<NonNullable<Rating["action"]>, string> = { upgrade: "Upgrade", downgrade: "Downgrade", initiate: "Initiated", maintain: "Maintained", reiterate: "Reiterated" };
 export const actionWord = (action: Rating["action"]): string => (action ? ACTIONS[action] : "Target alone");
 

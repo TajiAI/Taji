@@ -4,7 +4,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { dayWords, rowsOf } from "@taji/kit/filings/rows";
 import { figure } from "@taji/kit/financials/Chart";
-import { actionWord, estimatesOf, gradeMove, priceTargetOf, targetMove, trackOf, viewsOf, type Estimate, type PriceTarget, type Rating, type View } from "@taji/kit/financials/forecast";
+import { actionWord, estimatesOf, gradeMove, priceTargetOf, ratingKey, targetMove, trackOf, viewsOf, type Estimate, type PriceTarget, type Rating, type View } from "@taji/kit/financials/forecast";
 import { signedPct } from "@taji/kit/financials/rows";
 import { symbolsWord, textOf } from "@taji/kit/state/item";
 import Table, { type Columns } from "@taji/kit/table/Table";
@@ -106,8 +106,6 @@ const COLUMNS: Columns<Rating> = [
   { id: "rating", header: "Rating", cell: ({ row }) => gradeMove(row.original), meta: { width: "216px" } },
   { id: "target", header: "Target", cell: ({ row }) => targetMove(row.original), meta: { width: "160px", n: true } },
 ];
-
-const ratingKey = (row: Rating) => `${row.knowable_utc}|${row.firm}`;
 
 /** Whether a read broke, not that no provider serves it. */
 const broke = (error: Error | null) => error !== null && !(error instanceof Refused && (error.body as { error?: unknown } | null)?.error === "not_served");

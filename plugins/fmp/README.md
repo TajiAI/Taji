@@ -29,10 +29,11 @@ The form's step words are not sourced from the vendor: the dashboard was not wal
 What it serves, cell by cell: [Financial Modeling Prep coverage](../../docs/reference/coverage/fmp.md). Your plan decides how much of it answers.
 
 - **Prices.** Daily bars of stocks, indexes, crypto and forex, and regular-session minutes of stocks and indexes, from 1m up. A stock's daily bars come on three price bases: adjusted for splits and spin-offs (the one answered when none is asked), as traded, and adjusted for dividends as well; its minutes on the first two. FMP has no basis adjusted for splits alone, so that ask goes to the next provider. A quote is the last price and the day's figures, with no bid or ask.
-- **Companies.** Search, listing and company details; income, balance and cash flow statements, annual and quarterly, up to 30 years; share float; analysts' price targets and buy, hold and sell counts.
+- **Companies.** Search, listing and company details; income, balance and cash flow statements, annual and quarterly, up to 30 years; share float; analysts' price targets and buy, hold and sell counts; their estimates by period, and each firm's rating changes.
+- **Earnings calls.** The list of a stock's calls, and one call's text by speaker.
 - **Events.** Earnings with estimates, dividends, splits and spin-offs, of one stock or of the whole market; coming and priced IPOs; every country's economic releases with their estimates.
 - **News and screens.** Stories and press releases; the day's gainers, losers and most active; a stock screen on FMP's own filters.
-- **Disclosures.** Insiders' trades, senators' and representatives' trades, executives' pay, and the members of the S&P 500, Nasdaq-100 and Dow.
+- **Disclosures.** Insiders' trades, senators' and representatives' trades, executives' pay, the members of the S&P 500, Nasdaq-100 and Dow, and a fund's US-listed holdings by weight.
 
 ## Behaviour and limits
 
@@ -104,7 +105,17 @@ Measured 2026-12-22 on 89 days, 7,159 rows.
 - FMP writes 0 for a price or a pay figure it does not hold: both are left empty.
 - A stock's or an insider's trades are read back a year unless you give `from`, five pages of 1,000 at most. The market's latest insiders are one page, 100 rows unless you give `limit`; Congress's latest go back to `from`, five pages at most. Where the pages stop short of your `from`, the answer says how far back they go; a span older than all of them passes to the next provider.
 - A member of Congress is found by last name (`politician=`), the kernel keeping the full name. FMP states no party.
-- An index's members come as they stand, with no weight; only `$SPX`, `$NDX` and `$DJI`.
+- An index's members come as they stand, with no weight; only `$SPX`, `$NDX` and `$DJI`. A fund's holdings carry their weight; cash, bonds and other markets' listings are left out.
+
+### Analysts and earnings calls
+
+FMP's shapes here are off its docs and clients, for Basic lacks all but one of the routes.
+
+- An estimate is the consensus as it stands, known when fetched: revenue, EPS, EBITDA, EBIT and net income, each with its low, mean and high. FMP counts analysts for revenue and EPS alone, and states no currency, so `unit` is null.
+- A rating joins a firm's grade and its price target where the firm has exactly one of each that day in New York. A grade on a stock states its day alone, so it is known when that day ends, or when fetched if sooner.
+- FMP's words for an action are free text. One that is not surely an upgrade, downgrade, initiation, maintenance or reiteration is left null.
+- A target is the split-adjusted one where FMP states it. The target before it is never stated.
+- A call (`call=2025Q3`) is FMP's fiscal quarter, a row per speaker's turn. Its text names speakers and not their roles.
 
 ### Not read
 
@@ -119,6 +130,7 @@ What else FMP offers is in [Offered, not read](ARCHITECTURE.md#offered-not-read)
 - How late a quote is in session.
 - Whether `historical-price-eod/full` carries today's row before the close.
 - How far back each plan's bars reach.
+- Whether the rating routes' stamps are New York time, as every other FMP stamp measured is.
 
 ## References
 

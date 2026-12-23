@@ -164,8 +164,7 @@ pub static BUILD: Ties = Ties {
         ),
         // FMP states more periods and lines than Yahoo.
         (DataProduct::Estimates, None, &["fmp", "yahoo"]),
-        // Yahoo states each action's instant and the target before it.
-        (DataProduct::Ratings, None, &["yahoo", "fmp"]),
+        (DataProduct::Ratings, None, &["fmp", "yahoo"]),
         (DataProduct::Transcripts, None, &["fmp"]),
         // SSGA files its own funds and dates them.
         (DataProduct::Constituents, None, &["ssga", "fmp"]),

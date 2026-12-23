@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { actionWord, estimatesOf, gradeMove, priceTargetOf, targetMove, trackOf, viewsOf, type Estimate, type Rating } from "./forecast";
+import { actionWord, estimatesOf, gradeMove, priceTargetOf, ratingKey, targetMove, trackOf, viewsOf, type Estimate, type Rating } from "./forecast";
 
 const analyst = (line: string, value: string, knowable_utc = 2) => ({ symbol: "QLPT", knowable_utc, kind: "analyst", period: "snapshot", line, value, unit: "usd" });
 const estimate = (line: Estimate["line"], period_end_date: string, more: Partial<Estimate> = {}): Estimate => ({
@@ -86,4 +86,9 @@ test("a rating names its action, and each side it moved from where stated and no
   const target = rating({ action: null, target_to: "130" });
   expect([gradeMove(target), targetMove(target)]).toEqual(["—", "130.00"]);
   expect(gradeMove(rating({ grade_from: "Buy" }))).toBe("Buy → —");
+});
+
+test("a firm's grade and its target of one day, apart where the provider states more than one of either, each keep a row", () => {
+  const day = [rating({ grade_to: "Buy" }), rating({ grade_to: "Hold" }), rating({ action: null, target_to: "130" })];
+  expect(new Set(day.map(ratingKey)).size).toBe(3);
 });
