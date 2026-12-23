@@ -3,7 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { compOf, dollars } from "./Executives";
-import { Body, FinTable, performance, type Answer, type Read } from "./Financials";
+import { Body, performance, type Answer, type Read } from "./Financials";
+import { FinTable } from "./parts";
 import { figure } from "@taji/kit/financials/Chart";
 import { financialsOf, statementOf, statisticsOf, targetOf, type StatementKind, TABS } from "@taji/kit/financials/rows";
 import { SectionsOf } from "./Sections";
@@ -188,6 +189,8 @@ test("the price target is the kernel's target_price and target_upside together, 
   // An upside off another target than the newest is not this target's.
   expect(targetOf({ rows: [analyst("target_price", 266, 3), analyst("target_upside", 4.5, 2)] })).toBeNull();
   expect(targetOf({ rows: [analyst("target_upside", 4.5, 2), analyst("target_price", 266, 2), analyst("target_price", 240, 1)] })).toEqual({ price: 266, upside: 4.5 });
+  // A firm's target set today is known when the mean is: the mean, stated first, is the one the kernel's upside is off.
+  expect(targetOf({ rows: [analyst("target_price", 266, 2), analyst("target_price", 300, 2), analyst("target_upside", 4.5, 2)] })).toEqual({ price: 266, upside: 4.5 });
   const details = (answer: unknown) => client(<SectionsOf item="equity:AAPL" keyStats shown={new Set(["Financials", "Analysts"])} read={read(answer)} />);
   const section = (html: string) => html.match(/data-eid="details\.analysts".*?(?=<div class="dt-sec ds-sec" data-eid="details\.(?!analysts)|$)/s)![0];
   const none = section(details(null));

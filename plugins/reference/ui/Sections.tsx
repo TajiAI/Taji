@@ -5,8 +5,9 @@ import { ChevronDown } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Unserved } from "@taji/plugin";
 import { Chart } from "@taji/kit/financials/Chart";
-import { performance, PeriodPick, showFinancials, useFinancials, type Read } from "./Financials";
+import { performance, showFinancials, useFinancials, type Read } from "./Financials";
 import Options from "./Options";
+import { PeriodPick } from "./parts";
 import { NOT_YET } from "@taji/kit/financials/reasons";
 import { signedPct, type Target, type Tab } from "@taji/kit/financials/rows";
 import Seasonals from "./Seasonals";
@@ -85,7 +86,7 @@ export function SectionsOf({ item, keyStats, shown: on, read }: { item: string; 
       {show("Seasonals") && <Seasonals item={item} />}
       {!pending && show("Technicals") && <Unread title="Technicals" eid="details.technicals" />}
       {!pending && show("Analysts") && (
-        <Section title="Analyst rating" eid="details.analysts" more={target ? { label: "See forecast", item } : undefined}>
+        <Section title="Analyst rating" eid="details.analysts" more={target ? { label: "See forecast", tab: "Forecast", item } : undefined}>
           {target ? <PriceTarget {...target} /> : <Unserved label="Analyst rating" product="fundamentals" kind="analyst" error={error} />}
         </Section>
       )}

@@ -109,13 +109,16 @@ Off the hub's routing (`hub/source.rs` `order`), `details`' composition (`hub/de
 
 ## Financials (`financials`)
 
-`plugins/reference/ui/Financials.tsx`, `plugins/reference/ui/Executives.tsx`, `plugins/reference/ui/Empty.tsx`
+`plugins/reference/ui/Financials.tsx`, `plugins/reference/ui/Forecast.tsx`, `plugins/reference/ui/Executives.tsx`, `plugins/reference/ui/Empty.tsx`
 
 | Product | Class | Default | Linked | Plan-gated |
 |---|---|---|---|---|
 | fundamentals | equity | answers off edgar, yahoo | edgar (history), massive (history), fmp (history), robinhood-agentic (history), yahoo (history) · lines: edgar, massive, fmp, yahoo, robinhood-agentic | massive |
 | details | equity | listings (identity, profile) where it lists the symbol; yahoo (identity, profile, contract, stats), else `tradestation: not linked (states equity details); alpaca: not linked (states equity details); schwab: not linked (states equity details); ibkr: not linked (states equity details); massive: not linked (states equity details); robinhood-agentic: not linked (states equity details); fmp: not linked (states equity details); yahoo: not linked (states equity details)` | identity: tradestation, alpaca, schwab, ibkr, massive, robinhood-agentic, fmp, yahoo, listings · profile: robinhood-agentic, massive, ibkr, fmp, yahoo, listings · contract: tradestation, ibkr, alpaca, schwab, massive, robinhood-agentic, fmp, yahoo · stats: robinhood-agentic, schwab, massive, tradestation, fmp, yahoo | not rendered |
 | filings | equity | answers off edgar | edgar (history), robinhood-agentic (history) | — |
+| quotes | equity | answers off yahoo | massive (history/live/realtime), tradestation (live/realtime), robinhood-agentic (live/realtime), ibkr (history/live/realtime), schwab (live/realtime), alpaca (history/live/realtime), yahoo (live/realtime) | massive · tradestation · ibkr · schwab · alpaca |
+| estimates | equity | `edgar: reads no equity estimates; cboe-daily: reads no equity estimates; ssga: reads no equity estimates; coinbase: reads no equity estimates; kraken: reads no equity estimates; bitstamp: reads no equity estimates; yahoo: reads no equity estimates` | no provider | — |
+| ratings | equity | `edgar: reads no equity ratings; cboe-daily: reads no equity ratings; ssga: reads no equity ratings; coinbase: reads no equity ratings; kraken: reads no equity ratings; bitstamp: reads no equity ratings; yahoo: reads no equity ratings` | no provider | — |
 | executive_comp | equity | answers off edgar | edgar (history), fmp (history) | — |
 
 ## Financials volume (`financials-volume`)

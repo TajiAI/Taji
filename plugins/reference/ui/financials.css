@@ -69,6 +69,41 @@
 .fn-tr[data-lit]{background:var(--fin-row);box-shadow:inset 4px 0 0 var(--bar)}
 .fn-tr[data-lit] .fn-th{background:var(--fin-row)}
 .fn-open{display:inline-flex;max-width:100%;align-items:center;gap:var(--sp-4);margin-left:-18px;padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}
+/* the Forecast tab (Forecast.tsx) */
+.fo-cards,.fo-cards~.fn-block{margin-bottom:var(--sp-16)}
+.fn-block>:is(.fn-table,.unserved){margin-bottom:0}
+/* a quarter's head (`Q ending Mar 2027`) takes a second line in its 92px column */
+[data-eid="financials.table.estimates"] .fn-thead .fn-td{white-space:normal;text-align:right}
+/* the price track: a word over the bar for the mean, one under it for the last price, so the two never meet; each mark is
+   carried by a box the track's width, so its percent is the track's and the last price moves by transform alone */
+.fo-track{position:relative;height:64px;margin:0 var(--sp-4) var(--sp-16);overflow:clip;overflow-clip-margin:var(--sp-6);font-size:var(--fs-dense);line-height:var(--lh-dense);color:var(--ink-2)}
+.fo-track::before,.fo-range{content:"";position:absolute;inset:29px 0 auto;height:6px;background:var(--surface-3)}
+.fo-range{background:var(--ink-3);transform-origin:left}
+.fo-at{position:absolute;inset:0}
+.fo-at i{position:absolute}
+.fo-at span{position:absolute;left:0;white-space:nowrap}
+.fo-at[data-mark="mean"] i{top:26px;left:-6px;width:12px;height:12px;border-radius:50%;background:var(--fin-0);box-shadow:0 0 0 2px var(--surface-card)}
+.fo-at[data-mark="mean"] span{top:0}
+.fo-at[data-mark="last"] i{top:22px;left:-1px;width:2px;height:20px;background:var(--ink)}
+.fo-at[data-mark="last"] span{bottom:0}
+.fo-figures{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-12) var(--sp-24);margin:0}
+.fo-figures dt{font-size:var(--fs-dense);color:var(--ink-2)}
+.fo-figures dd{margin:var(--sp-2) 0 0;font-size:var(--fs-title);font-weight:600}
+.fo-views{display:grid;gap:var(--sp-12)}
+.fo-views>div{display:grid;grid-template-columns:36px 1fr 32px;align-items:center;gap:var(--sp-12)}
+.fo-views b{font-weight:600;text-align:right}
+.fo-bar{height:8px;background:var(--surface-3)}
+.fo-bar i{display:block;height:100%;background:var(--ink-3);border-radius:0 var(--r-mark) var(--r-mark) 0}
+[data-view="buy"] .fo-bar i{background:var(--up)}
+[data-view="sell"] .fo-bar i{background:var(--down)}
+.fo-count{margin:var(--sp-16) 0 0;font-size:var(--fs-dense);color:var(--ink-2)}
+.fo-none{margin:0;color:var(--ink-2)}
+/* a card still being read holds its content's height */
+.fo-wait{height:120px}
+@media (forced-colors:active){
+  .fo-range,.fo-at i,.fo-bar i{background:CanvasText}
+  .fo-track::before,.fo-bar{outline:1px solid CanvasText}
+}
 /* charts (Chart.tsx) */
 .fc{margin-bottom:var(--sp-16)}
 .fc-row{display:flex;align-items:flex-start;gap:var(--sp-4)}

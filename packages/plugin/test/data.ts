@@ -714,6 +714,35 @@ const EXECUTIVE_COMP: Column[] = [
   ...(["salary", "bonus", "stock_awards", "option_awards", "non_equity", "other", "total"] as const).map((name): Column => [name, "Decimal128(38, 10)", true]),
 ];
 
+/** `get/estimates`' columns, `taji_brokerage::reference` `estimates`: the kernel's own schema. */
+const ESTIMATES: Column[] = [
+  ["symbol", "Utf8", false],
+  ["item", "Utf8", false],
+  ["knowable_utc", "Int64", false],
+  ["period", "Utf8", false],
+  ["period_end_date", "Date32", false],
+  ["fiscal_year", "Int64", true],
+  ["fiscal_quarter", "Int64", true],
+  ["line", "Utf8", false],
+  ...(["low", "mean", "high"] as const).map((name): Column => [name, "Decimal128(38, 10)", true]),
+  ["analysts", "Int64", true],
+  ["unit", "Utf8", true],
+  ["provider", "Utf8", true],
+];
+
+/** `get/ratings`' columns, `taji_brokerage::reference` `ratings`: the kernel's own schema. */
+const RATINGS: Column[] = [
+  ["symbol", "Utf8", false],
+  ["item", "Utf8", false],
+  ["knowable_utc", "Int64", false],
+  ["date", "Date32", true],
+  ["firm", "Utf8", false],
+  ...(["analyst", "action", "grade_from", "grade_to"] as const).map((name): Column => [name, "Utf8", true]),
+  ...(["target_from", "target_to", "price_then"] as const).map((name): Column => [name, "Decimal128(38, 10)", true]),
+  ["url", "Utf8", true],
+  ["provider", "Utf8", true],
+];
+
 export const ROW_ARROWS = {
   "get/depth": rowsArrow(depth),
   "get/trades": rowsArrow(trades),
@@ -727,6 +756,8 @@ export const ROW_ARROWS = {
   "get/executive_comp": rowsArrow({ schema: EXECUTIVE_COMP }),
   "get/holdings": rowsArrow({ schema: HOLDINGS }),
   "get/ownership_stakes": rowsArrow({ schema: OWNERSHIP_STAKES }),
+  "get/estimates": rowsArrow({ schema: ESTIMATES }),
+  "get/ratings": rowsArrow({ schema: RATINGS }),
 };
 
 const ENCODERS: Record<string, (answer: never, query: URLSearchParams) => Uint8Array> = {
