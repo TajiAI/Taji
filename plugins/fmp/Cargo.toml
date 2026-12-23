@@ -22,6 +22,7 @@ futures-util.workspace = true
 tokio-tungstenite.workspace = true
 
 [dev-dependencies]
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["egress-harness"] }
 taji-brokerage = { workspace = true, features = ["egress-harness"] }
 taji-live = { path = "../../substrate/taji-live" }

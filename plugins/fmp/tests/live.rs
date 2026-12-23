@@ -5,15 +5,17 @@
 //! `check` sends a made-up key and needs none.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use rust_decimal::Decimal;
-use taji_brokerage::egress::{Egress, Grant};
+use taji_brokerage::egress::{Egress, Grant, Login};
 use taji_brokerage::reference::corporate_actions::Row as Action;
 use taji_brokerage::reference::insider_trades::Row as Trade;
 use taji_brokerage::reference::ipos::Row as Offering;
 use taji_brokerage::reference::political_trades::Row as Disclosed;
 use taji_brokerage::reference::{Caev, EstimateLine, Line, Period};
 use taji_brokerage::{BrokerageError, DataProduct, InstrumentClass, Subject};
+use taji_fmp::live::{FmpStream, HOSTS, Heard};
 use taji_fmp::source::{FACTS, answer};
 use taji_fmp::{BASE_URL, Client, FmpError, parse_bars};
 use taji_plugin::vendor::releases::{Event, Role, events_ask, events_of};
@@ -21,18 +23,26 @@ use taji_plugin::vendor::types::{Adjustment, Timeframe};
 use taji_plugin::vendor::{Rows, Unit, VendorError};
 use zeroize::Zeroizing;
 
-/// A client over `key`, admitted toward FMP's host as the kernel admits a
-/// linked one.
-fn over(key: String) -> Client {
-    let login = Egress::new().admit(Grant {
+/// `key`'s login, admitted toward FMP's hosts as the kernel admits a linked
+/// one.
+fn login(key: String) -> Login {
+    Egress::new().admit(Grant {
         plugin: "fmp",
         record: "fmp",
         identity: &["key"],
         fields: vec![("key", Zeroizing::new(key))],
-        hosts: &["financialmodelingprep.com"],
+        hosts: &[
+            "financialmodelingprep.com",
+            "websockets.financialmodelingprep.com",
+            "crypto.financialmodelingprep.com",
+            "forex.financialmodelingprep.com",
+        ],
         reveal: &[],
-    });
-    Client::new(login, BASE_URL)
+    })
+}
+
+fn over(key: String) -> Client {
+    Client::new(login(key), BASE_URL)
 }
 
 /// `word` is a read of a stock's, or `<class> <read>`.
@@ -734,6 +744,51 @@ async fn transcripts() {
     assert!(speakers.len() > 3, "{speakers:?}");
     assert!(turns.iter().all(|row| row.text.is_some()));
     cell(word, "PASS");
+}
+
+/// Each class's socket: a quote and a trade of its busiest symbol, each at an
+/// instant. A plan without streams is `SKIP plan`. Only crypto prints at every
+/// hour, so another class's silence is `SKIP closed`.
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn sockets() {
+    // As the kernel does at boot: two providers are in the tree, and rustls
+    // picks neither.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    for (class, url) in HOSTS {
+        let symbol = match class {
+            InstrumentClass::Crypto => "btcusd",
+            InstrumentClass::Forex => "eurusd",
+            _ => "spy",
+        };
+        let word = format!("{} live", class.wire());
+        let Some(key) = taji_live::env::secret("FMP_API_KEY") else {
+            cell(&word, "SKIP no FMP_API_KEY");
+            continue;
+        };
+        let stream = FmpStream::new(login(key), url);
+        let mut heard = stream.subscribe(symbol);
+        let mut wanted = BTreeSet::from(["Q", "T"]);
+        let listen = async {
+            while !wanted.is_empty() {
+                match heard.recv().await.expect("the socket's word") {
+                    Heard::Tick(frame) => {
+                        assert!(frame["t"].as_i64().is_some(), "{word}: no instant");
+                        wanted.remove(frame["type"].as_str().unwrap_or_default());
+                    }
+                    Heard::Refused(_) => return "SKIP plan",
+                    Heard::Shut(why) | Heard::Lapsed(why) => panic!("{word}: {why}"),
+                }
+            }
+            "PASS"
+        };
+        let outcome = tokio::time::timeout(Duration::from_secs(45), listen).await;
+        assert!(
+            outcome.is_ok() || class != InstrumentClass::Crypto,
+            "{word}: no {wanted:?} in 45 s"
+        );
+        cell(&word, outcome.unwrap_or("SKIP closed"));
+    }
 }
 
 #[tokio::test]

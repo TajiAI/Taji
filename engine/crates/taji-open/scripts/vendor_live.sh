@@ -6,7 +6,8 @@
 #
 #   vendor_live.sh            every leg; a vendor with no keys is SKIP and passes
 #   vendor_live.sh alpaca ... only those vendors; a SKIP in a named vendor fails
-#                             (`SKIP closed`, a session out of hours, excepted)
+#                             (`SKIP closed`, a session out of hours, and `SKIP
+#                             plan`, a read off the key's plan, excepted)
 #
 # Exit 0: no FAIL cell and no refused SKIP. 1: a FAIL or a refused SKIP.
 # 2: an unknown vendor, or no Python (`make setup`, or `TAJI_PYTHON`), on
@@ -98,9 +99,12 @@ leg cboe-daily taji-open vendor_live cboe
 leg coinbase taji-coinbase live
 leg kraken taji-kraken live
 leg bitstamp taji-bitstamp live
+leg ssga ssga live
 # Keyed: SKIP without the key. Massive paces itself under Basic's 5 a minute.
 leg massive taji-open vendor_live massive
 leg fred taji-open vendor_live fred
+leg fmp taji-fmp live
+leg unusual-whales taji-unusual-whales live
 # Schwab's read tests by name: `read_test!` in tests/schwab_live.rs
 # (an order test is never listed). Signs in.
 leg schwab taji-open schwab_live \
@@ -174,7 +178,7 @@ while IFS=$'\t' read -r vendor cell outcome reason; do
   case "$outcome" in
     FAIL) [ "$STATUS" = 2 ] || STATUS=1 ;;
     SKIP)
-      if [ "$reason" != closed ] && asked "$vendor"; then
+      if [ "$reason" != closed ] && [ "$reason" != plan ] && asked "$vendor"; then
         case "$REFUSED" in
           *" $vendor "*) ;;
           *) REFUSED="$REFUSED$vendor " ;;
