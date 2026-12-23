@@ -6,7 +6,8 @@ name: platforms
 # macOS runners are scarce, so macOS takes one at a time: the package, then the tests. On Windows (after Codex's
 # rust-ci-full-nextest-platform.yml) one job builds a nextest archive and three shards run it. The test jobs of an OS
 # share a rust-cache entry, saved by main's runs alone, and a prefix in sccache's bucket.
-# The package jobs restore no toolchain cache and hold no secret: a poisoned cache would reach the release (release_test.py).
+# No package job holds a secret or reads the bucket, which a pull request can write: a poisoned cache would reach the
+# release. package-macos alone restores a cache, an entry only its own runs on main write (release_test.py).
 on:
   # Nightly, so a platform break shows before a release finds it.
   schedule:
@@ -256,6 +257,13 @@ jobs:
       - *uv
       - *toolchain
       - *setup
+      # The release build's dependencies and cargo-about, after Goose's bundle-macos.yml. Its own entry: the other jobs'
+      # hold objects from the shared bucket, which a pull request can write.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: package-macos
+          add-job-id-key: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # stage.sh's notices.
       - &cargo-about
         run: cargo install --locked --features cli cargo-about@0.9.3

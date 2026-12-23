@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """release.yml keeps the signing keys out of the build, no run: `python3 release_test.py`. A job that runs a
 toolchain (whose build scripts and packages are third-party code) holds no environment, id-token or secret, and a job
-that holds one runs no toolchain; a package job reads no cache; only a verified tag on main whose commit passed
+that holds one runs no toolchain; a package job reads no cache another job writes; only a verified tag on main whose commit passed
 platforms.yml is signed, from that run's packages, and attested on a push alone; the app is notarized and stapled before the image carries it."""
 import re, unittest
 from pathlib import Path
@@ -78,10 +78,17 @@ class Release(unittest.TestCase):
         for c in imports:
             self.assertRegex(c, r"(^|\s)-x(\s|$)")
 
-    def test_a_package_job_reads_no_cache(self):
+    def test_a_package_job_reads_no_cache_another_job_writes(self):
+        everywhere = [(name, s) for w in ("ci.yml", "platforms.yml", "release.yml") for name, job in read(w).items() for s in steps(job)]
         for name in PACKAGES:
+            job = jobs()[name]
             with self.subTest(job=name):
-                self.assertNotRegex(jobs()[name], r"sccache|rust-cache|actions/cache")
+                self.assertNotRegex(job, r"(?i)sccache|actions/cache")
+                for step in (s for s in steps(job) if "rust-cache@" in s):
+                    self.assertIn(f"shared-key: {name}\n", step)
+                    self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", step)
+                    users = {n for n, s in everywhere if f"shared-key: {name}\n" in s}
+                    self.assertEqual(users, {name}, f"another job shares {name}'s cache")
 
     def test_only_a_checked_commits_tested_packages_are_signed(self):
         all_jobs = jobs()
