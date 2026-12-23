@@ -12901,6 +12901,16 @@ SCENES.push({
   after: ["Show more"],
 });
 
+SCENES.push({
+  id: "details-analysts-served",
+  title: "AAPL's details with the analysts' answer served: the 1 year price target with the upside to it, and how many say Buy, Hold and Sell",
+  url: "?view=desk",
+  get tree() { return besideChart({ ...axisScene(TICKER), "get/fundamentals?symbols=equity:AAPL&kind=analyst": SERVED_ANALYST }, ["watchlist", "details"], 19); },
+  book: PAPER,
+  unread: UNSERVED,
+  click: { at: WL_ROW("equity:AAPL") },
+});
+
 // Symbol notes in the details' place.
 const NOTES = `desk/${DESK}/symbol_notes`;
 const symbolNote = (id: string, symbol: string | null, text: string, ago: number) => ({ id, symbol, text, created_utc: NOW - ago, edited_utc: NOW - ago });

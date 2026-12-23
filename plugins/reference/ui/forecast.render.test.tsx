@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { setProviders } from "@taji/kit/link/forms";
 import { Refused } from "@taji/plugin";
 import Financials from "./Financials";
-import { SectionsOf } from "./Sections";
+import { DetailsSections } from "./Sections";
 
 beforeAll(() => setProviders([{ id: "one", name: "One Data" }]));
 afterAll(() => setProviders([]));
@@ -15,15 +15,17 @@ const [ANALYST, ESTIMATES, RATINGS] = [`get/fundamentals?${ASKED}&kind=analyst`,
 const refused = (product: string) => new Refused(`get/${product}`, 501, { error: "not_served", product, class: "equity", skipped: [], reason: "" });
 const NONE = { [ANALYST]: refused("fundamentals"), [ESTIMATES]: refused("estimates"), [RATINGS]: refused("ratings") };
 
-/** The Forecast tab of a stock over a kernel whose reads at the seeded keys answered (an `Error` refused it); every other read pending. */
-function tab(answers: Record<string, unknown>) {
+/** A kernel whose reads at the seeded keys answered (an `Error` refused it); every other read pending. */
+function seeded(answers: Record<string, unknown>) {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
   for (const [path, answer] of Object.entries({ [`get/details?${ASKED}`]: { name: "Quill Point", kind: "stock" }, ...answers })) {
     if (answer instanceof Error) client.getQueryCache().build(client, { queryKey: ["read", path] }).setState({ status: "error", error: answer, fetchStatus: "idle" });
     else client.setQueryData(["read", path], answer);
   }
-  return renderToStaticMarkup(<QueryClientProvider client={client}><Financials item={ITEM} tab="Forecast" onTab={() => {}} /></QueryClientProvider>);
+  return client;
 }
+/** The Forecast tab of a stock over it. */
+const tab = (answers: Record<string, unknown>) => renderToStaticMarkup(<QueryClientProvider client={seeded(answers)}><Financials item={ITEM} tab="Forecast" onTab={() => {}} /></QueryClientProvider>);
 const words = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 const unserved = (html: string) => html.match(/class="unserved"/g)?.length ?? 0;
 
@@ -39,9 +41,9 @@ test("every read served: the target with its track, the views, the estimates and
   expect(html).toMatch(/role="img"[^>]*aria-label="Analysts&#x27; views: 8 buy, 3 hold, 0 sell."/);
   expect(said).toContain("Low 90.00 Mean 120.00 (−4.50%) High 160.00");
   expect(said).toContain("11 analysts");
-  expect(said).toContain("FY 2027 Dec 2027");
+  expect(said).toContain("FY ending Dec 2027");
   expect(said).toContain("Revenue");
-  expect(said).toContain("Sep 28, 2026 Harrow &amp; Pine Mara Ellison Downgrade Buy → Hold 150.00 → 120.00");
+  expect(said).toContain("Sep 28, 2026 Harrow &amp; Pine Mara Ellison Downgrade Hold from Buy 120.00 from 150.00");
   expect(html).toMatch(/data-eid="financials.source"[^>]*>.*One Data/s);
   expect(unserved(html)).toBe(0);
 });
@@ -63,6 +65,7 @@ test("the ratings alone served: they draw, and each other block says so on its o
 test("while its reads are unanswered the tab draws its four blocks, pending, and says nothing is not served", () => {
   const html = tab({});
   for (const block of ["target", "views", "estimates", "ratings"]) expect(html).toMatch(new RegExp(`data-eid="financials.forecast.${block}" data-pending="true"`));
+  expect([...html.matchAll(/<p class="pending-line" role="status">([^<]+)</g)].map((one) => one[1])).toEqual(["Reading the estimates", "Reading the rating changes"]);
   expect(unserved(html)).toBe(0);
 });
 
@@ -77,9 +80,25 @@ test("a mean with no low or high is a figure, no track; estimates of quarters al
   expect(words(html)).toContain("No annual estimates for QLPT.");
 });
 
-test("Details' See forecast opens where a target is served", () => {
-  const read = { income: null, target: { price: 120, upside: 4.5 }, pending: false, error: null };
-  const html = renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}><SectionsOf item={ITEM} keyStats shown={new Set(["Analysts"])} read={read} /></QueryClientProvider>);
+test("Details' Analyst rating is the analysts' own answer: the target and the views with a way to the forecast, each alone, else why", () => {
+  const details = (answer?: unknown) => {
+    const client = seeded({ [`get/fundamentals?${ASKED}&kind=income`]: { rows: [] }, ...(answer === undefined ? {} : { [ANALYST]: answer }) });
+    return renderToStaticMarkup(<QueryClientProvider client={client}><DetailsSections item={ITEM} keyStats={false} shown={new Set(["Analysts"])} /></QueryClientProvider>);
+  };
+  const html = details(TARGET);
+  expect(words(html)).toContain("1 year price target 120.00 (−4.50%)");
+  expect(html).toContain("8 buy, 3 hold, 0 sell");
   expect(html).toMatch(/<button[^>]*>See forecast/);
   expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>See forecast/);
+  const views = details({ rows: [analyst("analyst_buy", "8")] });
+  expect(views).toContain("8 buy");
+  expect(views).not.toContain("1 year price target");
+  for (const some of [html, views]) expect(unserved(some)).toBe(0);
+  const none = details(refused("fundamentals"));
+  expect(words(none)).toContain("Analyst rating is not served by your linked providers");
+  expect(none).not.toContain("See forecast");
+  // Its answer still out, the section stands with nothing said of it.
+  const out = details();
+  expect(out).toContain("details.analysts");
+  expect(unserved(out)).toBe(0);
 });

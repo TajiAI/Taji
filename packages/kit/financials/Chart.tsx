@@ -45,7 +45,7 @@ const H = 140;
 
 function Axis({ s, unit, side }: { s: ReturnType<typeof scale>; unit: Unit; side: "l" | "r" }) {
   return (
-    <div className={`fc-axis fc-axis-${side}`}>
+    <div className={`fc-axis fc-axis-${side}`} aria-hidden="true">
       {ticks(s).map((v) => (
         <span key={v} style={{ top: ((s.hi - v) / (s.hi - s.lo)) * H }}>
           {unit === "pct" ? `${v.toFixed(1)}%` : figure(v, unit)}
@@ -67,6 +67,9 @@ export function Legend({ series }: { series: { name: string; color: number; sign
     </div>
   );
 }
+
+/** `Reported: Q2 '26 1.20, Q3 '26 —`: a series said to a reader that sees no bar. */
+const seriesSaid = (name: string, periods: string[], values: (number | null)[], unit?: Unit) => `${name}: ${periods.map((period, i) => `${period} ${figure(values[i] ?? null, unit)}`).join(", ")}.`;
 
 /** Bars (and lines) over `periods`, the last `shown` at a time, the arrows paging back through the rest. */
 export function Chart({ periods, series, stacked, shown = 7, eid }: { periods: string[]; series: Series[]; stacked?: boolean; shown?: number; eid?: string }) {
@@ -92,7 +95,7 @@ export function Chart({ periods, series, stacked, shown = 7, eid }: { periods: s
       <div className="fc-row">
         <IconAct className="fc-page" label="Earlier periods" eid="financials.chart.earlier" icon={ChevronLeft} disabled={from === 0} onClick={() => setBack(back + 1)} />
         {lineScale && bars.length > 0 && <Axis s={lineScale} unit={lines[0]!.unit ?? "ratio"} side="l" />}
-        <div className="fc-plot" style={{ height: H + 20 }}>
+        <div className="fc-plot" role="img" aria-label={series.map((one) => seriesSaid(one.name, at, cut(one), one.unit)).join(" ")} style={{ height: H + 20 }}>
           {ticks(barScale).map((v) => (
             <i key={v} className="fc-grid" style={{ top: y(barScale, v) }} data-zero={v === 0 || undefined} />
           ))}
@@ -164,7 +167,7 @@ export function Waterfall({ steps }: { steps: { name: string; value: number; tot
   return (
     <div className="fc" data-eid="financials.waterfall">
       <div className="fc-row">
-        <div className="fc-plot" style={{ height: H + 34 }}>
+        <div className="fc-plot" role="img" aria-label={`${steps.map((one) => `${one.name} ${figure(one.value)}`).join(", ")}.`} style={{ height: H + 34 }}>
           {ticks(s).map((v) => (
             <i key={v} className="fc-grid" style={{ top: y(v) }} />
           ))}

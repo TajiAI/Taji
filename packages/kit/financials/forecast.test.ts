@@ -42,7 +42,7 @@ test("estimates are a column a period end, oldest first, each line its mean over
     estimate("eps", "2027-06-30", { period: "quarterly", mean: "1.5" }),
   ];
   const annual = estimatesOf(rows, "annual", "2026-12-01")!;
-  expect(annual).toMatchObject({ periods: ["FY 2026", "FY 2027"], ends: ["Sep 2026", "Sep 2027"], dates: ["2026-09-30", "2027-09-30"], currency: "USD" });
+  expect(annual).toMatchObject({ periods: ["FY ending Sep 2026", "FY ending Sep 2027"], dates: ["2026-09-30", "2027-09-30"], currency: "USD" });
   expect(annual.lines).toEqual([
     {
       name: "Revenue", unit: "money", values: [100, 120], providers: ["one", "two"],
@@ -62,7 +62,6 @@ test("estimates are a column a period end, oldest first, each line its mean over
   ]);
   const quarterly = estimatesOf(rows, "quarterly", "2026-12-01")!;
   expect(quarterly.periods).toEqual(["Q ending Jun 2027"]);
-  expect(quarterly.ends).toBeUndefined();
   expect(quarterly.lines.map((one) => [one.name, one.unit])).toEqual([["EPS", "price"]]);
   expect(estimatesOf(rows.slice(0, 1), "quarterly", "2026-12-01")).toBeNull();
   // It opens on the period under way, one that ends today still; on its last where every one has ended.
@@ -82,12 +81,12 @@ test("a line names its currency only where it is stated and is not the head's; o
 test("a rating names its action, and each side it moved from where stated and not the same", () => {
   expect((["upgrade", "downgrade", "initiate", "maintain", "reiterate", null] as const).map(actionWord)).toEqual(["Upgrade", "Downgrade", "Initiated", "Maintained", "Reiterated", "Target set"]);
   const up = rating({ action: "upgrade", grade_from: "Hold", grade_to: "Buy", target_from: "100", target_to: "125.5" });
-  expect([gradeMove(up), targetMove(up)]).toEqual(["Hold → Buy", "100.00 → 125.50"]);
+  expect([gradeMove(up), targetMove(up)]).toEqual([{ to: "Buy", from: "Hold" }, { to: "125.50", from: "100.00" }]);
   const same = rating({ grade_from: "Buy", grade_to: "Buy", target_from: "125.5", target_to: "125.50" });
-  expect([gradeMove(same), targetMove(same)]).toEqual(["Buy", "125.50"]);
+  expect([gradeMove(same), targetMove(same)]).toEqual([{ to: "Buy", from: null }, { to: "125.50", from: null }]);
   const target = rating({ action: null, target_to: "130" });
-  expect([gradeMove(target), targetMove(target)]).toEqual(["—", "130.00"]);
-  expect(gradeMove(rating({ grade_from: "Buy" }))).toBe("Buy → —");
+  expect([gradeMove(target), targetMove(target)]).toEqual([{ to: "—", from: null }, { to: "130.00", from: null }]);
+  expect(gradeMove(rating({ grade_from: "Buy" }))).toEqual({ to: "—", from: "Buy" });
 });
 
 test("a firm's grade and its target of one day, apart where the provider states more than one of either, each keep a row", () => {

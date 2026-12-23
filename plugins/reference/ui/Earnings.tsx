@@ -10,7 +10,7 @@ import { symbolsWord, textOf } from "@taji/kit/state/item";
 import Table, { type Columns } from "@taji/kit/table/Table";
 import { Unserved, useRows } from "@taji/plugin";
 import Empty from "./Empty";
-import { Block, broke, fiveYears, monthOf } from "./parts";
+import { Block, broke, fiveYears, monthOf, Reading } from "./parts";
 import Transcript, { callName, type Call } from "./Transcript";
 
 /** The reports the tab reads: five years back, and ahead through the next quarter, where an upcoming one is dated. */
@@ -45,25 +45,24 @@ function Surprise({ by, pct, unit }: { by: number | null; pct: number | null; un
 const columns = (today: string): Columns<Earning> => [
   {
     id: "date",
-    header: "Report date",
+    header: "Report",
     cell: ({ row: { original: row } }) => (
       <span className="fn-who">
-        <span>
-          {dayWords(row.date)}
-          {isAhead(row, today) && <b className="fn-next">Upcoming</b>}
+        <span>{dayWords(row.date)}</span>
+        <span className="t3">
+          {[row.fiscalPeriod, row.fiscalYear].filter((one) => one !== null).join(" ")} {isAhead(row, today) && <b className="fn-next">Upcoming</b>}
         </span>
-        {row.session && <span className="t3">{SESSION[row.session]}</span>}
       </span>
     ),
-    meta: { width: "196px" },
+    meta: { width: "144px" },
   },
-  { id: "period", header: "Fiscal period", cell: ({ row }) => [row.original.fiscalPeriod, row.original.fiscalYear].filter((one) => one !== null).join(" ") || "—", meta: { width: "124px" } },
-  { id: "eps", header: "EPS reported", cell: ({ row }) => figure(row.original.epsActual, "price"), meta: { width: "128px", n: true } },
+  { id: "eps", header: "EPS reported", cell: ({ row }) => figure(row.original.epsActual, "price"), meta: { width: "124px", n: true } },
   { id: "eps_estimate", header: "EPS estimated", cell: ({ row }) => figure(row.original.epsEstimate, "price"), meta: { width: "136px", n: true } },
   { id: "eps_surprise", header: "EPS surprise", cell: ({ row }) => <Surprise by={row.original.epsSurprise} pct={row.original.epsSurprisePct} unit="price" />, meta: { width: "148px", n: true } },
   { id: "revenue", header: "Revenue reported", cell: ({ row }) => figure(row.original.revenueActual), meta: { width: "160px", n: true } },
   { id: "revenue_estimate", header: "Revenue estimated", cell: ({ row }) => figure(row.original.revenueEstimate), meta: { width: "168px", n: true } },
   { id: "revenue_surprise", header: "Revenue surprise", cell: ({ row }) => <Surprise by={row.original.revenueSurprise} pct={row.original.revenueSurprisePct} unit="money" />, meta: { width: "172px", n: true } },
+  { id: "session", header: "Time", cell: ({ row }) => (row.original.session ? SESSION[row.original.session] : "—"), meta: { width: "148px" } },
 ];
 
 const CALLS: Columns<Call> = [
@@ -115,12 +114,12 @@ export default function Earnings({ item }: { item: string }) {
       </Block>
       {(rows.length > 0 || answer.pending) && (
         <Block title="Reports" eid="financials.earnings.reports" pending={answer.pending}>
-          <Table columns={heads} rows={rows} rowKey={placed} empty={null} label="Earnings reports" />
+          <Table columns={heads} rows={rows} rowKey={placed} empty={<Reading what="the reports" />} label="Earnings reports" />
         </Block>
       )}
       <Block title="Calls" eid="financials.earnings.calls" pending={listed.pending}>
         {calls.length || listed.pending ? (
-          <Table columns={CALLS} rows={calls} rowKey={callKey} onRow={setOpen} picks={(row) => row.fiscal_year !== null && row.fiscal_quarter !== null} empty={null} label="Earnings calls" />
+          <Table columns={CALLS} rows={calls} rowKey={callKey} onRow={setOpen} picks={(row) => row.fiscal_year !== null && row.fiscal_quarter !== null} empty={<Reading what="the calls" />} label="Earnings calls" />
         ) : listed.error ? (
           <Unserved label="An earnings call's transcript" product="transcripts" error={listed.error} />
         ) : (

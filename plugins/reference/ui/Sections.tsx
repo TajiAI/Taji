@@ -2,19 +2,21 @@
 // fill of `details.sections@1` (the checked store and the menus are `desk/Sections.tsx`). The figures are useFinancials', and a section
 // no read serves is the empty state (`Unserved.tsx`). A fund has its largest holdings in place of statements and ratings.
 import { ChevronDown } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { isFund } from "@taji/kit/advanced/rows";
 import { symbolsWord } from "@taji/kit/state/item";
 import { Unserved, useProduct, type DetailsRow } from "@taji/plugin";
 import { Chart } from "@taji/kit/financials/Chart";
-import { Amounts, NoDividends, useDividends } from "./Dividends";
+import { Amounts, NoDividends, PastUnread, useDividends } from "./Dividends";
 import { NoReports, PerShare, useReports } from "./Earnings";
 import { performance, showFinancials, useFinancials, type Read } from "./Financials";
+import { analystAsk, useLastBeside, Views } from "./Forecast";
 import { Largest, NoHoldings, useHoldings } from "./Holdings";
 import Options from "./Options";
 import { PeriodPick } from "./parts";
 import { NOT_YET } from "@taji/kit/financials/reasons";
-import { signedPct, type Target, type Tab } from "@taji/kit/financials/rows";
+import { viewsOf } from "@taji/kit/financials/forecast";
+import { signedPct, targetOf, type Target, type Tab } from "@taji/kit/financials/rows";
 import Seasonals from "./Seasonals";
 
 /** A section: its title, its body, its More pill opening its Financials tab, else disabled saying `why`. */
@@ -40,7 +42,8 @@ export function DetailsSections({ item, keyStats, shown }: { item: string; keySt
   return <SectionsOf item={item} keyStats={keyStats} shown={shown} read={useFinancials(fund ? null : item)} fund={fund} />;
 }
 
-function PriceTarget({ price, upside }: Target) {
+function PriceTarget({ item, target: { price, upside }, reread }: { item: string; target: Target; reread: () => void }) {
+  useLastBeside(item, reread);
   return (
     <div className="ds-row">
       <span className="ds-k">1 year price target</span>
@@ -73,7 +76,21 @@ function Paid({ item }: { item: string }) {
   const { rows, pending, error } = useDividends(item);
   return (
     <Section title="Dividends" eid="details.dividends" more={rows.length ? { label: "More dividends", tab: "Dividends", item } : undefined}>
-      {pending ? <div className="fn-plot-empty" /> : rows.length ? <Amounts rows={rows} shown={5} /> : error ? <Unserved label="Dividends" product="corporate_actions" error={error} /> : <NoDividends item={item} />}
+      {pending ? <div className="fn-plot-empty" /> : error ? rows.length ? <PastUnread error={error} /> : <Unserved label="Dividends" product="corporate_actions" error={error} /> : rows.length ? <Amounts rows={rows} shown={5} /> : <NoDividends item={item} />}
+    </Section>
+  );
+}
+
+/** What analysts say of a stock: their mean target with the kernel's upside, and how many hold each view. */
+function Rated({ item }: { item: string }) {
+  const { data, pending, error, reread } = useProduct<unknown>("fundamentals", analystAsk(item));
+  const [target, views] = useMemo(() => [targetOf(data), viewsOf(data)], [data]);
+  const served = target !== null || views.length > 0;
+  return (
+    <Section title="Analyst rating" eid="details.analysts" more={served ? { label: "See forecast", tab: "Forecast", item } : undefined}>
+      {target && <PriceTarget item={item} target={target} reread={reread} />}
+      {views.length > 0 && <Views views={views} />}
+      {!served && (pending ? <div className="ds-row" /> : <Unserved label="Analyst rating" product="fundamentals" kind="analyst" error={error} />)}
     </Section>
   );
 }
@@ -89,7 +106,7 @@ function Held({ item }: { item: string }) {
 }
 
 export function SectionsOf({ item, keyStats, shown: on, read, fund = false }: { item: string; keyStats: boolean; shown: ReadonlySet<string>; read: Read; fund?: boolean }) {
-  const { income, target, pending, error } = read;
+  const { income, pending, error } = read;
   const [period, setPeriod] = useState<"annual" | "quarterly">("annual");
   const show = (name: string) => on.has(name) && (fund ? !["Earnings", "Financials", "Analysts"].includes(name) : name !== "Holdings");
   if (on.size === 0) return null;
@@ -122,11 +139,7 @@ export function SectionsOf({ item, keyStats, shown: on, read, fund = false }: { 
       {!pending && show("Performance") && <Unread title="Performance" eid="details.performance" />}
       {show("Seasonals") && <Seasonals item={item} />}
       {!pending && show("Technicals") && <Unread title="Technicals" eid="details.technicals" />}
-      {!pending && show("Analysts") && (
-        <Section title="Analyst rating" eid="details.analysts" more={target ? { label: "See forecast", tab: "Forecast", item } : undefined}>
-          {target ? <PriceTarget {...target} /> : <Unserved label="Analyst rating" product="fundamentals" kind="analyst" error={error} />}
-        </Section>
-      )}
+      {show("Analysts") && <Rated item={item} />}
       {show("Options") && <Options item={item} />}
       {!pending && show("Profile") && <Unread title="Profile" eid="details.profile" />}
     </div>

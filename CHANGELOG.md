@@ -22,7 +22,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - **Financial Modeling Prep** links with a key of any plan, the free one included: quotes, bars, search, symbol details, statements and ratios, earnings, dividends and splits, IPOs, news, the screener, analysts' price targets, insiders' and Congress's trades, an index's and a fund's members, analysts' estimates and rating changes, earnings calls, the economic calendar, and live quotes and trades of stocks, crypto and forex. What a plan lacks passes to your next provider, with FMP's own words for why.
 - Financials' **Forecast** tab: a stock's price target from low to high, how many analysts say buy, hold or sell, what they expect of each year and quarter ahead, and each firm's rating changes. Yahoo Finance serves it with no key, its lowest and highest target and its count of views among them.
 - Financials' **Earnings** and **Dividends** tabs: five years of each, with the next report and any dividend declared ahead first, each surprise signed, and an earnings call opens as a transcript, each speaker over their words. Details draws the last of both.
-- A fund's Financials are its **Holdings** by weight and its **Dividends**, and its Details show the ten largest. Plugin SDK, unversioned while 0.x: `reference.showFinancials@1` takes the tab `Holdings`.
+- A fund's Financials are its **Holdings** by weight and its **Dividends**, and its Details show the ten largest. Plugin SDK, unversioned while 0.x: `reference.showFinancials@1` takes the tabs `Forecast` and `Holdings`.
 - Three products your agent and plugins read. Wire 0.12.0, additive: `GET /get/estimates`, `/get/ratings` and `/get/transcripts`, and `constituents` answers a fund's holdings by its symbol. `data/coverage/<class>` lists a product no provider holds a past of, as `today`.
 
 ### Changed
@@ -44,6 +44,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Fixed
 
+- Details' **Analyst rating** shows the 1 year price target and how many analysts say buy, hold or sell, where a provider serves either: it said none did.
 - The premium playbook starts on the S&P 500 index, whose implied volatility a new install reads with no key, where SPY's needs a linked source; and an agent asked to show or compare puts the answer on the desk, not in a text table.
 - A table's company figures and the value screen fill in: the read behind each (`{"line": "return_on_equity"}`) named no kind of statement, so every provider refused it and each cell was blank. A fold over `fundamentals` names its `line`. A table with a filter says how many names it read and left out (`filtered`), beside its gaps.
 - Losing the network or waking from sleep no longer drops the window's link to the kernel, blocks an order or empties a chart.

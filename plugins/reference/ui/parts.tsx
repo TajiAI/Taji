@@ -26,6 +26,13 @@ const MONTH = new Intl.DateTimeFormat("en-US", { month: "short", timeZone: "UTC"
 /** `Aug '26` off a `YYYY-MM-DD`. */
 export const monthOf = (date: string) => `${MONTH.format(Date.parse(`${date}T00:00:00Z`))} '${date.slice(2, 4)}`;
 
+/** A table's one line under its heads while its rows are read. */
+export const Reading = ({ what }: { what: string }) => (
+  <p className="pending-line" role="status">
+    Reading {what}
+  </p>
+);
+
 /** The Annual | Quarterly segment. */
 export function PeriodPick({ period, onPeriod, eid }: { period: Period; onPeriod: (period: Period) => void; eid: string }) {
   return (
@@ -186,6 +193,13 @@ export function FinTable({ table, eid, label, tinted = true, onFiling, pending }
         )}
       </div>
       {table.lines.map((line) => row(line, 0))}
+      {pending && (
+        <div role="row">
+          <div role="cell">
+            <Reading what={`the ${label.toLowerCase()}`} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

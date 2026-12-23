@@ -4,16 +4,19 @@ import { useMemo } from "react";
 import { rowsOf } from "@taji/kit/filings/rows";
 import { figure } from "@taji/kit/financials/Chart";
 import { signedPct } from "@taji/kit/financials/rows";
+import DelayedChip from "@taji/kit/ui/DelayedChip";
 import { decimalNumber } from "@taji/kit/state/arrow";
 import { itemOf, symbolsWord } from "@taji/kit/state/item";
 import Table, { type Columns } from "@taji/kit/table/Table";
 import { setSymbol, Unserved, useRows, type RowsBody } from "@taji/plugin";
 import { send } from "@taji/plugin/window";
+import { Reading } from "./parts";
 
 /** A `get/constituents` row (`taji_brokerage::reference` `constituents`): its weight in percent, `sources` whose each column is. */
-export type Holding = { symbol: string; name: string | null; sector: string | null; weight: string | null; last: string | null; change_pct: string | null; sources?: { column: string; provider: string }[] | null };
+export type Holding = { symbol: string; name: string | null; sector: string | null; weight: string | null; last: string | null; change_pct: string | null; delayed?: boolean | null; sources?: { column: string; provider: string }[] | null };
 
-export const holdingsAsk = (item: string, limit = 100) => `${symbolsWord(item)}&limit=${limit}`;
+const MOST = 100;
+export const holdingsAsk = (item: string, limit = MOST) => `${symbolsWord(item)}&limit=${limit}`;
 
 /** `answer` with its rows naming who gave their weights and prices, as a page's foot reads them. */
 export function holdingsBy(answer: RowsBody | undefined): Partial<RowsBody> | undefined {
@@ -38,7 +41,8 @@ const Bar = ({ share }: { share: number }) => (
   </span>
 );
 
-const COLUMNS: Columns<Weighed> = [
+/** `late`: a holding whose price is a delayed one. */
+const columns = (late: Weighed | undefined): Columns<Weighed> => [
   { id: "symbol", header: "Symbol", cell: ({ row }) => row.original.symbol, meta: { width: "92px" } },
   {
     id: "weight",
@@ -52,7 +56,12 @@ const COLUMNS: Columns<Weighed> = [
     meta: { width: "176px", n: true },
   },
   { id: "name", header: "Name", cell: ({ row }) => row.original.name ?? "—", meta: { width: "240px" } },
-  { id: "last", header: "Last", cell: ({ row }) => figure(decimalNumber(row.original.last), "price"), meta: { width: "96px", n: true } },
+  {
+    id: "last",
+    header: "Last",
+    cell: ({ row }) => figure(decimalNumber(row.original.last), "price"),
+    meta: { width: "104px", n: true, aside: late && <DelayedChip eid="financials.holdings.delayed" delay={{ provider: late.sources?.find((one) => one.column === "last")?.provider ?? null, delay_s: null }} short /> },
+  },
   {
     id: "change",
     header: "Change",
@@ -77,8 +86,14 @@ export function useHoldings(item: string, limit?: number): { rows: Weighed[]; pe
 /** The Holdings tab; a press on one shows it on `chart`, where the pane follows one. */
 export default function Holdings({ item, chart }: { item: string; chart: string | null }) {
   const { rows, pending, error } = useHoldings(item);
+  const heads = useMemo(() => columns(rows.find((row) => row.delayed)), [rows]);
   if (!pending && !rows.length) return <NoHoldings error={error} eid="financials.unserved" />;
-  return <Table columns={COLUMNS} rows={rows} rowKey={placed} onRow={chart ? (row) => void send(setSymbol(chart, itemOf("equity", row.symbol))) : undefined} empty={null} label="Holdings" />;
+  return (
+    <>
+      <Table columns={heads} rows={rows} rowKey={placed} onRow={chart ? (row) => void send(setSymbol(chart, itemOf("equity", row.symbol))) : undefined} empty={<Reading what="the holdings" />} label="Holdings" />
+      {rows.length === MOST && <p className="fo-count">The {MOST} largest holdings.</p>}
+    </>
+  );
 }
 
 /** Details' section of a fund: `rows` each its symbol, a bar and its weight. */

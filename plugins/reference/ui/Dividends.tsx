@@ -6,9 +6,9 @@ import { dayWords } from "@taji/kit/filings/rows";
 import { Chart, figure } from "@taji/kit/financials/Chart";
 import { symbolsWord, textOf } from "@taji/kit/state/item";
 import Table, { type Columns } from "@taji/kit/table/Table";
-import { useRows } from "@taji/plugin";
+import { Unserved, useRows } from "@taji/plugin";
 import Empty from "./Empty";
-import { Block, fiveYears, monthOf } from "./parts";
+import { Block, fiveYears, monthOf, Reading } from "./parts";
 
 /** The actions of five years through today, the widest span the kernel answers in one read. */
 export function paidAsk(item: string): string {
@@ -28,12 +28,12 @@ const columns = (today: string): Columns<Dividend> => [
     id: "date",
     header: "Ex-date",
     cell: ({ row }) => (
-      <span>
-        {dayWords(row.original.date)}
+      <span className="fn-who">
+        <span>{dayWords(row.original.date)}</span>
         {row.original.date > today && <b className="fn-next">Upcoming</b>}
       </span>
     ),
-    meta: { width: "200px" },
+    meta: { width: "124px" },
   },
   {
     id: "amount",
@@ -44,7 +44,7 @@ const columns = (today: string): Columns<Dividend> => [
         {row.original.currency && <span className="t3"> {row.original.currency}</span>}
       </>
     ),
-    meta: { width: "112px", n: true },
+    meta: { width: "116px", n: true },
   },
   day("paid", "Paid"),
   day("recorded", "Record"),
@@ -72,6 +72,9 @@ export const NoDividends = ({ item, eid }: { item: string; eid?: string }) => (
   </p>
 );
 
+/** The past ones refused: why, beside any declared ahead, which another read answered. */
+export const PastUnread = ({ error }: { error: Error }) => <Unserved label="The last five years of dividends" product="corporate_actions" error={error} />;
+
 export default function Dividends({ item }: { item: string }) {
   const { today } = fiveYears();
   const { rows, pending, error } = useDividends(item);
@@ -82,10 +85,10 @@ export default function Dividends({ item }: { item: string }) {
   return (
     <div className="fn-stack">
       <Block title="Dividends per share" eid="financials.dividends.amounts" pending={pending}>
-        {pending ? <div className="fn-plot-empty" /> : <Amounts rows={rows} />}
+        {pending ? <div className="fn-plot-empty" /> : error ? <PastUnread error={error} /> : <Amounts rows={rows} />}
       </Block>
       <Block title="Payments" eid="financials.dividends.payments" pending={pending}>
-        <Table columns={heads} rows={pending ? [] : latest} rowKey={placed} empty={null} label="Dividends" />
+        <Table columns={heads} rows={pending ? [] : latest} rowKey={placed} empty={<Reading what="the dividends" />} label="Dividends" />
       </Block>
     </div>
   );

@@ -19,11 +19,11 @@ import Earnings, { reportsAsk } from "./Earnings";
 import Empty from "./Empty";
 import Executives from "./Executives";
 import Foot from "./Foot";
-import Forecast from "./Forecast";
+import Forecast, { analystAsk, ratingsAsk } from "./Forecast";
 import Holdings, { holdingsAsk, holdingsBy } from "./Holdings";
 import { Block, FinTable, PeriodPick, type Period } from "./parts";
 import "./financials.css";
-import { financialsOf, statementOf, statisticsOf, type Basis, type Financials as FinancialsData, type Pair, type Table } from "@taji/kit/financials/rows";
+import { statementOf, statisticsOf, type Basis, type Pair, type Table } from "@taji/kit/financials/rows";
 import IconAct from "@taji/kit/ui/IconAct";
 import { useScrollRegion } from "@taji/kit/ui/scrollRegion";
 import { FUND_TABS, TABS, type Tab } from "@taji/kit/financials/rows";
@@ -42,13 +42,13 @@ const asked = (item: string, kind: string) => `${symbolsWord(item)}&kind=${kind}
 /** One `get/fundamentals` kind's read; `error` the refusal where it was refused. */
 export type Answer = { data: unknown; pending: boolean; error: Error | null };
 
-/** `item`'s financials off `get/fundamentals` (its income statement; null reads none); `error` the refusal where it was refused. */
-export type Read = FinancialsData & { pending: boolean; error: Error | null };
+/** `item`'s income statement off `get/fundamentals` (null reads none); `error` the refusal where it was refused. */
+export type Read = { income: Pair | null; pending: boolean; error: Error | null };
 
 export function useFinancials(item: string | null): Read {
   const answer = useProduct<unknown>("fundamentals", item && asked(item, "income"));
-  const read = useMemo(() => financialsOf(answer.data ?? null), [answer.data]);
-  return { ...read, pending: answer.pending, error: answer.error };
+  const income = useMemo(() => statementOf(answer.data, "income"), [answer.data]);
+  return { income, pending: answer.pending, error: answer.error };
 }
 
 function usePeriod(): [Period, (period: Period) => void] {
@@ -168,7 +168,7 @@ const FIRST_NEEDS = "As first reported needs SEC EDGAR's vintages";
 function Statements({ answer, statement, onStatement, item }: { answer: Answer; statement: Statement; onStatement: (one: Statement) => void; item: string }) {
   const [period, setPeriod] = usePeriod();
   const [basis, setBasis] = useState<Basis>("latest");
-  const [filing, setFiling] = useState<{ date: string; accession: string } | null>(null);
+  const [filing, setFiling] = useState<{ item: string; date: string; accession: string } | null>(null);
   const pair = useMemo(() => statementOf(answer.data, statement, basis), [answer.data, statement, basis]);
   const table = pair?.[period];
   const subrow = (
@@ -207,11 +207,11 @@ function Statements({ answer, statement, onStatement, item }: { answer: Answer; 
   return (
     <>
       <Card className="fn-chart-card">
-        <Chart key={`${statement}${period}`} periods={table.periods} series={chartOf(table)} eid="financials.chart" />
+        <Chart key={`${item}${statement}${period}`} periods={table.periods} series={chartOf(table)} eid="financials.chart" />
       </Card>
       {subrow}
-      <FinTable key={statement} table={table} eid={`financials.table.${statement}`} label={STATEMENTS.find(([id]) => id === statement)![1]} onFiling={(i) => setFiling({ date: table.dates![i]!, accession: table.accessions![i]! })} />
-      {filing && <PeriodFiling key={filing.date} item={item} date={filing.date} accession={filing.accession} onClose={() => setFiling(null)} />}
+      <FinTable key={statement} table={table} eid={`financials.table.${statement}`} label={STATEMENTS.find(([id]) => id === statement)![1]} onFiling={(i) => setFiling({ item, date: table.dates![i]!, accession: table.accessions![i]! })} />
+      {filing?.item === item && <PeriodFiling key={filing.date} item={item} date={filing.date} accession={filing.accession} onClose={() => setFiling(null)} />}
     </>
   );
 }
@@ -233,8 +233,8 @@ function OverviewOf({ item, answer, onTab }: { item: string; answer: Answer; onT
 /** One tab's content over the answer to its `kindOf` read: what the kernel served, else the empty state. */
 export function Body({ item, chart = null, answer, tab, statement, onStatement, onTab }: { item: string; chart?: string | null; answer: Answer; tab: Tab; statement: Statement; onStatement: (one: Statement) => void; onTab: (tab: Tab) => void }) {
   if (tab === "Statements") return <Statements answer={answer} statement={statement} onStatement={onStatement} item={item} />;
-  if (tab === "Dividends") return <Dividends item={item} />;
-  if (tab === "Earnings") return <Earnings item={item} />;
+  if (tab === "Dividends") return <Dividends key={item} item={item} />;
+  if (tab === "Earnings") return <Earnings key={item} item={item} />;
   if (tab === "Forecast") return <Forecast item={item} />;
   if (tab === "Holdings") return <Holdings item={item} chart={chart} />;
   if (tab === "Executives") return <Executives item={item} />;
@@ -277,7 +277,7 @@ function readsOf(tab: Tab, kind: string | null, item: string): { product: Produc
   if (tab === "Holdings") return [{ product: "constituents", query: holdingsAsk(item) }];
   if (tab === "Dividends") return [paidAsk(item), aheadAsk(item)].map((query) => ({ product: "corporate_actions", query }));
   if (tab === "Earnings") return [{ product: "earnings", query: reportsAsk(item) }, { product: "transcripts", query: symbols }];
-  if (tab === "Forecast") return [{ product: "estimates", query: symbols }, { product: "ratings", query: symbols }, { product: "fundamentals", query: asked(item, "analyst") }];
+  if (tab === "Forecast") return [{ product: "estimates", query: symbols }, { product: "ratings", query: ratingsAsk(item) }, { product: "fundamentals", query: analystAsk(item) }];
   if (tab === "Executives") return [{ product: "executive_comp", query: symbols }];
   return [];
 }

@@ -71,10 +71,9 @@ export function estimatesOf(rows: Estimate[], period: Estimate["period"], today:
   // The head speaks for every line, so one line of no stated currency leaves each other line to name its own.
   const currency = stated.every((one) => one.code) ? stated[0]!.code : null;
   const ahead = dates.findIndex((date) => date >= today);
-  const months = dates.map((date) => MONTH.format(Date.parse(date)));
   return {
-    periods: period === "annual" ? dates.map((date) => `FY ${date.slice(0, 4)}`) : months.map((month) => `Q ending ${month}`),
-    ...(period === "annual" ? { ends: months } : {}),
+    // A fiscal year is named by its company (one ending Jan 2027 is FY 2026 or FY 2027), which no estimate states: its end is.
+    periods: dates.map((date) => `${period === "annual" ? "FY" : "Q"} ending ${MONTH.format(Date.parse(date))}`),
     dates,
     ...(ahead < 0 ? {} : { opens: ahead }),
     currency,
@@ -110,12 +109,13 @@ export const ratingKey = (row: Rating): string => [row.knowable_utc, row.firm, r
 const ACTIONS: Record<NonNullable<Rating["action"]>, string> = { upgrade: "Upgrade", downgrade: "Downgrade", initiate: "Initiated", maintain: "Maintained", reiterate: "Reiterated" };
 export const actionWord = (action: Rating["action"]): string => (action ? ACTIONS[action] : "Target set");
 
-/** `from → to`, the first left out where it is not stated or the same; `—` for a side that is wanted and not stated. */
-const moved = (from: string | null, to: string | null): string => (from === null || from === to ? (to ?? "—") : `${from} → ${to ?? "—"}`);
+/** What a firm moved `to`, `—` where it does not say, and `from`, null where that is not stated or the same. */
+export type Move = { to: string; from: string | null };
+const moved = (from: string | null, to: string | null): Move => ({ to: to ?? "—", from: from === to ? null : from });
 const priced = (text: string | null): string | null => {
   const price = decimalNumber(text);
   return price === null ? null : figure(price, "price");
 };
 
-export const gradeMove = (row: Rating): string => moved(row.grade_from, row.grade_to);
-export const targetMove = (row: Rating): string => moved(priced(row.target_from), priced(row.target_to));
+export const gradeMove = (row: Rating): Move => moved(row.grade_from, row.grade_to);
+export const targetMove = (row: Rating): Move => moved(priced(row.target_from), priced(row.target_to));

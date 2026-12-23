@@ -29,8 +29,7 @@ export type Pair = { annual: Table; quarterly: Table; vintaged: boolean };
 /** Which vintage of each period's line a statement shows. */
 export type Basis = "latest" | "first";
 
-/** `income` the served income statement, `target` the kernel's 1 year price target and its upside (the two from one row); null where the answer holds none. */
-export type Financials = { income: Pair | null; target: Target | null };
+/** The analysts' mean 1 year price target and the kernel's upside to it. */
 export type Target = { price: number; upside: number };
 
 /** A `get/fundamentals` row: one line of one period, `value` and `growth_pct` the kernel's decimals as text. */
@@ -344,9 +343,6 @@ export function shortInterestOf(answer: unknown): ShortInterest | null {
     .at(-1);
   return { shares: num(row.value)!, days: days ? num(days.value) : null, by: row.provider ?? null, daysBy: days?.provider ?? null };
 }
-
-/** What the Financials shows off a `get/fundamentals` answer. */
-export const financialsOf = (answer: unknown): Financials => ({ income: statementOf(answer, "income"), target: targetOf(answer) });
 
 /** A change in percent, signed as a growth line: `+6.70%`, `−2.20%`. */
 export function signedPct(n: number | null): string {

@@ -49,9 +49,9 @@ test("the next report leads, marked Upcoming; each reported quarter follows, the
   const html = shown("Earnings", { [REPORTS]: REPORTED, [CALLS]: { rows: [call(2026, 3, "2026-10-27"), call(2026, 2, "2026-07-28")] } });
   const rows = rowsIn(html);
   expect(rows).toEqual([
-    "Jan 27, 2027 Upcoming After the close Q4 2026 — 1.50 — — 4.50 B —",
-    "Oct 27, 2026 After the close Q3 2026 1.54 1.40 +0.14 (+10.00%) 4.41 B 4.20 B +210.00 M (+5.00%)",
-    "Jul 28, 2026 Before the open Q2 2026 1.20 1.25 −0.05 (−4.00%) 3.90 B 4.00 B −100.00 M (−2.50%)",
+    "Jan 27, 2027 Q4 2026 Upcoming — 1.50 — — 4.50 B — After the close",
+    "Oct 27, 2026 Q3 2026 1.54 1.40 +0.14 (+10.00%) 4.41 B 4.20 B +210.00 M (+5.00%) After the close",
+    "Jul 28, 2026 Q2 2026 1.20 1.25 −0.05 (−4.00%) 3.90 B 4.00 B −100.00 M (−2.50%) Before the open",
   ]);
   expect(html).toMatch(/class="fn-up">\+/);
   expect(html).toMatch(/class="fn-down">−/);
@@ -59,6 +59,8 @@ test("the next report leads, marked Upcoming; each reported quarter follows, the
   expect(words(html)).toContain("Q2 '26 Q3 '26 Q4 '26".replaceAll("'", "&#x27;"));
   expect(html.match(/data-tip="Reported /g)).toHaveLength(2);
   expect(html.match(/data-tip="Estimated /g)).toHaveLength(3);
+  // The bars say their figures to a reader that sees none.
+  expect(html).toContain('role="img" aria-label="Reported: Q2 &#x27;26 1.20, Q3 &#x27;26 1.54, Q4 &#x27;26 —. Estimated: Q2 &#x27;26 1.25, Q3 &#x27;26 1.40, Q4 &#x27;26 1.50."');
   for (const name of ["Q3 2026 earnings call", "Q2 2026 earnings call"]) expect(html).toMatch(new RegExp(`<button[^>]*class="row-go"[^>]*>${name}</button>`));
   expect(html).toMatch(/data-eid="financials.source"[^>]*>.*One Data/s);
   expect(unserved(html)).toBe(0);
@@ -109,6 +111,8 @@ test("unanswered, each tab draws its cards, pending, and says nothing is not ser
   for (const block of ["eps", "reports", "calls"]) expect(earnings).toContain(`data-eid="financials.earnings.${block}" data-pending="true"`);
   for (const block of ["amounts", "payments"]) expect(dividends).toContain(`data-eid="financials.dividends.${block}" data-pending="true"`);
   expect(unserved(earnings) + unserved(dividends)).toBe(0);
+  for (const [html, lines] of [[earnings, ["Reading the reports", "Reading the calls"]], [dividends, ["Reading the dividends"]]] as const)
+    expect([...html.matchAll(/<p class="pending-line" role="status">([^<]+)</g)].map((one) => one[1]!)).toEqual([...lines]);
 });
 
 const paid = (id: string, ex_date: string, amount: string, more: object = {}) => ({ id, symbol: "QLPT", item: ITEM, knowable_utc: 1, caev: "DVCA", ex_date, pay_date: "2026-09-14", record_date: "2026-08-11", announce_date: "2026-07-30", amount, currency: "USD", provider: "one", ...more });
@@ -137,13 +141,24 @@ test("a dividend declared ahead leads the table, marked Upcoming, and ends the b
   expect(rowsIn(shown("Dividends", { [ACTIONS]: past, [AHEAD]: refused("corporate_actions") }))).toHaveLength(1);
 });
 
+test("the past dividends unread, one declared ahead stands and the tab and Details say what could not be read and why", () => {
+  const broke = new Refused("get/corporate_actions", 502, { error: "upstream", reason: "one: 502" });
+  const answers = { [ACTIONS]: broke, [AHEAD]: { rows: [paid("n", "2027-02-09", "0.27")] } };
+  const html = shown("Dividends", answers);
+  expect(rowsIn(html)).toHaveLength(1);
+  expect(words(html)).toContain("The last five years of dividends could not be read One: 502");
+  const details = draw(<DetailsSections item={ITEM} keyStats={false} shown={new Set(["Dividends"])} />, answers);
+  expect(words(details)).toContain("The last five years of dividends could not be read One: 502");
+  expect(details).not.toContain("fc-bar");
+});
+
 test("a tab's foot names every provider of what it draws, and one that served nothing of it is not named", () => {
   const foot = (html: string) => words(html.match(/data-eid="financials\.source"[^>]*>(.*?)<\/span>/s)?.[1] ?? "").trim();
   const calls = { rows: [{ ...call(2026, 3, "2026-10-27"), provider: "two" }] };
   expect(foot(shown("Earnings", { [REPORTS]: REPORTED, [CALLS]: calls }))).toBe("One Data and Two Views");
   expect(foot(shown("Earnings", { [REPORTS]: refused("earnings"), [CALLS]: calls }))).toBe("Two Views");
   const ratings = { rows: [{ symbol: "QLPT", item: ITEM, knowable_utc: 1, firm: "Firm", action: "up", grade_to: "Buy", provider: "two" }] };
-  expect(foot(shown("Forecast", { [`get/estimates?${ASKED}`]: refused("estimates"), [`get/ratings?${ASKED}`]: ratings }))).toBe("Two Views");
+  expect(foot(shown("Forecast", { [`get/estimates?${ASKED}`]: refused("estimates"), [`get/ratings?${ASKED}&limit=50`]: ratings }))).toBe("Two Views");
 });
 
 test("Details draws the last reports and dividends with a way to the rest, and says why where nothing serves them", () => {

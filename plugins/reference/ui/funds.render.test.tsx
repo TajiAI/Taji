@@ -58,6 +58,17 @@ test("the holdings' foot names who weighed them and who priced them", () => {
   expect(pane("Holdings", { ...FUND, [HELD]: ROWS }).html).toMatch(/data-eid="financials.source"[^>]*>One Data and Two Quotes</);
 });
 
+test("late prices are marked by the provider that gave them; the pane says it stops at the largest hundred", () => {
+  expect(pane("Holdings", { ...FUND, [HELD]: ROWS }).html).not.toContain('data-chip="delay"');
+  const late = { rows: [holding("ZQA", "8", { delayed: true, sources: [{ column: "last", provider: "two" }] }), holding("ZQB", "4")] };
+  const { html } = pane("Holdings", { ...FUND, [HELD]: late });
+  expect(html).toMatch(/<th[^>]*>Last<span class="chip delayed"[^>]*data-tip="Delayed data from Two Quotes"/);
+  expect(words(html)).not.toContain("largest holdings");
+  const hundred = { rows: Array.from({ length: 100 }, (_, i) => holding(`Z${i}`, "1")) };
+  expect(words(pane("Holdings", { ...FUND, [HELD]: hundred }).html)).toContain("The 100 largest holdings.");
+  expect(pane("Holdings", FUND).html).toContain('<p class="pending-line" role="status">Reading the holdings</p>');
+});
+
 test("a bar is its weight beside the largest's, a weightless holding's empty", () => {
   expect(weighed(ROWS.rows).map((row) => [row.symbol, row.of, row.share])).toEqual([["ZQA", 8, 100], ["ZQB", 4, 50], ["ZQB", null, 0]]);
   expect(weighed([holding("ZQC", null)])[0]!.share).toBe(0);
