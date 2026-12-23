@@ -3,7 +3,8 @@
 //! thread: no app state is read, and the map is the kernel's so it outlives the
 //! window's origin, which moves with the port. The kernel keeps its own keys
 //! here too ([`Settings::keep`]): the last session chosen per class, the active
-//! Desk and the display zone. The file is written behind the map ([`behind`]).
+//! Desk and the display zone. The file is written behind the map ([`behind`]):
+//! a set waits for it to land, the kernel's own writes, on its loop, do not.
 
 use crate::behind;
 use crate::wire::Code;
@@ -57,6 +58,9 @@ static INSTALLED: OnceLock<Settings> = OnceLock::new();
 pub struct Settings {
     path: PathBuf,
     map: Mutex<Map<String, Value>>,
+    /// Held by the one [`Self::set`] waiting for its write, so none puts back
+    /// a value another's refusal takes away. Never taken on the loop.
+    setting: Mutex<()>,
 }
 
 impl Settings {
@@ -176,9 +180,14 @@ impl Settings {
     }
 
     /// [`Self::keep`] unpushed, for a writer that pushes once for several keys.
+    /// Refused while the disk refuses the file.
     pub fn put(&self, key: &str, value: Value) -> bool {
-        match self.write(key, value) {
-            Ok(()) => true,
+        let written = match behind::refused(&self.path) {
+            Some(why) => Err(refused(&why)),
+            None => self.write(key, value),
+        };
+        match written {
+            Ok(_) => true,
             Err(reply) => {
                 log::warn!("settings: {key} was not kept ({})", reply.status);
                 false
@@ -262,6 +271,7 @@ impl Settings {
         Self {
             path,
             map: Mutex::new(map),
+            setting: Mutex::default(),
         }
     }
 
@@ -274,7 +284,8 @@ impl Settings {
         )
     }
 
-    /// `ui/settings/set`'s `body` written. The key set.
+    /// `ui/settings/set`'s `body` written, once it is on disk: one the disk
+    /// refuses changes nothing. The key set. Waits, so never on the loop.
     fn set(&self, body: &[u8]) -> Result<String, Reply> {
         let Setting { key, value } = answers::ask(body)?;
         let takes = takes(&key, &value);
@@ -291,13 +302,34 @@ impl Settings {
             }
             _ => {}
         }
-        self.write(&key, value)?;
+        let _setting = (self.setting.lock()).unwrap_or_else(PoisonError::into_inner);
+        let moved = self.write(&key, value)?;
+        behind::landed(&self.path).map_err(|why| {
+            self.put_back(&key, moved);
+            refused(&why)
+        })?;
         Ok(key)
     }
 
-    /// `null` removes the key. Refused, changing nothing, while the disk refuses
-    /// the file.
-    fn write(&self, key: &str, mut value: Value) -> Result<(), Reply> {
+    /// `key` as it was before a write `moved` it, unless the kernel has moved
+    /// it since.
+    fn put_back(&self, key: &str, moved: Moved) {
+        let mut map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
+        if map.get(key) != moved.to.as_ref() {
+            return;
+        }
+        match moved.from {
+            Some(value) => map.insert(key.to_string(), value),
+            None => map.remove(key),
+        };
+        let bytes = serde_json::to_vec(&*map).expect("a map prints");
+        if let Err(e) = behind::put(&self.path, bytes) {
+            log::warn!("settings: {key} was not put back on disk ({e})");
+        }
+    }
+
+    /// `value` under `key`, `null` removing it, and the file handed over.
+    fn write(&self, key: &str, mut value: Value) -> Result<Moved, Reply> {
         if !well_formed(key) {
             return Err(bad_ask("key is 1 to 128 of [a-z0-9._-]"));
         }
@@ -318,11 +350,11 @@ impl Settings {
             .filter(|_| !value.is_null());
         let mut map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
         let mut next = map.clone();
-        if value.is_null() {
-            next.remove(key);
-        } else {
-            next.insert(key.to_string(), value);
-        }
+        let to = (!value.is_null()).then_some(value);
+        let from = match &to {
+            Some(value) => next.insert(key.to_string(), value.clone()),
+            None => next.remove(key),
+        };
         if let Some(id) = plugin {
             let prefix = format!("plugin.{id}.");
             let held: serde_json::Map<String, Value> = next
@@ -344,14 +376,20 @@ impl Settings {
                 "the settings are 4 MiB at most",
             ));
         }
-        let refused = behind::refused(&self.path)
-            .or_else(|| (behind::put(&self.path, bytes).err()).map(|e| e.to_string()));
-        if let Some(why) = refused {
-            return Err(Reply::refusal(Code::Io, format!("settings.json: {why}")));
-        }
+        behind::put(&self.path, bytes).map_err(|e| refused(&e.to_string()))?;
         *map = next;
-        Ok(())
+        Ok(Moved { from, to })
     }
+}
+
+/// What one write moved a key from and to, `None` where the map holds none.
+struct Moved {
+    from: Option<Value>,
+    to: Option<Value>,
+}
+
+fn refused(why: &str) -> Reply {
+    Reply::refusal(Code::Io, format!("{FILE}: {why}"))
 }
 
 /// What `key` takes and whether `value` is that: a key the kernel reads its
@@ -1046,6 +1084,67 @@ mod tests {
         );
     }
 
+    /// While a set waits for the disk the kernel keeps a key of its own, which
+    /// lands with it.
+    #[cfg(unix)]
+    #[test]
+    fn a_set_waiting_for_the_disk_holds_up_no_other_write() {
+        use std::io::Write as _;
+        use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+        use taji_types::testing::{HANG, until};
+        let dir = tempfile::tempdir().unwrap();
+        // A write to a full pipe waits for its reader: a disk that takes nothing.
+        let stuck = dir.path().join("settings.json.tmp");
+        let name = std::ffi::CString::new(stuck.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a NUL-terminated string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let mut pipe = (std::fs::OpenOptions::new().read(true).write(true))
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&stuck)
+            .unwrap();
+        while pipe.write(&[0; 512]).is_ok() {}
+        while pipe.write(&[0]).is_ok() {}
+        let (let_go, held) = std::sync::mpsc::channel::<()>();
+        let disk = std::thread::spawn(move || {
+            let told = held.recv_timeout(HANG).is_ok();
+            std::fs::remove_file(&stuck).unwrap();
+            drop(pipe);
+            told
+        });
+        let settings = Settings::load(dir.path());
+        let set = std::thread::scope(|threads| {
+            let body = br#"{"key": "taji.dock.edge", "value": "left"}"#;
+            let set = threads.spawn(|| settings.set(body).map_err(|refused| refused.status));
+            until("the set's write", || {
+                behind::writing(&dir.path().join(FILE))
+            });
+            assert!(settings.put("ui.display_tz", json!("UTC")));
+            let _ = let_go.send(());
+            set.join().unwrap()
+        });
+        assert!(disk.join().unwrap(), "the kernel waited for the disk");
+        assert_eq!(set, Ok("taji.dock.edge".into()));
+        let on_disk = std::fs::read(dir.path().join(FILE)).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&on_disk).unwrap(),
+            json!({"taji.dock.edge": "left", "ui.display_tz": "UTC"})
+        );
+    }
+
+    /// A refused set takes back its own value alone.
+    #[test]
+    fn a_key_the_kernel_moved_since_a_refused_set_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings::load(dir.path());
+        let moved = |value| settings.write("ui.display_tz", json!(value)).ok().unwrap();
+        let set = moved("Asia/Tokyo");
+        let kept = moved("Europe/London");
+        settings.put_back("ui.display_tz", set);
+        assert_eq!(settings.read().0["ui.display_tz"], "Europe/London");
+        settings.put_back("ui.display_tz", kept);
+        assert_eq!(settings.read().0["ui.display_tz"], "Asia/Tokyo");
+    }
+
     /// The one install in this binary: every other test's tempdir is another
     /// path, so it reads its own file.
     #[test]
@@ -1268,6 +1367,50 @@ mod tests {
         assert!(heard.try_recv().is_err(), "one push");
         assert!(!settings.keep("Bad Key", json!(1), &changes));
         assert!(heard.try_recv().is_err(), "a refused key pushes nothing");
+    }
+
+    /// A set the disk refuses changes nothing: `io`, no frame, the old value
+    /// served and on disk, the refused one never written after. The disk well
+    /// again, the next set lands.
+    #[test]
+    fn a_set_the_disk_refuses_is_refused_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, blocker) = (dir.path().join(FILE), dir.path().join("settings.json.tmp"));
+        let old = json!({"taji.dock.edge": "left"});
+        std::fs::write(&file, old.to_string()).unwrap();
+        let settings = Settings::load(dir.path());
+        let changes = Stamper::booted();
+        let mut heard = changes.subscribe();
+        let set = |key: &str, value: Value| {
+            let set = post(json!({"key": key, "value": value}));
+            intercept(&set, &settings, &changes, &Default::default()).unwrap()
+        };
+        let on_disk =
+            || -> Value { serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap() };
+        for (key, value) in [
+            ("taji.dock.edge", json!("right")),
+            ("taji.dock.edge", Value::Null),
+            ("taji.strip", json!(true)),
+        ] {
+            std::fs::create_dir(&blocker).expect("a directory where the write's temp file goes");
+            let refused = set(key, value.clone());
+            assert_eq!(
+                (refused.status, &body(&refused)["error"]),
+                (500, &json!("io")),
+                "{key} {value}"
+            );
+            assert!(heard.try_recv().is_err(), "a refusal frames nothing");
+            assert_eq!(json!(settings.read().0), old, "{key} {value}");
+            assert_eq!(on_disk(), old, "{key} {value}");
+            std::fs::remove_dir(&blocker).expect("the blocker goes");
+            behind::flush();
+            assert_eq!(on_disk(), old, "{key} {value} is not written late");
+        }
+        std::fs::create_dir(&blocker).expect("the blocker again");
+        assert_eq!(set("taji.dock.edge", json!("right")).status, 500);
+        std::fs::remove_dir(&blocker).expect("the blocker goes");
+        assert_eq!(set("taji.dock.edge", json!("top")).status, 200);
+        assert_eq!(on_disk(), json!({"taji.dock.edge": "top"}));
     }
 
     #[test]

@@ -631,6 +631,33 @@ mod tests {
         assert!(run.is_dir());
     }
 
+    /// What its process pushes unasked, a live feed's rows or its nodes, is
+    /// lost with it; history alone is read again.
+    #[test]
+    fn a_live_feed_or_a_node_keeps_its_process() {
+        let laid = Laid::new();
+        let sweep =
+            (laid.reaper).sweep(laid.installed.clone(), laid.desks(), String::new(), laid.at);
+        let source = |span: &str| {
+            format!(
+                "[[sources]]\nid = \"mine\"\nreads = [{{ class = \"index\", product = \"quotes\", {span} }}]\n"
+            )
+        };
+        let node = "[[kernel.nodes]]\npath = \"mine\"\ndescription = \"Its node.\"\n";
+        for (declares, stops) in [
+            (String::new(), true),
+            (source("span = \"history\""), true),
+            (source("span = \"live\", delay_s = 0"), false),
+            (node.into(), false),
+        ] {
+            let m = Manifest::try_parse(&format!(
+                "id = \"mine\"\nname = \"Mine\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n\n[process]\nrun = [\"main.py\"]\n\n{declares}"
+            ))
+            .unwrap_or_else(|why| panic!("{declares}: {why}"));
+            assert_eq!(sweep.stoppable("mine", &[m]), stops, "{declares}");
+        }
+    }
+
     #[test]
     fn a_sweep_is_due_once_a_minute_while_quiet() {
         let mut laid = Laid::new();
@@ -697,6 +724,43 @@ mod tests {
             // Whatever it answers, the call reached a run.
             let _ = rig.rt.block_on(process.call("read", json!({})));
             assert!(up(&rig), "its next call starts it");
+        }
+
+        /// One whose node the kernel reads is never stopped.
+        #[test]
+        fn an_unused_process_with_a_node_is_not_stopped() {
+            let rig = Rig::new();
+            let node = "[[kernel.nodes]]\npath = \"mine\"\ndescription = \"Its node.\"\n";
+            stored(&rig, "mine", plugin("mine", node));
+            let reaper = Reaper::new(Policy::default(), &Stamper::booted());
+            swept(&rig, &reaper, Duration::ZERO, "");
+            swept(&rig, &reaper, 2 * Policy::default().idle_stop, "");
+            assert!(up(&rig));
+        }
+
+        /// One answering a read is stopped only once that read has ended.
+        #[test]
+        fn a_process_with_a_read_open_is_not_stopped() {
+            let rig = Rig::new();
+            let mut files = plugin("mine", "");
+            let main = files.iter_mut().find(|f| f.path == "main.ts").unwrap();
+            let never = (main.text).replace("async () => [row]", "() => new Promise(() => {})");
+            assert_ne!(main.text, never);
+            main.text = never;
+            stored(&rig, "mine", files);
+            let reaper = Reaper::new(Policy::default(), &Stamper::booted());
+            swept(&rig, &reaper, Duration::ZERO, "");
+            let process = rig.registry.process("mine").unwrap();
+            let asked = process.clone();
+            let open = (rig.rt)
+                .spawn(async move { asked.call("read", json!({ "product": "mine.level" })).await });
+            taji_types::testing::until("the read is open", || process.reading());
+            swept(&rig, &reaper, 2 * Policy::default().idle_stop, "");
+            assert!(up(&rig), "a read is open");
+            open.abort();
+            taji_types::testing::until("the read has ended", || !process.reading());
+            swept(&rig, &reaper, 2 * Policy::default().idle_stop, "");
+            assert!(!up(&rig), "no read is open");
         }
 
         /// A running process keeps its `run/`, however long unused: the sweep stops it alone.

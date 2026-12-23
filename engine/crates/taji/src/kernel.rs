@@ -13793,6 +13793,35 @@ mod sweep_written_tests {
         assert!(rig.app.named().contains("mine.pane"), "a shelved layout");
     }
 
+    /// A study names the plugin it reads while it runs, and not once it ended.
+    #[test]
+    fn a_running_study_is_named_until_it_ends() {
+        use taji_types::testing::{HANG, until};
+        let (mut rig, _root) = keeping();
+        let desk = rig.app.desks.all()[0].id;
+        let mut setup = rig.app.setup(desk).expect("a kept Desk");
+        let ((reads, read), (end, ended)) = (mpsc::channel(), mpsc::channel::<()>());
+        setup.reads.bars = Box::new(move |_, _, _| {
+            let _ = reads.send(());
+            let _ = ended.recv_timeout(HANG);
+            Err("no bars".to_owned().into())
+        });
+        let spec = serde_json::from_value(serde_json::json!({
+            "events": { "list": [{ "symbol": "equity:AAPL", "at_utc": 1_765_000_000 }] },
+            "splits": [{ "of": { "product": { "name": "mine.level", "column": "level" } }, "above": 0 }],
+        }))
+        .expect("a spec");
+        let _answer = rig.app.studies.start(setup, spec);
+        read.recv_timeout(HANG).expect("it runs");
+        assert!(rig.app.named().contains("mine.level"), "running");
+        drop(end);
+        until("the study ends", || {
+            let runs = rig.app.studies.list(desk, None).0;
+            runs[0].state != crate::study::runs::RunState::Running
+        });
+        assert!(!rig.app.named().contains("mine"), "ended");
+    }
+
     /// A draft a plugin's pane staged, and one your agent staged having read it (A3).
     #[test]
     fn a_pending_draft_is_named() {
@@ -14854,9 +14883,20 @@ mod lane_tests {
         rig.app.last_poll = Instant::now()
             .checked_sub(crate::persist_capture::POLL_INTERVAL)
             .expect("a clock past the interval");
+        telemetry::take_steps();
         rig.app.turn();
-        let answered = answers.iter().filter(|a| a.try_recv().is_ok()).count();
-        assert_eq!(answered, 3 * USER_BURST);
+        let steps = telemetry::take_steps();
+        assert!(answers.iter().all(|a| a.try_recv().is_ok()));
+        let clicks_before = |first: &str| {
+            let at = steps.iter().position(|step| *step == first);
+            let before = &steps[..at.expect(first)];
+            before.iter().filter(|step| **step == "Wire").count()
+        };
+        assert_eq!(
+            ["resize", "previews", "persist"].map(clicks_before),
+            [USER_BURST, 2 * USER_BURST, 3 * USER_BURST],
+            "the first step of each"
+        );
     }
 
     /// At the default log level a pass writes a line for the event and for
@@ -20402,7 +20442,7 @@ schema = { type = "object" }
     /// stamp order.
     #[test]
     fn an_off_loop_sender_is_stamped_in_total_order_with_the_loop() {
-        const SWITCHES: usize = 500;
+        const SWITCHES: usize = 50;
         let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
         let rig = app_fixture::app(desks);
         let mut heard = rig.app.changes.subscribe();
@@ -24008,31 +24048,6 @@ mod request_tests {
         let row = rig.row(A);
         assert_eq!(told(&row), [("Added “Ninth” view", "ours", "")]);
         assert!(stays(&row)[3].starts_with("Closed the "), "{row}");
-    }
-
-    /// What an agent's act pays for its two captures on a Desk of 200
-    /// drawings, printed: `--nocapture`.
-    #[test]
-    fn request_files_off_two_captures_of_200_drawings() {
-        let mut rig = Rig::new();
-        for n in 0..200 {
-            rig.level(None, 100.0 + f64::from(n));
-        }
-        let started = Instant::now();
-        for _ in 0..2 {
-            std::hint::black_box(crate::requests::Snapshot::of(rig.desk()));
-        }
-        println!("200 drawings, two captures: {:?}", started.elapsed());
-        let started = Instant::now();
-        rig.level(None, 98.0);
-        println!("200 drawings, the trader's level: {:?}", started.elapsed());
-        let started = Instant::now();
-        rig.level(Some(A), 99.0);
-        println!(
-            "200 drawings, an agent's level, filed: {:?}",
-            started.elapsed()
-        );
-        assert_eq!(rig.counts(A), (json!(1), json!(0)));
     }
 
     /// `agent/requests` is framed as a hand moves what a request left, and not

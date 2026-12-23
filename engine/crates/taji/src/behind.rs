@@ -2,7 +2,8 @@
 //! mirrored files ([`crate::desks_dir`]). One thread writes them, each the
 //! newest bytes it was handed, so no click waits on the disk; a file refused
 //! is kept and tried again. [`read`] answers what was last handed over,
-//! written yet or not, and [`flush`] leaves nothing behind. Whatever must be
+//! written yet or not, [`landed`] waits for one file, off the loop, and
+//! [`flush`] leaves nothing behind. Whatever must be
 //! on disk before its caller goes on (the vault, a link, a journal, an order)
 //! calls `taji_persist::write_atomic` itself.
 
@@ -16,7 +17,7 @@ use std::time::Duration;
 const RETRY: Duration = Duration::from_secs(5);
 
 static WRITER: LazyLock<Arc<Writer>> = LazyLock::new(|| {
-    Writer::start(|path, body| {
+    Writer::start(RETRY, |path, body| {
         // [`Writer::put`] made the directory: one gone since took its files with it.
         if path.parent().is_some_and(|dir| !dir.is_dir()) {
             return Ok(());
@@ -62,6 +63,21 @@ pub fn refused(path: &Path) -> Option<String> {
     WRITER.of(path, |file| file.refused.clone())?
 }
 
+/// Returns once what was last handed over as `path`'s is written. Never on the
+/// loop.
+///
+/// # Errors
+/// Why the disk refused it; it is kept and tried again.
+pub fn landed(path: &Path) -> Result<(), String> {
+    WRITER.landed(path)
+}
+
+/// Whether the disk has `path`'s write in hand.
+#[cfg(test)]
+pub(crate) fn writing(path: &Path) -> bool {
+    WRITER.held().writes(path)
+}
+
 /// Returns once every file handed over is written, or refused once more.
 pub fn flush() {
     WRITER.flush();
@@ -93,13 +109,17 @@ struct File {
     body: Arc<[u8]>,
     /// Why its path's last write was refused.
     refused: Option<String>,
-    /// Whether it is tried now, not [`RETRY`] on.
+    /// Whether it is tried now, not once the retry time is up.
     due: bool,
 }
 
 impl Held {
     fn waiting(&mut self, path: &Path) -> Option<&mut File> {
         self.waiting.iter_mut().find(|file| file.path == path)
+    }
+
+    fn writes(&self, path: &Path) -> bool {
+        (self.writing.as_ref()).is_some_and(|file| file.path == path)
     }
 
     fn all_due(&mut self) {
@@ -110,10 +130,14 @@ impl Held {
 }
 
 impl Writer {
-    fn start(write: impl Fn(&Path, &[u8]) -> io::Result<()> + Send + 'static) -> Arc<Self> {
+    /// A writer of files by `write`, a refused one tried again `retry` on.
+    fn start(
+        retry: Duration,
+        write: impl Fn(&Path, &[u8]) -> io::Result<()> + Send + 'static,
+    ) -> Arc<Self> {
         let writer = Arc::new(Self::default());
         let its = writer.clone();
-        std::thread::spawn(move || its.run(write));
+        std::thread::spawn(move || its.run(retry, write));
         writer
     }
 
@@ -127,7 +151,7 @@ impl Writer {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn run(&self, write: impl Fn(&Path, &[u8]) -> io::Result<()>) {
+    fn run(&self, retry: Duration, write: impl Fn(&Path, &[u8]) -> io::Result<()>) {
         let mut held = self.held();
         loop {
             let Some(at) = held.waiting.iter().position(|file| file.due) else {
@@ -136,7 +160,7 @@ impl Writer {
                     continue;
                 }
                 let (again, waited) =
-                    (self.moved.wait_timeout(held, RETRY)).unwrap_or_else(PoisonError::into_inner);
+                    (self.moved.wait_timeout(held, retry)).unwrap_or_else(PoisonError::into_inner);
                 held = again;
                 if waited.timed_out() {
                     held.all_due();
@@ -205,6 +229,20 @@ impl Writer {
         }
     }
 
+    fn landed(&self, path: &Path) -> Result<(), String> {
+        let mut held = self.held();
+        loop {
+            let out = held.writes(path);
+            match held.waiting(path) {
+                Some(file) if !out && !file.due => {
+                    return Err(file.refused.clone().unwrap_or_default());
+                }
+                None if !out => return Ok(()),
+                _ => held = self.moved(held),
+            }
+        }
+    }
+
     fn flush(&self) {
         let mut held = self.held();
         held.all_due();
@@ -241,9 +279,12 @@ mod tests {
         dir: tempfile::TempDir,
     }
 
-    fn gated() -> Gated {
+    /// A retry time no test reaches.
+    const NEVER: Duration = Duration::MAX;
+
+    fn gated(retry: Duration) -> Gated {
         let ((say, asked), (lands, told)) = (channel(), channel());
-        let writer = Writer::start(move |path, body| {
+        let writer = Writer::start(retry, move |path, body| {
             let _ = say.send((path.to_path_buf(), body.to_vec()));
             match told.recv() {
                 Ok(true) => std::fs::write(path, body),
@@ -293,7 +334,7 @@ mod tests {
     /// file wait, a read sees them, and the bytes between are never written.
     #[test]
     fn the_newest_bytes_of_a_file_are_written_and_read_before_they_land() {
-        let disk = gated();
+        let disk = gated(NEVER);
         disk.put("a", "1");
         assert_eq!(disk.asked(), wrote("a", "1"));
         assert_eq!(disk.read("a"), "1", "in flight");
@@ -315,32 +356,50 @@ mod tests {
         assert_eq!(disk.read("deep/b"), "x");
     }
 
-    /// A refused write is kept, read and said until a later one lands.
+    /// A refused write is tried again once the retry time is up, nothing else
+    /// handed over, and is kept, read and said until it lands.
     #[test]
     fn a_refused_file_is_kept_and_tried_again() {
-        let disk = gated();
+        let disk = gated(Duration::from_millis(1));
         let path = disk.dir.path().join("a");
         let refused = || disk.writer.of(&path, |file| file.refused.clone()).flatten();
         disk.put("a", "1");
         assert_eq!(disk.asked(), wrote("a", "1"));
         disk.lands(false);
-        until("the refusal", || refused().is_some());
+        assert_eq!(disk.asked(), wrote("a", "1"), "tried again");
+        assert_eq!(refused().as_deref(), Some("full"), "not yet taken");
         assert_eq!(disk.read("a"), "1");
-        disk.put("b", "x");
-        assert_eq!(disk.asked(), wrote("a", "1"));
-        assert_eq!(refused().as_deref(), Some("full"), "tried, not yet taken");
-        disk.lands(true);
         disk.lands(true);
         disk.writer.flush();
         assert_eq!(refused(), None);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "1");
     }
 
+    /// A file handed over has a refused one tried with it, before its retry.
+    #[test]
+    fn a_refused_file_is_tried_with_the_next_one_handed_over() {
+        let disk = gated(NEVER);
+        let path = disk.dir.path().join("a");
+        disk.put("a", "1");
+        assert_eq!(disk.asked(), wrote("a", "1"));
+        disk.lands(false);
+        until("the refusal", || {
+            disk.writer.of(&path, |file| !file.due) == Some(true)
+        });
+        disk.put("b", "x");
+        assert_eq!(disk.asked(), wrote("a", "1"));
+        disk.lands(true);
+        assert_eq!(disk.asked(), wrote("b", "x"));
+        disk.lands(true);
+        disk.writer.flush();
+    }
+
     /// A forgotten directory's write in flight is waited out and its others
-    /// are dropped; what lies elsewhere is still written.
+    /// are dropped, one handed over during that wait too; what lies elsewhere
+    /// is still written.
     #[test]
     fn a_forgotten_directory_takes_no_more_writes() {
-        let disk = gated();
+        let disk = gated(NEVER);
         disk.put("gone/a", "1");
         assert_eq!(disk.asked(), wrote("gone/a", "1"));
         for file in ["gone/a", "gone/b", "kept"] {
@@ -350,12 +409,15 @@ mod tests {
         let b = gone.join("b");
         let forgetting = std::thread::spawn(move || writer.forget(&gone));
         until("the drop", || disk.writer.of(&b, |_| ()).is_none());
-        assert!(!forgetting.is_finished(), "one is in flight");
+        // Dropped by the forget only if that still waits for the write in flight.
+        disk.put("gone/c", "3");
         disk.lands(true);
+        assert_eq!(disk.asked(), wrote("kept", "2"));
         forgetting.join().expect("forgotten");
         disk.lands(true);
+        // For a write of `c`, which must not come.
+        disk.lands(true);
         disk.writer.flush();
-        assert_eq!(disk.asked(), wrote("kept", "2"));
-        assert!(disk.asked.try_recv().is_err());
+        assert!(disk.asked.try_recv().is_err(), "nothing more under it");
     }
 }

@@ -889,6 +889,36 @@ mod tests {
         );
     }
 
+    /// A preference says which it changes: the data sources asked first, or
+    /// the account orders go to.
+    #[test]
+    fn a_preference_reads_the_data_sources_or_the_account_it_changes() {
+        let prefer = |body: Value| of_act("link/prefer", &body, None, "");
+        for (over, word) in [("class", "equity"), ("product", "news")] {
+            let data = prefer(json!({ "kind": "data", over: word, "value": ["alpaca", "toy"] }));
+            assert_eq!(data.verb, "Change routing preference");
+            assert_eq!(data.sentence, "Change which data sources are asked first");
+            assert_eq!(
+                labelled(&data),
+                [
+                    ("Applies to", word, false),
+                    ("Asks first", "Alpaca, Toy", false)
+                ]
+            );
+        }
+        let orders =
+            prefer(json!({ "kind": "orders", "class": "option", "value": "alpaca:paper:PA1" }));
+        assert_eq!(orders.verb, "Change routing preference");
+        assert_eq!(orders.sentence, "Change which account orders go to");
+        assert_eq!(
+            labelled(&orders),
+            [
+                ("Applies to", "option", false),
+                ("Sends to", "alpaca:paper:PA1", false)
+            ]
+        );
+    }
+
     #[test]
     fn a_strategy_arm_is_standing_and_names_its_cap() {
         let stakes = of_strategy(

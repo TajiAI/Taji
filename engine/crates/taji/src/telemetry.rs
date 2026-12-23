@@ -288,6 +288,18 @@ thread_local! {
     static TEST_HOLD: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_STEPS: std::cell::RefCell<Vec<&'static str>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Each step a loop on this thread began since the last call, in order.
+#[cfg(test)]
+pub(crate) fn take_steps() -> Vec<&'static str> {
+    TEST_STEPS.with(|steps| std::mem::take(&mut *steps.borrow_mut()))
+}
+
 /// This thread's threshold for a hold; `None` is [`HOLD`] again.
 #[cfg(test)]
 pub(crate) fn set_hold(over: Option<Duration>) {
@@ -331,6 +343,8 @@ impl LoopWatch {
 
     /// The loop begins `kind` (on `path`, a wire request's) at `at`.
     pub fn enter(&self, kind: &'static str, path: Option<&str>, at: Instant) {
+        #[cfg(test)]
+        TEST_STEPS.with(|steps| steps.borrow_mut().push(kind));
         let mut step = self.step();
         step.kind = kind;
         step.path.clear();

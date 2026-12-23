@@ -461,6 +461,33 @@ pub(crate) mod heavy_tests {
         assert!(left(&rig).iter().all(|name| !name.starts_with("check-")));
     }
 
+    /// Keep's write past its check: the draft's files, stored with its bundle
+    /// as `@1` unchecked, are the head's, so the write lays no checker and
+    /// seats them in the draft's place.
+    #[test]
+    fn a_kept_draft_is_seated_and_served_and_the_draft_is_gone() {
+        let rig = Rig::new();
+        draft(&rig, drafted("<p>one</p>")).expect("drafted");
+        let floating = rig.registry.draft("mine").expect("the draft floats");
+        let files = super::files(&rig.registry, "mine").expect("its files");
+        let (parsed, m) = rig.installed.parsed("mine", files.clone()).expect("parses");
+        (rig.installed.store("mine", &parsed, &m, "kept", None)).expect("stored");
+        let bundle = rig.state().join("plugins/mine/1/.pane");
+        std::fs::rename(floating.join(".pane"), bundle).expect("its bundle");
+        assert!(rig.registry.draft("mine").is_some(), "the draft floats on");
+
+        let written = (rig.rt)
+            .block_on(rig.installed.write("mine", Some(1), files, "kept", None))
+            .unwrap_or_else(|r| panic!("{}", String::from_utf8_lossy(&r.body)));
+        assert_eq!((written.version, written.seated), (1, Some(1)));
+        let (code, _) = rig.registry.ui("mine").expect("seated");
+        assert_eq!(code, rig.state().join("plugins/mine/1"));
+        assert!(rig.registry.pane_kind("mine.pane"), "its pane is served");
+        assert!(rig.registry.draft("mine").is_none());
+        assert!(!floating.exists(), "the draft's directory is removed");
+        assert_eq!(left(&rig), ["1"]);
+    }
+
     /// Keep's write: the draft's files checked whole and stored `@1`, which
     /// takes the draft's seat; a write its check refuses leaves the draft.
     #[test]
