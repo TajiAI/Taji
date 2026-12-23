@@ -55,6 +55,15 @@ pub struct OrderSnapshot {
     pub why: Option<String>,
 }
 
+impl OrderSnapshot {
+    /// Itself, its [`why`](Self::why) [`crate::number::masked`].
+    #[must_use]
+    pub fn masked(mut self) -> Self {
+        self.why = (self.why).map(|words| crate::number::masked(&words).into_owned());
+        self
+    }
+}
+
 /// The terms an order was placed on, as the VENUE reports them -- not as any
 /// intent of ours stated them. Carried so a listed order this root never placed
 /// can still be shown and reasoned about.

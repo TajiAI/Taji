@@ -210,6 +210,13 @@ fn osascript(script: &'static str, args: Vec<String>) -> Result<(), Failed> {
     Err(classify_osascript(out.status, &err))
 }
 
+/// The number AppleScript ends an error with, alone: its words quote the chat, a phone number or an email.
+fn error_number(err: &str) -> String {
+    (err.rsplit_once('('))
+        .and_then(|(_, tail)| tail.strip_suffix(')')?.parse::<i32>().ok())
+        .map_or("no error number".into(), |n| format!("error {n}"))
+}
+
 fn classify_osascript(status: impl std::fmt::Display, err: &str) -> Failed {
     if err.contains("(-1743)") {
         return Failed::Word("automation".into());
@@ -218,7 +225,7 @@ fn classify_osascript(status: impl std::fmt::Display, err: &str) -> Failed {
         return Failed::Word("no_answer".into());
     }
     if !err.is_empty() {
-        eprintln!("imessage: osascript ({status}): {err}");
+        eprintln!("imessage: osascript ({status}): {}", error_number(err));
     }
     Failed::Refused("Messages could not send that text.".into())
 }
@@ -649,6 +656,19 @@ mod tests {
             panic!("other osascript failure was not Refused")
         };
         assert!(!why.contains("raw osascript stderr"), "{why}");
+    }
+
+    #[test]
+    fn a_logged_osascript_error_names_no_chat() {
+        for (err, said) in [
+            (
+                "execution error: Can\u{2019}t get chat id \"any;-;+15550100\". (-1728)",
+                "error -1728",
+            ),
+            ("no chat (555) 0100", "no error number"),
+        ] {
+            assert_eq!(error_number(err), said);
+        }
     }
 
     #[test]
