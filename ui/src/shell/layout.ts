@@ -629,8 +629,8 @@ export const POPUP_LEAST: Size = { w: 200, h: 120 };
 const POPUP_INSET = 16;
 
 /** The popup's rectangle in a `canvas`-sized canvas, in px: the kept one held to `least` and the canvas (the hold never
- *  written back), else `size` within 70% of the canvas each way, at its right edge and centred top to bottom. */
-export function popupBox(kept: unknown, size: Size, canvas: Size, least: Size = POPUP_LEAST): Box {
+ *  written back), else `size` within 70% of the canvas each way, `inset` from its right edge and centred top to bottom. */
+export function popupBox(kept: unknown, size: Size, canvas: Size, least: Size = POPUP_LEAST, inset = POPUP_INSET): Box {
   const held = kept as Partial<Box> | null;
   if (typeof held?.x === "number" && typeof held.y === "number" && typeof held.w === "number" && typeof held.h === "number") {
     const w = Math.min(Math.max(held.w, least.w), canvas.w);
@@ -639,7 +639,7 @@ export function popupBox(kept: unknown, size: Size, canvas: Size, least: Size = 
   }
   const w = Math.round(Math.min(size.w, canvas.w * 0.7));
   const h = Math.round(Math.min(size.h, canvas.h * 0.7));
-  return { w, h, x: Math.max(0, canvas.w - POPUP_INSET - w), y: Math.round((canvas.h - h) / 2) };
+  return { w, h, x: Math.max(0, canvas.w - inset - w), y: Math.round((canvas.h - h) / 2) };
 }
 
 export const boxPx = (r: Box): CSSProperties => ({ position: "absolute", left: r.x, top: r.y, width: r.w, height: r.h });

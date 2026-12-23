@@ -187,7 +187,6 @@ function RequestNotice({ id, act, onUndone }: { id: string; act: string; onUndon
   return (
     <>
       <span className="nt-line">{row ? requestLine(row) : sentence(act)}</span>
-      <Said role="alert" className="nt-words" data-eid="notice.said" said={refusal} />
       {row && row.undo > 0 && (
         <span className="nt-do">
           <Button size="small" data-eid="notice.undo" aria-disabled={sent !== null} onClick={() => void undo()}>
@@ -195,6 +194,7 @@ function RequestNotice({ id, act, onUndone }: { id: string; act: string; onUndon
           </Button>
         </span>
       )}
+      <Said role="alert" className="nt-words" data-eid="notice.said" said={refusal} />
     </>
   );
 }

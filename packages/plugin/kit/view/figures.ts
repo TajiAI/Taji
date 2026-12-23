@@ -52,14 +52,23 @@ function stampsIn(zone: string) {
 
 const DAY = 86_400;
 
-const days = new Map<string, Record<"day" | "dated" | "year", Intl.DateTimeFormat>>();
+const days = new Map<string, Record<"day" | "dated" | "year" | "month", Intl.DateTimeFormat>>();
+
+/** `zone`'s words for a day. */
+function daysIn(zone: string) {
+  let held = days.get(zone);
+  if (!held) days.set(zone, (held = { day: new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", day: "numeric" }), dated: new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", day: "numeric", year: "numeric" }), year: new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric" }), month: new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", year: "2-digit" }) }));
+  return held;
+}
 
 /** `t`'s day in `zone`, off epoch seconds: `Sep 30`, with its year where that is not this one. */
 export function dayText(t: number, zone: string, now = Date.now() / 1000): string {
-  let held = days.get(zone);
-  if (!held) days.set(zone, (held = { day: new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", day: "numeric" }), dated: new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", day: "numeric", year: "numeric" }), year: new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric" }) }));
+  const held = daysIn(zone);
   return held[held.year.format(t * 1000) === held.year.format(now * 1000) ? "day" : "dated"].format(t * 1000);
 }
+
+/** `t`'s day on an axis `span` seconds long, short enough for a narrow plot: `Sep 30`, or `Dec ’25` past half a year. */
+export const axisDay = (t: number, zone: string, span: number) => (span > 183 * DAY ? daysIn(zone).month.format(t * 1000).replace(" ", " ’") : dayText(t, zone, t));
 
 /** When a figure is from: its time where that is today in `zone`, else its day. */
 export const whenText = (t: number, zone: string, now: number) => (dayText(t, zone, now) === dayText(now, zone, now) ? clockIn(zone)(t * 1000) : dayText(t, zone, now));
@@ -76,10 +85,13 @@ export function onlyDays(times: number[], zone: string): boolean {
 }
 
 /** A served value's words in `format` and `zone`: a decimal's exact text prints as its number, a `fraction` as
- *  its percent; with no format it prints in its column's `unit`, else text stands as served and a number plain. Null where nothing was served. */
+ *  its percent and a day served as text (`2027-01-28`) as its `date`; with no format it prints in its column's `unit`, else
+ *  text stands as served and a number plain. Null where nothing was served. */
 export function printed(value: unknown, format: Format | null | undefined, zone: string, unit?: string): string | null {
   if (value === null || value === undefined || (typeof value === "number" && !Number.isFinite(value))) return null;
   const n = decimalNumber(value);
+  const day = format === "date" && /^\d{4}-\d\d-\d\d$/.test(String(value)) ? Date.parse(String(value)) : NaN;
+  if (!Number.isNaN(day)) return dayText(day / 1000, "UTC");
   if (n === null || format === "text") return String(value);
   if (!format && unit && UNITS.has(unit)) return cellText(n, unit as Unit, (v) => printed(v, "price", zone)!);
   if (!format) return typeof value === "number" ? plain(n) : minus(String(value));

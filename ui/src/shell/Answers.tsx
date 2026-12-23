@@ -9,7 +9,7 @@
 // in a sheet carrying Keep and Dismiss.
 import { Minus, X } from "lucide-react";
 import { useReducedMotion } from "motion/react";
-import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { say, usePaneShown } from "@taji/plugin";
 import { panes, PaneShown, useRegistry } from "@taji/plugin/host";
 import { tipKeys } from "@taji/kit/shell/keymap";
@@ -32,8 +32,10 @@ import { installedName, writtenBy } from "./installed";
 import { boxPx, closePaneAct, focusPane, followedChartOf, intoView, keepAnswer, moveBox, popupBox, refusedLine, wordOf, type Box } from "./layout";
 import "./answers.css";
 
-/** The frame's first width, at which two columns each take a figure at full size (`view.css`'s 240px); its height is as much of the canvas as `popupBox` gives a popup. */
+/** The frame's first width, at which two columns each take a figure at full size (`view.css`'s 240px); its height, a view's the most it takes, is as much of the canvas as `popupBox` gives a popup. */
 const FIRST: Size = { w: 528, h: Infinity };
+/** Its first inset from the canvas's right edge: a chart's price axis (`--axis-price`, 60px) and 8px. */
+const INSET = 68;
 /** The least a corner leaves the strip and the frame under it. */
 const LEAST: Size = { w: 280, h: 200 };
 
@@ -148,6 +150,8 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
   const away = pending !== null && left?.call === drawing!.call ? left.to : null;
   const front = pending && away !== "answer" ? pending : shown;
   const [rect, setRect] = useState<Box | null>(null);
+  // Its corner gave the rectangle its height: until then a view's frame takes its parts' (answers.css).
+  const [sized, setSized] = useState(false);
   const open = front !== null && (front === pending ? away === null : collapsed !== focusOf(front));
   const onScreen = usePaneShown();
   const still = useReducedMotion() ?? false;
@@ -164,7 +168,8 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
     return () => moving.forEach((one) => one.complete());
   }, [from, still]);
   // Where the frame opens, not where it is dragged: the conversation stands clear of the first and never chases the second.
-  const edge = open && canvas.w > 0 ? popupBox(null, FIRST, canvas, LEAST).x : null;
+  const first = popupBox(null, FIRST, canvas, LEAST, INSET);
+  const edge = open && canvas.w > 0 ? first.x : null;
   useLayoutEffect(() => {
     if (edge === null) return;
     publishAnswerEdge(root.current!.parentElement!.getBoundingClientRect().left + edge);
@@ -173,7 +178,18 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
   const all = pending ? [...answers, pending] : answers;
   if (all.length === 0 || canvas.w === 0) return null;
 
-  const at = popupBox(rect, FIRST, canvas, LEAST);
+  const held = popupBox(rect, FIRST, canvas, LEAST, INSET);
+  // Until then the most height it takes, no lower than leaves room for it: one moved lower is let down inside (`--ans-down`).
+  const at = sized ? held : { ...held, y: Math.min(held.y, canvas.h - first.h), h: first.h };
+  /** The strip and the frame as drawn, which a view's parts leave shorter than the rectangle. */
+  const seen = (): Box => {
+    const [top, room] = [strip.current!.offsetTop, frame.current!.parentElement!];
+    return { x: at.x, y: at.y + top, w: at.w, h: room.offsetTop + room.offsetHeight - top };
+  };
+  const resize = (size: Size | null) => {
+    setRect(size && { ...seen(), ...size });
+    setSized(size !== null);
+  };
   const collapse = (focusChip: boolean) => {
     if (!front) return;
     if (front === pending) setLeft({ call: drawing!.call, to: "chip" });
@@ -196,12 +212,12 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
     collapse(true);
   };
   const press = (start: ReactPointerEvent<HTMLDivElement>) => {
-    if (start.button === 0 && grabbed(start.target as Element)) moveBox(start, at, canvas, setRect, () => {});
+    if (start.button === 0 && grabbed(start.target as Element)) moveBox(start, seen(), canvas, setRect, () => {});
   };
   const drawn = all.filter((answer) => (open && answer === front) || framed(answer));
 
   return (
-    <div ref={root} className="ans" data-eid="answers" style={boxPx(at)} onKeyDown={onKey}>
+    <div ref={root} className="ans" data-eid="answers" data-sized={sized || undefined} style={{ ...boxPx(at), "--ans-down": `${held.y - at.y}px` } as CSSProperties} onKeyDown={onKey}>
       <nav className="ans-strip" aria-label="Answers" ref={strip}>
         {all.map((answer) => {
           const current = answer === front;
@@ -263,11 +279,11 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
                 <Corner
                   eid="answer.resize"
                   name={`Resize ${word}`}
-                  size={at}
+                  size={seen}
                   least={LEAST}
-                  room={() => ({ w: canvas.w - at.x, h: canvas.h - at.y })}
-                  onLive={(size) => size && setRect({ ...at, ...size })}
-                  onCommit={(size) => setRect(size && { ...at, ...size })}
+                  room={() => ({ w: canvas.w - at.x, h: canvas.h - seen().y })}
+                  onLive={(size) => size && resize(size)}
+                  onCommit={resize}
                 />
               </section>
             );

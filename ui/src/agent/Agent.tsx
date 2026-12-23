@@ -1002,7 +1002,7 @@ export function Card({ shown, onKeyDown, onPane, children }: { shown: boolean; o
         style={{ ...box, visibility: slot || shown ? undefined : "hidden" }}
       >
         <ComposerDrawn.Provider value={!!slot || shown}>{children}</ComposerDrawn.Provider>
-        {floats && <Corner eid="agent.size" name="Resize AI Agent" size={size} least={LEAST} room={room} onLive={setLive} onCommit={commit} />}
+        {floats && <Corner eid="agent.size" name="Resize AI Agent" size={() => size} least={LEAST} room={room} onLive={setLive} onCommit={commit} />}
       </div>
     </>
   );

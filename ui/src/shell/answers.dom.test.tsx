@@ -4,6 +4,8 @@
 // framed answer keeping its frame while hidden.
 import { answered, mountIn, press, registerDom, until } from "@taji/kit/test/dom";
 import { beforeEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Answer, LayoutNode } from "@taji/kit/shell/layout";
 
 registerDom("http://localhost/app/");
@@ -186,6 +188,44 @@ test("Escape collapses the frame and posts nothing; the shown chip opens it agai
   await press(find("answers.chip.12")!);
   expect(find("answer")).toBeNull();
   expect(posted).toEqual([]);
+});
+
+test("the frame opens clear of a chart's price axis; a move leaves its height its own, and its corner sets one from the height drawn, until its double click", async () => {
+  await mount();
+  const answers = find("answers")!;
+  // A view's frame as the page lays it out: 200px of parts in a rectangle 560px high.
+  const down = () => parseInt(answers.style.getPropertyValue("--ans-down"), 10);
+  Object.defineProperty(document.querySelector(".ans-strip")!, "offsetTop", { get: down });
+  Object.defineProperties(find("answer")!.closest(".ans-room")!, { offsetTop: { get: () => down() + 34 }, offsetHeight: { value: 200 } });
+  const box = () => [...(["left", "top", "width", "height"] as const).map((side) => parseInt(answers.style[side], 10)), down(), answers.hasAttribute("data-sized")];
+  const at = (type: string, on: EventTarget, x: number, y: number) => act(async () => void on.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, pointerId: 1, button: 0, bubbles: true })));
+  const drag = async (eid: string, x: number, y: number) => {
+    const on = find(eid)!;
+    await at("pointerdown", on, 0, 0);
+    await at("pointermove", on, x, y);
+    await at("pointerup", on, x, y);
+  };
+  expect(box()).toEqual([604, 120, 528, 560, 0, false]);
+  await drag("answer.title", -100, 60);
+  expect(box()).toEqual([504, 180, 528, 560, 0, false]);
+  await drag("answer.title", 0, 1_000);
+  // Let down in a rectangle that keeps the whole height for the next answer.
+  expect(box()).toEqual([504, 240, 528, 560, 326, false]);
+  await drag("answer.title", 0, -186);
+  await drag("answer.resize", 20, 50);
+  expect(box()).toEqual([504, 380, 548, 284, 0, true]);
+  await act(async () => void find("answer.resize")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+  expect(box()).toEqual([604, 120, 528, 560, 0, false]);
+});
+
+test("a view's frame is as high as its parts while no corner sized it, and one being written keeps the whole rectangle", () => {
+  const css = readFileSync(join(import.meta.dir, "answers.css"), "utf8");
+  const [, room, view] = /^(\.ans:not\(\[data-sized\]\)>\.ans-room):has\((>.*)\)\{flex:0 1 auto;/m.exec(css)!;
+  const drawn = (sized: string, writing: string, body: string) => {
+    document.body.innerHTML = `<div class="ans" ${sized}><div class="ans-room"><section class="ans-frame"><div class="pane-body" ${writing}><section class="${body}"></section></div></section></div></div>`;
+    return document.querySelector(`${room}${view}`) !== null;
+  };
+  expect([drawn("", "", "stv"), drawn("data-sized", "", "stv"), drawn("", "data-writing", "stv"), drawn("", "", "card")]).toEqual([true, false, false, false]);
 });
 
 test("Keep posts layout/keep for the shown answer", async () => {

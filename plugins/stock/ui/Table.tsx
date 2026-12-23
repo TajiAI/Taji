@@ -113,7 +113,7 @@ function productGrid(body: RowsBody, wanted: TableProps["columns"], asOf: (t: nu
         const value = row[column.name];
         const text = printed(value, column.format, zone);
         if (text === null) return null;
-        return { value: decimalNumber(value) ?? text, text: column.format === null ? String(value) : text, tip: tipOf([...stamp, column.how]) };
+        return { value: decimalNumber(value) ?? String(value), text: column.format === null ? String(value) : text, tip: tipOf([...stamp, column.how]) };
       }),
     };
   });

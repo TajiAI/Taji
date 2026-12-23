@@ -763,6 +763,39 @@ test("a line of daily closes says what it is over which days, dotted at its last
   expect(whose(host)).toEqual(["Yahoo Finance · Sep 20"]);
 });
 
+test("a refused chart and a refused list each name themselves as one thing", async () => {
+  const parts = [{ type: "paths", source: of("bars"), columns: [{ column: "close" }] }, { type: "repeat", source: of("movers"), template: { type: "stat", label: "Last", value: { column: "last" } } }] satisfies ViewNode[];
+  const heads: (string | null)[] = [];
+  for (const part of parts) {
+    const host = await mount(root(part), { unread: true });
+    await until(() => gets(part.source.product) === 1);
+    await refuse("Nobody serves it");
+    await answered(queryClient);
+    heads.push(host.querySelector(".unserved-head")!.textContent);
+  }
+  expect(heads).toEqual(["The chart could not be read", "The list could not be read"]);
+});
+
+test("a year of closes words its axis by month and year, short enough for a plot three abreast; its caption keeps the days", async () => {
+  const closes = (to: number, days: number) => serve("bars", SPY, [days, days / 2, 0].map((ago) => ({ start_dt: to / 1000 - ago * 86_400, close: String(200 - ago) })));
+  const paths = root({ type: "paths", source: of("bars"), columns: [{ column: "close", format: "price" }] });
+  closes(Date.UTC(2026, 8, 21), 364);
+  const year = await mount(paths);
+  expect([year.querySelector(".vw-drawn p")!.textContent, axes(year)[1]]).toEqual(["Close, Sep 22, 2025 to Sep 21", ["Sep ’25", "Mar ’26", "Sep ’26"]]);
+  closes(Date.UTC(2026, 0, 10), 60);
+  expect(axes(await mount(paths))[1]).toEqual(["Nov 11", "Dec 11", "Jan 10"]);
+});
+
+test("a day served as text prints as a date does, and a table sorts it by the day", async () => {
+  const rows = ["TBD", "2026-12-30", "2026-10-02", "2027-01-28"].map((expires) => ({ expires }));
+  serve("a.dates", SPY, rows);
+  const figure = await mount(root({ type: "stat", label: "Expires", format: "date", value: { ...of("a.dates"), column: "expires" } }));
+  expect(stat(figure, "Expires")).toBe("Jan 28, 2027");
+  const days = async (dir: "asc" | "desc") => [...(await mount(root({ type: "table", source: of("a.dates"), columns: [{ column: "expires", format: "date" }], sort: { column: "expires", dir } }))).querySelectorAll("tbody td")].map((td) => td.textContent);
+  expect(await days("asc")).toEqual(["Oct 2", "Dec 30", "Jan 28, 2027", "TBD"]);
+  expect(await days("desc")).toEqual(["TBD", "Jan 28, 2027", "Dec 30", "Oct 2"]);
+});
+
 test("a figure of a symbol's details is its one row's, by the source of that column", async () => {
   node(`get/details?${new URLSearchParams(SPY)}`, { symbol: "SPY", knowable_utc: NOW - 60, high_52w: "212.19", market_cap: "4560000000000", sources: [{ column: "high_52w", provider: "yahoo" }, { column: "market_cap", provider: "fred" }] });
   const at = (column: string, format: "price" | "dollars"): ViewNode => ({ type: "stat", label: column, format, value: { ...of("details"), column } });
@@ -814,7 +847,7 @@ test("Eject takes the next free id once the last one was kept, and draws over a 
   expect(posts[0]!.body.tsx).toContain('id: "view-spx-gamma-7-3"');
 });
 
-test("a pane with no props says so; view.css scrolls the view and carries Eject at an answer's foot alone", async () => {
+test("a pane with no props says so; view.css leaves the scrolling to the pane's body, whose padding goes with it, and carries Eject at an answer's foot alone", async () => {
   const host = await mountIn(
     <QueryClientProvider client={queryClient}>
       <View deskId="d" chart={null} place="d/7" paneId={7} active maximized={false} onMaximize={null} linked={false} />
@@ -822,6 +855,7 @@ test("a pane with no props says so; view.css scrolls the view and carries Eject 
   );
   expect(host.textContent).toBe("No view yet: ask your agent for one");
   const css = readFileSync(join(import.meta.dir, "view.css"), "utf8");
+  expect(/^\.stv\{[^}]*\}/m.exec(css)![0]).not.toContain("overflow");
   expect(css).toContain(".stv-foot{display:none}");
   expect(css).toContain(":is(.ans-frame,.ans-sheet) .stv-foot{display:flex}");
 });

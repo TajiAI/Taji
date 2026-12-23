@@ -43,7 +43,8 @@ export function Listing({ of, columns, sort: given = null, onSort, onShow = show
       // A column named twice sorts by its first.
       id: wanted.findIndex((one) => one.column === column) === i ? column : `${column}#${i}`,
       header: label ?? wordsOf(column),
-      accessorFn: (row) => decimalNumber(row[column]) ?? textIn(row, column, format),
+      // Text sorts as served: a day's words would sort by their month's name.
+      accessorFn: (row) => decimalNumber(row[column]) ?? printed(row[column], "text", zone),
       cell: ({ row }) => {
         const text = textIn(row.original, column, format);
         return text === null ? null : (

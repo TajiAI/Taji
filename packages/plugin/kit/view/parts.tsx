@@ -13,7 +13,7 @@ import Tick from "@taji/kit/ui/Tick";
 import { Card as KitCard, Grid, Stack, Stat, TakeawayRow, type CardProps } from "@taji/kit/ui/view/index";
 import { Chart } from "../../chart/index";
 import { Act, ask, classOf, decimalNumber, DelayedChip, draft, INDICATIVE, providerName, QUOTED, Refused, refusalLine, rereadWhere, say, setChartSymbol, STAGE_LOADING, textOf, trackTerms, Unserved, useDisplayTz, useNode, usePaneShown, usePickedAccount, useQuotes, useRows, useStage, type RowsBody } from "../../index";
-import { axisText, axisTicks, dayText, dayZone, plain, printed, roundStep, roundText, ticksBy, viewText, whenText, wordsOf, type Format } from "./figures";
+import { axisDay, axisText, axisTicks, dayText, dayZone, plain, printed, roundStep, roundText, ticksBy, viewText, whenText, wordsOf, type Format } from "./figures";
 
 export type Row = Record<string, unknown>;
 
@@ -434,7 +434,7 @@ export function Each({ of, children }: { of: Source; children: (row: Row) => Rea
   const { data, error, pending, held } = useSource(of);
   const rows = data?.rows ?? [];
   const carded = useContext(Foot) !== null;
-  if (!data || rows.length === 0) return <Waiting label="The rows" of={of} error={error} pending={pending} />;
+  if (!data || rows.length === 0) return <Waiting label="The list" of={of} error={error} pending={pending} />;
   const whose = whoseOf(data);
   return (
     <Drawn held={held} whose={whose}>
@@ -487,7 +487,7 @@ function Axes({ x, y, xText, yText, across = axisTicks(...x, 5), up = ticksBy(ro
         ))}
         {children}
       </div>
-      <div aria-hidden data-eid="view.axis" style={{ position: "relative", gridColumn: 2 }}>
+      <div aria-hidden className="vw-across" data-eid="view.axis" style={{ position: "relative", gridColumn: 2 }}>
         {across.map((v) => (
           <span key={v} style={{ ...tick, left: `${at(v, x)}%`, transform: `translateX(-${inside(at(v, x))}%)` }}>
             {xText(v)}
@@ -502,9 +502,9 @@ type Curve = { label: string; points: [number, number][]; dashed?: boolean };
 
 const MOST_DOTS = 200;
 
-/** Curves over one pair of axes, each point its own tip while they are few, with `ends` the last alone seen; `yText` words a point's
- *  value and `upText` the axis's. `zero` draws the line at 0 and `mark` one up the plot at its value. */
-function Curves({ label, curves, xText, yText, upText = yText, across, empty, zero = false, ends = false, mark }: { label: string; curves: Curve[]; xText: (v: number) => string; yText: (v: number) => string; upText?: (v: number) => string; across?: number[]; empty: string; zero?: boolean; ends?: boolean; mark?: { at: number; label: string } }) {
+/** Curves over one pair of axes, each point its own tip while they are few, with `ends` the last alone seen; `xText` and `yText` word a
+ *  point's own and `acrossText` and `upText` the axes'. `zero` draws the line at 0 and `mark` one up the plot at its value. */
+function Curves({ label, curves, xText, yText, acrossText = xText, upText = yText, across, empty, zero = false, ends = false, mark }: { label: string; curves: Curve[]; xText: (v: number) => string; yText: (v: number) => string; acrossText?: (v: number) => string; upText?: (v: number) => string; across?: number[]; empty: string; zero?: boolean; ends?: boolean; mark?: { at: number; label: string } }) {
   const points = useMemo(() => curves.flatMap((curve, i) => curve.points.map(([x, y], k) => ({ x, y, i, last: k === curve.points.length - 1 }))), [curves]);
   const dots = useMemo(() => (points.length > MOST_DOTS ? points.filter((point) => ends && point.last) : points), [points, ends]);
   const rows = useMemo(() => ({ length: dots.length, Line: dots.map((dot) => curves[dot.i]!.label), At: dots.map((dot) => xText(dot.x)), Value: dots.map((dot) => yText(dot.y)) }), [dots, curves, xText, yText]);
@@ -516,7 +516,7 @@ function Curves({ label, curves, xText, yText, upText = yText, across, empty, ze
   const inkOf = (i: number) => SERIES[i % SERIES.length]!;
   return (
     <Stack gap="s">
-      <Axes x={x} y={y} xText={xText} yText={upText} across={across}>
+      <Axes x={x} y={y} xText={acrossText} yText={upText} across={across}>
         <>
           <Chart<{ Line: string; At: string; Value: string }>
             label={label}
@@ -579,17 +579,20 @@ export function Lines({ of, columns }: { of: Source; columns: Column[] }) {
     const day = (at: number) => dayText(at, own);
     // Within one day it is the clock that tells two rows apart.
     const word = first !== undefined && last !== undefined && first !== last && day(first) === day(last) ? (at: number) => clockIn(own)(at * 1000) : day;
+    const at = (word: (ts: number) => string) => (row: number) => {
+      const ts = times[row] ?? null;
+      return ts !== null ? word(ts) : Number.isInteger(row) && rows[row] ? String(row + 1) : "";
+    };
     return {
       curves: columns.map(({ column, label }) => ({ label: label ?? wordsOf(column), points: rows.flatMap((row, i): [number, number][] => (decimalNumber(row[column]) === null ? [] : [[i, decimalNumber(row[column])!]])) })),
       over: first === undefined || last === undefined ? null : first === last ? word(first) : `${word(first)} to ${word(last)}`,
-      xText: (at: number) => {
-        const ts = times[at] ?? null;
-        return ts !== null ? word(ts) : Number.isInteger(at) && rows[at] ? String(at + 1) : "";
-      },
+      xText: at(word),
+      // The dates in full are the caption's: a plot three abreast has room for two short ones.
+      acrossText: at(word === day ? (ts) => axisDay(ts, own, last! - first!) : word),
     };
   }, [data, zone, columns]);
   const yText = useMemo(() => (v: number) => viewText(v, format, zone, unit) ?? "", [format, zone, unit]);
-  if (!data?.rows.length) return <Waiting label="The lines" of={of} error={error} pending={pending} charts={1} lines={columns.length > 1 ? 3 : 2} />;
+  if (!data?.rows.length) return <Waiting label="The chart" of={of} error={error} pending={pending} charts={1} lines={columns.length > 1 ? 3 : 2} />;
   const label = drawn.curves.map((curve) => curve.label).join(", ");
   // Several lines are named by the key under them.
   const caption = [drawn.curves.length === 1 && label, drawn.over].filter(Boolean).join(", ");
@@ -599,7 +602,7 @@ export function Lines({ of, columns }: { of: Source; columns: Column[] }) {
   return (
     <Drawn held={held} whose={whoseOf(data)}>
       {caption && <p style={NOTE}>{caption}</p>}
-      <Curves label={label} curves={drawn.curves} xText={drawn.xText} yText={yText} upText={(v) => axisText(v, format, unit)} across={across} empty={emptyOf(of, label)} ends />
+      <Curves label={label} curves={drawn.curves} xText={drawn.xText} yText={yText} acrossText={drawn.acrossText} upText={(v) => axisText(v, format, unit)} across={across} empty={emptyOf(of, label)} ends />
     </Drawn>
   );
 }

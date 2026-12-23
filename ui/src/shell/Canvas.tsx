@@ -457,7 +457,7 @@ export default function Canvas({
               <Corner
                 eid="popup.resize"
                 name={`Resize the ${one?.label ?? kind} popup`}
-                size={popupAt}
+                size={() => popupAt}
                 least={popup!.least}
                 room={() => ({ w: box.w - popupAt.x, h: box.h - popupAt.y })}
                 onLive={(size) => setHeld(size && { ...popupAt, ...size })}
