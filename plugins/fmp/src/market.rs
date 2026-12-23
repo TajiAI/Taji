@@ -2,7 +2,8 @@
 //! day's movers off FMP's ranked lists, and its filtered stock screen.
 
 use serde_json::{Value, json};
-use taji_plugin::vendor::brokerage::reference::{self, new_york};
+use taji_plugin::vendor::brokerage::reference;
+use taji_plugin::vendor::filings::accepted_utc;
 use taji_plugin::vendor::types::px;
 use taji_plugin::vendor::{Hotlist, Unit, VendorError, read};
 
@@ -105,11 +106,9 @@ pub(crate) async fn news(client: &Client, ask: &Unit) -> Result<Value, VendorErr
     Ok(json!({ "rows": rows }))
 }
 
-/// A story's `publishedDate`, New York time, in UTC seconds.
+/// A story's `publishedDate`, stated as SEC states an acceptance: New York time.
 fn published(row: &Value) -> Option<i64> {
-    let stated = row["publishedDate"].as_str()?;
-    let at = chrono::NaiveDateTime::parse_from_str(stated, "%Y-%m-%d %H:%M:%S").ok()?;
-    new_york(at.date(), at.time())
+    accepted_utc(row["publishedDate"].as_str()?)
 }
 
 /// Each story of a [`news`] body, known when published. FMP repeats a story

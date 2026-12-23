@@ -12,6 +12,7 @@ use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::reference::{insider_trades::Row, knowable};
 use taji_plugin::vendor::brokerage::traits::Raw;
+use taji_plugin::vendor::filings::{holdings_change, insider_kind};
 
 use super::Edgar;
 use super::filings::{indexed, latest_indexed, latest_of};
@@ -177,18 +178,6 @@ fn of_ask(all: Vec<Filing>, ask: &Unit, market: bool, at: i64) -> Vec<Filing> {
         .collect()
 }
 
-fn kind(code: &str) -> &'static str {
-    match code {
-        "P" => "buy",
-        "S" => "sell",
-        "A" => "award",
-        "M" | "X" => "exercise",
-        "F" => "tax",
-        "G" => "gift",
-        _ => "other",
-    }
-}
-
 /// The `insider_trades` rows `raw` (a [`read`] body) holds, a row per line,
 /// knowable at its filing's header acceptance, else the end of its filing
 /// date, else `first_seen`. `shares` and `value` are signed, a disposal
@@ -229,7 +218,6 @@ pub(crate) fn insider_trades_rows(raw: &Value, first_seen: i64) -> Vec<Row> {
             let shares = decimal(&l["shares"]).map(|s| if disposed { -s } else { s });
             let price = decimal(&l["price"]);
             let owned_after = decimal(&l["owned_after"]);
-            let base = owned_after.zip(shares).map(|(after, s)| after - s);
             rows.push(Row {
                 accession: accession.clone(),
                 line,
@@ -248,7 +236,7 @@ pub(crate) fn insider_trades_rows(raw: &Value, first_seen: i64) -> Vec<Row> {
                 officer: flag("officer"),
                 ten_percent: flag("ten_percent"),
                 date: date(&l["date"]),
-                kind: Some(kind(&code).to_string()),
+                kind: Some(insider_kind(&code).to_string()),
                 code,
                 security: text(&l["security"]),
                 derivative: l["derivative"].as_bool(),
@@ -258,10 +246,8 @@ pub(crate) fn insider_trades_rows(raw: &Value, first_seen: i64) -> Vec<Row> {
                 owned_after,
                 direct: l["direct"].as_bool(),
                 plan_10b5_1: f["plan_10b5_1"].as_bool(),
-                pct_holdings_change: base
-                    .zip(shares)
-                    .filter(|(base, _)| !base.is_zero())
-                    .map(|(base, s)| (s / base * Decimal::ONE_HUNDRED).round_dp(10)),
+                pct_holdings_change: (shares.zip(owned_after))
+                    .and_then(|(shares, after)| holdings_change(shares, after)),
                 url: text(&f["url"]),
                 ..Default::default()
             });

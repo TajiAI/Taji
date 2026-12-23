@@ -8,8 +8,9 @@
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::reference::{
-    self, Currency, FundamentalKind, Line, Period, fundamentals::Row, knowable, new_york,
+    self, Currency, FundamentalKind, Line, Period, fundamentals::Row, knowable,
 };
+use taji_plugin::vendor::filings::accepted_utc;
 use taji_plugin::vendor::types::px;
 use taji_plugin::vendor::{Unit, VendorError, read};
 
@@ -35,8 +36,9 @@ const PERIODS: [(Period, &str, u32); 2] = [
 /// A line and the FMP fields it sums.
 type Summed = (Line, &'static [&'static str]);
 
-/// The lines of the statement [`Line::kind`] names. A field FMP states only as a net or a mix of lines
-/// (`longTermNetDebtIssuance`, `accruedExpenses`) is not read.
+/// The lines of the statement [`Line::kind`] names. A field FMP states only as
+/// a net or a mix of lines (`longTermNetDebtIssuance`, `accruedExpenses`) is
+/// not read.
 const LINES: &[Summed] = &[
     (Line::Revenue, &["revenue"]),
     (Line::CostOfRevenue, &["costOfRevenue"]),
@@ -285,12 +287,13 @@ pub(crate) fn rows(raw: &Value, seen: i64) -> Vec<Row> {
                 ),
             ];
             let day = |key: &str| stated[key].as_str().and_then(|day| day.parse().ok());
+            let accepted = stated["acceptedDate"].as_str().and_then(accepted_utc);
             let filing = Row {
                 period_end_date: day("date"),
                 fiscal_year: (stated["fiscalYear"].as_str()).and_then(|year| year.parse().ok()),
                 fiscal_quarter: (stated["period"].as_str())
                     .and_then(|period| period.strip_prefix('Q')?.parse().ok()),
-                ..of(period, knowable(accepted(stated), day("filingDate"), seen))
+                ..of(period, knowable(accepted, day("filingDate"), seen))
             };
             rows.extend(
                 (LINES.iter().map(|(line, fields)| (*line, sum(fields))))
@@ -315,12 +318,6 @@ fn sum(stated: &Value, fields: &[&str]) -> Option<Decimal> {
     (fields.iter())
         .filter_map(|field| px::from_json(&stated[*field]))
         .reduce(|a, b| a + b)
-}
-
-/// When SEC accepted `stated`'s filing, UTC seconds: FMP states New York time.
-fn accepted(stated: &Value) -> Option<i64> {
-    let (date, time) = stated["acceptedDate"].as_str()?.split_once(' ')?;
-    new_york(date.parse().ok()?, time.parse().ok()?)
 }
 
 #[cfg(test)]

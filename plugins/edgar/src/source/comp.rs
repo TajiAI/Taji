@@ -7,6 +7,7 @@ use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::reference::{executive_comp, knowable};
 use taji_plugin::vendor::brokerage::traits::Raw;
+use taji_plugin::vendor::filings::person;
 
 use super::Edgar;
 use super::filings::{indexed, knowable_at};
@@ -105,44 +106,6 @@ fn index_accepted(f: &crate::Filing) -> Option<i64> {
         .as_deref()
         .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
         .map(|at| at.timestamp())
-}
-
-/// The words that open an executive's title in a summary compensation table's
-/// name cell.
-const TITLE_WORDS: &str = "Executive Senior Vice President Chairman Chair Chief CEO CFO COO \
-    General Former Corporate Group Director Managing Principal Treasurer Secretary Controller EVP \
-    SVP Co-Founder Founder Interim Head Global";
-
-/// The person and their title off a name cell edgartools splits wherever the
-/// filing wraps it (`Sam B. Example Executive Vice` / `President and CEO
-/// Microsoft Commercial`): the name up to its first title word, each word's
-/// footnote mark (`Sample5`) dropped, the rest of the cell before `title`;
-/// `None` for a cell that opens with a title word, which names no one (MSFT's
-/// 2022 proxy, `Executive Vice`, its name in the row before).
-fn person(name: &str, title: Option<&str>) -> Option<(String, Option<String>)> {
-    let words: Vec<&str> = name
-        .split_whitespace()
-        .map(|w| w.trim_end_matches(|c: char| c.is_ascii_digit() || "*†‡§".contains(c)))
-        .filter(|w| !w.is_empty())
-        .collect();
-    let cut = words
-        .iter()
-        .position(|w| {
-            TITLE_WORDS
-                .split_whitespace()
-                .any(|t| t == w.trim_end_matches(','))
-        })
-        .unwrap_or(words.len());
-    if cut == 0 {
-        return None;
-    }
-    let rest = words[cut..].join(" ");
-    let title = match (rest.is_empty(), title) {
-        (true, title) => title.map(str::to_string),
-        (false, Some(title)) => Some(format!("{rest} {title}")),
-        (false, None) => Some(rest),
-    };
-    Some((words[..cut].join(" "), title))
 }
 
 /// The `executive_comp` rows `raw` (a [`read`] body) holds, each knowable at

@@ -1,7 +1,9 @@
-//! A filing as SEC's submissions index states it, and the acceptance instant
-//! of its SGML header: what a filings source answers and the kernel's 13F
-//! store keeps.
+//! A filing as SEC's submissions index states it, which a filings source
+//! answers and the kernel's 13F store keeps, and what each source of filings
+//! and Congress's disclosures reads alike: an acceptance instant, a
+//! transaction's kind, an executive's name.
 
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 /// One filing in the submissions index, as SEC states it.
@@ -43,6 +45,83 @@ pub fn accepted_utc(et: &str) -> Option<i64> {
     taji_brokerage::reference::new_york(at.date(), at.time())
 }
 
+/// `insider_trades.kind` of a Form 3, 4 or 5 line's transaction `code`.
+#[must_use]
+pub fn insider_kind(code: &str) -> &'static str {
+    match code {
+        "P" => "buy",
+        "S" => "sell",
+        "A" => "award",
+        "M" | "X" => "exercise",
+        "F" => "tax",
+        "G" => "gift",
+        _ => "other",
+    }
+}
+
+/// `insider_trades.pct_holdings_change`: signed `shares` as a percent of what
+/// was held before them, `None` where nothing was.
+#[must_use]
+pub fn holdings_change(shares: Decimal, owned_after: Decimal) -> Option<Decimal> {
+    let before = owned_after - shares;
+    (!before.is_zero()).then(|| (shares / before * Decimal::ONE_HUNDRED).round_dp(10))
+}
+
+/// `political_trades.kind` of a disclosed `transaction` (`Purchase`,
+/// `Sale (Partial)`, `BUY`).
+#[must_use]
+pub fn disclosed_kind(transaction: &str) -> &'static str {
+    let transaction = transaction.to_lowercase();
+    if transaction.starts_with("purchase") || transaction.starts_with("buy") {
+        "buy"
+    } else if transaction.starts_with("sale") || transaction.starts_with("sell") {
+        "sell"
+    } else if transaction.starts_with("exchange") {
+        "exchange"
+    } else {
+        "other"
+    }
+}
+
+/// The words that open an executive's title in a summary compensation table's
+/// name cell.
+const TITLE_WORDS: &str = "Executive Senior Vice President Chairman Chair Chief CEO CFO COO \
+    General Former Corporate Group Director Managing Principal Treasurer Secretary Controller EVP \
+    SVP Co-Founder Founder Interim Head Global";
+
+/// The person and their title off a summary compensation table's name cell,
+/// which a source splits wherever the filing wraps it (`Sam B. Example Executive Vice` / `President and CEO
+/// Microsoft Commercial`): the name up to its first title word, each word's
+/// footnote mark (`Sample5`) dropped, the rest of the cell before `title`;
+/// `None` for a cell that opens with a title word, which names no one (MSFT's
+/// 2022 proxy, `Executive Vice`, its name in the row before).
+#[must_use]
+pub fn person(name: &str, title: Option<&str>) -> Option<(String, Option<String>)> {
+    let words: Vec<&str> = name
+        .split_whitespace()
+        .map(|w| w.trim_end_matches(|c: char| c.is_ascii_digit() || "*†‡§".contains(c)))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let cut = words
+        .iter()
+        .position(|w| {
+            TITLE_WORDS
+                .split_whitespace()
+                .any(|t| t == w.trim_end_matches(','))
+        })
+        .unwrap_or(words.len());
+    if cut == 0 {
+        return None;
+    }
+    let rest = words[cut..].join(" ");
+    let title = match (rest.is_empty(), title) {
+        (true, title) => title.map(str::to_string),
+        (false, Some(title)) => Some(format!("{rest} {title}")),
+        (false, None) => Some(rest),
+    };
+    Some((words[..cut].join(" "), title))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -54,5 +133,38 @@ mod tests {
         assert_eq!(accepted_utc("2024-01-02 16:30:00"), Some(1_704_231_000));
         assert_eq!(accepted_utc("2022-04-28"), None);
         assert_eq!(accepted_utc(""), None);
+    }
+
+    #[test]
+    fn a_change_in_holdings_is_a_percent_of_what_was_held() {
+        let change = |shares: i64, after: i64| holdings_change(shares.into(), after.into());
+        assert_eq!(change(-25, 75), Some((-25).into()));
+        assert_eq!(change(10, 30), Some(50.into()));
+        assert_eq!(change(10, 10), None);
+    }
+
+    #[test]
+    fn a_disclosed_transaction_is_one_of_four_kinds() {
+        for (stated, kind) in [
+            ("Purchase", "buy"),
+            ("BUY", "buy"),
+            ("Sale (Partial)", "sell"),
+            ("Exchange", "exchange"),
+            ("Received", "other"),
+        ] {
+            assert_eq!(disclosed_kind(stated), kind, "{stated}");
+        }
+    }
+
+    #[test]
+    fn a_name_cell_is_its_person_and_their_title() {
+        let person = |cell| person(cell, None);
+        let named = |name: &str, title: &str| Some((name.to_string(), Some(title.to_string())));
+        assert_eq!(
+            person("Pat Q. Example Chief Executive Officer"),
+            named("Pat Q. Example", "Chief Executive Officer")
+        );
+        assert_eq!(person("Pat Example5"), Some(("Pat Example".into(), None)));
+        assert_eq!(person("Executive Vice"), None);
     }
 }
