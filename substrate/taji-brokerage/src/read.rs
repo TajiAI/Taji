@@ -31,6 +31,7 @@ use crate::data_request::{
     is_continuous, is_dated_future, is_future_option, parse_legs,
 };
 use crate::intent::{Instrument, Leg, Side, option_parts};
+use crate::reference::counted;
 
 /// Who may set what: the wire and MCP set `provider` and `refresh`, the wire `wait`, `first`, `by_order` and `composite`; `fetch`
 /// sets `buy` and `dry_run`; a seat sets `lagged` and `prefer` (its own
@@ -1525,6 +1526,11 @@ pub fn utc_micros(name: &str) -> Field {
     )
 }
 
+/// `fields`, each stating its unit as a column of `product` ([`counted`]).
+fn units(product: &str, fields: Vec<Field>) -> impl Iterator<Item = Field> {
+    fields.into_iter().map(move |f| counted(product, f))
+}
+
 /// Bars as rows: `knowable` the instant a reader may act on the bar.
 #[must_use]
 pub fn bars_schema() -> SchemaRef {
@@ -1541,7 +1547,7 @@ pub fn bars_schema() -> SchemaRef {
     for name in ["vwap", "trade_count", "up_volume", "down_volume"] {
         fields.push(Field::new(name, DEC, true));
     }
-    Arc::new(Schema::new(fields))
+    Arc::new(Schema::new(units("bars", fields).collect::<Vec<_>>()))
 }
 
 /// Chain snapshots as rows, [`chain_fields`] each, then the kernel's
@@ -1555,7 +1561,7 @@ pub fn chains_schema() -> SchemaRef {
     ];
     fields.extend(chain_fields());
     fields.extend(CHAIN_DERIVED.map(|name| Field::new(name, DEC, true)));
-    Arc::new(Schema::new(fields))
+    Arc::new(Schema::new(units("chains", fields).collect::<Vec<_>>()))
 }
 
 /// A leg set's net (`quotes` with `legs`), a row per leg in leg order: the
@@ -1567,7 +1573,7 @@ pub fn chains_schema() -> SchemaRef {
 /// ([`crate::spread::Net`]).
 #[must_use]
 pub fn legs_schema() -> SchemaRef {
-    let mut fields = vec![
+    let set = vec![
         Field::new("provider", DataType::Utf8, false),
         Field::new("feed", DataType::Utf8, true),
         Field::new("net_bid", DEC, false),
@@ -1579,8 +1585,8 @@ pub fn legs_schema() -> SchemaRef {
         Field::new("ratio", DataType::UInt32, false),
         Field::new("underlying", DataType::Utf8, false),
     ];
-    fields.extend(chain_fields());
-    Arc::new(Schema::new(fields))
+    let fields = units("legs", set).chain(units("chains", chain_fields()));
+    Arc::new(Schema::new(fields.collect::<Vec<_>>()))
 }
 
 /// Quotes as rows, one a symbol: `ts` the book's instant (else the trade's
@@ -1633,7 +1639,7 @@ pub fn quotes_schema() -> SchemaRef {
         DataType::List(Arc::new(Field::new_list_field(DataType::Utf8, true))),
         false,
     ));
-    Arc::new(Schema::new(fields))
+    Arc::new(Schema::new(units("quotes", fields).collect::<Vec<_>>()))
 }
 
 /// A `trades` span's rows, one per [`TradeTick`]: `ts_event` the venue's
@@ -1645,7 +1651,7 @@ pub fn quotes_schema() -> SchemaRef {
 /// decides; `delay_s` as [`quotes_schema`]'s. The part names the provider.
 #[must_use]
 pub fn trades_schema() -> SchemaRef {
-    Arc::new(Schema::new(vec![
+    let fields = vec![
         Field::new("symbol", DataType::Utf8, false),
         Field::new("ts_event", DataType::Int64, true),
         Field::new("ts_init", DataType::Int64, false),
@@ -1663,7 +1669,8 @@ pub fn trades_schema() -> SchemaRef {
         Field::new("side", DataType::Int64, true),
         Field::new("side_by", DataType::Utf8, true),
         Field::new("off_exchange", DataType::Boolean, true),
-    ]))
+    ];
+    Arc::new(Schema::new(units("trades", fields).collect::<Vec<_>>()))
 }
 
 /// `ticks` as a [`trades_schema`] batch.
@@ -1785,7 +1792,7 @@ pub struct TapedPrints {
 /// ([`TapedPrints`]).
 #[must_use]
 pub fn trades_tape_schema() -> SchemaRef {
-    Arc::new(Schema::new(vec![
+    let fields = vec![
         Field::new("symbol", DataType::Utf8, false),
         Field::new("ts_init", DataType::Int64, false),
         Field::new("open", DEC, true),
@@ -1796,7 +1803,10 @@ pub fn trades_tape_schema() -> SchemaRef {
         Field::new("buy_volume", DEC, false),
         Field::new("sell_volume", DEC, false),
         Field::new("trades", DataType::Int64, false),
-    ]))
+    ];
+    Arc::new(Schema::new(
+        units("trades_tape", fields).collect::<Vec<_>>(),
+    ))
 }
 
 /// `rows` as a [`trades_tape_schema`] batch.

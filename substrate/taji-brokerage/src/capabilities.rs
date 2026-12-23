@@ -570,7 +570,7 @@ pub enum DataProduct {
 }
 
 /// The core products [`DataProduct::ALL`] leaves out.
-const UNLISTED: [DataProduct; 3] = [
+pub(crate) const UNLISTED: [DataProduct; 3] = [
     DataProduct::Series,
     DataProduct::Economic,
     DataProduct::Ipos,
