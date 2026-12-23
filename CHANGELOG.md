@@ -15,6 +15,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - Order your data sources by kind of data (news, earnings, option chains) as well as by asset class. Wire 0.13.0, additive: `POST /verb/link/prefer` takes `product`.
 - **Pop out** in a pane's head opens that pane alone in a small window that stays on top.
 - An act your agent is waiting on sends you a notification while Taji's window is not in front.
+- Your agent is told which parts of a view it made have no data, and what would serve each: such a view read as ready. Wire 0.13.0, additive: the layout verbs answer `short`, a view's own `state` and `sentence` say it, and a view shown as an answer has them too.
 - Plugin SDK, unversioned while 0.x: `@taji/plugin/kit` carries the layout and trading parts a view is drawn with (`Stack`, `Grid`, `Card`, `Section`, `Stat`, `Slider`, `Listing`, `Payoff`, `Smile` and the rest of `agent/skills/taji/references/view-kit.md`), and `@taji/plugin/chart`'s `Chart` draws lines, areas, bands and scatter.
 - Plugin SDK, unversioned while 0.x: `@taji/plugin` gains `SourceMark` and `TAJI`, a pane's own mark of who served it, and `PaneSource`, `SourceRefused` and `Pane.source`, a compiled-in pane's pin; `sayRefused`, a refusal on the window's note; a process plugin's `earnings` row may state its own surprise.
 - A plugin's pane that throws says so in its place, in Taji's words, with Reload, Fix, Show as table and Revert where each applies. The mark on a pane your agent wrote now says that Taji does not check the figures it draws.
@@ -37,6 +38,8 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - A chart pinned to a provider that is unlinked, locked or cannot serve keeps its pin and offers Use Auto and Link: it moved to another provider unasked, or drew the bars another had left on this device.
 - The ladder streams its book from the provider you pick for it, and says why where that one cannot stream depth; where nothing you linked can, it says so beside **Link a source**.
 - A chart's source card says which bars its own are built from (15-minute bars from 5-minute ones). Wire 0.13.0, additive: a bars `status` carries `built_from`.
+- A plain field, menu or button in a plugin's pane takes Taji's look, where it was a bare web page's; any style of the pane's own wins.
+- `GET /get/details` states what each figure counts (`unit` on its field), so a market cap reads `$3.32T` with no format given. Wire 0.13.0, additive.
 - Popovers open on the press, `@taji/plugin/kit`'s `Popover` too; the search keeps its rows while you type on.
 - A symbol change no longer flies the old legend's figures to the new one's.
 - The window draws its outline at once, before its page; a kernel that stops answering offers Restart.
