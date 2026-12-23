@@ -35,7 +35,7 @@ Each pane's controls are on its own page:
 A pane names who its figures are from in its head or foot: `Schwab`, or `Yahoo Finance D · Delayed 15m` where they are late. `Taji` there means the kernel worked the figure out, because no source stated it.
 
 1. Click the name. **Auto** follows the order of your data sources; below it are the linked providers that serve this kind of data, one that cannot saying why, then those you could link.
-2. Pick one. The pane reads from it alone, and a pin beside the name says so. If it cannot answer, the pane says why and offers **Use Auto** or the way to link it: it never shows another provider's figures unsaid.
+2. Pick one. The pane reads from it alone, and a pin beside the name says so. The Watchlist, Details, the order ticket and the Calendar's earnings, dividends and IPO tabs take no pin: a pick there is for that kind of data in every pane without one. If the provider cannot answer, the pane says why and offers **Use Auto** or the way to link it: it never shows another provider's figures unsaid.
 3. To use it in every pane, click the name again, then **Use … for news everywhere** (or chains, or quotes: the kind of data the pane shows). Your agent can ask for the same order with `POST /verb/link/prefer`; it waits for your yes.
 
 ## Sync charts

@@ -267,7 +267,7 @@ Each compares the final drawings too, and a failure names the first differing ro
 
 `indicators/check` runs the same checks and stores nothing.
 
-Those checks say a script is well behaved, not that it computes what you meant. `POST /verb/desk/<id>/indicators/compare` lists the bars on which two sets of values differ: two indicators, two versions of one (`pulse@1` and `pulse@2`), or an indicator and values you give from elsewhere. It reads one symbol's closed bars and stores nothing.
+Those checks say a script is well behaved, not that it computes what you meant. `POST /verb/desk/<id>/indicators/compare` lists the bars on which two sets of values differ: two indicators, two versions of one (`pulse@1` and `pulse@2`), or an indicator and values you give from elsewhere. It reads one symbol's closed bars, counts every bar that differs, lists the newest 50 and stores nothing. An indicator that reads more than its own bars (another plot, a data product, daily bars) is refused `not_comparable`.
 
 A write compiles and checks off the kernel's turn, so the kernel answers everything else meanwhile; one rustc runs at a time, so two writes compile one after the other. rustc is killed past 60 seconds or 1 GiB resident, and every run in the check has its fuel budget, so the wait is bounded. The indicator pass then runs before the answer, so the next `GET /get/indicators` reads the new version.
 

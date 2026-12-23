@@ -49,11 +49,11 @@ You can also talk to your agent inside Taji's window.
 
 The conversation floats: **Place as pane** puts it in the canvas, **Pop out** in a window, and `✕` hides it while its turn runs on.
 
-An answer that is clearer drawn than written comes as a view: figures, tables, sliders and charts floating over the canvas. Claude's views draw while it writes them, part by part, each figure reading its data as it lands, and a slider you move meanwhile stays where you put it; another agent's appear once written. **Keep** puts a view on the desk, and `✕` lets it go.
+An answer that is clearer drawn than written comes as a view: figures, tables, sliders and charts floating over the canvas. Claude's views draw while it writes them, part by part, each figure reading its data as it lands, and a slider you move meanwhile stays where you put it; another agent's appear once written. **Keep** puts a view on the desk, **Eject to TSX** opens it as a pane whose code is yours to change, and `✕` lets it go.
 
 Ask for a change to a view ("start the slider at 10%", "add a column for volume") and your agent changes that part alone; what you moved stays where you put it.
 
-Under an answer that changed your desks is a line, `Changed 5 things`. Click it to see each one. **Undo 3** takes back the three nothing has touched since, and **Redo** puts them back. The rest is listed under **Stays**, each with why: you changed it after your agent did, or it is an alert. Orders are never undone here: cancel them in [Trade](trading.md).
+Under an answer that changed your desks is a line, `Changed 5 things`. Click it to see each one. **Undo 3** takes back the three nothing has touched since, and **Redo** puts them back. The rest is listed under **Stays**: what you changed after your agent did, with what it is now, and what Undo never takes back, such as an alert, a watchlist row, a layout move, a closed pane or a setting. Orders are never undone here: cancel them in [Trade](trading.md). Taji keeps the last 20 requests, until it restarts.
 
 A chat opens in Auto: the client asks nothing, and only Taji's own holds apply ([below](#bound-your-agent)). In a mode that asks, such as Claude Code's Manual, you allow each call. An order asks once, in Taji's approval card.
 
