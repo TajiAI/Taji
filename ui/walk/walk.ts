@@ -768,8 +768,9 @@ const main = async () => {
   const choose = async (preset: string) => {
     if (preset === "quad_grid") return void (await post(`desk/${desk}/layouts/add`, { preset }));
     await page.locator('[data-eid="toolbar.layouts.add"]').click();
-    // The dock hides off its edge, so the pointer arrives on its handle first.
-    await page.locator('[data-eid="dock.handle"]').hover();
+    // The dock opens by its key: focus in it holds it, where a pointer has 300 ms to reach it.
+    await page.locator('[data-eid="dock.handle"]').press("ControlOrMeta+Alt+KeyB");
+    await page.locator('[data-eid="dock"] .dock-app:focus').waitFor();
     await page.locator('[data-eid="dock.library"]').click();
     await page.locator('[data-eid="gallery.card.chart"]').click();
     await page.keyboard.press("Escape");
