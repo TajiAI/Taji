@@ -502,7 +502,7 @@ pub fn unheld() -> Refusal {
 
 /// What the chart says of a chain whose source gives most of it no open interest, as TradeStation's over
 /// 500 contracts.
-pub const UNSTATED: &str = "The source of this symbol's option chain gives most of it no open interest, so GEX has no levels to draw. In an Options pane, click the source's name and use another for option chains everywhere.";
+pub const UNSTATED: &str = "The source of this symbol's option chain gives most of it no open interest, so GEX has no levels to draw. In an Options pane, click the source's name and use another for chains everywhere.";
 
 /// What the chart says of a live chain with too few quotes to price.
 pub const UNQUOTED: &str = "Most of this symbol's options have no quotes right now, so GEX has no levels to draw. They draw once its options are quoted.";
