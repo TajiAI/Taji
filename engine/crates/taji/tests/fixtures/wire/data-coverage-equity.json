@@ -26,6 +26,12 @@
           "cost": "free",
           "from": null,
           "history": "range",
+          "link": "fmp"
+        },
+        {
+          "cost": "free",
+          "from": null,
+          "history": "range",
           "link": "ibkr"
         },
         {

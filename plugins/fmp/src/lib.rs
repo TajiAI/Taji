@@ -53,6 +53,7 @@ impl taji_plugin::Plugin for Plugin {
 
     fn build(&self, b: &mut taji_plugin::Build) {
         b.source(source::Fmp::default);
+        b.mark(include_bytes!("../ui/mark.svg").as_slice());
     }
 }
 

@@ -22,7 +22,7 @@ const facet = (s: ReturnType<typeof sheet>, id: string) => s.groups.flatMap(([, 
 
 test("the equity sheet: linked first, the keyless among them, then the provider order, four groups", () => {
   const s = sheet();
-  expect(s.providers).toEqual(["alpaca", "edgar", "yahoo", "tradestation", "robinhood-agentic", "ibkr", "schwab", "databento", "massive", "unusual-whales"]);
+  expect(s.providers).toEqual(["alpaca", "edgar", "yahoo", "tradestation", "robinhood-agentic", "ibkr", "schwab", "databento", "massive", "unusual-whales", "fmp"]);
   expect(s.groups.map(([group]) => group)).toEqual(["Access", "History", "Live", "Reference"]);
 });
 

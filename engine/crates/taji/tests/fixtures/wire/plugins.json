@@ -383,6 +383,48 @@
     "written": null
   },
   {
+    "card": {
+      "cost": "Free tier or plan",
+      "feed": "End of day on free",
+      "needs": "API key",
+      "value": "Fundamentals, estimates and prices"
+    },
+    "claims": [
+      "fmp"
+    ],
+    "consent": null,
+    "data_budget": "0",
+    "desk_records": false,
+    "details": null,
+    "enabled": true,
+    "fields": [],
+    "free": false,
+    "id": "fmp",
+    "indicators": [],
+    "kind": "data",
+    "layers": [],
+    "live": false,
+    "mark": {
+      "optical": null,
+      "src": "/plugin/fmp/mark"
+    },
+    "name": "Financial Modeling Prep",
+    "nodes": [],
+    "notices": false,
+    "orders": false,
+    "panes": [],
+    "products": [],
+    "reason": null,
+    "relaunch": null,
+    "sidecars": [],
+    "skill": [],
+    "source": "build",
+    "spent_usd": "0",
+    "verbs": [],
+    "version": "0.1.0",
+    "written": null
+  },
+  {
     "card": null,
     "claims": [
       "edgar"

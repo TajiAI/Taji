@@ -131,7 +131,7 @@ const ROOT_KEYS: [&str; 12] = [
     "active", "agent", "busy", "data", "desk", "desks", "link", "plugins", "trading", "ui",
     "update", "version",
 ];
-const PLUGIN_IDS: [&str; 26] = [
+const PLUGIN_IDS: [&str; 27] = [
     "alpaca",
     "bitstamp",
     "cboe-daily",
@@ -139,6 +139,7 @@ const PLUGIN_IDS: [&str; 26] = [
     "databento",
     "discord",
     "edgar",
+    "fmp",
     "fred",
     "gemini",
     "ibkr",
@@ -166,7 +167,7 @@ const PLUGIN_IDS: [&str; 26] = [
 /// harness's.
 #[test]
 fn the_harness_switches_off_every_keyless_source() {
-    let facts: [&taji_plugin::vendor::Facts; 17] = [
+    let facts: [&taji_plugin::vendor::Facts; 18] = [
         &taji_alpaca::source::FACTS,
         &cboe_daily::source::FACTS,
         &ssga::source::FACTS,
@@ -175,6 +176,7 @@ fn the_harness_switches_off_every_keyless_source() {
         &taji_bitstamp::source::FACTS,
         &taji_massive::source::FACTS,
         &taji_unusual_whales::source::FACTS,
+        &taji_fmp::source::FACTS,
         &taji_fred::source::FACTS,
         &taji_databento::source::FACTS,
         &taji_robinhood::source::FACTS,

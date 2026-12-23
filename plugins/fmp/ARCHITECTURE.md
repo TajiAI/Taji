@@ -43,6 +43,7 @@ What Taji reads, down to each field it fills, is [`docs/reference/coverage/fmp.m
 | File | What it owns | Read first |
 |---|---|---|
 | `plugins/fmp/taji-plugin.toml` | The manifest: id, the one `[[sources]]`, the `fmp` link form with its steps and the key field. | `[[link]]` |
+| `plugins/fmp/ui/mark.svg` | The drawn mark on its Connections card. | none |
 | `plugins/fmp/src/lib.rs` | `Plugin`; the HTTP `Client` (quote, quote list, daily bars, key check) and its `HistoricalData`; `FmpError` and the status mapping; the routes a plan lacks; the per-login `Budget` table and `rate_limits`; `parse_bars`; `spell`; `scrub`, which masks a key-shaped run in an error. | `Client::get` |
 | `plugins/fmp/src/source.rs` | `Fmp`, the `Source` the hub seats; `READS`, `FILLS`, `CAP` and `FACTS`; the quote and forming-day mappers. | `quotes` |
 | `plugins/fmp/src/offer.rs` | `OFFER`: what `data/coverage` lists FMP as offering by class. | `offered` |
