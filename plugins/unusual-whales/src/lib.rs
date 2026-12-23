@@ -440,7 +440,7 @@ impl Client {
                 .or_else(|| v["error"]["code"].as_str())
                 .map(str::to_string)
         });
-        let words = || scrub(&words(json.as_ref(), &body, status));
+        let words = || words(json.as_ref(), &body, status);
         let refused = match status {
             200..=299 => {
                 return json.ok_or_else(|| {
@@ -484,16 +484,17 @@ enum Attempt {
 }
 
 /// UW's own sentence out of an error body (`message`, a 400's
-/// `error.message`, a 422's `msg`), else the body cut short, else the status.
+/// `error.message`, a 422's `msg`), else the body, [`scrub`]bed whole and then
+/// cut short, else the status.
 fn words(json: Option<&Value>, body: &str, status: u16) -> String {
     json.and_then(|v| {
         (v["message"].as_str())
             .or_else(|| v["error"]["message"].as_str())
             .or_else(|| v["msg"].as_str())
-            .map(str::to_string)
+            .map(scrub)
     })
     .or_else(|| {
-        let cut: String = body.trim().chars().take(200).collect();
+        let cut: String = scrub(body.trim()).chars().take(200).collect();
         (!cut.is_empty()).then_some(cut)
     })
     .unwrap_or_else(|| format!("HTTP {status}"))
@@ -990,6 +991,13 @@ mod tests {
             matches!(&e, UwError::Unreachable(m) if !m.contains(KEY)),
             "{e}"
         );
+    }
+
+    /// Cut short before the scrub, the key's first characters would stay.
+    #[test]
+    fn a_key_across_the_cut_never_shows() {
+        let said = words(None, &format!("{}{KEY}", "- ".repeat(90)), 500);
+        assert!(!said.contains(&KEY[..8]), "{said}");
     }
 
     #[test]
