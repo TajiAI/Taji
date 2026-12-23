@@ -9,7 +9,7 @@ import type { Answer, LayoutNode } from "@taji/kit/shell/layout";
 import { named } from "@taji/kit/link/forms";
 import { textOf } from "@taji/kit/state/item";
 import type { RowsBody } from "@taji/kit/state/rows";
-import type { Period, Spec, StudyCard, StudyRow, StudyRun } from "@taji/kit/state/study";
+import { studyNode, type Period, type Spec, type StudyCard, type StudyRow, type StudyRun } from "@taji/kit/state/study";
 import { asOfIn } from "@taji/kit/state/time";
 import Table, { type Columns } from "@taji/kit/table/Table";
 import { said } from "@taji/kit/trade/refusal";
@@ -70,7 +70,7 @@ function filtered(card: StudyCard, symbol: string | null): StudyCard & { of?: nu
 }
 
 function Study({ deskId, paneId, id, part, chart }: { deskId: string; paneId: number; id: string; part?: Part; chart: string | null }) {
-  const run = useNode<StudyRun>(`desk/${deskId}/studies/${id}`);
+  const run = useNode<StudyRun>(studyNode(deskId, { study: id }));
   const symbol = useNode<{ symbol: string | null }>(chart ? `${chart}/view` : null).data?.symbol ?? null;
   if (run.error)
     return (

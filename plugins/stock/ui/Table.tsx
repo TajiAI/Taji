@@ -1,12 +1,13 @@
 // The `taji.table` pane (`engine/crates/taji/src/stock_panes.rs` `TableProps`): a product's rows, or a table the kernel
 // stored (`GET /read/desk/<id>/tables/<tid>`), in the columns and formats its props name. A sort is the pane's props,
 // posted whole through `layout/set_props`; a row's symbol sets the followed chart's; a cell's provider and times show on
-// its focus or hover; the head says when the figures were computed. Sorting served rows is display: the kernel ranks.
+// its focus or hover; the head says when the figures were computed, or how far a running table has read, its rows drawn as
+// they land and its caveats once they all have. Sorting served rows is display: the kernel ranks.
 // A stored table's column head opens a menu that adds the column to the watchlist; one a Desk custom computed says "yours".
 import { Menu } from "@base-ui/react/menu";
 import { AtSign, Ellipsis } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
-import { act, decimalNumber, mention, setPaneProps, setSymbol, Unserved, useDisplayTz, useNode, useProduct, useTicks, verb, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
+import { act, decimalNumber, mention, Refused, setPaneProps, setSymbol, Unserved, useDisplayTz, useNode, useProduct, useTicks, verb, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
 import { printed, type Format } from "@taji/plugin/kit";
 import { asOfIn } from "@taji/kit/state/time";
 import { textOf } from "@taji/kit/state/item";
@@ -216,7 +217,9 @@ export default function StockTable({ deskId, chart, paneId, props: raw }: PanePr
 
   const { error, pending } = product ? read : table;
   const never = !product && table.data?.computed_utc === 0;
-  if (!props || !grid || never) {
+  const reading = (!product && table.data?.reading) || null;
+  // A run that failed left nothing stored: its reason stands, not the rows it had read.
+  if (!props || !grid || never || (reading && error instanceof Refused)) {
     return (
       <section className="stk" data-eid="stock.table">
         {props && error ? (
@@ -302,9 +305,9 @@ export default function StockTable({ deskId, chart, paneId, props: raw }: PanePr
   return (
     <section className="stk" data-eid="stock.table">
       <p className="stk-head" data-eid="stock.table.head">
-        {count}
+        {reading ? `${reading.done} of ${reading.of} read` : count}
         {table.data && table.data.filtered > 0 && ` · ${table.data.filtered} filtered out`}
-        {grid.at !== null && ` · ${product ? "Updated" : "Computed"} ${asOf(grid.at)}`}
+        {grid.at !== null && !reading && ` · ${product ? "Updated" : "Computed"} ${asOf(grid.at)}`}
       </p>
       <Said as="p" className="stk-said" said={said} />
       {line && <Line values={runOf(run.data, line.column)} label={`${line.column}, ${lastOf(runOf(run.data, line.column))}`} />}
@@ -315,14 +318,14 @@ export default function StockTable({ deskId, chart, paneId, props: raw }: PanePr
         rows={grid.rows}
         rowKey={(row) => row.key}
         rowProps={(row) => ({ "data-row": (lead ? row.symbol : row.cells[0]?.text) ?? "" })}
-        empty="No rows"
+        empty={reading ? "" : "No rows"}
         selected={selected}
         onRow={pick}
         picks={(row) => row.symbol !== null && row.symbol.includes(":")}
         sort={sort}
         onSort={onSort}
       />
-      {table.data && (table.data.gaps.length > 0 || table.data.assumed.length > 0) && (
+      {table.data && !reading && (table.data.gaps.length > 0 || table.data.assumed.length > 0) && (
         <div className="stk-caveats">
           <Caveats gaps={table.data.gaps} assumed={table.data.assumed} eid="stock.table" />
         </div>

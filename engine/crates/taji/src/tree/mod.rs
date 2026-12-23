@@ -1889,7 +1889,8 @@ impl Tree {
             return Some((to_wire(tables), yours));
         }
         if let Some(id) = tail.strip_prefix("tables/") {
-            let mut table = crate::study::runs::stored(dir?, uuid::Uuid::parse_str(id).ok()?)?;
+            let id = uuid::Uuid::parse_str(id).ok()?;
+            let mut table = self.studies.read_table(self.desk_id, dir?, id)?;
             let yours = crate::table::badged(std::slice::from_mut(&mut table), dir?, self.desk_id);
             return Some((to_wire(table), yours));
         }
@@ -1905,6 +1906,13 @@ impl Tree {
             return Some((node, yours));
         }
         Some((self.read_node(path, tail)?, Vec::new()))
+    }
+
+    /// Why the table at `path` failed, where nothing of it is stored.
+    #[must_use]
+    pub fn failed_table(&self, path: &str) -> Option<String> {
+        let id = self.tail(path)?.strip_prefix("tables/")?;
+        self.studies.table_run(self.desk_id, id)?.reason
     }
 
     /// [`Self::read`] of every node that serves no Desk custom's figure.

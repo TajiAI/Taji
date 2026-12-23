@@ -22,9 +22,12 @@ let held = false;
 let released: string[] = [];
 /** The Desk's stored tables by id, read at `desk/d1/tables/<id>`. */
 let tables: Record<string, unknown> = {};
+/** The answer to the read of the Desk's study `s1`, once a test makes one. */
+let study: Promise<Response> | null = null;
 globalThis.fetch = (async (url: string, init?: RequestInit) => {
   const path = String(url);
   const table = tables[path.replace("/read/desk/d1/tables/", "")];
+  if (study && path === "/read/desk/d1/studies/s1") return study;
   if (!path.startsWith("/verb/")) {
     const read = path === `/read/${PATH}` ? node : table;
     return Response.json(read ?? { error: "not_found" }, { status: read ? 200 : 404 });
@@ -33,11 +36,20 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
   return held ? new Promise<Response>(() => {}) : Response.json(path.endsWith("/keep") ? { node: PATH, released } : {});
 }) as unknown as typeof fetch;
 
+const { act } = await import("react");
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { useNode } = await import("@taji/plugin");
 const { queryClient } = await import("@taji/plugin/window");
 const { register } = await import("@taji/plugin/host");
-register([{ id: "answers-stub", panes: [{ kind: "taji.card", label: "Card", Icon: () => <i />, Body: ({ paneId }) => <p data-eid="answer.body">{paneId}</p> }] }]);
+register([
+  {
+    id: "answers-stub",
+    panes: [
+      { kind: "taji.card", label: "Card", Icon: () => <i />, Body: ({ paneId }) => <p data-eid="answer.body">{paneId}</p> },
+      { kind: "taji.table", label: "Table", Icon: () => <i />, Body: () => <p data-eid="answer.table" /> },
+    ],
+  },
+]);
 const { default: Answers } = await import("./Answers");
 const { paneBox, shooting } = await import("./capture");
 const { keepAnswer } = await import("./layout");
@@ -86,6 +98,7 @@ beforeEach(() => {
   held = false;
   released = [];
   tables = {};
+  study = null;
 });
 
 test("eight chips in the order the answers opened, the shown one current and its frame drawn with its body", async () => {
@@ -274,4 +287,25 @@ test("an answer's body reads its kind's product from the provider its row pins",
   await mount(ANSWERS.map((one) => (one.pane_id === 12 ? { ...one, kind: "taji.about", provider: "one" } : one)));
   await until(() => find("answer.pick") !== null);
   expect(find("answer.pick")!.textContent).toBe("d1 12 filings one");
+});
+
+test("a run's card takes its table's place in the same frame, the table drawn until the card's study is read", async () => {
+  let answer: (read: Response) => void = () => {};
+  study = new Promise((resolve) => (answer = resolve));
+  const one = ANSWERS.find((each) => each.pane_id === 12)!;
+  await mount([{ ...one, kind: "taji.table", props: { source: { table: "t1" } }, title: "Two names" }]);
+  const [frame, chip] = [find("answer")!, find("answers.chip.12")!];
+  expect(find("answer.table")).not.toBeNull();
+
+  node = { ...node, answers: [{ ...one, props: { study: "s1", table: "t1" }, title: "Do they beat the list" }] };
+  await act(async () => void queryClient.setQueryData(["read", PATH], node));
+  await until(() => find("answer.title")!.textContent === "Do they beat the list");
+  expect(find("answer") === frame && find("answers.chip.12") === chip).toBe(true);
+  expect(find("answer.table")).not.toBeNull();
+  expect(find("answer.body")).toBeNull();
+
+  await act(async () => answer(Response.json({ id: "s1" })));
+  await until(() => find("answer.body") !== null);
+  expect(find("answer.table")).toBeNull();
+  expect(find("answer") === frame).toBe(true);
 });

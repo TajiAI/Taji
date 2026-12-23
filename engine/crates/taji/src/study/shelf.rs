@@ -35,7 +35,7 @@ pub struct Study {
     run: Option<(i64, StudyRun)>,
 }
 
-/// A stored table.
+/// A stored table, or one its first run is reading.
 #[derive(Debug, Clone)]
 pub struct Tabled {
     pub title: Option<String>,
@@ -67,7 +67,7 @@ impl Shelf {
         self.studies.get(id)
     }
 
-    /// The table `id`, `None` for one not stored.
+    /// The table `id`, `None` for one neither stored nor running.
     #[must_use]
     pub fn table(&self, id: &str) -> Option<&Tabled> {
         self.tables.get(id)
@@ -86,7 +86,7 @@ impl Shelf {
         };
     }
 
-    /// `table` as just stored.
+    /// `table` as just stored, or as its first run starts.
     pub(super) fn put_table(&mut self, table: &Table) {
         let tabled = Tabled {
             title: Some(table.title.clone()),

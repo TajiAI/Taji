@@ -8863,6 +8863,51 @@ impl App {
         Ok(pane_ids)
     }
 
+    /// `by`, an `add_pane` of a run's view, in the answer `pane` the run
+    /// opened before: its id, seat and focus stay. Docked since, that pane
+    /// stays and `by` opens as an answer of its own; closed, nothing opens.
+    fn succeed(
+        &mut self,
+        desk: DeskId,
+        pane: PaneId,
+        by: &serde_json::Value,
+        chat: Option<String>,
+    ) -> Result<serde_json::Value, crate::wire::Reply> {
+        let tool = taji_chart_objects::agent_command::TOOL_ADD_PANE;
+        let by = taji_chart_objects::ingest_chart_command(tool, by)
+            .map_err(|rejection| crate::wire::refused(&rejection))?;
+        let row =
+            (self.desks.all().iter().find(|row| row.id == desk)).ok_or_else(|| no_desk(desk))?;
+        let node = format!("desk/{desk}/layout");
+        let pane_ids = if row.answers.iter().any(|a| a.pane_id == pane) {
+            let refused = |rejection| crate::wire::layout_refusal(&pane_refusal(&rejection));
+            let plan = crate::agent_dispatch::plan_agent_pane(&self.desks, desk, &by, &|word| {
+                self.plugins.pane_kind(word)
+            });
+            let (kind, props, lease) = match plan.transpose().map_err(refused)? {
+                Some(crate::agent_dispatch::PanePlan::AddAnswer { kind, props, lease }) => {
+                    (kind, props, lease)
+                }
+                _ => return Err(bad_ask("an answer's place takes an answer")),
+            };
+            self.leased(desk, lease.as_ref()).map_err(refused)?;
+            if let Some(answer) = (self.desks.get_mut(desk))
+                .and_then(|row| row.answers.iter_mut().find(|a| a.pane_id == pane))
+            {
+                (answer.kind, answer.props, answer.lease) = (kind, props, lease);
+            }
+            self.agent_props.remove(&(desk, pane));
+            self.changed(&node);
+            vec![pane]
+        } else if crate::requests::docked(row, pane) {
+            self.wire_layout(desk, taji_plugin::Scope::Local, chat, by)
+                .map_err(|refusal| crate::wire::layout_refusal(&refusal))?
+        } else {
+            Vec::new()
+        };
+        Ok(crate::wire::to_wire(crate::wire::Panes { node, pane_ids }))
+    }
+
     /// Put each ended lease's binding back to its base with no undo step: its
     /// window closed or went quiet mid-preview ([`crate::preview_lease`]). A
     /// binding gone, changed since the lease's last preview, or refusing is
@@ -9281,6 +9326,12 @@ impl App {
                 self.keepable(desk, &keeping)?;
                 Ok(Changed::at(format!("desk/{desk}/layout")).into())
             }
+            AppVerb::Succeed {
+                desk,
+                pane,
+                by,
+                chat,
+            } => self.succeed(desk, pane, &by, chat),
             AppVerb::DismissDraft { id } => {
                 self.dismiss_draft(&id)?;
                 Ok(Changed::at("plugins").into())
@@ -9716,19 +9767,21 @@ impl App {
                     chart: (self.desks.all().iter().find(|row| row.id == desk))
                         .and_then(|row| row.primary_chart_pane_id),
                     // Answered on this loop, as the wire's own `add_pane` is.
-                    add: Box::new(move |body| {
-                        let path = format!("/verb/desk/{desk}/layout/add_pane");
+                    add: Box::new(move |body, before| {
+                        let path = match before {
+                            Some(pane) => format!("/verb/desk/{desk}/answers/{pane}/succeed"),
+                            None => format!("/verb/desk/{desk}/layout/add_pane"),
+                        };
                         let body = body.to_string().into_bytes();
                         let mut sent =
                             crate::wire::in_process("POST", path, body, taji_plugin::Scope::Local);
-                        (sent.chat, sent.asked) = (chat, asked);
+                        (sent.chat, sent.asked) = (chat.clone(), asked.clone());
                         let added = ask_loop(&wake, sent);
                         let answer: serde_json::Value =
                             serde_json::from_slice(&added.settled().body).unwrap_or_default();
-                        answer["pane_ids"][0]
-                            .as_u64()
-                            .and_then(|id| u32::try_from(id).ok())
-                            .ok_or_else(|| answer.to_string())
+                        serde_json::from_value::<Vec<u32>>(answer["pane_ids"].clone())
+                            .map(|ids| ids.first().copied())
+                            .map_err(|_| answer.to_string())
                     }),
                 };
                 Err(crate::playbooks::run(&self.studies, setup, *run, opens)?)
@@ -11167,7 +11220,8 @@ impl App {
                 },
                 app: &mut |mut verb| {
                     match &mut verb {
-                        crate::wire::AppVerb::PlaybookRun { chat, .. } => {
+                        crate::wire::AppVerb::PlaybookRun { chat, .. }
+                        | crate::wire::AppVerb::Succeed { chat, .. } => {
                             chat.clone_from(&request.chat);
                         }
                         crate::wire::AppVerb::Takeaway { chat, .. }
@@ -19609,6 +19663,7 @@ schema = { type = "object" }
         assert_eq!(pane(TABLE)["badge"]["study"], json!(study), "{read}");
         assert!(pane(CARD)["title"].is_string(), "{read}");
         assert_eq!(pane(CARD)["state"], "ready", "{read}");
+        crate::behind::flush();
         root.close().expect("the Desks gone");
         state.close().expect("the state dir gone");
         assert_eq!(layout(), read);
@@ -23913,6 +23968,39 @@ mod request_tests {
                 .collect()
         }
 
+        fn kind(&self, id: PaneId) -> String {
+            let (kind, _) = holds(self.desk(), id).expect("the pane");
+            crate::stock_panes::word(&kind).to_string()
+        }
+
+        /// Request `A`'s run of a table, then a study, its table's view just
+        /// opened: its reply, sent once it ends, and that view.
+        fn table_shown(&mut self, root: &std::path::Path) -> (crate::wire::Reply, PaneId) {
+            self.rig.keep_at(root);
+            self.rig.app.studies.answer = taji_trading::hub::fake::HANG;
+            let recipe = json!({ "steps": [
+                { "table": { "universe": { "list": ["equity:AAPL"] }, "columns": ["last"] } },
+                { "study": { "events": { "list": [
+                    { "symbol": "equity:AAPL", "at_utc": 1_765_000_000 }] } } }] });
+            let path = format!("/verb/desk/{}/playbooks/run", self.desk);
+            let mut run = ask("POST", &path, &json!({ "recipe": recipe }));
+            run.scope = taji_plugin::Scope::Agent;
+            run.asked = by(A);
+            let reply = self.rig.app.answer_wire(&run);
+            serve_through(&mut self.rig, "Asked");
+            let shown = *self.answers().last().expect("a view");
+            assert_eq!(self.kind(shown), "taji.table", "open as its table runs");
+            (reply, shown)
+        }
+
+        /// The run `reply` answers, its card's ask served.
+        fn ended(&mut self, reply: crate::wire::Reply) -> Value {
+            serve_through(&mut self.rig, "Asked");
+            let ran = reply.settled();
+            assert_eq!(ran.status, 200, "{}", String::from_utf8_lossy(&ran.body));
+            serde_json::from_slice(&ran.body).expect("a run")
+        }
+
         /// Request `A`'s six acts: a view, two levels, an indicator, an interval, an alert.
         fn six_acts(&mut self) -> (PaneId, [ObjectId; 2]) {
             let shown = pane(&self.agent(A, "layout/add_pane", view("Earnings: AAPL")));
@@ -24007,6 +24095,113 @@ mod request_tests {
         assert_eq!(rig.counts(B), (json!(1), json!(0)));
         rig.pressed(A, false);
         assert!(rig.answers().is_empty());
+    }
+
+    #[test]
+    fn a_runs_card_takes_its_tables_pane_and_seat() {
+        let mut rig = Rig::new();
+        let root = tempfile::tempdir().expect("a desks root");
+        let (reply, shown) = rig.table_shown(root.path());
+        let notes = json!({ "kind": "notes", "provisional": true });
+        let other = pane(&rig.hand("layout/add_pane", notes));
+        let was = rig.desk().answers[0].clone();
+        let ran = rig.ended(reply);
+        assert_eq!(ran["view"], json!({ "pane": shown }), "{ran}");
+        assert_eq!(rig.answers(), [shown, other]);
+        assert_eq!(rig.kind(shown), "taji.card");
+        let card = rig.desk().answers[0].clone();
+        let of = json!({ "study": ran["studies"][0]["id"], "table": ran["tables"][0]["id"] });
+        assert_eq!(
+            (&card.props["study"], &card.props["table"]),
+            (&of["study"], &of["table"])
+        );
+        let seat = |one: &taji_pane_layout::Answer| {
+            (
+                one.at_utc,
+                one.last_focus_utc,
+                one.focus_seq,
+                one.chat.clone(),
+            )
+        };
+        assert_eq!(seat(&card), seat(&was), "the front one stays in front");
+    }
+
+    #[test]
+    fn a_runs_card_opens_beside_its_table_once_that_is_docked() {
+        let mut rig = Rig::new();
+        let root = tempfile::tempdir().expect("a desks root");
+        let (reply, shown) = rig.table_shown(root.path());
+        rig.hand("layout/keep", json!({ "pane": shown }));
+        let ran = rig.ended(reply);
+        let answers = rig.answers();
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        assert_eq!(ran["view"], json!({ "pane": answers[0] }), "{ran}");
+        assert_eq!(rig.kind(answers[0]), "taji.card");
+        assert!(rig.docked().contains(&shown));
+        assert_eq!(rig.kind(shown), "taji.table");
+    }
+
+    #[test]
+    fn a_runs_card_opens_nothing_once_its_table_is_closed() {
+        let mut rig = Rig::new();
+        let root = tempfile::tempdir().expect("a desks root");
+        let (reply, shown) = rig.table_shown(root.path());
+        rig.hand("layout/close_pane", json!({ "pane_id": shown }));
+        let ran = rig.ended(reply);
+        assert_eq!(ran["view"], Value::Null, "{ran}");
+        assert!(rig.answers().is_empty());
+        let gaps = ran["gaps"].as_array().expect("gaps").iter();
+        assert!(
+            !gaps
+                .map(|gap| word(&gap["why"]))
+                .any(|why| why.starts_with("no view"))
+        );
+    }
+
+    /// Undone as its table or as its card, the request takes back its one pane.
+    #[test]
+    fn request_undo_takes_back_a_runs_one_pane() {
+        for early in [true, false] {
+            let mut rig = Rig::new();
+            let root = tempfile::tempdir().expect("a desks root");
+            let docked = rig.docked();
+            let (reply, _) = rig.table_shown(root.path());
+            if early {
+                rig.pressed(A, false);
+                rig.ended(reply);
+            } else {
+                rig.ended(reply);
+                assert_eq!(told(&rig.row(A)).len(), 1, "{}", rig.row(A));
+                assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
+            }
+            assert!(rig.answers().is_empty(), "early {early}");
+            assert_eq!(rig.docked(), docked, "early {early}");
+        }
+    }
+
+    /// Its pane is open before it is stored, so its read says what the disk did.
+    #[test]
+    fn a_runs_table_the_disk_refuses_reads_as_why() {
+        let mut rig = Rig::new();
+        let root = tempfile::tempdir().expect("a desks root");
+        rig.rig.keep_at(root.path());
+        let dir = rig.rig.desk_dir(rig.desk).expect("its directory");
+        let tables = dir.join(crate::desks_dir::TABLES);
+        let _ = std::fs::remove_dir_all(&tables);
+        std::fs::write(&tables, "no directory").expect("written");
+        let (reply, shown) = rig.table_shown(root.path());
+        let ran = reply.settled();
+        let why = ran.reason();
+        assert_eq!(ran.status, 400, "{why}");
+        let (_, props) = holds(rig.desk(), shown).expect("the view");
+        let path = format!(
+            "/read/desk/{}/tables/{}",
+            rig.desk,
+            word(&props["source"]["table"])
+        );
+        let (status, read) = got(&mut rig.rig, &path);
+        assert_eq!(status, 404, "{read}");
+        assert!(word(&read["reason"]).ends_with(&why), "{read} for {why}");
     }
 
     /// What the connection posts once an act parked or answered later is a 2xx.

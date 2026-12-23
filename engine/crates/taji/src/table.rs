@@ -366,6 +366,19 @@ pub struct Table {
     /// When it runs again while kept, as its last `layout/keep` said.
     #[serde(default)]
     pub due: Due,
+    /// How far its run has read, `rows` and `gaps` those of the symbols read
+    /// so far; `null` once stored.
+    #[serde(default)]
+    pub reading: Option<Reading>,
+}
+
+/// How far a running table has read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Reading {
+    /// Symbols read so far.
+    pub done: usize,
+    /// Symbols in its universe.
+    pub of: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -419,10 +432,13 @@ pub struct Context<'a> {
     /// What a gap's `would` is judged against.
     pub world: &'a World,
     pub now: i64,
-    /// Told `(id, done, of)` once the universe is read and after each
+    /// Told the table so far once the universe is read and after each
     /// symbol; `false` leaves the rest unread, each a gap.
-    pub progress: &'a run::Progress<'a>,
+    pub progress: &'a Progress<'a>,
 }
+
+/// Told a table as far as it is read.
+pub type Progress<'a> = dyn Fn(&Table, Reading) -> bool + 'a;
 
 impl Table {
     pub(crate) fn store(&self, dir: &Path) -> Result<(), String> {
@@ -788,7 +804,7 @@ pub fn table(
     served: &dyn Reads,
     lists: &[(String, Vec<Subject>)],
     study: &run::Context,
-    progress: &run::Progress,
+    progress: &Progress,
 ) -> Result<(Table, Vec<String>), String> {
     let Checked {
         timeframe,
@@ -808,16 +824,28 @@ pub fn table(
             _ => None,
         };
     }
-    let (symbols, mut gaps) =
-        universe(&spec.universe, at, served, lists, study.world, &mut assumed)?;
-    let mut going = progress(&id, 0, symbols.len());
-    let mut not_pit: Vec<Vec<String>> = vec![Vec::new(); columns.len()];
-    let mut kept = Vec::new();
-    let mut filtered = 0;
+    let (symbols, gaps) = universe(&spec.universe, at, served, lists, study.world, &mut assumed)?;
+    let mut table = Table {
+        id,
+        title: title(&spec.universe, &columns),
+        spec,
+        rank: None,
+        computed_utc: at,
+        columns,
+        rows: Vec::new(),
+        filtered: 0,
+        gaps,
+        assumed,
+        due: Due::Close,
+        reading: None,
+    };
+    let of = symbols.len();
+    let mut going = progress(&table, Reading { done: 0, of });
+    let mut not_pit: Vec<Vec<String>> = vec![Vec::new(); table.columns.len()];
     for (done, symbol) in symbols.iter().enumerate() {
         if !going {
             let unread = Unread::from(run::CANCELLED.to_owned());
-            gaps.push(gap(
+            table.gaps.push(gap(
                 need(DataProduct::Bars, Some(symbol)),
                 Some(symbol),
                 unread,
@@ -837,10 +865,10 @@ pub fn table(
             fundamentals: BTreeMap::new(),
             gaps: Vec::new(),
         };
-        let cells: Vec<Option<TableCell>> = (spec.columns.iter().zip(&mut not_pit))
+        let cells: Vec<Option<TableCell>> = (table.spec.columns.iter().zip(&mut not_pit))
             .map(|(column, not_pit)| one.cell(column, not_pit))
             .collect();
-        let (keep, judged) = match &spec.filter {
+        let (keep, judged) = match &table.spec.filter {
             None => (true, true),
             Some(Where::Trigger { trigger }) => {
                 let fired = one.fired(trigger);
@@ -849,7 +877,7 @@ pub fn table(
             }
             Some(Where::Columns(tests)) => {
                 let named = |name: &str| {
-                    let at = columns.iter().position(|c| c.name == name)?;
+                    let at = table.columns.iter().position(|c| c.name == name)?;
                     cells[at].as_ref().map(|cell| Cell::Num(cell.value))
                 };
                 let judged = tests.keys().all(|name| named(name).is_some());
@@ -857,18 +885,19 @@ pub fn table(
                 (!passed.is_empty(), judged)
             }
         };
-        gaps.extend(one.gaps);
-        filtered += usize::from(judged && !keep);
+        table.gaps.extend(one.gaps);
+        table.filtered += usize::from(judged && !keep);
         if keep {
-            kept.push(TableRow {
+            table.rows.push(TableRow {
                 symbol: symbol.to_string(),
                 cells,
             });
         }
-        going = progress(&id, done + 1, symbols.len());
+        let done = done + 1;
+        going = progress(&table, Reading { done, of });
     }
     let mut providers_not_pit: Vec<String> = Vec::new();
-    for (column, providers) in columns.iter_mut().zip(not_pit) {
+    for (column, providers) in table.columns.iter_mut().zip(not_pit) {
         for provider in &providers {
             if !providers_not_pit.contains(provider) {
                 providers_not_pit.push(provider.clone());
@@ -882,19 +911,6 @@ pub fn table(
             column.how = format!("{} {line}", column.how);
         }
     }
-    let table = Table {
-        id,
-        title: title(&spec.universe, &columns),
-        spec,
-        rank: None,
-        computed_utc: at,
-        columns,
-        rows: kept,
-        filtered,
-        gaps,
-        assumed,
-        due: Due::Close,
-    };
     Ok((table, providers_not_pit))
 }
 
@@ -997,6 +1013,7 @@ pub(crate) fn planned(id: &str, spec: Spec, rank: Option<Rank>, now: i64) -> Res
         gaps: Vec::new(),
         assumed,
         due: Due::Close,
+        reading: None,
     };
     if let Some(rank) = rank {
         ranked(&mut table, rank)?;
@@ -2206,7 +2223,7 @@ mod tests {
                 lists,
                 world: &World::default(),
                 now: at + 30 * 86_400,
-                progress: &|_: &str, _: usize, _: usize| true,
+                progress: &|_, _| true,
             },
         )
     }
@@ -2474,7 +2491,7 @@ mod tests {
                 lists: &[],
                 world: &World::default(),
                 now: at() + 30 * 86_400,
-                progress: &|_: &str, _: usize, _: usize| true,
+                progress: &|_, _| true,
             },
         )
         .expect("computes")
@@ -2622,7 +2639,7 @@ mod tests {
                 lists: &[],
                 world: &world,
                 now: at() + 30 * 86_400,
-                progress: &|_: &str, _: usize, _: usize| true,
+                progress: &|_, _| true,
             },
         )
         .expect("computes");
@@ -3363,6 +3380,7 @@ mod tests {
             gaps: Vec::new(),
             assumed: Vec::new(),
             due: Due::Close,
+            reading: None,
         }
     }
 
