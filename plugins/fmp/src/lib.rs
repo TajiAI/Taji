@@ -1,34 +1,35 @@
 //! Financial Modeling Prep (FMP) over plain HTTP, the kernel's only code that
-//! calls `financialmodelingprep.com`: a stock's last price and day
-//! (`/stable/quote`, a list on `/stable/batch-quote`) and its daily bars on
-//! three price bases (`/stable/historical-price-eod/…`). No plan is named
-//! here: FMP refuses what a plan lacks request by request, a 402 read by its
-//! shape. A route off the plan is remembered and never asked again by that
-//! client; a symbol, period or limit off it passes that one ask on. Every
-//! request is counted on one budget per key, unbounded until a 429 holds it,
-//! never resent. The key is the user's own: the client holds its `Login` and
-//! puts a marker in the `apikey` header, which `Login::send` swaps for the
-//! key toward a granted host, so no log, error or `Debug` here can show it.
+//! calls `financialmodelingprep.com`: the last price and day of a stock, an
+//! index, a coin or a currency pair (`/stable/quote`, a list on
+//! `/stable/batch-quote`), its daily bars, a stock's on three price bases
+//! (`/stable/historical-price-eod/…`), and a stock's and an index's regular
+//! minutes (`/stable/historical-chart/…`). No plan is named here: FMP refuses
+//! what a plan lacks request by request, a 402 read by its shape. A route off
+//! the plan is remembered and never asked again by that client; a symbol,
+//! period or limit off it passes that one ask on. Every request is counted on
+//! one budget per key, unbounded until a 429 holds it, never resent. The key is
+//! the user's own: the client holds its `Login` and puts a marker in the
+//! `apikey` header, which `Login::send` swaps for the key toward a granted
+//! host, so no log, error or `Debug` here can show it.
 //! The hub's `fmp` provider is [`source::Fmp`].
 
 #![forbid(unsafe_code)]
 
+mod bars;
 mod offer;
 pub mod source;
+
+pub use bars::{BARS_FORMAT, parse_bars};
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
-use bytes::Bytes;
 use serde_json::Value;
 use taji_plugin::vendor::brokerage::egress::{Login, LoginId, SendError};
 use taji_plugin::vendor::brokerage::queue::{self, Budget, Charge, Kind, Spend};
-use taji_plugin::vendor::brokerage::traits::{HistoricalData, Raw, RawBars};
-use taji_plugin::vendor::brokerage::{
-    BrokerageError, EquitySession, Instrument, Subject, unserved_session,
-};
-use taji_plugin::vendor::types::{Adjustment, OHLCV, Timeframe, px};
+use taji_plugin::vendor::brokerage::{BrokerageError, Instrument, InstrumentClass, Subject};
+use taji_plugin::vendor::read::INDICES;
 use tokio::time::Instant;
 
 /// The plugin a binary composes:
@@ -55,10 +56,6 @@ pub fn provider() -> taji_plugin::vendor::brokerage::ProviderId {
 
 pub const BASE_URL: &str = "https://financialmodelingprep.com";
 
-/// [`Raw::format`] of a bars answer: one daily answer per page, the latest
-/// first.
-pub const BARS_FORMAT: &str = "fmp.bars.v1";
-
 /// The field the key is admitted under.
 const KEY: &str = "key";
 
@@ -67,9 +64,6 @@ const KEY_HEADER: &str = "apikey";
 
 /// One GET's bound.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// The most rows a daily answer holds; FMP cuts it there with no marker.
-const PAGE: usize = 5_000;
 
 /// What a 429 naming no `Retry-After` holds the budget for: the paid plans'
 /// window.
@@ -86,8 +80,6 @@ const RETRY_WAIT: Duration = Duration::from_secs(2);
 /// How a 402 for a route the plan lacks begins; any other 402 is about the
 /// ask's own values.
 const RESTRICTED: &str = "Restricted Endpoint";
-
-const DAY: i64 = 86_400;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FmpError {
@@ -230,74 +222,6 @@ impl Client {
         Ok(rows)
     }
 
-    /// `symbol`'s daily bars dated inside `[from, to)` (Unix seconds) as FMP
-    /// sent them, the latest page first: a page of [`PAGE`] rows is followed
-    /// by one ending the day before its oldest.
-    ///
-    /// # Errors
-    /// `Unsupported` for a basis FMP does not serve, unsent;
-    /// `RateLimitedPart` where a later page is rate limited; else
-    /// [`FmpError`]'s.
-    pub async fn bars_raw(
-        &self,
-        symbol: &str,
-        from: i64,
-        to: i64,
-        adjustment: Adjustment,
-    ) -> Result<Raw, BrokerageError> {
-        let route = match adjustment {
-            Adjustment::SplitSpinoff => "/stable/historical-price-eod/full",
-            Adjustment::Raw => "/stable/historical-price-eod/non-split-adjusted",
-            Adjustment::SplitDividendSpinoff => "/stable/historical-price-eod/dividend-adjusted",
-            Adjustment::Split => {
-                return Err(BrokerageError::Unsupported(
-                    "fmp serves no bars adjusted for splits alone".into(),
-                ));
-            }
-        };
-        let mut raw = Raw {
-            format: BARS_FORMAT,
-            request: Vec::new(),
-            pages: Vec::new(),
-        };
-        let first = -(-from).div_euclid(DAY);
-        let mut last = (to - 1).div_euclid(DAY);
-        while first <= last {
-            let query = [
-                ("symbol", symbol.to_string()),
-                ("from", date(first)?),
-                ("to", date(last)?),
-            ];
-            let (body, rows) = match self.get(route, &query).await {
-                Ok(page) => page,
-                Err(FmpError::RateLimited { retry_after_s }) if !raw.pages.is_empty() => {
-                    let from = (last + 1) * DAY;
-                    return Err(BrokerageError::RateLimitedPart {
-                        retry_after_ms: retry_after_s.saturating_mul(1000),
-                        bars: parse_bars(raw.format, &raw.pages, (from, to))
-                            .map_err(BrokerageError::Provider)?,
-                        from,
-                    });
-                }
-                Err(e) => return Err(e.into()),
-            };
-            let params: serde_json::Map<String, Value> = (query.into_iter())
-                .map(|(name, value)| (name.to_string(), value.into()))
-                .collect();
-            raw.request.push(serde_json::json!({
-                "method": "GET", "url": format!("{}{route}", self.base), "params": params,
-            }));
-            raw.pages.push(Bytes::from(body));
-            if rows.len() < PAGE {
-                break;
-            }
-            let oldest = (rows.iter().filter_map(day).min())
-                .ok_or_else(|| FmpError::Decode(format!("{route}: no row is dated")))?;
-            last = last.min(oldest) - 1;
-        }
-        Ok(raw)
-    }
-
     /// Whether the key is accepted: AAPL's quote, which every plan serves.
     ///
     /// # Errors
@@ -392,29 +316,6 @@ impl Client {
             _ => FmpError::Refused(words),
         }))
     }
-
-    /// [`Self::bars_raw`] of `item`; anything but an equity's regular daily
-    /// bars is `Unsupported`, unsent.
-    async fn daily_raw(
-        &self,
-        item: &Subject,
-        timeframe: Timeframe,
-        (from, to): (i64, i64),
-        adjustment: Adjustment,
-        session: EquitySession,
-    ) -> Result<Raw, BrokerageError> {
-        if session != EquitySession::Regular {
-            return Err(unserved_session(session));
-        }
-        if timeframe != Timeframe::Daily {
-            return Err(BrokerageError::Unsupported(format!(
-                "fmp: {timeframe:?} bars are not read, daily alone"
-            )));
-        }
-        let symbol = spell(item)
-            .ok_or_else(|| BrokerageError::Unsupported(format!("fmp has no bars of {item}")))?;
-        self.bars_raw(&symbol, from, to, adjustment).await
-    }
 }
 
 /// One send's outcome short of an answer.
@@ -424,130 +325,63 @@ enum Attempt {
     Final(FmpError),
 }
 
-type BoxFut<'a, T> = std::pin::Pin<Box<dyn Future<Output = Result<T, BrokerageError>> + Send + 'a>>;
+/// The indices FMP lists under a ticker [`INDICES`] lacks or gives another of.
+const OWN_INDICES: [(&str, &str); 4] = [
+    ("$VIX1D", "^VIX1D"),
+    ("$VIX9D", "^VIX9D"),
+    ("$VIX6M", "^VIX6M"),
+    ("$DXY", "DX-Y.NYB"),
+];
 
-impl HistoricalData for Client {
-    fn get_bars(
-        &self,
-        item: &Subject,
-        timeframe: Timeframe,
-        start: i64,
-        end: i64,
-    ) -> BoxFut<'_, Vec<OHLCV>> {
-        self.get_bars_adjusted(item, timeframe, start, end, Adjustment::SplitSpinoff)
-    }
-
-    fn get_bars_adjusted(
-        &self,
-        item: &Subject,
-        timeframe: Timeframe,
-        start: i64,
-        end: i64,
-        adjustment: Adjustment,
-    ) -> BoxFut<'_, Vec<OHLCV>> {
-        let item = item.clone();
-        Box::pin(async move {
-            let span = (start, end);
-            let raw = self
-                .daily_raw(&item, timeframe, span, adjustment, EquitySession::Regular)
-                .await?;
-            parse_bars(raw.format, &raw.pages, span).map_err(BrokerageError::Provider)
-        })
-    }
-
-    fn get_bars_session_raw(
-        &self,
-        item: &Subject,
-        timeframe: Timeframe,
-        start: i64,
-        end: i64,
-        adjustment: Adjustment,
-        session: EquitySession,
-    ) -> Option<RawBars<'_>> {
-        let item = item.clone();
-        Some(Box::pin(async move {
-            self.daily_raw(&item, timeframe, (start, end), adjustment, session)
-                .await
-        }))
-    }
+/// Every index with a ticker, `(Taji's spelling, FMP's)`. FMP answers empty
+/// for one it does not list.
+fn indices() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let curated = (INDICES.lines().skip(1)).filter_map(|line| {
+        let mut columns = line.split(',');
+        Some((columns.next()?, columns.next()?))
+    });
+    OWN_INDICES.into_iter().chain(
+        curated.filter(|(taji, fmp)| {
+            !fmp.is_empty() && !OWN_INDICES.iter().any(|(own, _)| own == taji)
+        }),
+    )
 }
 
 /// `item` as FMP spells it: an equity bare, its class after a dash (`BRK.B`
-/// is `BRK-B`). `None` for any other class.
+/// is `BRK-B`), a coin's or a currency pair run together (`BTC/USD` is
+/// `BTCUSD`), an index by its ticker (`$SPX` is `^GSPC`). `None` for any other
+/// class and an index with no ticker.
 #[must_use]
 pub fn spell(item: &Subject) -> Option<String> {
     match item {
         Subject::Instrument(Instrument::Equity { symbol }) => Some(symbol.replace('.', "-")),
+        Subject::Instrument(Instrument::Crypto { pair } | Instrument::Forex { pair }) => {
+            Some(pair.replace('/', ""))
+        }
+        Subject::Instrument(Instrument::Index { .. }) => {
+            let key = item.key();
+            (indices().find(|(taji, _)| *taji == key)).map(|(_, fmp)| fmp.to_string())
+        }
         _ => None,
     }
 }
 
-/// The bars of `pages` of [`BARS_FORMAT`] inside `[from, to)`, ascending, each
-/// at its date's UTC midnight: a live read's and a replay's one parse. A body
-/// holds its pages back to back, so each entry of `pages` may be several JSON
-/// values.
-///
-/// # Errors
-/// A format this does not read, a body that is not daily rows, or a negative
-/// volume.
-pub fn parse_bars(
-    format: &str,
-    pages: &[Bytes],
-    (from, to): (i64, i64),
-) -> Result<Vec<OHLCV>, String> {
-    if format != BARS_FORMAT {
-        return Err(format!("fmp reads no {format}"));
-    }
-    let mut bars = Vec::new();
-    for body in pages {
-        for page in serde_json::Deserializer::from_slice(body).into_iter::<Vec<Value>>() {
-            for row in page.map_err(|e| format!("fmp bars: {e}"))? {
-                let mut bar = row_bar(&row).ok_or_else(|| format!("fmp bar unread: {row}"))?;
-                bar.volume = px::count(ID, bar.volume, false)?;
-                bars.push(bar);
-            }
+/// FMP's `symbol` of `class` in Taji's spelling, [`spell`] read back; `None`
+/// for one Taji has no spelling of: another market's listing (`ZZZ.L`), an
+/// index off the curated ones, a coin not quoted in dollars.
+#[must_use]
+pub fn taji_symbol(symbol: &str, class: InstrumentClass) -> Option<String> {
+    let taji = match class {
+        InstrumentClass::Equity if !symbol.contains('.') => symbol.replace('-', "."),
+        InstrumentClass::Index => (indices().find(|(_, fmp)| *fmp == symbol))?.0.to_string(),
+        InstrumentClass::Crypto => format!("{}/USD", symbol.strip_suffix("USD")?),
+        InstrumentClass::Forex => {
+            let (base, quote) = symbol.split_at_checked(3)?;
+            format!("{base}/{quote}")
         }
-    }
-    bars.retain(|bar| (from..to).contains(&bar.time));
-    bars.sort_by_key(|bar| bar.time);
-    bars.dedup_by_key(|bar| bar.time);
-    Ok(bars)
-}
-
-/// One daily row: `open` on the split and spin-off basis, `adjOpen` on the
-/// others, raw included.
-fn row_bar(row: &Value) -> Option<OHLCV> {
-    let price =
-        |plain, adjusted| px::from_json(&row[plain]).or_else(|| px::from_json(&row[adjusted]));
-    Some(OHLCV {
-        time: day(row)? * DAY,
-        open: price("open", "adjOpen")?,
-        high: price("high", "adjHigh")?,
-        low: price("low", "adjLow")?,
-        close: price("close", "adjClose")?,
-        volume: px::from_json(&row["volume"])?,
-        // FMP's `vwap` is `(open + high + low + close) / 4`, no traded average.
-        vwap: None,
-        ..OHLCV::default()
-    })
-}
-
-/// A row's `date`, in days since the Unix epoch.
-fn day(row: &Value) -> Option<i64> {
-    let date: jiff::civil::Date = row["date"].as_str()?.parse().ok()?;
-    let midnight = date.to_zoned_datetime(jiff::tz::TimeZone::UTC).ok()?;
-    Some(midnight.timestamp().as_second().div_euclid(DAY))
-}
-
-/// `day`, counted from the Unix epoch, as FMP's `YYYY-MM-DD`.
-fn date(day: i64) -> Result<String, BrokerageError> {
-    jiff::Timestamp::from_second(day.saturating_mul(DAY))
-        .map(|at| {
-            at.to_zoned_datetime(jiff::tz::TimeZone::UTC)
-                .date()
-                .to_string()
-        })
-        .map_err(|e| BrokerageError::Unsupported(format!("fmp: {e}")))
+        _ => return None,
+    };
+    Some(Subject::of_row(class, &taji).ok()?.key())
 }
 
 /// FMP's own sentence out of a refusal (`Error Message`), else the body, else

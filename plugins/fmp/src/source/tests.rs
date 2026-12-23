@@ -34,7 +34,7 @@ fn the_manifest_parses_and_names_the_source() {
 
 #[test]
 fn a_quote_is_the_last_price_and_the_stated_day_with_no_book() {
-    let pair = quote_pair("ZZZ", &row("ZZZ", OPEN + 60), NOW);
+    let pair = quote_pair(("ZZZ", EQUITY), &row("ZZZ", OPEN + 60), NOW);
     let filled: BTreeSet<&str> = pair.filled().into_iter().collect();
     assert_fills(&FACTS, EQUITY, DataProduct::Quotes, filled);
     let (quote, trade) = pair;
@@ -51,20 +51,80 @@ fn a_quote_is_the_last_price_and_the_stated_day_with_no_book() {
     assert_eq!((quote.delayed, trade.delayed), (None, None));
 }
 
+#[tokio::test]
+async fn an_index_a_coin_and_a_pair_are_quoted_as_their_class_a_coin_alone_with_volume() {
+    for (item, class, fmp, volume) in [
+        ("index:$SPX", INDEX, "^GSPC", None),
+        ("crypto:BTC/USD", CRYPTO, "BTCUSD", Some(1000.into())),
+        ("forex:EUR/USD", FOREX, "EURUSD", None),
+    ] {
+        let answer = json!([row(fmp, OPEN + 60)]);
+        let (server, c) = answering(ResponseTemplate::new(200).set_body_json(answer)).await;
+        let item = it(item);
+        let pair = quote(&c, &item, NOW).await.unwrap();
+        let listed = quotes(&c, class, std::slice::from_ref(&item), NOW).await;
+        assert_eq!(listed.unwrap()[0].0, item);
+        for request in server.received_requests().await.unwrap() {
+            let symbol = request.url.query_pairs().next().unwrap().1.into_owned();
+            assert_eq!(symbol, fmp);
+        }
+        let filled: BTreeSet<&str> = pair.filled().into_iter().collect();
+        assert_fills(&FACTS, class, DataProduct::Quotes, filled);
+        let (quote, trade) = pair;
+        let (quote, trade) = (quote.expect("the day"), trade.expect("the print"));
+        assert_eq!(
+            (quote.symbol.as_str(), quote.volume),
+            (&*item.key(), volume)
+        );
+        assert_eq!((quote.class, trade.class), (class, class));
+        assert_eq!(trade.price, 11.into());
+    }
+}
+
 #[test]
 fn a_bar_fills_what_facts_declares() {
-    let page = json!([{"symbol": "ZZZ", "date": "2026-12-21", "open": 10.0, "high": 12.0,
-                       "low": 9.0, "close": 11.0, "volume": 1000, "vwap": 10.5}]);
-    let pulled = Pulled {
-        timeframe: Timeframe::Daily,
-        session: taji_plugin::vendor::brokerage::EquitySession::Regular,
-        span: (0, OPEN),
-        now: OPEN,
-    };
-    let page = Bytes::from(page.to_string());
-    let bars = bars(crate::BARS_FORMAT, &[page], &it("equity:ZZZ"), pulled).unwrap();
-    assert_eq!(bars.len(), 1);
-    assert_fills(&FACTS, EQUITY, DataProduct::Bars, bars[0].filled());
+    for (item, class) in [
+        ("equity:ZZZ", EQUITY),
+        ("index:$SPX", INDEX),
+        ("crypto:BTC/USD", CRYPTO),
+        ("forex:EUR/USD", FOREX),
+    ] {
+        for (timeframe, date) in [
+            (Timeframe::Daily, "2026-12-21"),
+            (Timeframe::OneMinute, "2026-12-21 09:30:00"),
+        ] {
+            let served = CAP.intervals_of(class).iter();
+            if !served.map(|i| i.timeframe()).any(|t| t == timeframe) {
+                continue;
+            }
+            let page = json!([{"symbol": "ZZZ", "date": date, "open": 10.0, "high": 12.0,
+                               "low": 9.0, "close": 11.0, "volume": 1000, "vwap": 10.5}]);
+            let pulled = Pulled {
+                timeframe,
+                session: EquitySession::Regular,
+                span: (0, OPEN + 60),
+                now: OPEN + 60,
+            };
+            let page = Bytes::from(page.to_string());
+            let bars = bars(crate::BARS_FORMAT, &[page], &it(item), pulled).unwrap();
+            assert_eq!(bars.len(), 1, "{item} {timeframe}");
+            assert_fills(&FACTS, class, DataProduct::Bars, bars[0].filled());
+        }
+    }
+}
+
+/// Each class's tiers are what its client asks for, at their own size.
+#[test]
+fn a_coin_and_a_pair_are_daily_alone() {
+    for class in [CRYPTO, FOREX] {
+        assert_eq!(CAP.intervals_of(class), [Interval::Daily]);
+    }
+    for class in [EQUITY, INDEX] {
+        assert_eq!(CAP.intervals_of(class).len(), 4);
+        for tier in [Interval::FiveMinute, Interval::HalfHour] {
+            assert!(CAP.native(class, EquitySession::Regular, tier));
+        }
+    }
 }
 
 #[tokio::test]
@@ -86,11 +146,13 @@ async fn one_symbol_asks_quote_and_two_ask_batch_quote() {
     let c = client(&server);
     let (zzz, zzb) = (it("equity:ZZZ"), it("equity:ZZ.B"));
 
-    let one = quotes(&c, std::slice::from_ref(&zzz), NOW).await.unwrap();
+    let one = quotes(&c, EQUITY, std::slice::from_ref(&zzz), NOW)
+        .await
+        .unwrap();
     assert_eq!(one.len(), 1);
     assert_eq!(one[0].0, zzz);
 
-    let two = quotes(&c, &[zzz, zzb.clone()], NOW).await.unwrap();
+    let two = quotes(&c, EQUITY, &[zzz, zzb.clone()], NOW).await.unwrap();
     assert_eq!(two.len(), 1, "a symbol unanswered or unasked is left out");
     let (item, pair) = &two[0];
     let trade = pair.as_ref().unwrap().1.as_ref().unwrap();
@@ -105,31 +167,31 @@ async fn a_list_the_plan_lacks_is_no_source_and_never_a_fan_out() {
     let (server, c) = answering(ResponseTemplate::new(402).set_body_string(RESTRICTED)).await;
     let items = [it("equity:ZZZ"), it("equity:ZZ.B")];
     for _ in 0..2 {
-        let got = quotes(&c, &items, NOW).await;
+        let got = quotes(&c, EQUITY, &items, NOW).await;
         assert!(
             matches!(&got, Err(VendorError::NoSource(why)) if why.contains(RESTRICTED)),
             "{got:?}"
         );
     }
     assert_eq!(sent(&server).await, 1);
-    let one = quotes(&c, &items[..1], NOW).await;
+    let one = quotes(&c, EQUITY, &items[..1], NOW).await;
     assert!(matches!(one, Err(VendorError::PlanRefused(_))), "{one:?}");
 }
 
 #[tokio::test]
 async fn an_item_fmp_does_not_spell_is_no_source_unsent() {
     let (server, c) = answering(ResponseTemplate::new(200).set_body_json(json!([]))).await;
-    let index = it("index:$SPX");
-    let one = quote_row(&c, &index).await;
+    let index = it("index:$PUT");
+    let one = quote(&c, &index, NOW).await;
     assert!(matches!(one, Err(VendorError::NoSource(_))), "{one:?}");
-    let list = quotes(&c, &[index], NOW).await;
+    let list = quotes(&c, INDEX, &[index], NOW).await;
     assert!(matches!(list, Err(VendorError::NoSource(_))), "{list:?}");
     assert_eq!(sent(&server).await, 0);
 }
 
 #[test]
 fn the_forming_day_is_the_opens_own() {
-    let day = day_of(&row("ZZZ", OPEN + 60), OPEN).expect("today's");
+    let day = day_of(EQUITY, &row("ZZZ", OPEN + 60), OPEN).expect("today's");
     assert_eq!(day.as_of, OPEN + 60);
     assert_eq!(day.bar.time, OPEN - 52_200, "UTC midnight");
     assert_eq!(
@@ -142,7 +204,20 @@ fn the_forming_day_is_the_opens_own() {
         ],
         [10, 12, 9, 11, 1000].map(Into::into)
     );
-    assert_eq!(day_of(&row("ZZZ", OPEN - 86_400), OPEN), None);
+    assert_eq!(day_of(EQUITY, &row("ZZZ", OPEN - 86_400), OPEN), None);
+}
+
+#[tokio::test]
+async fn an_index_and_a_coin_form_a_day_and_a_pair_none_unsent() {
+    let answer = json!([row("ANY", OPEN + 60)]);
+    let (server, c) = answering(ResponseTemplate::new(200).set_body_json(answer)).await;
+    for (item, volume) in [("index:$SPX", 0), ("crypto:BTC/USD", 1000)] {
+        let day = forming_day(&c, &it(item), OPEN).await.unwrap();
+        assert_eq!(day.expect("today's").bar.volume, volume.into(), "{item}");
+    }
+    let pair = forming_day(&c, &it("forex:EUR/USD"), OPEN).await.unwrap();
+    assert_eq!(pair, None);
+    assert_eq!(sent(&server).await, 2);
 }
 
 /// Each refusal of the bars client, as the hub routes it.
