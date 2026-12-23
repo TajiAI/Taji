@@ -9,7 +9,7 @@
 // opened again at `BUDGET`, the largest the window draws, and redrawn 100 times (one-pixel pans) before its `data-shader-ms`
 // is read. A `taji.heatmap`, `taji.bubbles` or `taji.footprint` layer is shot once the canvas's `data-layer-shapes` names its
 // raster, circles or box texts, its line carries them, and it is panned the same 100 times at `BUDGET` for the p95 of the work
-// (CPU, then GPU) of the frames the pans land in; under `GATE_TIMING=0` one pan there and back, untimed. A custom layer's
+// (CPU, then GPU) of the frames the pans land in; under `GATE_TIMING=0` one pan there and back, untimed, on the shot's own page. A custom layer's
 // bundle is served from `input.packed` (`bun run ui/pack.ts <dir> --out <dir>`).
 //
 // An input whose `plugin` has `panes` (`PaneInput`, the `pane` step's) draws each pane alone instead, its pack served as the
@@ -259,10 +259,13 @@ try {
       const [pane, canvas] = [(await page.locator(PANE).first().boundingBox())!, (await page.locator(`${PANE} canvas[data-backend]`).first().boundingBox())!];
       plot = { x0: Math.round(canvas.x - pane.x), y0: Math.round(canvas.y - pane.y), x1: Math.round(canvas.x - pane.x + canvas.width), y1: Math.round(canvas.y - pane.y + canvas.height) };
       seen = await page.evaluate(sight, PANE);
-      if (module || panned) {
+      const timing = TIMING || (!!module && seen.timestampQuery);
+      if (timing && (module || panned)) {
         await page.close();
         page = await opened(layer, tree, [], BUDGET);
         if (custom) await page.waitForSelector('iframe[src*="/layer/"]', { state: "attached", timeout: 10_000 });
+      }
+      if (module || panned) {
         await shaped(page);
         const canvas = (await page.locator(`${PANE} canvas[data-backend]`).first().boundingBox())!;
         await page.mouse.move(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2);
@@ -298,7 +301,6 @@ try {
             }),
         );
         const landed: number[] = [];
-        const timing = TIMING || (!!module && seen.timestampQuery);
         for (let n = 0; n < (timing ? REDRAWS : 2); n++) {
           await page.mouse.wheel(n % 2 ? -1 : 1, 0);
           // The loop's index of the first frame after the wheel. Two rAF callbacks of one frame need not share a timestamp
