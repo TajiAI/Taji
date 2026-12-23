@@ -33,11 +33,15 @@
       "venue": null,
       "agent": null,
       "call": null,
+      "request": null,
       "node": null,
       "undo": null,
       "desk": null,
       "client": null,
-      "session": null
+      "session": null,
+      "plugin": null,
+      "notice": false,
+      "strategy": null
     }
   ]
 }

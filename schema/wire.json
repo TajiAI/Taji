@@ -51747,7 +51747,7 @@
             "content": {
               "application/json": {
                 "example": {
-                  "line": "31 plugins, 31 enabled, 1 verbs"
+                  "line": "29 plugins, 29 enabled, 1 verbs"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/Line"
@@ -64307,6 +64307,12 @@
                           "cost": "free",
                           "from": null,
                           "history": "range",
+                          "link": "robinhood-agentic"
+                        },
+                        {
+                          "cost": "free",
+                          "from": null,
+                          "history": "range",
                           "link": "massive"
                         },
                         {
@@ -64340,6 +64346,12 @@
                           "from": null,
                           "history": "range",
                           "link": "tradestation"
+                        },
+                        {
+                          "cost": "free",
+                          "from": null,
+                          "history": "range",
+                          "link": "robinhood-agentic"
                         },
                         {
                           "cost": "free",
@@ -64479,6 +64491,20 @@
                       "from": null,
                       "granularity": null,
                       "product": "search",
+                      "sources": []
+                    },
+                    {
+                      "extend": [
+                        {
+                          "cost": "free",
+                          "from": null,
+                          "history": "range",
+                          "link": "robinhood-agentic"
+                        }
+                      ],
+                      "from": null,
+                      "granularity": null,
+                      "product": "statistics",
                       "sources": []
                     },
                     {
@@ -65363,15 +65389,71 @@
                 "example": [
                   {
                     "definition": {
+                      "id": "absorption",
+                      "pane": "subplot",
+                      "params": {},
+                      "source": "Absorption"
+                    },
+                    "id": "01a241ad-34c0-7dfe-af99-50df0000001b",
+                    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df0000001b",
+                    "series": [
+                      "buyers",
+                      "sellers"
+                    ]
+                  },
+                  {
+                    "definition": {
+                      "id": "bar_delta",
+                      "pane": "subplot",
+                      "params": {},
+                      "source": "Bar delta"
+                    },
+                    "id": "01a241ad-34c0-7dfe-af99-50df00000020",
+                    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000020",
+                    "series": [
+                      "delta",
+                      "volume"
+                    ]
+                  },
+                  {
+                    "definition": {
                       "id": "cvd",
                       "pane": "subplot",
                       "params": {},
                       "source": "Cumulative delta"
                     },
-                    "id": "01a241ad-34c0-7dfe-af99-50df00000015",
-                    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000015",
+                    "id": "01a241ad-34c0-7dfe-af99-50df0000001a",
+                    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df0000001a",
                     "series": [
                       "cvd"
+                    ]
+                  },
+                  {
+                    "definition": {
+                      "id": "large_trades",
+                      "pane": "subplot",
+                      "params": {},
+                      "source": "Large trades"
+                    },
+                    "id": "01a241ad-34c0-7dfe-af99-50df0000001d",
+                    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df0000001d",
+                    "series": [
+                      "buyers",
+                      "sellers"
+                    ]
+                  },
+                  {
+                    "definition": {
+                      "id": "sweeps",
+                      "pane": "subplot",
+                      "params": {},
+                      "source": "Sweeps"
+                    },
+                    "id": "01a241ad-34c0-7dfe-af99-50df0000001c",
+                    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df0000001c",
+                    "series": [
+                      "buyers",
+                      "sellers"
                     ]
                   },
                   {
@@ -65405,6 +65487,61 @@
                     },
                     "id": "01a241ad-34c0-7dfe-af99-50df00000014",
                     "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000014",
+                    "series": []
+                  },
+                  {
+                    "definition": {
+                      "id": "taji-orderflow.book_imbalance",
+                      "pane": "overlay",
+                      "params": {},
+                      "source": "Book imbalance"
+                    },
+                    "id": "01a241ad-34c0-7dfe-af99-50df00000015",
+                    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000015",
+                    "series": []
+                  },
+                  {
+                    "definition": {
+                      "id": "taji-orderflow.book_lots",
+                      "pane": "overlay",
+                      "params": {},
+                      "source": "Large lots"
+                    },
+                    "id": "01a241ad-34c0-7dfe-af99-50df00000018",
+                    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000018",
+                    "series": []
+                  },
+                  {
+                    "definition": {
+                      "id": "taji-orderflow.book_outside",
+                      "pane": "overlay",
+                      "params": {},
+                      "source": "Outside liquidity"
+                    },
+                    "id": "01a241ad-34c0-7dfe-af99-50df00000016",
+                    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000016",
+                    "series": []
+                  },
+                  {
+                    "definition": {
+                      "id": "taji-orderflow.book_strength",
+                      "pane": "overlay",
+                      "params": {},
+                      "source": "Level strength"
+                    },
+                    "id": "01a241ad-34c0-7dfe-af99-50df00000019",
+                    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000019",
+                    "series": []
+                  },
+                  {
+                    "definition": {
+                      "id": "taji-orderflow.book_walls",
+                      "pane": "overlay",
+                      "params": {},
+                      "source": "Liquidity walls"
+                    },
+                    "id": "01a241ad-34c0-7dfe-af99-50df00000017",
+                    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000017",
                     "series": []
                   },
                   {
@@ -65543,6 +65680,32 @@
                     "series": [
                       "volume",
                       "ma"
+                    ]
+                  },
+                  {
+                    "definition": {
+                      "id": "volume_imbalance",
+                      "pane": "subplot",
+                      "params": {},
+                      "source": "Volume imbalance"
+                    },
+                    "id": "01a241ad-34c0-7dfe-af99-50df0000001e",
+                    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df0000001e",
+                    "series": [
+                      "imbalance"
+                    ]
+                  },
+                  {
+                    "definition": {
+                      "id": "vpoc",
+                      "pane": "overlay",
+                      "params": {},
+                      "source": "Session VPOC"
+                    },
+                    "id": "01a241ad-34c0-7dfe-af99-50df0000001f",
+                    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df0000001f",
+                    "series": [
+                      "vpoc"
                     ]
                   }
                 ],
@@ -66013,7 +66176,7 @@
                 "example": {
                   "adjust_dividends": false,
                   "axis": "right",
-                  "bar_count": 2317,
+                  "bar_count": 2319,
                   "box": null,
                   "box_method": null,
                   "box_size": null,
@@ -66553,7 +66716,7 @@
                                   ]
                                 }
                               },
-                              "at": 16,
+                              "at": 14,
                               "b": {
                                 "stack": {
                                   "active": 2,
@@ -67735,7 +67898,7 @@
                         "plot": "rsi"
                       }
                     },
-                    "of_value": 70.06947715320169,
+                    "of_value": 70.06947717133005,
                     "price": 70.0,
                     "refused": null,
                     "schedule_tz": "America/New_York",
@@ -75628,7 +75791,7 @@
               "application/json": {
                 "example": {
                   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/chart/1/indicators/01a241ad-34c0-7dfe-af99-50df00000004",
-                  "seq": 1796398200000024
+                  "seq": 1796398200000032
                 },
                 "schema": {
                   "$ref": "#/components/schemas/Changed"
@@ -76753,7 +76916,7 @@
               "application/json": {
                 "example": {
                   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/chart/1/indicators/01a241ad-34c0-7dfe-af99-50df00000005",
-                  "seq": 1796398200000031
+                  "seq": 1796398200000042
                 },
                 "schema": {
                   "$ref": "#/components/schemas/Changed"
@@ -77081,7 +77244,7 @@
               "application/json": {
                 "example": {
                   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/chart/1/view",
-                  "seq": 1796398200000027
+                  "seq": 1796398200000034
                 },
                 "schema": {
                   "$ref": "#/components/schemas/Changed"
@@ -77196,7 +77359,7 @@
               "application/json": {
                 "example": {
                   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/chart/1/view",
-                  "seq": 1796398200000023
+                  "seq": 1796398200000031
                 },
                 "schema": {
                   "$ref": "#/components/schemas/Changed"
@@ -77281,7 +77444,7 @@
               "application/json": {
                 "example": {
                   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/chart/1/view",
-                  "seq": 1796398200000024
+                  "seq": 1796398200000033
                 },
                 "schema": {
                   "$ref": "#/components/schemas/Changed"
@@ -81433,7 +81596,7 @@
               "application/json": {
                 "example": {
                   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/watchlist",
-                  "seq": 1796398200000038
+                  "seq": 1796398200000048
                 },
                 "schema": {
                   "$ref": "#/components/schemas/Changed"

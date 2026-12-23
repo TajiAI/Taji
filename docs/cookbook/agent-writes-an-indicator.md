@@ -130,7 +130,7 @@ The answer to the bind:
 ```json file="examples/agent-writes-an-indicator/bind.json"
 {
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/chart/1/indicators/01a241ad-34c0-7dfe-af99-50df00000004",
-  "seq": 1796398200000024
+  "seq": 1796398200000033
 }
 ```
 
@@ -144,7 +144,7 @@ The wire answers the read in Arrow IPC; the bridge hands your agent these rows, 
   },
   {
     "start_dt": "2026-11-19T00:00:00+00:00",
-    "stretch": 2.124136464279336
+    "stretch": 2.1241364642793137
   },
   {
     "start_dt": "2026-11-20T00:00:00+00:00",
@@ -168,11 +168,11 @@ The wire answers the read in Arrow IPC; the bridge hands your agent these rows, 
   },
   {
     "start_dt": "2026-11-30T00:00:00+00:00",
-    "stretch": 4.608046887848949
+    "stretch": 4.608046887848927
   },
   {
     "start_dt": "2026-12-01T00:00:00+00:00",
-    "stretch": 4.684797518936001
+    "stretch": 4.684797518935979
   },
   {
     "start_dt": "2026-12-02T00:00:00+00:00",

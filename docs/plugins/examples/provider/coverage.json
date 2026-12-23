@@ -21,6 +21,12 @@
           "history": "range"
         },
         {
+          "link": "robinhood-agentic",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
           "link": "massive",
           "from": null,
           "cost": "free",
@@ -54,6 +60,12 @@
         },
         {
           "link": "tradestation",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "robinhood-agentic",
           "from": null,
           "cost": "free",
           "history": "range"
@@ -191,6 +203,20 @@
           "from": null,
           "cost": "free",
           "history": "today"
+        }
+      ]
+    },
+    {
+      "product": "statistics",
+      "granularity": null,
+      "from": null,
+      "sources": [],
+      "extend": [
+        {
+          "link": "robinhood-agentic",
+          "from": null,
+          "cost": "free",
+          "history": "range"
         }
       ]
     },

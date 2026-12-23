@@ -38,6 +38,8 @@
       0.0
     ],
     "gap": 0,
+    "tape": "taji-replay",
+    "sampled": false,
     "row": 0.25,
     "poc": 4998.5,
     "vah": 4998.5,

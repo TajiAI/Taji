@@ -1,15 +1,15 @@
 {
   "date": "2026-12-04",
-  "commit": "837dffbdf1a3c257af22188ec0a22c558b00d8c6",
-  "ran": "Linux 6.12.121+deb13-amd64 x86_64",
+  "commit": "1cf3b7aaa398d9608593df38ff2ecbc07a21d26f",
+  "ran": "Darwin 27.2.0 arm64",
   "sources": {
     "calls.json": "ef431df6d8a1c80a905545acaac01b35245f39698c499149b884c4fe7e258b5a",
     "stretch.rs": "aa355396a17362388e8674035053db3183bb87d398b170f39bf4ee0e65631d86"
   },
   "outputs": {
-    "bind.json": "da828c29dc408e34add4a5de54d88845724a7dec3b7229be0ce113f83cd75f9a",
-    "rows.json": "30928f0fdbbac456b0cc78974709f7d4ed341630b5240fa01ac9be6ffac3f297",
-    "shot.png": "147cd6577d00f5cd0b01c651a620b21b4ead81a7b96edcd581b12c36d2198417",
+    "bind.json": "e313eaba4731bb1c05a667a5686272d2a6c3912d2e32a36e21f2971e6a4d1103",
+    "rows.json": "1b8a4d7fdb1723fc58802f06f35636b806bbc43d504ce45bdf84639d0e94511d",
+    "shot.png": "130caa25807fe475cc1f2c397d1c1eedfa511ac27912caa628b2604aa9e3f10b",
     "write.json": "ac8764b0501ff129a550d9e809721bbb40ed0e2cb88ae7dfaf03dfac5ee6174d"
   }
 }

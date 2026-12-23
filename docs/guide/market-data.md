@@ -111,7 +111,12 @@ get "/get/quotes?symbols=equity:SPY"
       "session_change_pct": null,
       "market_session": "regular",
       "next_session": "post",
-      "next_at": "2026-12-04T21:00:00+00:00"
+      "next_at": "2026-12-04T21:00:00+00:00",
+      "computed": [
+        "prev_close",
+        "change",
+        "change_pct"
+      ]
     }
   ]
 }

@@ -200,7 +200,7 @@ The first read of a span the store does not hold goes to the provider, here `csv
     "adjustment": "raw",
     "spans": [
       {
-        "from": 1505662200,
+        "from": 1505606400,
         "to": 1796342400,
         "session": "regular"
       }

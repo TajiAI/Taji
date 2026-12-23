@@ -62,7 +62,7 @@ CSV
 ```json file="examples/fit-your-workflow/pin.json"
 {
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/chart/1/view",
-  "seq": 1796398200000027
+  "seq": 1796398200000034
 }
 ```
 
@@ -341,7 +341,7 @@ taji::export!(Typical);
 ```json file="examples/fit-your-workflow/bind.json"
 {
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/chart/1/indicators/01a241ad-34c0-7dfe-af99-50df00000005",
-  "seq": 1796398200000031
+  "seq": 1796398200000042
 }
 ```
 

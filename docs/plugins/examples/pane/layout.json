@@ -11,7 +11,7 @@
             "split": {
               "id": 7,
               "dir": "col",
-              "at": 16,
+              "at": 14,
               "a": {
                 "stack": {
                   "panes": [

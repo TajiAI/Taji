@@ -14,6 +14,17 @@
   {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-orderflow.icebergs\") | .id}"}},
   {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-orderflow.volume\") | .id}"}},
   {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"cvd\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-orderflow.book_imbalance\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-orderflow.book_outside\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-orderflow.book_walls\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-orderflow.book_lots\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"taji-orderflow.book_strength\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"absorption\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"sweeps\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"large_trades\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"volume_imbalance\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"bar_delta\") | .id}"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"vpoc\") | .id}"}},
   {"method": "POST", "route": "/verb/desk/{desk}/chart/remove_indicator", "body": {"id": "{bound.[] | select(.definition.id == \"volume@1\") | .id}"}},
   {"method": "POST", "route": "/verb/desk/{desk}/chart/set_visible_range", "body": {"from": "{pin+60}", "to": "{pin+420}"}, "shot": true}
 ]

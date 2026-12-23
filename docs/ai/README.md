@@ -54,6 +54,7 @@ The quote:
     "ts_init": 1796398200000000000,
     "provider": "samplefeed",
     "delayed": false,
+    "delay_s": null,
     "halted": null,
     "session": null,
     "bid": 141.27,
@@ -65,6 +66,7 @@ The quote:
     "last_ts": null,
     "last_exchange": null,
     "last_conditions": [],
+    "volume": null,
     "prev_close": 142.62,
     "change": -1.34,
     "change_pct": -0.9396,
@@ -73,7 +75,12 @@ The quote:
     "session_change_pct": null,
     "market_session": "regular",
     "next_session": "post",
-    "next_at": "2026-12-04T21:00:00+00:00"
+    "next_at": "2026-12-04T21:00:00+00:00",
+    "computed": [
+      "prev_close",
+      "change",
+      "change_pct"
+    ]
   }
 ]
 ```
@@ -83,7 +90,7 @@ The answer to the bind:
 ```json file="examples/exchange/ema.json"
 {
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/chart/1/indicators/01a241ad-34c0-7dfe-af99-50df00000004",
-  "seq": 1796398200000024
+  "seq": 1796398200000032
 }
 ```
 

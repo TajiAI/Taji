@@ -149,6 +149,12 @@ The crypto coverage:
           "history": "range"
         },
         {
+          "link": "robinhood-agentic",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
           "link": "massive",
           "from": null,
           "cost": "free",
@@ -182,6 +188,12 @@ The crypto coverage:
         },
         {
           "link": "tradestation",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
+          "link": "robinhood-agentic",
           "from": null,
           "cost": "free",
           "history": "range"
@@ -319,6 +331,20 @@ The crypto coverage:
           "from": null,
           "cost": "free",
           "history": "today"
+        }
+      ]
+    },
+    {
+      "product": "statistics",
+      "granularity": null,
+      "from": null,
+      "sources": [],
+      "extend": [
+        {
+          "link": "robinhood-agentic",
+          "from": null,
+          "cost": "free",
+          "history": "range"
         }
       ]
     },

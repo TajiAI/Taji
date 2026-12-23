@@ -120,11 +120,15 @@ A keyless Taji placed a paper limit order on `taji_sim`, then read what the run 
       "venue": null,
       "agent": null,
       "call": null,
+      "request": null,
       "node": null,
       "undo": null,
       "desk": null,
       "client": null,
-      "session": null
+      "session": null,
+      "plugin": null,
+      "notice": false,
+      "strategy": null
     }
   ]
 }
@@ -311,14 +315,15 @@ The layer row: `taji.session_levels` draws over `bars`, ready on equities here, 
             "databento",
             "ibkr",
             "massive",
+            "robinhood-agentic",
             "schwab",
             "tradestation",
             "yahoo"
           ]
         }
       ],
-      "sentence": "Needs bars on futures: link Databento, Interactive Brokers, Massive, Schwab or TradeStation or turn on Yahoo Finance",
-      "short": "Needs a source · Databento, Interactive Brokers +4"
+      "sentence": "Needs bars on futures: link Databento, Interactive Brokers, Massive, Robinhood, Schwab or TradeStation or turn on Yahoo Finance",
+      "short": "Needs a source · Databento, Interactive Brokers +5"
     }
   ],
   "schema": {

@@ -92,7 +92,7 @@ And `GET /describe/plugins` counted the registry:
 
 ```json file="examples/overview/plugins.json"
 {
-  "line": "31 plugins, 31 enabled, 1 verbs"
+  "line": "29 plugins, 29 enabled, 1 verbs"
 }
 ```
 

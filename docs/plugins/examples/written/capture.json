@@ -1,6 +1,6 @@
 {
   "date": "2026-12-04",
-  "commit": "d0bcfb3d0c534f19676f0ba8936df39b8dc268de",
+  "commit": "1cf3b7aaa398d9608593df38ff2ecbc07a21d26f",
   "ran": "Darwin 27.2.0 arm64",
   "sources": {
     "broken/main.py": "7eadc598b392eecdf446a14841ecc877d5c21501ca53cb29c8ed1bbcd6706a12",

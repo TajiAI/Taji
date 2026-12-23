@@ -1,7 +1,7 @@
 {
   "date": "2026-12-04",
-  "commit": "bfe16dccebeacf06117dda964e3b6a16382336c8",
-  "ran": "Linux 6.12.121+deb13-amd64 x86_64",
+  "commit": "1cf3b7aaa398d9608593df38ff2ecbc07a21d26f",
+  "ran": "Darwin 27.2.0 arm64",
   "sources": {
     "calls.json": "b8c958e2163c9d4374a98425d1c7bb0dd5596da1d5b0d74d3e0a8b7ae0f28d69",
     "myplugin/indicators/bar_range.rs": "ec06febf893079886d3db40e5d821f637d17b99c651600d4e281cf660f40a2a8",
@@ -10,9 +10,9 @@
     "plugins": "f4c464d47ff6d92c45096dd156fb5afbab1b98755de605fa94df1f02f04be590"
   },
   "outputs": {
-    "bind.json": "70d6bdd3fdbec162fd3bf88b2da08a1530b254a4b5530e136fe05c5af8dcae4f",
+    "bind.json": "e313eaba4731bb1c05a667a5686272d2a6c3912d2e32a36e21f2971e6a4d1103",
     "node.json": "c0210bf902c973aeb228b427791c6ea85d94afb68548d1742fe7e304b593a5a1",
     "say.json": "f3764b12ebaa992b9a1236e4f4dd0565a478a8f13e4f12bd83e57e366f3d81d3",
-    "shot.png": "2104a8118239b26621facaade5e302ce80ca4e6d543f25af7a8e7bee4456c5a3"
+    "shot.png": "e31e259b6f7d0f4db3a9cfc169d572910126339030f0fc005adcbfa766243fc8"
   }
 }
