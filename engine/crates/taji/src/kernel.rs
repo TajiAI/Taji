@@ -20267,7 +20267,7 @@ schema = { type = "object" }
     #[test]
     fn set_provider_takes_the_panes_that_read_a_pin_and_no_other() {
         use taji_pane_layout::PaneKindRecord as Kind;
-        let plugins = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../plugins");
+        let plugins = concat!(env!("TAJI_CHECKOUT"), "/plugins");
         let mut declared = std::collections::BTreeSet::from(["chart".to_owned()]);
         for plugin in std::fs::read_dir(plugins).expect("the plugins") {
             let ui = plugin.expect("a plugin").path().join("ui/plugin.tsx");
