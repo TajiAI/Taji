@@ -6298,7 +6298,7 @@ mod tests {
 
     /// A break opened beside a lost close that covers the book: the stop,
     /// crossed again, is held suspended naming the break, never dropped.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_break_beside_a_lost_close_suspends_the_stop() {
         let (_dir, root, _close) = a_lost_close_held_again().await;
         let exits = root.exits();
@@ -11485,7 +11485,7 @@ mod tests {
     /// The user sold one of two AMD outside Taji before Taji read the fill;
     /// the venue's listing, read after the book's own fill, holds one. The
     /// stop sends one, never a short of the other.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_stop_closes_no_more_than_the_venue_lists() {
         let (_dir, root) = two_under_a_stop().await;
         listed_at(&root, 1, taji_types::clock::now().as_second() + 2).await;
@@ -11496,7 +11496,7 @@ mod tests {
 
     /// A listing read before the book's own fill bounds nothing: the stop
     /// sends both.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_listing_older_than_the_fill_bounds_nothing() {
         let (_dir, root) = two_under_a_stop().await;
         listed_at(&root, 1, taji_types::clock::now().as_second() - 60).await;
@@ -11547,7 +11547,7 @@ mod tests {
     /// An open break on AMD, the book and the venue disagreeing, sends nothing
     /// when the stop crosses and holds it suspended naming the break, so the
     /// position keeps its stop once the break resolves.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_stop_sends_nothing_while_a_break_is_open() {
         let (_dir, root) = two_under_a_stop().await;
         let break_id = open_break(&root).await;
@@ -11580,7 +11580,7 @@ mod tests {
     /// One fresh pass listing AMD flat, which the next may list held again,
     /// sends nothing when the stop crosses and holds it suspended naming
     /// the listing.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_flat_listing_holds_the_stop_suspended() {
         let (_dir, root) = two_under_a_stop().await;
         listed_at(&root, 0, taji_types::clock::now().as_second() + 2).await;
@@ -11621,7 +11621,7 @@ mod tests {
 
     /// A venue that serves no fills back to a
     /// level's binding frames that level once, and it stays held.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_level_bound_before_what_the_venue_serves_is_framed_at_boot() {
         let dir = tempfile::tempdir().unwrap();
         let vendor = FakeStream::new();
