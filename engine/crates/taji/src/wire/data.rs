@@ -5892,11 +5892,11 @@ pub(super) mod tests {
         );
     }
 
-    /// A base held from an earlier tick is served the evening after it was
-    /// stated; from midnight, stated alone, Taji's is and `computed` names it,
-    /// and past the next regular open it is held no more.
+    /// A base held from an earlier tick is served until its session closes;
+    /// from there, stated alone, Taji's is and `computed` names it, and past
+    /// the next regular open it is held no more.
     #[test]
-    fn a_stated_base_ends_with_its_sessions_date() {
+    fn a_stated_base_ends_with_its_session() {
         const OPEN: i64 = NOW + 7 * 3_600;
         let day = StatedDay {
             prev_close: Some(d(101.0)),
@@ -5916,8 +5916,9 @@ pub(super) mod tests {
             let named = row.computed.iter().any(|name| name == "prev_close");
             (row.prev_close, named)
         };
-        assert_eq!(base(9 * 3_600), (day.prev_close, false), "Friday 19:00 EST");
+        assert_eq!(base(5 * 3_600), (day.prev_close, false), "Friday 15:00 EST");
         let thursdays = Some(d(102.0));
+        assert_eq!(base(9 * 3_600), (thursdays, true), "Friday 19:00 EST");
         assert_eq!(base(22 * 3_600), (thursdays, true), "Saturday 08:00 EST");
         assert_eq!(base(3 * 86_400), (thursdays, true), "the Monday, a holiday");
         assert_eq!(base(4 * 86_400), (None, false), "Tuesday 10:00 EST");

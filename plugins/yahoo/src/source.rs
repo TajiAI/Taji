@@ -24,6 +24,7 @@ use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use taji_plugin::Cx;
+use taji_plugin::vendor::brokerage::calendar::{SessionCalendar, session_at};
 use taji_plugin::vendor::brokerage::chain::{ChainRow, Expiry};
 use taji_plugin::vendor::brokerage::data_request::{Access, CostClass, ProviderCap};
 use taji_plugin::vendor::brokerage::reference::details::Row;
@@ -2212,17 +2213,30 @@ fn quote_pair(symbol: &str, class: InstrumentClass, got: &crate::Quote, now: i64
     let day = match class {
         InstrumentClass::Future => [None; 3],
         _ => [
-            px(got.prev_close),
+            // Yahoo's own can be a session older than the one its change is from.
+            px((got.last.zip(got.change))
+                .map_or(got.prev_close, |(last, change)| Some(last - change))),
             px(got.change),
             dec(got.change_pct).map(|pct| pct.round_dp(4)),
         ],
     };
     let quote = QuoteTick::with_day(quote, of, day, now, delayed);
     let trade = px(got.last).and_then(|price| {
-        let at = got.time.map(|s| s * 1_000_000_000);
+        let at = got.time.map(|s| match class {
+            // Its closing print, stamped a second or more late, is the close's.
+            InstrumentClass::Equity => regular_close(s).map_or(s, |close| s.min(close)),
+            _ => s,
+        });
+        let at = at.map(|s| s * 1_000_000_000);
         ticks::trade_tick(of, (price, None), (at, now), delayed)
     });
     (quote, trade)
+}
+
+/// The regular close of the US equities session on `s`'s New York date.
+fn regular_close(s: i64) -> Option<i64> {
+    let at = jiff::Timestamp::from_second(s).ok()?;
+    session_at(SessionCalendar::UsEquities, at).map(|session| session.close.as_second())
 }
 
 /// The `(time, price)` keys a stream remembers: a repeat of one is no print.
@@ -3966,6 +3980,53 @@ pub(crate) mod tests {
         assert_eq!(quote.ask_price, Some("100.5".parse().unwrap()));
         let none = quote_pair("AAPL", InstrumentClass::Equity, &crate::Quote::default(), 5);
         assert!(none.0.is_none() && none.1.is_none());
+    }
+
+    /// Yahoo stamps a stock's closing print a second or more past the close,
+    /// where it would read as an extended-hours trade: it is the close's.
+    #[test]
+    fn a_regular_market_price_is_never_past_the_close() {
+        let at = |s: &str| s.parse::<jiff::Timestamp>().unwrap().as_second();
+        let stamped = |class, time| {
+            let got = crate::Quote {
+                last: Some(98.0),
+                time: Some(at(time)),
+                ..crate::Quote::default()
+            };
+            let (_, trade) = quote_pair("AAPL", class, &got, 5);
+            trade
+                .expect("its last")
+                .ts_event
+                .map(|ns| ns / 1_000_000_000)
+        };
+        let equity = |time| stamped(InstrumentClass::Equity, time);
+        let close = Some(at("2026-10-21T20:00:00Z"));
+        assert_eq!(equity("2026-10-21T20:00:01Z"), close);
+        assert_eq!(equity("2026-10-21T19:59:59Z"), close.map(|s| s - 1));
+        assert_eq!(
+            stamped(InstrumentClass::Crypto, "2026-10-21T20:00:01Z"),
+            close.map(|s| s + 1)
+        );
+    }
+
+    /// `regularMarketPreviousClose` can be a session older than the change
+    /// beside it (`$SPX`, `$VIX` and `$RUT` after the close of 2026-12-22).
+    #[test]
+    fn a_quotes_previous_close_is_what_its_change_is_from() {
+        let stated = |change| {
+            let got = crate::Quote {
+                last: Some(98.0),
+                time: Some(1_793_062_146),
+                price_hint: Some(2),
+                prev_close: Some(90.0),
+                change,
+                ..crate::Quote::default()
+            };
+            let (quote, _) = quote_pair("$SPX", InstrumentClass::Index, &got, 5);
+            quote.and_then(|q| q.day).and_then(|day| day.prev_close)
+        };
+        assert_eq!(stated(Some(-2.004)), Some(Decimal::from(100)));
+        assert_eq!(stated(None), Some(Decimal::from(90)));
     }
 
     /// A quote's day is Yahoo's `regularMarket*` one, its prices at the

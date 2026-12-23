@@ -45,6 +45,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - A chart scrolled back or zoomed far out keeps its place when it reconnects: it slid sideways and stayed there.
 - A strategy started from scratch takes its first leg: Add position crashed the options pane.
 - Option spreads on an index (SPX, NDX, RUT, VIX) can be staged, edited, filled and closed, weeklies and monthlies in one spread too: every one was refused as off its symbol. NDX's chain lists its weeklies (NDXP) as well: it held the monthlies alone. The simulated broker fills calendars and diagonals, on any underlying.
+- An index's previous close from Yahoo is the one its change is from: SPX, VIX and RUT showed one a session older. A stock's day change from Robinhood stays the day's after the close, where it read 0, and Yahoo's closing print no longer reads as an overnight trade.
 - A refused act is said on a note where it was silent, such as a drawing or indicator you remove, or a chart's interval.
 - Sign out on a phone's sign-in notice says so when the phone was not signed out; the notice closed either way.
 - An approval shows on a phone whose own clock is off, with the minutes it has left: its life was told on the phone's clock.
