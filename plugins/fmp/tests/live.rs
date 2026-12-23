@@ -5,6 +5,7 @@
 //! `check` sends a made-up key and needs none.
 
 use taji_brokerage::egress::{Egress, Grant};
+use taji_brokerage::reference::Line;
 use taji_brokerage::{BrokerageError, DataProduct, InstrumentClass, Subject};
 use taji_fmp::source::{FACTS, answer};
 use taji_fmp::{BASE_URL, Client, FmpError, parse_bars};
@@ -191,10 +192,9 @@ async fn quotes_of_each_class() {
     cell(word, "PASS");
 }
 
-/// `product` of AAPL mapped as the hub maps it; `None`,
-/// its cell written, without a key or where the plan lacks it.
-async fn rows(product: DataProduct, words: &[(&str, &str)]) -> Option<Rows> {
-    let word = product.wire();
+/// `product` of AAPL mapped as the hub maps it, in the cell `word`; `None`, the
+/// cell written, without a key or where the plan lacks it.
+async fn rows(word: &str, product: DataProduct, words: &[(&str, &str)]) -> Option<Rows> {
     let fmp = client(word)?;
     let ask = Unit {
         product,
@@ -213,7 +213,11 @@ async fn rows(product: DataProduct, words: &[(&str, &str)]) -> Option<Rows> {
             let now = taji_plugin::clock::now().as_second();
             Some((FACTS.rows)(product, &body, now))
         }
-        Err(VendorError::PlanRefused(_)) => {
+        Err(VendorError::PlanRefused(why) | VendorError::NoSource(why))
+            if ["plan refused", "Premium Query Parameter"]
+                .iter()
+                .any(|said| why.contains(said)) =>
+        {
             cell(word, "SKIP plan");
             None
         }
@@ -227,7 +231,7 @@ async fn rows(product: DataProduct, words: &[(&str, &str)]) -> Option<Rows> {
 #[tokio::test]
 #[ignore = "needs FMP_API_KEY"]
 async fn search() {
-    let got = rows(DataProduct::Search, &[("search", "AAPL")]).await;
+    let got = rows("search", DataProduct::Search, &[("search", "AAPL")]).await;
     let Some(Rows::Search(rows)) = got else {
         return;
     };
@@ -238,13 +242,55 @@ async fn search() {
 #[tokio::test]
 #[ignore = "needs FMP_API_KEY"]
 async fn instrument() {
-    let got = rows(DataProduct::Instrument, &[]).await;
+    let got = rows("instrument", DataProduct::Instrument, &[]).await;
     let Some(Rows::Instrument(rows)) = got else {
         return;
     };
     assert_eq!(rows[0].kind.as_deref(), Some("stock"));
     assert!(rows[0].listed_date.is_some(), "{rows:?}");
     cell("instrument", "PASS");
+}
+
+/// AAPL's `kind`: `line` among its rows, each known by now and two days or more
+/// after its period's last, which a filing time filled in off that date is not.
+async fn fundamentals(kind: &str, line: Line) {
+    let got = rows(kind, DataProduct::Fundamentals, &[("kind", kind)]).await;
+    let Some(Rows::Fundamentals(rows)) = got else {
+        return;
+    };
+    let now = taji_plugin::clock::now().as_second();
+    assert!(rows.iter().any(|row| row.line == Some(line)), "{kind}");
+    for row in &rows {
+        let closed = row.period_end_date.map_or(0, |day| {
+            day.and_time(Default::default()).and_utc().timestamp() + 2 * 86_400
+        });
+        assert!((closed..=now).contains(&row.knowable_utc), "{row:?}");
+    }
+    cell(kind, "PASS");
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn fundamentals_income() {
+    fundamentals("income", Line::NetIncome).await;
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn fundamentals_balance() {
+    fundamentals("balance", Line::TotalAssets).await;
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn fundamentals_cash_flow() {
+    fundamentals("cash_flow", Line::OperatingCashFlow).await;
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn fundamentals_float() {
+    fundamentals("float", Line::Float).await;
 }
 
 #[tokio::test]

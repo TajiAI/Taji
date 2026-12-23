@@ -156,6 +156,63 @@ async fn a_symbol_or_limit_off_the_plan_is_no_source_and_the_route_stays_on() {
     }
 }
 
+/// FMP's refusal of a `limit` past `most`.
+pub(crate) fn past_limit(most: u32) -> ResponseTemplate {
+    let said = "Premium Query Parameter: 'Special Parameters : The values for 'limit' must be";
+    text(
+        402,
+        &format!("{said} between 0 and {most} on your current plan"),
+    )
+}
+
+#[tokio::test]
+async fn a_limit_is_learned_once_and_the_next_ask_goes_out_at_it() {
+    let server = MockServer::start().await;
+    Mock::given(query_param("limit", "5"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"n": 1}])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(past_limit(5))
+        .mount(&server)
+        .await;
+    let c = client(&server);
+    let query = [("symbol", "ZZZ".to_string())];
+    for want in [30, 120] {
+        let rows = c.limited("/stable/income-statement", &query, want).await;
+        assert_eq!(rows, Ok(vec![json!({"n": 1})]));
+    }
+    // Another route's most is its own.
+    let other = c.limited("/stable/dividends", &query, 30).await;
+    assert_eq!(other, Ok(vec![json!({"n": 1})]));
+    let under = c.limited("/stable/income-statement", &query, 2).await;
+    assert!(matches!(under, Err(FmpError::NoSource(_))), "{under:?}");
+    let asked: Vec<_> = (server.received_requests().await.unwrap().iter())
+        .map(|got| got.url.query().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        asked,
+        [30, 5, 5, 30, 5, 2].map(|n| format!("symbol=ZZZ&limit={n}"))
+    );
+}
+
+#[tokio::test]
+async fn a_limit_refused_again_is_not_resent_again() {
+    let server = MockServer::start().await;
+    Mock::given(query_param("limit", "30"))
+        .respond_with(past_limit(5))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(past_limit(1))
+        .mount(&server)
+        .await;
+    let c = client(&server);
+    let got = c.limited("/stable/income-statement", &[], 30).await;
+    assert!(matches!(got, Err(FmpError::NoSource(_))), "{got:?}");
+    assert_eq!(sent(&server).await, 2);
+}
+
 #[tokio::test]
 async fn a_429_holds_a_minute_and_is_never_resent() {
     let (server, c) = answering(text(429, "")).await;
@@ -238,25 +295,23 @@ fn scrub_hides_runs_of_32_alone() {
 }
 
 #[test]
-fn each_class_is_spelled_both_ways() {
-    use InstrumentClass as C;
-    for (item, class, fmp) in [
-        ("equity:AAPL", C::Equity, "AAPL"),
-        ("equity:BRK.B", C::Equity, "BRK-B"),
-        ("index:$SPX", C::Index, "^GSPC"),
-        ("index:$MID", C::Index, "^SP400"),
-        ("index:$VIX1D", C::Index, "^VIX1D"),
-        ("index:$VIX9D", C::Index, "^VIX9D"),
-        ("index:$VIX6M", C::Index, "^VIX6M"),
-        ("index:$DXY", C::Index, "DX-Y.NYB"),
-        ("crypto:BTC/USD", C::Crypto, "BTCUSD"),
-        ("crypto:DOGE/USD", C::Crypto, "DOGEUSD"),
-        ("forex:EUR/USD", C::Forex, "EURUSD"),
-        ("forex:USD/JPY", C::Forex, "USDJPY"),
+fn each_class_is_spelled_as_fmp_lists_it() {
+    for (item, fmp) in [
+        ("equity:AAPL", "AAPL"),
+        ("equity:BRK.B", "BRK-B"),
+        ("index:$SPX", "^GSPC"),
+        ("index:$MID", "^SP400"),
+        ("index:$VIX1D", "^VIX1D"),
+        ("index:$VIX9D", "^VIX9D"),
+        ("index:$VIX6M", "^VIX6M"),
+        ("index:$DXY", "DX-Y.NYB"),
+        ("crypto:BTC/USD", "BTCUSD"),
+        ("crypto:DOGE/USD", "DOGEUSD"),
+        ("forex:EUR/USD", "EURUSD"),
+        ("forex:USD/JPY", "USDJPY"),
     ] {
         let item = it(item);
         assert_eq!(spell(&item).as_deref(), Some(fmp), "{item}");
-        assert_eq!(taji_symbol(fmp, class), Some(item.key()), "{fmp}");
     }
 }
 
@@ -264,17 +319,5 @@ fn each_class_is_spelled_both_ways() {
 fn what_has_no_spelling_is_none() {
     for other in ["index:$PUT", "option:SPY261218C00100000", "future:ESZ26"] {
         assert_eq!(spell(&it(other)), None, "{other}");
-    }
-    use InstrumentClass as C;
-    for (fmp, class) in [
-        ("ZZZ.L", C::Equity),
-        ("^FTSE", C::Index),
-        // The curated table's ticker for `$DXY`, which FMP does not use.
-        ("^NYICDX", C::Index),
-        ("BTCEUR", C::Crypto),
-        ("EUR", C::Forex),
-        ("ESUSD", C::Future),
-    ] {
-        assert_eq!(taji_symbol(fmp, class), None, "{fmp}");
     }
 }

@@ -1,5 +1,5 @@
 //! What FMP's client sends, over a loopback `Upstream` with a synthetic key:
-//! the golden its `Egress` client keeps byte-identical, the redirect its
+//! the goldens its `Egress` client keeps byte-identical, the redirect its
 //! client never follows, and the hosts its key may reach.
 
 use taji_brokerage::egress::harness::{Upstream, fixed, golden};
@@ -81,6 +81,33 @@ async fn lookup() {
         concat!(
             env!("TAJI_CHECKOUT"),
             "/plugins/fmp/tests/egress/lookup.txt"
+        ),
+        &up.sent().await,
+    );
+}
+
+/// Each statement and the float.
+#[tokio::test]
+async fn statements() {
+    let up = Upstream::start().await;
+    let client = client(&up);
+    for (kind, asks) in [
+        ("income", 2),
+        ("balance", 2),
+        ("cash_flow", 2),
+        ("float", 1),
+    ] {
+        for _ in 0..asks {
+            up.answer(200, "[]").await;
+        }
+        let ask = ask(DataProduct::Fundamentals, &[("kind", kind)]);
+        let got = answer(&client, &ask).await;
+        assert!(matches!(got, Err(VendorError::NoSource(_))), "{got:?}");
+    }
+    golden(
+        concat!(
+            env!("TAJI_CHECKOUT"),
+            "/plugins/fmp/tests/egress/statements.txt"
         ),
         &up.sent().await,
     );

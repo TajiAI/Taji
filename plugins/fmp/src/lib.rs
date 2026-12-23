@@ -2,15 +2,17 @@
 //! calls `financialmodelingprep.com`: the last price and day of a stock, an
 //! index, a coin or a currency pair (`/stable/quote`, a list on
 //! `/stable/batch-quote`), its daily bars, a stock's on three price bases
-//! (`/stable/historical-price-eod/…`), and a stock's and an index's regular
-//! minutes (`/stable/historical-chart/…`). No plan is named here: FMP refuses
-//! what a plan lacks request by request, a 402 read by its shape. A route off
-//! the plan is remembered and never asked again by that client; a symbol,
-//! period or limit off it passes that one ask on. Every request is counted on
-//! one budget per key, unbounded until a 429 holds it, never resent. The key is
-//! the user's own: the client holds its `Login` and puts a marker in the
-//! `apikey` header, which `Login::send` swaps for the key toward a granted
-//! host, so no log, error or `Debug` here can show it.
+//! (`/stable/historical-price-eod/…`), a stock's and an index's regular minutes
+//! (`/stable/historical-chart/…`), and what each module here reads of a stock
+//! beside them. No plan is named here: FMP refuses what a plan lacks request by
+//! request, a 402 read by its shape. A route off the plan is remembered and
+//! never asked again by that client; a `limit` past the plan's is learned and
+//! the ask resent once under it; a symbol or period off it passes that one ask
+//! on. Every request is counted on one budget per key, unbounded until a 429
+//! holds it, never resent. The key is the user's own: the client holds its
+//! `Login` and puts a marker in the `apikey` header, which `Login::send` swaps
+//! for the key toward a granted host, so no log, error or `Debug` here can show
+//! it.
 //! The hub's `fmp` provider is [`source::Fmp`].
 
 #![forbid(unsafe_code)]
@@ -19,6 +21,7 @@ mod bars;
 mod lookup;
 mod offer;
 pub mod source;
+mod statements;
 
 pub use bars::{BARS_FORMAT, parse_bars};
 
@@ -29,7 +32,7 @@ use std::time::Duration;
 use serde_json::Value;
 use taji_plugin::vendor::brokerage::egress::{Login, LoginId, SendError};
 use taji_plugin::vendor::brokerage::queue::{self, Budget, Charge, Kind, Spend};
-use taji_plugin::vendor::brokerage::{BrokerageError, Instrument, InstrumentClass, Subject};
+use taji_plugin::vendor::brokerage::{BrokerageError, Instrument, Subject};
 use taji_plugin::vendor::read::INDICES;
 use tokio::time::Instant;
 
@@ -81,6 +84,9 @@ const RETRY_WAIT: Duration = Duration::from_secs(2);
 /// How a 402 for a route the plan lacks begins; any other 402 is about the
 /// ask's own values.
 const RESTRICTED: &str = "Restricted Endpoint";
+
+/// What a 402 for a `limit` past the plan's says before the most it allows.
+const LIMITED: &str = "'limit' must be between 0 and ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FmpError {
@@ -184,6 +190,8 @@ pub struct Client {
     retry_wait: Duration,
     /// Each route a 402 said this key's plan lacks, with FMP's words.
     gated: Mutex<HashMap<&'static str, String>>,
+    /// The most `limit` a 402 said this key's plan allows of each route.
+    ceilings: Mutex<HashMap<&'static str, u32>>,
 }
 
 impl std::fmt::Debug for Client {
@@ -205,6 +213,7 @@ impl Client {
                 .expect("invariant: reqwest client builder accepts a timeout"),
             retry_wait: RETRY_WAIT,
             gated: Mutex::default(),
+            ceilings: Mutex::default(),
         }
     }
 
@@ -270,6 +279,33 @@ impl Client {
                 Ok(answer) => return Ok(answer),
             }
         }
+    }
+
+    /// `route`'s latest rows, `want` of them or the most the plan allows: a
+    /// refusal naming that most is resent once at it, and the route's every
+    /// later ask goes out at it.
+    pub(crate) async fn limited(
+        &self,
+        route: &'static str,
+        query: &[(&str, String)],
+        want: u32,
+    ) -> Result<Vec<Value>, FmpError> {
+        let ask = async |limit: u32| {
+            let query = [query, &[("limit", limit.to_string())]].concat();
+            self.get(route, &query).await.map(|(_, rows)| rows)
+        };
+        let ceilings = || (self.ceilings.lock()).unwrap_or_else(PoisonError::into_inner);
+        let limit = (ceilings().get(route)).map_or(want, |most| want.min(*most));
+        let refused = match ask(limit).await {
+            Err(FmpError::NoSource(words)) => words,
+            answer => return answer,
+        };
+        // A most this ask was already within would only be refused again.
+        let Some(most) = most(&refused).filter(|most| *most < limit) else {
+            return Err(FmpError::NoSource(refused));
+        };
+        ceilings().insert(route, most);
+        ask(most).await
     }
 
     async fn once(
@@ -342,18 +378,17 @@ const OWN_INDICES: [(&str, &str); 4] = [
     ("$DXY", "DX-Y.NYB"),
 ];
 
-/// Every index with a ticker, `(Taji's spelling, FMP's)`. FMP answers empty
-/// for one it does not list.
-fn indices() -> impl Iterator<Item = (&'static str, &'static str)> {
-    let curated = (INDICES.lines().skip(1)).filter_map(|line| {
-        let mut columns = line.split(',');
-        Some((columns.next()?, columns.next()?))
-    });
-    OWN_INDICES.into_iter().chain(
-        curated.filter(|(taji, fmp)| {
-            !fmp.is_empty() && !OWN_INDICES.iter().any(|(own, _)| own == taji)
-        }),
-    )
+/// The ticker FMP lists the index `key` under; FMP answers empty for one it does
+/// not list.
+fn index(key: &str) -> Option<&'static str> {
+    let own = OWN_INDICES.iter().find(|(taji, _)| *taji == key);
+    own.map(|(_, fmp)| *fmp).or_else(|| {
+        (INDICES.lines().skip(1)).find_map(|line| {
+            let mut columns = line.split(',');
+            let fmp = (columns.next()? == key).then(|| columns.next())??;
+            (!fmp.is_empty()).then_some(fmp)
+        })
+    })
 }
 
 /// `item` as FMP spells it: an equity bare, its class after a dash (`BRK.B`
@@ -367,30 +402,9 @@ pub fn spell(item: &Subject) -> Option<String> {
         Subject::Instrument(Instrument::Crypto { pair } | Instrument::Forex { pair }) => {
             Some(pair.replace('/', ""))
         }
-        Subject::Instrument(Instrument::Index { .. }) => {
-            let key = item.key();
-            (indices().find(|(taji, _)| *taji == key)).map(|(_, fmp)| fmp.to_string())
-        }
+        Subject::Instrument(Instrument::Index { .. }) => index(&item.key()).map(str::to_string),
         _ => None,
     }
-}
-
-/// FMP's `symbol` of `class` in Taji's spelling, [`spell`] read back; `None`
-/// for one Taji has no spelling of: another market's listing (`ZZZ.L`), an
-/// index off the curated ones, a coin not quoted in dollars.
-#[must_use]
-pub fn taji_symbol(symbol: &str, class: InstrumentClass) -> Option<String> {
-    let taji = match class {
-        InstrumentClass::Equity if !symbol.contains('.') => symbol.replace('-', "."),
-        InstrumentClass::Index => (indices().find(|(_, fmp)| *fmp == symbol))?.0.to_string(),
-        InstrumentClass::Crypto => format!("{}/USD", symbol.strip_suffix("USD")?),
-        InstrumentClass::Forex => {
-            let (base, quote) = symbol.split_at_checked(3)?;
-            format!("{base}/{quote}")
-        }
-        _ => return None,
-    };
-    Some(Subject::of_row(class, &taji).ok()?.key())
 }
 
 /// FMP's own sentence out of a refusal (`Error Message`), else the body, else
@@ -403,6 +417,13 @@ fn words(json: Option<&Value>, body: &str, status: u16) -> String {
     } else {
         cut
     }
+}
+
+/// The most a [`LIMITED`] refusal allows; `None` for any other.
+fn most(refused: &str) -> Option<u32> {
+    let (_, rest) = refused.split_once(LIMITED)?;
+    let end = (rest.find(|c: char| !c.is_ascii_digit())).unwrap_or(rest.len());
+    rest[..end].parse().ok()
 }
 
 /// `text` with each run of exactly 32 ASCII alphanumerics, an FMP key's form,
