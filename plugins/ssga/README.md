@@ -10,7 +10,7 @@ A fund's members and weights (`constituents` of `equity:XLK`) and the S&P 500's 
 
 1. Nothing to link: the source needs no account or key.
 2. Read a fund's members with `GET /get/constituents?symbols=equity:XLK`, the S&P 500's with `symbols=index:$SPX`; `limit=10` is the ten largest. It takes no `at`, `from` or `to`: a file states the latest day only.
-3. To stop Taji reading the file, turn the source off in Connections. Its `terms` line says why you may want to: SSGA's disclosure says the holdings content may not be reproduced, copied or transmitted without its written consent, and says nothing of automated reads. Taji fetches a fund's public file once a day for your own screen and keeps no copy outside your device.
+3. To stop Taji reading the file, turn the source off in Connections. Taji fetches a fund's public file once a day for your own screen and keeps no copy outside your device.
 
 ## Behaviour and limits
 

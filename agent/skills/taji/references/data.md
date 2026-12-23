@@ -51,7 +51,7 @@ Each example is its route and query as one URL. `read {route: "read/catalog", qu
 | instrument | what an order may be: tick, point value, quantity step | `get/instrument?symbols=future:ESZ26` |
 | details | one instrument's identity, profile and key statistics | `get/details?symbols=equity:AAPL` |
 | index_daily | SPX, VIX, VIX1D and VVIX by day | `get/index_daily?symbols=index:$VIX&from=2026-01-01` |
-| constituents | an index's members or a fund's US-listed holdings by weight, one item an ask; `limit` the largest | `get/constituents?symbols=equity:XLK&limit=10` |
+| constituents | an index's members or a fund's US-listed holdings by weight, one item an ask; `limit` the largest, or the first by symbol where the source states no `weight` (`$NDX`, `$DJI`) | `get/constituents?symbols=equity:XLK&limit=10` |
 | option_flow | an underlying's option prints with the quote at each, an hour at most | `get/option_flow?symbols=equity:SPY&from=1796398200&to=1796400000` |
 | economic | the economic calendar, 31 days at most | `get/economic?from=2026-12-01&to=2026-12-31` |
 | series | a table registered with `verb/data/register` | `get/series?symbols=series:<name>` |

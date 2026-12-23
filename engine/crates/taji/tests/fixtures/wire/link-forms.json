@@ -1341,7 +1341,7 @@
       "after_open": null,
       "again": null,
       "brief": {
-        "need": "A Financial Modeling Prep account and its API key; a free plan will do.",
+        "need": "A Financial Modeling Prep account and its API key. The free plan has statements, earnings and daily prices; news, the economic calendar and live prices need a paid one.",
         "never": "Financial Modeling Prep is data, not a brokerage: this key places no orders and reads no account.",
         "reads": "Taji reads market data only.",
         "why": "Company financials, analyst targets, earnings, news, disclosures and the economic calendar from one key, with prices of stocks, indexes, crypto and forex."

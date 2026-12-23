@@ -1,6 +1,6 @@
 # FRED: how it works
 
-FRED is the St. Louis Fed's economic database, served over a keyed JSON API at `api.stlouisfed.org`. Taji takes two things from it: the dates the headline US releases came out, and each headline series' observations as they stood on chosen past days (ALFRED vintages). The crate `taji-fred` (`plugins/fred/`) is a class-less data source: one HTTP client, one `Source`, no bars, no stream, no orders. The kernel's `economic` join asks it, beside the calendar source that answers (FMP's where its key is linked, else Yahoo's), and computes every figure itself.
+FRED is the St. Louis Fed's economic database, served over a keyed JSON API at `api.stlouisfed.org`. Taji takes two things from it: the dates the headline US releases came out, and each headline series' observations as they stood on chosen past days (ALFRED vintages). The crate `taji-fred` (`plugins/fred/`) is a class-less data source: one HTTP client, one `Source`, no bars, no stream, no orders. The kernel's `economic` join asks it, beside the calendar source that answers (FMP's where its key's plan has the calendar, else Yahoo's), and computes every figure itself.
 
 ## The vendor
 

@@ -9,9 +9,9 @@ Live order book and trades: free for crypto; stocks and futures need a linked br
 | Data | Stocks | Futures | Crypto |
 |---|---|---|---|
 | Live order book (`depth`) | TradeStation, Interactive Brokers, Schwab, Robinhood Agentic | TradeStation, Interactive Brokers, Robinhood Agentic | Alpaca, Coinbase, Kraken, Bitstamp (by order), Interactive Brokers, Robinhood Agentic |
-| Live trades (`trades`) | Alpaca, TradeStation, Massive, Interactive Brokers, Robinhood Agentic | TradeStation, Massive, Interactive Brokers, Robinhood Agentic | Alpaca, Coinbase, Kraken, Bitstamp, Massive, Interactive Brokers, Robinhood Agentic |
+| Live trades (`trades`) | Alpaca, TradeStation, Massive, Financial Modeling Prep, Interactive Brokers, Robinhood Agentic | TradeStation, Massive, Interactive Brokers, Robinhood Agentic | Alpaca, Coinbase, Kraken, Bitstamp, Massive, Financial Modeling Prep, Interactive Brokers, Robinhood Agentic |
 
-Robinhood Agentic streams trades, and futures and crypto books, only with its [Robinhood Legend option](../robinhood-agentic/README.md#the-robinhood-legend-window) on.
+Financial Modeling Prep streams trades on a plan with its WebSocket. Robinhood Agentic streams trades, and futures and crypto books, only with its [Robinhood Legend option](../robinhood-agentic/README.md#the-robinhood-legend-window) on.
 
 Largest order, Resting time and Icebergs need a book built order by order: Bitstamp's, with no key. Databento's futures book by order is built but not yet routed, so on futures these three draw only on the `taji plugin dev` fixture's `future:ESZ26`.
 

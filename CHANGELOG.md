@@ -24,6 +24,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - Financials' **Earnings** and **Dividends** tabs: five years of each, with the next report and any dividend declared ahead first, each surprise signed, and an earnings call opens as a transcript, each speaker over their words. Details draws the last of both.
 - A fund's Financials are its **Holdings** by weight and its **Dividends**, and its Details show the ten largest. Plugin SDK, unversioned while 0.x: `reference.showFinancials@1` takes the tabs `Forecast` and `Holdings`.
 - Three products your agent and plugins read. Wire 0.12.0, additive: `GET /get/estimates`, `/get/ratings` and `/get/transcripts`, and `constituents` answers a fund's holdings by its symbol. `data/coverage/<class>` lists a product no provider holds a past of, as `today`.
+- Plugin SDK, unversioned while 0.x: `taji-plugin`'s `releases::Event` carries `measure` (a figure's unit, `Measure`), with `Event::counted` and `events_asked`; `filings` gains `insider_kind`, `untitled_role`, `holdings_change`, `disclosed_kind` and `person`, the words an insider's or a member of Congress's trade is served in.
 
 ### Changed
 
@@ -59,6 +60,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - An approval shows on a phone whose own clock is off, with the minutes it has left: its life was told on the phone's clock.
 - A chat you move to another desk is told so with your next question, so what it opens lands there: it went on opening panes on the desk it came from.
 - A signal keeps one count of its tries whether a study or a playbook asks it: one tuned over many tries read as a first try through a playbook. A question asked through a playbook starts its count over once with this version.
+- `taji link` and your agent's picker offer every data key Taji takes: FRED's and Unusual Whales' could be linked in the window alone.
 - A read from before what a provider keeps, such as earnings past Robinhood's eight quarters, goes on to your next provider: it answered as if there were none. A read a provider cut short says so beside the rows it has: only bars did.
 - `political_trades` keeps to the `kinds` and `politician` you ask for: it took both words and ignored them.
 - The economic calendar's figures from Yahoo are on one scale: housing starts read 1.19 beside FRED's 1,190 thousand. When no calendar answers, each is named with its reason.

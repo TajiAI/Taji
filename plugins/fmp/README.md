@@ -4,7 +4,7 @@ Company and market data from Financial Modeling Prep (FMP) on your own API key, 
 
 ## Before you link
 
-You need a Financial Modeling Prep account and its API key; the free plan, Basic, will do. FMP is data only: the key places no orders and reads no account.
+You need a Financial Modeling Prep account and its API key; the free plan, Basic, serves [part of it](#what-you-get). FMP is data only: the key places no orders and reads no account.
 
 ### Access
 
@@ -26,7 +26,7 @@ The form's step words are not sourced from the vendor: the dashboard was not wal
 
 ## What you get
 
-What it serves, cell by cell: [Financial Modeling Prep coverage](../../docs/reference/coverage/fmp.md). Your plan decides how much of it answers.
+What it serves, cell by cell: [Financial Modeling Prep coverage](../../docs/reference/coverage/fmp.md). Your plan decides how much of it answers. Of the symbols FMP opens to it, Basic answers daily bars, one symbol's quote, company details and pay, statements five periods back, yearly estimates, earnings, dividends and splits, and the market's movers and latest insider and congressional trades. Minute bars, live prices, news, IPOs, the economic calendar, screens, quarterly estimates, rating changes, earnings calls, members and holdings, and one stock's or person's insider and congressional trades need a paid plan (measured 2026-12-22).
 
 - **Prices.** Daily bars of stocks, indexes, crypto and forex, and regular-session minutes of stocks and indexes, from 1m up. A stock's daily bars come on three price bases: adjusted for splits and spin-offs (the one answered when none is asked), as traded, and adjusted for dividends as well; its minutes on the first two. FMP has no basis adjusted for splits alone, so that ask goes to the next provider. A quote is the last price and the day's figures, with no bid or ask.
 - **Live prices.** On a plan with FMP's WebSocket, the quotes, with bid and ask, and the trades of stocks, crypto and forex as they happen.
@@ -73,7 +73,7 @@ Measured 2026-12-22 with a key on Basic. An entry marked `U` is inferred.
 FMP's shapes here are off its docs, for Basic has no WebSocket.
 
 - Each class has a socket of its own, opened for the first symbol watched and closed after the last. An index does not stream.
-- FMP refuses the login of a plan without it in the words it has for an unknown key. The key was accepted when it was linked, so Taji says `FMP does not stream live prices on this key's plan`, and the next provider streams.
+- FMP refuses the login of a plan without it in the words it has for an unknown key. The key was accepted when it was linked, so Taji reads the refusal as the plan's and the next provider streams; an ask pinned to FMP is refused `your plan does not stream equity quotes`, by its class and product.
 - After a drop Taji dials again in 5 s, then at doubling waits up to 60 s. What was missed is not sent again.
 - A frame's time names no unit, so Taji reads the unit off its size. A price or size of 0 is left empty. FMP does not say whether its stream is delayed.
 - A notice that breaks an earlier trade is counted in Taji's log, not served.
@@ -98,7 +98,7 @@ FMP's shapes here are off its docs, for Basic has no WebSocket.
 
 Measured 2026-12-22 on 89 days, 7,159 rows.
 
-- `economic-calendar` needs a paid plan. Times are UTC. A figure's `unit` is `%`, `K`, `M`, `B` or `T`, or none on an index; Taji states a count in ones.
+- `economic-calendar` needs a paid plan. Times are UTC. A figure's `unit` is `%`, `K`, `M`, `B` or `T`, or none on an index; Taji states a count in ones, and a headline US event's figure in that event's own unit (payrolls in `thousands`).
 - A name ends in its period: `Unemployment Rate (Feb)`. The one US row without one that shares a dated row's name and time is U-6, which Taji drops.
 - FMP writes `UK`; Taji's `country` is ISO's `GB`.
 - **A zero print comes as a blank**, and so does a figure not out yet. Taji cannot tell them apart and leaves both empty. With a FRED key, the headline US figures come from FRED, zeros included.
@@ -126,7 +126,7 @@ FMP's shapes here are off its docs and clients, for Basic lacks all but one of t
 - A rating joins a firm's grade and its price target where the firm has exactly one of each that day in New York. A grade on a stock states its day alone, so it is known when that day ends, or when fetched if sooner.
 - FMP's words for an action are free text. One that is not surely an upgrade, downgrade, initiation, maintenance or reiteration is left null.
 - A target is the split-adjusted one where FMP states it. `price_then` is the price as it was posted, left out where the target was adjusted since: the two would be on different sides of the split. The target before it is never stated.
-- The market's latest ratings are 100 rows unless you give `limit`, 250 at most. A stock's targets are the newest 250; with `from`, Taji pages back to it, five pages at most.
+- The market's latest ratings are read off its newest 250 grades and 250 targets, fewer with a smaller `limit`. A stock's targets are the newest 250; with `from`, Taji pages back to it, five pages at most.
 - A call (`call=2025Q3`) is FMP's fiscal quarter, a row per speaker's turn. Its text names speakers and not their roles; a line is a new turn where it opens with a capitalised name and a colon.
 
 ### Not read

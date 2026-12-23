@@ -18,7 +18,7 @@ Each read is a function of `plugins/yahoo/src/yahoo.py`; its classes are `READS`
 
 Idle close, 2026-10-31 (yfinance's `curl_cffi` chrome session, GET, idle, GET, by local port): reused at 90 s, re-dialled from 120 s (libcurl's 118 s idle age). Not warmed: the session's curl handle is the calling Python thread's, so a warm on another thread holds a socket no read reuses, and one on the read's thread queues a read behind it.
 
-Rank: last in every read (`hub/source.rs` `rank`), except `details` (last vendor, then `listings`), `search` (after `listings`), `fundamentals` after EDGAR, Massive, FMP and Robinhood, `quotes` and `chains` last linked. `economic` (class-less) takes FMP's rows where its key is linked, else Yahoo's, FRED valuing the headline ones; `provider=` pins one source alone.
+Rank: last in every read (`hub/source.rs` `rank`), except `details` (last vendor, then `listings`), `search` (after `listings`), `fundamentals` after EDGAR, Massive, FMP and Robinhood, `quotes` and `chains` last linked. `economic` (class-less) takes FMP's rows where its key's plan has the calendar, else Yahoo's, FRED valuing the headline ones; `provider=` pins one source alone.
 
 Every read answers now: Yahoo dates only a bar's close, an ex-date, an earnings date and a rating change.
 

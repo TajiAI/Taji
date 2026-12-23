@@ -19,7 +19,7 @@ Live prices are on three sockets: `wss://websockets.financialmodelingprep.com` f
 | `quote?symbol=` | One row: the last regular `price` and its `timestamp` (Unix seconds), the day's `open`, `dayHigh`, `dayLow` and `volume`, `previousClose`, `change`, `changePercentage`. No bid or ask |
 | `batch-quote?symbols=A,B` | Taken to be `quote`'s row, one a symbol. Off Basic |
 | `historical-price-eod/{full,non-split-adjusted,dividend-adjusted}` | Daily rows on each price basis, newest first, `from` and `to` inclusive, 5,000 at most |
-| `historical-chart/{1min,5min,15min,30min}` | Regular-session bars of a stock or an index, stamped on New York's clock; `nonadjusted=true` is as traded |
+| `historical-chart/{1min,5min,30min}` | Regular-session bars of a stock or an index, stamped on New York's clock; `nonadjusted=true` is as traded |
 | `search-symbol`, `search-name`, `profile` | A text search's listings; a stock's listing, company and day figures |
 | `income-statement`, `balance-sheet-statement`, `cash-flow-statement` | A filing's figures a row, `period=annual` or `quarter`, with `acceptedDate` |
 | `shares-float`, `price-target-consensus`, `grades-consensus` | One row as it stands |

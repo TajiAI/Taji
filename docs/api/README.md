@@ -167,7 +167,7 @@ The core products are `bars`, `trades`, `quotes`, `depth`, `chains`, `corporate_
 - `ratings` is analysts' upgrades, downgrades and price target changes, newest first: a symbol's, or the market's latest without `symbols`.
 - `transcripts` is one company's earnings calls: the list of them, or, with `call=2025Q3`, what each speaker said on that one.
 
-`constituents` reads one item: an index's members (`index:$SPX`) or a fund's US-listed holdings (`equity:XLK`), largest weight first, `limit` the largest. A stock that is no fund is `not_served`.
+`constituents` reads one item: an index's members (`index:$SPX`) or a fund's US-listed holdings (`equity:XLK`), largest weight first, `limit` the largest. Where the source states no weight (`index:$NDX`, `index:$DJI`), `weight` is null and the rows, and so `limit`, go by symbol. A stock that is no fund is `not_served`.
 
 ### Each kind, read
 
