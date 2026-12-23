@@ -80,7 +80,7 @@ Your agent can start on its own when something happens that you asked it to hand
 | Event | Turn it on |
 |---|---|
 | An alert fires | **Start my agent** in the alert's **Notifications**. The alert's message is the task: "check if NVDA still ranks top five". |
-| A time comes | The same switch on an alert set to fire at a time ("15:45 ET every session"). |
+| A time comes | The same switch on an alert set to fire at a time ("today at 15:45 ET"). It fires once. |
 | A tool your agent wrote faults | **Let my agent fix this unprompted** on the tool's pane, under Fix. |
 | Taji holds a strategy | **Start my agent when Taji holds it** on the strategy's row in **Connections**. |
 
