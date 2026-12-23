@@ -2,9 +2,13 @@
 // The rest of `taji link` is driven end to end against the fake wire in
 // `stdio.test.ts`, one line per field.
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import linkedNode from "../../../engine/crates/taji/tests/fixtures/wire/link-linked.json";
 import { choose, type Credential, dataLink, FORMS, formState, type Link, linked, menu, remoteForm, voiceLink } from "./link";
 import type { Wire } from "./wire";
+
+const PLUGINS = join(import.meta.dir, "../../../plugins");
 
 /** One account row, as `link.accounts` holds it. `tail` is the venue's last four. */
 const row = (brokerage: string, live: boolean, tail: string, arm: "sim" | "paper" | "live") => ({
@@ -40,18 +44,30 @@ test("the menu numbers every form in declaration order and ends with done", () =
     "2  tradestation-sim",
     "3  databento          not linked",
     "4  massive            not linked",
-    "5  alpaca-live",
-    "6  tradestation-live",
-    "7  robinhood-agentic",
-    "8  ibkr-paper",
-    "9  ibkr-live",
-    "10  schwab",
-    "11  tradovate-demo",
-    "12  tradovate-live",
-    "13  alias              rename an account",
-    "14  remote             set up in Taji's window",
+    "5  fmp                not linked",
+    "6  fred               not linked",
+    "7  unusual-whales     not linked",
+    "8  alpaca-live",
+    "9  tradestation-live",
+    "10  robinhood-agentic",
+    "11  ibkr-paper",
+    "12  ibkr-live",
+    "13  schwab",
+    "14  tradovate-demo",
+    "15  tradovate-live",
+    "16  alias              rename an account",
+    "17  remote             set up in Taji's window",
     "0  done",
   ]);
+});
+
+test("every data provider's form is a terminal's too", () => {
+  const forms = [...new Bun.Glob("*/taji-plugin.toml").scanSync(PLUGINS)].flatMap((path) => {
+    const { link = [] } = Bun.TOML.parse(readFileSync(join(PLUGINS, path), "utf8")) as { link?: { form: string; group: string }[] };
+    return link.filter((one) => one.group === "Data providers").map((one) => one.form);
+  });
+  expect(forms).toContain("fmp");
+  for (const form of forms) expect(FORMS[form]).toEqual({ provider: form, method: "data", fields: ["API key"] });
 });
 
 test("the menu says what is linked beside the form that linked it", () => {
@@ -59,14 +75,14 @@ test("the menu says what is linked beside the form that linked it", () => {
   expect(rows[0]).toContain(`linked · ${PAPER.tail}`);
   expect(rows[1]).toBe("2  tradestation-sim");
   // The paper link is not the live form's.
-  expect(rows[4]).toBe("5  alpaca-live");
+  expect(rows[7]).toBe("8  alpaca-live");
   const live = menu({
     ...LINKED,
     venues: { alpaca: { provider: "alpaca", method: "key", tier: "basic", sealed: { paper: false, live: true }, source: "vault", plans: true } },
     accounts: [row("alpaca", true, "999000001", "live")],
   }).split("\n");
   expect(live[0]).toBe("1  alpaca-paper");
-  expect(live[4]).toContain("linked · 999000001");
+  expect(live[7]).toContain("linked · 999000001");
 });
 
 test("each TradeStation form lists only its own env's accounts", () => {
@@ -85,9 +101,9 @@ test("the schwab row lists its live accounts and says when the sign-in is due", 
       ...NOTHING,
       venues: { schwab: { provider: "schwab", method: "oauth", tier: null, sealed: { paper: false, live: true }, source: "vault", refresh_by_utc: 1_790_000_000, relink, plans: false } },
       accounts: [row("schwab", true, "999000002", "live")],
-    }).split("\n")[9];
-  expect(schwab(false)).toBe("10  schwab             linked · 999000002");
-  expect(schwab(true)).toBe("10  schwab             linked · 999000002 · sign in again");
+    }).split("\n")[12];
+  expect(schwab(false)).toBe("13  schwab             linked · 999000002");
+  expect(schwab(true)).toBe("13  schwab             linked · 999000002 · sign in again");
 });
 
 test("the databento row says whether its key is sealed", () => {
@@ -100,17 +116,20 @@ test("a number is its form; done, an empty line and anything else end the loop",
   expect(choose(" 2 \n")).toBe("tradestation-sim");
   expect(choose("3")).toBe("databento");
   expect(choose("4")).toBe("massive");
-  expect(choose("5")).toBe("alpaca-live");
-  expect(choose("6")).toBe("tradestation-live");
-  expect(choose("7")).toBe("robinhood-agentic");
-  expect(choose("8")).toBe("ibkr-paper");
-  expect(choose("9")).toBe("ibkr-live");
-  expect(choose("10")).toBe("schwab");
-  expect(choose("11")).toBe("tradovate-demo");
-  expect(choose("12")).toBe("tradovate-live");
-  expect(choose("13")).toBe("alias");
-  expect(choose("14")).toBe("remote");
-  for (const line of ["0", "", "15", "-1", "q"]) expect(choose(line)).toBeNull();
+  expect(choose("5")).toBe("fmp");
+  expect(choose("6")).toBe("fred");
+  expect(choose("7")).toBe("unusual-whales");
+  expect(choose("8")).toBe("alpaca-live");
+  expect(choose("9")).toBe("tradestation-live");
+  expect(choose("10")).toBe("robinhood-agentic");
+  expect(choose("11")).toBe("ibkr-paper");
+  expect(choose("12")).toBe("ibkr-live");
+  expect(choose("13")).toBe("schwab");
+  expect(choose("14")).toBe("tradovate-demo");
+  expect(choose("15")).toBe("tradovate-live");
+  expect(choose("16")).toBe("alias");
+  expect(choose("17")).toBe("remote");
+  for (const line of ["0", "", "18", "-1", "q"]) expect(choose(line)).toBeNull();
 });
 
 /**

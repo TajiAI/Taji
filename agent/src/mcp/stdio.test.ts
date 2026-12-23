@@ -1286,6 +1286,9 @@ const BROKERAGE_VALUES = [
   "schwab",
   "databento",
   "massive",
+  "fmp",
+  "fred",
+  "unusual_whales",
   "none",
 ];
 const BROKERAGE_NAMES = [
@@ -1301,6 +1304,9 @@ const BROKERAGE_NAMES = [
   "Schwab · live — your own Trader API app; sign in with a browser, again every 7 days · real money",
   "Databento API key: a paid bars provider, priced per request against the data budget",
   "Massive API key: 1m bars on the asset classes your Massive plan serves; live streams where the plan is real-time",
+  "Financial Modeling Prep API key: company financials, calendars and daily prices, on any plan; the free one has news and the economic calendar left out",
+  "FRED API key: free; the economic calendar's headline US figures",
+  "Unusual Whales API token: option flow and option chains, on a paid API plan",
   "Nothing yet — show me around",
 ];
 const PICKER = {
@@ -1454,7 +1460,7 @@ test("link_choose with no picker lists the options as text and asks nothing", as
     expect(answer).toContain(ALPACA_LINE);
     expect(answer).toContain("`ui_open` with form `tradestation-sim`");
     expect(answer).toMatch(/`ui_open` with form `tradestation-live`, only after the user's yes/);
-    expect(answer).toContain("`ui_open` with form `databento`");
+    for (const form of ["databento", "massive", "fmp", "fred", "unusual-whales"]) expect(answer).toContain(`\`ui_open\` with form \`${form}\``);
     expect(answer).toContain("`ui_open` with form `tradovate-demo`");
     expect(answer).toMatch(/`ui_open` with form `tradovate-live`, only after the user's yes/);
     expect(answer).toContain('`commit {route: "verb/link/venue/link", body: {venue: "ibkr", env: "paper"}}`');
@@ -2853,7 +2859,7 @@ test("a form the menu runs that is refused, or an account number mistyped, leave
     ["> ", "1\r"],
     ["API key ", `${BAD_KEY}\r`],
     ["API secret ", `${SECRET}\r`],
-    ["> ", "13\r"],
+    ["> ", "16\r"],
     ["Account ", "9\r"],
     ["> ", "0\r"],
   ]);

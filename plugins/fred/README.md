@@ -8,7 +8,7 @@ You need a free FRED API key from the St. Louis Fed.
 
 ## Link
 
-Start `fred` from Connections in the window. It takes the API key, which Taji seals in the vault.
+Start `fred` from Connections in the window, or run `taji link fred`. It takes the API key, which Taji seals in the vault.
 
 ### Linking
 

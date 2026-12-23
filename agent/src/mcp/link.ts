@@ -5,8 +5,8 @@
 // vault password never passes through a coding agent. A wire client like the
 // bridge; it holds nothing.
 //
-//   taji link [alpaca-paper | tradestation-sim | databento | massive | alpaca-live | tradestation-live
-//             | robinhood-agentic | ibkr-paper | ibkr-live | schwab
+//   taji link [alpaca-paper | tradestation-sim | databento | massive | fmp | fred | unusual-whales
+//             | alpaca-live | tradestation-live | robinhood-agentic | ibkr-paper | ibkr-live | schwab
 //             | tradovate-demo | tradovate-live | remote | openai | gemini | alias | approve <handle> on|off]
 //
 // Bare in a terminal it is the whole of setup: it boots Taji if nothing answers
@@ -21,7 +21,7 @@
 // field either: Taji itself runs the OAuth grant behind one verb, so this form
 // posts the venue's word and blocks for the consent screen, as the link
 // sheet's Connect and the agent's `commit` of `link/venue/start` do.
-// A data form (databento, massive) seals a bars provider's key and links no venue.
+// A data form (databento, massive, fmp, fred, unusual-whales) seals a data provider's key and links no venue.
 // `alpaca-live` seals a funded account's key under its own record and mints its
 // account row.
 // `ibkr-paper` and `ibkr-live` take no field: Taji finds the IB Gateway running
@@ -78,6 +78,9 @@ export const FORMS: Record<string, Credential> = {
   "tradestation-sim": { venue: "tradestation", method: "oauth", fields: ["API key", "API secret"] },
   databento: { provider: "databento", method: "data", fields: ["API key"] },
   massive: { provider: "massive", method: "data", fields: ["API key"] },
+  fmp: { provider: "fmp", method: "data", fields: ["API key"] },
+  fred: { provider: "fred", method: "data", fields: ["API key"] },
+  "unusual-whales": { provider: "unusual-whales", method: "data", fields: ["API key"] },
   "alpaca-live": { venue: "alpaca", env: "live", fields: ["API key", "API secret"] },
   "tradestation-live": { venue: "tradestation", method: "oauth", fields: ["API key", "API secret"], live: true },
   // Live only: the venue has no paper account.

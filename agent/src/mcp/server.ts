@@ -71,8 +71,22 @@ const BROKERAGES: [string, string][] = [
   ["schwab", "Schwab · live — your own Trader API app; sign in with a browser, again every 7 days · real money"],
   ["databento", "Databento API key: a paid bars provider, priced per request against the data budget"],
   ["massive", "Massive API key: 1m bars on the asset classes your Massive plan serves; live streams where the plan is real-time"],
+  ["fmp", "Financial Modeling Prep API key: company financials, calendars and daily prices, on any plan; the free one has news and the economic calendar left out"],
+  ["fred", "FRED API key: free; the economic calendar's headline US figures"],
+  ["unusual_whales", "Unusual Whales API token: option flow and option chains, on a paid API plan"],
   ["none", "Nothing yet — show me around"],
 ];
+/** The data keys' forms, each with its value in the picker. */
+const DATA = [
+  ["databento", "databento"],
+  ["massive", "massive"],
+  ["fmp", "fmp"],
+  ["fred", "fred"],
+  ["unusual-whales", "unusual_whales"],
+] as const;
+const pasted = (form: string) =>
+  `Call \`ui_open\` with form \`${form}\`. The user pastes the key in Taji's own window; it never comes back here. ` +
+  "Then `wait` on `link` to hear the link land.";
 /** What each pick means, one line: the tool call to make, and what the user does there. */
 const CONSEQUENCES: Record<string, string> = {
   alpaca_paper:
@@ -116,12 +130,7 @@ const CONSEQUENCES: Record<string, string> = {
     "Taji's certificate on 127.0.0.1 (a browser already open may need a restart; on Linux the browser warns once: go on past it, " +
     "or paste the address in Taji's window), then signs in in their browser; nothing comes back here. Every account is live, and the sign-in is " +
     "due again in 7 days (`link.venues.schwab.relink`). Then `wait` on `link` to hear the link land.",
-  databento:
-    "Call `ui_open` with form `databento`. The user pastes the API key in Taji's own window; it " +
-    "never comes back here. Then `wait` on `link` to hear the link land.",
-  massive:
-    "Call `ui_open` with form `massive`. The user pastes the API key in Taji's own window; it " +
-    "never comes back here. Then `wait` on `link` to hear the link land.",
+  ...Object.fromEntries(DATA.map(([form, value]) => [value, pasted(form)])),
   none: "Nothing linked. Taji runs on its own data until you link something.",
 };
 
@@ -207,8 +216,7 @@ export function createTajiServer(opts: Options): Server {
     const ibkr = link.venues?.ibkr;
     if (ibkr?.sealed?.paper) linked.add("ibkr_paper");
     if (ibkr?.sealed?.live) linked.add("ibkr_live");
-    if (link.data?.databento) linked.add("databento");
-    if (link.data?.massive) linked.add("massive");
+    for (const [provider, value] of DATA) if (link.data?.[provider]) linked.add(value);
     const brokerages = BROKERAGES.filter(([value]) => !linked.has(value));
 
     const listed = [
