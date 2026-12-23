@@ -108,6 +108,8 @@ struct State {
     asks: Option<mpsc::UnboundedSender<String>>,
     /// Trade breaks this connection sent, which no Taji event carries.
     breaks: u64,
+    /// Why the login is gone: nothing dials on it again.
+    ended: Option<String>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -176,6 +178,11 @@ impl FmpStream {
     pub fn subscribe(&self, symbol: &str) -> broadcast::Receiver<Heard> {
         let symbol = symbol.to_lowercase();
         let mut state = locked(&self.state);
+        if let Some(why) = &state.ended {
+            let (tx, rx) = broadcast::channel(1);
+            let _ = tx.send(Heard::Lapsed(why.clone()));
+            return rx;
+        }
         let (rx, new) = match state.symbols.get(&symbol) {
             Some(tx) => (tx.subscribe(), false),
             None => {
@@ -198,8 +205,10 @@ impl FmpStream {
         rx
     }
 
-    /// Ends every symbol `Lapsed` with `why`: the login was replaced.
+    /// Ends every symbol `Lapsed` with `why`, a later subscription's too: the
+    /// login was replaced.
     pub fn end(&self, why: &str) {
+        locked(&self.state).ended = Some(why.to_string());
         finish(&self.state, &Heard::Lapsed(why.to_string()));
     }
 }

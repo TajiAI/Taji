@@ -27,6 +27,14 @@ const PAGE: u32 = 250;
 /// The most characters a speaker's name holds.
 const NAME: usize = 60;
 
+/// The words of a name that start in lower case.
+const JOINING: [&str; 14] = [
+    "al", "and", "bin", "da", "de", "del", "den", "der", "di", "la", "le", "of", "van", "von",
+];
+
+/// What follows a comma in a name.
+const AFTER: [&str; 9] = ["Jr.", "Jr", "Sr.", "Sr", "II", "III", "IV", "CFA", "PhD"];
+
 /// A line, how FMP's fields of it begin, and the field of how many analysts it
 /// is of.
 const LINES: [(EstimateLine, &str, Option<&str>); 5] = [
@@ -150,19 +158,24 @@ pub(crate) async fn ratings(client: &Client, ask: &Unit) -> Result<Value, Vendor
     }
     // A span's end bounds the days of its actions, not when they were known.
     let by = ask.to.filter(|_| ask.from.is_none()).unwrap_or_else(now);
-    let rows = actions(grades, targets, &days, by);
+    let rows = actions(grades, targets, &days, (by, now()));
     listed_body(ask, rows, graded.max(targeted), &days)
 }
 
-/// The actions `grades` and `targets` state of US stocks in `days`, known `by`
-/// then, the newest first: a firm's one grade and one target of a stock on one
+/// The actions `grades` and `targets`, read at `seen`, state of US stocks in
+/// `days`, known `by` then, the newest first: a firm's one grade and one target of a stock on one
 /// day are one action, any more of either each its own. The hub cuts an answer
 /// to its `limit` as it comes, before it drops what is not known yet.
-fn actions(grades: Vec<Value>, targets: Vec<Value>, days: &Days, by: i64) -> Vec<Value> {
+fn actions(
+    grades: Vec<Value>,
+    targets: Vec<Value>,
+    days: &Days,
+    (by, seen): (i64, i64),
+) -> Vec<Value> {
     type Stated = (Vec<Value>, Vec<Value>);
     let mut stated: BTreeMap<(NaiveDate, String, String), Stated> = BTreeMap::new();
     let key = |row: &Value, firm: &str| {
-        let day = day(row).filter(|day| days.hold(*day) && stated_at(row, by) <= by)?;
+        let day = day(row).filter(|day| days.hold(*day) && stated_at(row, seen) <= by)?;
         Some((day, stock(&row["symbol"])?, read::text(&row[firm])?))
     };
     for grade in grades {
@@ -232,6 +245,8 @@ pub(crate) fn ratings_rows(raw: &Value, seen: i64) -> Vec<ratings::Row> {
         .filter_map(|row| {
             let (grade, target) = (&row["grade"], &row["target"]);
             let stated = if target.is_object() { target } else { grade };
+            let [adjusted, posted] =
+                ["adjPriceTarget", "priceTarget"].map(|key| nonzero(&target[key]));
             Some(ratings::Row {
                 symbol: asked.clone().or_else(|| stock(&stated["symbol"]))?,
                 knowable_utc: known(row, seen),
@@ -242,9 +257,10 @@ pub(crate) fn ratings_rows(raw: &Value, seen: i64) -> Vec<ratings::Row> {
                 action: read::text(&grade["action"]).and_then(|word| action(&word)),
                 grade_from: read::text(&grade["previousGrade"]),
                 grade_to: read::text(&grade["newGrade"]),
-                target_to: nonzero(&target["adjPriceTarget"])
-                    .or_else(|| nonzero(&target["priceTarget"])),
-                price_then: nonzero(&stated["priceWhenPosted"]),
+                target_to: adjusted.or(posted),
+                // Before a split the target was adjusted for, it is on the old basis.
+                price_then: nonzero(&stated["priceWhenPosted"])
+                    .filter(|_| adjusted.is_none_or(|adjusted| Some(adjusted) == posted)),
                 url: read::text(&stated["newsURL"]),
                 ..Default::default()
             })
@@ -346,17 +362,28 @@ fn turns(text: &str) -> Vec<(Option<&str>, String)> {
         .collect()
 }
 
-/// Whether the words before a line's `: ` name a speaker: short, capitalised
-/// and no sentence. An initial's or a title's `.` (`C.J.`, `Jr.`) ends none.
+/// Whether the words before a line's `: ` name a speaker: a short run of
+/// capitalised words, [`JOINING`] ones between them, one of [`AFTER`] past a
+/// comma. An initial's or a title's `.` (`C.J.`, `Jr.`) ends no sentence.
 fn speaks(name: &str) -> bool {
     let short = |word: &str| {
-        (word.split('.').filter(|part| !part.is_empty()))
-            .all(|part| part.starts_with(char::is_uppercase) && part.chars().count() <= 2)
+        !word.contains('.')
+            || (word.split('.').filter(|part| !part.is_empty()))
+                .all(|part| part.starts_with(char::is_uppercase) && part.chars().count() <= 2)
     };
-    name.starts_with(char::is_uppercase)
+    let named = |word: &str| {
+        (word.starts_with(char::is_uppercase) && short(word)) || JOINING.contains(&word)
+    };
+    let (whole, titled) = match name.split_once(", ") {
+        Some((whole, after)) => (whole, AFTER.contains(&after)),
+        None => (name, true),
+    };
+    whole.starts_with(char::is_uppercase)
         && name.chars().count() <= NAME
-        && !name.contains([',', ';', '!', '?'])
-        && (name.split_whitespace().filter(|word| word.contains('.'))).all(short)
+        && titled
+        && !whole.contains([',', ';', '!', '?'])
+        && !whole.contains(|c: char| c.is_ascii_digit())
+        && whole.split_whitespace().all(named)
 }
 
 #[cfg(test)]

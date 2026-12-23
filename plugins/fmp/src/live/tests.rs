@@ -274,4 +274,8 @@ async fn a_replaced_login_ends_its_symbols() {
     stream.end("replaced");
     assert_eq!(zzz.recv().await, Ok(Heard::Lapsed("replaced".into())));
     server.left().await;
+    // An ask that was on its way when the login went dials nothing.
+    let late = stream.subscribe("YYY").recv().await;
+    assert_eq!(late, Ok(Heard::Lapsed("replaced".into())));
+    assert!(locked(&stream.state).asks.is_none(), "no session on it");
 }

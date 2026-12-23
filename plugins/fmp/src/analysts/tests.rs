@@ -238,7 +238,7 @@ fn grade(day: &str, firm: &str) -> Value {
 
 fn target(stamp: &str, firm: &str) -> Value {
     json!({"symbol": "ZZZ-B", "publishedDate": stamp, "newsURL": "https://zed.example/target",
-           "newsTitle": "Zed target raised", "analystName": "Pat Sample", "priceTarget": 60,
+           "newsTitle": "Zed target raised", "analystName": "Pat Sample", "priceTarget": 30,
            "adjPriceTarget": 30, "priceWhenPosted": 21.5, "newsPublisher": "Zed Wire",
            "newsBaseURL": "zed.example", "analystCompany": firm})
 }
@@ -332,45 +332,44 @@ async fn another_day_another_firm_or_a_second_target_is_not_joined() {
     );
 }
 
-/// A read holds what is known by its end: a grade states its day alone, so
-/// today's is known once read. A target states its instant.
-#[tokio::test]
-async fn a_grade_of_today_is_known_when_read_and_a_target_at_its_instant() {
-    let read = async |to| {
-        let asked = Unit {
-            to: Some(to),
-            ..of_zzz(DataProduct::Ratings, &[])
-        };
-        let rows = rated(
-            &asked,
-            json!([
-                grade("2026-12-21", "Zed Research"),
-                grade("2026-12-18", "Example Bank"),
-            ]),
-            json!([target("2026-12-21T12:30:00.000Z", "Example Bank"),]),
-        )
-        .await;
-        (rows.into_iter())
-            .inspect(|row| assert!(row.knowable_utc <= to))
-            .map(|row| (row.firm, row.date, row.action.is_some()))
+/// A grade states its day alone, so today's is known once read, and a read at a
+/// past instant leaves out that day's: the target it would join stays, known at
+/// its own instant, and an older action takes its place under a `limit`.
+#[test]
+fn a_past_read_holds_the_actions_known_by_then() {
+    let read = |by| {
+        let rows = actions(
+            vec![
+                grade("2026-12-18", "Zed Research"),
+                grade("2026-12-15", "Example Bank"),
+            ],
+            vec![target("2026-12-18T09:30:00.000Z", "Zed Research")],
+            &Days::of(None, None),
+            (by, NOON),
+        );
+        ratings_rows(&json!({ "rows": rows }), NOON)
+            .into_iter()
+            .inspect(|row| assert!(row.knowable_utc <= by, "known by the read: {row:?}"))
+            .map(|row| (row.firm, row.action.is_some(), row.target_to.is_some()))
             .collect::<Vec<_>>()
     };
-    let of = |firm: &str, day, graded| (firm.to_string(), on(day), graded);
+    let of = |firm: &str, graded, targeted| (firm.to_string(), graded, targeted);
+    let older = of("Example Bank", true, false);
+    assert_eq!(read(NOON), [of("Zed Research", true, true), older.clone()]);
+    let afternoon = at("2026-12-18", "15:00:00");
     assert_eq!(
-        read(NOON).await,
-        [
-            of("Zed Research", "2026-12-21", true),
-            of("Example Bank", "2026-12-18", true),
-        ]
+        read(afternoon),
+        [of("Zed Research", false, true), older.clone()]
     );
-    assert_eq!(
-        read(ended("2026-12-21")).await,
-        [
-            of("Zed Research", "2026-12-21", true),
-            of("Example Bank", "2026-12-21", false),
-            of("Example Bank", "2026-12-18", true),
-        ]
+    assert_eq!(read(at("2026-12-18", "09:00:00")), [older]);
+    let today = actions(
+        vec![grade("2026-12-21", "Zed Research")],
+        Vec::new(),
+        &Days::of(None, None),
+        (NOON, NOON),
     );
+    let rows = ratings_rows(&json!({ "rows": today }), NOON);
+    assert_eq!(rows[0].knowable_utc, NOON);
 }
 
 #[tokio::test]
@@ -418,12 +417,24 @@ fn an_action_word_is_read_in_any_case_and_an_unsure_one_is_none() {
 }
 
 #[tokio::test]
-async fn a_target_is_the_split_adjusted_one_where_stated() {
-    let mut raw = target("2026-12-15T09:30:00.000Z", "Zed Research");
-    raw["adjPriceTarget"] = 0.into();
-    raw["priceWhenPosted"] = 0.into();
-    let rows = rated(&of_zzz(DataProduct::Ratings, &[]), json!([]), json!([raw])).await;
-    assert_eq!((rows[0].target_to, rows[0].price_then), (dec("60"), None));
+async fn a_target_is_the_split_adjusted_one_and_a_price_before_the_split_is_none() {
+    for (adjusted, posted, target_to, price_then) in [
+        (30, 43, "30", None),
+        (60, 43, "60", dec("43")),
+        (0, 43, "60", dec("43")),
+        (60, 0, "60", None),
+    ] {
+        let mut raw = target("2026-12-15T09:30:00.000Z", "Zed Research");
+        raw["priceTarget"] = 60.into();
+        raw["adjPriceTarget"] = adjusted.into();
+        raw["priceWhenPosted"] = posted.into();
+        let rows = rated(&of_zzz(DataProduct::Ratings, &[]), json!([]), json!([raw])).await;
+        assert_eq!(
+            (rows[0].target_to, rows[0].price_then),
+            (dec(target_to), price_then),
+            "{adjusted} {posted}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -677,6 +688,13 @@ fn a_speaker_is_a_short_capitalised_name_and_no_sentence() {
         ("Pat Sample", true),
         ("Élodie Exemple", true),
         ("Pat Q. Sample Jr.", true),
+        ("Pat Sample, Jr.", true),
+        ("Pat Sample, CFA", true),
+        ("Pat van der Sample", true),
+        ("Pat Sample and Lee Example", true),
+        ("My second question", false),
+        ("Fiscal 2027", false),
+        ("Pat, thanks", false),
         (&long[..NAME], true),
         (&long, false),
         ("we expect", false),
