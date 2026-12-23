@@ -236,6 +236,7 @@ const WINDOW_ONLY: [string, string][] = [
   ["recover", "reopen the page on a fresh nonce after it threw while drawing"],
   ["frames.stop", "kill a hung plugin's frames process, which only the window's main can"],
   ["snapshot.png", "pixels of the drawn page; the agent's are `GET /read/ui/capture`"],
+  ["snapshot.awake", "the window's page paints while hidden, for that read"],
 ];
 
 test("window/src answers only the WINDOW_ONLY channels", () => {
