@@ -55,10 +55,14 @@ test("Set prices reads the kernel's net quote and its net theoretical price", ()
 });
 
 test("the builder edits only an option spread on its underlying", () => {
-  const draft = { legs: condor } as Parameters<typeof draftLegs>[0];
-  expect(draftLegs(draft, "SPY")).toHaveLength(4);
-  expect(draftLegs(draft, "QQQ")).toEqual([]);
-  expect(draftLegs(null, "SPY")).toEqual([]);
+  const on = (symbol: string, legs: SpreadLeg[] | null) => ({ symbol, legs }) as Parameters<typeof draftLegs>[0];
+  expect(draftLegs(on("equity:SPY", condor), "equity:SPY")).toHaveLength(4);
+  expect(draftLegs(on("equity:SPY", condor), "equity:QQQ")).toEqual([]);
+  expect(draftLegs(on("equity:SPY", null), "equity:SPY")).toEqual([]);
+  expect(draftLegs(null, "equity:SPY")).toEqual([]);
+  // The index's own roots, mixed.
+  const calendar = ["SPX", "SPXW"].map((root): SpreadLeg => ({ instrument: optionItem({ root, expiry: "2026-10-23", strike: "6000", right: "Call" }), side: "Buy", ratio: 1 }));
+  expect(draftLegs(on("index:$SPX", calendar), "index:$SPX")).toEqual(calendar);
   expect([whatIfName({ days: 5, iv: 0 }), whatIfName({ days: 0, iv: -10 }), whatIfName({ days: 2, iv: 5 })]).toEqual(["Time +5d", "IV −10%", "Time +2d, IV +5%"]);
 });
 

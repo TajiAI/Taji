@@ -16,7 +16,7 @@ export function seriesOf(rows: { expiry: string; root: string }[]): Series[] {
   return [...seen.values()].sort((a, b) => a.expiry.localeCompare(b.expiry) || a.root.localeCompare(b.root));
 }
 /** A series' words: its date, and its root where another root lists the same date. */
-export const seriesText = (one: Series, all: Series[], date: (d: string) => string) =>
+export const seriesText = (one: Pick<Series, "expiry" | "root">, all: Pick<Series, "expiry" | "root">[], date: (d: string) => string) =>
   all.some((other) => other.expiry === one.expiry && other.root !== one.root) ? `${date(one.expiry)} ${one.root}` : date(one.expiry);
 
 /** The volume words: `845`, `2.58 K`, `95.4 K`, `1 M`. */
