@@ -94,7 +94,8 @@ The picture is the QQQ chart pane the calls placed: the capture photographs one 
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/layout",
   "pane_ids": [
     9
-  ]
+  ],
+  "short": []
 }
 ```
 
@@ -105,7 +106,8 @@ The picture is the QQQ chart pane the calls placed: the capture photographs one 
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/layout",
   "pane_ids": [
     11
-  ]
+  ],
+  "short": []
 }
 ```
 

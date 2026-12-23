@@ -81315,7 +81315,8 @@
                   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/layout",
                   "pane_ids": [
                     9
-                  ]
+                  ],
+                  "short": []
                 },
                 "schema": {
                   "$ref": "#/components/schemas/Panes"

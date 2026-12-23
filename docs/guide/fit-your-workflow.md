@@ -29,7 +29,8 @@ The whole setup is one list of [wire](../reference/glossary.md#wire) requests. `
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/layout",
   "pane_ids": [
     8
-  ]
+  ],
+  "short": []
 }
 ```
 
@@ -229,7 +230,8 @@ By hand, click the source chip in chart 1's legend and pick **CSV source** ([Cha
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/layout",
   "pane_ids": [
     10
-  ]
+  ],
+  "short": []
 }
 ```
 

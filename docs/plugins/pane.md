@@ -125,7 +125,8 @@ You see the new pane's id in `pane_ids`:
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/layout",
   "pane_ids": [
     8
-  ]
+  ],
+  "short": []
 }
 ```
 
