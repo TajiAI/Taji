@@ -6,7 +6,7 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
-use chrono::{DateTime, Months, NaiveDate};
+use chrono::{DateTime, Months};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::reference::{
@@ -18,17 +18,17 @@ use taji_plugin::vendor::filings::{
 use taji_plugin::vendor::types::px;
 use taji_plugin::vendor::{Unit, VendorError, read};
 
-use crate::source::{one_of, trading};
-use crate::{Client, spell, stock};
+use crate::source::{
+    Days, Listed, asked, body_rows, date, latest, listed, listed_body, nonzero, now, one_of,
+    symbol, trading,
+};
+use crate::{Client, stock};
 
 /// The rows asked of a stock's or an insider's trades, a page.
 const TRADES: u32 = 1_000;
 
 /// How far back a stock's or an insider's trades are read without a `from`.
 const TRADES_BACK_S: i64 = 365 * 86_400;
-
-/// How many of the market's latest disclosures an ask naming no `limit` takes.
-const LATEST: u32 = 100;
 
 /// The most of a chamber's latest a page is asked for, the largest one seen
 /// answered whole: a cut one would read as the last.
@@ -44,47 +44,8 @@ const INDICES: [(&str, &str); 3] = [
     ("$DJI", "/stable/dowjones-constituent"),
 ];
 
-/// The New York days of a span, both inclusive: a disclosure states its day
-/// alone.
-struct Days {
-    first: Option<NaiveDate>,
-    last: Option<NaiveDate>,
-}
-
-impl Days {
-    fn of(from: Option<i64>, to: Option<i64>) -> Self {
-        let day = |at: i64| read::today(at).parse().ok();
-        Self {
-            first: from.and_then(day),
-            last: to.and_then(|to| day(to - 1)),
-        }
-    }
-
-    fn hold(&self, day: NaiveDate) -> bool {
-        self.first.is_none_or(|first| first <= day) && self.last.is_none_or(|last| day <= last)
-    }
-
-    /// Whether `rows`, newest first by their `field`, go back past the first
-    /// day; with none, any do.
-    fn reached(&self, rows: &[Value], field: &str) -> bool {
-        self.first.is_none_or(|first| {
-            (rows.iter()).any(|row| date(&row[field]).is_some_and(|day| day < first))
-        })
-    }
-}
-
-/// FMP's rows, and the oldest day they state where it may hold older ones.
-type Listed = (Vec<Value>, Option<NaiveDate>);
-
-/// `rows`, dated by their `field`, `cut` where FMP may hold older ones.
-fn listed((rows, cut): (Vec<Value>, bool), field: &str) -> Listed {
-    let oldest = rows.iter().filter_map(|row| date(&row[field])).min();
-    (rows, oldest.filter(|_| cut))
-}
-
-/// The body of those of the rows disclosed, by their `field`, in `days`. Rows
-/// that stop short of its start say so under `error` where the ask states one,
-/// and are `NoSource` where they stop short of all of it.
+/// The [`listed_body`] of those of the rows disclosed, by their `field`, in
+/// `days`.
 fn body(
     ask: &Unit,
     (mut rows, back): Listed,
@@ -92,31 +53,7 @@ fn body(
     field: &str,
 ) -> Result<Value, VendorError> {
     rows.retain(|row| date(&row[field]).is_some_and(|day| days.hold(day)));
-    let short = back.filter(|back| days.first.is_none_or(|first| first <= *back));
-    let short = short.map(|back| format!("fmp: its latest pages go back to {back} alone"));
-    let none = rows.is_empty();
-    let mut body = json!({ "symbol": ask.symbol(), "rows": rows });
-    match short {
-        Some(why) if none => return Err(VendorError::NoSource(why)),
-        Some(why) if ask.from.is_some() => body["error"] = why.into(),
-        _ => {}
-    }
-    Ok(body)
-}
-
-/// The asked stock as a query names it, `None` for the market.
-fn asked(ask: &Unit) -> Result<Option<(&'static str, String)>, VendorError> {
-    let Some(item) = &ask.asked else {
-        return Ok(None);
-    };
-    let symbol = spell(item)
-        .ok_or_else(|| VendorError::NoSource(format!("fmp: no disclosures of {item}")))?;
-    Ok(Some(("symbol", symbol)))
-}
-
-/// The market's latest an ask wants.
-fn latest(ask: &Unit) -> u32 {
-    (ask.limit.and_then(|limit| u32::try_from(limit).ok())).unwrap_or(LATEST)
+    listed_body(ask, rows, back, days)
 }
 
 /// The asked stock's insiders' trades, else the `insider`'s across issuers,
@@ -213,8 +150,7 @@ pub(crate) async fn political(client: &Client, ask: &Unit) -> Result<Value, Vend
 
 /// The asked stock's executives' pay, off the proxies known inside the span.
 pub(crate) async fn comp(client: &Client, ask: &Unit) -> Result<Value, VendorError> {
-    let symbol =
-        asked(ask)?.ok_or_else(|| VendorError::Ask("executive_comp needs symbols".into()))?;
+    let symbol = symbol(ask)?;
     let route = "/stable/governance-executive-compensation";
     let (_, mut rows) = client.get(route, &[symbol]).await.map_err(trading)?;
     let now = now();
@@ -245,8 +181,7 @@ pub(crate) async fn constituents(client: &Client, ask: &Unit) -> Result<Value, V
 /// The US-listed holdings of the asked fund as they stand; a stock is no fund,
 /// so it holds none.
 pub(crate) async fn fund(client: &Client, ask: &Unit) -> Result<Value, VendorError> {
-    let symbol =
-        asked(ask)?.ok_or_else(|| VendorError::Ask("constituents needs symbols".into()))?;
+    let symbol = symbol(ask)?;
     let route = "/stable/etf/holdings";
     let (_, found) = client.get(route, &[symbol]).await.map_err(one_of)?;
     let rows = members(&found, "asset");
@@ -275,18 +210,6 @@ fn members(found: &[Value], field: &str) -> Vec<Value> {
         .collect()
 }
 
-fn now() -> i64 {
-    taji_plugin::clock::now().as_second()
-}
-
-fn date(value: &Value) -> Option<NaiveDate> {
-    value.as_str()?.parse().ok()
-}
-
-fn body_rows(raw: &Value) -> impl Iterator<Item = &Value> {
-    raw["rows"].as_array().into_iter().flatten()
-}
-
 /// The accession number of the filing whose index page `url` is
 /// (`…/0000000000-26-000001-index.htm`).
 fn accession(url: &Value) -> Option<String> {
@@ -298,11 +221,6 @@ fn accession(url: &Value) -> Option<String> {
 fn cik(value: &Value) -> Option<String> {
     let cik = value.as_str()?.trim().trim_start_matches('0');
     (!cik.is_empty()).then(|| cik.to_string())
-}
-
-/// `value` as a figure, FMP's 0 being also its blank.
-fn nonzero(value: &Value) -> Option<Decimal> {
-    px::from_json(value).filter(|figure| !figure.is_zero())
 }
 
 /// What a `typeOfOwner` calls its insider and the title after `officer:` or
@@ -410,7 +328,7 @@ pub(crate) fn political_rows(raw: &Value, seen: i64) -> Vec<political_trades::Ro
     body_rows(raw)
         .filter_map(|row| {
             let name = ["firstName", "lastName"].map(|part| read::text(&row[part]));
-            let filed = date(&row["disclosureDate"]);
+            let filed = date(&row[DISCLOSED]);
             let (amount_min, amount_max) = row["amount"].as_str().map(amount).unwrap_or_default();
             Some(political_trades::Row {
                 politician: (name.into_iter().flatten())

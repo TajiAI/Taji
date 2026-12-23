@@ -69,7 +69,7 @@ Every capability group, by `capabilities` in `engine/crates/taji-docs/tests/docs
 | details | [README.md](../api/README.md#the-catalog) | [catalog](../api/examples/catalog) | [data.md](../../agent/skills/taji/references/data.md#every-product) |  |
 | earnings | [market-data.md](../guide/market-data.md#4-earnings) | [market-data](../guide/examples/market-data) | [data.md](../../agent/skills/taji/references/data.md#every-product) |  |
 | economic | [data.md](../architecture/data.md#who-may-read-through-the-hub) | — | [data.md](../../agent/skills/taji/references/data.md#every-product) | no keyless source to capture: only a linked provider serves it |
-| estimates | [README.md](../api/README.md#the-catalog) | — | [data.md](../../agent/skills/taji/references/data.md#every-product) | no keyless source to capture: no provider reads it yet |
+| estimates | [README.md](../api/README.md#the-catalog) | — | [data.md](../../agent/skills/taji/references/data.md#every-product) | no keyless source to capture: only a linked provider serves it |
 | executive_comp | [README.md](../api/README.md#the-catalog) | — | [data.md](../../agent/skills/taji/references/data.md#every-product) | no keyless source to capture: EDGAR serves it keyless off the network, which a capture turns off |
 | filing_sections | [data.md](../architecture/data.md#who-may-read-through-the-hub) | — | [data.md](../../agent/skills/taji/references/data.md#every-product) | no keyless source to capture: EDGAR serves it keyless off the network, which a capture turns off |
 | filings | [data.md](../architecture/data.md#who-may-read-through-the-hub) | — | [data.md](../../agent/skills/taji/references/data.md#every-product) | no keyless source to capture: EDGAR serves it keyless off the network, which a capture turns off |
@@ -85,7 +85,7 @@ Every capability group, by `capabilities` in `engine/crates/taji-docs/tests/docs
 | ownership_stakes | [README.md](../api/README.md#the-catalog) | — | [data.md](../../agent/skills/taji/references/data.md#every-product) | no keyless source to capture: EDGAR serves it keyless off the network, which a capture turns off |
 | political_trades | [README.md](../api/README.md#the-catalog) | — | [data.md](../../agent/skills/taji/references/data.md#every-product) | no keyless source to capture: only a linked provider serves it |
 | quotes | [market-data.md](../guide/market-data.md#2-a-quote) | [market-data](../guide/examples/market-data) | [data.md](../../agent/skills/taji/references/data.md#bars-or-quotes) |  |
-| ratings | [README.md](../api/README.md#the-catalog) | — | [data.md](../../agent/skills/taji/references/data.md#every-product) | no keyless source to capture: no provider reads it yet |
+| ratings | [README.md](../api/README.md#the-catalog) | — | [data.md](../../agent/skills/taji/references/data.md#every-product) | no keyless source to capture: only a linked provider serves it |
 | screener | [pane.md](../plugins/pane.md#draw-a-chart-with-no-backend) | — | [data.md](../../agent/skills/taji/references/data.md#every-product) | no keyless source to capture: Yahoo serves it keyless off the network, which a capture turns off |
 | search | [data.md](../architecture/data.md#how-are-news-earnings-and-search-joined) | [catalog](../api/examples/catalog) | [data.md](../../agent/skills/taji/references/data.md#what-which-when) |  |
 | series | [README.md](../api/README.md#the-catalog) | — | [data.md](../../agent/skills/taji/references/data.md#every-product) | no page teaches registering a table (`verb/data/register` on a CSV in a desk's directory), so no captured example registers one and reads it back |
@@ -94,7 +94,7 @@ Every capability group, by `capabilities` in `engine/crates/taji-docs/tests/docs
 | taji.paths | [README.md](../api/README.md#the-catalog) | — | [data.md](../../agent/skills/taji/references/data.md#every-product) | no page teaches running a path study (`verb/desk/<id>/studies/run`), whose run its rows are (`study=<id>`), so no captured example runs one |
 | taji.sessions | [README.md](../api/README.md#the-catalog) | [catalog](../api/examples/catalog) | [data.md](../../agent/skills/taji/references/data.md#every-product) |  |
 | trades | [data.md](../architecture/data.md#who-may-read-through-the-hub) | — | [data.md](../../agent/skills/taji/references/data.md#every-product) | no keyless source to capture: Yahoo, Coinbase, Kraken and Bitstamp serve it keyless off the network, which a capture turns off |
-| transcripts | [README.md](../api/README.md#the-catalog) | — | [data.md](../../agent/skills/taji/references/data.md#every-product) | no keyless source to capture: no provider reads it yet |
+| transcripts | [README.md](../api/README.md#the-catalog) | — | [data.md](../../agent/skills/taji/references/data.md#every-product) | no keyless source to capture: only a linked provider serves it |
 
 ## Route tags
 

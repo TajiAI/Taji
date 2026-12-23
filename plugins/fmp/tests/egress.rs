@@ -281,6 +281,51 @@ async fn funds() {
     );
 }
 
+/// A stock's estimates of both periods, its ratings and the market's latest, the
+/// list of its calls and one of them, which it has none of.
+#[tokio::test]
+async fn analysts() {
+    let up = Upstream::start().await;
+    let client = client(&up);
+    let (ratings, calls) = (DataProduct::Ratings, DataProduct::Transcripts);
+    let latest = Unit {
+        asked: None,
+        from: Some(WEEK.0),
+        to: Some(WEEK.1),
+        limit: Some(20),
+        ..ask(ratings, &[])
+    };
+    for (ask, routes) in [
+        (ask(DataProduct::Estimates, &[]), 2),
+        (ask(ratings, &[]), 2),
+        (latest, 2),
+        (ask(calls, &[]), 1),
+        (ask(calls, &[("call", "2026Q3")]), 1),
+    ] {
+        for _ in 0..routes {
+            up.answer(200, "[]").await;
+        }
+        match answer(&client, &ask).await {
+            Ok(_) if ask.asked.is_none() => {}
+            Err(VendorError::NoSource(_)) if ask.asked.is_some() => {}
+            got => panic!("{ask:?}: {got:?}"),
+        }
+    }
+    // Two routes of one ask are asked at once, in no set order.
+    let mut sent = up.sent().await;
+    sent.sort_by_key(|sent| match sent {
+        Sent::Http { target, .. } => target.clone(),
+        _ => panic!("not a GET"),
+    });
+    golden(
+        concat!(
+            env!("TAJI_CHECKOUT"),
+            "/plugins/fmp/tests/egress/analysts.txt"
+        ),
+        &sent,
+    );
+}
+
 /// Bars of each class, then an equity's at each intraday size, raw and not.
 #[tokio::test]
 async fn bars() {

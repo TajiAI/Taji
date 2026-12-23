@@ -348,7 +348,9 @@
     ]
   },
   {
-    "classes": [],
+    "classes": [
+      "equity"
+    ],
     "product": "estimates",
     "requires": [
       "symbols"
@@ -360,7 +362,9 @@
     ]
   },
   {
-    "classes": [],
+    "classes": [
+      "equity"
+    ],
     "product": "ratings",
     "requires": [],
     "takes": [
@@ -372,7 +376,9 @@
     ]
   },
   {
-    "classes": [],
+    "classes": [
+      "equity"
+    ],
     "product": "transcripts",
     "requires": [
       "symbols"

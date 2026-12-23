@@ -650,6 +650,48 @@
           "cost": "free",
           "from": null,
           "history": "today",
+          "link": "fmp"
+        }
+      ],
+      "from": null,
+      "granularity": null,
+      "product": "estimates",
+      "sources": []
+    },
+    {
+      "extend": [
+        {
+          "cost": "free",
+          "from": null,
+          "history": "today",
+          "link": "fmp"
+        }
+      ],
+      "from": null,
+      "granularity": null,
+      "product": "ratings",
+      "sources": []
+    },
+    {
+      "extend": [
+        {
+          "cost": "free",
+          "from": null,
+          "history": "today",
+          "link": "fmp"
+        }
+      ],
+      "from": null,
+      "granularity": null,
+      "product": "transcripts",
+      "sources": []
+    },
+    {
+      "extend": [
+        {
+          "cost": "free",
+          "from": null,
+          "history": "today",
           "link": "tradestation"
         },
         {

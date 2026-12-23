@@ -105,7 +105,7 @@ pub const EXCLUDED: &[(&str, Why)] = &[
         "/get/political_trades",
         Why::Elsewhere("taji --lib wire::tests::each_products_columns_are_its_answers_schema"),
     ),
-    // No provider reads these yet.
+    // FMP alone reads these, behind a key; their mapping is `taji-fmp`'s test.
     (
         "/get/estimates",
         Why::Elsewhere("taji --lib wire::tests::each_products_columns_are_its_answers_schema"),

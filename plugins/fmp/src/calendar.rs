@@ -12,7 +12,7 @@ use taji_plugin::vendor::brokerage::reference::{
 use taji_plugin::vendor::types::px;
 use taji_plugin::vendor::{Unit, VendorError, read};
 
-use crate::source::{one_of, trading};
+use crate::source::{body_rows, date, one_of, trading};
 use crate::{Client, FmpError, spell, stock};
 
 /// The most days before `to` a calendar answers for: an ask from further back is
@@ -191,14 +191,6 @@ pub(crate) async fn ipos(client: &Client, ask: &Unit) -> Result<Value, VendorErr
     let found = calendar(client, "/stable/ipos-calendar", &[], days(ask)?).await;
     let rows = stamped(found.map_err(trading)?, "ipo", None);
     Ok(body(ask, (rows, None)))
-}
-
-fn date(value: &Value) -> Option<NaiveDate> {
-    value.as_str()?.get(..10)?.parse().ok()
-}
-
-fn body_rows(raw: &Value) -> impl Iterator<Item = &Value> {
-    raw["rows"].as_array().into_iter().flatten()
 }
 
 /// Each [`earnings`] body row, known at its date's end, or when fetched if

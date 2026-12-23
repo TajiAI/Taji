@@ -26,9 +26,9 @@ pub(crate) const KINDS: &[FundamentalKind] = &[
     FundamentalKind::Analyst,
 ];
 
-/// Each period a statement is asked for, FMP's `period` word and how many:
-/// thirty years. Its own word keys its rows in a [`read`] body.
-const PERIODS: [(Period, &str, u32); 2] = [
+/// Each period a statement or an estimate is asked for, FMP's `period` word and
+/// how many: thirty years. Its own word keys its rows in a [`read`] body.
+pub(crate) const PERIODS: [(Period, &str, u32); 2] = [
     (Period::Annual, "annual", 30),
     (Period::Quarterly, "quarter", 120),
 ];

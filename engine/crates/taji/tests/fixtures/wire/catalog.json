@@ -57966,7 +57966,22 @@
         }
       ],
       "origin": "taji",
-      "readiness": [],
+      "readiness": [
+        {
+          "class": "equity",
+          "missing": [
+            {
+              "product": "estimates",
+              "providers": [
+                "fmp"
+              ],
+              "span": "history"
+            }
+          ],
+          "sentence": "Needs analysts' estimates on equities: link Financial Modeling Prep",
+          "short": "Needs a source · Financial Modeling Prep"
+        }
+      ],
       "schema": {
         "additionalProperties": false,
         "properties": {
@@ -58128,7 +58143,22 @@
         }
       ],
       "origin": "taji",
-      "readiness": [],
+      "readiness": [
+        {
+          "class": "equity",
+          "missing": [
+            {
+              "product": "ratings",
+              "providers": [
+                "fmp"
+              ],
+              "span": "history"
+            }
+          ],
+          "sentence": "Needs analysts' ratings on equities: link Financial Modeling Prep",
+          "short": "Needs a source · Financial Modeling Prep"
+        }
+      ],
       "schema": {
         "additionalProperties": false,
         "properties": {
@@ -58280,7 +58310,22 @@
         }
       ],
       "origin": "taji",
-      "readiness": [],
+      "readiness": [
+        {
+          "class": "equity",
+          "missing": [
+            {
+              "product": "transcripts",
+              "providers": [
+                "fmp"
+              ],
+              "span": "history"
+            }
+          ],
+          "sentence": "Needs earnings calls on equities: link Financial Modeling Prep",
+          "short": "Needs a source · Financial Modeling Prep"
+        }
+      ],
       "schema": {
         "additionalProperties": false,
         "properties": {
