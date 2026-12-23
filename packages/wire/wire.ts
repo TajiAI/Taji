@@ -5320,7 +5320,7 @@ export interface components {
          */
         EquitySession: (("regular" | "extended") | "24h" | "pre" | "post");
         /**
-         * One thing that happened: an order's outcome, an approval parked, a venue's relink due, an
+         * One thing that happened: an order's outcome, an approval parked, an approved act refused, a venue's relink due, an
          * agent's desk write, a phone signed in, a strategy held, or a plugin's row. A member a kind does not carry is `null`.
          */
         Event: {
@@ -5331,7 +5331,7 @@ export interface components {
             account: (components["schemas"]["EventAccount"] | null);
             /** The chat whose bridge sent the act, on an `acted` event with a known `x-taji-chat` tag. */
             agent: (components["schemas"]["ChatRef"] | null);
-            /** The approval's id on a `parked` event. */
+            /** The approval's id on a `parked` event, and on the `refused` one of an act approved and not sent. */
             approval: (string | null);
             /** The Unix second it happened, the outcome's own when it carries one. */
             at_utc: number;

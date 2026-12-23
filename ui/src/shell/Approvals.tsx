@@ -5,7 +5,7 @@
 // them with its said-once set and `tileOf` as they were. One card is open, the oldest unless the user opens another;
 // every other is a one-line row, so a foot is never cut off. The primary sends the held act; a refusal, or an answer lost
 // past its budget (said as unknown, never retried), stays on the card until the next read drops it; a success is the
-// order's own notice.
+// order's own notice, and an approved act Taji refused is the kernel's `refused` one.
 // An arrival is said, never focused: it must not take the keys from what the user is typing. A hand's Review opens and
 // lands on its chat's card (`tileOf`).
 // On the phone (`compact.ts`) the column over the canvas waits for the orb's chip (`askApprovals`), as the skeleton's; a
@@ -35,7 +35,7 @@ import ApprovalCard from "./ApprovalCard";
 import "./approvals.css";
 
 type Schemas = components["schemas"];
-type Approval = Pick<Schemas["Approval"], "id" | "route" | "body" | "account" | "act" | "summary" | "preview" | "state" | "parked_at" | "expires_at" | "agent" | "pane" | "why" | "origin" | "stakes">;
+type Approval = Pick<Schemas["Approval"], "id" | "route" | "body" | "account" | "act" | "summary" | "preview" | "state" | "parked_at" | "expires_at" | "result" | "agent" | "pane" | "why" | "origin" | "stakes">;
 
 /** Past this many pending, three folded rows show and the rest wait under `+<n> more`. */
 const UNFOLDED = 4;
@@ -194,6 +194,7 @@ const ENDED: Record<Approval["state"], string> = {
   declined: "Declined",
   expired: "Expired",
 };
+const endedLine = ({ state, result }: Approval) => (result && result.status >= 400 ? `Not sent: ${said(result.body)}` : ENDED[state]);
 
 /** A folded approval: its stage, verb and sentence on one line, the whole sentence on its tip; pressing it opens it. */
 function Fold({ approval, onOpen }: { approval: Approval; onOpen: () => void }) {
@@ -280,6 +281,7 @@ function Ask({ approval, row, now, answerMs, onDone }: { approval: Approval; row
   };
   const agent = approval.agent?.name ?? "Your agent";
   const sheet = onDone !== undefined;
+  const ended = sheet && !waiting(approval, now) ? endedLine(approval) : null;
   return (
     <ApprovalCard
       surface={sheet ? "sheet" : "card"}
@@ -295,9 +297,9 @@ function Ask({ approval, row, now, answerMs, onDone }: { approval: Approval; row
       waits={null}
       minutesLeft={sheet ? null : Math.max(0, Math.ceil((approval.expires_at - now) / 60))}
       busy={busy}
-      refused={<Said as="p" className="ask-said" data-eid="approvals.refused" said={refused} />}
+      refused={ended === null && <Said as="p" className="ask-said" data-eid="approvals.refused" said={refused} />}
       blocked={down}
-      ended={sheet && !waiting(approval, now) ? ENDED[approval.state] : null}
+      ended={ended}
       onApprove={() => void post("approve")}
       onDecline={() => void post("decline")}
       onDone={onDone}

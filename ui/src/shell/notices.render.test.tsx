@@ -343,6 +343,14 @@ test("an order's rejection said without its reason, then with it, is one notice 
   expect(toasts.map((one) => one.querySelector(".nt-words")?.textContent)).toEqual(["Insufficient buying power", "Insufficient buying power"]);
 });
 
+test("an approved act Taji refused, which has no order, is a notice of the act and the reason, announced urgently", async () => {
+  const words = "the draft changed since it was read; nothing placed";
+  const [refused, ...more] = await toasted([{ ...rejected(2), kind: "refused", title: "AAPL · BUY · LIMIT 185.00 · 10 shares · DAY", words, order: null, approval: "a1" }]);
+  expect(more).toHaveLength(0);
+  expect([".nt-head", ".nt-words"].map((part) => refused!.querySelector(part)!.textContent)).toEqual(["AAPL · BUY · LIMIT 185.00 · 10 shares · DAY", words]);
+  expect(refused!.getAttribute("role")).toBe("alertdialog");
+});
+
 test("trading halted is a notice of the reason, announced urgently", async () => {
   const words = "the record of an order could not be written";
   const [halt, ...more] = await toasted([{ ...rejected(2), kind: "trading_halted", title: "Trading halted", words, account: { id: "taji_sim", alias: "sim", brokerage: "sim" } }]);

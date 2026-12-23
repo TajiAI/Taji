@@ -1,10 +1,15 @@
-// One approval card per state: its level off the stakes, the standing act's two presses, a warn row, the agent's reason,
-// the sheet's end, busy and a down link; and no surface word that is Taji's machinery or the generic tool prompt's.
+// One approval card per state: its level off the stakes, the standing act's two presses, the wait before its primary takes
+// one, a warn row, the agent's reason, the sheet's end, busy and a down link; and no surface word that is Taji's machinery
+// or the generic tool prompt's.
 import { mountIn, press, registerDom } from "@taji/kit/test/dom";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import type { components } from "@taji/wire";
 
 registerDom("http://localhost/app/");
+// The card's clock, moved by hand.
+let clock = 0;
+spyOn(performance, "now").mockImplementation(() => clock);
+const { act, useState } = await import("react");
 const { default: ApprovalCard } = await import("./ApprovalCard");
 type Props = Parameters<typeof ApprovalCard>[0];
 type Stakes = components["schemas"]["Stakes"];
@@ -32,30 +37,30 @@ afterEach(() => {
   calls = [];
   document.body.innerHTML = "";
 });
-const draw = (over: Partial<Props> = {}, stakes: Partial<Stakes> = {}) =>
-  mountIn(
-    <ApprovalCard
-      surface="card"
-      id="a"
-      eid="approvals.card"
-      by={<span>Claude Code</span>}
-      agent="Claude Code"
-      stakes={{ ...STAKES, ...stakes }}
-      account={null}
-      why="Approvals are on for this account."
-      origin={[]}
-      waits={null}
-      minutesLeft={58}
-      busy={false}
-      refused={null}
-      blocked={null}
-      ended={null}
-      onApprove={() => calls.push("approve")}
-      onDecline={() => calls.push("decline")}
-      onDone={() => calls.push("done")}
-      {...over}
-    />,
-  );
+const card = (over: Partial<Props> = {}, stakes: Partial<Stakes> = {}) => (
+  <ApprovalCard
+    surface="card"
+    id="a"
+    eid="approvals.card"
+    by={<span>Claude Code</span>}
+    agent="Claude Code"
+    stakes={{ ...STAKES, ...stakes }}
+    account={null}
+    why="Approvals are on for this account."
+    origin={[]}
+    waits={null}
+    minutesLeft={58}
+    busy={false}
+    refused={null}
+    blocked={null}
+    ended={null}
+    onApprove={() => calls.push("approve")}
+    onDecline={() => calls.push("decline")}
+    onDone={() => calls.push("done")}
+    {...over}
+  />
+);
+const draw = (...props: Parameters<typeof card>) => mountIn(card(...props));
 const q = (host: HTMLElement, eid: string) => host.querySelector<HTMLButtonElement>(`[data-eid="${eid}"]`);
 
 test("plain: paper's tag, the verb as title and primary, the sentence describing the region, Decline before it", async () => {
@@ -69,6 +74,7 @@ test("plain: paper's tag, the verb as title and primary, the sentence describing
   expect(q(host, "approvals.approve")!.getAttribute("data-variant")).toBe("prominent");
   expect(host.textContent).toContain("58 min left");
   expect(document.activeElement).toBe(document.body);
+  clock += 500;
   await press(q(host, "approvals.approve")!);
   await press(q(host, "approvals.decline")!);
   expect(calls).toEqual(["approve", "decline"]);
@@ -79,6 +85,42 @@ test("live: the Live tag and the live level, one press approves", async () => {
   expect(host.querySelector(".ask-card")!.getAttribute("data-level")).toBe("live");
   expect(host.querySelector(".acct-stage.live")?.textContent).toBe("Live");
   expect(host.querySelector('[data-eid="approvals.live"]')).toBeNull();
+  clock += 500;
+  await press(q(host, "approvals.approve")!);
+  expect(calls).toEqual(["approve"]);
+});
+
+test("on every surface the primary takes no press in the card's first 500 ms and looks no different, then takes one; Decline works at once", async () => {
+  for (const surface of ["card", "row", "sheet"] as const) {
+    calls = [];
+    const host = await draw({ surface });
+    const approve = q(host, "approvals.approve")!;
+    const drawn = approve.outerHTML;
+    await press(q(host, "approvals.decline")!);
+    clock += 499;
+    await press(approve);
+    expect(calls).toEqual(["decline"]);
+    clock += 1;
+    expect([approve.outerHTML, calls]).toEqual([drawn, ["decline"]]);
+    await press(approve);
+    expect(calls).toEqual(["decline", "approve"]);
+  }
+});
+
+test("another approval drawn in the same card waits its own 500 ms", async () => {
+  let turn = () => {};
+  const Place = () => {
+    const [id, setId] = useState("a");
+    turn = () => setId("b");
+    return card({ id });
+  };
+  const host = await mountIn(<Place />);
+  clock += 500;
+  await act(async () => turn());
+  clock += 150;
+  await press(q(host, "approvals.approve")!);
+  expect(calls).toEqual([]);
+  clock += 350;
   await press(q(host, "approvals.approve")!);
   expect(calls).toEqual(["approve"]);
 });
@@ -95,6 +137,7 @@ test("standing: the first press asks again, Back restores, the second press appr
   expect(host.querySelector('[data-eid="approvals.live"]')?.textContent).toBe("LIVE");
   expect(host.querySelector(".acct-stage")).toBeNull();
   expect(q(host, "approvals.approve")!.getAttribute("data-variant")).toBe("prominent");
+  clock += 500;
   await press(q(host, "approvals.approve")!);
   expect(calls).toEqual([]);
   expect(host.querySelector('[data-eid="approvals.confirm"]')?.textContent).toContain("This lets it place orders with real money without asking you again.");
@@ -102,7 +145,22 @@ test("standing: the first press asks again, Back restores, the second press appr
   await press(q(host, "approvals.back")!);
   expect(host.querySelector('[data-eid="approvals.confirm"]')).toBeNull();
   expect(q(host, "approvals.decline")).not.toBeNull();
+  for (const _ of [1, 2]) {
+    clock += 500;
+    await press(q(host, "approvals.approve")!);
+  }
+  expect(calls).toEqual(["approve"]);
+});
+
+test("standing: a second press 150 ms after the first approves nothing, one at 500 ms does", async () => {
+  const host = await draw({}, { side: "live", standing: true });
+  clock += 500;
   await press(q(host, "approvals.approve")!);
+  clock += 150;
+  await press(q(host, "approvals.approve")!);
+  expect(calls).toEqual([]);
+  expect(q(host, "approvals.confirm")).not.toBeNull();
+  clock += 350;
   await press(q(host, "approvals.approve")!);
   expect(calls).toEqual(["approve"]);
 });

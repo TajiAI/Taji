@@ -1,11 +1,14 @@
 // The approval's deep link (`Approvals.tsx`): on the phone a page opened at `?approve=<id>` shows that approval's card in
-// the sheet once `boot()` has dropped the query; its primary says the act and posts once, and none while the link is down; an id no longer
-// listed says so; at window width nothing opens.
+// the sheet once `boot()` has dropped the query; its primary says the act and posts once, and none while the link is down; an act that was
+// approved and then refused says it was not sent; an id no longer listed says so; at window width nothing opens.
 import { answered, registerDom } from "@taji/kit/test/dom";
-import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 
 const ID = "01a1d1b3-aa55-76d7-a9a4-0000000000a1";
 registerDom(`http://localhost/app/?view=desk&approve=${ID}`);
+// The card's clock, moved by hand.
+let clock = 0;
+spyOn(performance, "now").mockImplementation(() => clock);
 let compact = true;
 window.matchMedia = ((media: string) => ({ media, matches: compact && media.includes("max-width"), addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 // happy-dom has no visual viewport, which the open sheet follows.
@@ -60,6 +63,8 @@ const LINK = { accounts: [{ id: LIVE, brokerage: "acme", alias: "Acme live", tai
 
 let rows: unknown[] = [];
 let posts: string[] = [];
+/** The kernel's answer to a verb, sent when the test calls `land`. */
+let answer = () => Response.json({ status: 200 });
 let land = () => {};
 let root: ReturnType<typeof createRoot> | null = null;
 beforeEach(() => {
@@ -67,6 +72,7 @@ beforeEach(() => {
   posts = [];
   compact = true;
   rows = [ROW];
+  answer = () => Response.json({ status: 200 });
   queryClient.clear();
   document.body.innerHTML = "";
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -74,7 +80,7 @@ beforeEach(() => {
     if (path === "/read/approvals") return Response.json(rows);
     if (path === "/read/link") return Response.json(LINK);
     posts.push(path);
-    return new Promise((done) => (land = () => done(Response.json({ status: 200 }))));
+    return new Promise((done) => (land = () => done(answer())));
   }) as typeof fetch;
 });
 afterEach(async () => {
@@ -111,6 +117,7 @@ test("?approve=<id> opens that approval in the sheet, the query already gone", a
 
 test("Approve posts once: a second tap while it waits posts nothing", async () => {
   await open();
+  clock += 500;
   await press("approvals.approve");
   await press("approvals.approve");
   expect(posts).toEqual([`/verb/approvals/${ID}/approve`]);
@@ -125,6 +132,7 @@ test("with the link down Approve is refused over the link's line, and a tap post
   expect(document.getElementById(approve.getAttribute("aria-describedby")!)?.textContent).toBe(
     "Can't reach your device · last heard 2:41 PM. Orders at your broker keep working. Alerts and your agent need your device. Approvals are refused, not queued.",
   );
+  clock += 500;
   await press("approvals.approve");
   expect(posts).toEqual([]);
 });
@@ -141,6 +149,21 @@ test("an approval already approved shows its end and Done, no Approve", async ()
   rows = [{ ...ROW, state: "done" }];
   await open();
   expect(sheet()!.querySelector('[data-eid="approvals.ended"]')!.textContent).toBe("Approved on your device");
+  expect(sheet()!.querySelector('[data-eid="approvals.approve"]')).toBeNull();
+});
+
+test("an approved act Taji refuses ends the sheet not sent, its reason said once, no Approve", async () => {
+  await open();
+  clock += 500;
+  await press("approvals.approve");
+  const stale = { error: "stale_draft", reason: "the draft changed since it was read; nothing placed" };
+  answer = () => Response.json(stale, { status: 409 });
+  rows = [{ ...ROW, state: "done", result: { status: 409, body: stale } }];
+  await act(async () => land());
+  await act(async () => void (await queryClient.invalidateQueries()));
+  await answered(queryClient);
+  expect(sheet()!.querySelector('[data-eid="approvals.ended"]')!.textContent).toBe("Not sent: The draft changed since it was read; nothing placed");
+  expect(sheet()!.textContent!.match(/the draft changed/gi)).toHaveLength(1);
   expect(sheet()!.querySelector('[data-eid="approvals.approve"]')).toBeNull();
 });
 

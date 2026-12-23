@@ -1,10 +1,13 @@
 // The approvals column in a DOM over a fake kernel that answers `read/approvals`, `read/link` and each verb as the test
-// sets: pending rows alone, one open and the rest folded, a post per press, a refusal's words on the card, the stage's
-// tag, a line per Desk custom the agent read.
+// sets: pending rows alone, one open and the rest folded, a post per press and none for a press on a card that has just
+// opened, a refusal's words on the card, the stage's tag, a line per Desk custom the agent read.
 import { answered, registerDom, until } from "@taji/kit/test/dom";
-import { afterEach, beforeEach, expect, jest, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 
 registerDom("http://localhost/app/");
+// The card's clock, moved by hand.
+let clock = 0;
+spyOn(performance, "now").mockImplementation(() => clock);
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClientProvider } = await import("@tanstack/react-query");
@@ -293,11 +296,29 @@ test("a card leaves when its own expiry passes, not at the next minute's tick", 
   expect(cards().map((one) => one.getAttribute("data-id"))).toEqual(["c"]);
 });
 
+test("a second press 150 ms after the next order's card opens posts nothing; one at 500 ms posts it", async () => {
+  approvals = [row("a", LIVE), row("c", PAPER)];
+  answer = async () => Response.json({ status: 200 });
+  await open();
+  clock += 500;
+  await press("a", "approvals.approve");
+  approvals = [row("a", LIVE, "done"), row("c", PAPER)];
+  await act(async () => void (await queryClient.invalidateQueries()));
+  await answered(queryClient);
+  clock += 150;
+  await press("c", "approvals.approve");
+  expect(posts).toEqual(["/verb/approvals/a/approve"]);
+  clock += 350;
+  await press("c", "approvals.approve");
+  expect(posts).toEqual(["/verb/approvals/a/approve", "/verb/approvals/c/approve"]);
+});
+
 test("Approve pressed twice posts once: both buttons wait for the kernel's answer", async () => {
   approvals = [row("a", LIVE)];
   let land = () => {};
   answer = () => new Promise((done) => (land = () => done(Response.json({ status: 200 }))));
   await open();
+  clock += 500;
   await press("a", "approvals.approve");
   await press("a", "approvals.approve");
   expect(posts).toEqual(["/verb/approvals/a/approve"]);
@@ -311,6 +332,7 @@ test("two clicks inside one render post once", async () => {
   approvals = [row("a", LIVE)];
   answer = () => new Promise(() => {});
   await open();
+  clock += 500;
   await act(async () => {
     const approve = card("a").querySelector<HTMLElement>('[data-eid="approvals.approve"]')!;
     approve.click();
@@ -325,6 +347,7 @@ test("with the link down the column's Approve is refused over the link's line, a
   const approve = card("a").querySelector<HTMLButtonElement>('[data-eid="approvals.approve"]')!;
   expect(approve.disabled).toBe(true);
   expect(document.getElementById(approve.getAttribute("aria-describedby")!)?.textContent).toContain("Can't reach your device · last heard 2:41 PM");
+  clock += 500;
   await press("a", "approvals.approve");
   expect(posts).toEqual([]);
   await press("a", "approvals.decline");
@@ -345,6 +368,7 @@ test("an Approve with no answer says its status is unknown once the budget is ou
   answer = (init) => new Promise((_, fail) => init?.signal?.addEventListener("abort", () => fail(init.signal!.reason)));
   await open(20);
   jest.useFakeTimers({ now: NOW * 1000 });
+  clock += 500;
   await press("a", "approvals.approve");
   await act(async () => jest.advanceTimersByTime(20));
   expect(posts).toEqual(["/verb/approvals/a/approve"]);
@@ -427,6 +451,7 @@ test("a refusal is said in the card's status line", async () => {
   approvals = [row("a", LIVE)];
   answer = async () => Response.json({ error: "state", reason: "approval a is declined", state: "declined" }, { status: 409 });
   await open();
+  clock += 500;
   await press("a", "approvals.approve");
   const line = card("a").querySelector('[data-eid="approvals.refused"]')!;
   expect(line.getAttribute("role")).toBe("status");
@@ -553,12 +578,15 @@ test("an arm on a live account takes two presses; on paper it wears no LIVE mark
   approvals = [parkedArm("a", LIVE), parkedArm("b", PAPER)];
   await open();
   expect(card("a").getAttribute("data-level")).toBe("standing");
+  clock += 500;
   await press("a", "approvals.approve");
   expect(posts).toEqual([]);
+  clock += 500;
   await press("a", "approvals.approve");
   expect(posts).toEqual(["/verb/approvals/a/approve"]);
   await unfold("b");
   expect(card("b").querySelector('[data-eid="approvals.live"]')).toBeNull();
+  clock += 500;
   await press("b", "approvals.approve");
   expect(posts).toEqual(["/verb/approvals/a/approve", "/verb/approvals/b/approve"]);
 });
