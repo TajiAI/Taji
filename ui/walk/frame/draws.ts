@@ -8,7 +8,7 @@
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { _electron, type Frame, type Page } from "playwright-core";
-import { within } from "../within";
+import { hovered, within } from "../within";
 
 const [base] = process.argv.slice(2) as [string];
 const ROOT = join(import.meta.dir, "../../..");
@@ -58,12 +58,8 @@ try {
   line(theirs.length > 0 && differ.length === 0, `tokens: ${theirs.length} --* on the frame's :root, ${differ.length} differing on the page${differ.length ? `: ${differ.slice(0, 6).join("; ")}` : ""}`);
   // The frame mounts the kit's Tip: a `data-tip` under #root, hovered, shows a `.tip` in the frame painted in `:root`'s --tooltip.
   await frame.evaluate(() => document.querySelector("#root > *")?.setAttribute("data-tip", "gate tip"));
-  await frame.locator("#root > *").first().hover({ timeout: WAIT });
-  const tip = frame.locator(".tip");
-  const shown = await tip.first().waitFor({ state: "visible", timeout: WAIT }).then(
-    () => true,
-    () => false,
-  );
+  const tip = frame.locator(".tip").first();
+  const shown = (await hovered(frame.locator("#root > *").first(), () => tip.waitFor({ state: "visible", timeout: 2_000 }).then(() => true, () => null), WAIT)) !== null;
   const [said, paint, want] = shown
     ? await frame.evaluate(() => {
         const rgb = (css: string) => {
