@@ -5,9 +5,9 @@ run-name: platforms (${{ inputs.part || 'all' }})
 # What ci.yml (Linux, per change) leaves out, nightly: macOS and Windows tests, the plugin gates and the window's scenes on
 # Linux, and each OS's package, built once and gated. release.yml signs the packages of runs here that passed on
 # main, and runs no test again.
-# macOS runners are scarce, so macOS asks for two and no more, at once: the package's and the tests', and the tests' only
-# when due (macos_due.py). One that finds none free is rerun once its run ends (retry.yml), so a release dispatches three
-# parts, each macOS job a run of its own. On Windows (after Codex's rust-ci-full-nextest-platform.yml) one job builds a
+# macOS runners are scarce, so a run takes one at a time: the package, then the tests, and those only when due
+# (macos_due.py), so a commit that changes only the version takes one in all. A job that finds none free is rerun once its
+# run ends (retry.yml), so a release dispatches three parts, each macOS job a run of its own. On Windows (after Codex's rust-ci-full-nextest-platform.yml) one job builds a
 # nextest archive and three shards run it. The test jobs of an OS share a rust-cache entry, saved by main's runs alone,
 # and a prefix in sccache's bucket.
 # No package job holds a secret or reads the bucket, which a pull request can write: a poisoned cache would reach the
@@ -75,7 +75,8 @@ jobs:
   # Every macOS test on one machine: the workspace, clippy for the macOS-only code, and the gates that need Seatbelt, a
   # person's agent configs, WebGPU or the window server. The other gates run in gates-linux.
   test-macos:
-    needs: macos-due
+    # After the package whatever it said, so a run never asks for two runners at once.
+    needs: [macos-due, package-macos]
     if: ${{ !cancelled() && !inputs.windows-checks-only && needs.macos-due.outputs.due != 'false' && contains(fromJSON('["all", "macos-tests"]'), inputs.part || 'all') }}
     # The macOS floor is 27 (README, .cargo/config.toml).
     runs-on: macos-latest

@@ -85,8 +85,8 @@ The same jobs, with two differences. An outside contributor's workflows wait unt
 flowchart LR
     gates[gates-linux]
     scenes[scenes, eiddump]
-    pmac[package-macos]
-    due[macos-due] --> testmac[test-macos]
+    pmac[package-macos] --> testmac[test-macos]
+    due[macos-due] --> testmac
     plin[package-linux]
     pwin[package-windows] --> gwin[gates-windows]
     build[build-windows: nextest archive] --> shards[test-windows: 3 shards]
@@ -95,7 +95,7 @@ flowchart LR
     sandbox[sandbox-windows: arm64]
 ```
 
-GitHub's macOS runners are scarce, so macOS asks for two at once, the package's and the tests', and whatever Linux can decide runs there. A dispatch takes a `part`, which the run's name carries: `macos-tests` (`macos-due` and `test-macos`), `macos-package` (`package-macos`), `rest` (every other job), or `all`, the default and what the nightly runs. A second run of a commit's part waits for the first:
+GitHub's macOS runners are scarce, so a run asks for one at a time, the package's, then the tests', and whatever Linux can decide runs there. A dispatch takes a `part`, which the run's name carries: `macos-tests` (`macos-due` and `test-macos`), `macos-package` (`package-macos`), `rest` (every other job), or `all`, the default and what the nightly runs. A second run of a commit's part waits for the first:
 
 - `macos-due` runs on a dispatch alone, and leaves `test-macos` out when its last run on this commit passed, or on an ancestor since which only the version and `CHANGELOG.md` changed (`.github/scripts/macos_due.py`).
 - `test-macos` runs the root workspace's nextest suite (`unit`, then `heavy`), `substrate/`'s, clippy for the macOS-only code, the TypeScript tests that read the OS (`agent/`, `window/` and the scripts'), then the gates that need Seatbelt, a person's agent configs, WebGPU or the window server: `python_gate.sh`, `desk_gate.sh`, `register_gate.sh`, `outsider_gate.sh` and `frame_gate.sh`. Each step runs whatever an earlier one said, so one run names every failure.
@@ -114,7 +114,7 @@ GitHub cancels a job no runner took within 15 minutes. `retry.yml` reruns those 
 
 ## What happens when I tag a release?
 
-Before the tag, a maintainer starts `platforms.yml` on `main` as three runs, so a macOS job no runner took waits for no other job:
+A release's last commit changes only the version and `CHANGELOG.md`, over a commit whose macOS tests passed: it then needs one macOS runner, the package's. Before the tag, a maintainer starts `platforms.yml` on `main` as three runs, so a macOS job no runner took waits for no other job:
 
 ```sh
 for part in macos-tests macos-package rest; do gh workflow run platforms.yml --ref main -f part=$part; done

@@ -134,10 +134,12 @@ class Release(unittest.TestCase):
         for name, job in platforms.items():
             with self.subTest(job=name):
                 self.assertIn(part_of(job), PARTS, f"{name} is not in one part")
-                # A job waiting on another part's would be skipped, and its run pass without it.
-                for need in re.findall(r"(?m)^    needs: (.*)$", job):
-                    self.assertEqual(part_of(platforms[need]), part_of(job), f"{name} waits on {need}, of another part")
+                # A job waiting on another part's would be skipped, and its run pass without it, but for `!cancelled()`.
+                for need in re.findall(r"[\w-]+", "".join(re.findall(r"(?m)^    needs: (.*)$", job))):
+                    if "!cancelled()" not in job.split("    steps:")[0]:
+                        self.assertEqual(part_of(platforms[need]), part_of(job), f"{name} waits on {need}, of another part")
         self.assertEqual({part_of(job) for job in platforms.values()}, set(PARTS))
+        self.assertRegex(platforms["test-macos"], r"(?m)^    needs: \[macos-due, package-macos\]$", "a run asks for two macOS runners at once")
 
     def test_check_requires_every_part(self):
         parts = [(10 + n, f"platforms ({part})") for n, part in enumerate(PARTS)]
