@@ -6958,6 +6958,7 @@ dependencies = [
  "log",
  "reqwest 0.13.5",
  "rust_decimal",
+ "rustls",
  "serde_json",
  "taji-brokerage",
  "taji-live",

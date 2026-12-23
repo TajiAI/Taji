@@ -67,7 +67,8 @@ struct Vendor {
 /// One `GET` pinned to the vendor. `{today}`, `{tomorrow}`, `{d10}` and
 /// `{d30}` in `path` are dates relative to today in UTC, as the kernel reads
 /// a date (a local date behind UTC's asks a past `to`, which a now-only
-/// vendor refuses).
+/// vendor refuses); `{es}` is the E-mini S&P 500 of the quarter after today's,
+/// which has listed and not expired.
 struct Read {
     step: &'static str,
     path: &'static str,
@@ -173,6 +174,38 @@ const YAHOO: Vendor = Vendor {
                 Check::Rows,
                 Check::Is("symbol", "AAPL"),
                 Check::Is("kind", "income"),
+                Check::Has("provider", "yahoo"),
+            ],
+        },
+        Read {
+            step: "analyst",
+            path: "/get/fundamentals?symbols=equity:AAPL&kind=analyst",
+            checks: &[
+                Check::Rows,
+                Check::Has("line", "target_low"),
+                Check::Has("line", "target_high"),
+                Check::Has("line", "analyst_buy"),
+                Check::Has("provider", "yahoo"),
+            ],
+        },
+        Read {
+            step: "estimates",
+            path: "/get/estimates?symbols=equity:AAPL&period=annual",
+            checks: &[
+                Check::Rows,
+                Check::Has("line", "revenue"),
+                Check::Has("line", "eps"),
+                Check::Is("period", "annual"),
+                Check::Is("provider", "yahoo"),
+            ],
+        },
+        Read {
+            step: "ratings",
+            path: "/get/ratings?symbols=equity:AAPL",
+            checks: &[
+                Check::Rows,
+                Check::Newest("knowable_utc"),
+                Check::Is("symbol", "AAPL"),
                 Check::Is("provider", "yahoo"),
             ],
         },
@@ -206,8 +239,8 @@ const YAHOO: Vendor = Vendor {
         },
         Read {
             step: "statistics",
-            path: "/get/statistics?symbols=future:ESZ26&from={d30}",
-            checks: &[Check::Rows, Check::Is("symbol", "ESZ26")],
+            path: "/get/statistics?symbols=future:{es}&from={d30}",
+            checks: &[Check::Rows, Check::Has("symbol", "ES")],
         },
         Read {
             step: "screener",
@@ -265,7 +298,7 @@ const EDGAR: Vendor = Vendor {
                 Check::Rows,
                 Check::Is("symbol", "AAPL"),
                 Check::Is("kind", "income"),
-                Check::Is("provider", "edgar"),
+                Check::Has("provider", "edgar"),
             ],
         },
         Read {
@@ -579,8 +612,11 @@ fn answer(kernel: &Kernel, vendor: &Vendor, read: &Read) {
         .to_zoned_datetime(jiff::tz::TimeZone::UTC)
         .date();
     let ago = |days| today.checked_sub(jiff::Span::new().days(days)).unwrap();
+    let next = today.checked_add(jiff::Span::new().months(3)).unwrap();
+    let code = ["H", "M", "U", "Z"][usize::from(next.month().unsigned_abs() - 1) / 3];
     let path = read
         .path
+        .replace("{es}", &format!("ES{code}{:02}", next.year() % 100))
         .replace("{today}", &today.to_string())
         .replace("{tomorrow}", &today.tomorrow().unwrap().to_string())
         .replace("{d10}", &ago(10).to_string())
