@@ -7467,7 +7467,7 @@ export interface components {
         };
         /**
          * The latest `fundamentals` row of one line knowable by the table's
-         * instant, of any period.
+         * instant, of any period; a P/E or P/B with none, the one `details` states.
          */
         LineColumn: {
             /** Its column's name; its own word when unset. */
@@ -9794,8 +9794,10 @@ export interface components {
              */
             text: (string | null);
             /**
-             * The answer it opened once every step ended; `null` before, or with
-             * nothing to show.
+             * The answer it opened: its first table's from that table's start, then
+             * its last study's card, else its last table's, once every step has
+             * ended; `null` before, with nothing to show, or closed before its card
+             * took its place.
              */
             view: (components["schemas"]["View"] | null);
         };
@@ -11461,6 +11463,13 @@ export interface components {
             logins: components["schemas"]["LoginRateLimits"][];
             /** `rate_limits`. */
             type: "rate_limits";
+        };
+        /** How far a running table has read. */
+        Reading: {
+            /** Symbols read so far. */
+            done: number;
+            /** Symbols in its universe. */
+            of: number;
         };
         /** The data products Taji reads today, off each source's `READS`. */
         Reads: {
@@ -13935,6 +13944,11 @@ export interface components {
             id: string;
             /** The rank its last column scores; `null` unranked. */
             rank: (components["schemas"]["RankSpec"] | null);
+            /**
+             * How far its run has read, `rows` and `gaps` those of the symbols read
+             * so far; `null` once stored.
+             */
+            reading: (components["schemas"]["Reading"] | null);
             /** Those `where` kept, in the universe's order; ranked, by score, nulls last. */
             rows: components["schemas"]["TableRow"][];
             /** As posted; every default is in `assumed`. */
@@ -13985,7 +13999,7 @@ export interface components {
             symbol: string;
         };
         /**
-         * A table as its run reads it; the table itself, once stored, at
+         * A table as its run reads it; the table itself, as far as it is read, at
          * `GET /read/desk/<id>/tables/<table>`.
          */
         TableRun: {

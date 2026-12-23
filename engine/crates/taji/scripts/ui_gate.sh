@@ -83,10 +83,13 @@ check "the page's token reads" 200 "$(code -H "x-taji-token: $PAGE" "localhost:$
 check "the page's token is refused ui/sheet" 403 "$(code -H "x-taji-token: $PAGE" -X POST "localhost:$PORT/verb/ui/sheet")"
 check "the same nonce again" 401 "$(code -H "x-taji-nonce: $NONCE" -X POST "localhost:$PORT/app/token")"
 
-upgrade() { # path origin
-  curl -s -i -m 2 -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" \
-    -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -H "Origin: $2" "localhost:$PORT$1" \
-    | head -1 | cut -d' ' -f2
+upgrade() { # path origin; a 101 leaves the socket open, so curl is stopped once its status line is in (`-D` writes it at once)
+  : > "$LOG.upgrade"
+  curl -s -D "$LOG.upgrade" -o /dev/null -m 90 -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" \
+    -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -H "Origin: $2" "localhost:$PORT$1" &
+  until_ 60 grep -q '^HTTP/' "$LOG.upgrade"
+  kill $! 2> /dev/null
+  head -1 "$LOG.upgrade" | cut -d' ' -f2
 }
 for path in /ws/live /ws/market; do
   say "$path refuses a foreign Origin before any 101"

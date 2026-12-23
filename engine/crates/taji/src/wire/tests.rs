@@ -12077,6 +12077,7 @@ impl TestApp {
                 desk,
                 keeping: super::PaneKeeping { pane, .. },
             }
+            | AppVerb::Succeed { desk, pane, .. }
             | AppVerb::SetProps { desk, pane, .. } => {
                 self.row(desk)?;
                 if !self.panes.contains(&pane) {
@@ -30888,14 +30889,15 @@ async fn a_stale_plan_rev_arms_nothing() {
 }
 
 /// A target no core row and no plugin verb binds is 404 `unknown_route` on every
-/// token, the app hearing none of them: an invented verb and two verbs no
-/// plugin claims.
+/// token, the app hearing none of them: an invented verb, two verbs no plugin
+/// claims and a playbook run's own.
 #[test]
 fn an_unlisted_verb_is_404_before_the_app_hears_it() {
     use taji_plugin::Scope;
     let (addr, heard) = heard_wire();
     let tokens = tokens();
-    for target in ["nope/nope", "nope/held", "link/nope/go"] {
+    let succeed = format!("desk/{}/answers/7/succeed", uuid::Uuid::from_u128(1));
+    for target in ["nope/nope", "nope/held", "link/nope/go", &succeed] {
         for scope in [Scope::Local, Scope::Agent, Scope::Page, Scope::Sheet] {
             let (status, body) = post_as(addr, tokens.of(scope), &format!("/verb/{target}"), "{}");
             assert_eq!(

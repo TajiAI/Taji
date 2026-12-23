@@ -516,7 +516,7 @@ A stock builder may add `append(was, input, from)`: `was` is its build on the fi
 
 Pack it with `bun run ui/pack.ts <dir>`: you get `ui/<name>.js`, one script without React, which the kernel serves; never commit it.
 
-`ui/walk/frame/outsider/ui/heavy.ts` is the one builder in the tree. It is a test fixture for a shader's budget, not a chart: it returns eight opaque rects over the whole view on the newest row (none when there are no rows), so a shader runs eight times on every plot pixel, and `ui/walk/frame/outsider/ui/heavy.wgsl` is a deliberately costly shader that `check`'s `budget` step must fail. `engine/crates/taji/scripts/outsider_gate.sh` copies both beside a copy of `plugins/taji-gex` and appends this layer to the copy's manifest:
+`ui/walk/frame/outsider/ui/heavy.ts` is the one builder in the tree. It is a test fixture for a shader's budget, not a chart: it returns eight opaque rects over the whole view on the newest row (none when there are no rows), so a shader runs eight times on every plot pixel, and `ui/walk/frame/outsider/ui/heavy.wgsl` is a deliberately costly shader that `check`'s `budget` step times, passing or failing it by the GPU's own ms. `engine/crates/taji/scripts/outsider_gate.sh` copies both beside a copy of `plugins/taji-gex` and appends this layer to the copy's manifest:
 
 ```diff
 +[[ui.layers]]

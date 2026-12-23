@@ -11,6 +11,15 @@ within() {
   perl -e 'alarm shift; exec @ARGV or die "$ARGV[0]: $!\n"' "$@"
 }
 
+# until_ <seconds> <command…>: whether the command succeeds within the seconds, tried every 0.2 s.
+until_() {
+  local end=$((SECONDS + $1)); shift
+  until "$@"; do [ "$SECONDS" -lt "$end" ] || return 1; sleep 0.2; done
+}
+
+# gate_dir <name>: a new directory of this run's alone under `target/gate`, where CI collects a failed gate's logs.
+gate_dir() { mkdir -p "$ROOT/target/gate" && mktemp -d "$ROOT/target/gate/$1.XXXXXX"; }
+
 # A packaged kernel brings these itself: a gate on a package leaves every `PATH` entry holding one out of its kernel's.
 PACKAGED_TOOLS="bun uv python3 ruff ty tsc biome"
 

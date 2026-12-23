@@ -43,7 +43,7 @@ use crate::data::SubscriptionKey;
 use crate::desks_dir::{STUDIES, TABLES};
 use crate::playbooks::Playing;
 use crate::plugin::readiness::World;
-use crate::table::{self, Table};
+use crate::table::{self, Reading, Table};
 use crate::watches::Unread;
 use crate::wire::answers::Refusal;
 use crate::wire::ws::Stamper;
@@ -108,7 +108,7 @@ pub enum RunState {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Studies(pub Vec<StudyRun>);
 
-/// A table as its run reads it; the table itself, once stored, at
+/// A table as its run reads it; the table itself, as far as it is read, at
 /// `GET /read/desk/<id>/tables/<table>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TableRun {
@@ -175,8 +175,8 @@ pub struct Runs {
     reach: crate::reach::Reach,
     /// Where each run's progress and end are framed; `None` frames nothing.
     changes: Option<Stamper>,
-    /// How long [`Self::start`] waits for a run's card before answering progress.
-    answer: Duration,
+    /// How long [`Self::answer`] waits for a run's end before answering progress.
+    pub(crate) answer: Duration,
     /// What a run's `elapsed_ms` is measured on.
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
 }
@@ -285,6 +285,10 @@ struct Held {
 struct HeldTable {
     desk: DeskId,
     run: TableRun,
+    /// The table so far, while it runs.
+    read: Option<Table>,
+    /// What a Keep asked before it was first stored.
+    due: Option<Due>,
     cancel: bool,
 }
 
@@ -437,30 +441,25 @@ impl Runs {
         compute: impl FnOnce(&table::Context) -> Result<Table, String>,
     ) -> Result<Table, String> {
         let (id, going) = (RefCell::new(None), Cell::new(true));
-        let progress = |tid: &str, done: usize, of: usize| {
-            let mut held = self.tables();
+        let progress = |table: &Table, reading: Reading| {
+            let read = Table {
+                reading: Some(reading),
+                ..table.clone()
+            };
             if id.borrow().is_none() {
-                *id.borrow_mut() = Some(tid.to_owned());
-                started(tid);
-                let run = TableRun {
-                    id: tid.to_owned(),
-                    state: RunState::Running,
-                    done,
-                    of,
-                    reason: None,
-                };
-                held.insert(
-                    tid.to_owned(),
-                    HeldTable {
-                        desk: setup.desk,
-                        run,
-                        cancel: false,
-                    },
-                );
+                *id.borrow_mut() = Some(table.id.clone());
+                self.begun(setup, &read, reading);
+                // Its view opens on the loop, which reads the runs: no lock of theirs is held here.
+                started(&table.id);
             }
-            let held = held.get_mut(tid).expect("held from its first progress");
-            held.run.done = done;
-            going.set(!held.cancel);
+            {
+                let mut held = self.tables();
+                let held = (held.get_mut(&table.id)).expect("held from its first progress");
+                held.run.done = reading.done;
+                held.read = Some(read);
+                going.set(!held.cancel);
+            }
+            self.changed(setup.desk, "tables", &table.id);
             going.get()
         };
         let cx = table::Context {
@@ -480,20 +479,63 @@ impl Runs {
         };
         // Stored and framed under the runs' lock: a read its frame wakes finds the run ended.
         let mut held = self.tables();
+        let held = held.get_mut(&id).expect("held from its first progress");
+        held.read = None;
         let computed = computed.and_then(|mut table| {
+            table.due = held.due.unwrap_or(table.due);
             self.store(setup.desk, &setup.dir, &mut table)
                 .map(|()| table)
         });
-        let run = &mut held.get_mut(&id).expect("held from its first progress").run;
+        let run = &mut held.run;
         match &computed {
             Ok(_) if going.get() => run.state = RunState::Done,
             Ok(_) => run.state = RunState::Cancelled,
             Err(why) => {
                 run.state = RunState::Failed;
                 run.reason = Some(why.clone());
+                self.changed(setup.desk, "tables", &id);
             }
         }
         computed
+    }
+
+    /// `table`, its universe just read, held running on `setup`'s desk, and
+    /// on its shelf where it was never stored: a pane on it has its title.
+    fn begun(&self, setup: &Setup, table: &Table, Reading { done, of }: Reading) {
+        let _ = self.shelf(&setup.dir);
+        self.reshelve(&setup.dir, |shelf| {
+            if shelf.table(&table.id).is_none() {
+                shelf.put_table(table);
+            }
+        });
+        let run = TableRun {
+            id: table.id.clone(),
+            state: RunState::Running,
+            done,
+            of,
+            reason: None,
+        };
+        let held = HeldTable {
+            desk: setup.desk,
+            run,
+            read: Some(table.clone()),
+            due: None,
+            cancel: false,
+        };
+        self.tables().insert(table.id.clone(), held);
+    }
+
+    /// `desk`'s table `id`: as stored under `dir`, else, while its first run
+    /// reads, as far as it is read.
+    #[must_use]
+    pub fn read_table(&self, desk: DeskId, dir: &Path, id: uuid::Uuid) -> Option<Table> {
+        // Held first: a run that ends in between is stored by then.
+        let read = {
+            let held = self.tables();
+            (held.get(&id.to_string()).filter(|held| held.desk == desk))
+                .and_then(|held| held.read.clone())
+        };
+        stored(dir, id).or(read)
     }
 
     /// `table` stored on `desk` under `dir`, the copy [`Self::reach`] holds
@@ -604,9 +646,7 @@ impl Runs {
             })
             .expect("spawn a study");
         let runs = self.clone();
-        Self::answer_within(self.answer, heard, move |ids| {
-            Reply::of(200, &runs.lock()[&ids[0]].run)
-        })
+        self.answer(heard, move |ids| Reply::of(200, &runs.lock()[&ids[0]].run))
     }
 
     /// Runs `spec` here, on `lane`, held from before its first read so
@@ -796,10 +836,12 @@ impl Runs {
                 self.changed(desk, "studies", id);
             }
             Kept::Table(id) => {
-                let _held = self.tables();
+                let mut held = self.tables();
                 let path = dir.join(TABLES).join(format!("{id}.json"));
                 if path.is_file() {
                     stamp(&path, None, due)?;
+                } else if let Some(held) = held.get_mut(id).filter(|held| held.desk == desk) {
+                    held.due = Some(due);
                 }
                 self.changed(desk, "tables", id);
             }
@@ -912,20 +954,12 @@ impl Runs {
     /// before any start that is an error, 400.
     #[must_use]
     pub fn answer(
-        heard: mpsc::Receiver<Note>,
-        progress: impl FnOnce(&[String]) -> Reply + Send + 'static,
-    ) -> Reply {
-        Self::answer_within(ANSWER, heard, progress)
-    }
-
-    /// [`Self::answer`] waiting `wait` for the run's end.
-    fn answer_within(
-        wait: Duration,
+        &self,
         heard: mpsc::Receiver<Note>,
         progress: impl FnOnce(&[String]) -> Reply + Send + 'static,
     ) -> Reply {
         let (answer, pending) = mpsc::sync_channel(1);
-        let deadline = Instant::now() + wait;
+        let deadline = Instant::now() + self.answer;
         std::thread::spawn(move || {
             let mut started: Vec<String> = Vec::new();
             let reply = loop {
@@ -1885,6 +1919,70 @@ mod tests {
         assert_eq!(again.status, 409);
     }
 
+    /// While it runs a table reads as far as it is read, each symbol framed; a
+    /// Keep before it is stored holds once it is.
+    #[test]
+    fn a_running_table_reads_its_rows_so_far() {
+        let (desks, _) = crate::tree::tests::stack_with_pane("equity:SIMA");
+        let row = desks.active().expect("a Desk");
+        let (desk, dir) = (row.id, tempfile::tempdir().unwrap());
+        let (open, gate) = mpsc::channel::<()>();
+        let mut setup = setup(
+            desk,
+            dir.path(),
+            1_765_000_000,
+            Box::new(|_: &SubscriptionKey, _, _| Ok(Vec::new().into())),
+        );
+        setup.hub = Arc::new(Gated(Mutex::new(gate)));
+        let spec: table::Spec = serde_json::from_value(json!({
+            "universe": {"list": ["equity:SIMA", "equity:SIMB", "equity:SIMC"]},
+            "columns": ["last"],
+        }))
+        .expect("a table spec");
+        let changes = Stamper::booted();
+        let mut frames = changes.subscribe();
+        let (runs, (told, heard)) = (Runs::framing(changes), mpsc::channel());
+        let tree = crate::tree::Tree::from_desk(row)
+            .with_studies(runs.clone())
+            .with_path(Some(dir.path().to_path_buf()));
+        let running = runs.clone();
+        let computing = std::thread::spawn(move || {
+            let told = |id: &str| drop(told.send(id.to_owned()));
+            running.table(&setup, &Lane::start(), spec, &told)
+        });
+        let id = heard.recv_timeout(HANG).expect("started");
+        let path = format!("desk/{desk}/tables/{id}");
+        let read = || tree.read(&path).expect("read as it runs");
+        let symbols = |table: &Value| -> Vec<Value> {
+            let rows = table["rows"].as_array().expect("rows").iter();
+            rows.map(|row| row["symbol"].clone()).collect()
+        };
+        assert_eq!(read()["reading"], json!({"done": 0, "of": 3}));
+        let title = (runs.shelf(dir.path()).table(&id)).and_then(|held| held.title.clone());
+        assert_eq!(title.as_deref(), Some("3 symbols: Last"));
+        let kept = Kept::Table(id.clone());
+        runs.keep(desk, dir.path(), &kept, 1_765_000_000, Due::PreOpen)
+            .expect("kept as it runs");
+        for done in 1..=2 {
+            open.send(()).expect("the read waits");
+            until("the symbol is read", || {
+                read()["reading"]["done"] == json!(done)
+            });
+            let so_far = &["equity:SIMA", "equity:SIMB"][..done];
+            assert_eq!(symbols(&read()), so_far);
+        }
+        open.send(()).expect("the last read waits");
+        let table = computing.join().unwrap().expect("computed");
+        let whole = read();
+        assert_eq!(whole["reading"], Value::Null);
+        assert_eq!(whole["due"], "pre_open");
+        assert_eq!(symbols(&whole).len(), 3);
+        assert_eq!(whole, crate::wire::to_wire(table));
+        // Its start, the Keep, each symbol, its store.
+        let framed = drained(&mut frames).into_iter().filter(|at| *at == path);
+        assert_eq!(framed.count(), 6);
+    }
+
     /// A table computed for the first time frames the layout, badge and
     /// catalog its badge is read off, as a study's end does.
     #[test]
@@ -2157,6 +2255,7 @@ mod tests {
             Err(Unread {
                 why: "offline".into(),
                 tried: Vec::new(),
+                unserved: false,
             })
         };
         runs.refresh(
@@ -2246,6 +2345,7 @@ mod tests {
             Err(Unread {
                 why: "offline".into(),
                 tried: Vec::new(),
+                unserved: false,
             })
         };
         let view = Kept::Study(first.id.clone());

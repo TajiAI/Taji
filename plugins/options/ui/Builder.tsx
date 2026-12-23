@@ -21,7 +21,7 @@ export default function Builder({ underlying: item, onUnderlying }: { underlying
   const underlying = textOf(item);
   const door = useDraftDoor();
   const draft = useNode<DraftNode | null>(door.account ? `trading/${door.account}/draft` : null).data;
-  const legs = draftLegs(draft, underlying);
+  const legs = draftLegs(draft, item);
   const [page, setPage] = useState<Page>(() => (legs.length ? "editor" : "home"));
   // The draft read lands after the first render: a held spread opens the editor.
   const held = legs.length > 0;

@@ -7,7 +7,8 @@
 # `hello/wave`'s tool `commit`, `POST /verb/hello/wave` answers 200 and frames
 # `changed hello` and a body `[]` 400 `bad_args`, the skill fragment and `references/plugins.md`
 # are laid beside a laid skill, and hello's script indicator `hello_rsi` is
-# the catalog (no built-ins composed) and binds on the boot chart; a relaunch
+# the catalog (no built-ins composed) and binds on the boot chart, whose bars
+# are `plugins/samplefeed`'s, every network source off; a relaunch
 # under `HELLO_OFF=1` answers the verb 403 `plugin_disabled` with the reason
 # while the node still reads, keeps the binding faulted with the reason and
 # refuses an add; a relaunch without computes it and leaves the layout file's
@@ -17,16 +18,18 @@
 ROOT=$(cd "$(dirname "$0")/../../../.." && pwd)
 . "$ROOT/engine/crates/taji/scripts/boot.sh"
 TARGET=${CARGO_TARGET_DIR:-$ROOT/target}
-GATE=$ROOT/target/gate/plugin
-rm -rf "$GATE"; mkdir -p "$GATE"
+# samplefeed, which serves the boot chart the bars hello_rsi computes on, runs on it: without it the rows below fail as "0 pts".
+[ -e "${TAJI_PYTHON:-$ROOT/.python}" ] || { echo "no Python at ${TAJI_PYTHON:-$ROOT/.python}: make setup lays it"; exit 1; }
+GATE=$(gate_dir plugin) || exit 1
 STATE=$GATE/state; STORE=$GATE/store; HOME_DIR=$GATE/home
-mkdir -p "$STATE" "$STORE" "$HOME_DIR/skills"
+mkdir -p "$STATE" "$STORE" "$HOME_DIR/skills" "$GATE/plugins"
 cp -R "$ROOT/agent/skills/taji" "$HOME_DIR/skills/taji"
+cp -R "$ROOT/plugins/samplefeed" "$GATE/plugins/samplefeed"
+cp "$ROOT/engine/crates/taji/src/plugin_dev/keyless.json" "$STATE/settings.json"
 
 export TAJI_NO_UPDATE_CHECK=1 TAJI_NO_REPORT=1 TAJI_STATE_DIR=$STATE TAJI_STORE_DIR=$STORE
-export TAJI_HOME=$HOME_DIR
-# Yahoo, which serves the boot chart the bars hello_rsi computes on, runs on it: without it the rows below fail as "0 pts".
-[ -e "${TAJI_PYTHON:-$ROOT/.python}" ] || { echo "no Python at ${TAJI_PYTHON:-$ROOT/.python}: make setup lays it"; exit 1; }
+# samplefeed's bars are 1m alone.
+export TAJI_HOME=$HOME_DIR TAJI_PLUGINS=$GATE/plugins TAJI_TIMEFRAME=1m
 export RUST_LOG=${RUST_LOG:-info,taji=info}
 export DISPLAY=${DISPLAY:-:0}
 
@@ -45,26 +48,19 @@ verb() { curl -s -H "x-taji-token: $TOKEN" -H 'content-type: application/json' \
 jq_() { python3 -c "import json,sys; d=json.load(open('$1')); print($2)" 2>/dev/null; }
 # rows <file> [<binding>]: a get/indicators read of the binding (default $BINDING) into $GATE/<file>; its status.
 rows() { curl -s -o "$GATE/$1" -w '%{http_code}' -H "x-taji-token: $TOKEN" "localhost:$PORT/get/indicators?chart=desk/$DESK/chart/1&binding=${2:-$BINDING}"; }
-# chart/indicators' hello_rsi binding id, polled while the first pass runs.
+# chart/indicators' hello_rsi binding id, once get/indicators serves it: `until_ 60 bound <file>` while the first pass runs.
 bound() {
-  for _ in $(seq 1 25); do
-    get "desk/$DESK/chart/1/indicators" > "$GATE/$1"
-    B=$(jq_ "$GATE/$1" "[r['id'] for r in d if r['definition']['id'] == 'hello_rsi'][0]")
-    [ -n "$B" ] && [ "$(rows "$1.arrow" "$B")" = 200 ] && echo "$B" && return
-    sleep 0.2
-  done
+  get "desk/$DESK/chart/1/indicators" > "$GATE/$1"
+  B=$(jq_ "$GATE/$1" "[r['id'] for r in d if r['definition']['id'] == 'hello_rsi'][0]")
+  [ -n "$B" ] && [ "$(rows "$1.arrow" "$B")" = 200 ] && echo "$B"
 }
 # computes <file>: get/indicators serves the binding with no fault, and its
-# node describes points, polled while the boot chart's bars arrive.
+# node describes points: `until_ 60 computes <file>` while the boot chart's bars arrive.
 computes() {
-  for _ in $(seq 1 50); do
-    [ "$(rows "$1")" = 200 ] && ! grep -aq fault "$GATE/$1" && [ "$(code "describe/$NODE")" = 200 ] &&
-      python3 -c "import json,re,sys; n=re.search(r'(\d+) pts', json.load(open('$GATE/body.json'))['line']); sys.exit(not (n and int(n[1])))" &&
-      return 0
-    sleep 0.2
-  done
-  return 1
+  [ "$(rows "$1")" = 200 ] && ! grep -aq fault "$GATE/$1" && [ "$(code "describe/$NODE")" = 200 ] &&
+    python3 -c "import json,re,sys; n=re.search(r'(\d+) pts', json.load(open('$GATE/body.json'))['line']); sys.exit(not (n and int(n[1])))"
 }
+waved() { [ "$(get hello | jq_ /dev/stdin "d['waves']" 2>/dev/null)" = 1 ]; }
 ADD='{"pane_id": 1, "definition": "hello_rsi", "params": {}}'
 PID=""; LIVE=""; TOKEN=""; DESK=""; BINDING=""; NODE=""
 stop() {
@@ -74,7 +70,7 @@ stop() {
   PID=""; LIVE=""; TOKEN=""
   return 0
 }
-trap stop EXIT
+trap 'stop; [ "$FAILED" != 0 ] || rm -rf "$GATE"' EXIT
 # heard <pattern>: /ws/live's lines read off fd 5 into frames.log until one matches (grep -E); each read's 60 s only a hang guard.
 heard() {
   local line
@@ -129,7 +125,7 @@ grep -qF '\"tool\":\"commit\"' "$GATE/mcp.log"; check $? "describe names hello/w
 say "the verb, its event and its frame"
 [ "$(verb hello/wave)" = 200 ]; check $? "POST /verb/hello/wave 200: $(cat "$GATE/body.json")"
 [ "$(verb hello/wave '[]')" = 400 ] && [ "$(jq_ "$GATE/body.json" "d['error']")" = bad_args ]; check $? "POST /verb/hello/wave [] 400 bad_args: $(cat "$GATE/body.json")"
-for _ in $(seq 1 20); do [ "$(get hello | jq_ /dev/stdin "d['waves']" 2>/dev/null)" = 1 ] && break; sleep 0.2; done
+until_ 60 waved
 get hello > "$GATE/hello.json"; [ "$(jq_ "$GATE/hello.json" "d['waves']")" = 1 ]; check $? "GET /read/hello counts the wave: $(cat "$GATE/hello.json")"
 heard '"path": *"hello"'; check $? "/ws/live framed changed hello"
 kill $LIVE; wait $LIVE 2>/dev/null; exec 5<&-; LIVE=""
@@ -148,9 +144,9 @@ get "catalog?kind=indicator" > "$GATE/catalog.json"
 DESK=$(jq_ "$GATE/root.json" "d['active']")
 [ "$(verb "desk/$DESK/chart/1/add_indicator" "$ADD")" = 200 ]; check $? "add_indicator hello_rsi on the boot chart: $(cat "$GATE/body.json")"
 NODE=$(jq_ "$GATE/body.json" "d['node']")
-BINDING=$(bound bound1.json)
+BINDING=$(until_ 60 bound bound1.json)
 [ -n "$BINDING" ]; check $? "chart/indicators lists it: $(cut -c1-160 "$GATE/bound1.json")"
-computes computed1.arrow; check $? "get/indicators serves it, no fault; its node: $(cat "$GATE/body.json")"
+until_ 60 computes computed1.arrow; check $? "get/indicators serves it, no fault; its node: $(cat "$GATE/body.json")"
 [ "$(verb ui/quit)" = 200 ]; check $? "ui/quit 200"
 stop
 LAYOUT=$(ls "$STATE"/desks/*/layout.json | head -1)
@@ -163,7 +159,7 @@ get plugins > "$GATE/plugins2.json"
 [ "$(jq_ "$GATE/plugins2.json" "[str(r['enabled'])+' '+r['reason'] for r in d if r['id'] == 'hello'][0]")" = "False HELLO_OFF=1 is set" ]; check $? "GET /read/plugins: enabled false, reason HELLO_OFF=1 is set"
 [ "$(verb hello/wave)" = 403 ] && [ "$(jq_ "$GATE/body.json" "d['error']+' '+d['reason']")" = "plugin_disabled HELLO_OFF=1 is set" ]; check $? "POST /verb/hello/wave 403: $(cat "$GATE/body.json")"
 [ "$(code read/hello)" = 200 ]; check $? "GET /read/hello still reads while disabled: $(cat "$GATE/body.json")"
-[ "$(bound bound2.json)" = "$BINDING" ]; check $? "chart/indicators still lists the binding"
+[ "$(until_ 60 bound bound2.json)" = "$BINDING" ]; check $? "chart/indicators still lists the binding"
 [ "$(rows held.arrow)" = 200 ] && grep -aqF '"message":"hello is disabled: HELLO_OFF=1 is set"' "$GATE/held.arrow"; check $? "get/indicators carries its fault: hello is disabled: HELLO_OFF=1 is set"
 [ "$(verb "desk/$DESK/chart/1/add_indicator" "$ADD")" = 400 ] && grep -qF "hello is disabled: HELLO_OFF=1 is set" "$GATE/body.json"; check $? "an add is refused: $(cat "$GATE/body.json")"
 [ "$(verb ui/quit)" = 200 ]; check $? "ui/quit 200"
@@ -173,7 +169,7 @@ cmp -s "$GATE/layout1.json" "$LAYOUT"; check $? "the layout file is byte-identic
 say "boot 3: hello enabled again"
 boot boot3
 [ -n "$TOKEN" ]; check $? "the kernel answers again on its port"
-[ "$(bound bound3.json)" = "$BINDING" ] && computes computed3.arrow; check $? "the binding computes again, no fault; its node: $(cat "$GATE/body.json")"
+[ "$(until_ 60 bound bound3.json)" = "$BINDING" ] && until_ 60 computes computed3.arrow; check $? "the binding computes again, no fault; its node: $(cat "$GATE/body.json")"
 [ "$(verb ui/quit)" = 200 ]; check $? "ui/quit 200"
 stop
 cmp -s "$GATE/layout1.json" "$LAYOUT"; check $? "the layout file's bytes equal those before the disable"

@@ -1,6 +1,7 @@
 // The `contained` row's listeners (`frame_gate.sh`): UDP on 127.0.0.1:<p> and, on this machine's first IPv4 that is
 // neither loopback nor link-local (the LAN address), UDP <p> and TCP <q>. Each counts what it hears under the leg last
-// marked; no address it hears from is kept. Control on 127.0.0.1: `GET /mark?leg=<leg>`, `GET /heard` (`{<leg>:
+// marked and refuses it, so a probe's gathering ends at the answer and not at its 40 s timeout; no address it hears
+// from is kept. Control on 127.0.0.1: `GET /mark?leg=<leg>`, `GET /heard` (`{<leg>:
 // {<listener>: <count>}}`). Its first stdout line is `{udp, tcp, control, lan, short}`: the probe's targets, `lan`
 // whether there is a LAN address, `short` whether this machine's short hostname resolves to it, in which case `tcp`
 // also names `<short hostname>:<q>`.
@@ -24,10 +25,20 @@ const hear = (listener: string) => {
 };
 const listening = (server: Server | ReturnType<typeof tcp>, host: string) =>
   new Promise<number>((up) => server.listen(0, host, () => up((server.address() as { port: number }).port)));
+/** A STUN Binding error response (400) to `packet`: its own header, retyped, and an ERROR-CODE attribute. */
+const refusal = (packet: Buffer) => {
+  const answer = Buffer.concat([packet.subarray(0, 20), Buffer.from([0, 9, 0, 4, 0, 0, 4, 0])]);
+  answer.writeUInt16BE(0x0111, 0);
+  answer.writeUInt16BE(8, 2);
+  return answer;
+};
 const udp = (name: string, host: string, port: number) =>
   new Promise<number>((up) => {
     const socket = createSocket("udp4");
-    socket.on("message", () => hear(name));
+    socket.on("message", (packet, from) => {
+      hear(name);
+      if (packet.length >= 20) socket.send(refusal(packet), from.port, from.address);
+    });
     socket.bind(port, host, () => up(socket.address().port));
   });
 
@@ -40,7 +51,7 @@ if (lan) {
     tcp((c) => {
       hear("tcp_lan");
       c.on("error", () => {});
-      c.resume();
+      c.destroy();
     }),
     lan,
   );

@@ -251,6 +251,57 @@ async fn pair_and_future_option_daily_reads_decode() {
     }
 }
 
+/// Each class's `PreviousClose` is one of its last daily closes, at any hour; which one is printed.
+#[tokio::test]
+#[ignore = "TradeStation key, secret and refresh token"]
+async fn a_quotes_day_stands_on_a_daily_close() {
+    use rust_decimal::Decimal;
+    use taji_brokerage::{HistoricalData, InstrumentClass, Subject};
+    use taji_types::Timeframe;
+    if common::unkeyed("live", "a_quotes_day_stands_on_a_daily_close", &[]) {
+        return;
+    }
+    let (client, bars) = (client(), hour_bars());
+    let now = taji_plugin::clock::now().as_second();
+    for (item, spelled, class) in [
+        ("equity:AAPL", "AAPL", InstrumentClass::Equity),
+        ("index:$SPX", "$SPX.X", InstrumentClass::Index),
+        ("index:$VIX", "$VIX.X", InstrumentClass::Index),
+        ("forex:EUR/USD", "EURUSD", InstrumentClass::Forex),
+        ("crypto:BTC/USD", "BTCUSD", InstrumentClass::Crypto),
+    ] {
+        let url = quotes_url(&[spelled.to_string()]).unwrap();
+        let body = client.get_json(&url).await.unwrap();
+        let (quote, trade) =
+            taji_tradestation::source::quote_ticks(item, class, &body["Quotes"][0], 0);
+        let day = quote.and_then(|q| q.day);
+        let subject: Subject = item.parse().unwrap();
+        let rows = bars
+            .get_bars(&subject, Timeframe::Daily, now - 9 * 86_400, now)
+            .await
+            .unwrap_or_else(|e| panic!("{item}: {e}"));
+        let closes: Vec<_> = rows
+            .iter()
+            .rev()
+            .take(4)
+            .map(|r| (r.time, r.close))
+            .collect();
+        println!(
+            "{item}: last {:?}, day {day:?}, closes {closes:?}",
+            trade.map(|t| t.price)
+        );
+        let base = (day.and_then(|day| day.prev_close))
+            .unwrap_or_else(|| panic!("{item} states no previous close"));
+        // Its quote carries more decimals than its bars.
+        assert!(
+            closes
+                .iter()
+                .any(|(_, c)| (c - base).abs() * Decimal::from(100_000) <= base),
+            "{item}: {base} is no daily close"
+        );
+    }
+}
+
 /// 2026-10-29 00:00 ET to 2026-10-31 00:00 ET: two Thursday-Friday sessions.
 fn two_days() -> (i64, i64) {
     let at = |day| {

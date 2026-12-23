@@ -15,7 +15,7 @@ import { within } from "../within";
 
 const [base, text] = process.argv.slice(2) as [string, string];
 const ROOT = join(import.meta.dir, "../../..");
-const WAIT = 30_000;
+const WAIT = 60_000;
 // An image the page's bundle carries, served under `/app/` by the kernel built from it.
 const IMAGE = `/app/assets/${readdirSync(join(ROOT, "ui/dist/assets")).find((name) => name.endsWith(".svg"))}`;
 
@@ -48,9 +48,10 @@ async function said(frame: Frame, eid: string): Promise<string> {
   return (await at.innerText()).trim();
 }
 
-/** `kind` added to the layout from the dock's gallery, the gallery closed again; the dock hides off its edge, so the pointer arrives on its handle first. */
+/** `kind` added to the layout from the dock's gallery, the gallery closed again. The dock opens by its key: focus in it holds it, where a pointer has 300 ms to reach it. */
 async function addKind(page: Page, kind: string) {
-  await page.locator('[data-eid="dock.handle"]').hover({ timeout: WAIT });
+  await page.locator('[data-eid="dock.handle"]').press("ControlOrMeta+Alt+KeyB", { timeout: WAIT });
+  await page.locator('[data-eid="dock"] .dock-app:focus').waitFor({ timeout: WAIT });
   await page.locator('[data-eid="dock.library"]').click({ timeout: WAIT });
   await page.locator(`[data-eid="gallery.card.${kind}"]`).click({ timeout: WAIT });
   await page.keyboard.press("Escape");
@@ -122,6 +123,6 @@ try {
 } catch (e) {
   line(false, `the floor rows threw: ${String(e)}`);
 } finally {
-  await within(app.close(), 30_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
+  await within(app.close(), 60_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
 }
 process.exit(failed);

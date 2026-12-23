@@ -140,6 +140,7 @@ fn economic(ask: &Unit) -> Result<Value, VendorError> {
             estimate: Some("1.2".into()),
             prior: Some("0.9".into()),
             revised_from: None,
+            measure: Some(releases::Measure::Percent),
         })
     })
     .collect();

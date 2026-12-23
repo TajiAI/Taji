@@ -52015,6 +52015,7 @@
               },
               "table": {
                 "default": null,
+                "description": "The table it was run over, `GET /read/desk/<id>/tables/<table>`, drawn\nabove the whole card.",
                 "type": [
                   "string",
                   "null"
@@ -61752,6 +61753,20 @@
             ],
             "description": "Sessions held after each year's ranking"
           },
+          "tests": {
+            "default": {
+              "debt_to_equity": {
+                "below": 0.5
+              },
+              "profitable_years": {
+                "above": 9
+              },
+              "roe": {
+                "above": 15
+              }
+            },
+            "description": "What a name must pass to be kept; `{}` keeps every one, for names the user gave to compare"
+          },
           "top": {
             "default": 20,
             "description": "How many of the best scores each year's record holds"
@@ -61760,7 +61775,7 @@
             "default": {
               "constituents": "index:$SPX"
             },
-            "description": "The names screened: an index's members as of today, a list, or a watchlist (which no record replays yet)"
+            "description": "The names screened: an index's members as of today, the user's own (`{\"list\": [\"equity:KO\"]}`), or a watchlist (`{\"watchlist\": null}`, which no record replays yet)"
           },
           "weights": {
             "default": {

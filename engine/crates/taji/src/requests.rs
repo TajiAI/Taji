@@ -173,6 +173,12 @@ fn panes(desk: &Desk) -> BTreeMap<u32, Pane> {
     placed.chain(answers).collect()
 }
 
+/// Whether a layout of `desk`, shown or not, holds `pane`.
+pub(crate) fn docked(desk: &Desk, pane: u32) -> bool {
+    let shown = desk.layout.as_grid();
+    shown.is_some_and(|grid| grid.pane(pane).is_some()) || shelved(desk).contains(&pane)
+}
+
 /// The panes in `desk`'s layouts not shown.
 fn shelved(desk: &Desk) -> BTreeSet<u32> {
     (desk.layouts.iter())

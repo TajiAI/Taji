@@ -341,6 +341,7 @@ pub(crate) mod tests {
             gaps: Vec::new(),
             assumed: Vec::new(),
             due: crate::study::runs::Due::Close,
+            reading: None,
         }
     }
 
