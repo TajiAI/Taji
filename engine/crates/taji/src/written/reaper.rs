@@ -328,7 +328,7 @@ mod tests {
         installed: Arc<Installed>,
         changes: Stamper,
         reaper: Reaper,
-        /// When it was laid; every sweep is told its own `now` after it.
+        /// When it was laid, by the disk's stamp, which no test clock moves; every sweep is told its own `now` after it.
         at: SystemTime,
     }
 
@@ -353,15 +353,16 @@ mod tests {
             assert_eq!(n, 1);
             let changes = Stamper::booted();
             let reaper = Reaper::new(Policy::default(), &changes);
-            let laid = Self {
+            let mut laid = Self {
                 state,
                 installed,
                 changes,
                 reaper,
-                at: taji_types::clock::system_now(),
+                at: SystemTime::UNIX_EPOCH,
             };
             std::fs::create_dir_all(laid.run()).unwrap();
             std::fs::write(laid.run().join("tsc.log"), "started pid 41\n").unwrap();
+            laid.at = modified(&laid.run().join("tsc.log")).unwrap();
             std::fs::create_dir_all(laid.desks()).unwrap();
             laid
         }
@@ -669,7 +670,7 @@ mod tests {
         use crate::written::tests::heavy_routes::{plugin, stored};
 
         fn swept(rig: &Rig, reaper: &Reaper, after: Duration, named: &str) {
-            let now = taji_types::clock::system_now() + after;
+            let now = modified(&rig.state().join("plugins/mine")).unwrap() + after;
             let desks = rig.state().join("desks");
             (reaper.sweep(rig.installed.clone(), desks, named.into(), now)).run();
         }
