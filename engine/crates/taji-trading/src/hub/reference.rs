@@ -25,7 +25,7 @@
 //! naming a symbol names it as an item of the part's class ([`itemed`]); one
 //! the class's grammar refuses is dropped and named in the part's `summary`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use arrow::array::{Array, AsArray, BooleanArray, RecordBatch};
@@ -309,6 +309,9 @@ async fn answered<P: HistoryPlane + ?Sized>(
                         });
                     }
                 }
+                if g.product == DataProduct::PoliticalTrades {
+                    batch = asked_trades(&batch, &g.words);
+                }
                 part.count = batch.num_rows();
                 part.rows = Rows::Batch(batch);
                 parts.push(part);
@@ -512,6 +515,38 @@ pub async fn held_implied_move<P: HistoryPlane + ?Sized>(
     (row.ts_init >= close.saturating_mul(1_000_000_000))
         .then_some(row.price)
         .flatten()
+}
+
+/// The comma list `words` states under `word`, each entry trimmed.
+fn listed<'a>(words: &'a BTreeMap<String, String>, word: &str) -> Option<Vec<&'a str>> {
+    (words.get(word)).map(|list| list.split(',').map(str::trim).collect())
+}
+
+/// `batch`, a `political_trades` part, kept by the ask's words: `kinds` a comma
+/// list, a row kept by any; `politician` the words a member's name holds, in
+/// any order and case.
+fn asked_trades(batch: &RecordBatch, words: &BTreeMap<String, String>) -> RecordBatch {
+    let column = |name: &str| {
+        let column = batch.column_by_name(name).expect("a column of the schema");
+        column.as_string::<i32>()
+    };
+    let (names, stated) = (column("politician"), column("kind"));
+    let kinds = listed(words, "kinds");
+    let asked = words.get("politician").map(|name| name.to_lowercase());
+    let named = |name: &str| {
+        let name = name.to_lowercase();
+        (asked.as_deref()).is_none_or(|asked| {
+            (asked.split_whitespace()).all(|word| name.split_whitespace().any(|part| part == word))
+        })
+    };
+    let keep: BooleanArray = (names.iter().zip(stated.iter()))
+        .map(|(name, kind)| {
+            let kind =
+                (kinds.as_ref()).is_none_or(|kinds| kind.is_some_and(|k| kinds.contains(&k)));
+            Some(kind && name.is_some_and(named))
+        })
+        .collect();
+    arrow::compute::filter_record_batch(batch, &keep).expect("a mask of the batch's length")
 }
 
 /// `batch`, a `news` or `corporate_actions` part less the rows an earlier part
@@ -2385,6 +2420,74 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// Robinhood's answer to a symbol's `political_trades`, whatever the ask's
+    /// words.
+    struct Congress;
+
+    #[async_trait::async_trait]
+    impl HistoryPlane for Congress {
+        async fn fetch(
+            &self,
+            ask: &Get,
+            _: &Policy,
+            _: &crate::hub::store::Paid,
+        ) -> Result<Answer, ReadError> {
+            let trade = |name: &str, kind: &str| {
+                json!({ "politician_name": name, "symbol": "AAPL", "transaction_type": kind,
+                        "disclosure_date": "2024-10-01" })
+            };
+            let trades = [
+                trade("Ada B. Member", "BUY"),
+                trade("Bo Member", "SELL"),
+                trade("Cy Other", "SELL"),
+            ];
+            let body = json!({ "symbol": "AAPL", "provider": "robinhood-agentic", "fetched_at_utc": AT,
+                "vendor": [{ "result": { "structuredContent": { "data": { "trades": trades } } } }] });
+            Ok(super::super::native_answer(ask, &body))
+        }
+    }
+
+    #[test]
+    fn a_political_answer_is_kept_by_the_asks_words() {
+        crate::hub::plugin::seeded();
+        let answer = |words: &[(&str, &str)]| {
+            let mut g = get(
+                DataProduct::PoliticalTrades,
+                InstrumentClass::Equity,
+                "AAPL",
+                None,
+            );
+            for (k, v) in words {
+                g.words.insert((*k).into(), (*v).into());
+            }
+            let now = taji_types::clock::now().as_second();
+            let policy = Policy::default();
+            let answer = super::answer(&Congress, &g, &policy, now);
+            let answer = futures_util::FutureExt::now_or_never(answer).expect("a sync plane");
+            let answer = answer.expect("an answer");
+            let batch = answer.parts[0].rows.batch().expect("rows");
+            assert_eq!(answer.parts[0].count, batch.num_rows());
+            let names = batch.column_by_name("politician").expect("a politician");
+            let names = names.as_string::<i32>();
+            names
+                .iter()
+                .flatten()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(answer(&[]).len(), 3);
+        assert_eq!(answer(&[("kinds", "buy")]), ["Ada B. Member"]);
+        assert_eq!(
+            answer(&[("kinds", "buy,sell"), ("politician", "bo")]),
+            ["Bo Member"]
+        );
+        assert_eq!(answer(&[("politician", "ada member")]), ["Ada B. Member"]);
+        assert_eq!(
+            answer(&[("politician", "member"), ("kinds", "sell")]),
+            ["Bo Member"]
+        );
     }
 
     fn items(batch: &arrow::array::RecordBatch) -> Vec<Option<String>> {
