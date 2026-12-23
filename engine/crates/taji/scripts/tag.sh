@@ -59,6 +59,11 @@ green="$(curl -fsS "https://api.github.com/repos/TajiAI/Taji/actions/workflows/p
   || refuse "could not read platforms.yml's runs"
 grep -Eq '"total_count": *[1-9]' <<< "$green" \
   || refuse "platforms.yml has not passed on $sha: gh workflow run platforms.yml --ref main, then tag once it is green"
+# release.yml's own rule, met before the tag exists: on a push ci.yml only builds, so that pass ran no tests.
+tested="$(curl -fsS "https://api.github.com/repos/TajiAI/Taji/actions/workflows/ci.yml/runs?head_sha=$sha&status=success&per_page=100")" \
+  || refuse "could not read ci.yml's runs"
+grep -Eq '"event": *"(schedule|workflow_dispatch|merge_group)"' <<< "$tested" \
+  || refuse "ci.yml has not passed on $sha with its tests: gh workflow run ci.yml --ref main, then tag once it is green"
 
 # The release page links its own heading, so the section's link definitions stay out of the notes.
 awk -v h="$heading" '$0 == h { on = 1; next } on && /^## / { exit } on && !/^\[[^]]*\]: / { print }' CHANGELOG.md > "$out/notes.md"

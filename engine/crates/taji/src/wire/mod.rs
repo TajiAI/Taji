@@ -450,7 +450,7 @@ const MAX_BODY: usize = 16 * 1024 * 1024;
 const MAX_HEAD: usize = 64 * 1024;
 
 /// One request, read off one connection. `path` keeps its query.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Request {
     pub method: String,
     pub path: String,
@@ -486,6 +486,17 @@ pub struct Request {
     /// window's host sends on a frame's verb; [`connection`] resolves it on
     /// the `page` token alone. A request carrying it is never by hand ([`by_hand`]).
     pub pane: Option<PaneRef>,
+}
+
+/// Its route alone: the token, the body and a query are secrets a log line must not hold.
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let route = self.path.split('?').next().unwrap_or_default();
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .field("path", &route)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One answer, written back and the connection closed.
