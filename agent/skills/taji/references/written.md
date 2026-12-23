@@ -154,7 +154,7 @@ Show a new pane as a draft: one call, no manifest and no check, on screen as soo
 - Revise by posting the whole `tsx` again under the same id: the open pane takes the new code in place and keeps its `usePaneState` values. Never a new id for a revision.
 - A bundle is not a check: look at what it drew (`read/ui/capture`) and its health before you say it works.
 - `layout/keep {pane}`, on the user's word, runs the full check, stores `<id>@1` and docks it; on 422 `check` it floats on: fix the draft, then keep again. 409 `no_room` comes before the check, with nothing stored: ask which pane to close. From then on revise with `edit` or `write` on its head (a draft of its id is 409 `manifest`).
-- Closing it (`layout/close_pane`) ends the draft. So does a day unlooked at, a ninth answer, or Taji's restart, so keep the `tsx` in the conversation.
+- Closing it (`layout/close_pane`) ends the draft. So does a day unlooked at, a ninth answer while it is the one looked at longest ago, or Taji's restart, so keep the `tsx` in the conversation.
 
 ## A pane
 
