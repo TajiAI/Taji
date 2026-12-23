@@ -10,10 +10,7 @@ export type Paths = Schemas["Paths"];
 export type Period = Schemas["Period"];
 export type Gap = Schemas["Gap"];
 export type Assumed = Schemas["Assumed"];
-export type StoredTable = Schemas["Table"] & {
-  /** How far a running table has read. */
-  reading?: { done: number; of: number } | null;
-};
+export type StoredTable = Schemas["Table"];
 export type Distribution = Schemas["Distribution"];
 export type Near = Schemas["Near"];
 export type SplitCard = Schemas["SplitCard"];

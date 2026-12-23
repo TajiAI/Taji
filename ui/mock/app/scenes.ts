@@ -16700,6 +16700,7 @@ const STOCK_TABLE: StoredTable = {
   title: "Value screen: lowest P/E first",
   computed_utc: NOW - 300,
   due: "close",
+  reading: null,
   columns: [
     { name: "last", label: "Last", unit: "price", how: "bars' last close knowable by computed_utc.", origin: null },
     { name: "change", label: "Change", unit: "fraction", how: "The last close over the prior session's, less one.", origin: null },
