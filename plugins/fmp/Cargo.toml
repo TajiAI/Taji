@@ -12,6 +12,7 @@ taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] 
 bytes = "1"
 chrono.workspace = true
 reqwest.workspace = true
+rust_decimal.workspace = true
 serde_json.workspace = true
 jiff.workspace = true
 tokio.workspace = true
@@ -21,7 +22,8 @@ log.workspace = true
 taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["egress-harness"] }
 taji-brokerage = { workspace = true, features = ["egress-harness"] }
 taji-live = { path = "../../substrate/taji-live" }
-tokio = { workspace = true, features = ["rt", "macros", "test-util", "net"] }
+taji-trading = { path = "../../engine/crates/taji-trading", features = ["test-support"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "test-util", "net"] }
 wiremock.workspace = true
 # `Grant`'s values, in the tests and the live suite.
 zeroize = "1.9"

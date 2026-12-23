@@ -1,19 +1,20 @@
 //! FMP's `fundamentals` of a stock: its income, balance and cash flow rows,
 //! annual and quarterly in one answer, each known when its filing was
-//! accepted, and its float, known when fetched. A line means what EDGAR's
+//! accepted, and its float and analysts' consensus, known when fetched. A line means what EDGAR's
 //! does: net income and equity hold the noncontrolling interest, a debt line
 //! its leases, a cost, an outflow and a contra-account negative. FMP writes 0
 //! for a figure it does not hold, so a line of 0 is left out.
 
+use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::reference::{
-    Currency, FundamentalKind, Line, Period, fundamentals::Row, knowable, new_york,
+    self, Currency, FundamentalKind, Line, Period, fundamentals::Row, knowable, new_york,
 };
 use taji_plugin::vendor::types::px;
 use taji_plugin::vendor::{Unit, VendorError, read};
 
 use crate::source::one_of;
-use crate::{Client, spell};
+use crate::{Client, FmpError, spell};
 
 /// The `fundamentals` kinds this source serves.
 pub(crate) const KINDS: &[FundamentalKind] = &[
@@ -21,6 +22,7 @@ pub(crate) const KINDS: &[FundamentalKind] = &[
     FundamentalKind::Balance,
     FundamentalKind::CashFlow,
     FundamentalKind::Float,
+    FundamentalKind::Analyst,
 ];
 
 /// Each period a statement is asked for, FMP's `period` word and how many:
@@ -30,10 +32,12 @@ const PERIODS: [(Period, &str, u32); 2] = [
     (Period::Quarterly, "quarter", 120),
 ];
 
-/// Each line and the FMP fields it sums, of the statement [`Line::kind`]
-/// names. A field FMP states only as a net or a mix of lines
+/// A line and the FMP fields it sums.
+type Summed = (Line, &'static [&'static str]);
+
+/// The lines of the statement [`Line::kind`] names. A field FMP states only as a net or a mix of lines
 /// (`longTermNetDebtIssuance`, `accruedExpenses`) is not read.
-const LINES: &[(Line, &[&str])] = &[
+const LINES: &[Summed] = &[
     (Line::Revenue, &["revenue"]),
     (Line::CostOfRevenue, &["costOfRevenue"]),
     (Line::GrossProfit, &["grossProfit"]),
@@ -147,6 +151,35 @@ const LINES: &[(Line, &[&str])] = &[
     ),
 ];
 
+/// Each route answering one row of a stock as it stands, and the lines it
+/// states.
+const SNAPSHOTS: &[(&str, &[Summed])] = &[
+    ("/stable/shares-float", &[(Line::Float, &["floatShares"])]),
+    (
+        "/stable/price-target-consensus",
+        &[
+            (Line::TargetPrice, &["targetConsensus"]),
+            (Line::TargetHigh, &["targetHigh"]),
+            (Line::TargetLow, &["targetLow"]),
+        ],
+    ),
+    (
+        "/stable/grades-consensus",
+        &[
+            (Line::AnalystBuy, &["strongBuy", "buy"]),
+            (Line::AnalystHold, &["hold"]),
+            (Line::AnalystSell, &["sell", "strongSell"]),
+        ],
+    ),
+];
+
+/// The [`SNAPSHOTS`] of `kind`.
+fn snapshots(
+    kind: FundamentalKind,
+) -> impl Iterator<Item = &'static (&'static str, &'static [Summed])> {
+    (SNAPSHOTS.iter()).filter(move |(_, lines)| lines.iter().all(|(line, _)| line.kind() == kind))
+}
+
 /// Net income before the noncontrolling interest's share, which FMP's
 /// `netIncome` leaves out.
 const CONSOLIDATED: &[&str] = &[
@@ -154,33 +187,36 @@ const CONSOLIDATED: &[&str] = &[
     "netIncomeFromDiscontinuedOperations",
 ];
 
-/// `ask`'s statement or float as FMP answers it, `{symbol, kind, annual,
-/// quarterly}` or `{symbol, kind, float}`, which [`rows`] maps.
+/// `ask`'s statement or snapshot as FMP answers it, `{symbol, kind, annual,
+/// quarterly}` or `{symbol, kind, <route>…}`, which [`rows`] maps.
 pub(crate) async fn read(client: &Client, ask: &Unit) -> Result<Value, VendorError> {
     let kind = read::kind(ask)?;
-    let route = match kind {
-        FundamentalKind::Income => "/stable/income-statement",
-        FundamentalKind::Balance => "/stable/balance-sheet-statement",
-        FundamentalKind::CashFlow => "/stable/cash-flow-statement",
-        FundamentalKind::Float => "/stable/shares-float",
-        _ => {
-            return Err(VendorError::NoSource(format!(
-                "fmp serves no {} fundamentals",
-                kind.word()
-            )));
-        }
+    if !KINDS.contains(&kind) {
+        return Err(VendorError::NoSource(format!(
+            "fmp serves no {} fundamentals",
+            kind.word()
+        )));
+    }
+    let statement = match kind {
+        FundamentalKind::Income => Some("/stable/income-statement"),
+        FundamentalKind::Balance => Some("/stable/balance-sheet-statement"),
+        FundamentalKind::CashFlow => Some("/stable/cash-flow-statement"),
+        _ => None,
     };
     let spelled = (ask.asked.as_ref().and_then(spell))
         .ok_or_else(|| VendorError::NoSource("fmp reads fundamentals of stocks alone".into()))?;
     let symbol = ("symbol", spelled);
     let mut body = json!({ "symbol": ask.symbol(), "kind": kind.word() });
-    if kind == FundamentalKind::Float {
-        let (_, float) = client
-            .get(route, std::slice::from_ref(&symbol))
-            .await
-            .map_err(one_of)?;
-        body["float"] = float.into();
-    } else {
+    // What the plan has is served without what it lacks.
+    let mut lacked = None;
+    for (route, _) in snapshots(kind) {
+        match client.get(route, std::slice::from_ref(&symbol)).await {
+            Ok((_, stated)) => body[*route] = stated.into(),
+            Err(e @ FmpError::PlanRefused(_)) => lacked = Some(e),
+            Err(e) => return Err(one_of(e)),
+        }
+    }
+    if let Some(route) = statement {
         // In turn: the first ask's refusal sets the limit the second goes out at.
         for (period, word, want) in PERIODS {
             let query = [symbol.clone(), ("period", word.to_string())];
@@ -189,16 +225,14 @@ pub(crate) async fn read(client: &Client, ask: &Unit) -> Result<Value, VendorErr
         }
     }
     if rows(&body, 0).is_empty() {
-        return Err(VendorError::NoSource(format!(
-            "fmp: no {} for {}",
-            kind.word(),
-            symbol.1
-        )));
+        let none = || VendorError::NoSource(format!("fmp: no {} for {}", kind.word(), symbol.1));
+        return Err(lacked.map_or_else(none, one_of));
     }
     Ok(body)
 }
 
-/// The rows a [`read`] body holds: one per line and period, or the float.
+/// The rows a [`read`] body holds: one per line and period, or per snapshot's
+/// line.
 pub(crate) fn rows(raw: &Value, seen: i64) -> Vec<Row> {
     let (Some(symbol), Some(kind)) = (
         raw["symbol"].as_str(),
@@ -213,19 +247,20 @@ pub(crate) fn rows(raw: &Value, seen: i64) -> Vec<Row> {
         period: Some(period),
         ..Row::default()
     };
-    if kind == FundamentalKind::Float {
-        return px::from_json(&raw["float"][0]["floatShares"])
-            .filter(|shares| !shares.is_zero())
-            .map(|shares| Row {
-                line: Some(Line::Float),
-                value: Some(shares),
-                unit: Some(Line::Float.unit()),
+    let mut rows = Vec::new();
+    for (route, lines) in snapshots(kind) {
+        let stated = &raw[*route][0];
+        rows.extend(lines.iter().filter_map(|(line, fields)| {
+            let value = sum(stated, fields)?;
+            // No analyst of a view is a count; no shares and no price are not.
+            (line.unit() == reference::Unit::Count || !value.is_zero()).then(|| Row {
+                line: Some(*line),
+                value: Some(value),
+                unit: Some(line.unit()),
                 ..of(Period::Snapshot, seen)
             })
-            .into_iter()
-            .collect();
+        }));
     }
-    let mut rows = Vec::new();
     for (period, ..) in PERIODS {
         for stated in raw[period.word()].as_array().into_iter().flatten() {
             let Some(currency) = stated["reportedCurrency"]
@@ -234,12 +269,7 @@ pub(crate) fn rows(raw: &Value, seen: i64) -> Vec<Row> {
             else {
                 continue;
             };
-            let sum = |fields: &[&str]| {
-                (fields.iter())
-                    .filter_map(|field| px::from_json(&stated[*field]))
-                    .reduce(|a, b| a + b)
-                    .filter(|value| !value.is_zero())
-            };
+            let sum = |fields: &[&str]| sum(stated, fields).filter(|value| !value.is_zero());
             let computed = [
                 (
                     Line::NoncontrollingInterest,
@@ -278,6 +308,13 @@ pub(crate) fn rows(raw: &Value, seen: i64) -> Vec<Row> {
         }
     }
     rows
+}
+
+/// The sum of the `fields` `stated` holds, `None` where it holds none.
+fn sum(stated: &Value, fields: &[&str]) -> Option<Decimal> {
+    (fields.iter())
+        .filter_map(|field| px::from_json(&stated[*field]))
+        .reduce(|a, b| a + b)
 }
 
 /// When SEC accepted `stated`'s filing, UTC seconds: FMP states New York time.

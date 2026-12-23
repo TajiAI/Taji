@@ -312,6 +312,12 @@ async fn fundamentals_float() {
     fundamentals("float", Line::Float).await;
 }
 
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn fundamentals_analyst() {
+    fundamentals("analyst", Line::TargetPrice).await;
+}
+
 /// AAPL's reports, or a week of the market's: each known by now, one of them out.
 async fn earnings(word: &str, market: Option<i64>) {
     let got = mapped(word, &spanning(DataProduct::Earnings, market)).await;

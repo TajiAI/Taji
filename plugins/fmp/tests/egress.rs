@@ -96,6 +96,7 @@ async fn statements() {
         ("balance", 2),
         ("cash_flow", 2),
         ("float", 1),
+        ("analyst", 2),
     ] {
         for _ in 0..asks {
             up.answer(200, "[]").await;

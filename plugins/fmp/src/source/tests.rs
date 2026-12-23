@@ -3,11 +3,13 @@ use std::collections::BTreeSet;
 use serde_json::json;
 use taji_plugin::vendor::assert_fills;
 use taji_plugin::vendor::brokerage::read::Filled;
+use taji_plugin::vendor::brokerage::{Get, Policy};
+use taji_trading::hub::{Hub, fake};
 use wiremock::matchers::{path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
-use crate::tests::{answering, client, sent};
+use crate::tests::{MONDAY, answering, client, sent};
 
 /// 2026-12-21 14:30Z, a Monday's open.
 const OPEN: i64 = 1_797_863_400;
@@ -248,4 +250,51 @@ fn a_bars_refusal_keeps_its_route() {
 #[test]
 fn its_key_reaches_fmps_host_alone() {
     assert_eq!(Fmp::default().hosts(), ["financialmodelingprep.com"]);
+}
+
+/// Asked of a hub, which keeps a span's rows by their `ts_utc` and drops one
+/// without: a reader called alone cannot show it.
+#[test]
+fn a_span_of_each_dated_product_reaches_the_hubs_answer() {
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let server = rt.block_on(MockServer::start());
+    let story = json!([{"symbol": "ZZZ", "publishedDate": "2026-12-15 09:30:00", "title": "Zed",
+        "url": "https://zed.example/1"}]);
+    let report = json!([{"symbol": "ZZZ", "date": "2026-12-15", "epsActual": 1.25}]);
+    let paid = json!([{"symbol": "ZZZ", "date": "2026-12-15", "dividend": 0.25}]);
+    for (route, rows) in [
+        ("news/stock", &story),
+        ("news/stock-latest", &story),
+        ("news/press-releases", &json!([])),
+        ("earnings", &report),
+        ("earnings-calendar", &report),
+        ("dividends", &paid),
+        ("dividends-calendar", &paid),
+        ("splits", &json!([])),
+        ("splits-calendar", &json!([])),
+    ] {
+        let answer = ResponseTemplate::new(200).set_body_json(rows);
+        rt.block_on(
+            Mock::given(path(format!("/stable/{route}")))
+                .respond_with(answer)
+                .mount(&server),
+        );
+    }
+    let (_tmp, store) = fake::store();
+    let source: Arc<dyn Source> = Arc::new(Fmp::over(client(&server)));
+    let hub = Hub::sourced(Vec::new(), vec![source], rt.handle().clone(), store);
+    fake::reseat(&hub, provider());
+    for product in super::MARKET_WIDE {
+        for items in [vec!["equity:ZZZ".parse().expect("an item")], Vec::new()] {
+            let ask = Get {
+                class: Some(EQUITY),
+                from: Some(MONDAY - 7 * 86_400),
+                ..Get::new(*product, items, MONDAY)
+            };
+            let answer = rt.block_on(hub.fetch_cut(&ask, &Policy::default()));
+            let answer = answer.expect("an answer");
+            let rows: usize = answer.parts.iter().map(|part| part.count).sum();
+            assert_eq!(rows, 1, "{product:?} {:?}: {answer:?}", ask.symbols);
+        }
+    }
 }

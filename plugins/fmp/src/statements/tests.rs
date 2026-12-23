@@ -10,7 +10,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
 use crate::source::{FACTS, answer};
-use crate::tests::{answering, client, past_limit, sent};
+use crate::tests::{RESTRICTED_BODY, answering, client, past_limit, sent};
 
 /// When a test's answer was fetched.
 const SEEN: i64 = 1_797_863_400;
@@ -428,6 +428,63 @@ async fn a_float_is_a_snapshot_known_when_fetched() {
     assert_eq!(rows(&got, SEEN), [want]);
 }
 
+/// The first case's plan has both routes, the next lacks one, the last each.
+#[tokio::test]
+async fn analysts_views_are_counts_and_targets_and_a_route_off_the_plan_is_left_out() {
+    let targets = json!([{"symbol": "ZZ-B", "targetHigh": 15.0, "targetLow": 9.5,
+                          "targetConsensus": 12.25, "targetMedian": 12.0}]);
+    let grades = json!([{"symbol": "ZZ-B", "strongBuy": 1, "buy": 7, "hold": 3, "sell": 0,
+                         "strongSell": 0, "consensus": "Buy"}]);
+    let gated = || ResponseTemplate::new(402).set_body_string(RESTRICTED_BODY);
+    let ok = |rows: &Value| ResponseTemplate::new(200).set_body_json(rows);
+    let target = [
+        (Line::TargetPrice, "12.25"),
+        (Line::TargetHigh, "15.0"),
+        (Line::TargetLow, "9.5"),
+    ];
+    let views = [
+        (Line::AnalystBuy, "8"),
+        (Line::AnalystHold, "3"),
+        (Line::AnalystSell, "0"),
+    ];
+    for (target_answer, grades_answer, want) in [
+        (ok(&targets), ok(&grades), [target, views].concat()),
+        (gated(), ok(&grades), views.to_vec()),
+        (gated(), gated(), Vec::new()),
+    ] {
+        let server = MockServer::start().await;
+        for (route, answer) in [
+            ("/stable/price-target-consensus", target_answer),
+            ("/stable/grades-consensus", grades_answer),
+        ] {
+            Mock::given(path(route))
+                .and(query_param("symbol", "ZZ-B"))
+                .respond_with(answer)
+                .mount(&server)
+                .await;
+        }
+        let got = read(&client(&server), &ask("analyst", "equity:ZZ.B")).await;
+        if want.is_empty() {
+            let Err(VendorError::NoSource(why)) = got else {
+                panic!("{got:?}")
+            };
+            assert!(why.contains("Restricted Endpoint"), "{why}");
+            continue;
+        }
+        let rows = rows(&got.unwrap(), SEEN);
+        let held: Vec<_> = (rows.iter())
+            .map(|row| (row.line.unwrap(), row.value.unwrap()))
+            .collect();
+        let want: Vec<_> = (want.iter())
+            .map(|(line, value)| (*line, value.parse().unwrap()))
+            .collect();
+        assert_eq!(held, want);
+        assert!(rows.iter().all(|row| row.knowable_utc == SEEN
+            && row.period == Some(Period::Snapshot)
+            && row.kind == Some(FundamentalKind::Analyst)));
+    }
+}
+
 #[tokio::test]
 async fn a_kind_or_an_item_fmp_lacks_is_no_source_unsent() {
     let server = MockServer::start().await;
@@ -438,7 +495,7 @@ async fn a_kind_or_an_item_fmp_lacks_is_no_source_unsent() {
     let c = client(&server);
     for (kind, item) in [
         ("ratios", "equity:ZZZ"),
-        ("analyst", "equity:ZZZ"),
+        ("short_interest", "equity:ZZZ"),
         ("income", "index:$SPX"),
     ] {
         let got = answer(&c, &ask(kind, item)).await;

@@ -33,3 +33,13 @@ accept: */*
 accept-encoding: gzip
 apikey: fmp-TEST
 
+http GET /stable/price-target-consensus?symbol=BRK-B
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/grades-consensus?symbol=BRK-B
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
