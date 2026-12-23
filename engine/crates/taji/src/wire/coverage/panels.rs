@@ -172,8 +172,12 @@ pub const PANELS: &[Panel] = &[
         #[cfg(test)]
         files: &[
             "../../plugins/reference/ui/Financials.tsx",
+            "../../plugins/reference/ui/Dividends.tsx",
+            "../../plugins/reference/ui/Earnings.tsx",
+            "../../plugins/reference/ui/Transcript.tsx",
             "../../plugins/reference/ui/Forecast.tsx",
             "../../plugins/reference/ui/Executives.tsx",
+            "../../plugins/reference/ui/Holdings.tsx",
             "../../plugins/reference/ui/Empty.tsx",
         ],
         reads: &[
@@ -181,9 +185,13 @@ pub const PANELS: &[Panel] = &[
             (DataProduct::Details, EQUITY),
             (DataProduct::Filings, EQUITY),
             (DataProduct::Quotes, EQUITY),
+            (DataProduct::CorporateActions, EQUITY),
+            (DataProduct::Earnings, EQUITY),
+            (DataProduct::Transcripts, EQUITY),
             (DataProduct::Estimates, EQUITY),
             (DataProduct::Ratings, EQUITY),
             (DataProduct::ExecutiveComp, EQUITY),
+            (DataProduct::Constituents, EQUITY),
         ],
         page: Some(("Financials", &[DataProduct::Fundamentals])),
     },
@@ -244,10 +252,15 @@ pub const PANELS: &[Panel] = &[
         #[cfg(test)]
         title: "Details",
         #[cfg(test)]
-        files: &["../../plugins/watchlist/ui/Details.tsx"],
+        files: &[
+            "../../plugins/watchlist/ui/Details.tsx",
+            "../../plugins/reference/ui/Sections.tsx",
+            "../../plugins/reference/ui/Holdings.tsx",
+        ],
         reads: &[
             (DataProduct::Details, ANY),
             (DataProduct::Fundamentals, EQUITY),
+            (DataProduct::Constituents, EQUITY),
         ],
         page: None,
     },

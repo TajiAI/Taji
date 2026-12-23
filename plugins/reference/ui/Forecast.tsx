@@ -8,9 +8,9 @@ import { actionWord, estimatesOf, gradeMove, priceTargetOf, ratingKey, targetMov
 import { signedPct } from "@taji/kit/financials/rows";
 import { symbolsWord, textOf } from "@taji/kit/state/item";
 import Table, { type Columns } from "@taji/kit/table/Table";
-import { Refused, Unserved, useProduct, useQuote, useRows } from "@taji/plugin";
+import { Unserved, useProduct, useQuote, useRows } from "@taji/plugin";
 import Empty from "./Empty";
-import { Block, FinTable, type Period } from "./parts";
+import { Block, broke, FinTable, type Period } from "./parts";
 
 const price = (n: number) => figure(n, "price");
 
@@ -106,9 +106,6 @@ const COLUMNS: Columns<Rating> = [
   { id: "rating", header: "Rating", cell: ({ row }) => gradeMove(row.original), meta: { width: "216px" } },
   { id: "target", header: "Target", cell: ({ row }) => targetMove(row.original), meta: { width: "160px", n: true } },
 ];
-
-/** Whether a read broke, not that no provider serves it. */
-const broke = (error: Error | null) => error !== null && !(error instanceof Refused && (error.body as { error?: unknown } | null)?.error === "not_served");
 
 export default function Forecast({ item }: { item: string }) {
   const symbols = symbolsWord(item);

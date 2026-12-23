@@ -21,6 +21,8 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - Taji compares two sets of values over the same bars and lists the bars that differ: two indicators, two versions of one, or an indicator and readings of yours. It counts every bar that differs and lists the newest 50; an indicator that reads more than its own bars is refused. Wire 0.12.0, additive: `POST /verb/desk/<id>/indicators/compare` (`IndicatorCompare`, `IndicatorCompared`).
 - **Financial Modeling Prep** links with a key of any plan, the free one included: quotes, bars, search, symbol details, statements and ratios, earnings, dividends and splits, IPOs, news, the screener, analysts' price targets, insiders' and Congress's trades, an index's and a fund's members, analysts' estimates and rating changes, earnings calls and the economic calendar. What a plan lacks passes to your next provider, with FMP's own words for why.
 - Financials' **Forecast** tab: a stock's price target from low to high, how many analysts say buy, hold or sell, what they expect of each year and quarter ahead, and each firm's rating changes. Yahoo Finance serves it with no key.
+- Financials' **Earnings** and **Dividends** tabs: five years of each, with the next report first and its surprises signed, and an earnings call opens as a transcript, each speaker over their words.
+- A fund's Financials are its **Holdings** by weight and its **Dividends**, and its Details show the ten largest. Plugin SDK, unversioned while 0.x: `reference.showFinancials@1` takes the tab `Holdings`.
 - Three products your agent and plugins read. Wire 0.12.0, additive: `GET /get/estimates`, `/get/ratings` and `/get/transcripts`, and `constituents` answers a fund's holdings by its symbol.
 
 ### Changed

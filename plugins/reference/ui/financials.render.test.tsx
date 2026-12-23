@@ -56,20 +56,10 @@ test("refused, the Overview and Statistics say so in place of the frame", () => 
   }
 });
 
-test("a fund's tabs say it files no statements, and nothing of what each provider answered; one still being named says neither", () => {
-  const read = (kind: string) => `get/fundamentals?symbols=${encodeURIComponent(ITEM)}&kind=${kind}`;
-  const forecast = { [read("analyst")]: REFUSED, [`get/estimates?symbols=${encodeURIComponent(ITEM)}`]: REFUSED, [`get/ratings?symbols=${encodeURIComponent(ITEM)}&limit=50`]: REFUSED };
-  const refused = { [read("income")]: REFUSED, [read("ratios")]: REFUSED, [COMP]: REFUSED, ...forecast };
-  for (const tab of ["Overview", "Statements", "Statistics", "Earnings", "Forecast", "Segments", "Executives"] as const) {
-    const page = <Financials item={ITEM} tab={tab} onTab={() => {}} />;
-    const html = shown(page, { ...refused, [ABOUT]: { name: "SPDR S&P 500 ETF Trust", kind: "etf" } });
-    expect(html).toContain("SPY is a fund. Funds file no financial statements.");
-    expect(html).not.toContain("alpaca");
-    expect(html).not.toContain("not served");
-  }
-  const unnamed = shown(<Financials item={ITEM} tab="Overview" onTab={() => {}} />, refused);
-  expect(unnamed).not.toContain("not served");
-  expect(unnamed).not.toContain("alpaca");
+test("a symbol still being named says nothing of what each provider answered", () => {
+  const html = shown(<Financials item={ITEM} tab="Overview" onTab={() => {}} />, { [`get/fundamentals?symbols=${encodeURIComponent(ITEM)}&kind=income`]: REFUSED });
+  expect(html).not.toContain("not served");
+  expect(html).not.toContain("alpaca");
 });
 
 test("while get/executive_comp is unanswered Executives draws its table's head over an empty row", () => {

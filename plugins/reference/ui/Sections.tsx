@@ -1,11 +1,14 @@
 // The details pane's fundamentals: each checked section in the order, title and height, `reference`'s
 // fill of `details.sections@1` (the checked store and the menus are `desk/Sections.tsx`). The figures are useFinancials', and a section
-// no read serves is the empty state (`Unserved.tsx`).
+// no read serves is the empty state (`Unserved.tsx`). A fund has its largest holdings in place of statements and ratings.
 import { ChevronDown } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { Unserved } from "@taji/plugin";
+import { isFund } from "@taji/kit/advanced/rows";
+import { symbolsWord } from "@taji/kit/state/item";
+import { Unserved, useProduct, type DetailsRow } from "@taji/plugin";
 import { Chart } from "@taji/kit/financials/Chart";
 import { performance, showFinancials, useFinancials, type Read } from "./Financials";
+import { Largest, NoHoldings, useHoldings } from "./Holdings";
 import Options from "./Options";
 import { PeriodPick } from "./parts";
 import { NOT_YET } from "@taji/kit/financials/reasons";
@@ -31,7 +34,8 @@ export function Section({ title, eid, more, children }: { title: ReactNode; eid:
 
 /** The checked sections for the equity `item`; Key stats only where the kernel stated none (`keyStats`). */
 export function DetailsSections({ item, keyStats, shown }: { item: string; keyStats: boolean; shown: ReadonlySet<string> }) {
-  return <SectionsOf item={item} keyStats={keyStats} shown={shown} read={useFinancials(item)} />;
+  const fund = isFund(useProduct<DetailsRow | null>("details", symbolsWord(item)).data?.kind);
+  return <SectionsOf item={item} keyStats={keyStats} shown={shown} read={useFinancials(fund ? null : item)} fund={fund} />;
 }
 
 function PriceTarget({ price, upside }: Target) {
@@ -52,16 +56,27 @@ const Unread = ({ title, eid, product = null, error = null }: { title: string; e
   </Section>
 );
 
-export function SectionsOf({ item, keyStats, shown: on, read }: { item: string; keyStats: boolean; shown: ReadonlySet<string>; read: Read }) {
+/** A fund's ten largest holdings. */
+function Held({ item }: { item: string }) {
+  const { rows, pending, error } = useHoldings(item, 10);
+  return (
+    <Section title="Holdings" eid="details.holdings" more={rows.length ? { label: "More holdings", tab: "Holdings", item } : undefined}>
+      {rows.length || pending ? <Largest rows={rows} pending={pending} /> : <NoHoldings error={error} />}
+    </Section>
+  );
+}
+
+export function SectionsOf({ item, keyStats, shown: on, read, fund = false }: { item: string; keyStats: boolean; shown: ReadonlySet<string>; read: Read; fund?: boolean }) {
   const { income, target, pending, error } = read;
   const [period, setPeriod] = useState<"annual" | "quarterly">("annual");
-  const show = (name: string) => on.has(name);
+  const show = (name: string) => on.has(name) && (fund ? name !== "Financials" && name !== "Analysts" : name !== "Holdings");
   if (on.size === 0) return null;
   return (
     <div className="ds" data-eid="details.fundamentals">
       {!pending && keyStats && show("Key stats") && <Unread title="Key stats" eid="details.keystats" />}
       {!pending && show("Earnings") && <Unread title="Earnings" eid="details.earnings" product="earnings" />}
       {!pending && show("Dividends") && <Unread title="Dividends" eid="details.dividends" />}
+      {show("Holdings") && <Held item={item} />}
       {!pending && show("Financials") && (
         <Section
           title={

@@ -6,6 +6,7 @@ import { Moon, Pencil, Sun } from "lucide-react";
 import { useMemo } from "react";
 import { useScoped } from "@taji/kit/ui/scoped";
 import { fmtPrice, specOf, type WireSpec } from "@taji/kit/chart/instrument";
+import { isFund } from "@taji/kit/advanced/rows";
 import { shortInterestOf, type ShortInterest } from "@taji/kit/financials/rows";
 import { DetailsMenus, KeyRows, useChecked } from "./Sections";
 import Volume from "./Volume";
@@ -365,7 +366,7 @@ export default function Details({ deskId, chart }: DockProps) {
             <KeyRows key={row.symbol} rows={stats} tips={tips} />
           </div>
         )}
-        {row.class === "equity" && answered && (d?.kind ?? "stock") === "stock" && <Slot name="details.sections@1" item={row.symbol} keyStats={stats.length === 0} shown={sections} />}
+        {row.class === "equity" && answered && (isFund(d?.kind) || (d?.kind ?? "stock") === "stock") && <Slot name="details.sections@1" item={row.symbol} keyStats={stats.length === 0} shown={sections} />}
       </div>
     </div>
   );

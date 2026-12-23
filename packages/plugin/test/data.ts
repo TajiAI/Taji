@@ -483,7 +483,8 @@ const EARNINGS: Column[] = [
 /** A revenue figure and the provider that states it. */
 type Stated = { value: number; by: string };
 
-/** One reported or scheduled quarter, `timing` as the kernel states it (`bmo` or `amc`), its revenue figures each
+/** One reported or scheduled quarter, `timing` as the kernel states it (`bmo` or `amc`), `fiscal` the company's own year
+ *  and period (`[2026, "Q3"]`) where a provider states them, its revenue figures each
  *  named by its provider as the kernel joins them (`hub/join.rs`), `name` and `primary` as `listings` fills them. */
 export type Quarter = {
   symbol: string;
@@ -491,6 +492,7 @@ export type Quarter = {
   primary?: true;
   date: string;
   timing?: "bmo" | "amc" | null;
+  fiscal?: [year: number, period: string];
   estimate: number | null;
   actual: number | null;
   revenueEstimate?: Stated;
@@ -505,7 +507,7 @@ const surprise = (actual: number, base: number) => ({ change: (actual - base).to
  *  provider states both; served as `{rows}`. */
 export function earningsAnswer(quarters: Quarter[]): { rows: Record<string, unknown>[] } {
   return {
-    rows: quarters.map(({ symbol, name, primary, date, timing = "amc", estimate, actual, revenueEstimate, revenueActual }) => {
+    rows: quarters.map(({ symbol, name, primary, date, timing = "amc", fiscal, estimate, actual, revenueEstimate, revenueActual }) => {
       const eps = estimate !== null && actual !== null && estimate !== 0 ? surprise(actual, estimate) : null;
       const revenue = revenueEstimate && revenueActual && revenueEstimate.by === revenueActual.by && revenueEstimate.value !== 0 ? surprise(revenueActual.value, revenueEstimate.value) : null;
       return {
@@ -513,6 +515,8 @@ export function earningsAnswer(quarters: Quarter[]): { rows: Record<string, unkn
         knowable_utc: Date.parse(`${date}T${timing === "bmo" ? "12:00" : "21:00"}:00Z`) / 1000,
         report_date: date,
         timing,
+        fiscal_year: fiscal?.[0] ?? null,
+        fiscal_period: fiscal?.[1] ?? null,
         eps_estimate: estimate,
         eps_actual: actual,
         eps_surprise: eps?.change ?? null,
@@ -743,6 +747,18 @@ const RATINGS: Column[] = [
   ["provider", "Utf8", true],
 ];
 
+/** `get/transcripts`' columns, `taji_brokerage::reference` `transcripts`: the kernel's own schema. */
+const TRANSCRIPTS: Column[] = [
+  ["symbol", "Utf8", false],
+  ["item", "Utf8", false],
+  ["knowable_utc", "Int64", false],
+  ["fiscal_year", "Int64", true],
+  ["fiscal_quarter", "Int64", true],
+  ["date", "Date32", true],
+  ["turn", "Int64", true],
+  ...(["speaker", "text", "provider"] as const).map((name): Column => [name, "Utf8", true]),
+];
+
 export const ROW_ARROWS = {
   "get/depth": rowsArrow(depth),
   "get/trades": rowsArrow(trades),
@@ -758,6 +774,7 @@ export const ROW_ARROWS = {
   "get/ownership_stakes": rowsArrow({ schema: OWNERSHIP_STAKES }),
   "get/estimates": rowsArrow({ schema: ESTIMATES }),
   "get/ratings": rowsArrow({ schema: RATINGS }),
+  "get/transcripts": rowsArrow({ schema: TRANSCRIPTS }),
 };
 
 const ENCODERS: Record<string, (answer: never, query: URLSearchParams) => Uint8Array> = {

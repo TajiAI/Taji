@@ -4,10 +4,12 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useState } from "react";
 import IconAct from "../ui/IconAct";
 
-export type Unit = "money" | "count" | "ratio" | "pct" | "price";
+/** `share`: an amount a share, a dividend's, whose third decimal and on are said. */
+export type Unit = "money" | "count" | "ratio" | "pct" | "price" | "share";
 
 const MINUS = "−";
 const THIN = " ";
+const SHARE = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 });
 
 /** A figure: `100.00${THIN}B`, a unicode minus, `—` for none. */
 export function figure(n: number | null, unit: Unit = "money"): string {
@@ -15,6 +17,7 @@ export function figure(n: number | null, unit: Unit = "money"): string {
   const sign = n < 0 ? MINUS : "";
   const a = Math.abs(n);
   if (unit === "pct") return `${sign}${a.toFixed(2)}%`;
+  if (unit === "share") return `${sign}${SHARE.format(a)}`;
   if (unit === "ratio" || unit === "price") return `${sign}${a.toFixed(2)}`;
   const [scale, word] = ([[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]] as const).find(([at]) => a >= at) ?? [1, ""];
   if (!word) return `${sign}${unit === "count" ? Math.round(a) : a.toFixed(2)}`;
@@ -95,7 +98,8 @@ export function Chart({ periods, series, stacked, shown = 7, eid }: { periods: s
           {at.map((period, i) => {
             let stack = 0;
             return (
-              <div key={period}>
+              // Two of its days or quarters may read alike.
+              <div key={from + i}>
                 {bars.map((one, k) => {
                   const v = cut(one)[i];
                   if (v === null || v === undefined) return null;

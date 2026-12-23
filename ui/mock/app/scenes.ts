@@ -12494,7 +12494,7 @@ SCENES.push(
   }),
 );
 
-/** SPY's income statement as `get/fundamentals?kind=income` answers it: one row a line a period, a cost negative. */
+/** AAPL's income statement as `get/fundamentals?kind=income` answers it: one row a line a period, a cost negative. */
 const SERVED_INCOME = {
   rows: (
     [
@@ -12512,11 +12512,11 @@ const SERVED_INCOME = {
         ["operating_income", Math.round((revenue - cost) * 0.66)],
         ["consolidated_net_income_loss", Math.round((revenue - cost) * 0.56)],
       ] as const
-    ).map(([line, billions]) => ({ symbol: "SPY", kind: "income", period, period_end_date, fiscal_year, fiscal_quarter, line, value: `${billions}000000000`, unit: "usd" })),
+    ).map(([line, billions]) => ({ symbol: "AAPL", kind: "income", period, period_end_date, fiscal_year, fiscal_quarter, line, value: `${billions}000000000`, unit: "usd" })),
   ),
 };
 
-/** SPY's `get/fundamentals` rows of one statement `kind` as the kernel serves them: a row per line per period, `billions`
+/** AAPL's `get/fundamentals` rows of one statement `kind` as the kernel serves them: a row per line per period, `billions`
  *  times the period's scale, its `growth_pct` off the period before it of the same timeframe. */
 const servedStatement = (
   kind: string,
@@ -12527,7 +12527,7 @@ const servedStatement = (
     lines.map(([line, billions]) => {
       const at = (j: number) => billions * periods[j]![4];
       const growth = i > 0 && periods[i - 1]![0] === period ? ((at(i) / at(i - 1) - 1) * 100).toFixed(4) : null;
-      return { symbol: "SPY", knowable_utc: NOW, kind, period, period_end_date, fiscal_year, fiscal_quarter, line, value: `${Math.round(at(i) * 1e9)}`, unit: "usd", growth_pct: growth };
+      return { symbol: "AAPL", knowable_utc: NOW, kind, period, period_end_date, fiscal_year, fiscal_quarter, line, value: `${Math.round(at(i) * 1e9)}`, unit: "usd", growth_pct: growth };
     }),
   ),
 });
@@ -12616,7 +12616,7 @@ const SERVED_CASH_FLOW = servedStatement(
     ["free_cash_flow", 24],
   ],
 );
-/** The `ratios` lines the kernel derives off SPY's statements and daily close, each in its own unit. */
+/** The `ratios` lines the kernel derives off AAPL's statements and daily close, each in its own unit. */
 const SERVED_RATIOS = {
   rows: (
     [
@@ -12635,7 +12635,7 @@ const SERVED_RATIOS = {
       ["current_ratio", "ratio", "1.80"],
       ["debt_to_equity", "ratio", "0.84"],
     ] as const
-  ).map(([line, unit, value]) => ({ symbol: "SPY", knowable_utc: NOW, kind: "ratios", period: unit === "percent" ? "ttm" : "snapshot", period_end_date: null, fiscal_year: null, fiscal_quarter: null, line, value, unit, growth_pct: null })),
+  ).map(([line, unit, value]) => ({ symbol: "AAPL", knowable_utc: NOW, kind: "ratios", period: unit === "percent" ? "ttm" : "snapshot", period_end_date: null, fiscal_year: null, fiscal_quarter: null, line, value, unit, growth_pct: null })),
 };
 
 /** AAPL's `get/fundamentals?kind=analyst` as the kernel serves it: the target's mean, ends and upside, the count of each view, and one firm's own dated target. */
@@ -12741,7 +12741,7 @@ const TM_INCOME = (
 SCENES.push(
   ...(
     [
-      ["financials-overview", "Financials on SPY with nothing served: the empty state naming Financials, served by Massive and SEC EDGAR (the kind income)", []],
+      ["financials-overview", "Financials on AAPL with nothing served: the empty state naming Financials, served by Massive and SEC EDGAR (the kind income)", []],
       ["financials-statements", "Statements with nothing served: the pills, the empty state naming the income statement, served by Massive and SEC EDGAR", ["Statements"]],
       ["financials-balance", "Statements > Balance sheet: the empty state naming the balance sheet, served by Massive and SEC EDGAR", ["Statements", "Balance sheet"]],
       ["financials-cashflow-quarterly", "Statements > Cash flow, Quarterly: the empty state naming the cash flow statement, served by Massive and SEC EDGAR", ["Statements", "Cash flow", "Quarterly"]],
@@ -12750,42 +12750,42 @@ SCENES.push(
       ["financials-earnings", "Earnings: the empty state naming Earnings", ["Earnings"]],
       ["financials-segments", "Segments: the empty state naming Segments", ["Segments"]],
     ] as const
-  ).map(([id, title, press]): Scene => ({ id, title, url: "?view=desk", get tree() { return besideChart({ ...axisScene(TICKER), "trading/exits": { rows: [], notices: [] } }, ["financials"]); }, book: PAPER, unread: UNSERVED, ...(press.length ? { press: [...press] } : {}) })),
+  ).map(([id, title, press]): Scene => ({ id, title, url: "?view=desk", get tree() { return besideChart({ ...eventsScene("AAPL", "D", false), "trading/exits": { rows: [], notices: [] } }, ["financials"]); }, book: PAPER, unread: UNSERVED, ...(press.length ? { press: [...press] } : {}) })),
   {
     id: "financials-statements-served",
-    title: "Statements on SPY served by the kernel's `get/fundamentals` lines: three fiscal years and TTM, costs negative",
+    title: "Statements on AAPL served by the kernel's `get/fundamentals` lines: three fiscal years and TTM, costs negative",
     url: "?view=desk",
-    get tree() { return besideChart({ ...axisScene(TICKER), "trading/exits": { rows: [], notices: [] }, "get/fundamentals?symbols=equity:SPY&kind=income": SERVED_INCOME }, ["financials"]); },
+    get tree() { return besideChart({ ...eventsScene("AAPL", "D", false), "trading/exits": { rows: [], notices: [] }, "get/fundamentals?symbols=equity:AAPL&kind=income": SERVED_INCOME }, ["financials"]); },
     book: PAPER,
     unread: UNSERVED,
     press: ["Statements"],
   },
   {
     id: "financials-overview-served",
-    title: "Financials on SPY served by the kernel's `get/fundamentals` lines: Growth and Profitability off the income statement, its performance bars and the revenue-to-profit waterfall",
+    title: "Financials on AAPL served by the kernel's `get/fundamentals` lines: Growth and Profitability off the income statement, its performance bars and the revenue-to-profit waterfall",
     url: "?view=desk",
-    get tree() { return besideChart({ ...axisScene(TICKER), "trading/exits": { rows: [], notices: [] }, "get/fundamentals?symbols=equity:SPY&kind=income": SERVED_INCOME }, ["financials"]); },
+    get tree() { return besideChart({ ...eventsScene("AAPL", "D", false), "trading/exits": { rows: [], notices: [] }, "get/fundamentals?symbols=equity:AAPL&kind=income": SERVED_INCOME }, ["financials"]); },
     book: PAPER,
     unread: UNSERVED,
   },
   ...(
     [
-      ["financials-overview-stalled", "Financials on SPY while `get/fundamentals` is unanswered: the Overview's section and its two cards, empty", []],
-      ["financials-statistics-stalled", "Statistics on SPY while `get/fundamentals` is unanswered: the table's head, Metrics and Current, no rows", ["Statistics"]],
+      ["financials-overview-stalled", "Financials on AAPL while `get/fundamentals` is unanswered: the Overview's section and its two cards, empty", []],
+      ["financials-statistics-stalled", "Statistics on AAPL while `get/fundamentals` is unanswered: the table's head, Metrics and Current, no rows", ["Statistics"]],
     ] as const
-  ).map(([id, title, press]): Scene => ({ id, title, url: "?view=desk", get tree() { return besideChart({ ...axisScene(TICKER), "trading/exits": { rows: [], notices: [] } }, ["financials"]); }, book: PAPER, unread: UNSERVED, stall: { "get/fundamentals": Infinity }, ...(press.length ? { press: [...press] } : {}) })),
+  ).map(([id, title, press]): Scene => ({ id, title, url: "?view=desk", get tree() { return besideChart({ ...eventsScene("AAPL", "D", false), "trading/exits": { rows: [], notices: [] } }, ["financials"]); }, book: PAPER, unread: UNSERVED, stall: { "get/fundamentals": Infinity }, ...(press.length ? { press: [...press] } : {}) })),
   ...(
     [
-      ["financials-balance-served", "Statements > Balance sheet on SPY served by the kernel: three fiscal years, every line of the tree the kernel serves under its collapsed depth-0 rows", "balance", SERVED_BALANCE, ["Statements", "Balance sheet"]],
-      ["financials-cashflow-served", "Statements > Cash flow, Quarterly on SPY served by the kernel: four quarters and TTM, every served line of the tree under its collapsed depth-0 rows, outflows negative", "cash_flow", SERVED_CASH_FLOW, ["Statements", "Cash flow", "Quarterly"]],
-      ["financials-statistics-served", "Statistics on SPY served by the kernel: the ratios in one Current column under Key stats, Valuation, Profitability, Liquidity and Solvency", "ratios", SERVED_RATIOS, ["Statistics"]],
+      ["financials-balance-served", "Statements > Balance sheet on AAPL served by the kernel: three fiscal years, every line of the tree the kernel serves under its collapsed depth-0 rows", "balance", SERVED_BALANCE, ["Statements", "Balance sheet"]],
+      ["financials-cashflow-served", "Statements > Cash flow, Quarterly on AAPL served by the kernel: four quarters and TTM, every served line of the tree under its collapsed depth-0 rows, outflows negative", "cash_flow", SERVED_CASH_FLOW, ["Statements", "Cash flow", "Quarterly"]],
+      ["financials-statistics-served", "Statistics on AAPL served by the kernel: the ratios in one Current column under Key stats, Valuation, Profitability, Liquidity and Solvency", "ratios", SERVED_RATIOS, ["Statistics"]],
     ] as const
   ).map(
     ([id, title, kind, served, press]): Scene => ({
       id,
       title,
       url: "?view=desk",
-      get tree() { return besideChart({ ...axisScene(TICKER), "trading/exits": { rows: [], notices: [] }, [`get/fundamentals?symbols=equity:SPY&kind=${kind}`]: served }, ["financials"]); },
+      get tree() { return besideChart({ ...eventsScene("AAPL", "D", false), "trading/exits": { rows: [], notices: [] }, [`get/fundamentals?symbols=equity:AAPL&kind=${kind}`]: served }, ["financials"]); },
       book: PAPER,
       unread: UNSERVED,
       press: [...press],
@@ -14939,7 +14939,7 @@ SCENES.push(
   detailsScene("details-volume-noavg", "A volume with no 30-day average stated: Volume alone, no average label, no bar", ["Volume"], {
     tree: { ...axisScene(TICKER), "get/details?symbols=equity:AAPL": details("AAPL", { name: "Apple Inc.", kind: "stock", exchange: "NASDAQ" }, { market_cap: "3000000000000" }) },
   }),
-  { id: "details-etf", title: "SPY's details, an ETF: no fundamentals sections, so no options surface or Seasonals read", url: "?view=desk", get tree() { return besideChart(axisScene(TICKER), ["watchlist", "details"], 19); }, book: PAPER, unread: UNSERVED },
+  { id: "details-etf", title: "SPY's details, an ETF whose holdings nothing serves: no Income statement and no Analyst rating", url: "?view=desk", get tree() { return besideChart(axisScene(TICKER), ["watchlist", "details"], 19); }, book: PAPER, unread: UNSERVED },
 );
 // Connections at 960×640 with the Watchlist open, the page's column narrower than the class tabs: the tabs
 // scroll sideways inside their column, as the ticket's kinds do (`.tk-tabs`), and every tab is reachable.
@@ -15686,6 +15686,133 @@ SCENES.push(
       : scene.press?.[0] === "Financials"
         ? withPanes({ ...scene, press: scene.press.slice(1) }, ["financials"])
         : scene,
+  ),
+);
+
+/** Quillpoint's `get/earnings` over the five years the Earnings tab asks and the report to come, every figure made up. */
+const QLPT_REPORTS = (() => {
+  const quarters = Array.from({ length: 20 }, (_, i) => {
+    const [quarter, year] = [((i + 2) % 4) + 1, 2021 + Math.floor((i + 2) / 4)];
+    const date = quarter === 4 ? `${year + 1}-02-04` : `${year}-${["05-05", "08-04", "11-03"][quarter - 1]}`;
+    const [estimate, revenue] = [0.62 + i * 0.035, 1.9e9 + i * 7e7];
+    const beat = [1.06, 0.97, 1.03, 1.09, 0.94][i % 5]!;
+    return { symbol: "QLPT", date, timing: i % 6 === 4 ? ("bmo" as const) : ("amc" as const), fiscal: [year, `Q${quarter}`] as [number, string], estimate: Number(estimate.toFixed(2)), actual: Number((estimate * beat).toFixed(2)), revenueEstimate: { value: revenue, by: "fmp" }, revenueActual: { value: Math.round(revenue * (1 + (beat - 1) / 3)), by: "fmp" } };
+  });
+  const next: Quarter = { symbol: "QLPT", date: "2026-11-04", timing: "amc", fiscal: [2026, "Q3"], estimate: 1.34, actual: null, revenueEstimate: { value: 3.4e9, by: "fmp" } };
+  return [...quarters, next];
+})();
+const stated = (quarters: Quarter[], provider: string) => ({ rows: earningsAnswer(quarters).rows.map((row) => ({ ...row, provider })) });
+
+const callRow = (fiscal_year: number, fiscal_quarter: number, date: string, more: object = {}) => ({ symbol: "QLPT", item: "equity:QLPT", knowable_utc: Date.parse(`${date}T22:00:00Z`) / 1000, fiscal_year, fiscal_quarter, date, turn: null, speaker: null, text: null, provider: "fmp", ...more });
+const QLPT_CALLS = { rows: [callRow(2026, 2, "2026-08-04"), callRow(2026, 1, "2026-05-05"), callRow(2025, 4, "2026-02-04"), callRow(2025, 3, "2025-11-03"), callRow(2025, 2, "2025-08-04")] };
+/** The Q2 2026 call's turns: people, firms and words made up, one speaker unstated. */
+const QLPT_TURNS = {
+  rows: (
+    [
+      ["Operator", "Good afternoon, and welcome to the Quillpoint Systems second quarter call. Every line is muted for the prepared remarks. A question period follows."],
+      ["Rosalind Achterberg", "Thank you. With me today are Emeka Sandoval, who runs the company, and Liv Marchetti, who looks after its finances.\n\nWhat we say about the quarters ahead is our best reading of them, and it can turn out wrong. Our filings say how."],
+      ["Emeka Sandoval", "Thanks, Rosalind. Forty-one warehouses went live on our sensors this quarter, nine more than we planned for in the spring.\n\nThe number I watch is how long a pallet waits at the door. Where our system runs both the dock and the floor, that wait fell by about a third.\n\nWe also opened the Tacoma test floor, so a customer can run a week of its own traffic before it signs."],
+      ["Liv Marchetti", "Revenue grew on both software and hardware, and software was the larger share for the third quarter in a row.\n\nMargins narrowed a little, because we shipped more scanners than usual at the end of June. We expect that to even out by the end of the year."],
+      ["Operator", "The first question comes from Bertrand Oyelowo at Harrow & Pine."],
+      ["Bertrand Oyelowo", "Thanks for taking it. Of the forty-one sites, how many are new customers, and how many are more floors for people you already serve?"],
+      ["Emeka Sandoval", "Fourteen are new names. The rest are second and third buildings for customers who began with one."],
+      ["Bertrand Oyelowo", "And do the second buildings go in any faster?"],
+      ["Emeka Sandoval", "Much faster. A first building takes about eleven weeks. A second one takes five, since the people running it have already done it once."],
+      ["Operator", "Next is Signe Halloran at Coldwater Securities."],
+      ["Signe Halloran", "Liv, on the scanners: was that one large order, or a change in what customers ask for?"],
+      ["Liv Marchetti", "One order, for a grocer refitting its northern depots. I would not draw a line through it."],
+      ["Signe Halloran", "Understood. And the plan for hiring in the second half?"],
+      ["Liv Marchetti", "About sixty people, most of them in support. We would rather be early there than late."],
+      [null, "Could you say a word on the cold storage trial?"],
+      ["Emeka Sandoval", "Gladly. The sensors held their readings at twenty below for the whole of the trial. The batteries did not, and that is the part we are fixing.\n\nWe will run it again in November, when the depot is at its busiest."],
+      ["Operator", "There are no more questions. I hand back to Emeka Sandoval for closing words."],
+      ["Emeka Sandoval", "Thank you all for your time. Come and see the Tacoma floor if you are nearby. We will speak again in November."],
+    ] as const
+  ).map(([speaker, text], turn) => callRow(2026, 2, "2026-08-04", { turn, speaker, text })),
+};
+
+/** Twenty quarterly cash dividends of Quillpoint's and one special on a regular one's day, newest first. */
+const QLPT_DIVIDENDS = {
+  rows: [
+    ...Array.from({ length: 20 }, (_, i) => {
+      const ex = new Date(Date.UTC(2021, 10 + i * 3, 12)).toISOString().slice(0, 10);
+      return actionRow("QLPT", "DVCA", ex, { announce_date: dayPlus(ex, -20), record_date: dayPlus(ex, 1), pay_date: dayPlus(ex, 21), amount: (0.18 + Math.floor(i / 4) * 0.015).toFixed(3), provider: "massive" });
+    }),
+    actionRow("QLPT", "DVCA", "2024-11-12", { id: "QLPT-special", announce_date: "2024-10-23", record_date: "2024-11-13", pay_date: "2024-12-03", amount: "0.75", provider: "massive" }),
+  ].reverse(),
+};
+
+/** A made-up fund's holdings, the largest first, as `get/constituents` of its symbol answers: the fund's weights by one provider, the prices by another. */
+const FUND_HELD = (
+  [
+    ["QLPT", "Quillpoint Systems Inc.", "Information Technology", "11.84", "262.88", "1.18"],
+    ["CRLG", "Coral Logistics Corp.", "Industrials", "9.62", "88.14", "-0.74"],
+    ["MDWF", "Meadowfield Foods Co.", "Consumer Staples", "8.07", "54.20", "0.33"],
+    ["SLVM", "Silverline Mining Ltd.", "Materials", "7.41", "31.65", "2.46"],
+    ["TNDR", "Tinder Robotics Inc.", "Industrials", "6.90", "147.02", "-1.92"],
+    ["HBPW", "Harbor Point Water Co.", "Utilities", "5.58", "72.90", "0.12"],
+    ["NRTG", "Northgate Rail Corp.", "Industrials", "5.13", "210.45", "0.00"],
+    ["FNWT", "Fenwater Energy Inc.", "Energy", "4.76", "39.81", "-0.41"],
+    ["BLCM", "Balcombe Cement plc", "Materials", "4.02", "18.36", "1.05"],
+    ["OSTR", "Osterley Bridge Works Inc.", "Industrials", "3.55", "96.70", "-0.28"],
+    ["PLWD", "Pillarwood Timber REIT", "Real Estate", "2.98", "27.12", "0.64"],
+    ["GRNK", "Granket Cables Corp.", "Industrials", "2.31", "61.09", "-2.07"],
+    ["ARDL", "Ardley Ports Holdings", null, "1.87", null, null],
+    ["CSTN", "Causton Pumps Inc.", "Industrials", "1.20", "12.48", "0.90"],
+  ] as const
+).map(([symbol, name, sector, weight, last, change_pct]) => ({
+  symbol,
+  name,
+  sector,
+  industry: null,
+  weight,
+  last,
+  change: null,
+  change_pct,
+  delayed: false,
+  provider: "fmp",
+  sources: [{ column: "weight", provider: "fmp" }, ...(last === null ? [] : ["last", "change_pct"].map((column) => ({ column, provider: "alpaca" })))],
+}));
+const HELD = { "get/constituents?symbols=equity:HBRG&limit=100": { rows: FUND_HELD }, "get/constituents?symbols=equity:HBRG&limit=10": { rows: FUND_HELD.slice(0, 10) } };
+const FUND_DETAILS = { "get/details?symbols=equity:HBRG": details("HBRG", { name: "Harbor Grain Infrastructure ETF", kind: "etf", exchange: "ARCA" }, { avg_volume_30d: "1200000", dividend_yield: "1.6", high_52w: "280.00", low_52w: "198.00" }) };
+/** `UNSERVED` without the reads a scene serves. */
+const unservedBut = (served: Tree) => Object.fromEntries(Object.entries(UNSERVED).filter(([read]) => !Object.keys(served).some((key) => key.split("?")[0] === read)));
+
+// Financials' Earnings and Dividends, an earnings call's transcript, and a fund's Holdings: a fictional company and fund.
+SCENES.push(
+  ...(
+    [
+      ["financials-earnings-served", "Earnings on QLPT: reported and estimated EPS by fiscal quarter, the reports with the next one first, Upcoming, each surprise signed, and the calls", { "get/earnings": stated(QLPT_REPORTS, "fmp"), "get/transcripts?symbols=equity:QLPT": QLPT_CALLS }, ["Earnings"]],
+      ["financials-earnings-reports", "Earnings on QLPT off Yahoo alone, which states no fiscal period: the bars by the month reported, a dash for each period, and the calls saying they are not served", { "get/earnings": stated(QLPT_REPORTS.map(({ fiscal: _, revenueActual: __, ...one }) => ({ ...one, ...(one.revenueEstimate && { revenueEstimate: { ...one.revenueEstimate, by: "yahoo" } }) })), "yahoo") }, ["Earnings"]],
+      ["financials-transcript", "An earnings call opened from Earnings: QLPT's Q2 2026 call in the right drawer, its day and source, each speaker over what they said", { "get/earnings": stated(QLPT_REPORTS, "fmp"), "get/transcripts?symbols=equity:QLPT": QLPT_CALLS, "get/transcripts?symbols=equity:QLPT&call=2026Q2": QLPT_TURNS }, ["Earnings", "Q2 2026 earnings call"]],
+      ["financials-dividends-served", "Dividends on QLPT: five years of cash dividends by ex-date, a special one on a regular one's day a bar and a row of its own", { "get/corporate_actions": QLPT_DIVIDENDS }, ["Dividends"]],
+    ] as const
+  ).map(
+    ([id, title, served, press]): Scene => ({
+      id,
+      title,
+      url: "?view=desk",
+      get tree() { return besideChart({ ...SEC_KIT.base("QLPT", "Quillpoint Systems Inc."), "trading/exits": { rows: [], notices: [] }, ...served }, ["financials"]); },
+      book: PAPER,
+      unread: unservedBut(served),
+      press: [...press],
+    }),
+  ),
+  ...(
+    [
+      ["financials-holdings-served", "Financials on HBRG, a fund: the tabs Holdings and Dividends, what it holds by weight, one with no price", HELD, "financials"],
+      ["financials-holdings", "Financials on HBRG with nothing served: Holdings' empty state, naming no provider", {}, "financials"],
+      ["details-fund", "HBRG's details: Holdings, its ten largest each a bar and a weight, over More holdings; no Income statement and no Analyst rating", HELD, "details"],
+    ] as const
+  ).map(
+    ([id, title, served, pane]): Scene => ({
+      id,
+      title,
+      url: "?view=desk",
+      get tree() { return besideChart({ ...SEC_KIT.base("HBRG", "Harbor Grain Infrastructure ETF"), ...FUND_DETAILS, "trading/exits": { rows: [], notices: [] }, ...served }, [pane], pane === "details" ? 19 : undefined); },
+      book: PAPER,
+      unread: UNSERVED,
+    }),
   ),
 );
 SCENES.push(...pluginScenes(BASE, CONNECTIONS));
@@ -16771,7 +16898,7 @@ SCENES.push(
   { id: "pane-notes", title: "The desk's Notes as a pane beside the chart: the agent's and the seat's notes by day", url: "?view=desk", get tree() { return besideChart(panelScene(), ["notes"]); }, book: PAPER },
   { id: "pane-table", title: "Data table as a pane beside the chart: SPY's bars newest first, Vol and RSI 14 in their groups", url: "?view=desk", get tree() { return besideChart(SPY_TREE(), ["table"]); }, book: PAPER },
   { id: "pane-news", title: "News as a pane beside the chart: SPY's headlines on its chart's symbol", url: "?view=desk", get tree() { return besideChart({ ...axisScene(TICKER), "get/news": servedNews("SPY") }, ["news"]); }, unread: NEWS_SERVED_UNREAD, book: PAPER },
-  { id: "pane-financials", title: "Financials as a pane beside the chart: SPY's Overview on its chart's stock", url: "?view=desk", get tree() { return besideChart({ ...axisScene(TICKER), "trading/exits": { rows: [], notices: [] }, "get/fundamentals?symbols=equity:SPY&kind=income": SERVED_INCOME }, ["financials"]); }, unread: UNSERVED, book: PAPER },
+  { id: "pane-financials", title: "Financials as a pane beside the chart: AAPL's Overview on its chart's stock", url: "?view=desk", get tree() { return besideChart({ ...eventsScene("AAPL", "D", false), "trading/exits": { rows: [], notices: [] }, "get/fundamentals?symbols=equity:AAPL&kind=income": SERVED_INCOME }, ["financials"]); }, unread: UNSERVED, book: PAPER },
   { id: "pane-filings", title: "Filings as a pane beside the chart: QLPT's SEC events on its chart's stock", url: "?view=desk", get tree() { return besideChart({ ...SEC_KIT.base("QLPT", "Quillpoint Systems Inc."), "get/filings": { rows: FILINGS } }, ["filings"]); }, unread: UNSERVED, book: PAPER },
   { id: "pane-sectors", title: "The sector map as a pane beside the chart: $SPX's members by sector, sized by index weight, coloured by the day's change", url: "?view=desk", get tree() { return besideChart({ ...canvasScene(stackOf([1]), [AAPL_5M], 1), "get/constituents": { rows: SECTOR_ROWS } }, ["taji-sectors.map"]); }, plugin: () => import("../../../plugins/taji-sectors/ui/plugin"), book: PAPER },
   { id: "pane-sectors-reading", title: "The sector map while a session's first read is still out: past three seconds its pending line names what it reads, counts the seconds and says the first read can take two minutes", url: "?view=desk", get tree() { return besideChart(canvasScene(stackOf([1]), [AAPL_5M], 1), ["taji-sectors.map"]); }, stall: { "/^get\\/constituents/": Infinity }, plugin: () => import("../../../plugins/taji-sectors/ui/plugin"), book: PAPER },

@@ -1,15 +1,30 @@
 // What several of the Financials' tabs draw with: the titled card, the Annual | Quarterly pick and the statement table.
 import { ChevronDown, ChevronRight, FileText } from "lucide-react";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { addDays, stampIn } from "@taji/kit/calendar/rows";
 import { figure, hue, type Unit } from "@taji/kit/financials/Chart";
 import { signedPct, type Line, type Restated, type Table, type Vintage } from "@taji/kit/financials/rows";
 import { named } from "@taji/kit/link/forms";
 import Card from "@taji/kit/ui/Card";
 import Float from "@taji/kit/ui/Float";
-import { TAJI, useOverlay } from "@taji/plugin";
+import { Refused, TAJI, useOverlay } from "@taji/plugin";
 import "./financials.css";
 
 export type Period = "annual" | "quarterly";
+
+/** Whether a read broke, not that no provider serves it. */
+export const broke = (error: Error | null) => error !== null && !(error instanceof Refused && (error.body as { error?: unknown } | null)?.error === "not_served");
+
+/** New York's day, and the one five years before it. */
+export function fiveYears(): { today: string; from: string } {
+  const today = stampIn(Date.now(), "America/New_York").slice(0, 10);
+  return { today, from: addDays(today, -1826) };
+}
+
+const MONTH = new Intl.DateTimeFormat("en-US", { month: "short", timeZone: "UTC" });
+
+/** `Aug '26` off a `YYYY-MM-DD`. */
+export const monthOf = (date: string) => `${MONTH.format(Date.parse(`${date}T00:00:00Z`))} '${date.slice(2, 4)}`;
 
 /** The Annual | Quarterly segment. */
 export function PeriodPick({ period, onPeriod, eid }: { period: Period; onPeriod: (period: Period) => void; eid: string }) {

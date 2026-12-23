@@ -24,6 +24,7 @@ const ROWS: [name: string, unbuilt: string | null, on: boolean][] = [
   ["Pricing model", NOT_YET, false],
   ["Earnings", null, false],
   ["Dividends", null, true],
+  ["Holdings", null, true],
   ["Financials", null, true],
   ["Performance", null, true],
   ["Seasonals", null, true],

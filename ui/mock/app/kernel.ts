@@ -2384,8 +2384,8 @@ export function install(scene: Scene): () => void {
       // The details' surface read (every strike, the default smile) the scene holds none for: no linked
       // source serves its chain. A drawer's read naming expiries stays unanswered.
       if (at === "options/surface" && url.searchParams.get("strikes") === "all" && !url.searchParams.has("expiries")) return json(501, { error: "not_served", product: "chains", class: "option", skipped: [] });
-      // A chart's event badges read these; a scene that names no answer has no provider serving them.
-      if (["get/earnings", "get/corporate_actions", "get/news"].includes(at)) return unserved(at.slice(4));
+      // A chart's event badges, a company's calls and a fund's holdings; a scene that names no answer has no provider serving them.
+      if (["get/earnings", "get/corporate_actions", "get/news", "get/transcripts", "get/constituents"].includes(at)) return unserved(at.slice(4));
     }
     if (request.method === "POST" && path.startsWith("/verb/")) {
       const at = path.slice("/verb/".length);
