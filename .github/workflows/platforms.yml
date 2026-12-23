@@ -3,12 +3,12 @@ name: platforms
 # What ci.yml (Linux, per change) leaves out, nightly: macOS and Windows tests, the plugin gates and the window's scenes on
 # Linux, and each OS's package, built once and gated. release.yml signs the packages of a run here that passed on
 # main, and runs no test again.
-# macOS runners are scarce, so macOS asks for two and no more, at once: the package's and the tests'. One that finds none
-# free is rerun alone (retry.yml). On Windows (after Codex's rust-ci-full-nextest-platform.yml) one job builds a nextest
+# macOS runners are scarce, so macOS asks for two and no more, at once: the package's and the tests', and the tests' only
+# when due (macos_due.py). One that finds none free is rerun alone (retry.yml). On Windows (after Codex's rust-ci-full-nextest-platform.yml) one job builds a nextest
 # archive and three shards run it. The test jobs of an OS share a rust-cache entry, saved by main's runs alone, and a
 # prefix in sccache's bucket.
 # No package job holds a secret or reads the bucket, which a pull request can write: a poisoned cache would reach the
-# release. package-macos alone restores a cache, an entry only its own runs on main write (release_test.py).
+# release. Each restores a cache of its own, an entry only its runs on main write (release_test.py).
 on:
   # Nightly, so a platform break shows before a release finds it.
   schedule:
@@ -44,10 +44,30 @@ env:
   SCCACHE_IDLE_TIMEOUT: "0"
 
 jobs:
+  # A dispatch leaves test-macos out where an earlier pass stands for this commit; the nightly never does.
+  macos-due:
+    if: ${{ !inputs.windows-checks-only && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      due: ${{ steps.due.outputs.due }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The tests run when GitHub does not answer.
+      - id: due
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: python3 -I .github/scripts/macos_due.py >> "$GITHUB_OUTPUT" || echo "due=true" >> "$GITHUB_OUTPUT"
+
   # Every macOS test on one machine: the workspace, clippy for the macOS-only code, and the gates that need Seatbelt, a
   # person's agent configs, WebGPU or the window server. The other gates run in gates-linux.
   test-macos:
-    if: ${{ !inputs.windows-checks-only }}
+    needs: macos-due
+    if: ${{ !cancelled() && !inputs.windows-checks-only && needs.macos-due.outputs.due != 'false' }}
     # The macOS floor is 27 (README, .cargo/config.toml).
     runs-on: macos-latest
     timeout-minutes: 180
@@ -312,6 +332,11 @@ jobs:
       - *free-disk
       - *linux-packages
       - *setup
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: package-linux
+          add-job-id-key: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - *cargo-about
       - *userns
       - id: packaged
@@ -362,6 +387,11 @@ jobs:
       - *free-disk
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential ca-certificates curl git xz-utils unzip
       - *setup
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: package-windows
+          add-job-id-key: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - *cargo-about
       - run: cargo install --locked cargo-xwin@0.24.1
       # The image's LLVM 21: clang-cl and lld-link (the MSVC STL wants 19 or later, stage.sh), and llvm-21's llvm-lib.

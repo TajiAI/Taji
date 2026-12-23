@@ -12,7 +12,7 @@ The first setup ran the whole suite on every pull request and took 37 to 60 minu
 - **Pull requests** run on Linux and test what the change can break: `.github/scripts/changes.py` picks the crates and their dependents (nextest's `rdeps()`), the TypeScript tests that import a changed file (`--changed`), and one shard when narrowed. This is Zed's pattern. A break the narrowing misses, such as one under the whole workspace's feature unification, surfaces in the merge queue, not on `main`. A newer push to a pull request cancels its run; no run on `main` is cancelled.
 - **The merge queue** runs everything on the squash commit `main` would become, and merges it only on `ci-pass`, as Zed, Biome and Bun do: `main` is green by construction, never by a pull request's luck. It was added on 2026-12-09, after a pull request whose narrowed run passed turned `main` red (a test reading files, not imports, that `bun --changed` could not select).
 - **`main`** builds each commit without testing it again, as the queue just did, and is the only writer of the Actions build cache. Testing it again made three runs of every merge, and the queue's waited 10 to 12 minutes for a runner.
-- **macOS and Windows** are not on pull requests. `platforms.yml` runs them nightly and before a release: macOS in one test job, since GitHub's macOS runners are scarce (on 2026-12-22, 25 of 40 macOS jobs got none), Windows in three shards of one build.
+- **macOS and Windows** are not on pull requests. `platforms.yml` runs them nightly and before a release: macOS in one test job, since GitHub's macOS runners are scarce (on 2026-12-22, 25 of 40 macOS jobs got none), Windows in three shards of one build. A dispatch takes an earlier commit's macOS tests when only the version and `CHANGELOG.md` changed since: they are a release's longest job, and its version commit gives them nothing new to find.
 - **A release reruns no test that `main` and the nightly proved on that commit**, as Codex, uv and VS Code do (Zed, opencode and Deno rerun). `release.yml` requires a green `ci.yml` run and a green `platforms.yml` run on the same SHA, signs the packages that run built and gated, and adds what nothing else covers: a launch of each signed installer's kernel.
 - **No timing.** No workflow passes or fails on a speed: a shared runner's timings are noise. They are measured by hand.
 - **Retries.** `retry.yml` reruns a job GitHub gave no runner, never a failed test.
@@ -37,4 +37,4 @@ The first setup ran the whole suite on every pull request and took 37 to 60 minu
 
 ## Held by
 
-`.github/scripts/changes_test.py`; `ci-pass` required in the `main` ruleset; `.config/nextest.toml`; the `check` job of `.github/workflows/release.yml`.
+`.github/scripts/changes_test.py`; `.github/scripts/macos_due_test.py`; `ci-pass` required in the `main` ruleset; `.config/nextest.toml`; the `check` job of `.github/workflows/release.yml`.

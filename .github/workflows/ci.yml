@@ -527,6 +527,7 @@ jobs:
           collect: workflows
           advanced-security: false
       - run: python3 -I .github/scripts/changes_test.py
+      - run: python3 -I .github/scripts/macos_due_test.py
       # release.yml's signing split and tag.sh's checks, held here as no release run can hold them before a tag.
       - run: python3 -I engine/crates/taji/scripts/release_test.py
       - run: bash engine/crates/taji/scripts/tag_test.sh
