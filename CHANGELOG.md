@@ -4,33 +4,19 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ## [0.5.3] - 2026-12-23
 
-The Linux app starts on Debian 13, and the downloads are smaller. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
-
-### Changed
-
-- The Mac's disk image is compressed with LZMA, about 160 MB smaller to download.
-- The Python that Taji carries, and its Tailscale sidecar, ship without debug data: the Linux app takes about 200 MB less on disk.
-
-### Fixed
-
-- On Debian 13 the kernel starts: 0.5.1 and 0.5.2 were built against Ubuntu 26.04's C library and stopped there with `GLIBC_2.43 not found`. Every Linux package is now started on a clean Debian 13 before a release.
-
-### Known limits
-
-- [0.5.2's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.2) still hold.
-
-## [0.5.2] - 2026-12-23
-
-Fixes since 0.5.1. Update before you trade real money: 0.5.1 sends a plain buy to close a stock short at Schwab or TradeStation, and lets an agent cancel every order unasked while an exit is being repriced. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
+Fixes since 0.5.1; there was no 0.5.2. Update before you trade real money: 0.5.1 sends a plain buy to close a stock short at Schwab or TradeStation, and lets an agent cancel every order unasked while an exit is being repriced. The Linux app starts on Debian 13, and the downloads are smaller. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
 
 ### Changed
 
 - A reprice to a price off the instrument's tick is refused; it was rounded without saying so, so a client that relied on that now sends a price on the tick. Wire 0.12.0, additive: `orders/<id>/reprice` answers it 409 `declined`.
 - A dollar-sized market order and a trailing stop-limit take a fresh price for their size and first stop, and are refused with `no price for <symbol>` where nothing quotes the symbol.
 - Wire 0.12.0, additive: an order row carries `moving`, true while a reprice or a cancel of it is out.
+- The Mac's disk image is compressed with LZMA, about 160 MB smaller to download.
+- The Python that Taji carries, and its Tailscale sidecar, ship without debug data: the Linux app takes about 200 MB less on disk.
 
 ### Fixed
 
+- On Debian 13 the kernel starts: 0.5.1 was built against Ubuntu 26.04's C library and stopped there with `GLIBC_2.43 not found`. Every Linux package is now started on a clean Debian 13 before a release.
 - Closing a stock short at Schwab or TradeStation is sent as buy to cover, and reversing a long as a short sale; they went out as a plain buy and a plain sell.
 - An agent's cancel that lands while a protective exit is being repriced waits for approval; `cancel_all` went out unasked.
 - A position opened outside Taji that nothing prices closes at the venue's own listed price; the close was refused.
@@ -46,6 +32,7 @@ Fixes since 0.5.1. Update before you trade real money: 0.5.1 sends a plain buy t
 - Linking an account again keeps its file that does not read as `<id>.json.bad`.
 - `taji.log` names a store file set aside at start.
 - On Windows a damaged store file and a full disk are recognised in the system's own language.
+- `/ws/live` says so when an alert's first price arrives; a client waiting for it heard nothing until the alert next changed.
 
 ### Known limits
 
@@ -596,5 +583,4 @@ _Initial release: a signed macOS installer, a signed Windows installer, and Linu
 - A source build needs six toolchains and about 10 GB, with no preflight check.
 
 [0.5.3]: https://github.com/TajiAI/Taji/releases/tag/v0.5.3
-[0.5.2]: https://github.com/TajiAI/Taji/releases/tag/v0.5.2
 [0.5.1]: https://github.com/TajiAI/Taji/releases/tag/v0.5.1
