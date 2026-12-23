@@ -86,7 +86,8 @@ The same jobs, with two differences. An outside contributor's workflows wait unt
 flowchart LR
     gates[gates-linux]
     scenes[scenes, eiddump]
-    pmac[package-macos] --> testmac[test-macos]
+    pmac[package-macos]
+    testmac[test-macos]
     plin[package-linux]
     pwin[package-windows] --> gwin[gates-windows]
     build[build-windows: nextest archive] --> shards[test-windows: 3 shards]
@@ -95,7 +96,7 @@ flowchart LR
     sandbox[sandbox-windows: arm64]
 ```
 
-GitHub's macOS runners are scarce, so macOS takes one at a time, the package and then the tests, and whatever Linux can decide runs there. A second run of a commit waits for the first:
+GitHub's macOS runners are scarce, so macOS asks for two at once, the package's and the tests', and whatever Linux can decide runs there. A second run of a commit waits for the first:
 
 - `test-macos` runs the root workspace's nextest suite (`unit`, then `heavy`), clippy for the macOS-only code, `make test`, then the gates that need Seatbelt, a person's agent configs, WebGPU or the window server: `python_gate.sh`, `desk_gate.sh`, `register_gate.sh`, `outsider_gate.sh` and `frame_gate.sh`. Each step runs whatever an earlier one said, so one run names every failure.
 - `gates-linux` runs `plugin_gate.sh` (which runs `process_gate.sh`), `plugin_install_gate.sh` and `ui_gate.sh` against a built kernel.

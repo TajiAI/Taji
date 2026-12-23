@@ -3,9 +3,10 @@ name: platforms
 # What ci.yml (Linux, per change) leaves out, nightly: macOS and Windows tests, the plugin gates and the window's scenes on
 # Linux, and each OS's package, built once and gated. release.yml signs the packages of a run here that passed on
 # main, and runs no test again.
-# macOS runners are scarce, so macOS takes one at a time: the package, then the tests. On Windows (after Codex's
-# rust-ci-full-nextest-platform.yml) one job builds a nextest archive and three shards run it. The test jobs of an OS
-# share a rust-cache entry, saved by main's runs alone, and a prefix in sccache's bucket.
+# macOS runners are scarce, so macOS asks for two and no more, at once: the package's and the tests'. One that finds none
+# free is rerun alone (retry.yml). On Windows (after Codex's rust-ci-full-nextest-platform.yml) one job builds a nextest
+# archive and three shards run it. The test jobs of an OS share a rust-cache entry, saved by main's runs alone, and a
+# prefix in sccache's bucket.
 # No package job holds a secret or reads the bucket, which a pull request can write: a poisoned cache would reach the
 # release. package-macos alone restores a cache, an entry only its own runs on main write (release_test.py).
 on:
@@ -46,9 +47,7 @@ jobs:
   # Every macOS test on one machine: the workspace, clippy for the macOS-only code, and the gates that need Seatbelt, a
   # person's agent configs, WebGPU or the window server. The other gates run in gates-linux.
   test-macos:
-    # After the package whatever it said, so the two never ask for a runner at once, and a failed test rebuilds no package.
-    needs: package-macos
-    if: ${{ !cancelled() && !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only }}
     # The macOS floor is 27 (README, .cargo/config.toml).
     runs-on: macos-latest
     timeout-minutes: 180
