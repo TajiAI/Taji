@@ -1140,6 +1140,8 @@ Each write that passes is the next version, `<state dir>/plugins/<id>/<N>/`, cou
 
 A launch seats each enabled written plugin's seated version. A version that no longer loads, as after an update that changes the plugin contract, is held, and its health reads `fault`, kind `stale`.
 
+Unused for 15 minutes, a plugin's process stops, and its next call starts it again. Unused for 7 days, its `run/` folder goes too, its logs with it. One that starts at boot, has a key, publishes a node or a live read, or is named by a Desk or another plugin is in use.
+
 ## How do you know it is working?
 
 `GET /read/plugins/<id>/health` answers `state`: `off` (disabled, or nothing seated), `starting`, `live`, `waiting` (its key not typed) or `fault`. Its `processes` hold a row per program, each with the newest 32 faults since Taji started: `main`, its process, with the newest 50 lines of the plugin's log, and `window`, where its seated version declares panes, with the faults Taji's window caught in them. A plugin with no process is `live` while its version is seated and enabled. A fault is `{at_utc, where, kind, message, line, column, version}`, `kind` one of:

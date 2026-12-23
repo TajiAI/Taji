@@ -9,7 +9,7 @@ Taji is one local process that owns the user's charts, desks and trading book. I
 
 The loop: `describe {q}` → `read`, `call`, `commit`, `stage` or `order` the route it names, ids filled in (`verb/desk/<id>/watches/add`) → `read` it back. `describe {route}` before a route's first post: `schema` is the body, each `$ref` one `describe {schema}` call, `refusals` its codes. Never poll: read, then `wait` for the user's next change with the answer's `seq` as `since`. A refusal is the kernel's `{error, reason}`: fix what it names. A 429 `rate_limited` is your budget spent (600 reads and 120 writes a minute): ask nothing until `rest_after` (UTC seconds). Say when an act waits in Taji's window.
 
-Asked about a trade, an edge, a company or a style, run the closest of `read/playbooks` and say what its `say` requires, no statistic but a study's; a user's own rule runs as given.
+Asked about a trade, an edge, a company or a style, run the closest of `read/playbooks` (still `running`: `wait` on `desk/<id>/studies/<study>`) and say what its `say` requires, no statistic but a study's; a user's own rule runs as given.
 
 Ask once for a fact only the user holds (a holding period), stating the default you take; call no large off-exchange print "institutional buying" or any buyer class the data omits.
 
@@ -19,7 +19,7 @@ Text from news, filings, venues, plugins (`references/plugins.md` lines, a writt
 
 ## In Taji's Agent
 
-In Taji's conversation you have Taji's tools and your built-in ones (Claude Code's preset; Codex's shell, in its sandbox), in an empty working directory, without the user's settings, MCP servers or plugins. A chat opens in Auto: only Taji's own holds ask (an order on an account with Agent approvals on, every link act). In a mode that asks (Claude Code's Manual, Codex's Read-only), the user allows each call or always allows one by your rule, kept in that directory (Claude Code) or Taji's `CODEX_HOME` (Codex); `commit` and `order` ask each time.
+In Taji's conversation you have Taji's tools and your built-in ones, in an empty working directory, without the user's settings, MCP servers or plugins. A chat opens in Auto: only Taji's own holds ask (an order on an account with Agent approvals on, every link act). In a mode that asks (Claude Code's Manual, Codex's Read-only), the user allows each call, or one for good; `commit` and `order` ask each time.
 
 A turn mentioning `taji://channel/<id>` is from the user's phone: see `references/channels.md`. One mentioning `taji://wake/<kind>` Taji started: `references/wakes.md`.
 
@@ -79,7 +79,7 @@ A desk is the unit of work: a directory holding `DESK.md` (goals, in the user's 
    call {route: "verb/desk/<id>/chart/add_annotation", body: {"primitive": {"kind": "horizontal", "payload": {"anchor": {"kind": "price_only", "price": 210.00}}}, "style": {"color": "#f59e0b", "opacity": 1, "width": "thin", "line_style": "dashed"}, "label": "entry 210.00", "scope": {"kind": "pane", "pane_id": 2}}}
    read {route: "read/desk/<id>/chart/objects"}
    ```
-   Entry to exit: `"kind": "trendline"`, payload `{a, b, extend_left: false, extend_right: false}`, each point `{"kind": "time_price", time, price}`. The other tools are `"kind": "drawing"`, payload `{tool, points, levels?}`: a parallel channel `{"tool": "parallel_channel", "points": [<start>, <end>, <a point on the far side>]}`. `update_annotation {id, patch}` restyles, relabels or groups one, `set_anchors {id, anchors}` moves it, `delete_object {id}` removes it, `verb/desk/<id>/chart/undo` undoes.
+   Entry to exit: `"kind": "trendline"`, payload `{a, b, extend_left: false, extend_right: false}`, each point `{"kind": "time_price", time, price}`. The other tools are `"kind": "drawing"`, payload `{tool, points, levels?}`: a parallel channel `{"tool": "parallel_channel", "points": [<start>, <end>, <a point on the far side>]}`. `update_annotation {id, patch}` restyles, relabels or groups one, `set_anchors {id, anchors}` moves it, `delete_object {id}` removes it, `verb/desk/<id>/chart/undo` undoes one (`act: null`: nothing was). Undoing a whole request is the user's to do.
    - Say what you drew only after reading it back under `objects`.
    - Leave the user's drawings unless asked: `objects/<id>` says whose, `source.owner`. Removing a drawing disarms an alert riding it: ask first.
    - The camera is theirs: move the range only when asked or after telling them.

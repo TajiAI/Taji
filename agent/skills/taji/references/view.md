@@ -32,7 +32,7 @@ A symbol is an item: `equity:AAPL`, `index:$SPX`, `future:ESZ26`, `crypto:BTC/US
 | Product | Words | Columns |
 |---|---|---|
 | `quotes` | `symbols` | `last`, `change`, `change_pct`, `bid`, `ask`, `prev_close` |
-| `details` | `symbols` | `name`, `market_cap`, `pe`, `eps_ttm`, `beta`, `high_52w`, `low_52w`, `avg_volume_30d`, `next_earnings` |
+| `details` | `symbols` | `name`, `market_cap`, `pe`, `eps_ttm`, `beta`, `high_52w`, `low_52w`, `avg_volume_3m`, `next_earnings` |
 | `bars` | `symbols`, `timeframe` (`1m` to `M`), `limit` | `start_dt`, `open`, `high`, `low`, `close`, `volume` |
 | `statistics` | `symbols`, `from` (today), `after` (its report's date) | `price`, format `fraction`: the implied move |
 

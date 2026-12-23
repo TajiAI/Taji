@@ -266,12 +266,6 @@ pub fn card(
         .max_by_key(|today| today.at);
     let horizons = &plan.horizons;
     let base: Vec<&[stat::Base]> = measured.iter().map(|m| m.base.as_slice()).collect();
-    let mut binned = vec![stat::Base::default(); horizons.len()];
-    for one in &base {
-        for (all, one) in binned.iter_mut().zip(*one) {
-            all.add(one);
-        }
-    }
     let bar = bar(plan.timeframe);
     let benchmark = plan.benchmark.as_ref().map(ToString::to_string);
     let frame = Frame {
@@ -307,8 +301,12 @@ pub fn card(
                 if plan.each_event {
                     each_event(&mut scored, &only, at, &frame);
                 }
-                let distribution = (plan.bins)
-                    .and_then(|bins| stat::distribution(&only, at, &binned[at], &frame, bins));
+                let usual = match base.as_slice() {
+                    [one] => Some(&one[at]),
+                    _ => None,
+                };
+                let distribution =
+                    (plan.bins).and_then(|bins| stat::distribution(&only, at, usual, &frame, bins));
                 let too_narrow = (plan.bins)
                     .filter(|&(unit, _)| unit == stat::Unit::Price)
                     .filter(|_| distribution.is_none() && scored.all.n >= stat::FLOOR)
@@ -593,11 +591,17 @@ impl Card {
                         format!("{:.1}%", d.quantiles[2]),
                     ),
                 };
+                let base = match d.base.as_slice() {
+                    [] => String::new(),
+                    base => format!(
+                        "; the base's on the same {}: {}",
+                        scored.all.n,
+                        joined(base)
+                    ),
+                };
                 lines.push(format!(
-                    "{horizon}: {what} in {bins} bins from {from}: {}; the base's on the same {}: {}. Median {median}.",
+                    "{horizon}: {what} in {bins} bins from {from}: {}{base}. Median {median}.",
                     joined(&d.counts),
-                    scored.all.n,
-                    joined(&d.base),
                 ));
             }
             if let Some(width) = too_narrow {

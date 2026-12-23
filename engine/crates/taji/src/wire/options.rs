@@ -430,8 +430,20 @@ fn month_out(rows: &[ChainRow], today: Date) -> Option<Date> {
         .min_by_key(|e| (today.until(*e).map_or(i32::MAX, |s| s.get_days()) - 30).abs())
 }
 
-/// What a payoff answers legs that are no options of one expiry.
-const ONE_EXPIRY: &str = "a payoff takes option legs of one expiry";
+/// The root of `rows` listing the most contracts on `expiry`: an index's
+/// monthly and weekly end apart on one third Friday, so a preset takes one.
+fn root_on(rows: &[ChainRow], expiry: Date) -> Option<&str> {
+    let mut listed: BTreeMap<&str, usize> = BTreeMap::new();
+    for row in rows.iter().filter(|r| r.expiry == expiry) {
+        *listed.entry(&row.root).or_default() += 1;
+    }
+    (listed.into_iter())
+        .max_by_key(|&(_, contracts)| contracts)
+        .map(|(root, _)| root)
+}
+
+/// What a payoff answers legs that are no options ending together.
+const ONE_EXPIRY: &str = "a payoff takes option legs that end together: one expiry, settled alike (SPX at the open, SPXW at the close)";
 
 /// `legs`' net off one read of `provider`'s chain on their expiry: the hub's
 /// legs read ([`taji_trading::hub::read_net`]) picks its own quoter and takes
@@ -650,10 +662,11 @@ fn presets_read(
             ),
         )
     })?;
+    let root = root_on(&read.rows, expiry);
     let rows: Vec<ChainRow> = read
         .rows
         .iter()
-        .filter(|r| r.expiry == expiry)
+        .filter(|r| r.expiry == expiry && Some(r.root.as_str()) == root)
         .cloned()
         .collect();
     let laid = |p: &Preset| -> LaidPreset {
@@ -1189,6 +1202,22 @@ mod tests {
             );
         }
         assert!(named("short_iron_condor")["legs"].is_null());
+    }
+
+    /// A third Friday lists SPX and SPXW side by side: a setup never mixes them.
+    #[test]
+    fn a_preset_takes_one_root_of_a_day() {
+        let row = |contract: &str| ChainRow::listing("SPX", contract).unwrap();
+        let rows = [
+            row("SPX270219C06000000"),
+            row("SPXW270219C06000000"),
+            row("SPXW270219C06005000"),
+            row("SPX270319C06000000"),
+        ];
+        let on = |day: &str| root_on(&rows, day.parse().unwrap());
+        assert_eq!(on("2027-02-19"), Some("SPXW"));
+        assert_eq!(on("2027-03-19"), Some("SPX"));
+        assert_eq!(on("2027-04-16"), None);
     }
 
     #[test]

@@ -10,7 +10,7 @@ import { draftRefusal } from "./door";
 import { singleStage } from "./draft";
 import FinderMode from "./FinderMode";
 import { price } from "./model";
-import { Strip, type StatRead } from "./strip";
+import { statAsk, Strip, type StatRead } from "./strip";
 import Volatility from "./Volatility";
 import Volume from "./Volume";
 import "./chain.css";
@@ -37,7 +37,7 @@ const wordsOf = (error: unknown) => (error instanceof Refused ? refusalLine(erro
 
 /** The `statistics` strip for `item`: the read's refusal in its own words where it is refused. */
 function Stats({ item }: { item: string }) {
-  const read = useProduct<StatRead>("statistics", `symbols=${encodeURIComponent(item)}`);
+  const read = useProduct<StatRead>("statistics", statAsk(item, Date.now()));
   const zone = useDisplayTz();
   if (read.error)
     return (

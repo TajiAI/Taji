@@ -259,8 +259,9 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
         })
         .flatten();
     let payoff = &preview["payoff"];
-    let max_loss =
-        (spread && stops.is_empty() && payoff.is_object()).then(|| decimal(&payoff["max_loss"]));
+    let unstopped = spread && stops.is_empty();
+    let max_loss = (unstopped && payoff.is_object()).then(|| decimal(&payoff["max_loss"]));
+    let unstated = unstopped && payoff.is_null() && class == Some(InstrumentClass::Option);
     let risk = stop_risk.or(max_loss.flatten()).map(|r| r.round_dp(2));
     let fee = decimal(&preview["fee"]);
     let at = |p: Decimal| px(&item, p);
@@ -291,6 +292,7 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
         match max_loss {
             Some(Some(_)) => clauses.extend(risk.map(|r| format!("max loss {}", usd(r)))),
             Some(None) => clauses.push("max loss unbounded".into()),
+            None if unstated => clauses.push("max loss not known".into()),
             None => clauses.extend(risk.map(|r| format!("risk {}", usd(r)))),
         }
     } else if reduces {
@@ -329,6 +331,7 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
     match max_loss {
         Some(None) => details.push(warned("Max loss", "Unbounded")),
         Some(Some(_)) => details.extend(risk.map(|r| row("Max loss", usd(r)))),
+        None if unstated => details.push(warned("Max loss", "Not known")),
         None => details.extend(risk.map(|r| row("Risk to stop", usd(r)))),
     }
     details.extend(fee.map(|f| row("Estimated fee", usd(f))));
@@ -795,6 +798,16 @@ mod tests {
         );
         assert_eq!(stakes.risk, None);
         assert!(labelled(&stakes).contains(&("Max loss", "Unbounded", true)));
+
+        // Legs that end apart, a calendar's or an SPX leg's against an SPXW's: no payoff.
+        for none in [
+            json!({ "contract": { "multiplier": "100" }, "payoff": null }),
+            Value::Null,
+        ] {
+            let stakes = of_order(&inputs(&order, &none, &Value::Null));
+            assert!(stakes.sentence.ends_with("max loss not known"));
+            assert!(labelled(&stakes).contains(&("Max loss", "Not known", true)));
+        }
     }
 
     #[test]

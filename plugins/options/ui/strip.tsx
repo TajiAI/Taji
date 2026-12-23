@@ -7,6 +7,8 @@ import { Act, asOfIn, clockIn, compactNumber, providerName } from "@taji/plugin"
 /** One `statistics` Arrow row, as far as the strip reads it: `price` the figure, `computed` `["price"]` where the kernel
  *  derived it, `provider` whose row it is. */
 export type StatRow = { stat: string; price: string | null; ts_event: number; computed: string[]; provider: string | null };
+/** The strip's `statistics` ask for `item` at `now`, a week back so a long weekend still holds each stat's newest row. */
+export const statAsk = (item: string, now: number) => `symbols=${encodeURIComponent(item)}&from=${new Date(now - 7 * 86_400_000).toISOString().slice(0, 10)}`;
 /** `get/statistics`' answer: its rows. */
 export type StatRead = { rows: StatRow[] };
 /** A provider's `data/coverage` row on the underlying's class, its `fills` the stats it states. */

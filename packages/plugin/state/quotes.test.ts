@@ -469,3 +469,14 @@ test("a frame that moves only the book wakes the book's reader and leaves the da
   expect(list.out).toBe(days);
   expect([row.renders, list.renders, book.renders]).toEqual([renders[0]!, renders[1]!, renders[2]! + 1]);
 });
+
+test("the window's own socket closed: a book alone after it never shows the price from before as live", async () => {
+  stops.push(watchQuote("equity:AAPL"));
+  await turn();
+  rows(askOf("equity:AAPL").id, day0("AAPL"));
+  jest.useFakeTimers();
+  live().onclose?.({ code: 1006 });
+  await reopen();
+  rows(askOf("equity:AAPL").id, { ...day0("AAPL"), last: null, as_of: null, change: null, change_pct: null, bid: "261.0", ask: "261.1" });
+  expect(quoteOf("equity:AAPL")).toMatchObject({ last: null });
+});

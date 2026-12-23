@@ -1861,7 +1861,8 @@ impl Series {
         }
     }
 
-    /// The store's newest bars of the series' session at any age.
+    /// The store's newest bars of the series' session at any age, a pinned
+    /// series' its pin's alone.
     async fn tail(&self) -> Option<Read> {
         let (item, tf, session) = (
             self.ask.symbol.clone(),
@@ -1877,7 +1878,7 @@ impl Series {
                         &ask,
                         products::Span::History,
                         InstrumentClass::Equity,
-                        &Policy::default(),
+                        &self.policy,
                     )
                     .unwrap_or_default();
                 source::unasked_basis(&ranked)
@@ -1892,8 +1893,8 @@ impl Series {
         };
         let grants = self.hub.grants();
         let now = taji_types::clock::now().as_second();
+        let policy = self.policy;
         let part = self.hub.store.blocking(move |store| {
-            let policy = Policy::default();
             super::sole_part(super::read::held_bars_at(
                 &store, &g, &policy, true, &grants, now,
             ))
@@ -1903,7 +1904,8 @@ impl Series {
     }
 
     /// `[from, to)` off the stored series that reaches furthest, read in the
-    /// series' session; `None` where it holds nothing in that session. A
+    /// series' session, a pinned series' its pin's alone; `None` where it holds
+    /// nothing in that session. A
     /// future's RTH view folds its Globex tape's [`super::read::rth_base`] tier.
     pub(super) async fn stored(&self, from: i64, to: i64) -> Option<Vec<OHLCV>> {
         let (symbol, tf, session) = (self.ask.symbol.key(), self.ask.timeframe, self.ask.session);
@@ -1917,8 +1919,9 @@ impl Series {
             tf
         };
         let interval = Interval::of_item(base, &self.ask.symbol);
+        let provider = self.policy.provider;
         let read = self.hub.store.blocking(move |store| {
-            let held = (store.find(&symbol, interval, basis, None, session))
+            let held = (store.find(&symbol, interval, basis, provider, session))
                 .filter(|p| !p.held().is_empty())?;
             let rows = store.read(&held, base, from, to).ok()?;
             Some(if rth {
@@ -2874,6 +2877,37 @@ mod tests {
         );
         assert!(super::super::lock(&tape.answered).is_empty());
         assert!(series.feed().is_none());
+    }
+
+    /// Bars another provider's read left in the store opened under a pin that
+    /// cannot answer, its refusal unsaid; the pin's own still open.
+    #[tokio::test]
+    async fn a_pinned_series_never_opens_on_anothers_stored_bars() {
+        let alpaca = taji_alpaca::provider();
+        let tape = Tape::of(hour());
+        let (hub, _tmp) = rig(alpaca, FakeStream::new(), &tape);
+        opened(&hub, T0).await;
+        tape.refuse.store(true, Ordering::Relaxed);
+        let ask = SeriesAsk {
+            symbol: "equity:AAPL".parse().expect("an item"),
+            timeframe: Timeframe::OneMinute,
+            adjustment: None,
+            session: EquitySession::Regular,
+            // Past the hour stored, so each read asks its provider.
+            from: T0 - 7_200,
+        };
+        for (pin, opens) in [(taji_tradestation::provider(), false), (alpaca, true)] {
+            let policy = Policy {
+                provider: Some(pin),
+                ..Policy::default()
+            };
+            let mut series = hub.series(&ask, &policy);
+            let got = next(&mut series).await;
+            assert_eq!(matches!(got, SeriesEvent::History { .. }), opens, "{got:?}");
+            assert_eq!(matches!(got, SeriesEvent::Refused(_)), !opens, "{got:?}");
+            let older = series.stored(T0 - 3_600, T0).await;
+            assert_eq!(older.is_some(), opens, "{older:?}");
+        }
     }
 
     fn hour() -> impl Iterator<Item = i64> {
