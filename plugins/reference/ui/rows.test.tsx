@@ -212,8 +212,7 @@ test("a served statement holding only revenue and taxes renders every view witho
   const rows = { rows: [fact("annual", "2025-12-31", 2025, null, "revenue", 100e9), fact("annual", "2025-12-31", 2025, null, "income_taxes", -4e9)] };
   const served = read(rows);
   expect(served.income).not.toBeNull();
-  // Executives reads its own product, not this answer.
-  for (const tab of TABS.filter((one) => one !== "Executives"))
+  for (const tab of ["Overview", "Statements", "Statistics", "Segments"] as const)
     for (const statement of ["income", "balance", "cash_flow"] as const)
       expect(client(<Body item="equity:AAPL" answer={answered(rows)} tab={tab} statement={statement} onStatement={() => {}} onTab={() => {}} />).length).toBeGreaterThan(0);
   const details = client(<SectionsOf item="equity:AAPL" keyStats shown={new Set(["Financials", "Analysts"])} read={served} />);
@@ -302,7 +301,7 @@ test("each tab shows its own kind's figures; the others, a refused read or one t
   expect(stats).toContain("28.50");
   expect(stats).not.toContain("not served");
   expect(stats).not.toContain("data-lit");
-  for (const tab of ["Dividends", "Earnings", "Segments"] as const) expect(page(served, tab)).toContain(`${tab} is not served by your linked providers`);
+  expect(page(served, "Segments")).toContain("Segments is not served by your linked providers");
   expect(page(served, "Statements", "balance")).toContain("The balance sheet is not served by your linked providers");
   expect(page(served, "Statements", "cash_flow")).toContain("The cash flow statement is not served by your linked providers");
   expect(page(answered({ rows: [ratio("pe", 28.5, "ratio")] }), "Statistics")).toContain("28.50");

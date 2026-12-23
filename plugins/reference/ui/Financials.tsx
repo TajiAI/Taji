@@ -1,29 +1,33 @@
 // The Financials pane (the toolbar's Financials, the details' sections menu and More financials open it): a
 // symbol's statements (a period's filing in a right drawer, Latest or As first reported), statistics, dividends,
-// earnings, what analysts expect, segments and executives' pay.
+// earnings and its calls, what analysts expect, segments and executives' pay; a fund's holdings and dividends.
 import { Tabs } from "@base-ui/react/tabs";
 import { ChevronRight, Search, Share } from "lucide-react";
 import { useMemo, useState } from "react";
-import { rowsOf, type Filing } from "@taji/kit/filings/rows";
+import { providersOf, rowsOf, type Filing } from "@taji/kit/filings/rows";
 import { Overlay, Viewer } from "./filings/Viewer";
 import { classOf, symbolsWord, textOf } from "@taji/kit/state/item";
-import { Unserved, useProduct, useRows, type DetailsRow, type PaneProps, type RowsBody } from "@taji/plugin";
+import { Unserved, useProduct, useProductEach, useRows, type DetailsRow, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
 import { openPane } from "@taji/plugin/window";
 import Flip from "@taji/kit/ui/Flip";
 import Card from "@taji/kit/ui/Card";
 import TabBar from "@taji/kit/ui/TabBar";
 import PageHead from "@taji/kit/ui/PageHead";
 import { Chart, type Series, Waterfall } from "@taji/kit/financials/Chart";
+import Dividends, { aheadAsk, paidAsk } from "./Dividends";
+import Earnings, { reportsAsk } from "./Earnings";
 import Empty from "./Empty";
 import Executives from "./Executives";
 import Foot from "./Foot";
 import Forecast from "./Forecast";
+import Holdings, { holdingsAsk, holdingsBy } from "./Holdings";
 import { Block, FinTable, PeriodPick, type Period } from "./parts";
 import "./financials.css";
 import { financialsOf, statementOf, statisticsOf, type Basis, type Financials as FinancialsData, type Pair, type Table } from "@taji/kit/financials/rows";
 import IconAct from "@taji/kit/ui/IconAct";
 import { useScrollRegion } from "@taji/kit/ui/scrollRegion";
-import { TABS, type Tab } from "@taji/kit/financials/rows";
+import { FUND_TABS, TABS, type Tab } from "@taji/kit/financials/rows";
+import { isFund } from "@taji/kit/advanced/rows";
 import { subjectStore, usePaneSubject } from "./subject";
 
 const financialsSubject = subjectStore<{ item: string; tab: Tab }>(() => openPane("financials"));
@@ -38,11 +42,11 @@ const asked = (item: string, kind: string) => `${symbolsWord(item)}&kind=${kind}
 /** One `get/fundamentals` kind's read; `error` the refusal where it was refused. */
 export type Answer = { data: unknown; pending: boolean; error: Error | null };
 
-/** `symbol`'s financials off `get/fundamentals` (its income statement); `error` the refusal where it was refused. */
+/** `item`'s financials off `get/fundamentals` (its income statement; null reads none); `error` the refusal where it was refused. */
 export type Read = FinancialsData & { pending: boolean; error: Error | null };
 
-export function useFinancials(item: string): Read {
-  const answer = useProduct<unknown>("fundamentals", asked(item, "income"));
+export function useFinancials(item: string | null): Read {
+  const answer = useProduct<unknown>("fundamentals", item && asked(item, "income"));
   const read = useMemo(() => financialsOf(answer.data ?? null), [answer.data]);
   return { ...read, pending: answer.pending, error: answer.error };
 }
@@ -227,16 +231,18 @@ function OverviewOf({ item, answer, onTab }: { item: string; answer: Answer; onT
 }
 
 /** One tab's content over the answer to its `kindOf` read: what the kernel served, else the empty state. */
-export function Body({ item, answer, tab, statement, onStatement, onTab }: { item: string; answer: Answer; tab: Tab; statement: Statement; onStatement: (one: Statement) => void; onTab: (tab: Tab) => void }) {
+export function Body({ item, chart = null, answer, tab, statement, onStatement, onTab }: { item: string; chart?: string | null; answer: Answer; tab: Tab; statement: Statement; onStatement: (one: Statement) => void; onTab: (tab: Tab) => void }) {
   if (tab === "Statements") return <Statements answer={answer} statement={statement} onStatement={onStatement} item={item} />;
+  if (tab === "Dividends") return <Dividends item={item} />;
+  if (tab === "Earnings") return <Earnings item={item} />;
   if (tab === "Forecast") return <Forecast item={item} />;
+  if (tab === "Holdings") return <Holdings item={item} chart={chart} />;
   if (tab === "Executives") return <Executives item={item} />;
   if (answer.pending && tab === "Overview") return <OverviewFrame onTab={onTab} />;
   if (answer.pending && tab === "Statistics") return <FinTable table={{ periods: [], last: "Current", lines: [] }} eid="financials.table.statistics" label="Statistics" tinted={false} pending />;
   if (answer.pending) return null;
   if (tab === "Overview") return <OverviewOf item={item} answer={answer} onTab={onTab} />;
   if (tab === "Statistics") return <Statistics item={item} answer={answer} />;
-  if (tab === "Dividends") return <Unserved label={tab} eid="financials.unserved" />;
   return <Empty item={item} label={tab} eid="financials.unserved" />;
 }
 
@@ -261,17 +267,35 @@ export function FinancialsPane({ chart }: PaneProps) {
       </div>
     );
   }
-  return <Financials item={item} tab={tab} onTab={onTab} />;
+  return <Financials item={item} chart={chart} tab={tab} onTab={onTab} />;
 }
 
-export default function Financials({ item, tab, onTab }: { item: string; tab: Tab; onTab?: (next: Tab) => void }) {
+/** The reads a tab draws, whose providers its foot names together; `kind` its statements' (`kindOf`). */
+function readsOf(tab: Tab, kind: string | null, item: string): { product: Product; query: string }[] {
+  const symbols = symbolsWord(item);
+  if (kind) return [{ product: "fundamentals", query: asked(item, kind) }];
+  if (tab === "Holdings") return [{ product: "constituents", query: holdingsAsk(item) }];
+  if (tab === "Dividends") return [paidAsk(item), aheadAsk(item)].map((query) => ({ product: "corporate_actions", query }));
+  if (tab === "Earnings") return [{ product: "earnings", query: reportsAsk(item) }, { product: "transcripts", query: symbols }];
+  if (tab === "Forecast") return [{ product: "estimates", query: symbols }, { product: "ratings", query: symbols }, { product: "fundamentals", query: asked(item, "analyst") }];
+  if (tab === "Executives") return [{ product: "executive_comp", query: symbols }];
+  return [];
+}
+
+/** `wanted` is the tab asked for: one the symbol lacks, a fund's Statements or a company's Holdings, shows its first. */
+export default function Financials({ item, chart = null, tab: wanted, onTab }: { item: string; chart?: string | null; tab: Tab; onTab?: (next: Tab) => void }) {
   const symbol = textOf(item);
+  const about = useProduct<DetailsRow | null>("details", symbolsWord(item)).data;
+  const tabs: readonly Tab[] = isFund(about?.kind) ? FUND_TABS : TABS;
+  const tab = tabs.includes(wanted) ? wanted : tabs[0]!;
   const [statement, setStatement] = useState<Statement>("income");
   const kind = kindOf(tab, statement);
   const answer = useProduct<unknown>("fundamentals", kind && asked(item, kind));
-  const estimates = useRows("estimates", tab === "Forecast" ? symbolsWord(item) : null);
-  const pay = useRows("executive_comp", tab === "Executives" ? symbolsWord(item) : null);
-  const name = useProduct<DetailsRow | null>("details", symbolsWord(item)).data?.name ?? symbol;
+  const reads = readsOf(tab, kind, item);
+  const served = useProductEach<RowsBody>(reads)
+    .map(({ data }, i) => ({ product: reads[i]!.product, by: providersOf(tab === "Holdings" ? holdingsBy(data) : data) }))
+    .filter(({ by }) => by.length);
+  const name = about?.name ?? symbol;
   const pickTab = onTab ?? ((next: Tab) => showFinancials(item, next));
   const bodyScroll = useScrollRegion(`${symbol} ${tab.toLowerCase()}`);
   return (
@@ -281,7 +305,7 @@ export default function Financials({ item, tab, onTab }: { item: string; tab: Ta
         <IconAct label="Search metrics" eid="financials.search" icon={Search} tip="Search metrics: not in Taji yet" disabled />
         <Tabs.Root value={tab} onValueChange={(next) => pickTab(next as Tab)}>
           <TabBar
-            tabs={TABS.map((one) => ({ value: one, name: one, eid: `financials.tab.${one.toLowerCase()}` }))}
+            tabs={tabs.map((one) => ({ value: one, name: one, eid: `financials.tab.${one.toLowerCase()}` }))}
             value={tab}
             label="Financials"
             eid="financials.tabs"
@@ -290,15 +314,9 @@ export default function Financials({ item, tab, onTab }: { item: string; tab: Ta
         <IconAct className="fn-share" label="Share" eid="financials.share" icon={Share} tip="Share: Taji hosts no page to share" disabled />
       </div>
       <div className="fn-body" key={tab} {...bodyScroll}>
-        <Body item={item} answer={answer} tab={tab} statement={statement} onStatement={setStatement} onTab={pickTab} />
+        <Body item={item} chart={chart} answer={answer} tab={tab} statement={statement} onStatement={setStatement} onTab={pickTab} />
       </div>
-      {tab === "Forecast" ? (
-        <Foot eid="financials.source" product="estimates" item={item} answer={estimates.data} />
-      ) : tab === "Executives" ? (
-        <Foot eid="financials.source" product="executive_comp" item={item} answer={pay.data} />
-      ) : (
-        <Foot eid="financials.source" product="fundamentals" item={item} answer={answer.data as RowsBody | undefined} />
-      )}
+      <Foot eid="financials.source" product={served[0]?.product ?? "fundamentals"} item={item} by={served.flatMap(({ by }) => by)} />
     </div>
   );
 }

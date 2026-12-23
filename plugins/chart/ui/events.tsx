@@ -6,7 +6,7 @@ import { FileText, Moon, Play, Sun, Zap } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useScoped } from "@taji/kit/ui/scoped";
 import { Big } from "@taji/kit/ui/Big";
-import { addDays, dividendsOf, earningsOf, splitsOf, type Dividend, type Earning, type Split } from "@taji/kit/calendar/rows";
+import { addDays, dividendsOf, earningsOf, isAhead, splitsOf, type Dividend, type Earning, type Split } from "@taji/kit/calendar/rows";
 import { ITEMS, rowsOf, titleOf, type Filing, type Trade } from "@taji/kit/filings/rows";
 import { figure } from "@taji/kit/financials/Chart";
 import { ago, latestNews, storiesOf, type Story } from "@taji/kit/news/rows";
@@ -130,7 +130,7 @@ export function barOf(rows: Row[], timeframe: string | null, date: string, ahead
  * bar (`last`) or today on, upcoming. Neutral where nothing served says which: a past quarter with no actual, or no surprise.
  */
 export function toneOf(row: Earning, last: string, today: string): Tone {
-  if (row.epsActual === null) return row.date > last || row.date >= today ? "upcoming" : "neutral";
+  if (row.epsActual === null) return row.date > last || isAhead(row, today) ? "upcoming" : "neutral";
   if (row.epsSurprise === null) return "neutral";
   return row.epsSurprise < 0 ? "miss" : "beat";
 }
@@ -467,7 +467,7 @@ function Card({ event, item, onStory }: { event: Event; item: string; onStory: (
     return (
       <>
         <Head event={event} title="Earnings & Revenue" />
-        <Act className="ev-act ev-call" disabled data-tip="No earnings call is served yet">
+        <Act className="ev-act ev-call" disabled data-tip="No recording of a call is served yet">
           {!upcoming && <Play size={14} strokeWidth={1.75} />}
           Earnings call
         </Act>

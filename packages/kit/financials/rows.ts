@@ -355,5 +355,7 @@ export function signedPct(n: number | null): string {
 }
 
 export const TABS = ["Overview", "Statements", "Statistics", "Dividends", "Earnings", "Forecast", "Segments", "Executives"] as const;
+/** A fund's, which files no statements. */
+export const FUND_TABS = ["Holdings", "Dividends"] as const;
 
-export type Tab = (typeof TABS)[number];
+export type Tab = (typeof TABS)[number] | (typeof FUND_TABS)[number];

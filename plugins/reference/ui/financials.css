@@ -100,6 +100,18 @@
 .fo-none{margin:0;color:var(--ink-2)}
 /* a card still being read holds its content's height */
 .fo-wait{height:120px}
+/* the Earnings, Dividends and Holdings tabs */
+.fn-stack>.fn-block{margin-bottom:var(--sp-16)}
+.fn-next{margin-left:var(--sp-8);font-size:var(--fs-dense);font-weight:600;color:var(--accent)}
+.fn-weight{display:grid;grid-template-columns:minmax(0,1fr) 56px;align-items:center;gap:var(--sp-8)}
+/* a call's transcript (Transcript.tsx): a turn past the first screen is laid out as it nears, so its space is the grid's gap
+   and no margin of its own */
+.fn-call,.fn-turn{display:grid;grid-template-columns:minmax(0,1fr)}
+.fn-call{gap:var(--sp-24);padding-top:var(--sp-24)}
+.fn-turn{gap:var(--sp-8)}
+.fn-turn[data-later]{content-visibility:auto;contain-intrinsic-size:auto none auto 150px}
+.fn-turn h2{margin:0;font-size:var(--fs-title);font-weight:600}
+.fn-turn p{margin:0;font-size:var(--fs-page-line);line-height:var(--lh-page)}
 @media (forced-colors:active){
   .fo-range,.fo-at i,.fo-bar i{background:CanvasText}
   .fo-track::before,.fo-bar{outline:1px solid CanvasText}
@@ -111,7 +123,7 @@
 .fc-grid{position:absolute;left:0;right:0;height:1px;background:var(--line)}
 .fc-grid[data-zero]{background:var(--line-strong)}
 .fc-bar{position:absolute;display:block;border-radius:var(--r-mark) var(--r-mark) 0 0}
-.fc-x{position:absolute;bottom:0;height:18px;text-align:center;font-size:var(--fs-dense);color:var(--ink-2);white-space:nowrap}
+.fc-x{position:absolute;bottom:0;height:18px;display:flex;justify-content:center;text-align:center;font-size:var(--fs-dense);color:var(--ink-2);white-space:nowrap}
 .fc-plot:has(.fc-x-wrap){margin-bottom:var(--sp-4)}
 .fc-x-wrap{height:32px;white-space:normal;line-height:14px;font-size:var(--fs-micro)}
 .fc-lines{position:absolute;top:0;left:0;width:100%;overflow:visible;pointer-events:none}
@@ -155,6 +167,11 @@
 .ds-sec .fn-seg button[aria-checked="true"]{background:none;color:var(--accent);text-decoration:underline;text-underline-offset:4px}
 .ds-menu.float{display:flex;flex-direction:column;max-height:var(--available-height)}
 .ds-menu.float>.glass-pane__content{overflow-y:auto}
+/* a fund's ten largest holdings, the list its rows' height while they are read */
+.ds-held{display:grid;grid-auto-rows:24px;margin:0;padding:0;list-style:none;font-size:var(--fs-body)}
+.ds-held[data-pending]{height:240px}
+.ds-held li{display:grid;grid-template-columns:56px minmax(0,1fr) 48px;align-items:center;gap:var(--sp-8)}
+.ds-held b{font-weight:600;text-align:right}
 /* the Key stats rows, under their own names so the details' rows read only their own */
 .ds-row{display:flex;justify-content:space-between;min-height:24px;padding:3px 0;box-sizing:border-box}
 .ds-k,.ds-v{font-size:var(--fs-body);line-height:18px;color:var(--ink)}
@@ -197,6 +214,8 @@
   .fn-tabs{padding:0 var(--sp-12)}
   .fn-body{padding:var(--sp-12)}
   .fn-cards{grid-template-columns:1fr}
+  /* a quarter's or a month's label is wider than its slot: every other one, the newest kept */
+  .fc[data-long] .fc-plot>div:nth-last-of-type(even)>.fc-x{display:none}
 }
 /* forced colours drop the charted row's fill and its series bar: a Highlight ring marks it */
 @media (forced-colors:active){.fn-tr[data-lit]{outline:2px solid Highlight;outline-offset:-2px}}
