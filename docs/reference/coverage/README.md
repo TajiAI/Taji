@@ -50,7 +50,7 @@ Every provider against every class and data product in one grid: `docs/reference
 | robinhood-agentic | sent | sent | sent | sent | sent | — | — |
 | massive | sent | sent | sent | sent | sent | — | sent |
 | unusual-whales | sent | offered | offered | sent | not measured | not measured | not measured |
-| fmp | sent | offered | — | not measured | offered | not measured | offered |
+| fmp | sent | sent | — | not measured | sent | not measured | sent |
 | ibkr | sent | sent | sent | sent | sent | sent | sent |
 | schwab | sent | sent | sent | sent | — | sent | — |
 | tradovate | not measured | not measured | sent | not measured | not measured | sent | not measured |

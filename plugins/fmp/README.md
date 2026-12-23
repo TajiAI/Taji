@@ -1,6 +1,6 @@
 # Financial Modeling Prep
 
-Stock data from Financial Modeling Prep (FMP) on your own API key, on any of its plans: daily bars as traded, adjusted for splits and spin-offs, or for dividends too, and last-price quotes. What your plan lacks passes to your next provider.
+Company and market data from Financial Modeling Prep (FMP) on your own API key, on any of its plans: financial statements, analyst targets, earnings, dividends, news, insider and congressional trades, the economic calendar, and the prices of stocks, indexes, crypto and forex. What your plan lacks passes to your next provider.
 
 ## Before you link
 
@@ -26,12 +26,13 @@ The form's step words are not sourced from the vendor: the dashboard was not wal
 
 ## What you get
 
-Two reads of US stocks: daily bars and quotes. What it serves, cell by cell: [Financial Modeling Prep coverage](../../docs/reference/coverage/fmp.md).
+What it serves, cell by cell: [Financial Modeling Prep coverage](../../docs/reference/coverage/fmp.md). Your plan decides how much of it answers.
 
-- Bars are daily, regular session, each at its date's UTC midnight, on three price bases: adjusted for splits and spin-offs (the one answered when none is asked), as traded, and adjusted for dividends as well. FMP has no basis adjusted for splits alone, so that ask goes to the next provider.
-- A quote is FMP's last regular price with the day's volume, previous close, change and percent change. FMP states no bid or ask, and not whether the price is delayed.
-- One symbol is asked alone; two or more are asked as one list, 100 at most, which Basic lacks. There a list goes to the next provider whole: asked symbol by symbol, a watchlist would spend Basic's day in minutes.
-- Today's forming daily bar is read off the quote.
+- **Prices.** Daily bars of stocks, indexes, crypto and forex, and regular-session minutes of stocks and indexes, from 1m up. A stock's daily bars come on three price bases: adjusted for splits and spin-offs (the one answered when none is asked), as traded, and adjusted for dividends as well; its minutes on the first two. FMP has no basis adjusted for splits alone, so that ask goes to the next provider. A quote is the last price and the day's figures, with no bid or ask.
+- **Companies.** Search, listing and company details; income, balance and cash flow statements, annual and quarterly, up to 30 years; share float; analysts' price targets and buy, hold and sell counts.
+- **Events.** Earnings with estimates, dividends, splits and spin-offs, of one stock or of the whole market; coming and priced IPOs; every country's economic releases with their estimates.
+- **News and screens.** Stories and press releases; the day's gainers, losers and most active; a stock screen on FMP's own filters.
+- **Disclosures.** Insiders' trades, senators' and representatives' trades, executives' pay, and the members of the S&P 500, Nasdaq-100 and Dow.
 
 ## Behaviour and limits
 
@@ -46,15 +47,64 @@ Measured 2026-12-22 with a key on Basic. An entry marked `U` is inferred.
 ### Errors
 
 - 401 is a key FMP does not know: `{"Error Message": "Invalid API KEY. …"}`. The link check refuses it in those words.
+- 429 is a key out of requests: `{"Error Message": "Limit Reach . …"}`, with no `Retry-After` and no word of which limit or when it resets. An unknown key gets a 401 even then, so a key out of requests still links.
 - 402 is what the plan lacks, in plain text. `Restricted Endpoint: …` is a route off the plan: Taji does not ask it again until the key is next seated, as by a relink or a restart. `Premium Query Parameter: …` is a symbol, a period or a limit off the plan: that one ask goes to the next provider, and the route is still asked for others.
 
-### Data
+### Limits
+
+- A 402 that names the most rows a plan allows (`'limit' must be between 0 and 5`) is learned per route: the ask is resent once at that number, and every later ask of that route goes out at it. The answer is then short, never refused.
+- Where one product is read off several routes, what the plan has is served without what it lacks.
+
+### Bars and quotes
 
 - `historical-price-eod/full` is adjusted for splits and spin-offs, `/non-split-adjusted` is as traded, and `/dividend-adjusted` adds dividends: read off GE across its spin-off of 2024-04-02 and its reverse split of 2021-08-02.
 - A daily answer is newest first, `from` and `to` inclusive, and holds at most 5,000 rows with nothing said of the cut. Taji follows a full page with one ending the day before its oldest date.
 - FMP's `vwap` is `(open + high + low + close) / 4` on every row checked (eight), not a volume-weighted price, so a bar carries no VWAP.
-- As-traded volume can hold a fraction of a share, scaled back from the adjusted figure (`U`); Taji rounds it to whole shares.
-- A class of stock is spelled with a dash: `BRK.B` is `BRK-B`.
+- As-traded volume can hold a fraction of a share, scaled back from the adjusted figure (`U`); Taji rounds it to whole shares. An index and a currency pair carry no volume.
+- Minute bars are stamped on New York's clock, regular session alone. Crypto and forex minutes are not read: their clock is unmeasured.
+- One symbol's quote is asked alone; two or more are asked as one list, 100 at most, which Basic lacks. There a list goes to the next provider whole: asked symbol by symbol, a watchlist would spend Basic's day in minutes.
+- Today's forming daily bar is read off the quote; a currency pair has none, since FMP's day for it is not UTC's.
+- A class of stock is spelled with a dash: `BRK.B` is `BRK-B`. Another market's symbol, with a `.` suffix, is dropped from every market-wide answer.
+
+### Fundamentals
+
+- A statement is known when its filing was accepted: `acceptedDate`, New York time.
+- FMP writes 0 for a figure it does not hold, so a line of 0 is left out.
+- Net income is stated before the noncontrolling interest's share, as EDGAR's is; debt includes leases; prepaids are part of other current assets. FMP names no filing, so `accession` is null.
+- Float, targets and analyst counts are as they stand, known when fetched.
+
+### Calendars
+
+- A market calendar answers only the 90 days before `to`, and says nothing of the rest. Taji asks a longer span 90 days at a time.
+- `earnings-calendar` holds at most 4,000 rows and drops the oldest without a word, so a full answer is asked again from its oldest day.
+- Basic's calendars list only the symbols Basic serves.
+- An earnings row is known at its date's end, or when fetched if sooner, and `verified` where FMP calls the date confirmed. FMP states no surprise; the kernel computes it.
+- A dividend's `amount` is as paid, not adjusted, and carries no currency. A spin-off carries no ratio: FMP's figures there are a price factor.
+- An IPO row states a price range, one price once priced, and no filing date or currency.
+
+### Economic
+
+Measured 2026-12-22 on 89 days, 7,159 rows.
+
+- `economic-calendar` needs a paid plan. Times are UTC. A figure's `unit` is `%`, `K`, `M`, `B` or `T`, or none on an index; Taji states a count in ones.
+- A name ends in its period: `Unemployment Rate (Feb)`. The one US row without one that shares a dated row's name and time is U-6, which Taji drops.
+- FMP writes `UK`; Taji's `country` is ISO's `GB`.
+- **A zero print comes as a blank**, and so does a figure not out yet. Taji cannot tell them apart and leaves both empty. With a FRED key, the headline US figures come from FRED, zeros included.
+- FMP says only the figure before, never what it was revised from.
+
+### News and screens
+
+- Taji asks one route for at most 250 stories; a stock's answer is its news and its press releases together. A time is New York's. FMP states no body, author or category.
+- FMP repeats a story for each symbol it names; Taji makes them one row.
+- A screen's `filter` takes FMP's own tags, `tag=value` joined by `;`: `marketCapMoreThan`, `priceLowerThan`, `sector`, `exchange` and the rest of `TAGS` in `src/market.rs`. FMP ignores a tag it does not know, so Taji refuses one. A screen holds at most 1,000 rows, actively traded ones alone.
+
+### Disclosures
+
+- An insider or congressional row states its filing day, not its time, so it is known at that day's end in New York, or when fetched if sooner. Pay is known at its proxy's acceptance.
+- FMP writes 0 for a price or a pay figure it does not hold: both are left empty.
+- A stock's or an insider's trades are read back a year unless you give `from`, five pages of 1,000 at most. The market's latest is one page.
+- A member of Congress is found by last name (`politician=`), the kernel keeping the full name. FMP states no party.
+- An index's members come as they stand, with no weight; only `$SPX`, `$NDX` and `$DJI`.
 
 ### Not read
 
@@ -62,11 +112,13 @@ What else FMP offers is in [Offered, not read](ARCHITECTURE.md#offered-not-read)
 
 ## Open
 
-- A 429's body and headers: none has been seen.
+- When Basic's day resets, and whether a paid plan's 429 names a wait.
 - `batch-quote`'s rows and its most symbols: Basic lacks it, so its rows are taken to be `quote`'s and its lists are held to 100.
+- The clock of crypto and forex minutes.
+- Whether any answer tells a zero economic print from a blank.
 - How late a quote is in session.
 - Whether `historical-price-eod/full` carries today's row before the close.
-- How far back each plan's daily bars reach.
+- How far back each plan's bars reach.
 
 ## References
 

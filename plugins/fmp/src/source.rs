@@ -425,12 +425,12 @@ impl Source for Fmp {
             .collect()
     }
 
-    /// AAPL's quote on `login`: `Accepted`, `Refused` in FMP's words on a 401,
-    /// else `Unreachable`.
+    /// AAPL's quote on `login`: `Accepted`, a 429 too, which FMP answers only a
+    /// key it knows; `Refused` in FMP's words on a 401; else `Unreachable`.
     async fn check(&self, login: &Login) -> Option<(KeyVerdict, Option<Plan>)> {
         let client = Client::new(login.clone(), self.base());
         let verdict = match tokio::time::timeout(CHECK_TIMEOUT, client.check()).await {
-            Ok(Ok(())) => KeyVerdict::Accepted,
+            Ok(Ok(()) | Err(FmpError::RateLimited { .. })) => KeyVerdict::Accepted,
             Ok(Err(FmpError::Refused(words))) => KeyVerdict::Refused(words),
             _ => KeyVerdict::Unreachable,
         };

@@ -7529,6 +7529,7 @@ dependencies = [
  "taji-brokerage",
  "taji-databento",
  "taji-edgar",
+ "taji-fmp",
  "taji-fred",
  "taji-ibkr",
  "taji-indicators",

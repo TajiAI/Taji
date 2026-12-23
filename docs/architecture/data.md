@@ -36,7 +36,7 @@ Each product has one schema (`read.rs`, `substrate/taji-brokerage/src/reference.
 
 ## Which provider answers?
 
-One function decides, for every read: `engine/crates/taji-trading/src/hub/source.rs`. It lists the linked providers that serve the ask, best first, and the read walks that list, passing over a provider that has no source for it, is rate limited, errs or answers no rows. Where none answers rows, the first empty answer stands; where none answers at all, the first failure is the refusal. Either names in `tried` each provider asked or passed over and why (`empty` for no rows); a joined product's candidates and `economic`'s two sources are named alike. Nothing else routes.
+One function decides, for every read: `engine/crates/taji-trading/src/hub/source.rs`. It lists the linked providers that serve the ask, best first, and the read walks that list, passing over a provider that has no source for it, is rate limited, errs or answers no rows. Where none answers rows, the first empty answer stands; where none answers at all, the first failure is the refusal. Either names in `tried` each provider asked or passed over and why (`empty` for no rows); a joined product's candidates and `economic`'s sources are named alike. Nothing else routes.
 
 A pin (`Policy::provider`) restricts the read to that one provider. It fails `not_linked` when the provider is not linked or its data is switched off, `vault_locked` when the vault holding its key is locked, and `not_served` when it does not serve the ask. With no pin, the eligible providers sort by these keys, in order:
 

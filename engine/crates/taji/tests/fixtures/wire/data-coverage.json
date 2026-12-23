@@ -4067,23 +4067,156 @@
       "class": "equity",
       "cost": "free",
       "depth": {
+        "1m": null,
+        "30m": null,
+        "5m": null,
         "D": null
       },
       "fills": {
         "bars": [],
+        "corporate_actions": [
+          "announce_date",
+          "ex_date",
+          "record_date",
+          "pay_date",
+          "effective_date",
+          "amount",
+          "ratio_from",
+          "ratio_to"
+        ],
+        "details": [
+          "name",
+          "kind",
+          "exchange",
+          "currency",
+          "country",
+          "sector",
+          "industry",
+          "description",
+          "ceo",
+          "headquarters",
+          "employees",
+          "homepage",
+          "cusip",
+          "cik",
+          "logo_url",
+          "list_date",
+          "tradable",
+          "market_cap",
+          "beta",
+          "high_52w",
+          "low_52w",
+          "dividend_per_share"
+        ],
+        "earnings": [
+          "report_date",
+          "timing",
+          "fiscal_year",
+          "fiscal_period",
+          "eps_estimate",
+          "eps_actual",
+          "revenue_estimate",
+          "revenue_actual",
+          "verified"
+        ],
+        "executive_comp": [
+          "filed",
+          "year",
+          "title",
+          "salary",
+          "bonus",
+          "stock_awards",
+          "option_awards",
+          "non_equity",
+          "other",
+          "total"
+        ],
+        "fundamentals": [
+          "period_end_date",
+          "fiscal_year",
+          "fiscal_quarter",
+          "value"
+        ],
+        "insider_trades": [
+          "symbol",
+          "filed",
+          "insider_cik",
+          "insider_role",
+          "director",
+          "officer",
+          "ten_percent",
+          "date",
+          "kind",
+          "security",
+          "shares",
+          "price",
+          "value",
+          "owned_after",
+          "direct",
+          "pct_holdings_change",
+          "url"
+        ],
+        "instrument": [
+          "class",
+          "kind",
+          "exchange",
+          "currency",
+          "tradable",
+          "listed_date"
+        ],
+        "news": [
+          "summary",
+          "url",
+          "source",
+          "image_url"
+        ],
+        "political_trades": [
+          "chamber",
+          "symbol",
+          "filed",
+          "date",
+          "kind",
+          "asset",
+          "amount_min",
+          "amount_max",
+          "source"
+        ],
         "quotes": [
           "last",
           "volume",
           "prev_close",
           "change",
           "change_pct"
+        ],
+        "screener": [
+          "name",
+          "last",
+          "change",
+          "change_pct",
+          "volume",
+          "list"
+        ],
+        "search": [
+          "provider",
+          "name",
+          "class",
+          "exchange"
         ]
       },
       "grant": null,
       "intervals": [
+        "1m",
+        "5m",
+        "30m",
         "D"
       ],
-      "kinds": [],
+      "kinds": [
+        "income",
+        "balance",
+        "cash_flow",
+        "float",
+        "analyst"
+      ],
       "linked": false,
       "live_1m": null,
       "measured": "not measured",
@@ -4118,7 +4251,18 @@
       "rate_per_min": 5,
       "reads": {
         "history": [
-          "bars"
+          "bars",
+          "search",
+          "instrument",
+          "details",
+          "fundamentals",
+          "earnings",
+          "corporate_actions",
+          "news",
+          "screener",
+          "insider_trades",
+          "political_trades",
+          "executive_comp"
         ],
         "live": [],
         "more": [],
@@ -4140,10 +4284,31 @@
       "by_order": false,
       "class": "index",
       "cost": "free",
-      "depth": {},
-      "fills": {},
+      "depth": {
+        "1m": null,
+        "30m": null,
+        "5m": null,
+        "D": null
+      },
+      "fills": {
+        "bars": [],
+        "constituents": [
+          "name"
+        ],
+        "quotes": [
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
+        ]
+      },
       "grant": null,
-      "intervals": [],
+      "intervals": [
+        "1m",
+        "5m",
+        "30m",
+        "D"
+      ],
       "kinds": [],
       "linked": false,
       "live_1m": null,
@@ -4164,13 +4329,18 @@
       "quotes": null,
       "rate_per_min": 5,
       "reads": {
-        "history": [],
+        "history": [
+          "bars"
+        ],
         "live": [],
         "more": [],
-        "realtime": []
+        "realtime": [
+          "quotes",
+          "constituents"
+        ]
       },
       "sampled": [],
-      "serves": false,
+      "serves": true,
       "unseated": null,
       "with_option": {}
     },
@@ -4255,10 +4425,23 @@
       "by_order": false,
       "class": "crypto",
       "cost": "free",
-      "depth": {},
-      "fills": {},
+      "depth": {
+        "D": null
+      },
+      "fills": {
+        "bars": [],
+        "quotes": [
+          "last",
+          "volume",
+          "prev_close",
+          "change",
+          "change_pct"
+        ]
+      },
       "grant": null,
-      "intervals": [],
+      "intervals": [
+        "D"
+      ],
       "kinds": [],
       "linked": false,
       "live_1m": null,
@@ -4279,13 +4462,17 @@
       "quotes": null,
       "rate_per_min": 5,
       "reads": {
-        "history": [],
+        "history": [
+          "bars"
+        ],
         "live": [],
         "more": [],
-        "realtime": []
+        "realtime": [
+          "quotes"
+        ]
       },
       "sampled": [],
-      "serves": false,
+      "serves": true,
       "unseated": null,
       "with_option": {}
     },
@@ -4330,10 +4517,22 @@
       "by_order": false,
       "class": "forex",
       "cost": "free",
-      "depth": {},
-      "fills": {},
+      "depth": {
+        "D": null
+      },
+      "fills": {
+        "bars": [],
+        "quotes": [
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
+        ]
+      },
       "grant": null,
-      "intervals": [],
+      "intervals": [
+        "D"
+      ],
       "kinds": [],
       "linked": false,
       "live_1m": null,
@@ -4354,13 +4553,17 @@
       "quotes": null,
       "rate_per_min": 5,
       "reads": {
-        "history": [],
+        "history": [
+          "bars"
+        ],
         "live": [],
         "more": [],
-        "realtime": []
+        "realtime": [
+          "quotes"
+        ]
       },
       "sampled": [],
-      "serves": false,
+      "serves": true,
       "unseated": null,
       "with_option": {}
     },
@@ -8389,7 +8592,7 @@
         "economic"
       ],
       "live": [],
-      "note": "the headline releases' dates and each series' observations at each ALFRED vintage, on Yahoo's calendar rows; never stored (FRED's terms)",
+      "note": "the headline releases' dates and each series' observations at each ALFRED vintage, on the calendar source's rows; never stored (FRED's terms)",
       "realtime": []
     },
     "provider": "fred",

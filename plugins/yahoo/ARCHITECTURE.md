@@ -150,7 +150,7 @@ There is no `VenueReads`, `ExecutionOps`, `ReconcileOps`, `Auth`, `VenueFacts` o
 - `last: &["yahoo"]` puts Yahoo after every other provider in every read but bars;
 - `place` 3 puts it after every other bars source;
 - `stream` 30 puts it after every pushed stream;
-- `economic` lists `yahoo` before `fred`: Yahoo holds the calendar, and FRED values the headline rows.
+- `economic` lists `fmp`, `yahoo`, then `fred`: the first of the two calendars that answers dates the rows, and FRED values the headline ones.
 
 `engine/crates/taji-trading/src/hub/source.rs` `rank` applies these.
 

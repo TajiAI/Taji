@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use serde_json::json;
 use taji_plugin::vendor::assert_fills;
+use taji_plugin::vendor::brokerage::egress::Egress;
 use taji_plugin::vendor::brokerage::read::Filled;
 use taji_plugin::vendor::brokerage::{Get, Policy};
 use taji_trading::hub::{Hub, fake};
@@ -9,7 +10,7 @@ use wiremock::matchers::{path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
-use crate::tests::{MONDAY, answering, client, sent};
+use crate::tests::{MONDAY, admitted, answering, client, sent, text};
 
 /// 2026-12-21 14:30Z, a Monday's open.
 const OPEN: i64 = 1_797_863_400;
@@ -32,6 +33,35 @@ fn row(symbol: &str, timestamp: i64) -> Value {
 fn the_manifest_parses_and_names_the_source() {
     let manifest = taji_plugin::Plugin::manifest(&crate::Plugin);
     assert_eq!(manifest.id, crate::ID);
+}
+
+/// FMP counts requests against a key it knows and answers any other a 401, so
+/// a spent key is a good one.
+#[tokio::test]
+async fn a_key_out_of_requests_links_and_an_unknown_one_does_not() {
+    let refused = json!({"Error Message": "Invalid API KEY."});
+    for (answer, key, verdict) in [
+        (
+            text(200, "[]"),
+            "CHECKED0000000000000000000000000",
+            KeyVerdict::Accepted,
+        ),
+        (
+            text(429, r#"{"Error Message": "Limit Reach ."}"#),
+            "SPENT000000000000000000000000000",
+            KeyVerdict::Accepted,
+        ),
+        (
+            ResponseTemplate::new(401).set_body_json(refused),
+            "UNKNOWN0000000000000000000000000",
+            KeyVerdict::Refused("Invalid API KEY.".into()),
+        ),
+    ] {
+        let (server, _) = answering(answer).await;
+        let login = admitted(&Egress::new(), key);
+        let checked = Fmp::at(&server.uri()).check(&login).await;
+        assert_eq!(checked.expect("a verdict").0, verdict, "{key}");
+    }
 }
 
 #[test]

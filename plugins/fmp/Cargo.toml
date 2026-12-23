@@ -5,7 +5,7 @@ edition = "2024"
 rust-version.workspace = true
 license = "Apache-2.0"
 publish = false
-description = "Financial Modeling Prep's daily bars and quotes, served by the source this plugin registers."
+description = "Financial Modeling Prep's company, market and price data, served by the source this plugin registers."
 
 [dependencies]
 taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] }

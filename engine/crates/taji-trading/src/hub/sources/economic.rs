@@ -101,7 +101,7 @@ fn holders<T>(
     held
 }
 
-/// [`holders`] of the `usable` sources, else the first of all `sources`.
+/// [`holders`] of the `usable` sources, else of all `sources`.
 fn holders_among<T>(
     sources: &[(ProviderId, &'static Facts)],
     usable: &[ProviderId],
@@ -114,7 +114,7 @@ fn holders_among<T>(
         .collect();
     let held = holders(&among, pin, pick);
     if held.is_empty() {
-        return holders(sources, pin, pick).into_iter().take(1).collect();
+        return holders(sources, pin, pick);
     }
     held
 }
@@ -415,7 +415,8 @@ pub(crate) struct Ask {
     pin: Option<ProviderId>,
     /// The source listing the calendar, and its names of the headline events.
     calendar: Option<(ProviderId, Names)>,
-    /// The sources asked for the calendar in turn after it, where it refuses.
+    /// The sources asked for the calendar in turn after it, where it refuses
+    /// or cannot be asked.
     next: VecDeque<(ProviderId, Names)>,
     /// The source serving release values, and its words for them.
     values: Option<(ProviderId, releases::Values)>,
@@ -572,16 +573,16 @@ pub(crate) async fn answer(hub: &Hub, g: &Get, now: i64) -> Result<Answer, ReadE
                 None => Err(unlinked(p, &hub.withheld(), &unseated)),
             },
         };
-        match (listed, calendar, ask.next.pop_front()) {
-            (Ok(Err(e)), Some(provider), Some(next)) => {
-                passed.push(Tried {
-                    provider,
-                    why: e.to_string(),
-                });
-                ask.calendar = Some(next);
-            }
-            (listed, ..) => break listed,
-        }
+        let why = match &listed {
+            Ok(Ok(_)) => None,
+            Ok(Err(e)) => Some(e.to_string()),
+            Err(why) => Some(why.clone()),
+        };
+        let (Some((provider, why)), Some(next)) = (calendar.zip(why), ask.next.pop_front()) else {
+            break listed;
+        };
+        passed.push(Tried { provider, why });
+        ask.calendar = Some(next);
     };
     let values = (ask.values.map(|(p, _)| p))
         .filter(|p| linked.contains(p))
@@ -591,7 +592,7 @@ pub(crate) async fn answer(hub: &Hub, g: &Get, now: i64) -> Result<Answer, ReadE
 }
 
 /// [`answer`] over the calendar's answer (`Err` is why it was not asked), the
-/// sources that refused it before in `tried`.
+/// sources asked before it, and why each did not, in `tried`.
 async fn answer_with(
     values: Option<&Releases>,
     listed: Result<Result<Vec<releases::Event>, TradingError>, String>,
@@ -642,8 +643,7 @@ async fn answer_with(
     };
     let values = values.filter(|_| ask.us());
     if listed.is_none() && values.is_none() {
-        let mut skipped = Vec::new();
-        skipped.extend(calendar.map(|p| (p, unasked)));
+        let mut skipped: Vec<_> = (tried.into_iter()).map(|t| (t.provider, t.why)).collect();
         skipped.extend(values_p.map(|p| (p, values_why)));
         return Err(not_served(
             DataProduct::Economic,
@@ -1209,6 +1209,7 @@ mod tests {
     }
 
     use std::collections::HashMap;
+    use std::sync::LazyLock;
 
     use serde_json::json;
     use taji_fred::Client;
@@ -1528,8 +1529,12 @@ mod tests {
         g
     }
 
+    /// The usable sources of a kernel with no FMP key.
+    static KEYLESS: LazyLock<[ProviderId; 2]> =
+        LazyLock::new(|| [taji_yahoo::provider(), taji_fred::provider()]);
+
     fn ask(from: &str, to: &str, words: &[(&str, &str)]) -> Ask {
-        Ask::of(&get(from, to, words), &[]).unwrap()
+        Ask::of(&get(from, to, words), &*KEYLESS).unwrap()
     }
 
     fn dates(rows: &[(u32, &str)]) -> serde_json::Value {
@@ -1817,7 +1822,7 @@ mod tests {
         let cpi_at = |at: i64| {
             let mut g = get("2026-10-12", "2026-10-19", &[("releases", "cpi")]);
             g.at = Some(at);
-            Ask::of(&g, &[]).unwrap()
+            Ask::of(&g, &*KEYLESS).unwrap()
         };
         let events = [cpi()];
         // 08:00 ET, before the 08:30 release; then 09:00 ET, after it.
@@ -1853,7 +1858,7 @@ mod tests {
         let s = stage(dates(&[(180, "2026-10-15"), (180, "2026-10-22")])).await;
         let mut g = get("2026-10-12", "2026-10-23", &[("releases", "claims")]);
         g.at = Some(1_792_076_400);
-        let rows = rows_of(Some(&s.fred), &[], &Ask::of(&g, &[]).unwrap()).await;
+        let rows = rows_of(Some(&s.fred), &[], &Ask::of(&g, &*KEYLESS).unwrap()).await;
         let initial: Vec<_> = rows
             .iter()
             .filter(|r| r.event == "claims.initial")
@@ -2148,7 +2153,7 @@ mod tests {
     }
 
     #[test]
-    fn yahoo_off_and_fred_unlinked_is_refused_not_linked() {
+    fn yahoo_off_and_every_other_unlinked_is_refused_not_linked() {
         let dir = tempfile::tempdir().unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let hub = bare_hub(dir.path(), &rt);
@@ -2161,7 +2166,7 @@ mod tests {
         assert!(
             matches!(
                 refused,
-                ReadError::NotLinked { provider, .. } if provider == taji_fred::provider()
+                ReadError::NotLinked { provider, .. } if provider == taji_fmp::provider()
             ),
             "{refused:?}"
         );
@@ -2448,7 +2453,7 @@ mod tests {
         let off = hub.get(&japan, &policy, NOW).await.unwrap_err();
         assert!(
             matches!(&off, ReadError::NotServed { reason, .. }
-                if reason.contains("yahoo: data is off") && !reason.contains("not linked")),
+                if reason.contains("yahoo: data is off") && reason.contains("fmp: is not linked")),
             "{off:?}"
         );
     }
@@ -2464,7 +2469,7 @@ mod tests {
         let refused = hub.get(&japan, &policy, NOW).await.unwrap_err();
         assert!(
             matches!(&refused, ReadError::NotServed { reason, .. }
-                if reason.contains("is not running: no Python: empty") && !reason.contains("not linked")),
+                if reason.contains("yahoo: is not running: no Python: empty") && !reason.contains("yahoo: is not linked")),
             "{refused:?}"
         );
     }
@@ -2538,6 +2543,10 @@ mod tests {
         let calendar = |role: Role| matches!(role, Role::Calendar(_)).then_some(());
         let among = |usable: &[ProviderId]| holders_among(&sources, usable, None, calendar);
         assert_eq!(among(&[unnamed]), [(unnamed, ())]);
-        assert_eq!(among(&[]), [(named, ())]);
+        assert_eq!(
+            among(&[]),
+            [(named, ()), (unnamed, ())],
+            "each says why not"
+        );
     }
 }

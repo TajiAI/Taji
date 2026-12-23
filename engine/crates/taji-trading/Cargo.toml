@@ -102,6 +102,7 @@ taji-databento = { workspace = true }
 taji-kraken = { workspace = true }
 taji-yahoo = { workspace = true, features = ["test-support"] }
 taji-edgar = { workspace = true }
+taji-fmp = { workspace = true }
 # `fake`, and an OAuth source's `at` and `over`.
 taji-schwab = { workspace = true, features = ["test-support"] }
 taji-tradovate = { workspace = true, features = ["test-support"] }

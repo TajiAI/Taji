@@ -1510,6 +1510,7 @@ mod tests {
             taji_tradestation::provider(),
             taji_robinhood::provider(),
             taji_massive::provider(),
+            taji_fmp::provider(),
             taji_ibkr::provider(),
             taji_yahoo::provider(),
         ];
@@ -1538,6 +1539,7 @@ mod tests {
             taji_databento::provider(),
             taji_robinhood::provider(),
             taji_massive::provider(),
+            taji_fmp::provider(),
             taji_ibkr::provider(),
             taji_schwab::provider(),
             taji_yahoo::provider(),
@@ -1567,6 +1569,7 @@ mod tests {
             taji_databento::provider(),
             taji_robinhood::provider(),
             taji_massive::provider(),
+            taji_fmp::provider(),
             taji_ibkr::provider(),
             taji_schwab::provider(),
             taji_yahoo::provider(),

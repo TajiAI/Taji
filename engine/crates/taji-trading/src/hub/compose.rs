@@ -1769,7 +1769,7 @@ mod tests {
     use std::time::Duration;
     use taji_plugin::vendor::VendorError;
 
-    use taji_brokerage::data_request::{Access, Depth};
+    use taji_brokerage::data_request::{Access, Depth, ProviderCap};
     use taji_brokerage::traits::HistoricalData;
     use taji_brokerage::{Answer, BrokerageError, DataProduct, EquitySession, Miss};
     use taji_types::Adjustment;
@@ -4533,8 +4533,8 @@ mod tests {
         hub.store.settled().expect("landed");
     }
 
-    /// An unpinned read of a class has as members exactly the providers whose
-    /// row lists the class; an equity's, on a basis the row states. At the
+    /// An unpinned read of a class's minutes has as members exactly the providers
+    /// whose row lists them; an equity's, on a basis the row states. At the
     /// default basis an equity's are every provider listing it whose stated
     /// basis no held corporate action in the window tells from split-spinoff:
     /// none held, only those stating it.
@@ -4563,6 +4563,10 @@ mod tests {
                 InstrumentClass::FutureOption => "future_option:NQZ26 C30750",
                 InstrumentClass::Forex => "forex:EUR/USD",
             };
+            let minutes = |cap: &ProviderCap| {
+                cap.classes.contains(&class)
+                    && cap.intervals_of(class).contains(&Interval::OneMinute)
+            };
             for (provider, cap) in capped() {
                 let g = Get {
                     adjustment: (class == InstrumentClass::Equity).then(|| {
@@ -4576,13 +4580,11 @@ mod tests {
                 let order = member_order(&hub, &g);
                 // A read with fewer than two providers listing its class is
                 // not composed.
-                let listing = capped()
-                    .into_iter()
-                    .filter(|(_, c)| c.classes.contains(&class));
+                let listing = capped().into_iter().filter(|(_, cap)| minutes(cap));
                 let composed = listing.count() >= 2;
                 assert_eq!(
                     order.contains(&provider),
-                    composed && cap.classes.contains(&class),
+                    composed && minutes(cap),
                     "{provider:?} on {class:?}: {order:?}"
                 );
             }

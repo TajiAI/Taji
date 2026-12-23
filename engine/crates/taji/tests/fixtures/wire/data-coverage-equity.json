@@ -102,6 +102,12 @@
           "cost": "free",
           "from": null,
           "history": "range",
+          "link": "fmp"
+        },
+        {
+          "cost": "free",
+          "from": null,
+          "history": "range",
           "link": "ibkr"
         },
         {
@@ -267,6 +273,12 @@
           "cost": "free",
           "from": null,
           "history": "range",
+          "link": "fmp"
+        },
+        {
+          "cost": "free",
+          "from": null,
+          "history": "range",
           "link": "ibkr"
         },
         {
@@ -311,6 +323,12 @@
           "cost": "free",
           "from": null,
           "history": "range",
+          "link": "fmp"
+        },
+        {
+          "cost": "free",
+          "from": null,
+          "history": "range",
           "link": "ibkr"
         },
         {
@@ -350,6 +368,12 @@
           "from": null,
           "history": "today",
           "link": "massive"
+        },
+        {
+          "cost": "free",
+          "from": null,
+          "history": "today",
+          "link": "fmp"
         },
         {
           "cost": "free",
@@ -417,6 +441,19 @@
         },
         {
           "cost": "free",
+          "from": null,
+          "history": "today",
+          "kinds": [
+            "income",
+            "balance",
+            "cash_flow",
+            "float",
+            "analyst"
+          ],
+          "link": "fmp"
+        },
+        {
+          "cost": "free",
           "from": "2009-06-15",
           "history": "range",
           "kinds": [
@@ -460,6 +497,12 @@
           "from": null,
           "history": "today",
           "link": "massive"
+        },
+        {
+          "cost": "free",
+          "from": null,
+          "history": "today",
+          "link": "fmp"
         },
         {
           "cost": "free",
@@ -517,6 +560,12 @@
       "extend": [
         {
           "cost": "free",
+          "from": null,
+          "history": "today",
+          "link": "fmp"
+        },
+        {
+          "cost": "free",
           "from": "2003-06-30",
           "history": "range",
           "link": "edgar"
@@ -561,6 +610,12 @@
           "cost": "free",
           "from": null,
           "history": "today",
+          "link": "fmp"
+        },
+        {
+          "cost": "free",
+          "from": null,
+          "history": "today",
           "link": "edgar"
         }
       ],
@@ -576,6 +631,12 @@
           "from": null,
           "history": "today",
           "link": "robinhood-agentic"
+        },
+        {
+          "cost": "free",
+          "from": null,
+          "history": "today",
+          "link": "fmp"
         }
       ],
       "from": null,
@@ -602,6 +663,12 @@
           "from": null,
           "history": "today",
           "link": "massive"
+        },
+        {
+          "cost": "free",
+          "from": null,
+          "history": "today",
+          "link": "fmp"
         },
         {
           "cost": "free",
@@ -757,6 +824,12 @@
           "cost": "free",
           "from": null,
           "history": "today",
+          "link": "fmp"
+        },
+        {
+          "cost": "free",
+          "from": null,
+          "history": "today",
           "link": "ibkr"
         },
         {
@@ -808,6 +881,12 @@
           "from": null,
           "history": "today",
           "link": "massive"
+        },
+        {
+          "cost": "free",
+          "from": null,
+          "history": "today",
+          "link": "fmp"
         },
         {
           "cost": "free",

@@ -387,7 +387,7 @@
       "cost": "Free tier or plan",
       "feed": "End of day on free",
       "needs": "API key",
-      "value": "Fundamentals, estimates and prices"
+      "value": "Fundamentals, calendars and prices"
     },
     "claims": [
       "fmp"

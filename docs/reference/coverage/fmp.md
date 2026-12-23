@@ -10,31 +10,31 @@ Adapter: built
 
 | Data | equity | index | future | option | crypto | future_option | forex |
 |---|---|---|---|---|---|---|---|
-| bars | sent / — / — | offered / — / — | — / — / — | not measured | offered / — / — | not measured | offered / — / — |
+| bars | sent / — / — | sent / — / — | — / — / — | not measured | sent / — / — | not measured | sent / — / — |
 | trades | — / offered / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| quotes | offered / offered / sent | offered / — / — | — / — / — | not measured | offered / — / — | not measured | offered / — / — |
+| quotes | offered / offered / sent | offered / — / sent | — / — / — | not measured | offered / — / sent | not measured | offered / — / sent |
 | depth | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | chains | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| corporate_actions | offered / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| news | offered / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| screener | offered / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| fundamentals | offered / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| earnings | offered / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
+| corporate_actions | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
+| news | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
+| screener | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
+| fundamentals | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
+| earnings | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | filings | offered / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | filing_sections | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| insider_trades | offered / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
+| insider_trades | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | holdings | offered / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | ownership_stakes | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| executive_comp | offered / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| political_trades | offered / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| search | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
+| executive_comp | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
+| political_trades | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
+| search | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | statistics | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | imbalance | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | status | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| instrument | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| details | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
+| instrument | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
+| details | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | index_daily | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| constituents | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
+| constituents | — / — / — | — / — / sent | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | option_flow | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | bars session=extended | — | — | — | not measured | — | not measured | — |
 | bars session=24h | — | — | — | not measured | — | not measured | — |
@@ -63,17 +63,35 @@ Adapter: built
 | chains live strike_max | — | — | — | not measured | — | not measured | — |
 | filings text | — | — | — | not measured | — | not measured | — |
 
-- equity: not measured · offered off `https://site.financialmodelingprep.com/developer/docs/stable` as of 2026-12-22 · cost free · rate_per_min 5 · intervals D
-- index: not measured · offered off `https://site.financialmodelingprep.com/developer/docs/stable` as of 2026-12-22 · cost free · rate_per_min 5
+- equity: not measured · offered off `https://site.financialmodelingprep.com/developer/docs/stable` as of 2026-12-22 · cost free · rate_per_min 5 · intervals 1m, 5m, 30m, D
+- index: not measured · offered off `https://site.financialmodelingprep.com/developer/docs/stable` as of 2026-12-22 · cost free · rate_per_min 5 · intervals 1m, 5m, 30m, D
 - future: not measured · offered off `https://site.financialmodelingprep.com/developer/docs/stable` as of 2026-12-22 · FMP lists continuous commodity symbols only, no dated contract · cost free · rate_per_min 5
 - option: not measured · cost free · rate_per_min 5
-- crypto: not measured · offered off `https://site.financialmodelingprep.com/developer/docs/stable` as of 2026-12-22 · cost free · rate_per_min 5
+- crypto: not measured · offered off `https://site.financialmodelingprep.com/developer/docs/stable` as of 2026-12-22 · cost free · rate_per_min 5 · intervals D
 - future_option: not measured · cost free · rate_per_min 5
-- forex: not measured · offered off `https://site.financialmodelingprep.com/developer/docs/stable` as of 2026-12-22 · cost free · rate_per_min 5
+- forex: not measured · offered off `https://site.financialmodelingprep.com/developer/docs/stable` as of 2026-12-22 · cost free · rate_per_min 5 · intervals D
 
 ## Fields
 
 The optional columns of a product's rows it fills, where it has declared them; any other it leaves null. A product not listed has not been declared yet.
 
 - equity bars: none
+- equity corporate_actions: announce_date, ex_date, record_date, pay_date, effective_date, amount, ratio_from, ratio_to
+- equity details: name, kind, exchange, currency, country, sector, industry, description, ceo, headquarters, employees, homepage, cusip, cik, logo_url, list_date, tradable, market_cap, beta, high_52w, low_52w, dividend_per_share
+- equity earnings: report_date, timing, fiscal_year, fiscal_period, eps_estimate, eps_actual, revenue_estimate, revenue_actual, verified
+- equity executive_comp: filed, year, title, salary, bonus, stock_awards, option_awards, non_equity, other, total
+- equity fundamentals: period_end_date, fiscal_year, fiscal_quarter, value
+- equity insider_trades: symbol, filed, insider_cik, insider_role, director, officer, ten_percent, date, kind, security, shares, price, value, owned_after, direct, pct_holdings_change, url
+- equity instrument: class, kind, exchange, currency, tradable, listed_date
+- equity news: summary, url, source, image_url
+- equity political_trades: chamber, symbol, filed, date, kind, asset, amount_min, amount_max, source
 - equity quotes: last, volume, prev_close, change, change_pct
+- equity screener: name, last, change, change_pct, volume, list
+- equity search: provider, name, class, exchange
+- index bars: none
+- index constituents: name
+- index quotes: last, prev_close, change, change_pct
+- crypto bars: none
+- crypto quotes: last, volume, prev_close, change, change_pct
+- forex bars: none
+- forex quotes: last, prev_close, change, change_pct

@@ -11,7 +11,7 @@ const KEY: &str = "FMPTESTKEY0123456789ABCDEFGHIJKL";
 
 pub(crate) const RESTRICTED_BODY: &str = "Restricted Endpoint: This endpoint is not available under your current subscription please visit our subscription page";
 
-fn admitted(egress: &Egress, key: &str) -> Login {
+pub(crate) fn admitted(egress: &Egress, key: &str) -> Login {
     egress.admit(Grant {
         plugin: "fmp",
         record: "fmp",

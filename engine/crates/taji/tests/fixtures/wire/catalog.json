@@ -50665,13 +50665,14 @@
             {
               "product": "quotes",
               "providers": [
+                "fmp",
                 "massive"
               ],
               "span": "now"
             }
           ],
-          "sentence": "Needs quotes on forex: link Massive",
-          "short": "Needs a source · Massive"
+          "sentence": "Needs quotes on forex: link Financial Modeling Prep or Massive",
+          "short": "Needs a source · Financial Modeling Prep, Massive"
         }
       ],
       "title": "Watchlist",
@@ -50949,13 +50950,14 @@
             {
               "product": "quotes",
               "providers": [
+                "fmp",
                 "massive"
               ],
               "span": "now"
             }
           ],
-          "sentence": "Needs quotes on forex: link Massive",
-          "short": "Needs a source · Massive"
+          "sentence": "Needs quotes on forex: link Financial Modeling Prep or Massive",
+          "short": "Needs a source · Financial Modeling Prep, Massive"
         }
       ],
       "title": "Order ticket",
@@ -54344,13 +54346,14 @@
             {
               "product": "quotes",
               "providers": [
+                "fmp",
                 "massive"
               ],
               "span": "now"
             }
           ],
-          "sentence": "Needs quotes on forex: link Massive",
-          "short": "Needs a source · Massive"
+          "sentence": "Needs quotes on forex: link Financial Modeling Prep or Massive",
+          "short": "Needs a source · Financial Modeling Prep, Massive"
         }
       ],
       "schema": {
@@ -57769,13 +57772,14 @@
             {
               "product": "political_trades",
               "providers": [
+                "fmp",
                 "robinhood-agentic"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs politician trades on equities: link Robinhood",
-          "short": "Needs a source · Robinhood"
+          "sentence": "Needs politician trades on equities: link Financial Modeling Prep or Robinhood",
+          "short": "Needs a source · Financial Modeling Prep, Robinhood"
         }
       ],
       "schema": {
@@ -61419,7 +61423,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "Financial Modeling Prep's stock data on your own API key: daily bars as traded, adjusted for splits and spin-offs, or for dividends too, and last-price quotes.",
+      "about": "Company and market data from Financial Modeling Prep on your own API key: financial statements, analyst targets, earnings, news, insider and congressional trades, the economic calendar, and prices.",
       "id": "fmp",
       "kind": "plugin",
       "needs": [],

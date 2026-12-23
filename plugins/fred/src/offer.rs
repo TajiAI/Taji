@@ -22,5 +22,5 @@ const CLASSLESS: &[Classless] = &[Classless {
     product: DataProduct::Economic,
     source: "https://fred.stlouisfed.org/docs/api/fred/",
     as_of: "2026-10-27",
-    note: "the headline releases' dates and each series' observations at each ALFRED vintage, on Yahoo's calendar rows; never stored (FRED's terms)",
+    note: "the headline releases' dates and each series' observations at each ALFRED vintage, on the calendar source's rows; never stored (FRED's terms)",
 }];
