@@ -977,6 +977,26 @@
           "total_return": false
         }
       ]
+    },
+    {
+      "extend": [
+        {
+          "cost": "free",
+          "from": null,
+          "history": "today",
+          "link": "fmp"
+        },
+        {
+          "cost": "free",
+          "from": null,
+          "history": "today",
+          "link": "ssga"
+        }
+      ],
+      "from": null,
+      "granularity": null,
+      "product": "constituents",
+      "sources": []
     }
   ]
 }

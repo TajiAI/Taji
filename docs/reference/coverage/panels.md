@@ -109,7 +109,7 @@ Off the hub's routing (`hub/source.rs` `order`), `details`' composition (`hub/de
 
 ## Financials (`financials`)
 
-`plugins/reference/ui/Financials.tsx`, `plugins/reference/ui/Forecast.tsx`, `plugins/reference/ui/Executives.tsx`, `plugins/reference/ui/Empty.tsx`
+`plugins/reference/ui/Financials.tsx`, `plugins/reference/ui/Dividends.tsx`, `plugins/reference/ui/Earnings.tsx`, `plugins/reference/ui/Transcript.tsx`, `plugins/reference/ui/Forecast.tsx`, `plugins/reference/ui/Executives.tsx`, `plugins/reference/ui/Holdings.tsx`, `plugins/reference/ui/Empty.tsx`
 
 | Product | Class | Default | Linked | Plan-gated |
 |---|---|---|---|---|
@@ -117,9 +117,13 @@ Off the hub's routing (`hub/source.rs` `order`), `details`' composition (`hub/de
 | details | equity | listings (identity, profile) where it lists the symbol; yahoo (identity, profile, contract, stats), else `tradestation: not linked (states equity details); alpaca: not linked (states equity details); schwab: not linked (states equity details); ibkr: not linked (states equity details); massive: not linked (states equity details); robinhood-agentic: not linked (states equity details); fmp: not linked (states equity details); yahoo: not linked (states equity details)` | identity: tradestation, alpaca, schwab, ibkr, massive, robinhood-agentic, fmp, yahoo, listings · profile: robinhood-agentic, massive, ibkr, fmp, yahoo, listings · contract: tradestation, ibkr, alpaca, schwab, massive, robinhood-agentic, fmp, yahoo · stats: robinhood-agentic, schwab, massive, tradestation, fmp, yahoo | not rendered |
 | filings | equity | answers off edgar | edgar (history), robinhood-agentic (history) | — |
 | quotes | equity | answers off yahoo | massive (history/live/realtime), tradestation (live/realtime), robinhood-agentic (live/realtime), ibkr (history/live/realtime), schwab (live/realtime), alpaca (history/live/realtime), fmp (live/realtime), yahoo (live/realtime) | massive · tradestation · ibkr · schwab · alpaca |
+| corporate_actions | equity | answers off yahoo | massive (history), alpaca (history), ibkr (history), fmp (history), yahoo (history) · rows: union · name, primary: listings | massive · alpaca · ibkr |
+| earnings | equity | answers off yahoo | robinhood-agentic (history), massive (history), fmp (history), yahoo (history) · revenue_estimate: massive, fmp, yahoo · revenue_actual: massive, edgar, fmp, yahoo · rows: union · name, primary: listings | massive |
+| transcripts | equity | `edgar: reads no equity transcripts; cboe-daily: reads no equity transcripts; ssga: reads no equity transcripts; coinbase: reads no equity transcripts; kraken: reads no equity transcripts; bitstamp: reads no equity transcripts; yahoo: reads no equity transcripts` | fmp (history) | — |
 | estimates | equity | answers off yahoo | fmp (history), yahoo (history) | — |
 | ratings | equity | answers off yahoo | fmp (history), yahoo (history) | — |
 | executive_comp | equity | answers off edgar | edgar (history), fmp (history) | — |
+| constituents | equity | answers off ssga | ssga (realtime), fmp (realtime) | — |
 
 ## Financials volume (`financials-volume`)
 
@@ -158,7 +162,7 @@ Off the hub's routing (`hub/source.rs` `order`), `details`' composition (`hub/de
 
 ## Details (`details`)
 
-`plugins/watchlist/ui/Details.tsx`
+`plugins/watchlist/ui/Details.tsx`, `plugins/reference/ui/Sections.tsx`, `plugins/reference/ui/Earnings.tsx`, `plugins/reference/ui/Dividends.tsx`, `plugins/reference/ui/Holdings.tsx`
 
 | Product | Class | Default | Linked | Plan-gated |
 |---|---|---|---|---|
@@ -169,6 +173,9 @@ Off the hub's routing (`hub/source.rs` `order`), `details`' composition (`hub/de
 | details | future_option | `ibkr: not linked (states future_option details); tradestation: not linked (states future_option details)` | identity: ibkr, tradestation · contract: ibkr, tradestation | not rendered |
 | details | crypto | listings (identity, profile) where it lists the symbol; yahoo (identity, profile, contract, stats), else `alpaca: not linked (states crypto details); robinhood-agentic: not linked (states crypto details); ibkr: not linked (states crypto details); massive: not linked (states crypto details); tradestation: not linked (states crypto details); yahoo: not linked (states crypto details)` | identity: alpaca, robinhood-agentic, ibkr, massive, tradestation, yahoo, listings · profile: robinhood-agentic, yahoo, listings · contract: alpaca, ibkr, massive, robinhood-agentic, tradestation, yahoo · stats: robinhood-agentic, yahoo | not rendered |
 | fundamentals | equity | answers off edgar, yahoo | edgar (history), massive (history), fmp (history), robinhood-agentic (history), yahoo (history) · lines: edgar, massive, fmp, yahoo, robinhood-agentic | massive |
+| earnings | equity | answers off yahoo | robinhood-agentic (history), massive (history), fmp (history), yahoo (history) · revenue_estimate: massive, fmp, yahoo · revenue_actual: massive, edgar, fmp, yahoo · rows: union · name, primary: listings | massive |
+| corporate_actions | equity | answers off yahoo | massive (history), alpaca (history), ibkr (history), fmp (history), yahoo (history) · rows: union · name, primary: listings | massive · alpaca · ibkr |
+| constituents | equity | answers off ssga | ssga (realtime), fmp (realtime) | — |
 
 ## Watchlist (`watchlist`)
 

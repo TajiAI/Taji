@@ -3309,7 +3309,7 @@ export interface components {
             /** The word it posts back on change. */
             value: string;
         };
-        /** How far back each history read reaches for one class, one row per product and granularity some provider serves. */
+        /** How far back each read reaches for one class, one row per product and granularity some provider serves: a product none holds a past of is `today`. */
         ClassCoverage: {
             /** One of `classes` on `data/coverage`. */
             class: string;

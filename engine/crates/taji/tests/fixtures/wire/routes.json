@@ -5225,7 +5225,7 @@
       "summary": "200 `Coverage`"
     },
     {
-      "doc": "200 `ClassCoverage` — how far back each history read reaches for the class, one row per (product, granularity) any provider serves: bars at `D` and `1m` off the source rows' `depth`, every other product off the sources' `READS`. `sources` are the linked providers, `extend` the unlinked; nothing is chosen. An unknown class is 404",
+      "doc": "200 `ClassCoverage` — how far back each read reaches for the class, one row per (product, granularity) any provider serves: bars at `D` and `1m` off the source rows' `depth`, every other product off the sources' `READS`, one no provider holds a past of `today`. `sources` are the linked providers, `extend` the unlinked; nothing is chosen. An unknown class is 404",
       "effect": "read",
       "method": "GET",
       "refusals": [],

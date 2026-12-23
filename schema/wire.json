@@ -10139,7 +10139,7 @@
         "type": "object"
       },
       "ClassCoverage": {
-        "description": "How far back each history read reaches for one class, one row per product and granularity some provider serves.",
+        "description": "How far back each read reaches for one class, one row per product and granularity some provider serves: a product none holds a past of is `today`.",
         "properties": {
           "class": {
             "description": "One of `classes` on `data/coverage`.",
@@ -65285,7 +65285,7 @@
     },
     "/read/data/coverage/{class}": {
       "get": {
-        "description": "200 `ClassCoverage` — how far back each history read reaches for the class, one row per (product, granularity) any provider serves: bars at `D` and `1m` off the source rows' `depth`, every other product off the sources' `READS`. `sources` are the linked providers, `extend` the unlinked; nothing is chosen. An unknown class is 404",
+        "description": "200 `ClassCoverage` — how far back each read reaches for the class, one row per (product, granularity) any provider serves: bars at `D` and `1m` off the source rows' `depth`, every other product off the sources' `READS`, one no provider holds a past of `today`. `sources` are the linked providers, `extend` the unlinked; nothing is chosen. An unknown class is 404",
         "operationId": "read.data.coverage.by_class",
         "parameters": [
           {
@@ -65618,7 +65618,7 @@
                 }
               }
             },
-            "description": "How far back each history read reaches for one class, one row per product and granularity some provider serves."
+            "description": "How far back each read reaches for one class, one row per product and granularity some provider serves: a product none holds a past of is `today`."
           },
           "default": {
             "$ref": "#/components/responses/Refusal"

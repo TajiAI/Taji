@@ -4506,7 +4506,10 @@
           "bars",
           "quotes"
         ],
-        "live": [],
+        "live": [
+          "quotes",
+          "trades"
+        ],
         "more": [],
         "note": null,
         "realtime": [],
@@ -4607,7 +4610,10 @@
           "bars",
           "quotes"
         ],
-        "live": [],
+        "live": [
+          "quotes",
+          "trades"
+        ],
         "more": [],
         "note": null,
         "realtime": [],
