@@ -311,8 +311,8 @@ export function Chat({
     },
     [deskId],
   );
-  // A `agent/edit` in flight: the original takes no question while its fork opens.
-  const [editing, setEditing] = useState(false);
+  // The chat an `agent/edit` in flight forks: it takes no question while its fork opens.
+  const [forking, setForking] = useState<string | null>(null);
 
   // The desk's current chat; `reopen` one of its chats; `fresh` a new one.
   const start = async (agent: string, { reopen, fresh }: { reopen?: string; fresh?: true } = {}) => {
@@ -362,6 +362,7 @@ export function Chat({
   };
 
   const session = phase.at === "live" ? phase.session : null;
+  const editing = forking !== null && forking === session;
   const config = phase.at === "live" ? phase.config : NO_CONFIG;
   // Keyed on the session alone: an option set is the same chat's frames. Past `closed` only `moved` is heard (a phone's
   // `taji new` or `taji agent`).
@@ -420,7 +421,7 @@ export function Chat({
     const { status, body } = await verb("agent/prompt", { session, text: words, ...(mentions.length ? { mentions } : {}), ...(images.length ? { images } : {}), ...(when ? { when } : {}) });
     if (status !== 200) return refuse(asked, said(body, status), status);
     setChat((at) => taken(at, asked.id));
-    sayLine("Sent");
+    if (still()) sayLine("Sent");
   };
   // A question with no chat open waits for the one its Send starts, then goes once; none can start (no agent installed),
   // it goes back to the composer, which keeps the draft. One waits at a time: another goes back the same way. A start
@@ -441,9 +442,10 @@ export function Chat({
     held.current = asked;
     return void ensure();
   };
-  /** The desk shown now, which an answer may find moved on from the one it was asked on, and whether its chat is starting. */
-  const here = useRef({ deskId, starting: false });
-  here.current = { deskId, starting: phase.at === "starting" };
+  /** The desk and chat shown now, which an answer may find moved on from the ones it was asked on, and whether the chat is starting. */
+  const here = useRef({ deskId, session, starting: false });
+  here.current = { deskId, session, starting: phase.at === "starting" };
+  const still = () => here.current.deskId === deskId && here.current.session === session;
   /** `desk`, where it is not the one shown: what comes back to it waits there (`leaveBack`), never in the composer in view. */
   const elsewhere = (desk: string | null) => (desk === here.current.deskId ? null : desk);
   /** `line` in the composer's line of `desk`. */
@@ -485,10 +487,11 @@ export function Chat({
     chipsBack(asked);
     await unsent(asked.deskId, asked.message);
   };
-  // The kernel's words in the composer's line. A post left unanswered (`status` 0) whose question was framed was heard: it is in the chat, not handed back.
+  // The kernel's words in the composer's line. A post left unanswered (`status` 0) whose question was framed was heard: it
+  // is in the chat, not handed back. A chat no longer shown cannot tell, so its question comes back.
   const refuse = async (asked: Asked, line: string, status: number) => {
     sayAt(asked.deskId, line);
-    if (status !== 0 || pends(now.current, asked.id)) await giveBack(asked);
+    if (status !== 0 || !still() || pends(now.current, asked.id)) await giveBack(asked);
   };
   // Stop empties the kernel's queue and hands its messages back, as Claude Code's CLI does: their words and images
   // return to the composer, before what was typed since.
@@ -496,7 +499,7 @@ export function Chat({
     setStopping(true);
     const { status, body } = await verb("agent/cancel", { session });
     if (status !== 200) {
-      setStopping(false);
+      if (still()) setStopping(false);
       return sayAt(deskId, said(body, status));
     }
     const queued = (body as { queued?: Queued[] } | null)?.queued ?? [];
@@ -505,24 +508,25 @@ export function Chat({
   // A past question asked again: the kernel forks the chat before it (the first question is a new chat), and the panel
   // follows the new session, the old one left in the history.
   // The question keeps its mentions, read anew. A fork whose first turn was refused is still the desk's chat: the panel
-  // lands on it, where the refusal is framed.
+  // lands on it, where the refusal is framed. Another chat shown since stands: the desk opens on its fork when next shown.
   const edit = async (message: AppendMessage) => {
     const at = questionAt(thread, message.sourceId ?? "");
     const words = text(message);
     if (at < 0 || !words || phase.at !== "live" || chat.busy || editing) return;
     const kept = chipsOf((thread.find((one) => one.id === message.sourceId)?.metadata?.custom as { mentions?: Mention[] } | undefined)?.mentions);
     const from = chat.items.flatMap((item, n) => (item.kind === "user" ? [n] : []))[at];
-    setEditing(true);
+    setForking(session);
     const asked = drawAsked(message, words, kept, [], { from });
     try {
       const mentions = await mentioned(kept);
       const { status, body } = await verb("agent/edit", { session, at, text: words, ...(mentions.length ? { mentions } : {}) });
       const forked = (body as { session?: string } | null)?.session;
       if (!forked) return await refuse(asked, said(body, status), status);
+      if (!still()) return;
       setChat((now) => ({ ...EMPTY, pending: taken(now, asked.id).pending }));
-      setPhase({ ...phase, session: forked });
+      setPhase((now) => (now.at === "live" && now.session === session ? { ...now, session: forked } : now));
     } finally {
-      setEditing(false);
+      setForking((at) => (at === session ? null : at));
     }
   };
   // Any other failure throws: the kit shows it under the card and frees its buttons.

@@ -34,8 +34,11 @@ const { queryClient } = await import("@taji/plugin/window");
 const { default: Answers } = await import("../shell/Answers");
 const { default: Agent } = await import("./Agent");
 const { default: Chat, useChat } = await import("./Chat");
+const { publishDrawing } = await import("./drawing");
+const { EMPTY } = await import("./transcript");
 
-type Shape = { title?: string; params?: { growth: { type: string; default: number } }; root: { type: string; children: { label: string }[] } };
+type Param = { type: string; default: unknown; max?: number; options?: { value: string }[] };
+type Shape = { title?: string; params?: { growth: Param; days?: Param }; root: { type: string; children: { label: string }[] } };
 const mounts: string[] = [];
 let written = 0;
 let icons = 0;
@@ -46,20 +49,23 @@ function Part({ label }: { label: string }) {
   useEffect(() => void mounts.push(label), []);
   return <p data-part={label}>{read?.said}</p>;
 }
+type OnParam = (name: string, value: number) => void;
 /** Every value the view's param was drawn with, in order. */
-const growths: number[] = [];
+const growths: unknown[] = [];
 /** The view's param as its slider holds it: a press sets 15. */
-function Growth({ at, onParam }: { at: number; onParam?: (name: string, value: number) => void }) {
+function Growth({ at, onParam }: { at: unknown; onParam?: OnParam }) {
   useEffect(() => void growths.push(at), [at]);
-  return <button type="button" data-eid="growth" disabled={!onParam} onClick={() => onParam?.("growth", 15)}>{at}</button>;
+  return <button type="button" data-eid="growth" disabled={!onParam} onClick={() => onParam?.("growth", 15)}>{String(at)}</button>;
 }
+/** A second param: a press sets 30. */
+const Days = ({ at, onParam }: { at: unknown; onParam?: OnParam }) => <button type="button" data-eid="days" onClick={() => onParam?.("days", 30)}>{String(at)}</button>;
 const notes: string[] = [];
 host.bindShell({ say: (note: string) => void notes.push(note) } as never);
 host.register([
   {
     id: "drawing-stub",
     panes: [
-      { kind: "taji.view", label: "View", Icon: () => <svg />, Body: ({ props, onParam }) => [(props as Shape).params && <Growth key="growth" at={(props as Shape).params!.growth.default} onParam={onParam} />, ...(props as Shape).root.children.map((child, n) => <Part key={n} label={child.label} />)] },
+      { kind: "taji.view", label: "View", Icon: () => <svg />, Body: ({ props, onParam }) => [(props as Shape).params && <Growth key="growth" at={(props as Shape).params!.growth.default} onParam={onParam} />, (props as Shape).params?.days && <Days key="days" at={(props as Shape).params!.days!.default} onParam={onParam} />, ...(props as Shape).root.children.map((child, n) => <Part key={n} label={child.label} />)] },
       { kind: "mine.levels", label: "Levels", Icon: () => <svg />, Body: () => (written++, (<p data-eid="mine.body">Levels</p>)) },
       { kind: "chain", label: "Option chain", Icon: () => (icons++, (<svg />)), Body: () => null },
     ],
@@ -98,7 +104,10 @@ globalThis.fetch = window.fetch = (async (url: string, init?: RequestInit) => {
   const path = String(url).replace(/^\/(read|verb)\//, "");
   if (path.startsWith("part/")) return asked.push(path.slice(5)), Response.json({ said: `read ${path.slice(5)}` });
   if (path === `${LAYOUT}/set_props`) {
-    posts.push(JSON.parse(String(init!.body)));
+    const post = JSON.parse(String(init!.body)) as (typeof posts)[number];
+    posts.push(post);
+    const { days } = post.props.params ?? {};
+    if (days?.max !== undefined && (days.default as number) > days.max) return Response.json({ error: "bad_props", reason: `params.days: ${days.default} is outside min and max` }, { status: 400 });
     return Response.json(refused ? { error: "bad_props", reason: "15 is outside min and max" } : {}, { status: refused ? 400 : 200 });
   }
   if (path === "agent/start") return Response.json({ session: "s1", agent: "claude", config: [] });
@@ -356,6 +365,70 @@ test("a param the kernel refuses as the view lands goes back to the agent's, and
   await until(() => front() === "10" && notes.length > 0);
   expect([growth().textContent, posts.length, notes]).toEqual(["12", 1, ["400 · bad_props: 15 is outside min and max"]]);
 });
+
+for (const [how, on, status, stopReason] of [
+  ["the turn ends", "window", "completed", "end_turn"],
+  ["the turn ends", "phone", "completed", "end_turn"],
+  ["Stop is pressed", "window", "completed", "cancelled"],
+  ["Stop is pressed before the call says its answer", "window", null, "cancelled"],
+] as const)
+  test(`a param you set is on an answer the layout first shows after ${how}: ${on}`, async () => {
+    compact = on === "phone";
+    await open();
+    await send(begun(t), grew(t, tuned("a")));
+    await press(growth());
+    if (status) await send(ended(t, status));
+    await send(["done", { stopReason }]);
+    expect(find("growth") === null).toBe(true);
+    await lay(node([landed(10, tuned("a"))]));
+    await until(() => find("growth") !== null);
+    expect([growth().textContent, posts.map((one) => one.props.params!.growth.default)]).toEqual(["15", [15]]);
+  });
+
+test("a param you set is still on the drawing where its desk is left and shown again as it is written", async () => {
+  await open();
+  await send(begun(t), grew(t, tuned("a")));
+  await press(growth());
+  await act(async () => publishDrawing("d1", EMPTY, []));
+  expect(front()).toBeNull();
+  await send(grew(t, tuned("a", "b")));
+  expect([front(), growth().textContent]).toEqual(["drawing", "15"]);
+});
+
+test("a param you set is let go as the next turn begins, its answer not read by then", async () => {
+  await open();
+  await send(begun(t), grew(t, tuned("a")));
+  await press(growth());
+  await send(ended(t, "completed"), ["done", { stopReason: "end_turn" }]);
+  await send(["prompt", { text: "Again" }]);
+  await lay(node([landed(10, tuned("a"))]));
+  await until(() => front() === "10");
+  expect([growth().textContent, posts.length]).toEqual(["12", 0]);
+});
+
+for (const [how, days] of [
+  ["no longer allows by its range", { type: "number", default: 7, max: 20 }],
+  ["no longer has among its options", { type: "select", default: "7", options: [{ value: "7" }] }],
+  ["no longer has", undefined],
+] as const)
+  test(`of two params you set, one the finished view ${how} is left out and named, and the other is on the answer`, async () => {
+    const whole = (days?: Param): Shape => ({ ...view("a"), params: { growth: { type: "number", default: 12 }, ...(days && { days }) } });
+    const last = whole(days as Param | undefined);
+    await open();
+    await send(begun(t), grew(t, whole({ type: "number", default: 7, max: 60 })));
+    await press(growth());
+    await press(find("days")!);
+    expect([growth().textContent, find("days")!.textContent]).toEqual(["15", "30"]);
+    await send(grew(t, last));
+    await lay(node([landed(10, last)]));
+    await send(ended(t, "completed"));
+    await until(() => front() === "10" && notes.length > 0);
+    expect({ growth: growth().textContent, posts, notes }).toEqual({
+      growth: "15",
+      posts: [{ pane: 10, props: { ...last, params: { ...last.params!, growth: { type: "number", default: 15 } } } }],
+      notes: ["The finished view does not take days 30"],
+    });
+  });
 
 test("on the phone the chat card draws it, and the answer's card is the same mounted parts", async () => {
   compact = true;

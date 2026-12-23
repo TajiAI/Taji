@@ -1,6 +1,6 @@
 // The late bodies in the window: every pane's and the shell's own pages', each drawn in the commit that opens it once
 // loaded, under its title or the pane's pending line before, with the page's heading focused either way.
-import { mountIn, press, registerDom, until } from "@taji/kit/test/dom";
+import { mountIn, press, quiet, registerDom, until } from "@taji/kit/test/dom";
 import { beforeAll, expect, mock, test } from "bun:test";
 import { globSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -117,15 +117,24 @@ test("focus the reader moved while a page loaded stays where they put it", async
   expect(document.activeElement).toBe(host.querySelector("input"));
 });
 
-test("once the desk is drawn, and not before, the late bodies nobody opened load", async () => {
+test("once the desk is drawn, and not before, the late bodies nobody opened load, each after 200 ms", async () => {
   let loads = 0;
   late(async () => (loads++, { default: () => <i /> }));
-  await shell();
-  // Longer than the wait for an idle page.
-  await act(async () => void (await new Promise((idle) => setTimeout(idle, 400))));
-  expect(loads).toBe(0);
-  act(() => void queryClient.setQueryData(["read", "desk/d1/layout"], LAYOUT));
-  await until(() => loads === 1);
+  /** The waits for an idle page, the test's to end: a timer here, as in a WebKit window. */
+  const waits: (() => void)[] = [];
+  const set = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: () => void, ms?: number, ...args: unknown[]) => (ms === 200 ? waits.push(fn) : set(fn, ms, ...args))) as unknown as typeof setTimeout;
+  try {
+    await shell();
+    await quiet(() => String(waits.length));
+    expect([waits.length, loads]).toEqual([0, 0]);
+    act(() => void queryClient.setQueryData(["read", "desk/d1/layout"], LAYOUT));
+    await quiet(() => String(waits.length));
+    expect([waits.length, loads]).toEqual([1, 0]);
+    await until(() => (waits.shift()?.(), loads === 1));
+  } finally {
+    globalThis.setTimeout = set;
+  }
 });
 
 test("the pointer or the focus on a row that opens a late body loads it", () => {

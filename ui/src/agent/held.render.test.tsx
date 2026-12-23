@@ -6,7 +6,10 @@ import { afterEach, expect, mock, test } from "bun:test";
 registerDom("http://localhost/app/");
 
 const host = await import("@taji/plugin/host");
-mock.module("@taji/plugin/host", () => ({ ...host, agentFrames: () => {} }));
+type Frames = (event: string, data: unknown) => void;
+/** Each session's frames, as its stream hands them over. */
+const hear: Record<string, Frames> = {};
+mock.module("@taji/plugin/host", () => ({ ...host, agentFrames: (session: string, onFrame: Frames) => void (hear[session] = onFrame) }));
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
@@ -47,6 +50,7 @@ function chat(answer: (path: string, desk: unknown) => Promise<Response> | null)
     mount.remove();
   };
   const composer = () => latest.runtime.thread.composer;
+  const thread = () => latest.runtime.thread;
   return {
     posted,
     chat: () => latest,
@@ -57,6 +61,24 @@ function chat(answer: (path: string, desk: unknown) => Promise<Response> | null)
       return { text, quote, images: attachments.map((one) => one.name), chips: latest.chips, line: latest.refusal };
     },
     send: (text: string) => act(async () => (composer().setText(text), composer().send())),
+    /** The questions the thread in view draws. */
+    questions: () => thread().getState().messages.filter((one) => one.role === "user").map((one) => one.content.map((part) => (part.type === "text" ? part.text : "")).join("")),
+    /** Session `session`'s chat replayed: one question, its turn running or ended. */
+    replay: async (session: string, text: string, running = false) => {
+      await act(async () => {
+        latest.setDrawn(true);
+        for (const [event, data] of [["open", {}], ["prompt", { text }], ...(running ? [] : [["done", { stopReason: "end_turn" }]]), ["replayed", {}]] as [string, unknown][]) hear[session]!(event, data);
+      });
+      await until(() => true);
+    },
+    /** The first question asked again as `text`. */
+    edit: (text: string) =>
+      act(async () => {
+        const { composer } = thread().getMessageByIndex(0);
+        composer.beginEdit();
+        composer.setText(text);
+        composer.send();
+      }),
     draw: (deskId: string) =>
       act(async () =>
         root.render(
@@ -136,4 +158,74 @@ test("messages a Stop hands back once desk B is shown wait on A", async () => {
   await act(async () => stopped());
   await until(() => draftOf("a").text !== "");
   expect([at.holds().text, draftOf("a").text]).toEqual(["", "And the trend?"]);
+});
+
+test("an edit answered once desk B is shown leaves B on its own chat, free to ask, and A opens on the fork", async () => {
+  let fork!: () => void;
+  let current = "s-a";
+  const at = chat((path, desk) => {
+    if (path === "agent/edit") return new Promise((done) => (fork = () => done(Response.json({ session: (current = "s-fork") }))));
+    return path === "agent/start" && desk === "a" ? Promise.resolve(Response.json({ session: current, agent: "claude", config: [], images: true })) : null;
+  });
+  await at.draw("a");
+  await act(async () => at.chat().ensure());
+  await until(() => at.chat().session === "s-a");
+  await at.replay("s-a", "Where is support?");
+  await at.edit("Where is resistance?");
+  await until(() => at.posted.some((one) => one.path === "agent/edit"));
+  expect(at.chat().editing).toBe(true);
+
+  await at.draw("b");
+  await until(() => at.chat().session === "s-b");
+  await at.replay("s-b", "What moved?");
+  const { editing } = at.chat();
+  await act(async () => fork());
+  await until(() => true);
+  expect({ editing, session: at.chat().session, questions: at.questions() }).toEqual({ editing: false, session: "s-b", questions: ["What moved?"] });
+  await at.send("And why?");
+  await until(() => at.posted.some((one) => one.path === "agent/prompt"));
+  expect(at.posted.findLast((one) => one.path === "agent/prompt")!.body).toMatchObject({ session: "s-b", text: "And why?" });
+
+  await at.draw("a");
+  await until(() => at.chat().session === "s-fork");
+});
+
+test("a question whose post is never answered is whole in A's composer, once desk B is shown", async () => {
+  let drop!: () => void;
+  const at = chat((path) => (path === "agent/prompt" ? new Promise((_, fail) => (drop = () => fail(new TypeError("network")))) : null));
+  await at.draw("a");
+  await act(async () => at.chat().ensure());
+  await until(() => at.chat().session === "s-a");
+  await at.send("Where is support?");
+  await until(() => at.posted.some((one) => one.path === "agent/prompt"));
+  await at.draw("b");
+  await until(() => at.chat().session === "s-b");
+  await act(async () => drop());
+  await until(() => true);
+  expect(at.holds()).toEqual(NOTHING);
+  await at.draw("a");
+  await until(() => at.chat().session === "s-a" && at.holds().line !== null);
+  expect(at.holds()).toEqual({ ...NOTHING, text: "Where is support?", line: "Taji did not answer" });
+});
+
+test("what A's question and A's Stop are answered once desk B is shown says nothing on B, whose own Stop stands", async () => {
+  const answers: Record<string, (() => void)[]> = { "agent/prompt": [], "agent/cancel": [] };
+  const at = chat((path) => (answers[path] ? new Promise((done) => answers[path]!.push(() => done(path === "agent/prompt" ? Response.json({}) : Response.json({ error: "session", reason: "That chat is not open" }, { status: 404 })))) : null));
+  await at.draw("a");
+  await act(async () => at.chat().ensure());
+  await until(() => at.chat().session === "s-a");
+  await at.replay("s-a", "Where is support?", true);
+  await at.send("And the trend?");
+  await act(async () => void at.chat().stop());
+  await until(() => answers["agent/prompt"]!.length === 1 && answers["agent/cancel"]!.length === 1);
+
+  await at.draw("b");
+  await until(() => at.chat().session === "s-b");
+  await at.replay("s-b", "What moved?", true);
+  await act(async () => void at.chat().stop());
+  expect(at.chat().stopping).toBe(true);
+  await act(async () => answers["agent/prompt"]![0]!());
+  await act(async () => answers["agent/cancel"]![0]!());
+  await until(() => true);
+  expect([at.chat().stopping, at.chat().said?.text ?? null, at.holds().line]).toEqual([true, null, null]);
 });

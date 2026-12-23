@@ -1,7 +1,9 @@
 // Each desk's drawing: the view its chat's agent is writing, which `<Chat>` publishes as the transcript folds and the answers
 // (`shell/Answers.tsx`) and the call's card (`cards.tsx`) draw where the finished answer will stand. It ends when its answer
 // is in the layout, and which call each answer came of is kept, so what drew it draws the answer in the same elements. A param
-// you set meanwhile is drawn at once, and is on the answer before the answer takes the drawing's place.
+// you set meanwhile is drawn at once, and is on the answer before the answer takes the drawing's place, or as that
+// answer is first read where the turn has ended since, unless the next has begun. One the finished view does not take is
+// left out, and said.
 import { hashKey, replaceEqualDeep } from "@tanstack/react-query";
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import { say, setPaneProps } from "@taji/plugin";
@@ -10,6 +12,8 @@ import { refusalLine } from "@taji/kit/trade/refusal";
 import { drawingOf, type Drawing, type Transcript } from "./transcript";
 
 const drawings = new Map<string, Drawing>();
+/** The drawing each desk's turn ended under, drawn no more, until its answer is read or the next turn begins. */
+const ended = new Map<string, Drawing>();
 /** The answers each desk held at its running turn's first drawing: none of them is a later call's. */
 const before = new Map<string, Set<number>>();
 /** The call each answer came of, by `<desk>/<pane>`. */
@@ -28,12 +32,22 @@ export const answered = (call: string) => [...came.values()].includes(call);
 /** The call answer `paneId` came of. */
 export const callOf = (deskId: string, paneId: number) => came.get(`${deskId}/${paneId}`);
 
-/** `props` with the params you set in desk `deskId`'s drawing. */
+type Param = { type?: string; min?: number | null; max?: number | null; options?: { value: string }[] } | null;
+const paramsOf = (props: unknown) => (props as { params?: Record<string, Param> | null }).params;
+
+/** Whether `param` takes `value`, as the kernel holds it (`ViewParam::takes`, `stock_panes.rs`). */
+function takes(param: Param | undefined, value: unknown): boolean {
+  if (param?.type === "number") return typeof value === "number" && value >= (param.min ?? -Infinity) && value <= (param.max ?? Infinity);
+  if (param?.type === "select") return param.options?.some((option) => option.value === value) === true;
+  return param?.type === "toggle" && typeof value === "boolean";
+}
+
+/** `props` with the params you set in desk `deskId`'s drawing, less those it does not take. */
 function withYours<T>(deskId: string, props: T): T {
   const values = yours.get(deskId);
-  const params = values && (props as { params?: Record<string, object> | null }).params;
+  const params = values && paramsOf(props);
   if (!params) return props;
-  return { ...props, params: Object.fromEntries(Object.entries(params).map(([name, param]) => [name, name in values ? { ...param, default: values[name] } : param])) };
+  return { ...props, params: Object.fromEntries(Object.entries(params).map(([name, param]) => [name, takes(param, values[name]) ? { ...param, default: values[name] } : param])) };
 }
 
 /** Sets param `name` of desk `deskId`'s drawing. */
@@ -49,8 +63,12 @@ export function setDrawn(deskId: string, name: string, value: unknown): void {
 export function publishDrawing(deskId: string, chat: Transcript, answers: Answer[]): void {
   const was = drawings.get(deskId);
   const read = drawingOf(chat, deskId, was?.call ?? null, answered);
-  if (!chat.busy) before.delete(deskId);
-  else if (read && !before.has(deskId)) {
+  if (!chat.busy && was) ended.set(deskId, was);
+  const last = ended.get(deskId);
+  if (chat.busy) ended.delete(deskId);
+  // A desk shown again mid-turn is drawing the call it was left on: any other is the next turn's.
+  if (chat.busy ? last && last.call !== read?.call : !last) before.delete(deskId);
+  if (read && !before.has(deskId)) {
     yours.delete(deskId);
     const held = new Set(answers.map((one) => one.pane_id));
     before.set(deskId, held);
@@ -77,12 +95,13 @@ function answerOf(deskId: string, drawing: Drawing, answers: Answer[]): Answer |
   return since.find((one) => hashKey([withYours(deskId, one.props)]) === props);
 }
 
-/** Desk `deskId`'s drawing, or null where it is not `call`'s: a frame that adds to another call's renders nothing here. */
-export const useDrawn = (deskId: string, call?: string): Drawing | null =>
+/** Desk `deskId`'s drawing in `from`, or null where it is not `call`'s: a frame that adds to another call's renders nothing here. */
+const useOne = (from: Map<string, Drawing>, deskId: string, call?: string): Drawing | null =>
   useSyncExternalStore(listen, () => {
-    const one = drawings.get(deskId);
+    const one = from.get(deskId);
     return one && (call === undefined || one.call === call) ? one : null;
   });
+export const useDrawn = (deskId: string, call?: string) => useOne(drawings, deskId, call);
 
 /** Puts what you set in desk `deskId`'s drawing on the answer it became; refused, the answer stands as the agent wrote it. */
 function giveYours(deskId: string, paneId: number, props: unknown): void {
@@ -99,26 +118,40 @@ function giveYours(deskId: string, paneId: number, props: unknown): void {
   });
 }
 
+/** Keeps `paneId` as the answer `call` became, whose drawing is over, and says what you set that its `props` do not take. */
+function land(deskId: string, paneId: number, call: string, props: unknown): void {
+  const left = Object.entries(yours.get(deskId) ?? {}).filter(([name, value]) => !takes(paramsOf(props)?.[name], value));
+  came.set(`${deskId}/${paneId}`, call);
+  yours.delete(deskId);
+  if (drawings.get(deskId)?.call === call) drawings.delete(deskId);
+  if (ended.get(deskId)?.call === call) {
+    ended.delete(deskId);
+    before.delete(deskId);
+  }
+  wake();
+  if (left.length) say(`The finished view does not take ${left.map(([name, value]) => `${name} ${value}`).join(", ")}`);
+}
+
 /** `useDrawn` beside the layout's `answers`: null once one of them is what it became and holds what you set, which is then
- *  `landed`, for the one render before the store keeps it (`callOf`). */
+ *  `landed`, for the one render before the store keeps it (`callOf`). An answer first read after its turn ended is `landed`
+ *  at once, nothing being drawn in its place. */
 export function useDrawing(deskId: string, answers: Answer[] | undefined, call?: string): { drawing: Drawing | null; landed: { paneId: number; call: string } | null } {
   const drawing = useDrawn(deskId, call);
-  const from = drawing?.call;
-  const answer = drawing ? answerOf(deskId, drawing, answers ?? []) : undefined;
+  const last = useOne(ended, deskId, call);
+  const made = drawing ?? last;
+  const from = made?.call;
+  const answer = made ? answerOf(deskId, made, answers ?? []) : undefined;
+  const props = answer?.props;
   const whole = answer && withYours(deskId, answer.props);
   const owed = whole !== answer?.props && hashKey([whole]) !== hashKey([answer!.props]);
-  const paneId = owed ? undefined : answer?.pane_id;
+  const paneId = answer?.pane_id;
   useLayoutEffect(() => {
     if (owed) giveYours(deskId, answer!.pane_id, whole);
   });
   useLayoutEffect(() => {
-    if (from === undefined || paneId == null) return;
-    came.set(`${deskId}/${paneId}`, from);
-    yours.delete(deskId);
-    if (drawings.get(deskId)?.call === from) drawings.delete(deskId);
-    wake();
-  }, [deskId, paneId, from]);
-  return drawing && paneId != null ? { drawing: null, landed: { paneId, call: drawing.call } } : { drawing, landed: null };
+    if (from !== undefined && paneId !== undefined && !owed) land(deskId, paneId, from, props);
+  }, [deskId, paneId, from, owed, props]);
+  return from !== undefined && paneId !== undefined && !(drawing && owed) ? { drawing: null, landed: { paneId, call: from } } : { drawing, landed: null };
 }
 
 /** The pane `call`'s view opened as; null before it has. */

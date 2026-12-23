@@ -1,6 +1,6 @@
 // The search between two answers: the last rows stay, dimmed, and Enter waits for the text as typed.
-import { holdWire, mountIn, press, registerDom, until } from "@taji/kit/test/dom";
-import { expect, test } from "bun:test";
+import { holdWire, mountIn, press, registerDom } from "@taji/kit/test/dom";
+import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 
 registerDom("http://localhost/app/");
 globalThis.ResizeObserver ??= class {
@@ -16,11 +16,16 @@ const { default: SymbolSearch } = await import("./SymbolSearch");
 const $ = <T extends Element = HTMLElement>(eid: string) => document.querySelector<T>(`[data-eid="${eid}"]`)!;
 const rows = () => [...document.querySelectorAll('.search .list [role="row"] .sy')].map((one) => one.textContent);
 const dim = () => document.querySelector(".search .list")?.getAttribute("aria-busy") === "true";
-/** `ms` of the search's own timers, in turns, `each` run after every one. */
-const pass = async (ms: number, each: () => void = () => {}) => {
-  const end = performance.now() + ms;
-  await until(() => (each(), performance.now() >= end));
-};
+beforeEach(() => void jest.useFakeTimers());
+// The window's next frame (`state/frame.ts`) is one timer: left on the fake clock, no frame runs in the next test.
+afterEach(async () => {
+  await act(async () => void jest.runOnlyPendingTimers());
+  jest.useRealTimers();
+});
+/** `ms` of the search's own timers. */
+const pass = (ms: number) => act(async () => void jest.advanceTimersByTime(ms));
+/** The wait after a keystroke before its text is asked. */
+const PAUSE = 150;
 
 async function searching() {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, staleTime: Infinity } } });
@@ -35,7 +40,8 @@ async function searching() {
       const body = { provider: "p", rows: symbols.map((symbol) => ({ symbol, item: `equity:${symbol}`, name: symbol, class: "equity", provider: "p" })) };
       client.setQueryData(["read", `get/search?search=${text}&first=1`], body);
       client.setQueryData(["read", `get/search?search=${text}`], body);
-      await new Promise((turn) => setTimeout(turn, 0));
+      // React Query tells its observers on a timer.
+      jest.advanceTimersByTime(0);
     });
   const type = (text: string) =>
     act(async () => {
@@ -50,24 +56,25 @@ test("typing on keeps the last rows, dimmed, until the new text's answer: the li
   const { answer, type } = await searching();
   await answer("NV", ["NVDA", "NVO"]);
   await type("NV");
-  await until(() => rows().length === 2 && !dim());
+  await pass(PAUSE);
+  expect([rows().length, dim()]).toEqual([2, false]);
   await type("NVD");
-  const counts = new Set<number>();
-  await pass(300, () => counts.add(rows().length));
-  expect([...counts]).toEqual([2]);
-  expect(dim()).toBe(true);
+  await pass(PAUSE - 1);
+  expect([rows().length, dim()]).toEqual([2, true]);
+  await pass(1);
+  expect([rows().length, dim()]).toEqual([2, true]);
   await answer("NVD", ["NVD", "NVDX", "NVDA"]);
-  await until(() => rows().length === 3);
-  expect(dim()).toBe(false);
+  expect([rows().length, dim()]).toEqual([3, false]);
 });
 
 test("Enter over the last rows, one of them lit or its text typed whole, takes none: it waits for the typed text's answer", async () => {
   const { picks, answer, type } = await searching();
   await answer("NV", ["NVD", "NVO"]);
   await type("NV");
-  await until(() => rows().length === 2 && !dim());
+  await pass(PAUSE);
+  expect([rows().length, dim()]).toEqual([2, false]);
   await type("NVD");
-  await pass(200);
+  await pass(PAUSE);
   await press($("search.input"), "ArrowDown");
   await press($("search.input"), "ArrowDown");
   await act(async () => {
@@ -75,10 +82,9 @@ test("Enter over the last rows, one of them lit or its text typed whole, takes n
     const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
     if ($("search.input").dispatchEvent(enter)) $("search.input").closest("form")!.requestSubmit();
   });
-  await pass(50);
+  await pass(PAUSE);
   expect(picks).toEqual([]);
   await answer("NVD", ["NVDA", "NVDX"]);
-  await until(() => picks.length > 0);
   expect(picks).toEqual(["equity:NVDA"]);
 });
 
@@ -86,17 +92,20 @@ test("a text nothing matches drops the last rows once answered, and an emptied f
   const { answer, type } = await searching();
   await answer("NV", ["NVDA"]);
   await type("NV");
-  await until(() => rows().length === 1 && !dim());
+  await pass(PAUSE);
+  expect([rows().length, dim()]).toEqual([1, false]);
   await answer("NVQQ", []);
   await type("NVQQ");
-  await until(() => rows().length === 0);
+  await pass(PAUSE);
+  expect(rows()).toEqual([]);
   expect(document.querySelector(".search .empty")?.textContent).toBe("No symbols match your criteria");
   await answer("T", ["T"]);
   await type("T");
-  await until(() => rows().length === 1 && !dim());
+  await pass(PAUSE);
+  expect([rows().length, dim()]).toEqual([1, false]);
   await type("");
-  await pass(200);
+  await pass(PAUSE);
   await type("Z");
-  await pass(200);
+  await pass(PAUSE);
   expect(rows()).toEqual([]);
 });

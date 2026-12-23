@@ -54,7 +54,7 @@ export default function NotBuilt({ kind = "", sentence }: { kind?: string; sente
 }
 
 /** How long a framed pane loads before its skeleton says the step it is at. */
-export const STEP_MS = 1000;
+const STEP_MS = 1000;
 
 /** The body of a framed pane until its frame has drawn: a skeleton, then the step under it. */
 export function Loading({ kind, step }: { kind: string; step: Step }) {
