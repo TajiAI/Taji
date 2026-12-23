@@ -70,9 +70,9 @@ const paneOf = (answer: Answer) => ({ paneId: answer.pane_id, kind: answer.kind,
 
 /** `answer` as its body draws it: a card in a table's place, that table until the card's study is read. */
 function useWhole(deskId: string, answer: Answer): Answer {
-  const { pending } = useNode(answer.kind === "taji.card" ? studyNode(deskId, answer.props) : null);
   const [drawn, setDrawn] = useState(answer);
-  if (pending && drawn.kind === "taji.table") return drawn;
+  const { pending } = useNode(answer.kind === "taji.card" && drawn.kind === "taji.table" ? studyNode(deskId, answer.props) : null);
+  if (pending) return drawn;
   if (drawn !== answer) setDrawn(answer);
   return answer;
 }
