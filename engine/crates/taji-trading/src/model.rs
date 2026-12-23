@@ -7263,6 +7263,10 @@ impl TradingModel {
             self.failed(&self.ask_node(id), &err.to_string());
             return Err(err);
         }
+        if let Some(why) = self.off_tick(id, price) {
+            self.failed(&self.ask_node(id), &why);
+            return Err(TradingError::Refused(why));
+        }
         if self.order_view(id).is_some_and(|view| {
             matches!(
                 view.intent.kind,
@@ -7476,7 +7480,7 @@ impl TradingModel {
             else {
                 return None;
             };
-            *stop = self.reprice_px(id, price);
+            *stop = price;
             Some(kind)
         });
         if let Some(kind) = moved
@@ -7524,11 +7528,10 @@ impl TradingModel {
         live: bool,
     ) -> Result<RepriceAnswer, TradingError> {
         self.live_intent(live)?;
-        let px = self.reprice_px(id, price);
-        let answer = self.reprice_now(id, px).await?;
+        let answer = self.reprice_now(id, price).await?;
         match answer {
-            RepriceAnswer::Replaced => self.rebase_plan(id, px),
-            RepriceAnswer::Fallback { intent_id } => self.rebase_plan(intent_id, px),
+            RepriceAnswer::Replaced => self.rebase_plan(id, price),
+            RepriceAnswer::Fallback { intent_id } => self.rebase_plan(intent_id, price),
             _ => {}
         }
         Ok(answer)
@@ -7563,18 +7566,10 @@ impl TradingModel {
             .map_or(id, |(order, _)| order)
     }
 
-    /// The price an ask on `id` is sent at: on its instrument's grid
-    /// ([`crate::instrument::snap`]).
-    fn reprice_px(&self, id: Uuid, price: Decimal) -> Decimal {
-        self.order_view(id).map_or(price, |view| {
-            crate::instrument::snap(&view.intent.kind.item(), price)
-        })
-    }
-
     async fn reprice_now(&self, id: Uuid, px: Decimal) -> Result<RepriceAnswer, TradingError> {
         let path = format!("orders/{id}");
         if let Some(view) = self.order_view(id)
-            && let Some(why) = self.price_refusal(view.intent.kind.instrument(), px).await
+            && let Some(why) = self.price_refusal(&view.intent.kind, px).await
         {
             self.failed(&path, &why);
             return Err(TradingError::Refused(why));
@@ -7715,7 +7710,7 @@ impl TradingModel {
     ) -> Result<(), TradingError> {
         let why = match unplaceable(replacement) {
             Some(why) => Some(why),
-            None => self.price_refusal(replacement.instrument(), px).await,
+            None => self.price_refusal(replacement, px).await,
         };
         let Some(why) = why else {
             return Ok(());
@@ -7727,18 +7722,17 @@ impl TradingModel {
         Err(TradingError::Refused(err))
     }
 
-    /// Why `px` is a price no venue takes for `instrument`: not above 0, or off
-    /// the tick its facts state. A facts read that does not answer in time
-    /// refuses nothing.
-    async fn price_refusal(&self, instrument: &Instrument, px: Decimal) -> Option<String> {
+    /// Why `px` is a price no venue takes for `kind`: not above 0, or off the
+    /// tick its instrument's facts state. A facts read that does not answer in
+    /// time refuses nothing.
+    async fn price_refusal(&self, kind: &OrderKind, px: Decimal) -> Option<String> {
         if px <= Decimal::ZERO {
             return Some(format!("a price must be above 0, got {}", px.normalize()));
         }
-        let read = self.facts(instrument.clone(), self.venue_provider());
+        let read = self.facts(kind.instrument().clone(), self.venue_provider());
         let facts = tokio::time::timeout(std::time::Duration::from_millis(1500), read).await;
-        facts
-            .ok()
-            .and_then(|facts| off_tick(facts.ticks.as_ref()?, px))
+        let ticks = kind.ticks_on(&facts.ok()?)?;
+        crate::instrument::off_tick(px, ticks.at(px))
     }
 
     /// Move the `leg` of tranche `at` the venue holds inside `id`'s group.
@@ -7783,11 +7777,10 @@ impl TradingModel {
             self.failed(&path, &err);
             return Err(TradingError::Config(err));
         };
-        let to = crate::instrument::snap(&kind.item(), to);
         if to == from {
             return self.answered(id, RepriceAnswer::Replaced, to).await;
         }
-        if let Some(why) = self.price_refusal(kind.instrument(), to).await {
+        if let Some(why) = self.price_refusal(kind, to).await {
             self.failed(&path, &why);
             return Err(TradingError::Refused(why));
         }
@@ -8194,6 +8187,13 @@ impl TradingModel {
         })
     }
 
+    /// Why order `id` does not move to `price`: off the tick Taji knows. A
+    /// plan leg's move lands on its plan's grid instead ([`Plan::reprice`]).
+    #[must_use]
+    pub fn off_tick(&self, id: Uuid, price: Decimal) -> Option<String> {
+        off_known_tick(&self.order_view(id)?.intent.kind, price)
+    }
+
     fn working_row(&self, id: Uuid) -> Option<OrderRow> {
         self.working_view(id).map(|(_, row)| row)
     }
@@ -8390,7 +8390,8 @@ impl TradingModel {
     }
 
     /// The order working in `id`'s stead after one or more fallbacks.
-    fn successor(&self, id: Uuid) -> Option<Uuid> {
+    #[must_use]
+    pub fn successor(&self, id: Uuid) -> Option<Uuid> {
         chain_end(&self.read_state().successors, id)
     }
 
@@ -10928,19 +10929,27 @@ impl TradingModel {
         self.root.exits().holds_activation(&self.account, id)
     }
 
-    /// Whether `order_id`, the venue's own id, takes a reprice at `at` as
-    /// ours: its addressed member has no fill of its own, and it is already
-    /// adopted or a row [`crate::root::adoption`] accepts.
+    /// Whether `order_id`, the venue's own id, takes a reprice at `at` to
+    /// `price` as ours: its addressed member has no fill of its own, it is
+    /// already adopted or a row [`crate::root::adoption`] accepts, and `price`
+    /// is on the tick Taji knows.
     ///
     /// # Errors
-    /// `Break` `partly_filled`, `not_working` or `not_adoptable`.
+    /// `Break` `partly_filled`, `not_working` or `not_adoptable`; `Refused`
+    /// off the tick.
     pub fn venue_repriceable(
         &self,
         order_id: &str,
         at: Option<(usize, Leg)>,
+        price: Decimal,
     ) -> Result<(), TradingError> {
+        let on_tick =
+            |off: Option<String>| off.map_or(Ok(()), |why| Err(TradingError::Refused(why)));
         if let Some(id) = self.order_by_venue_id(order_id) {
-            return self.partly_filled(id, at).map_or(Ok(()), Err);
+            return match self.partly_filled(id, at) {
+                Some(err) => Err(err),
+                None => on_tick(self.off_tick(id, price)),
+            };
         }
         let snapshot = self.root.venue_order(&self.account, order_id)?;
         let filled = crate::root::venue_filled(&snapshot, at);
@@ -10952,7 +10961,8 @@ impl TradingModel {
                 detail: format!("{order_id} has filled {filled}{of}; cancel it instead"),
             });
         }
-        crate::root::adoption(&snapshot).map(|_| ())
+        let (kind, _) = crate::root::adoption(&snapshot)?;
+        on_tick(off_known_tick(&kind, price))
     }
 
     /// The intent of ours a venue order id names: any id an ack, a replace or
@@ -11007,7 +11017,7 @@ impl TradingModel {
         live: bool,
         by: Actor,
     ) -> Result<RepriceAnswer, TradingError> {
-        if let Err(err) = self.venue_repriceable(order_id, at) {
+        if let Err(err) = self.venue_repriceable(order_id, at, price) {
             self.failed(&format!("orders/{order_id}"), &err.to_string());
             return Err(err);
         }
@@ -15477,10 +15487,11 @@ fn unplaceable(replacement: &OrderKind) -> Option<String> {
     replacement.validate().err().map(|err| err.to_string())
 }
 
-/// Why `px` is off `ticks`' grid, if it is.
-fn off_tick(ticks: &taji_brokerage::facts::Ticks, px: Decimal) -> Option<String> {
-    let tick = ticks.at(px).normalize();
-    (!(px % tick).is_zero()).then(|| format!("{px} is off the tick of {tick}"))
+/// Why `kind` does not move to `price`: off the tick Taji's table gives it, a
+/// spread's its net's; `None` where the table gives none.
+fn off_known_tick(kind: &OrderKind, price: Decimal) -> Option<String> {
+    let ticks = kind.ticks_on(&Facts::table(kind.instrument()))?;
+    crate::instrument::off_tick(price, ticks.at(price))
 }
 
 /// `view`'s tranches as the venue holds them now ([`group_legs`]), each with
@@ -23404,6 +23415,40 @@ mod tests {
         assert_eq!(patched_stops(&gate), [Some(d(107_345, 5))]);
     }
 
+    /// A price off the instrument's tick is refused before the venue is
+    /// asked, never moved to the nearest one: an entry's and a held leg's.
+    #[tokio::test]
+    async fn a_reprice_off_the_tick_is_refused_before_the_replace() {
+        let dir = tempfile::tempdir().unwrap();
+        let (model, gate, id) = gated_limit(dir.path(), crate::arms::Refuses::Nothing).await;
+        gate.open.add_permits(16);
+        let mut heard = model.subscribe();
+        let answer = model
+            .reprice(id, None, d(199_005, 3), false, Actor::Human)
+            .await;
+        let why = "199.005 is off the tick of 0.01";
+        assert!(
+            matches!(&answer, Err(TradingError::Refused(said)) if said == why),
+            "{answer:?}"
+        );
+        let node = format!("trading/{ACCOUNT}/orders/{id}");
+        assert_eq!(failures(&mut heard), [(node, why.to_string())]);
+        assert!(gate.patches.lock().unwrap().is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        let (model, gate, id) = filled_6e_bracket(dir.path()).await;
+        let at = Some((0, Leg::Stop));
+        let answer = model
+            .reprice(id, at, d(107_347, 5), false, Actor::Human)
+            .await;
+        let why = "1.07347 is off the tick of 0.00005";
+        assert!(
+            matches!(&answer, Err(TradingError::Refused(said)) if said == why),
+            "{answer:?}"
+        );
+        assert!(gate.patches.lock().unwrap().is_empty());
+    }
+
     /// A held leg moved to no price is refused before the venue's in-place
     /// replace is asked.
     #[tokio::test]
@@ -24951,29 +24996,26 @@ mod tests {
         }
     }
 
-    /// A reprice to the price the order rests at, as sent, sends nothing
-    /// (10.505 on a limit at 10.50 included).
+    /// A reprice to the price the order rests at sends nothing.
     #[tokio::test]
     async fn a_reprice_to_its_own_price_sends_nothing() {
-        for price in [d(20500, 2), d(205004, 3)] {
-            let dir = tempfile::tempdir().unwrap();
-            let (model, first) = resting_over(dir.path(), crate::arms::Refuses::Replace).await;
-            let sent = sent_kinds(&model).len();
+        let dir = tempfile::tempdir().unwrap();
+        let (model, first) = resting_over(dir.path(), crate::arms::Refuses::Replace).await;
+        let sent = sent_kinds(&model).len();
 
-            let answer = model
-                .reprice(first, None, price, false, Actor::Human)
-                .await
-                .expect("the ask answers");
+        let answer = model
+            .reprice(first, None, d(20500, 2), false, Actor::Human)
+            .await
+            .expect("the ask answers");
 
-            assert_eq!(answer, RepriceAnswer::Replaced, "{price}");
-            model.settle().await;
-            assert_eq!(
-                model.order_row(first).map(|r| (r.state, r.price)),
-                Some((LineState::Working, d(20500, 2))),
-                "{price}: the same order rests"
-            );
-            assert_eq!(sent_kinds(&model).len(), sent, "{price}: nothing placed");
-        }
+        assert_eq!(answer, RepriceAnswer::Replaced);
+        model.settle().await;
+        assert_eq!(
+            model.order_row(first).map(|r| (r.state, r.price)),
+            Some((LineState::Working, d(20500, 2))),
+            "the same order rests"
+        );
+        assert_eq!(sent_kinds(&model).len(), sent, "nothing placed");
     }
 
     /// A PATCH refused for its new terms cancels nothing: a new order would
@@ -25110,18 +25152,6 @@ mod tests {
                 .iter()
                 .any(|(p, f)| *p == path && f == NOTIONAL_REPRICE)
         );
-    }
-
-    /// A price off the contract's tick is said so: the venue refuses it.
-    #[test]
-    fn a_price_off_the_tick_is_named() {
-        let ticks = taji_brokerage::facts::Ticks::penny();
-        assert_eq!(
-            off_tick(&ticks, d(312, 2)),
-            Some("3.12 is off the tick of 0.05".into())
-        );
-        assert_eq!(off_tick(&ticks, d(315, 2)), None);
-        assert_eq!(off_tick(&ticks, d(212, 2)), None);
     }
 
     /// The same over a held leg of a resting bracket: the group's cancel
@@ -31115,7 +31145,7 @@ mod tests {
             "{refused:?}"
         );
         assert!(matches!(
-            model.venue_repriceable("foreign-1", None),
+            model.venue_repriceable("foreign-1", None, d(192, 0)),
             Err(TradingError::Break {
                 word: Word::NotAdoptable,
                 ..
@@ -31223,7 +31253,7 @@ mod tests {
         model.root.sighted(ACCOUNT).await.expect("a pass");
         let at = Some((0, Leg::Stop));
         model
-            .venue_repriceable("foreign-1", at)
+            .venue_repriceable("foreign-1", at, d(192, 0))
             .expect("the stop has no fill of its own");
 
         gate.open.add_permits(1);
@@ -38579,11 +38609,11 @@ mod tests {
         };
         let kind = OrderKind::Spread {
             legs: vec![
-                leg("SPY261016P00500000", Side::Sell),
-                leg("SPY261016P00495000", Side::Buy),
+                leg("AAPL261016P00500000", Side::Sell),
+                leg("AAPL261016P00495000", Side::Buy),
             ],
             qty: d(1, 0),
-            net: NetPrice::Credit(d(150, 2)),
+            net: NetPrice::Credit(d(350, 2)),
             tif: Tif::Day,
             session: EquitySession::Regular,
             constraints: None,
@@ -38616,26 +38646,37 @@ mod tests {
                 .limit_now
         };
         let own = model
-            .reprice(id, None, d(150, 2), false, Actor::Human)
+            .reprice(id, None, d(350, 2), false, Actor::Human)
             .await
             .expect("answers");
         assert_eq!(own, RepriceAnswer::Replaced);
         model.settle().await;
         assert_eq!(limit(), None, "its own net replaces nothing");
         let answer = model
-            .reprice(id, None, d(145, 2), false, Actor::Human)
+            .reprice(id, None, d(345, 2), false, Actor::Human)
             .await
             .expect("reprices");
         assert_eq!(answer, RepriceAnswer::Replaced);
         model.settle().await;
-        assert_eq!(limit(), Some(d(-145, 2)));
+        assert_eq!(limit(), Some(d(-345, 2)));
         let again = model
-            .reprice(id, None, d(140, 2), false, Actor::Human)
+            .reprice(id, None, d(341, 2), false, Actor::Human)
             .await
             .expect("reprices again");
         assert_eq!(again, RepriceAnswer::Replaced);
         model.settle().await;
-        assert_eq!(limit(), Some(d(-140, 2)), "a second reprice moves it too");
+        assert_eq!(
+            limit(),
+            Some(d(-341, 2)),
+            "on its net's tick, off its legs'"
+        );
+        let off = model
+            .reprice(id, None, d(3_415, 3), false, Actor::Human)
+            .await;
+        assert!(
+            matches!(&off, Err(TradingError::Refused(why)) if why == "3.415 is off the tick of 0.01"),
+            "{off:?}"
+        );
     }
 
     /// An order row's average is its entry's fills alone; its fees are every

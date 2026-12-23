@@ -30,6 +30,7 @@ use taji_plugin::vendor::Levy;
 use taji_types::Venue;
 
 use crate::config::Fee;
+use crate::instrument::off_tick;
 use crate::slippage::{MIN, Sample};
 
 /// What the order asks for, as a route reads it. Everything a venue could
@@ -306,7 +307,7 @@ impl AssetFacts {
         self.facts
             .ticks
             .as_ref()
-            .is_none_or(|ticks| multiple_of(px, ticks.at(px)))
+            .is_none_or(|ticks| off_tick(px, ticks.at(px)).is_none())
     }
 }
 
@@ -1031,13 +1032,9 @@ fn venue_refusal(row: &RouteRow, intent: &RouteIntent) -> Option<String> {
         ));
     }
     if let Some(ticks) = &asset.facts.ticks
-        && let Some(px) = intent.prices.iter().find(|px| !asset.on_tick(**px))
+        && let Some(why) = (intent.prices.iter()).find_map(|px| off_tick(*px, ticks.at(*px)))
     {
-        return Some(format!(
-            "{} is off the tick of {}",
-            px.normalize(),
-            ticks.at(*px).normalize()
-        ));
+        return Some(why);
     }
     ((intent.fractional || intent.notional) && asset.fractionable == Some(false))
         .then(|| "this name trades whole shares only".to_string())
