@@ -1,6 +1,6 @@
 // With no layer bound, `useLayers` renders its pane for nothing: its list is empty whatever the renderer does. The shown
 // answer's lease layers draw beside the chart's bindings, on the lease's chart and symbol only, and leave when another is recalled.
-import { afterAll, beforeAll, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, expect, mock, spyOn, test } from "bun:test";
 import { tableFromArrays, tableToIPC } from "apache-arrow";
 import * as windowSdk from "@taji/plugin/window";
 import { answered, registerDom } from "@taji/kit/test/dom";
@@ -200,6 +200,8 @@ test("a history-only layer whose read answers rows opens no stream, and nothing 
     drawn = useLayers({ chart: "desk/d/chart/1", engine, canvas, lost: 0, indicators: BOUND, leased: none, hidden, times: bars, timeframe: "5m", session: null, mode: "linear", flip: false, palette: documentPalette(), camera, frame: () => view, price: String, onRasterStep: () => {}, onOverPrice: () => {}, foot: NO_FOOT });
     return null;
   }
+  // Held, since a build past `BUILD_CAP_MS` faults its row and a busy machine's is.
+  const clock = spyOn(performance, "now").mockReturnValue(0);
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   client.setQueryData(["read", "plugins"], PLUGINS);
   const root = createRoot(document.body.appendChild(document.createElement("div")));
@@ -213,6 +215,7 @@ test("a history-only layer whose read answers rows opens no stream, and nothing 
   // The legend's `.lg-fault` is a layer's `error` or `need` (Legend.tsx): neither is set.
   expect(drawn.map((one) => [one.id, one.error, one.need])).toEqual([["b1", null, null]]);
   await act(async () => root.unmount());
+  clock.mockRestore();
 });
 
 test("a bound taji.stats layer's drawn carries its foot band and its rows' names before any build", async () => {
