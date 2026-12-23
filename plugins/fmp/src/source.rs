@@ -1,6 +1,7 @@
 //! Financial Modeling Prep's reads: a stock's daily bars off the client the
-//! seat files, and its quotes and forming day off FMP's quote row, which
-//! states the last regular price and the day's figures and never a book.
+//! seat files, its quotes and forming day off FMP's quote row, which states
+//! the last regular price and the day's figures and never a book, and every
+//! other product through [`answer`], each read in its module.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -19,7 +20,7 @@ use taji_plugin::vendor::{
     Unit, VendorError, Words, ticks, vendor_error,
 };
 
-use crate::{Client, FmpError, lookup, provider, spell};
+use crate::{Client, FmpError, lookup, market, provider, spell};
 
 const EQUITY: InstrumentClass = InstrumentClass::Equity;
 
@@ -29,6 +30,15 @@ pub const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (EQUITY, DataProduct::Search, Span::History),
     (EQUITY, DataProduct::Instrument, Span::History),
     (EQUITY, DataProduct::Details, Span::History),
+    (EQUITY, DataProduct::News, Span::History),
+    (EQUITY, DataProduct::Screener, Span::History),
+];
+
+const WORDS: &[(DataProduct, Span, &str)] = &[
+    (DataProduct::Screener, Span::History, "scan"),
+    (DataProduct::Screener, Span::History, "filter"),
+    (DataProduct::Screener, Span::History, "list"),
+    (DataProduct::Screener, Span::History, "market"),
 ];
 
 const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
@@ -83,6 +93,16 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
             "dividend_per_share",
         ],
     ),
+    (
+        EQUITY,
+        DataProduct::News,
+        &["summary", "url", "source", "image_url"],
+    ),
+    (
+        EQUITY,
+        DataProduct::Screener,
+        &["name", "last", "change", "change_pct", "volume", "list"],
+    ),
 ];
 
 static CAP: ProviderCap = ProviderCap {
@@ -106,20 +126,26 @@ static CAP: ProviderCap = ProviderCap {
     forms_day: true,
 };
 
-/// What FMP declares: daily bars and quotes of stocks. Its plans gate routes
-/// and symbols, not classes, so each is learned off FMP's own refusal.
+/// What FMP declares, of stocks alone. Its plans gate routes and symbols, not
+/// classes, so each is learned off FMP's own refusal.
 pub static FACTS: Facts = Facts {
     id: crate::ID,
     seat: Seat::Key { anew: false },
     reads: READS,
     fills: FILLS,
+    words: WORDS,
+    market_wide: &[DataProduct::News],
+    hotlists: market::HOTLISTS,
     quote_batch: 100,
     details_from: &[DataProduct::Instrument],
     now_only: &[
         (EQUITY, DataProduct::Search),
         (EQUITY, DataProduct::Instrument),
         (EQUITY, DataProduct::Details),
+        (EQUITY, DataProduct::Screener),
     ],
+    // A capped answer.
+    unranged: &[DataProduct::News],
     rows,
     bars: Some((crate::BARS_FORMAT, bars)),
     bars_cap: Some(&CAP),
@@ -133,6 +159,8 @@ fn rows(product: DataProduct, raw: &Value, seen: i64) -> Rows {
         DataProduct::Search => Rows::Search(lookup::search_rows(raw, seen)),
         DataProduct::Instrument => Rows::Instrument(lookup::instrument_rows(raw, seen)),
         DataProduct::Details => Rows::Details(lookup::details_rows(raw, seen)),
+        DataProduct::News => Rows::News(market::news_rows(raw, seen)),
+        DataProduct::Screener => Rows::Screener(market::screener_rows(raw, seen)),
         _ => Rows::None,
     }
 }
@@ -296,6 +324,8 @@ pub async fn answer(client: &Client, ask: &Unit) -> Result<Value, VendorError> {
     match ask.product {
         DataProduct::Search => lookup::search(client, ask).await,
         DataProduct::Instrument => lookup::profile(client, ask).await,
+        DataProduct::News => market::news(client, ask).await,
+        DataProduct::Screener => market::screener(client, ask).await,
         product => Err(VendorError::NoSource(format!(
             "fmp reads no {} {}",
             ask.class.wire(),

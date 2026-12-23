@@ -127,12 +127,9 @@ async fn bars_dividend() {
     bars("bars_dividend", Adjustment::SplitDividendSpinoff).await;
 }
 
-/// `product` of AAPL mapped as the hub maps it; `None`,
-/// its cell written, without a key or where the plan lacks it.
-async fn rows(product: DataProduct, words: &[(&str, &str)]) -> Option<Rows> {
-    let word = product.wire();
-    let fmp = client(word)?;
-    let ask = Unit {
+/// `product` of AAPL, as the hub asks it.
+fn ask(product: DataProduct, words: &[(&str, &str)]) -> Unit {
+    Unit {
         product,
         class: InstrumentClass::Equity,
         asked: Some("equity:AAPL".parse().expect("an item")),
@@ -143,13 +140,24 @@ async fn rows(product: DataProduct, words: &[(&str, &str)]) -> Option<Rows> {
             .map(|(word, value)| ((*word).to_string(), (*value).to_string()))
             .collect(),
         refresh: false,
-    };
-    match answer(&fmp, &ask).await {
+    }
+}
+
+/// `ask`'s answer mapped as the hub maps it; `None`, its cell written, without
+/// a key or where the plan lacks it.
+async fn mapped(word: &str, ask: &Unit) -> Option<Rows> {
+    let fmp = client(word)?;
+    match answer(&fmp, ask).await {
         Ok(body) => {
             let now = taji_plugin::clock::now().as_second();
-            Some((FACTS.rows)(product, &body, now))
+            Some((FACTS.rows)(ask.product, &body, now))
         }
         Err(VendorError::PlanRefused(_)) => {
+            cell(word, "SKIP plan");
+            None
+        }
+        // FMP's own 402 for a value, or for the screen's route.
+        Err(VendorError::NoSource(why)) if why.starts_with("Financial Modeling Prep") => {
             cell(word, "SKIP plan");
             None
         }
@@ -158,6 +166,10 @@ async fn rows(product: DataProduct, words: &[(&str, &str)]) -> Option<Rows> {
             panic!("{word}: {e}")
         }
     }
+}
+
+async fn rows(product: DataProduct, words: &[(&str, &str)]) -> Option<Rows> {
+    mapped(product.wire(), &ask(product, words)).await
 }
 
 #[tokio::test]
@@ -181,6 +193,83 @@ async fn instrument() {
     assert_eq!(rows[0].kind.as_deref(), Some("stock"));
     assert!(rows[0].listed_date.is_some(), "{rows:?}");
     cell("instrument", "PASS");
+}
+
+/// A week's stories, none published later than now: read as New York time, a
+/// UTC stamp would be.
+async fn news_of(word: &str, wide: bool) {
+    let now = taji_plugin::clock::now().as_second();
+    let aapl = ask(DataProduct::News, &[]);
+    let ask = Unit {
+        asked: aapl.asked.clone().filter(|_| !wide),
+        from: Some(now - 7 * 86_400),
+        to: None,
+        limit: Some(50),
+        ..aapl
+    };
+    let Some(Rows::News(rows)) = mapped(word, &ask).await else {
+        return;
+    };
+    assert!(!rows.is_empty(), "no story in a week");
+    let now = taji_plugin::clock::now().as_second();
+    for row in &rows {
+        assert!(
+            row.published_utc <= now,
+            "published later than now: {row:?}"
+        );
+    }
+    if !wide {
+        assert!(
+            rows.iter()
+                .all(|row| row.symbols.iter().any(|s| s == "AAPL")),
+            "{rows:?}"
+        );
+    }
+    cell(word, "PASS");
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn news() {
+    news_of("news", false).await;
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn news_latest() {
+    news_of("news_latest", true).await;
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn hotlists() {
+    for hotlist in FACTS.hotlists {
+        let ask = ask(DataProduct::Screener, hotlist.words);
+        let Some(Rows::Screener(rows)) = mapped(hotlist.list, &ask).await else {
+            continue;
+        };
+        assert!(!rows.is_empty(), "{} is empty", hotlist.list);
+        for row in &rows {
+            assert!(row.last.is_some() && row.change_pct.is_some(), "{row:?}");
+        }
+        cell(hotlist.list, "PASS");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn screen() {
+    let filter = "priceMoreThan=100;exchange=NASDAQ;isEtf=false";
+    let words = [("scan", "screen"), ("filter", filter)];
+    let ask = ask(DataProduct::Screener, &words);
+    let Some(Rows::Screener(rows)) = mapped("screen", &ask).await else {
+        return;
+    };
+    assert!(rows.iter().any(|row| row.symbol == "AAPL"), "{rows:?}");
+    for row in &rows {
+        assert!(row.last.is_some_and(|last| last >= 100.into()), "{row:?}");
+    }
+    cell("screen", "PASS");
 }
 
 #[tokio::test]

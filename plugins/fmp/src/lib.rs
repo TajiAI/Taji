@@ -1,8 +1,9 @@
 //! Financial Modeling Prep (FMP) over plain HTTP, the kernel's only code that
 //! calls `financialmodelingprep.com`: a stock's last price and day
-//! (`/stable/quote`, a list on `/stable/batch-quote`) and its daily bars on
-//! three price bases (`/stable/historical-price-eod/…`). No plan is named
-//! here: FMP refuses what a plan lacks request by request, a 402 read by its
+//! (`/stable/quote`, a list on `/stable/batch-quote`), its daily bars on
+//! three price bases (`/stable/historical-price-eod/…`), its search and
+//! profile (`lookup`), and its news, hotlists and stock screen (`market`). No
+//! plan is named here: FMP refuses what a plan lacks request by request, a 402 read by its
 //! shape. A route off the plan is remembered and never asked again by that
 //! client; a symbol, period or limit off it passes that one ask on. Every
 //! request is counted on one budget per key, unbounded until a 429 holds it,
@@ -14,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 mod lookup;
+mod market;
 mod offer;
 pub mod source;
 
