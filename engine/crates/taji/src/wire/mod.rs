@@ -5997,10 +5997,10 @@ fn net_now(
 /// `plans/disarm` on `trading/<acct>` withdraws of the account's protective
 /// exits, read now, in words: `withdraws <exit>; …; leaves <n> <symbol>
 /// shares bare`; `None` where it withdraws none. A protective exit is a
-/// plan's leg (a level Taji holds among them), or an order working, held by
-/// Taji or held by the venue whose fill would reduce the position in its
-/// instrument, an entry carrying exits once any of it filled. The shares an
-/// exit leaves bare are those it covers, up to the position.
+/// plan's leg (a level Taji holds among them), or an order working, `moving`,
+/// held by Taji or held by the venue whose fill would reduce the position in
+/// its instrument, an entry carrying exits once any of it filled. The shares
+/// an exit leaves bare are those it covers, up to the position.
 fn withdrawn(
     target: &str,
     body: &[u8],
@@ -6027,12 +6027,8 @@ fn withdrawn(
             }
         }
         ["orders", "cancel_all"] => {
-            // A venue-held row keeps its own cancel: `cancel_all` leaves it.
-            let rows = read("orders?working=1")["rows"].take();
-            for row in rows.as_array().into_iter().flatten() {
-                if row["venue_held"] != true {
-                    exits.order(row);
-                }
+            for row in cancel_all_reaches(read) {
+                exits.order(&row);
             }
         }
         ["orders", id, "cancel"] => {
@@ -6058,6 +6054,36 @@ fn withdrawn(
         _ => {}
     }
     exits.words()
+}
+
+/// The account's `orders` rows a `cancel_all` cancels, off its `read`: the
+/// working ones but the venue-held, which keep their own cancel, and each a
+/// move has cancelled while the order in its stead is not listed yet.
+fn cancel_all_reaches(read: impl Fn(&str) -> Value) -> Vec<Value> {
+    let rows = |query: &str| match read(&format!("orders?{query}"))["rows"].take() {
+        Value::Array(rows) => rows,
+        _ => Vec::new(),
+    };
+    // Never acked, a `moving` order is the one placed in another's stead.
+    let in_stead = |row: &Value| row["moving"] == true && row["acked_utc"].is_null();
+    // Read first: a move that settles between the reads is in one of them.
+    let mut moving = rows("limit=10000");
+    moving.retain(|row| row["moving"] == true && !in_stead(row));
+    let mut reached = rows("working=1");
+    reached.retain(|row| row["venue_held"] != true);
+    let mut placed: Vec<String> = (reached.iter())
+        .filter(|row| in_stead(row))
+        .map(order_head)
+        .collect();
+    moving.retain(|row| {
+        let listed = (reached.iter())
+            .any(|on| [&row["intent_id"], &row["successor"]].contains(&&on["intent_id"]));
+        // `successor` is null until the place is accepted: its order tells it.
+        let stood_for = placed.iter().position(|head| *head == order_head(row));
+        !listed && stood_for.map(|at| placed.swap_remove(at)).is_none()
+    });
+    reached.append(&mut moving);
+    reached
 }
 
 /// What the agent's act on `target` (`trading/<acct>/…`) reaches of orders
@@ -6252,7 +6278,7 @@ impl Exits {
         }
     }
 
-    /// One `orders` row, where it is a protective exit still working.
+    /// One `orders` row, where it is a protective exit still working or `moving`.
     fn order(&mut self, row: &Value) {
         if row["venue_held"] == true {
             let side = serde_json::from_value::<Side>(row["side"].clone());
@@ -6270,7 +6296,7 @@ impl Exits {
             }
             return;
         }
-        if row["ended_utc"].is_number() || !row["why"].is_null() {
+        if row["moving"] != true && (row["ended_utc"].is_number() || !row["why"].is_null()) {
             return;
         }
         let Ok(kind) = row_kind(row) else {

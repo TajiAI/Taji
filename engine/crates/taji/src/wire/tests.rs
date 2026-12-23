@@ -6921,6 +6921,14 @@ async fn replaced_coin_limit(
     side: &str,
     price: i64,
 ) -> (String, String) {
+    let old = coin_limit(addr, model, side, price).await;
+    hand_reprices(addr, &old, price - 1000);
+    let live = successor_of(addr, &old).await;
+    (old, live)
+}
+
+/// A working BTC/USD limit of 0.5 on the sim at `price`: its id.
+async fn coin_limit(addr: SocketAddr, model: &TradingModel, side: &str, price: i64) -> String {
     model.mark("BTC/USD", Decimal::new(50_000, 0), taji_types::clock::now());
     let limit = json!({ "account": ACCOUNT, "ref_price": "50000", "kind": { "Order": {
         "instrument": { "Crypto": { "pair": "BTC/USD" } }, "side": side, "qty": "0.5",
@@ -6929,20 +6937,24 @@ async fn replaced_coin_limit(
     let door = "/verb/trading/orders/crypto/place";
     let (status, said) = post_as(addr, HAND, door, &limit.to_string());
     assert_eq!(status, 202, "{said}");
-    let old = json(&said)["intent_id"]
+    let id = json(&said)["intent_id"]
         .as_str()
         .expect("its id")
         .to_string();
-    let node = format!("trading/{ACCOUNT}/orders/{old}");
     until_async("the limit works", || {
-        json(&get(addr, &format!("/read/{node}")).1)["line_state"] == "WORKING"
+        json(&get(addr, &format!("/read/trading/{ACCOUNT}/orders/{id}")).1)["line_state"]
+            == "WORKING"
     })
     .await;
-    let body = json!({ "price": (price - 1000).to_string() }).to_string();
-    let (status, said) = post_as(addr, HAND, &format!("/verb/{node}/reprice"), &body);
+    id
+}
+
+/// The person's reprice of order `id` to `price`, taken.
+fn hand_reprices(addr: SocketAddr, id: &str, price: i64) {
+    let path = format!("/verb/trading/{ACCOUNT}/orders/{id}/reprice");
+    let body = json!({ "price": price.to_string() }).to_string();
+    let (status, said) = post_as(addr, HAND, &path, &body);
     assert_eq!(status, 202, "{said}");
-    let live = successor_of(addr, &old).await;
-    (old, live)
 }
 
 /// The order working in `id`'s stead, once a reprice placed one.
@@ -28610,6 +28622,60 @@ async fn an_agents_cancel_by_a_retired_id_withdraws_the_live_exit() {
         }
         withdrawn(addr, &approval_id);
     }
+    assert!(model.is_working(live.parse().expect("a uuid")));
+}
+
+/// A move the sim cannot make in place cancels the order, then places another:
+/// before the second is on file and while its POST is out, the agent's cancel
+/// by the old id and its `cancel_all` wait, naming the shares of the one exit.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_cancel_between_a_moves_cancel_and_its_place_waits_for_approval() {
+    let [places, cancels] = [(); 2].map(|()| Arc::new(tokio::sync::Semaphore::new(0)));
+    let (_dir, root, model) = crate::fake::sim_root_held(&places, &cancels).await;
+    let addr = wire(approvals_app(true, &model), Stamper::booted());
+    model.mark("BTC/USD", Decimal::new(50_000, 0), taji_types::clock::now());
+    // The position's order and the limit.
+    places.add_permits(2);
+    model
+        .place_at_market(
+            &"crypto:BTC/USD".parse().expect("an item"),
+            taji_brokerage::intent::Side::Buy,
+            Decimal::ONE,
+            false,
+        )
+        .await
+        .expect("the sim fills at market");
+    let old = coin_limit(addr, &model, "Sell", 60_000).await;
+    let orders = format!("trading/{ACCOUNT}/orders");
+    let working = || {
+        let rows = json(&get(addr, &format!("/read/{orders}?working=1")).1);
+        rows["rows_total"].as_u64().expect("a count")
+    };
+    let parks = |when: &str| {
+        for act in [&format!("{old}/cancel"), "cancel_all"] {
+            let id = agent_parks(addr, &format!("/verb/{orders}/{act}"), "");
+            let summary = approval(addr, &id)["summary"].to_string();
+            assert!(
+                summary.contains("leaves 0.5 BTC/USD shares bare"),
+                "{act} {when}: {summary}"
+            );
+            withdrawn(addr, &id);
+        }
+    };
+
+    hand_reprices(addr, &old, 59_000);
+    // The venue took the cancel and holds its answer: a pass reads the order ended.
+    let end = std::time::Instant::now() + HANG;
+    while working() > 0 {
+        assert!(std::time::Instant::now() < end, "the cancel never landed");
+        let _ = root.sighted(ACCOUNT).await;
+    }
+    parks("before the place is on file");
+    cancels.add_permits(1);
+    until_async("the place is on file", || working() > 0).await;
+    parks("while the place is out");
+    places.add_permits(1);
+    let live = successor_of(addr, &old).await;
     assert!(model.is_working(live.parse().expect("a uuid")));
 }
 

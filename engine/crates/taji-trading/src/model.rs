@@ -11741,12 +11741,15 @@ impl TradingModel {
             let cost: Decimal = entries.iter().map(|f| f.price * f.qty.abs()).sum();
             (cost / qty).normalize()
         });
+        // Read before `successor`: a fallback names it, then lets the lane go.
+        let moving = self.reprice_in_flight(id);
         Placement {
             chase,
             exits,
             account: self.account.clone(),
             live: self.is_live(),
             route_why,
+            moving,
             successor: self.successor(id),
             avg_fill_price,
             fees: (fills.iter())
@@ -13558,6 +13561,9 @@ pub struct Placement {
     pub live: bool,
     /// Why the router chose the account, `null` on an order that named it.
     pub route_why: Option<String>,
+    /// Whether a reprice or a cancel of it is out: while `true` the row may read
+    /// ended though an order is about to work in its stead.
+    pub moving: bool,
     /// The id of the order now working where a reprice placed it anew.
     #[schemars(with = "Option<String>")]
     pub successor: Option<Uuid>,
@@ -23588,6 +23594,38 @@ mod tests {
         cancelled.expect("the cancel waits out the fallback and follows it");
         model.settle().await;
         assert!(!model.is_working(next));
+    }
+
+    /// An order a fallback cancelled reads `moving` while the place in its stead
+    /// is out, and neither order does once the move has settled.
+    #[tokio::test]
+    async fn moving_reads_true_through_a_fallback_and_false_once_it_settles() {
+        let dir = tempfile::tempdir().unwrap();
+        let (model, gate, id) = held_fallback(dir.path()).await;
+        let row = |id: Uuid| {
+            model
+                .read(&format!("trading/{ACCOUNT}/orders/{id}"))
+                .unwrap()
+        };
+        assert_eq!(row(id)["moving"], false);
+        let during = async {
+            fallback_cancelled(&model, id).await;
+            let old = row(id);
+            assert!(old["ended_utc"].is_number(), "{old}");
+            assert_eq!(old["moving"], true, "{old}");
+            gate.open.add_permits(1);
+        };
+        let (repriced, ()) = tokio::join!(
+            model.reprice(id, None, d(19900, 2), false, Actor::Human),
+            during
+        );
+        let Ok(RepriceAnswer::Fallback { intent_id: next }) = repriced else {
+            panic!("{repriced:?}");
+        };
+        assert_eq!(
+            [id, next].map(|id| row(id)["moving"].clone()),
+            [false, false]
+        );
     }
 
     /// A `HeldPlace` model with one limit of AMD resting at 200: the limit's

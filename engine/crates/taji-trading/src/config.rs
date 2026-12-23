@@ -217,6 +217,27 @@ impl Carry {
         }
     }
 
+    /// This carry with each POST on `account` waiting for a permit of `places`,
+    /// and each cancel's answer, the cancel taken, for one of `cancels`.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn held(
+        mut self,
+        account: &str,
+        places: &Arc<tokio::sync::Semaphore>,
+        cancels: &Arc<tokio::sync::Semaphore>,
+    ) -> Self {
+        let venue = self.brokers.remove(account).expect("a carried arm");
+        let held = Wrapped {
+            venue,
+            exercises: false,
+            places: Some(places.clone()),
+            cancels: Some(cancels.clone()),
+        };
+        self.brokers.insert(account.to_string(), Arc::new(held));
+        self
+    }
+
     /// The accounts whose arm this carries.
     pub fn accounts(&self) -> impl Iterator<Item = &str> {
         self.brokers.keys().map(String::as_str)
@@ -318,6 +339,7 @@ impl Armed {
             venue: ops,
             exercises: true,
             places: None,
+            cancels: None,
         };
         Self((Arc::new(venue), reads, wake))
     }
@@ -332,19 +354,21 @@ impl Armed {
             venue: ops,
             exercises: false,
             places: Some(gate.clone()),
+            cancels: None,
         };
         (gate, Self((Arc::new(venue), reads, wake)))
     }
 }
 
 /// A venue that forwards everything to the one it wraps but what its knobs
-/// change: `exercises` accepts every `exercise`, and `places` holds each POST
-/// for one permit.
+/// change: `exercises` accepts every `exercise`, `places` holds each POST for
+/// one permit, and `cancels` each cancel's answer, the cancel taken.
 #[cfg(any(test, feature = "test-support"))]
 struct Wrapped {
     venue: Arc<dyn ExecutionOps>,
     exercises: bool,
     places: Option<Arc<tokio::sync::Semaphore>>,
+    cancels: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -358,7 +382,11 @@ impl ExecutionOps for Wrapped {
     }
 
     fn write_wait(&self) -> std::time::Duration {
-        self.venue.write_wait()
+        // A test holds these calls: only a hang ends one.
+        match self.cancels {
+            Some(_) => taji_types::testing::HANG,
+            None => self.venue.write_wait(),
+        }
     }
 
     fn capabilities(&self) -> CapabilityMatrix {
@@ -425,7 +453,18 @@ impl ExecutionOps for Wrapped {
     }
 
     fn cancel_order(&self, token: &str, order_id: &str) -> Answering<'_, ()> {
-        self.venue.cancel_order(token, order_id)
+        let cancel = self.venue.cancel_order(token, order_id);
+        let Some(gate) = self.cancels.clone() else {
+            return cancel;
+        };
+        Box::pin(async move {
+            cancel.await?;
+            gate.acquire()
+                .await
+                .expect("the gate is never closed")
+                .forget();
+            Ok(())
+        })
     }
 
     fn supports_replace(&self, class: InstrumentClass) -> taji_brokerage::capabilities::Tri {
