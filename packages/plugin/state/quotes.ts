@@ -63,6 +63,8 @@ type Stream = {
    *  and whether it says stale. */
   day: DayQuote | undefined;
   book: Quote | undefined;
+  /** Whether `day`'s price was stated before a lapse or a refusal: shown with it until a row ends that, and dropped then. */
+  before: boolean;
   late: Delay | null;
   stale: boolean;
   off: Off;
@@ -151,6 +153,8 @@ function compose(one: Stream): void {
   wakes.moved(one.item);
 }
 
+const priced = (one: Stream) => one.day?.last != null;
+
 function frame(header: MarketEvent, arrow: Uint8Array | null): void {
   const one = byId.get(header.id);
   if (!one) return;
@@ -168,6 +172,7 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
     if (lapsing) return;
     one.off = refusalOf(header);
     if (one.streamed > 0) one.day = one.book = undefined;
+    one.before = priced(one);
   } else if (header.type === "status") {
     // A feed that is down or failed states no live book until a row comes again; one that lapsed keeps its last day, marked.
     if (rereading) return;
@@ -181,6 +186,7 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
     if (failed) one.retry.refused();
     else if (dead) one.retry.lapsed();
     const off: Off = lapsing && (failed || !dead) ? one.off : failed ? { refused: said ?? "failed", ...code } : dead ? { lapsed: said ?? "disconnected" } : null;
+    if (dead) one.before = priced(one);
     if (JSON.stringify(late) === JSON.stringify(one.late) && stale === one.stale && JSON.stringify(off) === JSON.stringify(one.off) && !(dead && one.book)) return;
     one.late = late;
     one.stale = stale;
@@ -202,11 +208,18 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
     const day = dayFromArrow(table, one.item);
     if (!day) return;
     const book = quoteFromArrow(table);
-    // A row of a book alone states no price: the last one stated stands beside it, with its day.
-    const was = { day: one.day, book: one.book };
+    // A row of a book alone states no price: the last one stated stands beside it, with its day, unless a lapse came
+    // between: that one is asked again, never shown as live.
+    const dropped = one.before && one.off === null;
+    const was = dropped ? { day: undefined, book: undefined } : { day: one.day, book: one.book };
     const [newer, older] = behind ? [was, { day, book }] : [{ day, book }, was];
     one.day = newer.day?.last === null && older.day?.last != null ? { ...older.day, session: newer.day.session, next: newer.day.next } : newer.day;
     one.book = newer.book && { ...newer.book, trade: newer.book.trade ?? older.book?.trade ?? null };
+    one.before &&= !dropped && day.last === null;
+    if (dropped && day.last === null && one.rereadAt === null) {
+      one.rereadAt = one.streamed;
+      reread(one);
+    }
   } else return;
   compose(one);
 }
@@ -216,6 +229,7 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
 function down(): void {
   for (const one of streams.values()) {
     one.book = undefined;
+    one.before = priced(one);
     one.off ??= { lapsed: "disconnected" };
     compose(one);
   }
@@ -225,8 +239,9 @@ function opened(): void {
   for (const one of streams.values()) {
     one.retry.stop();
     ask(one);
-    if (one.rereadAt === null && one.seeded) one.rereadAt = one.streamed;
-    if (one.rereadAt !== null) reread(one);
+    if (one.rereadAt === null && !one.seeded) continue;
+    one.rereadAt = one.streamed;
+    reread(one);
   }
 }
 
@@ -257,7 +272,7 @@ export function watchQuote(item: string, seed = false): () => void {
   const key = item;
   let one = streams.get(key);
   if (!one) {
-    const made: Stream = { id: `q${++ids}`, item, readers: 0, day: undefined, book: undefined, late: null, stale: false, off: null, shown: undefined, quote: undefined, streamed: 0, seeded: false, rereadAt: null, retry: retry(() => again(made)), version: ++stamps };
+    const made: Stream = { id: `q${++ids}`, item, readers: 0, day: undefined, book: undefined, before: false, late: null, stale: false, off: null, shown: undefined, quote: undefined, streamed: 0, seeded: false, rereadAt: null, retry: retry(() => again(made)), version: ++stamps };
     one = made;
     streams.set(key, one);
     heard(one);

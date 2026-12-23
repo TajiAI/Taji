@@ -22,7 +22,7 @@ import { paneWho, type Preview } from "@taji/kit/trade/ticket";
 import PhoneSheet from "@taji/kit/ui/Sheet";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import { useNode, type AccountRow, type LinkNode } from "@taji/plugin";
-import { approvalPost } from "@taji/plugin/window";
+import { approvalPost, kernelNow } from "@taji/plugin/window";
 import { previewLines } from "../trade/words";
 import { groupLines, heldBy, spaced } from "../connections/model";
 import { openedQuery } from "./asked";
@@ -59,7 +59,8 @@ const parkedStrategy = ({ route, preview }: Approval) => {
   return null;
 };
 
-const seconds = () => Date.now() / 1000;
+/** On the kernel's clock, which an approval's life is told on: a phone's own may be off. */
+const seconds = () => kernelNow() / 1000;
 
 const ago = (secs: number) => (secs < 60 ? "just now" : secs < 3600 ? `${Math.floor(secs / 60)} min ago` : `${Math.floor(secs / 3600)} h ago`);
 
@@ -92,7 +93,14 @@ export default function Approvals({ answerMs }: { answerMs?: number }) {
   const nearest = Math.min(...pending.map((one) => one.expires_at));
   useEffect(() => {
     if (nearest === Infinity) return;
-    const wake = setTimeout(() => setNow(seconds()), Math.max(0, nearest * 1000 - Date.now()) + 50);
+    let wake: ReturnType<typeof setTimeout>;
+    // Set again where the kernel's clock was corrected backwards meanwhile.
+    const arm = () =>
+      void (wake = setTimeout(() => {
+        setNow(seconds());
+        if (seconds() <= nearest) arm();
+      }, Math.max(0, nearest * 1000 - kernelNow()) + 50));
+    arm();
     return () => clearTimeout(wake);
   }, [nearest]);
   const accounts = useNode<LinkNode>("link").data?.accounts ?? [];

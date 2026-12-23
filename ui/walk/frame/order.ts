@@ -1,5 +1,5 @@
 // `pane_gate.sh`'s order rows, in the window the gate's fork kernel (booted again on its dirs: samplefeed linked, the
-// wall's clock) starts itself (`ui/window`), keyed: the one window holding this run's by-hand token. The walk never
+// test clock) starts itself (`ui/window`), keyed: the one window holding this run's by-hand token. The walk never
 // launches Electron: it wakes Node's inspector in that window's main process (`SIGUSR1`) and drives the window from
 // there, each click a real input event (its debugger's `Input.dispatchMouseEvent`), each read the frame's or the page's own
 // (`executeJavaScript`), the page's requests seen through its debugger. Every write and layout verb goes through the

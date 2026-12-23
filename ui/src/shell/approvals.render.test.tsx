@@ -103,6 +103,24 @@ async function open(answerMs?: number, link: { state: "on" | "off"; heard: strin
   );
   await answered(queryClient);
 }
+test("an approval's life is told on the kernel's clock: on a phone two hours fast its card still shows, its minutes left right", async () => {
+  approvals = [row("a1", LIVE)];
+  const { read } = await import("@taji/plugin");
+  const told = async (at: number) => {
+    const serve = globalThis.fetch;
+    globalThis.fetch = (async () => Response.json({}, { headers: { date: new Date(at * 1000).toUTCString() } })) as unknown as typeof fetch;
+    await read("ui/settings");
+    globalThis.fetch = serve;
+  };
+  setSystemTime(new Date((NOW + 2 * 3600) * 1000));
+  await told(NOW);
+  await open();
+  expect(cards()).toHaveLength(1);
+  expect(card("a1").textContent).toContain("58 min");
+  setSystemTime(new Date(NOW * 1000));
+  await told(NOW);
+});
+
 /** The open card and each folded row, in the column's order. */
 const cards = () => [...document.querySelectorAll('[data-eid="approvals.card"],[data-eid="approvals.fold"]')];
 const fold = (id: string) => document.querySelector<HTMLElement>(`[data-eid="approvals.fold"][data-id="${id}"]`)!;

@@ -233,6 +233,44 @@ test("a closed socket keeps each day's figures marked lapsed and clears the book
   expect(quoteOf("equity:AAPL")!.lapsed).toBeUndefined();
 });
 
+test("a price from before a lapse never stands beside a live book: a row of a book alone after it asks the quote again, whose answer shows", async () => {
+  const booked: DayJson = { ...day0("AAPL"), last: null, as_of: null, change: null, change_pct: null, bid: "261.0", ask: "261.1" };
+  const fresh: DayJson = { ...day0("AAPL"), last: "261.05", change: "10.75" };
+  const lapse = (id: string) => live().frame({ type: "status", id, symbol: "AAPL", provider: "alpaca", liveness: "disconnected", error: "the stream closed" });
+  stops.push(watchQuote("equity:AAPL"));
+  await turn();
+  const { id } = askOf("equity:AAPL");
+  const gets = () => sent.filter((one) => one.type === "get").length;
+  rows(id, day0("AAPL"));
+  lapse(id);
+  expect(quoteOf("equity:AAPL")).toMatchObject({ last: "254.63", lapsed: "the stream closed" });
+  rows(id, booked);
+  expect(quoteOf("equity:AAPL")).toMatchObject({ last: null });
+  expect(quoteOf("equity:AAPL")!.lapsed).toBeUndefined();
+  expect(gets()).toBe(1);
+  rows(id, booked);
+  expect(gets()).toBe(1);
+  rows(`${id}.get`, fresh);
+  expect(quoteOf("equity:AAPL")).toMatchObject({ last: "261.05", change: "10.75" });
+
+});
+
+test("a socket reopened: the reread's price, answered before the stream's first row, is of after the lapse and stands beside its book", async () => {
+  stops.push(watchQuote("equity:AAPL", true));
+  await turn();
+  rows(askOf("equity:AAPL").id, day0("AAPL"));
+  jest.useFakeTimers();
+  live().onclose?.({ code: 1006 });
+  sent.length = 0;
+  await reopen();
+  const { id } = askOf("equity:AAPL");
+  rows(`${id}.get`, { ...day0("AAPL"), last: "262.00" });
+  rows(id, { ...day0("AAPL"), last: null, as_of: null, change: null, change_pct: null });
+  expect(quoteOf("equity:AAPL")).toMatchObject({ last: "262" });
+  expect(quoteOf("equity:AAPL")!.lapsed).toBeUndefined();
+  expect(sent.filter((one) => one.type === "get")).toHaveLength(1);
+});
+
 test("a vendor's lapse keeps the last figures too, with its words, and no book", async () => {
   const book = mount(() => useStreamedQuote("equity:META", true));
   await turn();

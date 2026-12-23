@@ -11,7 +11,7 @@ import { flushSync } from "react-dom";
 import { invalidate, SourceMark, switchDesk, useDayQuote, useDisplayTz, useNode, type LinkNode, type ToolbarProps, type View } from "@taji/plugin";
 import { panes } from "@taji/plugin/host";
 import { Reloadable } from "../failed";
-import { refuse, Slot, unlockAgain } from "@taji/plugin/window";
+import { kernelNow, refuse, Slot, unlockAgain } from "@taji/plugin/window";
 import { percent } from "@taji/kit/book/rows";
 import { ago } from "@taji/kit/news/rows";
 import { textOf } from "@taji/kit/state/item";
@@ -222,7 +222,7 @@ export function Strip({ deskId, node, front, onFront }: { deskId: string; node: 
 export function useSaid(): { said: Said; needs: number } {
   const { state } = useLink();
   const down = state === "on" ? null : LINK[state];
-  const now = Date.now() / 1000;
+  const now = kernelNow() / 1000;
   const needs = (useNode<{ state: string; expires_at: number }[]>("approvals").data ?? []).filter((one) => one.state === "pending" && one.expires_at > now).length;
   const working = useNode<{ hands?: Hand[] }>("agent").data?.hands?.find((hand) => hand.state === "working");
   const busy = useChat().chat.busy;

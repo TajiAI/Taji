@@ -6,6 +6,7 @@ export { LIMITS } from "./state/limits";
 export { market } from "./state/market";
 export { liveClient, queryClient } from "./state/store";
 export { hold } from "./state/settings";
+export { kernelNow } from "./state/wire";
 export { displayTzPost, setDisplayTz } from "./state/zone";
 export { approvalPost, asOneClick, cancelOrder, closePosition, oneClickOff, PLACE_BUDGET_MS, resumeTrading, reversePosition, send, stageOrder, type Draft, type Place, type Post } from "./trade/acts";
 export { legTicketDrawn, markDomDraft } from "./trade/float";
