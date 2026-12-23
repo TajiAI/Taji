@@ -13,6 +13,7 @@ const { connect } = await import("./channel");
 const { setTransport } = await import("../state/transport");
 const { usePaneState } = await import("../state/paneState");
 const { useNode } = await import("../state/store");
+const { Refused } = await import("../state/wire");
 const { usePaneShown } = await import("../ui/shown");
 const { RENDERED_WAIT_MS } = await import("./boot");
 
@@ -94,6 +95,16 @@ test("an unhandled rejection is reported", async () => {
   dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason }));
   await until(() => faults.length > 0);
   expect(faults.map((f) => [f.message, f.render])).toEqual([["nobody caught this", false]]);
+  host.close();
+});
+
+test("a refused read is a sentence where a pane draws it, and is reported to its author with its route and status", async () => {
+  const { host, faults } = await up({ id: "t3" } as Plugin);
+  const reason = new Refused("get/acme.levels", 501, { error: "not_served", reason: "no provider serves it" });
+  expect(reason.message).toBe("No provider serves it");
+  dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason }));
+  await until(() => faults.length > 0);
+  expect(faults.map((f) => f.message)).toEqual(["read get/acme.levels: 501: No provider serves it"]);
   host.close();
 });
 

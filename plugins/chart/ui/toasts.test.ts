@@ -81,7 +81,7 @@ test("an auto timeframe the kernel refuses says why", async () => {
   globalThis.fetch = (async (input: RequestInfo | URL) => (String(input).startsWith("/verb/") ? Response.json({ error: "held", reason: "The chart is gone" }, { status: 409 }) : Response.json({}))) as typeof fetch;
   try {
     await autoTimeframe("desk/d/chart/1");
-    expect(said).toEqual(["held: The chart is gone"]);
+    expect(said).toEqual(["The chart is gone"]);
   } finally {
     globalThis.fetch = real;
     unbind();

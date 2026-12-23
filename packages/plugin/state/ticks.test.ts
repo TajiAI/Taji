@@ -171,8 +171,8 @@ test("a refusal or a failed feed shows no rows and no lapse, and is asked again 
   live().frame({ type: "rows", id: trades, history: false }, prints("6"));
   live().frame({ type: "error", id: depth, status: 501, error: { error: "not_served", reason: "alpaca: no depth for equity" } });
   live().frame({ type: "status", id: trades, symbol: "SPY", provider: "failed", error: "feed failed" });
-  expect(ticksOf("depth", "equity:SPY")).toEqual({ rows: [], lapsed: null, delay: null, scope: null });
-  expect(ticksOf("trades", "equity:SPY")).toEqual({ rows: [], lapsed: null, delay: null, scope: null });
+  expect(ticksOf("depth", "equity:SPY")).toMatchObject({ rows: [], lapsed: null, delay: null, scope: null });
+  expect(ticksOf("trades", "equity:SPY")).toMatchObject({ rows: [], lapsed: null, delay: null, scope: null });
   expect(held.map((one) => one.ms)).toEqual([30_000, 30_000]);
   sent.length = 0;
   held[0]!.fn();
@@ -225,7 +225,7 @@ test("two providers of one item's book are two streams, each asked of its own; w
   expect([of("one").provider, of("one").lapsed]).toEqual([undefined, "upstream closed"]);
 });
 
-test("a stream of one named provider says what refused it over no rows, through each refused retry, until it is taken; on Auto a refusal is none", async () => {
+test("a stream says what refused it over no rows, one of a named provider as one on Auto, through each refused retry, until it is taken", async () => {
   const pinned = { provider: "one" };
   const of = () => ticksOf("depth", "equity:SPY", pinned);
   const id = () => sent.findLast((one) => one.type === "stream" && one.provider === "one")!.id;
@@ -238,7 +238,7 @@ test("a stream of one named provider says what refused it over no rows, through 
   live().frame({ type: "error", id: auto, status: 501, error });
   const refused = of();
   expect([refused.rows, refused.provider, refused.refused?.status, refused.refused?.body]).toEqual([[], undefined, 501, error]);
-  expect(ticksOf("depth", "equity:SPY").refused).toBeUndefined();
+  expect(ticksOf("depth", "equity:SPY").refused?.body).toEqual(error);
   held[0]!.fn();
   live().frame({ type: "error", id: id(), status: 501, error });
   expect(of()).toBe(refused);

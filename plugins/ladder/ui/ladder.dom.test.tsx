@@ -20,7 +20,7 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
   return new Response(JSON.stringify({ error: "not_found" }), { status: 404 });
 }) as unknown as typeof fetch;
 answerSettings();
-const { barsArrow, dayQuotesArrow, live, ROW_ARROWS, sent } = await import("@taji/plugin/test");
+const { barsArrow, bindShell, dayQuotesArrow, live, ROW_ARROWS, sent } = await import("@taji/plugin/test");
 const { previewTrading } = await import("@taji/plugin/window");
 const { DEFAULT_ZONE, PaneSource } = await import("@taji/plugin");
 const { TRADING } = await import("@taji/plugin/window");
@@ -458,11 +458,31 @@ test("a pin the book's stream refuses says why and draws no row, not the last bo
   untall();
 });
 
-test("on Auto a book nobody streams is no refusal: the quote's best bid and ask stand on their rows", async () => {
+test("on Auto a book nobody linked streams says so with the way to link one, over the quote's best bid and ask; a source that streams it clears the line", async () => {
   const untall = tall();
+  const opened: string[] = [];
+  const unbind = bindShell({ openView: (view) => void opened.push(view) });
   const told = await panes(null);
-  await act(async () => (print("95.00"), quote("95.00"), refuseBook("no linked provider streams depth")));
+  await act(async () => (print("95.00"), quote("95.00"), refuseBook("one: streams no equity depth; two: streams no equity depth")));
   await until(() => drawn() > 0);
-  expect([refusal(), told]).toEqual([null, []]);
+  expect(refusal()).toBe("No linked source streams a book for AAPLLink a source");
+  // The pane's own bar is a refused pick's.
+  expect(told).toEqual([]);
+  await act(async () => document.querySelector<HTMLElement>('[data-eid="ladder.link"]')!.click());
+  expect(opened).toEqual(["connections"]);
+  await act(async () => (live().frame({ type: "status", id: streamId("depth"), symbol: "AAPL", provider: "one", liveness: "live", delay_s: null }), bookOf(streamId("depth"), "12")));
+  await until(() => sized() === "12");
+  expect(refusal()).toBeNull();
+  unbind();
+  untall();
+});
+
+test("on Auto any other refusal of the book is said in the kernel's words", async () => {
+  const untall = tall();
+  await panes(null);
+  await act(async () => (print("95.00"), quote("95.00"), live().frame({ type: "error", id: streamId("depth"), status: 502, error: { error: "vendor", reason: "one: the book stream closed" } })));
+  await until(() => drawn() > 0);
+  expect(refusal()).toBe("One: the book stream closed");
+  expect(document.querySelector('[data-eid="ladder.link"]')).toBeNull();
   untall();
 });

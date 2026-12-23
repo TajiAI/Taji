@@ -224,7 +224,7 @@ test("a refused desk switch from Chats is said, and opens no chat", async () => 
     await act(async () => host.querySelector<HTMLElement>('[data-eid="ph.chats.s1"]')!.click());
   });
   expect(posted).toEqual(["/verb/desk/e/switch"]);
-  expect(said).toEqual(["desk_busy: a replay holds it"]);
+  expect(said).toEqual(["A replay holds it"]);
   expect(opened).toEqual([]);
 });
 
@@ -234,7 +234,7 @@ test("a refused desk switch from the picker is said", async () => {
     await act(async () => host.querySelector<HTMLElement>('[data-eid="ph.header.picker"]')!.click());
     await act(async () => document.querySelector<HTMLElement>('[data-eid="ph.desk.e"]')!.click());
   });
-  expect(said).toEqual(["desk_busy: a replay holds it"]);
+  expect(said).toEqual(["A replay holds it"]);
 });
 
 test("the header names who serves its quote and, delayed, how late; one whose feed lapsed the time it was last seen", async () => {

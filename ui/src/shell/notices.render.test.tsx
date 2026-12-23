@@ -7,7 +7,9 @@ registerDom("http://localhost/app/");
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClientProvider } = await import("@tanstack/react-query");
-const { queryClient } = await import("@taji/plugin/window");
+const { queryClient, sayNote } = await import("@taji/plugin/window");
+const { bindShell } = await import("@taji/plugin/host");
+const { say, sayRefused } = await import("@taji/plugin");
 const { heard } = await import("@taji/plugin/test");
 const { default: Notices } = await import("./Notices");
 const { show } = await import("../agent/takeaway/working");
@@ -117,6 +119,19 @@ test("an agent's act toasts its mark, its name and the act, and Undo posts the d
   await act(async () => undoOf(toast!)!.click());
   await until(() => posts.length > 0);
   expect(posts).toEqual(["/verb/desk/d1/chart/undo"]);
+});
+
+test("what a pane says is a notice of its own, whatever has focus: a line plain, a refusal marked, the newest alone and on top", async () => {
+  // As `Shell` binds it.
+  const unbind = bindShell({ say: sayNote });
+  await toasted([acted(2, "add annotation", CLAUDE, { desk: "d1", seq: 20 })]);
+  const notes = () => [...document.querySelectorAll('.toast:not([data-ending-style]) .nt-head:is([data-kind="note"],[data-kind="refused"])')].map((one) => [one.textContent, one.getAttribute("data-kind")]);
+  await act(async () => say("AAPL is in your ticket, not sent"));
+  expect(notes()).toEqual([["AAPL is in your ticket, not sent", "note"]]);
+  await act(async () => sayRefused({ error: "no_room", reason: "a pane there would be too small to use" }));
+  expect(notes()).toEqual([["A pane there would be too small to use", "refused"]]);
+  expect(document.querySelector(".toast .nt-head")!.textContent).toBe("A pane there would be too small to use");
+  unbind();
 });
 
 test("a file boot could not read is said as not resumed, no exit's failure", async () => {

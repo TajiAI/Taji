@@ -15,7 +15,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - Order your data sources by kind of data (news, earnings, option chains) as well as by asset class. Wire 0.12.0, additive: `POST /verb/link/prefer` takes `product`.
 - **Pop out** in a pane's head opens that pane alone in a small window that stays on top.
 - Plugin SDK, unversioned while 0.x: `@taji/plugin/kit` carries the layout and trading parts a view is drawn with (`Stack`, `Grid`, `Card`, `Section`, `Stat`, `Slider`, `Listing`, `Payoff`, `Smile` and the rest of `agent/skills/taji/references/view-kit.md`), and `@taji/plugin/chart`'s `Chart` draws lines, areas, bands and scatter.
-- Plugin SDK, unversioned while 0.x: `@taji/plugin` gains `SourceMark` and `TAJI`, a pane's own mark of who served it, and `PaneSource`, `SourceRefused` and `Pane.source`, a compiled-in pane's pin; a process plugin's `earnings` row may state its own surprise.
+- Plugin SDK, unversioned while 0.x: `@taji/plugin` gains `SourceMark` and `TAJI`, a pane's own mark of who served it, and `PaneSource`, `SourceRefused` and `Pane.source`, a compiled-in pane's pin; `sayRefused`, a refusal on the window's note; a process plugin's `earnings` row may state its own surprise.
 - A plugin's pane that throws says so in its place, in Taji's words, with Reload, Fix, Show as table and Revert where each applies. The mark on a pane your agent wrote now says that Taji does not check the figures it draws.
 - The Plugins sheet is two tabs under one search: Discover, by category, each tool with a page of its own, and Yours, what you have; **Add** puts a tool's layer on the focused chart.
 - Taji compares two sets of values over the same bars and lists the bars that differ: two indicators, two versions of one, or an indicator and readings of yours. It counts every bar that differs and lists the newest 50; an indicator that reads more than its own bars is refused. Wire 0.12.0, additive: `POST /verb/desk/<id>/indicators/compare` (`IndicatorCompare`, `IndicatorCompared`).
@@ -28,12 +28,13 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - A playbook's table opens on your desk as it starts and fills row by row, saying how many it has read; the study's record then lands under it in the same pane, where a card left its table out. Nothing opened until every step had ended. Wire 0.12.0, additive: a `Table` carries `reading` (`{done, of}`, `null` once stored), and `GET /read/desk/<id>/tables/<table>` answers while the table runs.
 - Your list of data sources leads live streams, Details and joined figures too: Databento streamed first whatever your list said.
 - A chart pinned to a provider that is unlinked, locked or cannot serve keeps its pin and offers Use Auto and Link: it moved to another provider unasked.
-- The ladder streams its book from the provider you pick for it, and says why where that one cannot stream depth.
+- The ladder streams its book from the provider you pick for it, and says why where that one cannot stream depth; where nothing you linked can, it says so beside **Link a source**.
 - A chart's source card says which bars its own are built from (15-minute bars from 5-minute ones). Wire 0.12.0, additive: a bars `status` carries `built_from`.
 - Popovers open on the press, `@taji/plugin/kit`'s `Popover` too; the search keeps its rows while you type on.
 - A symbol change no longer flies the old legend's figures to the new one's.
 - The window draws its outline at once, before its page; a kernel that stops answering offers Restart.
 - The kernel answers your clicks between its own jobs: the recorder's upkeep and the settings' and desks' files are written off its loop, and what holds it over 100 ms leaves a line in the log.
+- Plugin SDK, unversioned while 0.x: `refusalLine` and a `Refused`'s `message` are the refusal's sentence alone, its status and code still on `status` and `body`; `useTicks` states what `refused` a stream on Auto too.
 - Wire 0.12.0, additive: a chat's `/ws/agent` replay ends with a `replayed` frame, and `GET /read/options/payoff` answers `underlying`, the item the legs are on (`index:$SPX`).
 - A study over several symbols compares each case with its own names: where NVDA and AMD fired together, the usual rate is how often the two, averaged, did it on any bar they both have, and the card says "the same names on any five days". Each symbol's bars were counted one at a time, so a basket's "moves over 2%" often read as different from usual when it was not. One symbol's figures and words stay as they were, and a stored card keeps its old rate until it runs again.
 
@@ -49,6 +50,10 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - An index's previous close from Yahoo is the one its change is from: SPX, VIX and RUT showed one a session older. A stock's day change from Robinhood stays the day's after the close, where it read 0, and Yahoo's closing print no longer reads as an overnight trade.
 - The value screen has a P/E with no key: a company's own from its profile, by who states it, where no source files one. It keeps every name you ask to compare.
 - A refused act is said on a note where it was silent, such as a drawing or indicator you remove, or a chart's interval.
+- What a pane says (an order is in your ticket, a symbol cannot be charted) shows as a notice whichever pane you are in, red only when something was refused: it was lost unless a chart was in front, and good news read as an error.
+- A refusal reads as a sentence, without its status code or its name on the wire.
+- An order drafted from a floating view opens its ticket over the view, not behind it.
+- A figure of a symbol nobody lists says so, where it read "…" for good.
 - Sign out on a phone's sign-in notice says so when the phone was not signed out; the notice closed either way.
 - An approval shows on a phone whose own clock is off, with the minutes it has left: its life was told on the phone's clock.
 - A chat you move to another desk is told so with your next question, so what it opens lands there: it went on opening panes on the desk it came from.

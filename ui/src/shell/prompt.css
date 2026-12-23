@@ -2,7 +2,7 @@
    of the canvas, centred. With Hiding off it is the canvas's last row, bare on the frame's ground, so the card above it
    ends short of it. With Hiding on it lies over the canvas and slides below its foot, clipped there, --frame-gap above
    the foot: its box and row share a Taji glass plate (solid under reduced transparency, as every float's), its corner
-   --r-plate around the box's --r-composer, under the floating ticket and the conversation's floats (z-index 20); while
+   --r-plate around the box's --r-composer, under the conversation's floats and the floating ticket (z-index 20 and 21); while
    it is hidden the agent's orb is in its place, over the canvas's foot, so the canvas reaches the frame's foot.
    The kit's rules for the conversation's composer (preflight, the row) reach `.prompt` too (agent/kit.css, agent/agent.css). */
 /* The composer's resting height, a one-line box (52px), the gap and the row (--h-select), read by the conversation's

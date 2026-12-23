@@ -92,7 +92,7 @@ test("a preset whose interval the kernel refuses says why and asks for no window
     await bar.land("D", 86_400, 100, 0, true);
     await bar.pick("3M");
     await quiet(() => said.join());
-    expect([said, windows]).toEqual([["held: No 1h bars for SPY"], []]);
+    expect([said, windows]).toEqual([["No 1h bars for SPY"], []]);
   } finally {
     refused = null;
     unbind();

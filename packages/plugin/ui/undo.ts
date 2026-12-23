@@ -1,44 +1,31 @@
-// ⌘Z / ⌘⇧Z: one post to the kernel's undo or redo for the desk, and its answer
-// held for the focused pane's note, which names the change the kernel's `act` does.
+// The window's one note (`Notices.tsx` draws it, a mini-monitor's head for its own pane), and what ⌘Z / ⌘⇧Z say on it: one
+// post to the kernel's undo or redo for the desk, its answer naming the change the kernel's `act` does.
 import { useSyncExternalStore } from "react";
 import { verb } from "../state/wire";
-import { words } from "@taji/kit/trade/refusal";
+import { said } from "@taji/kit/trade/refusal";
 import { undo } from "./acts";
-import { say } from "./host";
+import { sayRefused } from "./host";
 
-/** `text` is the note's words: `Undid: delete drawing`, or that there was nothing to undo. */
-export type UndoNote = { redo: boolean; refused: string | null; text: string; n: number };
+export type Note = { text: string; refused: boolean; n: number };
 
-let note: UndoNote | null = null;
+let note: Note | null = null;
 const listeners = new Set<() => void>();
+
+/** `text` as the note now, in place of the last; `Shell` binds it as `say`. */
+export function sayNote(text: string, refused = false): void {
+  note = { text, refused, n: (note?.n ?? 0) + 1 };
+  listeners.forEach((wake) => wake());
+}
 
 export async function undoChart(deskId: string, redo: boolean): Promise<void> {
   const post = undo(deskId, redo);
   const answer = await verb(post.path, post.body);
-  const act = (answer.body as { act?: string | null } | null)?.act ?? null;
-  note = {
-    redo,
-    refused: answer.status === 200 ? null : words(answer.body),
-    text: noteText(redo, act),
-    n: (note?.n ?? 0) + 1,
-  };
-  listeners.forEach((wake) => wake());
+  if (answer.status !== 200) return sayNote(said(answer.body), true);
+  sayNote(noteText(redo, (answer.body as { act?: string | null } | null)?.act ?? null));
 }
 
-/** A refusal said on the focused pane's note where no dialog stands to say it: an indicator settings' Cancel the kernel refused. */
-export function sayRefused(body: unknown): void {
-  note = { redo: false, refused: words(body), text: "", n: (note?.n ?? 0) + 1 };
-  listeners.forEach((wake) => wake());
-}
-
-/** A line said on the focused pane's note in plain words, never as a refusal: a seat's "Now runs @N.". */
-export function sayNote(text: string): void {
-  note = { redo: false, refused: null, text, n: (note?.n ?? 0) + 1 };
-  listeners.forEach((wake) => wake());
-}
-
-/** A seat's line (`seatSaid`, `revertBase`): what runs now on the focused pane's note in plain words, a refusal said as one. */
-export const sayLine = ({ line, seated }: { line: string; seated: boolean }): void => (seated ? sayNote(line) : say(line));
+/** A seat's line (`seatSaid`, `revertBase`): what runs now in plain words, a refusal as one. */
+export const sayLine = (line: string, seated: boolean): void => (seated ? sayNote(line) : sayRefused(line));
 
 /** `desk/<id>/undo`: whether the kernel's next undo and redo would act. */
 export type Undoable = { undo: boolean; redo: boolean };

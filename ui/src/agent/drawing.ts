@@ -6,9 +6,8 @@
 // left out, and said.
 import { hashKey, replaceEqualDeep } from "@tanstack/react-query";
 import { useLayoutEffect, useSyncExternalStore } from "react";
-import { say, setPaneProps } from "@taji/plugin";
+import { sayRefused, setPaneProps } from "@taji/plugin";
 import type { Answer } from "@taji/kit/shell/layout";
-import { refusalLine } from "@taji/kit/trade/refusal";
 import { drawingOf, type Drawing, type Transcript } from "./transcript";
 
 const drawings = new Map<string, Drawing>();
@@ -114,7 +113,7 @@ function giveYours(deskId: string, paneId: number, props: unknown): void {
     posted.delete(deskId);
     if (status === 200) return;
     yours.delete(deskId);
-    say(refusalLine(status, body));
+    sayRefused(body);
   });
 }
 
@@ -129,7 +128,7 @@ function land(deskId: string, paneId: number, call: string, props: unknown): voi
     before.delete(deskId);
   }
   wake();
-  if (left.length) say(`The finished view does not take ${left.map(([name, value]) => `${name} ${value}`).join(", ")}`);
+  if (left.length) sayRefused(`The finished view does not take ${left.map(([name, value]) => `${name} ${value}`).join(", ")}`);
 }
 
 /** `useDrawn` beside the layout's `answers`: null once one of them is what it became and holds what you set, which is then

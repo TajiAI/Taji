@@ -95,7 +95,7 @@ test("Apply to all says each chart's refusal, and Cancel puts back what each app
   const io = { read: async (path: string) => views[path], send: ({ path, body }: { path: string; body: unknown }) => verb(path, body) };
   const was = new Map<string, { path: string; body: unknown }>();
   const said = await applyAll(["desk/d1/chart/1", "desk/d1/chart/4"], { ...DEFAULTS, countdown: false }, "left", was, io);
-  expect(said).toBe("Chart 4: 400 · bad_ask: settings: grid");
+  expect(said).toBe("Chart 4: Settings: grid");
   // A refused chart kept its own; the applied one is put back, once, from before the first apply.
   expect([...was.keys()]).toEqual(["desk/d1/chart/1"]);
   views["desk/d1/chart/1/view"] = { settings: { countdown: false }, axis: "left" };

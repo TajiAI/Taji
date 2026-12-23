@@ -14,7 +14,7 @@ export { trade } from "./trade/oneclick";
 export { markSending, stopSending, useSending } from "./trade/sending";
 export { keepTrading, previewTrading, TRADING } from "./trade/settings";
 export { default as SymbolSearch } from "./ui/SymbolSearch";
-export { offered, sayLine, sayNote, sayRefused, undoChart, useUndoNote, type Undoable } from "./ui/undo";
+export { offered, sayLine, sayNote, undoChart, useUndoNote, type Undoable } from "./ui/undo";
 export { Slot } from "./slot";
 export { openLink, openPane, openView, unlockAgain } from "./ui/shell";
 export { setStage } from "./state/stage";

@@ -7,15 +7,15 @@ registerDom();
 let status = 409;
 globalThis.fetch = (async () => Response.json({ error: "held", reason: "The alert is gone" }, { status })) as unknown as typeof fetch;
 const { act } = await import("react");
-const { sayNote, sayRefused, useUndoNote } = await import("../ui/undo");
+const { sayNote, useUndoNote } = await import("../ui/undo");
 const { bindShell } = await import("../ui/shell");
 // As `Shell` binds it.
-bindShell({ say: (note) => sayRefused({ error: note }) });
+bindShell({ say: sayNote });
 const { send } = await import("./acts");
 
 const Note = () => {
   const note = useUndoNote();
-  return note?.refused ?? note?.text;
+  return `${note?.refused ? "refused" : "said"}: ${note?.text}`;
 };
 let host: HTMLElement;
 beforeEach(async () => {
@@ -36,19 +36,19 @@ test("a refused act is said, its answer awaited, chained or dropped: patched, ba
     for (const run of [() => void send(post), async () => void (await send(post)), () => void send(post).then(() => {}), () => void Promise.all([send(post)])]) {
       await act(async () => sayNote("before"));
       await answered(run);
-      expect(host.textContent).toBe("held: The alert is gone");
+      expect(host.textContent).toBe("refused: The alert is gone");
     }
 });
 
 test("a caller that words the refusal itself says so: it has the answer and the note stands", async () => {
   await answered(async () => expect((await send(patched, { worded: true })).status).toBe(409));
-  expect(host.textContent).toBe("before");
+  expect(host.textContent).toBe("said: before");
 });
 
 test("an act the kernel took says nothing", async () => {
   // An order act's is a 202.
   for (status of [200, 202]) {
     await answered(() => void send(patched));
-    expect(host.textContent).toBe("before");
+    expect(host.textContent).toBe("said: before");
   }
 });

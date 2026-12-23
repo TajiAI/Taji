@@ -52,7 +52,7 @@ beforeAll(() => {
     const body = routes.get(url.slice("/read/".length).split("?")[0]!);
     return body ? Response.json(body) : url === "/read/ui/settings" ? Response.json({}) : Response.json({ error: "not_found" }, { status: 404 });
   }) as typeof fetch;
-  bindShell({ say: (note) => notes.push(note), ask: (_, text, rows) => (asked.push([text, rows]), composer as "drafted") });
+  bindShell({ say: (note, refused) => notes.push(refused ? `refused: ${note}` : note), ask: (_, text, rows) => (asked.push([text, rows]), composer as "drafted") });
 });
 afterAll(() => {
   globalThis.fetch = real;
@@ -178,6 +178,14 @@ test("a price whose feed lapsed says so beside the last known figure, and no ord
   expect(eid(host, "view.off").getAttribute("data-tip")).toBe("the feed closed");
   await press(eid(host, "view.stage_draft"));
   expect(posts).toEqual([]);
+});
+
+test("a figure of a symbol nobody lists says so, never a wait with no end", async () => {
+  const host = await mount(root({ type: "stat", label: "Last", format: "price", value: { product: "quotes", words: { symbols: "equity:ZLM" }, column: "last" } }));
+  await until(() => sent.some((one) => one.type === "get" && one.product === "quotes"));
+  await act(async () => live().frame({ type: "status", id: sent.findLast((one) => one.type === "stream")!.id, symbol: "equity:ZLM", provider: "yahoo", liveness: "live", delay_s: null }));
+  await act(async () => live().frame({ type: "error", id: sent.findLast((one) => one.type === "get" && one.product === "quotes")!.id, status: 502, error: { error: "vendor", reason: "yahoo answered no quote for ZLM" } }));
+  expect([...host.querySelectorAll(".unserved p")].map((line) => line.textContent)).toEqual(["Last could not be read", "Yahoo answered no quote for ZLM"]);
 });
 
 test("UC5: two names side by side, each its move, its gaps in bins and its smile", async () => {
@@ -332,10 +340,10 @@ test("a draft's own price stands, a refused one says why, and a question your dr
   await until(() => notes.length === 1);
   expect(posts[0]!.body).toMatchObject({ price: "12.5", side: "sell" });
   expect(posts[0]!.body).not.toHaveProperty("track");
-  expect(notes[0]).toContain("The vault is locked.");
+  expect(notes[0]).toBe("refused: The vault is locked.");
   await press(eid(host, "view.ask_draft"));
   await until(() => notes.length === 2);
-  expect(notes[1]).toBe("Your own draft stands: the question was not added");
+  expect(notes[1]).toBe("refused: Your own draft stands: the question was not added");
 });
 
 const SPY = { symbols: "equity:SPY" };

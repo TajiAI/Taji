@@ -68,6 +68,8 @@ type Stream = {
   late: Delay | null;
   stale: boolean;
   off: Off;
+  /** What refused the seed: the day's words while no row has come, since a stream of a symbol nobody lists is live and silent. */
+  unread: Off;
   shown: DayQuote | undefined;
   quote: Quote | undefined;
   /** How many rows frames the stream has framed. */
@@ -144,7 +146,7 @@ function compose(one: Stream): void {
   const delayed = one.late ? { delayed: true as const, delay: one.late } : {};
   const stale = one.stale ? { stale: true as const } : {};
   const off = one.off ?? {};
-  const shown = settled(one.shown, one.day ? { ...one.day, ...delayed, ...off } : one.off ? { symbol: one.item, ...EMPTY, ...off } : undefined);
+  const shown = settled(one.shown, one.day ? { ...one.day, ...delayed, ...off } : (one.off ?? one.unread) ? { symbol: one.item, ...EMPTY, ...(one.off ?? one.unread) } : undefined);
   const quote = settled(one.quote, one.book && { ...one.book, ...delayed, ...stale, ...off });
   if (shown === one.shown && quote === one.quote) return;
   if (shown !== one.shown) one.version = ++stamps;
@@ -162,11 +164,13 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
   // Its lapse and its last day stand until a row: a retry's opening status or refusal is no news.
   const lapsing = one.retry.lapsing();
   // A refused stream shows nothing rather than an old streamed day, but a day that only the seed stated stays, and a seed
-  // still out is still answered, in either order. A refused reread is no longer waited for and leaves the stream's.
+  // still out is still answered, in either order. A refused reread is no longer waited for and leaves the stream's, its words
+  // the day's only where there is none.
   if (header.type === "error") {
     if (rereading) {
       one.rereadAt = null;
-      return;
+      one.unread = refusalOf(header);
+      return compose(one);
     }
     one.retry.refused();
     if (lapsing) return;
@@ -207,6 +211,7 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
     const table = tableFromIPC(arrow);
     const day = dayFromArrow(table, one.item);
     if (!day) return;
+    one.unread = null;
     const book = quoteFromArrow(table);
     // A row of a book alone states no price: the last one stated stands beside it, with its day, unless a lapse came
     // between: that one is asked again, never shown as live.
@@ -272,7 +277,7 @@ export function watchQuote(item: string, seed = false): () => void {
   const key = item;
   let one = streams.get(key);
   if (!one) {
-    const made: Stream = { id: `q${++ids}`, item, readers: 0, day: undefined, book: undefined, before: false, late: null, stale: false, off: null, shown: undefined, quote: undefined, streamed: 0, seeded: false, rereadAt: null, retry: retry(() => again(made)), version: ++stamps };
+    const made: Stream = { id: `q${++ids}`, item, readers: 0, day: undefined, book: undefined, before: false, late: null, stale: false, off: null, unread: null, shown: undefined, quote: undefined, streamed: 0, seeded: false, rereadAt: null, retry: retry(() => again(made)), version: ++stamps };
     one = made;
     streams.set(key, one);
     heard(one);

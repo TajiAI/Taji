@@ -128,7 +128,7 @@ test("a refused pick puts the list back and says why", async () => {
   await press([...document.querySelectorAll(".wl-recent")].find((one) => one.textContent === "Tech")!);
   await until(() => said() !== "");
   expect([title(), symbols()]).toEqual(["Watchlist", before]);
-  expect(said()).toContain("no list Tech");
+  expect(said()).toContain("No list Tech");
 });
 
 test("a column leaves at the press, each row's other cells staying under their own heads", async () => {

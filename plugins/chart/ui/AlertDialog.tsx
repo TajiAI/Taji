@@ -279,7 +279,7 @@ export default function AlertDialog() {
     if (answer.status === 200) close();
     else say(refusalLine(answer.status, answer.body));
   };
-  /** The alert leaves at once; a refusal is said on the focused pane's note, the dialog gone. */
+  /** The alert leaves at once; a refusal is said on the window's note, the dialog gone. */
   const remove = () => {
     void sendPost(removeAlert(ask.deskId, editing!.id));
     close();

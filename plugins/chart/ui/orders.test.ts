@@ -232,7 +232,7 @@ test("a refused create arms nothing and its words are the position's refusal", a
   const got = await protect(ACCOUNT, "equity:AAPL", { take: "170.00" }, "paper");
   expect(posts.map((one) => one.path)).toEqual([`${BASE}/plans/legs/create`]);
   expect(got?.status).toBe(409);
-  expect(refusalLine(got!.status, got!.body)).toBe("409 · declined: refused: a take rests past the entry");
+  expect(refusalLine(got!.status, got!.body)).toBe("Refused: a take rests past the entry");
 });
 
 test("a refused read of the plan's rev is the drop's refusal, nothing armed", async () => {

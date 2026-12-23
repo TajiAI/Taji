@@ -9,7 +9,7 @@ import { onAsked, openedForm, openedReads } from "./asked";
 import Plan from "../catalog/Plan";
 import { bindShell, useRegistry } from "@taji/plugin/host";
 import { setting, useNode, type LinkNode, type View } from "@taji/plugin";
-import { sayRefused, SymbolSearch } from "@taji/plugin/window";
+import { sayNote, SymbolSearch } from "@taji/plugin/window";
 import { continueWelcome, decide, opening, UNDECIDED, WELCOMED } from "./first";
 import { answerCaptures } from "./capture";
 import Approvals from "./Approvals";
@@ -86,7 +86,7 @@ export default function Shell() {
             asking.current = done;
             setPicking((n) => n + 1);
           }),
-        say: (note) => sayRefused({ error: note }),
+        say: sayNote,
       }),
     [],
   );

@@ -119,13 +119,13 @@ test("a refused pick says the kernel's line through onSaid", async () => {
   const rows = await open(await draw("desk/d/indicators/pulse", (line, seated) => said.push([line, seated])));
   await act(async () => rows[1]!.click());
   await until(() => said.length > 0);
-  expect(said).toEqual([["422 · compile: @1 did not compile; write it again", false]]);
+  expect(said).toEqual([["@1 did not compile; write it again", false]]);
 });
 
 test("seatAt posts {version} to <base>/seat: null on 200, else the refusal's line", async () => {
   expect(await seatAt("desk/d/playbooks/open", 3)).toBeNull();
   answer = { status: 404, body: { error: "version" } };
-  expect(await seatAt("plugins/levels", 9)).toBe("404 · version");
+  expect(await seatAt("plugins/levels", 9)).toBe("Version");
   expect(posts).toEqual([
     { path: "desk/d/playbooks/open/seat", body: { version: 3 } },
     { path: "plugins/levels/seat", body: { version: 9 } },

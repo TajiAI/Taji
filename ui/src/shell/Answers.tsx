@@ -10,7 +10,7 @@
 import { Minus, X } from "lucide-react";
 import { useReducedMotion } from "motion/react";
 import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { say, usePaneShown } from "@taji/plugin";
+import { sayRefused, usePaneShown } from "@taji/plugin";
 import { panes, PaneShown, useRegistry } from "@taji/plugin/host";
 import { tipKeys } from "@taji/kit/shell/keymap";
 import type { Answer, LayoutNode } from "@taji/kit/shell/layout";
@@ -38,7 +38,7 @@ const FIRST: Size = { w: 528, h: Infinity };
 const LEAST: Size = { w: 280, h: 200 };
 
 const wordFor = (answer: Answer) => answer.title ?? wordOf(answer.kind);
-const told = (post: Promise<string | null>) => void post.then((line) => line && say(line));
+const told = (post: Promise<string | null>) => void post.then((line) => line && sayRefused(line));
 const keep = (deskId: string, paneId: number) => told(keepAnswer(deskId, paneId));
 const dismiss = (deskId: string, paneId: number) => told(closePaneAct(deskId, paneId).then(refusedLine));
 
@@ -246,9 +246,9 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
                     {word}
                   </span>
                   {writing ? <span className="badge">Drawing</span> : <Badge badge={answer.badge} />}
-                  {!writing && <Reach deskId={deskId} kind={answer.kind} props={answer.props} origin={answer.origin} here onSaid={say} />}
+                  {!writing && <Reach deskId={deskId} kind={answer.kind} props={answer.props} origin={answer.origin} here />}
                   <span className="ans-gap" />
-                  {!writing && <AskPane deskId={deskId} pane={paneOf(answer)} word={word} here onSaid={say} />}
+                  {!writing && <AskPane deskId={deskId} pane={paneOf(answer)} word={word} here onSaid={sayRefused} />}
                   <IconAct label="Collapse" eid="answer.collapse" icon={Minus} onClick={() => collapse(true)} />
                   {!writing && (
                     <>
