@@ -13,10 +13,11 @@
 
 #![forbid(unsafe_code)]
 
+mod lookup;
 mod offer;
 pub mod source;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
@@ -163,13 +164,21 @@ fn budget(login: &Login) -> Arc<Budget> {
     fresh
 }
 
+/// What a request is spent on: every product the source reads.
+static DRAWS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    let read: BTreeSet<_> = (source::READS.iter())
+        .map(|(_, product, _)| product.wire())
+        .collect();
+    read.into_iter().collect()
+});
+
 /// Every live login's budget, by its label.
 #[must_use]
 pub fn rate_limits() -> Vec<(String, Vec<Spend>)> {
     let budgets = BUDGETS.lock().unwrap_or_else(PoisonError::into_inner);
     (budgets.values())
         .filter_map(|(label, held)| {
-            let spend = (held.upgrade()?.spend()).as_scope("requests", &["bars", "quotes"]);
+            let spend = (held.upgrade()?.spend()).as_scope("requests", &DRAWS);
             Some((label.clone(), vec![spend]))
         })
         .collect()
@@ -310,7 +319,7 @@ impl Client {
     /// said to lack is refused unsent. Each attempt is admitted on the key's
     /// budget: a 5xx, a timeout, a failed connect or a broken body is resent
     /// up to [`RETRIES`] times, a 429 never.
-    async fn get(
+    pub(crate) async fn get(
         &self,
         route: &'static str,
         query: &[(&str, String)],

@@ -6951,6 +6951,7 @@ name = "taji-fmp"
 version = "0.5.0"
 dependencies = [
  "bytes",
+ "chrono",
  "jiff 1.1.1",
  "log",
  "reqwest 0.13.5",

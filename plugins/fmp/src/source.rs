@@ -15,17 +15,20 @@ use taji_plugin::vendor::brokerage::{
 };
 use taji_plugin::vendor::types::{Adjustment, OHLCV, Timeframe, bar_start, px};
 use taji_plugin::vendor::{
-    CHECK_TIMEOUT, Day, Facts, KeyVerdict, Pair, Plan, Pulled, Seat, Seated, Source, Span, Unit,
-    VendorError, Words, ticks, vendor_error,
+    CHECK_TIMEOUT, Day, Facts, KeyVerdict, Pair, Plan, Pulled, Rows, Seat, Seated, Source, Span,
+    Unit, VendorError, Words, ticks, vendor_error,
 };
 
-use crate::{Client, FmpError, provider, spell};
+use crate::{Client, FmpError, lookup, provider, spell};
 
 const EQUITY: InstrumentClass = InstrumentClass::Equity;
 
 pub const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (EQUITY, DataProduct::Bars, Span::History),
     (EQUITY, DataProduct::Quotes, Span::Now),
+    (EQUITY, DataProduct::Search, Span::History),
+    (EQUITY, DataProduct::Instrument, Span::History),
+    (EQUITY, DataProduct::Details, Span::History),
 ];
 
 const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
@@ -34,6 +37,51 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
         EQUITY,
         DataProduct::Quotes,
         &["last", "volume", "prev_close", "change", "change_pct"],
+    ),
+    (
+        EQUITY,
+        DataProduct::Search,
+        &["provider", "name", "class", "exchange"],
+    ),
+    (
+        EQUITY,
+        DataProduct::Instrument,
+        &[
+            "class",
+            "kind",
+            "exchange",
+            "currency",
+            "tradable",
+            "listed_date",
+        ],
+    ),
+    (
+        EQUITY,
+        DataProduct::Details,
+        &[
+            "name",
+            "kind",
+            "exchange",
+            "currency",
+            "country",
+            "sector",
+            "industry",
+            "description",
+            "ceo",
+            "headquarters",
+            "employees",
+            "homepage",
+            "cusip",
+            "cik",
+            "logo_url",
+            "list_date",
+            "tradable",
+            "market_cap",
+            "beta",
+            "high_52w",
+            "low_52w",
+            "dividend_per_share",
+        ],
     ),
 ];
 
@@ -66,11 +114,28 @@ pub static FACTS: Facts = Facts {
     reads: READS,
     fills: FILLS,
     quote_batch: 100,
+    details_from: &[DataProduct::Instrument],
+    now_only: &[
+        (EQUITY, DataProduct::Search),
+        (EQUITY, DataProduct::Instrument),
+        (EQUITY, DataProduct::Details),
+    ],
+    rows,
     bars: Some((crate::BARS_FORMAT, bars)),
     bars_cap: Some(&CAP),
     offer: Some(&crate::offer::OFFER),
     ..Facts::NONE
 };
+
+/// One answer's rows, each mapped in its product's module.
+fn rows(product: DataProduct, raw: &Value, seen: i64) -> Rows {
+    match product {
+        DataProduct::Search => Rows::Search(lookup::search_rows(raw, seen)),
+        DataProduct::Instrument => Rows::Instrument(lookup::instrument_rows(raw, seen)),
+        DataProduct::Details => Rows::Details(lookup::details_rows(raw, seen)),
+        _ => Rows::None,
+    }
+}
 
 fn bars(
     format: &str,
@@ -213,16 +278,29 @@ impl Source for Fmp {
         Ok(row.and_then(|row| day_of(&row, open)))
     }
 
-    async fn read(&self, _cx: &Cx, ask: &Unit) -> Result<Value, VendorError> {
-        Err(VendorError::NoSource(format!(
-            "fmp reads no {} {}",
-            ask.class.wire(),
-            ask.product.wire()
-        )))
+    async fn read(&self, cx: &Cx, ask: &Unit) -> Result<Value, VendorError> {
+        let client = self.client()?;
+        cx.call(answer(&client, ask)).await
     }
 
     fn rate_limits(&self) -> Vec<(String, Vec<Spend>)> {
         crate::rate_limits()
+    }
+}
+
+/// `ask`'s body, each product read in its module.
+///
+/// # Errors
+/// `NoSource` for a product FMP is not asked, unsent; else FMP's refusal.
+pub async fn answer(client: &Client, ask: &Unit) -> Result<Value, VendorError> {
+    match ask.product {
+        DataProduct::Search => lookup::search(client, ask).await,
+        DataProduct::Instrument => lookup::profile(client, ask).await,
+        product => Err(VendorError::NoSource(format!(
+            "fmp reads no {} {}",
+            ask.class.wire(),
+            product.wire()
+        ))),
     }
 }
 
@@ -310,7 +388,7 @@ fn day_of(row: &Value, open: i64) -> Option<Day> {
 
 /// An FMP refusal as the hub routes it: the plan's and a read FMP holds none
 /// of fall through to the next provider, a rate limit holds later calls.
-fn trading(e: FmpError) -> VendorError {
+pub(crate) fn trading(e: FmpError) -> VendorError {
     match e {
         FmpError::RateLimited { retry_after_s } => VendorError::RateLimited {
             retry_after_ms: retry_after_s.saturating_mul(1000),

@@ -6,8 +6,11 @@
 
 use taji_brokerage::BrokerageError;
 use taji_brokerage::egress::{Egress, Grant};
+use taji_fmp::source::{FACTS, answer};
 use taji_fmp::{BASE_URL, Client, FmpError, parse_bars};
+use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
 use taji_plugin::vendor::types::Adjustment;
+use taji_plugin::vendor::{Rows, Unit, VendorError};
 use zeroize::Zeroizing;
 
 /// A client over `key`, admitted toward FMP's host as the kernel admits a
@@ -122,6 +125,62 @@ async fn bars_raw() {
 #[ignore = "needs FMP_API_KEY"]
 async fn bars_dividend() {
     bars("bars_dividend", Adjustment::SplitDividendSpinoff).await;
+}
+
+/// `product` of AAPL mapped as the hub maps it; `None`,
+/// its cell written, without a key or where the plan lacks it.
+async fn rows(product: DataProduct, words: &[(&str, &str)]) -> Option<Rows> {
+    let word = product.wire();
+    let fmp = client(word)?;
+    let ask = Unit {
+        product,
+        class: InstrumentClass::Equity,
+        asked: Some("equity:AAPL".parse().expect("an item")),
+        from: None,
+        to: None,
+        limit: None,
+        words: (words.iter())
+            .map(|(word, value)| ((*word).to_string(), (*value).to_string()))
+            .collect(),
+        refresh: false,
+    };
+    match answer(&fmp, &ask).await {
+        Ok(body) => {
+            let now = taji_plugin::clock::now().as_second();
+            Some((FACTS.rows)(product, &body, now))
+        }
+        Err(VendorError::PlanRefused(_)) => {
+            cell(word, "SKIP plan");
+            None
+        }
+        Err(e) => {
+            cell(word, "REFUSED");
+            panic!("{word}: {e}")
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn search() {
+    let got = rows(DataProduct::Search, &[("search", "AAPL")]).await;
+    let Some(Rows::Search(rows)) = got else {
+        return;
+    };
+    assert!(rows.iter().any(|row| row.symbol == "AAPL"), "{rows:?}");
+    cell("search", "PASS");
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn instrument() {
+    let got = rows(DataProduct::Instrument, &[]).await;
+    let Some(Rows::Instrument(rows)) = got else {
+        return;
+    };
+    assert_eq!(rows[0].kind.as_deref(), Some("stock"));
+    assert!(rows[0].listed_date.is_some(), "{rows:?}");
+    cell("instrument", "PASS");
 }
 
 #[tokio::test]

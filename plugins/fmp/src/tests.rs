@@ -65,7 +65,9 @@ fn a_budget_answers_its_scope_by_the_keys_label() {
         (scopes[0].name.as_str(), scopes[0].quota),
         ("requests", None)
     );
-    assert_eq!(scopes[0].draws, ["bars", "quotes"]);
+    for (_, product, _) in source::READS {
+        assert!(scopes[0].draws.contains(&product.wire()), "{product:?}");
+    }
 }
 
 #[test]

@@ -4,8 +4,11 @@
 
 use taji_brokerage::egress::harness::{Upstream, fixed, golden};
 use taji_brokerage::egress::{Egress, Grant};
+use taji_fmp::source::answer;
 use taji_fmp::{Client, FmpError};
+use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
 use taji_plugin::vendor::types::Adjustment;
+use taji_plugin::vendor::{Unit, VendorError};
 use zeroize::Zeroizing;
 
 const KEY: &str = "fmp-TEST";
@@ -41,6 +44,43 @@ async fn rest() {
     client.check().await.expect("the key accepted");
     golden(
         concat!(env!("TAJI_CHECKOUT"), "/plugins/fmp/tests/egress/rest.txt"),
+        &up.sent().await,
+    );
+}
+
+/// `product` of BRK.B, as the hub asks it.
+fn ask(product: DataProduct, words: &[(&str, &str)]) -> Unit {
+    Unit {
+        product,
+        class: InstrumentClass::Equity,
+        asked: Some("equity:BRK.B".parse().expect("an item")),
+        from: None,
+        to: None,
+        limit: None,
+        words: (words.iter())
+            .map(|(word, value)| ((*word).to_string(), (*value).to_string()))
+            .collect(),
+        refresh: false,
+    }
+}
+
+/// A symbol search that finds none, so its names too, then a profile.
+#[tokio::test]
+async fn lookup() {
+    let up = Upstream::start().await;
+    for _ in 0..3 {
+        up.answer(200, "[]").await;
+    }
+    let client = client(&up);
+    let search = ask(DataProduct::Search, &[("search", "berkshire")]);
+    answer(&client, &search).await.expect("none found");
+    let none = answer(&client, &ask(DataProduct::Instrument, &[])).await;
+    assert!(matches!(none, Err(VendorError::NoSource(_))), "{none:?}");
+    golden(
+        concat!(
+            env!("TAJI_CHECKOUT"),
+            "/plugins/fmp/tests/egress/lookup.txt"
+        ),
         &up.sent().await,
     );
 }
